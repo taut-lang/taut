@@ -110,7 +110,7 @@ impl CancelToken {
         var fs List[AtomicInt] = []
         var i = 0
         while i < n
-            invariant 0 <= i && i <= n && n == len(self.flags) && len(fs) == i
+            invariant 0 <= i && i <= n && n == self.flags.len() && fs.len() == i
         {
             fs.push(self.flags[i])
             i += 1
@@ -238,7 +238,7 @@ impl Context {
         None => true
     }
     {
-        if !self.has_deadline && len(self.tok.flags) == 0 {
+        if !self.has_deadline && self.tok.flags.len() == 0 {
             return None
         }
         if self.tok.is_cancelled() {

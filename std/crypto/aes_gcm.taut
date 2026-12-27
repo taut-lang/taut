@@ -177,10 +177,10 @@ record GhashState {
 /// Constant-time GF(2^128) GHASH update over `data` per NIST SP 800-38D §6.3–6.4.
 /// Empty input preserves the GHASH state identically (`(y_hi_in, y_lo_in)`).
 pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes) GhashState
-    ensures len(data) != 0 || result.hi == y_hi_in
-    ensures len(data) != 0 || result.lo == y_lo_in
+    ensures data.len() != 0 || result.hi == y_hi_in
+    ensures data.len() != 0 || result.lo == y_lo_in
 {
-    let n = len(data)
+    let n = data.len()
     if n == 0 {
         return GhashState { hi = y_hi_in, lo = y_lo_in }
     }
@@ -235,7 +235,7 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
 
 pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) Bytes
     requires len(rk) == 60
-    ensures len(result) == 16
+    ensures result.len() == 16
 {
     let h = aes256_encrypt_block(rk, bytes_filled(16, 0u8))
     let h_hi = cr_read_u64_be(h, 0)
@@ -263,7 +263,7 @@ pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) 
     var tag = Bytes.new(16)
     var i = 0
     while i < tag_len
-        invariant 0 <= i && i <= tag_len && len(tag) == i
+        invariant 0 <= i && i <= tag_len && tag.len() == i
     {
         let sb = s_bytes.get(i).as(Int)
         let eb = ej0.get(i).as(Int)

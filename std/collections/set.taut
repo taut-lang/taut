@@ -83,9 +83,9 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     }
 
     pub pure fn from_list(xs List[T]) Set[T]
-        ensures len(xs) > 0 || result.count == 0
+        ensures xs.len() > 0 || result.count == 0
     {
-        let n = len(xs)
+        let n = xs.len()
         if n == 0 {
             return Set[T].new()
         }
@@ -139,7 +139,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             if idx == -1 {
                 return false
             }
-            if idx >= 0 && idx < len(self.hashes) && idx < len(self.items) && self.hashes[idx] == h
+            if idx >= 0 && idx < self.hashes.len() && idx < self.items.len() && self.hashes[idx] == h
                 && self.items[idx] == item {
                 return true
             }
@@ -151,7 +151,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
 
     @cold
     pub pure fn rehash(inout self, target_cap types.NonNegative[Int])
-        ensures self.count == self.used && len(self.buckets) >= 1
+        ensures self.count == self.used && self.buckets.len() >= 1
     {
         let raw_cap Int = map_next_pow2_cap(target_cap)
         var cap = 8
@@ -163,17 +163,17 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         let total = len(self.hashes)
         var i = 0
         while i < total
-            invariant 0 <= i && i <= total && len(new_buckets) == cap && cap >= 8
+            invariant 0 <= i && i <= total && new_buckets.len() == cap && cap >= 8
         {
             var slot = self.hashes[i] & mask
             var probes = 0
             while probes < cap && slot >= 0 && slot < cap && (new_buckets[slot].as(Int)) != -1
-                invariant 0 <= probes && probes <= cap && len(new_buckets) == cap && cap >= 8
+                invariant 0 <= probes && probes <= cap && new_buckets.len() == cap && cap >= 8
             {
                 slot = wrapping_add(slot, 1) & mask
                 probes += 1
             }
-            if slot >= 0 && slot < len(new_buckets) {
+            if slot >= 0 && slot < new_buckets.len() {
                 new_buckets[slot] = i.as!(Int32)
             }
             i += 1
@@ -185,7 +185,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     }
 
     pub pure fn reserve(inout self, additional types.NonNegative[Int])
-        ensures len(self.buckets) >= 1
+        ensures self.buckets.len() >= 1
     {
         let total = if self.count <= 9223372036854775807 - additional {
             self.count + additional
@@ -197,7 +197,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         } else {
             4611686018427387904
         }
-        if len(self.buckets) == 0 || needed > len(self.buckets) {
+        if self.buckets.len() == 0 || needed > self.buckets.len() {
             self.rehash(needed)
             self.used = self.count
         }
@@ -205,7 +205,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
 
     /// Single-probe insert. Returns `true` if `item` was newly added, `false` if already present.
     pub pure fn insert(inout self, item T) Bool
-        ensures len(self.buckets) >= 1
+        ensures self.buckets.len() >= 1
         ensures !result || self.count > 0
     {
         let cur_cap = len(self.buckets)
@@ -280,7 +280,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                 if first_tombstone < 0 {
                     first_tombstone = slot
                 }
-            } else if idx >= 0 && idx < len(self.hashes) && idx < len(self.items) && self.hashes[idx] == h
+            } else if idx >= 0 && idx < self.hashes.len() && idx < self.items.len() && self.hashes[idx] == h
                 && self.items[idx] == item {
                 return false
             }
@@ -292,7 +292,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
 
     /// O(1) swap-remove. Returns `true` if `item` was present and removed.
     pub pure fn remove(inout self, item T) Bool
-        ensures !result || len(self.buckets) > 0
+        ensures !result || self.buckets.len() > 0
     {
         let cap = len(self.buckets)
         if self.count == 0 {
@@ -306,7 +306,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         var slot Int = h & mask
         var probes = 0
         while probes < cap
-            invariant 0 <= probes && probes <= cap && len(self.buckets) == cap && cap > 0
+            invariant 0 <= probes && probes <= cap && self.buckets.len() == cap && cap > 0
         {
             if slot < 0 || slot >= cap {
                 return false
@@ -315,10 +315,10 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             if idx == -1 {
                 return false
             }
-            if idx >= 0 && idx < len(self.hashes) && idx < len(self.items) && self.hashes[idx] == h
+            if idx >= 0 && idx < self.hashes.len() && idx < self.items.len() && self.hashes[idx] == h
                 && self.items[idx] == item {
-                let n_items = len(self.items)
-                if n_items <= 0 || len(self.hashes) != n_items {
+                let n_items = self.items.len()
+                if n_items <= 0 || self.hashes.len() != n_items {
                     return false
                 }
                 let last_idx = n_items - 1
@@ -330,7 +330,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                     var b = last_h & mask
                     var bp = 0
                     while bp < cap
-                        invariant 0 <= bp && bp <= cap && len(self.buckets) == cap && cap > 0
+                        invariant 0 <= bp && bp <= cap && self.buckets.len() == cap && cap > 0
                     {
                         if b >= 0 && b < cap && (self.buckets[b].as(Int)) == last_idx {
                             self.buckets[b] = idx.as!(Int32)
@@ -357,16 +357,16 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     }
 
     pub pure fn extend(inout self, other Set[T])
-        ensures len(other.items) == 0 || len(self.buckets) >= 1
+        ensures other.items.len() == 0 || self.buckets.len() >= 1
     {
-        if len(other.items) == 0 {
+        if other.items.len() == 0 {
             return
         }
-        let n = len(other.items)
+        let n = other.items.len()
         discard self.insert(other.items[0])
         var i = 1
         while i < n
-            invariant 1 <= i && i <= n && len(self.buckets) >= 1
+            invariant 1 <= i && i <= n && self.buckets.len() >= 1
         {
             discard self.insert(other.items[i])
             i += 1
@@ -396,7 +396,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             return out
         }
         if self.count <= other.count {
-            let n = len(self.items)
+            let n = self.items.len()
             var i = 0
             while i < n
                 invariant 0 <= i && i <= n
@@ -407,7 +407,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                 i += 1
             }
         } else {
-            let n = len(other.items)
+            let n = other.items.len()
             var i = 0
             while i < n
                 invariant 0 <= i && i <= n
@@ -428,7 +428,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         if self.count == 0 {
             return out
         }
-        let n = len(self.items)
+        let n = self.items.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -448,7 +448,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         if self.count == 0 && other.count == 0 {
             return out
         }
-        let na = len(self.items)
+        let na = self.items.len()
         var i = 0
         while i < na
             invariant 0 <= i && i <= na
@@ -458,7 +458,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             }
             i += 1
         }
-        let nb = len(other.items)
+        let nb = other.items.len()
         var j = 0
         while j < nb
             invariant 0 <= j && j <= nb
@@ -477,7 +477,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         if self.count > other.count {
             return false
         }
-        let n = len(self.items)
+        let n = self.items.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -510,7 +510,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
             return true
         }
         if self.count <= other.count {
-            let n = len(self.items)
+            let n = self.items.len()
             var i = 0
             while i < n
                 invariant 0 <= i && i <= n
@@ -521,7 +521,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                 i += 1
             }
         } else {
-            let n = len(other.items)
+            let n = other.items.len()
             var i = 0
             while i < n
                 invariant 0 <= i && i <= n
@@ -545,7 +545,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         ensures self.count == self.used
     {
         let n = len(self.items)
-        let nh = len(self.hashes)
+        let nh = self.hashes.len()
         let lim = if n < nh { n } else { nh }
         var new_items List[T] = []
         var new_hashes List[Int] = []
@@ -553,16 +553,16 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         while i < lim
             invariant 0 <= i && i <= lim
         {
-            if i < len(self.items) && i < len(self.hashes) {
+            if i < self.items.len() && i < self.hashes.len() {
                 let x = self.items[i]
                 if pred(x) {
-                    new_items = push(new_items, x)
-                    new_hashes = push(new_hashes, self.hashes[i])
+                    new_items.push(x)
+                    new_hashes.push(self.hashes[i])
                 }
             }
             i += 1
         }
-        let keep = len(new_items)
+        let keep = new_items.len()
         self.items = new_items
         self.hashes = new_hashes
         self.count = keep

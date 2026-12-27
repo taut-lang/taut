@@ -72,11 +72,11 @@ pub pure fn encode[T ToJson](val T) Text {
 
 pub pure fn decode[T FromJson](src Text) Result[T, JsonError]
     ensures match result {
-    Ok(_) => len(src) > 0
+    Ok(_) => src.len() > 0
     Err(_) => true
 }
 {
-    if len(src) == 0 {
+    if src.len() == 0 {
         return Err(JsonError { pos = 0, message = "unexpected EOF parsing JSON value" })
     }
     match JsonValue.parse(src) {
@@ -130,7 +130,7 @@ impl JsonValue {
     pure fn get_impl(self, key Text) Option[JsonValue] {
         match self {
             JObj(entries) => {
-                let n = len(entries)
+                let n = entries.len()
                 var i = 0
                 while i < n
                     invariant 0 <= i && i <= n
@@ -285,10 +285,10 @@ impl JsonValue {
         match self {
             JObj(entries) => {
                 var next List[JsonEntry] = entries
-                let n = len(next)
+                let n = next.len()
                 var i = 0
                 while i < n
-                    invariant 0 <= i && i <= n && len(next) == n
+                    invariant 0 <= i && i <= n && next.len() == n
                 {
                     if next[i].key == key {
                         next[i] = JsonEntry { key, val }
@@ -321,10 +321,10 @@ impl JsonValue {
             JObj(entries) => {
                 var next List[JsonEntry] = entries
                 self = JNull
-                let n = len(next)
+                let n = next.len()
                 var i = 0
                 while i < n
-                    invariant 0 <= i && i <= n && len(next) == n
+                    invariant 0 <= i && i <= n && next.len() == n
                 {
                     if next[i].key == key {
                         next[i] = JsonEntry { key, val }
@@ -532,7 +532,7 @@ impl[T ToJson] ToJson for List[T] {
         var i = 0
         let n = len(self)
         while i < n
-            invariant 0 <= i && i <= n && len(out) == i
+            invariant 0 <= i && i <= n && out.len() == i
         {
             out.push(self[i].to_json())
             i += 1

@@ -20,14 +20,14 @@ pub attr preemptible()
 comptime fn _sync_named(entry AttrInfo, key Text) Text {
     let ks = entry.named_keys
     let vs = entry.named_vals
-    let nk = len(ks)
-    let nv = len(vs)
+    let nk = ks.len()
+    let nv = vs.len()
     let n = if nk < nv { nk } else { nv }
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
     {
-        if i < len(ks) && i < len(vs) && ks[i] == key {
+        if i < ks.len() && i < vs.len() && ks[i] == key {
             return vs[i]
         }
         i = i + 1
@@ -36,10 +36,10 @@ comptime fn _sync_named(entry AttrInfo, key Text) Text {
 }
 
 comptime fn _sync_has_named(entry AttrInfo, key Text) Bool
-    ensures !result || len(entry.named_keys) > 0
+    ensures !result || entry.named_keys.len() > 0
 {
     let ks = entry.named_keys
-    let n = len(ks)
+    let n = ks.len()
     if n == 0 {
         return false
     }
@@ -48,7 +48,7 @@ comptime fn _sync_has_named(entry AttrInfo, key Text) Bool
         invariant 0 <= i && i <= n
     {
         if ks[i] == key {
-            if len(entry.named_keys) > 0 {
+            if entry.named_keys.len() > 0 {
                 return true
             }
             return false
@@ -59,15 +59,15 @@ comptime fn _sync_has_named(entry AttrInfo, key Text) Bool
 }
 
 comptime fn _sync_find_entry_idx(entries List[AttrInfo], target Text) Int
-    ensures result >= -1 && result < len(entries)
+    ensures result >= -1 && result < entries.len()
 {
-    let n = len(entries)
+    let n = entries.len()
     var i = 0
     while i < n
-        invariant 0 <= i && i <= n && n == len(entries)
+        invariant 0 <= i && i <= n && n == entries.len()
     {
         if entries[i].name == target {
-            if i < len(entries) {
+            if i < entries.len() {
                 return i
             }
             return -1

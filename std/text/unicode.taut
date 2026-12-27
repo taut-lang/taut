@@ -16,7 +16,7 @@ pure fn is_utf8_cont(b Int) Bool {
 /// Returns `Some((codepoint, next_byte_idx))` if valid, or `None` on EOF / invalid UTF-8.
 pub pure fn utf8_next_char(s Text, byte_idx Int) Option[(Int, Int)]
     ensures match result {
-    Some(_) => byte_idx >= 0 && byte_idx < len(s)
+    Some(_) => byte_idx >= 0 && byte_idx < s.len()
     None => true
 }
 {
@@ -136,7 +136,7 @@ pub pure fn utf8_is_char_boundary(s Text, idx Int) Bool
     if idx == 0 {
         return true
     }
-    if idx == len(s) {
+    if idx == n {
         return true
     }
     !is_utf8_cont(byte_at(s, idx))
@@ -273,9 +273,9 @@ pub pure fn utf8_from_chars(cps List[Int]) Result[Text, Text]
 
 /// Slices `s` by Unicode codepoint indices `[start_cp, end_cp)`, never splitting a multi-byte character.
 pub pure fn utf8_slice_chars(s Text, start_cp types.NonNegative[Int], end_cp types.NonNegative[Int]) Text
-    ensures len(s) != 0 || len(result) == 0
+    ensures s.len() != 0 || result.len() == 0
 {
-    if len(s) == 0 {
+    if s.len() == 0 {
         return s
     }
     if start_cp >= end_cp {
@@ -609,7 +609,7 @@ pure fn uax29_class(cp Int) Int {
 /// Returns `Some((cluster_text, next_byte_idx))`, or `None` at EOF / invalid UTF-8.
 pub pure fn utf8_next_grapheme(s Text, byte_idx Int) Option[(Text, Int)]
     ensures match result {
-    Some(_) => byte_idx >= 0 && byte_idx < len(s)
+    Some(_) => byte_idx >= 0 && byte_idx < s.len()
     None => true
 }
 {

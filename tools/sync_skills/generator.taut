@@ -377,7 +377,7 @@ impl SkillGenerator {
         let out_file = self.out_path()
         if !fs.is_file(out_file) {
             var errs List[Text] = []
-            errs.push("missing generated file `" ++ OUT_REL_PATH ++ "` (run `python3 scripts/sync_skills.py`)")
+            errs.push("missing generated file `" ++ OUT_REL_PATH ++ "` (run `tools/sync_skills`)")
             return errs
         }
         let current = match fs.read(out_file) {
@@ -392,7 +392,7 @@ impl SkillGenerator {
             var errs List[Text] = []
             errs.push(
                 "`" ++ OUT_REL_PATH ++ "` has drifted from `skills/*/SKILL.md` "
-                ++ "(run `python3 scripts/sync_skills.py` to regenerate)"
+                ++ "(run `tools/sync_skills` to regenerate)"
             )
             return errs
         }

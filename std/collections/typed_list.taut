@@ -56,7 +56,7 @@ impl[K ListKey, V] TypedList[K, V] {
 
     /// Creates a `TypedList[K, V]` pre-filled with `n` copies of `init`.
     pub pure fn filled(n types.NonNegative[Int], init V) TypedList[K, V]
-        ensures len(result.items) == n
+        ensures result.items.len() == n
     {
         let items = List.filled(n, init)
         TypedList { items }
@@ -78,15 +78,15 @@ impl[K ListKey, V] TypedList[K, V] {
 
     /// Appends `val` and returns its newly assigned nominal key `K`.
     pub fn push(inout self, val V) K
-        ensures len(self.items) >= 1
+        ensures self.items.len() >= 1
     {
         let idx = len(self.items)
         if idx == 0 {
             self.items = [val]
             return K.from_index(0)
         }
-        self.items = push(self.items, val)
-        if len(self.items) == 0 {
+        self.items.push(val)
+        if self.items.len() == 0 {
             self.items = [val]
         }
         K.from_index(idx)
@@ -155,10 +155,10 @@ impl[K ListKey, V] TypedList[K, V] {
     pub fn pop(inout self) Option[V]
         ensures match result {
         Some(_) => true
-        None => len(self.items) == 0
+        None => self.items.len() == 0
     }
     {
-        let n = len(self.items)
+        let n = self.items.len()
         if n == 0 {
             return None
         }

@@ -71,7 +71,7 @@ pub fn parse_current(value_flags List[Text]) CliArgs {
 /// `value_flags` lists option names (without leading `-`/`--`, e.g. `["port", "o", "config"]`)
 /// that consume the next argument when not given via `--key=val`.
 pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
-    ensures len(result.positionals) <= len(argv)
+    ensures result.positionals.len() <= argv.len()
 {
     var flags = set.Set[Text].new()
     var options = map.Map[Text, Text].new()
@@ -80,7 +80,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
     var i = 0
     var only_pos = false
     while i < n
-        invariant 0 <= i && i <= n && n == len(argv) && len(positionals) <= i
+        invariant 0 <= i && i <= n && n == argv.len() && positionals.len() <= i
     {
         let tok = argv[i]
         if only_pos {
@@ -134,8 +134,8 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
                     } else {
                         // Combined short flags like `-abc`
                         var ci = 0
-                        while ci < len(body)
-                            invariant 0 <= ci && ci <= len(body)
+                        while ci < body.len()
+                            invariant 0 <= ci && ci <= body.len()
                         {
                             let ch = body[ci..ci + 1]
                             flags.insert(ch)

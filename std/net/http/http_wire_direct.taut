@@ -44,10 +44,10 @@ pub pure fn http_wire_write_head_into(
     content_len Int,
     keep_alive Bool
 )
-    ensures len(out) >= 1
+    ensures out.len() >= 1
 {
     http_wire_write_head_dated_into(out, status, content_type, content_len, "", keep_alive)
-    if len(out) == 0 {
+    if out.len() == 0 {
         out.push(10u8)
     }
 }
@@ -61,7 +61,7 @@ pub pure fn http_wire_write_head_dated_into(
     imf_date Text,
     keep_alive Bool
 )
-    ensures len(out) >= 1
+    ensures out.len() >= 1
 {
     if status == 200 {
         out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
@@ -94,10 +94,10 @@ pub pure fn http_wire_write_options_into(
     allow Text,
     keep_alive Bool
 )
-    ensures len(out) >= 1
+    ensures out.len() >= 1
 {
     http_wire_write_options_dated_into(out, allow, "", keep_alive)
-    if len(out) == 0 {
+    if out.len() == 0 {
         out.push(10u8)
     }
 }
@@ -109,7 +109,7 @@ pub pure fn http_wire_write_options_dated_into(
     imf_date Text,
     keep_alive Bool
 )
-    ensures len(out) >= 1
+    ensures out.len() >= 1
 {
     out.push_text("HTTP/1.1 200 OK\r\nAllow: ")
     out.push_text(allow)
@@ -135,7 +135,7 @@ pub pure fn http_wire_write_text_dated_into(
     imf_date Text,
     keep_alive Bool
 )
-    ensures len(out) >= 1
+    ensures out.len() >= 1
 {
     if status == 200 {
         out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
@@ -163,7 +163,7 @@ pub pure fn http_wire_write_text_dated_into(
     if len(body) > 0 {
         out.push_text(body)
     }
-    if len(out) == 0 {
+    if out.len() == 0 {
         out.push(10u8)
     }
 }
@@ -177,7 +177,7 @@ pub pure fn http_wire_write_bytes_dated_into(
     imf_date Text,
     keep_alive Bool
 )
-    ensures len(out) >= 1
+    ensures out.len() >= 1
 {
     if status == 200 {
         out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
@@ -205,7 +205,7 @@ pub pure fn http_wire_write_bytes_dated_into(
     if body.len() > 0 {
         out.append(body)
     }
-    if len(out) == 0 {
+    if out.len() == 0 {
         out.push(10u8)
     }
 }
@@ -241,7 +241,7 @@ fn http_wire_direct_close_slot(
     inout conn_gens List[Int],
     inout fd_slot List[Int]
 )
-    ensures len(fd_slot) == old(len(fd_slot))
+    ensures fd_slot.len() == old(fd_slot.len())
 {
     if need_staged_close {
         reactor_del(wrfd, fd)
@@ -251,11 +251,11 @@ fn http_wire_direct_close_slot(
         discard net_close(fd)
     }
     let last = len(conn_fds) - 1
-    if slot >= 0 && slot < last && last < len(conn_fds) && last < len(conn_bufs)
-        && last < len(conn_wbufs) && last < len(conn_woffs) && last < len(conn_wclose)
-        && last < len(conn_gens) && slot < len(conn_fds) && slot < len(conn_bufs)
-        && slot < len(conn_wbufs) && slot < len(conn_woffs) && slot < len(conn_wclose)
-        && slot < len(conn_gens) {
+    if slot >= 0 && slot < last && last < conn_fds.len() && last < conn_bufs.len()
+        && last < conn_wbufs.len() && last < conn_woffs.len() && last < conn_wclose.len()
+        && last < conn_gens.len() && slot < conn_fds.len() && slot < conn_bufs.len()
+        && slot < conn_wbufs.len() && slot < conn_woffs.len() && slot < conn_wclose.len()
+        && slot < conn_gens.len() {
         let moved_fd = conn_fds[last]
         conn_fds[slot] = moved_fd
         conn_bufs[slot] = conn_bufs[last]
@@ -293,14 +293,14 @@ fn http_wire_direct_flush_batch(
 ) Int
     ensures result >= -1 && result <= 1
 {
-    let wlen = len(out_batch)
+    let wlen = out_batch.len()
     if wlen == 0 {
         return if close_after { 0 } else { 1 }
     }
-    if slot < 0 || slot >= len(conn_wbufs) || slot >= len(conn_woffs) || slot >= len(conn_wclose) {
+    if slot < 0 || slot >= conn_wbufs.len() || slot >= conn_woffs.len() || slot >= conn_wclose.len() {
         return -1
     }
-    if len(conn_wbufs[slot]) > conn_woffs[slot] {
+    if conn_wbufs[slot].len() > conn_woffs[slot] {
         conn_wbufs[slot] = bytes_append_range(conn_wbufs[slot], out_batch, 0, wlen)
         if close_after {
             conn_wclose[slot] = true
@@ -309,8 +309,8 @@ fn http_wire_direct_flush_batch(
     }
     var sent = 0
     while sent >= 0 && sent < wlen
-        invariant 0 <= sent && sent <= wlen && slot >= 0 && slot < len(conn_wbufs) && slot < len(conn_woffs)
-        && slot < len(conn_wclose)
+        invariant 0 <= sent && sent <= wlen && slot >= 0 && slot < conn_wbufs.len() && slot < conn_woffs.len()
+        && slot < conn_wclose.len()
     {
         let wn = os_net.raw_write_bytes_range(fd, out_batch, sent, wlen - sent)
         if wn > 0 {
@@ -368,13 +368,13 @@ fn http_wire_direct_drain[H HttpWireHandler](
         if next_off >= 0 {
             cursor = next_off
             var delay_ms = 0
-            let out_mark = len(out_batch)
+            let out_mark = out_batch.len()
             let close_flag = handler.handle(req, src, chunked_body, out_batch, delay_ms)
             let ka = req.keep_alive && close_flag == 0
             if delay_ms > 0 {
                 let clamped_ms = if delay_ms > 600000 { 600000 } else { delay_ms }
                 let due = time_now_ns().wrapping_add(clamped_ms * 1000000)
-                let cur_len = len(out_batch)
+                let cur_len = out_batch.len()
                 let wire_len = if cur_len > out_mark { cur_len - out_mark } else { 0 }
                 let wire = if wire_len > 0 {
                     bytes_append_range(bytes_new(wire_len), out_batch, out_mark, wire_len)
@@ -471,10 +471,10 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
             }
         }
         let evs = reactor_wait(wrfd, wait_ms, 512)
-        let nev = len(evs)
+        let nev = evs.len()
         var ei = 0
         while ei < nev
-            invariant 0 <= ei && ei <= nev && nev == len(evs) && local_served >= 0
+            invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
         {
             let packed = evs[ei]
             let tok Int = reactor.event_token(packed)
@@ -495,12 +495,12 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                         conn_wclose = push(conn_wclose, false)
                         conn_gens = push(conn_gens, next_gen)
                         next_gen = wrapping_add(next_gen, 1)
-                        while len(fd_slot) <= cfd
+                        while fd_slot.len() <= cfd
                             invariant local_served >= 0
                         {
                             fd_slot = push(fd_slot, -1)
                         }
-                        if cfd >= 0 && cfd < len(fd_slot) {
+                        if cfd >= 0 && cfd < fd_slot.len() {
                             fd_slot[cfd] = slot_idx
                         }
                     } else {
@@ -508,12 +508,12 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                     }
                 }
             } else if tok >= 0 {
-                while len(fd_slot) <= tok
+                while fd_slot.len() <= tok
                     invariant local_served >= 0
                 {
                     fd_slot = push(fd_slot, -1)
                 }
-                var slot = if tok < len(fd_slot) { fd_slot[tok] } else { -1 }
+                var slot = if tok < fd_slot.len() { fd_slot[tok] } else { -1 }
                 if slot < 0 && my_lfd < 0 {
                     slot = len(conn_fds)
                     conn_fds = push(conn_fds, tok)
@@ -523,18 +523,18 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                     conn_wclose = push(conn_wclose, false)
                     conn_gens = push(conn_gens, next_gen)
                     next_gen = wrapping_add(next_gen, 1)
-                    if tok < len(fd_slot) {
+                    if tok < fd_slot.len() {
                         fd_slot[tok] = slot
                     }
                 }
-                if slot >= 0 && slot < len(conn_fds) && slot < len(conn_bufs) && slot < len(conn_wbufs)
-                    && slot < len(conn_woffs) && slot < len(conn_wclose) && slot < len(conn_gens) {
+                if slot >= 0 && slot < conn_fds.len() && slot < conn_bufs.len() && slot < conn_wbufs.len()
+                    && slot < conn_woffs.len() && slot < conn_wclose.len() && slot < conn_gens.len() {
                     var should_close = false
                     var need_staged_close = false
 
                     if reactor.event_is_writable(packed) && conn_wbufs[slot].len() > conn_woffs[slot] {
                         let wb = conn_wbufs[slot]
-                        let wlen = len(wb)
+                        let wlen = wb.len()
                         var woff = if conn_woffs[slot] < 0 { 0 } else { conn_woffs[slot] }
                         while woff >= 0 && woff < wlen
                             invariant 0 <= woff && local_served >= 0
@@ -553,8 +553,8 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                                 break
                             }
                         }
-                        if !should_close && slot < len(conn_wbufs) && slot < len(conn_woffs)
-                            && slot < len(conn_wclose) {
+                        if !should_close && slot < conn_wbufs.len() && slot < conn_woffs.len()
+                            && slot < conn_wclose.len() {
                             if woff >= wlen {
                                 conn_wbufs[slot] = empty_b
                                 conn_woffs[slot] = 0
@@ -571,7 +571,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                     }
 
                     if !should_close && (reactor.event_is_readable(packed) || reactor.event_is_eof(packed))
-                        && slot < len(conn_bufs) && slot < len(conn_gens) {
+                        && slot < conn_bufs.len() && slot < conn_gens.len() {
                         var batch_close = false
                         let cur_gen = conn_gens[slot]
                         if conn_bufs[slot].len() == 0 {
@@ -597,7 +597,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                                         should_close = true
                                     }
                                 }
-                                if !should_close && cursor < n && slot < len(conn_bufs) {
+                                if !should_close && cursor < n && slot < conn_bufs.len() {
                                     conn_bufs[slot] = bytes_append_range(
                                         bytes_new(n - cursor),
                                         rx_buf,
@@ -645,7 +645,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                                         should_close = true
                                     }
                                 }
-                                if !should_close && slot < len(conn_bufs) {
+                                if !should_close && slot < conn_bufs.len() {
                                     if cursor >= acc_len {
                                         conn_bufs[slot] = empty_b
                                     } else if cursor > 0 {
@@ -698,7 +698,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                                     should_close = true
                                 }
                             }
-                            if !should_close && slot < len(conn_bufs) {
+                            if !should_close && slot < conn_bufs.len() {
                                 if cursor >= acc_len {
                                     conn_bufs[slot] = empty_b
                                 } else if cursor > 0 {
@@ -730,10 +730,10 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                 let (tfd, tgen, twire, tclose) = timers.pop_min()
                 let tfd_i Int = tfd
                 var tslot = -1
-                if tfd_i >= 0 && tfd_i < len(fd_slot) {
+                if tfd_i >= 0 && tfd_i < fd_slot.len() {
                     tslot = fd_slot[tfd_i]
                 }
-                if tslot >= 0 && tslot < len(conn_fds) && tslot < len(conn_gens) {
+                if tslot >= 0 && tslot < conn_fds.len() && tslot < conn_gens.len() {
                     if conn_fds[tslot] == tfd && conn_gens[tslot] == tgen {
                         if local_served < 9223372036854775807 {
                             local_served += 1
@@ -762,7 +762,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
     }
 
     var ci = 0
-    while ci < len(conn_fds)
+    while ci < conn_fds.len()
         invariant ci >= 0 && local_served >= 0
     {
         let cfd = conn_fds[ci]
@@ -808,7 +808,7 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
         var ok = true
         var li = 1
         while li < nw
-            invariant 1 <= li && li <= nw && len(reuse_lfds) >= 1
+            invariant 1 <= li && li <= nw && reuse_lfds.len() >= 1
         {
             let extra = net_tcp_listen(bind_addr)
             if extra < 0 {
@@ -819,12 +819,12 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
             reuse_lfds = push(reuse_lfds, extra)
             li += 1
         }
-        if ok && len(reuse_lfds) >= nw {
+        if ok && reuse_lfds.len() >= nw {
             var threads List[sync.Thread] = []
             let total_served = atomic_new(0)
             var wi = 0
             while wi < nw
-                invariant 0 <= wi && wi <= nw && len(reuse_lfds) >= nw
+                invariant 0 <= wi && wi <= nw && reuse_lfds.len() >= nw
             {
                 let my_lfd = reuse_lfds[wi]
                 let t = sync.thread_start(|| {
@@ -835,10 +835,10 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
                 wi += 1
             }
             port_out.store(port, sync.ORDER_SEQ_CST)
-            let nt = len(threads)
+            let nt = threads.len()
             var ti = 0
             while ti < nt
-                invariant 0 <= ti && ti <= nt && len(threads) == nt
+                invariant 0 <= ti && ti <= nt && threads.len() == nt
             {
                 threads[ti].join()
                 ti += 1
@@ -849,10 +849,10 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
             }
             return 0
         } else {
-            let nr = len(reuse_lfds)
+            let nr = reuse_lfds.len()
             var ci = 1
             while ci < nr
-                invariant 1 <= ci && ci <= nr && len(reuse_lfds) == nr
+                invariant 1 <= ci && ci <= nr && reuse_lfds.len() == nr
             {
                 net_close(reuse_lfds[ci])
                 ci += 1
@@ -865,7 +865,7 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
     let total_served = atomic_new(0)
     var wi = 0
     while wi < nw
-        invariant 0 <= wi && wi <= nw && len(worker_rfds) == wi
+        invariant 0 <= wi && wi <= nw && worker_rfds.len() == wi
     {
         let wrfd = reactor_new()
         worker_rfds = push(worker_rfds, wrfd)
@@ -880,19 +880,19 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
     port_out.store(port, sync.ORDER_SEQ_CST)
 
     while stop.load(sync.ORDER_RELAXED) == 0
-        invariant 0 <= rr && rr < nw && len(worker_rfds) == nw
+        invariant 0 <= rr && rr < nw && worker_rfds.len() == nw
     {
         let evs = reactor_wait(arfd, 15, 64)
         if len(evs) > 0 {
             var accepting = true
             while accepting
-                invariant 0 <= rr && rr < nw && len(worker_rfds) == nw
+                invariant 0 <= rr && rr < nw && worker_rfds.len() == nw
             {
                 let cfd = net_tcp_accept(lfd)
                 if cfd >= 0 {
                     net_set_nonblocking(cfd, true)
                     let idx = rr % nw
-                    if idx >= 0 && idx < len(worker_rfds) {
+                    if idx >= 0 && idx < worker_rfds.len() {
                         let target_rfd = worker_rfds[idx]
                         reactor_add(target_rfd, cfd, reactor.EVENT_READ, cfd)
                     }
@@ -904,10 +904,10 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
         }
     }
 
-    let nt = len(threads)
+    let nt = threads.len()
     var ti = 0
     while ti < nt
-        invariant 0 <= ti && ti <= nt && len(threads) == nt
+        invariant 0 <= ti && ti <= nt && threads.len() == nt
     {
         threads[ti].join()
         ti += 1

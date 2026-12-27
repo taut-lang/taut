@@ -103,7 +103,7 @@ impl HalfClosedWrite {
                 let room = max_drain_bytes - drained
                 let want = if room > 16384 { 16384 } else { room }
                 let chunk = net_read(raw_fd, want)
-                let n Int = len(chunk)
+                let n Int = chunk.len()
                 if n <= 0 {
                     if net_last_would_block() {
                         if eff_wait_ms == 0 {

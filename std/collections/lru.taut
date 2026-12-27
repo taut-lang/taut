@@ -90,7 +90,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         match self.index.get(key) {
             None => { return None }
             Some(slot) => {
-                if slot < 0 || slot >= len(self.vals) {
+                if slot < 0 || slot >= self.vals.len() {
                     return None
                 }
                 if self.count > 0 {
@@ -107,17 +107,17 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         ensures self.keys.len() == old(self.keys.len()) && self.vals.len() == old(self.vals.len())
         ensures self.prev.len() == old(self.prev.len()) && self.next.len() == old(self.next.len())
     {
-        if slot < 0 || slot >= len(self.prev) || slot >= len(self.next) {
+        if slot < 0 || slot >= self.prev.len() || slot >= self.next.len() {
             return
         }
         let p = self.prev[slot]
         let n = self.next[slot]
-        if p >= 0 && p < len(self.next) {
+        if p >= 0 && p < self.next.len() {
             self.next[p] = n
         } else if p < 0 {
             self.head = n
         }
-        if n >= 0 && n < len(self.prev) {
+        if n >= 0 && n < self.prev.len() {
             self.prev[n] = p
         } else if n < 0 {
             self.tail = p
@@ -131,13 +131,13 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         ensures self.keys.len() == old(self.keys.len()) && self.vals.len() == old(self.vals.len())
         ensures self.prev.len() == old(self.prev.len()) && self.next.len() == old(self.next.len())
     {
-        if slot < 0 || slot >= len(self.prev) || slot >= len(self.next) {
+        if slot < 0 || slot >= self.prev.len() || slot >= self.next.len() {
             return
         }
         let old_head = self.head
         self.prev[slot] = -1
         self.next[slot] = old_head
-        if old_head >= 0 && old_head < len(self.prev) {
+        if old_head >= 0 && old_head < self.prev.len() {
             self.prev[old_head] = slot
             self.head = slot
         } else {
@@ -151,14 +151,14 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         match self.index.get(key) {
             None => None
             Some(slot) => {
-                if slot < 0 || slot >= len(self.vals) {
+                if slot < 0 || slot >= self.vals.len() {
                     return None
                 }
                 if self.head != slot {
                     self.unlink_node(slot)
                     self.push_front_node(slot)
                 }
-                if slot < 0 || slot >= len(self.vals) {
+                if slot < 0 || slot >= self.vals.len() {
                     return None
                 }
                 Some(self.vals[slot])
@@ -169,7 +169,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
     pure fn lru_put_impl(inout self, key K, val V) Option[(K, V)] {
         match self.index.get(key) {
             Some(slot) => {
-                if slot >= 0 && slot < len(self.vals) {
+                if slot >= 0 && slot < self.vals.len() {
                     self.vals[slot] = val
                     if self.head != slot {
                         self.unlink_node(slot)
@@ -184,12 +184,12 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         if self.count >= self.cap && self.tail >= 0 {
             // Reuse LRU tail slot directly (zero allocation on steady-state eviction!)
             let ev_slot = self.tail
-            if ev_slot >= 0 && ev_slot < len(self.keys) && ev_slot < len(self.vals) {
+            if ev_slot >= 0 && ev_slot < self.keys.len() && ev_slot < self.vals.len() {
                 let ev_key = self.keys[ev_slot]
                 let ev_val = self.vals[ev_slot]
                 self.unlink_node(ev_slot)
                 self.index.remove(ev_key)
-                if ev_slot < len(self.keys) && ev_slot < len(self.vals) {
+                if ev_slot < self.keys.len() && ev_slot < self.vals.len() {
                     self.keys[ev_slot] = key
                     self.vals[ev_slot] = val
                 }
@@ -205,8 +205,8 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
         if fl > 0 {
             let cand = self.free_list[fl - 1]
             discard self.free_list.pop()
-            if cand >= 0 && cand < len(self.keys) && cand < len(self.vals) && cand < len(self.prev)
-                && cand < len(self.next) {
+            if cand >= 0 && cand < self.keys.len() && cand < self.vals.len() && cand < self.prev.len()
+                && cand < self.next.len() {
                 slot = cand
                 self.keys[slot] = key
                 self.vals[slot] = val
@@ -241,7 +241,7 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
             None => { return None }
             Some(s) => s
         }
-        if removed_slot < 0 || removed_slot >= len(self.vals) {
+        if removed_slot < 0 || removed_slot >= self.vals.len() {
             return None
         }
         let old_val = self.vals[removed_slot]
@@ -255,16 +255,16 @@ impl[K ops.Hash + ops.Eq, V] LruCache[K, V] {
 
     /// Returns keys ordered from Most Recently Used (front) to Least Recently Used (back).
     pub pure fn keys_mru(self) List[K]
-        ensures self.head >= 0 || len(result) == 0
+        ensures self.head >= 0 || result.len() == 0
     {
         var out List[K] = []
         if self.head < 0 {
             return out
         }
         var cur = self.head
-        let lim = len(self.keys)
+        let lim = self.keys.len()
         var steps = 0
-        while cur >= 0 && cur < len(self.keys) && cur < len(self.next) && steps < lim
+        while cur >= 0 && cur < self.keys.len() && cur < self.next.len() && steps < lim
             invariant 0 <= steps && steps <= lim
         {
             out.push(self.keys[cur])

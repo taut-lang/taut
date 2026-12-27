@@ -62,8 +62,8 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
     let eps = 1e-3f32
     let xs List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
     var i = 0
-    while i < len(xs)
-        invariant i >= 0 && i <= len(xs)
+    while i < xs.len()
+        invariant i >= 0 && i <= xs.len()
     {
         let x = xs[i]
         // ReLU^2 non-negativity + finite-difference gradient check
@@ -87,7 +87,7 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
     let rv = layers.relu_sq_vec(xs)
     var r_in List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
     layers.relu_sq_inplace(r_in)
-    assert len(rv) == 6 && rv[0] == 0.0f32 && layers.abs_f32(rv[5] - r_in[5]) < 1e-6f32
+    assert rv.len() == 6 && rv[0] == 0.0f32 && layers.abs_f32(rv[5] - r_in[5]) < 1e-6f32
 
     let sv = layers.softcap_vec([-1.0e9f32, 0.0f32, 1.0e9f32], 30.0f32)
     var s_in List[Float32] = [-1.0e9f32, 0.0f32, 1.0e9f32]
@@ -109,7 +109,7 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
                 var dy = layers.zeros_f32(total)
                 var k = 0
                 while k < total
-                    invariant k >= 0 && k <= total && len(x) == total && len(dy) == total
+                    invariant k >= 0 && k <= total && x.len() == total && dy.len() == total
                 {
                     x[k] = rng.gauss(1.0f32)
                     dy[k] = rng.gauss(1.0f32)
@@ -142,7 +142,7 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
                 let g_eps = 5e-4f32
                 k = 0
                 while k < total
-                    invariant k >= 0 && k <= total && len(x) == total && len(yp) == total && len(ym) == total
+                    invariant k >= 0 && k <= total && x.len() == total && yp.len() == total && ym.len() == total
                 {
                     let orig = x[k]
                     x[k] = orig + g_eps
@@ -173,7 +173,7 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
                 var dq_out = layers.zeros_f32(8)
                 var j = 0
                 while j < 16
-                    invariant j >= 0 && j <= 16 && len(q) == 16 && len(kv) == 16
+                    invariant j >= 0 && j <= 16 && q.len() == 16 && kv.len() == 16
                 {
                     q[j] = rng.gauss(2.0f32)
                     kv[j] = rng.gauss(2.0f32)
@@ -181,7 +181,7 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
                 }
                 j = 0
                 while j < 8
-                    invariant j >= 0 && j <= 8 && len(dq_out) == 8
+                    invariant j >= 0 && j <= 8 && dq_out.len() == 8
                 {
                     dq_out[j] = rng.gauss(0.8f32)
                     j += 1
@@ -203,7 +203,7 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
                 let g_eps = 5e-4f32
                 j = 0
                 while j < 8
-                    invariant j >= 0 && j <= 8 && len(q) == 16 && len(qp) == 8 && len(qm) == 8
+                    invariant j >= 0 && j <= 8 && q.len() == 16 && qp.len() == 8 && qm.len() == 8
                 {
                     let orig = q[j]
                     q[j] = orig + g_eps
@@ -243,12 +243,12 @@ fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
         var row_scale Float32 = 10.0f32
         var ri = 0
         while ri < r
-            invariant ri >= 0 && ri <= r && len(mat) == n
+            invariant ri >= 0 && ri <= r && mat.len() == n
         {
             var col_scale Float32 = 1.0f32
             var ci = 0
             while ci < c
-                invariant ci >= 0 && ci <= c && len(mat) == n
+                invariant ci >= 0 && ci <= c && mat.len() == n
             {
                 let base_v = rng.gauss(0.5f32) + (if ri == ci { 1.5f32 } else { 0.0f32 })
                 mat[ri * c + ci] = base_v * row_scale * col_scale
@@ -354,11 +354,11 @@ fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
                 var g = layers.zeros_f32(4)
                 var step = 0
                 while step < 50
-                    invariant step >= 0 && step <= 50 && len(w) == 4 && len(g) == 4
+                    invariant step >= 0 && step <= 50 && w.len() == 4 && g.len() == 4
                 {
                     var j = 0
                     while j < 4
-                        invariant j >= 0 && j <= 4 && len(w) == 4 && len(g) == 4
+                        invariant j >= 0 && j <= 4 && w.len() == 4 && g.len() == 4
                     {
                         g[j] = w[j] - target[j]
                         j += 1
@@ -412,7 +412,7 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
         var v = layers.zeros_f32(total)
         var i = 0
         while i < total
-            invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+            invariant i >= 0 && i <= total && q.len() == total && k.len() == total && v.len() == total
         {
             q[i] = rng.gauss(0.7f32)
             k[i] = rng.gauss(0.7f32)
@@ -460,7 +460,7 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
     var v = layers.zeros_f32(total)
     var i = 0
     while i < total
-        invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+        invariant i >= 0 && i <= total && q.len() == total && k.len() == total && v.len() == total
     {
         q[i] = rng.gauss(0.6f32)
         k[i] = rng.gauss(0.6f32)
@@ -485,10 +485,10 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
                 {
                     match eng.select_causal_blocks(q, seq_len, qp, h) {
                         Ok(blks) => {
-                            assert len(blks) >= 1 && len(blks) <= 3
+                            assert blks.len() >= 1 && blks.len() <= 3
                             var bi = 0
-                            while bi < len(blks)
-                                invariant bi >= 0 && bi <= len(blks)
+                            while bi < blks.len()
+                                invariant bi >= 0 && bi <= blks.len()
                             {
                                 let blk = blks[bi]
                                 assert blk.block_k.raw() <= blk.block_q.raw()
@@ -521,7 +521,7 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
                 var v_mut = layers.zeros_f32(total)
                 var j = 0
                 while j < total
-                    invariant j >= 0 && j <= total && len(k_mut) == total && len(v_mut) == total
+                    invariant j >= 0 && j <= total && k_mut.len() == total && v_mut.len() == total
                 {
                     k_mut[j] = if j < prefix_end { k[j] } else { 1.0e5f32 }
                     v_mut[j] = if j < prefix_end { v[j] } else { -1.0e5f32 }
@@ -603,15 +603,15 @@ pure fn mini_matvec(
     nin Int,
 )
     requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
-    requires w_off >= 0 && w_off <= 1048576 && w_off + nout * nin <= len(w)
-    requires x_off >= 0 && x_off <= 1048576 && x_off + nin <= len(x)
-    requires out_off >= 0 && out_off <= 1048576 && out_off + nout <= len(out)
-    ensures len(out) == old(len(out))
+    requires w_off >= 0 && w_off <= 1048576 && w_off + nout * nin <= w.len()
+    requires x_off >= 0 && x_off <= 1048576 && x_off + nin <= x.len()
+    requires out_off >= 0 && out_off <= 1048576 && out_off + nout <= out.len()
+    ensures out.len() == old(out.len())
 {
-    let olen = len(out)
+    let olen = out.len()
     var r = 0
     while r < nout
-        invariant r >= 0 && r <= nout && len(out) == olen
+        invariant r >= 0 && r <= nout && out.len() == olen
     {
         out[out_off + r] = layers.dot_slice(w, w_off + r * nin, x, x_off, nin)
         r += 1
@@ -632,23 +632,23 @@ pure fn mini_matvec_bwd(
     nin Int,
 )
     requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
-    requires at >= 0 && at + nout * nin <= len(w) && len(dw) == len(w)
-    requires x_off >= 0 && x_off + nin <= len(x)
-    requires dout_off >= 0 && dout_off + nout <= len(dout)
-    requires dx_off >= 0 && dx_off + nin <= len(dx)
-    ensures len(dw) == old(len(dw)) && len(dx) == old(len(dx))
+    requires at >= 0 && at + nout * nin <= w.len() && dw.len() == w.len()
+    requires x_off >= 0 && x_off + nin <= x.len()
+    requires dout_off >= 0 && dout_off + nout <= dout.len()
+    requires dx_off >= 0 && dx_off + nin <= dx.len()
+    ensures dw.len() == old(dw.len()) && dx.len() == old(dx.len())
 {
-    let dwl = len(dw)
-    let dxl = len(dx)
+    let dwl = dw.len()
+    let dxl = dx.len()
     var r = 0
     while r < nout
-        invariant r >= 0 && r <= nout && len(dw) == dwl && len(dx) == dxl
+        invariant r >= 0 && r <= nout && dw.len() == dwl && dx.len() == dxl
     {
         let g = dout[dout_off + r]
         let rb = at + r * nin
         var c = 0
         while c < nin
-            invariant c >= 0 && c <= nin && len(dw) == dwl && len(dx) == dxl
+            invariant c >= 0 && c <= nin && dw.len() == dwl && dx.len() == dxl
         {
             dx[dx_off + c] = dx[dx_off + c] + g * w[rb + c]
             dw[rb + c] = dw[rb + c] + g * x[x_off + c]
@@ -668,8 +668,8 @@ record MiniSeqModel {
     vec_w        List[Float32]
     vec_g        List[Float32]
     opt          optim.MuonState
-    where len(mat_w) == MAT_TOTAL && len(mat_g) == MAT_TOTAL
-        && len(vec_w) == VEC_TOTAL && len(vec_g) == VEC_TOTAL
+    where mat_w.len() == MAT_TOTAL && mat_g.len() == MAT_TOTAL
+        && vec_w.len() == VEC_TOTAL && vec_g.len() == VEC_TOTAL
         && rope.max_pos >= SEQ_N && rope.head_dim == HDIM_N
         && qkn.head_dim == HDIM_N && rms16.head_dim == MODEL_D
 }
@@ -701,14 +701,14 @@ impl MiniSeqModel {
         var vec_w = layers.zeros_f32(VEC_TOTAL)
         var i = 0
         while i < MAT_TOTAL
-            invariant i >= 0 && i <= MAT_TOTAL && len(mat_w) == MAT_TOTAL
+            invariant i >= 0 && i <= MAT_TOTAL && mat_w.len() == MAT_TOTAL
         {
             mat_w[i] = rng.gauss(0.12f32)
             i += 1
         }
         i = 0
         while i < VEC_TOTAL
-            invariant i >= 0 && i <= VEC_TOTAL && len(vec_w) == VEC_TOTAL
+            invariant i >= 0 && i <= VEC_TOTAL && vec_w.len() == VEC_TOTAL
         {
             vec_w[i] = rng.gauss(0.08f32)
             i += 1
@@ -717,14 +717,14 @@ impl MiniSeqModel {
             // Zero-init output projections `wo` and `fc2` (modded-nanoGPT)
             var z = 0
             while z < 512
-                invariant z >= 0 && z <= 512 && len(mat_w) == MAT_TOTAL
+                invariant z >= 0 && z <= 512 && mat_w.len() == MAT_TOTAL
             {
                 mat_w[W2_OFF + z] = 0.0f32
                 z += 1
             }
             z = 0
             while z < 256
-                invariant z >= 0 && z <= 256 && len(mat_w) == MAT_TOTAL
+                invariant z >= 0 && z <= 256 && mat_w.len() == MAT_TOTAL
             {
                 mat_w[WO_OFF + z] = 0.0f32
                 z += 1
@@ -747,7 +747,7 @@ impl MiniSeqModel {
 
     /// Runs one exact forward + analytical backward + optimizer step on sequence `toks` (`len == SEQ_N`).
     fn train_step(inout self, toks List[Int], lr_scale Float32) Result[Float32, Text]
-        requires len(toks) == SEQ_N
+        requires toks.len() == SEQ_N
     {
         layers.fill_zero_f32(self.mat_g)
         layers.fill_zero_f32(self.vec_g)
@@ -784,12 +784,12 @@ impl MiniSeqModel {
         var t = 0
         while t < seq
             invariant t >= 0 && t <= seq
-            invariant len(x_in) == seq * MODEL_D && len(xn1) == seq * MODEL_D && len(s1) == seq
-            invariant len(q_pre) == seq * MODEL_D && len(k_pre) == seq * MODEL_D
-            invariant len(q_rot) == seq * MODEL_D && len(k_rot) == seq * MODEL_D
-            invariant len(q_use) == seq * MODEL_D && len(k_use) == seq * MODEL_D
-            invariant len(q_sc) == seq * HEADS_N && len(k_sc) == seq * HEADS_N
-            invariant len(v_buf) == seq * MODEL_D
+            invariant x_in.len() == seq * MODEL_D && xn1.len() == seq * MODEL_D && s1.len() == seq
+            invariant q_pre.len() == seq * MODEL_D && k_pre.len() == seq * MODEL_D
+            invariant q_rot.len() == seq * MODEL_D && k_rot.len() == seq * MODEL_D
+            invariant q_use.len() == seq * MODEL_D && k_use.len() == seq * MODEL_D
+            invariant q_sc.len() == seq * HEADS_N && k_sc.len() == seq * HEADS_N
+            invariant v_buf.len() == seq * MODEL_D
         {
             let tok = if toks[t] >= 0 && toks[t] < VOCAB_N { toks[t] } else { 0 }
             let t16 = t * MODEL_D
@@ -797,7 +797,7 @@ impl MiniSeqModel {
             let wpe_off = 128 + t16
             var d = 0
             while d < MODEL_D
-                invariant d >= 0 && d <= MODEL_D && len(x_in) == seq * MODEL_D
+                invariant d >= 0 && d <= MODEL_D && x_in.len() == seq * MODEL_D
             {
                 x_in[t16 + d] = if self.use_speedrun {
                     self.vec_w[tok16 + d]
@@ -817,7 +817,7 @@ impl MiniSeqModel {
             if !self.use_speedrun {
                 var c = 0
                 while c < MODEL_D
-                    invariant c >= 0 && c <= MODEL_D && len(q_use) == seq * MODEL_D && len(k_use) == seq * MODEL_D
+                    invariant c >= 0 && c <= MODEL_D && q_use.len() == seq * MODEL_D && k_use.len() == seq * MODEL_D
                 {
                     q_use[t16 + c] = q_pre[t16 + c]
                     k_use[t16 + c] = k_pre[t16 + c]
@@ -832,23 +832,23 @@ impl MiniSeqModel {
         t = 0
         while t < seq
             invariant t >= 0 && t <= seq
-            invariant len(aw) == seq * HEADS_N * seq && len(a_out) == seq * MODEL_D
-            invariant len(x_mid) == seq * MODEL_D && len(xn2) == seq * MODEL_D && len(s2) == seq
-            invariant len(h_pre) == seq * MLP_N && len(h_act) == seq * MLP_N
-            invariant len(x_out) == seq * MODEL_D && len(raw_log) == seq * VOCAB_N
-            invariant len(probs) == seq * VOCAB_N && len(tmp16) == MODEL_D && len(tmp_p) == VOCAB_N
+            invariant aw.len() == seq * HEADS_N * seq && a_out.len() == seq * MODEL_D
+            invariant x_mid.len() == seq * MODEL_D && xn2.len() == seq * MODEL_D && s2.len() == seq
+            invariant h_pre.len() == seq * MLP_N && h_act.len() == seq * MLP_N
+            invariant x_out.len() == seq * MODEL_D && raw_log.len() == seq * VOCAB_N
+            invariant probs.len() == seq * VOCAB_N && tmp16.len() == MODEL_D && tmp_p.len() == VOCAB_N
         {
             let t16 = t * MODEL_D
             var h = 0
             while h < HEADS_N
-                invariant h >= 0 && h <= HEADS_N && len(aw) == seq * HEADS_N * seq && len(a_out) == seq * MODEL_D
+                invariant h >= 0 && h <= HEADS_N && aw.len() == seq * HEADS_N * seq && a_out.len() == seq * MODEL_D
             {
                 let aw_base = (t * HEADS_N + h) * seq
                 let q_off = t16 + h * HDIM_N
                 var mx Float32 = -1e30f32
                 var u = 0
                 while u <= t
-                    invariant u >= 0 && u <= t + 1 && len(aw) == seq * HEADS_N * seq
+                    invariant u >= 0 && u <= t + 1 && aw.len() == seq * HEADS_N * seq
                 {
                     let k_off = u * MODEL_D + h * HDIM_N
                     let sc = layers.dot_slice(q_use, q_off, k_use, k_off, HDIM_N) * attn_scale
@@ -859,7 +859,7 @@ impl MiniSeqModel {
                 var sum_e Float32 = 0.0f32
                 u = 0
                 while u <= t
-                    invariant u >= 0 && u <= t + 1 && len(aw) == seq * HEADS_N * seq
+                    invariant u >= 0 && u <= t + 1 && aw.len() == seq * HEADS_N * seq
                 {
                     let e = layers.strict_exp_f32(aw[aw_base + u] - mx)
                     aw[aw_base + u] = e
@@ -869,7 +869,7 @@ impl MiniSeqModel {
                 let inv = if sum_e > 0.0f32 { 1.0f32 / sum_e } else { 0.0f32 }
                 u = 0
                 while u <= t
-                    invariant u >= 0 && u <= t + 1 && len(aw) == seq * HEADS_N * seq && len(a_out) == seq * MODEL_D
+                    invariant u >= 0 && u <= t + 1 && aw.len() == seq * HEADS_N * seq && a_out.len() == seq * MODEL_D
                 {
                     let p = aw[aw_base + u] * inv
                     aw[aw_base + u] = p
@@ -881,7 +881,7 @@ impl MiniSeqModel {
             mini_matvec(self.mat_w, WO_OFF, a_out, t16, tmp16, 0, MODEL_D, MODEL_D)
             var d = 0
             while d < MODEL_D
-                invariant d >= 0 && d <= MODEL_D && len(x_mid) == seq * MODEL_D
+                invariant d >= 0 && d <= MODEL_D && x_mid.len() == seq * MODEL_D
             {
                 x_mid[t16 + d] = x_in[t16 + d] + tmp16[d]
                 d += 1
@@ -891,7 +891,7 @@ impl MiniSeqModel {
             mini_matvec(self.mat_w, W1_OFF, xn2, t16, h_pre, t32, MLP_N, MODEL_D)
             var m = 0
             while m < MLP_N
-                invariant m >= 0 && m <= MLP_N && len(h_act) == seq * MLP_N
+                invariant m >= 0 && m <= MLP_N && h_act.len() == seq * MLP_N
             {
                 let v = h_pre[t32 + m]
                 h_act[t32 + m] = if self.use_speedrun { layers.relu_sq(v) } else { mini_gelu(v) }
@@ -900,7 +900,7 @@ impl MiniSeqModel {
             mini_matvec(self.mat_w, W2_OFF, h_act, t32, tmp16, 0, MODEL_D, MLP_N)
             d = 0
             while d < MODEL_D
-                invariant d >= 0 && d <= MODEL_D && len(x_out) == seq * MODEL_D
+                invariant d >= 0 && d <= MODEL_D && x_out.len() == seq * MODEL_D
             {
                 x_out[t16 + d] = x_mid[t16 + d] + tmp16[d]
                 d += 1
@@ -910,7 +910,7 @@ impl MiniSeqModel {
             var mx_l Float32 = -1e30f32
             var v_i = 0
             while v_i < VOCAB_N
-                invariant v_i >= 0 && v_i <= VOCAB_N && len(tmp_p) == VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && tmp_p.len() == VOCAB_N
             {
                 let lv = if self.use_speedrun {
                     layers.softcap(raw_log[tv + v_i], 30.0f32)
@@ -924,7 +924,7 @@ impl MiniSeqModel {
             var sum_l Float32 = 0.0f32
             v_i = 0
             while v_i < VOCAB_N
-                invariant v_i >= 0 && v_i <= VOCAB_N && len(probs) == seq * VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && probs.len() == seq * VOCAB_N
             {
                 let e = layers.strict_exp_f32(tmp_p[v_i] - mx_l)
                 probs[tv + v_i] = e
@@ -934,7 +934,7 @@ impl MiniSeqModel {
             let inv_l = if sum_l > 0.0f32 { 1.0f32 / sum_l } else { 0.0f32 }
             v_i = 0
             while v_i < VOCAB_N
-                invariant v_i >= 0 && v_i <= VOCAB_N && len(probs) == seq * VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && probs.len() == seq * VOCAB_N
             {
                 probs[tv + v_i] = probs[tv + v_i] * inv_l
                 v_i += 1
@@ -967,13 +967,13 @@ impl MiniSeqModel {
         t = seq - 1
         while t >= 0
             invariant t >= -1 && t < seq
-            invariant len(d_k_use) == seq * MODEL_D && len(d_v) == seq * MODEL_D
-            invariant len(d_x_mid) == seq * MODEL_D && len(d_x_in) == seq * MODEL_D
-            invariant len(d_xn2) == MODEL_D && len(d_h_act) == MLP_N && len(d_h_pre) == MLP_N
-            invariant len(d_a_out) == MODEL_D && len(d_q_use) == MODEL_D && len(d_xn1) == MODEL_D
-            invariant len(d_q_rot) == MODEL_D && len(d_q_pre) == MODEL_D
-            invariant len(d_log) == VOCAB_N && len(d_aw) == seq && len(tmp16) == MODEL_D
-            invariant len(self.mat_g) == MAT_TOTAL && len(self.vec_g) == VEC_TOTAL
+            invariant d_k_use.len() == seq * MODEL_D && d_v.len() == seq * MODEL_D
+            invariant d_x_mid.len() == seq * MODEL_D && d_x_in.len() == seq * MODEL_D
+            invariant d_xn2.len() == MODEL_D && d_h_act.len() == MLP_N && d_h_pre.len() == MLP_N
+            invariant d_a_out.len() == MODEL_D && d_q_use.len() == MODEL_D && d_xn1.len() == MODEL_D
+            invariant d_q_rot.len() == MODEL_D && d_q_pre.len() == MODEL_D
+            invariant d_log.len() == VOCAB_N && d_aw.len() == seq && tmp16.len() == MODEL_D
+            invariant self.mat_g.len() == MAT_TOTAL && self.vec_g.len() == VEC_TOTAL
         {
             let t16 = t * MODEL_D
             let t32 = t * MLP_N
@@ -981,7 +981,7 @@ impl MiniSeqModel {
             let tgt = if toks[t + 1] >= 0 && toks[t + 1] < VOCAB_N { toks[t + 1] } else { 0 }
             var v_i = 0
             while v_i < VOCAB_N
-                invariant v_i >= 0 && v_i <= VOCAB_N && len(d_log) == VOCAB_N
+                invariant v_i >= 0 && v_i <= VOCAB_N && d_log.len() == VOCAB_N
             {
                 let g_sm = (probs[tv + v_i] - (if v_i == tgt { 1.0f32 } else { 0.0f32 })) * inv_seq
                 d_log[v_i] = if self.use_speedrun {
@@ -996,7 +996,7 @@ impl MiniSeqModel {
             // Residual through MLP: x_out = x_mid + W2 @ h_act
             var d = 0
             while d < MODEL_D
-                invariant d >= 0 && d <= MODEL_D && len(d_x_mid) == seq * MODEL_D
+                invariant d >= 0 && d <= MODEL_D && d_x_mid.len() == seq * MODEL_D
             {
                 d_x_mid[t16 + d] = d_x_mid[t16 + d] + tmp16[d]
                 d += 1
@@ -1005,7 +1005,7 @@ impl MiniSeqModel {
             mini_matvec_bwd(self.mat_w, self.mat_g, W2_OFF, h_act, t32, tmp16, 0, d_h_act, 0, MODEL_D, MLP_N)
             var m = 0
             while m < MLP_N
-                invariant m >= 0 && m <= MLP_N && len(d_h_pre) == MLP_N
+                invariant m >= 0 && m <= MLP_N && d_h_pre.len() == MLP_N
             {
                 d_h_pre[m] = if self.use_speedrun {
                     layers.relu_sq_grad(h_pre[t32 + m], d_h_act[m])
@@ -1021,7 +1021,7 @@ impl MiniSeqModel {
             // Residual through Attention: x_mid = x_in + Wo @ a_out
             d = 0
             while d < MODEL_D
-                invariant d >= 0 && d <= MODEL_D && len(d_x_in) == seq * MODEL_D
+                invariant d >= 0 && d <= MODEL_D && d_x_in.len() == seq * MODEL_D
             {
                 d_x_in[t16 + d] = d_x_in[t16 + d] + d_x_mid[t16 + d]
                 d += 1
@@ -1031,16 +1031,16 @@ impl MiniSeqModel {
             layers.fill_zero_f32(d_q_use)
             var h = 0
             while h < HEADS_N
-                invariant h >= 0 && h <= HEADS_N && t >= 0 && t < seq && len(d_aw) == seq
-                invariant len(d_q_use) == MODEL_D && len(d_k_use) == seq * MODEL_D && len(d_v) == seq * MODEL_D
+                invariant h >= 0 && h <= HEADS_N && t >= 0 && t < seq && d_aw.len() == seq
+                invariant d_q_use.len() == MODEL_D && d_k_use.len() == seq * MODEL_D && d_v.len() == seq * MODEL_D
             {
                 let aw_base = (t * HEADS_N + h) * seq
                 let hs = h * HDIM_N
                 var dot_p Float32 = 0.0f32
                 var u = 0
                 while u <= t
-                    invariant u >= 0 && u <= t + 1 && t >= 0 && t < seq && len(d_aw) == seq && len(d_v) == seq * MODEL_D
-                    invariant len(d_q_use) == MODEL_D && len(d_k_use) == seq * MODEL_D
+                    invariant u >= 0 && u <= t + 1 && t >= 0 && t < seq && d_aw.len() == seq && d_v.len() == seq * MODEL_D
+                    invariant d_q_use.len() == MODEL_D && d_k_use.len() == seq * MODEL_D
                 {
                     let p = aw[aw_base + u]
                     let v_off = u * MODEL_D + hs
@@ -1052,9 +1052,9 @@ impl MiniSeqModel {
                 }
                 u = 0
                 while u <= t
-                    invariant u >= 0 && u <= t + 1 && t >= 0 && t < seq && len(d_q_use) == MODEL_D
-                    && len(d_k_use) == seq * MODEL_D
-                    invariant len(d_aw) == seq && len(d_v) == seq * MODEL_D
+                    invariant u >= 0 && u <= t + 1 && t >= 0 && t < seq && d_q_use.len() == MODEL_D
+                    && d_k_use.len() == seq * MODEL_D
+                    invariant d_aw.len() == seq && d_v.len() == seq * MODEL_D
                 {
                     let ds = aw[aw_base + u] * (d_aw[u] - dot_p) * attn_scale
                     let k_off = u * MODEL_D + hs
@@ -1068,7 +1068,7 @@ impl MiniSeqModel {
             layers.fill_zero_f32(d_q_rot)
             var h2 = 0
             while h2 < HEADS_N
-                invariant h2 >= 0 && h2 <= HEADS_N && len(d_q_rot) == MODEL_D
+                invariant h2 >= 0 && h2 <= HEADS_N && d_q_rot.len() == MODEL_D
             {
                 self.qkn.backward_head(
                     q_rot,
@@ -1085,7 +1085,7 @@ impl MiniSeqModel {
             if !self.use_speedrun {
                 var c = 0
                 while c < MODEL_D
-                    invariant c >= 0 && c <= MODEL_D && len(d_q_pre) == MODEL_D
+                    invariant c >= 0 && c <= MODEL_D && d_q_pre.len() == MODEL_D
                 {
                     d_q_pre[c] = d_q_use[c]
                     c += 1
@@ -1100,16 +1100,16 @@ impl MiniSeqModel {
         t = 0
         while t < seq
             invariant t >= 0 && t <= seq
-            invariant len(d_k_rot) == MODEL_D && len(d_k_pre) == MODEL_D && len(d_xn1) == MODEL_D
-            invariant len(d_x_in) == seq * MODEL_D
-            invariant len(self.mat_g) == MAT_TOTAL && len(self.vec_g) == VEC_TOTAL
+            invariant d_k_rot.len() == MODEL_D && d_k_pre.len() == MODEL_D && d_xn1.len() == MODEL_D
+            invariant d_x_in.len() == seq * MODEL_D
+            invariant self.mat_g.len() == MAT_TOTAL && self.vec_g.len() == VEC_TOTAL
         {
             let t16 = t * MODEL_D
             layers.fill_zero_f32(d_xn1)
             layers.fill_zero_f32(d_k_rot)
             var h2 = 0
             while h2 < HEADS_N
-                invariant h2 >= 0 && h2 <= HEADS_N && len(d_k_rot) == MODEL_D
+                invariant h2 >= 0 && h2 <= HEADS_N && d_k_rot.len() == MODEL_D
             {
                 self.qkn.backward_head(
                     k_rot,
@@ -1126,7 +1126,7 @@ impl MiniSeqModel {
             if !self.use_speedrun {
                 var c = 0
                 while c < MODEL_D
-                    invariant c >= 0 && c <= MODEL_D && len(d_k_pre) == MODEL_D
+                    invariant c >= 0 && c <= MODEL_D && d_k_pre.len() == MODEL_D
                 {
                     d_k_pre[c] = d_k_use[t16 + c]
                     c += 1
@@ -1141,7 +1141,7 @@ impl MiniSeqModel {
             let wpe_off = 128 + t16
             var d = 0
             while d < MODEL_D
-                invariant d >= 0 && d <= MODEL_D && len(self.vec_g) == VEC_TOTAL
+                invariant d >= 0 && d <= MODEL_D && self.vec_g.len() == VEC_TOTAL
             {
                 self.vec_g[tok16 + d] = self.vec_g[tok16 + d] + d_x_in[t16 + d]
                 if !self.use_speedrun {
@@ -1224,8 +1224,8 @@ fn test_muon_speedrun_vs_adamw_convergence() {
         let prog = (step.as(Float)) / (total_steps.as(Float))
         let cos_s = (0.1 + 0.9 * 0.5 * (1.0 + fft.cos_f64(math.PI * prog))).as!(Float32)
         let seq = seqs[step % 4]
-        assert len(seq) == SEQ_N
-        if len(seq) == SEQ_N {
+        assert seq.len() == SEQ_N
+        if seq.len() == SEQ_N {
             let bl = match base.train_step(seq, cos_s) {
                 Ok(l) => l
                 Err(_) => {
@@ -1277,7 +1277,7 @@ fn test_dosa_live_speedup_t512() {
     var v = layers.zeros_f32(total)
     var i = 0
     while i < total
-        invariant i >= 0 && i <= total && len(q) == total && len(k) == total && len(v) == total
+        invariant i >= 0 && i <= total && q.len() == total && k.len() == total && v.len() == total
     {
         q[i] = rng.gauss(0.5f32)
         k[i] = rng.gauss(0.5f32)
@@ -1287,12 +1287,12 @@ fn test_dosa_live_speedup_t512() {
     // Realistic attention-sink (block 0) + semantic anchor (block 3) KV cache structure
     var t = 0
     while t < seq_len
-        invariant t >= 0 && t <= seq_len && len(q) == total && len(k) == total
+        invariant t >= 0 && t <= seq_len && q.len() == total && k.len() == total
     {
         let b = t / block_size
         var h = 0
         while h < n_heads
-            invariant h >= 0 && h <= n_heads && len(q) == total && len(k) == total
+            invariant h >= 0 && h <= n_heads && q.len() == total && k.len() == total
         {
             let off = (t * n_heads + h) * head_dim
             q[off] = q[off] + 2.2f32

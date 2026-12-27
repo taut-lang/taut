@@ -31,7 +31,7 @@ pure fn json_hex_nibble(v Int) Text {
 }
 
 pure fn json_write_escaped(b builder.TextBuilder, s Text) {
-    let n = len(s)
+    let n = s.len()
     var run_start = 0
     var i = 0
     while i >= 0 && i < n
@@ -120,7 +120,7 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
         }
         JArr(items) => {
             b.push_byte(91)
-            let ni = len(items)
+            let ni = items.len()
             var i = 0
             while i < ni
                 invariant 0 <= i && i <= ni
@@ -135,7 +135,7 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
         }
         JObj(entries) => {
             b.push_byte(123)
-            let n = len(entries)
+            let n = entries.len()
             var i = 0
             while i < n
                 invariant 0 <= i && i <= n
@@ -156,9 +156,9 @@ pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
 
 /// Escapes a raw string for JSON string content (without surrounding quotes).
 pub pure fn escape_string(s Text) Text
-    ensures len(s) != 0 || len(result) == 0
+    ensures s.len() != 0 || result.len() == 0
 {
-    if len(s) == 0 {
+    if s.len() == 0 {
         return s
     }
     var b = builder.TextBuilder.new()

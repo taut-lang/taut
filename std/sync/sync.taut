@@ -265,7 +265,7 @@ pub record SelectReady[T] {
 /// Rotates probe start index across ticks so no channel starves under load.
 pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option[SelectReady[T]]
     ensures match result {
-    Some(r) => r.index >= 0 && r.index < len(chans)
+    Some(r) => r.index >= 0 && r.index < chans.len()
     None => true
 }
 {
@@ -334,14 +334,14 @@ pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option
 /// Blocks until any channel in `chans` delivers an item.
 pub fn select_recv_any[T](chans List[Channel[T]]) Option[SelectReady[T]]
     ensures match result {
-    Some(r) => r.index >= 0 && r.index < len(chans)
+    Some(r) => r.index >= 0 && r.index < chans.len()
     None => true
 }
 {
     match select_recv_any_timeout(chans, -1) {
         Some(r) => {
             let idx Int = r.index
-            if idx >= 0 && idx < len(chans) {
+            if idx >= 0 && idx < chans.len() {
                 Some(SelectReady { index = idx, value = r.value })
             } else {
                 None
@@ -384,7 +384,7 @@ impl[T] ChannelStream[T] {
 /// Drains up to `limit` items from a `ChannelStream[T]` inside an `async` context.
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
 pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) List[T]
-    ensures limit > 0 || len(result) == 0
+    ensures limit > 0 || result.len() == 0
 {
     var out List[T] = []
     if limit <= 0 {
@@ -392,7 +392,7 @@ pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) L
     }
     var i = 0
     while i < limit
-        invariant 0 <= i && i <= limit && len(out) == i && len(out) <= limit && limit > 0
+        invariant 0 <= i && i <= limit && out.len() == i && out.len() <= limit && limit > 0
     {
         match stream.next_async().await {
             Some(v) => {
@@ -416,13 +416,13 @@ pub record TaskScope {
 
 impl TaskScope {
     pub fn new() TaskScope
-        ensures len(result.handles) == 0
+        ensures result.handles.len() == 0
     {
         TaskScope { handles = [], cancelled = atomic_new(0) }
     }
 
     pub fn spawn(inout self, f fn() Int)
-        ensures len(self.handles) == old(len(self.handles)) + 1
+        ensures self.handles.len() == old(self.handles.len()) + 1
     {
         let h = ThreadHandle.from(thread_spawn(f))
         self.handles.push(h)
@@ -443,13 +443,13 @@ impl TaskScope {
     }
 
     pub fn join_all(inout self) List[Int]
-        ensures len(self.handles) == 0
+        ensures self.handles.len() == 0
     {
         var results List[Int] = []
         var i = 0
         let n = len(self.handles)
         while i < n
-            invariant 0 <= i && i <= n && len(results) == i && len(self.handles) == n
+            invariant 0 <= i && i <= n && results.len() == i && self.handles.len() == n
         {
             let rv = thread_join(self.handles[i].raw())
             results = push(results, rv)
@@ -460,7 +460,7 @@ impl TaskScope {
     }
 
     pub fn cancel_and_join(inout self) List[Int]
-        ensures len(self.handles) == 0
+        ensures self.handles.len() == 0
     {
         self.cancel()
         self.join_all()
@@ -525,32 +525,32 @@ pub record LinearTaskScope {
 
 impl LinearTaskScope {
     pub fn new() LinearTaskScope
-        ensures len(result.handles) == 0
+        ensures result.handles.len() == 0
     {
         LinearTaskScope { handles = [], cancelled = atomic_new(0) }
     }
 
     pub fn spawn(inout self, f fn() Int)
-        ensures len(self.handles) == old(len(self.handles)) + 1
+        ensures self.handles.len() == old(self.handles.len()) + 1
     {
         let h = ThreadHandle.from(thread_spawn(f))
         self.handles.push(h)
     }
 
     pub fn cancel(inout self)
-        ensures len(self.handles) == old(len(self.handles))
+        ensures self.handles.len() == old(self.handles.len())
     {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
     }
 
     pub fn join_all(self) List[Int]
-        ensures len(result) == len(self.handles)
+        ensures result.len() == self.handles.len()
     {
         var results List[Int] = []
         var i = 0
         let n = len(self.handles)
         while i < n
-            invariant 0 <= i && i <= n && n == len(self.handles) && len(results) == i
+            invariant 0 <= i && i <= n && n == self.handles.len() && results.len() == i
         {
             let rv = thread_join(self.handles[i].raw())
             results.push(rv)
@@ -560,14 +560,14 @@ impl LinearTaskScope {
     }
 
     pub fn cancel_and_join(self) List[Int]
-        ensures len(result) == len(self.handles)
+        ensures result.len() == self.handles.len()
     {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
         var results List[Int] = []
         var i = 0
-        let n = len(self.handles)
+        let n = self.handles.len()
         while i < n
-            invariant 0 <= i && i <= n && n == len(self.handles) && len(results) == i
+            invariant 0 <= i && i <= n && n == self.handles.len() && results.len() == i
         {
             let rv = thread_join(self.handles[i].raw())
             results.push(rv)

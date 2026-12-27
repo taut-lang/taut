@@ -70,9 +70,9 @@ impl[T] Store[T] {
 
     @mem.no_cow
     pub pure fn is_valid(self, h Handle) Bool
-        ensures !result || (h.index >= 0 && h.index < len(self.sparse) && h.index < len(self.gens))
+        ensures !result || (h.index >= 0 && h.index < self.sparse.len() && h.index < self.gens.len())
     {
-        if h.index < 0 || h.index >= len(self.sparse) || h.index >= len(self.gens) {
+        if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return false
         }
         (self.sparse[h.index].as(Int)) >= 0 && self.gens[h.index] == h.gen
@@ -92,11 +92,11 @@ impl[T] Store[T] {
         if fl_len > 0 {
             let slot = self.free_list[fl_len - 1].as(Int)
             discard self.free_list.pop()
-            if slot >= 0 && slot < len(self.sparse) && slot < len(self.gens) {
+            if slot >= 0 && slot < self.sparse.len() && slot < self.gens.len() {
                 self.items.push(val)
                 self.dense_to_slot.push(slot.as!(Int32))
                 self.sparse[slot] = d.as!(Int32)
-                self.count = len(self.items)
+                self.count = self.items.len()
                 return Handle { index = slot, gen = self.gens[slot] }
             }
         }
@@ -112,18 +112,18 @@ impl[T] Store[T] {
 
     pub pure fn get(self, h Handle) Option[T]
         ensures match result {
-        Some(_) => h.index >= 0 && h.index < len(self.sparse) && len(self.items) > 0
+        Some(_) => h.index >= 0 && h.index < self.sparse.len() && self.items.len() > 0
         None => true
     }
     {
-        if h.index < 0 || h.index >= len(self.sparse) || h.index >= len(self.gens) {
+        if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return None
         }
         if self.gens[h.index] != h.gen {
             return None
         }
         let d = self.sparse[h.index].as(Int)
-        if d < 0 || d >= len(self.items) {
+        if d < 0 || d >= self.items.len() {
             return None
         }
         Some(self.items[d])
@@ -133,14 +133,14 @@ impl[T] Store[T] {
     @inline
     @mem.no_cow
     pub pure fn get_or(self, h Handle, fallback T) T {
-        if h.index < 0 || h.index >= len(self.sparse) || h.index >= len(self.gens) {
+        if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return fallback
         }
         if self.gens[h.index] != h.gen {
             return fallback
         }
         let d = self.sparse[h.index].as(Int)
-        if d < 0 || d >= len(self.items) {
+        if d < 0 || d >= self.items.len() {
             return fallback
         }
         self.items[d]
@@ -152,7 +152,7 @@ impl[T] Store[T] {
     pub pure fn resolve_dense(self, h Handle) Int
         ensures result >= -1
     {
-        if h.index < 0 || h.index >= len(self.sparse) || h.index >= len(self.gens) {
+        if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return -1
         }
         let d = self.sparse[h.index].as(Int)
@@ -176,24 +176,24 @@ impl[T] Store[T] {
 
     @inline
     pub fn set_dense(inout self, dense_idx Int, val T)
-        ensures len(self.items) == old(len(self.items)) && self.count == old(self.count)
+        ensures self.items.len() == old(self.items.len()) && self.count == old(self.count)
     {
-        if dense_idx >= 0 && dense_idx < len(self.items) {
+        if dense_idx >= 0 && dense_idx < self.items.len() {
             self.items[dense_idx] = val
         }
     }
 
     pub fn set(inout self, h Handle, val T) Bool
-        ensures len(self.items) == old(len(self.items)) && self.count == old(self.count)
+        ensures self.items.len() == old(self.items.len()) && self.count == old(self.count)
     {
-        if h.index < 0 || h.index >= len(self.sparse) || h.index >= len(self.gens) {
+        if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return false
         }
         if self.gens[h.index] != h.gen {
             return false
         }
         let d = self.sparse[h.index].as(Int)
-        if d < 0 || d >= len(self.items) {
+        if d < 0 || d >= self.items.len() {
             return false
         }
         self.items[d] = val
@@ -202,17 +202,17 @@ impl[T] Store[T] {
 
     /// O(1) swap-remove: immediately drops the removed element's RC reference and bumps generation.
     pub fn remove(inout self, h Handle) Bool
-        ensures !result || self.count == len(self.items)
+        ensures !result || self.count == self.items.len()
     {
-        if h.index < 0 || h.index >= len(self.sparse) || h.index >= len(self.gens) {
+        if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return false
         }
         if self.gens[h.index] != h.gen {
             return false
         }
         let d = self.sparse[h.index].as(Int)
-        let n = len(self.items)
-        if d < 0 || d >= n || n != len(self.dense_to_slot) {
+        let n = self.items.len()
+        if d < 0 || d >= n || n != self.dense_to_slot.len() {
             return false
         }
         let last = n - 1
@@ -220,7 +220,7 @@ impl[T] Store[T] {
             let moved_slot = self.dense_to_slot[last].as(Int)
             self.items[d] = self.items[last]
             self.dense_to_slot[d] = moved_slot.as!(Int32)
-            if moved_slot >= 0 && moved_slot < len(self.sparse) {
+            if moved_slot >= 0 && moved_slot < self.sparse.len() {
                 self.sparse[moved_slot] = d.as!(Int32)
             }
         }

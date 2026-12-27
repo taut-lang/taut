@@ -83,7 +83,7 @@ pure fn sse_encode_hex_len(n Int) Bytes
         rev = bytes_push(rev, sse_hex_digit(rem & 15))
         rem = rem >> 4
     }
-    let rn = len(rev)
+    let rn = rev.len()
     var out = bytes_new(rn)
     var i = rn - 1
     while i >= 0
@@ -228,7 +228,7 @@ pure fn sse_response_preamble(extra_headers List[HttpHeader]) Bytes {
         out,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n"
     )
-    let nh = len(extra_headers)
+    let nh = extra_headers.len()
     var i = 0
     while i < nh
         invariant 0 <= i && i <= nh
@@ -250,7 +250,7 @@ pure fn sse_response_preamble(extra_headers List[HttpHeader]) Bytes {
 fn sse_write_all_fd(fd Int, data Bytes) Result[Int, Text]
     ensures match result { Ok(n) => n >= 0, Err(_) => true }
 {
-    let total Int = len(data)
+    let total Int = data.len()
     if total <= 0 {
         return Ok(0)
     }
@@ -357,7 +357,7 @@ impl SseStreamWriter {
         while true
             invariant raw_fd >= 0
         {
-            if len(rbuf) > 0 {
+            if rbuf.len() > 0 {
                 match parse_http_request_bytes_strict(rbuf) {
                     Complete(req, _) => {
                         let hdr = sse_response_preamble(extra_headers)
@@ -388,7 +388,7 @@ impl SseStreamWriter {
                 }
             }
             let chunk = net_read(raw_fd, 8192)
-            if len(chunk) == 0 {
+            if chunk.len() == 0 {
                 net_close(raw_fd)
                 return Err("peer closed connection before SSE request completed")
             }
@@ -446,7 +446,7 @@ impl SseStreamWriter {
                 }
             }
         } else {
-            let clen Int = len(chunk)
+            let clen Int = chunk.len()
             self.buf = bytes_append(self.buf, chunk)
             self.bytes_sent = wrapping_add(self.bytes_sent, clen)
             Ok(clen)

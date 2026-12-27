@@ -27,7 +27,7 @@ pure fn algo_max_depth(n Int) Int
 }
 
 pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
     if lo < 0 || hi >= n || hi <= lo {
@@ -456,14 +456,14 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
     xs[lo + 7] = x7
     var i = lo + 8
     while i <= hi
-        invariant 0 <= lo && lo + 8 <= i && i <= hi + 1 && hi < len(xs) && len(xs) == n
+        invariant 0 <= lo && lo + 8 <= i && i <= hi + 1 && hi < xs.len() && xs.len() == n
     {
         let key = xs[i]
         var j = i - 1
         while j >= lo
-            invariant 0 <= lo && lo - 1 <= j && j < i && i <= hi && hi < len(xs) && len(xs) == n
+            invariant 0 <= lo && lo - 1 <= j && j < i && i <= hi && hi < xs.len() && xs.len() == n
         {
-            if j < 0 || j + 1 >= len(xs) {
+            if j < 0 || j + 1 >= xs.len() {
                 break
             }
             let cur = xs[j]
@@ -473,7 +473,7 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
             xs[j + 1] = cur
             j -= 1
         }
-        if j + 1 >= 0 && j + 1 < len(xs) {
+        if j + 1 >= 0 && j + 1 < xs.len() {
             xs[j + 1] = key
         }
         i += 1
@@ -482,7 +482,7 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
 
 /// Attempts insertion sort with a strict budget of 8 element shifts; returns `true` iff sorted.
 pure fn partial_insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) Bool
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
     if lo < 0 || hi >= n || hi <= lo {
@@ -491,15 +491,15 @@ pure fn partial_insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int
     var limit = 0
     var i = lo + 1
     while i >= lo + 1 && i <= hi
-        invariant 0 <= lo && lo + 1 <= i && i <= hi + 1 && hi < len(xs) && len(xs) == n
+        invariant 0 <= lo && lo + 1 <= i && i <= hi + 1 && hi < xs.len() && xs.len() == n
     {
         let key = xs[i]
         if xs[i - 1].cmp(key) > 0 {
             var j = i - 1
             while j >= lo && j < i
-                invariant 0 <= lo && lo - 1 <= j && j < i && i <= hi && hi < len(xs) && len(xs) == n
+                invariant 0 <= lo && lo - 1 <= j && j < i && i <= hi && hi < xs.len() && xs.len() == n
             {
-                if j < 0 || j + 1 >= len(xs) {
+                if j < 0 || j + 1 >= xs.len() {
                     break
                 }
                 if xs[j].cmp(key) <= 0 {
@@ -508,14 +508,14 @@ pure fn partial_insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int
                 xs[j + 1] = xs[j]
                 j -= 1
                 if limit >= 8 {
-                    if j + 1 >= 0 && j + 1 < len(xs) {
+                    if j + 1 >= 0 && j + 1 < xs.len() {
                         xs[j + 1] = key
                     }
                     return false
                 }
                 limit += 1
             }
-            if j + 1 >= 0 && j + 1 < len(xs) {
+            if j + 1 >= 0 && j + 1 < xs.len() {
                 xs[j + 1] = key
             }
         }
@@ -525,27 +525,27 @@ pure fn partial_insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int
 }
 
 pure fn heapsort_sift_down[T ops.Ord](inout xs List[T], base Int, start Int, count Int)
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
     if base < 0 || count <= 0 || start < 0 || start >= count || base > n || n - base < count {
         return
     }
     let b0 = base + start
-    if b0 < 0 || b0 >= len(xs) {
+    if b0 < 0 || b0 >= xs.len() {
         return
     }
     var root = start
     let val = xs[b0]
     let half = count / 2
     while root >= 0 && root < half
-        invariant 0 <= root && root < count && base >= 0 && base + count <= len(xs) && len(xs) == n
+        invariant 0 <= root && root < count && base >= 0 && base + count <= xs.len() && xs.len() == n
     {
         let left = root * 2 + 1
         let right = left + 1
         let bl = base + left
         let bri = base + right
-        let child = if right < count && left < count && bri >= 0 && bri < len(xs) && bl >= 0 && bl < len(xs)
+        let child = if right < count && left < count && bri >= 0 && bri < xs.len() && bl >= 0 && bl < xs.len()
             && xs[bri].cmp(xs[bl]) > 0 {
             right
         } else {
@@ -553,7 +553,7 @@ pure fn heapsort_sift_down[T ops.Ord](inout xs List[T], base Int, start Int, cou
         }
         let bc = base + child
         let br = base + root
-        if child < 0 || child >= count || bc < 0 || bc >= len(xs) || br < 0 || br >= len(xs) {
+        if child < 0 || child >= count || bc < 0 || bc >= xs.len() || br < 0 || br >= xs.len() {
             break
         }
         if val.cmp(xs[bc]) >= 0 {
@@ -563,13 +563,13 @@ pure fn heapsort_sift_down[T ops.Ord](inout xs List[T], base Int, start Int, cou
         root = child
     }
     let bend = base + root
-    if root >= 0 && root < count && bend >= 0 && bend < len(xs) {
+    if root >= 0 && root < count && bend >= 0 && bend < xs.len() {
         xs[bend] = val
     }
 }
 
 pure fn heapsort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
     if lo < 0 || hi >= n || hi <= lo {
@@ -581,17 +581,17 @@ pure fn heapsort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
     }
     var start = (count - 2) / 2
     while start >= 0
-        invariant start >= -1 && len(xs) == n
+        invariant start >= -1 && xs.len() == n
     {
         heapsort_sift_down(xs, lo, start, count)
         start -= 1
     }
     var end = count - 1
     while end > 0 && end < count
-        invariant 0 <= end && end < count && lo >= 0 && hi < len(xs) && len(xs) == n
+        invariant 0 <= end && end < count && lo >= 0 && hi < xs.len() && xs.len() == n
     {
         let le = lo + end
-        if lo >= 0 && lo < len(xs) && le >= 0 && le < len(xs) {
+        if lo >= 0 && lo < xs.len() && le >= 0 && le < xs.len() {
             let tmp = xs[lo]
             xs[lo] = xs[le]
             xs[le] = tmp
@@ -603,7 +603,7 @@ pure fn heapsort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
 
 /// Partition putting all elements `<= pivot` (`xs[lo]`) on the left (used when many duplicates exist).
 pure fn pdq_partition_left[T ops.Ord](inout xs List[T], lo Int, hi Int) Int
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
     if lo < 0 || hi >= n || hi <= lo {
@@ -613,15 +613,15 @@ pure fn pdq_partition_left[T ops.Ord](inout xs List[T], lo Int, hi Int) Int
     var l = lo + 1
     var r = hi
     while l >= lo && r <= hi
-        invariant 0 <= lo && l >= lo && l <= hi + 1 && r >= lo - 1 && r <= hi && hi < len(xs) && len(xs) == n
+        invariant 0 <= lo && l >= lo && l <= hi + 1 && r >= lo - 1 && r <= hi && hi < xs.len() && xs.len() == n
     {
-        while l <= r && r >= lo && r <= hi && r < len(xs) && xs[r].cmp(pivot) > 0
-            invariant 0 <= lo && r >= lo - 1 && r <= hi && hi < len(xs) && len(xs) == n
+        while l <= r && r >= lo && r <= hi && r < xs.len() && xs[r].cmp(pivot) > 0
+            invariant 0 <= lo && r >= lo - 1 && r <= hi && hi < xs.len() && xs.len() == n
         {
             r -= 1
         }
-        while l <= r && l >= lo && l <= hi && l < len(xs) && xs[l].cmp(pivot) <= 0
-            invariant 0 <= lo && l >= lo && l <= hi + 1 && hi < len(xs) && len(xs) == n
+        while l <= r && l >= lo && l <= hi && l < xs.len() && xs[l].cmp(pivot) <= 0
+            invariant 0 <= lo && l >= lo && l <= hi + 1 && hi < xs.len() && xs.len() == n
         {
             l += 1
         }
@@ -652,7 +652,7 @@ pure fn pdq_partition_block[T ops.Ord](
     lo Int,
     hi Int
 ) Int
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n_xs = len(xs)
     if lo < 0 || hi >= n_xs || hi <= lo {
@@ -662,13 +662,13 @@ pure fn pdq_partition_block[T ops.Ord](
     var lt = lo
     var i = lo + 1
     while i <= hi
-        invariant 0 <= lo && lo <= lt && lt < i && i <= hi + 1 && hi < len(xs) && len(xs) == n_xs
+        invariant 0 <= lo && lo <= lt && lt < i && i <= hi + 1 && hi < xs.len() && xs.len() == n_xs
     {
         let v = xs[i]
         if v.cmp(pivot) >= 0 {
             break
         }
-        if lt >= 0 && lt < len(xs) {
+        if lt >= 0 && lt < xs.len() {
             xs[lt] = v
         }
         lt += 1
@@ -676,7 +676,7 @@ pure fn pdq_partition_block[T ops.Ord](
     }
     var j = i
     while j <= hi
-        invariant 0 <= lo && i <= j && j <= hi + 1 && hi < len(xs) && len(xs) == n_xs
+        invariant 0 <= lo && i <= j && j <= hi + 1 && hi < xs.len() && xs.len() == n_xs
     {
         if xs[j].cmp(pivot) < 0 {
             break
@@ -684,7 +684,7 @@ pure fn pdq_partition_block[T ops.Ord](
         j += 1
     }
     if j > hi {
-        if lt >= 0 && lt < len(xs) {
+        if lt >= 0 && lt < xs.len() {
             xs[lt] = pivot
         }
         return (lt << 1) | 1
@@ -696,9 +696,9 @@ pure fn pdq_partition_block[T ops.Ord](
     lt += 1
     i = j + 1
     while i <= hi
-        invariant 0 <= lo && lo <= lt && lt < i && i <= hi + 1 && hi < len(xs) && len(xs) == n_xs
+        invariant 0 <= lo && lo <= lt && lt < i && i <= hi + 1 && hi < xs.len() && xs.len() == n_xs
     {
-        if lt < 0 || lt + 1 >= len(xs) || i < 0 || i >= len(xs) {
+        if lt < 0 || lt + 1 >= xs.len() || i < 0 || i >= xs.len() {
             break
         }
         let v = xs[i]
@@ -713,7 +713,7 @@ pure fn pdq_partition_block[T ops.Ord](
         xs[i] = put_i
         i += 1
     }
-    if lt >= 0 && lt < len(xs) {
+    if lt >= 0 && lt < xs.len() {
         xs[lt] = pivot
     }
     lt << 1
@@ -721,7 +721,7 @@ pure fn pdq_partition_block[T ops.Ord](
 
 @inline
 pure fn algo_sort3[T ops.Ord](inout xs List[T], a Int, b Int, c Int)
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
     if a < 0 || b < 0 || c < 0 || a >= n || b >= n || c >= n {
@@ -752,7 +752,7 @@ pure fn algo_sort3[T ops.Ord](inout xs List[T], a Int, b Int, c Int)
 
 @inline
 pure fn algo_select_pivot[T ops.Ord](inout xs List[T], lo Int, hi Int)
-    ensures len(xs) == old(len(xs))
+    ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
     if lo < 0 || hi >= n || lo >= hi {
@@ -769,7 +769,7 @@ pure fn algo_select_pivot[T ops.Ord](inout xs List[T], lo Int, hi Int)
     } else {
         algo_sort3(xs, lo, mid, hi)
     }
-    if lo >= 0 && lo < len(xs) && mid >= 0 && mid < len(xs) {
+    if lo >= 0 && lo < xs.len() && mid >= 0 && mid < xs.len() {
         let tp = xs[lo]
         xs[lo] = xs[mid]
         xs[mid] = tp
@@ -796,13 +796,13 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
     while true
         invariant n > 1
     {
-        while lo >= 0 && hi >= lo && hi < len(xs) && hi - lo > 7
+        while lo >= 0 && hi >= lo && hi < xs.len() && hi - lo > 7
             invariant n > 1
         {
             let len_s = hi - lo + 1
             algo_select_pivot(xs, lo, hi)
 
-            if leftmost == 0 && lo > 0 && lo < len(xs) && xs[lo - 1].cmp(xs[lo]) == 0 {
+            if leftmost == 0 && lo > 0 && lo < xs.len() && xs[lo - 1].cmp(xs[lo]) == 0 {
                 // Pivot equals predecessor partition's pivot: group all equal elements left and skip them!
                 let p_eq = pdq_partition_left(xs, lo, hi)
                 if p_eq < lo || p_eq >= hi {
@@ -840,8 +840,8 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
                     let i1 = lo + q
                     let i2 = p - 1
                     let i3 = p - 1 - q
-                    if lo >= 0 && lo < len(xs) && i1 >= 0 && i1 < len(xs) && i2 >= 0 && i2 < len(xs) && i3 >= 0
-                        && i3 < len(xs) {
+                    if lo >= 0 && lo < xs.len() && i1 >= 0 && i1 < xs.len() && i2 >= 0 && i2 < xs.len() && i3 >= 0
+                        && i3 < xs.len() {
                         let t1 = xs[lo]
                         xs[lo] = xs[i1]
                         xs[i1] = t1
@@ -855,8 +855,8 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
                     let i1 = p + 1
                     let i2 = p + 1 + q
                     let i3 = hi - q
-                    if hi >= 0 && hi < len(xs) && i1 >= 0 && i1 < len(xs) && i2 >= 0 && i2 < len(xs) && i3 >= 0
-                        && i3 < len(xs) {
+                    if hi >= 0 && hi < xs.len() && i1 >= 0 && i1 < xs.len() && i2 >= 0 && i2 < xs.len() && i3 >= 0
+                        && i3 < xs.len() {
                         let t1 = xs[i1]
                         xs[i1] = xs[i2]
                         xs[i2] = t1
@@ -879,7 +879,7 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
             if l_size < r_size {
                 if p + 1 < hi && sp >= 0 && sp < 64 {
                     let base = sp << 2
-                    if base >= 0 && base + 3 < len(stk) {
+                    if base >= 0 && base + 3 < stk.len() {
                         stk[base] = p + 1
                         stk[base + 1] = hi
                         stk[base + 2] = bad_allowed
@@ -891,7 +891,7 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
             } else {
                 if lo < p - 1 && sp >= 0 && sp < 64 {
                     let base = sp << 2
-                    if base >= 0 && base + 3 < len(stk) {
+                    if base >= 0 && base + 3 < stk.len() {
                         stk[base] = lo
                         stk[base + 1] = p - 1
                         stk[base + 2] = bad_allowed
@@ -911,7 +911,7 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
         }
         sp -= 1
         let base = sp << 2
-        if base < 0 || base + 3 >= len(stk) {
+        if base < 0 || base + 3 >= stk.len() {
             break
         }
         lo = stk[base]

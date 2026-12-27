@@ -324,8 +324,8 @@ impl TcpStream {
     }
 
     pub fn read(self, max_bytes Int) Bytes
-        ensures self.fd >= 0 || len(result) == 0
-        ensures max_bytes > 0 || len(result) == 0
+        ensures self.fd >= 0 || result.len() == 0
+        ensures max_bytes > 0 || result.len() == 0
     {
         if self.fd < 0 || max_bytes <= 0 {
             let empty = Bytes.new(0)
@@ -474,8 +474,8 @@ impl TcpStream {
 
 impl ops.ByteReader for TcpStream {
     fn read_bytes(self, max_bytes Int) Bytes
-        ensures self.fd >= 0 || len(result) == 0
-        ensures max_bytes > 0 || len(result) == 0
+        ensures self.fd >= 0 || result.len() == 0
+        ensures max_bytes > 0 || result.len() == 0
     {
         if self.fd < 0 || max_bytes <= 0 {
             let empty = Bytes.new(0)
@@ -743,9 +743,9 @@ impl ops.Drop for UdpSocket {
 
 /// Resolves a hostname into unique IPv4/IPv6 address strings.
 pub fn dns_lookup(host Text) List[Text]
-    ensures len(host) > 0 || len(result) == 0
+    ensures host.len() > 0 || result.len() == 0
 {
-    if len(host) == 0 {
+    if host.len() == 0 {
         return []
     }
     net_dns_lookup(host)
@@ -858,8 +858,8 @@ impl UnixStream {
     }
 
     pub fn read(self, max_bytes Int) Bytes
-        ensures self.fd >= 0 || len(result) == 0
-        ensures max_bytes > 0 || len(result) == 0
+        ensures self.fd >= 0 || result.len() == 0
+        ensures max_bytes > 0 || result.len() == 0
     {
         if self.fd < 0 || max_bytes <= 0 {
             let empty = Bytes.new(0)
@@ -949,8 +949,8 @@ impl UnixStream {
 
 impl ops.ByteReader for UnixStream {
     fn read_bytes(self, max_bytes Int) Bytes
-        ensures self.fd >= 0 || len(result) == 0
-        ensures max_bytes > 0 || len(result) == 0
+        ensures self.fd >= 0 || result.len() == 0
+        ensures max_bytes > 0 || result.len() == 0
     {
         if self.fd < 0 || max_bytes <= 0 {
             let empty = Bytes.new(0)
@@ -1102,7 +1102,7 @@ pub fn has_reuseport_lb() Bool {
 pub fn raw_tcp_listen(addr Text) Int
     ensures result >= -1
 {
-    if len(addr) == 0 {
+    if addr.len() == 0 {
         return -1
     }
     let fd Int = net_tcp_listen(addr)
@@ -1132,7 +1132,7 @@ pub fn raw_tcp_accept(fd Int) Int
 pub fn raw_tcp_connect(addr Text) Int
     ensures result >= -1
 {
-    if len(addr) == 0 {
+    if addr.len() == 0 {
         return -1
     }
     let fd Int = net_tcp_connect(addr)
@@ -1156,8 +1156,8 @@ pub fn raw_set_reuseport(fd Int, on Bool) Bool {
 }
 
 pub fn raw_read(fd Int, max_bytes Int) Bytes
-    ensures fd >= 0 || len(result) == 0
-    ensures max_bytes > 0 || len(result) == 0
+    ensures fd >= 0 || result.len() == 0
+    ensures max_bytes > 0 || result.len() == 0
 {
     if fd < 0 || max_bytes <= 0 {
         let empty = Bytes.new(0)
@@ -1238,7 +1238,7 @@ pub fn raw_read_into_bytes(fd Int, inout dst Bytes, max_bytes Int) Int
         return 0
     }
     let cap = dst.len()
-    if len(dst) <= 0 {
+    if dst.len() <= 0 {
         return 0
     }
     let lim = if max_bytes < cap { max_bytes } else { cap }

@@ -72,7 +72,7 @@ pub record ListIter[T] {
 }
 
 pub pure fn list_iter[T](xs List[T]) ListIter[T]
-    ensures result.idx == 0 && len(result.data) == len(xs)
+    ensures result.idx == 0 && result.data.len() == xs.len()
 {
     ListIter { data = xs, idx = 0 }
 }
@@ -120,7 +120,7 @@ impl Iterator for BytesIter {
         None => true
     }
     {
-        if self.idx >= len(self.data) {
+        if self.idx >= self.data.len() {
             return None
         }
         let b = (bytes_get(self.data, self.idx).as(Int)) & 255

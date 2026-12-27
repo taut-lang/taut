@@ -69,7 +69,7 @@ pub record CancelToken {
 
 impl CancelToken {
     pub fn new() CancelToken
-        ensures len(result.parents) == 0
+        ensures result.parents.len() == 0
     {
         CancelToken { flag = atomic_new(0), parents = [] }
     }
@@ -77,7 +77,7 @@ impl CancelToken {
     /// Creates a linked child token: cancelling this token (or any ancestor)
     /// automatically cancels the child, while cancelling the child does not affect ancestors.
     pub fn child(self) CancelToken
-        ensures len(result.parents) == len(self.parents) + 1
+        ensures result.parents.len() == self.parents.len() + 1
     {
         let ps = push(self.parents, self.flag)
         CancelToken { flag = atomic_new(0), parents = ps }
@@ -211,8 +211,8 @@ pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int
 
 /// Pure Reactor-driven non-blocking TCP read (suspends on `wait_read(fd)` until bytes arrive or timeout).
 pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes
-    ensures fd >= 0 || len(result) == 0
-    ensures max_bytes > 0 || len(result) == 0
+    ensures fd >= 0 || result.len() == 0
+    ensures max_bytes > 0 || result.len() == 0
 {
     if fd < 0 || max_bytes <= 0 {
         let empty = Bytes.new(0)
@@ -255,14 +255,14 @@ pub async fn async_tcp_write(fd Int, data Bytes, timeout_ms Int) Int
 /// Non-blocking DNS lookup offloaded onto the bounded `AsyncBlockingPool` (ZERO worker block,
 /// full OS `/etc/hosts` + mDNS + NSS + IPv6 support via `libc` `getaddrinfo`).
 pub async fn async_dns_lookup(host Text) List[Text]
-    ensures len(host) > 0 || len(result) == 0
+    ensures host.len() > 0 || result.len() == 0
 {
-    if len(host) == 0 {
+    if host.len() == 0 {
         return []
     }
     let req = net_dns_async_start(host)
     while !blocking_is_done(req)
-        invariant len(host) > 0
+        invariant host.len() > 0
     {
         yield_val(wait_blocking(req)).await
     }
@@ -427,7 +427,7 @@ fn park_on_hints(reactor rct.Reactor, hints List[Int]) Int
         }
     }
 
-    let nrf = len(reg_fds)
+    let nrf = reg_fds.len()
     var j = 0
     while j < nrf
         invariant 0 <= j && j <= nrf && nh > 0 && hints.len() > 0
@@ -450,7 +450,7 @@ impl AsyncExecutor {
     /// O(1) persistent fd registration, rotating round-robin fairness cursor (preventing
     /// index-0 starvation), and non-spinning `WAIT_KIND_BLOCKING` wakeup checks.
     pub fn run_all(self, tasks List[Future[Int]]) List[Int]
-        ensures len(result) == len(tasks)
+        ensures result.len() == tasks.len()
     {
         let n = len(tasks)
         if n == 0 {
@@ -466,15 +466,15 @@ impl AsyncExecutor {
         var remaining = n
         var fair_cursor = 0
         while remaining > 0
-            invariant 0 <= remaining && remaining <= n && 0 <= fair_cursor && fair_cursor < n && len(done) == n
-            && len(results) == n && len(ready) == n && len(reg_fd) == n && len(reg_ev) == n && len(timer_dl) == n
-            && len(blk_req) == n && len(tasks) == n
+            invariant 0 <= remaining && remaining <= n && 0 <= fair_cursor && fair_cursor < n && done.len() == n
+            && results.len() == n && ready.len() == n && reg_fd.len() == n && reg_ev.len() == n && timer_dl.len() == n
+            && blk_req.len() == n && tasks.len() == n
         {
             var step = 0
             while step < n
                 invariant 0 <= step && step <= n && 0 <= remaining && remaining <= n && 0 <= fair_cursor && fair_cursor < n
-                && len(done) == n && len(results) == n && len(ready) == n && len(reg_fd) == n && len(reg_ev) == n
-                && len(timer_dl) == n && len(blk_req) == n && len(tasks) == n
+                && done.len() == n && results.len() == n && ready.len() == n && reg_fd.len() == n && reg_ev.len() == n
+                && timer_dl.len() == n && blk_req.len() == n && tasks.len() == n
             {
                 let s = fair_cursor + step
                 let i = if s >= n { s - n } else { s }
@@ -558,8 +558,8 @@ impl AsyncExecutor {
                 let now = time_now_ms()
                 var k = 0
                 while k < n
-                    invariant 0 <= k && k <= n && len(done) == n && len(ready) == n && len(reg_fd) == n
-                    && len(timer_dl) == n && len(blk_req) == n
+                    invariant 0 <= k && k <= n && done.len() == n && ready.len() == n && reg_fd.len() == n
+                    && timer_dl.len() == n && blk_req.len() == n
                 {
                     if done[k] == 0 {
                         if ready[k] != 0 {
@@ -596,11 +596,11 @@ impl AsyncExecutor {
                     let max_evs = if has_reg_fd { 64 } else { 1 }
                     let wait_ms = if has_reg_fd || has_timer || has_blk { min_wait } else { 1 }
                     let evs = self.reactor.wait(wait_ms, max_evs)
-                    let nev = len(evs)
+                    let nev = evs.len()
                     var woke = 0
                     var ei = 0
                     while ei < nev
-                        invariant 0 <= ei && ei <= nev && len(evs) == nev && len(done) == n && len(ready) == n
+                        invariant 0 <= ei && ei <= nev && evs.len() == nev && done.len() == n && ready.len() == n
                     {
                         let tid Int = rct.event_token(evs[ei])
                         if tid >= 0 && tid < n {
@@ -614,8 +614,8 @@ impl AsyncExecutor {
                     let now_after = time_now_ms()
                     var ti = 0
                     while ti < n
-                        invariant 0 <= ti && ti <= n && len(done) == n && len(ready) == n && len(timer_dl) == n
-                        && len(blk_req) == n
+                        invariant 0 <= ti && ti <= n && done.len() == n && ready.len() == n && timer_dl.len() == n
+                        && blk_req.len() == n
                     {
                         if done[ti] == 0 {
                             if timer_dl[ti] > 0 && timer_dl[ti] <= now_after {
@@ -632,7 +632,7 @@ impl AsyncExecutor {
                     if woke == 0 {
                         var fi = 0
                         while fi < n
-                            invariant 0 <= fi && fi <= n && len(done) == n && len(ready) == n && len(reg_fd) == n
+                            invariant 0 <= fi && fi <= n && done.len() == n && ready.len() == n && reg_fd.len() == n
                         {
                             if done[fi] == 0 && reg_fd[fi] >= 0 {
                                 ready[fi] = 1
@@ -645,7 +645,7 @@ impl AsyncExecutor {
         }
         var ci = 0
         while ci < n
-            invariant 0 <= ci && ci <= n && len(reg_fd) == n && len(results) == n
+            invariant 0 <= ci && ci <= n && reg_fd.len() == n && results.len() == n
         {
             if reg_fd[ci] >= 0 {
                 self.reactor.unregister(reg_fd[ci])
@@ -740,7 +740,7 @@ impl AsyncExecutor {
     /// or `tok` is cancelled. Completed tasks produce `Some(val)`; cancelled/unfinished tasks
     /// produce `None` with all registered fds cleanly unregistered (`live_objects == 0`).
     pub fn run_all_cancellable(self, tasks List[Future[Int]], tok CancelToken) List[Option[Int]]
-        ensures len(result) == len(tasks)
+        ensures result.len() == tasks.len()
     {
         let n = len(tasks)
         if n == 0 {
@@ -756,15 +756,15 @@ impl AsyncExecutor {
         var remaining = n
         var fair_cursor = 0
         while remaining > 0 && !tok.is_cancelled()
-            invariant 0 <= remaining && remaining <= n && 0 <= fair_cursor && fair_cursor < n && len(done) == n
-            && len(results) == n && len(ready) == n && len(reg_fd) == n && len(reg_ev) == n && len(timer_dl) == n
-            && len(blk_req) == n && len(tasks) == n
+            invariant 0 <= remaining && remaining <= n && 0 <= fair_cursor && fair_cursor < n && done.len() == n
+            && results.len() == n && ready.len() == n && reg_fd.len() == n && reg_ev.len() == n && timer_dl.len() == n
+            && blk_req.len() == n && tasks.len() == n
         {
             var step = 0
             while step < n && !tok.is_cancelled()
                 invariant 0 <= step && step <= n && 0 <= remaining && remaining <= n && 0 <= fair_cursor && fair_cursor < n
-                && len(done) == n && len(results) == n && len(ready) == n && len(reg_fd) == n && len(reg_ev) == n
-                && len(timer_dl) == n && len(blk_req) == n && len(tasks) == n
+                && done.len() == n && results.len() == n && ready.len() == n && reg_fd.len() == n && reg_ev.len() == n
+                && timer_dl.len() == n && blk_req.len() == n && tasks.len() == n
             {
                 let s = fair_cursor + step
                 let i = if s >= n { s - n } else { s }
@@ -848,8 +848,8 @@ impl AsyncExecutor {
                 let now = time_now_ms()
                 var k = 0
                 while k < n
-                    invariant 0 <= k && k <= n && len(done) == n && len(ready) == n && len(reg_fd) == n
-                    && len(timer_dl) == n && len(blk_req) == n
+                    invariant 0 <= k && k <= n && done.len() == n && ready.len() == n && reg_fd.len() == n
+                    && timer_dl.len() == n && blk_req.len() == n
                 {
                     if done[k] == 0 {
                         if ready[k] != 0 {
@@ -886,11 +886,11 @@ impl AsyncExecutor {
                     let max_evs = if has_reg_fd { 64 } else { 1 }
                     let wait_ms = if has_reg_fd || has_timer || has_blk { min_wait } else { 1 }
                     let evs = self.reactor.wait(wait_ms, max_evs)
-                    let nev = len(evs)
+                    let nev = evs.len()
                     var woke = 0
                     var ei = 0
                     while ei < nev
-                        invariant 0 <= ei && ei <= nev && len(evs) == nev && len(done) == n && len(ready) == n
+                        invariant 0 <= ei && ei <= nev && evs.len() == nev && done.len() == n && ready.len() == n
                     {
                         let tid Int = rct.event_token(evs[ei])
                         if tid >= 0 && tid < n {
@@ -904,8 +904,8 @@ impl AsyncExecutor {
                     let now_after = time_now_ms()
                     var ti = 0
                     while ti < n
-                        invariant 0 <= ti && ti <= n && len(done) == n && len(ready) == n && len(timer_dl) == n
-                        && len(blk_req) == n
+                        invariant 0 <= ti && ti <= n && done.len() == n && ready.len() == n && timer_dl.len() == n
+                        && blk_req.len() == n
                     {
                         if done[ti] == 0 {
                             if timer_dl[ti] > 0 && timer_dl[ti] <= now_after {
@@ -921,7 +921,7 @@ impl AsyncExecutor {
                     if woke == 0 {
                         var fi = 0
                         while fi < n
-                            invariant 0 <= fi && fi <= n && len(done) == n && len(ready) == n && len(reg_fd) == n
+                            invariant 0 <= fi && fi <= n && done.len() == n && ready.len() == n && reg_fd.len() == n
                         {
                             if done[fi] == 0 && reg_fd[fi] >= 0 {
                                 ready[fi] = 1
@@ -934,7 +934,7 @@ impl AsyncExecutor {
         }
         var ci = 0
         while ci < n
-            invariant 0 <= ci && ci <= n && len(reg_fd) == n && len(results) == n
+            invariant 0 <= ci && ci <= n && reg_fd.len() == n && results.len() == n
         {
             if reg_fd[ci] >= 0 {
                 self.reactor.unregister(reg_fd[ci])
@@ -987,13 +987,13 @@ pub record AsyncScope {
 
 impl AsyncScope {
     pub fn new() AsyncScope
-        ensures len(result.handles) == 0
+        ensures result.handles.len() == 0
     {
         AsyncScope { handles = [], tok = CancelToken.new() }
     }
 
     pub fn with_parent(parent CancelToken) AsyncScope
-        ensures len(result.handles) == 0
+        ensures result.handles.len() == 0
     {
         AsyncScope { handles = [], tok = parent.child() }
     }
@@ -1019,7 +1019,7 @@ impl AsyncScope {
     /// Dispatches an async coroutine factory directly onto the unified M:N work-stealing pool
     /// (zero per-task `kqueue`/`epoll` reactor creation, zero OS stack growth on suspend).
     pub fn spawn_async(inout self, f fn() Future[Int])
-        ensures len(self.handles) == old(len(self.handles)) + 1
+        ensures self.handles.len() == old(self.handles.len()) + 1
     {
         let tok = self.tok
         let h = task_spawn_async(async_task(_mn_scoped_run(f, tok)))
@@ -1028,13 +1028,13 @@ impl AsyncScope {
 
     /// Joins all work-stealing async tasks in submission order (with calling-thread work-helping).
     pub fn join_all(inout self) List[Int]
-        ensures len(self.handles) == 0
+        ensures self.handles.len() == 0
     {
         var results List[Int] = []
         var i = 0
         let n = len(self.handles)
         while i < n
-            invariant 0 <= i && i <= n && len(results) == i && len(self.handles) == n
+            invariant 0 <= i && i <= n && results.len() == i && self.handles.len() == n
         {
             let rv = task_join(self.handles[i])
             results = push(results, rv)
@@ -1046,7 +1046,7 @@ impl AsyncScope {
 
     /// Signals cooperative cancellation to all child tasks and deterministically joins every handle.
     pub fn cancel_and_join(inout self) List[Int]
-        ensures len(self.handles) == 0
+        ensures self.handles.len() == 0
     {
         self.cancel()
         self.join_all()
@@ -1057,13 +1057,13 @@ impl AsyncScope {
 /// work-stealing scheduler with shared Netpoller, Timer wheel, and `AsyncBlockingPool`
 /// (ZERO per-task `kqueue`/`epoll` creation and ZERO OS stack per coroutine!).
 pub fn spawn_all_mn(tasks List[Future[Int]]) List[Int]
-    ensures len(result) == len(tasks)
+    ensures result.len() == tasks.len()
 {
     let n = len(tasks)
     var handles = list_filled(n, 0)
     var i = 0
     while i < n
-        invariant 0 <= i && i <= n && len(handles) == n && len(tasks) == n
+        invariant 0 <= i && i <= n && handles.len() == n && tasks.len() == n
     {
         handles[i] = task_spawn_async(tasks[i])
         i += 1
@@ -1071,7 +1071,7 @@ pub fn spawn_all_mn(tasks List[Future[Int]]) List[Int]
     var results = list_filled(n, 0)
     var j = 0
     while j < n
-        invariant 0 <= j && j <= n && len(results) == n && len(handles) == n && len(tasks) == n
+        invariant 0 <= j && j <= n && results.len() == n && handles.len() == n && tasks.len() == n
     {
         results[j] = task_join(handles[j])
         j += 1
@@ -1082,9 +1082,9 @@ pub fn spawn_all_mn(tasks List[Future[Int]]) List[Int]
 /// Runs a batch of async coroutine factories across the multi-core M:N work-stealing pool
 /// and returns all results in submission order.
 pub fn run_all_parallel(factories List[fn() Future[Int]]) List[Int]
-    ensures len(factories) > 0 || len(result) == 0
+    ensures factories.len() > 0 || result.len() == 0
 {
-    let n = len(factories)
+    let n = factories.len()
     if n == 0 {
         return []
     }

@@ -249,19 +249,19 @@ pure fn dosa_build_summary_kernel(
     requires (num_blks - 1) * block_size < seq_len && num_blks * block_size >= seq_len
     requires seq_len * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
     requires num_blks * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
-    requires len(k_buf) == seq_len * n_heads * head_dim
-    requires len(k_mean) >= num_blks * n_heads * head_dim
-    requires len(k_radius) >= num_blks * n_heads
-    ensures len(k_mean) == old(len(k_mean)) && len(k_radius) == old(len(k_radius))
+    requires k_buf.len() == seq_len * n_heads * head_dim
+    requires k_mean.len() >= num_blks * n_heads * head_dim
+    requires k_radius.len() >= num_blks * n_heads
+    ensures k_mean.len() == old(k_mean.len()) && k_radius.len() == old(k_radius.len())
 {
-    let kmlen = len(k_mean)
-    let krlen = len(k_radius)
+    let kmlen = k_mean.len()
+    let krlen = k_radius.len()
     let row_stride = n_heads * head_dim
     var ss Float32 = 0.0f32
     var diff Float32 = 0.0f32
     var b = 0
     while b < num_blks
-        invariant b >= 0 && b <= num_blks && len(k_mean) == kmlen && len(k_radius) == krlen
+        invariant b >= 0 && b <= num_blks && k_mean.len() == kmlen && k_radius.len() == krlen
     {
         let t_start = b * block_size
         let t_end_raw = t_start + block_size
@@ -271,12 +271,12 @@ pure fn dosa_build_summary_kernel(
 
         var h = 0
         while h < n_heads
-            invariant h >= 0 && h <= n_heads && len(k_mean) == kmlen && len(k_radius) == krlen
+            invariant h >= 0 && h <= n_heads && k_mean.len() == kmlen && k_radius.len() == krlen
         {
             let m_off = (b * n_heads + h) * head_dim
             var d0 = 0
             while d0 < head_dim
-                invariant d0 >= 0 && d0 <= head_dim && len(k_mean) == kmlen
+                invariant d0 >= 0 && d0 <= head_dim && k_mean.len() == kmlen
             {
                 k_mean[m_off + d0] = 0.0f32
                 d0 += 1
@@ -284,12 +284,12 @@ pure fn dosa_build_summary_kernel(
 
             var t = t_start
             while t < t_end
-                invariant t >= t_start && t <= t_end && t_end <= seq_len && len(k_mean) == kmlen
+                invariant t >= t_start && t <= t_end && t_end <= seq_len && k_mean.len() == kmlen
             {
                 let k_off = t * row_stride + h * head_dim
                 var d = 0
                 while d < head_dim
-                    invariant d >= 0 && d <= head_dim && len(k_mean) == kmlen
+                    invariant d >= 0 && d <= head_dim && k_mean.len() == kmlen
                 {
                     k_mean[m_off + d] = k_mean[m_off + d] + k_buf[k_off + d]
                     d += 1
@@ -299,7 +299,7 @@ pure fn dosa_build_summary_kernel(
 
             var d1 = 0
             while d1 < head_dim
-                invariant d1 >= 0 && d1 <= head_dim && len(k_mean) == kmlen
+                invariant d1 >= 0 && d1 <= head_dim && k_mean.len() == kmlen
             {
                 k_mean[m_off + d1] = k_mean[m_off + d1] * inv_cnt
                 d1 += 1
@@ -366,19 +366,19 @@ pure fn dosa_select_causal_kernel(
     requires seq_len * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
     requires num_blks * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
     requires q_pos >= 0 && q_pos < seq_len && head >= 0 && head < n_heads
-    requires len(q_buf) == seq_len * n_heads * head_dim
-    requires len(k_mean) >= num_blks * n_heads * head_dim
-    requires len(k_radius) >= num_blks * n_heads
-    requires len(best_idx) >= num_blks && len(best_score) >= num_blks
-    requires len(sel_start) >= num_blks + 1 && len(sel_end) >= num_blks + 1
+    requires q_buf.len() == seq_len * n_heads * head_dim
+    requires k_mean.len() >= num_blks * n_heads * head_dim
+    requires k_radius.len() >= num_blks * n_heads
+    requires best_idx.len() >= num_blks && best_score.len() >= num_blks
+    requires sel_start.len() >= num_blks + 1 && sel_end.len() >= num_blks + 1
     ensures result >= 1 && result <= num_blks + 1
-    ensures len(best_idx) == old(len(best_idx)) && len(best_score) == old(len(best_score))
-    ensures len(sel_start) == old(len(sel_start)) && len(sel_end) == old(len(sel_end))
+    ensures best_idx.len() == old(best_idx.len()) && best_score.len() == old(best_score.len())
+    ensures sel_start.len() == old(sel_start.len()) && sel_end.len() == old(sel_end.len())
 {
-    let bil = len(best_idx)
-    let bsl = len(best_score)
-    let ssl = len(sel_start)
-    let sel = len(sel_end)
+    let bil = best_idx.len()
+    let bsl = best_score.len()
+    let ssl = sel_start.len()
+    let sel = sel_end.len()
     let cur_blk = q_pos / block_size
     let cur_start = cur_blk * block_size
     if cur_blk == 0 {
@@ -396,7 +396,7 @@ pure fn dosa_select_causal_kernel(
         var b = 0
         while b < cur_blk
             invariant b >= 0 && b <= cur_blk && cur_blk < num_blks
-            invariant len(best_idx) == bil && len(best_score) == bsl
+            invariant best_idx.len() == bil && best_score.len() == bsl
         {
             best_idx[b] = b
             b += 1
@@ -409,7 +409,7 @@ pure fn dosa_select_causal_kernel(
         while b < cur_blk
             invariant b >= 0 && b <= cur_blk && cur_blk < num_blks
             invariant n_sel >= 0 && n_sel <= eff_k && n_sel <= b && eff_k < cur_blk
-            invariant len(best_idx) == bil && len(best_score) == bsl
+            invariant best_idx.len() == bil && best_score.len() == bsl
         {
             let m_off = (b * n_heads + head) * head_dim
             let mean_dot Float32 = layers.dot_slice(q_buf, q_off, k_mean, m_off, head_dim) * attn_scale
@@ -418,7 +418,7 @@ pure fn dosa_select_causal_kernel(
                 var ins = n_sel
                 while ins > 0 && best_score[ins - 1] < sc
                     invariant ins >= 0 && ins <= n_sel && n_sel < eff_k
-                    invariant len(best_idx) == bil && len(best_score) == bsl
+                    invariant best_idx.len() == bil && best_score.len() == bsl
                 {
                     best_idx[ins] = best_idx[ins - 1]
                     best_score[ins] = best_score[ins - 1]
@@ -431,7 +431,7 @@ pure fn dosa_select_causal_kernel(
                 var ins = eff_k - 1
                 while ins > 0 && best_score[ins - 1] < sc
                     invariant ins >= 0 && ins < eff_k
-                    invariant len(best_idx) == bil && len(best_score) == bsl
+                    invariant best_idx.len() == bil && best_score.len() == bsl
                 {
                     best_idx[ins] = best_idx[ins - 1]
                     best_score[ins] = best_score[ins - 1]
@@ -448,7 +448,7 @@ pure fn dosa_select_causal_kernel(
     var s = 0
     while s < n_emit
         invariant s >= 0 && s <= n_emit && n_emit <= cur_blk && cur_blk < num_blks
-        invariant len(sel_start) == ssl && len(sel_end) == sel
+        invariant sel_start.len() == ssl && sel_end.len() == sel
     {
         let bi = best_idx[s]
         let bi_use = if bi >= 0 && bi < cur_blk { bi } else { cur_blk }
@@ -494,25 +494,25 @@ pure fn dosa_online_softmax_kernel(
     requires seq_len * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
     requires q_pos >= 0 && q_pos < seq_len && head >= 0 && head < n_heads
     requires n_sel >= 1 && n_sel <= DOSA_MAX_BLOCKS + 1
-    requires n_sel <= len(sel_start) && n_sel <= len(sel_end)
-    requires len(scores_blk) >= block_size && len(acc_head) >= head_dim
-    requires len(q_buf) == seq_len * n_heads * head_dim
-    requires len(k_buf) == seq_len * n_heads * head_dim
-    requires len(v_buf) == seq_len * n_heads * head_dim
-    requires len(out_buf) == seq_len * n_heads * head_dim
-    ensures len(out_buf) == old(len(out_buf))
-    ensures len(scores_blk) == old(len(scores_blk))
-    ensures len(acc_head) == old(len(acc_head))
+    requires n_sel <= sel_start.len() && n_sel <= sel_end.len()
+    requires scores_blk.len() >= block_size && acc_head.len() >= head_dim
+    requires q_buf.len() == seq_len * n_heads * head_dim
+    requires k_buf.len() == seq_len * n_heads * head_dim
+    requires v_buf.len() == seq_len * n_heads * head_dim
+    requires out_buf.len() == seq_len * n_heads * head_dim
+    ensures out_buf.len() == old(out_buf.len())
+    ensures scores_blk.len() == old(scores_blk.len())
+    ensures acc_head.len() == old(acc_head.len())
 {
-    let olen = len(out_buf)
-    let sblen = len(scores_blk)
-    let ahlen = len(acc_head)
+    let olen = out_buf.len()
+    let sblen = scores_blk.len()
+    let ahlen = acc_head.len()
     let row_stride = n_heads * head_dim
     let q_off = q_pos * row_stride + head * head_dim
 
     var d_init = 0
     while d_init < head_dim
-        invariant d_init >= 0 && d_init <= head_dim && len(acc_head) == ahlen && ahlen >= head_dim
+        invariant d_init >= 0 && d_init <= head_dim && acc_head.len() == ahlen && ahlen >= head_dim
     {
         acc_head[d_init] = 0.0f32
         d_init += 1
@@ -526,9 +526,9 @@ pure fn dosa_online_softmax_kernel(
     var si = 0
     while si < n_sel
         invariant si >= 0 && si <= n_sel && dots >= 0 && dots <= DOSA_MAX_DOTS
-        invariant len(scores_blk) == sblen && sblen >= block_size
-        invariant len(acc_head) == ahlen && ahlen >= head_dim
-        invariant len(out_buf) == olen && olen == seq_len * n_heads * head_dim
+        invariant scores_blk.len() == sblen && sblen >= block_size
+        invariant acc_head.len() == ahlen && ahlen >= head_dim
+        invariant out_buf.len() == olen && olen == seq_len * n_heads * head_dim
     {
         let b_st = sel_start[si]
         let b_en = sel_end[si]
@@ -539,7 +539,7 @@ pure fn dosa_online_softmax_kernel(
             var bi = 0
             while bi < blk_len
                 invariant bi >= 0 && bi <= blk_len && blk_len <= block_size && b_st + blk_len - 1 <= q_pos
-                invariant dots >= 0 && dots <= DOSA_MAX_DOTS && len(scores_blk) == sblen && sblen >= block_size
+                invariant dots >= 0 && dots <= DOSA_MAX_DOTS && scores_blk.len() == sblen && sblen >= block_size
             {
                 let t = b_st + bi
                 let k_off = t * row_stride + head * head_dim
@@ -561,7 +561,7 @@ pure fn dosa_online_softmax_kernel(
                 l_run = l_run * alpha
                 var dr = 0
                 while dr < head_dim
-                    invariant dr >= 0 && dr <= head_dim && len(acc_head) == ahlen && ahlen >= head_dim
+                    invariant dr >= 0 && dr <= head_dim && acc_head.len() == ahlen && ahlen >= head_dim
                 {
                     acc_head[dr] = acc_head[dr] * alpha
                     dr += 1
@@ -572,8 +572,8 @@ pure fn dosa_online_softmax_kernel(
             bi = 0
             while bi < blk_len
                 invariant bi >= 0 && bi <= blk_len && blk_len <= block_size && b_st + blk_len - 1 <= q_pos
-                invariant len(scores_blk) == sblen && sblen >= block_size
-                invariant len(acc_head) == ahlen && ahlen >= head_dim
+                invariant scores_blk.len() == sblen && sblen >= block_size
+                invariant acc_head.len() == ahlen && ahlen >= head_dim
             {
                 let p Float32 = layers.strict_exp_f32(scores_blk[bi] - m_new)
                 l_run = l_run + p
@@ -592,8 +592,8 @@ pure fn dosa_online_softmax_kernel(
     var d_out = 0
     while d_out < head_dim
         invariant d_out >= 0 && d_out <= head_dim
-        invariant len(out_buf) == olen && olen == seq_len * n_heads * head_dim
-        invariant len(acc_head) == ahlen && ahlen >= head_dim
+        invariant out_buf.len() == olen && olen == seq_len * n_heads * head_dim
+        invariant acc_head.len() == ahlen && ahlen >= head_dim
     {
         out_buf[q_off + d_out] = acc_head[d_out] * inv_l
         d_out += 1
@@ -634,48 +634,48 @@ pure fn dosa_forward_all_kernel(
     requires (num_blks - 1) * block_size < seq_len && num_blks * block_size >= seq_len
     requires seq_len * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
     requires num_blks * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
-    requires len(k_mean) >= num_blks * n_heads * head_dim && len(k_radius) >= num_blks * n_heads
-    requires len(best_idx) >= num_blks && len(best_score) >= num_blks
-    requires len(sel_start) >= num_blks + 1 && len(sel_end) >= num_blks + 1
-    requires len(scores_blk) >= block_size && len(acc_head) >= head_dim
-    requires len(q_buf) == seq_len * n_heads * head_dim
-    requires len(k_buf) == seq_len * n_heads * head_dim
-    requires len(v_buf) == seq_len * n_heads * head_dim
-    requires len(out_buf) == seq_len * n_heads * head_dim
-    ensures len(out_buf) == old(len(out_buf))
-    ensures len(best_idx) == old(len(best_idx)) && len(best_score) == old(len(best_score))
-    ensures len(sel_start) == old(len(sel_start)) && len(sel_end) == old(len(sel_end))
-    ensures len(scores_blk) == old(len(scores_blk)) && len(acc_head) == old(len(acc_head))
+    requires k_mean.len() >= num_blks * n_heads * head_dim && k_radius.len() >= num_blks * n_heads
+    requires best_idx.len() >= num_blks && best_score.len() >= num_blks
+    requires sel_start.len() >= num_blks + 1 && sel_end.len() >= num_blks + 1
+    requires scores_blk.len() >= block_size && acc_head.len() >= head_dim
+    requires q_buf.len() == seq_len * n_heads * head_dim
+    requires k_buf.len() == seq_len * n_heads * head_dim
+    requires v_buf.len() == seq_len * n_heads * head_dim
+    requires out_buf.len() == seq_len * n_heads * head_dim
+    ensures out_buf.len() == old(out_buf.len())
+    ensures best_idx.len() == old(best_idx.len()) && best_score.len() == old(best_score.len())
+    ensures sel_start.len() == old(sel_start.len()) && sel_end.len() == old(sel_end.len())
+    ensures scores_blk.len() == old(scores_blk.len()) && acc_head.len() == old(acc_head.len())
 {
-    let olen = len(out_buf)
-    let bil = len(best_idx)
-    let bsl = len(best_score)
-    let ssl = len(sel_start)
-    let sel = len(sel_end)
-    let sbl = len(scores_blk)
-    let ahl = len(acc_head)
+    let olen = out_buf.len()
+    let bil = best_idx.len()
+    let bsl = best_score.len()
+    let ssl = sel_start.len()
+    let sel = sel_end.len()
+    let sbl = scores_blk.len()
+    let ahl = acc_head.len()
     var attended_dots = 0
     var q_pos = 0
     while q_pos < seq_len
         invariant q_pos >= 0 && q_pos <= seq_len && attended_dots >= 0 && attended_dots <= DOSA_MAX_DOTS
-        invariant len(out_buf) == olen && olen == seq_len * n_heads * head_dim
-        invariant len(best_idx) == bil && bil >= num_blks
-        invariant len(best_score) == bsl && bsl >= num_blks
-        invariant len(sel_start) == ssl && ssl >= num_blks + 1
-        invariant len(sel_end) == sel && sel >= num_blks + 1
-        invariant len(scores_blk) == sbl && sbl >= block_size
-        invariant len(acc_head) == ahl && ahl >= head_dim
+        invariant out_buf.len() == olen && olen == seq_len * n_heads * head_dim
+        invariant best_idx.len() == bil && bil >= num_blks
+        invariant best_score.len() == bsl && bsl >= num_blks
+        invariant sel_start.len() == ssl && ssl >= num_blks + 1
+        invariant sel_end.len() == sel && sel >= num_blks + 1
+        invariant scores_blk.len() == sbl && sbl >= block_size
+        invariant acc_head.len() == ahl && ahl >= head_dim
     {
         var h = 0
         while h < n_heads
             invariant h >= 0 && h <= n_heads && attended_dots >= 0 && attended_dots <= DOSA_MAX_DOTS
-            invariant len(out_buf) == olen && olen == seq_len * n_heads * head_dim
-            invariant len(best_idx) == bil && bil >= num_blks
-            invariant len(best_score) == bsl && bsl >= num_blks
-            invariant len(sel_start) == ssl && ssl >= num_blks + 1
-            invariant len(sel_end) == sel && sel >= num_blks + 1
-            invariant len(scores_blk) == sbl && sbl >= block_size
-            invariant len(acc_head) == ahl && ahl >= head_dim
+            invariant out_buf.len() == olen && olen == seq_len * n_heads * head_dim
+            invariant best_idx.len() == bil && bil >= num_blks
+            invariant best_score.len() == bsl && bsl >= num_blks
+            invariant sel_start.len() == ssl && ssl >= num_blks + 1
+            invariant sel_end.len() == sel && sel >= num_blks + 1
+            invariant scores_blk.len() == sbl && sbl >= block_size
+            invariant acc_head.len() == ahl && ahl >= head_dim
         {
             let n_sel = dosa_select_causal_kernel(
                 k_mean,
@@ -744,15 +744,15 @@ pure fn dosa_dense_causal_kernel(
     requires n_heads >= 1 && n_heads <= DOSA_MAX_HEADS
     requires head_dim >= 1 && head_dim <= DOSA_MAX_HEAD_DIM
     requires seq_len * n_heads * head_dim <= DOSA_MAX_TENSOR_ELEMS
-    requires len(dense_scores) >= seq_len
-    requires len(q_buf) == seq_len * n_heads * head_dim
-    requires len(k_buf) == seq_len * n_heads * head_dim
-    requires len(v_buf) == seq_len * n_heads * head_dim
-    requires len(out_buf) == seq_len * n_heads * head_dim
-    ensures len(out_buf) == old(len(out_buf)) && len(dense_scores) == old(len(dense_scores))
+    requires dense_scores.len() >= seq_len
+    requires q_buf.len() == seq_len * n_heads * head_dim
+    requires k_buf.len() == seq_len * n_heads * head_dim
+    requires v_buf.len() == seq_len * n_heads * head_dim
+    requires out_buf.len() == seq_len * n_heads * head_dim
+    ensures out_buf.len() == old(out_buf.len()) && dense_scores.len() == old(dense_scores.len())
 {
-    let olen = len(out_buf)
-    let dslen = len(dense_scores)
+    let olen = out_buf.len()
+    let dslen = dense_scores.len()
     let row_stride = n_heads * head_dim
     var sum Float32 = 0.0f32
     var e Float32 = 0.0f32
@@ -760,21 +760,21 @@ pure fn dosa_dense_causal_kernel(
     var q_pos = 0
     while q_pos < seq_len
         invariant q_pos >= 0 && q_pos <= seq_len && total_dots >= 0 && total_dots <= DOSA_MAX_DOTS
-        invariant len(out_buf) == olen && olen == seq_len * n_heads * head_dim
-        invariant len(dense_scores) == dslen && dslen >= seq_len
+        invariant out_buf.len() == olen && olen == seq_len * n_heads * head_dim
+        invariant dense_scores.len() == dslen && dslen >= seq_len
     {
         var h = 0
         while h < n_heads
             invariant h >= 0 && h <= n_heads && total_dots >= 0 && total_dots <= DOSA_MAX_DOTS
-            invariant len(out_buf) == olen && olen == seq_len * n_heads * head_dim
-            invariant len(dense_scores) == dslen && dslen >= seq_len
+            invariant out_buf.len() == olen && olen == seq_len * n_heads * head_dim
+            invariant dense_scores.len() == dslen && dslen >= seq_len
         {
             let q_off = q_pos * row_stride + h * head_dim
             var mx Float32 = -3.0e38f32
             var t = 0
             while t <= q_pos
                 invariant t >= 0 && t <= q_pos + 1 && total_dots >= 0 && total_dots <= DOSA_MAX_DOTS
-                invariant len(dense_scores) == dslen && dslen >= seq_len
+                invariant dense_scores.len() == dslen && dslen >= seq_len
             {
                 let k_off = t * row_stride + h * head_dim
                 let s Float32 = layers.dot_slice(q_buf, q_off, k_buf, k_off, head_dim) * attn_scale
@@ -790,7 +790,7 @@ pure fn dosa_dense_causal_kernel(
             sum = 0.0f32
             t = 0
             while t <= q_pos
-                invariant t >= 0 && t <= q_pos + 1 && len(dense_scores) == dslen && dslen >= seq_len
+                invariant t >= 0 && t <= q_pos + 1 && dense_scores.len() == dslen && dslen >= seq_len
             {
                 e = layers.strict_exp_f32(dense_scores[t] - mx)
                 dense_scores[t] = e
@@ -800,7 +800,7 @@ pure fn dosa_dense_causal_kernel(
             let inv Float32 = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
             var d = 0
             while d < head_dim
-                invariant d >= 0 && d <= head_dim && len(out_buf) == olen && olen == seq_len * n_heads * head_dim
+                invariant d >= 0 && d <= head_dim && out_buf.len() == olen && olen == seq_len * n_heads * head_dim
             {
                 out_buf[q_off + d] = 0.0f32
                 d += 1
@@ -808,8 +808,8 @@ pure fn dosa_dense_causal_kernel(
             t = 0
             while t <= q_pos
                 invariant t >= 0 && t <= q_pos + 1
-                invariant len(out_buf) == olen && olen == seq_len * n_heads * head_dim
-                invariant len(dense_scores) == dslen && dslen >= seq_len
+                invariant out_buf.len() == olen && olen == seq_len * n_heads * head_dim
+                invariant dense_scores.len() == dslen && dslen >= seq_len
             {
                 let w Float32 = dense_scores[t] * inv
                 let v_off = t * row_stride + h * head_dim
@@ -840,15 +840,15 @@ pub record DoSAAttention {
     dense_scores List[Float32]
     summary_seq  NonNegative[Int]
     summary_blks NonNegative[Int]
-    where len(k_mean) == cfg.max_blocks * cfg.n_heads * cfg.head_dim
-        && len(k_radius) == cfg.max_blocks * cfg.n_heads
-        && len(scores_blk) == cfg.block_size
-        && len(acc_head) == cfg.head_dim
-        && len(best_idx) == cfg.max_blocks
-        && len(best_score) == cfg.max_blocks
-        && len(sel_start) == cfg.max_blocks + 1
-        && len(sel_end) == cfg.max_blocks + 1
-        && len(dense_scores) == cfg.max_seq_len
+    where k_mean.len() == cfg.max_blocks * cfg.n_heads * cfg.head_dim
+        && k_radius.len() == cfg.max_blocks * cfg.n_heads
+        && scores_blk.len() == cfg.block_size
+        && acc_head.len() == cfg.head_dim
+        && best_idx.len() == cfg.max_blocks
+        && best_score.len() == cfg.max_blocks
+        && sel_start.len() == cfg.max_blocks + 1
+        && sel_end.len() == cfg.max_blocks + 1
+        && dense_scores.len() == cfg.max_seq_len
         && summary_seq <= cfg.max_seq_len
         && summary_blks <= cfg.max_blocks
 }
@@ -897,7 +897,7 @@ impl DoSAAttention {
             return Err("DoSAAttention.build_summary: seq_len out of configured range")
         }
         let expected = seq_len * self.cfg.n_heads * self.cfg.head_dim
-        if len(k_buf) != expected {
+        if k_buf.len() != expected {
             return Err("DoSAAttention.build_summary: k_buf length mismatch")
         }
         let num_blks = self.cfg.num_blocks(seq_len)
@@ -938,7 +938,7 @@ impl DoSAAttention {
             return Err("DoSAAttention.select_causal_blocks: head out of range")
         }
         let expected = seq_len * self.cfg.n_heads * self.cfg.head_dim
-        if len(q_buf) != expected {
+        if q_buf.len() != expected {
             return Err("DoSAAttention.select_causal_blocks: q_buf length mismatch")
         }
         let num_blks = self.cfg.num_blocks(seq_len)
@@ -965,7 +965,7 @@ impl DoSAAttention {
         var out List[CausalBlock] = []
         var i = 0
         while i < n_sel
-            invariant i >= 0 && i <= n_sel && n_sel <= self.cfg.max_blocks + 1 && len(out) == i
+            invariant i >= 0 && i <= n_sel && n_sel <= self.cfg.max_blocks + 1 && out.len() == i
         {
             let st = self.sel_start[i]
             let en = self.sel_end[i]
@@ -988,14 +988,14 @@ impl DoSAAttention {
         inout out_buf List[Float32],
         seq_len Int,
     ) Result[DoSAStats, Text]
-        ensures len(out_buf) == old(len(out_buf))
+        ensures out_buf.len() == old(out_buf.len())
     {
         if seq_len < 1 || seq_len > self.cfg.max_seq_len {
             return Err("DoSAAttention.forward: seq_len out of configured range")
         }
         let expected = seq_len * self.cfg.n_heads * self.cfg.head_dim
-        if len(q_buf) != expected || len(k_buf) != expected
-            || len(v_buf) != expected || len(out_buf) != expected
+        if q_buf.len() != expected || k_buf.len() != expected
+            || v_buf.len() != expected || out_buf.len() != expected
         {
             return Err("DoSAAttention.forward: Q/K/V/out tensor length mismatch")
         }
@@ -1047,14 +1047,14 @@ impl DoSAAttention {
         inout out_buf List[Float32],
         seq_len Int,
     ) Result[DoSAStats, Text]
-        ensures len(out_buf) == old(len(out_buf))
+        ensures out_buf.len() == old(out_buf.len())
     {
         if seq_len < 1 || seq_len > self.cfg.max_seq_len {
             return Err("DoSAAttention.forward_dense: seq_len out of configured range")
         }
         let expected = seq_len * self.cfg.n_heads * self.cfg.head_dim
-        if len(q_buf) != expected || len(k_buf) != expected
-            || len(v_buf) != expected || len(out_buf) != expected
+        if q_buf.len() != expected || k_buf.len() != expected
+            || v_buf.len() != expected || out_buf.len() != expected
         {
             return Err("DoSAAttention.forward_dense: Q/K/V/out tensor length mismatch")
         }
@@ -1089,7 +1089,7 @@ impl DoSAAttention {
             return Err("DoSAAttention.benchmark_vs_dense: iters must be in 1..=100")
         }
         let total = seq_len * self.cfg.n_heads * self.cfg.head_dim
-        if len(q_buf) != total || len(k_buf) != total || len(v_buf) != total {
+        if q_buf.len() != total || k_buf.len() != total || v_buf.len() != total {
             return Err("DoSAAttention.benchmark_vs_dense: Q/K/V tensor length mismatch")
         }
         var out_dense = layers.zeros_f32(total)
@@ -1103,7 +1103,7 @@ impl DoSAAttention {
         let td0 = time.monotonic_ns()
         var r = 0
         while r < iters
-            invariant r >= 0 && r <= iters && len(out_dense) == total
+            invariant r >= 0 && r <= iters && out_dense.len() == total
         {
             discard self.forward_dense(q_buf, k_buf, v_buf, out_dense, seq_len)?
             r += 1
@@ -1116,7 +1116,7 @@ impl DoSAAttention {
         let ts0 = time.monotonic_ns()
         r = 0
         while r < iters
-            invariant r >= 0 && r <= iters && len(out_sparse) == total
+            invariant r >= 0 && r <= iters && out_sparse.len() == total
         {
             discard self.forward(q_buf, k_buf, v_buf, out_sparse, seq_len)?
             r += 1

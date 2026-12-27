@@ -67,14 +67,14 @@ impl[T ops.Ord] OrderedSet[T] {
 
     /// Removes `item`. Returns `true` if present and removed.
     pub pure fn remove(inout self, item T) Bool
-        ensures !result || len(self.inner.meta) > 0
+        ensures !result || self.inner.meta.len() > 0
     {
-        if self.inner.root < 0 || len(self.inner.meta) == 0 {
+        if self.inner.root < 0 || self.inner.meta.len() == 0 {
             return false
         }
         match self.inner.remove(item) {
             Some(_) => {
-                if len(self.inner.meta) > 0 {
+                if self.inner.meta.len() > 0 {
                     return true
                 }
                 return false
@@ -133,7 +133,7 @@ impl[T ops.Ord] OrderedSet[T] {
     }
 
     pub pure fn range(self, lo T, hi T) List[T]
-        ensures self.inner.root >= 0 || len(result) == 0
+        ensures self.inner.root >= 0 || result.len() == 0
     {
         if self.inner.root < 0 {
             return []
@@ -142,7 +142,7 @@ impl[T ops.Ord] OrderedSet[T] {
     }
 
     pub pure fn to_list(self) List[T]
-        ensures self.inner.root >= 0 || len(result) == 0
+        ensures self.inner.root >= 0 || result.len() == 0
     {
         if self.inner.root < 0 {
             return []

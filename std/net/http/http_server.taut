@@ -13,7 +13,7 @@ import std.os.process as process
 fn http_write_all_bytes_bounded(fd Int, wire Bytes, timeout_ms Int) Int
     ensures result >= -1
 {
-    let total = len(wire)
+    let total = wire.len()
     if total == 0 {
         return 0
     }
@@ -60,7 +60,7 @@ fn http_write_all_bytes(fd Int, wire Bytes) Int
 }
 
 pure fn http_bytes_tail(rbuf Bytes, consumed Int) Bytes {
-    let cur_len = len(rbuf)
+    let cur_len = rbuf.len()
     if consumed >= 0 && consumed < cur_len {
         bytes_append_range(bytes_new(cur_len - consumed), rbuf, consumed, cur_len - consumed)
     } else {
@@ -80,7 +80,7 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
         invariant served >= 0
     {
         var parsed HttpParseResult = Incomplete
-        if len(rbuf) > 0 {
+        if rbuf.len() > 0 {
             parsed = parse_http_request_bytes_strict(rbuf)
         }
         match parsed {
@@ -116,7 +116,7 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
             }
             Incomplete => {
                 let chunk = net_read(fd, 16384)
-                if len(chunk) == 0 {
+                if chunk.len() == 0 {
                     alive = false
                 } else {
                     rbuf = bytes_append(rbuf, chunk)
@@ -377,7 +377,7 @@ pub fn http_serve_graceful(
             break
         }
         let evs = reactor_wait(rfd, 15, 64)
-        let nev = len(evs)
+        let nev = evs.len()
         var ei = 0
         while ei < nev
             invariant 0 <= ei && ei <= nev
@@ -426,10 +426,10 @@ pub fn http_serve_graceful(
         thread_sleep_ms(2)
     }
 
-    let nt = len(threads)
+    let nt = threads.len()
     var ti = 0
     while ti < nt
-        invariant 0 <= ti && ti <= nt && len(threads) == nt && inflight_at_stop >= 0
+        invariant 0 <= ti && ti <= nt && threads.len() == nt && inflight_at_stop >= 0
     {
         discard threads[ti].join()
         ti += 1
@@ -514,7 +514,7 @@ pub fn http_serve_reactor(
         invariant nworkers >= 1
     {
         let evs = reactor_wait(rfd, 15, 64)
-        let nev = len(evs)
+        let nev = evs.len()
         var ei = 0
         while ei < nev
             invariant 0 <= ei && ei <= nev
@@ -537,10 +537,10 @@ pub fn http_serve_reactor(
     }
 
     conn_ch.close()
-    let nt = len(threads)
+    let nt = threads.len()
     var ti = 0
     while ti < nt
-        invariant 0 <= ti && ti <= nt && len(threads) == nt
+        invariant 0 <= ti && ti <= nt && threads.len() == nt
     {
         threads[ti].join()
         ti += 1
@@ -587,10 +587,10 @@ pub fn http_serve_multiplexed(
         invariant served >= 0
     {
         let evs = reactor_wait(rfd, 15, 512)
-        let nev = len(evs)
+        let nev = evs.len()
         var ei = 0
         while ei < nev
-            invariant 0 <= ei && ei <= nev && nev == len(evs) && served >= 0
+            invariant 0 <= ei && ei <= nev && nev == evs.len() && served >= 0
         {
             let tok Int = reactor.event_token(evs[ei])
             if tok == 0 {
@@ -605,12 +605,12 @@ pub fn http_serve_multiplexed(
                         let slot_idx = len(conn_fds)
                         conn_fds = push(conn_fds, cfd)
                         conn_bufs = push(conn_bufs, bytes_new(0))
-                        while len(fd_slot) <= cfd
+                        while fd_slot.len() <= cfd
                             invariant served >= 0
                         {
                             fd_slot = push(fd_slot, -1)
                         }
-                        if cfd >= 0 && cfd < len(fd_slot) {
+                        if cfd >= 0 && cfd < fd_slot.len() {
                             fd_slot[cfd] = slot_idx
                         }
                     } else {
@@ -620,11 +620,11 @@ pub fn http_serve_multiplexed(
             } else {
                 // O(1) direct fd -> slot lookup (scales cleanly to C10K+ connections!)
                 let slot = if tok >= 0 && tok < len(fd_slot) { fd_slot[tok] } else { -1 }
-                if slot >= 0 && slot < len(conn_fds) && slot < len(conn_bufs) {
+                if slot >= 0 && slot < conn_fds.len() && slot < conn_bufs.len() {
                     var should_close = false
                     var reading = true
                     while reading
-                        invariant served >= 0 && slot >= 0 && slot < len(conn_bufs)
+                        invariant served >= 0 && slot >= 0 && slot < conn_bufs.len()
                     {
                         let chunk = net_read(tok, 8192)
                         let clen = chunk.len()
@@ -648,7 +648,7 @@ pub fn http_serve_multiplexed(
                     var need_staged_close = false
                     var draining = true
                     while draining && !should_close
-                        invariant served >= 0 && slot >= 0 && slot < len(conn_bufs)
+                        invariant served >= 0 && slot >= 0 && slot < conn_bufs.len()
                     {
                         match parse_http_request_bytes_strict(conn_bufs[slot]) {
                             Complete(req, consumed) => {
@@ -695,8 +695,8 @@ pub fn http_serve_multiplexed(
                             discard net_close(tok)
                         }
                         let last = len(conn_fds) - 1
-                        if slot >= 0 && slot < last && last < len(conn_fds) && last < len(conn_bufs)
-                            && slot < len(conn_fds) && slot < len(conn_bufs) {
+                        if slot >= 0 && slot < last && last < conn_fds.len() && last < conn_bufs.len()
+                            && slot < conn_fds.len() && slot < conn_bufs.len() {
                             let moved_fd = conn_fds[last]
                             conn_fds[slot] = moved_fd
                             conn_bufs[slot] = conn_bufs[last]
@@ -704,7 +704,7 @@ pub fn http_serve_multiplexed(
                                 fd_slot[moved_fd] = slot
                             }
                         }
-                        if tok >= 0 && tok < len(fd_slot) {
+                        if tok >= 0 && tok < fd_slot.len() {
                             fd_slot[tok] = -1
                         }
                         discard conn_fds.pop()
@@ -717,7 +717,7 @@ pub fn http_serve_multiplexed(
     }
 
     var ci = 0
-    while ci < len(conn_fds)
+    while ci < conn_fds.len()
         invariant ci >= 0 && served >= 0
     {
         let cfd = conn_fds[ci]
@@ -735,7 +735,7 @@ pure fn http_addr_host_part(addr Text) Text {
     let n = len(addr)
     var i = n - 1
     while i >= 0
-        invariant i >= -1 && i < n && n == len(addr)
+        invariant i >= -1 && i < n && n == addr.len()
     {
         if byte_at(addr, i) == b':' {
             return addr[0..i]
@@ -764,10 +764,10 @@ fn http_reuseport_worker(
         invariant local_served >= 0
     {
         let evs = reactor_wait(wrfd, 15, 512)
-        let nev = len(evs)
+        let nev = evs.len()
         var ei = 0
         while ei < nev
-            invariant 0 <= ei && ei <= nev && nev == len(evs) && local_served >= 0
+            invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
         {
             let tok Int = reactor.event_token(evs[ei])
             if tok < 0 {
@@ -783,12 +783,12 @@ fn http_reuseport_worker(
                         let slot_idx = len(conn_fds)
                         conn_fds = push(conn_fds, cfd)
                         conn_bufs = push(conn_bufs, bytes_new(0))
-                        while len(fd_slot) <= cfd
+                        while fd_slot.len() <= cfd
                             invariant local_served >= 0
                         {
                             fd_slot = push(fd_slot, -1)
                         }
-                        if cfd >= 0 && cfd < len(fd_slot) {
+                        if cfd >= 0 && cfd < fd_slot.len() {
                             fd_slot[cfd] = slot_idx
                         }
                     } else {
@@ -796,12 +796,12 @@ fn http_reuseport_worker(
                     }
                 }
             } else {
-                let slot = if tok >= 0 && tok < len(fd_slot) { fd_slot[tok] } else { -1 }
-                if slot >= 0 && slot < len(conn_fds) && slot < len(conn_bufs) {
+                let slot = if tok >= 0 && tok < fd_slot.len() { fd_slot[tok] } else { -1 }
+                if slot >= 0 && slot < conn_fds.len() && slot < conn_bufs.len() {
                     var should_close = false
                     var reading = true
                     while reading
-                        invariant local_served >= 0 && slot >= 0 && slot < len(conn_bufs)
+                        invariant local_served >= 0 && slot >= 0 && slot < conn_bufs.len()
                     {
                         let chunk = net_read(tok, 16384)
                         let clen = chunk.len()
@@ -863,7 +863,7 @@ fn http_reuseport_worker(
                             should_close = true
                         }
                     }
-                    if !should_close && cursor > 0 && slot < len(conn_bufs) {
+                    if !should_close && cursor > 0 && slot < conn_bufs.len() {
                         conn_bufs[slot] = http_bytes_tail(rbuf_ref, cursor)
                     }
                     if should_close {
@@ -874,8 +874,8 @@ fn http_reuseport_worker(
                             discard net_close(tok)
                         }
                         let last = len(conn_fds) - 1
-                        if slot >= 0 && slot < last && last < len(conn_fds) && last < len(conn_bufs)
-                            && slot < len(conn_fds) && slot < len(conn_bufs) {
+                        if slot >= 0 && slot < last && last < conn_fds.len() && last < conn_bufs.len()
+                            && slot < conn_fds.len() && slot < conn_bufs.len() {
                             let moved_fd = conn_fds[last]
                             conn_fds[slot] = moved_fd
                             conn_bufs[slot] = conn_bufs[last]
@@ -883,7 +883,7 @@ fn http_reuseport_worker(
                                 fd_slot[moved_fd] = slot
                             }
                         }
-                        if tok >= 0 && tok < len(fd_slot) {
+                        if tok >= 0 && tok < fd_slot.len() {
                             fd_slot[tok] = -1
                         }
                         discard conn_fds.pop()
@@ -895,7 +895,7 @@ fn http_reuseport_worker(
         }
     }
     var ci = 0
-    while ci < len(conn_fds)
+    while ci < conn_fds.len()
         invariant ci >= 0 && local_served >= 0
     {
         let cfd = conn_fds[ci]
@@ -945,7 +945,7 @@ pub fn http_serve_sharded(
         var ok = true
         var li = 1
         while li < nw
-            invariant 1 <= li && li <= nw && len(reuse_lfds) >= 1
+            invariant 1 <= li && li <= nw && reuse_lfds.len() >= 1
         {
             let extra = net_tcp_listen(bind_addr)
             if extra < 0 {
@@ -956,12 +956,12 @@ pub fn http_serve_sharded(
             reuse_lfds = push(reuse_lfds, extra)
             li += 1
         }
-        if ok && len(reuse_lfds) >= nw {
+        if ok && reuse_lfds.len() >= nw {
             var threads List[sync.Thread] = []
             let total_served = atomic_new(0)
             var wi = 0
             while wi < nw
-                invariant 0 <= wi && wi <= nw && len(reuse_lfds) >= nw
+                invariant 0 <= wi && wi <= nw && reuse_lfds.len() >= nw
             {
                 let my_lfd = reuse_lfds[wi]
                 let t = sync.thread_start(|| http_reuseport_worker(my_lfd, stop, total_served, handler))
@@ -969,10 +969,10 @@ pub fn http_serve_sharded(
                 wi += 1
             }
             port_out.store(port, sync.ORDER_SEQ_CST)
-            let nt = len(threads)
+            let nt = threads.len()
             var ti = 0
             while ti < nt
-                invariant 0 <= ti && ti <= nt && len(threads) == nt
+                invariant 0 <= ti && ti <= nt && threads.len() == nt
             {
                 threads[ti].join()
                 ti += 1
@@ -983,10 +983,10 @@ pub fn http_serve_sharded(
             }
             return 0
         } else {
-            let nr = len(reuse_lfds)
+            let nr = reuse_lfds.len()
             var ci = 1
             while ci < nr
-                invariant 1 <= ci && ci <= nr && len(reuse_lfds) == nr
+                invariant 1 <= ci && ci <= nr && reuse_lfds.len() == nr
             {
                 net_close(reuse_lfds[ci])
                 ci += 1
@@ -1000,7 +1000,7 @@ pub fn http_serve_sharded(
 
     var wi = 0
     while wi < nw
-        invariant 0 <= wi && wi <= nw && len(worker_rfds) == wi
+        invariant 0 <= wi && wi <= nw && worker_rfds.len() == wi
     {
         let wrfd = reactor_new()
         worker_rfds = push(worker_rfds, wrfd)
@@ -1013,32 +1013,32 @@ pub fn http_serve_sharded(
                     invariant local_served >= 0
                 {
                     let evs = reactor_wait(wrfd, 15, 512)
-                    let nev = len(evs)
+                    let nev = evs.len()
                     var ei = 0
                     while ei < nev
-                        invariant 0 <= ei && ei <= nev && nev == len(evs) && local_served >= 0
+                        invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
                     {
                         let tok Int = reactor.event_token(evs[ei])
                         if tok >= 0 {
-                            while len(fd_slot) <= tok
+                            while fd_slot.len() <= tok
                                 invariant local_served >= 0
                             {
                                 fd_slot = push(fd_slot, -1)
                             }
-                            var slot = if tok < len(fd_slot) { fd_slot[tok] } else { -1 }
+                            var slot = if tok < fd_slot.len() { fd_slot[tok] } else { -1 }
                             if slot < 0 {
                                 slot = len(conn_fds)
                                 conn_fds = push(conn_fds, tok)
                                 conn_bufs = push(conn_bufs, bytes_new(0))
-                                if tok < len(fd_slot) {
+                                if tok < fd_slot.len() {
                                     fd_slot[tok] = slot
                                 }
                             }
-                            if slot >= 0 && slot < len(conn_fds) && slot < len(conn_bufs) {
+                            if slot >= 0 && slot < conn_fds.len() && slot < conn_bufs.len() {
                                 var should_close = false
                                 var reading = true
                                 while reading
-                                    invariant local_served >= 0 && slot >= 0 && slot < len(conn_bufs)
+                                    invariant local_served >= 0 && slot >= 0 && slot < conn_bufs.len()
                                 {
                                     let chunk = net_read(tok, 16384)
                                     let clen = chunk.len()
@@ -1100,7 +1100,7 @@ pub fn http_serve_sharded(
                                         should_close = true
                                     }
                                 }
-                                if !should_close && cursor > 0 && slot < len(conn_bufs) {
+                                if !should_close && cursor > 0 && slot < conn_bufs.len() {
                                     conn_bufs[slot] = http_bytes_tail(rbuf_ref, cursor)
                                 }
                                 if should_close {
@@ -1114,17 +1114,17 @@ pub fn http_serve_sharded(
                                     } else {
                                         discard net_close(tok)
                                     }
-                                    let last = len(conn_fds) - 1
-                                    if slot >= 0 && slot < last && last < len(conn_fds) && last < len(conn_bufs)
-                                    && slot < len(conn_fds) && slot < len(conn_bufs) {
+                                    let last = conn_fds.len() - 1
+                                    if slot >= 0 && slot < last && last < conn_fds.len() && last < conn_bufs.len()
+                                    && slot < conn_fds.len() && slot < conn_bufs.len() {
                                         let moved_fd = conn_fds[last]
                                         conn_fds[slot] = moved_fd
                                         conn_bufs[slot] = conn_bufs[last]
-                                        if moved_fd >= 0 && moved_fd < len(fd_slot) {
+                                        if moved_fd >= 0 && moved_fd < fd_slot.len() {
                                             fd_slot[moved_fd] = slot
                                         }
                                     }
-                                    if tok >= 0 && tok < len(fd_slot) {
+                                    if tok >= 0 && tok < fd_slot.len() {
                                         fd_slot[tok] = -1
                                     }
                                     discard conn_fds.pop()
@@ -1136,7 +1136,7 @@ pub fn http_serve_sharded(
                     }
                 }
                 var ci = 0
-                while ci < len(conn_fds)
+                while ci < conn_fds.len()
                     invariant ci >= 0 && local_served >= 0
                 {
                     let cfd = conn_fds[ci]
@@ -1158,19 +1158,19 @@ pub fn http_serve_sharded(
     port_out.store(port, sync.ORDER_SEQ_CST)
 
     while stop.load(sync.ORDER_RELAXED) == 0
-        invariant 0 <= rr && rr < nw && len(worker_rfds) == nw
+        invariant 0 <= rr && rr < nw && worker_rfds.len() == nw
     {
         let evs = reactor_wait(arfd, 15, 64)
         if len(evs) > 0 {
             var accepting = true
             while accepting
-                invariant 0 <= rr && rr < nw && len(worker_rfds) == nw
+                invariant 0 <= rr && rr < nw && worker_rfds.len() == nw
             {
                 let cfd = net_tcp_accept(lfd)
                 if cfd >= 0 {
                     net_set_nonblocking(cfd, true)
                     net_set_nodelay(cfd, true)
-                    if rr >= 0 && rr < len(worker_rfds) {
+                    if rr >= 0 && rr < worker_rfds.len() {
                         let target_rfd = worker_rfds[rr]
                         reactor_add(target_rfd, cfd, reactor.EVENT_READ, cfd)
                     } else {
@@ -1184,10 +1184,10 @@ pub fn http_serve_sharded(
         }
     }
 
-    let nt = len(threads)
+    let nt = threads.len()
     var ti = 0
     while ti < nt
-        invariant 0 <= ti && ti <= nt && len(threads) == nt
+        invariant 0 <= ti && ti <= nt && threads.len() == nt
     {
         threads[ti].join()
         ti += 1
@@ -1200,261 +1200,4 @@ pub fn http_serve_sharded(
         return raw_srv
     }
     0
-}
-
-/// Hardening limits for high-concurrency / slow-connection (Slowloris-resistant) multiplexed servers.
-pub record HttpConnLimits {
-    pub max_connections  Int
-    pub max_header_bytes Int
-    pub max_buf_bytes    Int
-    pub idle_timeout_ms  Int
-}
-
-pub pure fn http_default_limits() HttpConnLimits
-    ensures result.max_connections == 10000 && result.max_header_bytes == 16384 && result.max_buf_bytes == 1048576
-    && result.idle_timeout_ms == 5000
-{
-    HttpConnLimits {
-        max_connections = 10000,
-        max_header_bytes = 16384,
-        max_buf_bytes = 1048576,
-        idle_timeout_ms = 5000
-    }
-}
-
-/// Slow-Connection & Slowloris-Hardened C10K Multiplexed HTTP/1.1 Server:
-///   - Non-blocking OS `kqueue`/`epoll` event loop with zero retained idle buffers (`conn_bufs[slot] = ""` after each reply)
-///   - Enforces `max_connections` (`503`), `max_header_bytes` (`431`), `max_buf_bytes` (`413`), and `idle_timeout_ms` eviction
-///   - Reports evicted slow/abusive connection count into `evicted_out` so callers/tests can verify bounded memory & zero leaks
-pub fn http_serve_multiplexed_hardened(
-    addr Text,
-    limits HttpConnLimits,
-    port_out AtomicInt,
-    stop AtomicInt,
-    evicted_out AtomicInt,
-    handler fn(HttpRequest) HttpResponse
-) Int
-    ensures result >= -1
-{
-    let lfd = net_tcp_listen(addr)
-    if lfd < 0 {
-        port_out.store(-1, sync.ORDER_SEQ_CST)
-        return -1
-    }
-    let port = net_tcp_local_port(lfd)
-    net_set_nonblocking(lfd, true)
-    let rfd = reactor_new()
-    reactor_add(rfd, lfd, reactor.EVENT_READ, 0)
-
-    var conn_fds List[Int] = []
-    var conn_bufs List[Bytes] = []
-    var conn_last_ms List[Int] = []
-    var served = 0
-
-    port_out.store(port, sync.ORDER_SEQ_CST)
-
-    while stop.load(sync.ORDER_SEQ_CST) == 0
-        invariant served >= 0
-    {
-        let evs = reactor_wait(rfd, 15, 64)
-        let now_ms = time_now_ms()
-        let nev = len(evs)
-        var ei = 0
-        while ei < nev
-            invariant 0 <= ei && ei <= nev && nev == len(evs) && served >= 0
-        {
-            let tok Int = reactor.event_token(evs[ei])
-            if tok == 0 {
-                var accepting = true
-                while accepting
-                    invariant served >= 0
-                {
-                    let cfd = net_tcp_accept(lfd)
-                    if cfd >= 0 {
-                        if len(conn_fds) >= limits.max_connections {
-                            let wn503 = http_write_all_bytes_bounded(
-                                cfd,
-                                text_to_bytes("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"),
-                                200
-                            )
-                            if wn503 >= 0 {
-                                http_staged_close_fd(cfd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
-                            } else {
-                                discard net_close(cfd)
-                            }
-                            evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
-                        } else {
-                            net_set_nonblocking(cfd, true)
-                            net_set_nodelay(cfd, true)
-                            reactor_add(rfd, cfd, reactor.EVENT_READ, cfd)
-                            conn_fds = push(conn_fds, cfd)
-                            conn_bufs = push(conn_bufs, bytes_new(0))
-                            conn_last_ms = push(conn_last_ms, now_ms)
-                        }
-                    } else {
-                        accepting = false
-                    }
-                }
-            } else {
-                var slot = -1
-                var si = 0
-                while si < len(conn_fds)
-                    invariant si >= 0 && served >= 0
-                {
-                    if conn_fds[si] == tok {
-                        slot = si
-                        break
-                    }
-                    si += 1
-                }
-                if slot >= 0 && slot < len(conn_fds) && slot < len(conn_bufs) && slot < len(conn_last_ms) {
-                    var should_close = false
-                    var need_staged_close = false
-                    var reading = true
-                    while reading && !should_close
-                        invariant served >= 0 && slot >= 0 && slot < len(conn_bufs) && slot < len(conn_last_ms)
-                    {
-                        let chunk = net_read(tok, 8192)
-                        if chunk.len() > 0 {
-                            conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
-                            conn_last_ms[slot] = now_ms
-                            let blen = conn_bufs[slot].len()
-                            if blen > limits.max_buf_bytes {
-                                let wn413 = http_write_all_bytes_bounded(
-                                    tok,
-                                    text_to_bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large"),
-                                    200
-                                )
-                                if wn413 >= 0 {
-                                    need_staged_close = true
-                                }
-                                evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
-                                should_close = true
-                            } else if find_header_end_bytes(conn_bufs[slot]) < 0 && blen > limits.max_header_bytes {
-                                let wn431 = http_write_all_bytes_bounded(
-                                    tok,
-                                    text_to_bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!"),
-                                    200
-                                )
-                                if wn431 >= 0 {
-                                    need_staged_close = true
-                                }
-                                evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
-                                should_close = true
-                            }
-                        } else {
-                            if !net_last_would_block() {
-                                should_close = true
-                            }
-                            reading = false
-                        }
-                    }
-                    var draining = true
-                    while draining && !should_close
-                        invariant served >= 0 && slot >= 0 && slot < len(conn_bufs) && slot < len(conn_last_ms)
-                    {
-                        match parse_http_request_bytes_strict(conn_bufs[slot]) {
-                            Complete(req, consumed) => {
-                                let req_ka = req.keep_alive
-                                var res = handler(req)
-                                if !req_ka {
-                                    res = HttpResponse { ..res, keep_alive = false }
-                                }
-                                let wire = encode_http_response_bytes(res)
-                                let wn = http_write_all_bytes_bounded(tok, wire, 200)
-                                if served < 9223372036854775807 {
-                                    served += 1
-                                }
-                                conn_last_ms[slot] = now_ms
-                                if wn < 0 || !res.keep_alive {
-                                    if wn >= 0 && !res.keep_alive {
-                                        need_staged_close = true
-                                    }
-                                    should_close = true
-                                } else {
-                                    conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
-                                }
-                            }
-                            BadRequest(reason) => {
-                                let bwn = http_write_all_bytes_bounded(
-                                    tok,
-                                    text_to_bytes(http_bad_request_wire(reason)),
-                                    200
-                                )
-                                if bwn >= 0 {
-                                    need_staged_close = true
-                                }
-                                should_close = true
-                            }
-                            Incomplete => {
-                                draining = false
-                            }
-                        }
-                    }
-                    if should_close {
-                        reactor_del(rfd, tok)
-                        if need_staged_close {
-                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
-                        } else {
-                            discard net_close(tok)
-                        }
-                        let last = len(conn_fds) - 1
-                        if slot >= 0 && slot < last && last < len(conn_fds) && last < len(conn_bufs)
-                            && last < len(conn_last_ms) && slot < len(conn_fds) && slot < len(conn_bufs)
-                            && slot < len(conn_last_ms) {
-                            conn_fds[slot] = conn_fds[last]
-                            conn_bufs[slot] = conn_bufs[last]
-                            conn_last_ms[slot] = conn_last_ms[last]
-                        }
-                        discard conn_fds.pop()
-                        discard conn_bufs.pop()
-                        discard conn_last_ms.pop()
-                    }
-                }
-            }
-            ei += 1
-        }
-        // Sweep & evict stalled / Slowloris connections that exceeded `idle_timeout_ms`
-        if limits.idle_timeout_ms > 0 && len(conn_fds) > 0 {
-            let sweep_now = time_now_ms()
-            var k = 0
-            while k < len(conn_fds) && k < len(conn_last_ms)
-                invariant k >= 0 && served >= 0
-            {
-                if sweep_now >= conn_last_ms[k] && conn_last_ms[k] >= 0
-                    && sweep_now - conn_last_ms[k] >= limits.idle_timeout_ms {
-                    let sfd = conn_fds[k]
-                    reactor_del(rfd, sfd)
-                    net_close(sfd)
-                    evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
-                    let last = len(conn_fds) - 1
-                    if k < last && last < len(conn_fds) && last < len(conn_bufs) && last < len(conn_last_ms)
-                        && k < len(conn_fds) && k < len(conn_bufs) && k < len(conn_last_ms) {
-                        conn_fds[k] = conn_fds[last]
-                        conn_bufs[k] = conn_bufs[last]
-                        conn_last_ms[k] = conn_last_ms[last]
-                    }
-                    discard conn_fds.pop()
-                    discard conn_bufs.pop()
-                    discard conn_last_ms.pop()
-                } else {
-                    k += 1
-                }
-            }
-        }
-    }
-
-    var ci = 0
-    while ci < len(conn_fds)
-        invariant ci >= 0 && served >= 0
-    {
-        let cfd = conn_fds[ci]
-        reactor_del(rfd, cfd)
-        net_close(cfd)
-        ci += 1
-    }
-    reactor_del(rfd, lfd)
-    reactor_close(rfd)
-    net_close(lfd)
-    served
 }

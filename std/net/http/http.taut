@@ -5,7 +5,6 @@
 
 import std.text
 import std.text as builder
-import std.verify
 
 pub record HttpHeader {
     pub name  Text
@@ -108,7 +107,7 @@ pure fn ascii_lower_byte(b Int) Int
 }
 
 pub pure fn ascii_eq_ignore_case(a Text, b Text) Bool
-    ensures !result || len(a) == len(b)
+    ensures !result || a.len() == b.len()
 {
     let n = len(a)
     if n != len(b) {
@@ -129,14 +128,14 @@ pub pure fn ascii_eq_ignore_case(a Text, b Text) Bool
 impl HttpRequest {
     pub pure fn header(self, name Text) Option[Text]
         ensures match result {
-        Some(_) => len(self.headers) > 0
+        Some(_) => self.headers.len() > 0
         None => true
     }
     {
-        let nh = len(self.headers)
+        let nh = self.headers.len()
         var i = 0
         while i < nh
-            invariant 0 <= i && i <= nh && nh == len(self.headers)
+            invariant 0 <= i && i <= nh && nh == self.headers.len()
         {
             let h = self.headers[i]
             if ascii_eq_ignore_case(h.name, name) {
@@ -149,7 +148,7 @@ impl HttpRequest {
 
     pub pure fn query_param(self, key Text) Option[Text]
         ensures match result {
-        Some(_) => len(self.query) > 0
+        Some(_) => self.query.len() > 0
         None => true
     }
     {
@@ -160,7 +159,7 @@ impl HttpRequest {
         let qlen = len(q)
         var pos = 0
         while pos < qlen
-            invariant 0 <= pos && pos <= qlen && len(self.query) > 0
+            invariant 0 <= pos && pos <= qlen && self.query.len() > 0
         {
             var amp = pos
             while amp < qlen && byte_at(q, amp) != b'&'
@@ -202,7 +201,7 @@ impl HttpRequest {
     pub pure fn body_len(self) Int
         ensures result >= 0
     {
-        let n Int = len(self.body_as_bytes())
+        let n Int = self.body_as_bytes().len()
         if n < 0 { 0 } else { n }
     }
 }
@@ -246,7 +245,7 @@ impl HttpResponse {
     pub pure fn body_len(self) Int
         ensures result >= 0
     {
-        let n Int = len(self.body_as_bytes())
+        let n Int = self.body_as_bytes().len()
         if n < 0 { 0 } else { n }
     }
 
@@ -267,14 +266,14 @@ impl HttpResponse {
 
     pub pure fn header(self, name Text) Option[Text]
         ensures match result {
-        Some(_) => len(self.headers) > 0
+        Some(_) => self.headers.len() > 0
         None => true
     }
     {
-        let nh = len(self.headers)
+        let nh = self.headers.len()
         var i = 0
         while i < nh
-            invariant 0 <= i && i <= nh && nh == len(self.headers)
+            invariant 0 <= i && i <= nh && nh == self.headers.len()
         {
             let h = self.headers[i]
             if ascii_eq_ignore_case(h.name, name) {
@@ -288,7 +287,7 @@ impl HttpResponse {
     /// Appends this binary-safe HTTP/1.1 wire response directly into an existing `Bytes` buffer
     /// (zero-copy batched pipelined response flush with zero per-response `Bytes` allocation).
     pub pure fn encode_into(self, out_in Bytes) Bytes
-        ensures len(result) >= 1
+        ensures result.len() >= 1
     {
         var out = out_in
         if self.status == 200 && self.reason == "OK" {
@@ -302,10 +301,10 @@ impl HttpResponse {
         }
         var has_cl = false
         var has_conn = false
-        let nh = len(self.headers)
+        let nh = self.headers.len()
         var i = 0
         while i < nh
-            invariant 0 <= i && i <= nh && nh == len(self.headers)
+            invariant 0 <= i && i <= nh && nh == self.headers.len()
         {
             let h = self.headers[i]
             if ascii_eq_ignore_case(h.name, "content-length") {
@@ -361,7 +360,7 @@ impl HttpResponse {
                 }
             }
         }
-        if len(out) == 0 {
+        if out.len() == 0 {
             out.push(10u8)
         }
         out
@@ -369,15 +368,15 @@ impl HttpResponse {
 }
 
 pure fn find_crlf(s Text, from Int) Int
-    ensures result >= -1 && result < len(s)
+    ensures result >= -1 && result < s.len()
 {
     let n = len(s)
     var i = if from < 0 { 0 } else { from }
     while i >= 0 && n - i > 1
-        invariant i >= 0 && n == len(s)
+        invariant i >= 0 && n == s.len()
     {
         if byte_at(s, i) == b'\r' && byte_at(s, i + 1) == b'\n' {
-            if i < len(s) {
+            if i < s.len() {
                 return i
             }
             return -1
@@ -388,16 +387,16 @@ pure fn find_crlf(s Text, from Int) Int
 }
 
 pure fn find_header_end(s Text) Int
-    ensures result >= -1 && result < len(s)
+    ensures result >= -1 && result < s.len()
 {
     let n = len(s)
     var i = 0
     while i >= 0 && n - i > 3
-        invariant i >= 0 && n == len(s)
+        invariant i >= 0 && n == s.len()
     {
         if byte_at(s, i) == b'\r' && byte_at(s, i + 1) == b'\n' && byte_at(s, i + 2) == b'\r'
             && byte_at(s, i + 3) == b'\n' {
-            if i < len(s) {
+            if i < s.len() {
                 return i
             }
             return -1
@@ -479,7 +478,7 @@ pure fn parse_hex_int(s Text) Int
 }
 
 pure fn trim_slice(s Text, start Int, end Int) Text {
-    let n = len(s)
+    let n = s.len()
     var a = if start < 0 { 0 } else if start > n { n } else { start }
     var b = if end < a { a } else if end > n { n } else { end }
     while a < b && (byte_at(s, a) == b' ' || byte_at(s, a) == b'\t' || byte_at(s, a) == b'\r')
@@ -514,11 +513,11 @@ pure fn decode_chunked_body(raw Text, start Int) Option[(Text, Int)] {
 // For server loops distinguishing incomplete reads from `400 Bad Request`, use `parse_http_request_strict`.
 pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)]
     ensures match result {
-    Some(_) => len(raw) >= 4
+    Some(_) => raw.len() >= 4
     None => true
 }
 {
-    if len(raw) < 4 {
+    if raw.len() < 4 {
         return None
     }
     match parse_http_request_strict(raw) {
@@ -537,10 +536,10 @@ pure fn _encode_http_response_impl(res HttpResponse) Text {
     tb.push("\r\n")
     var has_cl = false
     var has_conn = false
-    let nh = len(res.headers)
+    let nh = res.headers.len()
     var i = 0
     while i < nh
-        invariant 0 <= i && i <= nh && nh == len(res.headers)
+        invariant 0 <= i && i <= nh && nh == res.headers.len()
     {
         let h = res.headers[i]
         if ascii_eq_ignore_case(h.name, "content-length") {
@@ -556,7 +555,7 @@ pure fn _encode_http_response_impl(res HttpResponse) Text {
     }
     if !has_cl {
         tb.push("Content-Length: ")
-        tb.push(text.from_int(len(res.body)))
+        tb.push(text.from_int(res.body.len()))
         tb.push("\r\n")
     }
     if !has_conn {
@@ -581,7 +580,7 @@ pub pure fn encode_http_response(res HttpResponse) Text {
 /// Binary-safe HTTP/1.1 response wire encoder returning raw `Bytes` (preserves NUL & non-UTF8 payloads).
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
 pub pure fn encode_http_response_bytes(res HttpResponse) Bytes
-    ensures len(result) >= 1
+    ensures result.len() >= 1
 {
     let est = match res.body_bytes {
         Some(b) => b.len() + 160
@@ -600,7 +599,7 @@ pub pure fn encode_http_request_bytes(
     body Bytes,
     keep_alive Bool
 ) Bytes
-    ensures len(result) >= 1
+    ensures result.len() >= 1
 {
     let blen = body.len()
     var out = Bytes.new(blen + 160)
@@ -611,10 +610,10 @@ pub pure fn encode_http_request_bytes(
     out.push_text(host)
     out.push_text("\r\n")
     var has_cl = false
-    let nh = len(headers)
+    let nh = headers.len()
     var i = 0
     while i < nh
-        invariant 0 <= i && i <= nh && nh == len(headers)
+        invariant 0 <= i && i <= nh && nh == headers.len()
     {
         let h = headers[i]
         if ascii_eq_ignore_case(h.name, "content-length") {
@@ -641,7 +640,7 @@ pub pure fn encode_http_request_bytes(
     if blen > 0 {
         out.append(body)
     }
-    if len(out) == 0 {
+    if out.len() == 0 {
         out.push(10u8)
     }
     out
@@ -651,11 +650,11 @@ pub pure fn encode_http_request_bytes(
 /// Preserves arbitrary binary payloads (including NUL `0x00`) in `HttpResponse.body_bytes`.
 pub pure fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, Int)]
     ensures match result {
-    Some(_) => len(raw) >= 4
+    Some(_) => raw.len() >= 4
     None => true
 }
 {
-    if len(raw) < 4 {
+    if raw.len() < 4 {
         return None
     }
     match parse_http_response_bytes_ex(raw, true, false) {
@@ -726,11 +725,11 @@ pure fn http_unfold_header_value(
 
 pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Option[(HttpResponse, Int)]
     ensures match result {
-    Some(_) => len(raw) >= 4
+    Some(_) => raw.len() >= 4
     None => true
 }
 {
-    let raw_len = len(raw)
+    let raw_len = raw.len()
     if raw_len < 4 {
         return None
     }
@@ -750,7 +749,7 @@ pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) O
     }
     var sp1 = 0
     while sp1 < line0_end && byte_at(hdr_text, sp1) != b' '
-        invariant 0 <= sp1 && sp1 <= line0_end && len(raw) >= 4
+        invariant 0 <= sp1 && sp1 <= line0_end && raw.len() >= 4
     {
         sp1 += 1
     }
@@ -759,7 +758,7 @@ pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) O
     }
     var sp2 = sp1 + 1
     while sp2 < line0_end && byte_at(hdr_text, sp2) != b' '
-        invariant sp1 + 1 <= sp2 && sp2 <= line0_end && len(raw) >= 4
+        invariant sp1 + 1 <= sp2 && sp2 <= line0_end && raw.len() >= 4
     {
         sp2 += 1
     }
@@ -776,13 +775,13 @@ pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) O
     var keep_alive = true
     var pos = line0_end + 2
     while pos >= 0 && pos < hend
-        invariant pos >= 0 && hend <= raw_len && len(raw) >= 4
+        invariant pos >= 0 && hend <= raw_len && raw.len() >= 4
     {
         let nl = find_crlf(hdr_text, pos)
         let lend = if nl < pos || nl > hend { hend } else { nl }
         var colon = pos
         while colon < lend && byte_at(hdr_text, colon) != b':'
-            invariant pos <= colon && colon <= lend && len(raw) >= 4
+            invariant pos <= colon && colon <= lend && raw.len() >= 4
         {
             colon += 1
         }
@@ -810,7 +809,7 @@ pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) O
         } else {
             // Skip any obs-fold continuation lines attached to an invalid/orphan header line
             while next_pos < hend && byte_at(hdr_text, next_pos).match(b' ' | b'\t')
-                invariant next_pos >= 0 && len(raw) >= 4
+                invariant next_pos >= 0 && raw.len() >= 4
             {
                 let cnl = find_crlf(hdr_text, next_pos)
                 let clend = if cnl < 0 || cnl > hend { hend } else { cnl }
@@ -921,10 +920,10 @@ pub pure fn encode_http_request(
     tb.push(" HTTP/1.1\r\nHost: ")
     tb.push(host)
     tb.push("\r\n")
-    let nh = len(headers)
+    let nh = headers.len()
     var i = 0
     while i < nh
-        invariant 0 <= i && i <= nh && nh == len(headers)
+        invariant 0 <= i && i <= nh && nh == headers.len()
     {
         let h = headers[i]
         tb.push(h.name)
@@ -935,7 +934,7 @@ pub pure fn encode_http_request(
     }
     if len(body) > 0 {
         tb.push("Content-Length: ")
-        tb.push(text.from_int(len(body)))
+        tb.push(text.from_int(body.len()))
         tb.push("\r\n")
     }
     if keep_alive {
@@ -951,7 +950,7 @@ pub pure fn encode_http_request(
 
 pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)]
     ensures match result {
-    Some(_) => len(raw) >= 4
+    Some(_) => raw.len() >= 4
     None => true
 }
 {
@@ -974,7 +973,7 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)]
     // Status line: `HTTP/1.1 200 OK`
     var sp1 = 0
     while sp1 < line0_end && byte_at(raw, sp1) != b' '
-        invariant 0 <= sp1 && sp1 <= line0_end && len(raw) >= 4
+        invariant 0 <= sp1 && sp1 <= line0_end && raw.len() >= 4
     {
         sp1 += 1
     }
@@ -983,7 +982,7 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)]
     }
     var sp2 = sp1 + 1
     while sp2 < line0_end && byte_at(raw, sp2) != b' '
-        invariant sp1 + 1 <= sp2 && sp2 <= line0_end && len(raw) >= 4
+        invariant sp1 + 1 <= sp2 && sp2 <= line0_end && raw.len() >= 4
     {
         sp2 += 1
     }
@@ -1000,13 +999,13 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)]
     var keep_alive = true
     var pos = line0_end + 2
     while pos >= 0 && pos < hend
-        invariant pos >= 0 && hend <= raw_len && len(raw) >= 4
+        invariant pos >= 0 && hend <= raw_len && raw.len() >= 4
     {
         let nl = find_crlf(raw, pos)
         let lend = if nl < pos || nl > hend { hend } else { nl }
         var colon = pos
         while colon < lend && byte_at(raw, colon) != b':'
-            invariant pos <= colon && len(raw) >= 4
+            invariant pos <= colon && raw.len() >= 4
         {
             colon += 1
         }
@@ -1034,7 +1033,7 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)]
         } else {
             // Skip any obs-fold continuation lines attached to an invalid/orphan header line
             while next_pos < hend && byte_at(raw, next_pos).match(b' ' | b'\t')
-                invariant next_pos >= 0 && len(raw) >= 4
+                invariant next_pos >= 0 && raw.len() >= 4
             {
                 let cnl = find_crlf(raw, next_pos)
                 let clend = if cnl < 0 || cnl > hend { hend } else { cnl }
@@ -1114,488 +1113,4 @@ pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)]
                 body
                 keep_alive = false
             }, raw_len))
-}
-
-// =========================================================================
-// High-Performance Keep-Alive HTTP/1.1 Connection & Multi-Worker Server
-// =========================================================================
-
-enum HttpTransferEncodingFinal {
-    TeNone
-    TeChunked
-    TeOther
-}
-
-enum HttpContentLengthState {
-    ClNone
-    ClValid(Int)
-    ClInvalid
-}
-
-@verify.checkfree
-pure fn http_is_bodyless_status(status Int) Bool {
-    (status >= 100 && status < 200) || status.match(204 | 304)
-}
-
-enum HttpStartLineKind {
-    StartRequest
-    StartBodylessResponse
-    StartResponse
-}
-
-@verify.checkfree
-pure fn http_bytes_classify_start_line(b Bytes, line0_end Int) HttpStartLineKind {
-    let n = len(b)
-    let lim = if line0_end > n { n } else { line0_end }
-    // HTTP status line: `HTTP/<ver> <3*DIGIT>[ <reason>]`
-    if lim < 10 || n < 10 {
-        return StartRequest
-    }
-    if b[0] != b'H' || b[1] != b'T' || b[2] != b'T' || b[3] != b'P' || b[4] != b'/' {
-        return StartRequest
-    }
-    var sp1 = 5
-    while sp1 < lim && sp1 < len(b) && b[sp1] != b' '
-        invariant sp1 >= 5 && sp1 <= lim && lim <= len(b)
-        decreases lim - sp1
-    {
-        sp1 += 1
-    }
-    if sp1 == 5 || lim - sp1 < 4 {
-        return StartRequest
-    }
-    let i1 = sp1 + 1
-    let i2 = sp1 + 2
-    let i3 = sp1 + 3
-    if i1 < 0 || i1 >= len(b) || i2 < 0 || i2 >= len(b) || i3 < 0 || i3 >= len(b) {
-        return StartRequest
-    }
-    if lim - sp1 > 4 && sp1 + 4 < len(b) && b[sp1 + 4] != b' ' {
-        return StartRequest
-    }
-    let d0 = b[i1].as(Int)
-    let d1 = b[i2].as(Int)
-    let d2 = b[i3].as(Int)
-    if d0 < b'0' || d0 > b'9' || d1 < b'0' || d1 > b'9' || d2 < b'0' || d2 > b'9' {
-        return StartRequest
-    }
-    let status = (d0 - b'0') * 100 + (d1 - b'0') * 10 + (d2 - b'0')
-    if http_is_bodyless_status(status) { StartBodylessResponse } else { StartResponse }
-}
-
-@verify.checkfree
-pure fn http_bytes_find_crlf(b Bytes, start Int, limit Int) Int
-    ensures result >= 0 && result <= len(b)
-{
-    let n = len(b)
-    let lim = if limit < 0 { 0 } else if limit > n { n } else { limit }
-    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
-    var p = st
-    while p < lim && p < len(b)
-        invariant p >= st && p <= lim && lim <= len(b) && st >= 0 && p <= len(b)
-        decreases lim - p
-    {
-        if b[p] == b'\r' && p + 1 < lim && p + 1 < len(b) && b[p + 1] == b'\n' {
-            return p
-        }
-        p += 1
-    }
-    lim
-}
-
-@verify.checkfree
-pure fn http_bytes_skip_ows_forward(b Bytes, start Int, limit Int) Int
-    ensures result >= 0 && result <= len(b)
-{
-    let n = len(b)
-    let lim = if limit < 0 { 0 } else if limit > n { n } else { limit }
-    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
-    var a = st
-    while a < lim && a < len(b)
-        invariant a >= st && a <= lim && lim >= 0 && lim <= len(b) && st >= 0 && a <= len(b)
-        decreases lim - a
-    {
-        let step = if b[a].match(b' ' | b'\t') {
-            1
-        } else if lim - a > 2 && a + 2 < len(b) && b[a] == b'\r' && b[a + 1] == b'\n'
-            && b[a + 2].match(b' ' | b'\t') {
-            3
-        } else {
-            0
-        }
-        if step == 0 {
-            return a
-        }
-        if a + step > lim {
-            a = lim
-            break
-        }
-        a += step
-    }
-    if a < 0 || a > len(b) {
-        return 0
-    }
-    a
-}
-
-@verify.checkfree
-pure fn http_bytes_trim_ows_backward(b Bytes, floor Int, end Int) Int
-    ensures result >= 0 && result <= len(b)
-{
-    let n = len(b)
-    let lim = if end < 0 { 0 } else if end > n { n } else { end }
-    let fl = if floor < 0 { 0 } else if floor > lim { lim } else { floor }
-    var z = lim
-    while z > fl && z <= len(b)
-        invariant z >= fl && z <= lim && lim <= len(b) && fl >= 0 && z <= len(b)
-        decreases z - fl
-    {
-        if b[z - 1].match(b' ' | b'\t') {
-            var ws = z - 1
-            while ws > fl && ws <= len(b) && b[ws - 1].match(b' ' | b'\t')
-                invariant ws >= fl && ws < z && z <= lim && lim <= len(b) && fl >= 0 && ws <= len(b)
-                decreases ws - fl
-            {
-                ws -= 1
-            }
-            if ws - fl >= 2 && ws >= 2 && ws <= len(b) && b[ws - 2] == b'\r' && b[ws - 1] == b'\n' {
-                z = ws - 2
-            } else {
-                z = ws
-            }
-        } else {
-            return z
-        }
-    }
-    z
-}
-
-@verify.checkfree
-pure fn http_ascii_lower_byte(c Int) Int
-    requires c >= 0 && c <= 255
-    ensures result >= 0 && result <= 255
-{
-    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
-}
-
-@verify.checkfree
-pure fn http_bytes_match_prefix_ci(b Bytes, pos Int, end Int, prefix Text) Bool {
-    let n = len(b)
-    let lim = if end < 0 { 0 } else if end > n { n } else { end }
-    let st = if pos < 0 { 0 } else if pos > lim { lim } else { pos }
-    let pb = text_to_bytes(prefix)
-    let plen = len(pb)
-    if lim - st < plen {
-        return false
-    }
-    var k = 0
-    while k < plen
-        invariant k >= 0 && k <= plen && st >= 0 && lim <= len(b) && st + plen <= lim && plen == len(pb)
-        decreases plen - k
-    {
-        let idx = st + k
-        if idx < 0 || idx >= len(b) {
-            return false
-        }
-        let actual = b[idx].as(Int)
-        let expect = pb[k].as(Int)
-        if actual < 0 || actual > 255 {
-            return false
-        }
-        if http_ascii_lower_byte(actual) != expect {
-            return false
-        }
-        k += 1
-    }
-    true
-}
-
-/// Folds one `Transfer-Encoding` header value (`b[start..end]`) in order across all
-/// `Transfer-Encoding` headers per RFC 9112 §6.3 and RFC 9110 §5.6.1 / §5.6.4:
-/// - Respects quoted-string parameters (`\"`, `\\`) so commas inside `"a,chunked,b"` never split.
-/// - Tracks ONLY whether `chunked` is the **final** non-empty transfer-coding across all headers.
-@verify.checkfree
-pure fn http_bytes_fold_transfer_encoding(
-    b Bytes,
-    start Int,
-    end Int,
-    prev HttpTransferEncodingFinal
-) HttpTransferEncodingFinal {
-    let n = len(b)
-    let lim = if end < 0 { 0 } else if end > n { n } else { end }
-    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
-    var state = prev
-    var p = st
-    while p < lim
-        invariant p >= st && p <= lim && lim <= len(b) && st >= 0
-        decreases lim - p
-    {
-        var seg_end = p
-        var in_quote = false
-        var escaped = false
-        while seg_end < lim && seg_end < len(b)
-            invariant seg_end >= p && seg_end <= lim && lim <= len(b) && seg_end >= 0
-            decreases lim - seg_end
-        {
-            let ch = b[seg_end].as(Int)
-            if in_quote {
-                if escaped {
-                    escaped = false
-                } else if ch == b'\\' {
-                    escaped = true
-                } else if ch == b'"' {
-                    in_quote = false
-                }
-            } else if ch == b'"' {
-                in_quote = true
-            } else if ch == b',' {
-                break
-            }
-            seg_end += 1
-        }
-        if in_quote {
-            return TeOther
-        }
-        let a = http_bytes_skip_ows_forward(b, p, seg_end)
-        let z = http_bytes_trim_ows_backward(b, a, seg_end)
-        if z > a {
-            if z - a == 7 && http_bytes_match_prefix_ci(b, a, z, "chunked") {
-                state = TeChunked
-            } else {
-                state = TeOther
-            }
-        }
-        if seg_end < lim {
-            p = seg_end + 1
-        } else {
-            p = lim
-        }
-    }
-    state
-}
-
-pure fn http_text_fold_transfer_encoding(
-    s Text,
-    prev HttpTransferEncodingFinal
-) HttpTransferEncodingFinal {
-    let sb = text_to_bytes(s)
-    http_bytes_fold_transfer_encoding(sb, 0, len(sb), prev)
-}
-
-/// Folds one `Content-Length` header value (`b[start..end]`) per RFC 9112 §6.3:
-/// - Accepts identical repeated/comma-separated decimal values (`5` + `5`, `5, 5`).
-/// - Rejects conflicting values (`1` + `0`, `5, 4`), empty/malformed values, or values > 1 GiB.
-@verify.checkfree
-pure fn http_bytes_fold_content_length(
-    b Bytes,
-    start Int,
-    end Int,
-    prev HttpContentLengthState
-) HttpContentLengthState {
-    let n = len(b)
-    let lim = if end < 0 { 0 } else if end > n { n } else { end }
-    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
-    var state = prev
-    match state {
-        ClInvalid => { return ClInvalid }
-        ClNone => {}
-        ClValid(_) => {}
-    }
-    var p = st
-    var saw_any = false
-    while p < lim
-        invariant p >= st && p <= lim && lim <= len(b) && st >= 0
-        decreases lim - p
-    {
-        var seg_end = p
-        while seg_end < lim && seg_end < len(b) && b[seg_end] != b','
-            invariant seg_end >= p && seg_end <= lim && lim <= len(b) && seg_end >= 0
-            decreases lim - seg_end
-        {
-            seg_end += 1
-        }
-        let a = http_bytes_skip_ows_forward(b, p, seg_end)
-        let z = http_bytes_trim_ows_backward(b, a, seg_end)
-        if z <= a || z > lim || a < 0 || z > len(b) {
-            return ClInvalid
-        }
-        var val = 0
-        var q = a
-        while q < z && q < len(b)
-            invariant q >= a && q <= z && z <= lim && lim <= len(b) && a >= 0 && q >= 0
-            invariant val >= 0 && val <= 1073741824
-            decreases z - q
-        {
-            let c = b[q].as(Int)
-            if c < b'0' || c > b'9' {
-                return ClInvalid
-            }
-            let d = c - b'0'
-            if val > 107374182 || (val == 107374182 && d > 4) {
-                return ClInvalid
-            }
-            val = val * 10 + d
-            q += 1
-        }
-        saw_any = true
-        state = match state {
-            ClNone => ClValid(val)
-            ClValid(prev_val) => if prev_val == val { ClValid(val) } else { ClInvalid }
-            ClInvalid => ClInvalid
-        }
-        match state {
-            ClInvalid => { return ClInvalid }
-            ClNone => {}
-            ClValid(_) => {}
-        }
-        if seg_end < lim {
-            // Trailing comma with nothing after it (`5,`) is invalid!
-            if seg_end + 1 == lim {
-                return ClInvalid
-            }
-            p = seg_end + 1
-        } else {
-            p = lim
-        }
-    }
-    if !saw_any {
-        return ClInvalid
-    }
-    state
-}
-
-pure fn http_text_fold_content_length(
-    s Text,
-    prev HttpContentLengthState
-) HttpContentLengthState {
-    let sb = text_to_bytes(s)
-    http_bytes_fold_content_length(sb, 0, len(sb), prev)
-}
-
-/// Formally verified RFC 9112 §7.1 chunked transfer-coding completion check.
-/// Delegates directly to the single shared validator `http_scan_chunked_bytes_strict`,
-/// guaranteeing 100% parity with `decode_chunked_bytes_strict` and `decode_chunked_body_strict`.
-@verify.checkfree
-pure fn http_chunked_body_ready(b Bytes, body_start Int) Bool {
-    let n = len(b)
-    if body_start < 0 || body_start > n || n - body_start < 5 {
-        return false
-    }
-    http_scan_chunked_bytes_strict(b, body_start).complete
-}
-
-@verify.checkfree
-pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool {
-    let n = len(b)
-    let lim = if end < 0 { 0 } else if end > n { n } else { end }
-    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
-    var i = st
-    while i < lim && i < len(b)
-        invariant i >= st && i <= lim && lim <= len(b) && st >= 0
-        decreases lim - i
-    {
-        let ch = b[i].as(Int)
-        if ch == b'\n' {
-            if i == st || i == 0 || b[i - 1] != b'\r' {
-                return true
-            }
-        } else if ch == b'\r' {
-            if i + 1 >= lim || i + 1 >= len(b) || b[i + 1] != b'\n' {
-                return true
-            }
-        } else if ch == 0 {
-            return true
-        }
-        i += 1
-    }
-    false
-}
-
-/// Fast check whether an accumulating HTTP/1.1 `Bytes` buffer has received `\r\n\r\n`
-/// and a complete body per RFC 9112 §5.2/§6.1/§6.3/§7.1 (1xx/204/304 bodyless precedence,
-/// response obs-fold unfolding, final `Transfer-Encoding: chunked` precedence, close-delimited
-/// wait-for-EOF safety, and conflicting `Content-Length` fail-closed).
-@verify.checkfree
-pub pure fn http_message_ready(b Bytes) Bool
-    ensures !result || len(b) >= 4
-{
-    let n = len(b)
-    if n < 4 { return false }
-    var found_hdr = false
-    var hdr_end = 0
-    var i = 0
-    while i < n - 3 && i + 3 < len(b)
-        invariant i >= 0 && i <= n && n == len(b) && n >= 4
-        invariant hdr_end >= 0 && hdr_end <= n
-        decreases n - i
-    {
-        let i1 = i + 1
-        let i2 = i + 2
-        let i3 = i + 3
-        if i1 < len(b) && i2 < len(b) && i3 < len(b) && b[i] == b'\r' && b[i1] == b'\n' {
-            if b[i2] == b'\r' && b[i3] == b'\n' {
-                hdr_end = i
-                found_hdr = true
-                break
-            }
-        }
-        i += 1
-    }
-    if !found_hdr || n - hdr_end < 4 { return false }
-    // RFC 9110 §5.5 / RFC 9112 §2.2: reject bare CR, bare LF, or NUL anywhere in header section.
-    if http_bytes_has_bare_lf_or_cr(b, 0, hdr_end + 4) { return false }
-    // Scan start line first: RFC 9112 §6.3 Rule 1 — 1xx / 204 / 304 responses have NO body!
-    let line0_end = http_bytes_find_crlf(b, 0, hdr_end)
-    let start_kind = http_bytes_classify_start_line(b, line0_end)
-    let is_response = match start_kind {
-        StartBodylessResponse => { return true }
-        StartResponse => true
-        StartRequest => false
-    }
-    // Scan ALL logical header fields up to `hdr_end` (unfolding RFC 9112 §5.2 obs-fold lines).
-    var te_state = TeNone
-    var cl_state = ClNone
-    var pos = if hdr_end >= line0_end && hdr_end - line0_end >= 2 { line0_end + 2 } else { hdr_end }
-    while pos < hdr_end
-        invariant pos >= 0 && pos <= hdr_end && hdr_end <= n && n == len(b) && n >= 4
-        decreases hdr_end - pos
-    {
-        var line_end = http_bytes_find_crlf(b, pos, hdr_end)
-        if line_end < pos {
-            line_end = pos
-        } else if line_end > hdr_end {
-            line_end = hdr_end
-        }
-        var next_pos = if hdr_end - line_end >= 2 { line_end + 2 } else { hdr_end }
-        // RFC 9112 §5.2: include any following obs-fold continuation lines (leading SP/HTAB)
-        while next_pos < hdr_end && next_pos < len(b) && b[next_pos].match(b' ' | b'\t')
-            invariant next_pos > pos && next_pos <= hdr_end && hdr_end <= n && n == len(b) && n >= 4
-            invariant line_end >= pos && line_end <= hdr_end
-            decreases hdr_end - next_pos
-        {
-            let cend = http_bytes_find_crlf(b, next_pos, hdr_end)
-            let safe_cend = if cend < next_pos { next_pos } else if cend > hdr_end { hdr_end } else { cend }
-            line_end = safe_cend
-            next_pos = if hdr_end - safe_cend >= 2 { safe_cend + 2 } else { hdr_end }
-        }
-        if line_end - pos >= 18 && http_bytes_match_prefix_ci(b, pos, line_end, "transfer-encoding:") {
-            te_state = http_bytes_fold_transfer_encoding(b, pos + 18, line_end, te_state)
-        } else if line_end - pos >= 15 && http_bytes_match_prefix_ci(b, pos, line_end, "content-length:") {
-            cl_state = http_bytes_fold_content_length(b, pos + 15, line_end, cl_state)
-        }
-        if next_pos > pos {
-            pos = next_pos
-        } else {
-            break
-        }
-    }
-    match te_state {
-        TeChunked => http_chunked_body_ready(b, hdr_end + 4)
-        TeOther => false
-        TeNone => match cl_state {
-            ClInvalid => false
-            ClValid(cl) => (n - hdr_end - 4) >= cl
-            ClNone => !is_response
-        }
-    }
 }

@@ -37,5 +37,6 @@ taut pkg audit .
 From the `taut-lang/taut` workspace root:
 
 ```bash
-python3 scripts/sync_ecosystem_repos.py --out /tmp/taut-exported-repos --taut target/release/taut --publish
+taut build --backend kova --opt O2 tools/sync_ecosystem_repos/main.taut -o target/release/sync_ecosystem_repos
+./target/release/sync_ecosystem_repos --out /tmp/taut-exported-repos --taut target/release/taut --publish
 ```

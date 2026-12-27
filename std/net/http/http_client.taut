@@ -275,9 +275,9 @@ impl ops.Drop for HttpConn {
 }
 
 pub fn http_get(host_port Text, target Text) Result[HttpResponse, Text]
-    ensures match result { Ok(_) => len(host_port) > 0, Err(_) => true }
+    ensures match result { Ok(_) => host_port.len() > 0, Err(_) => true }
 {
-    if len(host_port) == 0 {
+    if host_port.len() == 0 {
         return Err("host_port must not be empty")
     }
     var conn = http_connect(host_port)?
@@ -290,9 +290,9 @@ pub fn http_get(host_port Text, target Text) Result[HttpResponse, Text]
 }
 
 pub fn http_post(host_port Text, target Text, content_type Text, body Text) Result[HttpResponse, Text]
-    ensures match result { Ok(_) => len(host_port) > 0, Err(_) => true }
+    ensures match result { Ok(_) => host_port.len() > 0, Err(_) => true }
 {
-    if len(host_port) == 0 {
+    if host_port.len() == 0 {
         return Err("host_port must not be empty")
     }
     var conn = http_connect(host_port)?
@@ -306,9 +306,9 @@ pub fn http_post(host_port Text, target Text, content_type Text, body Text) Resu
 }
 
 pub fn http_post_bytes(host_port Text, target Text, content_type Text, body Bytes) Result[HttpResponse, Text]
-    ensures match result { Ok(_) => len(host_port) > 0, Err(_) => true }
+    ensures match result { Ok(_) => host_port.len() > 0, Err(_) => true }
 {
-    if len(host_port) == 0 {
+    if host_port.len() == 0 {
         return Err("host_port must not be empty")
     }
     var conn = http_connect(host_port)?

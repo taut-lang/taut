@@ -224,7 +224,7 @@ pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable
     var used = esz
     var i = 0
     while i < len(tbl.entries)
-        invariant 0 <= i && i <= len(tbl.entries) && used >= 0 && used <= mx
+        invariant 0 <= i && i <= tbl.entries.len() && used >= 0 && used <= mx
     {
         let cur = tbl.entries[i]
         let csz = hpack_entry_size(cur)
@@ -360,7 +360,7 @@ pub pure fn hpack_read_int(
     Err(_) => true
 }
 {
-    let n = len(buf)
+    let n = buf.len()
     if off >= n {
         return Err("hpack: unexpected EOF reading integer")
     }
@@ -421,7 +421,7 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackSt
     Err(_) => true
 }
 {
-    let n = len(buf)
+    let n = buf.len()
     if off >= n {
         return Err("hpack: unexpected EOF reading string")
     }
@@ -635,7 +635,7 @@ pub record H2Connection {
 }
 
 pub pure fn h2_conn_new() H2Connection
-    ensures result.last_stream_id == 0 && !result.goaway_received && len(result.streams) == 0
+    ensures result.last_stream_id == 0 && !result.goaway_received && result.streams.len() == 0
 {
     H2Connection {
         conn_send_window = H2_DEFAULT_WINDOW_SIZE,
@@ -914,7 +914,7 @@ pub pure fn h2_conn_encode_response(
     Err(_) => true
 }
 {
-    let blen = len(body)
+    let blen = body.len()
     if blen > conn.conn_send_window {
         return Err("http2: response exceeds connection send window")
     }

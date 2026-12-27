@@ -41,7 +41,7 @@ pure fn deque_grow_push_back_buf[T](
         let old_mask = old_cap - 1
         var i = 0
         while i < count
-            invariant 0 <= i && i <= count && len(next_buf) == new_cap
+            invariant 0 <= i && i <= count && next_buf.len() == new_cap
         {
             let src = wrapping_add(head, i) & old_mask
             if src >= 0 && src < old_cap {
@@ -70,7 +70,7 @@ pure fn deque_grow_push_front_buf[T](
         let old_mask = old_cap - 1
         var i = 0
         while i < count
-            invariant 0 <= i && i <= count && len(next_buf) == new_cap
+            invariant 0 <= i && i <= count && next_buf.len() == new_cap
         {
             let src = wrapping_add(head, i) & old_mask
             if src >= 0 && src < old_cap {
@@ -131,7 +131,7 @@ impl[T] Deque[T] {
         var buf = list_filled(cap, xs[0])
         var i = 1
         while i < n
-            invariant 1 <= i && i <= n && len(buf) == cap && len(xs) == n && cap >= n
+            invariant 1 <= i && i <= n && buf.len() == cap && xs.len() == n && cap >= n
         {
             buf[i] = xs[i]
             i += 1
@@ -177,7 +177,7 @@ impl[T] Deque[T] {
             return
         }
         let tail = wrapping_add(self.head, self.count) & (self.cap - 1)
-        if tail >= 0 && tail < len(self.buf) {
+        if tail >= 0 && tail < self.buf.len() {
             self.buf[tail] = item
             self.count += 1
         }
@@ -201,7 +201,7 @@ impl[T] Deque[T] {
             return
         }
         let new_head = (self.head - 1) & (self.cap - 1)
-        if new_head >= 0 && new_head < len(self.buf) {
+        if new_head >= 0 && new_head < self.buf.len() {
             self.buf[new_head] = item
             self.head = new_head
             self.count += 1
@@ -212,7 +212,7 @@ impl[T] Deque[T] {
     pub pure fn pop_front(inout self) Option[T]
         ensures self.count <= old(self.count)
     {
-        if self.count == 0 || self.head < 0 || self.head >= len(self.buf) {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return None
         }
         let item = self.buf[self.head]
@@ -231,7 +231,7 @@ impl[T] Deque[T] {
             return None
         }
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
-        if back_idx < 0 || back_idx >= len(self.buf) {
+        if back_idx < 0 || back_idx >= self.buf.len() {
             return None
         }
         let item = self.buf[back_idx]
@@ -244,7 +244,7 @@ impl[T] Deque[T] {
     pub pure fn pop_front_or(inout self, fallback T) T
         ensures self.count <= old(self.count)
     {
-        if self.count == 0 || self.head < 0 || self.head >= len(self.buf) {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return fallback
         }
         let item = self.buf[self.head]
@@ -263,7 +263,7 @@ impl[T] Deque[T] {
             return fallback
         }
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
-        if back_idx < 0 || back_idx >= len(self.buf) {
+        if back_idx < 0 || back_idx >= self.buf.len() {
             return fallback
         }
         let item = self.buf[back_idx]
@@ -274,7 +274,7 @@ impl[T] Deque[T] {
 
     @inline
     pub pure fn front_or(self, fallback T) T {
-        if self.count == 0 || self.head < 0 || self.head >= len(self.buf) {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return fallback
         }
         self.buf[self.head]
@@ -286,7 +286,7 @@ impl[T] Deque[T] {
             return fallback
         }
         let idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
-        if idx < 0 || idx >= len(self.buf) {
+        if idx < 0 || idx >= self.buf.len() {
             return fallback
         }
         self.buf[idx]
@@ -296,7 +296,7 @@ impl[T] Deque[T] {
     pub pure fn front(self) Option[T]
         ensures match result { Some(_) => self.count > 0, None => true }
     {
-        if self.count == 0 || self.head < 0 || self.head >= len(self.buf) {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return None
         }
         Some(self.buf[self.head])
@@ -310,7 +310,7 @@ impl[T] Deque[T] {
             return None
         }
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
-        if back_idx < 0 || back_idx >= len(self.buf) {
+        if back_idx < 0 || back_idx >= self.buf.len() {
             return None
         }
         Some(self.buf[back_idx])
@@ -323,7 +323,7 @@ impl[T] Deque[T] {
             return None
         }
         let pos = wrapping_add(self.head, idx) & (self.cap - 1)
-        if pos < 0 || pos >= len(self.buf) {
+        if pos < 0 || pos >= self.buf.len() {
             return None
         }
         Some(self.buf[pos])
@@ -335,7 +335,7 @@ impl[T] Deque[T] {
             return fallback
         }
         let pos = wrapping_add(self.head, idx) & (self.cap - 1)
-        if pos < 0 || pos >= len(self.buf) {
+        if pos < 0 || pos >= self.buf.len() {
             return fallback
         }
         self.buf[pos]
@@ -349,7 +349,7 @@ impl[T] Deque[T] {
             return false
         }
         let pos = wrapping_add(self.head, idx) & (self.cap - 1)
-        if pos < 0 || pos >= len(self.buf) {
+        if pos < 0 || pos >= self.buf.len() {
             return false
         }
         self.buf[pos] = item
@@ -424,7 +424,7 @@ impl[T] Deque[T] {
     }
 
     pub pure fn to_list(self) List[T]
-        ensures self.count > 0 || len(result) == 0
+        ensures self.count > 0 || result.len() == 0
     {
         var out List[T] = []
         if self.count == 0 || self.cap <= 0 {
@@ -435,8 +435,8 @@ impl[T] Deque[T] {
             invariant 0 <= i && i <= self.count
         {
             let pos = wrapping_add(self.head, i) & (self.cap - 1)
-            if pos >= 0 && pos < len(self.buf) {
-                out = push(out, self.buf[pos])
+            if pos >= 0 && pos < self.buf.len() {
+                out.push(self.buf[pos])
             }
             i += 1
         }

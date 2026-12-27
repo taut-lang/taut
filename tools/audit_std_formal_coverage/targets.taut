@@ -169,16 +169,17 @@ impl CoverageInventory {
     }
 
     pub pure fn certified_100_modules() List[CoverageTarget]
-        ensures result.len() == 11
+        ensures result.len() == 12
     {
         var xs List[CoverageTarget] = []
+        xs.push(CoverageTarget.new("std/net/http/http_hardened.taut", 2))
         xs.push(CoverageTarget.new("std/os/fs/dir_root.taut", 9))
         xs.push(CoverageTarget.new("std/net/http/http_async.taut", 11))
         xs.push(CoverageTarget.new("std/encoding/json/parser.taut", 12))
         xs.push(CoverageTarget.new("std/sync/topology.taut", 12))
+        xs.push(CoverageTarget.new("std/net/http/http_server.taut", 13))
         xs.push(CoverageTarget.new("std/core/types.taut", 14))
         xs.push(CoverageTarget.new("std/testing/sim.taut", 14))
-        xs.push(CoverageTarget.new("std/net/http/http_server.taut", 15))
         xs.push(CoverageTarget.new("std/collections/cyclic_graph.taut", 16))
         xs.push(CoverageTarget.new("std/encoding/json/f64_fmt.taut", 18))
         xs.push(CoverageTarget.new("std/collections/bitvec.taut", 24))

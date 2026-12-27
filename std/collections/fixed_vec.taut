@@ -121,7 +121,7 @@ impl[T] FixedVec[T] {
         None => true
     }
     {
-        if i < 0 || i >= self.count || i >= len(self.buf) {
+        if i < 0 || i >= self.count || i >= self.buf.len() {
             return None
         }
         Some(self.buf[i])

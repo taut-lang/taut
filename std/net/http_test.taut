@@ -1802,7 +1802,7 @@ fn track0d_verified_wire_and_chunked_edge_cases() {
     let wire_lz = "POST /lz HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n00000000000000000005\r\nhello\r\n0\r\n\r\n"
     match parse_http_request_strict(wire_lz) {
         Complete(req, consumed) => {
-            assert consumed == len(wire_lz)
+            assert consumed == wire_lz.len()
             assert req.body == "hello"
         }
         _ => { assert false }

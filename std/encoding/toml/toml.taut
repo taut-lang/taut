@@ -237,10 +237,10 @@ pure fn toml_join_key(prefix Text, key Text) Text {
 }
 
 pure fn toml_insert_inline_table(inout entries map.Map[Text, Text], base_key Text, raw Text) Result[Bool, Text]
-    ensures match result { Ok(_) => len(raw) >= 2, Err(_) => true }
+    ensures match result { Ok(_) => raw.len() >= 2, Err(_) => true }
 {
     let n = len(raw)
-    if len(raw) < 2 {
+    if raw.len() < 2 {
         return Err("invalid inline table")
     }
     if byte_at(raw, 0) != b'{' || byte_at(raw, n - 1) != b'}' {
@@ -254,7 +254,7 @@ pure fn toml_insert_inline_table(inout entries map.Map[Text, Text], base_key Tex
     let np = len(pairs)
     var i = 0
     while i < np
-        invariant 0 <= i && i <= np && len(raw) >= 2
+        invariant 0 <= i && i <= np && raw.len() >= 2
     {
         let p = pairs[i]
         let eq = toml_find_top_char(p, 61)
@@ -282,10 +282,10 @@ pure fn toml_insert_inline_table(inout entries map.Map[Text, Text], base_key Tex
 
 /// Parses a TOML document into a flat dotted-key `TomlDoc`.
 pub pure fn parse_toml(src Text) Result[TomlDoc, Text]
-    ensures match result { Ok(_) => true, Err(_) => len(src) > 0 }
+    ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
 {
     var entries = map.Map[Text, Text].new()
-    if len(src) == 0 {
+    if src.len() == 0 {
         return Ok(TomlDoc { entries })
     }
     var section = ""
@@ -293,7 +293,7 @@ pub pure fn parse_toml(src Text) Result[TomlDoc, Text]
     let nl = len(ls)
     var i = 0
     while i < nl
-        invariant 0 <= i && i <= nl && len(src) > 0
+        invariant 0 <= i && i <= nl && src.len() > 0
     {
         let clean = toml_strip_comment(ls[i])
         let cn = len(clean)
@@ -353,7 +353,7 @@ impl TomlDoc {
     }
 
     pub pure fn keys(self) List[Text]
-        ensures self.entries.len() != 0 || len(result) == 0
+        ensures self.entries.len() != 0 || result.len() == 0
     {
         if self.entries.len() == 0 {
             return []
@@ -513,7 +513,7 @@ impl TomlDoc {
 
     /// Returns all keys under `[section]` (stripped of the `"section."` prefix).
     pub pure fn section_keys(self, section Text) List[Text]
-        ensures self.entries.len() != 0 || len(result) == 0
+        ensures self.entries.len() != 0 || result.len() == 0
     {
         if self.entries.len() == 0 {
             return []
@@ -784,13 +784,13 @@ impl serde.Serializer for TomlSerializer {
 }
 
 pure fn toml_immediate_children(doc TomlDoc, prefix Text) List[Text]
-    ensures doc.entries.len() != 0 || len(result) == 0
+    ensures doc.entries.len() != 0 || result.len() == 0
 {
     if doc.entries.len() == 0 {
         return []
     }
     let all = doc.entries.keys()
-    let nall = len(all)
+    let nall = all.len()
     let pfx = if len(prefix) == 0 { "" } else { prefix ++ "." }
     let plen = len(pfx)
     var out List[Text] = []
@@ -808,7 +808,7 @@ pure fn toml_immediate_children(doc TomlDoc, prefix Text) List[Text]
             }
         }
         if matched {
-            let rlen = len(rest)
+            let rlen = rest.len()
             var dot = -1
             var j = 0
             while j < rlen
@@ -821,7 +821,7 @@ pure fn toml_immediate_children(doc TomlDoc, prefix Text) List[Text]
                 j += 1
             }
             let child = if dot >= 0 { rest[..dot] } else { rest }
-            let nout = len(out)
+            let nout = out.len()
             var seen = false
             var k = 0
             while k < nout
@@ -833,7 +833,7 @@ pure fn toml_immediate_children(doc TomlDoc, prefix Text) List[Text]
                 }
                 k += 1
             }
-            if !seen && len(child) > 0 {
+            if !seen && child.len() > 0 {
                 out.push(child)
             }
         }
@@ -1157,14 +1157,14 @@ impl serde.Deserializer for TomlDeserializer {
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
         ensures match result {
-        Ok(_) => len(self.variant_frame_depths) >= 1 && len(self.variant_values_state) >= 1
+        Ok(_) => self.variant_frame_depths.len() >= 1 && self.variant_values_state.len() >= 1
         Err(_) => true
     }
     {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
-        let vd0 = len(self.variant_frame_depths)
+        let vd0 = self.variant_frame_depths.len()
         match self.begin_record() {
             Ok(_) => {}
             Err(e) => { return Err(e) }
@@ -1209,18 +1209,18 @@ impl serde.Deserializer for TomlDeserializer {
     }
 
     pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError]
-        ensures len(self.variant_frame_depths) <= old(len(self.variant_frame_depths))
-        ensures len(self.variant_values_state) <= old(len(self.variant_values_state))
-        ensures len(self.frames) <= old(len(self.frames))
+        ensures self.variant_frame_depths.len() <= old(self.variant_frame_depths.len())
+        ensures self.variant_values_state.len() <= old(self.variant_values_state.len())
+        ensures self.frames.len() <= old(self.frames.len())
     {
         var expected_depth = -1
-        if len(self.variant_frame_depths) > 0 {
-            let dv = len(self.variant_frame_depths)
+        if self.variant_frame_depths.len() > 0 {
+            let dv = self.variant_frame_depths.len()
             expected_depth = self.variant_frame_depths[dv - 1]
             discard self.variant_frame_depths.pop()
         }
         var vst = 0
-        let sv = len(self.variant_values_state)
+        let sv = self.variant_values_state.len()
         if sv > 0 {
             vst = self.variant_values_state[sv - 1]
             discard self.variant_values_state.pop()
@@ -1234,7 +1234,7 @@ impl serde.Deserializer for TomlDeserializer {
         if expected_depth >= 0 && len(self.frames) != expected_depth {
             return Err(serde.serde_err(0, "unclosed container in TOML enum payload"))
         }
-        if len(self.frames) > 0 {
+        if self.frames.len() > 0 {
             discard self.frames.pop()
         }
         let nd = len(self.frames)

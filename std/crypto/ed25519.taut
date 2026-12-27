@@ -73,7 +73,7 @@ pure fn ed_fe_pow22523(z List[Int]) List[Int]
     var c = list_filled(16, 0)
     var i = 0
     while i < 16
-        invariant 0 <= i && i <= 16 && len(c) == 16
+        invariant 0 <= i && i <= 16 && c.len() == 16
     {
         c[i] = z[i]
         i += 1
@@ -86,19 +86,19 @@ pure fn ed_fe_pow22523(z List[Int]) List[Int]
         if a != 1 {
             c = fe_mul(c, z)
         }
-        if len(c) != 16 {
+        if c.len() != 16 {
             c = fe_zero()
         }
         a -= 1
     }
-    if len(c) != 16 {
+    if c.len() != 16 {
         return fe_zero()
     }
     c
 }
 
 pure fn ed_ge_identity() EdPoint
-    ensures len(result.x) == 16 && len(result.y) == 16 && len(result.z) == 16 && len(result.t) == 16
+    ensures result.x.len() == 16 && result.y.len() == 16 && result.z.len() == 16 && result.t.len() == 16
 {
     let x = fe_zero()
     let y = fe_one()
@@ -116,7 +116,7 @@ pure fn ed_ge_base() EdPoint {
 }
 
 pure fn ed_ge_add(p EdPoint, q EdPoint) EdPoint
-    ensures len(result.x) == 16 && len(result.y) == 16 && len(result.z) == 16 && len(result.t) == 16
+    ensures result.x.len() == 16 && result.y.len() == 16 && result.z.len() == 16 && result.t.len() == 16
 {
     let a = fe_mul(fe_sub(p.y, p.x), fe_sub(q.y, q.x))
     let b = fe_mul(fe_add(p.y, p.x), fe_add(q.y, q.x))
@@ -135,9 +135,9 @@ pure fn ed_ge_add(p EdPoint, q EdPoint) EdPoint
 }
 
 pure fn ed_ge_scalarmult(pt EdPoint, scalar Bytes) EdPoint
-    ensures len(result.x) == 16 && len(result.y) == 16 && len(result.z) == 16 && len(result.t) == 16
+    ensures result.x.len() == 16 && result.y.len() == 16 && result.z.len() == 16 && result.t.len() == 16
 {
-    if len(scalar) < 32 || len(pt.x) != 16 || len(pt.y) != 16 || len(pt.z) != 16 || len(pt.t) != 16 {
+    if scalar.len() < 32 || pt.x.len() != 16 || pt.y.len() != 16 || pt.z.len() != 16 || pt.t.len() != 16 {
         let zx = fe_zero()
         let zy = fe_one()
         let zz = fe_one()
@@ -187,7 +187,7 @@ pure fn ed_ge_scalarmult(pt EdPoint, scalar Bytes) EdPoint
 }
 
 pure fn ed_ge_pack(p EdPoint) Bytes
-    ensures len(result) == 32
+    ensures result.len() == 32
 {
     let zi = fe_inv(p.z)
     let tx = fe_mul(p.x, zi)
@@ -200,7 +200,7 @@ pure fn ed_ge_pack(p EdPoint) Bytes
     var out = Bytes.new(32)
     var i = 0
     while i < out_len
-        invariant 0 <= i && i <= out_len && len(out) == i
+        invariant 0 <= i && i <= out_len && out.len() == i
     {
         let b = if i < 31 { y_bytes.get(i) } else { (b31 & 255).as(UInt8) }
         out.push(b)
@@ -210,7 +210,7 @@ pure fn ed_ge_pack(p EdPoint) Bytes
 }
 
 pure fn ed_ge_unpack(s Bytes) Option[EdPoint]
-    ensures match result { Some(_) => len(s) == 32, None => true }
+    ensures match result { Some(_) => s.len() == 32, None => true }
 {
     if s.len() != 32 {
         return None
@@ -253,7 +253,7 @@ pure fn ed_ge_unpack(s Bytes) Option[EdPoint]
 
 pure fn ed_mod_l(x_in List[Int]) Bytes
     requires len(x_in) == 64
-    ensures len(result) == 32
+    ensures result.len() == 32
 {
     var x = list_filled(64, 0)
     var init_i = 0
@@ -309,7 +309,7 @@ pure fn ed_mod_l(x_in List[Int]) Bytes
     var out = Bytes.new(32)
     var m = 0
     while m < out_len
-        invariant 0 <= m && m <= out_len && len(x) == 64 && len(out) == m
+        invariant 0 <= m && m <= out_len && x.len() == 64 && out.len() == m
     {
         x[m + 1] = wrapping_add(x[m + 1], x[m] >> 8)
         out.push((x[m] & 255).as(UInt8))
@@ -319,7 +319,7 @@ pure fn ed_mod_l(x_in List[Int]) Bytes
 }
 
 pure fn ed_mod_l_bytes64(digest Bytes) Bytes
-    ensures len(result) == 32
+    ensures result.len() == 32
 {
     var x = list_filled(64, 0)
     var i = 0
@@ -392,7 +392,7 @@ impl Ed25519KeyPair {
     /// Derives an RFC 8032 Ed25519 keypair deterministically from a 32-byte secret `seed`.
     pub pure fn from_seed(seed Bytes) Result[Ed25519KeyPair, CryptoError]
         ensures match result {
-        Ok(kp) => len(seed) == 32 && kp.pub_len == 32
+        Ok(kp) => seed.len() == 32 && kp.pub_len == 32
         Err(_) => true
     }
     {
@@ -416,7 +416,7 @@ impl Ed25519KeyPair {
         }
         let prefix = bytes_append_range(bytes_new(32), h, 32, 32)
         let pub_bytes = ed_ge_pack(ed_ge_scalarmult(ed_ge_base(), scalar))
-        let plen = len(pub_bytes)
+        let plen = pub_bytes.len()
         if plen != 32 {
             return Err(CryptoError.InvalidKeyLength("Ed25519 public key must be 32 bytes"))
         }
@@ -453,7 +453,7 @@ impl Ed25519KeyPair {
 
     /// Produces a deterministic 64-byte RFC 8032 Ed25519 signature over `msg`.
     pub pure fn sign(self, msg Bytes) Bytes
-        ensures len(result) == 64
+        ensures result.len() == 64
     {
         let mlen = msg.len()
         let r_cap = if mlen <= 9223372036854775807 - 32 { mlen + 32 } else { mlen }
@@ -498,7 +498,7 @@ impl Ed25519KeyPair {
         var sig = Bytes.new(64)
         var si = 0
         while si < sig_len
-            invariant 0 <= si && si <= sig_len && len(sig) == si && len(r_bytes) == 32 && len(s_bytes) == 32
+            invariant 0 <= si && si <= sig_len && sig.len() == si && r_bytes.len() == 32 && s_bytes.len() == 32
         {
             let b = if si < 32 { r_bytes.get(si) } else { s_bytes.get(si - 32) }
             sig.push(b)
@@ -527,7 +527,7 @@ pub pure fn ed25519_keypair_from_seed(seed Bytes) Result[Ed25519KeyPair, CryptoE
 /// Signs `msg` with `kp`, returning a deterministic 64-byte RFC 8032 Ed25519 signature.
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
 pub pure fn ed25519_sign(kp Ed25519KeyPair, msg Bytes) Bytes
-    ensures len(result) == 64
+    ensures result.len() == 64
 {
     let sig = kp.sign(msg)
     sig

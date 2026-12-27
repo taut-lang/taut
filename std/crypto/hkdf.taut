@@ -76,17 +76,17 @@ pure fn _sha512_impl(msg Bytes) Bytes {
     let total = padded.len()
     var off = 0
     while off >= 0 && total - off >= 128
-        invariant 0 <= off && off <= total && len(w) == 80
+        invariant 0 <= off && off <= total && w.len() == 80
     {
         var t = 0
         while t < 16
-            invariant 0 <= t && t <= 16 && len(w) == 80
+            invariant 0 <= t && t <= 16 && w.len() == 80
         {
             w[t] = cr_read_u64_be(padded, wrapping_add(off, t * 8))
             t += 1
         }
         while t < 80
-            invariant 0 <= t && t <= 80 && len(w) == 80
+            invariant 0 <= t && t <= 80 && w.len() == 80
         {
             wrapping {
                 let wm15 = w[t - 15]
@@ -107,7 +107,7 @@ pure fn _sha512_impl(msg Bytes) Bytes {
         var hh = h7
         var r = 0
         while r < 80
-            invariant 0 <= r && r <= 80 && len(w) == 80
+            invariant 0 <= r && r <= 80 && w.len() == 80
         {
             wrapping {
                 let s1 = cr_rotr64(e, 14) ^ cr_rotr64(e, 18) ^ cr_rotr64(e, 41)

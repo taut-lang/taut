@@ -201,7 +201,7 @@ impl MuonConfig {
 @verify.checkfree
 pure fn ns_frob_norm_kernel(src List[Float32], src_off Int, n_elems Int) Float32
     requires n_elems >= 1 && n_elems <= 65536
-    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + n_elems <= len(src)
+    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + n_elems <= src.len()
     ensures result >= 0.0f32
 {
     var ss Float32 = 0.0f32
@@ -220,13 +220,13 @@ pure fn ns_frob_norm_kernel(src List[Float32], src_off Int, n_elems Int) Float32
 @verify.checkfree
 pure fn ns_zero_slice_kernel(inout dst List[Float32], dst_off Int, n_elems Int)
     requires n_elems >= 1 && n_elems <= 65536
-    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + n_elems <= len(dst)
-    ensures len(dst) == old(len(dst))
+    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + n_elems <= dst.len()
+    ensures dst.len() == old(dst.len())
 {
-    let dlen = len(dst)
+    let dlen = dst.len()
     var i = 0
     while i < n_elems
-        invariant i >= 0 && i <= n_elems && len(dst) == dlen
+        invariant i >= 0 && i <= n_elems && dst.len() == dlen
     {
         dst[dst_off + i] = 0.0f32
         i += 1
@@ -250,19 +250,19 @@ pure fn ns_load_normalized_kernel(
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
     requires (transposed && r == cols && c == rows) || (!transposed && r == rows && c == cols)
-    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + rows * cols <= len(src)
-    requires r * c <= len(x)
-    ensures len(x) == old(len(x))
+    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + rows * cols <= src.len()
+    requires r * c <= x.len()
+    ensures x.len() == old(x.len())
 {
-    let xlen = len(x)
+    let xlen = x.len()
     var i = 0
     while i < r
-        invariant i >= 0 && i <= r && len(x) == xlen
+        invariant i >= 0 && i <= r && x.len() == xlen
     {
         let dst_row = i * c
         var j = 0
         while j < c
-            invariant j >= 0 && j <= c && len(x) == xlen
+            invariant j >= 0 && j <= c && x.len() == xlen
         {
             let v Float32 = if transposed {
                 src[src_off + j * cols + i]
@@ -285,18 +285,18 @@ pure fn ns_gram_kernel(
     c Int,
 )
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
-    requires r * c <= len(x) && r * r <= len(gram_a)
-    ensures len(gram_a) == old(len(gram_a))
+    requires r * c <= x.len() && r * r <= gram_a.len()
+    ensures gram_a.len() == old(gram_a.len())
 {
-    let glen = len(gram_a)
+    let glen = gram_a.len()
     var i = 0
     while i < r
-        invariant i >= 0 && i <= r && len(gram_a) == glen
+        invariant i >= 0 && i <= r && gram_a.len() == glen
     {
         let row_i = i * c
         var j = i
         while j < r
-            invariant j >= i && j <= r && len(gram_a) == glen
+            invariant j >= i && j <= r && gram_a.len() == glen
         {
             let row_j = j * c
             let dot Float32 = layers.dot_slice(x, row_i, x, row_j, c)
@@ -318,18 +318,18 @@ pure fn ns_poly_kernel(
     coeff_c Float32,
 )
     requires r >= 1 && r <= MUON_MAX_MAT_DIM
-    requires r * r <= len(gram_a) && r * r <= len(poly_b)
-    ensures len(poly_b) == old(len(poly_b))
+    requires r * r <= gram_a.len() && r * r <= poly_b.len()
+    ensures poly_b.len() == old(poly_b.len())
 {
-    let plen = len(poly_b)
+    let plen = poly_b.len()
     var i = 0
     while i < r
-        invariant i >= 0 && i <= r && len(poly_b) == plen
+        invariant i >= 0 && i <= r && poly_b.len() == plen
     {
         let base_i = i * r
         var j = 0
         while j < r
-            invariant j >= 0 && j <= r && len(poly_b) == plen
+            invariant j >= 0 && j <= r && poly_b.len() == plen
         {
             var s2 Float32 = 0.0f32
             var k = 0
@@ -357,20 +357,20 @@ pure fn ns_apply_poly_kernel(
     coeff_a Float32,
 )
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
-    requires r * r <= len(poly_b) && r * c <= len(x) && r * c <= len(x_next)
-    ensures len(x) == old(len(x)) && len(x_next) == old(len(x_next))
+    requires r * r <= poly_b.len() && r * c <= x.len() && r * c <= x_next.len()
+    ensures x.len() == old(x.len()) && x_next.len() == old(x_next.len())
 {
-    let xlen = len(x)
-    let xnlen = len(x_next)
+    let xlen = x.len()
+    let xnlen = x_next.len()
     var i = 0
     while i < r
-        invariant i >= 0 && i <= r && len(x_next) == xnlen
+        invariant i >= 0 && i <= r && x_next.len() == xnlen
     {
         let b_row = i * r
         let x_row = i * c
         var j = 0
         while j < c
-            invariant j >= 0 && j <= c && len(x_next) == xnlen
+            invariant j >= 0 && j <= c && x_next.len() == xnlen
         {
             var bx Float32 = 0.0f32
             var k = 0
@@ -388,7 +388,7 @@ pure fn ns_apply_poly_kernel(
     let n_elems = r * c
     var cp = 0
     while cp < n_elems
-        invariant cp >= 0 && cp <= n_elems && len(x) == xlen && len(x_next) == xnlen
+        invariant cp >= 0 && cp <= n_elems && x.len() == xlen && x_next.len() == xnlen
     {
         x[cp] = x_next[cp]
         cp += 1
@@ -410,19 +410,19 @@ pure fn ns_store_kernel(
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
     requires (transposed && r == cols && c == rows) || (!transposed && r == rows && c == cols)
-    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + rows * cols <= len(dst)
-    requires r * c <= len(x)
-    ensures len(dst) == old(len(dst))
+    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + rows * cols <= dst.len()
+    requires r * c <= x.len()
+    ensures dst.len() == old(dst.len())
 {
-    let dlen = len(dst)
+    let dlen = dst.len()
     var i = 0
     while i < r
-        invariant i >= 0 && i <= r && len(dst) == dlen
+        invariant i >= 0 && i <= r && dst.len() == dlen
     {
         let src_row = i * c
         var j = 0
         while j < c
-            invariant j >= 0 && j <= c && len(dst) == dlen
+            invariant j >= 0 && j <= c && dst.len() == dlen
         {
             let v Float32 = x[src_row + j]
             if transposed {
@@ -458,20 +458,20 @@ pure fn ns_run_kernel(
 ) Float32
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires steps >= 1 && steps <= 32 && eps > 0.0f32
-    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + rows * cols <= len(src)
-    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + rows * cols <= len(dst)
-    requires rows * cols <= len(ns_x) && rows * cols <= len(ns_x_next)
-    requires (rows <= cols && rows * rows <= len(ns_gram_a) && rows * rows <= len(ns_poly_b))
-    || (rows > cols && cols * cols <= len(ns_gram_a) && cols * cols <= len(ns_poly_b))
-    ensures len(dst) == old(len(dst))
-    ensures len(ns_x) == old(len(ns_x)) && len(ns_x_next) == old(len(ns_x_next))
-    ensures len(ns_gram_a) == old(len(ns_gram_a)) && len(ns_poly_b) == old(len(ns_poly_b))
+    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + rows * cols <= src.len()
+    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + rows * cols <= dst.len()
+    requires rows * cols <= ns_x.len() && rows * cols <= ns_x_next.len()
+    requires (rows <= cols && rows * rows <= ns_gram_a.len() && rows * rows <= ns_poly_b.len())
+    || (rows > cols && cols * cols <= ns_gram_a.len() && cols * cols <= ns_poly_b.len())
+    ensures dst.len() == old(dst.len())
+    ensures ns_x.len() == old(ns_x.len()) && ns_x_next.len() == old(ns_x_next.len())
+    ensures ns_gram_a.len() == old(ns_gram_a.len()) && ns_poly_b.len() == old(ns_poly_b.len())
     ensures result >= 0.0f32
 {
-    let xlen = len(ns_x)
-    let xnlen = len(ns_x_next)
-    let glen = len(ns_gram_a)
-    let plen = len(ns_poly_b)
+    let xlen = ns_x.len()
+    let xnlen = ns_x_next.len()
+    let glen = ns_gram_a.len()
+    let plen = ns_poly_b.len()
     let n_elems = rows * cols
     let norm Float32 = ns_frob_norm_kernel(src, src_off, n_elems)
     if !(norm > 1e-12f32) {
@@ -487,8 +487,8 @@ pure fn ns_run_kernel(
     var it = 0
     while it < steps
         invariant it >= 0 && it <= steps
-        invariant len(ns_x) == xlen && len(ns_x_next) == xnlen
-        invariant len(ns_gram_a) == glen && len(ns_poly_b) == plen
+        invariant ns_x.len() == xlen && ns_x_next.len() == xnlen
+        invariant ns_gram_a.len() == glen && ns_poly_b.len() == plen
         invariant r * c <= xlen && r * c <= xnlen && r * r <= glen && r * r <= plen
     {
         ns_gram_kernel(ns_x, ns_gram_a, r, c)
@@ -514,16 +514,16 @@ pure fn muon_momentum_kernel(
     nesterov Bool,
 )
     requires n >= 1 && n <= 65536
-    requires g_off >= 0 && g_off <= MUON_MAX_POOL_ELEMS && g_off + n <= len(grads)
-    requires m_off >= 0 && m_off <= MUON_MAX_POOL_ELEMS && m_off + n <= len(m_buf)
-    requires n <= len(upd)
-    ensures len(m_buf) == old(len(m_buf)) && len(upd) == old(len(upd))
+    requires g_off >= 0 && g_off <= MUON_MAX_POOL_ELEMS && g_off + n <= grads.len()
+    requires m_off >= 0 && m_off <= MUON_MAX_POOL_ELEMS && m_off + n <= m_buf.len()
+    requires n <= upd.len()
+    ensures m_buf.len() == old(m_buf.len()) && upd.len() == old(upd.len())
 {
-    let mlen = len(m_buf)
-    let ulen = len(upd)
+    let mlen = m_buf.len()
+    let ulen = upd.len()
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(m_buf) == mlen && len(upd) == ulen
+        invariant i >= 0 && i <= n && m_buf.len() == mlen && upd.len() == ulen
     {
         let g Float32 = grads[g_off + i]
         let b_new Float32 = beta * m_buf[m_off + i] + g
@@ -544,14 +544,14 @@ pure fn muon_apply_weight_kernel(
     eff_lr Float32,
 )
     requires n >= 1 && n <= 65536
-    requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= len(weights)
-    requires n <= len(ortho)
-    ensures len(weights) == old(len(weights))
+    requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= weights.len()
+    requires n <= ortho.len()
+    ensures weights.len() == old(weights.len())
 {
-    let wlen = len(weights)
+    let wlen = weights.len()
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(weights) == wlen
+        invariant i >= 0 && i <= n && weights.len() == wlen
     {
         weights[w_off + i] = weights[w_off + i] * decay - eff_lr * ortho[i]
         i += 1
@@ -577,13 +577,13 @@ pure fn adamw_vector_kernel(
     eps Float32,
 )
     requires n >= 1 && n <= MUON_MAX_POOL_ELEMS
-    requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= len(weights) && w_off + n <= len(grads)
-    requires v_off >= 0 && v_off <= MUON_MAX_POOL_ELEMS && v_off + n <= len(vec_m) && v_off + n <= len(vec_v)
-    ensures len(weights) == old(len(weights)) && len(vec_m) == old(len(vec_m)) && len(vec_v) == old(len(vec_v))
+    requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= weights.len() && w_off + n <= grads.len()
+    requires v_off >= 0 && v_off <= MUON_MAX_POOL_ELEMS && v_off + n <= vec_m.len() && v_off + n <= vec_v.len()
+    ensures weights.len() == old(weights.len()) && vec_m.len() == old(vec_m.len()) && vec_v.len() == old(vec_v.len())
 {
-    let wlen = len(weights)
-    let mlen = len(vec_m)
-    let vlen = len(vec_v)
+    let wlen = weights.len()
+    let mlen = vec_m.len()
+    let vlen = vec_v.len()
     let a1 Float32 = 1.0f32 - beta1
     let a2 Float32 = 1.0f32 - beta2
     var g Float32 = 0.0f32
@@ -594,7 +594,7 @@ pure fn adamw_vector_kernel(
     var denom Float32 = 1.0f32
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(weights) == wlen && len(vec_m) == mlen && len(vec_v) == vlen
+        invariant i >= 0 && i <= n && weights.len() == wlen && vec_m.len() == mlen && vec_v.len() == vlen
     {
         g = grads[w_off + i]
         m = beta1 * vec_m[v_off + i] + a1 * g
@@ -624,15 +624,15 @@ pure fn sgd_vector_kernel(
     decay Float32,
 )
     requires n >= 1 && n <= MUON_MAX_POOL_ELEMS
-    requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= len(weights) && w_off + n <= len(grads)
-    requires v_off >= 0 && v_off <= MUON_MAX_POOL_ELEMS && v_off + n <= len(vec_m)
-    ensures len(weights) == old(len(weights)) && len(vec_m) == old(len(vec_m))
+    requires w_off >= 0 && w_off <= MUON_MAX_POOL_ELEMS && w_off + n <= weights.len() && w_off + n <= grads.len()
+    requires v_off >= 0 && v_off <= MUON_MAX_POOL_ELEMS && v_off + n <= vec_m.len()
+    ensures weights.len() == old(weights.len()) && vec_m.len() == old(vec_m.len())
 {
-    let wlen = len(weights)
-    let mlen = len(vec_m)
+    let wlen = weights.len()
+    let mlen = vec_m.len()
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(weights) == wlen && len(vec_m) == mlen
+        invariant i >= 0 && i <= n && weights.len() == wlen && vec_m.len() == mlen
     {
         let g Float32 = grads[w_off + i]
         let b_new Float32 = beta * vec_m[v_off + i] + g
@@ -647,7 +647,7 @@ pure fn sgd_vector_kernel(
 @verify.checkfree
 pure fn slice_all_finite_f32(xs List[Float32], off Int, n Int) Bool
     requires n >= 1 && n <= MUON_MAX_POOL_ELEMS
-    requires off >= 0 && off <= MUON_MAX_POOL_ELEMS && off + n <= len(xs)
+    requires off >= 0 && off <= MUON_MAX_POOL_ELEMS && off + n <= xs.len()
 {
     var i = 0
     while i < n
@@ -693,15 +693,15 @@ pub record MuonState {
         && matrix_pool_len <= MUON_MAX_POOL_ELEMS
         && vector_len <= MUON_MAX_POOL_ELEMS
         && step_count <= 1000000000
-        && len(mat_mom) == matrix_pool_len
-        && len(mat_upd) == max_elems
-        && len(mat_ortho) == max_elems
-        && len(ns_x) == max_elems
-        && len(ns_x_next) == max_elems
-        && len(ns_gram_a) == max_rank * max_rank
-        && len(ns_poly_b) == max_rank * max_rank
-        && len(vec_m) == vector_len
-        && len(vec_v) == vector_len
+        && mat_mom.len() == matrix_pool_len
+        && mat_upd.len() == max_elems
+        && mat_ortho.len() == max_elems
+        && ns_x.len() == max_elems
+        && ns_x_next.len() == max_elems
+        && ns_gram_a.len() == max_rank * max_rank
+        && ns_poly_b.len() == max_rank * max_rank
+        && vec_m.len() == vector_len
+        && vec_v.len() == vector_len
 }
 
 impl MuonState {
@@ -790,13 +790,13 @@ impl MuonState {
         rows Int,
         cols Int,
     ) Result[Float32, Text]
-        ensures len(dst) == old(len(dst))
+        ensures dst.len() == old(dst.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
             return Err("MuonState.newton_schulz5: rows and cols must be in 1..=256")
         }
         let n = rows * cols
-        if len(src) != n || len(dst) != n {
+        if src.len() != n || dst.len() != n {
             return Err("MuonState.newton_schulz5: matrix shape mismatch with src/dst length")
         }
         self.newton_schulz_at(
@@ -827,7 +827,7 @@ impl MuonState {
         coeff_b Float32,
         coeff_c Float32,
     ) Result[Float32, Text]
-        ensures len(dst) == old(len(dst))
+        ensures dst.len() == old(dst.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
             return Err("MuonState.newton_schulz_at: rows and cols must be in 1..=256")
@@ -846,10 +846,10 @@ impl MuonState {
         if n_elems > self.max_elems || r > self.max_rank {
             return Err("MuonState.newton_schulz_at: matrix exceeds pre-allocated scratch capacity")
         }
-        if src_off < 0 || src_off > MUON_MAX_POOL_ELEMS || src_off + n_elems > len(src) {
+        if src_off < 0 || src_off > MUON_MAX_POOL_ELEMS || src_off + n_elems > src.len() {
             return Err("MuonState.newton_schulz_at: src slice out of bounds")
         }
-        if dst_off < 0 || dst_off > MUON_MAX_POOL_ELEMS || dst_off + n_elems > len(dst) {
+        if dst_off < 0 || dst_off > MUON_MAX_POOL_ELEMS || dst_off + n_elems > dst.len() {
             return Err("MuonState.newton_schulz_at: dst slice out of bounds")
         }
         if !slice_all_finite_f32(src, src_off, n_elems) {
@@ -887,13 +887,13 @@ impl MuonState {
         rows Int,
         cols Int,
     ) Result[Float32, Text]
-        ensures len(weights) == old(len(weights))
+        ensures weights.len() == old(weights.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
             return Err("MuonState.step_matrix: rows and cols must be in 1..=256")
         }
         let n = rows * cols
-        if len(weights) != n || len(grads) != n {
+        if weights.len() != n || grads.len() != n {
             return Err("MuonState.step_matrix: weights/grads length mismatch with rows * cols")
         }
         let norm = self.step_matrix_at(weights, grads, 0, 0, rows, cols, 1.0f32)?
@@ -912,7 +912,7 @@ impl MuonState {
         cols Int,
         lr_scale Float32 = 1.0f32,
     ) Result[Float32, Text]
-        ensures len(weights) == old(len(weights))
+        ensures weights.len() == old(weights.len())
     {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
             return Err("MuonState.step_matrix_at: rows and cols must be in 1..=256")
@@ -925,7 +925,7 @@ impl MuonState {
         if n > self.max_elems || r > self.max_rank {
             return Err("MuonState.step_matrix_at: matrix exceeds pre-allocated scratch capacity")
         }
-        if w_off < 0 || w_off > MUON_MAX_POOL_ELEMS || w_off + n > len(weights) || w_off + n > len(grads) {
+        if w_off < 0 || w_off > MUON_MAX_POOL_ELEMS || w_off + n > weights.len() || w_off + n > grads.len() {
             return Err("MuonState.step_matrix_at: weight/grad slice out of bounds")
         }
         if m_off < 0 || m_off > MUON_MAX_POOL_ELEMS || m_off + n > self.matrix_pool_len {
@@ -971,12 +971,12 @@ impl MuonState {
         inout weights List[Float32],
         grads List[Float32],
     ) Result[Unit, Text]
-        ensures len(weights) == old(len(weights))
+        ensures weights.len() == old(weights.len())
     {
         if self.vector_len == 0 {
             return Err("MuonState.step_vector: vector_len is 0")
         }
-        if len(weights) != self.vector_len || len(grads) != self.vector_len {
+        if weights.len() != self.vector_len || grads.len() != self.vector_len {
             return Err("MuonState.step_vector: weights/grads length mismatch with vector_len")
         }
         self.step_vector_at(weights, grads, 0, 0, self.vector_len, 1.0f32, true)?
@@ -995,7 +995,7 @@ impl MuonState {
         lr_scale Float32 = 1.0f32,
         use_wd Bool = true,
     ) Result[Unit, Text]
-        ensures len(weights) == old(len(weights))
+        ensures weights.len() == old(weights.len())
     {
         if n < 1 || n > MUON_MAX_POOL_ELEMS {
             return Err("MuonState.step_vector_at: n must be in 1..=1048576")
@@ -1003,7 +1003,7 @@ impl MuonState {
         if !(lr_scale >= 0.0f32 && lr_scale <= 10.0f32) {
             return Err("MuonState.step_vector_at: lr_scale must be finite in [0.0, 10.0]")
         }
-        if w_off < 0 || w_off > MUON_MAX_POOL_ELEMS || w_off + n > len(weights) || w_off + n > len(grads) {
+        if w_off < 0 || w_off > MUON_MAX_POOL_ELEMS || w_off + n > weights.len() || w_off + n > grads.len() {
             return Err("MuonState.step_vector_at: weight/grad slice out of bounds")
         }
         if v_off < 0 || v_off > MUON_MAX_POOL_ELEMS || v_off + n > self.vector_len {
@@ -1066,7 +1066,7 @@ impl MuonState {
 @verify.checkfree
 pure fn ortho_residual_kernel(mat List[Float32], rows Int, cols Int) Float32
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
-    requires len(mat) == rows * cols
+    requires mat.len() == rows * cols
     ensures result >= 0.0f32
 {
     var ss Float32 = 0.0f32
@@ -1124,7 +1124,7 @@ pub pure fn ortho_residual_frob(mat List[Float32], rows Int, cols Int) Result[Fl
     if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
         return Err("ortho_residual_frob: rows and cols must be in 1..=256")
     }
-    if len(mat) != rows * cols {
+    if mat.len() != rows * cols {
         return Err("ortho_residual_frob: matrix length mismatch")
     }
     Ok(ortho_residual_kernel(mat, rows, cols))

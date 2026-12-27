@@ -277,7 +277,7 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError]
 }
 
 pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, CryptoError]
-    ensures match result { Ok(_) => len(otk) == 32, Err(_) => true }
+    ensures match result { Ok(_) => otk.len() == 32, Err(_) => true }
 {
     if otk.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("Poly1305 one-time key must be exactly 32 bytes"))

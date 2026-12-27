@@ -305,12 +305,12 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0
-                invariant len(self.buckets) == cap && cap > 0
+                invariant self.buckets.len() == cap && cap > 0
             {
                 let slot = wrapping_add(pos, ctz(m)) & mask
                 if slot >= 0 && slot < cap {
                     let idx = self.buckets[slot].as(Int)
-                    if idx >= 0 && idx < len(self.keys) && idx < len(self.vals) && self.keys[idx] == key {
+                    if idx >= 0 && idx < self.keys.len() && idx < self.vals.len() && self.keys[idx] == key {
                         return Some(self.vals[idx])
                     }
                 }
@@ -344,12 +344,12 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0
-                invariant len(self.buckets) == cap && cap > 0
+                invariant self.buckets.len() == cap && cap > 0
             {
                 let slot = wrapping_add(pos, ctz(m)) & mask
                 if slot >= 0 && slot < cap {
                     let idx = self.buckets[slot].as(Int)
-                    if idx >= 0 && idx < len(self.keys) && idx < len(self.vals) && self.keys[idx] == key {
+                    if idx >= 0 && idx < self.keys.len() && idx < self.vals.len() && self.keys[idx] == key {
                         return self.vals[idx]
                     }
                 }
@@ -390,12 +390,12 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0
-                invariant len(self.buckets) == cap && cap > 0
+                invariant self.buckets.len() == cap && cap > 0
             {
                 let slot = wrapping_add(pos, ctz(m)) & mask
                 if slot >= 0 && slot < cap {
                     let idx = self.buckets[slot].as(Int)
-                    if idx >= 0 && idx < len(self.keys) && self.keys[idx] == key {
+                    if idx >= 0 && idx < self.keys.len() && self.keys[idx] == key {
                         return true
                     }
                 }
@@ -425,7 +425,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
 
     @cold
     pub pure fn rehash(inout self, target_cap types.NonNegative[Int])
-        ensures self.count == self.used && len(self.buckets) >= 1
+        ensures self.count == self.used && self.buckets.len() >= 1
     {
         let cap = map_next_pow2_cap(target_cap)
         let mask = cap - 1
@@ -434,14 +434,14 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         let total = len(self.keys)
         var i = 0
         while i < total
-            invariant 0 <= i && i <= total && len(new_buckets) == cap
+            invariant 0 <= i && i <= total && new_buckets.len() == cap
         {
             let h = map_mix_hash(self.keys[i].hash(), self.seed)
             let h2 = (h >> 56) & 127
             var pos = h & mask
             var step = 0
             while step >= 0 && step < cap
-                invariant 0 <= step && step <= cap && len(new_buckets) == cap
+                invariant 0 <= step && step <= cap && new_buckets.len() == cap
             {
                 let em = simd_bytes_cmpeq_mask16(new_ctrl, pos, 128)
                 if em != 0 {
@@ -452,7 +452,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                             new_ctrl = bytes_set(new_ctrl, target + cap, h2)
                         }
                         new_buckets[target] = i.as!(Int32)
-                        if i < len(self.back) {
+                        if i < self.back.len() {
                             self.back[i] = target.as!(Int32)
                         }
                     }
@@ -475,7 +475,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
 
     /// Reserves bucket capacity for at least `additional` more entries without rehashing.
     pub pure fn reserve(inout self, additional types.NonNegative[Int])
-        ensures len(self.buckets) >= 1
+        ensures self.buckets.len() >= 1
     {
         let total = if self.count <= 9223372036854775807 - additional {
             self.count + additional
@@ -487,14 +487,14 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         } else {
             4611686018427387904
         }
-        if len(self.buckets) == 0 || needed > len(self.buckets) {
+        if self.buckets.len() == 0 || needed > self.buckets.len() {
             self.rehash(needed)
             self.used = self.count
         }
     }
 
     pub pure fn set(inout self, key K, val V)
-        ensures len(self.buckets) >= 1
+        ensures self.buckets.len() >= 1
     {
         let cur_cap = len(self.buckets)
         if cur_cap == 0 {
@@ -531,16 +531,16 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         var first_tombstone = -1
         var step = 0
         while step >= 0 && step < cap
-            invariant 0 <= step && step <= cap && len(self.buckets) >= 1
+            invariant 0 <= step && step <= cap && self.buckets.len() >= 1
         {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0
-                invariant len(self.buckets) == cap && cap > 0
+                invariant self.buckets.len() == cap && cap > 0
             {
                 let slot = wrapping_add(pos, ctz(m)) & mask
                 if slot >= 0 && slot < cap {
                     let idx = self.buckets[slot].as(Int)
-                    if idx >= 0 && idx < len(self.keys) && idx < len(self.vals) && self.keys[idx] == key {
+                    if idx >= 0 && idx < self.keys.len() && idx < self.vals.len() && self.keys[idx] == key {
                         self.vals[idx] = val
                         return
                     }
@@ -600,7 +600,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
 
     /// Inserts `(key, val)` and returns the previous value if `key` was already present.
     pub pure fn insert(inout self, key K, val V) Option[V]
-        ensures len(self.buckets) >= 1
+        ensures self.buckets.len() >= 1
     {
         let cur_cap = len(self.buckets)
         if cur_cap == 0 {
@@ -637,16 +637,16 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         var first_tombstone = -1
         var step = 0
         while step >= 0 && step < cap
-            invariant 0 <= step && step <= cap && len(self.buckets) >= 1
+            invariant 0 <= step && step <= cap && self.buckets.len() >= 1
         {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0
-                invariant len(self.buckets) == cap && cap > 0
+                invariant self.buckets.len() == cap && cap > 0
             {
                 let slot = wrapping_add(pos, ctz(m)) & mask
                 if slot >= 0 && slot < cap {
                     let idx = self.buckets[slot].as(Int)
-                    if idx >= 0 && idx < len(self.keys) && idx < len(self.vals) && self.keys[idx] == key {
+                    if idx >= 0 && idx < self.keys.len() && idx < self.vals.len() && self.keys[idx] == key {
                         let prev = self.vals[idx]
                         self.vals[idx] = val
                         return Some(prev)
@@ -707,7 +707,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     }
 
     pub pure fn with(self, key K, val V) Map[K, V]
-        ensures len(result.buckets) >= 1
+        ensures result.buckets.len() >= 1
     {
         var next = self
         next.set(key, val)
@@ -717,7 +717,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     /// O(1) swap-remove: moves the last dense entry into the freed slot, updates its bucket via SIMD probing, and shrinks tails directly.
     pub pure fn remove(inout self, key K) Option[V]
         ensures match result {
-        Some(_) => len(self.buckets) > 0
+        Some(_) => self.buckets.len() > 0
         None => true
     }
     {
@@ -731,20 +731,20 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         var pos Int = h & mask
         var step = 0
         while step >= 0 && step < cap
-            invariant 0 <= step && step <= cap && len(self.buckets) == cap && cap > 0
+            invariant 0 <= step && step <= cap && self.buckets.len() == cap && cap > 0
         {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0
-                invariant len(self.buckets) == cap && cap > 0
+                invariant self.buckets.len() == cap && cap > 0
             {
                 let slot = wrapping_add(pos, ctz(m)) & mask
                 if slot >= 0 && slot < cap {
                     let idx = self.buckets[slot].as(Int)
-                    if idx >= 0 && idx < len(self.keys) && idx < len(self.vals) && self.keys[idx] == key {
+                    if idx >= 0 && idx < self.keys.len() && idx < self.vals.len() && self.keys[idx] == key {
                         let old_val = self.vals[idx]
-                        let nk = len(self.keys)
-                        let nv = len(self.vals)
-                        let nb = len(self.back)
+                        let nk = self.keys.len()
+                        let nv = self.vals.len()
+                        let nb = self.back.len()
                         if nk <= 0 || nv != nk || nb != nk {
                             return None
                         }
@@ -753,7 +753,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                         if slot < 16 && cap <= 9223372036854775807 - 16 {
                             self.ctrl = bytes_set(self.ctrl, slot + cap, 254)
                         }
-                        if idx != last_idx && idx < len(self.back) && last_idx >= 0 && last_idx < nk {
+                        if idx != last_idx && idx < self.back.len() && last_idx >= 0 && last_idx < nk {
                             let last_slot = self.back[last_idx].as(Int)
                             self.keys[idx] = self.keys[last_idx]
                             self.vals[idx] = self.vals[last_idx]
@@ -790,24 +790,24 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     }
 
     pub pure fn extend(inout self, other Map[K, V])
-        ensures len(other.keys) == 0 || len(other.vals) == 0 || len(self.buckets) >= 1
+        ensures other.keys.len() == 0 || other.vals.len() == 0 || self.buckets.len() >= 1
     {
-        if len(other.keys) == 0 || len(other.vals) == 0 {
+        if other.keys.len() == 0 || other.vals.len() == 0 {
             return
         }
-        let nk = len(other.keys)
-        let nv = len(other.vals)
+        let nk = other.keys.len()
+        let nv = other.vals.len()
         let n = if nk < nv { nk } else { nv }
-        if 0 < len(other.keys) && 0 < len(other.vals) {
+        if 0 < other.keys.len() && 0 < other.vals.len() {
             self.set(other.keys[0], other.vals[0])
         } else {
             return
         }
         var i = 1
         while i < n
-            invariant 1 <= i && i <= n && len(self.buckets) >= 1
+            invariant 1 <= i && i <= n && self.buckets.len() >= 1
         {
-            if i < len(other.keys) && i < len(other.vals) {
+            if i < other.keys.len() && i < other.vals.len() {
                 self.set(other.keys[i], other.vals[i])
             }
             i += 1
@@ -815,14 +815,14 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     }
 
     pub fn for_each(self, f fn(K, V)) {
-        let nk = len(self.keys)
-        let nv = len(self.vals)
+        let nk = self.keys.len()
+        let nv = self.vals.len()
         let n = if nk < nv { nk } else { nv }
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
         {
-            if i < len(self.keys) && i < len(self.vals) {
+            if i < self.keys.len() && i < self.vals.len() {
                 f(self.keys[i], self.vals[i])
             }
             i += 1
@@ -833,8 +833,8 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
     pub pure fn retain(inout self, pred fn(K, V) Bool)
         ensures self.count == self.used
     {
-        let nk = len(self.keys)
-        let nv = len(self.vals)
+        let nk = self.keys.len()
+        let nv = self.vals.len()
         let n = if nk < nv { nk } else { nv }
         var new_keys List[K] = []
         var new_vals List[V] = []
@@ -842,17 +842,17 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         while i < n
             invariant 0 <= i && i <= n
         {
-            if i < len(self.keys) && i < len(self.vals) {
+            if i < self.keys.len() && i < self.vals.len() {
                 let k = self.keys[i]
                 let v = self.vals[i]
                 if pred(k, v) {
-                    new_keys = push(new_keys, k)
-                    new_vals = push(new_vals, v)
+                    new_keys.push(k)
+                    new_vals.push(v)
                 }
             }
             i += 1
         }
-        let keep = len(new_keys)
+        let keep = new_keys.len()
         let new_back = list_filled(keep, 0.as(Int32))
         self.keys = new_keys
         self.vals = new_vals

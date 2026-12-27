@@ -132,7 +132,7 @@ impl Reactor {
     }
 
     pub fn wait(self, timeout_ms Int, max_events Int) List[Int]
-        ensures (self.fd.raw() >= 0 && max_events > 0) || len(result) == 0
+        ensures (self.fd.raw() >= 0 && max_events > 0) || result.len() == 0
     {
         if self.fd.raw() < 0 || max_events <= 0 {
             return []

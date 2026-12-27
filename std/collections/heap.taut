@@ -20,10 +20,10 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T)
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     // Phase 1 (Floyd bottom-up descent): branchless 4-child tournament straight to leaf
     while hole <= limit4
-        invariant 0 <= hole && hole < n && n <= len(data) && len(data) == old(len(data))
+        invariant 0 <= hole && hole < n && n <= data.len() && data.len() == old(data.len())
     {
         let c0 = hole * 4 + 1
-        if c0 < 0 || c0 + 3 >= len(data) || hole >= len(data) {
+        if c0 < 0 || c0 + 3 >= data.len() || hole >= data.len() {
             break
         }
         let v0 = data[c0]
@@ -56,12 +56,12 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T)
     }
     // Partial last interior node (1..=3 remaining children)
     var next_hole = hole
-    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < len(data) {
+    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < data.len() {
         let c0 = hole * 4 + 1
-        if c0 >= 0 && c0 < len(data) {
+        if c0 >= 0 && c0 < data.len() {
             var best = c0
             var bval = data[c0]
-            if n - c0 > 1 && c0 + 1 < len(data) {
+            if n - c0 > 1 && c0 + 1 < data.len() {
                 let v1 = data[c0 + 1]
                 let cmp1 = v1.cmp(bval)
                 if cmp1 < 0 {
@@ -69,7 +69,7 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T)
                     bval = v1
                 }
             }
-            if n - c0 > 2 && c0 + 2 < len(data) {
+            if n - c0 > 2 && c0 + 2 < data.len() {
                 let v2 = data[c0 + 2]
                 let cmp2 = v2.cmp(bval)
                 if cmp2 < 0 {
@@ -86,10 +86,10 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T)
     }
     // Phase 2: sift `val` up from leaf (expected ~0.33 steps in a 4-ary heap!)
     while hole > 0
-        invariant 0 <= hole && hole < n && n <= len(data) && len(data) == old(len(data))
+        invariant 0 <= hole && hole < n && n <= data.len() && data.len() == old(data.len())
     {
         let parent = (hole - 1) / 4
-        if parent < 0 || parent >= len(data) || hole >= len(data) {
+        if parent < 0 || parent >= data.len() || hole >= data.len() {
             break
         }
         let pval = data[parent]
@@ -99,7 +99,7 @@ pure fn heap_sift_down_bottom_min[T ops.Ord](inout data List[T], n Int, val T)
         data[hole] = pval
         hole = parent
     }
-    if hole >= 0 && hole < len(data) {
+    if hole >= 0 && hole < data.len() {
         data[hole] = val
     }
 }
@@ -115,10 +115,10 @@ pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int)
     let val = data[hole]
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     while hole <= limit4
-        invariant start <= hole && hole < n && n <= len(data) && len(data) == old(len(data))
+        invariant start <= hole && hole < n && n <= data.len() && data.len() == old(data.len())
     {
         let c0 = hole * 4 + 1
-        if c0 < 0 || c0 + 3 >= len(data) || hole < 0 || hole >= len(data) {
+        if c0 < 0 || c0 + 3 >= data.len() || hole < 0 || hole >= data.len() {
             break
         }
         let v0 = data[c0]
@@ -153,12 +153,12 @@ pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int)
         data[hole] = bval
         hole = best
     }
-    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < len(data) {
+    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < data.len() {
         let c0 = hole * 4 + 1
-        if c0 >= 0 && c0 < len(data) {
+        if c0 >= 0 && c0 < data.len() {
             var best = c0
             var bval = data[c0]
-            if n - c0 > 1 && c0 + 1 < len(data) {
+            if n - c0 > 1 && c0 + 1 < data.len() {
                 let v1 = data[c0 + 1]
                 let cmp1 = v1.cmp(bval)
                 if cmp1 < 0 {
@@ -166,7 +166,7 @@ pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int)
                     bval = v1
                 }
             }
-            if n - c0 > 2 && c0 + 2 < len(data) {
+            if n - c0 > 2 && c0 + 2 < data.len() {
                 let v2 = data[c0 + 2]
                 let cmp2 = v2.cmp(bval)
                 if cmp2 < 0 {
@@ -180,14 +180,14 @@ pure fn heap_sift_down_min[T ops.Ord](inout data List[T], start Int, n Int)
             }
         }
     }
-    if hole >= 0 && hole < len(data) {
+    if hole >= 0 && hole < data.len() {
         data[hole] = val
     }
 }
 
 @inline
 pure fn heap_sift_up_min[T ops.Ord](inout data List[T], item T)
-    ensures len(data) >= 1
+    ensures data.len() >= 1
 {
     var hole = len(data)
     data.push(item)
@@ -200,10 +200,10 @@ pure fn heap_sift_up_min[T ops.Ord](inout data List[T], item T)
         return
     }
     while hole > 0
-        invariant 0 <= hole && hole < n && len(data) == n && len(data) >= 1
+        invariant 0 <= hole && hole < n && data.len() == n && data.len() >= 1
     {
         let parent = (hole - 1) / 4
-        if parent < 0 || parent >= len(data) || hole >= len(data) {
+        if parent < 0 || parent >= data.len() || hole >= data.len() {
             break
         }
         let pval = data[parent]
@@ -213,7 +213,7 @@ pure fn heap_sift_up_min[T ops.Ord](inout data List[T], item T)
         data[hole] = pval
         hole = parent
     }
-    if hole >= 0 && hole < len(data) {
+    if hole >= 0 && hole < data.len() {
         data[hole] = item
     }
 }
@@ -228,10 +228,10 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T)
     var hole = 0
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     while hole <= limit4
-        invariant 0 <= hole && hole < n && n <= len(data) && len(data) == old(len(data))
+        invariant 0 <= hole && hole < n && n <= data.len() && data.len() == old(data.len())
     {
         let c0 = hole * 4 + 1
-        if c0 < 0 || c0 + 3 >= len(data) || hole >= len(data) {
+        if c0 < 0 || c0 + 3 >= data.len() || hole >= data.len() {
             break
         }
         let v0 = data[c0]
@@ -263,12 +263,12 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T)
         hole = best
     }
     var next_hole = hole
-    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < len(data) {
+    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < data.len() {
         let c0 = hole * 4 + 1
-        if c0 >= 0 && c0 < len(data) {
+        if c0 >= 0 && c0 < data.len() {
             var best = c0
             var bval = data[c0]
-            if n - c0 > 1 && c0 + 1 < len(data) {
+            if n - c0 > 1 && c0 + 1 < data.len() {
                 let v1 = data[c0 + 1]
                 let cmp1 = v1.cmp(bval)
                 if cmp1 > 0 {
@@ -276,7 +276,7 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T)
                     bval = v1
                 }
             }
-            if n - c0 > 2 && c0 + 2 < len(data) {
+            if n - c0 > 2 && c0 + 2 < data.len() {
                 let v2 = data[c0 + 2]
                 let cmp2 = v2.cmp(bval)
                 if cmp2 > 0 {
@@ -292,10 +292,10 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T)
         hole = next_hole
     }
     while hole > 0
-        invariant 0 <= hole && hole < n && n <= len(data) && len(data) == old(len(data))
+        invariant 0 <= hole && hole < n && n <= data.len() && data.len() == old(data.len())
     {
         let parent = (hole - 1) / 4
-        if parent < 0 || parent >= len(data) || hole >= len(data) {
+        if parent < 0 || parent >= data.len() || hole >= data.len() {
             break
         }
         let pval = data[parent]
@@ -305,7 +305,7 @@ pure fn heap_sift_down_bottom_max[T ops.Ord](inout data List[T], n Int, val T)
         data[hole] = pval
         hole = parent
     }
-    if hole >= 0 && hole < len(data) {
+    if hole >= 0 && hole < data.len() {
         data[hole] = val
     }
 }
@@ -321,10 +321,10 @@ pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int)
     let val = data[hole]
     let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
     while hole <= limit4
-        invariant start <= hole && hole < n && n <= len(data) && len(data) == old(len(data))
+        invariant start <= hole && hole < n && n <= data.len() && data.len() == old(data.len())
     {
         let c0 = hole * 4 + 1
-        if c0 < 0 || c0 + 3 >= len(data) || hole < 0 || hole >= len(data) {
+        if c0 < 0 || c0 + 3 >= data.len() || hole < 0 || hole >= data.len() {
             break
         }
         let v0 = data[c0]
@@ -359,12 +359,12 @@ pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int)
         data[hole] = bval
         hole = best
     }
-    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < len(data) {
+    if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < data.len() {
         let c0 = hole * 4 + 1
-        if c0 >= 0 && c0 < len(data) {
+        if c0 >= 0 && c0 < data.len() {
             var best = c0
             var bval = data[c0]
-            if n - c0 > 1 && c0 + 1 < len(data) {
+            if n - c0 > 1 && c0 + 1 < data.len() {
                 let v1 = data[c0 + 1]
                 let cmp1 = v1.cmp(bval)
                 if cmp1 > 0 {
@@ -372,7 +372,7 @@ pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int)
                     bval = v1
                 }
             }
-            if n - c0 > 2 && c0 + 2 < len(data) {
+            if n - c0 > 2 && c0 + 2 < data.len() {
                 let v2 = data[c0 + 2]
                 let cmp2 = v2.cmp(bval)
                 if cmp2 > 0 {
@@ -386,14 +386,14 @@ pure fn heap_sift_down_max[T ops.Ord](inout data List[T], start Int, n Int)
             }
         }
     }
-    if hole >= 0 && hole < len(data) {
+    if hole >= 0 && hole < data.len() {
         data[hole] = val
     }
 }
 
 @inline
 pure fn heap_sift_up_max[T ops.Ord](inout data List[T], item T)
-    ensures len(data) >= 1
+    ensures data.len() >= 1
 {
     var hole = len(data)
     data.push(item)
@@ -406,10 +406,10 @@ pure fn heap_sift_up_max[T ops.Ord](inout data List[T], item T)
         return
     }
     while hole > 0
-        invariant 0 <= hole && hole < n && len(data) == n && len(data) >= 1
+        invariant 0 <= hole && hole < n && data.len() == n && data.len() >= 1
     {
         let parent = (hole - 1) / 4
-        if parent < 0 || parent >= len(data) || hole >= len(data) {
+        if parent < 0 || parent >= data.len() || hole >= data.len() {
             break
         }
         let pval = data[parent]
@@ -419,7 +419,7 @@ pure fn heap_sift_up_max[T ops.Ord](inout data List[T], item T)
         data[hole] = pval
         hole = parent
     }
-    if hole >= 0 && hole < len(data) {
+    if hole >= 0 && hole < data.len() {
         data[hole] = item
     }
 }
@@ -439,9 +439,9 @@ impl[T ops.Ord] MinHeap[T] {
 
     /// Linear-time O(n) Floyd bottom-up 4-ary heap construction.
     pub pure fn from_list(xs List[T]) MinHeap[T]
-        ensures len(xs) > 0 || len(result.data) == 0
+        ensures xs.len() > 0 || result.data.len() == 0
     {
-        if len(xs) == 0 {
+        if xs.len() == 0 {
             return MinHeap[T].new()
         }
         var data = xs
@@ -487,26 +487,26 @@ impl[T ops.Ord] MinHeap[T] {
 
     @inline
     pub pure fn push(inout self, item T)
-        ensures len(self.data) >= 1
+        ensures self.data.len() >= 1
     {
-        if len(self.data) == 0 {
+        if self.data.len() == 0 {
             self.data = [item]
             return
         }
-        var hole = len(self.data)
-        self.data = push(self.data, item)
-        let n = len(self.data)
+        var hole = self.data.len()
+        self.data.push(item)
+        let n = self.data.len()
         if hole < 0 || hole >= n {
-            if len(self.data) == 0 {
+            if self.data.len() == 0 {
                 self.data = [item]
             }
             return
         }
         while hole > 0
-            invariant 0 <= hole && hole < n && len(self.data) == n && len(self.data) >= 1
+            invariant 0 <= hole && hole < n && self.data.len() == n && self.data.len() >= 1
         {
             let parent = (hole - 1) / 4
-            if parent < 0 || parent >= len(self.data) || hole >= len(self.data) {
+            if parent < 0 || parent >= self.data.len() || hole >= self.data.len() {
                 break
             }
             let pval = self.data[parent]
@@ -516,7 +516,7 @@ impl[T ops.Ord] MinHeap[T] {
             self.data[hole] = pval
             hole = parent
         }
-        if hole >= 0 && hole < len(self.data) {
+        if hole >= 0 && hole < self.data.len() {
             self.data[hole] = item
         }
     }
@@ -525,13 +525,13 @@ impl[T ops.Ord] MinHeap[T] {
     pub pure fn pop(inout self) Option[T]
         ensures match result {
         Some(_) => true
-        None => len(self.data) == 0
+        None => self.data.len() == 0
     }
     {
-        if len(self.data) == 0 {
+        if self.data.len() == 0 {
             return None
         }
-        let n = len(self.data)
+        let n = self.data.len()
         let top = self.data[0]
         let last_idx = n - 1
         if last_idx == 0 {
@@ -547,21 +547,21 @@ impl[T ops.Ord] MinHeap[T] {
     /// Replaces the root with `item` in a single O(log_4 n) sift-down and returns the old root.
     @inline
     pub pure fn replace(inout self, item T) Option[T]
-        ensures len(self.data) >= 1
+        ensures self.data.len() >= 1
     {
-        if len(self.data) == 0 {
+        if self.data.len() == 0 {
             self.data = [item]
             return None
         }
-        let n = len(self.data)
+        let n = self.data.len()
         let old_top = self.data[0]
         var hole = 0
         let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
         while hole <= limit4
-            invariant 0 <= hole && hole < n && n == len(self.data) && len(self.data) >= 1
+            invariant 0 <= hole && hole < n && n == self.data.len() && self.data.len() >= 1
         {
             let c0 = hole * 4 + 1
-            if c0 < 0 || c0 + 3 >= len(self.data) || hole >= len(self.data) {
+            if c0 < 0 || c0 + 3 >= self.data.len() || hole >= self.data.len() {
                 break
             }
             let v0 = self.data[c0]
@@ -590,19 +590,19 @@ impl[T ops.Ord] MinHeap[T] {
             hole = best
         }
         var next_hole = hole
-        if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < len(self.data) {
+        if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < self.data.len() {
             let c0 = hole * 4 + 1
-            if c0 >= 0 && c0 < len(self.data) {
+            if c0 >= 0 && c0 < self.data.len() {
                 var best = c0
                 var bval = self.data[c0]
-                if n - c0 > 1 && c0 + 1 < len(self.data) {
+                if n - c0 > 1 && c0 + 1 < self.data.len() {
                     let v1 = self.data[c0 + 1]
                     if v1.cmp(bval) < 0 {
                         best = c0 + 1
                         bval = v1
                     }
                 }
-                if n - c0 > 2 && c0 + 2 < len(self.data) {
+                if n - c0 > 2 && c0 + 2 < self.data.len() {
                     let v2 = self.data[c0 + 2]
                     if v2.cmp(bval) < 0 {
                         best = c0 + 2
@@ -617,10 +617,10 @@ impl[T ops.Ord] MinHeap[T] {
             hole = next_hole
         }
         while hole > 0
-            invariant 0 <= hole && hole < n && n == len(self.data) && len(self.data) >= 1
+            invariant 0 <= hole && hole < n && n == self.data.len() && self.data.len() >= 1
         {
             let parent = (hole - 1) / 4
-            if parent < 0 || parent >= len(self.data) || hole >= len(self.data) {
+            if parent < 0 || parent >= self.data.len() || hole >= self.data.len() {
                 break
             }
             let pval = self.data[parent]
@@ -630,7 +630,7 @@ impl[T ops.Ord] MinHeap[T] {
             self.data[hole] = pval
             hole = parent
         }
-        if hole >= 0 && hole < len(self.data) {
+        if hole >= 0 && hole < self.data.len() {
             self.data[hole] = item
         }
         Some(old_top)
@@ -678,9 +678,9 @@ impl[T ops.Ord] MaxHeap[T] {
 
     /// Linear-time O(n) Floyd bottom-up 4-ary heap construction.
     pub pure fn from_list(xs List[T]) MaxHeap[T]
-        ensures len(xs) > 0 || len(result.data) == 0
+        ensures xs.len() > 0 || result.data.len() == 0
     {
-        if len(xs) == 0 {
+        if xs.len() == 0 {
             return MaxHeap[T].new()
         }
         var data = xs
@@ -726,26 +726,26 @@ impl[T ops.Ord] MaxHeap[T] {
 
     @inline
     pub pure fn push(inout self, item T)
-        ensures len(self.data) >= 1
+        ensures self.data.len() >= 1
     {
-        if len(self.data) == 0 {
+        if self.data.len() == 0 {
             self.data = [item]
             return
         }
-        var hole = len(self.data)
-        self.data = push(self.data, item)
-        let n = len(self.data)
+        var hole = self.data.len()
+        self.data.push(item)
+        let n = self.data.len()
         if hole < 0 || hole >= n {
-            if len(self.data) == 0 {
+            if self.data.len() == 0 {
                 self.data = [item]
             }
             return
         }
         while hole > 0
-            invariant 0 <= hole && hole < n && len(self.data) == n && len(self.data) >= 1
+            invariant 0 <= hole && hole < n && self.data.len() == n && self.data.len() >= 1
         {
             let parent = (hole - 1) / 4
-            if parent < 0 || parent >= len(self.data) || hole >= len(self.data) {
+            if parent < 0 || parent >= self.data.len() || hole >= self.data.len() {
                 break
             }
             let pval = self.data[parent]
@@ -755,7 +755,7 @@ impl[T ops.Ord] MaxHeap[T] {
             self.data[hole] = pval
             hole = parent
         }
-        if hole >= 0 && hole < len(self.data) {
+        if hole >= 0 && hole < self.data.len() {
             self.data[hole] = item
         }
     }
@@ -764,13 +764,13 @@ impl[T ops.Ord] MaxHeap[T] {
     pub pure fn pop(inout self) Option[T]
         ensures match result {
         Some(_) => true
-        None => len(self.data) == 0
+        None => self.data.len() == 0
     }
     {
-        if len(self.data) == 0 {
+        if self.data.len() == 0 {
             return None
         }
-        let n = len(self.data)
+        let n = self.data.len()
         let top = self.data[0]
         let last_idx = n - 1
         if last_idx == 0 {
@@ -785,21 +785,21 @@ impl[T ops.Ord] MaxHeap[T] {
 
     @inline
     pub pure fn replace(inout self, item T) Option[T]
-        ensures len(self.data) >= 1
+        ensures self.data.len() >= 1
     {
-        if len(self.data) == 0 {
+        if self.data.len() == 0 {
             self.data = [item]
             return None
         }
-        let n = len(self.data)
+        let n = self.data.len()
         let old_top = self.data[0]
         var hole = 0
         let limit4 = if n >= 5 { (n - 5) / 4 } else { -1 }
         while hole <= limit4
-            invariant 0 <= hole && hole < n && n == len(self.data) && len(self.data) >= 1
+            invariant 0 <= hole && hole < n && n == self.data.len() && self.data.len() >= 1
         {
             let c0 = hole * 4 + 1
-            if c0 < 0 || c0 + 3 >= len(self.data) || hole >= len(self.data) {
+            if c0 < 0 || c0 + 3 >= self.data.len() || hole >= self.data.len() {
                 break
             }
             let v0 = self.data[c0]
@@ -828,19 +828,19 @@ impl[T ops.Ord] MaxHeap[T] {
             hole = best
         }
         var next_hole = hole
-        if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < len(self.data) {
+        if n >= 2 && hole <= (n - 2) / 4 && hole >= 0 && hole < self.data.len() {
             let c0 = hole * 4 + 1
-            if c0 >= 0 && c0 < len(self.data) {
+            if c0 >= 0 && c0 < self.data.len() {
                 var best = c0
                 var bval = self.data[c0]
-                if n - c0 > 1 && c0 + 1 < len(self.data) {
+                if n - c0 > 1 && c0 + 1 < self.data.len() {
                     let v1 = self.data[c0 + 1]
                     if v1.cmp(bval) > 0 {
                         best = c0 + 1
                         bval = v1
                     }
                 }
-                if n - c0 > 2 && c0 + 2 < len(self.data) {
+                if n - c0 > 2 && c0 + 2 < self.data.len() {
                     let v2 = self.data[c0 + 2]
                     if v2.cmp(bval) > 0 {
                         best = c0 + 2
@@ -855,10 +855,10 @@ impl[T ops.Ord] MaxHeap[T] {
             hole = next_hole
         }
         while hole > 0
-            invariant 0 <= hole && hole < n && n == len(self.data) && len(self.data) >= 1
+            invariant 0 <= hole && hole < n && n == self.data.len() && self.data.len() >= 1
         {
             let parent = (hole - 1) / 4
-            if parent < 0 || parent >= len(self.data) || hole >= len(self.data) {
+            if parent < 0 || parent >= self.data.len() || hole >= self.data.len() {
                 break
             }
             let pval = self.data[parent]
@@ -868,7 +868,7 @@ impl[T ops.Ord] MaxHeap[T] {
             self.data[hole] = pval
             hole = parent
         }
-        if hole >= 0 && hole < len(self.data) {
+        if hole >= 0 && hole < self.data.len() {
             self.data[hole] = item
         }
         Some(old_top)

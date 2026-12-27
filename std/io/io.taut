@@ -310,10 +310,8 @@ impl Cursor {
     }
 
     /// Returns `true` when no unread bytes remain.
-    pub pure fn is_empty(self) Bool
-        ensures result == (self.pos >= len(self.data))
-    {
-        self.pos >= len(self.data)
+    pub pure fn is_empty(self) Bool {
+        self.remaining() == 0
     }
 
     /// Resets the read cursor back to byte offset `0`.
@@ -502,21 +500,21 @@ impl BytesWriter {
 
     /// Returns `true` if no bytes have been written.
     pub pure fn is_empty(self) Bool
-        ensures result == (len(self.buf) == 0)
+        ensures result == (self.buf.len() == 0)
     {
-        len(self.buf) == 0
+        if self.buf.len() == 0 { true } else { false }
     }
 
     /// Returns a copy of the accumulated bytes.
     pub pure fn as_bytes(self) Bytes
-        ensures len(result) == len(self.buf)
+        ensures result.len() == self.buf.len()
     {
         self.buf
     }
 
     /// Consumes the writer and returns the accumulated bytes.
     pub pure fn into_bytes(self) Bytes
-        ensures len(result) == len(self.buf)
+        ensures result.len() == self.buf.len()
     {
         self.buf
     }

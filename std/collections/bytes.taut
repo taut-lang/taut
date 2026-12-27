@@ -70,10 +70,10 @@ impl Bytes {
 
     @mem.no_cow
     pub pure fn equals(self, other Bytes) Bool
-        ensures !result || len(self) == len(other)
+        ensures !result || self.len() == other.len()
     {
-        let n = len(self)
-        if n != len(other) {
+        let n = self.len()
+        if n != other.len() {
             return false
         }
         bytes_eq_range(self, 0, other, 0, n)
@@ -81,12 +81,12 @@ impl Bytes {
 
     @mem.no_cow
     pub pure fn find_byte(self, target UInt8) Option[types.NonNegative[Int]]
-        ensures match result { Some(idx) => idx >= 0 && idx < len(self), None => true }
+        ensures match result { Some(idx) => idx >= 0 && idx < self.len(), None => true }
     {
-        let n = len(self)
+        let n = self.len()
         var i = 0
         while i < n
-            invariant 0 <= i && i <= n && n == len(self)
+            invariant 0 <= i && i <= n && n == self.len()
         {
             if bytes_get(self, i) == target {
                 return Some(i)
@@ -102,20 +102,20 @@ impl Bytes {
 
     pub fn from_hex(s Text) Result[Bytes, Text]
         ensures match result {
-        Ok(_) => len(s) == 0 || len(s) >= 2
+        Ok(_) => s.len() == 0 || s.len() >= 2
         Err(_) => true
     }
     {
-        if len(s) == 0 {
+        if s.len() == 0 {
             return Ok(bytes_new(0))
         }
-        if len(s) < 2 || (len(s) % 2) != 0 {
+        if s.len() < 2 || (s.len() % 2) != 0 {
             return Err("hex string length must be even")
         }
-        let n = len(s)
+        let n = s.len()
         var chk = 0
         while chk < n
-            invariant 0 <= chk && chk <= n && n == len(s)
+            invariant 0 <= chk && chk <= n && n == s.len()
         {
             if _bytes_parse_hex_digit(byte_at(s, chk)) < 0 {
                 return Err("invalid hex digit")
@@ -126,7 +126,7 @@ impl Bytes {
         var out = Bytes.new(half)
         var k = 0
         while k < half
-            invariant 0 <= k && k <= half && half == n / 2 && n == len(s) && len(out) == k
+            invariant 0 <= k && k <= half && half == n / 2 && n == s.len() && out.len() == k
         {
             let i = k * 2
             let hi = if i < n { _bytes_parse_hex_digit(byte_at(s, i)) } else { 0 }
@@ -233,9 +233,9 @@ impl BytesSlice {
 
     @mem.no_cow
     pub pure fn is_empty(self) Bool
-        ensures result == (len(self) == 0)
+        ensures result == (self.len() == 0)
     {
-        len(self) == 0
+        if self.len() == 0 { true } else { false }
     }
 
     @mem.no_cow

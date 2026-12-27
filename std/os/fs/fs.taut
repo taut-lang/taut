@@ -40,9 +40,9 @@ impl OsFs {
     }
 
     pub fn read(path Text) Result[Text, FsError]
-        ensures match result { Ok(_) => len(path) > 0, Err(_) => true }
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
-        if len(path) == 0 {
+        if path.len() == 0 {
             return Err(IoFailure("file path must not be empty"))
         }
         match OsFs.new().read_text(path) {
@@ -52,10 +52,10 @@ impl OsFs {
     }
 
     pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError]
-        ensures match result { Ok(n) => n == len(content), Err(_) => true }
+        ensures match result { Ok(n) => n == content.len(), Err(_) => true }
     {
         var os = OsFs.new()
-        let clen Int = len(content)
+        let clen Int = content.len()
         match os.write_text(path, content) {
             Ok(n) => {
                 let nv Int = n
@@ -72,9 +72,9 @@ impl OsFs {
 
 impl FileSystem for OsFs {
     fn read_text(self, path Text) Result[Text, FsError]
-        ensures match result { Ok(_) => len(path) > 0, Err(_) => true }
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
-        if len(path) == 0 {
+        if path.len() == 0 {
             return Err(IoFailure("file path must not be empty"))
         }
         let data = sys_read_file(path)
@@ -85,12 +85,12 @@ impl FileSystem for OsFs {
     }
 
     fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError]
-        ensures match result { Ok(n) => n == len(content), Err(_) => true }
+        ensures match result { Ok(n) => n == content.len(), Err(_) => true }
     {
         if !sys_write_file(path, content) {
             return Err(IoFailure("failed to write `" ++ path ++ "`"))
         }
-        Ok(len(content))
+        Ok(content.len())
     }
 }
 
@@ -114,17 +114,17 @@ impl FileSystem for MemFs {
     }
 
     fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError]
-        ensures match result { Ok(n) => n == len(content), Err(_) => true }
+        ensures match result { Ok(n) => n == content.len(), Err(_) => true }
     {
         self.files.set(path, content)
-        Ok(len(content))
+        Ok(content.len())
     }
 }
 
 pub fn read(path Text) Result[Text, FsError]
-    ensures match result { Ok(_) => len(path) > 0, Err(_) => true }
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
 {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return Err(IoFailure("file path must not be empty"))
     }
     match OsFs.read(path) {
@@ -134,9 +134,9 @@ pub fn read(path Text) Result[Text, FsError]
 }
 
 pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError]
-    ensures match result { Ok(n) => n == len(content), Err(_) => true }
+    ensures match result { Ok(n) => n == content.len(), Err(_) => true }
 {
-    let clen Int = len(content)
+    let clen Int = content.len()
     match OsFs.write(path, content) {
         Ok(n) => {
             let nv Int = n
@@ -235,7 +235,7 @@ pub record File {
 
 impl File {
     pub fn open(path Text, mode Text = "r") Result[File, FsError]
-        ensures match result { Ok(_) => len(path) > 0, Err(_) => true }
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if len(path) == 0 {
             return Err(IoFailure("file path must not be empty"))
@@ -266,7 +266,7 @@ impl File {
     }
 
     pub fn read(self, max_bytes Int) Bytes
-        ensures max_bytes > 0 || len(result) == 0
+        ensures max_bytes > 0 || result.len() == 0
     {
         if !self.is_open() || max_bytes <= 0 {
             let empty = Bytes.new(0)
@@ -420,7 +420,7 @@ impl File {
 
 impl ops.ByteReader for File {
     fn read_bytes(self, max_bytes Int) Bytes
-        ensures max_bytes > 0 || len(result) == 0
+        ensures max_bytes > 0 || result.len() == 0
     {
         if max_bytes <= 0 {
             let empty = Bytes.new(0)
@@ -462,7 +462,7 @@ impl FileIo {
     }
 
     pub fn open(path Text, mode Text = "r") Result[FileIo, FsError]
-        ensures match result { Ok(_) => len(path) > 0, Err(_) => true }
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if len(path) == 0 {
             return Err(IoFailure("file path must not be empty"))
@@ -766,9 +766,9 @@ pub record FileMeta {
 }
 
 pub fn open(path Text, mode Text = "r") Result[File, FsError]
-    ensures match result { Ok(_) => len(path) > 0, Err(_) => true }
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
 {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return Err(IoFailure("file path must not be empty"))
     }
     match File.open(path, mode=mode) {
@@ -778,9 +778,9 @@ pub fn open(path Text, mode Text = "r") Result[File, FsError]
 }
 
 pub fn stat(path Text) FileMeta
-    ensures len(path) > 0 || (!result.exists && !result.is_dir && !result.is_file)
+    ensures path.len() > 0 || (!result.exists && !result.is_dir && !result.is_file)
 {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return FileMeta { exists = false, is_dir = false, is_file = false, size = 0, mtime_ms = 0 }
     }
     FileMeta {
@@ -793,9 +793,9 @@ pub fn stat(path Text) FileMeta
 }
 
 pub fn read_bytes(path Text) Result[Bytes, FsError]
-    ensures match result { Ok(_) => len(path) > 0, Err(_) => true }
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
 {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return Err(NotFound(path))
     }
     let data = sys_fs_read_file_bytes(path)
@@ -811,7 +811,7 @@ pub fn write_bytes(path Text, data Bytes) Result[Int, FsError]
     if !sys_fs_write_file_bytes(path, data) {
         return Err(IoFailure("failed to write bytes to `" ++ path ++ "`"))
     }
-    let n Int = len(data)
+    let n Int = data.len()
     if n < 0 {
         return Err(IoFailure("negative byte length"))
     }
@@ -819,51 +819,51 @@ pub fn write_bytes(path Text, data Bytes) Result[Int, FsError]
 }
 
 pub fn exists(path Text) Bool
-    ensures !result || len(path) > 0
+    ensures !result || path.len() > 0
 {
-    if len(path) == 0 { return false }
+    if path.len() == 0 { return false }
     sys_fs_exists(path)
 }
 pub fn is_dir(path Text) Bool
-    ensures !result || len(path) > 0
+    ensures !result || path.len() > 0
 {
-    if len(path) == 0 { return false }
+    if path.len() == 0 { return false }
     sys_fs_is_dir(path)
 }
 pub fn is_file(path Text) Bool
-    ensures !result || len(path) > 0
+    ensures !result || path.len() > 0
 {
-    if len(path) == 0 { return false }
+    if path.len() == 0 { return false }
     sys_fs_is_file(path)
 }
 pub fn mkdir_all(path Text) Bool
-    ensures !result || len(path) > 0
+    ensures !result || path.len() > 0
 {
-    if len(path) == 0 { return false }
+    if path.len() == 0 { return false }
     sys_fs_mkdir_all(path)
 }
 pub fn remove_file(path Text) Bool
-    ensures !result || len(path) > 0
+    ensures !result || path.len() > 0
 {
-    if len(path) == 0 { return false }
+    if path.len() == 0 { return false }
     sys_fs_remove_file(path)
 }
 pub fn remove_dir_all(path Text) Bool
-    ensures !result || len(path) > 0
+    ensures !result || path.len() > 0
 {
-    if len(path) == 0 { return false }
+    if path.len() == 0 { return false }
     sys_fs_remove_dir_all(path)
 }
 pub fn rename(src Text, dst Text) Bool
-    ensures !result || (len(src) > 0 && len(dst) > 0)
+    ensures !result || (src.len() > 0 && dst.len() > 0)
 {
-    if len(src) == 0 || len(dst) == 0 { return false }
+    if src.len() == 0 || dst.len() == 0 { return false }
     sys_fs_rename(src, dst)
 }
 pub fn read_dir(path Text) List[Text]
-    ensures len(path) > 0 || len(result) == 0
+    ensures path.len() > 0 || result.len() == 0
 {
-    if len(path) == 0 { return [] }
+    if path.len() == 0 { return [] }
     sys_fs_read_dir(path)
 }
 
@@ -957,11 +957,11 @@ fn last_posix_error() PosixError
 
 fn decode_posix_stat(raw List[Int]) Result[PosixStat, PosixError]
     ensures match result {
-    Ok(_) => len(raw) >= 10
+    Ok(_) => raw.len() >= 10
     Err(_) => true
 }
 {
-    if len(raw) < 10 {
+    if raw.len() < 10 {
         return Err(last_posix_error())
     }
     if raw[0] == 0 {
@@ -1053,11 +1053,11 @@ pub fn lseek_fd(fd Int, offset Int, whence Int) Result[Int, PosixError]
 /// Retrieves full POSIX metadata relative to `dir_fd` (`flags = 0` or `AT_SYMLINK_NOFOLLOW`).
 pub fn fstatat(dir_fd Int, path Text, flags Int = 0) Result[PosixStat, PosixError]
     ensures match result {
-    Ok(_) => len(path) > 0
+    Ok(_) => path.len() > 0
     Err(_) => true
 }
 {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return Err(last_posix_error())
     }
     match decode_posix_stat(sys_fs_fstatat_raw(dir_fd, path, flags)) {
@@ -1085,11 +1085,11 @@ pub fn fstat(fd Int) Result[PosixStat, PosixError]
 /// Retrieves full POSIX metadata for `path` without following a trailing symlink.
 pub fn lstat(path Text) Result[PosixStat, PosixError]
     ensures match result {
-    Ok(_) => len(path) > 0
+    Ok(_) => path.len() > 0
     Err(_) => true
 }
 {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return Err(last_posix_error())
     }
     match fstatat(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW) {
@@ -1101,11 +1101,11 @@ pub fn lstat(path Text) Result[PosixStat, PosixError]
 /// Retrieves full POSIX metadata for `path`, following symlinks.
 pub fn stat_posix(path Text) Result[PosixStat, PosixError]
     ensures match result {
-    Ok(_) => len(path) > 0
+    Ok(_) => path.len() > 0
     Err(_) => true
 }
 {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return Err(last_posix_error())
     }
     match fstatat(AT_FDCWD, path, 0) {

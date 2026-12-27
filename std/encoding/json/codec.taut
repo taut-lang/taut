@@ -111,10 +111,10 @@ impl serde.Serializer for JsonSerializer {
     }
 
     pub pure fn end_record(inout self)
-        ensures len(self.need_comma) <= old(len(self.need_comma))
+        ensures self.need_comma.len() <= old(self.need_comma.len())
     {
         self.b.push_byte(125)
-        if len(self.need_comma) > 0 {
+        if self.need_comma.len() > 0 {
             discard self.need_comma.pop()
         }
     }
@@ -140,10 +140,10 @@ impl serde.Serializer for JsonSerializer {
     }
 
     pub pure fn end_seq(inout self)
-        ensures len(self.need_comma) <= old(len(self.need_comma))
+        ensures self.need_comma.len() <= old(self.need_comma.len())
     {
         self.b.push_byte(93)
-        if len(self.need_comma) > 0 {
+        if self.need_comma.len() > 0 {
             discard self.need_comma.pop()
         }
     }
@@ -639,7 +639,7 @@ impl serde.Deserializer for JsonDeserializer {
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
         ensures match result {
-        Ok(_) => len(self.variant_resume) >= 1 && len(self.variant_payload_end) >= 1
+        Ok(_) => self.variant_resume.len() >= 1 && self.variant_payload_end.len() >= 1
         Err(_) => true
     }
     {
@@ -804,11 +804,11 @@ pub pure fn to_json_string[T serde.Serialize](val T) Text {
 /// Streams any `@derive(Deserialize)` value directly from JSON text (ZERO `JsonValue` AST allocation!).
 pub pure fn from_json_string[T serde.Deserialize](src Text) Result[T, serde.SerdeError]
     ensures match result {
-    Ok(_) => len(src) > 0
+    Ok(_) => src.len() > 0
     Err(_) => true
 }
 {
-    if len(src) == 0 {
+    if src.len() == 0 {
         return Err(serde.serde_err(0, "unexpected EOF parsing JSON value"))
     }
     var d = JsonDeserializer.new(src)

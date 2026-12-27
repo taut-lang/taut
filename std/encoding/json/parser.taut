@@ -59,7 +59,7 @@ pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative[Int
 
 @cold
 pure fn json_unescape_range(raw Text, start Int, end Int) Text {
-    if len(raw) == 0 {
+    if raw.len() == 0 {
         return ""
     }
     let raw_len = len(raw)
@@ -70,12 +70,12 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
     var run_start = start
     var i = start
     while i >= 0 && i < end
-        invariant 0 <= i && 0 <= run_start && len(raw) > 0
+        invariant 0 <= i && 0 <= run_start && raw.len() > 0
     {
         if end >= 16 {
             let lim16 = end - 16
             while i >= 0 && i <= lim16
-                invariant 0 <= i && len(raw) > 0
+                invariant 0 <= i && raw.len() > 0
             {
                 let m = simd_bytes_cmpeq_mask16(raw, i, 92)
                 if m != 0 {
@@ -183,9 +183,9 @@ pure fn json_unescape_range(raw Text, start Int, end Int) Text {
 }
 
 pure fn json_unescape(raw Text) Text
-    ensures len(raw) != 0 || len(result) == 0
+    ensures raw.len() != 0 || result.len() == 0
 {
-    let n = len(raw)
+    let n = raw.len()
     if n == 0 {
         return raw
     }
@@ -193,7 +193,7 @@ pure fn json_unescape(raw Text) Text
     if n >= 16 {
         let lim16 = n - 16
         while k >= 0 && k <= lim16
-            invariant 0 <= k && k <= n && len(raw) > 0
+            invariant 0 <= k && k <= n && raw.len() > 0
         {
             if simd_bytes_cmpeq_mask16(raw, k, 92) != 0 {
                 return json_unescape_range(raw, 0, n)
@@ -202,7 +202,7 @@ pure fn json_unescape(raw Text) Text
         }
     }
     while k < n
-        invariant 0 <= k && len(raw) > 0
+        invariant 0 <= k && raw.len() > 0
     {
         if byte_at(raw, k) == b'\\' {
             return json_unescape_range(raw, 0, n)

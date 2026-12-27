@@ -7,9 +7,9 @@ import std.verify
 
 pub pure fn str_slice_checked(s Text, start types.NonNegative[Int], end types.NonNegative[Int]) Text
     requires start <= end
-    ensures len(s) != 0 || len(result) == 0
+    ensures s.len() != 0 || result.len() == 0
 {
-    if len(s) == 0 {
+    if s.len() == 0 {
         return s
     }
     if start == end {
@@ -154,9 +154,9 @@ impl Int {
     }
 
     pub pure fn parse(s Text) Result[Int, Text]
-        ensures match result { Ok(_) => len(s) > 0, Err(_) => true }
+        ensures match result { Ok(_) => s.len() != 0 || s.byte_len() > 0, Err(_) => true }
     {
-        if len(s) == 0 {
+        if s.len() == 0 {
             return Err("empty integer string")
         }
         match s.parse_int() {
@@ -167,12 +167,14 @@ impl Int {
 }
 
 impl Text {
+    @verify.checkfree
     pub pure fn len(self) types.NonNegative[Int]
         ensures result == len(self) && result >= 0
     {
         len(self)
     }
 
+    @verify.checkfree
     pub pure fn byte_len(self) types.NonNegative[Int]
         ensures result == len(self) && result >= 0
     {
@@ -194,9 +196,9 @@ impl Text {
 
     pub pure fn slice(self, start types.NonNegative[Int], end types.NonNegative[Int]) Text
         requires start <= end
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
-        if len(self) == 0 {
+        if self.len() == 0 {
             return self
         }
         if start == end {
@@ -206,9 +208,9 @@ impl Text {
     }
 
     pub pure fn slice_range(self, r types.SliceRange) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
-        if len(self) == 0 {
+        if self.len() == 0 {
             return self
         }
         if r.end <= 0 || r.start >= r.end {
@@ -233,7 +235,7 @@ impl Text {
         }
         var i = 0
         while i < plen
-            invariant 0 <= i && i <= plen && plen <= len(self) && plen == len(prefix)
+            invariant 0 <= i && i <= plen && plen <= self.len() && plen == prefix.len()
         {
             if self.byte_at(i) != prefix.byte_at(i) {
                 return false
@@ -255,7 +257,7 @@ impl Text {
         let start = slen - xlen
         var i = 0
         while i < xlen
-            invariant 0 <= i && i <= xlen && start >= 0 && start + xlen == len(self) && xlen == len(suffix)
+            invariant 0 <= i && i <= xlen && start >= 0 && start + xlen == self.len() && xlen == suffix.len()
         {
             if self.byte_at(start + i) != suffix.byte_at(i) {
                 return false
@@ -283,7 +285,7 @@ impl Text {
     }
 
     pub pure fn trim(self) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
         let n = len(self)
         if n == 0 {
@@ -382,12 +384,14 @@ impl Text {
 
     @verify.checkfree
     pure fn matches_tail(self, needle Text, cand Int, nlen Int) Bool {
-        if cand < 0 || nlen < 1 || cand > len(self) || nlen > len(self) - cand || nlen > len(needle) {
+        let slen = self.len()
+        let mlen = needle.len()
+        if cand < 0 || nlen < 1 || cand > slen || nlen > slen - cand || nlen > mlen {
             return false
         }
         var j = 1
         while j < nlen
-            invariant 1 <= j && j <= nlen && cand >= 0 && nlen <= len(needle)
+            invariant 1 <= j && j <= nlen && cand >= 0 && nlen <= mlen && cand <= slen && nlen <= slen - cand
         {
             if self.byte_at(cand + j) != needle.byte_at(j) {
                 return false
@@ -422,7 +426,7 @@ impl Text {
         }
         var i = start
         while i <= limit && slen >= 16 && i <= slen - 16
-            invariant 0 <= i && i <= slen && nlen >= 1 && nlen == len(needle) && slen == len(self)
+            invariant 0 <= i && i <= slen && nlen >= 1 && nlen == needle.len() && slen == self.len()
         {
             var m = simd_bytes_cmpeq_mask16(self, i, first)
             if m > 0 {
@@ -434,14 +438,12 @@ impl Text {
                         break
                     }
                     let cand = i + off
-                    if cand < 0 || cand > limit || cand > len(self) {
+                    if cand < 0 || cand > limit || cand > slen {
                         return None
                     }
-                    if cand >= 0 && nlen >= 1 && nlen <= len(self) - cand && nlen <= len(needle)
+                    if cand >= 0 && nlen >= 1 && nlen <= slen - cand
                         && self.matches_tail(needle, cand, nlen) {
-                        if cand <= len(self) {
-                            return Some(cand)
-                        }
+                        return Some(cand)
                     }
                     m = m & (m - 1)
                 }
@@ -449,14 +451,12 @@ impl Text {
             i += 16
         }
         while i <= limit && i < slen
-            invariant 0 <= i && i <= slen && nlen >= 1 && nlen == len(needle) && slen == len(self)
+            invariant 0 <= i && i <= slen && nlen >= 1 && nlen == needle.len() && slen == self.len()
         {
             if self.byte_at(i) == first {
-                if i >= 0 && nlen >= 1 && nlen <= len(self) - i && nlen <= len(needle)
+                if i >= 0 && nlen >= 1 && nlen <= slen - i
                     && self.matches_tail(needle, i, nlen) {
-                    if i <= len(self) {
-                        return Some(i)
-                    }
+                    return Some(i)
                 }
             }
             i += 1
@@ -471,13 +471,13 @@ impl Text {
         None => len(needle) > 0
     }
     {
-        if len(needle) == 0 {
+        if needle.len() == 0 {
             return Some(0)
         }
         let found = self.find_from(needle, 0)
         match found {
             Some(idx) => {
-                if idx >= 0 && idx <= len(self) {
+                if idx >= 0 && idx <= self.len() {
                     return Some(idx)
                 }
                 return None
@@ -491,7 +491,7 @@ impl Text {
     pub pure fn contains(self, needle Text) Bool
         ensures len(needle) != 0 || result
     {
-        if len(needle) == 0 {
+        if needle.len() == 0 {
             return true
         }
         match self.find(needle) {
@@ -501,7 +501,7 @@ impl Text {
     }
 
     pub pure fn replace_first(self, target Text, replacement Text) Text
-        ensures len(target) != 0 || len(result) == len(self)
+        ensures target.len() != 0 || result.len() == self.len()
     {
         let tlen = len(target)
         if tlen == 0 {
@@ -518,7 +518,7 @@ impl Text {
     }
 
     pub pure fn replace_all(self, target Text, replacement Text) Text
-        ensures len(target) != 0 || len(result) == len(self)
+        ensures target.len() != 0 || result.len() == self.len()
     {
         let tlen = len(target)
         if tlen == 0 {
@@ -551,22 +551,22 @@ impl Text {
     }
 
     pub pure fn truncate(self, max_bytes types.MaxBytes) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
-        if len(self) == 0 {
+        if self.len() == 0 {
             return self
         }
         if len(self) <= max_bytes {
             return self
         }
         let prefix = if max_bytes > 0 { self[0..max_bytes] } else { "" }
-        prefix ++ "\n... (truncated, total " ++ len(self).to_text() ++ " bytes)"
+        prefix ++ "\n... (truncated, total " ++ self.len().to_text() ++ " bytes)"
     }
 
     pub pure fn parse_int(self) Result[Int, Text]
-        ensures match result { Ok(_) => len(self) > 0, Err(_) => true }
+        ensures match result { Ok(_) => self.len() != 0 || self.byte_len() > 0, Err(_) => true }
     {
-        if len(self) == 0 {
+        if self.len() == 0 {
             return Err("empty integer string")
         }
         let trimmed = self.trim()
@@ -623,9 +623,9 @@ impl Text {
     }
 
     pub pure fn parse_float(self) Result[Float, Text]
-        ensures match result { Ok(_) => len(self) > 0, Err(_) => true }
+        ensures match result { Ok(_) => self.len() != 0 || self.byte_len() > 0, Err(_) => true }
     {
-        if len(self) == 0 {
+        if self.len() == 0 {
             return Err("invalid float")
         }
         match Float.parse(self) {
@@ -652,7 +652,7 @@ impl Text {
     }
 
     pub pure fn trim_start(self) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
         let n = len(self)
         if n == 0 {
@@ -671,7 +671,7 @@ impl Text {
     }
 
     pub pure fn trim_end(self) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
         let n = len(self)
         if n == 0 {
@@ -708,7 +708,7 @@ impl Text {
         let limit = slen - nlen
         var i = limit
         while i >= 0 && i <= limit
-            invariant -1 <= i && i <= limit && limit <= len(self)
+            invariant -1 <= i && i <= limit && limit <= self.len()
         {
             if byte_at(self, i) == first {
                 var matched = true
@@ -722,7 +722,7 @@ impl Text {
                     }
                     j += 1
                 }
-                if matched && i <= len(self) {
+                if matched && i <= self.len() {
                     return Some(i)
                 }
             }
@@ -795,7 +795,7 @@ impl Text {
     }
 
     pub pure fn to_ascii_lower(self) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
         let n = len(self)
         if n == 0 {
@@ -815,7 +815,7 @@ impl Text {
     }
 
     pub pure fn to_ascii_upper(self) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
         let n = len(self)
         if n == 0 {
@@ -835,9 +835,9 @@ impl Text {
     }
 
     pub pure fn repeat(self, count types.NonNegative[Int]) Text
-        ensures len(self) != 0 || len(result) == 0
+        ensures self.len() != 0 || result.len() == 0
     {
-        if len(self) == 0 {
+        if self.len() == 0 {
             return self
         }
         if count == 0 {
@@ -855,14 +855,14 @@ impl Text {
     }
 
     pub pure fn pad_left(self, width types.NonNegative[Int], ch types.ByteVal) Text
-        ensures width != 0 || len(result) == len(self)
+        ensures width != 0 || result.len() == self.len()
     {
-        if width == 0 || len(self) >= width {
+        if width == 0 || self.len() >= width {
             return self
         }
         let b = TextBuilder.new()
         var i = 0
-        let pad = width - len(self)
+        let pad = width - self.len()
         while i < pad
             invariant 0 <= i && i <= pad
         {
@@ -874,15 +874,15 @@ impl Text {
     }
 
     pub pure fn pad_right(self, width types.NonNegative[Int], ch types.ByteVal) Text
-        ensures width != 0 || len(result) == len(self)
+        ensures width != 0 || result.len() == self.len()
     {
-        if width == 0 || len(self) >= width {
+        if width == 0 || self.len() >= width {
             return self
         }
         let b = TextBuilder.new()
         b.push(self)
         var i = 0
-        let pad = width - len(self)
+        let pad = width - self.len()
         while i < pad
             invariant 0 <= i && i <= pad
         {

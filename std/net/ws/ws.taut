@@ -23,17 +23,17 @@ pub record WsFrame {
 
 /// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest (delegates to `std.crypto`).
 pub pure fn sha1_digest(msg Text) Bytes
-    ensures len(result) == 20
+    ensures result.len() == 20
 {
     let d = crypto.crypto_sha1_bytes(text_to_bytes(msg))
-    if len(d) == 20 {
+    if d.len() == 20 {
         return d
     }
     var out = Bytes.new(20)
     let lim = 20
     var i = 0
     while i < lim
-        invariant 0 <= i && i <= lim && lim == 20 && len(out) == i
+        invariant 0 <= i && i <= lim && lim == 20 && out.len() == i
     {
         out.push(0u8)
         i += 1

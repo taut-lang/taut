@@ -278,9 +278,9 @@ pub pure fn min(a Float, b Float) Float
 }
 
 pub pure fn min(first Float, ...rest Float) Float
-    ensures !(len(rest) == 0 && is_finite(first)) || is_finite(result)
+    ensures !(rest.len() == 0 && is_finite(first)) || is_finite(result)
 {
-    let n = len(rest)
+    let n = rest.len()
     if n == 0 {
         return first
     }
@@ -331,9 +331,9 @@ pub pure fn max(a Float, b Float) Float
 }
 
 pub pure fn max(first Float, ...rest Float) Float
-    ensures !(len(rest) == 0 && is_finite(first)) || is_finite(result)
+    ensures !(rest.len() == 0 && is_finite(first)) || is_finite(result)
 {
-    let n = len(rest)
+    let n = rest.len()
     if n == 0 {
         return first
     }
@@ -560,7 +560,7 @@ pub pure fn sum(first Int, ...rest Int) Int
 }
 
 pure fn sum_float_list(xs List[Float]) Float
-    ensures len(xs) != 0 || (is_finite(result) && result >= 0.0 && result <= 0.0)
+    ensures xs.len() != 0 || (is_finite(result) && result >= 0.0 && result <= 0.0)
 {
     let n = len(xs)
     if n == 0 {
@@ -578,15 +578,15 @@ pure fn sum_float_list(xs List[Float]) Float
 }
 
 pub pure fn sum(xs List[Float]) Float
-    ensures len(xs) != 0 || (is_finite(result) && result >= 0.0 && result <= 0.0)
+    ensures xs.len() != 0 || (is_finite(result) && result >= 0.0 && result <= 0.0)
 {
     sum_float_list(xs)
 }
 
 pub pure fn sum(first Float, ...rest Float) Float
-    ensures !(len(rest) == 0 && is_finite(first)) || is_finite(result)
+    ensures !(rest.len() == 0 && is_finite(first)) || is_finite(result)
 {
-    let n = len(rest)
+    let n = rest.len()
     if n == 0 {
         return first
     }
@@ -616,9 +616,9 @@ pub pure fn mean(xs List[Float]) Option[Float]
 }
 
 pub pure fn mean(first Float, ...rest Float) Float
-    ensures !(len(rest) == 0 && is_finite(first)) || is_finite(result)
+    ensures !(rest.len() == 0 && is_finite(first)) || is_finite(result)
 {
-    let n = len(rest)
+    let n = rest.len()
     if n == 0 {
         return first
     }
@@ -648,9 +648,9 @@ pub pure fn mean(xs List[Int]) Option[Float]
 }
 
 pub pure fn mean(first Int, ...rest Int) Float
-    ensures !(len(rest) == 0 && first == 0) || (result >= 0.0 && result <= 0.0)
+    ensures !(rest.len() == 0 && first == 0) || (result >= 0.0 && result <= 0.0)
 {
-    let n = len(rest)
+    let n = rest.len()
     if n == 0 {
         if first == 0 {
             return 0.0

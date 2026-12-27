@@ -6,7 +6,7 @@ import std.encoding.json
 fn test_canonical_inventory_counts_and_floors() {
     let inv = CoverageInventory.canonical()
     assert inv.certified_packages.len() == 18
-    assert inv.certified_modules.len() == 11
+    assert inv.certified_modules.len() == 12
     assert inv.partial_floors.len() == 25
     assert inv.certified_packages[0].path == "std/prelude"
     assert inv.certified_packages[0].min_count == 2
