@@ -760,20 +760,18 @@ impl L0Env {
         if self.unreachable { return }
         var i = 0
         while i < self.ext.lin_le_facts.len() {
-            match self.ext.lin_le_facts[i].lin.add(lin) {
-                Some(s) => { if s.is_const() && s.const_val > 0 { self.unreachable = true; return } }
-                None => {}
-            }
-            match self.ext.lin_le_facts[i].lin.sub(lin) {
-                Some(d) => {
-                    if d.is_const() {
-                        if lin.const_val > self.ext.lin_le_facts[i].lin.const_val {
-                            self.ext.lin_le_facts[i] = LinLeFact { lin = lin }
-                        }
-                        return
-                    }
+            let ex = self.ext.lin_le_facts[i].lin
+            let rel = lin_terms_match_sign(ex, lin)
+            if rel == -1 {
+                match v_checked_add(ex.const_val, lin.const_val) {
+                    Some(sc) => { if sc > 0 { self.unreachable = true; return } }
+                    None => {}
                 }
-                None => {}
+            } else if rel == 1 {
+                if lin.const_val > ex.const_val {
+                    self.ext.lin_le_facts[i] = LinLeFact { lin = lin }
+                }
+                return
             }
             i = v_inc(i)
         }
@@ -784,18 +782,7 @@ impl L0Env {
 
     /// Returns `true` iff some stored `fact <= 0` (or 2-fact Farkas / `rel_le -> sym_lin` / scaled `rel_le`) implies `diff <= 0`.
     pure fn proves_lin_le_via_facts(self, diff LinExpr) Bool {
-        var i = 0
-        while i < self.ext.lin_le_facts.len() {
-            match diff.sub(self.ext.lin_le_facts[i].lin) {
-                Some(rem) => {
-                    if (rem.is_const() && rem.const_val <= 0) || rem.proves_scaled_rel_le_in_env(self) {
-                        return true
-                    }
-                }
-                None => {}
-            }
-            i = v_inc(i)
-        }
+        if self.proves_lin_le_via_facts_fast(diff) { return true }
         if proves_lin_le_via_facts_ext(self, diff) { return true }
         diff.proves_scaled_rel_le_in_env(self)
     }

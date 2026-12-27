@@ -560,7 +560,7 @@ impl MirModule {
                     }
                     discard MirModule.validate_inst_int_meta(f.name, ins, a0_ty, a1_ty)?
                     discard MirModule.validate_float_inst_types(f.name, ins, a0_ty, a1_ty)?
-                    discard MirModule.validate_inst_cow_guard(f, bi, ins, a0_ty, a0_op, def_block, idom, reachable)?
+                    discard self.validate_inst_cow_guard(f, bi, ins, a0_ty, a1_ty, a0_op, def_block, idom, reachable)?
                     discard d84_validate_inst(self, f.name, ins)?
                     if ins.op.tag() == MirOpKind.OpIntrin.tag() {
                         discard MirModule.validate_inst_intrin(f.name, ins, def_tys, def_ops)?
@@ -646,14 +646,13 @@ impl MirModule {
                         }
                     }
                     MirTermKind.TermUnreachable => {}
-                    MirTermKind.TermUnset => {
-                        return Err("SSA error in `" ++ f.name ++ "`: unset terminator")
-                    }
+                    MirTermKind.TermUnset => { return Err("SSA error in `" ++ f.name ++ "`: unset terminator") }
                 }
                 bi = mir_inc(bi)
             }
             fi = mir_inc(fi)
         }
+        discard self.verify_all_unique_inout_calls()?
         Ok(true)
     }
 
@@ -693,23 +692,19 @@ impl MirModule {
         }
         match ins.int_meta.mode {
             MirArithMode.AmChecked => Ok(true)
-            MirArithMode.AmProvedNsw => {
-                if exp_s.tag() == MirIntSign.Signed.tag() {
-                    Ok(true)
-                } else {
-                    Err("SSA error in `" ++ fn_name ++ "`: AmProvedNsw forbidden on unsigned `" ++ ins.op.name() ++ "`")
-                }
+            MirArithMode.AmProvedNsw => if exp_s.tag() == MirIntSign.Signed.tag() {
+                Ok(true)
+            } else {
+                Err("SSA error in `" ++ fn_name ++ "`: AmProvedNsw forbidden on unsigned `" ++ ins.op.name() ++ "`")
             }
-            MirArithMode.AmProvedNuw => {
-                if exp_s.tag() == MirIntSign.Unsigned.tag() {
-                    Ok(true)
-                } else {
-                    Err("SSA error in `" ++ fn_name ++ "`: AmProvedNuw forbidden on signed `" ++ ins.op.name() ++ "`")
-                }
+            MirArithMode.AmProvedNuw => if exp_s.tag() == MirIntSign.Unsigned.tag() {
+                Ok(true)
+            } else {
+                Err("SSA error in `" ++ fn_name ++ "`: AmProvedNuw forbidden on signed `" ++ ins.op.name() ++ "`")
             }
-            MirArithMode.AmNone | MirArithMode.AmWrapping => {
-                Err("SSA error in `" ++ fn_name ++ "`: MirIntMeta overflow mode mismatch on `" ++ ins.op.name() ++ "`")
-            }
+            MirArithMode.AmNone | MirArithMode.AmWrapping => Err(
+                "SSA error in `" ++ fn_name ++ "`: MirIntMeta overflow mode mismatch on `" ++ ins.op.name() ++ "`"
+            )
         }
     }
 
@@ -790,10 +785,12 @@ impl MirModule {
     /// uniqueness-region proof for hoisted `CgUnique` `List`/`Bytes` writes) or is an interior-mutable
     /// `TextBuilder` / raw `MtPtr` coroutine frame.
     pure fn validate_inst_cow_guard(
+        self,
         f MirFunc,
         use_bi Int,
         ins MirInst,
         a0_ty MirType,
+        a1_ty MirType,
         a0_op MirOpKind,
         def_block List[Int],
         idom List[Int],
@@ -813,9 +810,7 @@ impl MirModule {
             }
             return Ok(true)
         }
-        if !ins.op.is_cow_mutating() {
-            return Ok(true)
-        }
+        if !ins.op.is_cow_mutating() { return Ok(true) }
         match ins.cow_guard {
             MirCowGuard.CgNone | MirCowGuard.CgUnguarded => {
                 Err("SSA error in `" ++ fn_name ++ "`: unguarded MVS mutation `" ++ ins.op.name() ++ "` missing MirCowGuard")
@@ -823,19 +818,23 @@ impl MirModule {
             MirCowGuard.CgGuarded => {
                 if a0_op.tag() != MirOpKind.OpCowEnsureUnique.tag() {
                     Err("SSA error in `" ++ fn_name ++ "`: guarded mutation `" ++ ins.op.name() ++ "` target was not produced by OpCowEnsureUnique")
-                } else {
-                    Ok(true)
-                }
+                } else { Ok(true) }
             }
             MirCowGuard.CgUnique => {
                 let allow_unique = (a0_ty.kind.tag() == MirTypeKind.MtPtr.tag() && !a0_ty.is_v128())
-                    || a0_ty.name == "TextBuilder"
-                    || ins.op.tag() == MirOpKind.OpTbPushStr.tag()
-                if allow_unique {
-                    return Ok(true)
+                    || a0_ty.name == "TextBuilder" || ins.op.tag() == MirOpKind.OpTbPushStr.tag()
+                if allow_unique { return Ok(true) }
+                if a0_op.tag() == MirOpKind.OpCowEnsureUnique.tag()
+                    && (mir_is_cow_hoistable_container_ty(a0_ty)
+                    || (ins.op.tag() == MirOpKind.OpFieldSet.tag() && a1_ty.is_flat_scalar()
+                        && mir_is_cow_hoistable_record_ty(a0_ty))) {
+                    return self.verify_hoisted_cow_unique(f, use_bi, ins.a0, def_block, idom, reachable)
                 }
-                if a0_op.tag() == MirOpKind.OpCowEnsureUnique.tag() && mir_is_cow_hoistable_container_ty(a0_ty) {
-                    return MirModule.verify_hoisted_cow_unique(f, use_bi, ins.a0, def_block, idom, reachable)
+                if a0_op.tag() == MirOpKind.OpLocalLoad.tag()
+                    && (mir_is_cow_hoistable_container_ty(a0_ty)
+                    || (ins.op.tag() == MirOpKind.OpFieldSet.tag() && a1_ty.is_flat_scalar()
+                        && mir_is_cow_hoistable_record_ty(a0_ty))) {
+                    return verify_unique_inout_local_mutation(self, f, ins.a0, def_block)
                 }
                 Err("SSA error in `" ++ fn_name ++ "`: CgUnique mutation `" ++ ins.op.name() ++ "` forbidden on MVS value `" ++ a0_ty.name ++ "`")
             }

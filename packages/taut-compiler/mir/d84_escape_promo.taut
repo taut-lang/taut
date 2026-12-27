@@ -988,8 +988,10 @@ pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
     var has_addr = List.filled(if nl > 0 { nl } else { 1 }, false)
     var loc_param = List.filled(if nl > 0 { nl } else { 1 }, -1)
     var is_cow_list = List.filled(cap, false)
+    var is_ro_fget_list = List.filled(cap, false)
     var is_cow_rec = List.filled(cap, false)
     var cow_unsafe = List.filled(cap, false)
+    var cow_call_arg = List.filled(cap, false)
     var val_uses_dat = List.filled(cap, false)
     var rec_mut_base List[Int] = []
     var rec_mut_foff List[Int] = []
@@ -1051,13 +1053,19 @@ pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
                 let ar = ins.args[0].raw()
                 if ins.args[0].is_some() && ar >= 0 && ar < cap { val_uses_dat[ar] = true }
             }
-            if op_tag == MirOpKind.OpListPush.tag() || op_tag == MirOpKind.OpCall.tag()
+            if op_tag == MirOpKind.OpListPush.tag()
                 || op_tag == MirOpKind.OpLocalStore.tag() || op_tag == MirOpKind.OpFieldSet.tag() {
                 if ins.a0.is_some() && ins.a0.raw() < cap { cow_unsafe[ins.a0.raw()] = true }
                 if ins.a1.is_some() && ins.a1.raw() < cap { cow_unsafe[ins.a1.raw()] = true }
                 var ai = 0
                 while ai < ins.args.len() {
                     if ins.args[ai].is_some() && ins.args[ai].raw() < cap { cow_unsafe[ins.args[ai].raw()] = true }
+                    ai = mir_inc(ai)
+                }
+            } else if op_tag == MirOpKind.OpCall.tag() {
+                var ai = 0
+                while ai < ins.args.len() {
+                    if ins.args[ai].is_some() && ins.args[ai].raw() < cap { cow_call_arg[ins.args[ai].raw()] = true }
                     ai = mir_inc(ai)
                 }
             }
@@ -1081,14 +1089,18 @@ pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
                 }
                 rmi = mir_inc(rmi)
             }
-            if !field_mut { is_cow_list[fv] = true }
+            if !field_mut {
+                is_cow_list[fv] = true
+                is_ro_fget_list[fv] = true
+            }
         }
         fgi = mir_inc(fgi)
     }
 
     var vi = 0
     while vi < cap {
-        if is_cow_list[vi] && !cow_unsafe[vi] && val_uses_dat[vi] { preload_cow[vi] = true }
+        let call_ok = !cow_call_arg[vi] || is_ro_fget_list[vi]
+        if is_cow_list[vi] && !cow_unsafe[vi] && call_ok && val_uses_dat[vi] { preload_cow[vi] = true }
         vi = mir_inc(vi)
     }
     if !has_any_push {
@@ -1112,11 +1124,17 @@ pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
                 if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() && ins.dst.raw() < cap {
                     let lid = ins.local_id.raw()
                     if lid >= 0 && lid < nl && lid < loc_param.len() && lid < store_cnt.len() && lid < has_addr.len()
-                        && loc_param[lid] >= 0 && store_cnt[lid] == 1 && !has_addr[lid] {
-                        let p_idx = loc_param[lid]
-                        param_of_val[ins.dst.raw()] = p_idx
-                        if val_uses_dat[ins.dst.raw()] && p_idx < preload_param.len() {
-                            preload_param[p_idx] = true
+                        && !has_addr[lid] {
+                        if loc_param[lid] >= 0 && store_cnt[lid] == 1 {
+                            let p_idx = loc_param[lid]
+                            param_of_val[ins.dst.raw()] = p_idx
+                            if val_uses_dat[ins.dst.raw()] && p_idx < preload_param.len() {
+                                preload_param[p_idx] = true
+                            }
+                        } else if mf.local_is_unique_inout(lid) && ins.ty.kind.tag() == MirTypeKind.MtList.tag()
+                            && !cow_unsafe[ins.dst.raw()] && !cow_call_arg[ins.dst.raw()]
+                            && val_uses_dat[ins.dst.raw()] {
+                            preload_cow[ins.dst.raw()] = true
                         }
                     }
                 }

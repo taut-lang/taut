@@ -71,9 +71,92 @@ impl L0Env {
     }
 }
 
+/// Zero-allocation term-set comparison between two canonicalized `LinExpr`s (unique non-zero terms):
+/// returns `1` if `a` and `b` have identical linear terms (`a - b = const`), `-1` if exact negations
+/// (`a + b = const`), or `0` otherwise.
+pure fn lin_terms_match_sign(a LinExpr, b LinExpr) Int {
+    let n = a.terms.len()
+    if n != b.terms.len() || n == 0 { return 0 }
+    if n == 1 {
+        let ta = a.terms[0]
+        let tb = b.terms[0]
+        if ta.name != tb.name { return 0 }
+        if ta.coeff == tb.coeff { return 1 }
+        if ta.coeff > VERIFY_I64_MIN && -ta.coeff == tb.coeff { return -1 }
+        return 0
+    }
+    var all_same = true
+    var all_opp = true
+    var i = 0
+    while i < n && (all_same || all_opp) {
+        let ta = a.terms[i]
+        var hit_same = false
+        var hit_opp = false
+        var j = 0
+        while j < n {
+            let tb = b.terms[j]
+            if ta.name == tb.name {
+                if ta.coeff == tb.coeff { hit_same = true }
+                if ta.coeff > VERIFY_I64_MIN && -ta.coeff == tb.coeff { hit_opp = true }
+                break
+            }
+            j = v_inc(j)
+        }
+        if !hit_same { all_same = false }
+        if !hit_opp { all_opp = false }
+        i = v_inc(i)
+    }
+    if all_same { 1 } else if all_opp { -1 } else { 0 }
+}
+
+impl L0Env {
+    pure fn has_stronger_or_eq_lin_le_fact(self, lin LinExpr) Bool {
+        var i = 0
+        while i < self.ext.lin_le_facts.len() {
+            let ex = self.ext.lin_le_facts[i].lin
+            if lin_terms_match_sign(ex, lin) == 1 && ex.const_val >= lin.const_val {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn proves_lin_le_via_facts_fast(self, diff LinExpr) Bool {
+        var i = 0
+        while i < self.ext.lin_le_facts.len() {
+            let ex = self.ext.lin_le_facts[i].lin
+            if lin_terms_match_sign(diff, ex) == 1 {
+                match v_checked_sub(diff.const_val, ex.const_val) {
+                    Some(dc) => { if dc <= 0 { return true } }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        i = 0
+        while i < self.ext.lin_le_facts.len() {
+            let ex = self.ext.lin_le_facts[i].lin
+            let dlen = diff.terms.len() - ex.terms.len()
+            if dlen >= -2 && dlen <= 2 {
+                match diff.sub(ex) {
+                    Some(rem) => {
+                        if (rem.is_const() && rem.const_val <= 0) || rem.proves_scaled_rel_le_in_env(self) {
+                            return true
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
 impl LinExpr {
     /// Sound exact integer narrowing for a 1-term `c * x + k <= 0` linear fact (`x <= floor(-k/c)` or `x >= ceil(k/-c)`),
-    /// followed by a satisfiability check across `self` and existing `env.ext.lin_le_facts`.
+    /// followed by a satisfiability check across `env.ext.lin_le_facts` strictly when `env` actually narrowed.
     pure fn narrow_single_term_fact(self, inout env L0Env) {
         if self.is_unsat_in_env(env) {
             env.unreachable = true
@@ -83,6 +166,7 @@ impl LinExpr {
             let t = self.terms[0]
             if !list_has_text(env.ext.non_int_vars, t.name) {
                 let cur = env.get(t.name)
+                var narrowed = false
                 if t.coeff > 0 {
                     match v_checked_sub(0, self.const_val) {
                         Some(neg_k) => {
@@ -94,10 +178,14 @@ impl LinExpr {
                             match ub_opt {
                                 Some(ub) => {
                                     let nxt = cur.refine_le(ub)
-                                    env.set(t.name, nxt)
                                     if nxt.empty {
+                                        env.set(t.name, nxt)
                                         env.unreachable = true
                                         return
+                                    }
+                                    if nxt.lo != cur.lo || nxt.hi != cur.hi {
+                                        env.set(t.name, nxt)
+                                        narrowed = true
                                     }
                                 }
                                 None => {}
@@ -115,16 +203,20 @@ impl LinExpr {
                     match lb_opt {
                         Some(lb) => {
                             let nxt = cur.refine_ge(lb)
-                            env.set(t.name, nxt)
                             if nxt.empty {
+                                env.set(t.name, nxt)
                                 env.unreachable = true
                                 return
+                            }
+                            if nxt.lo != cur.lo || nxt.hi != cur.hi {
+                                env.set(t.name, nxt)
+                                narrowed = true
                             }
                         }
                         None => {}
                     }
                 }
-                env.check_lin_le_facts_sat()
+                if narrowed { env.check_lin_le_facts_sat() }
             }
         }
     }

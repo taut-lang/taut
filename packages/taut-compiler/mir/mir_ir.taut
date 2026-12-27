@@ -103,44 +103,15 @@ pub type KirValId = Int where self >= 0
 pub type KirBlockId = Int where self >= 0
 
 impl MirValId {
-    pub pure fn none() MirValId {
-        MirValId.from(0)
-    }
-
-    pub pure fn is_some(self) Bool {
-        self.raw() >= 1
-    }
+    pub pure fn none() MirValId { MirValId.from(0) }
+    pub pure fn is_some(self) Bool { self.raw() >= 1 }
 }
 
-impl MirBlockId {
-    pub pure fn entry() MirBlockId {
-        MirBlockId.from(0)
-    }
-}
-
-impl MirFuncId {
-    pub pure fn zero() MirFuncId {
-        MirFuncId.from(0)
-    }
-}
-
-impl MirLocalId {
-    pub pure fn zero() MirLocalId {
-        MirLocalId.from(0)
-    }
-}
-
-impl KirValId {
-    pub pure fn zero() KirValId {
-        KirValId.from(0)
-    }
-}
-
-impl KirBlockId {
-    pub pure fn entry() KirBlockId {
-        KirBlockId.from(0)
-    }
-}
+impl MirBlockId { pub pure fn entry() MirBlockId { MirBlockId.from(0) } }
+impl MirFuncId { pub pure fn zero() MirFuncId { MirFuncId.from(0) } }
+impl MirLocalId { pub pure fn zero() MirLocalId { MirLocalId.from(0) } }
+impl KirValId { pub pure fn zero() KirValId { KirValId.from(0) } }
+impl KirBlockId { pub pure fn entry() KirBlockId { KirBlockId.from(0) } }
 
 // ============================================================================
 // @ffi.repr(UInt8) MIR Types, Opcodes & Terminators
@@ -1256,8 +1227,9 @@ pub record MirFunc {
     pub prov              MirHighProvenance
     pub borrows_param_idx Int
     pub section_name      Text
-    pub is_ffi_export     Bool
-    pub is_noinline       Bool
+    pub is_ffi_export       Bool
+    pub is_noinline         Bool
+    pub unique_inout_params List[Bool]
 }
 
 impl MirFunc {
@@ -1282,6 +1254,7 @@ impl MirFunc {
             section_name = ""
             is_ffi_export = false
             is_noinline = false
+            unique_inout_params = []
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))

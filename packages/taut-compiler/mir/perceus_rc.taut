@@ -223,7 +223,9 @@ impl PerceusPlanner {
                 if sins.dst.is_some() {
                     let sdv = sins.dst.raw()
                     if sdv >= 0 && sdv < cap {
-                        if sins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                        if sins.op.tag() == MirOpKind.OpCowEnsureUnique.tag()
+                            || (sins.op.tag() == MirOpKind.OpLocalLoad.tag()
+                            && f.local_is_unique_inout(sins.local_id.raw())) {
                             is_cow_unique[sdv] = true
                         }
                         if sins.ty.name == "TextBuilder"
@@ -258,6 +260,10 @@ impl PerceusPlanner {
                             alias_count[dv] = 1
                             direct_last[dv] = cursor
                         } else if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                            is_cow_unique[dv] = true
+                            alias_count[dv] = 1
+                        } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag()
+                            && f.local_is_unique_inout(ins.local_id.raw()) {
                             is_cow_unique[dv] = true
                             alias_count[dv] = 1
                         } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.ty.is_managed() && !dv_is_view {
@@ -916,11 +922,27 @@ impl PerceusPlanner {
             bi = mir_inc(bi)
         }
 
-        // Step 4: route returns through `%__mir_ret_epilogue` dropping ALL non-`inout`, non-`@mem.view` RC-managed locals
+        // Step 4: route returns through `%__mir_ret_epilogue` dropping ALL used non-`inout`, non-`@mem.view` RC locals
+        let nloc = f.locals.len()
+        var loc_touched = List.filled(if nloc > 0 { nloc } else { 1 }, false)
+        var tbi = 0
+        while tbi < f.blocks.len() {
+            var tii = 0
+            while tii < f.blocks[tbi].insts.len() {
+                let tins = f.blocks[tbi].insts[tii]
+                if tins.op.match(MirOpKind.OpLocalStore | MirOpKind.OpLocalAddr) {
+                    let lr = tins.local_id.raw()
+                    if lr >= 0 && lr < loc_touched.len() { loc_touched[lr] = true }
+                }
+                tii = mir_inc(tii)
+            }
+            tbi = mir_inc(tbi)
+        }
         var rc_locals List[MirLocalId] = []
         var li = 0
         while li < f.locals.len() {
-            if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout && !m.is_zero_rc_managed_ty(f.locals[li].ty) {
+            if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout && !m.is_zero_rc_managed_ty(f.locals[li].ty)
+                && li < loc_touched.len() && loc_touched[li] {
                 rc_locals.push(f.locals[li].id)
             }
             li = mir_inc(li)

@@ -1486,3 +1486,361 @@ pub fn main() Int {
         assert false
     }
 }
+
+@test
+fn test_opt13w2_record_cow_hoist_uniq_spec_and_hot_inline() {
+    let src = """
+pub record W2Rng {
+    pub state UInt64
+}
+
+pub record W2State {
+    pub buf List[Float32]
+    pub weights List[Float32]
+    pub top Float32
+}
+
+@noinline
+pub fn noinline_accum_uniq(inout dst List[Float32], w List[Float32], inout rng W2Rng, n Int) {
+    var i = 0
+    while i < n {
+        if i >= 0 && i < dst.len() && i < w.len() {
+            dst[i] = dst[i] + w[i]
+        }
+        i = i + 1
+    }
+    var s = rng.state
+    s = s ^ (s << 13u64)
+    rng.state = s
+}
+
+pub fn hot_leaf_numeric_kernel(inout dst List[Float32], w List[Float32], scale Float32, n Int) Float32 {
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        if i >= 0 && i < dst.len() && i < w.len() {
+            let v0 = dst[i] * scale + w[i]
+            let v1 = v0 + 0.5f32
+            let v2 = if v1 > 0.0f32 { v1 } else { 0.0f32 }
+            dst[i] = v2
+            if v2 > acc { acc = v2 }
+        }
+        i = i + 1
+    }
+    var j = 0
+    while j < n {
+        if j < dst.len() {
+            let nxt = dst[j] + 1.0f32
+            dst[j] = nxt
+            acc = nxt
+        }
+        j = j + 1
+    }
+    acc
+}
+
+pub fn run_hoist_and_inline(inout st W2State, inout rng W2Rng, steps Int) Float32 {
+    var k = 0
+    while k < steps {
+        noinline_accum_uniq(st.buf, st.weights, rng, 4)
+        st.top = hot_leaf_numeric_kernel(st.buf, st.weights, 1.0f32, 4)
+        if k == 999 {
+            return -1.0f32
+        }
+        if k == 998 {
+            break
+        }
+        k = k + 1
+    }
+    st.top
+}
+
+pub fn run_fresh_local_uniq(w List[Float32], inout rng W2Rng) Float32 {
+    var tmp = List.filled(4, 1.0f32)
+    noinline_accum_uniq(tmp, w, rng, 4)
+    tmp[0] + tmp[3]
+}
+
+pub fn main() Int {
+    var st = W2State {
+        buf = [1.0f32, 2.0f32, 3.0f32, 4.0f32],
+        weights = [0.5f32, 0.5f32, 0.5f32, 0.5f32],
+        top = 0.0f32,
+    }
+    var rng = W2Rng { state = 12345u64 }
+    let top = run_hoist_and_inline(st, rng, 3)
+    let fresh = run_fresh_local_uniq(st.weights, rng)
+    // step 1: [1.5,2.5,3.5,4.5] -> +0.5+0.5+1=[3.5,4.5,5.5,6.5]; step 2: [6,7,8,9]; step 3: [8.5,9.5,10.5,11.5]
+    // fresh: tmp=[1.5,1.5,1.5,1.5] -> 3.0
+    if top == 11.5f32 && st.top == 11.5f32 && st.buf[0] == 8.5f32 && fresh == 3.0f32 && rng.state != 12345u64 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("opt13w2_pos", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w2_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_pos o0 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let stats = match m.run_inline_and_spec_pass() {
+        Ok(st) => st
+        Err(e) => {
+            io.println("opt13w2_pos pass err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert stats.inlined_calls > 0
+    assert stats.spec_clones > 0
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    // 1. Hot-loop numeric leaf kernel inlined into `run_hoist_and_inline` AND CoW hoisted!
+    let rh_pos = dumped.find("fn @run_hoist_and_inline(") ?? -1
+    assert rh_pos >= 0
+    let rh_tail = dumped[rh_pos..dumped.len()]
+    let rh_end = rh_tail.find("\nfn @") ?? rh_tail.len()
+    let rh_body = rh_tail[0..rh_end]
+    if rh_body.contains("@hot_leaf_numeric_kernel(") || !rh_body.contains("OpListSet.unique")
+        || !rh_body.contains("OpFieldSet.unique") || !rh_body.contains("@noinline_accum_uniq__uniq_0_2(") {
+        io.println("OPT13W2 rh_body:\n" ++ rh_body)
+        assert false
+    }
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_pos o2 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("opt13w2_pos", kbc_o2)
+    let uniq_kir = extract_kir_fn_body(kir, "noinline_accum_uniq__uniq_0_2")
+    if uniq_kir.contains("@__mir_list_cow_unique") || uniq_kir.contains("@__mir_rec_cow_unique")
+        || uniq_kir.contains("@__mir_rc_inc") || uniq_kir.contains("@__mir_rc_dec") {
+        io.println("OPT13W2 uniq_kir:\n" ++ uniq_kir)
+        assert false
+    }
+    // 3. Freshly allocated local specialized to `__uniq_0`!
+    let rf_pos = dumped.find("fn @run_fresh_local_uniq(") ?? -1
+    assert rf_pos >= 0
+    let rf_tail = dumped[rf_pos..dumped.len()]
+    let rf_end = rf_tail.find("\nfn @") ?? rf_tail.len()
+    if !rf_tail[0..rf_end].contains("@noinline_accum_uniq__uniq_0(") {
+        io.println("OPT13W2 rf_body:\n" ++ rf_tail[0..rf_end])
+        assert false
+    }
+    // 4. Live native execution `-O0 == -O2` parity!
+    let (rc0, out0) = run_kbc_native_opt("opt13w2_pos_o0", kbc_o0, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13w2_pos_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13w2_pos_o2", kbc_o2, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13w2_pos_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+}
+
+@test
+fn test_opt13w2_negative_controls_alias_snapshot_escape_and_forged_ssa() {
+    let src = """
+pub record NegRec {
+    pub buf List[Int]
+    pub tag Int
+}
+
+pub record NegBox {
+    pub saved List[Int]
+}
+
+@noinline
+pub fn add_two_inout(inout a List[Int], inout b List[Int]) {
+    if a.len() > 0 && b.len() > 0 {
+        a[0] = a[0] + 10
+        b[0] = b[0] + 100
+    }
+}
+
+@noinline
+pub fn copy_from_byval(inout dst List[Int], src List[Int]) {
+    if dst.len() > 0 && src.len() > 0 {
+        dst[0] = dst[0] + 5
+        if dst.len() > 1 { dst[1] = src[0] }
+    }
+}
+
+pub fn neg_snapshot_in_loop(inout r NegRec) Int {
+    var snap List[Int] = [0]
+    var k = 0
+    while k < 2 {
+        if k == 0 { snap = r.buf }
+        if r.buf.len() > 0 { r.buf[0] = r.buf[0] + 1 }
+        r.tag = r.tag + 1
+        k = k + 1
+    }
+    if snap.len() > 0 { snap[0] } else { -1 }
+}
+
+pub fn neg_escape_in_loop(inout r NegRec) NegBox {
+    var box = NegBox { saved = [0] }
+    var k = 0
+    while k < 2 {
+        if k == 0 { box = NegBox { saved = r.buf } }
+        if r.buf.len() > 0 { r.buf[0] = r.buf[0] + 3 }
+        k = k + 1
+    }
+    box
+}
+
+pub fn neg_aliased_inout_call() Int {
+    var xs = [1, 2]
+    add_two_inout(xs, xs)
+    xs[0]
+}
+
+pub fn neg_aliased_byval_call() Int {
+    var xs = [7, 0]
+    copy_from_byval(xs, xs)
+    xs[0] * 100 + xs[1]
+}
+
+pub fn main() Int {
+    var r1 = NegRec { buf = [40], tag = 0 }
+    let s1 = neg_snapshot_in_loop(r1)
+    var r2 = NegRec { buf = [50], tag = 0 }
+    let b2 = neg_escape_in_loop(r2)
+    let a1 = neg_aliased_inout_call()
+    let a2 = neg_aliased_byval_call()
+    // s1 == 40 (pre-mutation snapshot!), r1.buf[0] == 42, b2.saved[0] == 50, r2.buf[0] == 56
+    // a1 == 111 (1+10+100), a2 == 1207 (dst[0]=12, dst[1]=src[0]=7 snapshot!)
+    if s1 == 40 && r1.buf[0] == 42 && b2.saved[0] == 50 && r2.buf[0] == 56 && a1 == 111 && a2 == 1207 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("opt13w2_neg", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w2_neg lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_neg o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    // 1. Aliased `add_two_inout(xs, xs)` MUST NOT call a `__uniq` clone!
+    let ai_pos = dumped.find("fn @neg_aliased_inout_call(") ?? -1
+    assert ai_pos >= 0
+    let ai_tail = dumped[ai_pos..dumped.len()]
+    let ai_end = ai_tail.find("\nfn @") ?? ai_tail.len()
+    assert !ai_tail[0..ai_end].contains("__uniq")
+    // 2. Aliased `copy_from_byval(xs, xs)` MUST NOT call a `__uniq` clone!
+    let ab_pos = dumped.find("fn @neg_aliased_byval_call(") ?? -1
+    assert ab_pos >= 0
+    let ab_tail = dumped[ab_pos..dumped.len()]
+    let ab_end = ab_tail.find("\nfn @") ?? ab_tail.len()
+    assert !ab_tail[0..ab_end].contains("__uniq")
+    // 3. Snapshot & escape loops MUST preserve CoW (`!OpListSet.unique`)!
+    let ns_pos = dumped.find("fn @neg_snapshot_in_loop(") ?? -1
+    assert ns_pos >= 0
+    let ns_tail = dumped[ns_pos..dumped.len()]
+    let ns_end = ns_tail.find("\nfn @") ?? ns_tail.len()
+    assert !ns_tail[0..ns_end].contains("OpListSet.unique")
+    let ne_pos = dumped.find("fn @neg_escape_in_loop(") ?? -1
+    assert ne_pos >= 0
+    let ne_tail = dumped[ne_pos..dumped.len()]
+    let ne_end = ne_tail.find("\nfn @") ?? ne_tail.len()
+    assert !ne_tail[0..ne_end].contains("OpListSet.unique")
+    // 4. Live `-O0 == -O2` execution parity (all MVS snapshots strictly preserved!)
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_neg o2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("opt13w2_neg_o0", kbc_o0, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13w2_neg_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13w2_neg_o2", kbc_o2, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13w2_neg_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+
+    // 5. Fail-closed forged SSA verifier negative controls:
+    //    (a) Forged `unique_inout_params = [true, true]` on aliased `add_two_inout(xs, xs)` MUST fail `validate_ssa`!
+    var m_forged_alias = m_o0
+    let fidx = m_forged_alias.find_func("add_two_inout")
+    assert fidx >= 0
+    var ff = m_forged_alias.funcs[fidx]
+    ff.unique_inout_params = [true, true]
+    m_forged_alias.funcs[fidx] = ff
+    assert m_forged_alias.validate_ssa().is_err()
+    //    (b) Forged `unique_inout_params = [true, false]` on un-detached call MUST fail `validate_ssa`!
+    var m_forged_und = m_o0
+    let cidx = m_forged_und.find_func("copy_from_byval")
+    assert cidx >= 0
+    var cf = m_forged_und.funcs[cidx]
+    cf.unique_inout_params = [true, false]
+    m_forged_und.funcs[cidx] = cf
+    assert m_forged_und.validate_ssa().is_err()
+    //    (c) Forged `OpFnAddr` referencing a `unique_inout` function MUST fail `validate_ssa`!
+    var m_forged_fa = m_o0
+    let fa_fidx = m_forged_fa.find_func("copy_from_byval")
+    let fa_midx = m_forged_fa.find_func("main")
+    assert fa_fidx >= 0 && fa_midx >= 0
+    var fa_uf = m_forged_fa.funcs[fa_fidx]
+    fa_uf.unique_inout_params = [true, false]
+    m_forged_fa.funcs[fa_fidx] = fa_uf
+    var fa_mf = m_forged_fa.funcs[fa_midx]
+    if fa_mf.blocks.len() > 0 {
+        let fav = fa_mf.alloc_val()
+        var fai = mir.MirInst.make(fav, mir.MirOpKind.OpFnAddr, mir.MirType.ptr_ty())
+        fai.imm_str = "copy_from_byval"
+        fa_mf.push_inst(mir.MirBlockId.entry(), fai)
+    }
+    m_forged_fa.funcs[fa_midx] = fa_mf
+    assert m_forged_fa.validate_ssa().is_err()
+}

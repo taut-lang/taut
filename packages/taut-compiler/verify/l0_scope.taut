@@ -880,7 +880,7 @@ impl L0Env {
         var lfi = 0
         while lfi < child.ext.lin_le_facts.len() {
             let lf = child.ext.lin_le_facts[lfi]
-            if !lf.lin.mentions_any_root(local_decls) {
+            if !lf.lin.mentions_any_root(local_decls) && !self.has_stronger_or_eq_lin_le_fact(lf.lin) {
                 self.add_lin_le_fact(lf.lin)
             }
             lfi = v_inc(lfi)
