@@ -249,7 +249,7 @@ impl PerceusPlanner {
                     let dv = ins.dst.raw()
                     if dv >= 0 && dv < cap {
                         def_block[dv] = bi
-                        let dv_is_view = (dv < is_view_val.len() && is_view_val[dv]) || m.is_view_type(ins.ty)
+                        let dv_is_view = (dv < is_view_val.len() && is_view_val[dv]) || m.is_zero_rc_managed_ty(ins.ty)
                         if ins.ty.is_managed() && !dv_is_view {
                             is_managed_val[dv] = true
                         }
@@ -486,7 +486,7 @@ impl PerceusPlanner {
         var mlocals List[MirLocalId] = []
         var li = 0
         while li < f.locals.len() {
-            if f.locals[li].is_heap && !f.locals[li].is_inout && !m.is_view_type(f.locals[li].ty) {
+            if f.locals[li].is_heap && !f.locals[li].is_inout && !m.is_zero_rc_managed_ty(f.locals[li].ty) {
                 mlocals.push(f.locals[li].id)
             }
             li = mir_inc(li)
@@ -674,7 +674,8 @@ impl PerceusPlanner {
                     def_blk[pv] = bi
                     def_inst[pv] = -2
                     def_tys[pv] = bp.ty
-                    if bp.ty.is_rc_managed() && !(pv < is_view_val.len() && is_view_val[pv]) && !m.is_view_type(bp.ty) {
+                    if bp.ty.is_rc_managed() && !(pv < is_view_val.len() && is_view_val[pv])
+                        && !m.is_zero_rc_managed_ty(bp.ty) {
                         is_owned[pv] = true
                     }
                 }
@@ -695,7 +696,7 @@ impl PerceusPlanner {
                             def_tys[dv] = ins.ty
                         }
                         if ins.op.is_owned_rc_alloc(ins.ty) && !(dv < is_view_val.len() && is_view_val[dv])
-                            && !m.is_view_type(ins.ty) {
+                            && !m.is_zero_rc_managed_ty(ins.ty) {
                             is_owned[dv] = true
                         }
                         if ins.op.is_borrow_projection() && ins.a0.is_some() {
@@ -879,7 +880,7 @@ impl PerceusPlanner {
                     var tai = 0
                     while tai < tm.args.len() && tai < f.blocks[tgt].params.len() {
                         let pty_j = f.blocks[tgt].params[tai].ty
-                        if pty_j.is_rc_managed() && !m.is_view_type(pty_j) {
+                        if pty_j.is_rc_managed() && !m.is_zero_rc_managed_ty(pty_j) {
                             var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
                             inc_i.a0 = tm.args[tai]
                             new_insts.push(inc_i)
@@ -889,7 +890,7 @@ impl PerceusPlanner {
                 }
             } else if tm.kind.tag() == MirTermKind.TermReturn.tag() && tm.ret_val.is_some() {
                 let rv_r = tm.ret_val.raw()
-                let rv_is_view = m.is_view_type(f.ret_ty)
+                let rv_is_view = m.is_zero_rc_managed_ty(f.ret_ty)
                     || (rv_r >= 0 && rv_r < cap && rv_r < is_view_val.len() && is_view_val[rv_r])
                 let rv_rc = !rv_is_view
                     && (f.ret_ty.is_rc_managed() || (rv_r >= 0 && rv_r < cap && def_tys[rv_r].is_rc_managed()))
@@ -919,7 +920,7 @@ impl PerceusPlanner {
         var rc_locals List[MirLocalId] = []
         var li = 0
         while li < f.locals.len() {
-            if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout && !m.is_view_type(f.locals[li].ty) {
+            if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout && !m.is_zero_rc_managed_ty(f.locals[li].ty) {
                 rc_locals.push(f.locals[li].id)
             }
             li = mir_inc(li)

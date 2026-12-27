@@ -238,6 +238,7 @@ impl L0Verifier {
                     let tok = if name < src_k { "#eqlen:" ++ name ++ ":" ++ src_k } else { "#eqlen:" ++ src_k ++ ":" ++ name }
                     env.add_eq_len(tok, name)
                     env.add_eq_len(tok, src_k)
+                    copy_container_alias_sym_lens(src_k, name, env)
                     var cp_lt List[Text] = []
                     var kli = 0
                     while kli < env.lt_len.len() {
@@ -1426,22 +1427,5 @@ impl L0Verifier {
         }
         let tid = self.infer_l0_ty_id(arena, eid, types, 0)
         types.get(tid).kind.is_float_scalar()
-    }
-}
-
-pure fn seed_filled_list_len(arena syntax.AstArena, name Text, cap_eid syntax.ExprId, inout env L0Env) {
-    match extract_ident_or_raw_in_env(arena, cap_eid, env) {
-        Some(cap_v) => { env.add_eq_len(cap_v, name) }
-        None => {}
-    }
-    match expr_to_lin(arena, cap_eid, env, None, false, 0) {
-        Some(cap_lin) => {
-            let civ = cap_lin.eval_interval(env)
-            if !civ.empty && civ.lo >= 0 {
-                env.set_sym_len_lin(name, cap_lin)
-                env.set_len(name, civ.intersect(Interval.alloc_len()))
-            }
-        }
-        None => {}
     }
 }

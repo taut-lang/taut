@@ -768,21 +768,22 @@ impl L0Env {
         while ewi < all_outer_muts.len() {
             let ow = all_outer_muts[ewi]
             if pre_slls.len() > 0 && (!has_locals || !list_has_text(local_decls, key_root_ident(ow))) {
+                let ow_dot = ow ++ "."
                 var psi = 0
                 while psi < pre_slls.len() {
-                    if pre_slls[psi].name == ow {
+                    let sname = pre_slls[psi].name
+                    if sname == ow || sname.starts_with(ow_dot) {
                         let sl_self = pre_slls[psi].lin
-                        match child.get_sym_len_lin(ow) {
+                        match child.get_sym_len_lin(sname) {
                             Some(sl_child) => {
                                 if lin_eq_exact(sl_self, sl_child)
                                     && (!has_locals || !sl_self.mentions_any_root(local_decls))
                                     && !sl_self.mentions_any_root(all_outer_muts) {
-                                    kept_slls.push(SymLinBinding { name = ow, lin = sl_self })
+                                    kept_slls.push(SymLinBinding { name = sname, lin = sl_self })
                                 }
                             }
                             None => {}
                         }
-                        break
                     }
                     psi = v_inc(psi)
                 }
@@ -1377,49 +1378,5 @@ impl L0Verifier {
             None => {}
         }
         None
-    }
-
-    /// Soundly certifies termination (`decreases (K + 1) - depth`) for direct self-recursive pure
-    /// functions guarded at entry by `if depth > K || ... { return ... }` where every self-call
-    /// increments `depth` by `+1` (or verified unit-inc) and `depth` is never mutated in the body.
-    pure fn analyze_bounded_recursion(inout self, a syntax.AstArena, d syntax.DeclNode) {
-        if !d.is_pure || d.is_unsafe || d.body.len() == 0 || d.params.len() == 0 { return }
-        let ife = match find_rec_depth_guard_if(a, d) { Some(v) => v, None => { return } }
-        let beff = summarize_stmts_effects_indexed(
-            a,
-            d.body,
-            self.frame_index,
-            self.non_inout_fns,
-            self.has_inout_fns
-        )
-        if beff.has_unknown_node { return }
-        var pnames List[Text] = []
-        var pj = 0
-        while pj < d.params.len() {
-            pnames.push(d.params[pj].name)
-            pj = v_inc(pj)
-        }
-        var pi = 0
-        while pi < d.params.len() {
-            let p = d.params[pi]
-            if !p.is_inout && !beff.may_mutate(p.name) {
-                match extract_rec_depth_guard(a, ife.cond, p.name, self.const_table, pnames, 0) {
-                    Some(k) => {
-                        var hits = 0
-                        if rec_check_stmts(a, d.body, d.name, p.name, pi, self.active_var_names, self.unit_inc_fns, 0, hits)
-                            && hits > 0 {
-                            self.add_proof(
-                                ProofTier.TierKernelFarkas,
-                                "auto-bounded recursion `" ++ d.name ++ "` (`decreases " ++ text.from_int(k) ++ " - " ++ p.name ++ "`)",
-                                d.span
-                            )
-                            return
-                        }
-                    }
-                    None => {}
-                }
-            }
-            pi = v_inc(pi)
-        }
     }
 }

@@ -551,6 +551,12 @@ impl PkgKbcCache {
             Ok(_) => {}
             Err(e) => { return Err("MIR SSA validation failed in `" ++ pkg.mod_key ++ "`: " ++ e) }
         }
+        if opt_level.tag() != spec.OptLevel.OptO0.tag() {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR inline/spec pass failed in `" ++ pkg.mod_key ++ "`: " ++ e) }
+            }
+        }
         let planner = mir.PerceusPlanner.new()
         let plans = match planner.run_module(m) {
             Ok(ps) => ps

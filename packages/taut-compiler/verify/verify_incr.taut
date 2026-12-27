@@ -424,6 +424,8 @@ impl L0Verifier {
             self.seed_binding_lengths(arena, st.name, st.expr, env)
             self.seed_var_offset_eq_len_rels(arena, st.name, st.expr, env)
             self.seed_nonneg_add_rels(arena, st.name, st.expr, env, types)
+            seed_let_rel_slice_lin(arena, st.name, st.expr, pre_bind_env, env, self.in_wrapping)
+            seed_if_clamp_rel_bounds(arena, st.name, st.expr, pre_bind_env, env)
             self.seed_record_lit_fields(arena, st.name, st.expr, pre_bind_env, env, types, 0)
             self.seed_callee_ensures_to_var(arena, st.name, st.expr, pre_bind_env, env, types)
             let ann_id = if st.ty.is_some() {

@@ -340,6 +340,7 @@ impl CompilerPipeline {
         is_lib_mode Bool,
         no_runtime Bool,
         embeds List[mir.MirEmbedBlob],
+        enable_mir_opt Bool,
         inout prof PhaseProfiler
     ) Result[KbcCompileOutput, Text] {
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
@@ -413,6 +414,12 @@ impl CompilerPipeline {
             m.prune_unreachable_from_roots(roots)
         }
         match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
+        if enable_mir_opt && !no_runtime {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
+            }
+        }
         prof.mark("mir_validate")
         let planner = mir.PerceusPlanner.new()
         let rc_plans = match planner.run_module(m) {

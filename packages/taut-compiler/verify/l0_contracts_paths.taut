@@ -1158,7 +1158,7 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) AtomicCheckRes {
-        if depth > 24 {
+        if depth > 64 {
             return AtomicCheckRes.unsupported("record where invariant exceeded depth limit")
         }
         if w_env.is_unreachable() {

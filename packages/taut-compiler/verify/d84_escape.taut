@@ -246,7 +246,19 @@ pure fn esc_analyze_expr(
                 sub
             }
         }
-        syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExTuple => {
+        syntax.ExprKind.ExList => {
+            let oid = ctx.alloc_origin(eid, "list")
+            var out List[Int] = [oid]
+            var i = 0
+            while i < en.args.len() {
+                let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                ctx.mark_origins_escaped(ao, EscapeKind.EscHeapStore)
+                esc_merge_int_ids(out, ao)
+                i = v_inc(i)
+            }
+            out
+        }
+        syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExTuple => {
             var out List[Int] = []
             if en.lhs.is_some() {
                 let lo = esc_analyze_expr(arena, en.lhs, ctx, nd)
@@ -312,8 +324,21 @@ pure fn esc_analyze_expr(
             []
         }
         syntax.ExprKind.ExMethodCall => {
+            let is_list_filled = en.text == "filled" && en.args.len() == 2 && match arena_get_expr(arena, en.lhs) {
+                Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "List"
+                None => false
+            }
+            if is_list_filled && en.args.len() >= 2 {
+                discard esc_analyze_expr(arena, en.args[0], ctx, nd)
+                let fill_o = esc_analyze_expr(arena, en.args[1], ctx, nd)
+                ctx.mark_origins_escaped(fill_o, EscapeKind.EscHeapStore)
+                let oid = ctx.alloc_origin(eid, "list")
+                var out List[Int] = [oid]
+                esc_merge_int_ids(out, fill_o)
+                return out
+            }
             let recv_o = esc_analyze_expr(arena, en.lhs, ctx, nd)
-            if en.text.match("push" | "set" | "pop" | "append") {
+            if en.text.match("push" | "pop" | "clear" | "append") {
                 ctx.mark_origins_escaped(recv_o, EscapeKind.EscHeapStore)
                 var i = 0
                 while i < en.args.len() {
@@ -323,8 +348,22 @@ pure fn esc_analyze_expr(
                 }
                 return []
             }
+            if en.text == "set" {
+                var any_rhs_esc = false
+                var i = 0
+                while i < en.args.len() {
+                    let ao = esc_analyze_expr(arena, en.args[i], ctx, nd)
+                    if ao.len() > 0 { any_rhs_esc = true }
+                    ctx.mark_origins_escaped(ao, EscapeKind.EscHeapStore)
+                    i = v_inc(i)
+                }
+                if any_rhs_esc {
+                    ctx.mark_origins_escaped(recv_o, EscapeKind.EscHeapStore)
+                }
+                return []
+            }
             // Conservative: check if method receiver or args escape through method call
-            let is_readonly_builtin = en.text.match("len" | "is_empty" | "raw" | "tag" | "byte_at")
+            let is_readonly_builtin = en.text.match("len" | "is_empty" | "raw" | "tag" | "byte_at" | "get")
             if !is_readonly_builtin {
                 // Check if any known `<Owner>.<method>` exists uniquely with non-escaping params; else fail closed
                 let unique_callee = esc_find_unique_method_name(ctx.known_fn_names, en.text)
@@ -451,7 +490,8 @@ pure fn esc_analyze_stmts(
                             Some(ln) => ln.kind.tag() != syntax.ExprKind.ExIdent.tag()
                             None => false
                         }
-                        if lhs_is_mut_path && !lhs_root.is_empty() {
+                        let lhs_is_mut_field = lhs_is_mut_path && !lhs_is_index
+                        if lhs_is_mut_field && !lhs_root.is_empty() {
                             let mvi = ctx.lookup_var_idx(lhs_root)
                             if mvi >= 0 && mvi < ctx.vars.len() {
                                 let mut_origs = ctx.vars[mvi].orig_ids

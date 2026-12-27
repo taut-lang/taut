@@ -1114,8 +1114,21 @@ impl AstLowerer {
             }
         }
         let explicit_ty = if has_ret_ty { self.resolve_type_id(d.ret_ty, 0) } else { MirType.unit() }
-        // Non-scalar aggregate/container `const`s (e.g. `List`/`[T; N]`/record/tuple/enum) are not representable
-        // as scalar `ConstBinding`; skip without pushing a bogus `0` so any reference fails closed at use site.
+        // Support constant List/Record/Tuple aggregate `const` declarations (e.g. `const INTERLEAVED List[Int] = [...]`)
+        // by storing their AST `ExprId` for on-demand lowering at use sites; keep fixed arrays fail-closed.
+        if !is_array_ty
+            && en.kind.match(syntax.ExprKind.ExList | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExTuple) {
+            self.consts.push(ConstBinding {
+                    name = d.name
+                    val = d.expr.raw()
+                    str_val = "__mir_const_expr__"
+                    ty = if has_ret_ty { explicit_ty } else { MirType.unit() }
+                    is_embed_blob = false
+            })
+            return Ok(true)
+        }
+        // Other non-scalar aggregate/container `const`s are not representable as scalar `ConstBinding`;
+        // skip without pushing a bogus `0` so any unsupported reference fails closed at use site.
         if is_array_ty
             || en.kind.match(
             syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
@@ -1199,42 +1212,5 @@ impl AstLowerer {
                 is_embed_blob = false
         })
         Ok(true)
-    }
-
-    /// Lowers `@` (`BinMatMul`) to the resolved `matmul(self, other)` method call when an
-    /// `impl MatMul` or inherent `matmul` exists, failing closed otherwise (`Int @ Int`).
-    pure fn lower_matmul_binop(
-        inout self,
-        eid syntax.ExprId,
-        lv MirValId,
-        rv MirValId
-    ) Result[MirValId, Text] {
-        let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
-        if rc_kind == MirCallHintKind.MchInstance.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
-            let trait_mname = rc_owner ++ "__MatMul__" ++ rc_target
-            if self.module.find_func(trait_mname) >= 0 {
-                return self.emit_direct_call(trait_mname, [lv, rv])
-            }
-            let mname = self.find_method_func(rc_owner, rc_target, 0)?
-            if !mname.is_empty() {
-                return self.emit_direct_call(mname, [lv, rv])
-            }
-        }
-        let l_ty = self.val_type(lv)
-        if !l_ty.name.is_empty()
-            && !l_ty.kind.is_int()
-            && l_ty.kind.tag() != MirTypeKind.MtFloat.tag()
-            && l_ty.kind.tag() != MirTypeKind.MtBool.tag() {
-            let base_nm = mir_strip_generic_args(l_ty.name)
-            let trait_mname = base_nm ++ "__MatMul__matmul"
-            if self.module.find_func(trait_mname) >= 0 {
-                return self.emit_direct_call(trait_mname, [lv, rv])
-            }
-            let mname = self.find_method_func(base_nm, "matmul", 0)?
-            if !mname.is_empty() {
-                return self.emit_direct_call(mname, [lv, rv])
-            }
-        }
-        Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
     }
 }

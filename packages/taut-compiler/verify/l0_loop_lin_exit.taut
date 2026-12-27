@@ -22,6 +22,11 @@ pub pure fn ext_key_hit_by_clear(
     reset_nested Bool
 ) Bool {
     if k.starts_with("#old_len:") { return false }
+    let (is_mul, ma, mb) = split_mul_sym_key(k)
+    if is_mul {
+        return ext_key_hit_by_clear(ma, target, reset_own_binding, reset_own_len, reset_nested)
+            || ext_key_hit_by_clear(mb, target, reset_own_binding, reset_own_len, reset_nested)
+    }
     if k.starts_with("#len:") && k.len() > 5 {
         let inner = k[5..k.len()]
         if inner == target { return reset_own_len }
@@ -473,16 +478,29 @@ impl L0Env {
             while ti < f.terms.len() {
                 let raw_t = f.terms[ti].name
                 if !raw_t.starts_with("#old_len:") {
-                    let inner = if raw_t.starts_with("#len:") && raw_t.len() > 5 {
-                        raw_t[5..raw_t.len()]
+                    let (is_mul, ma, mb) = split_mul_sym_key(raw_t)
+                    if is_mul {
+                        let rta = key_root_ident(strip_old_wrapper(ma))
+                        let rtb = key_root_ident(strip_old_wrapper(mb))
+                        if list_has_text(body_writes, rta) || list_has_text(body_eff.writes, rta)
+                            || list_has_text(body_eff.call_arg_roots, rta)
+                            || list_has_text(body_writes, rtb) || list_has_text(body_eff.writes, rtb)
+                            || list_has_text(body_eff.call_arg_roots, rtb) {
+                            untouched = false
+                            break
+                        }
                     } else {
-                        strip_old_wrapper(raw_t)
-                    }
-                    let rt = key_root_ident(inner)
-                    if list_has_text(body_writes, rt) || list_has_text(body_eff.writes, rt)
-                        || list_has_text(body_eff.call_arg_roots, rt) {
-                        untouched = false
-                        break
+                        let inner = if raw_t.starts_with("#len:") && raw_t.len() > 5 {
+                            raw_t[5..raw_t.len()]
+                        } else {
+                            strip_old_wrapper(raw_t)
+                        }
+                        let rt = key_root_ident(inner)
+                        if list_has_text(body_writes, rt) || list_has_text(body_eff.writes, rt)
+                            || list_has_text(body_eff.call_arg_roots, rt) {
+                            untouched = false
+                            break
+                        }
                     }
                 }
                 ti = v_inc(ti)

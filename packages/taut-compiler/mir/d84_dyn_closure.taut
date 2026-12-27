@@ -150,7 +150,8 @@ impl MirModule {
                 let ins = blk.insts[ii]
                 if ins.dst.is_some()
                     && ins.op.match(
-                    MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpDynPack | MirOpKind.OpClosureNew
+                    MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpDynPack
+                    | MirOpKind.OpClosureNew | MirOpKind.OpListFilled | MirOpKind.OpListNew
                 ) {
                     let dr = ins.dst.raw()
                     let is_p = dr >= 0 && dr < promo.len() && promo[dr]
@@ -1017,14 +1018,23 @@ pure fn d84_prealloc_stack_slot(sins MirInst, inout fb KbcFnBuf) Int {
     -1
 }
 
-/// Pre-allocates `K_OP_STACK_SLOT` buffers in `bb0` for all hosted stack-promoted POD/dyn/closure sites.
-pure fn d84_prealloc_all_stack_slots(
+/// Pre-allocated stack slots + fixed-capacity list metadata for hosted `KbcEmitter`.
+record D84StackPrealloc {
+    stack_slots     List[Int]
+    list_const_lens List[Int]
+    skip_cow_vals   List[Bool]
+}
+
+/// Pre-allocates `K_OP_STACK_SLOT` buffers in `bb0` for all hosted stack-promoted POD/dyn/closure
+/// and non-escaping fixed-capacity `List[Float32]`/`List[Float]` sites (`16B`-aligned for NEON).
+pure fn d84_prealloc_all_stack_slots_full(
     m MirModule,
     mf MirFunc,
     m2k_len Int,
     inout fb KbcFnBuf
-) List[Int] {
-    let stack_promo = m.analyze_hosted_stack_promotable(mf)
+) D84StackPrealloc {
+    let plan = m.analyze_hosted_stack_promo_plan(mf)
+    let stack_promo = plan.promo_val
     var stack_slots = List.filled(m2k_len, -1)
     var sbi = 0
     while sbi < mf.blocks.len() {
@@ -1045,6 +1055,13 @@ pure fn d84_prealloc_all_stack_slots(
                         stack_slots[sdr] = fb.emit(
                             K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 32 + sins.args.len() * 8, 8, MK_RAW
                         )
+                    } else if sins.op.match(MirOpKind.OpListFilled | MirOpKind.OpListNew)
+                        && sdr < plan.list_const_len.len() && plan.list_const_len[sdr] >= 1 {
+                        let k = plan.list_const_len[sdr]
+                        let stride = if sins.ty.is_packed_f32_list() { 4 } else { 8 }
+                        stack_slots[sdr] = fb.emit(
+                            K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 48 + k * stride, 16, MK_RAW
+                        )
                     } else {
                         let d84_s = d84_prealloc_stack_slot(sins, fb)
                         if d84_s >= 0 { stack_slots[sdr] = d84_s }
@@ -1055,7 +1072,21 @@ pure fn d84_prealloc_all_stack_slots(
         }
         sbi = mir_inc(sbi)
     }
-    stack_slots
+    D84StackPrealloc {
+        stack_slots = stack_slots
+        list_const_lens = plan.list_const_len
+        skip_cow_vals = plan.skip_cow_vals
+    }
+}
+
+/// Pre-allocates `K_OP_STACK_SLOT` buffers in `bb0` for all hosted stack-promoted POD/dyn/closure sites.
+pure fn d84_prealloc_all_stack_slots(
+    m MirModule,
+    mf MirFunc,
+    m2k_len Int,
+    inout fb KbcFnBuf
+) List[Int] {
+    d84_prealloc_all_stack_slots_full(m, mf, m2k_len, fb).stack_slots
 }
 
 /// Fail-closed SSA validation for the 5 `D-84` opcodes (`OpFnAddr`, `OpCallIndirect`, `OpDynPack`, `OpVtableLoad`, `OpClosureNew`).

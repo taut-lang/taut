@@ -12,37 +12,6 @@ import taut_compiler.syntax
 // 5. Fail-Closed Contract Clause Verification on `L0Verifier`
 // ============================================================================
 
-pure fn combine_conj_status(a AtomicCheckRes, b AtomicCheckRes) AtomicCheckRes {
-    if a.status.tag() == ClauseStatus.Proved.tag() && b.status.tag() == ClauseStatus.Proved.tag() {
-        let use_f = a.used_farkas || b.used_farkas
-        let tier = if use_f { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
-        return AtomicCheckRes.proved(tier, a.detail, use_f)
-    }
-    if a.status.tag() == ClauseStatus.Refuted.tag() {
-        return a
-    }
-    if b.status.tag() == ClauseStatus.Refuted.tag() {
-        return b
-    }
-    if a.status.tag() == ClauseStatus.Unsupported.tag() {
-        return a
-    }
-    b
-}
-
-pure fn combine_disj_status(a AtomicCheckRes, b AtomicCheckRes) AtomicCheckRes {
-    if a.status.tag() == ClauseStatus.Proved.tag() {
-        return a
-    }
-    if b.status.tag() == ClauseStatus.Proved.tag() {
-        return b
-    }
-    if a.status.tag() == ClauseStatus.Refuted.tag() && b.status.tag() == ClauseStatus.Refuted.tag() {
-        return AtomicCheckRes.refuted(a.detail)
-    }
-    AtomicCheckRes.unsupported("disjunction unproved by L0 domain")
-}
-
 pure fn flip_cmp_op(op_tag UInt8) UInt8 {
     if op_tag == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGe.tag() }
     else if op_tag == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGt.tag() }
@@ -1085,8 +1054,12 @@ impl L0Verifier {
             None => {}
         }
 
-        // 3b. Direct flow-sensitive `local_rel_le` & pure let-chain fallback for `result.<field>` bounds
+        // 3b. Direct flow-sensitive `local_rel_le`, scaled/bilinear relational slice proofs & pure let-chain fallback
         if lin_int_ok {
+            match prove_relational_contract_cmp(arena, en.lhs, en.rhs, op_tag, lin_env) {
+                Some(rs_res) => { return rs_res }
+                None => {}
+            }
             match self.check_direct_local_rel_pred(arena, en.lhs, en.rhs, op_tag, lin_env, ret_eid, allow_result) {
                 Some(lr_res) => { return lr_res }
                 None => {}

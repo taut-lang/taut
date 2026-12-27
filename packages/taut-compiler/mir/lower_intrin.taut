@@ -903,6 +903,32 @@ impl AstLowerer {
         if method_name == "slice" && arg_vals.len() == 2 {
             return self.lower_list_slice(recv, rty, arg_vals[0], arg_vals[1])
         }
+        if method_name == "clear" && arg_vals.len() == 0 {
+            let loop_bb = self.fresh_block("lclr_loop")
+            let body_bb = self.fresh_block("lclr_body")
+            let done_bb = self.fresh_block("lclr_done")
+            self.emit_term(MirTerm.jump(loop_bb, []))
+            self.cur_bb = loop_bb
+            let lv = self.fresh_val(MirType.int64())
+            var lins = MirInst.make(lv, MirOpKind.OpListLen, MirType.int64())
+            lins.a0 = recv
+            self.emit_inst(lins)
+            let z = self.emit_const_int(0)
+            let has_more = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(has_more, MirOpKind.OpGt, MirType.int64())
+            cmp.a0 = lv
+            cmp.a1 = z
+            self.emit_inst(cmp)
+            self.emit_term(MirTerm.branch(has_more, body_bb, [], done_bb, []))
+            self.cur_bb = body_bb
+            let popped = self.fresh_val(ety)
+            var pins = MirInst.make_guarded(popped, MirOpKind.OpListPop, ety, cow_guard)
+            pins.a0 = recv
+            self.emit_inst(pins)
+            self.emit_term(MirTerm.jump(loop_bb, []))
+            self.cur_bb = done_bb
+            return self.emit_const_unit()
+        }
         MirValId.none()
     }
 }

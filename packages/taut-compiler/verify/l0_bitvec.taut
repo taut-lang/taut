@@ -281,10 +281,12 @@ impl L0Verifier {
                 if !suf.is_empty() { suf } else { "Int" }
             }
             syntax.ExprKind.ExIdent => {
-                let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+                let raw_nh = self.infer_narrow_int_head(arena, eid, types, 0)
+                let nh = if raw_nh.match("Positive" | "NonNegative" | "NonZero") { "Int" } else { raw_nh }
                 if !nh.is_empty() { return nh }
                 let vt = self.lookup_active_var_ty(en.text)
-                let u = unwrap_underlying_int_head_name(arena, types, vt, 0)
+                let raw_u = unwrap_underlying_int_head_name(arena, types, vt, 0)
+                let u = if raw_u.match("Positive" | "NonNegative" | "NonZero") { "Int" } else { raw_u }
                 if int_nonneg_bits_for_head(u, self.ptr_width_bits) > 0 { return u }
                 if self.find_const_init(en.text).is_some() {
                     return self.infer_exact_int_head(arena, self.find_const_init(en.text), types, v_inc(depth))
@@ -292,9 +294,16 @@ impl L0Verifier {
                 ""
             }
             syntax.ExprKind.ExField => {
-                let nh = self.infer_narrow_int_head(arena, eid, types, 0)
+                let raw_nh = self.infer_narrow_int_head(arena, eid, types, 0)
+                let nh = if raw_nh.match("Positive" | "NonNegative" | "NonZero") { "Int" } else { raw_nh }
                 if !nh.is_empty() { return nh }
-                let tn = unwrap_underlying_int_head_name(arena, types, self.infer_l0_ty_name(arena, eid, types, 0), 0)
+                let raw_tn = unwrap_underlying_int_head_name(
+                    arena,
+                    types,
+                    self.infer_l0_ty_name(arena, eid, types, 0),
+                    0
+                )
+                let tn = if raw_tn.match("Positive" | "NonNegative" | "NonZero") { "Int" } else { raw_tn }
                 if int_nonneg_bits_for_head(tn, self.ptr_width_bits) > 0 { tn } else { "" }
             }
             syntax.ExprKind.ExCast => {
@@ -841,6 +850,10 @@ impl L0Verifier {
                 let rtid = self.infer_l0_ty_id_binds(arena, en.rhs, types, bind_names, bind_tys, v_inc(depth))
                 let lty = types.get(ltid)
                 let rty = types.get(rtid)
+                if lty.name.match("Positive" | "NonNegative" | "NonZero")
+                    || rty.name.match("Positive" | "NonNegative" | "NonZero") {
+                    return types.ty_int()
+                }
                 if lty.kind.tag() != TyKind.TyUnknown.tag() && rty.kind.tag() != TyKind.TyUnknown.tag()
                     && lty.name == rty.name {
                     return ltid
@@ -1060,6 +1073,13 @@ impl L0Verifier {
                     return types.ty_int()
                 }
             }
+            if en.text == "unwrap_or" && en.args.len() == 1 {
+                let recv_ty = types.get(recv_tid)
+                if recv_ty.kind.match(TyKind.TyOption | TyKind.TyResult) && recv_ty.elem.raw() > 0 {
+                    return recv_ty.elem
+                }
+                return self.infer_l0_ty_id_binds(arena, en.args[0], types, bind_names, bind_tys, v_inc(depth))
+            }
             // Associated static call (`Type.method(...)`) or module-qualified function (`spec.fn(...)`)
             match arena_get_expr(arena, en.lhs) {
                 Some(ln) => {
@@ -1267,91 +1287,4 @@ pure fn text_contains_word(s Text, word Text) Bool {
         }
     }
     false
-}
-
-/// Fail-closed discrete integer-domain check for affine `LinExpr` comparisons in `ensures`/`requires`
-/// (Item 9): rejects `Float`/NaN/generic cancellation (`x - x <= y - y`) before `expr_to_lin` runs.
-pure fn expr_is_proven_int_for_lin(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    env L0Env,
-    ret_is_int_dom Bool,
-    depth Int
-) Bool {
-    if depth > 12 || !eid.is_some() {
-        return false
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => match en.kind {
-            syntax.ExprKind.ExInt => true
-            syntax.ExprKind.ExIdent => {
-                if en.text == "result" {
-                    return ret_is_int_dom
-                }
-                if resolve_repr_enum_variant_discr(arena, eid, env).is_some() {
-                    return true
-                }
-                !list_has_text(env.ext.non_int_vars, en.text)
-                    && (list_has_text(env.ext.int_scalar_vars, en.text) || env.has_const_name(en.text))
-            }
-            syntax.ExprKind.ExField => {
-                if resolve_repr_enum_variant_discr(arena, eid, env).is_some() {
-                    return true
-                }
-                match expr_arr_key(arena, eid) {
-                    Some(k) => !list_has_text(env.ext.non_int_vars, k)
-                        && !list_has_text(env.ext.non_int_vars, key_root_ident(k))
-                        && list_has_text(env.ext.int_scalar_vars, k)
-                    None => false
-                }
-            }
-            syntax.ExprKind.ExOld => en.args.len() == 1
-                && expr_is_proven_int_for_lin(arena, en.args[0], env, false, v_inc(depth))
-            syntax.ExprKind.ExUnary => en.un_op.match(syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnBitNot)
-                && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
-            syntax.ExprKind.ExBinary => en.bin_op.match(
-                syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
-            ) && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
-                && expr_is_proven_int_for_lin(arena, en.rhs, env, ret_is_int_dom, v_inc(depth))
-            syntax.ExprKind.ExMethodCall => {
-                if en.text == "raw" && en.args.len() == 0 && env.allows_raw_identity(arena, en.lhs) {
-                    return expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
-                }
-                if en.text == "tag" && en.args.len() == 0
-                    && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth)) {
-                    return true
-                }
-                if en.text == "from" && en.args.len() == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
-                    return expr_is_proven_int_for_lin(arena, en.args[0], env, ret_is_int_dom, v_inc(depth))
-                }
-                expr_is_proven_int_in_env(arena, eid, env, v_inc(depth))
-            }
-            syntax.ExprKind.ExWrapping | syntax.ExprKind.ExBlock => {
-                if en.stmts.len() == 1 {
-                    match arena_get_stmt(arena, en.stmts[0]) {
-                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                            return expr_is_proven_int_for_lin(arena, st.expr, env, ret_is_int_dom, v_inc(depth))
-                        }
-                        None => {}
-                    }
-                }
-                false
-            }
-            syntax.ExprKind.ExCall | syntax.ExprKind.ExIndex | syntax.ExprKind.ExCast | syntax.ExprKind.ExIf
-                | syntax.ExprKind.ExPackBits => expr_is_proven_int_in_env(arena, eid, env, v_inc(depth))
-            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
-                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
-                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
-                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
-                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
-                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
-                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
-                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
-                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
-        }
-        None => false
-    }
 }

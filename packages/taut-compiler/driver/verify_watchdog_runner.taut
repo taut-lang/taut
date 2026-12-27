@@ -16,6 +16,7 @@ import taut_compiler.loader
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
+import taut_kernel
 import taut_verify_pure as tv
 
 pub record VerifyWatchdogRunner {}
@@ -779,10 +780,11 @@ impl CompilerPipeline {
         is_lib_mode Bool,
         opts CompileOptions
     ) Result[KbcCompileOutput, Text] {
+        let enable_mir_opt = opts.opt_level.tag() != spec.OptLevel.OptO0.tag()
         if opts.no_cache || opts.skip_verify {
-            return CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+            return CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt(
                 mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
-                opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds
+                opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, enable_mir_opt
             )
         }
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
@@ -839,6 +841,12 @@ impl CompilerPipeline {
         match m.validate_ssa() {
             Ok(_) => {}
             Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
+        }
+        if enable_mir_opt && !opts.no_runtime {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
+            }
         }
         let planner = mir.PerceusPlanner.new()
         let rc_plans = match planner.run_module(m) {
@@ -1072,5 +1080,64 @@ impl CompilerPipeline {
             discard NoopBuildSeal.write_build_seal(in_path, target, opts, art)
         }
         Ok(art)
+    }
+
+    pure fn fail_summary_strict_coverage(
+        mut_summary CheckSummary,
+        path Text,
+        rec DriverReceiptResult
+    ) CheckSummary {
+        var summary = mut_summary
+        let strict_msg = "strict-coverage gate rejected `" ++ path
+            ++ "`: safety=" ++ rec.safety_lowering_verdict.label()
+            ++ ", functional=" ++ rec.functional_spec_verdict.label()
+            ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len())
+        summary.ok = false
+        summary.messages.push(strict_msg)
+        summary.diag_count = DiagTotal.from(summary.messages.len())
+        var diag_arr List[json.JsonValue] = []
+        var mi = 0
+        while mi < summary.messages.len() {
+            let code_str = if mi + 1 == summary.messages.len() { "E0790" } else { "E0414" }
+            diag_arr.push(
+                json.JsonValue.object()
+                .set("code", json.JStr(code_str))
+                .set("message", json.JStr(summary.messages[mi]))
+            )
+            mi = d_inc(mi)
+        }
+        summary.json_body = json.JsonValue.object()
+        .set("ok", json.JBool(false))
+        .set("strict_coverage_failed", json.JBool(true))
+        .set("safety_lowering_verdict", json.JStr(rec.safety_lowering_verdict.label()))
+        .set("functional_spec_verdict", json.JStr(rec.functional_spec_verdict.label()))
+        .set("l0_proofs", json.JInt(summary.l0_proofs.raw()))
+        .set("farkas_certified", json.JInt(summary.farkas_certified.raw()))
+        .set("bv_certified", json.JInt(summary.bv_certified.raw()))
+        .set("clauses_proved", json.JInt(summary.clauses_proved.raw()))
+        .set("clauses_refuted", json.JInt(summary.clauses_refuted.raw()))
+        .set("clauses_unsupported", json.JInt(summary.clauses_unsupported.raw()))
+        .set("diagnostics", json.JArr(diag_arr))
+        .stringify()
+        summary
+    }
+
+    /// Independently audits a Taut JSON proof receipt using `taut_kernel.ReceiptAuditor`.
+    pub fn verify_receipt_file(path Text) Result[taut_kernel.AuditReport, Text] {
+        CompilerPipeline.verify_receipt_file_with_mode(path, false)
+    }
+
+    /// Independently audits a Taut JSON proof receipt with optional `--strict-coverage` enforcement.
+    pub fn verify_receipt_file_with_mode(path Text, strict_coverage Bool) Result[taut_kernel.AuditReport, Text] {
+        let raw = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read receipt `" ++ path ++ "`: " ++ e.message()) }
+        }
+        let auditor = taut_kernel.ReceiptAuditor.new()
+        if strict_coverage {
+            Ok(auditor.audit_json_strict(raw))
+        } else {
+            Ok(auditor.audit_json(raw))
+        }
     }
 }

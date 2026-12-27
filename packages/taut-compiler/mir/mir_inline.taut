@@ -1,0 +1,780 @@
+// packages/taut-compiler/mir/mir_inline.taut
+// General Bounded MIR Small/Leaf Kernel Inlining & Constant `@ffi.repr` Unit-Enum / Bool
+// Specialization Pass (pre-Perceus RC, SSA-verified, 100% general, zero benchmark hacks).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+
+/// Bounded code-size and specialization budgets for `MirModule.run_inline_and_spec_pass`.
+record MirInlineBudget {
+    max_insts         Int
+    max_blocks        Int
+    loop_max_insts    Int
+    loop_max_blocks   Int
+    max_caller_insts  Int
+    max_caller_blocks Int
+    max_per_caller    Int
+    spec_max_insts    Int
+    spec_max_blocks   Int
+    spec_max_clones   Int
+}
+
+impl MirInlineBudget {
+    pure fn default() MirInlineBudget {
+        MirInlineBudget {
+            max_insts = 85
+            max_blocks = 14
+            loop_max_insts = 48
+            loop_max_blocks = 8
+            max_caller_insts = 1400
+            max_caller_blocks = 180
+            max_per_caller = 24
+            spec_max_insts = 900
+            spec_max_blocks = 120
+            spec_max_clones = 28
+        }
+    }
+}
+
+/// Diagnostic counters returned by `MirModule.run_inline_and_spec_pass`.
+pub record MirInlineStats {
+    pub inlined_calls   Int
+    pub spec_clones     Int
+    pub folded_branches Int
+}
+
+impl MirInlineStats {
+    pub pure fn zero() MirInlineStats {
+        MirInlineStats { inlined_calls = 0, spec_clones = 0, folded_branches = 0 }
+    }
+}
+
+record MirInoutArgBinding {
+    callee_lid  Int
+    kind        Int // 1 = caller local (OpLocalAddr), 2 = caller field (OpFieldAddr)
+    caller_lid  Int
+    field_rec   MirValId
+    field_off   Int
+    field_addr  MirValId
+}
+
+// ============================================================================
+// 1. General Eligibility, Cycle / Recursion Detection, & CFG Helpers
+// ============================================================================
+
+pure fn mir_fn_inst_count(f MirFunc) Int {
+    var total = 0
+    var bi = 0
+    while bi < f.blocks.len() {
+        total = total + f.blocks[bi].insts.len()
+        bi = mir_inc(bi)
+    }
+    total
+}
+
+pure fn mir_fn_is_coro(m MirModule, fn_name Text) Bool {
+    var i = 0
+    while i < m.coro_plans.len() {
+        let cp = m.coro_plans[i]
+        if cp.fn_name == fn_name || cp.poll_name == fn_name || cp.ctor_name == fn_name
+            || cp.cancel_name == fn_name || cp.drop_name == fn_name {
+            return true
+        }
+        i = mir_inc(i)
+    }
+    false
+}
+
+pure fn mir_op_forbids_inline(op MirOpKind) Bool {
+    match op {
+        MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
+            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
+            | MirOpKind.OpCallIndirect => true
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy
+            | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem
+            | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr
+            | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot
+            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+            | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore
+            | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
+            | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload
+            | MirOpKind.OpCall | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr
+            | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf
+            | MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen
+            | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush
+            | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat
+            | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt
+            | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
+            | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish
+            | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
+            | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
+            | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
+            | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpIntrin => false
+    }
+}
+
+pure fn mir_fn_has_forbidden_inline_op(f MirFunc) Bool {
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            if mir_op_forbids_inline(blk.insts[ii].op) {
+                return true
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    false
+}
+
+pure fn mir_fn_has_direct_calls(f MirFunc) Bool {
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            if blk.insts[ii].op.tag() == MirOpKind.OpCall.tag() {
+                return true
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    false
+}
+
+/// Computes which basic blocks of `f` lie on any CFG cycle (`in_cycle[bi] == true` iff `bi` can reach `bi`).
+pure fn mir_compute_cycle_blocks(f MirFunc) List[Bool] {
+    let nb = f.blocks.len()
+    var in_cycle = List.filled(if nb > 0 { nb } else { 1 }, false)
+    if nb <= 1 {
+        if nb == 1 {
+            let s0 = cfg_block_succs(f, 0)
+            var k = 0
+            while k < s0.len() {
+                if s0[k] == 0 && in_cycle.len() > 0 { in_cycle[0] = true }
+                k = mir_inc(k)
+            }
+        }
+        return in_cycle
+    }
+    var src = 0
+    while src < nb {
+        var vis = List.filled(nb, false)
+        var q List[Int] = []
+        let s0 = cfg_block_succs(f, src)
+        var si = 0
+        while si < s0.len() {
+            let nxt = s0[si]
+            if nxt >= 0 && nxt < nb && !vis[nxt] {
+                vis[nxt] = true
+                q.push(nxt)
+            }
+            si = mir_inc(si)
+        }
+        var qh = 0
+        while qh < q.len() {
+            let cur = q[qh]
+            qh = mir_inc(qh)
+            if cur == src {
+                if src < in_cycle.len() { in_cycle[src] = true }
+                break
+            }
+            let sc = cfg_block_succs(f, cur)
+            var sj = 0
+            while sj < sc.len() {
+                let nxt = sc[sj]
+                if nxt >= 0 && nxt < nb && !vis[nxt] {
+                    vis[nxt] = true
+                    q.push(nxt)
+                }
+                sj = mir_inc(sj)
+            }
+        }
+        src = mir_inc(src)
+    }
+    in_cycle
+}
+
+pure fn mir_fn_has_loop(f MirFunc) Bool {
+    let cyc = mir_compute_cycle_blocks(f)
+    var i = 0
+    while i < f.blocks.len() && i < cyc.len() {
+        if cyc[i] { return true }
+        i = mir_inc(i)
+    }
+    false
+}
+
+/// Detects every direct or mutually recursive function in `m` via BFS reachability on the `OpCall` graph.
+pure fn mir_detect_recursive_fns(m MirModule) List[Bool] {
+    let nf = m.funcs.len()
+    var is_rec = List.filled(if nf > 0 { nf } else { 1 }, false)
+    if nf == 0 {
+        return is_rec
+    }
+    var adj List[List[Int]] = []
+    var fi = 0
+    while fi < nf {
+        let f = m.funcs[fi]
+        var edges List[Int] = []
+        var bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.op.tag() == MirOpKind.OpCall.tag() {
+                    let tgt = if ins.imm_int >= 0 && ins.imm_int < nf && m.funcs[ins.imm_int].name == ins.imm_str {
+                        ins.imm_int
+                    } else {
+                        m.find_func(ins.imm_str)
+                    }
+                    if tgt >= 0 && tgt < nf {
+                        var dup = false
+                        var ei = 0
+                        while ei < edges.len() {
+                            if edges[ei] == tgt {
+                                dup = true
+                                break
+                            }
+                            ei = mir_inc(ei)
+                        }
+                        if !dup { edges.push(tgt) }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        adj.push(edges)
+        fi = mir_inc(fi)
+    }
+    var src = 0
+    while src < nf {
+        var vis = List.filled(nf, false)
+        var q List[Int] = []
+        let s0 = adj[src]
+        var ei = 0
+        while ei < s0.len() {
+            let nxt = s0[ei]
+            if nxt >= 0 && nxt < nf && !vis[nxt] {
+                vis[nxt] = true
+                q.push(nxt)
+            }
+            ei = mir_inc(ei)
+        }
+        var qh = 0
+        while qh < q.len() {
+            let cur = q[qh]
+            qh = mir_inc(qh)
+            if cur == src {
+                if src < is_rec.len() { is_rec[src] = true }
+                break
+            }
+            if cur < 0 || cur >= adj.len() { continue }
+            let sc = adj[cur]
+            var ej = 0
+            while ej < sc.len() {
+                let nxt = sc[ej]
+                if nxt >= 0 && nxt < nf && !vis[nxt] {
+                    vis[nxt] = true
+                    q.push(nxt)
+                }
+                ej = mir_inc(ej)
+            }
+        }
+        src = mir_inc(src)
+    }
+    is_rec
+}
+
+// ============================================================================
+// 4. Bounded General MIR Small/Leaf Kernel Inlining (Value & `inout` Safe)
+// ============================================================================
+
+pure fn mir_callee_inline_eligible(m MirModule, g MirFunc, is_rec Bool) Bool {
+    if g.is_extern || g.is_ffi_export || g.is_noinline || !g.section_name.is_empty()
+        || g.name == "main" || g.blocks.len() == 0 || g.borrows_param_idx >= 0 || is_rec {
+        return false
+    }
+    if mir_fn_is_coro(m, g.name) || mir_fn_has_forbidden_inline_op(g) {
+        return false
+    }
+    let ni = mir_fn_inst_count(g)
+    let nb = g.blocks.len()
+    let b = MirInlineBudget.default()
+    if mir_fn_has_loop(g) {
+        if mir_fn_has_direct_calls(g) {
+            return false
+        }
+        return ni <= b.loop_max_insts && nb <= b.loop_max_blocks
+    }
+    ni <= b.max_insts && nb <= b.max_blocks
+}
+
+pure fn mir_collect_def_inst_locs(f MirFunc) (List[Int], List[Int]) {
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var def_b = List.filled(cap, -1)
+    var def_i = List.filled(cap, -1)
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let dr = blk.insts[ii].dst.raw()
+            if blk.insts[ii].dst.is_some() && dr < cap {
+                def_b[dr] = bi
+                def_i[dr] = ii
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    (def_b, def_i)
+}
+
+/// Validates and resolves every `inout` parameter binding at a call site, failing closed on ANY
+/// aliasing (`inout` params sharing a local or field), non-CoW `OpFieldAddr`, or unsupported place.
+pure fn mir_resolve_inout_bindings(
+    caller MirFunc,
+    callee MirFunc,
+    call_ins MirInst,
+    def_b List[Int],
+    def_i List[Int]
+) (Bool, List[MirInoutArgBinding]) {
+    var bindings List[MirInoutArgBinding] = []
+    if call_ins.args.len() != callee.params.len() {
+        return (false, bindings)
+    }
+    var used_lids List[Int] = []
+    var used_frecs List[Int] = []
+    var used_foffs List[Int] = []
+    var pi = 0
+    while pi < callee.params.len() {
+        let pm = callee.params[pi]
+        if pm.is_inout {
+            let clid = mir_find_inout_local_for_param(callee, pm.name)
+            if clid < 0 {
+                return (false, [])
+            }
+            let av = call_ins.args[pi]
+            let avr = av.raw()
+            if !av.is_some() || avr < 0 || avr >= def_b.len() || avr >= def_i.len() {
+                return (false, [])
+            }
+            let db = def_b[avr]
+            let di = def_i[avr]
+            if db < 0 || db >= caller.blocks.len() || di < 0 || di >= caller.blocks[db].insts.len() {
+                return (false, [])
+            }
+            let dins = caller.blocks[db].insts[di]
+            if dins.op.tag() == MirOpKind.OpLocalAddr.tag() {
+                let lid = dins.local_id.raw()
+                if lid < 0 || lid >= caller.locals.len() {
+                    return (false, [])
+                }
+                var ui = 0
+                while ui < used_lids.len() {
+                    if used_lids[ui] == lid {
+                        return (false, [])
+                    }
+                    ui = mir_inc(ui)
+                }
+                used_lids.push(lid)
+                bindings.push(MirInoutArgBinding {
+                        callee_lid = clid
+                        kind = 1
+                        caller_lid = lid
+                        field_rec = MirValId.none()
+                        field_off = -1
+                        field_addr = av
+                })
+            } else if dins.op.tag() == MirOpKind.OpFieldAddr.tag() && dins.a0.is_some() {
+                let rr = dins.a0.raw()
+                if rr < 0 || rr >= def_b.len() || rr >= def_i.len() {
+                    return (false, [])
+                }
+                let rdb = def_b[rr]
+                let rdi = def_i[rr]
+                if rdb < 0 || rdb >= caller.blocks.len() || rdi < 0 || rdi >= caller.blocks[rdb].insts.len() {
+                    return (false, [])
+                }
+                let rins = caller.blocks[rdb].insts[rdi]
+                if rins.op.tag() != MirOpKind.OpCowEnsureUnique.tag() {
+                    return (false, [])
+                }
+                // Reject aliasing with any other field_addr or local_addr inout arg in the same call!
+                if used_lids.len() > 0 {
+                    return (false, [])
+                }
+                var fi = 0
+                while fi < used_frecs.len() && fi < used_foffs.len() {
+                    if used_frecs[fi] == rr && used_foffs[fi] == dins.imm_int {
+                        return (false, [])
+                    }
+                    fi = mir_inc(fi)
+                }
+                used_frecs.push(rr)
+                used_foffs.push(dins.imm_int)
+                bindings.push(MirInoutArgBinding {
+                        callee_lid = clid
+                        kind = 2
+                        caller_lid = -1
+                        field_rec = dins.a0
+                        field_off = dins.imm_int
+                        field_addr = av
+                })
+            } else {
+                return (false, [])
+            }
+        }
+        pi = mir_inc(pi)
+    }
+    if used_frecs.len() > 0 && used_lids.len() > 0 {
+        return (false, [])
+    }
+    (true, bindings)
+}
+
+pure fn mir_map_val_id(vmap List[MirValId], v MirValId) MirValId {
+    if !v.is_some() { return MirValId.none() }
+    let r = v.raw()
+    if r >= 0 && r < vmap.len() && vmap[r].is_some() { vmap[r] } else { v }
+}
+
+pure fn mir_map_val_list(vmap List[MirValId], vs List[MirValId]) List[MirValId] {
+    var out List[MirValId] = []
+    var i = 0
+    while i < vs.len() {
+        out.push(mir_map_val_id(vmap, vs[i]))
+        i = mir_inc(i)
+    }
+    out
+}
+
+pure fn mir_find_inout_binding(bindings List[MirInoutArgBinding], clid Int) Int {
+    var i = 0
+    while i < bindings.len() {
+        if bindings[i].callee_lid == clid { return i }
+        i = mir_inc(i)
+    }
+    -1
+}
+
+pure fn mir_map_blk_id(blk_map List[MirBlockId], bid MirBlockId) MirBlockId {
+    let r = bid.raw()
+    if r >= 0 && r < blk_map.len() { blk_map[r] } else { MirBlockId.entry() }
+}
+
+/// Splices `callee` into `caller` at `(call_bi, call_ii)`, preserving SSA dominance, `int_meta`,
+/// `cow_guard`, `proved_safe`, and `inout` semantics. Returns `true` iff inlined.
+pure fn mir_inline_call_site(
+    inout caller MirFunc,
+    callee MirFunc,
+    call_bi Int,
+    call_ii Int,
+    bindings List[MirInoutArgBinding]
+) Bool {
+    if call_bi < 0 || call_bi >= caller.blocks.len() || callee.blocks.len() == 0 {
+        return false
+    }
+    let orig_blk = caller.blocks[call_bi]
+    if call_ii < 0 || call_ii >= orig_blk.insts.len() {
+        return false
+    }
+    let call_ins = orig_blk.insts[call_ii]
+    var prefix List[MirInst] = []
+    var ii = 0
+    while ii < call_ii && ii < orig_blk.insts.len() {
+        prefix.push(orig_blk.insts[ii])
+        ii = mir_inc(ii)
+    }
+    var suffix List[MirInst] = []
+    ii = mir_inc(call_ii)
+    while ii < orig_blk.insts.len() {
+        suffix.push(orig_blk.insts[ii])
+        ii = mir_inc(ii)
+    }
+    let orig_term = orig_blk.term
+
+    // Allocate callee basic blocks FIRST, then continuation block (natural RPO order!)
+    var blk_map List[MirBlockId] = []
+    var cbi = 0
+    while cbi < callee.blocks.len() {
+        blk_map.push(caller.new_block("inl_" ++ callee.blocks[cbi].label))
+        cbi = mir_inc(cbi)
+    }
+    let cont_bb = caller.new_block(orig_blk.label ++ "_ic")
+    let cbr = cont_bb.raw()
+    if cbr < 0 || cbr >= caller.blocks.len() {
+        return false
+    }
+    let has_ret_param = call_ins.dst.is_some() && callee.ret_ty.kind.tag() != MirTypeKind.MtUnit.tag()
+    var cont_blk = caller.blocks[cbr]
+    if has_ret_param {
+        cont_blk.params = [MirBlockParam { val = call_ins.dst, ty = call_ins.ty }]
+        cont_blk.insts = suffix
+    } else if call_ins.dst.is_some() {
+        var c_insts List[MirInst] = [MirInst.make(call_ins.dst, MirOpKind.OpConstUnit, MirType.unit())]
+        var si = 0
+        while si < suffix.len() {
+            c_insts.push(suffix[si])
+            si = mir_inc(si)
+        }
+        cont_blk.insts = c_insts
+    } else {
+        cont_blk.insts = suffix
+    }
+    cont_blk.term = orig_term
+    caller.blocks[cbr] = cont_blk
+
+    // Map callee locals (fresh caller locals for non-inout; bound caller places for inout)
+    var loc_map = List.filled(if callee.locals.len() > 0 { callee.locals.len() } else { 1 }, -1)
+    var cli = 0
+    while cli < callee.locals.len() && cli < loc_map.len() {
+        let cl = callee.locals[cli]
+        if cl.is_inout {
+            let bidx = mir_find_inout_binding(bindings, cli)
+            if bidx >= 0 && bidx < bindings.len() && bindings[bidx].kind == 1 {
+                loc_map[cli] = bindings[bidx].caller_lid
+            }
+        } else {
+            let nl = caller.add_local_ext("inl_" ++ cl.name, cl.ty, cl.is_mut, false)
+            loc_map[cli] = nl.raw()
+        }
+        cli = mir_inc(cli)
+    }
+
+    let vcap = if callee.next_val >= 0 { mir_inc(callee.next_val) } else { 1 }
+    var vmap = List.filled(vcap, MirValId.none())
+    var pi = 0
+    while pi < callee.params.len() && pi < call_ins.args.len() {
+        let pv = callee.params[pi].val.raw()
+        if !callee.params[pi].is_inout && pv >= 0 && pv < vmap.len() {
+            vmap[pv] = call_ins.args[pi]
+        }
+        pi = mir_inc(pi)
+    }
+    cbi = 0
+    while cbi < callee.blocks.len() && cbi < blk_map.len() {
+        let cblk = callee.blocks[cbi]
+        var bpi = 0
+        while bpi < cblk.params.len() {
+            let bpr = cblk.params[bpi].val.raw()
+            if bpr >= 0 && bpr < vmap.len() {
+                vmap[bpr] = caller.add_block_param(blk_map[cbi], cblk.params[bpi].ty)
+            }
+            bpi = mir_inc(bpi)
+        }
+        var cii = 0
+        while cii < cblk.insts.len() {
+            let dr = cblk.insts[cii].dst.raw()
+            if cblk.insts[cii].dst.is_some() && dr >= 0 && dr < vmap.len() {
+                vmap[dr] = caller.alloc_val()
+            }
+            cii = mir_inc(cii)
+        }
+        cbi = mir_inc(cbi)
+    }
+
+    // Patch caller split block to jump to callee entry
+    if call_bi >= caller.blocks.len() || blk_map.len() == 0 {
+        return false
+    }
+    var split_blk = caller.blocks[call_bi]
+    split_blk.insts = prefix
+    split_blk.term = MirTerm.jump(blk_map[0], [])
+    caller.blocks[call_bi] = split_blk
+
+    // Clone & remap callee blocks
+    cbi = 0
+    while cbi < callee.blocks.len() && cbi < blk_map.len() {
+        let cblk = callee.blocks[cbi]
+        let dst_bb = blk_map[cbi]
+        var cii = 0
+        while cii < cblk.insts.len() {
+            let oins = cblk.insts[cii]
+            var nins = oins
+            nins.dst = mir_map_val_id(vmap, oins.dst)
+            nins.a0 = mir_map_val_id(vmap, oins.a0)
+            nins.a1 = mir_map_val_id(vmap, oins.a1)
+            nins.args = mir_map_val_list(vmap, oins.args)
+            if oins.op.match(MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpLocalAddr) {
+                let olid = oins.local_id.raw()
+                let bidx = mir_find_inout_binding(bindings, olid)
+                if bidx >= 0 && bidx < bindings.len() && bindings[bidx].kind == 2 {
+                    let b = bindings[bidx]
+                    if oins.op.tag() == MirOpKind.OpLocalAddr.tag() {
+                        var cp = MirInst.make(nins.dst, MirOpKind.OpCopy, MirType.ptr_ty())
+                        cp.a0 = b.field_addr
+                        nins = cp
+                    } else if oins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                        var fg = MirInst.make(nins.dst, MirOpKind.OpFieldGet, oins.ty)
+                        fg.a0 = b.field_rec
+                        fg.imm_int = b.field_off
+                        nins = fg
+                    } else {
+                        var fs = MirInst.make_guarded(
+                            MirValId.none(),
+                            MirOpKind.OpFieldSet,
+                            MirType.unit(),
+                            MirCowGuard.CgGuarded
+                        )
+                        fs.a0 = b.field_rec
+                        fs.a1 = nins.a0
+                        fs.imm_int = b.field_off
+                        nins = fs
+                    }
+                } else if olid >= 0 && olid < loc_map.len() && loc_map[olid] >= 0 {
+                    nins.local_id = MirLocalId.from(loc_map[olid])
+                }
+            }
+            caller.push_inst(dst_bb, nins)
+            cii = mir_inc(cii)
+        }
+        let otm = cblk.term
+        let ntm = match otm.kind {
+            MirTermKind.TermJump => MirTerm.jump(
+                mir_map_blk_id(blk_map, otm.target), mir_map_val_list(vmap, otm.args)
+            )
+            MirTermKind.TermBranch => MirTerm.branch(
+                mir_map_val_id(vmap, otm.cond),
+                mir_map_blk_id(blk_map, otm.target),
+                mir_map_val_list(vmap, otm.args),
+                mir_map_blk_id(blk_map, otm.else_target),
+                mir_map_val_list(vmap, otm.else_args)
+            )
+            MirTermKind.TermSwitch => {
+                var ncs List[MirSwitchCase] = []
+                var sci = 0
+                while sci < otm.cases.len() {
+                    ncs.push(MirSwitchCase {
+                            tag = otm.cases[sci].tag
+                            target = mir_map_blk_id(blk_map, otm.cases[sci].target)
+                    })
+                    sci = mir_inc(sci)
+                }
+                MirTerm.switch_term(mir_map_val_id(vmap, otm.cond), mir_map_blk_id(blk_map, otm.target), ncs)
+            }
+            MirTermKind.TermReturn => if has_ret_param {
+                MirTerm.jump(cont_bb, [mir_map_val_id(vmap, otm.ret_val)])
+            } else {
+                MirTerm.jump(cont_bb, [])
+            }
+            MirTermKind.TermUnreachable => MirTerm.unreachable_term()
+            MirTermKind.TermUnset => MirTerm.unset()
+        }
+        caller.set_term(dst_bb, ntm)
+        cbi = mir_inc(cbi)
+    }
+    true
+}
+
+pure fn mir_inline_small_calls_in_fn(
+    m MirModule,
+    fi Int,
+    is_rec List[Bool],
+    inout caller MirFunc,
+    inout stats MirInlineStats
+) {
+    if caller.is_extern || caller.blocks.len() == 0 || mir_fn_is_coro(m, caller.name)
+        || mir_fn_has_forbidden_inline_op(caller) {
+        return
+    }
+    let b = MirInlineBudget.default()
+    var inlined_here = 0
+    var round = 0
+    while round < 3 && inlined_here < b.max_per_caller {
+        var did_any = false
+        var bi = 0
+        while bi < caller.blocks.len() && inlined_here < b.max_per_caller {
+            let c_insts = mir_fn_inst_count(caller)
+            if c_insts >= b.max_caller_insts || caller.blocks.len() >= b.max_caller_blocks {
+                break
+            }
+            var ii = 0
+            while bi < caller.blocks.len() && ii < caller.blocks[bi].insts.len() {
+                let ins = caller.blocks[bi].insts[ii]
+                if ins.op.tag() == MirOpKind.OpCall.tag() {
+                    let gidx = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len()
+                        && m.funcs[ins.imm_int].name == ins.imm_str {
+                        ins.imm_int
+                    } else {
+                        m.find_func(ins.imm_str)
+                    }
+                    if gidx >= 0 && gidx < m.funcs.len() && gidx != fi {
+                        let g = m.funcs[gidx]
+                        let grec = gidx < is_rec.len() && is_rec[gidx]
+                        let gi = mir_fn_inst_count(g)
+                        if mir_callee_inline_eligible(m, g, grec)
+                            && c_insts + gi <= b.max_caller_insts
+                            && caller.blocks.len() + g.blocks.len() <= b.max_caller_blocks {
+                            let (def_b, def_i) = mir_collect_def_inst_locs(caller)
+                            let (ok_io, bindings) = mir_resolve_inout_bindings(caller, g, ins, def_b, def_i)
+                            if ok_io && mir_inline_call_site(caller, g, bi, ii, bindings) {
+                                inlined_here = mir_inc(inlined_here)
+                                stats.inlined_calls = mir_inc(stats.inlined_calls)
+                                did_any = true
+                                break
+                            }
+                        }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        if did_any {
+            stats.folded_branches = stats.folded_branches + mir_fold_const_branches(caller)
+            mir_compact_reachable_blocks(caller)
+        } else {
+            break
+        }
+        round = mir_inc(round)
+    }
+}
+
+impl MirModule {
+    /// Runs general bounded constant unit-enum/bool specialization, loop-invariant flag cloning,
+    /// small/leaf kernel inlining, and branch folding (pre-Perceus RC), failing closed on any
+    /// SSA invariant violation via `self.validate_ssa()`.
+    pub pure fn run_inline_and_spec_pass(inout self) Result[MirInlineStats, Text] {
+        var stats = MirInlineStats.zero()
+        if self.funcs.len() == 0 {
+            return Ok(stats)
+        }
+        let is_rec = mir_detect_recursive_fns(self)
+        // 1. Entry-block loop-invariant 2-variant `@ffi.repr` enum / Bool specialization
+        mir_spec_loop_flag_params(self, is_rec, stats)
+        // 2. Call-site constant unit-enum / Bool specialization across call chains
+        let is_rec2 = mir_detect_recursive_fns(self)
+        mir_spec_const_call_args(self, is_rec2, stats)
+        // 3. Bounded small/leaf kernel inlining + post-inline constant branch folding
+        let is_rec3 = mir_detect_recursive_fns(self)
+        var pass = 0
+        while pass < 2 {
+            let prev_inlined = stats.inlined_calls
+            var fi = 0
+            while fi < self.funcs.len() {
+                var caller = self.funcs[fi]
+                let before = stats.inlined_calls
+                mir_inline_small_calls_in_fn(self, fi, is_rec3, caller, stats)
+                if stats.inlined_calls > before {
+                    self.funcs[fi] = caller
+                }
+                fi = mir_inc(fi)
+            }
+            if stats.inlined_calls == prev_inlined {
+                break
+            }
+            pass = mir_inc(pass)
+        }
+        discard self.validate_ssa()?
+        Ok(stats)
+    }
+}

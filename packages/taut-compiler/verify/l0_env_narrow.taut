@@ -424,27 +424,8 @@ pure fn preserve_field_unit_inc_or_dec(
     if is_inc && !cur_fiv.empty && cur_fiv.hi < VERIFY_I64_MAX {
         env.preserve_rel_le_on_unit_inc(pre_env, fkey)
     } else if is_dec && !cur_fiv.empty && cur_fiv.lo > VERIFY_I64_MIN {
-        preserve_rel_list_on_unit_dec(pre_env.rel_le, fkey, env)
-        preserve_rel_list_on_unit_dec(pre_env.ext.local_rel_le, fkey, env)
-    }
-}
-
-pure fn preserve_rel_list_on_unit_dec(rels List[RelDiffBound], var_name Text, inout env L0Env) {
-    var i = 0
-    while i < rels.len() {
-        let r = rels[i]
-        if r.lhs == var_name && r.rhs != var_name {
-            match v_checked_sub(r.max_diff, 1) {
-                Some(nd) => { env.add_local_rel_le(var_name, r.rhs, nd) }
-                None => {}
-            }
-        } else if r.rhs == var_name && r.lhs != var_name {
-            match v_checked_add(r.max_diff, 1) {
-                Some(nd) => { env.add_local_rel_le(r.lhs, var_name, nd) }
-                None => {}
-            }
-        }
-        i = v_inc(i)
+        preserve_rel_list_on_unit_dec(env, pre_env.rel_le, fkey, true)
+        preserve_rel_list_on_unit_dec(env, pre_env.ext.local_rel_le, fkey, true)
     }
 }
 

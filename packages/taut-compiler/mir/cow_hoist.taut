@@ -158,11 +158,15 @@ pure fn mir_inout_region_is_alias_free(
                 let ins = blk.insts[ii]
                 if ins.op.uses_local_slot() {
                     let olid = ins.local_id.raw()
-                    if olid >= 0 && olid < f.locals.len() && olid != lid && f.locals[olid].is_inout
-                        && (ins.op.tag() == MirOpKind.OpLocalAddr.tag()
-                        || ins.op.tag() == MirOpKind.OpLocalStore.tag()
-                        || ins.op.tag() == MirOpKind.OpRcDropLocal.tag()) {
-                        return false
+                    if olid >= 0 && olid < f.locals.len() && olid != lid && f.locals[olid].is_inout {
+                        if ins.op.tag() == MirOpKind.OpLocalStore.tag()
+                            || ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
+                            return false
+                        }
+                        if ins.op.tag() == MirOpKind.OpLocalAddr.tag()
+                            && !mir_inout_addr_is_inplace_cow_only(f, ins.dst) {
+                            return false
+                        }
                     }
                 }
                 if ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpCallIndirect.tag() {
@@ -330,41 +334,41 @@ impl PerceusPlanner {
     /// and nested `record.list_field[i] = ...` mutations (outermost natural loops first).
     pure fn hoist_loop_cow_unique(m MirModule, inout f MirFunc) {
         discard m
-        if f.is_extern || f.blocks.len() < 2 || f.locals.len() == 0 {
+        if f.is_extern || f.locals.len() == 0 {
             return
         }
-        let (idom, reachable) = compute_cfg_dominators(f)
-        let preds = mir_build_reachable_preds(f, reachable)
-        let loops = mir_find_natural_loops(f, idom, reachable, preds)
-        if loops.len() == 0 {
-            return
-        }
-        var li_idx = 0
-        while li_idx < loops.len() {
-            let hdr = loops[li_idx].hdr
-            let base_in_loop = loops[li_idx].in_loop
-            let nb = f.blocks.len()
-            var in_loop = List.filled(nb, false)
-            var bi0 = 0
-            while bi0 < base_in_loop.len() && bi0 < nb {
-                in_loop[bi0] = base_in_loop[bi0]
-                bi0 = mir_inc(bi0)
-            }
-            let pre_bb = mir_find_loop_preheader(f, hdr, in_loop, preds)
-            if pre_bb >= 0 {
-                var lid = 0
-                while lid < f.locals.len() {
-                    let loc = f.locals[lid]
-                    if mir_is_cow_hoistable_container_ty(loc.ty) {
-                        PerceusPlanner.hoist_local_container_in_loop(f, lid, hdr, pre_bb, in_loop, idom, reachable)
-                    } else if mir_is_cow_hoistable_record_ty(loc.ty) {
-                        PerceusPlanner.hoist_record_fields_in_loop(f, lid, hdr, pre_bb, in_loop, idom, reachable)
-                    }
-                    lid = mir_inc(lid)
+        if f.blocks.len() >= 2 {
+            let (idom, reachable) = compute_cfg_dominators(f)
+            let preds = mir_build_reachable_preds(f, reachable)
+            let loops = mir_find_natural_loops(f, idom, reachable, preds)
+            var li_idx = 0
+            while li_idx < loops.len() {
+                let hdr = loops[li_idx].hdr
+                let base_in_loop = loops[li_idx].in_loop
+                let nb = f.blocks.len()
+                var in_loop = List.filled(nb, false)
+                var bi0 = 0
+                while bi0 < base_in_loop.len() && bi0 < nb {
+                    in_loop[bi0] = base_in_loop[bi0]
+                    bi0 = mir_inc(bi0)
                 }
+                let pre_bb = mir_find_loop_preheader(f, hdr, in_loop, preds)
+                if pre_bb >= 0 {
+                    var lid = 0
+                    while lid < f.locals.len() {
+                        let loc = f.locals[lid]
+                        if mir_is_cow_hoistable_container_ty(loc.ty) {
+                            PerceusPlanner.hoist_local_container_in_loop(f, lid, hdr, pre_bb, in_loop, idom, reachable)
+                        } else if mir_is_cow_hoistable_record_ty(loc.ty) {
+                            PerceusPlanner.hoist_record_fields_in_loop(f, lid, hdr, pre_bb, in_loop, idom, reachable)
+                        }
+                        lid = mir_inc(lid)
+                    }
+                }
+                li_idx = mir_inc(li_idx)
             }
-            li_idx = mir_inc(li_idx)
         }
+        mir_dedup_block_cow_unique(f)
     }
 
     pure fn hoist_local_container_in_loop(

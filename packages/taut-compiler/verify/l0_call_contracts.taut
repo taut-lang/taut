@@ -288,7 +288,11 @@ pure fn eval_subst_lin(
         var i = 0
         while i < snames.len() && i < sexprs.len() {
             if snames[i] == en.text {
-                return if sexprs[i].is_some() { expr_to_lin(arena, sexprs[i], env, None, false, 0) } else { Some(LinExpr.var_term(en.text)) }
+                if !sexprs[i].is_some() { return Some(LinExpr.var_term(en.text)) }
+                return match expr_to_lin(arena, sexprs[i], env, None, false, 0) {
+                    Some(v) => Some(v)
+                    None => expr_to_rel_slice_lin(arena, sexprs[i], env, false, 0)
+                }
             }
             i = v_inc(i)
         }
@@ -337,6 +341,7 @@ pure fn eval_subst_lin(
                 }
                 ei = v_inc(ei)
             }
+            return Some(LinExpr.var_term("#len:" ++ ak))
         }
         None => {}
     }
@@ -629,7 +634,8 @@ pure fn helper_decl_requires_satisfied(
     var i = 0
     while i < pd.clauses.len() && i < pd.clause_kinds.len() {
         if pd.clause_kinds[i] == "requires" {
-            if !subst_req_clause_holds(arena, pd.clauses[i], p_names, a_exprs, env, 0) {
+            if !subst_req_clause_holds(arena, pd.clauses[i], p_names, a_exprs, env, 0)
+                && !prove_subst_req_conjunct(arena, pd.clauses[i], p_names, a_exprs, env, 0) {
                 return false
             }
         }
@@ -1283,6 +1289,7 @@ impl L0Verifier {
             ri = v_inc(ri)
         }
         project_assumed_disjs_to_call_env(arena, env, pnames, arg_keys, call_env)
+        project_relational_facts_to_call_env(arena, self_key, arg_keys, pnames, ord_args, env, call_env)
         ci = 0
         while ci < clauses.len() {
             let cid = clauses[ci]
@@ -1290,7 +1297,8 @@ impl L0Verifier {
                 let res = self.verify_pred_expr(
                     arena, cid, true, call_env, syntax.ExprId.none(), Interval.top(), false, types, 0
                 )
-                if res.status.tag() != ClauseStatus.Proved.tag() {
+                if res.status.tag() != ClauseStatus.Proved.tag()
+                    && !prove_callee_requires_in_caller_env(arena, cid, pnames, ord_args, self_eid, env) {
                     self.add_diag(
                         DiagCode.E0411,
                         "call to `" ++ callee_name ++ "` may violate precondition `requires`: " ++ res.detail,
@@ -1416,25 +1424,5 @@ impl L0Verifier {
         )
         self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
         false
-    }
-}
-
-pure fn copy_dotted_fields_to_call_env(src_key Text, dst_pfx Text, env L0Env, inout call_env L0Env) {
-    let dot = src_key ++ "."
-    let slen = src_key.len()
-    var bi = 0
-    while bi < env.bindings.len() {
-        if env.bindings[bi].name.starts_with(dot) {
-            let fk = dst_pfx ++ text_tail_from(env.bindings[bi].name, slen)
-            call_env.set(fk, env.bindings[bi].iv)
-            call_env.record_var_type_tags(
-                fk,
-                list_has_text(env.ext.int_scalar_vars, env.bindings[bi].name),
-                list_has_text(env.ext.i64_vars, env.bindings[bi].name),
-                list_has_text(env.ext.int_elem_arrs, env.bindings[bi].name),
-                list_has_text(env.ext.non_int_vars, env.bindings[bi].name)
-            )
-        }
-        bi = v_inc(bi)
     }
 }

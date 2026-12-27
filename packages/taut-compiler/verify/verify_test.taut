@@ -9044,6 +9044,7 @@ pub pure fn bad_op_prec(op Op) Int
 }
 
 @test
+<<<<<<< HEAD
 pub fn test_layer3_p1_sorry_raw_tactic_trait_const_and_named_premise_binding() {
     // 1. Raw-tactic `proof { intro x; sorry() }` MUST be caught by `SorryTaintAnalyzer`,
     //    emit `E0751`, clear `proved_sites`, AND block `nounwind`!
@@ -9106,4 +9107,164 @@ pub pure fn bounded_add(a Int, b Int) Int
     let leak_src = "import std.proof\npub pure fn bad_h(a Int, b Int) Bool\n    requires a > 0 && b > 0 as h\n{\n    h\n}\n"
     let r_lk = PureVerifier.check_source(leak_src, false)
     testing.assert_true(!r_lk.ok && r_lk.has_code(DiagCode.E0703), "runtime use of requires binder h MUST emit E0703")
+}
+
+@test
+pub fn test_opt13_relational_slice_bounds_record_where_and_negative_controls() {
+    // 1. Positive: relational slice `off >= 0 && off + 16 <= xs.len()`, strided 2D indexing,
+    //    chained record `where` field invariants across inner loops, and `Float32` `v * v` checkfree.
+    let pos_src = """
+pub record GridLayout {
+    pub rows   Positive[Int]
+    pub stride Positive[Int]
+    pub offset NonNegative[Int]
+    pub total  Positive[Int]
+    where rows <= 64 && stride == 16 && offset == rows * 16 && total == offset + 256
+}
+
+pub record Workspace {
+    pub lay  GridLayout
+    pub buf  List[Float32]
+    pub aux  List[Float32]
+    where len(buf) == 64
+}
+
+pub pure fn slice_dot_f32(xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && off <= 1048576
+    requires k >= 1 && k <= 64
+    requires off + k <= len(xs)
+{
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < k
+        invariant i >= 0 && i <= k
+    {
+        let v = xs[off + i]
+        acc = acc + v * v
+        i += 1
+    }
+    acc
+}
+
+pub pure fn strided_sum_f32(w List[Float32], base Int, nout Int, nin Int) Float32
+    requires base >= 0 && base <= 1048576
+    requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
+    requires base + nout * nin <= len(w)
+{
+    var acc Float32 = 0.0f32
+    var r = 0
+    while r < nout
+        invariant r >= 0 && r <= nout
+    {
+        var c = 0
+        while c < nin
+            invariant c >= 0 && c <= nin
+        {
+            acc = acc + w[base + r * nin + c]
+            c += 1
+        }
+        r += 1
+    }
+    acc
+}
+
+pub pure fn workspace_where_and_inner_loop(inout ws Workspace, grads_in List[Float32], tok Int) Float32
+    requires len(grads_in) == ws.lay.total && len(ws.aux) == ws.lay.rows
+    requires tok >= 0 && tok < ws.lay.rows
+{
+    var grads = grads_in
+    var i = 0
+    while i < ws.lay.rows
+        invariant i >= 0 && i <= ws.lay.rows && len(ws.aux) == ws.lay.rows
+    {
+        ws.aux[i] = 1.0f32
+        i += 1
+    }
+    let b0 = ws.buf[63]
+    b0 + slice_dot_f32(grads, tok * 16, 16)
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "OPT-13 POS: relational slice, strided 2D, record where + inner loop, and f32 v*v must verify cleanly: " ++ PureVerifier.format_human(r_pos))
+    testing.assert_true(
+        count_proved_sites_of_kind(r_pos.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) >= 4,
+        "OPT-13 POS: all 4 slice/strided/where index sites MUST record PsBoundsSafe"
+    )
+    // Verify EVERY proved site uses a non-zero NodeId (`NodeId(0)` must never appear)
+    var psi = 0
+    while psi < r_pos.hir.proved_sites.len() {
+        testing.assert_true(r_pos.hir.proved_sites[psi].expr_id.raw() > 0, "OPT-13 POS: proved_sites must strictly use non-zero NodeId")
+        psi = v_inc(psi)
+    }
+
+    // 2. Negative control A: Off-by-1 (`off + k <= len(xs)` indexing `xs[off + k]`) MUST fail closed & 0 PsBoundsSafe!
+    let neg_oob = """
+pub pure fn bad_off_by_one(xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && off <= 1024 && k >= 1 && k <= 16 && off + k <= len(xs)
+{
+    xs[off + k]
+}
+"""
+    let r_oob = PureVerifier.check_source(neg_oob, false)
+    testing.assert_true(!r_oob.ok, "OPT-13 NEG-A: off-by-1 xs[off + k] MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_oob.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-A: off-by-1 MUST NOT record PsBoundsSafe")
+
+    // 3. Negative control B: Missing `off >= 0` MUST fail closed & 0 PsBoundsSafe!
+    let neg_sign = """
+pub pure fn bad_missing_nonneg(xs List[Float32], off Int, k Int) Float32
+    requires off <= 1024 && k >= 1 && k <= 16 && off + k <= len(xs)
+{
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < k
+        invariant i >= 0 && i <= k
+    {
+        acc = acc + xs[off + i]
+        i += 1
+    }
+    acc
+}
+"""
+    let r_sign = PureVerifier.check_source(neg_sign, false)
+    testing.assert_true(!r_sign.ok, "OPT-13 NEG-B: missing off >= 0 MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_sign.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-B: missing off >= 0 MUST NOT record PsBoundsSafe")
+
+    // 4. Negative control C: Mutated list length (`xs.pop()` inside loop invalidating `len(xs)`) MUST fail closed!
+    let neg_mut = """
+pub pure fn bad_mutated_len(inout xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && off <= 1024 && k >= 1 && k <= 16 && off + k <= len(xs)
+{
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < k
+        invariant i >= 0 && i <= k
+    {
+        discard xs.pop()
+        acc = acc + xs[off + i]
+        i += 1
+    }
+    acc
+}
+"""
+    let r_mut = PureVerifier.check_source(neg_mut, false)
+    testing.assert_true(!r_mut.ok, "OPT-13 NEG-C: xs.pop() invalidating len(xs) inside loop MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_mut.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-C: mutated len(xs) MUST NOT record PsBoundsSafe")
+
+    // 5. Negative control D: Potential signed integer overflow on `off + k` MUST fail closed!
+    let neg_ovf = """
+pub pure fn bad_signed_ovf(xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && k >= 1 && k <= 16
+{
+    xs[off + k]
+}
+"""
+    let r_ovf = PureVerifier.check_source(neg_ovf, false)
+    testing.assert_true(!r_ovf.ok, "OPT-13 NEG-D: unbounded off + k overflow MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_ovf.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-D: unbounded off + k MUST NOT record PsBoundsSafe")
+
+    // 6. Negative control E: `NodeId(0)` (`ExprId.none()`) MUST fail closed!
+    var hir_z = r_pos.hir
+    let before_z = hir_z.proved_sites.len()
+    hir_z.record_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsBoundsSafe)
+    testing.assert_true(hir_z.proved_sites.len() == before_z, "OPT-13 NEG-E: NodeId(0) MUST fail closed in VerifiedHir.proved_sites")
 }

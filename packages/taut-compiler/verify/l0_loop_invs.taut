@@ -747,6 +747,7 @@ impl L0Verifier {
                     }
                     pi = v_inc(pi)
                 }
+                let pre_call_env = env.clone_env()
                 self.apply_param_frame_to_arg(arena, recv_eid, pf, is_public, env)
                 var sri = 0
                 while sri < saved_sc_paths.len() && sri < saved_sc_ivs.len() && sri < saved_sc_mut.len() {
@@ -777,6 +778,7 @@ impl L0Verifier {
                     env.add_le_len(saved_le[ui].idx_var, saved_le[ui].arr_var)
                     ui = v_inc(ui)
                 }
+                pre_call_env.restore_ensured_self_relational_facts(base_key, saved_sc_paths, saved_paths, env)
                 var ji = 0
                 while ji < inc_paths.len() && ji < inc_ivs.len() && ji < inc_old_eq.len() && ji < inc_ret_old.len() {
                     let ip = inc_paths[ji]
@@ -1396,27 +1398,5 @@ pure fn ag_expr_collect_callees(arena syntax.AstArena, eid syntax.ExprId, inout 
         ag_expr_collect_callees(arena, en.arms[mi].guard, out, v_inc(depth))
         ag_expr_collect_callees(arena, en.arms[mi].body, out, v_inc(depth))
         mi = v_inc(mi)
-    }
-}
-
-pure fn ag_stmts_collect_callees(
-    arena syntax.AstArena,
-    stmts List[syntax.StmtId],
-    inout out List[Text],
-    depth Int
-) {
-    if depth > 14 { return }
-    var i = 0
-    while i < stmts.len() {
-        match arena_get_stmt(arena, stmts[i]) {
-            Some(st) => {
-                ag_expr_collect_callees(arena, st.lhs, out, v_inc(depth))
-                ag_expr_collect_callees(arena, st.expr, out, v_inc(depth))
-                ag_stmts_collect_callees(arena, st.body, out, v_inc(depth))
-                ag_stmts_collect_callees(arena, st.else_body, out, v_inc(depth))
-            }
-            None => {}
-        }
-        i = v_inc(i)
     }
 }

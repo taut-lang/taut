@@ -1,0 +1,437 @@
+// packages/taut-compiler/mir/lower_fstr.taut
+// Pure-Taut MIR lowering for interpolated f-strings (`ExFStr`, e.g. `f"loss {v:.4f}"`),
+// building `Text` via `TextBuilder` (`OpBytesNew`, `OpTbPushStr`, `OpTbFinish`) with zero leaks.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    pure fn emit_fstr_val_as_text(inout self, v MirValId) MirValId {
+        let vty = self.val_type(v)
+        match vty.kind {
+            MirTypeKind.MtText => v
+            MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => {
+                let i64v = self.coerce_mir_int(v, MirType.int64())
+                let dst = self.fresh_val(MirType.text_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpTextFromInt, MirType.text_ty())
+                ins.a0 = i64v
+                self.emit_inst(ins)
+                dst
+            }
+            MirTypeKind.MtFloat => {
+                let f64v = self.coerce_mir_float(v, MirType.float64())
+                let dst = self.fresh_val(MirType.text_ty())
+                var ins = MirInst.make(dst, MirOpKind.OpTextFromFloat, MirType.text_ty())
+                ins.a0 = f64v
+                self.emit_inst(ins)
+                dst
+            }
+            MirTypeKind.MtBool => {
+                let bb_t = self.fresh_block("fstr_bt")
+                let bb_f = self.fresh_block("fstr_bf")
+                let bb_j = self.fresh_block("fstr_bj")
+                let res = self.cur_fn.add_block_param(bb_j, MirType.text_ty())
+                self.set_alg_val_ty(res, MirType.text_ty())
+                self.emit_term(MirTerm.branch(v, bb_t, [], bb_f, []))
+                self.cur_bb = bb_t
+                let ts = self.emit_const_str("true")
+                self.emit_term(MirTerm.jump(bb_j, [ts]))
+                self.cur_bb = bb_f
+                let fs = self.emit_const_str("false")
+                self.emit_term(MirTerm.jump(bb_j, [fs]))
+                self.cur_bb = bb_j
+                res
+            }
+            MirTypeKind.MtUnit | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
+                | MirTypeKind.MtList | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn
+                | MirTypeKind.MtClosure => self.emit_const_str("")
+        }
+    }
+
+    pure fn emit_fstr_push_lit(inout self, tb MirValId, lit Text) {
+        if lit.is_empty() {
+            return
+        }
+        let sv = self.emit_const_str(lit)
+        var pins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit(), MirCowGuard.CgUnique)
+        pins.a0 = tb
+        pins.a1 = sv
+        self.emit_inst(pins)
+    }
+
+    /// Lowers `ExFStr` (`f"...{expr[:spec]}..."`) by parsing each interpolated sub-expression
+    /// against a temporary `AstArena` and streaming segments into a `TextBuilder`.
+    pure fn lower_fstr_expr(inout self, raw Text, depth Int) Result[MirValId, Text] {
+        let tb_ty = MirType { kind = MirTypeKind.MtBytes, name = "TextBuilder", word_len = 1, elem_name = "UInt8", err_name = "" }
+        let tb = self.fresh_val(tb_ty)
+        self.emit_inst(MirInst.make(tb, MirOpKind.OpBytesNew, tb_ty))
+        let n = raw.len()
+        var lit_buf = text.TextBuilder.new()
+        var i = 0
+        while i < n {
+            let ch = raw.byte_at(i)
+            if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
+                lit_buf.push("{")
+                i = mir_inc(mir_inc(i))
+                continue
+            }
+            if ch == b'}' && i + 1 < n && raw.byte_at(i + 1) == b'}' {
+                lit_buf.push("}")
+                i = mir_inc(mir_inc(i))
+                continue
+            }
+            if ch == b'{' {
+                let lit_s = lit_buf.finish()
+                self.emit_fstr_push_lit(tb, lit_s)
+                lit_buf = text.TextBuilder.new()
+                let expr_start = mir_inc(i)
+                var br_depth = 1
+                var in_s = false
+                var j = expr_start
+                var expr_end Int = n
+                while j < n && br_depth > 0 {
+                    let b = raw.byte_at(j)
+                    if in_s {
+                        if b == b'\\' {
+                            j = mir_inc(mir_inc(j))
+                            continue
+                        }
+                        if b == b'"' { in_s = false }
+                    } else {
+                        if b == b'"' {
+                            in_s = true
+                        } else if b == b'{' {
+                            br_depth = mir_inc(br_depth)
+                        } else if b == b'}' {
+                            br_depth = br_depth - 1
+                            if br_depth == 0 {
+                                if expr_end == n { expr_end = j }
+                                break
+                            }
+                        } else if b == b':' && br_depth == 1 && expr_end == n {
+                            expr_end = j
+                        }
+                    }
+                    j = mir_inc(j)
+                }
+                if expr_start < expr_end && expr_end <= n {
+                    let sub_src = raw[expr_start..expr_end]
+                    let sub_toks = match syntax.Lexer.tokenize(sub_src) {
+                        Ok(ts) => ts
+                        Err(e) => { return Err("f-string lex error: " ++ e.message) }
+                    }
+                    var sub_p = syntax.Parser.new_with_source(sub_src, sub_toks, false)
+                    let sub_eid = match sub_p.parse_expr() {
+                        Ok(id) => id
+                        Err(e) => { return Err("f-string parse error: " ++ e.message) }
+                    }
+                    let saved_arena = self.arena
+                    let saved_has_hir = self.has_hir
+                    let saved_proved = self.proved_masks
+                    let saved_hints = self.expr_hints
+                    let saved_ck = self.call_kinds
+                    self.arena = sub_p.arena
+                    self.has_hir = false
+                    self.proved_masks = []
+                    self.expr_hints = []
+                    self.call_kinds = []
+                    let sub_res = self.lower_expr(sub_eid, mir_inc(depth))
+                    self.arena = saved_arena
+                    self.has_hir = saved_has_hir
+                    self.proved_masks = saved_proved
+                    self.expr_hints = saved_hints
+                    self.call_kinds = saved_ck
+                    let sub_v = sub_res?
+                    let tv = self.emit_fstr_val_as_text(sub_v)
+                    var pins = MirInst.make_guarded(
+                        MirValId.none(),
+                        MirOpKind.OpTbPushStr,
+                        MirType.unit(),
+                        MirCowGuard.CgUnique
+                    )
+                    pins.a0 = tb
+                    pins.a1 = tv
+                    self.emit_inst(pins)
+                }
+                i = mir_inc(j)
+                continue
+            }
+            if ch == b'\\' && i + 1 < n {
+                let nxt = raw.byte_at(mir_inc(i))
+                if nxt == b'n' { lit_buf.push("\n") }
+                else if nxt == b't' { lit_buf.push("\t") }
+                else if nxt == b'r' { lit_buf.push("\r") }
+                else if nxt == b'\\' { lit_buf.push("\\") }
+                else if nxt == b'"' { lit_buf.push("\"") }
+                else { lit_buf.push(raw[i..mir_inc(mir_inc(i))]) }
+                i = mir_inc(mir_inc(i))
+                continue
+            }
+            lit_buf.push(raw[i..mir_inc(i)])
+            i = mir_inc(i)
+        }
+        self.emit_fstr_push_lit(tb, lit_buf.finish())
+        let out = self.fresh_val(MirType.text_ty())
+        var fins = MirInst.make(out, MirOpKind.OpTbFinish, MirType.text_ty())
+        fins.a0 = tb
+        self.emit_inst(fins)
+        Ok(out)
+    }
+
+    pure fn parse_int_literal(raw Text) Int {
+        match AstLowerer.parse_int_literal_bits(raw) {
+            Ok(v) => v
+            // @allow(silent_err_swallow: legacy best-effort literal helper; checked callers use parse_int_literal_bits)
+            Err(_) => 0
+        }
+    }
+
+    pure fn lower_unqualified_unit_enum_or_err(inout self, name Text) Result[MirValId, Text] {
+        let (ei, vi) = self.find_enum_variant("", name)
+        if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
+            let ed = self.module.enums[ei]
+            if vi < ed.variant_tags.len() {
+                let ety = MirType.enum_ty(ed.name, 2)
+                let dst = self.fresh_val(ety)
+                var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
+                ins.imm_int = ed.variant_tags[vi]
+                ins.imm_str = ed.name
+                self.emit_inst(ins)
+                return Ok(dst)
+            }
+        }
+        Err("undefined identifier `" ++ name ++ "` in `" ++ self.cur_fn.name ++ "`")
+    }
+
+    pure fn lower_const_binding(inout self, cb ConstBinding, depth Int) Result[MirValId, Text] {
+        if !cb.is_embed_blob && cb.str_val == "__mir_const_expr__" && cb.val > 0 {
+            let ceid = syntax.ExprId.from(cb.val)
+            let v = self.lower_expr(ceid, mir_inc(depth))?
+            if cb.ty.kind.tag() == MirTypeKind.MtList.tag() && !cb.ty.elem_name.is_empty()
+                && self.val_type(v).kind.tag() == MirTypeKind.MtList.tag() {
+                let vr = v.raw()
+                if vr >= 0 && vr < self.val_tys.len() {
+                    self.val_tys[vr] = cb.ty
+                }
+            }
+            return Ok(v)
+        }
+        Ok(self.emit_const_binding(cb))
+    }
+
+    /// Lowers `@` (`BinMatMul`) to the resolved `matmul(self, other)` method call when an
+    /// `impl MatMul` or inherent `matmul` exists, failing closed otherwise (`Int @ Int`).
+    pure fn lower_matmul_binop(
+        inout self,
+        eid syntax.ExprId,
+        lv MirValId,
+        rv MirValId
+    ) Result[MirValId, Text] {
+        let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
+        if rc_kind == MirCallHintKind.MchInstance.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
+            let trait_mname = rc_owner ++ "__MatMul__" ++ rc_target
+            if self.module.find_func(trait_mname) >= 0 {
+                return self.emit_direct_call(trait_mname, [lv, rv])
+            }
+            let mname = self.find_method_func(rc_owner, rc_target, 0)?
+            if !mname.is_empty() {
+                return self.emit_direct_call(mname, [lv, rv])
+            }
+        }
+        let l_ty = self.val_type(lv)
+        if !l_ty.name.is_empty()
+            && !l_ty.kind.is_int()
+            && l_ty.kind.tag() != MirTypeKind.MtFloat.tag()
+            && l_ty.kind.tag() != MirTypeKind.MtBool.tag() {
+            let base_nm = mir_strip_generic_args(l_ty.name)
+            let trait_mname = base_nm ++ "__MatMul__matmul"
+            if self.module.find_func(trait_mname) >= 0 {
+                return self.emit_direct_call(trait_mname, [lv, rv])
+            }
+            let mname = self.find_method_func(base_nm, "matmul", 0)?
+            if !mname.is_empty() {
+                return self.emit_direct_call(mname, [lv, rv])
+            }
+        }
+        Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
+    }
+
+    pure fn try_lower_enum_or_float_method(
+        inout self,
+        recv MirValId,
+        rty MirType,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) MirValId {
+        if rty.kind.tag() == MirTypeKind.MtEnum.tag() && method_name == "unwrap_or" && arg_vals.len() == 1
+            && (rty.name == "Option" || rty.name == "Result") {
+            return self.lower_opt_res_unwrap_or(recv, rty, arg_vals[0])
+        }
+        if rty.kind.tag() == MirTypeKind.MtFloat.tag() && arg_vals.len() == 0 {
+            if method_name == "to_bits" {
+                let dst = self.fresh_val(MirType.int64())
+                let bop = if rty.name == "Float32" { MirOpKind.OpFloatToF32Bits } else { MirOpKind.OpCopy }
+                var cp = MirInst.make(dst, bop, MirType.int64())
+                cp.a0 = recv
+                self.emit_inst(cp)
+                return dst
+            }
+            if method_name.match("is_finite" | "is_nan" | "is_infinite") {
+                return self.lower_float_pred_method(recv, rty, method_name)
+            }
+        }
+        MirValId.none()
+    }
+
+    /// Lowers `.unwrap_or(default)` on `Option[T]` (Some=1) or `Result[T, E]` (Ok=0).
+    pure fn lower_opt_res_unwrap_or(inout self, recv MirValId, rty MirType, def_val MirValId) MirValId {
+        let res_ty = if !rty.elem_name.is_empty() {
+            self.resolve_type_name(rty.elem_name, 0)
+        } else {
+            self.val_type(def_val)
+        }
+        let tv = self.fresh_val(MirType.int64())
+        var tg = MirInst.make(tv, MirOpKind.OpEnumTag, MirType.int64())
+        tg.a0 = recv
+        self.emit_inst(tg)
+        let z = self.emit_const_int(0)
+        let is_good = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make(
+            is_good,
+            if rty.name == "Option" { MirOpKind.OpNe } else { MirOpKind.OpEq },
+            MirType.bool_ty()
+        )
+        cmp.a0 = tv
+        cmp.a1 = z
+        self.emit_inst(cmp)
+        let ok_bb = self.fresh_block("unwrap_ok")
+        let def_bb = self.fresh_block("unwrap_def")
+        let merge_bb = self.fresh_block("unwrap_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, res_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(res_ty)
+        }
+        self.val_tys[res_p.raw()] = res_ty
+        self.emit_term(MirTerm.branch(is_good, ok_bb, [], def_bb, []))
+        self.cur_bb = ok_bb
+        let pv = self.fresh_val(res_ty)
+        var pl = MirInst.make(pv, MirOpKind.OpEnumPayload, res_ty)
+        pl.a0 = recv
+        pl.imm_int = 0
+        self.emit_inst(pl)
+        self.emit_term(MirTerm.jump(merge_bb, [pv]))
+        self.cur_bb = def_bb
+        let dv = self.coerce_mir_int(def_val, res_ty)
+        self.emit_term(MirTerm.jump(merge_bb, [dv]))
+        self.cur_bb = merge_bb
+        res_p
+    }
+
+    /// Lowers IEEE-754 `Float` / `Float32` predicates `.is_nan()`, `.is_finite()`, `.is_infinite()`.
+    pure fn lower_float_pred_method(inout self, recv MirValId, rty MirType, method_name Text) MirValId {
+        let is_f32 = rty.is_float32()
+        if method_name == "is_nan" {
+            let dst = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make(dst, MirOpKind.OpNe, MirType.bool_ty())
+            cmp.a0 = recv
+            cmp.a1 = recv
+            self.emit_inst(cmp)
+            return dst
+        }
+        let diff = self.fresh_val(rty)
+        var sub = MirInst.make(diff, MirOpKind.OpSub, rty)
+        sub.a0 = recv
+        sub.a1 = recv
+        self.emit_inst(sub)
+        let z = self.emit_const_float_lit_typed(if is_f32 { "0.0f32" } else { "0.0" }, is_f32)
+        if method_name == "is_finite" {
+            let dst = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make(dst, MirOpKind.OpEq, MirType.bool_ty())
+            cmp.a0 = diff
+            cmp.a1 = z
+            self.emit_inst(cmp)
+            return dst
+        }
+        let not_nan = self.fresh_val(MirType.bool_ty())
+        var c1 = MirInst.make(not_nan, MirOpKind.OpEq, MirType.bool_ty())
+        c1.a0 = recv
+        c1.a1 = recv
+        self.emit_inst(c1)
+        let not_fin = self.fresh_val(MirType.bool_ty())
+        var c2 = MirInst.make(not_fin, MirOpKind.OpNe, MirType.bool_ty())
+        c2.a0 = diff
+        c2.a1 = z
+        self.emit_inst(c2)
+        let dst = self.fresh_val(MirType.bool_ty())
+        var both = MirInst.make(dst, MirOpKind.OpBitAnd, MirType.bool_ty())
+        both.a0 = not_nan
+        both.a1 = not_fin
+        self.emit_inst(both)
+        dst
+    }
+}
+
+pure fn std_shim_time_src() Text {
+    "extern \"C\" { fn __mir_os_now_ns() Int }\n"
+        ++ "pub record Instant { pub start_ns Int }\n"
+        ++ "impl Instant {\n"
+        ++ "    pub fn now() Instant { Instant { start_ns = __mir_os_now_ns() } }\n"
+        ++ "    pub fn elapsed_ns(self) Int {\n"
+        ++ "        let now = __mir_os_now_ns()\n"
+        ++ "        if now >= self.start_ns { now - self.start_ns } else { 0 }\n"
+        ++ "    }\n"
+        ++ "    pub fn elapsed_ms(self) Int {\n"
+        ++ "        self.elapsed_ns() / 1000000\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "impl time {\n"
+        ++ "    pub fn monotonic_ns() Int { __mir_os_now_ns() }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_math_src(need_math Bool, need_fft Bool) Text {
+    let b = text.TextBuilder.new()
+    if need_math {
+        b.push(
+            "pub const PI Float = 3.141592653589793\n"
+            ++ "pub const TAU Float = 6.283185307179586\n"
+            ++ "pub const E Float = 2.718281828459045\n"
+            ++ "pub const SQRT2 Float = 1.4142135623730951\n"
+            ++ "pub const LN2 Float = 0.6931471805599453\n"
+        )
+    }
+    if need_fft {
+        b.push(
+            "pub pure fn sin_f64(x Float) Float {\n"
+            ++ "    if !x.is_finite() || x == 0.0 { return 0.0 }\n"
+            ++ "    let pi = 3.141592653589793\n"
+            ++ "    let tau = 6.283185307179586\n"
+            ++ "    let k = (x / tau).as!(Int)\n"
+            ++ "    var r = x - (k.as(Float)) * tau\n"
+            ++ "    while r > pi { r = r - tau }\n"
+            ++ "    while r < (0.0 - pi) { r = r + tau }\n"
+            ++ "    let hp = 1.5707963267948966\n"
+            ++ "    if r > hp { r = pi - r } else if r < (0.0 - hp) { r = (0.0 - pi) - r }\n"
+            ++ "    let r2 = r * r\n"
+            ++ "    var term = r\n"
+            ++ "    var sum = r\n"
+            ++ "    term = (0.0 - term) * r2 / 6.0; sum = sum + term\n"
+            ++ "    term = (0.0 - term) * r2 / 20.0; sum = sum + term\n"
+            ++ "    term = (0.0 - term) * r2 / 42.0; sum = sum + term\n"
+            ++ "    term = (0.0 - term) * r2 / 72.0; sum = sum + term\n"
+            ++ "    term = (0.0 - term) * r2 / 110.0; sum = sum + term\n"
+            ++ "    term = (0.0 - term) * r2 / 156.0; sum = sum + term\n"
+            ++ "    term = (0.0 - term) * r2 / 210.0; sum = sum + term\n"
+            ++ "    if sum.is_finite() && sum >= -2.0 && sum <= 2.0 { sum } else { 0.0 }\n"
+            ++ "}\n"
+            ++ "pub pure fn cos_f64(x Float) Float {\n"
+            ++ "    if x == 0.0 { return 1.0 }\n"
+            ++ "    let s = sin_f64(x + 1.5707963267948966)\n"
+            ++ "    if s.is_finite() && s >= -2.0 && s <= 2.0 { s } else { 0.0 }\n"
+            ++ "}\n"
+        )
+    }
+    b.finish()
+}

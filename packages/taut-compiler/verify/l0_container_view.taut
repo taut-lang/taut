@@ -1366,7 +1366,7 @@ pure fn relax_rel_edge(lhs Text, rhs Text, w Int, inout keys List[Text], inout d
     if li < 0 || li >= dists.len() { return false }
     let nd = match v_checked_add(dists[li], w) { Some(v) => v, None => { return false } }
     if ri < 0 {
-        if keys.len() < 32 {
+        if keys.len() < 64 {
             keys.push(rhs)
             dists.push(nd)
             return true

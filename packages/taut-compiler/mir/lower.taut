@@ -427,13 +427,6 @@ impl AstLowerer {
         }
     }
 
-    pure fn parse_int_literal(raw Text) Int {
-        match AstLowerer.parse_int_literal_bits(raw) {
-            Ok(v) => v
-            Err(_) => 0
-        }
-    }
-
     pure fn resolve_type_name(self, tname Text, depth Int) MirType {
         if depth > 32 {
             return MirType.int64()
@@ -1155,6 +1148,8 @@ impl AstLowerer {
         f.section_name = mir_extract_link_section_attr(self.arena, d.attrs)
         f.borrows_param_idx = self.extract_borrows_param_idx(d)
         f.is_ffi_export = AstLowerer.attrs_contain(d.attrs, "ffi.export")
+        f.is_noinline = AstLowerer.attrs_contain(d.attrs, "noinline")
+            || AstLowerer.attrs_contain(d.attrs, "codegen.noinline")
         var pi = 0
         while pi < d.params.len() {
             let p = d.params[pi]

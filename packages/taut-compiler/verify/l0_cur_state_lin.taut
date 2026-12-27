@@ -38,6 +38,9 @@ impl LinExpr {
     /// Evaluates the interval of one linear term name in `env`, intersecting `#len:arr` with
     /// `env.get_len(arr)` and every `eq_len(idx, arr)` scalar variable.
     pub pure fn eval_term_interval(name Text, env L0Env) Interval {
+        if name.starts_with("#mul:") {
+            return eval_mul_sym_interval(name, env)
+        }
         var v_iv = env.get(name)
         if name.starts_with("#len:") && name.len() > 5 {
             let arr = name[5..name.len()]
@@ -723,11 +726,46 @@ pub pure fn refine_subst_or_cur_lin_cmp(
     } else { eval_subst_lin(arena, rhs_eid, eff_snames, eff_sexprs, env, 0) }
     match ll_opt {
         Some(ll) => match rl_opt {
-            Some(rl) => match ll.sub(rl) {
-                Some(diff) => if diff.terms.len() >= 2 && diff.as_diff_pair().is_none() {
-                    diff.refine_general_cmp(op_tag, env)
-                } else if diff.terms.len() >= 2 { diff.refine_len_diff_pair_facts(op_tag, env) }
-                None => {}
+            Some(rl) => {
+                if op_tag == syntax.BinOpKind.BinEq.tag() {
+                    match resolve_subst_len_target(arena, lhs_eid, eff_snames, eff_sexprs, env) {
+                        Some(la) => if !rl.mentions("#len:" ++ la) {
+                            env.set_sym_len_lin(la, rl)
+                            let riv = rl.eval_interval(env)
+                            if !riv.empty { env.set_len(la, env.get_len(la).intersect(riv)) }
+                        }
+                        None => match resolve_subst_arr_key(arena, lhs_eid, eff_snames, eff_sexprs, env, 0) {
+                            Some(lk) => if !rl.mentions(lk) && env.get_sym_lin(lk).is_none() {
+                                env.set_sym_lin(lk, rl)
+                                let riv = rl.eval_interval(env)
+                                if !riv.empty { env.set(lk, env.get(lk).intersect(riv)) }
+                            }
+                            None => {}
+                        }
+                    }
+                    match resolve_subst_len_target(arena, rhs_eid, eff_snames, eff_sexprs, env) {
+                        Some(ra) => if !ll.mentions("#len:" ++ ra) {
+                            env.set_sym_len_lin(ra, ll)
+                            let liv = ll.eval_interval(env)
+                            if !liv.empty { env.set_len(ra, env.get_len(ra).intersect(liv)) }
+                        }
+                        None => match resolve_subst_arr_key(arena, rhs_eid, eff_snames, eff_sexprs, env, 0) {
+                            Some(rk) => if !ll.mentions(rk) && env.get_sym_lin(rk).is_none() {
+                                env.set_sym_lin(rk, ll)
+                                let liv = ll.eval_interval(env)
+                                if !liv.empty { env.set(rk, env.get(rk).intersect(liv)) }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                ll.record_lin_cmp_facts(rl, op_tag, env)
+                match ll.sub(rl) {
+                    Some(diff) => if diff.terms.len() >= 2 && diff.as_diff_pair().is_none() {
+                        diff.refine_general_cmp(op_tag, env)
+                    } else if diff.terms.len() >= 2 { diff.refine_len_diff_pair_facts(op_tag, env) }
+                    None => {}
+                }
             }
             None => {}
         }

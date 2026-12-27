@@ -831,13 +831,9 @@ impl AstLowerer {
                 return Ok(dst)
             }
         }
-        if rty.kind.tag() == MirTypeKind.MtFloat.tag() && method_name == "to_bits" && arg_vals.len() == 0 {
-            let dst = self.fresh_val(MirType.int64())
-            let bop = if rty.name == "Float32" { MirOpKind.OpFloatToF32Bits } else { MirOpKind.OpCopy }
-            var cp = MirInst.make(dst, bop, MirType.int64())
-            cp.a0 = recv
-            self.emit_inst(cp)
-            return Ok(dst)
+        let fm_v = self.try_lower_enum_or_float_method(recv, rty, method_name, arg_vals)
+        if fm_v.is_some() {
+            return Ok(fm_v)
         }
         if rty.kind.tag() == MirTypeKind.MtList.tag() {
             if method_name == "push" && arg_vals.len() == 1 {

@@ -11,35 +11,6 @@ import taut_compiler.syntax
 // 2. Parameter-Bounded SCC Guard & Sound `TextBuilder` / `BinConcat` Length Helpers
 // ============================================================================
 
-/// Extracts immutable upper-bound field name from `depth > self.<field>` / `depth >= self.<field>`
-/// (disjunction-only, e.g. `if depth > self.max_depth || ... { return ... }`).
-pure fn extract_rec_self_field_guard(a syntax.AstArena, cond syntax.ExprId, pnm Text, d Int) Option[Text] {
-    if d > 8 || !cond.is_some() { return None }
-    let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
-    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
-    let op = en.bin_op.tag()
-    if op == syntax.BinOpKind.BinOr.tag() {
-        return match extract_rec_self_field_guard(a, en.lhs, pnm, v_inc(d)) {
-            Some(f) => Some(f)
-            None => extract_rec_self_field_guard(a, en.rhs, pnm, v_inc(d))
-        }
-    }
-    let is_gt_ge = op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
-    let is_lt_le = op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
-    if !is_gt_ge && !is_lt_le { return None }
-    let lhs_e = if is_gt_ge { en.lhs } else { en.rhs }
-    let rhs_e = if is_gt_ge { en.rhs } else { en.lhs }
-    if !expr_is_ident_named(a, lhs_e, pnm) { return None }
-    match arena_get_expr(a, rhs_e) {
-        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExField.tag() && !rn.text.is_empty()
-            && expr_is_ident_named(a, rn.lhs, "self") {
-            return Some(rn.text)
-        }
-        None => {}
-    }
-    None
-}
-
 /// Fail-closed check: returns `true` iff any statement in `stmts` may overwrite `self` or `self.<field>`.
 pure fn stmts_may_mutate_self_field(a syntax.AstArena, stmts List[syntax.StmtId], field Text, d Int) Bool {
     if d > 24 { return true }
@@ -454,6 +425,7 @@ impl L0Verifier {
         tmp_env.set("result", Interval.top())
         tmp_env.reset_len_under("result")
         tmp_env.invalidate_dotted_under("result")
+        self.seed_callee_result_type_tags(arena, md, tmp_env, types)
         var pi = 0
         var ai = 0
         while pi < md.params.len() {
@@ -483,9 +455,11 @@ impl L0Verifier {
             } else {
                 self.classify_clause(arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
             }
-            if is_ens && !expr_contains_old_node(arena, md.clauses[ci], 0) {
-                refine_env_from_cond_subst(arena, md.clauses[ci], true, post_n, post_e, [], [], tmp_env, 0)
-                self.refine_callee_result_bitpack_nonneg(arena, md.clauses[ci], post_n, post_e, tmp_env, types)
+            if is_ens {
+                refine_ensures_non_old_conjuncts_subst(arena, md.clauses[ci], post_n, post_e, tmp_env, 0)
+                if !expr_contains_old_node(arena, md.clauses[ci], 0) {
+                    self.refine_callee_result_bitpack_nonneg(arena, md.clauses[ci], post_n, post_e, tmp_env, types)
+                }
             }
             ci = v_inc(ci)
         }
@@ -1050,6 +1024,7 @@ impl L0Env {
             }
             eqi = v_inc(eqi)
         }
+        self.transfer_callee_sym_len_facts(src_var, target_var, dst)
     }
 }
 

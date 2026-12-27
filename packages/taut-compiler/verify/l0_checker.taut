@@ -518,7 +518,7 @@ impl L0Verifier {
         is_unoverridden_nominal_raw(tn, types, self.frame_summaries)
     }
 
-    /// Verifies all top-level functions and impl methods in `program`.
+    /// Verifies all top-level functions and impl methods in callee-first acyclic topological order.
     pure fn verify_program(
         inout self,
         arena syntax.AstArena,
@@ -526,50 +526,41 @@ impl L0Verifier {
         types TypeTable
     ) {
         let types_idx = self.init_program_state(arena, prog, types)
-        var i = 0
-        while i < prog.decls.len() {
-            match arena_get_decl(arena, prog.decls[i]) {
-                Some(d) => {
-                    match d.kind {
-                        DkFn => {
-                            self.active_self_ty = ""
-                            self.verify_fn_decl(arena, d, types_idx)
-                        }
-                        DkImpl => {
-                            self.active_self_ty = d.name
-                            self.enclosing_tparam_names = []
-                            self.enclosing_tparam_bounds = []
-                            var eti = 0
-                            while eti < d.type_params.len() {
-                                let tp = d.type_params[eti]
-                                self.enclosing_tparam_names.push(tp)
-                                let rb = extract_decl_tparam_bound(d, tp)
-                                self.enclosing_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(rb))
-                                eti = v_inc(eti)
-                            }
-                            var mi = 0
-                            while mi < d.methods.len() {
-                                match arena_get_decl(arena, d.methods[mi]) {
-                                    Some(md) => {
-                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                            self.verify_fn_decl(arena, md, types_idx)
-                                        }
-                                    }
-                                    None => {}
+        let order = compute_callee_first_verify_order(arena, prog)
+        var oi = 0
+        while oi < order.len() {
+            let ent = order[oi]
+            if ent.decl_idx >= 0 && ent.decl_idx < prog.decls.len() {
+                match arena_get_decl(arena, prog.decls[ent.decl_idx]) {
+                    Some(d) => if !ent.is_method {
+                        self.active_self_ty = ""
+                        self.verify_fn_decl(arena, d, types_idx)
+                    } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                        match arena_get_decl(arena, d.methods[ent.method_idx]) {
+                            Some(md) => {
+                                self.active_self_ty = d.name
+                                self.enclosing_tparam_names = []
+                                self.enclosing_tparam_bounds = []
+                                var eti = 0
+                                while eti < d.type_params.len() {
+                                    let tp = d.type_params[eti]
+                                    self.enclosing_tparam_names.push(tp)
+                                    let rb = extract_decl_tparam_bound(d, tp)
+                                    self.enclosing_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(rb))
+                                    eti = v_inc(eti)
                                 }
-                                mi = v_inc(mi)
+                                self.verify_fn_decl(arena, md, types_idx)
+                                self.enclosing_tparam_names = []
+                                self.enclosing_tparam_bounds = []
+                                self.active_self_ty = ""
                             }
-                            self.enclosing_tparam_names = []
-                            self.enclosing_tparam_bounds = []
-                            self.active_self_ty = ""
+                            None => {}
                         }
-                        DkImport | DkRecord | DkEnum | DkUnion | DkTrait | DkTypeAlias | DkConst | DkStaticVar
-                            | DkExtern | DkMacro | DkAttr | DkComptime | DkMacroCall => {}
                     }
+                    None => {}
                 }
-                None => {}
             }
-            i = v_inc(i)
+            oi = v_inc(oi)
         }
         self.retry_failed_forward_ensures(arena, prog, types_idx)
         self.analyze_scc_bounded_recursion(arena, prog)
@@ -982,6 +973,7 @@ impl L0Verifier {
                 exit_env.set_sym_lin("$result", self.last_call_lin)
             }
             self.apply_last_call_rels_to_target(eff_tail_eid, "$result", exit_env)
+            self.seed_tail_call_ensures_for_return(arena, eff_tail_eid, exit_env, types)
             let ens_env = if tail_is_branching { pre_tail_env } else { exit_env }
             let ret_ag_env = if tail_is_branching && env.defers.len() == 0 { pre_tail_env } else { exit_env }
             let prev_ghost_ens = self.in_ghost

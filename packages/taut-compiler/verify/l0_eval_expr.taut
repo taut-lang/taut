@@ -215,6 +215,7 @@ impl L0Verifier {
                     if !a.empty && a.lo >= 0 && sub_is_same_var_pos_rem(arena, en.lhs, en.rhs, env) {
                         res_iv = res_iv.refine_ge(0)
                     }
+                    res_iv = tighten_sub_interval_rel(arena, en.lhs, en.rhs, res_iv, env)
                     match extract_ident_or_raw_in_env(arena, en.lhs, env) {
                         Some(lk) => match extract_ident_or_raw_in_env(arena, en.rhs, env) {
                             Some(rk) => {
@@ -403,7 +404,8 @@ impl L0Verifier {
                     }
                     if !sym_lt_ok && (self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env)
                         || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)
-                        || (!self.in_wrapping && env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env))) {
+                        || (!self.in_wrapping && (env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env)
+                                || prove_relational_slice_index(arena, en.rhs, arr_name, env)))) {
                         sym_lt_ok = true
                     }
                 }

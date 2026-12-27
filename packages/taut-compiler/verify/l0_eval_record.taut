@@ -220,6 +220,15 @@ impl L0Verifier {
             )
             sli = v_inc(sli)
         }
+        var lsli = 0
+        while lsli < env.ext.local_sym_lin.len() {
+            let lsb = env.ext.local_sym_lin[lsli]
+            let ak = "$arg:" ++ lsb.name
+            if lit_env.get_sym_lin(ak).is_none() {
+                lit_env.set_sym_lin(ak, lsb.lin.with_prefixed_terms("$arg:"))
+            }
+            lsli = v_inc(lsli)
+        }
         copy_record_lit_len_rels(env, lit_env)
         self.seed_record_update_base_fields(arena, rec, en, env, lit_env, types, depth)
         fi = 0
@@ -313,6 +322,8 @@ impl L0Verifier {
                         None => {}
                     }
                 }
+                let lit_ak = expr_arr_key_in_env(arena, feid, env) ?? ""
+                seed_record_lit_scaled_facts(arena, fnm, sfn, feid, lit_ak, f_clen, env, lit_env)
             }
             fi = v_inc(fi)
         }

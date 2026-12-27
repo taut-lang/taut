@@ -134,7 +134,7 @@ impl MirModule {
     /// Marks ONLY scalar-only `OpAllocRecord`, payload `OpEnumNew`, non-escaping `OpDynPack` (when data is non-RC
     /// or not stored into a local slot), and scalar-capture Tier-1 `OpClosureNew` (`0` escapes, no mutation/CoW,
     /// no loop-carried alias) so allocating via `K_OP_STACK_SLOT` with `rc = -1` is 100% safe (`live = 0`).
-    pure fn analyze_hosted_stack_promotable(self, mf MirFunc) List[Bool] {
+    pure fn analyze_hosted_stack_promotable_base(self, mf MirFunc) List[Bool] {
         let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
         var promo = List.filled(cap, false)
         if mf.is_extern || mf.blocks.len() == 0 {
@@ -475,6 +475,33 @@ impl MirModule {
             vi = mir_inc(vi)
         }
         promo
+    }
+
+    /// Full hosted-mode stack promotion plan combining non-escaping POD/enum/dyn/closure sites
+    /// AND fixed-capacity (`1 <= K <= 128`) non-escaping, non-growing `List[Float32]`/`List[Float]`
+    /// buffers (`DEF-291`-safe with immortal `rc = -1` header + MVS live-across-mutation alias guard).
+    pub pure fn analyze_hosted_stack_promo_plan(self, mf MirFunc) MirStackPromoPlan {
+        let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+        var promo = self.analyze_hosted_stack_promotable_base(mf)
+        var list_const_len = List.filled(cap, 0)
+        var skip_cow = List.filled(cap, false)
+        if mf.is_extern || mf.blocks.len() == 0 {
+            return MirStackPromoPlan {
+                promo_val = promo
+                list_const_len = list_const_len
+                skip_cow_vals = skip_cow
+            }
+        }
+        mir_analyze_stack_float_lists(self, mf, cap, promo, list_const_len, skip_cow)
+        MirStackPromoPlan {
+            promo_val = promo
+            list_const_len = list_const_len
+            skip_cow_vals = skip_cow
+        }
+    }
+
+    pure fn analyze_hosted_stack_promotable(self, mf MirFunc) List[Bool] {
+        self.analyze_hosted_stack_promo_plan(mf).promo_val
     }
 }
 

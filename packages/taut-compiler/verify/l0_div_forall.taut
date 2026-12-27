@@ -1106,7 +1106,7 @@ impl L0Verifier {
 
     pure fn taint_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
         let bit = L0Verifier.proved_kind_bit(kind)
-        if !eid.is_some() || bit == 0 {
+        if !eid.is_some() || bit == 0 || self.suppress_diags || self.in_ghost || self.defer_helper_ovf {
             return
         }
         let r = eid.raw()

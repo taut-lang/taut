@@ -644,7 +644,7 @@ impl L0EnvExt {
             }
         }
 
-        var lsl = merge_sym_lins(self.local_sym_lin, other.local_sym_lin, mutated)
+        var lsl = merge_local_sym_lins(self.local_sym_lin, other.local_sym_lin)
 
         L0EnvExt {
             assumed_disjs = ads
@@ -777,7 +777,7 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        if self.ext.lin_le_facts.len() < 48 {
+        if self.ext.lin_le_facts.len() < 160 {
             self.ext.lin_le_facts.push(LinLeFact { lin = lin })
         }
     }
@@ -824,7 +824,7 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        if self.ext.local_rel_le.len() < 96 {
+        if self.ext.local_rel_le.len() < 256 {
             self.ext.local_rel_le.push(RelDiffBound { lhs = lhs, rhs = rhs, max_diff = max_diff })
         }
     }

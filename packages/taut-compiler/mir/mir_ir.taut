@@ -1257,6 +1257,7 @@ pub record MirFunc {
     pub borrows_param_idx Int
     pub section_name      Text
     pub is_ffi_export     Bool
+    pub is_noinline       Bool
 }
 
 impl MirFunc {
@@ -1280,6 +1281,7 @@ impl MirFunc {
             borrows_param_idx = -1
             section_name = ""
             is_ffi_export = false
+            is_noinline = false
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))
@@ -1375,17 +1377,6 @@ impl MirFunc {
         if idx >= 0 && idx < self.blocks.len() {
             var blk = self.blocks[idx]
             blk.insts.push(inst)
-            self.blocks[idx] = blk
-        }
-    }
-
-    pub pure fn set_term(inout self, bid MirBlockId, term MirTerm)
-        ensures self.blocks.len() == old(self.blocks.len())
-    {
-        let idx = bid.raw()
-        if idx >= 0 && idx < self.blocks.len() {
-            var blk = self.blocks[idx]
-            blk.term = term
             self.blocks[idx] = blk
         }
     }

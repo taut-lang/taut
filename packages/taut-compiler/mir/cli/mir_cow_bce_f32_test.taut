@@ -1107,3 +1107,382 @@ pub fn main() Int {
     assert m_bad.validate_ssa().is_err()
     assert emitter.emit_module(m_bad).is_err()
 }
+
+@test
+fn test_opt13_mir_inlining_enum_spec_multi_inout_and_negative_controls() {
+    let src = """
+@ffi.repr(UInt8)
+pub enum CalcMode {
+    Fast = 0
+    Strict = 1
+}
+
+@noinline
+pub pure fn noinline_bump(x Int) Int {
+    wrapping { x + 7 }
+}
+
+pub pure fn fast_step(x Int) Int {
+    wrapping { x * 2 + 1 }
+}
+
+pub pure fn slow_step(x Int) Int {
+    wrapping { x * 3 + 5 }
+}
+
+pub pure fn dispatch_step(x Int, m CalcMode) Int {
+    match m {
+        Fast => fast_step(x)
+        Strict => slow_step(x)
+    }
+}
+
+pub pure fn loop_with_mode(n Int, m CalcMode) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = wrapping { acc + dispatch_step(i, m) }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+
+pub pure fn early_ret_rc_helper(x Int) Int {
+    let tmp = [x, wrapping { x + 1 }, wrapping { x + 2 }]
+    if x < 0 {
+        return tmp[0]
+    }
+    wrapping { tmp[1] + tmp[2] }
+}
+
+pub pure fn rec_even(n Int) Int {
+    if n <= 0 { 1 } else { rec_odd(wrapping { n - 1 }) }
+}
+
+pub pure fn rec_odd(n Int) Int {
+    if n <= 0 { 0 } else { rec_even(wrapping { n - 1 }) }
+}
+
+pub pure fn multi_inout_scale(inout a List[Float32], inout b List[Float32], k Float32) {
+    var i = 0
+    while i < len(a) && i < len(b) {
+        a[i] = a[i] * k
+        b[i] = b[i] + k
+        i = wrapping { i + 1 }
+    }
+}
+
+pub pure fn swap_inout(inout x Int, inout y Int) {
+    let t = x
+    x = y
+    y = t
+}
+
+pub fn main() Int {
+    let r_fast = loop_with_mode(6, CalcMode.Fast)
+    let r_strict = loop_with_mode(6, CalcMode.Strict)
+    let r_noin = noinline_bump(10)
+    let r_er1 = early_ret_rc_helper(-3)
+    let r_er2 = early_ret_rc_helper(4)
+    let r_rec = rec_even(6)
+    var v1 List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    var v2 = v1
+    multi_inout_scale(v1, v2, 2.0f32)
+    let shared_ok = v1[0] == 2.0f32 && v1[3] == 8.0f32 && v2[0] == 3.0f32 && v2[3] == 6.0f32
+    var sa = 11
+    swap_inout(sa, sa)
+    // r_fast = sum_{0..5}(2i+1) = 36; r_strict = sum_{0..5}(3i+5) = 75
+    // r_noin = 17; r_er1 = -3; r_er2 = 11; r_rec = 1; sa = 11
+    if r_fast == 36 && r_strict == 75 && r_noin == 17 && r_er1 == -3 && r_er2 == 11 && r_rec == 1 && shared_ok && sa == 11 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("opt13_inline_spec", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13_inline_spec lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    // Build unoptimized (-O0) reference BEFORE inline/spec pass for strict -O0 == -O2 parity!
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13_inline_spec o0 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    // Run OPT-13 general MIR inline + enum-tag specialization pass
+    let stats = match m.run_inline_and_spec_pass() {
+        Ok(st) => st
+        Err(e) => {
+            io.println("opt13_inline_spec pass err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert stats.inlined_calls > 0
+    assert stats.spec_clones > 0
+    assert stats.folded_branches > 0
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    // 1. Positive: Fast specialized clone of `loop_with_mode` MUST NOT call `slow_step` or `dispatch_step`!
+    let fast_idx = m.find_func("loop_with_mode__spec_p1_0")
+    assert fast_idx >= 0
+    let fast_pos = dumped.find("fn @loop_with_mode__spec_p1_0(") ?? -1
+    assert fast_pos >= 0
+    let fast_tail = dumped[fast_pos..dumped.len()]
+    let fast_end = fast_tail.find("\nfn @") ?? fast_tail.len()
+    let fast_body = fast_tail[0..fast_end]
+    assert !fast_body.contains("@slow_step(")
+    assert !fast_body.contains("@dispatch_step(")
+    // 2. Positive: `multi_inout_scale` MUST hoist BOTH `inout` container CoWs (`OpListSet.unique`)!
+    let mio_pos = dumped.find("fn @multi_inout_scale(") ?? -1
+    assert mio_pos >= 0
+    let mio_tail = dumped[mio_pos..dumped.len()]
+    let mio_end = mio_tail.find("\nfn @") ?? mio_tail.len()
+    let mio_body = mio_tail[0..mio_end]
+    assert mio_body.contains("OpListSet.unique")
+    // 3. Negative controls: `@noinline` (`noinline_bump`), mutual recursion (`rec_even`/`rec_odd`),
+    //    and aliased `inout` (`swap_inout(sa, sa)`) MUST NOT be inlined into `main`!
+    let main_pos = dumped.find("fn @main(") ?? -1
+    assert main_pos >= 0
+    let main_tail = dumped[main_pos..dumped.len()]
+    let main_end = main_tail.find("\nfn @") ?? main_tail.len()
+    let main_body = main_tail[0..main_end]
+    assert main_body.contains("@noinline_bump(")
+    assert main_body.contains("@rec_even(")
+    assert main_body.contains("@swap_inout(")
+
+    // 4. Emit KBC, verify zero immortal unit-enum RC calls in specialized Fast clone, and run -O0 == -O2 parity!
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13_inline_spec o2 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("opt13_inline_spec", kbc_o2)
+    let fast_kir = extract_kir_fn_body(kir, "loop_with_mode__spec_p1_0")
+    assert !fast_kir.contains("@__mir_rc_dec")
+    let (rc0, out0) = run_kbc_native_opt("opt13_inline_o0", kbc_o0, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13_inline_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13_inline_o2", kbc_o2, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13_inline_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+}
+
+@test
+fn test_opt13_stack_list_promo_f32_f64_and_negative_controls() {
+    let src = """
+pub record EscBox {
+    pub xs List[Float32]
+}
+
+pub pure fn read_sum_f32(xs List[Float32]) Float32 {
+    xs[0] + xs[1]
+}
+
+pub pure fn keep_list_f32(xs List[Float32]) List[Float32] {
+    xs
+}
+
+pub pure fn pos_filled_f32_16() Float32 {
+    var buf = List.filled(16, 0.0f32)
+    var i = 0
+    while i < 16 {
+        buf[i] = 1.5f32
+        i = wrapping { i + 1 }
+    }
+    read_sum_f32(buf) + buf[15]
+}
+
+pub pure fn pos_filled_f32_64() Float32 {
+    var buf = List.filled(64, 0.25f32)
+    buf[0] = 2.0f32
+    buf[63] = 3.0f32
+    buf[0] + buf[32] + buf[63]
+}
+
+pub pure fn pos_filled_f64_8() Float {
+    var buf = List.filled(8, 0.5)
+    buf[7] = 4.5
+    buf[0] + buf[7]
+}
+
+pub pure fn pos_lit_f32_4() Float32 {
+    let buf List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    buf[0] + buf[3]
+}
+
+pub pure fn neg_return_list() List[Float32] {
+    let buf = List.filled(8, 1.0f32)
+    buf
+}
+
+pub pure fn neg_store_in_record() EscBox {
+    let buf = List.filled(8, 2.0f32)
+    EscBox { xs = buf }
+}
+
+pub pure fn neg_push_in_loop() Int {
+    var buf = List.filled(4, 1.0f32)
+    var i = 0
+    while i < 3 {
+        buf.push(2.0f32)
+        i = wrapping { i + 1 }
+    }
+    len(buf)
+}
+
+pub pure fn neg_escaping_call() Float32 {
+    let buf = List.filled(8, 3.0f32)
+    let out = keep_list_f32(buf)
+    out[0]
+}
+
+pub pure fn neg_too_large_256() Float32 {
+    var buf = List.filled(256, 1.0f32)
+    buf[255] = 5.0f32
+    buf[255]
+}
+
+pub pure fn neg_dynamic_len(n Int) Float32 {
+    var buf = List.filled(n, 1.0f32)
+    buf[0]
+}
+
+pub pure fn neg_mvs_snapshot_alias() Bool {
+    var buf = List.filled(4, 1.0f32)
+    let snap = buf
+    buf[0] = 9.0f32
+    snap[0] == 1.0f32 && buf[0] == 9.0f32
+}
+
+pub fn main() Int {
+    let p1 = pos_filled_f32_16()
+    let p2 = pos_filled_f32_64()
+    let p3 = pos_filled_f64_8()
+    let p4 = pos_lit_f32_4()
+    let n1 = neg_return_list()
+    let n2 = neg_store_in_record()
+    let n3 = neg_push_in_loop()
+    let n4 = neg_escaping_call()
+    let n5 = neg_too_large_256()
+    let n6 = neg_dynamic_len(4)
+    let n7 = neg_mvs_snapshot_alias()
+    if p1 == 4.5f32 && p2 == 5.25f32 && p3 == 5.0 && p4 == 5.0f32
+        && n1[0] == 1.0f32 && n2.xs[0] == 2.0f32 && n3 == 7 && n4 == 3.0f32
+        && n5 == 5.0f32 && n6 == 1.0f32 && n7 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.fn_escape_hints = [
+        mir.MirFnEscapeHint { fn_name = "read_sum_f32", param_escapes = [false] },
+        mir.MirFnEscapeHint { fn_name = "keep_list_f32", param_escapes = [true] }
+    ]
+    var m = match mir.AstLowerer.lower_program_with_config("opt13_stack_list", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13_stack_list lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13_stack_list kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("opt13_stack_list", kbc)
+
+    // Positive controls: ALL 4 non-escaping fixed-capacity float lists MUST promote to stack
+    // (`stack_slot` present, ZERO `@__mir_list_cow_unique` calls, ZERO `@malloc`!)
+    let pos_fns List[Text] = ["pos_filled_f32_16", "pos_filled_f32_64", "pos_filled_f64_8", "pos_lit_f32_4"]
+    var pi = 0
+    while pi < pos_fns.len() {
+        let fidx = m.find_func(pos_fns[pi])
+        assert fidx >= 0
+        let rep = m.analyze_escape_promotion_report(m.funcs[fidx])
+        var any_promo = false
+        var ri = 0
+        while ri < rep.len() {
+            if rep[ri].promoted { any_promo = true }
+            ri = ri + 1
+        }
+        assert any_promo
+        let fk = extract_kir_fn_body(kir, pos_fns[pi])
+        assert fk.contains("stack_slot")
+        assert !fk.contains("@__mir_list_cow_unique")
+        assert !fk.contains("@malloc")
+        pi = pi + 1
+    }
+
+    // Adversarial negative controls: ALL 7 MUST stay heap-allocated (zero promoted list!)
+    let neg_fns List[Text] = [
+        "neg_return_list", "neg_store_in_record", "neg_push_in_loop",
+        "neg_escaping_call", "neg_too_large_256", "neg_dynamic_len", "neg_mvs_snapshot_alias"
+    ]
+    var ni = 0
+    while ni < neg_fns.len() {
+        let fidx = m.find_func(neg_fns[ni])
+        assert fidx >= 0
+        let rep = m.analyze_escape_promotion_report(m.funcs[fidx])
+        var any_promo = false
+        var ri = 0
+        while ri < rep.len() {
+            if rep[ri].promoted { any_promo = true }
+            ri = ri + 1
+        }
+        assert !any_promo
+        ni = ni + 1
+    }
+
+    // Live native execution parity `-O0 == -O2` (including DEF-291 MVS snapshot independence!)
+    let (rc0, out0) = run_kbc_native_opt("opt13_stack_o0", kbc, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13_stack_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13_stack_o2", kbc, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13_stack_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+}

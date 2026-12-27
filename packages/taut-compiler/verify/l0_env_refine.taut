@@ -45,7 +45,7 @@ pure fn refine_env_from_cond(
     inout env L0Env,
     depth Int
 ) {
-    if depth > VERIFY_MAX_DEPTH {
+    if depth > 64 {
         return
     }
     let cn = match arena_get_expr(arena, cond_id) {
@@ -501,8 +501,9 @@ pure fn refine_env_from_cond(
         None => {}
     }
 
-    // Form 3: relational difference constraint `lhs - rhs <= k` (e.g. `a <= b`, `x < lo`, `a == b + k`)
+    // Form 3: relational difference constraint `lhs - rhs <= k` & scaled/bilinear container length bounds
     refine_rel_from_cmp(arena, cn.lhs, cn.rhs, op_tag, env)
+    refine_len_scaled_lin_cond(arena, cn.lhs, cn.rhs, op_tag, env)
 }
 
 /// Extracts the root identifier prefix from a dotted/indexed key (`"self.arena.exprs"` -> `"self"`).
@@ -633,7 +634,7 @@ pure fn refine_env_from_record_where(
     inout env L0Env,
     depth Int
 ) {
-    if depth > 8 || !eid.is_some() || prefix.is_empty() {
+    if depth > 64 || !eid.is_some() || prefix.is_empty() {
         return
     }
     let en = match arena_get_expr(arena, eid) {
@@ -646,6 +647,9 @@ pure fn refine_env_from_record_where(
     if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
         refine_env_from_record_where(arena, en.lhs, prefix, rec_fields, env, v_inc(depth))
         refine_env_from_record_where(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
+        if depth == 0 {
+            seed_record_where_scaled_fixpoint(arena, eid, prefix, rec_fields, env)
+        }
         return
     }
     let op_tag = en.bin_op.tag()
@@ -741,6 +745,9 @@ pure fn refine_env_from_record_where(
         None => {}
     }
     refine_record_where_len_cmp(arena, en, op_tag, prefix, rec_fields, env)
+    if depth == 0 {
+        seed_record_where_scaled_fixpoint(arena, eid, prefix, rec_fields, env)
+    }
 }
 
 /// Extracts variable/field place name from `x`, `x.f`, or unoverridden nominal `x.raw()`.
@@ -1337,59 +1344,4 @@ impl L0Verifier {
             ci = v_inc(ci)
         }
     }
-}
-
-/// Canonical `#call:<fn>|<arg0>|...|` key for a pure non-inout Bool predicate call over pure args.
-pure fn pure_bool_call_key(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    snames List[Text],
-    sexprs List[syntax.ExprId],
-    env L0Env
-) Option[Text] {
-    let cn = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
-    if cn.kind.tag() != syntax.ExprKind.ExCall.tag() || call_has_named_args(cn.arg_names) || cn.args.len() == 0
-        || cn.args.len() > 6 {
-        return None
-    }
-    let fname = match arena_get_expr(arena, cn.lhs) {
-        Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExIdent.tag() { fe.text } else { "" }
-        None => ""
-    }
-    if fname.is_empty() { return None }
-    if env.consts.fn_meta_loaded {
-        if env.consts.non_inout_idx.get(fname) < 0 || env.consts.has_inout_idx.get(fname) >= 0 {
-            return None
-        }
-        if env.consts.pure_fn_idx.get(fname) < 0 {
-            return None
-        }
-    } else {
-        if !list_has_text(env.ext.non_inout_fns, fname) || list_has_text(env.ext.has_inout_fns, fname) {
-            return None
-        }
-        var is_pure_decl = false
-        var di = 0
-        while di < arena.decls.len() {
-            let d = arena.decls[di]
-            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fname {
-                if d.is_pure && !d.is_unsafe { is_pure_decl = true } else { return None }
-            }
-            di = v_inc(di)
-        }
-        if !is_pure_decl { return None }
-    }
-    var key = "#call:" ++ fname ++ "|"
-    var ai = 0
-    while ai < cn.args.len() {
-        match resolve_subst_arr_key(arena, cn.args[ai], snames, sexprs, env, 0) {
-            Some(ak) => { key = key ++ ak ++ "|" }
-            None => match eval_subst_const_int(arena, cn.args[ai], snames, sexprs, env, 0) {
-                Some(c) => { key = key ++ "#" ++ text.from_int(c) ++ "|" }
-                None => { return None }
-            }
-        }
-        ai = v_inc(ai)
-    }
-    Some(key)
 }

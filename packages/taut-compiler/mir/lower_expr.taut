@@ -113,7 +113,10 @@ impl AstLowerer {
             syntax.ExprKind.ExLambda => {
                 self.lower_lambda_expr(eid, e, depth)
             }
-            syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
+            syntax.ExprKind.ExFStr => {
+                self.lower_fstr_expr(e.text, depth)
+            }
+            syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
                 | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExComptime
                 | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
                 | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
@@ -137,23 +140,9 @@ impl AstLowerer {
         let cidx = self.find_const(name)
         if cidx >= 0 && cidx < self.consts.len() {
             let cb = self.consts[cidx]
-            return Ok(self.emit_const_binding(cb))
+            return self.lower_const_binding(cb, 0)
         }
-        // Check unqualified unit enum variant (e.g. `Red`, `None`)
-        let (ei, vi) = self.find_enum_variant("", name)
-        if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
-            let ed = self.module.enums[ei]
-            if vi < ed.variant_tags.len() {
-                let ety = MirType.enum_ty(ed.name, 2)
-                let dst = self.fresh_val(ety)
-                var ins = MirInst.make(dst, MirOpKind.OpEnumNew, ety)
-                ins.imm_int = ed.variant_tags[vi]
-                ins.imm_str = ed.name
-                self.emit_inst(ins)
-                return Ok(dst)
-            }
-        }
-        Err("undefined identifier `" ++ name ++ "` in `" ++ self.cur_fn.name ++ "`")
+        self.lower_unqualified_unit_enum_or_err(name)
     }
 
     pure fn is_unsuffixed_int_lit_expr(self, eid syntax.ExprId, depth Int) Bool {
@@ -814,7 +803,7 @@ impl AstLowerer {
                         let cidx = self.find_const(e.text)
                         if cidx >= 0 && cidx < self.consts.len() {
                             let cb = self.consts[cidx]
-                            return Ok(self.emit_const_binding(cb))
+                            return self.lower_const_binding(cb, depth)
                         }
                     }
                 } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -1235,7 +1224,7 @@ impl AstLowerer {
         // Instance method on a place or rvalue: enforce MVS CoW uniqueness on mutating containers & `inout self`!
         let place_ty = self.infer_place_type(e.lhs, 0)
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
-            && e.text.match("push" | "pop" | "set"))
+            && e.text.match("push" | "pop" | "set" | "clear"))
             || (place_ty.kind.tag() == MirTypeKind.MtBytes.tag() && place_ty.name != "TextBuilder"
             && e.text.match("push" | "set" | "set_byte" | "append" | "push_text" | "store_v128" | "store_u8x16"))
         if is_cow_container_place {
@@ -1284,7 +1273,7 @@ impl AstLowerer {
             let dargs = self.lower_expr_list(e.args, depth)?
             return self.lower_dyn_method_call(recv, rty.name, e.text, dargs)
         }
-        let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && e.text.match("push" | "pop" | "set"))
+        let is_cow_rval = (rty.kind.tag() == MirTypeKind.MtList.tag() && e.text.match("push" | "pop" | "set" | "clear"))
             || (rty.kind.tag() == MirTypeKind.MtBytes.tag() && rty.name != "TextBuilder"
             && e.text.match("push" | "set" | "set_byte" | "append" | "push_text"))
         if is_cow_rval {

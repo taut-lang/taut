@@ -120,7 +120,10 @@ impl LinExpr {
     pure fn mentions_overlapping(self, target Text) Bool {
         var i = 0
         while i < self.terms.len() {
-            if env_key_overlaps(self.terms[i].name, target) {
+            let tn = self.terms[i].name
+            let (is_m, ma, mb) = split_mul_sym_key(tn)
+            if (is_m && (env_key_overlaps(ma, target) || env_key_overlaps(mb, target)))
+                || (!is_m && env_key_overlaps(tn, target)) {
                 return true
             }
             i = v_inc(i)
@@ -1315,37 +1318,4 @@ pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.ExprId)
         i = v_inc(v_inc(i))
     }
     Some(fields)
-}
-
-/// Strips lossless integer/unoverridden-nominal-raw wrappers (`x.as(Int)`, `x.as(Int64)`, `x.raw()`).
-pure fn unwrap_int_cast_or_raw(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    env L0Env,
-    depth Int
-) syntax.ExprId {
-    if depth > 8 {
-        return eid
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0
-                && env.allows_raw_identity(arena, en.lhs) {
-                return unwrap_int_cast_or_raw(arena, en.lhs, env, v_inc(depth))
-            }
-            if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
-                if en.ty.is_some() {
-                    let tidx = en.ty.raw() - 1
-                    if tidx >= 0 && tidx < arena.types.len() {
-                        let nm = arena.types[tidx].name
-                        if nm == "Int" || nm == "Int64" {
-                            return unwrap_int_cast_or_raw(arena, en.lhs, env, v_inc(depth))
-                        }
-                    }
-                }
-            }
-            eid
-        }
-        None => eid
-    }
 }

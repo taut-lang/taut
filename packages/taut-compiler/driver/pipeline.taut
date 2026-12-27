@@ -828,6 +828,23 @@ impl CompilerPipeline {
         no_runtime Bool,
         embeds List[mir.MirEmbedBlob]
     ) Result[KbcCompileOutput, Text] {
+        CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt(
+            mod_name, src, strict_overflow, max_z3_per_fn, skip_verify, target_triple, is_lib_mode, no_runtime, embeds, true
+        )
+    }
+
+    pure fn compile_source_to_kbc_full_with_embeds_opt(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        skip_verify Bool,
+        target_triple Text,
+        is_lib_mode Bool,
+        no_runtime Bool,
+        embeds List[mir.MirEmbedBlob],
+        enable_mir_opt Bool
+    ) Result[KbcCompileOutput, Text] {
         // Stage 0: Target-aware Comptime / Macro / `@derive_impl` / `.type` / `@target` expansion
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
             Ok(v) => v
@@ -917,10 +934,16 @@ impl CompilerPipeline {
             }
             m.prune_unreachable_from_roots(roots)
         }
-        // Validate SSA invariants before RC planning
+        // Validate SSA invariants before optional MIR inlining/specialization & RC planning
         match m.validate_ssa() {
             Ok(_) => {}
             Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
+        }
+        if enable_mir_opt && !no_runtime {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
+            }
         }
         // Run formally verified Perceus RC planner (`DEF-134` proved)
         let planner = mir.PerceusPlanner.new()
@@ -1001,7 +1024,8 @@ impl CompilerPipeline {
                 if prof.enabled {
                     CompilerPipeline.compile_source_to_kbc_profiled(
                         mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
-                        opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, prof
+                        opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds,
+                        opts.opt_level.tag() != spec.OptLevel.OptO0.tag(), prof
                     )?
                 } else {
                     CompilerPipeline.compile_bundled_to_kbc_cached(
@@ -1301,24 +1325,5 @@ impl CompilerPipeline {
     /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--dep-cert-out` / `--strict-coverage`).
     pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
         DepCertCliHelper.check_file_with_receipt_impl(path, opts)
-    }
-
-    /// Independently audits a Taut JSON proof receipt using `taut_kernel.ReceiptAuditor`.
-    pub fn verify_receipt_file(path Text) Result[taut_kernel.AuditReport, Text] {
-        CompilerPipeline.verify_receipt_file_with_mode(path, false)
-    }
-
-    /// Independently audits a Taut JSON proof receipt with optional `--strict-coverage` enforcement.
-    pub fn verify_receipt_file_with_mode(path Text, strict_coverage Bool) Result[taut_kernel.AuditReport, Text] {
-        let raw = match fs.read(path) {
-            Ok(s) => s
-            Err(e) => { return Err("failed to read receipt `" ++ path ++ "`: " ++ e.message()) }
-        }
-        let auditor = taut_kernel.ReceiptAuditor.new()
-        if strict_coverage {
-            Ok(auditor.audit_json_strict(raw))
-        } else {
-            Ok(auditor.audit_json(raw))
-        }
     }
 }

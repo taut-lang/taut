@@ -81,6 +81,35 @@ impl MirModule {
         }
     }
 
+    /// True iff `ty` is a closed zero-payload unit enum whose every variant tag lies in `0..255`
+    /// (always lowered to an immortal static `.rodata` singleton with `rc = -1`; zero heap allocs).
+    pub pure fn is_immortal_unit_enum_ty(self, ty MirType) Bool {
+        if ty.kind.tag() != MirTypeKind.MtEnum.tag() || ty.name.is_empty() {
+            return false
+        }
+        let eidx = self.find_enum(ty.name)
+        if eidx < 0 || eidx >= self.enums.len() {
+            return false
+        }
+        let ed = self.enums[eidx]
+        if ed.variant_tags.len() == 0 || ed.variant_tags.len() != ed.has_payload.len() {
+            return false
+        }
+        var i = 0
+        while i < ed.variant_tags.len() {
+            if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 {
+                return false
+            }
+            i = mir_inc(i)
+        }
+        true
+    }
+
+    /// True iff `ty` requires zero Perceus RC traffic (`@mem.view` or immortal static unit enum).
+    pub pure fn is_zero_rc_managed_ty(self, ty MirType) Bool {
+        self.is_view_type(ty) || self.is_immortal_unit_enum_ty(ty)
+    }
+
     /// Resolves `@mem.borrows(param)` argument index (`>= 0`, or `-1` if non-borrowing) for `fn_name`.
     pure fn find_borrow_arg_idx(self, fn_name Text) Int {
         let fidx = self.find_func(fn_name)

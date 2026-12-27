@@ -952,39 +952,37 @@ impl VerifyFineCache {
         var saved_mods List[Text] = []
         var fns_dir_ready = false
 
-        var di = 0
-        while di < norm_p.program.decls.len() && !wd.budget_tripped {
-            match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[di]) {
-                Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                        VerifyFineCache.process_one_fn(
-                            norm_p.arena, "", d, dep_graph, htbl, target_key, opts,
-                            ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map, default_module,
-                            want_profile, sorry_taint, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods
-                        )
-                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        var mi = 0
-                        while mi < d.methods.len() && !wd.budget_tripped {
-                            match tv.arena_get_decl(norm_p.arena, d.methods[mi]) {
+        let order = tv.compute_callee_first_verify_order(norm_p.arena, norm_p.program)
+        var oi = 0
+        while oi < order.len() && !wd.budget_tripped {
+            let ent = order[oi]
+            if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                    Some(d) => {
+                        if !ent.is_method {
+                            VerifyFineCache.process_one_fn(
+                                norm_p.arena, "", d, dep_graph, htbl, target_key, opts,
+                                ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map, default_module,
+                                want_profile, sorry_taint, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods
+                            )
+                        } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
                                 Some(md) => {
-                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                        VerifyFineCache.process_one_fn(
-                                            norm_p.arena, d.name, md, dep_graph, htbl, target_key, opts,
-                                            ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map,
-                                            default_module, want_profile, sorry_taint, run_t0, wd, sess, stats, prof,
-                                            saved_seeds, saved_mods
-                                        )
-                                    }
+                                    VerifyFineCache.process_one_fn(
+                                        norm_p.arena, d.name, md, dep_graph, htbl, target_key, opts,
+                                        ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map,
+                                        default_module, want_profile, sorry_taint, run_t0, wd, sess, stats, prof,
+                                        saved_seeds, saved_mods
+                                    )
                                 }
                                 None => {}
                             }
-                            mi = d_inc(mi)
                         }
                     }
+                    None => {}
                 }
-                None => {}
             }
-            di = d_inc(di)
+            oi = d_inc(oi)
         }
         if wd.budget_tripped {
             sess.l0.diagnostics.push(tv.Diag {

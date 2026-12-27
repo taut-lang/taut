@@ -1,0 +1,971 @@
+// packages/taut-compiler/verify/l0_record_where_scale.taut
+// Record `where` Scaled-Linear & Euclidean-Division Fixpoint, Record-Literal Scaled Facts,
+// Relational Call-Site `requires` Projection & Caller-Scope Discharge, Callee-First Acyclic
+// Verification Order, and Compositional Callee `ensures` Field/Symbolic/Length Transfer.
+// Zero `taut_kernel` / `BigInt` dependency so `compiler_selfhost_main.taut` imports directly.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Record `where` Scaled Linear & Division Fixpoint Seeding
+// ============================================================================
+
+/// Converts a record `where` sub-expression over fields and `len(field)` into a prefixed `LinExpr`
+/// supporting `+`, `-`, unary `-`, constant-scaled `*`, and bilinear field products.
+pub pure fn where_expr_to_prefixed_scaled_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    rec_fields List[Text],
+    env L0Env,
+    depth Int
+) Option[LinExpr] {
+    if depth > 12 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return match parse_int_lit(en.text) {
+            Some(v) => Some(LinExpr.constant(v))
+            None => None
+        }
+    }
+    match extract_len_target_name(arena, eid) {
+        Some(raw_arr) => {
+            let mapped = map_where_len_target(raw_arr, prefix, rec_fields)
+            if !mapped.is_empty() {
+                return Some(LinExpr.var_term("#len:" ++ mapped))
+            }
+            return None
+        }
+        None => {}
+    }
+    match resolve_where_field_key(arena, eid, prefix, rec_fields) {
+        Some(fkey) => { return Some(LinExpr.var_term(fkey)) }
+        None => {}
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        let civ = env.get(en.text)
+        if !civ.empty && civ.is_point() {
+            return Some(LinExpr.constant(civ.lo))
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        return match where_expr_to_prefixed_scaled_lin(arena, en.lhs, prefix, rec_fields, env, v_inc(depth)) {
+            Some(inner) => inner.neg()
+            None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let l_opt = where_expr_to_prefixed_scaled_lin(arena, en.lhs, prefix, rec_fields, env, v_inc(depth))
+        let r_opt = where_expr_to_prefixed_scaled_lin(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
+        match l_opt {
+            Some(ll) => match r_opt {
+                Some(rl) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return ll.add(rl) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return ll.sub(rl) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return ll.lin_mul_with_bilinear(rl, env) }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Seeds one atomic `where` conjunct for `prefix` (handling `field == scaled_lin`,
+/// `field == numer_lin / const_k`, `len(field) == scaled_lin`, and scaled linear inequalities).
+pure fn seed_record_where_atom_scaled(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    prefix Text,
+    rec_fields List[Text],
+    inout env L0Env
+) {
+    let op_tag = en.bin_op.tag()
+    let is_eq = op_tag == syntax.BinOpKind.BinEq.tag()
+    let is_le = op_tag == syntax.BinOpKind.BinLe.tag()
+    let is_lt = op_tag == syntax.BinOpKind.BinLt.tag()
+    let is_ge = op_tag == syntax.BinOpKind.BinGe.tag()
+    let is_gt = op_tag == syntax.BinOpKind.BinGt.tag()
+    if !is_eq && !is_le && !is_lt && !is_ge && !is_gt {
+        return
+    }
+    if is_eq {
+        match resolve_where_field_key(arena, en.lhs, prefix, rec_fields) {
+            Some(fkey) => match arena_get_expr(arena, en.rhs) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && rn.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() {
+                    match eval_const_int_in_env(arena, rn.rhs, env, 0) {
+                        Some(k) => if k > 0 {
+                            match where_expr_to_prefixed_scaled_lin(arena, rn.lhs, prefix, rec_fields, env, 0) {
+                                Some(nlin) => {
+                                    let niv = nlin.eval_interval(env)
+                                    if !niv.empty && niv.lo >= 0 {
+                                        let qres = niv.div(Interval.point(k))
+                                        if qres.overflow_ok && !qres.iv.empty {
+                                            env.set(fkey, env.get(fkey).intersect(qres.iv))
+                                        }
+                                        env.set_div_fact(fkey, nlin, k)
+                                        match LinExpr.var_term(fkey).scale(k) {
+                                            Some(kf) => {
+                                                match kf.sub(nlin) {
+                                                    Some(ub) => { env.add_lin_le_fact(ub) }
+                                                    None => {}
+                                                }
+                                                match nlin.sub(kf) {
+                                                    Some(lb0) => match lb0.sub(LinExpr.constant(v_dec(k))) {
+                                                        Some(lb) => { env.add_lin_le_fact(lb) }
+                                                        None => {}
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    let l_opt = where_expr_to_prefixed_scaled_lin(arena, en.lhs, prefix, rec_fields, env, 0)
+    let r_opt = where_expr_to_prefixed_scaled_lin(arena, en.rhs, prefix, rec_fields, env, 0)
+    let ll = match l_opt { Some(v) => v, None => { return } }
+    let rl = match r_opt { Some(v) => v, None => { return } }
+    ll.record_lin_cmp_facts(rl, op_tag, env)
+    if is_eq {
+        match resolve_where_field_key(arena, en.lhs, prefix, rec_fields) {
+            Some(fkey) => {
+                let riv = rl.eval_interval(env)
+                if !riv.empty {
+                    env.set(fkey, env.get(fkey).intersect(riv))
+                }
+                if !rl.mentions(fkey) {
+                    env.set_sym_lin(fkey, rl)
+                }
+            }
+            None => match extract_len_target_name(arena, en.lhs) {
+                Some(raw_arr) => {
+                    let mapped = map_where_len_target(raw_arr, prefix, rec_fields)
+                    if !mapped.is_empty() {
+                        let riv = rl.eval_interval(env)
+                        if !riv.empty {
+                            env.set_len(mapped, env.get_len(mapped).intersect(riv))
+                        }
+                        env.set_sym_len_lin(mapped, rl)
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Multi-pass fixpoint over `&&` conjuncts of a record `where` predicate (supports up to 64 conjuncts)
+/// so dependent fields tighten to exact intervals regardless of clause ordering.
+pub pure fn seed_record_where_scaled_fixpoint(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    rec_fields List[Text],
+    inout env L0Env
+) {
+    if !eid.is_some() || prefix.is_empty() {
+        return
+    }
+    var pass = 0
+    while pass < 3 {
+        seed_record_where_scaled_walk(arena, eid, prefix, rec_fields, env, 0)
+        pass = v_inc(pass)
+    }
+}
+
+pure fn seed_record_where_scaled_walk(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    rec_fields List[Text],
+    inout env L0Env,
+    depth Int
+) {
+    if depth > 64 || !eid.is_some() {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        seed_record_where_scaled_walk(arena, en.lhs, prefix, rec_fields, env, v_inc(depth))
+        seed_record_where_scaled_walk(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
+        return
+    }
+    seed_record_where_atom_scaled(arena, en, prefix, rec_fields, env)
+}
+
+// ============================================================================
+// 2. Record-Literal `where` Scaled Length & Division Fact Seeding
+// ============================================================================
+
+/// Prefixes every term in `lin` with `"$arg:"` (preserving `#mul:` by prefixing both factors)
+/// and copies each referenced term's interval from `src_env` into `dst_env`.
+pure fn prefix_arg_lin_and_seed_ivs(lin LinExpr, src_env L0Env, inout dst_env L0Env) LinExpr {
+    var acc = LinExpr.constant(lin.const_val)
+    var i = 0
+    while i < lin.terms.len() {
+        let t = lin.terms[i]
+        let (is_mul, ma, mb) = split_mul_sym_key(t.name)
+        let nm = if is_mul {
+            let pa = "$arg:" ++ ma
+            let pb = "$arg:" ++ mb
+            dst_env.set(pa, LinExpr.eval_term_interval(ma, src_env))
+            dst_env.set(pb, LinExpr.eval_term_interval(mb, src_env))
+            make_mul_sym_key(pa, pb)
+        } else {
+            let p = "$arg:" ++ t.name
+            dst_env.set(p, LinExpr.eval_term_interval(t.name, src_env))
+            p
+        }
+        match acc.add(LinExpr { const_val = 0, terms = [LinTerm { name = nm, coeff = t.coeff }] }) {
+            Some(na) => { acc = na }
+            None => { return lin }
+        }
+        i = v_inc(i)
+    }
+    acc
+}
+
+/// Copies symbolic container lengths (`sym_len_lin`), linear aliases (`local_sym_lin`), and
+/// Euclidean `div_facts` for record literal field `fnm` (`sfn = "self." ++ fnm`) into `lit_env`.
+pub pure fn seed_record_lit_scaled_facts(
+    arena syntax.AstArena,
+    fnm Text,
+    sfn Text,
+    feid syntax.ExprId,
+    ak Text,
+    f_clen Bool,
+    env L0Env,
+    inout lit_env L0Env
+) {
+    if !ak.is_empty() && !f_clen {
+        var resolved_len = env.get_sym_len_lin(ak)
+        if resolved_len.is_none() {
+            var eqi = 0
+            while eqi < env.eq_len.len() {
+                if env.eq_len[eqi].arr_var == ak && !env.eq_len[eqi].idx_var.starts_with("#") {
+                    let expanded = LinExpr.var_term(env.eq_len[eqi].idx_var).expand_lin_aliases(env)
+                    if !expanded.mentions("#len:" ++ ak) {
+                        resolved_len = Some(expanded)
+                        break
+                    }
+                }
+                eqi = v_inc(eqi)
+            }
+        }
+        match resolved_len {
+            Some(sl) => {
+                let exp_sl = sl.expand_lin_aliases(env)
+                let use_sl = if !exp_sl.mentions("#len:" ++ ak) { exp_sl } else { sl }
+                let psl = prefix_arg_lin_and_seed_ivs(use_sl, env, lit_env)
+                lit_env.set_sym_len_lin(fnm, psl)
+                lit_env.set_sym_len_lin(sfn, psl)
+                lit_env.set_sym_lin("#len:" ++ fnm, psl)
+                lit_env.set_sym_lin("#len:" ++ sfn, psl)
+                LinExpr.var_term("#len:" ++ fnm).record_lin_cmp_facts(psl, syntax.BinOpKind.BinEq.tag(), lit_env)
+                LinExpr.var_term("#len:" ++ sfn).record_lin_cmp_facts(psl, syntax.BinOpKind.BinEq.tag(), lit_env)
+            }
+            None => {}
+        }
+    }
+    if !ak.is_empty() {
+        match env.get_div_fact(ak) {
+            Some(df) => {
+                let pnum = prefix_arg_lin_and_seed_ivs(df.numer_lin, env, lit_env)
+                lit_env.set_div_fact(fnm, pnum, df.divisor)
+                lit_env.set_div_fact(sfn, pnum, df.divisor)
+            }
+            None => {}
+        }
+    }
+    if feid.is_some() && !expr_contains_wrapping_node(arena, feid, 0) {
+        match expr_to_rel_slice_lin(arena, feid, env, false, 0) {
+            Some(flin) => {
+                let plin = prefix_arg_lin_and_seed_ivs(flin, env, lit_env)
+                lit_env.set_sym_lin(fnm, plin)
+                lit_env.set_sym_lin(sfn, plin)
+                LinExpr.var_term(fnm).record_lin_cmp_facts(plin, syntax.BinOpKind.BinEq.tag(), lit_env)
+                LinExpr.var_term(sfn).record_lin_cmp_facts(plin, syntax.BinOpKind.BinEq.tag(), lit_env)
+            }
+            None => {}
+        }
+    }
+}
+
+// ============================================================================
+// 3. Relational Call-Site `requires` Projection & Caller-Scope Discharge
+// ============================================================================
+
+/// Maps a caller term key (plain var, dotted field, `#len:<k>`, or `#mul:<a>*<b>`) into callee
+/// `requires` namespace (`"self"`, `"self.f"`, `pnames[i]`, `pnames[i].f`, or module constants).
+pure fn map_call_req_term_key(
+    raw_key Text,
+    self_key Text,
+    arg_keys List[Text],
+    pnames List[Text],
+    env L0Env
+) Text {
+    if raw_key.starts_with("#len:") && raw_key.len() > 5 {
+        let inner = map_call_req_term_key(raw_key[5..raw_key.len()], self_key, arg_keys, pnames, env)
+        return if inner.is_empty() { "" } else { "#len:" ++ inner }
+    }
+    let (is_mul, ma, mb) = split_mul_sym_key(raw_key)
+    if is_mul {
+        let mma = map_call_req_term_key(ma, self_key, arg_keys, pnames, env)
+        let mmb = map_call_req_term_key(mb, self_key, arg_keys, pnames, env)
+        return if mma.is_empty() || mmb.is_empty() { "" } else { make_mul_sym_key(mma, mmb) }
+    }
+    let k = strip_old_wrapper(raw_key)
+    if k != raw_key && env.is_path_mutated(key_root_ident(k), k) {
+        return ""
+    }
+    if !self_key.is_empty() {
+        if k == self_key { return "self" }
+        let s_dot = self_key ++ "."
+        if k.starts_with(s_dot) {
+            return "self" ++ text_tail_from(k, self_key.len())
+        }
+    }
+    var ai = 0
+    while ai < arg_keys.len() && ai < pnames.len() {
+        let ak = arg_keys[ai]
+        if !ak.is_empty() {
+            if k == ak { return pnames[ai] }
+            let a_dot = ak ++ "."
+            if k.starts_with(a_dot) {
+                return pnames[ai] ++ text_tail_from(k, ak.len())
+            }
+        }
+        ai = v_inc(ai)
+    }
+    if env.has_const_name(k) {
+        return k
+    }
+    ""
+}
+
+pure fn map_lin_to_call_env(
+    lin LinExpr,
+    self_key Text,
+    arg_keys List[Text],
+    pnames List[Text],
+    env L0Env
+) Option[LinExpr] {
+    var acc = LinExpr.constant(lin.const_val)
+    var i = 0
+    while i < lin.terms.len() {
+        let t = lin.terms[i]
+        let mk = map_call_req_term_key(t.name, self_key, arg_keys, pnames, env)
+        if mk.is_empty() {
+            return None
+        }
+        match acc.add(LinExpr { const_val = 0, terms = [LinTerm { name = mk, coeff = t.coeff }] }) {
+            Some(na) => { acc = na }
+            None => { return None }
+        }
+        i = v_inc(i)
+    }
+    Some(acc)
+}
+
+/// Projects dotted container lengths, `eq_len`, `lt_len`, `local_rel_le`, `sym_len_lin`, and
+/// `lin_le_facts` from caller `env` into `call_env` for callee `requires` checking.
+pub pure fn project_relational_facts_to_call_env(
+    arena syntax.AstArena,
+    self_key Text,
+    arg_keys List[Text],
+    pnames List[Text],
+    ord_args List[syntax.ExprId],
+    env L0Env,
+    inout call_env L0Env
+) {
+    // 1. Dotted container lengths (`self.lm_head`, `self.logits`, etc.)
+    var li = 0
+    while li < env.len_map.len() {
+        let lb = env.len_map[li]
+        let mk = map_call_req_term_key(lb.name, self_key, arg_keys, pnames, env)
+        if !mk.is_empty() {
+            call_env.set_len(mk, call_env.get_len(mk).intersect(lb.iv))
+        }
+        li = v_inc(li)
+    }
+    // 2. `eq_len` & `lt_len`
+    var eqi = 0
+    while eqi < env.eq_len.len() {
+        let eq = env.eq_len[eqi]
+        if !eq.idx_var.starts_with("#") {
+            let mi = map_call_req_term_key(eq.idx_var, self_key, arg_keys, pnames, env)
+            let ma = map_call_req_term_key(eq.arr_var, self_key, arg_keys, pnames, env)
+            if !mi.is_empty() && !ma.is_empty() {
+                call_env.add_eq_len(mi, ma)
+            }
+        }
+        eqi = v_inc(eqi)
+    }
+    var lti = 0
+    while lti < env.lt_len.len() {
+        let lt = env.lt_len[lti]
+        let mi = map_call_req_term_key(lt.idx_var, self_key, arg_keys, pnames, env)
+        let ma = map_call_req_term_key(lt.arr_var, self_key, arg_keys, pnames, env)
+        if !mi.is_empty() && !ma.is_empty() {
+            call_env.add_lt_len(mi, ma)
+        }
+        lti = v_inc(lti)
+    }
+    // 3. `rel_le` & `local_rel_le` (including `#len:` & non-`old` dotted fields)
+    var ri = 0
+    while ri < env.rel_le.len() {
+        let r = env.rel_le[ri]
+        let nl = map_call_req_term_key(r.lhs, self_key, arg_keys, pnames, env)
+        let nr = map_call_req_term_key(r.rhs, self_key, arg_keys, pnames, env)
+        if !nl.is_empty() && !nr.is_empty() && nl != nr {
+            call_env.add_rel_le(nl, nr, r.max_diff)
+            call_env.add_local_rel_le(nl, nr, r.max_diff)
+        }
+        ri = v_inc(ri)
+    }
+    var lri = 0
+    while lri < env.ext.local_rel_le.len() {
+        let r = env.ext.local_rel_le[lri]
+        let nl = map_call_req_term_key(r.lhs, self_key, arg_keys, pnames, env)
+        let nr = map_call_req_term_key(r.rhs, self_key, arg_keys, pnames, env)
+        if !nl.is_empty() && !nr.is_empty() && nl != nr {
+            call_env.add_local_rel_le(nl, nr, r.max_diff)
+        }
+        lri = v_inc(lri)
+    }
+    // 4. `sym_len_lin` & `lin_le_facts`
+    var sli = 0
+    while sli < env.ext.sym_len_lin.len() {
+        let entry = env.ext.sym_len_lin[sli]
+        let ma = map_call_req_term_key(entry.name, self_key, arg_keys, pnames, env)
+        if !ma.is_empty() {
+            match map_lin_to_call_env(entry.lin, self_key, arg_keys, pnames, env) {
+                Some(ml) => {
+                    call_env.set_sym_len_lin(ma, ml)
+                    LinExpr.var_term("#len:" ++ ma).record_lin_cmp_facts(ml, syntax.BinOpKind.BinEq.tag(), call_env)
+                }
+                None => {}
+            }
+        }
+        sli = v_inc(sli)
+    }
+    var fi = 0
+    while fi < env.ext.lin_le_facts.len() {
+        match map_lin_to_call_env(env.ext.lin_le_facts[fi].lin, self_key, arg_keys, pnames, env) {
+            Some(mf) => { call_env.add_lin_le_fact(mf) }
+            None => {}
+        }
+        fi = v_inc(fi)
+    }
+    // 5. Expression args that map linearly into other params (`n_strips * 4`, etc.)
+    var pi = 0
+    while pi < ord_args.len() && pi < pnames.len() {
+        if ord_args[pi].is_some() && !expr_contains_wrapping_node(arena, ord_args[pi], 0) {
+            match expr_to_rel_slice_lin(arena, ord_args[pi], env, false, 0) {
+                Some(alin) => match map_lin_to_call_env(alin, self_key, arg_keys, pnames, env) {
+                    Some(mlin) => if !mlin.mentions(pnames[pi]) {
+                        call_env.set_sym_lin(pnames[pi], mlin)
+                        LinExpr.var_term(pnames[pi]).record_lin_cmp_facts(mlin, syntax.BinOpKind.BinEq.tag(), call_env)
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        pi = v_inc(pi)
+    }
+}
+
+/// Capture-avoiding relational linear extractor for callee `requires` evaluated directly in caller `env`
+/// (Hoare call rule `P[args/params]`). Keeps ALL caller-scope variables (`token`, `pos`, `l.layers`,
+/// `p.wq`, `self.vocab`, etc.) visible without leaking caller names into `call_env`!
+pure fn eval_subst_rel_slice_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
+    env L0Env,
+    depth Int
+) Option[LinExpr] {
+    if depth > 18 || !eid.is_some() {
+        return None
+    }
+    match resolve_subst_len_target(arena, eid, snames, sexprs, env) {
+        Some(ak) => { return Some(LinExpr.var_term("#len:" ++ ak)) }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    let nd = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+            Some(v) => Some(LinExpr.constant(v))
+            None => None
+        }
+        syntax.ExprKind.ExIdent => {
+            var i = 0
+            while i < snames.len() && i < sexprs.len() {
+                if snames[i] == en.text {
+                    if !sexprs[i].is_some() || expr_contains_wrapping_node(arena, sexprs[i], 0) {
+                        return None
+                    }
+                    return expr_to_rel_slice_lin(arena, sexprs[i], env, false, 0)
+                }
+                i = v_inc(i)
+            }
+            if env.has_const_name(en.text) {
+                let iv = env.get(en.text)
+                if !iv.empty && iv.is_point() {
+                    return Some(LinExpr.constant(iv.lo))
+                }
+                return Some(LinExpr.var_term(en.text))
+            }
+            None
+        }
+        syntax.ExprKind.ExField => match resolve_subst_arr_key(arena, eid, snames, sexprs, env, 0) {
+            Some(k) => {
+                let fiv = env.get(k)
+                if !fiv.empty && fiv.is_point() {
+                    return Some(LinExpr.constant(fiv.lo))
+                }
+                Some(LinExpr.var_term(k))
+            }
+            None => None
+        }
+        syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match eval_subst_rel_slice_lin(arena, en.lhs, snames, sexprs, env, nd) {
+                Some(inner) => inner.neg()
+                None => None
+            }
+        } else {
+            None
+        }
+        syntax.ExprKind.ExMethodCall => {
+            if (en.text == "raw" && en.args.len() == 0) || (en.text == "tag" && en.args.len() == 0) {
+                eval_subst_rel_slice_lin(arena, en.lhs, snames, sexprs, env, nd)
+            } else {
+                None
+            }
+        }
+        syntax.ExprKind.ExBinary => {
+            let la = match eval_subst_rel_slice_lin(arena, en.lhs, snames, sexprs, env, nd) {
+                Some(v) => v
+                None => { return None }
+            }
+            let rb = match eval_subst_rel_slice_lin(arena, en.rhs, snames, sexprs, env, nd) {
+                Some(v) => v
+                None => { return None }
+            }
+            if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return la.add(rb) }
+            if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return la.sub(rb) }
+            if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return la.lin_mul_with_bilinear(rb, env) }
+            None
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+            | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExCall | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Proves a callee `requires` clause (recursing across `&&` conjuncts) directly in caller `env`
+/// using capture-avoiding substitution `P[args/params, self_eid/self]` + `prove_relational_lin_le_zero`.
+pub pure fn prove_callee_requires_in_caller_env(
+    arena syntax.AstArena,
+    cid syntax.ExprId,
+    pnames List[Text],
+    ord_args List[syntax.ExprId],
+    self_eid syntax.ExprId,
+    env L0Env
+) Bool {
+    if !cid.is_some() { return false }
+    var snames List[Text] = []
+    var sexprs List[syntax.ExprId] = []
+    if self_eid.is_some() {
+        snames.push("self")
+        sexprs.push(self_eid)
+    }
+    var i = 0
+    while i < pnames.len() && i < ord_args.len() {
+        snames.push(pnames[i])
+        sexprs.push(ord_args[i])
+        i = v_inc(i)
+    }
+    prove_subst_req_conjunct(arena, cid, snames, sexprs, env, 0)
+}
+
+pub pure fn prove_subst_req_conjunct(
+    arena syntax.AstArena,
+    cid syntax.ExprId,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
+    env L0Env,
+    depth Int
+) Bool {
+    if depth > 32 || !cid.is_some() { return false }
+    let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return false }
+    let op = en.bin_op.tag()
+    if op == syntax.BinOpKind.BinAnd.tag() {
+        return prove_subst_req_conjunct(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+            && prove_subst_req_conjunct(arena, en.rhs, snames, sexprs, env, v_inc(depth))
+    }
+    let is_eq = op == syntax.BinOpKind.BinEq.tag()
+    let is_le = op == syntax.BinOpKind.BinLe.tag()
+    let is_lt = op == syntax.BinOpKind.BinLt.tag()
+    let is_ge = op == syntax.BinOpKind.BinGe.tag()
+    let is_gt = op == syntax.BinOpKind.BinGt.tag()
+    if !is_eq && !is_le && !is_lt && !is_ge && !is_gt {
+        return false
+    }
+    let ll = match eval_subst_rel_slice_lin(arena, en.lhs, snames, sexprs, env, 0) {
+        Some(v) => v
+        None => { return false }
+    }
+    let rl = match eval_subst_rel_slice_lin(arena, en.rhs, snames, sexprs, env, 0) {
+        Some(v) => v
+        None => { return false }
+    }
+    if is_eq {
+        let ok1 = match ll.sub(rl) { Some(d1) => d1.prove_relational_lin_le_zero(env), None => false }
+        let ok2 = if ok1 {
+            match rl.sub(ll) { Some(d2) => d2.prove_relational_lin_le_zero(env), None => false }
+        } else { false }
+        return ok1 && ok2
+    }
+    let d_opt = if is_le || is_lt { ll.sub(rl) } else { rl.sub(ll) }
+    let base_d = match d_opt { Some(v) => v, None => { return false } }
+    let goal = if is_lt || is_gt {
+        match base_d.add(LinExpr.constant(1)) { Some(v) => v, None => { return false } }
+    } else {
+        base_d
+    }
+    goal.prove_relational_lin_le_zero(env)
+}
+
+// ============================================================================
+// 4. Callee-First Acyclic Topological Verification Order
+// ============================================================================
+
+pub record VerifyOrderEntry {
+    pub is_method  Bool
+    pub decl_idx   Int
+    pub impl_idx   Int
+    pub method_idx Int
+    pub qname      Text
+}
+
+/// Computes deterministic callee-first verification order over top-level `DkFn` and `DkImpl` methods:
+/// acyclic direct call edges place callees before callers; cyclic SCCs keep original source order.
+pub pure fn compute_callee_first_verify_order(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode
+) List[VerifyOrderEntry] {
+    var entries List[VerifyOrderEntry] = []
+    var name_idx = StrIndex.with_capacity(64)
+    var short_counts = StrIndex.with_capacity(64)
+    var short_first = StrIndex.with_capacity(64)
+    var di = 0
+    while di < prog.decls.len() {
+        match arena_get_decl(arena, prog.decls[di]) {
+            Some(d) => {
+                if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    let eid = entries.len()
+                    entries.push(VerifyOrderEntry {
+                            is_method = false
+                            decl_idx = di
+                            impl_idx = -1
+                            method_idx = -1
+                            qname = d.name
+                    })
+                    name_idx.insert_if_absent(d.name, eid)
+                } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                    var mi = 0
+                    while mi < d.methods.len() {
+                        match arena_get_decl(arena, d.methods[mi]) {
+                            Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                let eid = entries.len()
+                                let qn = d.name ++ "." ++ md.name
+                                entries.push(VerifyOrderEntry {
+                                        is_method = true
+                                        decl_idx = di
+                                        impl_idx = di
+                                        method_idx = mi
+                                        qname = qn
+                                })
+                                name_idx.insert_if_absent(qn, eid)
+                                let prev_c = short_counts.get(md.name)
+                                if prev_c < 0 {
+                                    short_counts.insert_if_absent(md.name, 1)
+                                    short_first.insert_if_absent(md.name, eid)
+                                } else {
+                                    short_counts.insert_if_absent(md.name, 2)
+                                }
+                            }
+                            None => {}
+                        }
+                        mi = v_inc(mi)
+                    }
+                }
+            }
+            None => {}
+        }
+        di = v_inc(di)
+    }
+    let n = entries.len()
+    if n <= 1 {
+        return entries
+    }
+    var rev_edges List[List[Int]] = []
+    var indeg = List.filled(n, 0)
+    var ei = 0
+    while ei < n {
+        rev_edges.push([])
+        ei = v_inc(ei)
+    }
+    ei = 0
+    while ei < n {
+        let ent = entries[ei]
+        let (owner_ty, body) = get_verify_entry_body(arena, prog, ent)
+        var callees List[Int] = []
+        collect_verify_order_callees_stmts(
+            arena, body, owner_ty, ei, name_idx, short_counts, short_first, callees, 0
+        )
+        var ci = 0
+        while ci < callees.len() {
+            let cal = callees[ci]
+            if cal >= 0 && cal < n && cal != ei && !list_has_int(rev_edges[cal], ei) {
+                rev_edges[cal].push(ei)
+                indeg[ei] = v_inc(indeg[ei])
+            }
+            ci = v_inc(ci)
+        }
+        ei = v_inc(ei)
+    }
+    var emitted = List.filled(n, false)
+    var order List[VerifyOrderEntry] = []
+    var picked = 0
+    while picked < n {
+        var next_i = -1
+        var k = 0
+        while k < n {
+            if !emitted[k] && indeg[k] == 0 {
+                next_i = k
+                break
+            }
+            k = v_inc(k)
+        }
+        if next_i < 0 {
+            break
+        }
+        emitted[next_i] = true
+        order.push(entries[next_i])
+        picked = v_inc(picked)
+        var ri = 0
+        while ri < rev_edges[next_i].len() {
+            let caller = rev_edges[next_i][ri]
+            if caller >= 0 && caller < n && indeg[caller] > 0 {
+                indeg[caller] = v_dec(indeg[caller])
+            }
+            ri = v_inc(ri)
+        }
+    }
+    var rem = 0
+    while rem < n {
+        if !emitted[rem] {
+            order.push(entries[rem])
+        }
+        rem = v_inc(rem)
+    }
+    order
+}
+
+pure fn get_verify_entry_body(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    ent VerifyOrderEntry
+) (Text, List[syntax.StmtId]) {
+    if ent.decl_idx < 0 || ent.decl_idx >= prog.decls.len() {
+        return ("", [])
+    }
+    match arena_get_decl(arena, prog.decls[ent.decl_idx]) {
+        Some(d) => {
+            if !ent.is_method { return ("", d.body) }
+            if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                match arena_get_decl(arena, d.methods[ent.method_idx]) {
+                    Some(md) => { return (d.name, md.body) }
+                    None => {}
+                }
+            }
+            ("", [])
+        }
+        None => ("", [])
+    }
+}
+
+pure fn collect_verify_order_callees_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    owner_ty Text,
+    self_id Int,
+    name_idx StrIndex,
+    short_counts StrIndex,
+    short_first StrIndex,
+    inout out List[Int],
+    depth Int
+) {
+    if depth > 18 { return }
+    let nd = v_inc(depth)
+    var i = 0
+    while i < stmts.len() {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if st.lhs.is_some() {
+                    collect_verify_order_callees_expr(
+                        arena, st.lhs, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+                    )
+                }
+                if st.expr.is_some() {
+                    collect_verify_order_callees_expr(
+                        arena, st.expr, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+                    )
+                }
+                if st.body.len() > 0 {
+                    collect_verify_order_callees_stmts(
+                        arena, st.body, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+                    )
+                }
+                if st.else_body.len() > 0 {
+                    collect_verify_order_callees_stmts(
+                        arena, st.else_body, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+                    )
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn collect_verify_order_callees_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    owner_ty Text,
+    self_id Int,
+    name_idx StrIndex,
+    short_counts StrIndex,
+    short_first StrIndex,
+    inout out List[Int],
+    depth Int
+) {
+    if depth > 18 || !eid.is_some() { return }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
+    let nd = v_inc(depth)
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                let hit = name_idx.get(cn.text)
+                if hit >= 0 && hit != self_id && !list_has_int(out, hit) {
+                    out.push(hit)
+                }
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        var resolved = -1
+        match arena_get_expr(arena, en.lhs) {
+            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                if rn.text == "self" && !owner_ty.is_empty() {
+                    resolved = name_idx.get(owner_ty ++ "." ++ en.text)
+                } else {
+                    resolved = name_idx.get(rn.text ++ "." ++ en.text)
+                }
+            }
+            None => {}
+        }
+        if resolved < 0 && short_counts.get(en.text) == 1 {
+            resolved = short_first.get(en.text)
+        }
+        if resolved >= 0 && resolved != self_id && !list_has_int(out, resolved) {
+            out.push(resolved)
+        }
+    }
+    if en.lhs.is_some() {
+        collect_verify_order_callees_expr(
+            arena, en.lhs, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+        )
+    }
+    if en.rhs.is_some() {
+        collect_verify_order_callees_expr(
+            arena, en.rhs, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+        )
+    }
+    if en.cond.is_some() {
+        collect_verify_order_callees_expr(
+            arena, en.cond, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+        )
+    }
+    var ai = 0
+    while ai < en.args.len() {
+        collect_verify_order_callees_expr(
+            arena, en.args[ai], owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+        )
+        ai = v_inc(ai)
+    }
+    if en.stmts.len() > 0 {
+        collect_verify_order_callees_stmts(
+            arena, en.stmts, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+        )
+    }
+    var ami = 0
+    while ami < en.arms.len() {
+        if en.arms[ami].guard.is_some() {
+            collect_verify_order_callees_expr(
+                arena, en.arms[ami].guard, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+            )
+        }
+        if en.arms[ami].body.is_some() {
+            collect_verify_order_callees_expr(
+                arena, en.arms[ami].body, owner_ty, self_id, name_idx, short_counts, short_first, out, nd
+            )
+        }
+        ami = v_inc(ami)
+    }
+}

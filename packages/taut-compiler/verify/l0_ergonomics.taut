@@ -1158,6 +1158,7 @@ impl L0Verifier {
         }
         var req_env = env.empty_preserving_raw_flags()
         let ret_is_int = rty.is_int_scalar() || rty.is_repr_unit_enum(types)
+            || is_scalar_int_type_head(rty.name, types)
         req_env.set("result", ret_iv)
         req_env.record_var_type_tags(
             "result",
@@ -1177,6 +1178,7 @@ impl L0Verifier {
                 false,
                 owner_tn.match("Float" | "Float32" | "Float64")
             )
+            seed_method_ret_req_env_fields(arena, en.lhs, env, req_env)
         }
         var spi = 0
         while spi < arg_ivs.len() {
@@ -1232,13 +1234,14 @@ impl L0Verifier {
             } else {
                 self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
             }
-            if is_ens && !expr_contains_old_node(arena, cid, 0) {
-                refine_env_from_cond(arena, cid, true, req_env, 0)
+            if is_ens {
+                refine_ensures_non_old_conjuncts(arena, cid, req_env, 0)
                 let cur_r = req_env.get("result")
                 if !cur_r.empty {
                     ret_iv = ret_iv.intersect(cur_r)
                 }
-                if !any_inout && ret_is_int && !self.has_last_call_lin && from_keys.len() > 0 {
+                if !any_inout && ret_is_int && !self.has_last_call_lin && from_keys.len() > 0
+                    && !expr_contains_old_node(arena, cid, 0) {
                     match arena_get_expr(arena, cid) {
                         Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExBinary.tag()
                             && cn.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
@@ -1354,18 +1357,4 @@ impl L0Verifier {
         }
         check_rel_diff_pair(lin_env, DiffPair { lhs = lk_pair.0, rhs = rk_pair.0, offset = 0 }, op_tag)
     }
-}
-
-/// Extracts inner `T` name from an AST type `Option[T]` or `Result[T, E]`.
-pure fn ast_wrapped_elem_name(arena syntax.AstArena, tid syntax.TypeId) Text {
-    if !tid.is_some() { return "" }
-    let idx = tid.raw() - 1
-    if idx < 0 || idx >= arena.types.len() { return "" }
-    let tn = arena.types[idx]
-    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || !tn.name.match("Option" | "Result") || tn.args.len() == 0 {
-        return ""
-    }
-    let aidx = tn.args[0].raw() - 1
-    if aidx < 0 || aidx >= arena.types.len() { return "" }
-    arena.types[aidx].name
 }
