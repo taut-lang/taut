@@ -579,6 +579,263 @@ impl ManifestParser {
         Ok(true)
     }
 
+    /// Parses a non-negative integer literal from a TOML value.
+    pure fn parse_toml_nonneg_int(raw Text, root_dir Text, field_label Text) Result[Int, LoaderError] {
+        let s = raw.trim()
+        if s.len() == 0 {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, field_label ++ " requires a non-negative integer"))
+        }
+        var acc = 0
+        var i = 0
+        while i < s.len() {
+            let b = s.byte_at(i)
+            if b < b'0' || b > b'9' {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, field_label ++ " must be a non-negative integer"))
+            }
+            let d = b - b'0'
+            if acc > 922337203685477580 {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, field_label ++ " integer overflow"))
+            }
+            acc = wrapping { acc * 10 + d }
+            i = sat_inc(i)
+        }
+        Ok(acc)
+    }
+
+    /// Validates an optional 64-char lowercase hex SHA-256 digest in `[lean_deps]`.
+    pure fn validate_opt_sha256(val Text, root_dir Text, field_label Text) Result[Text, LoaderError] {
+        let t = val.trim()
+        if t.len() == 0 {
+            return Ok("")
+        }
+        if !LeanDepSpec.is_lower_hex_64(t) {
+            return Err(
+                LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrManifest,
+                    root_dir,
+                    field_label ++ " must be a 64-character lowercase hex SHA-256 digest"
+                )
+            )
+        }
+        Ok(t)
+    }
+
+    /// Upserts a `[lean_deps]` entry by package name, merging all populated fields.
+    pure fn upsert_lean_dep(inout lean_deps List[LeanDepSpec], spec LeanDepSpec) {
+        var i = 0
+        while i < lean_deps.len() {
+            if lean_deps[i].name == spec.name {
+                let old = lean_deps[i]
+                lean_deps[i] = LeanDepSpec {
+                    name = spec.name
+                    path = if spec.path.is_empty() { old.path } else { spec.path }
+                    version = if spec.version.is_empty() { old.version } else { spec.version }
+                    manifest = if spec.manifest.is_empty() { old.manifest } else { spec.manifest }
+                    stubs_dir = if spec.stubs_dir.is_empty() { old.stubs_dir } else { spec.stubs_dir }
+                    export_format = if spec.export_format.is_empty() { old.export_format } else { spec.export_format }
+                    export_sha256 = if spec.export_sha256.is_empty() { old.export_sha256 } else { spec.export_sha256 }
+                    stubs_sha256 = if spec.stubs_sha256.is_empty() { old.stubs_sha256 } else { spec.stubs_sha256 }
+                    bundle_sha256 = if spec.bundle_sha256.is_empty() { old.bundle_sha256 } else { spec.bundle_sha256 }
+                    strict_mode = spec.strict_mode
+                    verified_decl_count = if spec.verified_decl_count > 0 { spec.verified_decl_count } else { old.verified_decl_count }
+                    exported_theorems = if spec.exported_theorems > 0 { spec.exported_theorems } else { old.exported_theorems }
+                    modules = if spec.modules.len() > 0 { spec.modules } else { old.modules }
+                    axioms = if spec.axioms.len() > 0 { spec.axioms } else { old.axioms }
+                }
+                return
+            }
+            i = sat_inc(i)
+        }
+        lean_deps.push(spec)
+    }
+
+    /// Parses an inline `[lean_deps]` entry (`pkg = { path = "...", bundle_sha256 = "..." }` or `"./dir"`).
+    pure fn parse_inline_lean_dep(name Text, rhs Text, root_dir Text) Result[LeanDepSpec, LoaderError] {
+        var spec = LeanDepSpec.empty(name)
+        let trimmed = rhs.trim()
+        if trimmed.starts_with("{") {
+            if !trimmed.ends_with("}") {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unclosed inline table for `[lean_deps]` `" ++ name ++ "`"))
+            }
+            let inner = safe_slice(trimmed, 1, trimmed.len() - 1)
+            let fields = ManifestParser.split_inline_table_fields(inner)
+            var i = 0
+            while i < fields.len() {
+                let entry = fields[i].trim()
+                match entry.find("=") {
+                    Some(eq_pos) => {
+                        let k = safe_slice(entry, 0, eq_pos).trim()
+                        let rv = safe_slice(entry, sat_inc(eq_pos), entry.len()).trim()
+                        let v = ManifestParser.unquote(rv)
+                        if k == "path" {
+                            spec.path = v
+                        } else if k == "version" {
+                            spec.version = v
+                        } else if k == "manifest" {
+                            spec.manifest = v
+                        } else if k == "stubs_dir" {
+                            spec.stubs_dir = v
+                        } else if k == "export_format" {
+                            spec.export_format = v
+                        } else if k == "export_sha256" {
+                            spec.export_sha256 = ManifestParser.validate_opt_sha256(
+                                v,
+                                root_dir,
+                                "`lean_deps." ++ name ++ ".export_sha256`"
+                            )?
+                        } else if k == "stubs_sha256" {
+                            spec.stubs_sha256 = ManifestParser.validate_opt_sha256(
+                                v,
+                                root_dir,
+                                "`lean_deps." ++ name ++ ".stubs_sha256`"
+                            )?
+                        } else if k == "bundle_sha256" || k == "sha256" {
+                            spec.bundle_sha256 = ManifestParser.validate_opt_sha256(
+                                v,
+                                root_dir,
+                                "`lean_deps." ++ name ++ ".bundle_sha256`"
+                            )?
+                        } else if k == "strict_mode" {
+                            if rv == "true" { spec.strict_mode = true } else if rv == "false" { spec.strict_mode = false } else {
+                                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`strict_mode` must be boolean"))
+                            }
+                        } else {
+                            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unknown key `" ++ k ++ "` in `[lean_deps]` `" ++ name ++ "`"))
+                        }
+                    }
+                    None => {
+                        return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "malformed field `" ++ entry ++ "` in `[lean_deps]` `" ++ name ++ "`"))
+                    }
+                }
+                i = sat_inc(i)
+            }
+        } else {
+            spec.path = ManifestParser.unquote(trimmed)
+        }
+        Ok(spec)
+    }
+
+    /// Parses a `[lean_deps.<pkg>]` subtable key/value line (100% compatible with `taut_lean_dep.toml`).
+    pure fn parse_lean_dep_subtable_kv(
+        section Text,
+        k Text,
+        raw_v Text,
+        root_dir Text,
+        inout lean_deps List[LeanDepSpec],
+        inout arr_mode Int,
+        inout arr_b text.TextBuilder,
+        inout cur_ldep_name Text
+    ) Result[Bool, LoaderError] {
+        let dep_name = safe_slice(section, 10, section.len()).trim()
+        if dep_name.is_empty() {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "empty package name in `[lean_deps.]` section"))
+        }
+        var cur = LeanDepSpec.empty(dep_name)
+        var found = false
+        var fi = 0
+        while fi < lean_deps.len() {
+            if lean_deps[fi].name == dep_name {
+                cur = lean_deps[fi]
+                found = true
+                break
+            }
+            fi = sat_inc(fi)
+        }
+        let v = ManifestParser.unquote(raw_v)
+        if k == "path" {
+            cur.path = v
+        } else if k == "version" {
+            cur.version = v
+        } else if k == "manifest" {
+            cur.manifest = v
+        } else if k == "stubs_dir" {
+            cur.stubs_dir = v
+        } else if k == "export_format" {
+            cur.export_format = v
+        } else if k == "export_sha256" {
+            cur.export_sha256 = ManifestParser.validate_opt_sha256(
+                v,
+                root_dir,
+                "`lean_deps." ++ dep_name ++ ".export_sha256`"
+            )?
+        } else if k == "stubs_sha256" {
+            cur.stubs_sha256 = ManifestParser.validate_opt_sha256(
+                v,
+                root_dir,
+                "`lean_deps." ++ dep_name ++ ".stubs_sha256`"
+            )?
+        } else if k == "bundle_sha256" || k == "sha256" {
+            cur.bundle_sha256 = ManifestParser.validate_opt_sha256(
+                v,
+                root_dir,
+                "`lean_deps." ++ dep_name ++ ".bundle_sha256`"
+            )?
+        } else if k == "strict_mode" {
+            if raw_v == "true" { cur.strict_mode = true } else if raw_v == "false" { cur.strict_mode = false } else {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`lean_deps." ++ dep_name ++ ".strict_mode` must be true or false"))
+            }
+        } else if k == "verified_decl_count" {
+            cur.verified_decl_count = ManifestParser.parse_toml_nonneg_int(
+                raw_v,
+                root_dir,
+                "`lean_deps." ++ dep_name ++ ".verified_decl_count`"
+            )?
+        } else if k == "exported_theorems" {
+            cur.exported_theorems = ManifestParser.parse_toml_nonneg_int(
+                raw_v,
+                root_dir,
+                "`lean_deps." ++ dep_name ++ ".exported_theorems`"
+            )?
+        } else if k == "modules" {
+            if !raw_v.starts_with("[") {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`lean_deps." ++ dep_name ++ ".modules` must be a TOML array"))
+            }
+            if ManifestParser.has_unquoted_rbracket(raw_v) {
+                var mods List[Text] = []
+                discard ManifestParser.parse_toml_string_array_strict(
+                    raw_v,
+                    root_dir,
+                    "`lean_deps." ++ dep_name ++ ".modules`",
+                    mods
+                )?
+                cur.modules = mods
+            } else {
+                arr_b = text.TextBuilder.new()
+                arr_b.push(raw_v)
+                arr_mode = 5
+                cur_ldep_name = dep_name
+            }
+        } else if k == "axioms" {
+            if !raw_v.starts_with("[") {
+                return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`lean_deps." ++ dep_name ++ ".axioms` must be a TOML array"))
+            }
+            if ManifestParser.has_unquoted_rbracket(raw_v) {
+                var axs List[Text] = []
+                discard ManifestParser.parse_toml_string_array_strict(
+                    raw_v,
+                    root_dir,
+                    "`lean_deps." ++ dep_name ++ ".axioms`",
+                    axs
+                )?
+                cur.axioms = axs
+            } else {
+                arr_b = text.TextBuilder.new()
+                arr_b.push(raw_v)
+                arr_mode = 6
+                cur_ldep_name = dep_name
+            }
+        } else {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "unknown key `" ++ k ++ "` in `[lean_deps." ++ dep_name ++ "]`"))
+        }
+        if found && fi < lean_deps.len() {
+            lean_deps[fi] = cur
+        } else {
+            lean_deps.push(cur)
+        }
+        Ok(true)
+    }
+
     pure fn parse_dep_subtable_kv(
         section Text,
         k Text,
@@ -697,6 +954,7 @@ impl ManifestParser {
         var pkg_ver = "0.0.0"
         var pkg_ed = "2026"
         var deps List[DepSpec] = []
+        var lean_deps List[LeanDepSpec] = []
         var members List[Text] = []
         var policies List[PolicyRule] = []
         var section = ""
@@ -708,6 +966,7 @@ impl ManifestParser {
         var saw_pol_enforce = false
         var arr_mode = 0
         var arr_b = text.TextBuilder.new()
+        var cur_ldep_name = ""
 
         let lines = src.lines()
         var i = 0
@@ -741,6 +1000,26 @@ impl ManifestParser {
                                 "`[[policy]] enforce`",
                                 cur_pol_enforce
                             )?
+                        } else if arr_mode == 5 || arr_mode == 6 {
+                            var litems List[Text] = []
+                            let flbl = if arr_mode == 5 { "`lean_deps.modules`" } else { "`lean_deps.axioms`" }
+                            discard ManifestParser.parse_toml_string_array_strict(
+                                arr_b.finish(),
+                                root_dir,
+                                flbl,
+                                litems
+                            )?
+                            var li = 0
+                            while li < lean_deps.len() {
+                                if lean_deps[li].name == cur_ldep_name {
+                                    var updated = lean_deps[li]
+                                    if arr_mode == 5 { updated.modules = litems } else { updated.axioms = litems }
+                                    lean_deps[li] = updated
+                                    break
+                                }
+                                li = sat_inc(li)
+                            }
+                            cur_ldep_name = ""
                         }
                         arr_b = text.TextBuilder.new()
                         arr_mode = 0
@@ -789,6 +1068,13 @@ impl ManifestParser {
                                 ManifestParser.upsert_dep(deps, spec)
                             } else if section.starts_with("dependencies.") {
                                 discard ManifestParser.parse_dep_subtable_kv(section, k, raw_v, root_dir, deps)?
+                            } else if section == "lean_deps" {
+                                let lspec = ManifestParser.parse_inline_lean_dep(k, raw_v, root_dir)?
+                                ManifestParser.upsert_lean_dep(lean_deps, lspec)
+                            } else if section.starts_with("lean_deps.") {
+                                discard ManifestParser.parse_lean_dep_subtable_kv(
+                                    section, k, raw_v, root_dir, lean_deps, arr_mode, arr_b, cur_ldep_name
+                                )?
                             } else if section == "workspace" && k == "members" {
                                 if !raw_v.starts_with("[") {
                                     return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "`[workspace] members` must be a TOML array in `taut.toml`"))
@@ -841,6 +1127,7 @@ impl ManifestParser {
                 edition = pkg_ed
                 root_dir = PathUtil.normalize(root_dir)
                 deps = deps
+                lean_deps = lean_deps
                 members = PathUtil.sort_unique(members)
                 policies = policies
         })

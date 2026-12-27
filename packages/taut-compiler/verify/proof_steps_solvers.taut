@@ -1117,7 +1117,12 @@ impl L0Verifier {
         }
         let fd = match self.p2_find_fn_decl(arena, cname) {
             Some(d) => d
-            None => { return Err("unknown lemma `" ++ cname ++ "`") }
+            None => {
+                if self.lean_import_env.active {
+                    return self.p2_resolve_imported_lean_eq(arena, cname, cargs, bctx, types)
+                }
+                return Err("unknown lemma `" ++ cname ++ "`")
+            }
         }
         if !fd.is_pure && !fd.is_proof && !fd.is_ghost {
             return Err("`" ++ cname ++ "` is not a pure/proof lemma")

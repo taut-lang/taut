@@ -263,11 +263,13 @@ impl ProjectLoader {
         var j = 0
         while j < ents.len() {
             let name = ents[j]
-            if name != ".git" && name != ".lake" && name != "target" && name != "build"
+            if name != ".git" && name != ".lake" && name != ".taut" && name != "target" && name != "build"
                 && name != ".taut-cache" && name != "proofs"
                 && (include_tests || name != "fixtures") {
                 let child = PathUtil.join(cur_dir, name)
-                if fs.is_dir(child) && !fs.is_file(PathUtil.join(child, "taut.toml")) {
+                if fs.is_dir(child)
+                    && !fs.is_file(PathUtil.join(child, "taut.toml"))
+                    && !fs.is_file(PathUtil.join(child, "lean-pkg.json")) {
                     let sub_key = if rel_key.is_empty() { name } else { rel_key ++ "." ++ name }
                     ProjectLoader.discover_local_submodules(
                         pkg_name,
@@ -965,6 +967,12 @@ impl ProjectLoader {
                         var ii = 0
                         while ii < imps.len() {
                             let imp_key = imps[ii].module_key
+                            if imp_key == "lean" || imp_key.starts_with("lean.") {
+                                // P5a offline Lean library import (`import lean.<Mod>`): validated
+                                // fail-closed by `verify/lean_import.taut` against `[lean_deps]`.
+                                ii = sat_inc(ii)
+                                continue
+                            }
                             if imp_key != mkey {
                                 let cur_dir = if fs.is_dir(mdir) { mdir } else { PathUtil.parent_dir(mdir) }
                                 let mod_man = ProjectLoader.find_manifest_for_dir(

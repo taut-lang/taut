@@ -39,15 +39,7 @@ impl DepBundleCodec {
             )
         }
         if fmt == CIC_FRAGMENT_FORMAT {
-            let ver = root.get_int("schema_version") ?? -1
-            if ver != 1 {
-                return AuditReport.fail(
-                    fmt,
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "taut-cic-fragment-v1 requires integer `schema_version: 1`")
-                )
-            }
+            return FragV1Checker.audit_fragment_root(root, policy)
         }
         let decls_val = root.get("decls") ?? return AuditReport.fail(
             fmt,

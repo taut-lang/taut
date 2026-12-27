@@ -25,6 +25,8 @@ impl KernelCli {
         "taut-kernel — Formally Verified Pure-Taut Proof Kernel & Formal Engines (Zero-Z3, Zero-Dep)\n"
             ++ "USAGE:\n"
             ++ "  taut-kernel verify <path-to-bundle.json> [--json] [--strict] [--allow-axiom <name[,name...]>]\n"
+            ++ "  taut-kernel verify-fragment <file-or-dir> [--verbose] [--json] [--allow-axiom <name[,name...]>]\n"
+            ++ "  taut-kernel verify-lean-pkg <pkg-dir> [--strict] [--json]\n"
             ++ "  taut-kernel trust-report <input.json> [--json]\n"
             ++ "  taut-kernel spec-mutate-gen <source.taut> [--file <name>] [--max-per-fn <N>]\n"
             ++ "  taut-kernel spec-mutate-score <outcomes.json> [--json]\n"
@@ -282,12 +284,60 @@ impl KernelCli {
         }
         let pos = parsed.positionals()
         if pos.len() < 2 {
-            io.eprintln("error: expected `<verify|trust-report|spec-mutate-gen|spec-mutate-score> <path>` or `--self-test`")
+            io.eprintln("error: expected `<verify|verify-fragment|verify-lean-pkg|trust-report|spec-mutate-gen|spec-mutate-score> <path>` or `--self-test`")
             io.eprintln(KernelCli.usage())
             return 2
         }
         let subcmd = pos[0]
         let path = pos[1]
+        if subcmd == "verify-fragment" {
+            let allow_raw = parsed.get_opt_or("allow-axiom", "")
+            let allow_axioms = KernelCli.parse_allow_axiom_list(allow_raw)
+            let opts = FragCheckOptions {
+                strict_no_sorry = true,
+                allow_axioms,
+            }
+            let checker = FragV1Checker.new(opts)
+            match checker.check_path(path) {
+                Err(e) => {
+                    io.eprintln("error: " ++ e.format())
+                    return 2
+                }
+                Ok(batch) => {
+                    if parsed.has_flag("json") {
+                        io.println(batch.to_json())
+                    } else {
+                        io.print(batch.render_human(parsed.has_flag("verbose")))
+                    }
+                    if batch.is_dir {
+                        return if batch.all_parity_ok() { 0 } else { 1 }
+                    }
+                    if batch.results.len() == 1 && batch.results[0].accepted {
+                        return 0
+                    }
+                    if batch.results.len() == 1 && batch.results[0].error_kind == "FragTamperedHash" {
+                        return 2
+                    }
+                    return 1
+                }
+            }
+        }
+        if subcmd == "verify-lean-pkg" {
+            let res = LeanPkgAuditor.verify_dir(path, parsed.has_flag("strict"))
+            if parsed.has_flag("json") {
+                io.println(res.to_json())
+            } else if res.ok {
+                io.println(
+                    "VERIFIED [taut-lean-pkg-v1] " ++ res.pkg_name ++ "@" ++ res.pkg_version
+                    ++ " (" ++ text.from_int(res.theorems.len()) ++ " theorem(s), bundle_sha256="
+                    ++ res.bundle_sha256 ++ ", dep_replayed="
+                    ++ (if res.dep_replayed { "true" } else { "false" }) ++ ")"
+                )
+            } else {
+                io.eprintln("FAILED [taut-lean-pkg-v1] " ++ res.error)
+            }
+            return if res.ok { 0 } else if res.tampered { 2 } else { 1 }
+        }
         if subcmd == "trust-report" {
             let raw = match fs.read(path) {
                 Err(e) => {

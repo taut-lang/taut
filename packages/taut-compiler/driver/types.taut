@@ -363,6 +363,7 @@ pub record CompileOptions {
     pub watchdog_heartbeat_ms      Int
     pub show_goals_spec            Text
     pub dep_cert_out_path          Text
+    pub verify_parity              Bool
 }
 
 impl CompileOptions {
@@ -457,6 +458,7 @@ impl CompileOptions {
             watchdog_heartbeat_ms = 5000
             show_goals_spec = ""
             dep_cert_out_path = ""
+            verify_parity = false
         }
     }
 }

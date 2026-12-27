@@ -1,0 +1,1292 @@
+// packages/taut-kernel/fragment_v1.taut
+// P4 Versioned Common CIC Fragment (`taut-cic-fragment-v1`, `schema_version = 1`)
+// Zero-Dependency Parser, Construct Allowlist Validator, Domain-Separated SHA-256 Verifier,
+// `DepKernel` Replay Adapter, and Batch Parity Runner (`taut-kernel verify-fragment`).
+// Byte-for-byte wire-format compatible with `taut-lean/lean_fragment/` (`bf56c8c`).
+
+import std.crypto
+import std.encoding.json
+import std.ffi
+import std.os.fs
+import std.text
+
+pub const FRAG_V1_SCHEMA_VERSION Int = 1
+
+// =========================================================================
+// 1. Closed `@ffi.repr(UInt8)` Error & Expected Verdict Enums (`D-60`)
+// =========================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum FragErrKind {
+    FragIoError            = 0
+    FragMalformedJson      = 1
+    FragBadSchema          = 2
+    FragUnsupportedVersion = 3
+    FragTamperedHash       = 4
+    FragEmptyDecls         = 5
+    FragOutOfFragment      = 6
+    FragForbiddenAxiom     = 7
+    FragKernelRejected     = 8
+    FragParityMismatch     = 9
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum FragExpected {
+    ExpUnspecified = 0
+    ExpAccept      = 1
+    ExpReject      = 2
+}
+
+impl FragExpected {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            FragExpected.ExpUnspecified => "unspecified"
+            FragExpected.ExpAccept => "accept"
+            FragExpected.ExpReject => "reject"
+        }
+    }
+
+    pub pure fn parse(s Text) Option[FragExpected] {
+        if s == "accept" {
+            Some(FragExpected.ExpAccept)
+        } else if s == "reject" {
+            Some(FragExpected.ExpReject)
+        } else {
+            None
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn matches_verdict(self, accepted Bool) Bool
+        ensures self == FragExpected.ExpUnspecified => result
+    {
+        match self {
+            FragExpected.ExpUnspecified => true
+            FragExpected.ExpAccept => accepted
+            FragExpected.ExpReject => !accepted
+        }
+    }
+}
+
+pub record FragError {
+    pub kind   FragErrKind
+    pub detail Text
+}
+
+impl FragError {
+    pub pure fn new(kind FragErrKind, detail Text) FragError { FragError { kind, detail } }
+
+    @deny(wildcard_match)
+    pub pure fn kind_name(self) Text {
+        match self.kind {
+            FragErrKind.FragIoError => "FragIoError"
+            FragErrKind.FragMalformedJson => "FragMalformedJson"
+            FragErrKind.FragBadSchema => "FragBadSchema"
+            FragErrKind.FragUnsupportedVersion => "FragUnsupportedVersion"
+            FragErrKind.FragTamperedHash => "FragTamperedHash"
+            FragErrKind.FragEmptyDecls => "FragEmptyDecls"
+            FragErrKind.FragOutOfFragment => "FragOutOfFragment"
+            FragErrKind.FragForbiddenAxiom => "FragForbiddenAxiom"
+            FragErrKind.FragKernelRejected => "FragKernelRejected"
+            FragErrKind.FragParityMismatch => "FragParityMismatch"
+        }
+    }
+
+    pub pure fn format(self) Text { "[" ++ self.kind_name() ++ "] " ++ self.detail }
+}
+
+// =========================================================================
+// 2. Options & Structured Per-Fixture / Batch Parity Reports
+// =========================================================================
+
+pub record FragCheckOptions {
+    pub strict_no_sorry Bool
+    pub allow_axioms    List[Text]
+}
+
+impl FragCheckOptions {
+    pub pure fn strict() FragCheckOptions {
+        let empty List[Text] = []
+        FragCheckOptions { strict_no_sorry = true, allow_axioms = empty }
+    }
+
+    pub pure fn with_allow_axioms(self, allow_axioms List[Text]) FragCheckOptions {
+        FragCheckOptions { strict_no_sorry = self.strict_no_sorry, allow_axioms }
+    }
+
+    pub pure fn to_dep_policy(self) DepAxiomPolicy {
+        DepAxiomPolicy { strict_no_sorry = self.strict_no_sorry, allow_axioms = self.allow_axioms }
+    }
+}
+
+pub record FragVerifySummary {
+    pub decls_checked      Int
+    pub inductives_checked Int
+    pub defs_checked       Int
+    pub theorems_checked   Int
+    pub axioms_checked     Int
+    pub transitive_axioms  List[Text]
+    where decls_checked >= 0 && inductives_checked >= 0 && defs_checked >= 0
+        && theorems_checked >= 0 && axioms_checked >= 0
+}
+
+pub record FragFileReport {
+    pub path               Text
+    pub fixture_id         Text
+    pub format             Text
+    pub schema_version     Int
+    pub category           Text
+    pub expected           FragExpected
+    pub accepted           Bool
+    pub parity_ok          Bool
+    pub error_kind         Text
+    pub error              Text
+    pub decls_checked      Int
+    pub inductives_checked Int
+    pub defs_checked       Int
+    pub theorems_checked   Int
+    pub axioms_checked     Int
+    pub bundle_sha256      Text
+}
+
+impl FragFileReport {
+    pub pure fn rejected(
+        path Text,
+        fixture_id Text,
+        format Text,
+        schema_version Int,
+        category Text,
+        expected FragExpected,
+        e FragError,
+        bundle_sha256 Text
+    ) FragFileReport
+        ensures result.decls_checked == 0
+    {
+        FragFileReport {
+            path, fixture_id, format, schema_version, category, expected,
+            accepted = false, parity_ok = expected.matches_verdict(false),
+            error_kind = e.kind_name(), error = e.format(),
+            decls_checked = 0, inductives_checked = 0, defs_checked = 0,
+            theorems_checked = 0, axioms_checked = 0, bundle_sha256,
+        }
+    }
+
+    pub pure fn verdict_label(self) Text {
+        if self.accepted { "ACCEPTED" } else { "REJECTED" }
+    }
+
+    pub pure fn to_json_val(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("path", json.JStr(self.path))
+        .set("fixture_id", json.JStr(self.fixture_id))
+        .set("format", json.JStr(self.format))
+        .set("schema_version", json.JInt(self.schema_version))
+        .set("category", json.JStr(self.category))
+        .set("expected", json.JStr(self.expected.label()))
+        .set("verdict", json.JStr(self.verdict_label()))
+        .set("accepted", json.JBool(self.accepted))
+        .set("parity_ok", json.JBool(self.parity_ok))
+        .set("error_kind", json.JStr(self.error_kind))
+        .set("error", json.JStr(self.error))
+        .set("decls_checked", json.JInt(self.decls_checked))
+        .set("inductives_checked", json.JInt(self.inductives_checked))
+        .set("defs_checked", json.JInt(self.defs_checked))
+        .set("theorems_checked", json.JInt(self.theorems_checked))
+        .set("axioms_checked", json.JInt(self.axioms_checked))
+        .set("bundle_sha256", json.JStr(self.bundle_sha256))
+    }
+
+    pub pure fn to_json(self) Text {
+        self.to_json_val().stringify()
+    }
+
+    pub pure fn format_line(self) Text {
+        let id_str = if self.fixture_id.len() > 0 { self.fixture_id } else { self.path }
+        let parity_tag = if self.expected == FragExpected.ExpUnspecified {
+            ""
+        } else if self.parity_ok {
+            " [parity=OK expected=" ++ self.expected.label() ++ "]"
+        } else {
+            " [parity=MISMATCH expected=" ++ self.expected.label() ++ "]"
+        }
+        if self.accepted {
+            "  ACCEPTED " ++ id_str
+                ++ " (decls=" ++ text.from_int(self.decls_checked)
+                ++ " inds=" ++ text.from_int(self.inductives_checked)
+                ++ " defs=" ++ text.from_int(self.defs_checked)
+                ++ " thms=" ++ text.from_int(self.theorems_checked) ++ ")"
+                ++ parity_tag
+        } else {
+            "  REJECTED " ++ id_str ++ " " ++ self.error ++ parity_tag
+        }
+    }
+}
+
+pub record FragBatchReport {
+    pub target            Text
+    pub is_dir            Bool
+    pub total             Int
+    pub accepted          Int
+    pub rejected          Int
+    pub expected_accept   Int
+    pub expected_reject   Int
+    pub parity_matched    Int
+    pub parity_mismatched Int
+    pub results           List[FragFileReport]
+}
+
+impl FragBatchReport {
+    pub pure fn all_parity_ok(self) Bool {
+        self.total > 0 && self.parity_mismatched == 0
+    }
+
+    pub pure fn to_json(self) Text
+        ensures result.len() >= 0
+    {
+        var ritems List[json.JsonValue] = []
+        var i = 0
+        while i < self.results.len()
+            invariant i >= 0
+        {
+            ritems.push(self.results[i].to_json_val())
+            i = step_inc(i)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+        .set("schema_version", json.JInt(FRAG_V1_SCHEMA_VERSION))
+        .set("target", json.JStr(self.target))
+        .set("is_dir", json.JBool(self.is_dir))
+        .set("total", json.JInt(self.total))
+        .set("accepted", json.JInt(self.accepted))
+        .set("rejected", json.JInt(self.rejected))
+        .set("expected_accept", json.JInt(self.expected_accept))
+        .set("expected_reject", json.JInt(self.expected_reject))
+        .set("parity_matched", json.JInt(self.parity_matched))
+        .set("parity_mismatched", json.JInt(self.parity_mismatched))
+        .set("all_parity_ok", json.JBool(self.all_parity_ok()))
+        .set("results", json.JArr(ritems))
+        .stringify()
+    }
+
+    pub pure fn render_human(self, verbose Bool) Text
+        ensures result.len() >= 0
+    {
+        var b = text.TextBuilder.new()
+        if self.is_dir {
+            b.push(
+                "taut-kernel verify-fragment [" ++ CIC_FRAGMENT_FORMAT ++ "] "
+                ++ text.from_int(self.total) ++ " fixture(s): "
+                ++ text.from_int(self.accepted) ++ " ACCEPTED, "
+                ++ text.from_int(self.rejected) ++ " REJECTED | parity="
+                ++ text.from_int(self.parity_matched) ++ "/" ++ text.from_int(self.total)
+                ++ (if self.all_parity_ok() { " PASS\n" } else { " FAIL\n" })
+            )
+        }
+        var i = 0
+        while i < self.results.len() {
+            let r = self.results[i]
+            if verbose || !self.is_dir || !r.parity_ok {
+                b.push(r.format_line())
+                b.push("\n")
+            }
+            i = step_inc(i)
+        }
+        b.finish()
+    }
+
+    pub pure fn format_summary(self, verbose Bool) Text
+        ensures result.len() >= 0
+    {
+        let tb = text.TextBuilder.new()
+        let status = if self.is_dir {
+            if self.all_parity_ok() { "PARITY_OK" } else { "PARITY_FAIL" }
+        } else if self.accepted == 1 {
+            "ACCEPTED"
+        } else {
+            "REJECTED"
+        }
+        tb.push(status)
+        tb.push(" [taut-cic-fragment-v1] target=")
+        tb.push(self.target)
+        tb.push(" total=")
+        tb.push_int(self.total)
+        tb.push(" accepted=")
+        tb.push_int(self.accepted)
+        tb.push(" rejected=")
+        tb.push_int(self.rejected)
+        tb.push(" parity=")
+        tb.push_int(self.parity_matched)
+        tb.push("/")
+        tb.push_int(self.total)
+        if self.parity_mismatched > 0 {
+            tb.push(" mismatched=")
+            tb.push_int(self.parity_mismatched)
+        }
+        if verbose || !self.is_dir || self.parity_mismatched > 0 {
+            var i = 0
+            while i < self.results.len() {
+                let r = self.results[i]
+                if verbose || !self.is_dir || !r.parity_ok {
+                    tb.push_byte(10)
+                    tb.push(r.format_line())
+                }
+                i = step_inc(i)
+            }
+        }
+        tb.finish()
+    }
+}
+
+// =========================================================================
+// 3. Strict JSON Object Helpers & Exact `taut-cic-fragment-v1` Allowlist
+// =========================================================================
+
+@deny(wildcard_match)
+pure fn frag_as_entries(v json.JsonValue) Option[List[json.JsonEntry]] {
+    match v {
+        json.JObj(entries) => Some(entries)
+        json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => None
+    }
+}
+
+pure fn frag_sort_texts(xs List[Text]) List[Text] {
+    var arr List[Text] = []
+    var i = 0
+    while i < xs.len() {
+        arr.push(xs[i])
+        i = step_inc(i)
+    }
+    var a = 1
+    while a < arr.len() {
+        let key = arr[a]
+        var j = a
+        while j > 0 && arr[j - 1] > key {
+            arr[j] = arr[j - 1]
+            j = step_dec(j)
+        }
+        arr[j] = key
+        a = step_inc(a)
+    }
+    arr
+}
+
+pure fn frag_map_kernel_err(ke KernelErr) FragError {
+    if ke.code == KernelErrCode.ForbiddenAxiom {
+        FragError.new(FragErrKind.FragForbiddenAxiom, ke.format())
+    } else if ke.code == KernelErrCode.DigestMismatch {
+        FragError.new(FragErrKind.FragTamperedHash, ke.format())
+    } else {
+        FragError.new(FragErrKind.FragKernelRejected, ke.format())
+    }
+}
+
+pure fn frag_parse_str_list(v json.JsonValue, label Text) Result[List[Text], FragError] {
+    let arr = json_as_array_strict(v) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "`" ++ label ++ "` must be a JSON array")
+    )
+    var out List[Text] = []
+    var i = 0
+    while i < arr.len() {
+        let s = arr[i].as_str() ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "`" ++ label ++ "` item must be a string")
+        )
+        if s.len() == 0 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "empty string entry in `" ++ label ++ "`"))
+        }
+        out.push(s)
+        i = step_inc(i)
+    }
+    Ok(out)
+}
+
+pure fn frag_parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, FragError]
+    ensures match result { Ok(_) => depth <= 64, Err(_) => true }
+{
+    if depth > 64 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "Level nesting exceeds depth 64"))
+    }
+    match v.as_str() {
+        Some(s) => {
+            if s == "Zero" {
+                return Ok(kernel.levels.zero())
+            }
+            return Err(FragError.new(FragErrKind.FragOutOfFragment, "unsupported Level variant `" ++ s ++ "`"))
+        }
+        None => {}
+    }
+    let entries = frag_as_entries(v) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "expected Level string or single-key object")
+    )
+    if entries.len() != 1 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "Level object must contain exactly 1 key"))
+    }
+    let tag = entries[0].entry_key()
+    let body = entries[0].entry_val()
+    if tag == "Succ" {
+        let inner = frag_parse_level(kernel, body, step_inc(depth))?
+        return Ok(kernel.levels.succ(inner))
+    }
+    if tag == "Param" {
+        let pname = body.as_str() ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "Level.Param must be a string")
+        )
+        if pname.len() == 0 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "Level.Param name cannot be empty"))
+        }
+        return Ok(kernel.levels.param(pname))
+    }
+    if tag == "Max" || tag == "IMax" {
+        let arr = json_as_array_strict(body) ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "Level." ++ tag ++ " must be 2-element array")
+        )
+        if arr.len() != 2 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "Level." ++ tag ++ " must have exactly 2 elements"))
+        }
+        let a = frag_parse_level(kernel, arr[0], step_inc(depth))?
+        let b = frag_parse_level(kernel, arr[1], step_inc(depth))?
+        return Ok(if tag == "Max" { kernel.levels.mk_max(a, b) } else { kernel.levels.mk_imax(a, b) })
+    }
+    Err(FragError.new(FragErrKind.FragOutOfFragment, "out-of-fragment Level construct `" ++ tag ++ "`"))
+}
+
+pure fn frag_parse_term(inout kernel DepKernel, v json.JsonValue, depth Int) Result[TermId, FragError]
+    ensures match result { Ok(_) => depth <= 128, Err(_) => true }
+{
+    if depth > 128 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "Term nesting exceeds depth 128"))
+    }
+    let entries = frag_as_entries(v) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "Term must be a single-key JSON object")
+    )
+    if entries.len() != 1 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "Term object must contain exactly 1 key"))
+    }
+    let tag = entries[0].entry_key()
+    let body = entries[0].entry_val()
+    let d1 = step_inc(depth)
+    if tag == "Sort" {
+        let lv = frag_parse_level(kernel, body, 0)?
+        return Ok(kernel.terms.mk_sort(lv))
+    }
+    if tag == "BVar" {
+        match body.as_int() {
+            Some(idx) => {
+                if idx < 0 {
+                    return Err(FragError.new(FragErrKind.FragBadSchema, "negative BVar index"))
+                }
+                return Ok(kernel.terms.mk_bvar(idx))
+            }
+            None => {
+                return Err(FragError.new(FragErrKind.FragBadSchema, "BVar must be non-negative int"))
+            }
+        }
+    }
+    if tag == "Const" {
+        let arr = json_as_array_strict(body) ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "Const must be `[name, [levels...]]`")
+        )
+        if arr.len() != 2 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "Const must have exactly 2 elements"))
+        }
+        let cname = arr[0].as_str() ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "Const name must be string")
+        )
+        if cname.len() == 0 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "Const name cannot be empty"))
+        }
+        let larr = json_as_array_strict(arr[1]) ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "Const requires level array")
+        )
+        var lvs List[LevelId] = []
+        var i = 0
+        while i < larr.len() {
+            lvs.push(frag_parse_level(kernel, larr[i], 0)?)
+            i = step_inc(i)
+        }
+        return Ok(kernel.terms.mk_const(cname, lvs))
+    }
+    if tag == "App" {
+        let arr = json_as_array_strict(body) ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "App must be `[fn, arg]`")
+        )
+        if arr.len() != 2 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "App must have exactly 2 elements"))
+        }
+        let f = frag_parse_term(kernel, arr[0], d1)?
+        let a = frag_parse_term(kernel, arr[1], d1)?
+        return Ok(kernel.terms.mk_app(f, a))
+    }
+    if tag == "Lam" || tag == "Pi" {
+        let arr = json_as_array_strict(body) ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, tag ++ " must be `[name, ty, body]`")
+        )
+        if arr.len() != 3 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, tag ++ " must have exactly 3 elements"))
+        }
+        let bname = arr[0].as_str() ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, tag ++ " binder name must be string")
+        )
+        let ty = frag_parse_term(kernel, arr[1], d1)?
+        let bd = frag_parse_term(kernel, arr[2], d1)?
+        return Ok(if tag == "Lam" { kernel.terms.mk_lam(bname, ty, bd) } else { kernel.terms.mk_pi(bname, ty, bd) })
+    }
+    if tag == "Let" {
+        let arr = json_as_array_strict(body) ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "Let must be `[name, ty, val, body]`")
+        )
+        if arr.len() != 4 {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "Let must have exactly 4 elements"))
+        }
+        let bname = arr[0].as_str() ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "Let binder name must be string")
+        )
+        let ty = frag_parse_term(kernel, arr[1], d1)?
+        let vl = frag_parse_term(kernel, arr[2], d1)?
+        let bd = frag_parse_term(kernel, arr[3], d1)?
+        return Ok(kernel.terms.mk_let(bname, ty, vl, bd))
+    }
+    Err(FragError.new(
+            FragErrKind.FragOutOfFragment,
+            "out-of-fragment Term construct `" ++ tag ++ "` (not in taut-cic-fragment-v1)"
+    ))
+}
+
+/// Rejects strictly-positive reflexive (`(A -> I) -> I`) and nested (`List I`) inductives
+/// as `FragOutOfFragment` while leaving negative occurrences (`(Bad -> Prop) -> Bad`) to
+/// `DepKernel` (`NonPositiveInductive`), matching `taut-lean/lean_fragment/translator.taut`.
+pure fn frag_reject_reflexive_or_nested_field(
+    inout kernel DepKernel,
+    ctx LocalCtx,
+    ind_name Text,
+    fdom TermId
+) Result[Bool, FragError] {
+    if !kernel.terms.contains_const(fdom, ind_name, 0) {
+        return Ok(true)
+    }
+    let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+    let w = match kernel.whnf(ctx, fdom, fuel) {
+        Ok(t) => t
+        Err(_) => { return Ok(true) }
+    }
+    let wnd = kernel.terms.node(w)
+    if wnd.tag == Pi {
+        var cur = w
+        var cur_ctx = ctx
+        var steps = 0
+        while steps < 64 {
+            let cnd = kernel.terms.node(cur)
+            if cnd.tag != Pi {
+                break
+            }
+            if kernel.terms.contains_const(cnd.t0, ind_name, 0) {
+                // Negative occurrence: delegate to `DepKernel` for `NonPositiveInductive` rejection.
+                return Ok(true)
+            }
+            let fv = kernel.fresh_fvar()
+            cur_ctx.push_var(fv, cnd.name, cnd.t0)
+            let fv_t = kernel.terms.mk_fvar(fv)
+            let cod = kernel.terms.subst(cnd.t1, 0, fv_t, 0)
+            cur = match kernel.whnf(cur_ctx, cod, fuel) {
+                Ok(t) => t
+                Err(_) => { return Ok(true) }
+            }
+            steps = step_inc(steps)
+        }
+        let (hd, _) = kernel.terms.split_app(cur)
+        match kernel.terms.as_named_ref(hd) {
+            Some((hnm, _)) => {
+                if hnm == ind_name {
+                    return Err(FragError.new(
+                            FragErrKind.FragOutOfFragment,
+                            "reflexive (higher-order recursive) inductive `" ++ ind_name
+                            ++ "` is outside taut-cic-fragment-v1"
+                    ))
+                }
+            }
+            None => {}
+        }
+        return Ok(true)
+    }
+    let (hd, _) = kernel.terms.split_app(w)
+    match kernel.terms.as_named_ref(hd) {
+        Some((hnm, _)) => {
+            if hnm != ind_name {
+                match kernel.find_entry(hnm) {
+                    Some(ent) => {
+                        if ent.kind == DeclInd {
+                            return Err(FragError.new(
+                                    FragErrKind.FragOutOfFragment,
+                                    "nested inductive `" ++ ind_name ++ "` under `" ++ hnm
+                                    ++ "` is outside taut-cic-fragment-v1"
+                            ))
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    Ok(true)
+}
+
+pure fn frag_check_inductive_in_fragment(
+    inout kernel DepKernel,
+    decl DepIndInput
+) Result[Bool, FragError] {
+    let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+    var ci = 0
+    while ci < decl.ctors.len() {
+        var cctx = LocalCtx.new()
+        var ccur = decl.ctors[ci].ty
+        var pi = 0
+        while pi < decl.num_params {
+            let cw = match kernel.whnf(cctx, ccur, fuel) {
+                Ok(t) => t
+                Err(_) => { break }
+            }
+            let pnd = kernel.terms.node(cw)
+            if pnd.tag != Pi { break }
+            let fv = kernel.fresh_fvar()
+            cctx.push_var(fv, pnd.name, pnd.t0)
+            let fv_t = kernel.terms.mk_fvar(fv)
+            ccur = kernel.terms.subst(pnd.t1, 0, fv_t, 0)
+            pi = step_inc(pi)
+        }
+        var fg = 0
+        while fg < 128 {
+            let cw = match kernel.whnf(cctx, ccur, fuel) {
+                Ok(t) => t
+                Err(_) => { break }
+            }
+            let fnd = kernel.terms.node(cw)
+            if fnd.tag != Pi { break }
+            discard frag_reject_reflexive_or_nested_field(kernel, cctx, decl.name, fnd.t0)?
+            let fv = kernel.fresh_fvar()
+            cctx.push_var(fv, fnd.name, fnd.t0)
+            let fv_t = kernel.terms.mk_fvar(fv)
+            ccur = kernel.terms.subst(fnd.t1, 0, fv_t, 0)
+            fg = step_inc(fg)
+        }
+        ci = step_inc(ci)
+    }
+    Ok(true)
+}
+
+pure fn frag_parse_ctor(inout kernel DepKernel, v json.JsonValue) Result[DepCtorInput, FragError]
+    ensures match result { Ok(c) => c.name.len() >= 0, Err(_) => true }
+{
+    let entries = frag_as_entries(v) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "Inductive ctor must be a JSON object")
+    )
+    var name = ""
+    var ty = TermId.from(0)
+    var seen = 0
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let k = entries[i].entry_key()
+        let val = entries[i].entry_val()
+        if k == "name" {
+            seen = seen | 1
+            name = val.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "ctor `name` must be string"))
+        } else if k == "ty" {
+            seen = seen | 2
+            ty = frag_parse_term(kernel, val, 0)?
+        } else {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in ctor"))
+        }
+        i = step_inc(i)
+    }
+    if seen != 3 { return Err(FragError.new(FragErrKind.FragBadSchema, "ctor requires `name` and `ty`")) }
+    if name.len() == 0 { return Err(FragError.new(FragErrKind.FragBadSchema, "ctor requires non-empty `name`")) }
+    Ok(DepCtorInput { name, ty })
+}
+
+pure fn frag_replay_inductive(
+    inout kernel DepKernel,
+    body json.JsonValue
+) Result[Int, FragError]
+    ensures match result { Ok(k) => k == 1, Err(_) => true }
+{
+    let entries = frag_as_entries(body) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "Inductive body must be a JSON object")
+    )
+    var name = ""
+    var lps List[Text] = []
+    var num_params = 0
+    var ty = TermId.from(0)
+    var ctors List[DepCtorInput] = []
+    var seen = 0
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let k = entries[i].entry_key()
+        let val = entries[i].entry_val()
+        if k == "name" {
+            seen = seen | 1
+            name = val.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "Inductive `name` must be string"))
+        } else if k == "level_params" {
+            seen = seen | 2
+            lps = frag_parse_str_list(val, "Inductive.level_params")?
+        } else if k == "num_params" {
+            seen = seen | 4
+            num_params = val.as_int() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "Inductive `num_params` must be int"))
+        } else if k == "ty" {
+            seen = seen | 8
+            ty = frag_parse_term(kernel, val, 0)?
+        } else if k == "ctors" {
+            seen = seen | 16
+            let carr = json_as_array_strict(val) ?? return Err(
+                FragError.new(FragErrKind.FragBadSchema, "Inductive.ctors must be an array")
+            )
+            var ci = 0
+            while ci < carr.len()
+                invariant ci >= 0
+            {
+                ctors.push(frag_parse_ctor(kernel, carr[ci])?)
+                ci = step_inc(ci)
+            }
+        } else {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in Inductive"))
+        }
+        i = step_inc(i)
+    }
+    if seen != 31 || name.len() == 0 || num_params < 0 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "Inductive missing required fields or negative num_params"))
+    }
+    let np_nn = if num_params >= 0 { num_params } else { 0 }
+    let ind_in = DepIndInput.new(name, lps, np_nn, ty, ctors)
+    discard frag_check_inductive_in_fragment(kernel, ind_in)?
+    match DepIndVerifier.add_inductive(kernel, ind_in) {
+        Ok(_) => {}
+        Err(ke) => return Err(frag_map_kernel_err(ke))
+    }
+    Ok(1)
+}
+
+pure fn frag_replay_def(
+    inout kernel DepKernel,
+    body json.JsonValue,
+    is_fragment_v1 Bool
+) Result[Int, FragError]
+    ensures match result { Ok(k) => k >= 0 && k <= 1, Err(_) => true }
+{
+    let entries = frag_as_entries(body) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "Def body must be a JSON object")
+    )
+    var name = ""
+    var lps List[Text] = []
+    var ty = TermId.from(0)
+    var val_t = TermId.from(0)
+    var is_thm = false
+    var seen = 0
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let k = entries[i].entry_key()
+        let val = entries[i].entry_val()
+        if k == "name" {
+            seen = seen | 1
+            name = val.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "Def `name` must be string"))
+        } else if k == "level_params" {
+            seen = seen | 2
+            lps = frag_parse_str_list(val, "Def.level_params")?
+        } else if k == "ty" {
+            seen = seen | 4
+            ty = frag_parse_term(kernel, val, 0)?
+        } else if k == "val" {
+            seen = seen | 8
+            val_t = frag_parse_term(kernel, val, 0)?
+        } else if k == "is_theorem" {
+            seen = seen | 16
+            is_thm = val.as_bool() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "Def `is_theorem` must be bool"))
+        } else {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in Def"))
+        }
+        i = step_inc(i)
+    }
+    let req_ok = if is_fragment_v1 { seen == 31 } else { (seen & 15) == 15 }
+    if !req_ok || name.len() == 0 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "Def missing required fields"))
+    }
+    match kernel.add_def(DepDefInput.new(name, lps, ty, val_t, is_thm)) {
+        Ok(_) => {}
+        Err(ke) => return Err(frag_map_kernel_err(ke))
+    }
+    Ok(if is_thm { 1 } else { 0 })
+}
+
+pure fn frag_replay_axiom(
+    inout kernel DepKernel,
+    body json.JsonValue,
+    policy DepAxiomPolicy,
+    inout used_axioms List[Text]
+) Result[Int, FragError]
+    ensures match result { Ok(k) => k == 1, Err(_) => true }
+{
+    let entries = frag_as_entries(body) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "Axiom body must be a JSON object")
+    )
+    var name = ""
+    var lps List[Text] = []
+    var ty = TermId.from(0)
+    var seen = 0
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let k = entries[i].entry_key()
+        let val = entries[i].entry_val()
+        if k == "name" {
+            seen = seen | 1
+            name = val.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "Axiom `name` must be string"))
+        } else if k == "level_params" {
+            seen = seen | 2
+            lps = frag_parse_str_list(val, "Axiom.level_params")?
+        } else if k == "ty" {
+            seen = seen | 4
+            ty = frag_parse_term(kernel, val, 0)?
+        } else {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in Axiom"))
+        }
+        i = step_inc(i)
+    }
+    if seen != 7 || name.len() == 0 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "Axiom missing required fields"))
+    }
+    if policy.strict_no_sorry && is_forbidden_dep_axiom(name) {
+        return Err(FragError.new(
+                FragErrKind.FragForbiddenAxiom,
+                "forbidden sorry/escape axiom `" ++ name ++ "` rejected in no-sorry mode"
+        ))
+    }
+    match kernel.add_axiom_with_policy(name, lps, ty, policy) {
+        Ok(_) => {}
+        Err(ke) => return Err(frag_map_kernel_err(ke))
+    }
+    if !text_list_contains(used_axioms, name) { used_axioms.push(name) }
+    Ok(1)
+}
+
+// =========================================================================
+// 4. Envelope Validation, Metadata Peek & High-Level `FragV1Checker`
+// =========================================================================
+
+record FragEnvelopeMeta {
+    pub fmt            Text
+    pub schema_version Int
+    pub fixture_id     Text
+    pub expected       FragExpected
+    pub category       Text
+    pub bundle_sha256  Text
+    pub decls_val      json.JsonValue
+}
+
+pure fn frag_validate_envelope(root json.JsonValue) Result[FragEnvelopeMeta, FragError]
+    ensures match result { Ok(m) => m.schema_version == FRAG_V1_SCHEMA_VERSION, Err(_) => true }
+{
+    let entries = frag_as_entries(root) ?? return Err(
+        FragError.new(FragErrKind.FragBadSchema, "bundle root must be a JSON object")
+    )
+    if entries.len() == 0 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "empty bundle object"))
+    }
+    var fmt = ""
+    var schema_ver = 0
+    var has_schema_ver = false
+    var fixture_id = ""
+    var expected = FragExpected.ExpUnspecified
+    var category = ""
+    var bundle_sha = ""
+    var decls_val = json.JsonValue.null()
+    var has_decls = false
+
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let k = entries[i].entry_key()
+        let v = entries[i].entry_val()
+        if k == "format" {
+            fmt = v.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "`format` must be string"))
+        } else if k == "schema_version" {
+            has_schema_ver = true
+            schema_ver = v.as_int() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "`schema_version` must be int"))
+        } else if k == "fixture_id" {
+            fixture_id = v.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "`fixture_id` must be string"))
+        } else if k == "expected" {
+            let es = v.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "`expected` must be string"))
+            expected = FragExpected.parse(es) ?? return Err(
+                FragError.new(FragErrKind.FragBadSchema, "invalid `expected` value `" ++ es ++ "` (want accept|reject)")
+            )
+        } else if k == "category" {
+            category = v.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "`category` must be string"))
+        } else if k == "description" {
+            discard v.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "`description` must be string"))
+        } else if k == "bundle_sha256" {
+            bundle_sha = v.as_str() ?? return Err(FragError.new(FragErrKind.FragBadSchema, "`bundle_sha256` must be string"))
+        } else if k == "decls" {
+            has_decls = true
+            decls_val = v
+        } else {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "unknown top-level key `" ++ k ++ "`"))
+        }
+        i = step_inc(i)
+    }
+
+    let is_frag_v1 = fmt == CIC_FRAGMENT_FORMAT
+    let is_dep_v1 = fmt == DEP_KERNEL_CERT_FORMAT
+    if !is_frag_v1 && !is_dep_v1 {
+        return Err(FragError.new(
+                FragErrKind.FragUnsupportedVersion,
+                "unsupported bundle format `" ++ fmt ++ "` (expected `taut-cic-fragment-v1`)"
+        ))
+    }
+    if is_frag_v1 {
+        if !has_schema_ver {
+            return Err(FragError.new(FragErrKind.FragBadSchema, "missing required `schema_version`"))
+        }
+        if schema_ver != FRAG_V1_SCHEMA_VERSION {
+            return Err(FragError.new(
+                    FragErrKind.FragUnsupportedVersion,
+                    "unsupported schema_version " ++ text.from_int(schema_ver) ++ " (expected 1)"
+            ))
+        }
+    } else {
+        if has_schema_ver && schema_ver != FRAG_V1_SCHEMA_VERSION {
+            return Err(FragError.new(
+                    FragErrKind.FragUnsupportedVersion,
+                    "unsupported schema_version " ++ text.from_int(schema_ver)
+            ))
+        }
+        schema_ver = FRAG_V1_SCHEMA_VERSION
+    }
+    if !has_decls {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "bundle missing `decls`"))
+    }
+    if bundle_sha.len() == 0 {
+        return Err(FragError.new(FragErrKind.FragBadSchema, "bundle missing `bundle_sha256`"))
+    }
+    if !is_lower_hex_digest(bundle_sha) {
+        return Err(FragError.new(FragErrKind.FragTamperedHash, "malformed `bundle_sha256` (must be 64 lowercase hex chars)"))
+    }
+    let expected_sha = ReceiptAuditor.compute_dep_bundle_sha256_for_format(fmt, decls_val)
+    if !crypto.ct_eq(bundle_sha, expected_sha) {
+        return Err(FragError.new(
+                FragErrKind.FragTamperedHash,
+                "bundle_sha256 mismatch (tampered): got=" ++ bundle_sha ++ " expected=" ++ expected_sha
+        ))
+    }
+    Ok(FragEnvelopeMeta {
+            fmt,
+            schema_version = schema_ver,
+            fixture_id,
+            expected,
+            category,
+            bundle_sha256 = bundle_sha,
+            decls_val,
+    })
+}
+
+pure fn frag_peek_meta(raw Text) (Text, Text, Text, FragExpected) {
+    match json.JsonValue.parse(raw) {
+        Ok(root) => {
+            let fid = root.get_str("fixture_id") ?? ""
+            let fmt = root.get_str("format") ?? ""
+            let cat = root.get_str("category") ?? ""
+            let exp_s = root.get_str("expected") ?? ""
+            let exp = FragExpected.parse(exp_s) ?? FragExpected.ExpUnspecified
+            (fid, fmt, cat, exp)
+        }
+        Err(_) => ("", "", "", FragExpected.ExpUnspecified)
+    }
+}
+
+fn frag_collect_json_files_rec(dir Text, depth Int, inout out List[Text]) Result[Bool, FragError]
+    ensures match result { Ok(_) => depth <= 16, Err(_) => true }
+{
+    if depth > 16 {
+        return Err(FragError.new(FragErrKind.FragIoError, "fixture directory nesting exceeds depth 16"))
+    }
+    let entries = frag_sort_texts(fs.read_dir(dir))
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let name = entries[i]
+        if name == "." || name == ".." {
+            i = step_inc(i)
+            continue
+        }
+        let child = dir ++ "/" ++ name
+        if fs.is_dir(child) {
+            discard frag_collect_json_files_rec(child, step_inc(depth), out)?
+        } else if name.ends_with(".json") {
+            out.push(child)
+        }
+        i = step_inc(i)
+    }
+    Ok(true)
+}
+
+pub record FragV1Checker {
+    pub opts FragCheckOptions
+}
+
+impl FragV1Checker {
+    pub pure fn new(opts FragCheckOptions) FragV1Checker {
+        FragV1Checker { opts }
+    }
+
+    pub pure fn strict() FragV1Checker {
+        FragV1Checker { opts = FragCheckOptions.strict() }
+    }
+
+    pure fn replay_decls(
+        self,
+        decls_val json.JsonValue,
+        is_fragment_v1 Bool
+    ) Result[FragVerifySummary, FragError]
+        ensures match result { Ok(s) => s.decls_checked >= 0, Err(_) => true }
+    {
+        let decls = json_as_array_strict(decls_val) ?? return Err(
+            FragError.new(FragErrKind.FragBadSchema, "`decls` must be a JSON array")
+        )
+        if decls.len() == 0 {
+            return Err(FragError.new(FragErrKind.FragEmptyDecls, "bundle has zero declarations"))
+        }
+        var ai = 0
+        while ai < self.opts.allow_axioms.len()
+            invariant ai >= 0
+        {
+            let ax = self.opts.allow_axioms[ai]
+            if self.opts.strict_no_sorry && is_forbidden_dep_axiom(ax) {
+                return Err(FragError.new(
+                        FragErrKind.FragForbiddenAxiom,
+                        "forbidden sorry/escape axiom `" ++ ax ++ "` in no-sorry mode"
+                ))
+            }
+            ai = step_inc(ai)
+        }
+
+        let policy = self.opts.to_dep_policy()
+        var kernel = DepKernel.new()
+        var inds = 0
+        var defs = 0
+        var thms = 0
+        var axs = 0
+        var used_axioms List[Text] = []
+
+        var di = 0
+        while di < decls.len()
+            invariant inds >= 0 && defs >= 0 && thms >= 0 && axs >= 0
+        {
+            let dentries = frag_as_entries(decls[di]) ?? return Err(
+                FragError.new(FragErrKind.FragBadSchema, "declaration must be a single-key JSON object")
+            )
+            if dentries.len() != 1 {
+                return Err(FragError.new(FragErrKind.FragBadSchema, "declaration wrapper must contain exactly 1 key"))
+            }
+            let dtag = dentries[0].entry_key()
+            let dbody = dentries[0].entry_val()
+            if dtag == "Inductive" {
+                discard frag_replay_inductive(kernel, dbody)?
+                inds = step_inc(inds)
+            } else if dtag == "Def" {
+                let is_t = frag_replay_def(kernel, dbody, is_fragment_v1)?
+                if is_t == 1 { thms = step_inc(thms) } else { defs = step_inc(defs) }
+            } else if dtag == "Axiom" {
+                discard frag_replay_axiom(kernel, dbody, policy, used_axioms)?
+                axs = step_inc(axs)
+            } else {
+                return Err(FragError.new(
+                        FragErrKind.FragOutOfFragment,
+                        "out-of-fragment declaration construct `" ++ dtag ++ "` (not in taut-cic-fragment-v1)"
+                ))
+            }
+            di = step_inc(di)
+        }
+        let d_len = if decls.len() >= 0 { decls.len() } else { 0 }
+        let inds_nn = if inds >= 0 { inds } else { 0 }
+        let defs_nn = if defs >= 0 { defs } else { 0 }
+        let thms_nn = if thms >= 0 { thms } else { 0 }
+        let axs_nn = if axs >= 0 { axs } else { 0 }
+        Ok(FragVerifySummary {
+                decls_checked = d_len,
+                inductives_checked = inds_nn,
+                defs_checked = defs_nn,
+                theorems_checked = thms_nn,
+                axioms_checked = axs_nn,
+                transitive_axioms = frag_sort_texts(used_axioms),
+        })
+    }
+
+    pub pure fn check_source(self, raw Text, path_label Text) FragFileReport
+        ensures result.decls_checked >= 0
+    {
+        if raw.len() == 0 {
+            let e = FragError.new(FragErrKind.FragMalformedJson, "empty fragment bundle")
+            return FragFileReport.rejected(path_label, "", "", 0, "", FragExpected.ExpUnspecified, e, "")
+        }
+        match validate_strict_json_syntax(raw) {
+            Err(je) => {
+                let (fid, fmt, cat, exp) = frag_peek_meta(raw)
+                return FragFileReport.rejected(
+                    path_label, fid, fmt, 0, cat, exp, FragError.new(FragErrKind.FragMalformedJson, je.detail), ""
+                )
+            }
+            Ok(_) => {}
+        }
+        let root = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            Err(pe) => {
+                let (fid, fmt, cat, exp) = frag_peek_meta(raw)
+                return FragFileReport.rejected(
+                    path_label, fid, fmt, 0, cat, exp, FragError.new(FragErrKind.FragMalformedJson, pe.message), ""
+                )
+            }
+        }
+        let meta = match frag_validate_envelope(root) {
+            Ok(m) => m
+            Err(e) => {
+                let (fid, fmt, cat, exp) = frag_peek_meta(raw)
+                return FragFileReport.rejected(path_label, fid, fmt, 0, cat, exp, e, "")
+            }
+        }
+        let is_frag_v1 = meta.fmt == CIC_FRAGMENT_FORMAT
+        match self.replay_decls(meta.decls_val, is_frag_v1) {
+            Ok(sum) => {
+                let dc = if sum.decls_checked >= 0 { sum.decls_checked } else { 0 }
+                return FragFileReport {
+                    path = path_label, fixture_id = meta.fixture_id, format = meta.fmt,
+                    schema_version = meta.schema_version, category = meta.category, expected = meta.expected,
+                    accepted = true, parity_ok = meta.expected.matches_verdict(true),
+                    error_kind = "", error = "", decls_checked = dc,
+                    inductives_checked = sum.inductives_checked, defs_checked = sum.defs_checked,
+                    theorems_checked = sum.theorems_checked, axioms_checked = sum.axioms_checked,
+                    bundle_sha256 = meta.bundle_sha256,
+                }
+            }
+            Err(e) => {
+                return FragFileReport.rejected(
+                    path_label, meta.fixture_id, meta.fmt, meta.schema_version, meta.category,
+                    meta.expected, e, meta.bundle_sha256
+                )
+            }
+        }
+    }
+
+    /// Bridges a `FragFileReport` to `AuditReport` so `DepBundleCodec` / `taut-kernel verify`
+    /// enforces identical fail-closed `taut-cic-fragment-v1` rules!
+    pub pure fn audit_fragment_root(root json.JsonValue, policy DepAxiomPolicy) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
+        let meta = match frag_validate_envelope(root) {
+            Ok(m) => m
+            Err(e) => {
+                let res = if e.kind == FragErrKind.FragTamperedHash {
+                    CheckResult.tampered(e.detail)
+                } else if e.kind == FragErrKind.FragEmptyDecls {
+                    CheckResult.rejected(KernelErrCode.EmptyCertificate, e.detail)
+                } else {
+                    CheckResult.rejected(KernelErrCode.InvalidFormat, e.detail)
+                }
+                return AuditReport.fail(CIC_FRAGMENT_FORMAT, 0, 0, res)
+            }
+        }
+        let chk = FragV1Checker.new(FragCheckOptions {
+                strict_no_sorry = policy.strict_no_sorry,
+                allow_axioms = policy.allow_axioms,
+        })
+        match chk.replay_decls(meta.decls_val, meta.fmt == CIC_FRAGMENT_FORMAT) {
+            Ok(sum) => AuditReport.ok(meta.fmt, sum.decls_checked, sum.decls_checked)
+            Err(e) => {
+                let res = if e.kind == FragErrKind.FragTamperedHash {
+                    CheckResult.tampered(e.detail)
+                } else if e.kind == FragErrKind.FragForbiddenAxiom {
+                    CheckResult.rejected(KernelErrCode.ForbiddenAxiom, e.detail)
+                } else if e.kind == FragErrKind.FragEmptyDecls {
+                    CheckResult.rejected(KernelErrCode.EmptyCertificate, e.detail)
+                } else {
+                    CheckResult.rejected(KernelErrCode.InvalidFormat, e.format())
+                }
+                AuditReport.fail(meta.fmt, 0, 0, res)
+            }
+        }
+    }
+
+    pub fn check_file(self, path Text) Result[FragFileReport, FragError]
+        ensures match result { Ok(r) => r.decls_checked >= 0, Err(_) => true }
+    {
+        let raw = match fs.read(path) {
+            Ok(s) => s
+            Err(e) => return Err(FragError.new(FragErrKind.FragIoError, "failed to read `" ++ path ++ "`: " ++ e.message()))
+        }
+        let rep = self.check_source(raw, path)
+        if rep.decls_checked < 0 { return Err(FragError.new(FragErrKind.FragKernelRejected, "negative decl count")) }
+        Ok(rep)
+    }
+
+    pub fn check_path(self, target Text) Result[FragBatchReport, FragError]
+        ensures match result { Ok(b) => b.total >= 0 && b.accepted >= 0 && b.rejected >= 0, Err(_) => true }
+    {
+        if target.len() == 0 {
+            return Err(FragError.new(FragErrKind.FragIoError, "empty fixture path"))
+        }
+        let is_dir = fs.is_dir(target)
+        var files List[Text] = []
+        if is_dir {
+            discard frag_collect_json_files_rec(target, 0, files)?
+            if files.len() == 0 {
+                return Err(FragError.new(FragErrKind.FragIoError, "no `.json` fixtures found in `" ++ target ++ "`"))
+            }
+        } else {
+            if !fs.is_file(target) {
+                return Err(FragError.new(FragErrKind.FragIoError, "fixture path not found: `" ++ target ++ "`"))
+            }
+            files.push(target)
+        }
+        var results List[FragFileReport] = []
+        var accepted = 0
+        var rejected = 0
+        var exp_acc = 0
+        var exp_rej = 0
+        var p_ok = 0
+        var p_bad = 0
+        var i = 0
+        while i < files.len()
+            invariant i >= 0 && accepted >= 0 && rejected >= 0 && exp_acc >= 0 && exp_rej >= 0 && p_ok >= 0 && p_bad >= 0
+        {
+            let rep = self.check_file(files[i])?
+            if rep.accepted {
+                accepted = step_inc(accepted)
+            } else {
+                rejected = step_inc(rejected)
+            }
+            match rep.expected {
+                FragExpected.ExpAccept => { exp_acc = step_inc(exp_acc) }
+                FragExpected.ExpReject => { exp_rej = step_inc(exp_rej) }
+                FragExpected.ExpUnspecified => {}
+            }
+            if rep.parity_ok {
+                p_ok = step_inc(p_ok)
+            } else {
+                p_bad = step_inc(p_bad)
+            }
+            results.push(rep)
+            i = step_inc(i)
+        }
+        Ok(FragBatchReport {
+                target, is_dir, total = results.len(), accepted, rejected,
+                expected_accept = exp_acc, expected_reject = exp_rej,
+                parity_matched = p_ok, parity_mismatched = p_bad, results,
+        })
+    }
+}

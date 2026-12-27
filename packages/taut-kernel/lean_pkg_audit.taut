@@ -1,0 +1,1289 @@
+// packages/taut-kernel/lean_pkg_audit.taut
+// P5a Zero-Dependency Offline Lean 4 Package (`lean-pkg.json` + `export.ndjson` + `stubs/`)
+// Cryptographic Verifier, Transitive Axiom Auditor, `DepKernel` Common-Fragment Replayer,
+// and `taut-receipt-v1` `lean_pkg_bindings` Provenance Seal Auditor.
+// Byte-for-byte wire-format compatible with `taut-lean/lean_pkg/` (`b2da708`).
+
+import std.crypto
+import std.encoding.json
+import std.ffi
+import std.os.fs
+import std.text
+
+pub const LEAN_PKG_SCHEMA_V1 Int = 1
+
+// =========================================================================
+// 1. Data Structures & Canonical Wire-Format Helpers (`taut-lean/lean_pkg`)
+// =========================================================================
+
+pub record LeanExportedThm {
+    pub lean_name   Text
+    pub taut_name   Text
+    pub module_path Text
+    pub kind        Text
+    pub type_sexp   Text
+    pub taut_sig    Text
+    pub axioms      List[Text]
+    pub decl_sha256 Text
+}
+
+pub record LeanStubEntry {
+    pub rel_path Text
+    pub content  Text
+}
+
+pub record LeanPkgManifestV1 {
+    pub schema_version      Int
+    pub pkg_name            Text
+    pub pkg_version         Text
+    pub module_prefix       Text
+    pub export_format       Text
+    pub export_file         Text
+    pub export_sha256       Text
+    pub strict_mode         Bool
+    pub allowed_axioms      List[Text]
+    pub verified_decl_count Int
+    pub exported_theorems   List[LeanExportedThm]
+    pub stubs_sha256        Text
+    pub bundle_sha256       Text
+}
+
+pub record LeanPkgAuditResult {
+    pub ok                Bool
+    pub tampered          Bool
+    pub error             Text
+    pub pkg_name          Text
+    pub pkg_version       Text
+    pub export_format     Text
+    pub bundle_sha256     Text
+    pub export_sha256     Text
+    pub stubs_sha256      Text
+    pub dep_replayed      Bool
+    pub transitive_axioms List[Text]
+    pub theorems          List[LeanExportedThm]
+}
+
+impl LeanPkgAuditResult {
+    pub pure fn failed(tampered Bool, error Text) LeanPkgAuditResult {
+        LeanPkgAuditResult {
+            ok = false,
+            tampered,
+            error,
+            pkg_name = "",
+            pkg_version = "",
+            export_format = "",
+            bundle_sha256 = "",
+            export_sha256 = "",
+            stubs_sha256 = "",
+            dep_replayed = false,
+            transitive_axioms = [],
+            theorems = [],
+        }
+    }
+
+    pub pure fn to_json(self) Text {
+        var ax_j List[json.JsonValue] = []
+        var i = 0
+        while i < self.transitive_axioms.len() {
+            ax_j.push(json.JStr(self.transitive_axioms[i]))
+            i = step_inc(i)
+        }
+        json.JsonValue.object()
+        .set("status", json.JStr(if self.ok { "VERIFIED" } else if self.tampered { "TAMPERED" } else { "REJECTED" }))
+        .set("ok", json.JBool(self.ok))
+        .set("tampered", json.JBool(self.tampered))
+        .set("error", json.JStr(self.error))
+        .set("pkg_name", json.JStr(self.pkg_name))
+        .set("pkg_version", json.JStr(self.pkg_version))
+        .set("export_format", json.JStr(self.export_format))
+        .set("bundle_sha256", json.JStr(self.bundle_sha256))
+        .set("export_sha256", json.JStr(self.export_sha256))
+        .set("stubs_sha256", json.JStr(self.stubs_sha256))
+        .set("dep_replayed", json.JBool(self.dep_replayed))
+        .set("exported_theorem_count", json.JInt(self.theorems.len()))
+        .set("transitive_axioms", json.JArr(ax_j))
+        .stringify()
+    }
+}
+
+pub pure fn is_standard_lean_axiom(ax Text) Bool {
+    ax.match("propext" | "Classical.choice" | "Quot.sound")
+}
+
+pure fn lpkg_sort_dedup(xs List[Text]) List[Text] {
+    let sorted = frag_sort_texts(xs)
+    var out List[Text] = []
+    var i = 0
+    while i < sorted.len() {
+        if out.len() == 0 || out[out.len() - 1] != sorted[i] {
+            out.push(sorted[i])
+        }
+        i = step_inc(i)
+    }
+    out
+}
+
+pure fn lpkg_push_framed(inout tb text.TextBuilder, s Text) {
+    tb.push_int(s.len())
+    tb.push_byte(58)
+    tb.push(s)
+    tb.push_byte(10)
+}
+
+pure fn lpkg_hex_nibble(n Int) Int {
+    let v = n & 15
+    if v < 10 { wrapping { 48 + v } } else { wrapping { 87 + v } }
+}
+
+pure fn lpkg_json_escape(s Text) Text {
+    let tb = text.TextBuilder.new()
+    tb.push_byte(34)
+    var i = 0
+    while i < s.len() {
+        let b = s.byte_at(i)
+        if b == 34 { tb.push("\\\"") }
+        else if b == 92 { tb.push("\\\\") }
+        else if b == 10 { tb.push("\\n") }
+        else if b == 13 { tb.push("\\r") }
+        else if b == 9 { tb.push("\\t") }
+        else if b == 8 { tb.push("\\b") }
+        else if b == 12 { tb.push("\\f") }
+        else if b >= 0 && b < 32 {
+            tb.push("\\u00")
+            tb.push_byte(lpkg_hex_nibble(b >> 4))
+            tb.push_byte(lpkg_hex_nibble(b))
+        } else {
+            tb.push_byte(b)
+        }
+        i = step_inc(i)
+    }
+    tb.push_byte(34)
+    tb.finish()
+}
+
+pure fn lpkg_json_str_list(xs List[Text]) Text {
+    let tb = text.TextBuilder.new()
+    tb.push("[")
+    var i = 0
+    while i < xs.len() {
+        if i > 0 { tb.push(", ") }
+        tb.push(lpkg_json_escape(xs[i]))
+        i = step_inc(i)
+    }
+    tb.push("]")
+    tb.finish()
+}
+
+pure fn lpkg_has_ctrl_or_ws(s Text) Bool {
+    var i = 0
+    while i < s.len() {
+        let b = s.byte_at(i)
+        if b <= 32 || b == 127 { return true }
+        i = step_inc(i)
+    }
+    false
+}
+
+pure fn lpkg_safe_rel_path(s Text) Bool {
+    if s.len() == 0 || s.len() > 256 || lpkg_has_ctrl_or_ws(s) { return false }
+    if s.starts_with("/") || s.ends_with("/") || s.contains("\\") || s.contains(":") || s.contains("..") {
+        return false
+    }
+    true
+}
+
+impl LeanExportedThm {
+    pub pure fn compute_decl_sha256(self) Text {
+        var tb = text.TextBuilder.new()
+        tb.push("taut-lean-decl-v1\n")
+        lpkg_push_framed(tb, self.lean_name)
+        lpkg_push_framed(tb, self.taut_name)
+        lpkg_push_framed(tb, self.module_path)
+        lpkg_push_framed(tb, self.kind)
+        lpkg_push_framed(tb, self.type_sexp)
+        lpkg_push_framed(tb, self.taut_sig)
+        let sorted_ax = lpkg_sort_dedup(self.axioms)
+        tb.push_int(sorted_ax.len())
+        tb.push_byte(10)
+        var i = 0
+        while i < sorted_ax.len() {
+            lpkg_push_framed(tb, sorted_ax[i])
+            i = step_inc(i)
+        }
+        crypto.crypto_sha256_hex(tb.finish())
+    }
+
+    pub pure fn to_canonical_json(self) Text {
+        let tb = text.TextBuilder.new()
+        tb.push("{\"lean_name\": ")
+        tb.push(lpkg_json_escape(self.lean_name))
+        tb.push(", \"taut_name\": ")
+        tb.push(lpkg_json_escape(self.taut_name))
+        tb.push(", \"module_path\": ")
+        tb.push(lpkg_json_escape(self.module_path))
+        tb.push(", \"kind\": ")
+        tb.push(lpkg_json_escape(self.kind))
+        tb.push(", \"type_sexp\": ")
+        tb.push(lpkg_json_escape(self.type_sexp))
+        tb.push(", \"taut_sig\": ")
+        tb.push(lpkg_json_escape(self.taut_sig))
+        tb.push(", \"axioms\": ")
+        tb.push(lpkg_json_str_list(self.axioms))
+        tb.push(", \"decl_sha256\": ")
+        tb.push(lpkg_json_escape(self.decl_sha256))
+        tb.push("}")
+        tb.finish()
+    }
+}
+
+impl LeanStubEntry {
+    pub pure fn sort_entries(stubs List[LeanStubEntry]) List[LeanStubEntry]
+        ensures result.len() == stubs.len()
+    {
+        var arr List[LeanStubEntry] = []
+        var i = 0
+        while i < stubs.len()
+            invariant i >= 0 && i <= stubs.len() && arr.len() == i
+        {
+            arr.push(stubs[i])
+            i = step_inc(i)
+        }
+        if arr.len() <= 1 { return arr }
+        var a = 1
+        while a < arr.len()
+            invariant arr.len() == stubs.len() && a >= 1
+        {
+            let key = arr[a]
+            var j = a
+            while j > 0 && arr[j - 1].rel_path > key.rel_path
+                invariant arr.len() == stubs.len() && j >= 0 && j < arr.len()
+            {
+                arr[j] = arr[j - 1]
+                j = step_dec(j)
+            }
+            arr[j] = key
+            a = step_inc(a)
+        }
+        arr
+    }
+
+    pub pure fn compute_stubs_sha256(stubs List[LeanStubEntry]) Text
+        ensures result.len() >= 0
+    {
+        let sorted = LeanStubEntry.sort_entries(stubs)
+        var tb = text.TextBuilder.new()
+        tb.push("taut-lean-stubs-v1\n")
+        tb.push_int(sorted.len())
+        tb.push_byte(10)
+        var i = 0
+        while i < sorted.len()
+            invariant i >= 0
+        {
+            lpkg_push_framed(tb, sorted[i].rel_path)
+            lpkg_push_framed(tb, sorted[i].content)
+            i = step_inc(i)
+        }
+        crypto.crypto_sha256_hex(tb.finish())
+    }
+}
+
+impl LeanPkgManifestV1 {
+    pub pure fn compute_bundle_sha256(self) Text
+        ensures result.len() >= 0
+    {
+        let tb = text.TextBuilder.new()
+        tb.push("taut-lean-pkg-manifest-v1\n{\n")
+        tb.push("  \"schema_version\": ")
+        tb.push_int(self.schema_version)
+        tb.push(",\n  \"pkg_name\": ")
+        tb.push(lpkg_json_escape(self.pkg_name))
+        tb.push(",\n  \"pkg_version\": ")
+        tb.push(lpkg_json_escape(self.pkg_version))
+        tb.push(",\n  \"module_prefix\": ")
+        tb.push(lpkg_json_escape(self.module_prefix))
+        tb.push(",\n  \"export_format\": ")
+        tb.push(lpkg_json_escape(self.export_format))
+        tb.push(",\n  \"export_file\": ")
+        tb.push(lpkg_json_escape(self.export_file))
+        tb.push(",\n  \"export_sha256\": ")
+        tb.push(lpkg_json_escape(self.export_sha256))
+        tb.push(",\n  \"strict_mode\": ")
+        tb.push(if self.strict_mode { "true" } else { "false" })
+        tb.push(",\n  \"allowed_axioms\": ")
+        tb.push(lpkg_json_str_list(lpkg_sort_dedup(self.allowed_axioms)))
+        tb.push(",\n  \"verified_decl_count\": ")
+        tb.push_int(self.verified_decl_count)
+        tb.push(",\n  \"exported_theorems\": [")
+        var i = 0
+        while i < self.exported_theorems.len()
+            invariant i >= 0
+        {
+            if i == 0 { tb.push("\n    ") } else { tb.push(",\n    ") }
+            tb.push(self.exported_theorems[i].to_canonical_json())
+            i = step_inc(i)
+        }
+        if self.exported_theorems.len() > 0 { tb.push("\n  ") }
+        tb.push("],\n  \"stubs_sha256\": ")
+        tb.push(lpkg_json_escape(self.stubs_sha256))
+        tb.push("\n}")
+        crypto.crypto_sha256_hex(tb.finish())
+    }
+}
+
+// =========================================================================
+// 2. Strict `lean-pkg.json` Parser
+// =========================================================================
+
+pure fn lpkg_parse_str_arr(v json.JsonValue, label Text) Result[List[Text], KernelErr] {
+    let arr = json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`" ++ label ++ "` must be array"))
+    var out List[Text] = []
+    var i = 0
+    while i < arr.len() {
+        let s = arr[i].as_str() ?? return Err(KernelErr.new(InvalidFormat, "`" ++ label ++ "` entry not string"))
+        out.push(s)
+        i = step_inc(i)
+    }
+    Ok(out)
+}
+
+pure fn lpkg_parse_thm(v json.JsonValue) Result[LeanExportedThm, KernelErr]
+    ensures match result { Ok(t) => t.lean_name.len() >= 0, Err(_) => true }
+{
+    let entries = frag_as_entries(v) ?? return Err(KernelErr.new(InvalidFormat, "exported_theorems item must be object"))
+    var lean_name = ""
+    var taut_name = ""
+    var module_path = ""
+    var kind = ""
+    var type_sexp = ""
+    var taut_sig = ""
+    var axioms List[Text] = []
+    var decl_sha256 = ""
+    var seen = 0
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let k = entries[i].entry_key()
+        let ev = entries[i].entry_val()
+        if k == "lean_name" {
+            seen = seen | 1
+            lean_name = ev.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad lean_name"))
+        }
+        else if k == "taut_name" {
+            seen = seen | 2
+            taut_name = ev.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad taut_name"))
+        }
+        else if k == "module_path" {
+            seen = seen | 4
+            module_path = ev.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad module_path"))
+        }
+        else if k == "kind" {
+            seen = seen | 8
+            kind = ev.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad kind"))
+        }
+        else if k == "type_sexp" {
+            seen = seen | 16
+            type_sexp = ev.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad type_sexp"))
+        }
+        else if k == "taut_sig" {
+            seen = seen | 32
+            taut_sig = ev.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad taut_sig"))
+        }
+        else if k == "axioms" {
+            seen = seen | 64
+            axioms = lpkg_parse_str_arr(ev, "axioms")?
+        }
+        else if k == "decl_sha256" {
+            seen = seen | 128
+            decl_sha256 = ev.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad decl_sha256"))
+        }
+        else { return Err(KernelErr.new(InvalidFormat, "unknown field `" ++ k ++ "` in exported_theorems")) }
+        i = step_inc(i)
+    }
+    if seen != 255 || taut_name.len() == 0 || module_path.len() == 0
+        || type_sexp.len() == 0 || taut_sig.len() == 0 || !kind.match("theorem" | "inductive") {
+        return Err(KernelErr.new(InvalidFormat, "malformed or incomplete exported_theorems entry"))
+    }
+    if lean_name.len() == 0 {
+        return Err(KernelErr.new(InvalidFormat, "exported_theorems entry missing lean_name"))
+    }
+    if !is_lower_hex_digest(decl_sha256) {
+        return Err(KernelErr.new(DigestMismatch, "malformed decl_sha256 for `" ++ lean_name ++ "`"))
+    }
+    Ok(LeanExportedThm { lean_name, taut_name, module_path, kind, type_sexp, taut_sig, axioms, decl_sha256 })
+}
+
+pub pure fn parse_lean_pkg_manifest_json(raw Text) Result[LeanPkgManifestV1, KernelErr]
+    ensures match result { Ok(m) => m.schema_version == LEAN_PKG_SCHEMA_V1 && m.verified_decl_count > 0, Err(_) => true }
+{
+    discard validate_strict_json_syntax(raw)?
+    let root = match json.JsonValue.parse(raw) {
+        Ok(v) => v
+        Err(e) => { return Err(KernelErr.new(InvalidFormat, "invalid lean-pkg.json: " ++ e.message)) }
+    }
+    let entries = frag_as_entries(root) ?? return Err(KernelErr.new(InvalidFormat, "lean-pkg.json root must be object"))
+    var schema_version = -1
+    var pkg_name = ""
+    var pkg_version = ""
+    var module_prefix = ""
+    var export_format = ""
+    var export_file = ""
+    var export_sha256 = ""
+    var strict_mode = false
+    var allowed_axioms List[Text] = []
+    var verified_decl_count = 0
+    var exported_theorems List[LeanExportedThm] = []
+    var stubs_sha256 = ""
+    var bundle_sha256 = ""
+    var seen = 0
+
+    var i = 0
+    while i < entries.len()
+        invariant i >= 0
+    {
+        let k = entries[i].entry_key()
+        let v = entries[i].entry_val()
+        if k == "schema_version" {
+            seen = seen | 1
+            schema_version = v.as_int() ?? return Err(KernelErr.new(InvalidFormat, "bad schema_version"))
+        }
+        else if k == "pkg_name" {
+            seen = seen | 2
+            pkg_name = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad pkg_name"))
+        }
+        else if k == "pkg_version" {
+            seen = seen | 4
+            pkg_version = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad pkg_version"))
+        }
+        else if k == "module_prefix" {
+            seen = seen | 8
+            module_prefix = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad module_prefix"))
+        }
+        else if k == "export_format" {
+            seen = seen | 16
+            export_format = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad export_format"))
+        }
+        else if k == "export_file" {
+            seen = seen | 32
+            export_file = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad export_file"))
+        }
+        else if k == "export_sha256" {
+            seen = seen | 64
+            export_sha256 = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad export_sha256"))
+        }
+        else if k == "strict_mode" {
+            seen = seen | 128
+            strict_mode = v.as_bool() ?? return Err(KernelErr.new(InvalidFormat, "bad strict_mode"))
+        }
+        else if k == "allowed_axioms" {
+            seen = seen | 256
+            allowed_axioms = lpkg_parse_str_arr(v, "allowed_axioms")?
+        }
+        else if k == "verified_decl_count" {
+            seen = seen | 512
+            verified_decl_count = v.as_int() ?? return Err(KernelErr.new(InvalidFormat, "bad verified_decl_count"))
+        }
+        else if k == "exported_theorems" {
+            seen = seen | 1024
+            let arr = json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "exported_theorems not array"))
+            var ti = 0
+            while ti < arr.len()
+                invariant ti >= 0
+            {
+                exported_theorems.push(lpkg_parse_thm(arr[ti])?)
+                ti = step_inc(ti)
+            }
+        }
+        else if k == "stubs_sha256" {
+            seen = seen | 2048
+            stubs_sha256 = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad stubs_sha256"))
+        }
+        else if k == "bundle_sha256" {
+            seen = seen | 4096
+            bundle_sha256 = v.as_str() ?? return Err(KernelErr.new(InvalidFormat, "bad bundle_sha256"))
+        }
+        else { return Err(KernelErr.new(InvalidFormat, "unknown field `" ++ k ++ "` in lean-pkg.json")) }
+        i = step_inc(i)
+    }
+    let req_mask = 8191 - 8
+    if (seen & req_mask) != req_mask || schema_version != LEAN_PKG_SCHEMA_V1 {
+        return Err(KernelErr.new(InvalidFormat, "lean-pkg.json missing required fields or unsupported schema_version"))
+    }
+    if pkg_name.len() == 0 || pkg_name.contains("..") || pkg_name.contains("/") || pkg_name.contains("\\")
+        || !lpkg_safe_rel_path(export_file) || export_file.contains("/")
+        || !export_format.starts_with("3.") || verified_decl_count <= 0 || exported_theorems.len() == 0 {
+        return Err(KernelErr.new(InvalidFormat, "lean-pkg.json failed hygiene or non-empty invariant"))
+    }
+    if !is_lower_hex_digest(export_sha256) || !is_lower_hex_digest(stubs_sha256)
+        || !is_lower_hex_digest(bundle_sha256) {
+        return Err(KernelErr.new(DigestMismatch, "malformed SHA-256 digest in lean-pkg.json"))
+    }
+    Ok(LeanPkgManifestV1 {
+            schema_version, pkg_name, pkg_version, module_prefix, export_format, export_file,
+            export_sha256, strict_mode, allowed_axioms, verified_decl_count, exported_theorems,
+            stubs_sha256, bundle_sha256,
+    })
+}
+
+// =========================================================================
+// 3. Offline `export.ndjson` Structural, Axiom-Closure & `DepKernel` Audit
+// =========================================================================
+
+record NdjsonDeclRefs {
+    pub name  Text
+    pub kind  Text
+    pub refs  List[Text]
+}
+
+record NdjsonAuditState {
+    pub names       List[Text]
+    pub expr_refs   List[List[Text]]
+    pub axioms      List[Text]
+    pub decls       List[NdjsonDeclRefs]
+    pub fmt_version Text
+    pub dep_levels  List[LevelId]
+    pub dep_terms   List[TermId]
+    pub dep_compat  Bool
+    pub kernel      DepKernel
+}
+
+impl NdjsonAuditState {
+    pure fn new() NdjsonAuditState {
+        var k = DepKernel.new()
+        let lv0 = k.levels.zero()
+        NdjsonAuditState {
+            names = [""],
+            expr_refs = [],
+            axioms = [],
+            decls = [],
+            fmt_version = "",
+            dep_levels = [lv0],
+            dep_terms = [],
+            dep_compat = true,
+            kernel = k,
+        }
+    }
+
+    pure fn name_at(self, idx Int) Text {
+        if idx >= 0 && idx < self.names.len() { self.names[idx] } else { "" }
+    }
+
+    pure fn refs_at(self, idx Int) List[Text] {
+        if idx >= 0 && idx < self.expr_refs.len() { self.expr_refs[idx] } else { [] }
+    }
+
+    pure fn push_unique_refs(inout dst List[Text], src List[Text]) {
+        var i = 0
+        while i < src.len() {
+            if src[i].len() > 0 && !text_list_contains(dst, src[i]) {
+                dst.push(src[i])
+            }
+            i = step_inc(i)
+        }
+    }
+
+    pure fn find_decl_idx(self, name Text) Int {
+        var i = 0
+        while i < self.decls.len() {
+            if self.decls[i].name == name { return i }
+            i = step_inc(i)
+        }
+        -1
+    }
+
+    /// Computes exact transitive axioms reachable from `root_name` inside `export.ndjson`.
+    pure fn transitive_axioms_for(self, root_name Text) List[Text] {
+        var visited List[Text] = []
+        var queue List[Text] = [root_name]
+        var found_ax List[Text] = []
+        var head = 0
+        while head < queue.len() && visited.len() < 2048
+            invariant head >= 0
+        {
+            let cur = queue[head]
+            head = step_inc(head)
+            if text_list_contains(visited, cur) { continue }
+            visited.push(cur)
+            if text_list_contains(self.axioms, cur) {
+                if !text_list_contains(found_ax, cur) { found_ax.push(cur) }
+                continue
+            }
+            let didx = self.find_decl_idx(cur)
+            if didx >= 0 && didx < self.decls.len() {
+                let rlist = self.decls[didx].refs
+                var ri = 0
+                while ri < rlist.len()
+                    invariant ri >= 0
+                {
+                    if !text_list_contains(visited, rlist[ri]) { queue.push(rlist[ri]) }
+                    ri = step_inc(ri)
+                }
+            }
+        }
+        lpkg_sort_dedup(found_ax)
+    }
+
+    pure fn level_at(self, idx Int) Option[LevelId] {
+        if idx >= 0 && idx < self.dep_levels.len() { Some(self.dep_levels[idx]) } else { None }
+    }
+
+    pure fn term_at(self, idx Int) Option[TermId] {
+        if idx >= 0 && idx < self.dep_terms.len() { Some(self.dep_terms[idx]) } else { None }
+    }
+
+    pure fn parse_level_ids_to_names(self, v json.JsonValue) List[Text] {
+        var out List[Text] = []
+        match json_as_array_strict(v) {
+            Some(arr) => {
+                var i = 0
+                while i < arr.len() {
+                    match arr[i].as_int() {
+                        Some(nid) => {
+                            let s = self.name_at(nid)
+                            if s.len() > 0 { out.push(s) }
+                        }
+                        None => {}
+                    }
+                    i = step_inc(i)
+                }
+            }
+            None => {}
+        }
+        out
+    }
+
+    pure fn process_name_line(inout self, obj json.JsonValue) Result[Bool, KernelErr] {
+        let id = obj.get_int("in") ?? return Err(KernelErr.new(InvalidFormat, "bad `in` id"))
+        if id != self.names.len() {
+            return Err(KernelErr.new(InvalidFormat, "non-sequential `in` name id in export.ndjson"))
+        }
+        match obj.get("str") {
+            Some(sv) => {
+                let pre = sv.get_int("pre") ?? 0
+                let seg = sv.get_str("str") ?? ""
+                let base = self.name_at(pre)
+                let full = if base.len() == 0 { seg } else { base ++ "." ++ seg }
+                self.names.push(full)
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("num") {
+            Some(nv) => {
+                let pre = nv.get_int("pre") ?? 0
+                let num = nv.get_int("i") ?? 0
+                let base = self.name_at(pre)
+                let full = if base.len() == 0 { text.from_int(num) } else { base ++ "." ++ text.from_int(num) }
+                self.names.push(full)
+                return Ok(true)
+            }
+            None => {}
+        }
+        Err(KernelErr.new(InvalidFormat, "unsupported `in` entry in export.ndjson"))
+    }
+
+    pure fn process_level_line(inout self, obj json.JsonValue) Result[Bool, KernelErr] {
+        let id = obj.get_int("il") ?? return Err(KernelErr.new(InvalidFormat, "bad `il` id"))
+        if id != self.dep_levels.len() {
+            return Err(KernelErr.new(InvalidFormat, "non-sequential `il` level id in export.ndjson"))
+        }
+        match obj.get("succ") {
+            Some(sv) => {
+                let inner = sv.as_int() ?? 0
+                let lv = self.level_at(inner) ?? self.kernel.levels.zero()
+                self.dep_levels.push(self.kernel.levels.succ(lv))
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("max") {
+            Some(mv) => {
+                let arr = json_as_array_strict(mv) ?? []
+                let a = if arr.len() >= 1 { self.level_at(arr[0].as_int() ?? 0) ?? self.kernel.levels.zero() } else { self.kernel.levels.zero() }
+                let b = if arr.len() >= 2 { self.level_at(arr[1].as_int() ?? 0) ?? self.kernel.levels.zero() } else { self.kernel.levels.zero() }
+                self.dep_levels.push(self.kernel.levels.mk_max(a, b))
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("imax") {
+            Some(iv) => {
+                let arr = json_as_array_strict(iv) ?? []
+                let a = if arr.len() >= 1 { self.level_at(arr[0].as_int() ?? 0) ?? self.kernel.levels.zero() } else { self.kernel.levels.zero() }
+                let b = if arr.len() >= 2 { self.level_at(arr[1].as_int() ?? 0) ?? self.kernel.levels.zero() } else { self.kernel.levels.zero() }
+                self.dep_levels.push(self.kernel.levels.mk_imax(a, b))
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("param") {
+            Some(pv) => {
+                let pname = self.name_at(pv.as_int() ?? 0)
+                self.dep_levels.push(self.kernel.levels.param(pname))
+                return Ok(true)
+            }
+            None => {}
+        }
+        self.dep_compat = false
+        self.dep_levels.push(self.kernel.levels.zero())
+        Ok(true)
+    }
+
+    pure fn process_expr_line(inout self, obj json.JsonValue) Result[Bool, KernelErr] {
+        let id = obj.get_int("ie") ?? return Err(KernelErr.new(InvalidFormat, "bad `ie` id"))
+        if id != self.expr_refs.len() {
+            return Err(KernelErr.new(InvalidFormat, "non-sequential `ie` expr id in export.ndjson"))
+        }
+        var refs List[Text] = []
+        var tid = TermId.from(0)
+        match obj.get("bvar") {
+            Some(bv) => {
+                match bv.as_int() {
+                    Some(k) => {
+                        if k < 0 {
+                            return Err(KernelErr.new(InvalidFormat, "negative bvar in export.ndjson"))
+                        }
+                        tid = self.kernel.terms.mk_bvar(k)
+                    }
+                    None => { return Err(KernelErr.new(InvalidFormat, "negative bvar in export.ndjson")) }
+                }
+            }
+            None => match obj.get("sort") {
+                Some(sv) => {
+                    let lv = self.level_at(sv.as_int() ?? 0) ?? self.kernel.levels.zero()
+                    tid = self.kernel.terms.mk_sort(lv)
+                }
+                None => match obj.get("const") {
+                    Some(cv) => {
+                        let cnm = self.name_at(cv.get_int("name") ?? 0)
+                        if cnm.len() > 0 { refs.push(cnm) }
+                        var us List[LevelId] = []
+                        match cv.get("us") {
+                            Some(uv) => match json_as_array_strict(uv) {
+                                Some(uarr) => {
+                                    var ui = 0
+                                    while ui < uarr.len() {
+                                        us.push(self.level_at(uarr[ui].as_int() ?? 0) ?? self.kernel.levels.zero())
+                                        ui = step_inc(ui)
+                                    }
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                        tid = self.kernel.terms.mk_const(cnm, us)
+                    }
+                    None => match obj.get("app") {
+                        Some(av) => {
+                            let fi = av.get_int("fn") ?? -1
+                            let ai = av.get_int("arg") ?? -1
+                            NdjsonAuditState.push_unique_refs(refs, self.refs_at(fi))
+                            NdjsonAuditState.push_unique_refs(refs, self.refs_at(ai))
+                            match (self.term_at(fi), self.term_at(ai)) {
+                                (Some(ft), Some(at)) => { tid = self.kernel.terms.mk_app(ft, at) }
+                                _ => { self.dep_compat = false }
+                            }
+                        }
+                        None => match obj.get("lam") {
+                            Some(lv) => {
+                                let nm = self.name_at(lv.get_int("name") ?? 0)
+                                let ti = lv.get_int("type") ?? -1
+                                let bi = lv.get_int("body") ?? -1
+                                NdjsonAuditState.push_unique_refs(refs, self.refs_at(ti))
+                                NdjsonAuditState.push_unique_refs(refs, self.refs_at(bi))
+                                match (self.term_at(ti), self.term_at(bi)) {
+                                    (Some(tt), Some(bt)) => { tid = self.kernel.terms.mk_lam(nm, tt, bt) }
+                                    _ => { self.dep_compat = false }
+                                }
+                            }
+                            None => match obj.get("forallE") {
+                                Some(fv) => {
+                                    let nm = self.name_at(fv.get_int("name") ?? 0)
+                                    let ti = fv.get_int("type") ?? -1
+                                    let bi = fv.get_int("body") ?? -1
+                                    NdjsonAuditState.push_unique_refs(refs, self.refs_at(ti))
+                                    NdjsonAuditState.push_unique_refs(refs, self.refs_at(bi))
+                                    match (self.term_at(ti), self.term_at(bi)) {
+                                        (Some(tt), Some(bt)) => { tid = self.kernel.terms.mk_pi(nm, tt, bt) }
+                                        _ => { self.dep_compat = false }
+                                    }
+                                }
+                                None => match obj.get("letE") {
+                                    Some(lv) => {
+                                        let nm = self.name_at(lv.get_int("name") ?? 0)
+                                        let ti = lv.get_int("type") ?? -1
+                                        let vi = lv.get_int("value") ?? -1
+                                        let bi = lv.get_int("body") ?? -1
+                                        NdjsonAuditState.push_unique_refs(refs, self.refs_at(ti))
+                                        NdjsonAuditState.push_unique_refs(refs, self.refs_at(vi))
+                                        NdjsonAuditState.push_unique_refs(refs, self.refs_at(bi))
+                                        match (self.term_at(ti), self.term_at(vi), self.term_at(bi)) {
+                                            (Some(tt), Some(vt), Some(bt)) => { tid = self.kernel.terms.mk_let(nm, tt, vt, bt) }
+                                            _ => { self.dep_compat = false }
+                                        }
+                                    }
+                                    None => match obj.get("proj") {
+                                        Some(pv) => {
+                                            self.dep_compat = false
+                                            let snm = self.name_at(pv.get_int("typeName") ?? 0)
+                                            if snm.len() > 0 { refs.push(snm) }
+                                            NdjsonAuditState.push_unique_refs(refs, self.refs_at(pv.get_int("struct") ?? -1))
+                                        }
+                                        None => {
+                                            self.dep_compat = false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        self.expr_refs.push(refs)
+        self.dep_terms.push(tid)
+        Ok(true)
+    }
+
+    pure fn process_decl_line(
+        inout self,
+        obj json.JsonValue,
+        strict_mode Bool
+    ) Result[Bool, KernelErr] {
+        match obj.get("axiom") {
+            Some(ax) => {
+                if ax.get_bool("isUnsafe") ?? false {
+                    return Err(KernelErr.new(ForbiddenAxiom, "unsafe axiom rejected in export.ndjson"))
+                }
+                let nm = self.name_at(ax.get_int("name") ?? 0)
+                if nm.len() == 0 { return Err(KernelErr.new(InvalidFormat, "empty axiom name in export.ndjson")) }
+                if is_forbidden_dep_axiom(nm) {
+                    return Err(KernelErr.new(ForbiddenAxiom, "forbidden proof-escape axiom `" ++ nm ++ "` in export.ndjson"))
+                }
+                if strict_mode && !is_standard_lean_axiom(nm) {
+                    return Err(KernelErr.new(ForbiddenAxiom, "non-standard Lean axiom `" ++ nm ++ "` rejected in strict mode"))
+                }
+                if !text_list_contains(self.axioms, nm) { self.axioms.push(nm) }
+                let ti = ax.get_int("type") ?? -1
+                self.decls.push(NdjsonDeclRefs { name = nm, kind = "axiom", refs = self.refs_at(ti) })
+                if self.dep_compat {
+                    let lps = match ax.get("levelParams") { Some(v) => self.parse_level_ids_to_names(v), None => [] }
+                    match self.term_at(ti) {
+                        Some(ty) => {
+                            let pol = DepAxiomPolicy.strict().with_allow_axioms([nm])
+                            discard self.kernel.add_axiom_with_policy(nm, lps, ty, pol)?
+                        }
+                        None => { self.dep_compat = false }
+                    }
+                }
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("def") {
+            Some(dv) => {
+                let safety = dv.get_str("safety") ?? "safe"
+                if safety != "safe" {
+                    return Err(KernelErr.new(ForbiddenAxiom, "non-safe def (`safety=" ++ safety ++ "`) rejected"))
+                }
+                let nm = self.name_at(dv.get_int("name") ?? 0)
+                let ti = dv.get_int("type") ?? -1
+                let vi = dv.get_int("value") ?? -1
+                var refs = self.refs_at(ti)
+                NdjsonAuditState.push_unique_refs(refs, self.refs_at(vi))
+                self.decls.push(NdjsonDeclRefs { name = nm, kind = "def", refs })
+                if self.dep_compat {
+                    let lps = match dv.get("levelParams") { Some(v) => self.parse_level_ids_to_names(v), None => [] }
+                    match (self.term_at(ti), self.term_at(vi)) {
+                        (Some(ty), Some(vl)) => {
+                            discard self.kernel.add_def(DepDefInput.new(nm, lps, ty, vl, false))?
+                        }
+                        _ => { self.dep_compat = false }
+                    }
+                }
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("thm") {
+            Some(tv) => {
+                let nm = self.name_at(tv.get_int("name") ?? 0)
+                let ti = tv.get_int("type") ?? -1
+                let vi = tv.get_int("value") ?? -1
+                var refs = self.refs_at(ti)
+                NdjsonAuditState.push_unique_refs(refs, self.refs_at(vi))
+                self.decls.push(NdjsonDeclRefs { name = nm, kind = "theorem", refs })
+                if self.dep_compat {
+                    let lps = match tv.get("levelParams") { Some(v) => self.parse_level_ids_to_names(v), None => [] }
+                    match (self.term_at(ti), self.term_at(vi)) {
+                        (Some(ty), Some(vl)) => {
+                            discard self.kernel.add_def(DepDefInput.new(nm, lps, ty, vl, true))?
+                        }
+                        _ => { self.dep_compat = false }
+                    }
+                }
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("inductive") {
+            Some(iv) => {
+                let types_arr = match iv.get("types") { Some(v) => json_as_array_strict(v) ?? [], None => [] }
+                let ctors_arr = match iv.get("ctors") { Some(v) => json_as_array_strict(v) ?? [], None => [] }
+                if types_arr.len() != 1 { self.dep_compat = false }
+                var ti_idx = 0
+                while ti_idx < types_arr.len() {
+                    let it = types_arr[ti_idx]
+                    if it.get_bool("isUnsafe") ?? false {
+                        return Err(KernelErr.new(ForbiddenAxiom, "unsafe inductive rejected in export.ndjson"))
+                    }
+                    let inm = self.name_at(it.get_int("name") ?? 0)
+                    let it_ty = it.get_int("type") ?? -1
+                    var irefs = self.refs_at(it_ty)
+                    var dep_ctors List[DepCtorInput] = []
+                    var ci = 0
+                    while ci < ctors_arr.len() {
+                        let c = ctors_arr[ci]
+                        if c.get_bool("isUnsafe") ?? false {
+                            return Err(KernelErr.new(ForbiddenAxiom, "unsafe ctor rejected in export.ndjson"))
+                        }
+                        let cnm = self.name_at(c.get_int("name") ?? 0)
+                        let cty_i = c.get_int("type") ?? -1
+                        NdjsonAuditState.push_unique_refs(irefs, self.refs_at(cty_i))
+                        match self.term_at(cty_i) {
+                            Some(ct) => { dep_ctors.push(DepCtorInput.new(cnm, ct)) }
+                            None => { self.dep_compat = false }
+                        }
+                        ci = step_inc(ci)
+                    }
+                    self.decls.push(NdjsonDeclRefs { name = inm, kind = "inductive", refs = irefs })
+                    if self.dep_compat && types_arr.len() == 1 {
+                        let lps = match it.get("levelParams") { Some(v) => self.parse_level_ids_to_names(v), None => [] }
+                        var nparams = 0
+                        match it.get_int("numParams") {
+                            Some(np_v) => { nparams = np_v }
+                            None => {}
+                        }
+                        if nparams < 0 {
+                            return Err(KernelErr.new(InvalidFormat, "negative numParams in export.ndjson"))
+                        }
+                        match self.term_at(it_ty) {
+                            Some(ty_t) => {
+                                let ind_in = DepIndInput.new(inm, lps, nparams, ty_t, dep_ctors)
+                                discard DepIndVerifier.add_inductive(self.kernel, ind_in)?
+                            }
+                            None => { self.dep_compat = false }
+                        }
+                    }
+                    ti_idx = step_inc(ti_idx)
+                }
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("quot") {
+            Some(_) => {
+                self.dep_compat = false
+                return Ok(true)
+            }
+            None => {}
+        }
+        match obj.get("opaque") {
+            Some(ov) => {
+                if ov.get_bool("isUnsafe") ?? false {
+                    return Err(KernelErr.new(ForbiddenAxiom, "unsafe opaque decl rejected in export.ndjson"))
+                }
+                self.dep_compat = false
+                return Ok(true)
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+}
+
+pure fn audit_export_ndjson(
+    export_text Text,
+    expected_fmt Text,
+    strict_mode Bool
+) Result[NdjsonAuditState, KernelErr] {
+    let lines = export_text.lines()
+    var st = NdjsonAuditState.new()
+    var i = 0
+    while i < lines.len() {
+        let ln = lines[i].trim()
+        if ln.len() == 0 {
+            i = step_inc(i)
+            continue
+        }
+        let obj = match json.JsonValue.parse(ln) {
+            Ok(v) => v
+            Err(e) => { return Err(KernelErr.new(InvalidFormat, "invalid export.ndjson line: " ++ e.message)) }
+        }
+        match obj.get("meta") {
+            Some(mv) => match mv.get("format") {
+                Some(fv) => { st.fmt_version = fv.get_str("version") ?? "" }
+                None => {}
+            }
+            None => if obj.get("in").is_some() {
+                discard st.process_name_line(obj)?
+            } else if obj.get("il").is_some() {
+                discard st.process_level_line(obj)?
+            } else if obj.get("ie").is_some() {
+                discard st.process_expr_line(obj)?
+            } else {
+                discard st.process_decl_line(obj, strict_mode)?
+            }
+        }
+        i = step_inc(i)
+    }
+    if st.fmt_version != expected_fmt {
+        return Err(KernelErr.new(
+                InvalidFormat,
+                "export.ndjson format version `" ++ st.fmt_version ++ "` != manifest `" ++ expected_fmt ++ "`"
+        ))
+    }
+    Ok(st)
+}
+
+// =========================================================================
+// 4. High-Level Offline `LeanPkgAuditor` (In-Memory & Disk)
+// =========================================================================
+
+pub record LeanPkgAuditor {}
+
+impl LeanPkgAuditor {
+    /// Cryptographically verifies a pinned offline `lean-pkg` bundle completely in-memory
+    /// with ZERO external Lean binary and ZERO trust in `lean-pkg.json` claims.
+    pub pure fn verify_in_memory(
+        manifest_json Text,
+        export_bytes Bytes,
+        stubs List[LeanStubEntry],
+        pinned_bundle_sha Text,
+        pinned_export_sha Text,
+        pinned_stubs_sha Text,
+        require_strict Bool
+    ) LeanPkgAuditResult
+        ensures result.theorems.len() >= 0
+    {
+        // 1. Parse & verify canonical `decl_sha256` and `bundle_sha256` seals BEFORE policy!
+        let m = match parse_lean_pkg_manifest_json(manifest_json) {
+            Ok(v) => v
+            Err(e) => return LeanPkgAuditResult.failed(e.code == KernelErrCode.DigestMismatch, e.format())
+        }
+        var ti = 0
+        while ti < m.exported_theorems.len() {
+            let thm = m.exported_theorems[ti]
+            let exp_d = thm.compute_decl_sha256()
+            if !crypto.ct_eq(thm.decl_sha256, exp_d) {
+                return LeanPkgAuditResult.failed(
+                    true,
+                    "TAMPERED decl_sha256 for `" ++ thm.lean_name ++ "`"
+                )
+            }
+            ti = step_inc(ti)
+        }
+        let exp_b = m.compute_bundle_sha256()
+        if !crypto.ct_eq(m.bundle_sha256, exp_b) {
+            return LeanPkgAuditResult.failed(true, "TAMPERED bundle_sha256 in lean-pkg.json")
+        }
+
+        // 2. Enforce pinned digests from `[lean_deps]` / `taut.lock`!
+        if pinned_bundle_sha.len() > 0 && !crypto.ct_eq(m.bundle_sha256, pinned_bundle_sha) {
+            return LeanPkgAuditResult.failed(true, "TAMPERED bundle_sha256 mismatch against pinned `[lean_deps]` digest")
+        }
+        if pinned_export_sha.len() > 0 && !crypto.ct_eq(m.export_sha256, pinned_export_sha) {
+            return LeanPkgAuditResult.failed(true, "TAMPERED export_sha256 mismatch against pinned `[lean_deps]` digest")
+        }
+        if pinned_stubs_sha.len() > 0 && !crypto.ct_eq(m.stubs_sha256, pinned_stubs_sha) {
+            return LeanPkgAuditResult.failed(true, "TAMPERED stubs_sha256 mismatch against pinned `[lean_deps]` digest")
+        }
+
+        // 3. Verify raw `export.ndjson` bytes SHA-256 == `manifest.export_sha256`
+        let actual_exp_sha = crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(export_bytes))
+        if !crypto.ct_eq(actual_exp_sha, m.export_sha256) {
+            return LeanPkgAuditResult.failed(true, "TAMPERED export.ndjson SHA-256 mismatch")
+        }
+
+        // 4. Verify raw `stubs/*.taut` `stubs_sha256` (when stubs supplied)
+        if stubs.len() > 0 {
+            var si = 0
+            while si < stubs.len() {
+                if !lpkg_safe_rel_path(stubs[si].rel_path)
+                    || !stubs[si].rel_path.starts_with("stubs/")
+                    || !stubs[si].rel_path.ends_with(".taut") {
+                    return LeanPkgAuditResult.failed(false, "forbidden stub path `" ++ stubs[si].rel_path ++ "`")
+                }
+                si = step_inc(si)
+            }
+            let actual_stubs_sha = LeanStubEntry.compute_stubs_sha256(stubs)
+            if !crypto.ct_eq(actual_stubs_sha, m.stubs_sha256) {
+                return LeanPkgAuditResult.failed(true, "TAMPERED stubs_sha256 mismatch")
+            }
+        }
+
+        // 5. Strict axiom policy check on manifest BEFORE trusting any exported theorem!
+        let eff_strict = require_strict || m.strict_mode
+        if require_strict && !m.strict_mode {
+            return LeanPkgAuditResult.failed(false, "non-strict Lean package rejected under --strict")
+        }
+        if eff_strict {
+            var ai = 0
+            while ai < m.allowed_axioms.len() {
+                if !is_standard_lean_axiom(m.allowed_axioms[ai]) {
+                    return LeanPkgAuditResult.failed(
+                        false,
+                        "non-standard axiom `" ++ m.allowed_axioms[ai] ++ "` forbidden in strict mode"
+                    )
+                }
+                ai = step_inc(ai)
+            }
+        }
+
+        // 6. Deep `export.ndjson` audit (axioms, unsafe flags, transitive closure, DepKernel replay!)
+        let export_text = export_bytes.to_text()
+        let nd_st = match audit_export_ndjson(export_text, m.export_format, eff_strict) {
+            Ok(s) => s
+            Err(e) => return LeanPkgAuditResult.failed(e.code == KernelErrCode.DigestMismatch, e.format())
+        }
+
+        // 7. Re-derive transitive axioms for EVERY exported theorem directly from `export.ndjson`
+        var all_axs List[Text] = []
+        ti = 0
+        while ti < m.exported_theorems.len() {
+            let thm = m.exported_theorems[ti]
+            let didx = nd_st.find_decl_idx(thm.lean_name)
+            if didx < 0 || didx >= nd_st.decls.len() {
+                return LeanPkgAuditResult.failed(
+                    true,
+                    "forged theorem `" ++ thm.lean_name ++ "` not found in verified export.ndjson"
+                )
+            }
+            if nd_st.decls[didx].kind != thm.kind {
+                return LeanPkgAuditResult.failed(
+                    true,
+                    "declaration kind mismatch for `" ++ thm.lean_name ++ "` in export.ndjson"
+                )
+            }
+            let real_axs = nd_st.transitive_axioms_for(thm.lean_name)
+            var ri = 0
+            while ri < real_axs.len() {
+                let ax = real_axs[ri]
+                if eff_strict && !is_standard_lean_axiom(ax) {
+                    return LeanPkgAuditResult.failed(
+                        false,
+                        "theorem `" ++ thm.lean_name ++ "` transitively depends on forbidden axiom `" ++ ax ++ "`"
+                    )
+                }
+                if !text_list_contains(thm.axioms, ax) {
+                    return LeanPkgAuditResult.failed(
+                        true,
+                        "forged manifest omits real transitive axiom `" ++ ax ++ "` of `" ++ thm.lean_name ++ "`"
+                    )
+                }
+                if !text_list_contains(all_axs, ax) { all_axs.push(ax) }
+                ri = step_inc(ri)
+            }
+            let thm_axs = thm.axioms
+            var mi = 0
+            while mi < thm_axs.len() {
+                let ax = thm_axs[mi]
+                if eff_strict && !is_standard_lean_axiom(ax) {
+                    return LeanPkgAuditResult.failed(
+                        false,
+                        "theorem `" ++ thm.lean_name ++ "` declares forbidden axiom `" ++ ax ++ "`"
+                    )
+                }
+                if !text_list_contains(all_axs, ax) { all_axs.push(ax) }
+                mi = step_inc(mi)
+            }
+            ti = step_inc(ti)
+        }
+
+        LeanPkgAuditResult {
+            ok = true, tampered = false, error = "", pkg_name = m.pkg_name,
+            pkg_version = m.pkg_version, export_format = m.export_format,
+            bundle_sha256 = m.bundle_sha256, export_sha256 = m.export_sha256,
+            stubs_sha256 = m.stubs_sha256, dep_replayed = nd_st.dep_compat,
+            transitive_axioms = lpkg_sort_dedup(all_axs), theorems = m.exported_theorems,
+        }
+    }
+
+    fn collect_stubs_dir_rec(
+        pkg_dir Text,
+        rel_dir Text,
+        depth Int,
+        inout out List[LeanStubEntry]
+    ) Result[Bool, Text]
+        ensures match result { Ok(_) => depth <= 16, Err(_) => true }
+    {
+        if depth > 16 { return Err("stubs directory nesting exceeds limit") }
+        let abs_dir = pkg_dir ++ "/" ++ rel_dir
+        if fs.readlink(abs_dir).is_ok() { return Err("symlink forbidden inside stubs/: `" ++ abs_dir ++ "`") }
+        let ents = frag_sort_texts(fs.read_dir(abs_dir))
+        var i = 0
+        while i < ents.len()
+            invariant i >= 0
+        {
+            let nm = ents[i]
+            if nm == "." || nm == ".." || nm.contains("/") || nm.contains("\\") || nm.contains("..") {
+                return Err("forbidden directory entry in stubs/: `" ++ nm ++ "`")
+            }
+            let child_rel = rel_dir ++ "/" ++ nm
+            let child_abs = pkg_dir ++ "/" ++ child_rel
+            if fs.readlink(child_abs).is_ok() { return Err("symlink forbidden inside stubs/: `" ++ child_rel ++ "`") }
+            if fs.is_dir(child_abs) {
+                discard LeanPkgAuditor.collect_stubs_dir_rec(pkg_dir, child_rel, step_inc(depth), out)?
+            } else {
+                if !child_rel.ends_with(".taut") {
+                    return Err("unexpected non-.taut file in stubs/: `" ++ child_rel ++ "`")
+                }
+                let content = match fs.read(child_abs) {
+                    Ok(s) => s
+                    Err(e) => return Err("failed to read stub `" ++ child_rel ++ "`: " ++ e.message())
+                }
+                out.push(LeanStubEntry { rel_path = child_rel, content })
+            }
+            i = step_inc(i)
+        }
+        Ok(true)
+    }
+
+    /// 100% offline disk verification (`taut-kernel verify-lean-pkg <pkg-dir> [--strict] [--json]`).
+    pub fn verify_dir(pkg_dir Text, require_strict Bool) LeanPkgAuditResult
+        ensures result.theorems.len() >= 0
+    {
+        if pkg_dir.len() == 0 || !fs.is_dir(pkg_dir) {
+            return LeanPkgAuditResult.failed(false, "Lean package directory not found: `" ++ pkg_dir ++ "`")
+        }
+        let mf_path = pkg_dir ++ "/lean-pkg.json"
+        if fs.readlink(mf_path).is_ok() {
+            return LeanPkgAuditResult.failed(false, "symlink forbidden: `" ++ mf_path ++ "`")
+        }
+        let mf_raw = match fs.read(mf_path) {
+            Ok(s) => s
+            Err(e) => return LeanPkgAuditResult.failed(false, "failed to read `" ++ mf_path ++ "`: " ++ e.message())
+        }
+        let m_pre = match parse_lean_pkg_manifest_json(mf_raw) {
+            Ok(v) => v
+            Err(e) => return LeanPkgAuditResult.failed(e.code == KernelErrCode.DigestMismatch, e.format())
+        }
+        let exp_path = pkg_dir ++ "/" ++ m_pre.export_file
+        if fs.readlink(exp_path).is_ok() {
+            return LeanPkgAuditResult.failed(false, "symlink forbidden: `" ++ exp_path ++ "`")
+        }
+        let exp_bytes = match fs.read_bytes(exp_path) {
+            Ok(b) => b
+            Err(e) => return LeanPkgAuditResult.failed(false, "failed to read `" ++ exp_path ++ "`: " ++ e.message())
+        }
+        var stubs List[LeanStubEntry] = []
+        let stubs_root = pkg_dir ++ "/stubs"
+        if fs.is_dir(stubs_root) {
+            match LeanPkgAuditor.collect_stubs_dir_rec(pkg_dir, "stubs", 0, stubs) {
+                Ok(_) => {}
+                Err(e) => return LeanPkgAuditResult.failed(false, e)
+            }
+        }
+        LeanPkgAuditor.verify_in_memory(mf_raw, exp_bytes, stubs, "", "", "", require_strict)
+    }
+}

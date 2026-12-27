@@ -312,3 +312,97 @@ fn test_d88_policy_enforcement_pure_and_live_project_loader() {
 
     discard process.Process.spawn_capture("rm", ["-rf", base])
 }
+
+@test
+fn test_p5a_lean_deps_manifest_lock_and_lean_import_graph() {
+    let sha_a = "11d34889d7b93721daaf475ce80038dec4be25ba9e3220b78d7f39cb0a370a9f"
+    let sha_b = "6f4c1f6c61fab2ea9a452965bfbc7232f1b80b9dc52b3bf0bba1dbed14ea4249"
+    let sha_c = "cd70acef3c3dc17ae1495be840e05c5b5d5fbfb439da343c55f2d14b3668e353"
+
+    // 1. Subtable `[lean_deps.<pkg>]` matching `taut_lean_dep.toml` + inline `[lean_deps]`
+    let toml_src = "[package]\nname = \"consumer\"\nversion = \"0.1.0\"\n\n"
+        ++ "[lean_deps.my_arith]\n"
+        ++ "version = \"0.1.0\"\n"
+        ++ "path = \"./lean_pkgs/my_arith\"\n"
+        ++ "manifest = \"lean-pkg.json\"\n"
+        ++ "stubs_dir = \"stubs\"\n"
+        ++ "export_format = \"3.1.0\"\n"
+        ++ "export_sha256 = \"" ++ sha_b ++ "\"\n"
+        ++ "stubs_sha256 = \"" ++ sha_c ++ "\"\n"
+        ++ "bundle_sha256 = \"" ++ sha_a ++ "\"\n"
+        ++ "strict_mode = true\n"
+        ++ "verified_decl_count = 5\n"
+        ++ "exported_theorems = 4\n"
+        ++ "modules = [\"my_arith\", \"myarith\"]\n"
+        ++ "axioms = []\n\n"
+        ++ "[lean_deps]\n"
+        ++ "extra_lib = { path = \"./lean_pkgs/extra\", bundle_sha256 = \"" ++ sha_a ++ "\" }\n"
+
+    match ManifestParser.parse(toml_src, "/tmp/demo") {
+        Err(e) => {
+            assert false
+            discard e.display()
+        }
+        Ok(m) => {
+            assert m.lean_deps.len() == 2
+            match m.find_lean_dep("my_arith") {
+                Some(ld) => {
+                    assert ld.version == "0.1.0"
+                    assert ld.path == "./lean_pkgs/my_arith"
+                    assert ld.bundle_sha256 == sha_a
+                    assert ld.export_sha256 == sha_b
+                    assert ld.stubs_sha256 == sha_c
+                    assert ld.strict_mode
+                    assert ld.verified_decl_count == 5
+                    assert ld.exported_theorems == 4
+                    assert ld.modules.len() == 2
+                    assert ld.matches_module("lean.myarith")
+                    assert ld.matches_module("my_arith")
+                }
+                None => { assert false }
+            }
+            assert m.find_lean_dep_for_module("lean.myarith").is_some()
+            assert m.find_lean_dep("extra_lib").is_some()
+        }
+    }
+
+    // 2. Negative: malformed SHA-256 in `[lean_deps]` rejected fail-closed!
+    let bad_toml = "[package]\nname = \"bad\"\n[lean_deps.my_arith]\nbundle_sha256 = \"not_a_sha256\"\n"
+    assert ManifestParser.parse(bad_toml, "/tmp/bad").is_err()
+
+    // 3. `taut.lock` pin resolution, mismatch rejection, and `import lean.<Mod>` preservation
+    let base = "/tmp/taut_loader_p5a_test"
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+    assert fs.mkdir_all(base ++ "/lean_pkgs/my_arith")
+    assert fs.write(
+        base ++ "/taut.toml",
+        "[package]\nname = \"demo_lean\"\nversion = \"0.1.0\"\n\n"
+        ++ "[lean_deps.my_arith]\npath = \"./lean_pkgs/my_arith\"\nmodules = [\"my_arith\"]\n"
+    ).is_ok()
+    assert fs.write(
+        base ++ "/taut.lock",
+        "[[lean_package]]\nname = \"my_arith\"\nbundle_sha256 = \"" ++ sha_a ++ "\"\n"
+    ).is_ok()
+    assert fs.write(
+        base ++ "/main.taut",
+        "import std.proof\nimport lean.my_arith\npub pure fn main() Int { 0 }\n"
+    ).is_ok()
+
+    let proj = ProjectLoader.load_project(base, "", false)
+    assert proj.is_ok()
+    assert proj.manifest.lean_deps.len() == 1
+    match DepResolver.resolve_lean_dep_root(base, proj.manifest.lean_deps[0]) {
+        Ok((pdir, merged)) => {
+            assert pdir.ends_with("/lean_pkgs/my_arith")
+            assert merged.bundle_sha256 == sha_a
+        }
+        Err(_) => { assert false }
+    }
+
+    // Negative: `taut.toml` vs `taut.lock` digest mismatch MUST fail closed!
+    var mismatch_spec = proj.manifest.lean_deps[0]
+    mismatch_spec.bundle_sha256 = sha_b
+    assert DepResolver.resolve_lean_dep_root(base, mismatch_spec).is_err()
+
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+}

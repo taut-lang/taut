@@ -409,14 +409,111 @@ impl PolicyRule {
     }
 }
 
+pub record LeanDepSpec {
+    pub name                Text
+    pub path                Text
+    pub version             Text
+    pub manifest            Text
+    pub stubs_dir           Text
+    pub export_format       Text
+    pub export_sha256       Text
+    pub stubs_sha256        Text
+    pub bundle_sha256       Text
+    pub strict_mode         Bool
+    pub verified_decl_count Int
+    pub exported_theorems   Int
+    pub modules             List[Text]
+    pub axioms              List[Text]
+}
+
+impl LeanDepSpec {
+    pub pure fn empty(name Text) LeanDepSpec {
+        LeanDepSpec {
+            name = name
+            path = ""
+            version = ""
+            manifest = "lean-pkg.json"
+            stubs_dir = "stubs"
+            export_format = ""
+            export_sha256 = ""
+            stubs_sha256 = ""
+            bundle_sha256 = ""
+            strict_mode = true
+            verified_decl_count = 0
+            exported_theorems = 0
+            modules = []
+            axioms = []
+        }
+    }
+
+    pub pure fn is_lower_hex_64(s Text) Bool {
+        if s.len() != 64 {
+            return false
+        }
+        var i = 0
+        while i < 64 {
+            let b = s.byte_at(i)
+            let ok = (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')
+            if !ok {
+                return false
+            }
+            i = sat_inc(i)
+        }
+        true
+    }
+
+    pub pure fn ascii_lower(s Text) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < s.len() {
+            let c = s.byte_at(i)
+            b.push_byte(if c >= b'A' && c <= b'Z' { wrapping { c + 32 } } else { c })
+            i = sat_inc(i)
+        }
+        b.finish()
+    }
+
+    pub pure fn matches_module(self, mod_name Text) Bool {
+        if mod_name.len() == 0 {
+            return false
+        }
+        let target = match mod_name.strip_prefix("lean.") {
+            Some(rest) => LeanDepSpec.ascii_lower(rest)
+            None => LeanDepSpec.ascii_lower(mod_name)
+        }
+        let target_us = target.replace_all("-", "_")
+        if LeanDepSpec.ascii_lower(self.name).replace_all("-", "_") == target_us {
+            return true
+        }
+        var i = 0
+        while i < self.modules.len() {
+            let m = LeanDepSpec.ascii_lower(self.modules[i]).replace_all("-", "_")
+            if m == target_us || ("lean." ++ m) == target_us {
+                return true
+            }
+            i = sat_inc(i)
+        }
+        false
+    }
+}
+
+pub record LockedLeanDepPin {
+    pub name          Text
+    pub path          Text
+    pub bundle_sha256 Text
+    pub export_sha256 Text
+    pub stubs_sha256  Text
+}
+
 pub record PackageManifest {
-    pub name     Text
-    pub version  Text
-    pub edition  Text
-    pub root_dir Text
-    pub deps     List[DepSpec]
-    pub members  List[Text]
-    pub policies List[PolicyRule]
+    pub name      Text
+    pub version   Text
+    pub edition   Text
+    pub root_dir  Text
+    pub deps      List[DepSpec]
+    pub lean_deps List[LeanDepSpec]
+    pub members   List[Text]
+    pub policies  List[PolicyRule]
 }
 
 impl PackageManifest {
@@ -427,6 +524,7 @@ impl PackageManifest {
             edition = "2026"
             root_dir = root_dir
             deps = []
+            lean_deps = []
             members = []
             policies = []
         }
@@ -445,6 +543,45 @@ impl PackageManifest {
         while i < self.deps.len() {
             if self.deps[i].name == dep_name {
                 return Some(self.deps[i])
+            }
+            i = sat_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_lean_dep(self, dep_name Text) Option[LeanDepSpec]
+        ensures match result {
+        Some(_) => self.lean_deps.len() > 0
+        None => true
+    }
+    {
+        if self.lean_deps.len() == 0 {
+            return None
+        }
+        let target = dep_name.replace_all("-", "_")
+        var i = 0
+        while i < self.lean_deps.len() {
+            if self.lean_deps[i].name == dep_name || self.lean_deps[i].name.replace_all("-", "_") == target {
+                return Some(self.lean_deps[i])
+            }
+            i = sat_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_lean_dep_for_module(self, mod_name Text) Option[LeanDepSpec]
+        ensures match result {
+        Some(_) => self.lean_deps.len() > 0
+        None => true
+    }
+    {
+        if self.lean_deps.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.lean_deps.len() {
+            if self.lean_deps[i].matches_module(mod_name) {
+                return Some(self.lean_deps[i])
             }
             i = sat_inc(i)
         }

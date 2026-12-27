@@ -749,8 +749,7 @@ impl VerifyFineCache {
                 dep_arm_failures = []
                 proof_step_certs = []
                 proof_step_replayed = 0
-                sorry_taint = tv.SorryTaintReport.empty()
-                p3 = tv.DepP3Report.empty()
+                sorry_taint = tv.SorryTaintReport.empty(), p3 = tv.DepP3Report.empty(), lean_imports = tv.LeanImportReport.empty()
                 clauses_proved = tm_rec.clauses_proved
                 clauses_refuted = 0
                 clauses_unsupported = 0
@@ -777,6 +776,7 @@ impl VerifyFineCache {
         let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
         let has_sorry_taint = sorry_taint.has_any_taint()
         let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
+        let has_lean_import = raw_src.contains("import lean.") || exp_src.contains("import lean.")
         let tdep = tv.TargetDepAnalyzer.analyze_source(raw_src)
         let resolved_tgt = if !tdep.is_target_dependent {
             ""
@@ -791,11 +791,12 @@ impl VerifyFineCache {
 
         // Zero-overhead fast path when disk cache, profiling, AND watchdog are all disabled!
         if cache_dir.is_empty() && !want_profile && !opts.watchdog_enabled {
-            let rep = tv.PureVerifier.check_parsed_with_options(
-                parsed,
-                exp_src,
-                CompilerPipeline.verify_options_with_embeds(opts, embeds)
+            let vo_fast = LeanDepDiskLoader.attach_lean_pkgs(
+                CompilerPipeline.verify_options_with_embeds(opts, embeds),
+                target_path,
+                exp_src
             )
+            let rep = tv.PureVerifier.check_parsed_with_options(parsed, exp_src, vo_fast)
             stats.fns_verified = rep.hir.fn_metrics.len()
             stats.fn_cache_misses = rep.hir.fn_metrics.len()
             return (rep, stats, prof)
@@ -813,16 +814,12 @@ impl VerifyFineCache {
         let req_ptr_bits = mir.MirType.target_ptr_bits(opts.target_override)
         // Target-agnostic packages verify under universal 64-bit allocation cap (2^48 >= 2^28-1).
         let eff_ptr_bits = if !tdep.is_target_dependent { 64 } else { req_ptr_bits }
-        let base_vo = if opts.strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
-        let vopts = base_vo
-        .with_max_z3_per_fn(opts.max_z3_per_fn)
-        .with_ptr_width_bits(eff_ptr_bits)
-        .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
+        let vopts = LeanDepDiskLoader.build_cache_vopts(opts, eff_ptr_bits, embeds, target_path, exp_src)
 
         // Tier 1: Package-level `.tautmeta` cache fast-path (reuses cross-target verification with 0 re-verify!)
-        // Fail-closed: NEVER hit or write `.tautmeta` when `sorry()` taint is present or `import std.proof`
-        // requires live `DepKernel` offline certificate replay!
-        let tautmeta_dir = if !cache_dir.is_empty() && !has_sorry_taint && !has_std_proof {
+        // Fail-closed: NEVER hit or write `.tautmeta` when `sorry()` taint is present, `import std.proof`
+        // requires live `DepKernel` offline certificate replay, or `import lean.*` verifies pinned Lean bundles!
+        let tautmeta_dir = if !cache_dir.is_empty() && !has_sorry_taint && !has_std_proof && !has_lean_import {
             loader.PathUtil.join(cache_dir, "tautmeta")
         } else {
             ""
@@ -875,7 +872,8 @@ impl VerifyFineCache {
         }
 
         // Tier 2: Fine-grained per-function interface dependency cache + optional profiling + default-ON watchdog
-        let fns_dir = if !cache_dir.is_empty() { loader.PathUtil.join(cache_dir, "fns") } else { "" }
+        let fns_dir = if !cache_dir.is_empty()
+            && !has_lean_import { loader.PathUtil.join(cache_dir, "fns") } else { "" }
         let (rep_t2, all_seeds, all_mods) = VerifyFineCache.run_tier2_incremental(
             parsed, exp_src, vopts, target_key, opts,
             ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, sorry_taint, stats, prof

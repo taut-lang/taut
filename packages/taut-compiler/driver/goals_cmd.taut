@@ -89,7 +89,11 @@ impl GoalsCliRunner {
                         file_path, bp.source, opts.target_override
                     ) {
                         Ok((exp_src, exp_parsed)) => {
-                            let vo = CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+                            let vo = LeanDepDiskLoader.attach_lean_pkgs(
+                                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
+                                file_path,
+                                exp_src
+                            )
                             return tv.PureVerifier.check_parsed_with_options(exp_parsed, exp_src, vo)
                         }
                         Err(_) => {}
@@ -444,7 +448,8 @@ impl Layer3ReceiptHelper {
                     if d.is_proof || d.is_ghost {
                         erase = true
                     } else if d.kind.tag() == syntax.DeclKind.DkImport.tag()
-                        && (d.name == "std.proof" || d.name.starts_with("std.proof.")) {
+                        && (d.name == "std.proof" || d.name.starts_with("std.proof.")
+                        || d.name == "lean" || d.name.starts_with("lean.")) {
                         erase = true
                     } else if receipt_attrs_has(d.attrs, "proof.inductive")
                         || receipt_attrs_has(d.attrs, "proof.axiom") {
@@ -483,6 +488,14 @@ impl Layer3ReceiptHelper {
         while j < trans_ast.len() {
             if !receipt_text_has(out, trans_ast[j]) { out.push(trans_ast[j]) }
             j = d_inc(j)
+        }
+        if rep.lean_imports.ok {
+            var li = 0
+            while li < rep.lean_imports.transitive_axioms.len() {
+                let lax = rep.lean_imports.transitive_axioms[li]
+                if !receipt_text_has(out, lax) { out.push(lax) }
+                li = d_inc(li)
+            }
         }
         if deps.len() == 0 { deps = deps_ast }
         (out, deps)
@@ -544,12 +557,48 @@ impl Layer3ReceiptHelper {
         json.JArr(arr)
     }
 
+    /// Returns the approved standard-Lean axiom allowlist for `layer_coverage` when EVERY axiom in
+    /// `ax_names` is a verified standard Lean axiom (`propext`/`Classical.choice`/`Quot.sound`)
+    /// sourced from verified `lean_imports` (otherwise `[]` fail-closed).
+    pub pure fn approved_lean_axioms(ax_names List[Text], rep tv.VerifyReport) List[Text] {
+        if ax_names.len() == 0 || !rep.lean_imports.ok || rep.lean_imports.transitive_axioms.len() == 0 {
+            return []
+        }
+        var i = 0
+        while i < ax_names.len() {
+            let ax = ax_names[i]
+            if !receipt_text_has(rep.lean_imports.transitive_axioms, ax)
+                || !ax.match("propext" | "Classical.choice" | "Quot.sound") {
+                return []
+            }
+            i = d_inc(i)
+        }
+        ax_names
+    }
+
     /// Stamps `axiom_policy_status`, `transitive_axioms`, and `approved_axiom_policy` onto a layer JSON object.
     pub pure fn stamp_layer_axioms(layer_j json.JsonValue, ax_names List[Text]) json.JsonValue {
-        let status = if ax_names.len() > 0 { "DISALLOWED_AXIOM" } else { "COMPLIANT" }
+        Layer3ReceiptHelper.stamp_layer_axioms_with_policy(layer_j, ax_names, [])
+    }
+
+    pub pure fn stamp_layer_axioms_with_policy(
+        layer_j json.JsonValue,
+        ax_names List[Text],
+        approved List[Text]
+    ) json.JsonValue {
+        var all_approved = true
+        var i = 0
+        while i < ax_names.len() {
+            if !receipt_text_has(approved, ax_names[i]) {
+                all_approved = false
+                break
+            }
+            i = d_inc(i)
+        }
+        let status = if ax_names.len() > 0 && !all_approved { "DISALLOWED_AXIOM" } else { "COMPLIANT" }
         layer_j
         .set("axiom_policy_status", json.JStr(status))
         .set("transitive_axioms", Layer3ReceiptHelper.axioms_json_array(ax_names))
-        .set("approved_axiom_policy", json.JArr([]))
+        .set("approved_axiom_policy", Layer3ReceiptHelper.axioms_json_array(approved))
     }
 }

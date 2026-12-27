@@ -538,9 +538,9 @@ impl ReceiptSealVerifier {
             }
             None => {}
         }
-        cur = ReceiptDepBindAuditor.seal_dep_bindings(cur)
-        let outer = ReceiptSealVerifier.compute_outer_sha256(cur)
-        cur.set("receipt_sha256", json.JStr(outer))
+        let sealed_cur = ReceiptDepBindAuditor.seal_dep_bindings(cur)
+        let outer = ReceiptSealVerifier.compute_outer_sha256(sealed_cur)
+        sealed_cur.set("receipt_sha256", json.JStr(outer))
     }
 
     pub pure fn verify_seals(root json.JsonValue) CheckResult

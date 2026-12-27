@@ -1024,6 +1024,15 @@ impl CliMultiPathRunner {
             io.eprintln("error: `verify-proofs` requires <dir> or `--pins <file>`")
             return 2
         }
+        if opts.verify_parity {
+            let prep = ProofParityRunner.verify_proofs_parity(target)
+            if opts.json_output {
+                io.println(prep.to_json())
+            } else {
+                io.println(prep.format_human())
+            }
+            return if prep.ok && prep.parity_ok { 0 } else { 1 }
+        }
         let rep = CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
         if opts.json_output {
             io.println(rep.to_json())

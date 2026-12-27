@@ -564,7 +564,9 @@ impl L0Verifier {
                             }
                         }
                         StExpr => {
-                            last_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            if !self.try_eval_imported_lean_call_stmt(arena, st.expr, env, types, st.span) {
+                                last_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            }
                             match arena_get_expr(arena, st.expr) {
                                 Some(exn) => {
                                     if exn.kind.tag() == syntax.ExprKind.ExIf.tag() && !exn.rhs.is_some()

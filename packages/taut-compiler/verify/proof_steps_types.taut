@@ -880,6 +880,16 @@ pub pure fn p2_extract_call_name_args(
             return Some((cal.text, en.args))
         }
     }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    return Some((rn.text ++ "." ++ en.text, en.args))
+                }
+            }
+            None => {}
+        }
+    }
     None
 }
 

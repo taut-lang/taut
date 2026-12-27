@@ -79,6 +79,29 @@ impl DepCertCliHelper {
         if bindings.len() > 0 {
             doc = doc.set("dep_kernel_bindings", json.JArr(bindings))
         }
+        if rep.lean_imports.ok && rep.lean_imports.used_bindings.len() > 0 {
+            var lp_arr List[json.JsonValue] = []
+            var li = 0
+            while li < rep.lean_imports.used_bindings.len() {
+                let b = rep.lean_imports.used_bindings[li]
+                lp_arr.push(
+                    json.JsonValue.object()
+                    .set("pkg_name", json.JStr(b.pkg_name))
+                    .set("module_path", json.JStr(b.module_path))
+                    .set("lean_name", json.JStr(b.lean_name))
+                    .set("taut_name", json.JStr(b.taut_name))
+                    .set("taut_sig", json.JStr(b.taut_sig))
+                    .set("axioms", DepCertCliHelper.texts_to_json_arr(b.axioms))
+                    .set("decl_sha256", json.JStr(b.decl_sha256))
+                    .set("bundle_sha256", json.JStr(b.bundle_sha256))
+                    .set("export_sha256", json.JStr(b.export_sha256))
+                    .set("stubs_sha256", json.JStr(b.stubs_sha256))
+                    .set("used_by", DepCertCliHelper.texts_to_json_arr(b.used_by))
+                )
+                li = d_inc(li)
+            }
+            doc = doc.set("lean_pkg_bindings", json.JArr(lp_arr))
+        }
         doc
     }
 
@@ -158,7 +181,11 @@ impl DepCertCliHelper {
         var rep = rep_raw
         if vstats.pkg_tautmeta_hit
             && (opts.strict_coverage || src.contains("@verify.lean") || src.contains("@proof.axiom")) {
-            let vo = CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+            let vo = LeanDepDiskLoader.attach_lean_pkgs(
+                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
+                path,
+                src
+            )
             rep = tv.PureVerifier.check_parsed_with_options(parsed, src, vo)
         } else if rep.hir.frames.len() == 0 && parsed.program.decls.len() > 0 {
             rep.hir.frames = tv.FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)

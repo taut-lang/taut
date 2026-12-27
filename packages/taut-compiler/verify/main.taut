@@ -110,14 +110,17 @@ impl PureVerifier {
         }
         FileAttrNormalizer.check_deny_wildcard_program(np.arena, np.program, diags)
 
-        // Pass 1 & 2: Symbol & Type resolution -> VerifiedHir
+        // Pass 0b & 1-2: Offline Lean import verification + Symbol & Type resolution -> VerifiedHir
+        let lean_env = PureVerifier.audit_lean_imports_for_program(np.arena, np.program, opts.lean_pkgs, diags)
         var resolver = Resolver.new()
+        if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
         var hir = resolver.resolve_program(np.arena, np.program)
         var ri = 0
         while ri < resolver.diagnostics.len() {
             diags.push(resolver.diagnostics[ri])
             ri = v_inc(ri)
         }
+        LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, diags)
 
         // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
         let frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
@@ -125,6 +128,7 @@ impl PureVerifier {
 
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
+        l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
         if opts.ptr_width_bits > 0 {
             l0.with_target_ptr_width(opts.ptr_width_bits)
@@ -222,6 +226,59 @@ impl PureVerifier {
         )
     }
 
+    /// Cryptographically verifies offline `[lean_deps]` packages via `taut-kernel` (`LeanPkgAuditor`).
+    pure fn audit_lean_imports_for_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        lean_pkgs List[LeanPkgInput],
+        inout diags List[Diag]
+    ) LeanImportEnv {
+        let (has_proof, reqs) = LeanImportGate.check_std_proof_gate(arena, prog, diags)
+        if reqs.len() == 0 { return LeanImportEnv.empty() }
+        if !has_proof {
+            var blocked = LeanImportEnv.empty()
+            blocked.active = true; blocked.ok = false; blocked.requests = reqs
+            blocked.errors.push("`import lean.<Mod>` requires `import std.proof` (E0750)")
+            return blocked
+        }
+        var bridges List[LeanVerifiedPkgBridge] = []
+        var pi = 0
+        while pi < lean_pkgs.len() {
+            let lp = lean_pkgs[pi]
+            var stub_ents List[tk.LeanStubEntry] = []
+            var si = 0
+            while si < lp.stubs.len() {
+                stub_ents.push(tk.LeanStubEntry { rel_path = lp.stubs[si].rel_path, content = lp.stubs[si].content })
+                si = v_inc(si)
+            }
+            let aud = tk.LeanPkgAuditor.verify_in_memory(
+                lp.manifest_json, Bytes.from_text(lp.export_ndjson), stub_ents,
+                lp.pin_bundle_sha256, lp.pin_export_sha256, lp.pin_stubs_sha256, true
+            )
+            var decls List[LeanVerifiedDeclBridge] = []
+            if aud.ok {
+                var ti = 0
+                while ti < aud.theorems.len() {
+                    let th = aud.theorems[ti]
+                    decls.push(LeanVerifiedDeclBridge {
+                            lean_name = th.lean_name, taut_name = th.taut_name, module_path = th.module_path,
+                            kind = th.kind, taut_sig = th.taut_sig, axioms = th.axioms, decl_sha256 = th.decl_sha256
+                    })
+                    ti = v_inc(ti)
+                }
+            }
+            bridges.push(LeanVerifiedPkgBridge {
+                    ok = aud.ok, tampered = aud.tampered, error = aud.error,
+                    pkg_name = if aud.pkg_name.len() > 0 { aud.pkg_name } else { lp.pkg_name },
+                    pkg_version = aud.pkg_version, bundle_sha256 = aud.bundle_sha256,
+                    export_sha256 = aud.export_sha256, stubs_sha256 = aud.stubs_sha256,
+                    dep_replayed = aud.dep_replayed, decls = decls, declared_mods = lp.declared_modules
+            })
+            pi = v_inc(pi)
+        }
+        LeanImportGate.build_env(reqs, bridges, diags)
+    }
+
     pure fn build_verify_report(
         diags List[Diag],
         warnings List[Text],
@@ -236,51 +293,30 @@ impl PureVerifier {
     ) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
-        if diags.len() == 0 && all_clauses_ok && !sorry_taint.has_any_taint() && p3_rep.ok {
+        let lean_rep = l0.lean_import_env.to_report()
+        if diags.len() == 0 && all_clauses_ok && !sorry_taint.has_any_taint() && p3_rep.ok && lean_rep.ok {
             VerifyReport {
-                ok = true
-                diagnostics = []
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                dep_kernel_certs = dep_rep.replayed_certs
-                dep_kernel_theorems = dep_rep.replayed_theorems
-                dep_certs = dep_rep.certs
-                dep_arm_failures = dep_rep.arm_failures
-                proof_step_certs = p2_certs
-                proof_step_replayed = p2_replayed
-                sorry_taint = sorry_taint
-                p3 = p3_rep
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
+                ok = true, diagnostics = [], warnings = warnings,
+                proofs = l0.proofs, clause_outcomes = l0.clause_outcomes,
+                l0_proofs = l0.l0_proofs, farkas_certified = l0.farkas_certified, bv_certified = l0.bv_certified,
+                dep_kernel_certs = dep_rep.replayed_certs, dep_kernel_theorems = dep_rep.replayed_theorems,
+                dep_certs = dep_rep.certs, dep_arm_failures = dep_rep.arm_failures,
+                proof_step_certs = p2_certs, proof_step_replayed = p2_replayed,
+                sorry_taint = sorry_taint, p3 = p3_rep, lean_imports = lean_rep,
+                clauses_proved = l0.clauses_proved, clauses_refuted = l0.clauses_refuted,
+                clauses_unsupported = l0.clauses_unsupported, hir = hir
             }
         } else {
             VerifyReport {
-                ok = false
-                diagnostics = diags
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                dep_kernel_certs = dep_rep.replayed_certs
-                dep_kernel_theorems = dep_rep.replayed_theorems
-                dep_certs = dep_rep.certs
-                dep_arm_failures = dep_rep.arm_failures
-                proof_step_certs = p2_certs
-                proof_step_replayed = p2_replayed
-                sorry_taint = sorry_taint
-                p3 = p3_rep
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
+                ok = false, diagnostics = diags, warnings = warnings,
+                proofs = l0.proofs, clause_outcomes = l0.clause_outcomes,
+                l0_proofs = l0.l0_proofs, farkas_certified = l0.farkas_certified, bv_certified = l0.bv_certified,
+                dep_kernel_certs = dep_rep.replayed_certs, dep_kernel_theorems = dep_rep.replayed_theorems,
+                dep_certs = dep_rep.certs, dep_arm_failures = dep_rep.arm_failures,
+                proof_step_certs = p2_certs, proof_step_replayed = p2_replayed,
+                sorry_taint = sorry_taint, p3 = p3_rep, lean_imports = lean_rep,
+                clauses_proved = l0.clauses_proved, clauses_refuted = l0.clauses_refuted,
+                clauses_unsupported = l0.clauses_unsupported, hir = hir
             }
         }
     }
@@ -562,8 +598,12 @@ impl PureVerifier {
         let (np, fa_diags) = FileAttrNormalizer.normalize_parsed(parsed)
         var dw_diags List[Diag] = []
         FileAttrNormalizer.check_deny_wildcard_program(np.arena, np.program, dw_diags)
+        var lean_diags List[Diag] = []
+        let lean_env = PureVerifier.audit_lean_imports_for_program(np.arena, np.program, opts.lean_pkgs, lean_diags)
         var resolver = Resolver.new()
+        if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
         var hir = resolver.resolve_program(np.arena, np.program)
+        LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, lean_diags)
         if parsed.errors.len() > 0 {
             var fai1 = 0
             while fai1 < fa_diags.len()
@@ -578,6 +618,13 @@ impl PureVerifier {
             {
                 diags.push(dw_diags[dwi1])
                 dwi1 = v_inc(dwi1)
+            }
+            var ldi1 = 0
+            while ldi1 < lean_diags.len()
+                invariant ldi1 >= 0 && ldi1 <= lean_diags.len() && diags.len() >= 1
+            {
+                diags.push(lean_diags[ldi1])
+                ldi1 = v_inc(ldi1)
             }
             var ri1 = 0
             while ri1 < resolver.diagnostics.len()
@@ -601,6 +648,13 @@ impl PureVerifier {
                 diags.push(dw_diags[dwi2])
                 dwi2 = v_inc(dwi2)
             }
+            var ldi2 = 0
+            while ldi2 < lean_diags.len()
+                invariant ldi2 >= 0 && ldi2 <= lean_diags.len()
+            {
+                diags.push(lean_diags[ldi2])
+                ldi2 = v_inc(ldi2)
+            }
             var ri2 = 0
             while ri2 < resolver.diagnostics.len()
                 invariant ri2 >= 0 && ri2 <= resolver.diagnostics.len()
@@ -613,6 +667,7 @@ impl PureVerifier {
         hir.frames = frames
 
         var l0 = L0Verifier.with_source(opts.strict_overflow, src)
+        l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
         if opts.ptr_width_bits > 0 {
             l0.with_target_ptr_width(opts.ptr_width_bits)

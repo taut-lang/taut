@@ -1497,3 +1497,156 @@ fn test_layer3_p1_dep_codec_roundtrip_and_dep_removal_negative() {
         }
     }
 }
+
+@test
+fn test_p4_common_cic_fragment_v1_strict_allowlist_and_tamper() {
+    let type0 = json.JsonValue.object().set("Sort", json.JsonValue.object().set("Succ", json.JStr("Zero")))
+    let nat_c = json.JsonValue.object().set("Const", json.JArr([json.JStr("Nat"), json.JArr([])]))
+    let nat_fn = json.JsonValue.object().set("Pi", json.JArr([json.JStr("x"), nat_c, nat_c]))
+    let nat_decl = json.JsonValue.object().set(
+        "Inductive",
+        json.JsonValue.object()
+        .set("name", json.JStr("Nat"))
+        .set("level_params", json.JArr([]))
+        .set("num_params", json.JInt(0))
+        .set("ty", type0)
+        .set(
+            "ctors",
+            json.JArr([
+                    json.JsonValue.object().set("name", json.JStr("Nat.zero")).set("ty", nat_c),
+                    json.JsonValue.object().set("name", json.JStr("Nat.succ")).set("ty", nat_fn),
+            ])
+        )
+    )
+    let id_def = json.JsonValue.object().set(
+        "Def",
+        json.JsonValue.object()
+        .set("name", json.JStr("id_nat"))
+        .set("level_params", json.JArr([]))
+        .set("ty", nat_fn)
+        .set("val", json.JsonValue.object().set("Lam", json.JArr([json.JStr("x"), nat_c, json.JsonValue.object().set("BVar", json.JInt(0))])))
+        .set("is_theorem", json.JBool(false))
+    )
+    let decls = json.JArr([nat_decl, id_def])
+    let sha = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, decls)
+    let good_bundle = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("fixture_id", json.JStr("p4_pos_id_nat"))
+    .set("expected", json.JStr("accept"))
+    .set("decls", decls)
+    .set("bundle_sha256", json.JStr(sha))
+
+    let chk = FragV1Checker.new(FragCheckOptions.strict())
+    let rep_ok = chk.check_source(good_bundle.stringify(), "p4_pos_id_nat.json")
+    testing.assert_true(rep_ok.accepted && rep_ok.parity_ok, "valid taut-cic-fragment-v1 must accept: " ++ rep_ok.error)
+    testing.assert_eq_int(rep_ok.decls_checked, 2, "2 decls replayed")
+
+    // Negative 1: Tampered SHA-256 -> FragTamperedHash
+    let rep_tamp = chk.check_source(good_bundle.stringify().replace_all("id_nat", "id_bad"), "tampered.json")
+    testing.assert_true(!rep_tamp.accepted && rep_tamp.error_kind == "FragTamperedHash", "tampered hash must fail as FragTamperedHash")
+
+    // Negative 2: Out-of-fragment `Fix` term -> FragOutOfFragment (even when freshly re-sealed!)
+    let fix_val = json.JsonValue.object().set("Fix", json.JArr([json.JStr("loop"), nat_fn, json.JsonValue.object().set("BVar", json.JInt(0))]))
+    let fix_def = json.JsonValue.object().set(
+        "Def",
+        json.JsonValue.object()
+        .set("name", json.JStr("bad_fix"))
+        .set("level_params", json.JArr([]))
+        .set("ty", nat_fn)
+        .set("val", fix_val)
+        .set("is_theorem", json.JBool(false))
+    )
+    let fix_decls = json.JArr([nat_decl, fix_def])
+    let fix_sha = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, fix_decls)
+    let fix_bundle = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("decls", fix_decls)
+    .set("bundle_sha256", json.JStr(fix_sha))
+    let rep_fix = chk.check_source(fix_bundle.stringify(), "fix_neg.json")
+    testing.assert_true(!rep_fix.accepted && rep_fix.error_kind == "FragOutOfFragment", "Fix must fail as FragOutOfFragment, got: " ++ rep_fix.error)
+
+    // Negative 3: `sorryAx` -> FragForbiddenAxiom
+    let sorry_ax = json.JsonValue.object().set(
+        "Axiom",
+        json.JsonValue.object().set("name", json.JStr("sorryAx")).set("level_params", json.JArr([])).set("ty", type0)
+    )
+    let sorry_decls = json.JArr([sorry_ax])
+    let sorry_sha = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, sorry_decls)
+    let sorry_bundle = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("decls", sorry_decls)
+    .set("bundle_sha256", json.JStr(sorry_sha))
+    let rep_sorry = chk.check_source(sorry_bundle.stringify(), "sorry_neg.json")
+    testing.assert_true(!rep_sorry.accepted && rep_sorry.error_kind == "FragForbiddenAxiom", "sorryAx must fail as FragForbiddenAxiom")
+
+    // Negative 4: unsupported schema_version: 2 -> FragUnsupportedVersion
+    let v2_bundle = good_bundle.set("schema_version", json.JInt(2))
+    let rep_v2 = chk.check_source(v2_bundle.stringify(), "v2_neg.json")
+    testing.assert_true(!rep_v2.accepted && rep_v2.error_kind == "FragUnsupportedVersion", "schema_version 2 must fail as FragUnsupportedVersion")
+}
+
+@test
+fn test_p5a_lean_pkg_audit_and_receipt_lean_pkg_bindings() {
+    // 1. Verify `taut-receipt-v1` `lean_pkg_bindings` sealing, strict audit, and tamper/axiom negative controls
+    let aud = ReceiptAuditor.new()
+    let layer = json.JsonValue.object()
+    .set("layer", json.JStr("frontend_smt"))
+    .set("endpoint", json.JStr("hir"))
+    .set("expected_obligations", json.JInt(1))
+    .set("generated_obligations", json.JInt(1))
+    .set("verified_obligations", json.JInt(1))
+    .set("budget_exhausted", json.JInt(0))
+    .set("failed_obligations", json.JInt(0))
+    .set("verdict", json.JStr("COVERED"))
+    let sha_zero = "0000000000000000000000000000000000000000000000000000000000000000"
+    let lp_entry = json.JsonValue.object()
+    .set("pkg_name", json.JStr("my_arith"))
+    .set("module_path", json.JStr("lean.my_arith"))
+    .set("lean_name", json.JStr("MyArith.add_zero"))
+    .set("taut_name", json.JStr("add_zero"))
+    .set("taut_sig", json.JStr("pub ghost pure fn add_zero(n Int) requires n >= 0 ensures (n + 0) == n"))
+    .set("axioms", json.JArr([]))
+    .set("decl_sha256", json.JStr(sha_zero))
+    .set("bundle_sha256", json.JStr(sha_zero))
+    .set("export_sha256", json.JStr(sha_zero))
+    .set("stubs_sha256", json.JStr(sha_zero))
+    .set("used_by", json.JArr([json.JStr("thm_uses_lean")]))
+
+    let base_rec = json.JsonValue.object()
+    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("verdict", json.JStr("PROVED_CLEAN"))
+    .set("axioms", json.JArr([]))
+    .set("spec_surface", json.JArr([]))
+    .set("assumptions", json.JArr([]))
+    .set("layer_coverage", json.JArr([layer]))
+    .set("lean_pkg_bindings", json.JArr([lp_entry]))
+    let sealed = ReceiptSealVerifier.seal_verification_receipt(base_rec)
+    let rep_ok = aud.audit_json_strict(sealed.stringify())
+    testing.assert_true(rep_ok.result.is_verified(), "valid sealed receipt with lean_pkg_bindings must pass strict audit: " ++ rep_ok.result.err_message())
+
+    // Negative A: tamper `lean_pkg_bindings` without re-sealing -> Tampered
+    let rep_tamp = aud.audit_json_strict(sealed.stringify().replace_all("MyArith.add_zero", "MyArith.forged"))
+    testing.assert_true(rep_tamp.result.is_tampered(), "tampered lean_pkg_bindings must fail as Tampered")
+
+    // Negative B: re-seal with custom non-standard Lean axiom -> REJECTED/Tampered!
+    let bad_ax_entry = lp_entry.set("axioms", json.JArr([json.JStr("CustomBadAxiom")]))
+    let bad_ax_rec = ReceiptSealVerifier.seal_verification_receipt(
+        base_rec.set("verdict", json.JStr("PROVED_WITH_AXIOMS"))
+        .set("axioms", json.JArr([json.JStr("CustomBadAxiom")]))
+        .set("lean_pkg_bindings", json.JArr([bad_ax_entry]))
+    )
+    let rep_bad_ax = aud.audit_json_strict(bad_ax_rec.stringify())
+    testing.assert_true(!rep_bad_ax.result.is_verified(), "non-standard Lean axiom in lean_pkg_bindings must fail closed")
+
+    // Negative C: `PROVED_CLEAN` carrying standard Lean axiom (`propext`) -> Tampered!
+    let propext_entry = lp_entry.set("axioms", json.JArr([json.JStr("propext")]))
+    let bad_clean_rec = ReceiptSealVerifier.seal_verification_receipt(
+        base_rec.set("lean_pkg_bindings", json.JArr([propext_entry]))
+    )
+    let rep_bad_clean = aud.audit_json_strict(bad_clean_rec.stringify())
+    testing.assert_true(!rep_bad_clean.result.is_verified(), "PROVED_CLEAN with propext lean_pkg_binding must fail closed")
+}

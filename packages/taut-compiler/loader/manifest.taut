@@ -575,6 +575,154 @@ impl DepResolver {
             )
         )
     }
+
+    /// Scans `<manifest_root>/taut.lock` (if present) for a `[[lean_package]]` pin for `dep_name`,
+    /// failing closed on malformed 64-hex SHA-256 digests.
+    pub fn locked_lean_dep_pin(manifest_root Text, dep_name Text) Result[Option[LockedLeanDepPin], LoaderError]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => dep_name.len() > 0
+    }
+    {
+        if dep_name.len() == 0 {
+            return Ok(None)
+        }
+        let lock_path = PathUtil.join(manifest_root, "taut.lock")
+        if !fs.is_file(lock_path) {
+            return Ok(None)
+        }
+        let raw = match fs.read(lock_path) {
+            Ok(s) => s
+            Err(e) => return Err(LoaderError.make("E0101", LoaderErrKind.ErrIo, lock_path, "failed to read `taut.lock`: " ++ e.message()))
+        }
+        let target = dep_name.replace_all("-", "_")
+        let lines = raw.lines()
+        var in_lean = false
+        var cur_name = ""
+        var cur_path = ""
+        var cur_bsha = ""
+        var cur_esha = ""
+        var cur_ssha = ""
+        var i = 0
+        while i < lines.len() {
+            let t = ManifestParser.strip_toml_comment(lines[i])
+            if t.starts_with("[[") {
+                if in_lean && (cur_name == dep_name || cur_name.replace_all("-", "_") == target) {
+                    return Ok(Some(LockedLeanDepPin {
+                                name = cur_name,
+                                path = cur_path,
+                                bundle_sha256 = cur_bsha,
+                                export_sha256 = cur_esha,
+                                stubs_sha256 = cur_ssha,
+                    }))
+                }
+                in_lean = t == "[[lean_package]]" || t == "[[lean_dep]]"
+                cur_name = ""
+                cur_path = ""
+                cur_bsha = ""
+                cur_esha = ""
+                cur_ssha = ""
+            } else if in_lean {
+                match t.find("=") {
+                    Some(eq) => {
+                        let k = safe_slice(t, 0, eq).trim()
+                        let v = ManifestParser.unquote(safe_slice(t, sat_inc(eq), t.len()))
+                        if k == "name" {
+                            cur_name = v
+                        } else if k == "path" {
+                            cur_path = v
+                        } else if k == "bundle_sha256" || k == "sha256" {
+                            cur_bsha = ManifestParser.validate_opt_sha256(v, lock_path, "`taut.lock` `bundle_sha256`")?
+                        } else if k == "export_sha256" {
+                            cur_esha = ManifestParser.validate_opt_sha256(v, lock_path, "`taut.lock` `export_sha256`")?
+                        } else if k == "stubs_sha256" {
+                            cur_ssha = ManifestParser.validate_opt_sha256(v, lock_path, "`taut.lock` `stubs_sha256`")?
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = sat_inc(i)
+        }
+        if in_lean && (cur_name == dep_name || cur_name.replace_all("-", "_") == target) {
+            return Ok(Some(LockedLeanDepPin {
+                        name = cur_name,
+                        path = cur_path,
+                        bundle_sha256 = cur_bsha,
+                        export_sha256 = cur_esha,
+                        stubs_sha256 = cur_ssha,
+            }))
+        }
+        Ok(None)
+    }
+
+    /// Resolves a pinned offline `[lean_deps]` package directory and merges `taut.lock` SHA-256 pins,
+    /// failing closed on `taut.toml` vs `taut.lock` digest mismatch, missing directory, or symlink root!
+    pub fn resolve_lean_dep_root(manifest_root Text, ldep LeanDepSpec) Result[(Text, LeanDepSpec), LoaderError]
+        ensures match result {
+        Ok(_) => ldep.name.len() > 0
+        Err(_) => true
+    }
+    {
+        if ldep.name.len() == 0 {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, manifest_root, "empty `[lean_deps]` package name"))
+        }
+        let norm_root = PathUtil.normalize(manifest_root)
+        var merged = ldep
+        match DepResolver.locked_lean_dep_pin(norm_root, ldep.name)? {
+            Some(pin) => {
+                if !merged.bundle_sha256.is_empty() && !pin.bundle_sha256.is_empty()
+                    && merged.bundle_sha256 != pin.bundle_sha256 {
+                    return Err(LoaderError.make(
+                            "E0101",
+                            LoaderErrKind.ErrManifest,
+                            norm_root,
+                            "`taut.lock` `bundle_sha256` mismatch for `[lean_deps." ++ ldep.name ++ "]`"
+                    ))
+                }
+                if !merged.export_sha256.is_empty() && !pin.export_sha256.is_empty()
+                    && merged.export_sha256 != pin.export_sha256 {
+                    return Err(LoaderError.make(
+                            "E0101",
+                            LoaderErrKind.ErrManifest,
+                            norm_root,
+                            "`taut.lock` `export_sha256` mismatch for `[lean_deps." ++ ldep.name ++ "]`"
+                    ))
+                }
+                if !merged.stubs_sha256.is_empty() && !pin.stubs_sha256.is_empty()
+                    && merged.stubs_sha256 != pin.stubs_sha256 {
+                    return Err(LoaderError.make(
+                            "E0101",
+                            LoaderErrKind.ErrManifest,
+                            norm_root,
+                            "`taut.lock` `stubs_sha256` mismatch for `[lean_deps." ++ ldep.name ++ "]`"
+                    ))
+                }
+                if merged.bundle_sha256.is_empty() { merged.bundle_sha256 = pin.bundle_sha256 }
+                if merged.export_sha256.is_empty() { merged.export_sha256 = pin.export_sha256 }
+                if merged.stubs_sha256.is_empty() { merged.stubs_sha256 = pin.stubs_sha256 }
+                if merged.path.is_empty() && !pin.path.is_empty() { merged.path = pin.path }
+            }
+            None => {}
+        }
+        let pkg_dir = if !merged.path.is_empty() {
+            PathUtil.join(norm_root, merged.path)
+        } else {
+            PathUtil.join(norm_root, ".taut/lean_deps/" ++ merged.name)
+        }
+        if fs.readlink(pkg_dir).is_ok() {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, pkg_dir, "symlinked `[lean_deps." ++ ldep.name ++ "]` directory is forbidden"))
+        }
+        if !fs.is_dir(pkg_dir) {
+            return Err(LoaderError.make(
+                    "E0101",
+                    LoaderErrKind.ErrManifest,
+                    norm_root,
+                    "missing offline `[lean_deps." ++ ldep.name ++ "]` directory `" ++ pkg_dir ++ "`"
+            ))
+        }
+        Ok((pkg_dir, merged))
+    }
 }
 
 pub record StdDiscovery {

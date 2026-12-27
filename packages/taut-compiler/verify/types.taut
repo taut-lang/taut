@@ -1241,6 +1241,7 @@ pub record VerifyReport {
     pub proof_step_replayed Int
     pub sorry_taint         SorryTaintReport
     pub p3                  DepP3Report
+    pub lean_imports        LeanImportReport
     pub clauses_proved      Int
     pub clauses_refuted     Int
     pub clauses_unsupported Int
@@ -1273,11 +1274,8 @@ impl VerifyReport {
             dep_arm_failures = []
             proof_step_certs = []
             proof_step_replayed = 0
-            sorry_taint = SorryTaintReport.empty()
-            p3 = DepP3Report.empty()
-            clauses_proved = 0
-            clauses_refuted = 0
-            clauses_unsupported = 0
+            sorry_taint = SorryTaintReport.empty(), p3 = DepP3Report.empty(), lean_imports = LeanImportReport.empty()
+            clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0
             hir = VerifiedHir.new(TypeTable.new())
         }
     }

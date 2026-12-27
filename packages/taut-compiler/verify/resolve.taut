@@ -27,6 +27,7 @@ pub record Resolver {
     pub active_ret_ty    SemTypeId
     pub expected_call_ty SemTypeId
     pub has_std_proof    Bool
+    pub lean_unqual_syms List[Text]
 }
 
 impl Resolver {
@@ -44,7 +45,12 @@ impl Resolver {
             active_ret_ty = SemTypeId.from(0)
             expected_call_ty = SemTypeId.from(0)
             has_std_proof = false
+            lean_unqual_syms = []
         }
+    }
+
+    pub pure fn with_lean_unqual_syms(inout self, names List[Text]) {
+        self.lean_unqual_syms = names
     }
 
     pure fn trim_ws(s Text) Text {
@@ -293,6 +299,18 @@ impl Resolver {
         self.types.rebuild_indexes()
         // Pass 1b: resolve record field types, top-level fn signatures, consts, and impl methods
         let root_scope = self.syms.enter_scope()
+        var lui = 0
+        while lui < self.lean_unqual_syms.len() {
+            discard self.syms.insert(
+                root_scope,
+                SymKind.SymFn,
+                self.lean_unqual_syms[lui],
+                self.types.ty_unit(),
+                false,
+                false
+            )
+            lui = v_inc(lui)
+        }
         if self.has_std_proof {
             let nat_t = self.types.lookup_named_type("Nat")
             let p3_consts List[Text] = [

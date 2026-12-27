@@ -101,6 +101,7 @@ pub record L0Verifier {
     pub embed_lens          List[EmbedLenEntry]
     pub eval_rec_depth      Int
     pub proof_state         ProofStepState
+    pub lean_import_env     LeanImportEnv
 }
 
 impl L0Verifier {
@@ -201,10 +202,9 @@ impl L0Verifier {
             fn_metrics = []
             embed_lens = []
             eval_rec_depth = 0
-            proof_state = ProofStepState.new()
+            proof_state = ProofStepState.new(), lean_import_env = LeanImportEnv.empty()
         }
     }
-
     pure fn with_frames(inout self, frames List[FnFrameSummary]) {
         self.frame_summaries = frames
     }

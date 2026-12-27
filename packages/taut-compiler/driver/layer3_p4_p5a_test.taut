@@ -1,0 +1,434 @@
+// packages/taut-compiler/driver/layer3_p4_p5a_test.taut
+// End-to-End Driver Tests for Layer-3 Proofs P4 (Common CIC Fragment & Native Replay Parity)
+// and P5a (Offline Lean Library Reuse `[lean_deps]` + `taut.lock` + `import lean.<Mod>`).
+
+import taut_kernel as tk
+import std.crypto
+import std.os.fs
+import std.testing
+import std.text
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+
+fn p5a_driver_write_lean_pkg(
+    pkg_dir Text,
+    tamper_bundle_sha Bool,
+    inject_sorry Bool,
+    inject_custom_axiom Bool
+) (Text, Text, Text) {
+    testing.assert_true(fs.mkdir_all(pkg_dir ++ "/stubs"), "mkdir stubs dir")
+    let base_ndjson = "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"
+        ++ "{\"il\":1,\"succ\":0}\n"
+        ++ "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"u\"}}\n"
+        ++ "{\"il\":2,\"param\":1}\n"
+        ++ "{\"ie\":0,\"sort\":0}\n"
+        ++ "{\"ie\":1,\"sort\":1}\n"
+        ++ "{\"ie\":2,\"sort\":2}\n"
+        ++ "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"Eq\"}}\n"
+        ++ "{\"in\":3,\"str\":{\"pre\":2,\"str\":\"refl\"}}\n"
+        ++ "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"a\"}}\n"
+        ++ "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"x\"}}\n"
+        ++ "{\"in\":6,\"str\":{\"pre\":0,\"str\":\"y\"}}\n"
+        ++ "{\"ie\":3,\"bvar\":0}\n"
+        ++ "{\"ie\":4,\"bvar\":1}\n"
+        ++ "{\"ie\":5,\"forallE\":{\"name\":6,\"type\":4,\"body\":0,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":6,\"forallE\":{\"name\":5,\"type\":3,\"body\":5,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":7,\"forallE\":{\"name\":4,\"type\":2,\"body\":6,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":8,\"const\":{\"name\":2,\"us\":[2]}}\n"
+        ++ "{\"ie\":9,\"app\":{\"fn\":8,\"arg\":4}}\n"
+        ++ "{\"ie\":10,\"app\":{\"fn\":9,\"arg\":3}}\n"
+        ++ "{\"ie\":11,\"app\":{\"fn\":10,\"arg\":3}}\n"
+        ++ "{\"ie\":12,\"forallE\":{\"name\":5,\"type\":3,\"body\":11,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":13,\"forallE\":{\"name\":4,\"type\":2,\"body\":12,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"inductive\":{\"types\":[{\"name\":2,\"levelParams\":[1],\"type\":7,\"numParams\":2,\"numIndices\":1,\"isRec\":false,\"isReflexive\":false,\"isUnsafe\":false,\"ctors\":[3],\"all\":[2]}],\"ctors\":[{\"name\":3,\"levelParams\":[1],\"type\":13,\"induct\":2,\"cidx\":0,\"numParams\":2,\"numFields\":0,\"isUnsafe\":false}],\"recs\":[]}}\n"
+        ++ "{\"in\":7,\"str\":{\"pre\":0,\"str\":\"Nat\"}}\n"
+        ++ "{\"in\":8,\"str\":{\"pre\":7,\"str\":\"zero\"}}\n"
+        ++ "{\"in\":9,\"str\":{\"pre\":7,\"str\":\"succ\"}}\n"
+        ++ "{\"ie\":14,\"const\":{\"name\":7,\"us\":[]}}\n"
+        ++ "{\"ie\":15,\"const\":{\"name\":8,\"us\":[]}}\n"
+        ++ "{\"ie\":16,\"forallE\":{\"name\":5,\"type\":14,\"body\":14,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"inductive\":{\"types\":[{\"name\":7,\"levelParams\":[],\"type\":1,\"numParams\":0,\"numIndices\":0,\"isRec\":true,\"isReflexive\":false,\"isUnsafe\":false,\"ctors\":[8,9],\"all\":[7]}],\"ctors\":[{\"name\":8,\"levelParams\":[],\"type\":14,\"induct\":7,\"cidx\":0,\"numParams\":0,\"numFields\":0,\"isUnsafe\":false},{\"name\":9,\"levelParams\":[],\"type\":16,\"induct\":7,\"cidx\":1,\"numParams\":0,\"numFields\":1,\"isUnsafe\":false}],\"recs\":[]}}\n"
+        ++ "{\"in\":10,\"str\":{\"pre\":0,\"str\":\"MyArith\"}}\n"
+        ++ "{\"in\":11,\"str\":{\"pre\":10,\"str\":\"add_zero\"}}\n"
+        ++ "{\"ie\":17,\"const\":{\"name\":2,\"us\":[1]}}\n"
+        ++ "{\"ie\":18,\"const\":{\"name\":3,\"us\":[1]}}\n"
+        ++ "{\"ie\":19,\"app\":{\"fn\":17,\"arg\":14}}\n"
+        ++ "{\"ie\":20,\"app\":{\"fn\":19,\"arg\":3}}\n"
+        ++ "{\"ie\":21,\"app\":{\"fn\":20,\"arg\":3}}\n"
+        ++ "{\"ie\":22,\"forallE\":{\"name\":5,\"type\":14,\"body\":21,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":23,\"app\":{\"fn\":18,\"arg\":14}}\n"
+        ++ "{\"ie\":24,\"app\":{\"fn\":23,\"arg\":3}}\n"
+        ++ "{\"ie\":25,\"lam\":{\"name\":5,\"type\":14,\"body\":24,\"binderInfo\":\"default\"}}\n"
+
+    let ndjson = if inject_sorry {
+        base_ndjson
+            ++ "{\"in\":12,\"str\":{\"pre\":0,\"str\":\"sorryAx\"}}\n"
+            ++ "{\"ie\":26,\"const\":{\"name\":12,\"us\":[]}}\n"
+            ++ "{\"axiom\":{\"name\":12,\"levelParams\":[],\"type\":22,\"isUnsafe\":false}}\n"
+            ++ "{\"thm\":{\"name\":11,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+            ++ "{\"in\":13,\"str\":{\"pre\":10,\"str\":\"opaque_id\"}}\n"
+            ++ "{\"thm\":{\"name\":13,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+    } else if inject_custom_axiom {
+        base_ndjson
+            ++ "{\"in\":12,\"str\":{\"pre\":0,\"str\":\"MyCustomUncheckedAxiom\"}}\n"
+            ++ "{\"ie\":26,\"const\":{\"name\":12,\"us\":[]}}\n"
+            ++ "{\"axiom\":{\"name\":12,\"levelParams\":[],\"type\":22,\"isUnsafe\":false}}\n"
+            ++ "{\"thm\":{\"name\":11,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+            ++ "{\"in\":13,\"str\":{\"pre\":10,\"str\":\"opaque_id\"}}\n"
+            ++ "{\"thm\":{\"name\":13,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+    } else {
+        base_ndjson
+            ++ "{\"thm\":{\"name\":11,\"levelParams\":[],\"type\":22,\"value\":25}}\n"
+            ++ "{\"in\":12,\"str\":{\"pre\":10,\"str\":\"opaque_id\"}}\n"
+            ++ "{\"thm\":{\"name\":12,\"levelParams\":[],\"type\":22,\"value\":25}}\n"
+    }
+
+    let exp_sha = crypto.crypto_sha256_hex(ndjson)
+    let stub_rel = "stubs/my_arith.taut"
+    let stub_content = "import std.proof\n@verify.opaque\npub ghost pure fn add_zero(n Int)\n    requires n >= 0\n    ensures (n + 0) == n\n{}\n"
+    let stubs_sha = tk.LeanStubEntry.compute_stubs_sha256([tk.LeanStubEntry { rel_path = stub_rel, content = stub_content }])
+    let type_sexp = "(forallE default n (const Nat []) (app (app (app (const Eq [1]) (const Nat [])) (bvar 0)) (bvar 0)))"
+    let decl_axs List[Text] = if inject_sorry {
+        ["sorryAx"]
+    } else if inject_custom_axiom {
+        ["MyCustomUncheckedAxiom"]
+    } else {
+        []
+    }
+    var thm1 = tk.LeanExportedThm {
+        lean_name = "MyArith.add_zero"
+        taut_name = "add_zero"
+        module_path = "my_arith"
+        kind = "theorem"
+        type_sexp = type_sexp
+        taut_sig = "pub ghost pure fn add_zero(n Int) requires n >= 0 ensures (n + 0) == n"
+        axioms = decl_axs
+        decl_sha256 = ""
+    }
+    thm1.decl_sha256 = thm1.compute_decl_sha256()
+    var thm2 = tk.LeanExportedThm {
+        lean_name = "MyArith.opaque_id"
+        taut_name = "opaque_id"
+        module_path = "my_arith"
+        kind = "theorem"
+        type_sexp = type_sexp
+        taut_sig = "pub ghost pure fn opaque_id(n Int) requires n >= 0 ensures secret_op(n) == n"
+        axioms = decl_axs
+        decl_sha256 = ""
+    }
+    thm2.decl_sha256 = thm2.compute_decl_sha256()
+
+    let mf_rec = tk.LeanPkgManifestV1 {
+        schema_version = 1
+        pkg_name = "my_arith"
+        pkg_version = "0.1.0"
+        module_prefix = ""
+        export_format = "3.1.0"
+        export_file = "export.ndjson"
+        export_sha256 = exp_sha
+        strict_mode = true
+        allowed_axioms = ["Classical.choice", "Quot.sound", "propext"]
+        verified_decl_count = 4
+        exported_theorems = [thm1, thm2]
+        stubs_sha256 = stubs_sha
+        bundle_sha256 = ""
+    }
+    let raw_bsha = mf_rec.compute_bundle_sha256()
+    let bsha = if tamper_bundle_sha {
+        "0000000000000000000000000000000000000000000000000000000000000000"
+    } else {
+        raw_bsha
+    }
+    let mf_json = "{\n"
+        ++ "  \"schema_version\": 1,\n"
+        ++ "  \"pkg_name\": \"my_arith\",\n"
+        ++ "  \"pkg_version\": \"0.1.0\",\n"
+        ++ "  \"module_prefix\": \"\",\n"
+        ++ "  \"export_format\": \"3.1.0\",\n"
+        ++ "  \"export_file\": \"export.ndjson\",\n"
+        ++ "  \"export_sha256\": \"" ++ exp_sha ++ "\",\n"
+        ++ "  \"strict_mode\": true,\n"
+        ++ "  \"allowed_axioms\": [\"Classical.choice\", \"Quot.sound\", \"propext\"],\n"
+        ++ "  \"verified_decl_count\": 4,\n"
+        ++ "  \"exported_theorems\": [\n"
+        ++ "    " ++ thm1.to_canonical_json() ++ ",\n"
+        ++ "    " ++ thm2.to_canonical_json() ++ "\n"
+        ++ "  ],\n"
+        ++ "  \"stubs_sha256\": \"" ++ stubs_sha ++ "\",\n"
+        ++ "  \"bundle_sha256\": \"" ++ bsha ++ "\"\n"
+        ++ "}\n"
+
+    testing.assert_true(fs.write(pkg_dir ++ "/export.ndjson", ndjson).is_ok(), "write export.ndjson")
+    testing.assert_true(fs.write(pkg_dir ++ "/" ++ stub_rel, stub_content).is_ok(), "write stub")
+    testing.assert_true(fs.write(pkg_dir ++ "/lean-pkg.json", mf_json).is_ok(), "write lean-pkg.json")
+    (raw_bsha, exp_sha, stubs_sha)
+}
+
+@test
+pub fn test_p4_p1_p2_p3_offline_replay_and_verify_proofs_parity() {
+    let work = match make_unique_temp_dir("tautc_p4_parity") {
+        Ok(d) => d
+        Err(e) => {
+            testing.assert_true(false, "temp dir failed: " ++ e)
+            return
+        }
+    }
+
+    // 1. P1/P2/P3 combined Layer-3 fixtures (`theorem_irev_involutive`, `calc`, `Nat`, `Fin[N]`)
+    //    replay cleanly offline with `"axioms": []` (zero Lean dependency!).
+    let irev_src = load_real_production_irev_source()
+        ++ "\nproof fn p2_calc_ok(a Int, b Int)\n"
+        ++ "    requires a == b\n"
+        ++ "    ensures (a + 1) == (b + 1)\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a + 1\n"
+        ++ "        == b + 1 : omega()\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "\n@proof.inductive\n"
+        ++ "pub enum P4Le[m: Nat, n: Nat] : Prop {\n"
+        ++ "    Refl(x: Nat) : P4Le[x, x]\n"
+        ++ "    Step(x: Nat, y: Nat, h: P4Le[x, y]) : P4Le[x, Nat.succ(y)]\n"
+        ++ "}\n"
+        ++ "\npub proof fn p3_fin_elim_ok(f Fin[0]) Int {\n"
+        ++ "    match f {}\n"
+        ++ "}\n"
+        ++ "\npub proof fn p3_nat_sub_ok()\n"
+        ++ "    ensures Nat.sub(0, 1) == 0\n"
+        ++ "{}\n"
+        ++ "\npub proof fn p3_nat_bridge_ok(n Nat) Int\n"
+        ++ "    requires n <= INT64_MAX\n"
+        ++ "{\n"
+        ++ "    n.as(Int)\n"
+        ++ "}\n"
+    let l3_file = work ++ "/layer3_combined.taut"
+    testing.assert_true(fs.write(l3_file, irev_src).is_ok(), "write l3_file")
+    var opts = CompileOptions.default()
+    opts.no_cache = true
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.check_file_with_receipt(l3_file, opts) {
+        Err(e) => testing.assert_true(false, "P1/P2/P3 combined check failed: " ++ e)
+        Ok((sum, rec)) => {
+            testing.assert_true(sum.ok, "P1/P2/P3 combined must verify cleanly: " ++ sum.format_human())
+            testing.assert_true(rec.receipt_json.contains("\"axioms\":[]"), "clean P1/P2/P3 receipt must have axioms:[]")
+            let aud = tk.ReceiptAuditor.new().audit_json(rec.receipt_json)
+            testing.assert_true(aud.result.is_verified(), "taut-kernel must audit P1/P2/P3 receipt offline: " ++ aud.result.err_message())
+        }
+    }
+
+    // 2. Deterministic `--export-lean4` + `verify-proofs --parity` (`kernel` vs `taut-lean`)
+    let exp_file = work ++ "/parity_mod.taut"
+    let exp_dir = work ++ "/parity_bundle"
+    let exp_src = """
+pub pure fn safe_bump(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result == x + 1
+{
+    x + 1
+}
+"""
+    testing.assert_true(fs.write(exp_file, exp_src).is_ok(), "write exp_file")
+    var eopts = CompileOptions.default()
+    eopts.export_lean4_dir = exp_dir
+    eopts.no_cache = true
+    match CompilerPipeline.check_and_export_lean4(exp_file, eopts) {
+        Err(e) => testing.assert_true(false, "export_lean4 failed: " ++ e)
+        Ok((sum, _)) => {
+            testing.assert_true(sum.ok, "parity_mod must pass")
+            let k_rep = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
+            testing.assert_true(k_rep.ok && k_rep.axioms_clean, "kernel solver must verify exported bundle: " ++ k_rep.detail)
+            // Also exercise `ProofParityRunner.verify_proofs_parity`:
+            // When `taut-lean` is installed on PATH, asserts full dual-solver parity;
+            // and tampering `manifest.json` MUST cause parity failure fail-closed!
+            let p_rep = ProofParityRunner.verify_proofs_parity(exp_dir)
+            if p_rep.lean_report.ok {
+                testing.assert_true(p_rep.ok && p_rep.parity_ok, "dual-solver parity must pass when taut-lean is available: " ++ p_rep.format_human())
+            }
+            // Tamper manifest -> BOTH solvers reject!
+            let mf_p = exp_dir ++ "/manifest.json"
+            match fs.read(mf_p) {
+                Ok(mraw) => {
+                    testing.assert_true(fs.write(mf_p, mraw.replace_all("safe_bump", "tampered_fn")).is_ok(), "tamper manifest")
+                    let p_bad = ProofParityRunner.verify_proofs_parity(exp_dir)
+                    testing.assert_true(!p_bad.ok, "tampered proof bundle must fail verify-proofs --parity")
+                }
+                Err(_) => testing.assert_true(false, "read manifest.json failed")
+            }
+        }
+    }
+
+    remove_temp_dir_best_effort(work)
+}
+
+@test
+pub fn test_p5a_driver_e2e_lean_deps_receipt_strict_and_all_five_negatives() {
+    let work = match make_unique_temp_dir("tautc_p5a_e2e") {
+        Ok(d) => d
+        Err(e) => {
+            testing.assert_true(false, "temp dir failed: " ++ e)
+            return
+        }
+    }
+    let pkg_dir = work ++ "/lean_pkgs/my_arith"
+    let (bsha, esha, ssha) = p5a_driver_write_lean_pkg(pkg_dir, false, false, false)
+
+    // Write `taut.toml` (`[lean_deps.my_arith]`) + `taut.lock` (`[[lean_package]]`)
+    let toml_src = "[package]\nname = \"p5a_consumer\"\nversion = \"0.1.0\"\n\n"
+        ++ "[lean_deps.my_arith]\n"
+        ++ "version = \"0.1.0\"\n"
+        ++ "path = \"./lean_pkgs/my_arith\"\n"
+        ++ "manifest = \"lean-pkg.json\"\n"
+        ++ "stubs_dir = \"stubs\"\n"
+        ++ "export_sha256 = \"" ++ esha ++ "\"\n"
+        ++ "stubs_sha256 = \"" ++ ssha ++ "\"\n"
+        ++ "bundle_sha256 = \"" ++ bsha ++ "\"\n"
+        ++ "strict_mode = true\n"
+        ++ "modules = [\"my_arith\"]\n"
+    let lock_src = "[[lean_package]]\nname = \"my_arith\"\nbundle_sha256 = \"" ++ bsha ++ "\"\n"
+    testing.assert_true(fs.write(work ++ "/taut.toml", toml_src).is_ok(), "write taut.toml")
+    testing.assert_true(fs.write(work ++ "/taut.lock", lock_src).is_ok(), "write taut.lock")
+
+    // POSITIVE E2E: Taut proof calling imported Lean theorem (`opaque_id` + `add_zero`) -> sealed receipt -> offline `taut-kernel verify --strict` PASS!
+    let main_file = work ++ "/main.taut"
+    let pos_src = """
+import std.proof
+import lean.my_arith
+
+@verify.opaque
+pub pure fn secret_op(n Int) Int
+    requires n >= 0
+    ensures result >= 0
+{
+    n
+}
+
+proof fn thm_uses_lean_opaque(n Int)
+    requires n >= 0
+    ensures secret_op(n) == n
+{
+    my_arith.opaque_id(n)
+}
+
+proof fn thm_uses_lean_by(k Int)
+    requires k >= 0
+    ensures (k + 0) == k
+{
+    assert (k + 0) == k by {
+        my_arith.add_zero(k)
+    }
+}
+
+pub pure fn runtime_inc(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result == x + 1
+{
+    x + 1
+}
+
+pub fn main() Int { 0 }
+"""
+    testing.assert_true(fs.write(main_file, pos_src).is_ok(), "write main.taut")
+    var opts = CompileOptions.default()
+    opts.no_cache = true
+    opts.receipt_out_path = work ++ "/receipt.json"
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.check_file_with_receipt(main_file, opts) {
+        Err(e) => testing.assert_true(false, "P5a E2E check_file_with_receipt failed: " ++ e)
+        Ok((sum, rec)) => {
+            testing.assert_true(sum.ok, "P5a E2E check must succeed: " ++ sum.format_human())
+            testing.assert_true(rec.receipt_json.contains("\"lean_pkg_bindings\""), "receipt must embed lean_pkg_bindings")
+            testing.assert_true(rec.receipt_json.contains("\"lean_pkg_bindings_sha256\""), "receipt must seal lean_pkg_bindings_sha256")
+            testing.assert_true(rec.receipt_json.contains("MyArith.opaque_id"), "receipt must name MyArith.opaque_id")
+            testing.assert_true(rec.receipt_json.contains("MyArith.add_zero"), "receipt must name MyArith.add_zero")
+            testing.assert_true(rec.receipt_json.contains(bsha), "receipt must bind pinned bundle_sha256")
+            // Offline zero-Lean `taut-kernel` strict verification of emitted receipt!
+            let aud = tk.ReceiptAuditor.new().audit_json(rec.receipt_json)
+            testing.assert_true(aud.result.is_verified(), "taut-kernel must verify P5a receipt offline: " ++ aud.result.err_message())
+            // Tampering receipt `lean_pkg_bindings` MUST be caught as Tampered!
+            let aud_tamp = tk.ReceiptAuditor.new().audit_json(rec.receipt_json.replace_all("MyArith.opaque_id", "MyArith.forged"))
+            testing.assert_true(aud_tamp.result.is_tampered(), "tampered receipt lean_pkg_bindings must be Tampered")
+        }
+    }
+
+    // Verify 0-byte runtime MIR erasure of `import lean.my_arith` + `proof fn`!
+    match syntax.Parser.parse_source(pos_src) {
+        Ok(p) => {
+            let erased = Layer3ReceiptHelper.erase_proof_decls_for_mir(p.arena, p.program)
+            var ei = 0
+            while ei < erased.decls.len() {
+                let idx = erased.decls[ei].raw() - 1
+                if idx >= 0 && idx < p.arena.decls.len() {
+                    let d = p.arena.decls[idx]
+                    testing.assert_true(!d.name.starts_with("lean."), "import lean.* must be erased before MIR")
+                    testing.assert_true(!d.is_proof, "proof fn must be erased before MIR")
+                }
+                ei = d_inc(ei)
+            }
+        }
+        Err(_) => testing.assert_true(false, "parse pos_src failed")
+    }
+
+    // NEGATIVE (c): Missing `import std.proof` -> `E0750`!
+    let nosp_dir = work ++ "/case_nosp"
+    testing.assert_true(fs.mkdir_all(nosp_dir), "mkdir case_nosp")
+    let no_sp = nosp_dir ++ "/no_std_proof.taut"
+    testing.assert_true(fs.write(no_sp, "import lean.my_arith\npub pure fn f(x Int) Int { x }\n").is_ok(), "write no_sp")
+    match CompilerPipeline.check_file_with_receipt(no_sp, opts) {
+        Err(e) => testing.assert_true(e.contains("E0750"), "missing std.proof err must contain E0750: " ++ e)
+        Ok((sum, _)) => {
+            testing.assert_true(!sum.ok && sum.format_human().contains("E0750"), "missing std.proof must fail with E0750")
+        }
+    }
+
+    // NEGATIVE (d): Wrong argument type & mismatched conclusion -> REJECTED!
+    let bc_dir = work ++ "/case_bad_conc"
+    testing.assert_true(fs.mkdir_all(bc_dir), "mkdir case_bad_conc")
+    let bad_conc = bc_dir ++ "/bad_conc.taut"
+    let bad_conc_src = "import std.proof\nimport lean.my_arith\n@verify.opaque\npub pure fn secret_op(n Int) Int { n }\nproof fn bad(n Int) requires n >= 0 ensures secret_op(n) == n + 1 { my_arith.opaque_id(n) }\n"
+    testing.assert_true(fs.write(bad_conc, bad_conc_src).is_ok(), "write bad_conc")
+    match CompilerPipeline.check_file_with_receipt(bad_conc, opts) {
+        Err(_) => {}
+        Ok((sum, _)) => testing.assert_true(!sum.ok, "mismatched conclusion must fail closed")
+    }
+
+    // NEGATIVE (e): Ordinary non-proof Taut code -> 100% unaffected (zero lean_pkg_bindings)!
+    let ord_dir = work ++ "/case_ord"
+    testing.assert_true(fs.mkdir_all(ord_dir), "mkdir case_ord")
+    let ord_file = ord_dir ++ "/ordinary.taut"
+    let ord_src = "pub pure fn add1(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result == x + 1\n{\n    x + 1\n}\n"
+    testing.assert_true(fs.write(ord_file, ord_src).is_ok(), "write ord_file")
+    match CompilerPipeline.check_file_with_receipt(ord_file, opts) {
+        Err(e) => testing.assert_true(false, "ordinary file failed: " ++ e)
+        Ok((sum, rec)) => {
+            testing.assert_true(sum.ok, "ordinary non-proof file must verify cleanly")
+            testing.assert_true(!rec.receipt_json.contains("lean_pkg_bindings"), "ordinary file must NOT contain lean_pkg_bindings")
+        }
+    }
+
+    // NEGATIVE (a): Tamper `lean-pkg.json` `bundle_sha256` on disk -> REJECTED fail-closed!
+    discard p5a_driver_write_lean_pkg(pkg_dir, true, false, false)
+    match CompilerPipeline.check_file_with_receipt(main_file, opts) {
+        Err(_) => {}
+        Ok((sum, rec)) => {
+            testing.assert_true(!sum.ok, "tampered Lean bundle SHA-256 on disk must fail closed")
+            testing.assert_true(!rec.receipt_json.contains("\"verdict\":\"PROVED_CLEAN\""), "tampered bundle must block PROVED_CLEAN receipt")
+        }
+    }
+
+    // NEGATIVE (b): `sorryAx`-tainted Lean bundle on disk -> REJECTED fail-closed!
+    let (sbsha, sesha, sssha) = p5a_driver_write_lean_pkg(pkg_dir, false, true, false)
+    let toml_sorry = toml_src.replace_all(bsha, sbsha).replace_all(esha, sesha).replace_all(ssha, sssha)
+    let lock_sorry = "[[lean_package]]\nname = \"my_arith\"\nbundle_sha256 = \"" ++ sbsha ++ "\"\n"
+    testing.assert_true(fs.write(work ++ "/taut.toml", toml_sorry).is_ok(), "write sorry toml")
+    testing.assert_true(fs.write(work ++ "/taut.lock", lock_sorry).is_ok(), "write sorry lock")
+    match CompilerPipeline.check_file_with_receipt(main_file, opts) {
+        Err(_) => {}
+        Ok((sum, rec)) => {
+            testing.assert_true(!sum.ok, "sorryAx-tainted Lean bundle must fail closed")
+            testing.assert_true(!rec.receipt_json.contains("\"verdict\":\"PROVED_CLEAN\""), "sorryAx bundle must block PROVED_CLEAN receipt")
+        }
+    }
+
+    remove_temp_dir_best_effort(work)
+}

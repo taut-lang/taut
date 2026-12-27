@@ -1091,6 +1091,7 @@ impl CompilerPipeline {
             let fid = ordered_file_ids[fi]
             if fid >= 0 && fid < proj.files.len() {
                 let lf = proj.files[fid]
+                discard LeanDepDiskLoader.check_file_lean_import_gate(lf)?
                 let fmod = ordered_file_mods[fi]
                 let strip_main = fmod != entry_mod_key
                     || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
@@ -1241,7 +1242,11 @@ impl CompilerPipeline {
     fn check_single_package_dir(dir Text, strict_overflow Bool, std_override Text) CheckSummary {
         match CompilerPipeline.bundle_package_dir(dir, std_override, false) {
             Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
-            Ok(bp) => CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+            Ok(bp) => if bp.source.contains("import lean.") {
+                LeanDepDiskLoader.check_bundled_with_lean(dir, bp, strict_overflow)
+            } else {
+                CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+            }
         }
     }
 

@@ -1,0 +1,375 @@
+// packages/taut-compiler/driver/lean_dep_loader.taut
+// Layer-3 P4 & P5a Driver Services:
+//   1. `LeanDepDiskLoader`: Offline `[lean_deps]` + `taut.lock` loader reading pinned
+//      `lean-pkg.json`, `export.ndjson`, and `stubs/**/*.taut` into pure `tv.LeanPkgInput`s
+//      (zero work on non-Lean-import files; rejects symlinks, path traversal, and lock mismatches).
+//   2. `ProofParityRunner`: Deterministic per-module native replay parity checker
+//      (`tautc verify-proofs <dir> --parity [--json]`) comparing `--solver kernel` vs
+//      `--solver taut-lean` on the exact same sealed `manifest.json` and assumption set.
+
+import std.encoding.json
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler_driver.spec
+import taut_verify_pure as tv
+
+// ============================================================================
+// 1. Offline `[lean_deps]` + `taut.lock` Disk Loader (P5a)
+// ============================================================================
+
+pub record LeanDepDiskLoader {}
+
+impl LeanDepDiskLoader {
+    pure fn is_safe_rel_path(rel Text) Bool {
+        if rel.is_empty() || rel.starts_with("/") || rel.starts_with("\\") || rel.contains("\\") {
+            return false
+        }
+        let segs = rel.split("/")
+        var i = 0
+        while i < segs.len() {
+            if segs[i] == ".." || segs[i] == "." || segs[i].is_empty() {
+                return false
+            }
+            i = d_inc(i)
+        }
+        true
+    }
+
+    fn collect_stubs_rec(
+        pkg_dir Text,
+        rel_dir Text,
+        depth Int,
+        inout out List[tv.LeanStubInput]
+    ) Result[Bool, Text] {
+        if depth > 16 {
+            return Err("error[E0751]: Lean package `stubs/` nesting exceeded limit (16)")
+        }
+        let abs_dir = loader.PathUtil.join(pkg_dir, rel_dir)
+        if fs.readlink(abs_dir).is_ok() {
+            return Err("error[E0751]: symlink forbidden inside Lean package: `" ++ abs_dir ++ "`")
+        }
+        if !fs.is_dir(abs_dir) {
+            return Ok(true)
+        }
+        let ents = loader.PathUtil.sort_texts(fs.read_dir(abs_dir))
+        var i = 0
+        while i < ents.len() {
+            let name = ents[i]
+            if !name.is_empty() && name != "." && name != ".." {
+                let rel_child = rel_dir ++ "/" ++ name
+                let abs_child = loader.PathUtil.join(pkg_dir, rel_child)
+                if fs.readlink(abs_child).is_ok() {
+                    return Err("error[E0751]: symlink forbidden inside Lean package: `" ++ abs_child ++ "`")
+                }
+                if fs.is_dir(abs_child) {
+                    discard LeanDepDiskLoader.collect_stubs_rec(pkg_dir, rel_child, d_inc(depth), out)?
+                } else if fs.is_file(abs_child) && name.ends_with(".taut") {
+                    let body = match fs.read(abs_child) {
+                        Ok(s) => s
+                        Err(e) => return Err("error[E0751]: failed to read Lean stub `" ++ abs_child ++ "`: " ++ e.message())
+                    }
+                    out.push(tv.LeanStubInput { rel_path = rel_child, content = body })
+                }
+            }
+            i = d_inc(i)
+        }
+        Ok(true)
+    }
+
+    /// Loads a single `[lean_deps.<pkg>]` entry from disk using `loader.DepResolver.resolve_lean_dep_root`
+    /// (enforcing `taut.lock` digest pin consistency fail-closed!).
+    pub fn load_single_lean_dep(
+        manifest_root Text,
+        ldep loader.LeanDepSpec
+    ) Result[tv.LeanPkgInput, Text] {
+        let (pkg_dir, merged) = match loader.DepResolver.resolve_lean_dep_root(manifest_root, ldep) {
+            Ok(pair) => pair
+            Err(e) => return Err(e.display())
+        }
+        let mf_rel = if merged.manifest.is_empty() { "lean-pkg.json" } else { merged.manifest }
+        if !LeanDepDiskLoader.is_safe_rel_path(mf_rel) {
+            return Err("error[E0751]: invalid `[lean_deps." ++ merged.name ++ "].manifest` path `" ++ mf_rel ++ "`")
+        }
+        let mf_path = loader.PathUtil.join(pkg_dir, mf_rel)
+        if fs.readlink(mf_path).is_ok() {
+            return Err("error[E0751]: symlink forbidden: `" ++ mf_path ++ "`")
+        }
+        let mf_json = match fs.read(mf_path) {
+            Ok(s) => s
+            Err(e) => return Err("error[E0751]: failed to read `" ++ mf_path ++ "`: " ++ e.message())
+        }
+        let exp_rel = match json.JsonValue.parse(mf_json) {
+            Ok(root) => root.get_str("export_file") ?? "export.ndjson"
+            Err(_) => "export.ndjson"
+        }
+        if !LeanDepDiskLoader.is_safe_rel_path(exp_rel) {
+            return Err("error[E0751]: invalid `export_file` path `" ++ exp_rel ++ "` in `" ++ mf_path ++ "`")
+        }
+        let exp_path = loader.PathUtil.join(pkg_dir, exp_rel)
+        if fs.readlink(exp_path).is_ok() {
+            return Err("error[E0751]: symlink forbidden: `" ++ exp_path ++ "`")
+        }
+        let exp_ndjson = match fs.read(exp_path) {
+            Ok(s) => s
+            Err(e) => return Err("error[E0751]: failed to read `" ++ exp_path ++ "`: " ++ e.message())
+        }
+        let stubs_rel = if merged.stubs_dir.is_empty() { "stubs" } else { merged.stubs_dir }
+        if !LeanDepDiskLoader.is_safe_rel_path(stubs_rel) {
+            return Err("error[E0751]: invalid `[lean_deps." ++ merged.name ++ "].stubs_dir` path `" ++ stubs_rel ++ "`")
+        }
+        var stubs List[tv.LeanStubInput] = []
+        discard LeanDepDiskLoader.collect_stubs_rec(pkg_dir, stubs_rel, 0, stubs)?
+        Ok(tv.LeanPkgInput {
+                pkg_name = merged.name
+                dir_path = pkg_dir
+                manifest_json = mf_json
+                export_ndjson = exp_ndjson
+                stubs = stubs
+                pin_bundle_sha256 = merged.bundle_sha256
+                pin_export_sha256 = merged.export_sha256
+                pin_stubs_sha256 = merged.stubs_sha256
+                strict_mode = merged.strict_mode
+                declared_modules = merged.modules
+        })
+    }
+
+    /// Loads all `[lean_deps]` declared in `manifest` (zero disk I/O when `lean_deps` is empty).
+    pub fn load_for_manifest(manifest loader.PackageManifest) Result[List[tv.LeanPkgInput], Text] {
+        var out List[tv.LeanPkgInput] = []
+        if manifest.lean_deps.len() == 0 {
+            return Ok(out)
+        }
+        var i = 0
+        while i < manifest.lean_deps.len() {
+            let pkg = LeanDepDiskLoader.load_single_lean_dep(manifest.root_dir, manifest.lean_deps[i])?
+            out.push(pkg)
+            i = d_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Discovers the enclosing `taut.toml` for `target_path` and loads its `[lean_deps]` offline.
+    pub fn load_for_path(target_path Text) Result[List[tv.LeanPkgInput], Text] {
+        if target_path.is_empty() {
+            return Ok([])
+        }
+        let norm = loader.PathUtil.normalize(target_path)
+        let start_dir = if fs.is_dir(norm) { norm } else { loader.PathUtil.parent_dir(norm) }
+        match loader.ManifestParser.find_enclosing_dir(start_dir) {
+            None => Ok([])
+            Some(man_dir) => {
+                let man = match loader.ManifestParser.load_dir(man_dir) {
+                    Ok(m) => m
+                    Err(e) => return Err(e.display())
+                }
+                LeanDepDiskLoader.load_for_manifest(man)
+            }
+        }
+    }
+
+    /// Fast-path loader: returns `Ok([])` immediately with ZERO disk I/O if `src` has no `import lean.`.
+    pub fn load_for_source_path(target_path Text, src Text) Result[List[tv.LeanPkgInput], Text] {
+        if !src.contains("import lean.") && !src.contains("import lean\n") {
+            return Ok([])
+        }
+        LeanDepDiskLoader.load_for_path(target_path)
+    }
+
+    /// Builds a fail-closed `LeanPkgInput` error sentinel when `[lean_deps]` disk/lock loading fails,
+    /// ensuring `PureVerifier` emits a deterministic `E0751` diagnostic and never silently succeeds!
+    pub pure fn make_failed_sentinel(err_msg Text) tv.LeanPkgInput {
+        tv.LeanPkgInput {
+            pkg_name = "__lean_deps_loader__"
+            dir_path = ""
+            manifest_json = err_msg
+            export_ndjson = ""
+            stubs = []
+            pin_bundle_sha256 = ""
+            pin_export_sha256 = ""
+            pin_stubs_sha256 = ""
+            strict_mode = true
+            declared_modules = []
+        }
+    }
+
+    /// Attaches loaded `[lean_deps]` onto `vo` iff `src` contains `import lean.` (0 overhead otherwise).
+    pub fn attach_lean_pkgs(
+        vo tv.VerifyOptions,
+        target_path Text,
+        src Text
+    ) tv.VerifyOptions {
+        if !src.contains("import lean.") && !src.contains("import lean\n") {
+            return vo
+        }
+        let pkgs = match LeanDepDiskLoader.load_for_source_path(target_path, src) {
+            Ok(ps) => ps
+            Err(le) => [LeanDepDiskLoader.make_failed_sentinel(le)]
+        }
+        vo.with_lean_pkgs(pkgs)
+    }
+
+    pub fn build_cache_vopts(
+        opts CompileOptions,
+        eff_ptr_bits Int,
+        embeds List[mir.MirEmbedBlob],
+        target_path Text,
+        exp_src Text
+    ) tv.VerifyOptions {
+        let base_vo = if opts.strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
+        let vo = base_vo
+        .with_max_z3_per_fn(opts.max_z3_per_fn)
+        .with_ptr_width_bits(eff_ptr_bits)
+        .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
+        LeanDepDiskLoader.attach_lean_pkgs(vo, target_path, exp_src)
+    }
+
+    /// Per-file `E0750` isolation gate during multi-file package bundling:
+    /// prevents a file importing `lean.<Mod>` from silently inheriting `import std.proof`
+    /// from a sibling file in the same directory package (`D-26`).
+    pub pure fn check_file_lean_import_gate(lf loader.LoadedFile) Result[Bool, Text] {
+        var has_lean = false
+        var has_std_proof = false
+        var lean_raw = ""
+        var i = 0
+        while i < lf.imports.len() {
+            let mk = lf.imports[i].module_key
+            if mk == "lean" || mk.starts_with("lean.") {
+                has_lean = true
+                if lean_raw.is_empty() { lean_raw = mk }
+            } else if mk == "std.proof" || mk.starts_with("std.proof.") {
+                has_std_proof = true
+            }
+            i = d_inc(i)
+        }
+        if has_lean && !has_std_proof {
+            return Err(
+                "error[E0750] " ++ lf.path ++ ": `import " ++ lean_raw
+                ++ "` requires `import std.proof` in the same file"
+            )
+        }
+        Ok(true)
+    }
+
+    /// Verifies a bundled package containing `import lean.<Mod>` using its `[lean_deps]` pins.
+    pub fn check_bundled_with_lean(
+        dir Text,
+        bp BundledPackage,
+        strict_overflow Bool
+    ) CheckSummary {
+        let base = match CompilerPipeline.expand_source_to_parsed("input.taut", bp.source) {
+            Ok((exp, parsed)) => {
+                let base_vo = if strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
+                let vo = LeanDepDiskLoader.attach_lean_pkgs(
+                    base_vo.with_embed_lens(EmbedAssetResolver.to_verify_lens(bp.embeds)),
+                    dir,
+                    exp
+                )
+                CompilerPipeline.summary_from_report(tv.PureVerifier.check_parsed_with_options(parsed, exp, vo))
+            }
+            Err(e) => CompilerPipeline.check_summary_from_comptime_err(e)
+        }
+        CheckSummary {
+            ok = base.ok
+            files_checked = bp.files_bundled
+            modules_loaded = bp.modules_loaded
+            l0_proofs = base.l0_proofs
+            farkas_certified = base.farkas_certified
+            bv_certified = base.bv_certified
+            clauses_proved = base.clauses_proved
+            clauses_refuted = base.clauses_refuted
+            clauses_unsupported = base.clauses_unsupported
+            diag_count = base.diag_count
+            messages = base.messages
+            json_body = base.json_body
+        }
+    }
+}
+
+// ============================================================================
+// 2. Deterministic Per-Module Native Replay Parity Runner (P4)
+//    `tautc verify-proofs <dir> --parity [--json]`
+// ============================================================================
+
+pub record ProofParityReport {
+    pub ok            Bool
+    pub parity_ok     Bool
+    pub dir           Text
+    pub kernel_report ProofVerifyReport
+    pub lean_report   ProofVerifyReport
+    pub detail        Text
+}
+
+impl ProofParityReport {
+    pub pure fn to_json(self) Text {
+        let k_json = match json.JsonValue.parse(self.kernel_report.to_json()) {
+            Ok(v) => v
+            Err(_) => json.JsonValue.object()
+        }
+        let l_json = match json.JsonValue.parse(self.lean_report.to_json()) {
+            Ok(v) => v
+            Err(_) => json.JsonValue.object()
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr("taut-proof-replay-parity-v1"))
+        .set("ok", json.JBool(self.ok))
+        .set("parity_ok", json.JBool(self.parity_ok))
+        .set("dir", json.JStr(self.dir))
+        .set("kernel_ok", json.JBool(self.kernel_report.ok))
+        .set("taut_lean_ok", json.JBool(self.lean_report.ok))
+        .set("kernel_obligations", json.JInt(self.kernel_report.obligations_verified))
+        .set("taut_lean_obligations", json.JInt(self.lean_report.obligations_verified))
+        .set("kernel_axioms_clean", json.JBool(self.kernel_report.axioms_clean))
+        .set("taut_lean_axioms_clean", json.JBool(self.lean_report.axioms_clean))
+        .set("detail", json.JStr(self.detail))
+        .set("kernel", k_json)
+        .set("taut_lean", l_json)
+        .stringify()
+    }
+
+    pub pure fn format_human(self) Text {
+        let hdr = if self.ok && self.parity_ok { "VERIFY-PROOFS PARITY OK" } else { "VERIFY-PROOFS PARITY FAILED" }
+        hdr ++ ": " ++ self.dir
+            ++ " | kernel=" ++ (if self.kernel_report.ok { "PASS" } else { "FAIL" })
+            ++ " (" ++ text.from_int(self.kernel_report.obligations_verified) ++ " obl, axioms_clean="
+            ++ (if self.kernel_report.axioms_clean { "true" } else { "false" }) ++ ")"
+            ++ " | taut-lean=" ++ (if self.lean_report.ok { "PASS" } else { "FAIL" })
+            ++ " (" ++ text.from_int(self.lean_report.obligations_verified) ++ " obl, axioms_clean="
+            ++ (if self.lean_report.axioms_clean { "true" } else { "false" }) ++ ")"
+            ++ " | " ++ self.detail
+    }
+}
+
+pub record ProofParityRunner {}
+
+impl ProofParityRunner {
+    /// Runs BOTH `--solver kernel` (zero-Lean Pure-Taut kernel) AND `--solver taut-lean`
+    /// on the exact same sealed proof directory & assumption set, failing closed on ANY mismatch!
+    pub fn verify_proofs_parity(dir Text) ProofParityReport {
+        let k_rep = CompilerPipeline.verify_proofs_dir(dir, spec.ProofSolver.SolverKernel)
+        let l_rep = CompilerPipeline.verify_proofs_dir(dir, spec.ProofSolver.SolverTautLean)
+        let same_ok = k_rep.ok == l_rep.ok
+        let same_manifest = k_rep.manifest_ok == l_rep.manifest_ok
+        let same_hashes = k_rep.hashes_ok == l_rep.hashes_ok
+        let same_axioms = k_rep.axioms_clean == l_rep.axioms_clean
+        let same_obls = k_rep.obligations_verified == l_rep.obligations_verified
+        let parity_ok = same_ok && same_manifest && same_hashes && same_axioms && same_obls
+        let both_ok = k_rep.ok && l_rep.ok && parity_ok
+        let detail = if both_ok {
+            "exact native replay parity across taut-kernel and taut-lean on identical sealed manifest and assumptions"
+        } else if !parity_ok {
+            "PARITY MISMATCH between kernel (`" ++ k_rep.detail ++ "`) and taut-lean (`" ++ l_rep.detail ++ "`)"
+        } else {
+            "both solvers rejected bundle consistently (`" ++ k_rep.detail ++ "`)"
+        }
+        ProofParityReport {
+            ok = both_ok
+            parity_ok = parity_ok
+            dir = dir
+            kernel_report = k_rep
+            lean_report = l_rep
+            detail = detail
+        }
+    }
+}

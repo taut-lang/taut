@@ -1,0 +1,1248 @@
+// packages/taut-compiler/verify/lean_import.taut
+// Layer-3 P5a Offline Lean 4 Library Import (`import lean.<Mod>`):
+//   - Strictly gated behind `import std.proof` (`E0750` when omitted; zero diff on ordinary Taut code!)
+//   - 100% pure & self-hostable (`H25` — cryptographic bundle verification lives in `taut-kernel`
+//     and is bridged by `verify/main.taut` via `LeanPkgVerifiedBundle`).
+//   - Parses verified `taut_sig` contracts into real `syntax.AstArena` clauses, enforces arity,
+//     argument type compatibility, `requires` preconditions, and ghost/proof-only isolation (`E0703`),
+//     and tracks exact `LeanPkgUsageBinding` provenance for `taut-receipt-v1`.
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Pure Wire Inputs & Verified Lean Package Bridge Records
+// ============================================================================
+
+pub record LeanStubInput {
+    pub rel_path Text
+    pub content  Text
+}
+
+pub record LeanPkgInput {
+    pub pkg_name          Text
+    pub dir_path          Text
+    pub manifest_json     Text
+    pub export_ndjson     Text
+    pub stubs             List[LeanStubInput]
+    pub pin_bundle_sha256 Text
+    pub pin_export_sha256 Text
+    pub pin_stubs_sha256  Text
+    pub strict_mode       Bool
+    pub declared_modules  List[Text]
+}
+
+impl LeanPkgInput {
+    pub pure fn new(
+        pkg_name Text,
+        manifest_json Text,
+        export_ndjson Text,
+        stubs List[LeanStubInput]
+    ) LeanPkgInput {
+        LeanPkgInput {
+            pkg_name = pkg_name
+            dir_path = ""
+            manifest_json = manifest_json
+            export_ndjson = export_ndjson
+            stubs = stubs
+            pin_bundle_sha256 = ""
+            pin_export_sha256 = ""
+            pin_stubs_sha256 = ""
+            strict_mode = true
+            declared_modules = []
+        }
+    }
+
+    pub pure fn with_pins(
+        self,
+        bundle_sha256 Text,
+        export_sha256 Text,
+        stubs_sha256 Text
+    ) LeanPkgInput {
+        LeanPkgInput {
+            pkg_name = self.pkg_name
+            dir_path = self.dir_path
+            manifest_json = self.manifest_json
+            export_ndjson = self.export_ndjson
+            stubs = self.stubs
+            pin_bundle_sha256 = bundle_sha256
+            pin_export_sha256 = export_sha256
+            pin_stubs_sha256 = stubs_sha256
+            strict_mode = self.strict_mode
+            declared_modules = self.declared_modules
+        }
+    }
+}
+
+pub record LeanVerifiedDeclBridge {
+    pub lean_name   Text
+    pub taut_name   Text
+    pub module_path Text
+    pub kind        Text
+    pub taut_sig    Text
+    pub axioms      List[Text]
+    pub decl_sha256 Text
+}
+
+pub record LeanVerifiedPkgBridge {
+    pub ok            Bool
+    pub tampered      Bool
+    pub error         Text
+    pub pkg_name      Text
+    pub pkg_version   Text
+    pub bundle_sha256 Text
+    pub export_sha256 Text
+    pub stubs_sha256  Text
+    pub dep_replayed  Bool
+    pub decls         List[LeanVerifiedDeclBridge]
+    pub declared_mods List[Text]
+}
+
+// ============================================================================
+// 2. Parsed `import lean.<Mod>` Requests, Verified Theorems & Usage Provenance
+// ============================================================================
+
+pub record LeanImportReq {
+    pub raw_path       Text
+    pub module_name    Text
+    pub alias          Text
+    pub is_wildcard    Bool
+    pub selected_names List[Text]
+    pub span           syntax.Span
+}
+
+pub record VerifiedLeanTheorem {
+    pub pkg_name       Text
+    pub module_path    Text
+    pub alias          Text
+    pub lean_name      Text
+    pub taut_name      Text
+    pub taut_sig       Text
+    pub axioms         List[Text]
+    pub decl_sha256    Text
+    pub bundle_sha256  Text
+    pub export_sha256  Text
+    pub stubs_sha256   Text
+    pub dep_replayed   Bool
+    pub allow_unqual   Bool
+    pub sig_parsed     Bool
+    pub sig_arena      syntax.AstArena
+    pub param_names    List[Text]
+    pub param_ty_names List[Text]
+    pub req_exprs      List[syntax.ExprId]
+    pub ens_exprs      List[syntax.ExprId]
+}
+
+pub record LeanPkgUsageBinding {
+    pub pkg_name      Text
+    pub module_path   Text
+    pub lean_name     Text
+    pub taut_name     Text
+    pub taut_sig      Text
+    pub axioms        List[Text]
+    pub decl_sha256   Text
+    pub bundle_sha256 Text
+    pub export_sha256 Text
+    pub stubs_sha256  Text
+    pub used_by       List[Text]
+}
+
+pub record LeanImportReport {
+    pub ok                Bool
+    pub active            Bool
+    pub requested_modules List[Text]
+    pub verified_packages List[Text]
+    pub used_bindings     List[LeanPkgUsageBinding]
+    pub transitive_axioms List[Text]
+    pub errors            List[Text]
+}
+
+impl LeanImportReport {
+    pub pure fn empty() LeanImportReport {
+        LeanImportReport {
+            ok = true
+            active = false
+            requested_modules = []
+            verified_packages = []
+            used_bindings = []
+            transitive_axioms = []
+            errors = []
+        }
+    }
+}
+
+pub record LeanImportEnv {
+    pub active            Bool
+    pub ok                Bool
+    pub requests          List[LeanImportReq]
+    pub verified_packages List[Text]
+    pub theorems          List[VerifiedLeanTheorem]
+    pub usages            List[LeanPkgUsageBinding]
+    pub transitive_axioms List[Text]
+    pub errors            List[Text]
+}
+
+impl LeanImportEnv {
+    pub pure fn empty() LeanImportEnv {
+        LeanImportEnv {
+            active = false
+            ok = true
+            requests = []
+            verified_packages = []
+            theorems = []
+            usages = []
+            transitive_axioms = []
+            errors = []
+        }
+    }
+
+    pub pure fn to_report(self) LeanImportReport {
+        var req_mods List[Text] = []
+        var i = 0
+        while i < self.requests.len() {
+            let m = "lean." ++ self.requests[i].module_name
+            if !list_has_text(req_mods, m) {
+                req_mods.push(m)
+            }
+            i = v_inc(i)
+        }
+        LeanImportReport {
+            ok = self.ok
+            active = self.active
+            requested_modules = req_mods
+            verified_packages = self.verified_packages
+            used_bindings = self.usages
+            transitive_axioms = self.transitive_axioms
+            errors = self.errors
+        }
+    }
+
+    pub pure fn is_lean_alias(self, name Text) Bool {
+        var i = 0
+        while i < self.requests.len() {
+            if self.requests[i].alias == name {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn unqual_names(self) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < self.theorems.len() {
+            if self.theorems[i].allow_unqual && !list_has_text(out, self.theorems[i].taut_name) {
+                out.push(self.theorems[i].taut_name)
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pub pure fn lookup_qualified(self, alias Text, fn_name Text) Option[VerifiedLeanTheorem] {
+        var i = 0
+        while i < self.theorems.len() {
+            let th = self.theorems[i]
+            if th.alias == alias && th.taut_name == fn_name {
+                return Some(th)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn lookup_unqualified(self, fn_name Text) Option[VerifiedLeanTheorem] {
+        var i = 0
+        while i < self.theorems.len() {
+            let th = self.theorems[i]
+            if th.allow_unqual && th.taut_name == fn_name {
+                return Some(th)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn lookup_call(self, call_name Text) Option[VerifiedLeanTheorem] {
+        if !self.active || call_name.is_empty() {
+            return None
+        }
+        match call_name.find(".") {
+            Some(dot) => {
+                if dot > 0 && v_inc(dot) < call_name.len() {
+                    let alias = call_name[0..dot]
+                    let fname = call_name[v_inc(dot)..call_name.len()]
+                    return self.lookup_qualified(alias, fname)
+                }
+                None
+            }
+            None => self.lookup_unqualified(call_name)
+        }
+    }
+
+    pub pure fn record_usage(inout self, thm VerifiedLeanTheorem, caller_fn Text) {
+        let caller = if caller_fn.is_empty() { "<top>" } else { caller_fn }
+        var ai = 0
+        while ai < thm.axioms.len() {
+            if !list_has_text(self.transitive_axioms, thm.axioms[ai]) {
+                self.transitive_axioms.push(thm.axioms[ai])
+            }
+            ai = v_inc(ai)
+        }
+        var i = 0
+        while i < self.usages.len() {
+            if self.usages[i].pkg_name == thm.pkg_name && self.usages[i].lean_name == thm.lean_name {
+                if !list_has_text(self.usages[i].used_by, caller) {
+                    self.usages[i].used_by.push(caller)
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.usages.push(LeanPkgUsageBinding {
+                pkg_name = thm.pkg_name
+                module_path = thm.module_path
+                lean_name = thm.lean_name
+                taut_name = thm.taut_name
+                taut_sig = thm.taut_sig
+                axioms = thm.axioms
+                decl_sha256 = thm.decl_sha256
+                bundle_sha256 = thm.bundle_sha256
+                export_sha256 = thm.export_sha256
+                stubs_sha256 = thm.stubs_sha256
+                used_by = [caller]
+        })
+    }
+}
+
+// ============================================================================
+// 3. `VerifyOptions` & `L0Verifier` Additive Extension Methods
+// ============================================================================
+
+impl VerifyOptions {
+    pub pure fn with_lean_pkgs(self, pkgs List[LeanPkgInput]) VerifyOptions {
+        VerifyOptions {
+            strict_overflow = self.strict_overflow
+            max_z3_per_fn = self.max_z3_per_fn
+            ptr_width_bits = self.ptr_width_bits
+            embed_lens = self.embed_lens
+            lean_pkgs = pkgs
+        }
+    }
+}
+
+impl L0Verifier {
+    pub pure fn with_lean_import_env(inout self, env LeanImportEnv) {
+        self.lean_import_env = env
+    }
+}
+
+// ============================================================================
+// 4. `import lean.<Mod>` Gate, Request Parser, Signature Parser & Binder
+// ============================================================================
+
+pure fn lean_ascii_lower(s Text) Text {
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < s.len() {
+        let c = s.byte_at(i)
+        b.push_byte(if c >= b'A' && c <= b'Z' { wrapping { c + 32 } } else { c })
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
+pure fn lean_norm_mod(s Text) Text {
+    let low = lean_ascii_lower(s.trim())
+    match low.strip_prefix("lean.") {
+        Some(rest) => rest.replace_all("-", "_")
+        None => low.replace_all("-", "_")
+    }
+}
+
+pure fn lean_strip_us(s Text) Text {
+    s.replace_all("_", "")
+}
+
+pure fn lean_mod_matches(req_mod Text, pkg_name Text, thm_mod Text, declared_mods List[Text]) Bool {
+    let rm = lean_norm_mod(req_mod)
+    if rm.is_empty() {
+        return false
+    }
+    let pm = lean_norm_mod(pkg_name)
+    let tm = lean_norm_mod(thm_mod)
+    if rm == pm || rm == tm {
+        return true
+    }
+    let rms = lean_strip_us(rm)
+    if rms == lean_strip_us(pm) || rms == lean_strip_us(tm) {
+        return true
+    }
+    var i = 0
+    while i < declared_mods.len() {
+        let dm = lean_norm_mod(declared_mods[i])
+        if rm == dm || rms == lean_strip_us(dm) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pub record LeanImportGate {}
+
+impl LeanImportGate {
+    /// Collects all `import lean.*` declarations from `prog` (zero work when none exist).
+    pub pure fn collect_lean_imports(arena syntax.AstArena, prog syntax.ProgramNode) List[LeanImportReq] {
+        var out List[LeanImportReq] = []
+        var i = 0
+        while i < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                        let raw = d.name.trim()
+                        if raw == "lean" || raw.starts_with("lean.") {
+                            var body = raw.strip_prefix("lean.") ?? ""
+                            var is_wc = false
+                            var selected List[Text] = []
+                            if body.ends_with(".*") && body.len() >= 2 {
+                                is_wc = true
+                                body = body[0..body.len() - 2]
+                            } else {
+                                match body.find(".{") {
+                                    Some(bi) => {
+                                        let tail = body[bi + 2..body.len()]
+                                        body = body[0..bi]
+                                        let inner = match tail.find("}") {
+                                            Some(cl) => tail[0..cl]
+                                            None => tail
+                                        }
+                                        let parts = inner.split(",")
+                                        var pi = 0
+                                        while pi < parts.len() {
+                                            let nm = parts[pi].trim()
+                                            if !nm.is_empty() {
+                                                selected.push(nm)
+                                            }
+                                            pi = v_inc(pi)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            let explicit = d.target_name.trim()
+                            let alias = if !explicit.is_empty() {
+                                explicit
+                            } else {
+                                match body.rfind(".") {
+                                    Some(dp) => if v_inc(dp) < body.len() { body[v_inc(dp)..body.len()] } else { body }
+                                    None => body
+                                }
+                            }
+                            out.push(LeanImportReq {
+                                    raw_path = raw
+                                    module_name = body
+                                    alias = alias
+                                    is_wildcard = is_wc
+                                    selected_names = selected
+                                    span = d.span
+                            })
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    /// Enforces `E0750`: `import lean.<Mod>` is STRICTLY forbidden unless `import std.proof` is present!
+    /// Returns `(has_std_proof, requests)`. Ordinary Taut programs without `import lean.*` incur 0 diagnostics.
+    pub pure fn check_std_proof_gate(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) (Bool, List[LeanImportReq]) {
+        let reqs = LeanImportGate.collect_lean_imports(arena, prog)
+        if reqs.len() == 0 {
+            return (syntax.CursorContextExtractor.program_imports_std_proof(arena, prog), reqs)
+        }
+        let has_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
+        if !has_proof {
+            var i = 0
+            while i < reqs.len() {
+                diags.push(Diag.new(
+                        DiagCode.E0750,
+                        "`import " ++ reqs[i].raw_path ++ "` requires `import std.proof` (Layer-3 Lean library imports are strictly isolated behind `import std.proof`)",
+                        "add `import std.proof` at the top of the file before `import " ++ reqs[i].raw_path ++ "`",
+                        reqs[i].span
+                ))
+                i = v_inc(i)
+            }
+        }
+        (has_proof, reqs)
+    }
+
+    /// Parses a verified Lean package theorem's `taut_sig` into a real `syntax.AstArena` with
+    /// parameter names, parameter type names, `requires` clauses, and `ensures` clauses.
+    pub pure fn parse_theorem_sig(
+        taut_sig Text
+    ) (Bool, syntax.AstArena, List[Text], List[Text], List[syntax.ExprId], List[syntax.ExprId]) {
+        let empty_a = syntax.AstArena.new()
+        let sig = taut_sig.trim()
+        if sig.is_empty() || !sig.contains("fn ") {
+            return (false, empty_a, [], [], [], [])
+        }
+        let synth = sig ++ " {}\n"
+        match syntax.Parser.parse_source(synth) {
+            Err(_) => (false, empty_a, [], [], [], [])
+            Ok(parsed) => {
+                if parsed.errors.len() > 0 || parsed.program.decls.len() == 0 {
+                    return (false, empty_a, [], [], [], [])
+                }
+                match arena_get_decl(parsed.arena, parsed.program.decls[0]) {
+                    None => (false, empty_a, [], [], [], [])
+                    Some(d) => {
+                        if d.kind.tag() != syntax.DeclKind.DkFn.tag() {
+                            return (false, empty_a, [], [], [], [])
+                        }
+                        var pnames List[Text] = []
+                        var ptys List[Text] = []
+                        var pi = 0
+                        while pi < d.params.len() {
+                            pnames.push(d.params[pi].name)
+                            ptys.push(syntax.SyntaxFmt.type_to_text(parsed.arena, d.params[pi].ty).trim())
+                            pi = v_inc(pi)
+                        }
+                        var reqs List[syntax.ExprId] = []
+                        var enss List[syntax.ExprId] = []
+                        var ci = 0
+                        while ci < d.clauses.len() {
+                            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
+                            if ck == "requires" {
+                                reqs.push(d.clauses[ci])
+                            } else if ck == "ensures" {
+                                enss.push(d.clauses[ci])
+                            }
+                            ci = v_inc(ci)
+                        }
+                        let ok = enss.len() > 0
+                        (ok, parsed.arena, pnames, ptys, reqs, enss)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Builds a fail-closed `LeanImportEnv` from `requests` and pre-audited `LeanVerifiedPkgBridge`s.
+    /// Any missing, tampered, sorry-tainted, or non-standard-axiom bundle emits `E0751` and blocks
+    /// ALL theorems from that bundle!
+    pub pure fn build_env(
+        reqs List[LeanImportReq],
+        bridges List[LeanVerifiedPkgBridge],
+        inout diags List[Diag]
+    ) LeanImportEnv {
+        var env = LeanImportEnv.empty()
+        if reqs.len() == 0 {
+            return env
+        }
+        env.active = true
+        env.requests = reqs
+
+        // Fail closed on ANY supplied Lean package that failed cryptographic / axiom / sorry audit!
+        var bi = 0
+        while bi < bridges.len() {
+            let b = bridges[bi]
+            if !b.ok {
+                env.ok = false
+                let emsg = "offline Lean package `" ++ b.pkg_name ++ "` failed verification: " ++ b.error
+                env.errors.push(emsg)
+                diags.push(Diag.new(
+                        DiagCode.E0751,
+                        emsg,
+                        "re-pack with `taut-lean pack-lib --strict` and update pinned SHA-256 in `[lean_deps]` / `taut.lock`",
+                        reqs[0].span
+                ))
+            } else if !b.pkg_name.is_empty() && !list_has_text(env.verified_packages, b.pkg_name) {
+                env.verified_packages.push(b.pkg_name)
+            }
+            bi = v_inc(bi)
+        }
+
+        // Bind every requested `import lean.<Mod>` to verified theorems ONLY!
+        var ri = 0
+        while ri < reqs.len() {
+            let req = reqs[ri]
+            if req.module_name.is_empty() {
+                env.ok = false
+                let emsg = "invalid Lean import `" ++ req.raw_path ++ "`: expected `import lean.<Mod>`"
+                env.errors.push(emsg)
+                diags.push(Diag.new(DiagCode.E0751, emsg, "specify a module name under `lean.`", req.span))
+                ri = v_inc(ri)
+                continue
+            }
+            var matched_pkg = false
+            var matched_count = 0
+            var pb = 0
+            while pb < bridges.len() {
+                let pkg = bridges[pb]
+                if pkg.ok {
+                    var pkg_hit = lean_mod_matches(req.module_name, pkg.pkg_name, "", pkg.declared_mods)
+                    var di = 0
+                    while di < pkg.decls.len() {
+                        let dec = pkg.decls[di]
+                        let is_thm = dec.kind == "theorem" || dec.taut_sig.trim().starts_with("pub ghost pure fn ")
+                        if is_thm
+                            && (pkg_hit || lean_mod_matches(req.module_name, pkg.pkg_name, dec.module_path, pkg.declared_mods)) {
+                            matched_pkg = true
+                            let selected = req.selected_names.len() == 0
+                                || list_has_text(req.selected_names, dec.taut_name)
+                            if selected {
+                                let (
+                                    sp_ok,
+                                    s_arena,
+                                    pnames,
+                                    ptys,
+                                    req_es,
+                                    ens_es
+                                ) = LeanImportGate.parse_theorem_sig(dec.taut_sig)
+                                let allow_unq = req.is_wildcard || list_has_text(req.selected_names, dec.taut_name)
+                                env.theorems.push(VerifiedLeanTheorem {
+                                        pkg_name = pkg.pkg_name
+                                        module_path = "lean." ++ req.module_name
+                                        alias = req.alias
+                                        lean_name = dec.lean_name
+                                        taut_name = dec.taut_name
+                                        taut_sig = dec.taut_sig
+                                        axioms = dec.axioms
+                                        decl_sha256 = dec.decl_sha256
+                                        bundle_sha256 = pkg.bundle_sha256
+                                        export_sha256 = pkg.export_sha256
+                                        stubs_sha256 = pkg.stubs_sha256
+                                        dep_replayed = pkg.dep_replayed
+                                        allow_unqual = allow_unq
+                                        sig_parsed = sp_ok
+                                        sig_arena = s_arena
+                                        param_names = pnames
+                                        param_ty_names = ptys
+                                        req_exprs = req_es
+                                        ens_exprs = ens_es
+                                })
+                                matched_count = v_inc(matched_count)
+                            }
+                        }
+                        di = v_inc(di)
+                    }
+                }
+                pb = v_inc(pb)
+            }
+            if !matched_pkg {
+                env.ok = false
+                let emsg = "unresolved offline Lean import `" ++ req.raw_path ++ "`: no verified `[lean_deps]` package provides module `" ++ req.module_name ++ "`"
+                env.errors.push(emsg)
+                diags.push(Diag.new(
+                        DiagCode.E0751,
+                        emsg,
+                        "declare `[lean_deps.<pkg>]` in `taut.toml` pointing to a verified offline `lean_pkg` directory",
+                        req.span
+                ))
+            } else if req.selected_names.len() > 0 {
+                var si = 0
+                while si < req.selected_names.len() {
+                    let sname = req.selected_names[si]
+                    if env.lookup_qualified(req.alias, sname).is_none() {
+                        env.ok = false
+                        let emsg = "imported Lean theorem `" ++ sname ++ "` not found in verified module `" ++ req.raw_path ++ "`"
+                        env.errors.push(emsg)
+                        diags.push(Diag.new(DiagCode.E0751, emsg, "check exported theorem names in `lean-pkg.json`", req.span))
+                    }
+                    si = v_inc(si)
+                }
+            } else if matched_count == 0 {
+                env.ok = false
+                let emsg = "offline Lean module `" ++ req.raw_path ++ "` exported 0 callable theorems"
+                env.errors.push(emsg)
+                diags.push(Diag.new(DiagCode.E0751, emsg, "verify `lean-pkg.json` contains non-empty theorem signatures", req.span))
+            }
+            ri = v_inc(ri)
+        }
+        env
+    }
+}
+
+// ============================================================================
+// 5. Semantic Type Checking & Ghost/Proof-Only Isolation for Lean Theorem Calls
+// ============================================================================
+
+pure fn lean_ty_compatible(expected_name Text, actual_ty Ty) Bool {
+    let exp = expected_name.trim()
+    if exp.is_empty() {
+        return true
+    }
+    if actual_ty.kind.tag() == TyKind.TyUnknown.tag() || actual_ty.kind.tag() == TyKind.TyError.tag() {
+        return true
+    }
+    if exp.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Nat" |
+        "USize" | "ISize") {
+        return actual_ty.is_int_scalar()
+    }
+    if exp == "Bool" {
+        return actual_ty.kind.tag() == TyKind.TyBool.tag()
+    }
+    if exp == "Text" || exp == "String" {
+        return actual_ty.kind.tag() == TyKind.TyText.tag()
+    }
+    if exp.match("Float" | "Float32" | "Float64") {
+        return actual_ty.kind.is_float_scalar()
+    }
+    if exp == "Unit" {
+        return actual_ty.kind.tag() == TyKind.TyUnit.tag()
+    }
+    let disp = actual_ty.display_name()
+    disp == exp || actual_ty.name == exp
+}
+
+pure fn lean_lookup_expr_ty(hir VerifiedHir, eid syntax.ExprId) Option[Ty] {
+    let target = eid.raw()
+    if target <= 0 {
+        return None
+    }
+    var i = 0
+    while i < hir.expr_types.len() {
+        if hir.expr_types[i].expr_id.raw() == target {
+            return Some(hir.types.get(hir.expr_types[i].ty_id))
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pub record LeanImportChecker {}
+
+impl LeanImportChecker {
+    pure fn check_call_args(
+        arena syntax.AstArena,
+        thm VerifiedLeanTheorem,
+        args List[syntax.ExprId],
+        hir VerifiedHir,
+        in_proof_ctx Bool,
+        sp syntax.Span,
+        inout diags List[Diag]
+    ) {
+        if !in_proof_ctx {
+            diags.push(Diag.new(
+                    DiagCode.E0703,
+                    "cannot call ghost imported Lean theorem `" ++ thm.lean_name ++ "` from runtime non-proof function",
+                    "call imported Lean theorems only inside `proof fn`, `ghost fn`, `proof { ... }`, `assert ... by { ... }`, or `calc { ... }`",
+                    sp
+            ))
+            return
+        }
+        if !thm.sig_parsed {
+            diags.push(Diag.new(
+                    DiagCode.E0751,
+                    "imported Lean theorem `" ++ thm.lean_name ++ "` has no parseable Taut signature (`" ++ thm.taut_sig ++ "`)",
+                    "ensure the exported theorem has a valid `pub ghost pure fn ... ensures ...` stub",
+                    sp
+            ))
+            return
+        }
+        if args.len() != thm.param_names.len() {
+            diags.push(Diag.new(
+                    DiagCode.E0201,
+                    "arity mismatch calling imported Lean theorem `" ++ thm.lean_name ++ "`: expected "
+                    ++ text.from_int(thm.param_names.len()) ++ " argument(s), got " ++ text.from_int(args.len()),
+                    "pass the exact arguments declared by `" ++ thm.taut_sig ++ "`",
+                    sp
+            ))
+            return
+        }
+        var ai = 0
+        while ai < args.len() && ai < thm.param_ty_names.len() {
+            match lean_lookup_expr_ty(hir, args[ai]) {
+                Some(aty) => {
+                    let exp_ty = thm.param_ty_names[ai]
+                    if !lean_ty_compatible(exp_ty, aty) {
+                        diags.push(Diag.new(
+                                DiagCode.E0201,
+                                "type mismatch for argument #" ++ text.from_int(v_inc(ai))
+                                ++ " (`" ++ thm.param_names[ai] ++ "`) of imported Lean theorem `" ++ thm.lean_name
+                                ++ "`: expected `" ++ exp_ty ++ "`, got `" ++ aty.display_name() ++ "`",
+                                "match the parameter types of `" ++ thm.taut_sig ++ "`",
+                                sp
+                        ))
+                    }
+                }
+                None => {}
+            }
+            ai = v_inc(ai)
+        }
+    }
+
+    pure fn check_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        hir VerifiedHir,
+        lean_env LeanImportEnv,
+        in_proof_ctx Bool,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        match en.kind {
+            syntax.ExprKind.ExMethodCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(rn) => {
+                        if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && lean_env.is_lean_alias(rn.text) {
+                            match lean_env.lookup_qualified(rn.text, en.text) {
+                                Some(thm) => {
+                                    LeanImportChecker.check_call_args(
+                                        arena,
+                                        thm,
+                                        en.args,
+                                        hir,
+                                        in_proof_ctx,
+                                        en.span,
+                                        diags
+                                    )
+                                }
+                                None => {
+                                    diags.push(Diag.new(
+                                            DiagCode.E0207,
+                                            "unknown theorem `" ++ en.text ++ "` in imported Lean module `" ++ rn.text ++ "`",
+                                            "verify `" ++ en.text ++ "` is exported in `lean-pkg.json`",
+                                            en.span
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                LeanImportChecker.check_expr(arena, en.lhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                var i = 0
+                while i < en.args.len() {
+                    LeanImportChecker.check_expr(arena, en.args[i], hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                    i = v_inc(i)
+                }
+            }
+            syntax.ExprKind.ExCall => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cn) => {
+                        if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            match lean_env.lookup_unqualified(cn.text) {
+                                Some(thm) => {
+                                    LeanImportChecker.check_call_args(
+                                        arena,
+                                        thm,
+                                        en.args,
+                                        hir,
+                                        in_proof_ctx,
+                                        en.span,
+                                        diags
+                                    )
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                LeanImportChecker.check_expr(arena, en.lhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                var i = 0
+                while i < en.args.len() {
+                    LeanImportChecker.check_expr(arena, en.args[i], hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                    i = v_inc(i)
+                }
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExSlice => {
+                LeanImportChecker.check_expr(arena, en.lhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                LeanImportChecker.check_expr(arena, en.rhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExCast | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote => {
+                LeanImportChecker.check_expr(arena, en.lhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExIf => {
+                LeanImportChecker.check_expr(arena, en.cond, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                LeanImportChecker.check_stmts(arena, en.stmts, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                LeanImportChecker.check_expr(arena, en.rhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExComptime => {
+                LeanImportChecker.check_stmts(arena, en.stmts, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExMatch => {
+                LeanImportChecker.check_expr(arena, en.lhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                var ai = 0
+                while ai < en.arms.len() {
+                    LeanImportChecker.check_expr(
+                        arena,
+                        en.arms[ai].guard,
+                        hir,
+                        lean_env,
+                        in_proof_ctx,
+                        diags,
+                        v_inc(depth)
+                    )
+                    LeanImportChecker.check_expr(
+                        arena,
+                        en.arms[ai].body,
+                        hir,
+                        lean_env,
+                        in_proof_ctx,
+                        diags,
+                        v_inc(depth)
+                    )
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExLambda => {
+                LeanImportChecker.check_stmts(arena, en.stmts, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                LeanImportChecker.check_expr(arena, en.rhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExPackBits => {
+                LeanImportChecker.check_expr(arena, en.lhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                LeanImportChecker.check_expr(arena, en.rhs, hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                var i = 0
+                while i < en.args.len() {
+                    LeanImportChecker.check_expr(arena, en.args[i], hir, lean_env, in_proof_ctx, diags, v_inc(depth))
+                    i = v_inc(i)
+                }
+            }
+            syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                LeanImportChecker.check_expr(arena, en.lhs, hir, lean_env, true, diags, v_inc(depth))
+                LeanImportChecker.check_expr(arena, en.rhs, hir, lean_env, true, diags, v_inc(depth))
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExIdent | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {}
+        }
+    }
+
+    pure fn check_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        hir VerifiedHir,
+        lean_env LeanImportEnv,
+        in_proof_ctx Bool,
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        var i = 0
+        while i < stmts.len() {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        syntax.StmtKind.StProof | syntax.StmtKind.StGhost => {
+                            LeanImportChecker.check_expr(arena, st.expr, hir, lean_env, true, diags, v_inc(depth))
+                            LeanImportChecker.check_stmts(arena, st.body, hir, lean_env, true, diags, v_inc(depth))
+                        }
+                        syntax.StmtKind.StAssert => {
+                            LeanImportChecker.check_expr(arena, st.expr, hir, lean_env, true, diags, v_inc(depth))
+                            LeanImportChecker.check_stmts(arena, st.body, hir, lean_env, true, diags, v_inc(depth))
+                        }
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
+                            | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StDiscard
+                            | syntax.StmtKind.StDefer | syntax.StmtKind.StWhile | syntax.StmtKind.StFor
+                            | syntax.StmtKind.StPhase => {
+                            LeanImportChecker.check_expr(
+                                arena,
+                                st.lhs,
+                                hir,
+                                lean_env,
+                                in_proof_ctx,
+                                diags,
+                                v_inc(depth)
+                            )
+                            LeanImportChecker.check_expr(
+                                arena,
+                                st.expr,
+                                hir,
+                                lean_env,
+                                in_proof_ctx,
+                                diags,
+                                v_inc(depth)
+                            )
+                            LeanImportChecker.check_stmts(
+                                arena,
+                                st.body,
+                                hir,
+                                lean_env,
+                                in_proof_ctx,
+                                diags,
+                                v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDecl => {}
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    /// Audits EVERY call to an imported Lean theorem across `prog` for:
+    ///   - ghost/proof-only isolation (`E0703`),
+    ///   - theorem existence in the imported Lean module (`E0207`),
+    ///   - exact arity & parameter type compatibility (`E0201`).
+    pub pure fn check_program_calls(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        hir VerifiedHir,
+        lean_env LeanImportEnv,
+        inout diags List[Diag]
+    ) {
+        if !lean_env.active {
+            return
+        }
+        var i = 0
+        while i < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        let is_p = d.is_proof || d.is_ghost
+                        LeanImportChecker.check_stmts(arena, d.body, hir, lean_env, is_p, diags, 0)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        let is_p = md.is_proof || md.is_ghost
+                                        LeanImportChecker.check_stmts(arena, md.body, hir, lean_env, is_p, diags, 0)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+// ============================================================================
+// 6. `L0Verifier` Imported Lean Theorem Instantiation & Proof Discharge
+// ============================================================================
+
+impl L0Verifier {
+    /// Checks parameter types + `requires` preconditions of an imported `VerifiedLeanTheorem`
+    /// at a call site `(cargs)`, returning `(pnames, arg_eufs, arg_txts)` on success.
+    pure fn lean_check_thm_call_preconds(
+        inout self,
+        arena syntax.AstArena,
+        thm VerifiedLeanTheorem,
+        cargs List[syntax.ExprId],
+        env L0Env,
+        types TypeTable
+    ) Result[(List[Text], List[Text], List[Text]), Text] {
+        if !thm.sig_parsed {
+            return Err("imported Lean theorem `" ++ thm.lean_name ++ "` has no parseable signature")
+        }
+        if thm.param_names.len() != cargs.len() {
+            return Err(
+                "imported Lean theorem `" ++ thm.lean_name ++ "` arity mismatch (expected "
+                ++ text.from_int(thm.param_names.len()) ++ ", got " ++ text.from_int(cargs.len()) ++ ")"
+            )
+        }
+        var pnames List[Text] = []
+        var arg_eufs List[Text] = []
+        var arg_txts List[Text] = []
+        var call_env = env.clone_env()
+        var pi = 0
+        while pi < thm.param_names.len() && pi < cargs.len() {
+            let aid = cargs[pi]
+            let aty = types.get(self.infer_l0_ty_id(arena, aid, types, 0))
+            if pi < thm.param_ty_names.len() && !lean_ty_compatible(thm.param_ty_names[pi], aty) {
+                return Err(
+                    "type mismatch for argument `" ++ thm.param_names[pi] ++ "` of imported Lean theorem `"
+                    ++ thm.lean_name ++ "`: expected `" ++ thm.param_ty_names[pi] ++ "`, got `" ++ aty.display_name() ++ "`"
+                )
+            }
+            let pn = thm.param_names[pi]
+            pnames.push(pn)
+            arg_eufs.push(p2_expr_to_euf(arena, aid, 0))
+            arg_txts.push(syntax.SyntaxFmt.expr_to_text(arena, aid))
+            let aiv = self.eval_expr_silent(arena, aid, env, types)
+            call_env.set(pn, aiv)
+            match expr_to_lin(arena, aid, env, None, false, 0) {
+                Some(al) => { call_env.set_sym_lin(pn, al) }
+                None => {}
+            }
+            pi = v_inc(pi)
+        }
+        // Verify EVERY `requires` clause in `thm.sig_arena` with `hir_expr_tys` isolated!
+        let saved_htys = self.hir_expr_tys
+        self.hir_expr_tys = []
+        var ri = 0
+        while ri < thm.req_exprs.len() {
+            let prev_sup = self.suppress_diags
+            self.suppress_diags = true
+            let rchk = self.verify_pred_expr(
+                thm.sig_arena, thm.req_exprs[ri], true, call_env, syntax.ExprId.none(), Interval.top(), false, types, 0
+            )
+            self.suppress_diags = prev_sup
+            if rchk.status.tag() != ClauseStatus.Proved.tag() {
+                self.hir_expr_tys = saved_htys
+                return Err(
+                    "imported Lean theorem `" ++ thm.lean_name ++ "` precondition `"
+                    ++ syntax.SyntaxFmt.expr_to_text(thm.sig_arena, thm.req_exprs[ri]) ++ "` not proved at call site"
+                )
+            }
+            ri = v_inc(ri)
+        }
+        self.hir_expr_tys = saved_htys
+        Ok((pnames, arg_eufs, arg_txts))
+    }
+
+    /// Instantiates an imported Lean theorem's equality `ensures` clause for `by { ... }` / `rw(...)` / `calc { ... }`.
+    pub pure fn p2_resolve_imported_lean_eq(
+        inout self,
+        arena syntax.AstArena,
+        cname Text,
+        cargs List[syntax.ExprId],
+        bctx P2ByContext,
+        types TypeTable
+    ) Result[ProofEqFact, Text] {
+        let thm = match self.lean_import_env.lookup_call(cname) {
+            Some(t) => t
+            None => { return Err("unknown lemma `" ++ cname ++ "`") }
+        }
+        let (pnames, arg_eufs, arg_txts) = self.lean_check_thm_call_preconds(arena, thm, cargs, bctx.env, types)?
+        var ei = 0
+        while ei < thm.ens_exprs.len() {
+            match arena_get_expr(thm.sig_arena, thm.ens_exprs[ei]) {
+                Some(en) => {
+                    if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                        && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                        let leuf = p2_expr_to_euf_with_subst(thm.sig_arena, en.lhs, pnames, arg_eufs, 0)
+                        let reuf = p2_expr_to_euf_with_subst(thm.sig_arena, en.rhs, pnames, arg_eufs, 0)
+                        let ltxt = p2_expr_to_text_with_subst(thm.sig_arena, en.lhs, pnames, arg_txts, 0)
+                        let rtxt = p2_expr_to_text_with_subst(thm.sig_arena, en.rhs, pnames, arg_txts, 0)
+                        let caller = self.active_fn_name
+                        self.lean_import_env.record_usage(thm, caller)
+                        return Ok(ProofEqFact {
+                                name = ""
+                                lhs_eid = syntax.ExprId.none()
+                                rhs_eid = syntax.ExprId.none()
+                                lhs_text = ltxt
+                                rhs_text = rtxt
+                                lhs_euf = leuf
+                                rhs_euf = reuf
+                                dep_name = "lean:" ++ thm.lean_name
+                        })
+                    }
+                }
+                None => {}
+            }
+            ei = v_inc(ei)
+        }
+        Err("imported Lean theorem `" ++ thm.lean_name ++ "` has no equality `ensures` clause")
+    }
+
+    /// Evaluates a direct statement-level call to an imported Lean theorem inside a `proof fn` / `ghost fn`
+    /// body, checking preconditions and projecting its instantiated `ensures` facts into `proof_state` & `env`.
+    pub pure fn try_eval_imported_lean_call_stmt(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) Bool {
+        if !self.lean_import_env.active || !eid.is_some() {
+            return false
+        }
+        let (cname, cargs) = match p2_extract_call_name_args(arena, eid) {
+            Some(p) => p
+            None => { return false }
+        }
+        let thm = match self.lean_import_env.lookup_call(cname) {
+            Some(t) => t
+            None => { return false }
+        }
+        match self.lean_check_thm_call_preconds(arena, thm, cargs, env, types) {
+            Err(emsg) => {
+                if !self.suppress_diags {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        emsg,
+                        "satisfy the imported Lean theorem's parameter types and `requires` clauses",
+                        sp
+                    )
+                }
+                return true
+            }
+            Ok((pnames, arg_eufs, arg_txts)) => {
+                let caller = self.active_fn_name
+                self.lean_import_env.record_usage(thm, caller)
+                var ei = 0
+                while ei < thm.ens_exprs.len() {
+                    let ee = thm.ens_exprs[ei]
+                    match arena_get_expr(thm.sig_arena, ee) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                                let leuf = p2_expr_to_euf_with_subst(thm.sig_arena, en.lhs, pnames, arg_eufs, 0)
+                                let reuf = p2_expr_to_euf_with_subst(thm.sig_arena, en.rhs, pnames, arg_eufs, 0)
+                                let ltxt = p2_expr_to_text_with_subst(thm.sig_arena, en.lhs, pnames, arg_txts, 0)
+                                let rtxt = p2_expr_to_text_with_subst(thm.sig_arena, en.rhs, pnames, arg_txts, 0)
+                                self.proof_state.add_proved_eq(
+                                    "", syntax.ExprId.none(), syntax.ExprId.none(),
+                                    ltxt, rtxt, leuf, reuf, "lean:" ++ thm.lean_name
+                                )
+                            }
+                            let inst_txt = p2_expr_to_text_with_subst(thm.sig_arena, ee, pnames, arg_txts, 0)
+                            let synth = "pure fn __lean_fact() { assert " ++ inst_txt ++ " }\n"
+                            match syntax.Parser.parse_source(synth) {
+                                Ok(fp) => {
+                                    if fp.errors.len() == 0 && fp.program.decls.len() > 0 {
+                                        match arena_get_decl(fp.arena, fp.program.decls[0]) {
+                                            Some(fd) => if fd.body.len() > 0 {
+                                                match arena_get_stmt(fp.arena, fd.body[0]) {
+                                                    Some(as_st) => {
+                                                        refine_env_from_cond(fp.arena, as_st.expr, true, env, 0)
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        None => {}
+                    }
+                    ei = v_inc(ei)
+                }
+                self.add_proof(
+                    ProofTier.TierDepKernel,
+                    "imported Lean theorem `" ++ thm.lean_name ++ "` (pkg=" ++ thm.pkg_name ++ ", bundle=" ++ thm.bundle_sha256 ++ ")",
+                    sp
+                )
+                return true
+            }
+        }
+    }
+}

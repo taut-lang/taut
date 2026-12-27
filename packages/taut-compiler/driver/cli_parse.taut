@@ -378,6 +378,8 @@ impl DriverCliParser {
                 opts.strict_coverage = true
             } else if a == "--proof-coverage" {
                 opts.proof_coverage = true
+            } else if a == "--parity" {
+                opts.verify_parity = true
             } else if a == "--proof-coverage-json" {
                 opts.proof_coverage = true
                 opts.proof_coverage_json = true

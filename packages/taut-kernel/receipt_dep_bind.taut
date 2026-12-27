@@ -78,9 +78,10 @@ impl ReceiptDepBindAuditor {
         Ok(out)
     }
 
-    /// Stamps `dep_kernel_bindings_sha256` onto `cur` whenever non-empty `dep_kernel_bindings` is present.
+    /// Stamps `dep_kernel_bindings_sha256` and `lean_pkg_bindings_sha256` onto `cur` when non-empty.
     pure fn seal_dep_bindings(cur json.JsonValue) json.JsonValue {
-        match cur.get("dep_kernel_bindings") {
+        var out = cur
+        match out.get("dep_kernel_bindings") {
             Some(dv) => {
                 let has_items = match json_as_array_strict(dv) {
                     Some(arr) => arr.len() > 0
@@ -91,18 +92,19 @@ impl ReceiptDepBindAuditor {
                         Ok(c) => c
                         Err(_) => serde_rewrite_fallback_str(dv.stringify())
                     }
-                    return cur.set("dep_kernel_bindings_sha256", json.JStr(crypto.crypto_sha256_hex(db_str)))
+                    out = out.set("dep_kernel_bindings_sha256", json.JStr(crypto.crypto_sha256_hex(db_str)))
                 }
             }
             None => {}
         }
-        cur
+        LeanPkgReceiptAuditor.seal_lean_pkg_bindings(out)
     }
 
-    /// Verifies bidirectional `dep_kernel_bindings` <-> `dep_kernel_bindings_sha256` seal fail-closed.
+    /// Verifies bidirectional `dep_kernel_bindings` and `lean_pkg_bindings` seals fail-closed.
     pub pure fn verify_dep_bindings_seal(root json.JsonValue) CheckResult
         ensures result.checks >= 0
     {
+        var total_checks = 0
         var db_sha_opt Option[Text] = None
         match root.get("dep_kernel_bindings_sha256") {
             Some(v) => {
@@ -121,7 +123,6 @@ impl ReceiptDepBindAuditor {
                 if db_sha_opt.is_some() {
                     return CheckResult.tampered("`dep_kernel_bindings_sha256` present without `dep_kernel_bindings`")
                 }
-                CheckResult.verified(0)
             }
             Some(dv) => {
                 let arr = json_as_array_strict(dv) ?? return CheckResult.rejected(
@@ -132,27 +133,33 @@ impl ReceiptDepBindAuditor {
                     if db_sha_opt.is_some() {
                         return CheckResult.tampered("`dep_kernel_bindings_sha256` present with empty `dep_kernel_bindings`")
                     }
-                    return CheckResult.verified(0)
-                }
-                let db_sha = db_sha_opt ?? return CheckResult.tampered(
-                    "`dep_kernel_bindings` missing `dep_kernel_bindings_sha256` seal"
-                )
-                let canon_db = match ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv) {
-                    Ok(c) => c
-                    Err(e) => {
-                        return if e.code == DigestMismatch {
-                            CheckResult.tampered(e.detail)
-                        } else {
-                            CheckResult.rejected(e.code, e.detail)
+                } else {
+                    let db_sha = db_sha_opt ?? return CheckResult.tampered(
+                        "`dep_kernel_bindings` missing `dep_kernel_bindings_sha256` seal"
+                    )
+                    let canon_db = match ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv) {
+                        Ok(c) => c
+                        Err(e) => {
+                            return if e.code == DigestMismatch {
+                                CheckResult.tampered(e.detail)
+                            } else {
+                                CheckResult.rejected(e.code, e.detail)
+                            }
                         }
                     }
+                    if !crypto.ct_eq(db_sha, crypto.crypto_sha256_hex(canon_db)) {
+                        return CheckResult.tampered("`dep_kernel_bindings_sha256` does not match canonical `dep_kernel_bindings`")
+                    }
+                    total_checks = arr.len()
                 }
-                if !crypto.ct_eq(db_sha, crypto.crypto_sha256_hex(canon_db)) {
-                    return CheckResult.tampered("`dep_kernel_bindings_sha256` does not match canonical `dep_kernel_bindings`")
-                }
-                CheckResult.verified(arr.len())
             }
         }
+        let lp_res = LeanPkgReceiptAuditor.verify_lean_pkg_bindings_seal(root)
+        if !lp_res.is_verified() {
+            return lp_res
+        }
+        let combined = wrapping { total_checks + lp_res.checks }
+        CheckResult.verified(if combined >= 0 { combined } else { 0 })
     }
 
     /// Pushes `property_endpoints`, `surfaces`, and `dep_kernel_bindings` canonical outer fields.
@@ -214,6 +221,7 @@ impl ReceiptDepBindAuditor {
             }
             None => {}
         }
+        discard LeanPkgReceiptAuditor.push_outer_lean_pkg_fields(b, root)?
         Ok(true)
     }
 
@@ -298,6 +306,57 @@ impl ReceiptDepBindAuditor {
             }
             if dep_kernel_certs > 0 {
                 return CheckResult.tampered("`sorry()`-tainted receipt cannot report positive `dep_kernel_certs`")
+            }
+        }
+        // Audit `lean_pkg_bindings` (P5a): reject under sorry-taint, reject non-standard Lean axioms,
+        // and enforce consistency with `receipt_verdict` and top-level `axioms`.
+        match root.get("lean_pkg_bindings") {
+            None => {}
+            Some(lv) => {
+                let larr = json_as_array_strict(lv) ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`lean_pkg_bindings` must be an array"
+                )
+                if any_sorry && larr.len() > 0 {
+                    return CheckResult.tampered("`sorry()`-tainted receipt cannot carry `lean_pkg_bindings`")
+                }
+                var top_axioms List[Text] = []
+                var has_top_axioms = false
+                match root.get("axioms") {
+                    Some(av) => {
+                        has_top_axioms = true
+                        match parse_nonblank_text_list(av, "axioms", true) {
+                            Ok(xs) => { top_axioms = xs }
+                            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        }
+                    }
+                    None => {}
+                }
+                var li = 0
+                while li < larr.len() {
+                    let axs = match larr[li].get("axioms") {
+                        Some(av) => match parse_nonblank_text_list(av, "lean_pkg_bindings.axioms", true) {
+                            Ok(xs) => xs
+                            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                        }
+                        None => []
+                    }
+                    var ai = 0
+                    while ai < axs.len() {
+                        let ax = axs[ai]
+                        if !is_standard_lean_axiom(ax) {
+                            return CheckResult.tampered("forbidden non-standard Lean axiom `" ++ ax ++ "` in `lean_pkg_bindings`")
+                        }
+                        if receipt_verdict == ReceiptVerdict.ProvedClean {
+                            return CheckResult.tampered("`PROVED_CLEAN` receipt contradicts Lean axiom `" ++ ax ++ "` in `lean_pkg_bindings`")
+                        }
+                        if has_top_axioms && !text_list_contains(top_axioms, ax) {
+                            return CheckResult.tampered("Lean axiom `" ++ ax ++ "` from `lean_pkg_bindings` omitted from top-level `axioms`")
+                        }
+                        ai = step_inc(ai)
+                    }
+                    li = step_inc(li)
+                }
             }
         }
         match root.get("dep_kernel_bindings") {

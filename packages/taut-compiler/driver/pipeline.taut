@@ -190,13 +190,10 @@ impl CompilerPipeline {
         CompilerPipeline.verify_options(opts).with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
     }
 
-    /// Runs Pure-Taut `comptime` / macro / `@derive_impl` / `.type` expansion and returns BOTH
-    /// the expanded source and its `syntax.ParseOutput` (parsing ONCE on the zero-comptime fast path!).
     pure fn expand_source_to_parsed(mod_name Text, src Text) Result[(Text, syntax.ParseOutput), Text] {
         CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, "")
     }
 
-    /// Target-aware comptime/macro/`@target` expansion (`D-03`, `D-35`, 32-bit MCU/Wasm32 `USize`/`Ptr` layouts).
     pure fn expand_source_to_parsed_for_target(
         mod_name Text,
         src Text,
@@ -362,9 +359,12 @@ impl CompilerPipeline {
         let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, opts.target_override)?
         let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
-            parsed,
-            expanded,
-            CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+            parsed, expanded,
+            LeanDepDiskLoader.attach_lean_pkgs(
+                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
+                path,
+                expanded
+            )
         )
         let summary = CompilerPipeline.summary_from_report(rep)
         if !summary.ok {
@@ -846,7 +846,7 @@ impl CompilerPipeline {
             l0_proofs = 0, farkas_certified = 0, bv_certified = 0
             dep_kernel_certs = 0, dep_kernel_theorems = 0
             dep_certs = [], dep_arm_failures = [], proof_step_certs = [], proof_step_replayed = 0
-            sorry_taint = taut_verify_pure.SorryTaintReport.empty(), p3 = taut_verify_pure.DepP3Report.empty()
+            sorry_taint = taut_verify_pure.SorryTaintReport.empty(), p3 = taut_verify_pure.DepP3Report.empty(), lean_imports = taut_verify_pure.LeanImportReport.empty()
             clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0
             hir = hir
         }

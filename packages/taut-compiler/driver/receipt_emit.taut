@@ -678,9 +678,9 @@ impl ReceiptEmitter {
             taut_kernel.classify_coverage_verdict(expected_obl, verified_obl, 0)
         }
 
+        let approved_lean_ax = Layer3ReceiptHelper.approved_lean_axioms(eff_axioms, rep)
         let front_rec = taut_kernel.LayerCoverageRecord {
-            layer = front_layer_name
-            endpoint = front_ep
+            layer = front_layer_name, endpoint = front_ep
             expected_obligations = taut_kernel.ObligationCount.from(expected_obl)
             generated_obligations = taut_kernel.ObligationCount.from(generated_obl)
             verified_obligations = taut_kernel.ObligationCount.from(verified_obl)
@@ -689,14 +689,14 @@ impl ReceiptEmitter {
             skipped_count = taut_kernel.SkippedCount.from(0)
             unspec_pub_fns = unspec_pub_fns
             verdict = front_verdict
-            axiom_policy_status = if eff_axioms.len() > 0 { taut_kernel.AxiomPolicyStatus.DisallowedAxiom } else { taut_kernel.AxiomPolicyStatus.Compliant }
+            axiom_policy_status = if eff_axioms.len() > 0
+                && approved_lean_ax.len() != eff_axioms.len() { taut_kernel.AxiomPolicyStatus.DisallowedAxiom } else { taut_kernel.AxiomPolicyStatus.Compliant }
             transitive_axioms = eff_axioms
-            approved_axiom_policy = []
+            approved_axiom_policy = approved_lean_ax
             lean_replayed_roots = taut_kernel.ObligationCount.from(0)
             lean_total_roots = taut_kernel.ObligationCount.from(0)
             lean_axiom_compliance = None
         }
-
         let receipt_failed = (!skip_verify && (!rep.ok || raw_failed > 0)) || has_sorry
         let ep_summary = taut_kernel.ReceiptCoverageAuditor.summarize_endpoints(
             [front_rec],
@@ -756,7 +756,7 @@ impl ReceiptEmitter {
         .set("skipped", json.JArr([]))
         .set("unspec_pub_fns", json.JArr(unspec_j))
         .set("verdict", json.JStr(front_verdict.label()))
-        front_j = Layer3ReceiptHelper.stamp_layer_axioms(front_j, eff_axioms)
+        front_j = Layer3ReceiptHelper.stamp_layer_axioms_with_policy(front_j, eff_axioms, approved_lean_ax)
 
         let (dk_certs, dk_thms) = Layer3ReceiptHelper.live_dep_kernel_counts(rep, skip_verify, has_sorry)
         let ps = json.JsonValue.object()
