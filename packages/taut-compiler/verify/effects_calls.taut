@@ -151,6 +151,9 @@ impl EffectAnalyzer {
                                 && en.text.match("new" | "from_bits") {
                                 ln.text
                             }
+                            else if effect_classify_simd_static_call(ln.text, en.text).0 && en.text != "store" {
+                                ln.text
+                            }
                             else if !ln.text.is_empty() && effect_is_upper_ascii(ln.text.byte_at(0)) {
                                 let sc_idx = self.find_idx(ln.text ++ "." ++ en.text)
                                 if sc_idx >= 0 && sc_idx < self.summaries.len() {
@@ -174,6 +177,7 @@ impl EffectAnalyzer {
                         && en.text.match("rotate_left" | "rotate_right" | "pow" | "inv") {
                         return rty
                     }
+                    if effect_is_simd_vec_ty(rhead) { return effect_simd_instance_ret_ty(rhead, en.text) }
                     if effect_is_bigint_ty(rhead) {
                         if en.text.match("abs" | "neg" | "add" | "sub" | "mul" | "div" | "rem" | "pow") {
                             return "BigInt"
@@ -461,6 +465,21 @@ impl EffectAnalyzer {
                             res,
                             depth
                         )
+                        return res
+                    }
+                    let (is_simd_s, simd_s_trap) = effect_classify_simd_static_call(recv.text, mname)
+                    if is_simd_s {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            en.args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
+                        if simd_s_trap { res.mask.may_trap = true }
                         return res
                     }
                     if recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "Text" | "text")
@@ -841,6 +860,11 @@ impl EffectAnalyzer {
             }
             if effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname) {
                 res.mask.heap_alloc = true; return res
+            }
+            let (is_simd_i, simd_i_trap) = effect_classify_simd_instance_call(short_head, mname)
+            if is_simd_i {
+                if simd_i_trap { res.mask.may_trap = true }
+                return res
             }
             if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
                 || (recv_head.match("Wrapping" | "Saturating" | "ModInt")

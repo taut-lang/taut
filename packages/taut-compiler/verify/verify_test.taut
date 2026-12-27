@@ -9267,3 +9267,196 @@ pub pure fn bad_signed_ovf(xs List[Float32], off Int, k Int) Float32
     hir_z.record_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsBoundsSafe)
     testing.assert_true(hir_z.proved_sites.len() == before_z, "OPT-13 NEG-E: NodeId(0) MUST fail closed in VerifiedHir.proved_sites")
 }
+
+@test
+pub fn test_def306_non_enum_match_pattern_fail_closed_and_qualified_consts() {
+    // 1. Positive: module-qualified & unqualified const patterns + Option/Result + qualified enum variants
+    let pos_src = """
+import m
+import syntax
+
+pub const REAL_CONST Int = 1
+pub const OTHER_REAL_CONST Int = 2
+pub const STR_CONST Text = "ok"
+
+pub enum Color {
+    Red
+    Blue
+}
+
+pub pure fn check_const(op Int) Bool {
+    op.match(m.REAL_CONST | m.OTHER_REAL_CONST)
+}
+
+pub pure fn check_match_const(op Int) Int {
+    match op {
+        m.REAL_CONST => 10
+        OTHER_REAL_CONST => 20
+        _ => 0
+    }
+}
+
+pub pure fn check_text_const(s Text) Bool {
+    s.match(m.STR_CONST)
+}
+
+pub pure fn check_enum_and_opt(c Color, o Option[Int], r Result[Int, Text]) Int {
+    let a = if c.match(syntax.Color.Red | Color.Blue) { 1 } else { 0 }
+    let b = match o {
+        Some(v) => v
+        None => 0
+    }
+    let d = match r {
+        Ok(v) => v
+        Err(_) => 0
+    }
+    a + b + d
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "DEF-306 POS: qualified const patterns + enum/Option/Result must pass: " ++ PureVerifier.format_human(r_pos))
+
+    // 2. Negative A: `op.match(m.NONEXISTENT_CONST)` on `Int` MUST fail closed with `E0205`!
+    let neg_missing = """
+import m
+pub const REAL_CONST Int = 1
+pub pure fn bad(op Int) Bool {
+    op.match(m.NONEXISTENT_CONST)
+}
+"""
+    let r_miss = PureVerifier.check_source(neg_missing, false)
+    testing.assert_true(!r_miss.ok && r_miss.has_code(DiagCode.E0205), "DEF-306 NEG-A: op.match(m.NONEXISTENT_CONST) MUST fail closed with E0205")
+
+    // 3. Negative B: mixed valid + nonexistent qualified const in `|` MUST fail closed!
+    let neg_mixed = """
+import m
+pub const REAL_CONST Int = 1
+pub pure fn bad(op Int) Bool {
+    op.match(m.REAL_CONST | m.NONEXISTENT_CONST)
+}
+"""
+    let r_mix = PureVerifier.check_source(neg_mixed, false)
+    testing.assert_true(!r_mix.ok && r_mix.has_code(DiagCode.E0205), "DEF-306 NEG-B: mixed valid|nonexistent const MUST fail closed with E0205")
+
+    // 4. Negative C: enum variant pattern on `Int` scrutinee MUST fail closed!
+    let neg_enum_on_int = """
+import m
+pub enum Op {
+    M_INTRIN_VOID = 1
+}
+pub pure fn bad(op Int) Bool {
+    op.match(Op.M_INTRIN_VOID)
+}
+"""
+    let r_eoi = PureVerifier.check_source(neg_enum_on_int, false)
+    testing.assert_true(!r_eoi.ok && r_eoi.has_code(DiagCode.E0205), "DEF-306 NEG-C: enum variant pattern on Int MUST fail closed with E0205")
+
+    // 5. Negative D: const pattern with incompatible type (`Text` const on `Int` scrutinee) MUST fail closed!
+    let neg_type = """
+import m
+pub const STR_CONST Text = "bad"
+pub pure fn bad(op Int) Bool {
+    op.match(m.STR_CONST)
+}
+"""
+    let r_ty = PureVerifier.check_source(neg_type, false)
+    testing.assert_true(!r_ty.ok && r_ty.has_code(DiagCode.E0205), "DEF-306 NEG-D: Text const matched against Int MUST fail closed with E0205")
+
+    // 6. Negative E: const pattern with payload sub-pattern MUST fail closed!
+    let neg_sub = """
+import m
+pub const REAL_CONST Int = 1
+pub pure fn bad(op Int) Int {
+    match op {
+        m.REAL_CONST(x) => x
+        _ => 0
+    }
+}
+"""
+    let r_sub = PureVerifier.check_source(neg_sub, false)
+    testing.assert_true(!r_sub.ok && r_sub.has_code(DiagCode.E0205), "DEF-306 NEG-E: const pattern with sub-patterns MUST fail closed with E0205")
+
+    // 7. Negative F: unknown variant on real enum MUST fail closed!
+    let neg_bad_var = """
+pub enum Color {
+    Red
+    Blue
+}
+pub pure fn bad(c Color) Bool {
+    c.match(Color.Green)
+}
+"""
+    let r_bv = PureVerifier.check_source(neg_bad_var, false)
+    testing.assert_true(!r_bv.ok && r_bv.has_code(DiagCode.E0205), "DEF-306 NEG-F: unknown variant Color.Green MUST fail closed with E0205")
+}
+
+@test
+pub fn test_stage3_simd_static_ctors_instance_methods_and_no_heap() {
+    // 1. Positive: `Float32x4.splat`/`new`/`load`, `Int32x4.new`/`splat`, `Float64x2`, `.fma`/`.reduce_sum`/`.lane`,
+    //    `record V16` holding `Float32x4`, `@mem.no_heap` pure SIMD helper, and L0 loop bounds preservation.
+    let pos_src = """
+import std.mem
+import std.simd
+
+pub record V16 {
+    pub a Float32x4
+    pub b Float32x4
+    pub c Float32x4
+    pub d Float32x4
+}
+
+@mem.no_heap
+pub pure fn simd_fma_kernel(a Float32, b Float32) Float32 {
+    let v0 = Float32x4.splat(a)
+    let v1 = Float32x4.new(a, b, a, b)
+    let v2 = v0.fma(v1, v0)
+    let iv0 = Int32x4.new(1i32, 2i32, 3i32, 4i32)
+    let iv1 = Int32x4.splat(5i32)
+    let iv2 = iv0.add(iv1)
+    let d0 = Float64x2.new(1.0, 2.0)
+    let d1 = Float64x2.splat(3.0)
+    discard d0.fma(d1, d0).reduce_sum()
+    discard iv2.lane(0)
+    v2.reduce_sum()
+}
+
+pub pure fn simd_load_loop_preserves_len(xs List[Float32]) Float32
+    requires xs.len() >= 16
+{
+    var acc = Float32x4.splat(0.0f32)
+    var i = 0
+    while i < 4
+        invariant i >= 0 && i <= 4 && xs.len() >= 16
+    {
+        let v = Float32x4.load(xs, i * 4)
+        acc = acc.fma(v, v)
+        discard xs[i]
+        i += 1
+    }
+    let tile = V16 { a = acc, b = acc, c = acc, d = acc }
+    tile.a.add(tile.b).reduce_sum()
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "SIMD POS: Float32x4/Int32x4/Float64x2 static ctors + .fma + @mem.no_heap must pass: " ++ PureVerifier.format_human(r_pos))
+
+    // 2. Negative A: unknown static method on `Float32x4` MUST still fail closed with `E0207`!
+    let neg_unknown = """
+import std.simd
+pub pure fn bad(a Float32) Float32x4 {
+    Float32x4.nonexistent(a)
+}
+"""
+    let r_unk = PureVerifier.check_source(neg_unknown, false)
+    testing.assert_true(!r_unk.ok && r_unk.has_code(DiagCode.E0207), "SIMD NEG-A: Float32x4.nonexistent MUST fail closed with E0207")
+
+    // 3. Negative B: wrong arity on `Float32x4.new` MUST fail closed with `E0207`!
+    let neg_arity = """
+import std.simd
+pub pure fn bad(a Float32) Float32x4 {
+    Float32x4.new(a)
+}
+"""
+    let r_ar = PureVerifier.check_source(neg_arity, false)
+    testing.assert_true(!r_ar.ok && r_ar.has_code(DiagCode.E0207), "SIMD NEG-B: Float32x4.new(a) wrong arity MUST fail closed with E0207")
+}

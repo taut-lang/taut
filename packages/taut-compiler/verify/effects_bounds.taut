@@ -478,6 +478,54 @@ pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) Bool {
         && mname.match("parse" | "parse_lossy" | "from_bits" | "to_bits" | "from_int")
 }
 
+pure fn effect_is_simd_vec_ty(ty_nm Text) Bool {
+    ty_nm.match(
+        "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4"
+        | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
+    )
+}
+
+/// Pure zero-heap static constructors on built-in SIMD vector types (returns `(matched, may_trap)`).
+pure fn effect_classify_simd_static_call(ty_nm Text, mname Text) (Bool, Bool) {
+    if !effect_is_simd_vec_ty(ty_nm) { return (false, false) }
+    if mname.match("new" | "splat" | "from_halves" | "from_u64x2") { return (true, false) }
+    if mname.match("load" | "load_bytes" | "load_text" | "store") { return (true, true) }
+    (false, false)
+}
+
+/// Pure zero-heap instance ops on built-in SIMD vector types (returns `(matched, may_trap)`).
+pure fn effect_classify_simd_instance_call(ty_nm Text, mname Text) (Bool, Bool) {
+    if !effect_is_simd_vec_ty(ty_nm) { return (false, false) }
+    if mname.match(
+        "add" | "sub" | "mul" | "div" | "min" | "max" | "fma" | "select" | "reduce_sum" | "dot"
+        | "and" | "or" | "xor" | "shuffle" | "cmpeq_mask" | "cmpeq_vec_mask" | "cmplt_mask"
+        | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
+    ) {
+        return (true, false)
+    }
+    if mname.match("lane" | "lane_u64" | "set_lane" | "with_lane") { return (true, true) }
+    (false, false)
+}
+
+pure fn effect_simd_instance_ret_ty(rhead Text, mname Text) Text {
+    if mname.match(
+        "add" | "sub" | "mul" | "div" | "min" | "max" | "fma" | "select" | "and" | "or" | "xor"
+        | "shuffle" | "with_lane" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
+    ) {
+        return rhead
+    }
+    if mname.match("lane" | "reduce_sum" | "dot") {
+        if rhead.match("Float32x4" | "Float32x8") { return "Float32" }
+        if rhead.match("Float64x2" | "Float64x4") { return "Float" }
+        if rhead == "Int32x4" { return "Int32" }
+        if rhead.match("Int64x2" | "Int64x4") { return "Int" }
+        if rhead == "UInt8x16" { return if mname == "lane" { "UInt8" } else { "Int" } }
+    }
+    if mname == "lane_u64" { return "UInt64" }
+    if mname.match("cmpeq_mask" | "cmpeq_vec_mask" | "cmplt_mask") { return "Int" }
+    ""
+}
+
 pure fn effect_is_pure_syntax_parser_call(mod_nm Text, ty_nm Text, mname Text) Bool {
     mod_nm.match("syntax" | "sx") && ty_nm == "Parser"
         && mname.match("parse_source" | "parse_source_with_recovery" | "parse_expr_source"

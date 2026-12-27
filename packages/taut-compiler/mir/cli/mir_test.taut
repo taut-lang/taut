@@ -950,9 +950,13 @@ pub pure fn f(e Ab) Int {
 
     // Negative control #12: pattern recursion depth exhaustion MUST fail closed
     let deep_pat = """
-pub pure fn f(x Option[Int]) Int {
+pub enum Nest {
+    Wrap(Nest)
+    Leaf(Int)
+}
+pub pure fn f(x Nest) Int {
     match x {
-        Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(v)))))))))))))))))))))))))))))))))) => v
+        Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Leaf(v))))))))))))))))))))))))))))))))))) => v
         _ => 0
     }
 }
@@ -2531,4 +2535,99 @@ fn test_def290_ffi_export_narrow_int_params_sext_zext_and_dirty_c_abi_live() {
     discard fs.remove_file(bin_p)
     // 100 (a=-1 < 0) + 20 (c=-1 < 0) + 4 (b=1) + 1 (d=255) = 125!
     assert rr.exit_code == 125
+}
+
+@test
+fn test_def306_mir_qualified_const_match_and_fail_closed_non_enum() {
+    // 1. Positive: `op.match(m.REAL_CONST | m.OTHER_REAL_CONST)` lowers cleanly & runs natively (`live=0`)
+    let pos_src = """
+pub const REAL_CONST Int = 11
+pub const OTHER_REAL_CONST Int = 29
+
+pub pure fn is_real(op Int) Bool {
+    op.match(m.REAL_CONST | m.OTHER_REAL_CONST)
+}
+
+pub fn main() Int {
+    var score = 0
+    if is_real(11) { score = score + 10 }
+    if is_real(29) { score = score + 20 }
+    if !is_real(7) { score = score + 5 }
+    score
+}
+"""
+    var m = match mir.AstLowerer.lower_source("def306_pos", pos_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("def306_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    assert mir.PerceusPlanner.new().run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("def306_pos kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, _) = run_kbc_native_for_test("def306_pos", kbc)
+    assert rc == 35
+
+    // 2. Negative A: `op.match(m.NONEXISTENT_CONST)` on `Int` MUST return `Err` fail-closed!
+    let neg_missing = """
+pub const REAL_CONST Int = 11
+pub pure fn bad(op Int) Bool {
+    op.match(m.NONEXISTENT_CONST)
+}
+pub fn main() Int { if bad(0) { 1 } else { 0 } }
+"""
+    match mir.AstLowerer.lower_source("def306_neg_miss", neg_missing) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("fail-closed")
+            assert msg.contains("unresolved non-enum match pattern")
+        }
+    }
+
+    // 3. Negative B (exact DEF-306 enum-collision trap): even when an enum defines `M_INTRIN_VOID`
+    //    or `Some`, matching it against a non-enum `Int` scrutinee MUST fail closed (never emit OpEnumTag/Payload)!
+    let neg_enum_collision = """
+pub enum TargetOp {
+    M_INTRIN_VOID = 7
+}
+pub pure fn bad_enum_on_int(op Int) Bool {
+    op.match(TargetOp.M_INTRIN_VOID)
+}
+pub fn main() Int { if bad_enum_on_int(7) { 1 } else { 0 } }
+"""
+    match mir.AstLowerer.lower_source("def306_neg_enum", neg_enum_collision) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("fail-closed")
+            assert msg.contains("unresolved non-enum match pattern")
+        }
+    }
+
+    // 4. Negative C: payload pattern `Some(x)` on `Int` scrutinee MUST fail closed!
+    let neg_payload_on_int = """
+pub pure fn bad_some_on_int(op Int) Int {
+    match op {
+        Some(x) => x
+        _ => 0
+    }
+}
+pub fn main() Int { bad_some_on_int(1) }
+"""
+    match mir.AstLowerer.lower_source("def306_neg_payload", neg_payload_on_int) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("fail-closed")
+            assert msg.contains("unresolved non-enum match pattern")
+        }
+    }
 }

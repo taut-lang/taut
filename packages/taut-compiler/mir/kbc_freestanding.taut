@@ -186,12 +186,30 @@ impl KbcEmitter {
         if m.ptr_bits != 32 && m.ptr_bits != 64 {
             return Err("KBC emit fail-closed: unsupported MIR pointer width")
         }
+        let bs = self.emit_module_with_options_ext(m, opts, 0)?
+        Ok(bs)
+    }
+
+    pub pure fn emit_module_with_options_ext(
+        self,
+        m MirModule,
+        opts KbcEmitOptions,
+        simd_ext_level Int
+    ) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
         if !opts.is_freestanding() {
             let em = KbcEmitter { target_c_main = opts.target_c_main }
-            let bs = em.emit_module_for_target(m, opts.target_triple)?
+            let bs = em.emit_module_for_target_with_simd_ext(m, opts.target_triple, simd_ext_level)?
             return Ok(bs)
         }
-        let bs = emit_freestanding_module(m, opts)?
+        let bs = emit_freestanding_module_ext(m, opts, simd_ext_level)?
         Ok(bs)
     }
 
@@ -228,7 +246,7 @@ impl KbcEmitter {
 /// Emits a zero-runtime freestanding `.kbc` v1 binary module with 0 libc/runtime helper imports,
 /// target-width (`4B` vs `8B`) pointer/POD layout, static `.rodata`/`.data`/`.bss`/custom sections,
 /// stack-allocated POD records/enums (`OP_STACK_SLOT`), and Stack-SRET POD returns.
-pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes, Text] {
+pure fn emit_freestanding_module_ext(m MirModule, opts KbcEmitOptions, simd_ext_level Int) Result[Bytes, Text] {
     discard m.verify_mir_freestanding_for_target(opts.target_triple)?
     let user_nf = m.funcs.len()
     let is_32 = opts.is_32bit()
@@ -257,7 +275,7 @@ pure fn emit_freestanding_module(m MirModule, opts KbcEmitOptions) Result[Bytes,
     fi = 0
     while fi < user_nf && fi < fn_to_kbc.len() {
         if fn_to_kbc[fi] >= 0 {
-            let fbuf = emit_freestanding_func(m, fi, fn_sret_slots, fn_to_kbc, rt, opts)?
+            let fbuf = emit_freestanding_func(m, fi, fn_sret_slots, fn_to_kbc, rt, opts, simd_ext_level)?
             fbs.push(fbuf)
         }
         fi = mir_inc(fi)
@@ -332,7 +350,8 @@ pure fn emit_freestanding_func(
     fn_sret_slots List[Int],
     fn_to_kbc List[Int],
     rt KbcRtSyms,
-    opts KbcEmitOptions
+    opts KbcEmitOptions,
+    simd_ext_level Int
 ) Result[KbcFnBuf, Text] {
     if fn_idx < 0 || fn_idx >= m.funcs.len() {
         return Err("freestanding emitter: invalid function index")
@@ -591,7 +610,8 @@ pure fn emit_freestanding_func(
                     fn_to_kbc,
                     const_has,
                     const_vals,
-                    rt
+                    rt,
+                    simd_ext_level
                 )?
                 if ins.dst.is_some() {
                     let dr = ins.dst.raw()
@@ -726,7 +746,8 @@ pure fn emit_freestanding_inst(
     fn_to_kbc List[Int],
     const_has List[Bool],
     const_vals List[Int],
-    rt KbcRtSyms
+    rt KbcRtSyms,
+    simd_ext_level Int
 ) Result[Int, Text] {
     let a0 = kbc_map_v(m2k, ins.a0.raw())
     let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())
@@ -917,7 +938,7 @@ pure fn emit_freestanding_inst(
             | MirOpKind.OpFloatParse | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
             Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.op.name())
         }
-        MirOpKind.OpIntrin => kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, [], KbcListAddrHints.empty(), rt)
+        MirOpKind.OpIntrin => kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, [], KbcListAddrHints.empty(), rt, simd_ext_level)
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstUnit
             | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
             | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
@@ -1052,101 +1073,6 @@ pure fn kbc_canonical_simd_op_tag(op KbcSimdOp) Int {
         KbcSimdOp.OpV128AddF32 => 83
         KbcSimdOp.OpV128ExtractI32 => 84
     }
-}
-
-/// Canonical `.kbc` v1 tag value for every `KbcIntrinId` variant (0 `_ =>` wildcards).
-pure fn kbc_canonical_intrin_tag(id KbcIntrinId) Int {
-    match id {
-        KbcIntrinId.Clz => 10
-        KbcIntrinId.Ctz => 11
-        KbcIntrinId.Popcnt => 12
-        KbcIntrinId.Bitrev => 13
-        KbcIntrinId.Bswap => 14
-        KbcIntrinId.Rotl => 15
-        KbcIntrinId.Rotr => 16
-        KbcIntrinId.Fma => 30
-        KbcIntrinId.Fsqrt => 31
-        KbcIntrinId.Fabs => 32
-        KbcIntrinId.Ffloor => 34
-        KbcIntrinId.Fceil => 35
-        KbcIntrinId.Ftrunc => 36
-        KbcIntrinId.Frint => 37
-        KbcIntrinId.Fmin => 38
-        KbcIntrinId.Fmax => 39
-        KbcIntrinId.AesEnc => 53
-        KbcIntrinId.AesEncLast => 54
-        KbcIntrinId.AesDec => 55
-        KbcIntrinId.AesDecLast => 56
-        KbcIntrinId.AesImc => 57
-        KbcIntrinId.ClmulLo => 58
-        KbcIntrinId.ClmulHi => 59
-        KbcIntrinId.V128Load => 63
-        KbcIntrinId.V128Store => 64
-        KbcIntrinId.V128SubI32 => 65
-        KbcIntrinId.V128And => 66
-        KbcIntrinId.V128Or => 67
-        KbcIntrinId.V128Xor => 68
-        KbcIntrinId.V128AddI64 => 69
-        KbcIntrinId.V128AddF64 => 70
-        KbcIntrinId.V128MulF32 => 71
-        KbcIntrinId.V128MulF64 => 72
-        KbcIntrinId.V128FmaF32 => 73
-        KbcIntrinId.V128CmpeqMask16 => 76
-        KbcIntrinId.V128SplatF64 => 77
-        KbcIntrinId.V128SubF64 => 78
-        KbcIntrinId.V128ReduceAddI32 => 85
-        KbcIntrinId.V128ReduceAddF64 => 86
-        KbcIntrinId.V128SminI32 => 89
-        KbcIntrinId.V128SmaxI32 => 90
-        KbcIntrinId.V128Bitselect => 93
-        KbcIntrinId.V128ReduceAddI64 => 97
-        KbcIntrinId.V128SplatI8 => 98
-        KbcIntrinId.V128SplatI64 => 99
-        KbcIntrinId.V128FmaF64 => 100
-        KbcIntrinId.V128UsumU8I64 => 103
-        KbcIntrinId.V128ExtractF64Lo => 104
-        KbcIntrinId.V128ExtractF64Hi => 105
-    }
-}
-
-pure fn kbc_verify_wire_table_list(kind Text, entries List[(Int, Int, Text)]) Result[Int, Text] {
-    var checked = 0
-    var i = 0
-    while i < entries.len() {
-        let (act, exp, nm) = entries[i]
-        discard kbc_verify_wire_tag_entry(kind, act, exp, nm)?
-        checked = mir_inc(checked)
-        i = mir_inc(i)
-    }
-    Ok(checked)
-}
-
-pure fn kbc_verify_mir_wire_intrin_tags() Result[Int, Text] {
-    let intrs = [
-        KbcIntrinId.Clz, KbcIntrinId.Ctz, KbcIntrinId.Popcnt, KbcIntrinId.Bitrev, KbcIntrinId.Bswap,
-        KbcIntrinId.Rotl, KbcIntrinId.Rotr, KbcIntrinId.Fma, KbcIntrinId.Fmin, KbcIntrinId.Fmax,
-        KbcIntrinId.AesEnc, KbcIntrinId.AesEncLast, KbcIntrinId.AesDec, KbcIntrinId.AesDecLast,
-        KbcIntrinId.AesImc, KbcIntrinId.ClmulLo, KbcIntrinId.ClmulHi, KbcIntrinId.V128Load,
-        KbcIntrinId.V128Store, KbcIntrinId.V128SubI32, KbcIntrinId.V128And, KbcIntrinId.V128Or,
-        KbcIntrinId.V128Xor, KbcIntrinId.V128AddI64, KbcIntrinId.V128AddF64, KbcIntrinId.V128MulF32,
-        KbcIntrinId.V128MulF64, KbcIntrinId.V128FmaF32, KbcIntrinId.V128CmpeqMask16, KbcIntrinId.V128SplatF64,
-        KbcIntrinId.V128SubF64, KbcIntrinId.V128ReduceAddI32, KbcIntrinId.V128ReduceAddF64,
-        KbcIntrinId.V128SminI32, KbcIntrinId.V128SmaxI32, KbcIntrinId.V128Bitselect,
-        KbcIntrinId.V128ReduceAddI64, KbcIntrinId.V128SplatI8, KbcIntrinId.V128SplatI64,
-        KbcIntrinId.V128FmaF64, KbcIntrinId.V128UsumU8I64, KbcIntrinId.V128ExtractF64Lo,
-        KbcIntrinId.V128ExtractF64Hi,
-    ]
-    var checked = 0
-    var i = 0
-    while i < intrs.len() {
-        let id = intrs[i]
-        let actual = id.tag().as(Int)
-        let expected = kbc_canonical_intrin_tag(id)
-        discard kbc_verify_wire_tag_entry("intrin", actual, expected, "KbcIntrinId#" ++ text.from_int(i))?
-        checked = mir_inc(checked)
-        i = mir_inc(i)
-    }
-    Ok(checked)
 }
 
 /// Fail-closed verification that EVERY `.kbc` v1 header constant, type tag, flag, predicate,

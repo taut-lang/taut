@@ -456,10 +456,38 @@ pure fn mir_inst_is_pure_dce_eligible(ins MirInst) Bool {
     if ins.op.tag() == MirOpKind.OpEnumNew.tag() {
         return ins.args.len() == 0 && ins.imm_int >= 0 && ins.imm_int < 256
     }
+    if ins.op.tag() == MirOpKind.OpListGet.tag() {
+        return ins.proved_safe
+    }
+    if ins.op.match(MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpIntCastChecked) {
+        return ins.int_meta.mode.match(MirArithMode.AmProvedNsw | MirArithMode.AmProvedNuw)
+    }
+    if ins.op.tag() == MirOpKind.OpIntrin.tag() {
+        return match MirIntrinKind.from_code(ins.imm_int) {
+            Some(k) => k.match(
+                MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdF32x4Splat
+                | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
+                | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
+                | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
+                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
+                | MirIntrinKind.MiSimdF32x4CmpEq | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
+                | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
+                | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
+                | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdI32x4New
+                | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub
+                | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4ReduceSum
+            ) || (ins.proved_safe && k.match(
+                    MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane | MirIntrinKind.MiSimdI32x4Lane
+            ))
+            None => false
+        }
+    }
     ins.op.match(
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
-        | MirOpKind.OpCopy | MirOpKind.OpEnumTag | MirOpKind.OpEq | MirOpKind.OpNe
-        | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+        | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalAddr | MirOpKind.OpEnumTag
+        | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg
+        | MirOpKind.OpIntCast | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
+        | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
         | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
         | MirOpKind.OpBitXor
     )

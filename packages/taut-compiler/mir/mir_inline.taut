@@ -32,9 +32,9 @@ impl MirInlineBudget {
             hot_leaf_max_insts = 220
             hot_leaf_max_blocks = 24
             hot_leaf_max_sites = 10
-            max_caller_insts = 4200
-            max_caller_blocks = 420
-            max_per_caller = 32
+            max_caller_insts = 6400
+            max_caller_blocks = 480
+            max_per_caller = 64
             spec_max_insts = 900
             spec_max_blocks = 120
             spec_max_clones = 28
@@ -301,50 +301,6 @@ pure fn mir_detect_recursive_fns(m MirModule) List[Bool] {
 
 // ============================================================================
 // 4. Bounded General MIR Small/Leaf Kernel Inlining (Value & `inout` Safe)
-// ============================================================================
-
-pure fn mir_op_is_heap_alloc(op MirOpKind) Bool {
-    match op {
-        MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
-            | MirOpKind.OpListPush | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpTextConcat
-            | MirOpKind.OpTextSlice | MirOpKind.OpTextFromInt | MirOpKind.OpTextFromFloat
-            | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpDynPack | MirOpKind.OpClosureNew => true
-        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
-            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
-            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
-            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
-            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
-            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
-            | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumTag
-            | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
-            | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
-            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListLen
-            | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
-            | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpListPop
-            | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
-            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
-            | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
-            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
-            | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpIntrin => false
-    }
-}
-
-pure fn mir_fn_has_heap_alloc(f MirFunc) Bool {
-    var bi = 0
-    while bi < f.blocks.len() {
-        var ii = 0
-        while ii < f.blocks[bi].insts.len() {
-            let ins = f.blocks[bi].insts[ii]
-            let is_rodata_unit = ins.op.tag() == MirOpKind.OpEnumNew.tag()
-                && ins.args.len() == 0 && ins.imm_int >= 0 && ins.imm_int < 256
-            if !is_rodata_unit && mir_op_is_heap_alloc(ins.op) { return true }
-            ii = mir_inc(ii)
-        }
-        bi = mir_inc(bi)
-    }
-    false
-}
-
 pure fn mir_count_module_call_sites(m MirModule) List[Int] {
     let nf = m.funcs.len()
     var counts = List.filled(if nf > 0 { nf } else { 1 }, 0)
@@ -392,7 +348,9 @@ pure fn mir_callee_inline_eligible_at(
         return in_hot_loop && site_cnt <= b.hot_leaf_max_sites && !mir_fn_has_heap_alloc(g)
             && ni <= b.hot_leaf_max_insts && nb <= b.hot_leaf_max_blocks
     }
-    ni <= b.max_insts && nb <= b.max_blocks
+    if ni <= b.max_insts && nb <= b.max_blocks { return true }
+    // Loop-free small SIMD/POD-record helpers (e.g. `V16` tile/strip kernels) unlock SROA once inlined.
+    nb <= 8 && ni <= 320 && (mir_fn_has_any_simd_v128(g) || mir_ty_is_pod_record(m, g.ret_ty))
 }
 
 pure fn mir_rec_val_source_lid(caller MirFunc, rv Int, def_b List[Int], def_i List[Int]) Int {
@@ -453,7 +411,30 @@ pure fn mir_resolve_inout_bindings(
             if !av.is_some() || avr < 0 || avr >= def_b.len() || avr >= def_i.len() { return (false, []) }
             let db = def_b[avr]
             let di = def_i[avr]
-            if db < 0 || db >= caller.blocks.len() || di < 0 || di >= caller.blocks[db].insts.len() {
+            if db < 0 {
+                // Forwarding a caller `inout` parameter directly to a callee `inout` parameter.
+                var c_io_lid = -1
+                var cpi = 0
+                while cpi < caller.params.len() {
+                    if caller.params[cpi].is_inout && caller.params[cpi].val.raw() == avr {
+                        c_io_lid = mir_find_inout_local_for_param(caller, caller.params[cpi].name)
+                        break
+                    }
+                    cpi = mir_inc(cpi)
+                }
+                if c_io_lid < 0 || c_io_lid >= caller.locals.len() { return (false, []) }
+                bindings.push(MirInoutArgBinding {
+                        callee_lid = clid
+                        kind = 1
+                        caller_lid = c_io_lid
+                        field_rec = MirValId.none()
+                        field_off = -1
+                        field_addr = av
+                })
+                pi = mir_inc(pi)
+                continue
+            }
+            if db >= caller.blocks.len() || di < 0 || di >= caller.blocks[db].insts.len() {
                 return (false, [])
             }
             let dins = caller.blocks[db].insts[di]
@@ -914,7 +895,7 @@ pure fn mir_inline_small_calls_in_fn(
     let b = MirInlineBudget.default()
     var inlined_here = 0
     var round = 0
-    while round < 4 && inlined_here < b.max_per_caller {
+    while round < 16 && inlined_here < b.max_per_caller {
         var did_any = false
         let cyc = mir_compute_cycle_blocks(caller)
         var bi = 0
@@ -957,6 +938,8 @@ pure fn mir_inline_small_calls_in_fn(
             mir_prop_copies_in_fn(caller)
             stats.folded_branches = stats.folded_branches + mir_fold_const_branches(caller)
             mir_compact_reachable_blocks(caller)
+            mir_elim_single_pred_block_params(caller)
+            mir_merge_trivial_jump_blocks(caller)
         } else { break }
         round = mir_inc(round)
     }
@@ -1073,6 +1056,11 @@ pure fn mir_build_unique_inout_clone(
             ins.args = mir_map_val_list(repl, ins.args)
             if ins.op.is_cow_mutating() && ins.a0.is_some() && ins.a0.raw() < is_uniq_v.len()
                 && is_uniq_v[ins.a0.raw()] {
+                ins.cow_guard = MirCowGuard.CgUnique
+            } else if ins.op.tag() == MirOpKind.OpIntrin.tag()
+                && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+                && ins.args.len() >= 1 && ins.args[0].is_some()
+                && ins.args[0].raw() < is_uniq_v.len() && is_uniq_v[ins.args[0].raw()] {
                 ins.cow_guard = MirCowGuard.CgUnique
             }
             blk.insts[ii] = ins
@@ -1234,10 +1222,22 @@ impl MirModule {
         if stats.spec_clones != sc0 { is_rec = mir_detect_recursive_fns(self) }
         let sc1 = stats.spec_clones
         mir_spec_const_call_args(self, is_rec, stats)
-        // 3. Bounded small/hot-loop leaf kernel inlining + copy-prop + branch folding
+        // 2b. Pre-inline `Float32x4` peepholes & POD-record SROA shrink SIMD/POD helpers so they inline cleanly
+        var pfi = 0
+        while pfi < self.funcs.len() {
+            var pf = self.funcs[pfi]
+            if !pf.is_extern {
+                mir_peephole_f32x4_ops(pf)
+                mir_sroa_pod_records(self, pf)
+                mir_dce_pure_insts(pf)
+                self.funcs[pfi] = pf
+            }
+            pfi = mir_inc(pfi)
+        }
+        // 3. Bounded small/hot-loop leaf kernel inlining + copy-prop + branch folding + interleaved SIMD/POD cleanup
         if stats.spec_clones != sc1 { is_rec = mir_detect_recursive_fns(self) }
         var pass = 0
-        while pass < 3 {
+        while pass < 4 {
             let prev_inlined = stats.inlined_calls
             let site_counts = mir_count_module_call_sites(self)
             var fi = 0
@@ -1245,7 +1245,13 @@ impl MirModule {
                 var caller = self.funcs[fi]
                 let before = stats.inlined_calls
                 mir_inline_small_calls_in_fn(self, fi, is_rec, site_counts, caller, stats)
-                if stats.inlined_calls > before { self.funcs[fi] = caller }
+                if stats.inlined_calls > before {
+                    mir_elim_readonly_param_locals(self, caller)
+                    mir_peephole_f32x4_ops(caller)
+                    mir_sroa_pod_records(self, caller)
+                    mir_dce_pure_insts(caller)
+                    self.funcs[fi] = caller
+                }
                 fi = mir_inc(fi)
             }
             if stats.inlined_calls == prev_inlined { break }
@@ -1263,15 +1269,16 @@ impl MirModule {
         }
         // 5. Interprocedural callee-unique (`__uniq`) specialization for remaining non-inlined calls
         mir_spec_unique_inout_callees(self, stats)
-        // 6. Post-inline / post-spec read-only param local cleanup
+        // 6. Post-inline / post-spec read-only param local cleanup & pre-Perceus POD record SROA
         var efi = 0
         while efi < self.funcs.len() {
             var ef = self.funcs[efi]
             mir_elim_readonly_param_locals(self, ef)
+            mir_sroa_pod_records(self, ef)
             self.funcs[efi] = ef
             efi = mir_inc(efi)
         }
-        // 7. General OPT-13 Wave 3 MIR SIMD vectorization, V128 LICM/accum-SSA, and 4-lane SLP
+        // 7. General OPT-13 Wave 3/4 MIR SIMD vectorization, V128 LICM/accum-SSA, 4-lane SLP, & Float32x4 peepholes
         mir_run_wave3_vec_passes(self)
         discard self.validate_ssa()?
         Ok(stats)

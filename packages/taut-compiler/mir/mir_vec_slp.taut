@@ -1194,16 +1194,28 @@ pure fn mir_run_wave3_vec_passes(inout m MirModule) {
     var fi = 0
     while fi < m.funcs.len() {
         var f = m.funcs[fi]
-        if !f.is_extern && f.blocks.len() > 1 && mir_fn_has_float32_ops(f) {
-            mir_dce_pure_insts(f)
-            mir_merge_trivial_jump_blocks(f)
-            mir_vectorize_f32_unit_loops(f)
-            mir_merge_trivial_jump_blocks(f)
-            mir_hoist_loop_v128_loads_and_accums(f)
-            mir_slp_4lane_f32_accum_loops(f)
-            mir_merge_trivial_jump_blocks(f)
-            mir_dce_pure_insts(f)
-            if mir_fn_has_v128_intrin(f) {
+        if !f.is_extern && f.blocks.len() > 1 {
+            mir_prove_counted_loop_inc_nsw(f)
+            if mir_fn_has_float32_ops(f) {
+                mir_dce_pure_insts(f)
+                mir_merge_trivial_jump_blocks(f)
+                mir_vectorize_f32_unit_loops(f)
+                mir_merge_trivial_jump_blocks(f)
+                mir_vectorize_dynamic_f32_loops(f)
+                mir_merge_trivial_jump_blocks(f)
+                mir_peephole_f32x4_ops(f)
+                mir_hoist_loop_v128_loads_and_accums(f)
+                mir_slp_4lane_f32_accum_loops(f)
+                mir_merge_trivial_jump_blocks(f)
+                mir_opt_outer_v128_loops(f)
+                mir_merge_trivial_jump_blocks(f)
+                mir_peephole_f32x4_ops(f)
+                mir_dce_pure_insts(f)
+                if mir_fn_has_v128_intrin(f) {
+                    mir_pair_v128_loads_in_fn(f)
+                }
+            } else if mir_fn_has_v128_intrin(f) {
+                mir_peephole_f32x4_ops(f)
                 mir_pair_v128_loads_in_fn(f)
             }
             m.funcs[fi] = f

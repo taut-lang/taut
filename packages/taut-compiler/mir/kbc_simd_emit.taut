@@ -1,0 +1,1033 @@
+// packages/taut-compiler/mir/kbc_simd_emit.taut
+// OPT-13 Wave 4 KBC SIMD Extension (`106..127`) Emission, Capability Probe,
+// `KbcFnBuf` V128 Pack/Lane Helpers, Outer V128 Loop Optimizer, & Wire Tag Parity.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+
+impl KbcEmitter {
+    /// Compiles a validated `MirModule` into Kova `.kbc` v1 bytes tailored to `target_triple`.
+    pub pure fn emit_module_for_target(self, m MirModule, target_triple Text) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
+        let bs = self.emit_module_for_target_with_simd_ext(m, target_triple, 0)?
+        Ok(bs)
+    }
+
+    /// Compiles a validated `MirModule` into Kova `.kbc` v1 bytes with explicit Kova SIMD capability level (`0|1|2`).
+    pub pure fn emit_module_for_target_with_simd_ext(
+        self,
+        m MirModule,
+        target_triple Text,
+        simd_ext_level Int
+    ) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
+        }
+        match m.validate_ssa() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let user_nf = m.funcs.len()
+        var user_save = -1
+        var user_argc = -1
+        var user_argv = -1
+        var main_idx = -1
+        var si0 = 0
+        while si0 < user_nf {
+            let fnm = m.funcs[si0].name
+            if fnm == "taut_rt_save_args_abi" { user_save = si0 }
+            else if fnm == "taut_rt_saved_argc_abi" { user_argc = si0 }
+            else if fnm == "taut_rt_saved_argv_abi" { user_argv = si0 }
+            else if fnm == "main" && !m.funcs[si0].is_extern { main_idx = si0 }
+            si0 = mir_inc(si0)
+        }
+        var rt = KbcRtSyms.allocate_for_module(user_nf, user_save, user_argc, user_argv)
+        let data_blob_end = m.strings.len() + m.data_blobs.len()
+        rt.unit_enum_blob = data_blob_end
+        rt.cli_args_blob = mir_inc(data_blob_end)
+        let is_wasi = kbc_target_is_wasi(target_triple)
+        let has_os = m.uses_os_abi() || is_wasi
+        let rt_extra = KbcRtSyms.extra_helper_count(user_save, user_argc, user_argv)
+        let os_rt = KbcOsSyms.allocate(user_nf + rt_extra, mir_inc(rt.cli_args_blob), target_triple, rt.cli_args_blob)
+
+        var fbs List[KbcFnBuf] = []
+        var fi = 0
+        while fi < user_nf {
+            let mf = m.funcs[fi]
+            let fbuf = if mf.is_extern && mf.name == "taut_rt_save_args_abi" {
+                build_rt_save_args_abi(rt.cli_args_blob)
+            } else if mf.is_extern && mf.name == "taut_rt_saved_argc_abi" {
+                build_rt_saved_argc_abi(rt.cli_args_blob)
+            } else if mf.is_extern && mf.name == "taut_rt_saved_argv_abi" {
+                build_rt_saved_argv_abi(rt.cli_args_blob)
+            } else if is_wasi && mf.is_extern && mf.name == "taut_sys_env" {
+                build_wasi_sys_env_alias(os_rt.getenv_idx, os_rt.empty_str_blob)
+            } else if has_os && mf.is_extern && mf.name.starts_with("__mir_os_") {
+                kbc_emit_os_helper_for_target(mf.name, rt, os_rt, is_wasi)?
+            } else {
+                self.emit_func(m, mf, rt, target_triple, simd_ext_level)?
+            }
+            fbs.push(fbuf)
+            fi = mir_inc(fi)
+        }
+        rt.append_helpers_for_target(fbs, user_save < 0, user_argc < 0, user_argv < 0, is_wasi, os_rt.write_idx)
+        if has_os {
+            os_rt.append_helpers_for_target(rt, fbs, is_wasi)
+        }
+        if is_wasi && self.target_c_main && main_idx >= 0 {
+            fbs.push(build_wasi_start_wrapper(main_idx, os_rt.uexit_idx))
+        }
+
+        let total_nf = fbs.len()
+        let has_wave7 = m.has_custom_sections()
+        let kbc_flags = if has_wave7 { KBC_FLAG_EXT_META | KBC_FLAG_WAVE7_META } else { KBC_FLAG_EXT_META }
+        var kbc = Bytes.with_capacity(256)
+        let magic = b"KBC"
+        kbc.push(magic[0])
+        kbc.push(magic[1])
+        kbc.push(magic[2])
+        kbc.push(0u8)
+        discard kbc_push_u32_le_checked(kbc, KBC_VERSION_VAL, "kbc version")?
+        discard kbc_push_u32_le_checked(kbc, kbc_flags, "kbc flags")?
+        discard kbc_push_u32_le_checked(kbc, total_nf, "kbc fn_count")?
+        discard kbc_push_lp_checked(kbc, m.name, "kbc mod name")?
+
+        fi = 0
+        while fi < total_nf {
+            var fb = fbs[fi]
+            let fbytes = encode_fn_buf(fb)?
+            fbs[fi] = fb
+            kbc.append(fbytes)
+            fi = mir_inc(fi)
+        }
+
+        // Data blobs: NUL-terminated .rodata string literals + user @embed/.rodata blobs + unit-enum table (+ OS blobs)
+        discard kbc_append_hosted_blobs_and_trailers(kbc, m, total_nf, has_os, has_wave7)?
+
+        match KbcEmitter.validate_header(kbc) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        if kbc.len() >= 32 {
+            return Ok(kbc)
+        }
+        Err("KBC emit fail-closed: truncated KBC header")
+    }
+
+}
+
+impl KbcFnBuf {
+    pure fn emit_v128_pack_4x32(inout self, v0 Int, v1 Int, v2 Int, v3 Int) Int {
+        let slot = self.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+        let o4 = self.const_int(K_TY_I64, 4)
+        let o8 = self.const_int(K_TY_I64, 8)
+        let o12 = self.const_int(K_TY_I64, 12)
+        let p1 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o4, MK_A0_A1_VID)
+        let p2 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o8, MK_A0_A1_VID)
+        let p3 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o12, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, v0, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p1, v1, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p2, v2, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p3, v3, MK_A0_A1_VID)
+        self.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [slot])
+    }
+
+    pure fn emit_v128_pack_2x64(inout self, lo Int, hi Int) Int {
+        let slot = self.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 16, 16, MK_RAW)
+        let o8 = self.const_int(K_TY_I64, 8)
+        let p1 = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, o8, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, lo, MK_A0_A1_VID)
+        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p1, hi, MK_A0_A1_VID)
+        self.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [slot])
+    }
+
+    pure fn emit_v128_f32_lane_const(inout self, v Int, lane Int) Int {
+        let i32_v = self.emit_simd_op(KbcSimdOp.OpV128ExtractI32, K_TY_I32, lane, v, 0, MK_A0_VID)
+        self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, i32_v, 0, MK_A0_VID)
+    }
+
+    pure fn emit_v128_f32_reduce_sum(inout self, v Int) Int {
+        let l0 = self.emit_v128_f32_lane_const(v, 0)
+        let l1 = self.emit_v128_f32_lane_const(v, 1)
+        let l2 = self.emit_v128_f32_lane_const(v, 2)
+        let l3 = self.emit_v128_f32_lane_const(v, 3)
+        let s01 = self.emit(K_OP_FADD, K_FLAG_NONE, K_TY_F32, 0, l0, l1, MK_A0_A1_VID)
+        let s23 = self.emit(K_OP_FADD, K_FLAG_NONE, K_TY_F32, 0, l2, l3, MK_A0_A1_VID)
+        self.emit(K_OP_FADD, K_FLAG_NONE, K_TY_F32, 0, s01, s23, MK_A0_A1_VID)
+    }
+
+    pure fn emit_v128_f32_lane_binop(inout self, a Int, b Int, lane Int, op_tag Int) Int {
+        let la = self.emit_v128_f32_lane_const(a, lane)
+        let lb = self.emit_v128_f32_lane_const(b, lane)
+        if op_tag == 0 {
+            self.emit(K_OP_FDIV, K_FLAG_NONE, K_TY_F32, 0, la, lb, MK_A0_A1_VID)
+        } else if op_tag == 1 {
+            self.emit_intrin(KbcIntrinId.Fmin, K_TY_F32, [la, lb])
+        } else {
+            self.emit_intrin(KbcIntrinId.Fmax, K_TY_F32, [la, lb])
+        }
+    }
+
+    pure fn emit_v128_f32_scalar_lane_op(inout self, a Int, b Int, op_tag Int) Int {
+        let l0 = self.emit_v128_f32_lane_binop(a, b, 0, op_tag)
+        let l1 = self.emit_v128_f32_lane_binop(a, b, 1, op_tag)
+        let l2 = self.emit_v128_f32_lane_binop(a, b, 2, op_tag)
+        let l3 = self.emit_v128_f32_lane_binop(a, b, 3, op_tag)
+        self.emit_v128_pack_4x32(l0, l1, l2, l3)
+    }
+
+    pure fn emit_v128_mask_lane32(inout self, m64 Int, z32 Int, one64 Int, lane Int) Int {
+        let sh_v = if lane == 0 {
+            m64
+        } else {
+            let shc = self.const_int(K_TY_I64, lane)
+            self.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I64, 0, m64, shc, MK_A0_A1_VID)
+        }
+        let bit64 = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, sh_v, one64, MK_A0_A1_VID)
+        let bit32 = self.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, bit64, 0, MK_A0_VID)
+        self.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I32, 0, z32, bit32, MK_A0_A1_VID)
+    }
+
+    pure fn emit_v128_f64_scalar_lane_op(inout self, a Int, b Int, op_tag Int) Int {
+        let a0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [a])
+        let a1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [a])
+        let b0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [b])
+        let b1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [b])
+        let r0 = if op_tag == 0 {
+            self.emit(K_OP_FDIV, K_FLAG_NONE, K_TY_F64, 0, a0, b0, MK_A0_A1_VID)
+        } else if op_tag == 1 {
+            self.emit_intrin(KbcIntrinId.Fmin, K_TY_F64, [a0, b0])
+        } else {
+            self.emit_intrin(KbcIntrinId.Fmax, K_TY_F64, [a0, b0])
+        }
+        let r1 = if op_tag == 0 {
+            self.emit(K_OP_FDIV, K_FLAG_NONE, K_TY_F64, 0, a1, b1, MK_A0_A1_VID)
+        } else if op_tag == 1 {
+            self.emit_intrin(KbcIntrinId.Fmin, K_TY_F64, [a1, b1])
+        } else {
+            self.emit_intrin(KbcIntrinId.Fmax, K_TY_F64, [a1, b1])
+        }
+        self.emit_v128_pack_2x64(r0, r1)
+    }
+
+    pure fn emit_v128_lane_u64(inout self, v Int, idx64 Int, has_c Bool, c_val Int) Int {
+        if has_c && c_val == 0 {
+            let f0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [v])
+            return self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f0, 0, MK_A0_VID)
+        }
+        if has_c && c_val == 1 {
+            let f1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [v])
+            return self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f1, 0, MK_A0_VID)
+        }
+        let c2 = self.const_int(K_TY_I64, 2)
+        let oob = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, c2, MK_A0_A1_VID)
+        kbc_emit_trap_if(self, oob)
+        let f0 = self.emit_intrin(KbcIntrinId.V128ExtractF64Lo, K_TY_F64, [v])
+        let f1 = self.emit_intrin(KbcIntrinId.V128ExtractF64Hi, K_TY_F64, [v])
+        let u0 = self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f0, 0, MK_A0_VID)
+        let u1 = self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, f1, 0, MK_A0_VID)
+        let c1 = self.const_int(K_TY_I64, 1)
+        let is1 = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, idx64, c1, MK_A0_A1_VID)
+        self.emit_select(K_TY_I64, is1, u1, u0)
+    }
+}
+
+// ============================================================================
+// Wave 4 SIMD Extension Helpers (`simd_ext_level = 0 | 1 | 2`) & Kova Capability Probe
+// ============================================================================
+
+/// Extracts a constant `Float32` lane (`0..3`) using native `V128ExtractF32_0..3` (`117..120`) on
+/// `simd_ext_level >= 1` (zero GPR crossing!) and `OpV128ExtractI32 + bitcast` on `0`.
+pure fn kbc_emit_v128_f32_lane_const_ext(inout fb KbcFnBuf, v Int, lane Int, simd_ext_level Int) Int {
+    if simd_ext_level >= 1 {
+        let iid = if lane == 0 {
+            KbcIntrinId.V128ExtractF32_0
+        } else if lane == 1 {
+            KbcIntrinId.V128ExtractF32_1
+        } else if lane == 2 {
+            KbcIntrinId.V128ExtractF32_2
+        } else {
+            KbcIntrinId.V128ExtractF32_3
+        }
+        return fb.emit_intrin(iid, K_TY_F32, [v])
+    }
+    fb.emit_v128_f32_lane_const(v, lane)
+}
+
+/// Exact 4-lane ordered `Float32` comparison mask (`-1` if true else `0` per lane).
+pure fn kbc_emit_v128_f32_cmp_ext(
+    inout fb KbcFnBuf,
+    v0 Int,
+    v1 Int,
+    pred KbcFcmpPred,
+    simd_ext_level Int
+) Int {
+    if simd_ext_level >= 1 {
+        let iid = match pred {
+            KbcFcmpPred.Oeq | KbcFcmpPred.One => KbcIntrinId.V128CmpEqF32
+            KbcFcmpPred.Ogt | KbcFcmpPred.Olt => KbcIntrinId.V128CmpGtF32
+            KbcFcmpPred.Oge | KbcFcmpPred.Ole => KbcIntrinId.V128CmpGeF32
+        }
+        return fb.emit_intrin(iid, K_TY_V128, [v0, v1])
+    }
+    let m1 = fb.const_int(K_TY_I32, -1)
+    let z0 = fb.const_int(K_TY_I32, 0)
+    var lanes List[Int] = []
+    var li = 0
+    while li < 4 {
+        let la = fb.emit_v128_f32_lane_const(v0, li)
+        let lb = fb.emit_v128_f32_lane_const(v1, li)
+        let c = fb.emit(
+            KbcFloatExtOp.Fcmp.tag().as(Int),
+            K_FLAG_NONE,
+            K_TY_I1,
+            pred.tag().as(Int),
+            la,
+            lb,
+            MK_A0_A1_VID
+        )
+        lanes.push(fb.emit_select(K_TY_I32, c, m1, z0))
+        li = mir_inc(li)
+    }
+    fb.emit_v128_pack_4x32(
+        vec_int_at(lanes, 0, 0),
+        vec_int_at(lanes, 1, 0),
+        vec_int_at(lanes, 2, 0),
+        vec_int_at(lanes, 3, 0)
+    )
+}
+
+/// Exact 4-lane ordered `a > b ? tv : fv` (`V128FmaxF32` when `ext >= 2 && a==tv && b==fv`;
+/// `V128CmpGtF32 + V128Bitselect` when `ext >= 1`; 4× scalar `fcmp.ogt + select.f32` on `ext == 0`).
+pure fn kbc_emit_v128_f32_select_gt_ext(
+    inout fb KbcFnBuf,
+    v0 Int,
+    v1 Int,
+    v2 Int,
+    v3 Int,
+    same_as_fmax Bool,
+    simd_ext_level Int
+) Int {
+    if simd_ext_level >= 2 && same_as_fmax {
+        return fb.emit_intrin(KbcIntrinId.V128FmaxF32, K_TY_V128, [v0, v1])
+    }
+    if simd_ext_level >= 1 {
+        let mask = fb.emit_intrin(KbcIntrinId.V128CmpGtF32, K_TY_V128, [v0, v1])
+        return fb.emit_intrin(KbcIntrinId.V128Bitselect, K_TY_V128, [mask, v2, v3])
+    }
+    var lanes List[Int] = []
+    var li = 0
+    while li < 4 {
+        let la = fb.emit_v128_f32_lane_const(v0, li)
+        let lb = fb.emit_v128_f32_lane_const(v1, li)
+        let lt = fb.emit_v128_f32_lane_const(v2, li)
+        let lf = fb.emit_v128_f32_lane_const(v3, li)
+        let c = fb.emit(
+            KbcFloatExtOp.Fcmp.tag().as(Int), K_FLAG_NONE, K_TY_I1, KbcFcmpPred.Ogt.tag().as(Int),
+            la, lb, MK_A0_A1_VID
+        )
+        lanes.push(fb.emit_select(K_TY_F32, c, lt, lf))
+        li = mir_inc(li)
+    }
+    fb.emit_v128_pack_4x32(
+        vec_int_at(lanes, 0, 0),
+        vec_int_at(lanes, 1, 0),
+        vec_int_at(lanes, 2, 0),
+        vec_int_at(lanes, 3, 0)
+    )
+}
+
+/// 4-lane truncating `Float32x4 -> Int32x4` (`V128F32ToI32 = 125` on `ext >= 2`; 4× `fptosi` fallback).
+pure fn kbc_emit_v128_f32_to_i32_ext(inout fb KbcFnBuf, v0 Int, simd_ext_level Int) Int {
+    if simd_ext_level >= 2 {
+        return fb.emit_intrin(KbcIntrinId.V128F32ToI32, K_TY_V128, [v0])
+    }
+    var lanes List[Int] = []
+    var li = 0
+    while li < 4 {
+        let lf = kbc_emit_v128_f32_lane_const_ext(fb, v0, li, simd_ext_level)
+        lanes.push(fb.emit(K_OP_FPTOSI, K_FLAG_NONE, K_TY_I32, 0, lf, 0, MK_A0_VID))
+        li = mir_inc(li)
+    }
+    fb.emit_v128_pack_4x32(
+        vec_int_at(lanes, 0, 0),
+        vec_int_at(lanes, 1, 0),
+        vec_int_at(lanes, 2, 0),
+        vec_int_at(lanes, 3, 0)
+    )
+}
+
+/// Horizontal exact ordered `max_gt` across 4 `Float32` lanes (`V128ReduceFmaxF32 = 127` on `ext >= 2`).
+pure fn kbc_emit_v128_f32_reduce_max_gt_ext(inout fb KbcFnBuf, v0 Int, simd_ext_level Int) Int {
+    if simd_ext_level >= 2 {
+        return fb.emit_intrin(KbcIntrinId.V128ReduceFmaxF32, K_TY_F32, [v0])
+    }
+    let l0 = kbc_emit_v128_f32_lane_const_ext(fb, v0, 0, simd_ext_level)
+    let l1 = kbc_emit_v128_f32_lane_const_ext(fb, v0, 1, simd_ext_level)
+    let l2 = kbc_emit_v128_f32_lane_const_ext(fb, v0, 2, simd_ext_level)
+    let l3 = kbc_emit_v128_f32_lane_const_ext(fb, v0, 3, simd_ext_level)
+    let c01 = fb.emit(
+        KbcFloatExtOp.Fcmp.tag().as(Int), K_FLAG_NONE, K_TY_I1, KbcFcmpPred.Ogt.tag().as(Int),
+        l1, l0, MK_A0_A1_VID
+    )
+    let m01 = fb.emit_select(K_TY_F32, c01, l1, l0)
+    let c23 = fb.emit(
+        KbcFloatExtOp.Fcmp.tag().as(Int), K_FLAG_NONE, K_TY_I1, KbcFcmpPred.Ogt.tag().as(Int),
+        l3, l2, MK_A0_A1_VID
+    )
+    let m23 = fb.emit_select(K_TY_F32, c23, l3, l2)
+    let c_all = fb.emit(
+        KbcFloatExtOp.Fcmp.tag().as(Int), K_FLAG_NONE, K_TY_I1, KbcFcmpPred.Ogt.tag().as(Int),
+        m23, m01, MK_A0_A1_VID
+    )
+    fb.emit_select(K_TY_F32, c_all, m23, m01)
+}
+
+/// Builds a tiny valid `.kbc` v1 binary probing Kova's support for Wave 4 SIMD extensions:
+///   - `level == 1`: verifies intrinsics `106..113, 117..120` (`kova >= 90993af`)
+///   - `level >= 2`: additionally verifies intrinsics `125..127` (`kova` Wave 4)
+pub pure fn kbc_build_simd_ext_probe(level Int) Result[Bytes, Text] {
+    var fb = KbcFnBuf.new_defined("probe_simd_ext", [K_TY_F32, K_TY_F32, K_TY_F64], [K_TY_F32])
+    let v0 = fb.emit_intrin(KbcIntrinId.V128SplatF32, K_TY_V128, [0])
+    let v1 = fb.emit_intrin(KbcIntrinId.V128SplatF32, K_TY_V128, [1])
+    let vd = fb.emit_intrin(KbcIntrinId.V128SplatF64, K_TY_V128, [2])
+    discard fb.emit_intrin(KbcIntrinId.V128DivF64, K_TY_V128, [vd, vd])
+    let vsub = fb.emit_intrin(KbcIntrinId.V128SubF32, K_TY_V128, [v0, v1])
+    let vdiv = fb.emit_intrin(KbcIntrinId.V128DivF32, K_TY_V128, [vsub, v1])
+    discard fb.emit_intrin(KbcIntrinId.V128CmpEqF32, K_TY_V128, [vdiv, v0])
+    let mgt = fb.emit_intrin(KbcIntrinId.V128CmpGtF32, K_TY_V128, [vdiv, v0])
+    discard fb.emit_intrin(KbcIntrinId.V128CmpGeF32, K_TY_V128, [vdiv, v0])
+    let vsel = fb.emit_intrin(KbcIntrinId.V128Bitselect, K_TY_V128, [mgt, vdiv, v0])
+    discard fb.emit_intrin(KbcIntrinId.V128ExtractF32_0, K_TY_F32, [vsel])
+    discard fb.emit_intrin(KbcIntrinId.V128ExtractF32_1, K_TY_F32, [vsel])
+    discard fb.emit_intrin(KbcIntrinId.V128ExtractF32_2, K_TY_F32, [vsel])
+    discard fb.emit_intrin(KbcIntrinId.V128ExtractF32_3, K_TY_F32, [vsel])
+    let sum = fb.emit_intrin(KbcIntrinId.V128ReduceAddF32, K_TY_F32, [vsel])
+    if level >= 2 {
+        discard fb.emit_intrin(KbcIntrinId.V128F32ToI32, K_TY_V128, [vsel])
+        let vmax = fb.emit_intrin(KbcIntrinId.V128FmaxF32, K_TY_V128, [vsel, v0])
+        let rmax = fb.emit_intrin(KbcIntrinId.V128ReduceFmaxF32, K_TY_F32, [vmax])
+        let tot = fb.emit(K_OP_FADD, K_FLAG_NONE, K_TY_F32, 0, sum, rmax, MK_A0_A1_VID)
+        fb.emit_ret([tot])
+    } else {
+        fb.emit_ret([sum])
+    }
+    var kbc = Bytes.with_capacity(256)
+    let magic = b"KBC"
+    kbc.push(magic[0]); kbc.push(magic[1]); kbc.push(magic[2]); kbc.push(0u8)
+    discard kbc_push_u32_le_checked(kbc, KBC_VERSION_VAL, "probe version")?
+    discard kbc_push_u32_le_checked(kbc, KBC_FLAG_EXT_META, "probe flags")?
+    discard kbc_push_u32_le_checked(kbc, 1, "probe fn_count")?
+    discard kbc_push_lp_checked(kbc, "simd_ext_probe", "probe mod")?
+    let fbytes = encode_fn_buf(fb)?
+    kbc.append(fbytes)
+    discard kbc_push_u32_le_checked(kbc, 0, "probe blobs")?
+    discard kbc_append_ext_meta_trailer(kbc, 1, 0)?
+    Ok(kbc)
+}
+
+// ============================================================================
+// Wave 4 Outer V128 Loop Optimizer (`mir_opt_outer_v128_loops`):
+//   - Hoists loop-invariant `proved_safe` `Float32` `OpListGet`s + `MiSimdF32x4Splat`s (`<= 16`)
+//     out of clean 2-block natural loops (e.g. `x[0..15]` out of `lm_head` strip loop)
+//   - Promotes 4-lane scalar `MiF32SelectGt` max-reductions on one `Float32` local (`top`)
+//     across the loop into a `Float32x4` SSA block parameter (`MiSimdF32x4SelectGt` in loop,
+//     `MiSimdF32x4ReduceMaxGt` once at loop exit), eliminating dead lane extracts & stores!
+// ============================================================================
+
+/// Resolves `v` (either directly or through a single-store body-only `OpLocalLoad(tmp)`) to
+/// `(MiSimdF32x4Lane(vec_v, lane), tmp_lid_or_neg1)`.
+pure fn mir_trace_v128_lane_arg(
+    f MirFunc,
+    bblk MirBlock,
+    body_bi Int,
+    v MirValId,
+    const_has List[Bool],
+    const_vals List[Int],
+    def_b List[Int],
+    def_i List[Int]
+) (Bool, MirValId, Int, Int) {
+    if !v.is_some() || vec_int_at(def_b, v.raw(), -1) != body_bi {
+        return (false, MirValId.none(), -1, -1)
+    }
+    var cur = v
+    var tmp_lid = -1
+    match vec_blk_inst(bblk, vec_int_at(def_i, cur.raw(), -1)) {
+        Some(ldi) => {
+            if ldi.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                let lid = ldi.local_id.raw()
+                if mir_local_only_used_in_block(f, lid, body_bi) {
+                    var st_cnt = 0
+                    var src_v = MirValId.none()
+                    var k = 0
+                    while k < bblk.insts.len() {
+                        let kins = bblk.insts[k]
+                        if kins.op.tag() == MirOpKind.OpLocalStore.tag() && kins.local_id.raw() == lid {
+                            st_cnt = mir_inc(st_cnt)
+                            src_v = kins.a0
+                        }
+                        k = mir_inc(k)
+                    }
+                    if st_cnt == 1 && src_v.is_some() && vec_int_at(def_b, src_v.raw(), -1) == body_bi {
+                        cur = src_v
+                        tmp_lid = lid
+                    }
+                }
+            }
+        }
+        None => { return (false, MirValId.none(), -1, -1) }
+    }
+    match vec_blk_inst(bblk, vec_int_at(def_i, cur.raw(), -1)) {
+        Some(li) => {
+            if li.op.tag() == MirOpKind.OpIntrin.tag()
+                && li.imm_int == MirIntrinKind.MiSimdF32x4Lane.tag().as(Int)
+                && li.args.len() == 2 && li.args[0].is_some() && li.args[1].is_some()
+                && vec_bool_at(const_has, li.args[1].raw()) {
+                let lane = vec_int_at(const_vals, li.args[1].raw(), -1)
+                if lane >= 0 && lane <= 3 {
+                    return (true, li.args[0], lane, tmp_lid)
+                }
+            }
+        }
+        None => {}
+    }
+    (false, MirValId.none(), -1, -1)
+}
+
+/// Optimizes one clean 2-block natural V128 loop (`hdr_bi`): hoists loop-invariant `Float32`
+/// `OpListGet` + `MiSimdF32x4Splat` into a loop-guarded preheader AND promotes 4-lane scalar `top`
+/// `MiF32SelectGt` max-reductions into a `Float32x4` SSA accumulator + exit `MiSimdF32x4ReduceMaxGt`.
+pure fn mir_try_opt_one_outer_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]) Bool {
+    let (ok_loop, _, body_bi, exit_bi) = mir_match_clean_2blk_loop(f, hdr_bi, preds)
+    if !ok_loop || hdr_bi < 0 || hdr_bi >= f.blocks.len()
+        || body_bi < 0 || body_bi >= f.blocks.len()
+        || exit_bi < 0 || exit_bi >= f.blocks.len() {
+        return false
+    }
+    let hblk = match vec_get_block(f, hdr_bi) { Some(b) => b, None => { return false } }
+    let bblk = match vec_get_block(f, body_bi) { Some(b) => b, None => { return false } }
+    let bn = bblk.insts.len()
+    if bn < 4 { return false }
+    // Only apply to loops that actually execute V128 vector work
+    var has_v128_work = false
+    var vi0 = 0
+    while vi0 < bn {
+        let ins0 = bblk.insts[vi0]
+        if ins0.op.tag() == MirOpKind.OpIntrin.tag() && ins0.ty.is_v128() {
+            has_v128_work = true; break
+        }
+        vi0 = mir_inc(vi0)
+    }
+    if !has_v128_work { return false }
+
+    let (const_has, const_vals) = mir_collect_const_ints(f)
+    let (def_b, def_i) = mir_collect_def_inst_locs(f)
+    let (idom, _) = compute_cfg_dominators(f)
+    let nl = if f.locals.len() > 0 { f.locals.len() } else { 1 }
+    let orig_cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var loc_stored = List.filled(nl, false)
+    var loc_store_cnt = List.filled(nl, 0)
+    var loc_load_cnt = List.filled(nl, 0)
+    var loc_store_val = List.filled(nl, 0)
+    var ii = 0
+    while ii < bn {
+        let ins = bblk.insts[ii]
+        if ins.op.tag() == MirOpKind.OpLocalStore.tag() {
+            let lid = ins.local_id.raw()
+            if lid >= 0 && lid < nl {
+                loc_stored[lid] = true
+                loc_store_cnt[lid] = mir_inc(loc_store_cnt[lid])
+                if ins.a0.is_some() { loc_store_val[lid] = ins.a0.raw() }
+            }
+        } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+            let lid = ins.local_id.raw()
+            if lid >= 0 && lid < nl { loc_load_cnt[lid] = mir_inc(loc_load_cnt[lid]) }
+        }
+        ii = mir_inc(ii)
+    }
+
+    // --- A. Identify loop-invariant `proved_safe` `Float32` `OpListGet` + `MiSimdF32x4Splat` (<= 16) ---
+    var hoist_get = List.filled(bn, false)
+    var hoist_splat = List.filled(bn, false)
+    var splat_src_get = List.filled(bn, -1)
+    var val_hoisted_get = List.filled(orig_cap, -1)
+    var hoist_get_cnt = 0
+    ii = 0
+    while ii < bn && hoist_get_cnt < 16 {
+        let ins = bblk.insts[ii]
+        if ins.op.tag() == MirOpKind.OpListGet.tag() && ins.proved_safe && ins.ty.is_float32()
+            && ins.dst.is_some() && ins.a0.is_some() && ins.a1.is_some()
+            && mir_val_is_packed_f32_list(f, ins.a0, def_b, def_i) {
+            let arr = ins.a0
+            let arr_inv = !(arr.raw() < def_b.len() && def_b[arr.raw()] == body_bi)
+            if arr_inv && !mir_body_may_write_list(f, bblk, arr, def_b, def_i)
+                && mir_idx_is_loop_inv_in_body(f, ins.a1, body_bi, loc_stored, def_b, def_i, idom, 0) {
+                hoist_get[ii] = true
+                if ins.dst.raw() < orig_cap { val_hoisted_get[ins.dst.raw()] = ii }
+                hoist_get_cnt = mir_inc(hoist_get_cnt)
+            }
+        }
+        ii = mir_inc(ii)
+    }
+    var hoist_splat_cnt = 0
+    ii = 0
+    while ii < bn && hoist_splat_cnt < 16 {
+        let ins = bblk.insts[ii]
+        if ins.op.tag() == MirOpKind.OpIntrin.tag()
+            && ins.imm_int == MirIntrinKind.MiSimdF32x4Splat.tag().as(Int)
+            && ins.dst.is_some() && ins.args.len() == 1 && ins.args[0].is_some() {
+            let sr = ins.args[0].raw()
+            var g_idx = vec_int_at(val_hoisted_get, sr, -1)
+            // Also unwrap single-store body-only local copy `let x0 = x[0]; splat(x0)`
+            if g_idx < 0 && vec_int_at(def_b, sr, -1) == body_bi {
+                match vec_blk_inst(bblk, vec_int_at(def_i, sr, -1)) {
+                    Some(ldi) => {
+                        if ldi.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                            let lid = ldi.local_id.raw()
+                            if lid >= 0 && lid < nl && loc_store_cnt[lid] == 1
+                                && mir_local_only_used_in_block(f, lid, body_bi) {
+                                g_idx = vec_int_at(val_hoisted_get, loc_store_val[lid], -1)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            if g_idx >= 0 {
+                hoist_splat[ii] = true
+                splat_src_get[ii] = g_idx
+                hoist_splat_cnt = mir_inc(hoist_splat_cnt)
+            }
+        }
+        ii = mir_inc(ii)
+    }
+
+    // --- B. Match 4-lane scalar `MiF32SelectGt` max-reduction on ONE `Float32` local `top_lid` ---
+    var top_lid = -1
+    var top_vec = MirValId.none()
+    var top_skip = List.filled(bn, false)
+    var top_insert_ii = -1
+    var dead_lane_lids List[Int] = []
+    var cand_sel List[Int] = []
+    var cand_st List[Int] = []
+    var cand_ld List[Int] = []
+    var cand_lane List[Int] = []
+    var cand_tmp List[Int] = []
+    var cand_top_lid = -1
+    var cand_vec = MirValId.none()
+    ii = 0
+    while ii < bn {
+        let ins = bblk.insts[ii]
+        if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
+            let lid = ins.local_id.raw()
+            let sr = ins.a0.raw()
+            if lid >= 0 && lid < f.locals.len() && !f.locals[lid].is_inout && f.locals[lid].ty.is_float32()
+                && vec_int_at(def_b, sr, -1) == body_bi {
+                let s_ii = vec_int_at(def_i, sr, -1)
+                match vec_blk_inst(bblk, s_ii) {
+                    Some(si) => {
+                        if si.op.tag() == MirOpKind.OpIntrin.tag()
+                            && si.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(Int)
+                            && si.args.len() == 4
+                            && si.args[0].raw() == si.args[2].raw()
+                            && si.args[1].raw() == si.args[3].raw()
+                            && vec_int_at(def_b, si.args[1].raw(), -1) == body_bi {
+                            let t_ii = vec_int_at(def_i, si.args[1].raw(), -1)
+                            let t_ok = match vec_blk_inst(bblk, t_ii) {
+                                Some(ti) => ti.op.tag() == MirOpKind.OpLocalLoad.tag() && ti.local_id.raw() == lid
+                                None => false
+                            }
+                            if t_ok {
+                                let (lok, lvec, lane, tlid) = mir_trace_v128_lane_arg(
+                                    f, bblk, body_bi, si.args[0], const_has, const_vals, def_b, def_i
+                                )
+                                if lok && (cand_top_lid < 0 || (cand_top_lid == lid && cand_vec.raw() == lvec.raw())) {
+                                    cand_top_lid = lid
+                                    cand_vec = lvec
+                                    cand_sel.push(s_ii); cand_st.push(ii); cand_ld.push(t_ii)
+                                    cand_lane.push(lane); cand_tmp.push(tlid)
+                                }
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        ii = mir_inc(ii)
+    }
+    if cand_sel.len() == 4 && cand_lane.len() == 4 && cand_st.len() == 4 && cand_ld.len() == 4
+        && cand_tmp.len() == 4 && cand_top_lid >= 0 && cand_top_lid < loc_store_cnt.len()
+        && cand_top_lid < loc_load_cnt.len() && cand_vec.is_some() {
+        var seen_l = List.filled(4, false)
+        var q = 0
+        while q < 4 {
+            let ln = vec_int_at(cand_lane, q, -1)
+            if ln >= 0 && ln < 4 { seen_l[ln] = true }
+            q = mir_inc(q)
+        }
+        var top_clean = seen_l[0] && seen_l[1] && seen_l[2] && seen_l[3]
+            && loc_store_cnt[cand_top_lid] == 4 && loc_load_cnt[cand_top_lid] == 4
+        // Verify `cand_top_lid` is never address-taken and never used in `hdr_bi`
+        var bi_c = 0
+        while top_clean && bi_c < f.blocks.len() {
+            var ci = 0
+            while ci < f.blocks[bi_c].insts.len() {
+                let cins = f.blocks[bi_c].insts[ci]
+                if cins.op.uses_local_slot() && cins.local_id.raw() == cand_top_lid {
+                    if cins.op.tag() == MirOpKind.OpLocalAddr.tag() || bi_c == hdr_bi {
+                        top_clean = false; break
+                    }
+                }
+                ci = mir_inc(ci)
+            }
+            bi_c = mir_inc(bi_c)
+        }
+        if top_clean {
+            top_lid = cand_top_lid
+            top_vec = cand_vec
+            q = 0
+            while q < 4 {
+                vec_bool_set(top_skip, vec_int_at(cand_sel, q, -1), true)
+                let cst_q = vec_int_at(cand_st, q, -1)
+                vec_bool_set(top_skip, cst_q, true)
+                vec_bool_set(top_skip, vec_int_at(cand_ld, q, -1), true)
+                if cst_q > top_insert_ii { top_insert_ii = cst_q }
+                let tl = vec_int_at(cand_tmp, q, -1)
+                if tl >= 0 && tl < nl && tl < loc_load_cnt.len() && tl < loc_store_cnt.len()
+                    && loc_load_cnt[tl] == 1 && loc_store_cnt[tl] == 1 {
+                    dead_lane_lids.push(tl)
+                }
+                q = mir_inc(q)
+            }
+        }
+    }
+
+    if hoist_get_cnt == 0 && top_lid < 0 { return false }
+
+    // --- C. Emit loop-guarded `do-while` CFG ---
+    let pre2_bi = f.blocks.len()
+    let exit2_bi = mir_inc(pre2_bi)
+    var pre2 = MirBlock.new(vec_blk_id(pre2_bi), "ov128_pre")
+    var exit2 = MirBlock.new(vec_blk_id(exit2_bi), "ov128_exit")
+    var vmap = List.filled(orig_cap, 0)
+
+    // 1. In `pre2`: hoist index trees, `OpListGet`s, and `MiSimdF32x4Splat`s
+    if hoist_get_cnt > 0 {
+        var need_inv = List.filled(orig_cap, false)
+        ii = 0
+        while ii < bn {
+            if hoist_get[ii] && bblk.insts[ii].a1.is_some() {
+                let ir = bblk.insts[ii].a1.raw()
+                if ir < def_b.len() && def_b[ir] == body_bi && ir < orig_cap { need_inv[ir] = true }
+            }
+            ii = mir_inc(ii)
+        }
+        var chg = true
+        while chg {
+            chg = false
+            ii = 0
+            while ii < bn {
+                let ins = bblk.insts[ii]
+                if ins.dst.is_some() && ins.dst.raw() < orig_cap && need_inv[ins.dst.raw()] {
+                    if ins.a0.is_some() && ins.a0.raw() < def_b.len() && def_b[ins.a0.raw()] == body_bi
+                        && ins.a0.raw() < orig_cap && !need_inv[ins.a0.raw()] {
+                        need_inv[ins.a0.raw()] = true; chg = true
+                    }
+                    if ins.a1.is_some() && ins.a1.raw() < def_b.len() && def_b[ins.a1.raw()] == body_bi
+                        && ins.a1.raw() < orig_cap && !need_inv[ins.a1.raw()] {
+                        need_inv[ins.a1.raw()] = true; chg = true
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+        }
+        var hmap = List.filled(orig_cap, 0)
+        ii = 0
+        while ii < bn {
+            let ins = bblk.insts[ii]
+            if ins.dst.is_some() && ins.dst.raw() < orig_cap && need_inv[ins.dst.raw()] {
+                let nv = f.alloc_val()
+                var cl = mir_remap_inst_uses(ins, hmap)
+                cl.dst = nv
+                pre2.insts.push(cl)
+                hmap[ins.dst.raw()] = nv.raw()
+            }
+            ii = mir_inc(ii)
+        }
+        var hoisted_get_v = List.filled(bn, 0)
+        ii = 0
+        while ii < bn {
+            if hoist_get[ii] {
+                let ins = bblk.insts[ii]
+                let nv = f.alloc_val()
+                var cl = mir_remap_inst_uses(ins, hmap)
+                cl.dst = nv
+                pre2.insts.push(cl)
+                hoisted_get_v[ii] = nv.raw()
+                if ins.dst.is_some() && ins.dst.raw() < orig_cap { vmap[ins.dst.raw()] = nv.raw() }
+            }
+            ii = mir_inc(ii)
+        }
+        ii = 0
+        while ii < bn {
+            if hoist_splat[ii] {
+                let g_idx = splat_src_get[ii]
+                let gv = if g_idx >= 0 && g_idx < hoisted_get_v.len() { hoisted_get_v[g_idx] } else { 0 }
+                if gv > 0 {
+                    let nv = f.alloc_val()
+                    pre2.insts.push(
+                        mir_make_intrin_inst(
+                            nv, MirIntrinKind.MiSimdF32x4Splat, MirType.f32x4(),
+                            [MirValId.from(gv)], false, MirCowGuard.CgNone
+                        )
+                    )
+                    let orig_dst = bblk.insts[ii].dst
+                    if orig_dst.is_some() && orig_dst.raw() < orig_cap { vmap[orig_dst.raw()] = nv.raw() }
+                }
+            }
+            ii = mir_inc(ii)
+        }
+    }
+
+    // 2. If `top_lid >= 0`, seed `v_top_init = splat(load(top_lid))` in `pre2`
+    var pre2_args List[MirValId] = []
+    var body_params List[MirBlockParam] = []
+    var v_top_param = MirValId.none()
+    if top_lid >= 0 {
+        let t0 = f.alloc_val()
+        var tld = MirInst.make(t0, MirOpKind.OpLocalLoad, MirType.float32())
+        tld.local_id = vec_loc_id(top_lid)
+        pre2.insts.push(tld)
+        let vt0 = f.alloc_val()
+        pre2.insts.push(
+            mir_make_intrin_inst(vt0, MirIntrinKind.MiSimdF32x4Splat, MirType.f32x4(), [t0], false, MirCowGuard.CgNone)
+        )
+        pre2_args.push(vt0)
+        v_top_param = f.alloc_val()
+        body_params.push(MirBlockParam { val = v_top_param, ty = MirType.f32x4() })
+    }
+    pre2.term = MirTerm.jump(vec_blk_id(body_bi), pre2_args)
+
+    // 3. Rewrite `body_bi` skipping hoisted insts & replaced 4-lane `top` updates
+    var new_body_insts List[MirInst] = []
+    var v_top_next = v_top_param
+    ii = 0
+    while ii < bn {
+        let ins = bblk.insts[ii]
+        if top_lid >= 0 && ii == top_insert_ii {
+            let mv_acc = mir_remap_val_once(top_vec, vmap)
+            let vtn = f.alloc_val()
+            new_body_insts.push(
+                mir_make_intrin_inst(
+                    vtn, MirIntrinKind.MiSimdF32x4SelectGt, MirType.f32x4(),
+                    [mv_acc, v_top_param, mv_acc, v_top_param], false, MirCowGuard.CgNone
+                )
+            )
+            v_top_next = vtn
+        }
+        if hoist_get[ii] || hoist_splat[ii] || top_skip[ii] {
+            ii = mir_inc(ii)
+            continue
+        }
+        // Drop dead lane-temp local stores/loads when those locals were only used by `top`
+        if dead_lane_lids.len() > 0 && ins.op.match(MirOpKind.OpLocalStore | MirOpKind.OpLocalLoad) {
+            let lr = ins.local_id.raw()
+            var is_dead_l = false
+            var dl = 0
+            while dl < dead_lane_lids.len() {
+                if dead_lane_lids[dl] == lr {
+                    is_dead_l = true
+                    break
+                }
+                dl = mir_inc(dl)
+            }
+            if is_dead_l {
+                ii = mir_inc(ii)
+                continue
+            }
+        }
+        new_body_insts.push(mir_remap_inst_uses(ins, vmap))
+        ii = mir_inc(ii)
+    }
+    let cond2 = mir_clone_hdr_cond(f, hblk, new_body_insts)
+    var back_args List[MirValId] = []
+    if top_lid >= 0 { back_args.push(v_top_next) }
+    var new_body = MirBlock.new(vec_blk_id(body_bi), bblk.label)
+    new_body.params = body_params
+    new_body.insts = new_body_insts
+    new_body.term = MirTerm.branch(cond2, vec_blk_id(body_bi), back_args, vec_blk_id(exit2_bi), [])
+
+    // 4. In `exit2`: reduce `v_top_next` once via `MiSimdF32x4ReduceMaxGt` & store to `top_lid`
+    if top_lid >= 0 {
+        let tf = f.alloc_val()
+        exit2.insts.push(
+            mir_make_intrin_inst(
+                tf, MirIntrinKind.MiSimdF32x4ReduceMaxGt, MirType.float32(),
+                [v_top_next], false, MirCowGuard.CgNone
+            )
+        )
+        var tst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.float32())
+        tst.local_id = vec_loc_id(top_lid)
+        tst.a0 = tf
+        exit2.insts.push(tst)
+    }
+    exit2.term = MirTerm.jump(vec_blk_id(exit_bi), [])
+
+    var new_hdr = hblk
+    new_hdr.term.target = vec_blk_id(pre2_bi)
+    vec_set_block(f, hdr_bi, new_hdr)
+    vec_set_block(f, body_bi, new_body)
+    f.blocks.push(pre2)
+    f.blocks.push(exit2)
+    mir_compact_reachable_blocks(f)
+    mir_dce_pure_insts(f)
+    true
+}
+
+/// Runs Wave 4 outer V128 loop hoisting + 4-lane `top` max-reduction across `f`.
+pure fn mir_opt_outer_v128_loops(inout f MirFunc) {
+    if f.is_extern || f.blocks.len() < 3 || !mir_fn_has_v128_intrin(f) { return }
+    var round = 0
+    while round < 16 {
+        let preds = mir_count_block_preds(f)
+        var did = false
+        var bi = 1
+        while bi < f.blocks.len() {
+            if vec_int_at(preds, bi, 0) == 2 && mir_try_opt_one_outer_v128_loop(f, bi, preds) {
+                did = true
+                break
+            }
+            bi = mir_inc(bi)
+        }
+        if !did { break }
+        round = mir_inc(round)
+    }
+}
+
+/// Canonical `.kbc` v1 tag value for every `KbcIntrinId` variant (0 `_ =>` wildcards).
+pure fn kbc_canonical_intrin_tag(id KbcIntrinId) Int {
+    match id {
+        KbcIntrinId.Clz => 10
+        KbcIntrinId.Ctz => 11
+        KbcIntrinId.Popcnt => 12
+        KbcIntrinId.Bitrev => 13
+        KbcIntrinId.Bswap => 14
+        KbcIntrinId.Rotl => 15
+        KbcIntrinId.Rotr => 16
+        KbcIntrinId.Fma => 30
+        KbcIntrinId.Fsqrt => 31
+        KbcIntrinId.Fabs => 32
+        KbcIntrinId.Ffloor => 34
+        KbcIntrinId.Fceil => 35
+        KbcIntrinId.Ftrunc => 36
+        KbcIntrinId.Frint => 37
+        KbcIntrinId.Fmin => 38
+        KbcIntrinId.Fmax => 39
+        KbcIntrinId.AesEnc => 53
+        KbcIntrinId.AesEncLast => 54
+        KbcIntrinId.AesDec => 55
+        KbcIntrinId.AesDecLast => 56
+        KbcIntrinId.AesImc => 57
+        KbcIntrinId.ClmulLo => 58
+        KbcIntrinId.ClmulHi => 59
+        KbcIntrinId.V128Load => 63
+        KbcIntrinId.V128Store => 64
+        KbcIntrinId.V128SubI32 => 65
+        KbcIntrinId.V128And => 66
+        KbcIntrinId.V128Or => 67
+        KbcIntrinId.V128Xor => 68
+        KbcIntrinId.V128AddI64 => 69
+        KbcIntrinId.V128AddF64 => 70
+        KbcIntrinId.V128MulF32 => 71
+        KbcIntrinId.V128MulF64 => 72
+        KbcIntrinId.V128FmaF32 => 73
+        KbcIntrinId.V128CmpeqMask16 => 76
+        KbcIntrinId.V128SplatF64 => 77
+        KbcIntrinId.V128SubF64 => 78
+        KbcIntrinId.V128ReduceAddI32 => 85
+        KbcIntrinId.V128ReduceAddF64 => 86
+        KbcIntrinId.V128SminI32 => 89
+        KbcIntrinId.V128SmaxI32 => 90
+        KbcIntrinId.V128Bitselect => 93
+        KbcIntrinId.V128ReduceAddI64 => 97
+        KbcIntrinId.V128SplatI8 => 98
+        KbcIntrinId.V128SplatI64 => 99
+        KbcIntrinId.V128FmaF64 => 100
+        KbcIntrinId.V128UsumU8I64 => 103
+        KbcIntrinId.V128ExtractF64Lo => 104
+        KbcIntrinId.V128ExtractF64Hi => 105
+        KbcIntrinId.V128SplatF32 => 106
+        KbcIntrinId.V128SubF32 => 107
+        KbcIntrinId.V128DivF32 => 108
+        KbcIntrinId.V128DivF64 => 109
+        KbcIntrinId.V128ReduceAddF32 => 110
+        KbcIntrinId.V128CmpEqF32 => 111
+        KbcIntrinId.V128CmpGtF32 => 112
+        KbcIntrinId.V128CmpGeF32 => 113
+        KbcIntrinId.V128ExtractF32_0 => 117
+        KbcIntrinId.V128ExtractF32_1 => 118
+        KbcIntrinId.V128ExtractF32_2 => 119
+        KbcIntrinId.V128ExtractF32_3 => 120
+        KbcIntrinId.V128F32ToI32 => 125
+        KbcIntrinId.V128FmaxF32 => 126
+        KbcIntrinId.V128ReduceFmaxF32 => 127
+    }
+}
+
+pure fn kbc_verify_wire_table_list(kind Text, entries List[(Int, Int, Text)]) Result[Int, Text] {
+    var checked = 0
+    var i = 0
+    while i < entries.len() {
+        let (act, exp, nm) = entries[i]
+        discard kbc_verify_wire_tag_entry(kind, act, exp, nm)?
+        checked = mir_inc(checked)
+        i = mir_inc(i)
+    }
+    Ok(checked)
+}
+
+pure fn kbc_verify_mir_wire_intrin_tags() Result[Int, Text] {
+    let intrs = [
+        KbcIntrinId.Clz, KbcIntrinId.Ctz, KbcIntrinId.Popcnt, KbcIntrinId.Bitrev, KbcIntrinId.Bswap,
+        KbcIntrinId.Rotl, KbcIntrinId.Rotr, KbcIntrinId.Fma, KbcIntrinId.Fmin, KbcIntrinId.Fmax,
+        KbcIntrinId.AesEnc, KbcIntrinId.AesEncLast, KbcIntrinId.AesDec, KbcIntrinId.AesDecLast,
+        KbcIntrinId.AesImc, KbcIntrinId.ClmulLo, KbcIntrinId.ClmulHi, KbcIntrinId.V128Load,
+        KbcIntrinId.V128Store, KbcIntrinId.V128SubI32, KbcIntrinId.V128And, KbcIntrinId.V128Or,
+        KbcIntrinId.V128Xor, KbcIntrinId.V128AddI64, KbcIntrinId.V128AddF64, KbcIntrinId.V128MulF32,
+        KbcIntrinId.V128MulF64, KbcIntrinId.V128FmaF32, KbcIntrinId.V128CmpeqMask16, KbcIntrinId.V128SplatF64,
+        KbcIntrinId.V128SubF64, KbcIntrinId.V128ReduceAddI32, KbcIntrinId.V128ReduceAddF64,
+        KbcIntrinId.V128SminI32, KbcIntrinId.V128SmaxI32, KbcIntrinId.V128Bitselect,
+        KbcIntrinId.V128ReduceAddI64, KbcIntrinId.V128SplatI8, KbcIntrinId.V128SplatI64,
+        KbcIntrinId.V128FmaF64, KbcIntrinId.V128UsumU8I64, KbcIntrinId.V128ExtractF64Lo,
+        KbcIntrinId.V128ExtractF64Hi, KbcIntrinId.V128SplatF32, KbcIntrinId.V128SubF32,
+        KbcIntrinId.V128DivF32, KbcIntrinId.V128DivF64, KbcIntrinId.V128ReduceAddF32,
+        KbcIntrinId.V128CmpEqF32, KbcIntrinId.V128CmpGtF32, KbcIntrinId.V128CmpGeF32,
+        KbcIntrinId.V128ExtractF32_0, KbcIntrinId.V128ExtractF32_1, KbcIntrinId.V128ExtractF32_2,
+        KbcIntrinId.V128ExtractF32_3, KbcIntrinId.V128F32ToI32, KbcIntrinId.V128FmaxF32,
+        KbcIntrinId.V128ReduceFmaxF32,
+    ]
+    var checked = 0
+    var i = 0
+    while i < intrs.len() {
+        let id = intrs[i]
+        let actual = id.tag().as(Int)
+        let expected = kbc_canonical_intrin_tag(id)
+        discard kbc_verify_wire_tag_entry("intrin", actual, expected, "KbcIntrinId#" ++ text.from_int(i))?
+        checked = mir_inc(checked)
+        i = mir_inc(i)
+    }
+    Ok(checked)
+}

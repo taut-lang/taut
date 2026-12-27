@@ -78,6 +78,10 @@ pub enum MirIntrinKind {
     MiSimdF32x4Dot = 23
     MiSimdF32x4Store = 24
     MiF32SelectGt = 25
+    MiSimdF32x4CmpEq = 26
+    MiSimdF32x4CmpGt = 27
+    MiSimdF32x4CmpGe = 28
+    MiSimdF32x4BitSelect = 29
     MiSimdF64x2New = 30
     MiSimdF64x2Splat = 31
     MiSimdF64x2Load = 32
@@ -91,6 +95,10 @@ pub enum MirIntrinKind {
     MiSimdF64x2Fma = 40
     MiSimdF64x2ReduceSum = 41
     MiSimdF64x2Dot = 42
+    MiSimdF32x4ToI32 = 43
+    MiSimdI32x4ToF32Bits = 44
+    MiSimdF32x4SelectGt = 45
+    MiSimdF32x4ReduceMaxGt = 46
     MiSimdI32x4New = 50
     MiSimdI32x4Splat = 51
     MiSimdI32x4Lane = 52
@@ -167,6 +175,10 @@ impl MirIntrinKind {
             23 => Some(MirIntrinKind.MiSimdF32x4Dot)
             24 => Some(MirIntrinKind.MiSimdF32x4Store)
             25 => Some(MirIntrinKind.MiF32SelectGt)
+            26 => Some(MirIntrinKind.MiSimdF32x4CmpEq)
+            27 => Some(MirIntrinKind.MiSimdF32x4CmpGt)
+            28 => Some(MirIntrinKind.MiSimdF32x4CmpGe)
+            29 => Some(MirIntrinKind.MiSimdF32x4BitSelect)
             30 => Some(MirIntrinKind.MiSimdF64x2New)
             31 => Some(MirIntrinKind.MiSimdF64x2Splat)
             32 => Some(MirIntrinKind.MiSimdF64x2Load)
@@ -180,6 +192,10 @@ impl MirIntrinKind {
             40 => Some(MirIntrinKind.MiSimdF64x2Fma)
             41 => Some(MirIntrinKind.MiSimdF64x2ReduceSum)
             42 => Some(MirIntrinKind.MiSimdF64x2Dot)
+            43 => Some(MirIntrinKind.MiSimdF32x4ToI32)
+            44 => Some(MirIntrinKind.MiSimdI32x4ToF32Bits)
+            45 => Some(MirIntrinKind.MiSimdF32x4SelectGt)
+            46 => Some(MirIntrinKind.MiSimdF32x4ReduceMaxGt)
             50 => Some(MirIntrinKind.MiSimdI32x4New)
             51 => Some(MirIntrinKind.MiSimdI32x4Splat)
             52 => Some(MirIntrinKind.MiSimdI32x4Lane)
@@ -240,7 +256,9 @@ impl MirIntrinKind {
         ensures result >= 1 && result <= 4
     {
         match self {
-            MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF64x2Splat
+            MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4ToI32
+                | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4ReduceMaxGt
+                | MirIntrinKind.MiSimdF64x2Splat
                 | MirIntrinKind.MiSimdF64x2ReduceSum | MirIntrinKind.MiSimdI32x4Splat
                 | MirIntrinKind.MiSimdI32x4ReduceSum | MirIntrinKind.MiSimdI64x2Splat
                 | MirIntrinKind.MiSimdI64x2ReduceSum | MirIntrinKind.MiSimdU8x16Splat
@@ -252,6 +270,7 @@ impl MirIntrinKind {
             MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane | MirIntrinKind.MiSimdF32x4Add
                 | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul | MirIntrinKind.MiSimdF32x4Div
                 | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max | MirIntrinKind.MiSimdF32x4Dot
+                | MirIntrinKind.MiSimdF32x4CmpEq | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
                 | MirIntrinKind.MiSimdF64x2New | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
                 | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
                 | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
@@ -269,10 +288,10 @@ impl MirIntrinKind {
             MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Fma
                 | MirIntrinKind.MiSimdF32x4Select | MirIntrinKind.MiSimdF32x4Store
-                | MirIntrinKind.MiSimdF64x2Fma
+                | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF64x2Fma
                 | MirIntrinKind.MiSimdU8x16StoreBytes | MirIntrinKind.MiSimdU8x16SetLane => 3
             MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdI32x4New
-                | MirIntrinKind.MiF32SelectGt => 4
+                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF32x4SelectGt => 4
         }
     }
 
@@ -287,7 +306,11 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
                 | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
                 | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
-                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF64x2New
+                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF32x4CmpEq
+                | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
+                | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
+                | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
+                | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdF64x2New
                 | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
                 | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
                 | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
@@ -326,7 +349,11 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
                 | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
                 | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
-                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF64x2New
+                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF32x4CmpEq
+                | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
+                | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
+                | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
+                | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdF64x2New
                 | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Lane | MirIntrinKind.MiSimdF64x2Add
                 | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul | MirIntrinKind.MiSimdF64x2Div
                 | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max | MirIntrinKind.MiSimdF64x2Fma
@@ -364,7 +391,11 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
                 | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
                 | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
-                | MirIntrinKind.MiSimdF32x4Store | MirIntrinKind.MiSimdF64x2New
+                | MirIntrinKind.MiSimdF32x4Store | MirIntrinKind.MiSimdF32x4CmpEq
+                | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
+                | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
+                | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
+                | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdF64x2New
                 | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
                 | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
                 | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
@@ -531,6 +562,34 @@ impl MirModule {
             MirIntrinKind.MiF32SelectGt => {
                 ins.cow_guard == MirCowGuard.CgNone
                     && t0.is_float32() && t1.is_float32() && t2.is_float32() && t3.is_float32() && rty.is_float32()
+            }
+            MirIntrinKind.MiSimdF32x4CmpEq | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe => {
+                ins.cow_guard == MirCowGuard.CgNone
+                    && mir_intrin_v128_matches(t0, "Float32x4") && mir_intrin_v128_matches(t1, "Float32x4")
+                    && rty.is_v128()
+            }
+            MirIntrinKind.MiSimdF32x4BitSelect => {
+                ins.cow_guard == MirCowGuard.CgNone
+                    && t0.is_v128() && mir_intrin_v128_matches(t1, "Float32x4")
+                    && mir_intrin_v128_matches(t2, "Float32x4") && mir_intrin_v128_matches(rty, "Float32x4")
+            }
+            MirIntrinKind.MiSimdF32x4ToI32 => {
+                ins.cow_guard == MirCowGuard.CgNone
+                    && mir_intrin_v128_matches(t0, "Float32x4") && mir_intrin_v128_matches(rty, "Int32x4")
+            }
+            MirIntrinKind.MiSimdI32x4ToF32Bits => {
+                ins.cow_guard == MirCowGuard.CgNone
+                    && mir_intrin_v128_matches(t0, "Int32x4") && mir_intrin_v128_matches(rty, "Float32x4")
+            }
+            MirIntrinKind.MiSimdF32x4SelectGt => {
+                ins.cow_guard == MirCowGuard.CgNone
+                    && mir_intrin_v128_matches(t0, "Float32x4") && mir_intrin_v128_matches(t1, "Float32x4")
+                    && mir_intrin_v128_matches(t2, "Float32x4") && mir_intrin_v128_matches(t3, "Float32x4")
+                    && mir_intrin_v128_matches(rty, "Float32x4")
+            }
+            MirIntrinKind.MiSimdF32x4ReduceMaxGt => {
+                ins.cow_guard == MirCowGuard.CgNone
+                    && mir_intrin_v128_matches(t0, "Float32x4") && rty.is_float32()
             }
             MirIntrinKind.MiSimdF64x2New => mir_intrin_is_f64(t0) && mir_intrin_is_f64(t1)
                 && mir_intrin_v128_matches(rty, "Float64x2")

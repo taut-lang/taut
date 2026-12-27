@@ -462,6 +462,7 @@ pure fn mir_vec_get_4lanes(
     inout out_insts List[MirInst],
     v MirValId,
     vec_of List[Int],
+    vec_is_i32 List[Bool],
     inout l0 List[Int],
     inout l1 List[Int],
     inout l2 List[Int],
@@ -482,6 +483,9 @@ pure fn mir_vec_get_4lanes(
     }
     if vr >= 0 && vr < vec_of.len() && vec_of[vr] > 0 {
         let vv = MirValId.from(vec_of[vr])
+        let is_i32 = vec_bool_at(vec_is_i32, vr)
+        let lkind = if is_i32 { MirIntrinKind.MiSimdI32x4Lane } else { MirIntrinKind.MiSimdF32x4Lane }
+        let lty = if is_i32 { MirType.int32() } else { MirType.float32() }
         var o0 = v
         var o1 = v
         var o2 = v
@@ -494,9 +498,7 @@ pure fn mir_vec_get_4lanes(
             out_insts.push(ci)
             let lv = f.alloc_val()
             out_insts.push(
-                mir_make_intrin_inst(
-                    lv, MirIntrinKind.MiSimdF32x4Lane, MirType.float32(), [vv, cv], false, MirCowGuard.CgNone
-                )
+                mir_make_intrin_inst(lv, lkind, lty, [vv, cv], false, MirCowGuard.CgNone)
             )
             if ln == 0 { o0 = lv } else if ln == 1 { o1 = lv } else if ln == 2 { o2 = lv } else { o3 = lv }
             ln = mir_inc(ln)
@@ -510,7 +512,9 @@ pure fn mir_vec_get_4lanes(
     (v, v, v, v)
 }
 
-/// Emits one 4-lane chunk (`lane_base = 4 * g`) of a validated unit-stride `Float32` loop body.
+/// Emits one 4-lane chunk (`lane_base` static or `lane_base_v` dynamic) of a validated unit-stride
+/// `Float32` loop body, supporting `MiSimdF32x4SelectGt`, vectorized `fast_exp` (`Float32->Int32->+->bits`),
+/// and exact left-to-right `Float32` sum reduction (`0 ULP` IEEE-754 parity).
 pure fn mir_emit_f32_vec_chunk(
     inout f MirFunc,
     bblk MirBlock,
@@ -518,6 +522,7 @@ pure fn mir_emit_f32_vec_chunk(
     k_lid Int,
     body_bi Int,
     lane_base Int,
+    lane_base_v MirValId,
     orig_cap Int,
     loc_stored_in_body List[Bool],
     const_has List[Bool],
@@ -527,28 +532,58 @@ pure fn mir_emit_f32_vec_chunk(
     idom List[Int],
     inv_map List[Int],
     inv_splat List[Int],
+    inv_splat_is_i32 List[Bool],
+    red_lid Int,
+    red_ld_ii Int,
+    red_add_ii Int,
+    red_st_ii Int,
+    red_term_v MirValId,
+    red_acc_in MirValId,
     inout out_insts List[MirInst]
-) Bool {
+) (Bool, MirValId) {
     let nl = if f.locals.len() > 0 { f.locals.len() } else { 1 }
     var vec_of = List.filled(orig_cap, 0)
+    var vec_is_i32 = List.filled(orig_cap, false)
     var l0 = List.filled(orig_cap, 0)
     var l1 = List.filled(orig_cap, 0)
     var l2 = List.filled(orig_cap, 0)
     var l3 = List.filled(orig_cap, 0)
     var loc_vec = List.filled(nl, 0)
+    var loc_vec_is_i32 = List.filled(nl, false)
     var loc_l0 = List.filled(nl, 0)
     var loc_l1 = List.filled(nl, 0)
     var loc_l2 = List.filled(nl, 0)
     var loc_l3 = List.filled(nl, 0)
+    var red_acc = red_acc_in
 
     var ii = 0
     while ii < body_end && ii < bblk.insts.len() {
+        if red_lid >= 0 && (ii == red_ld_ii || ii == red_add_ii) {
+            ii = mir_inc(ii)
+            continue
+        }
+        if red_lid >= 0 && ii == red_st_ii {
+            let (t0, t1, t2, t3) = mir_vec_get_4lanes(
+                f, out_insts, red_term_v, vec_of, vec_is_i32, l0, l1, l2, l3, inv_map
+            )
+            let s0 = f.alloc_val(); var a0i = MirInst.make(s0, MirOpKind.OpAdd, MirType.float32())
+            a0i.a0 = red_acc; a0i.a1 = t0; out_insts.push(a0i)
+            let s1 = f.alloc_val(); var a1i = MirInst.make(s1, MirOpKind.OpAdd, MirType.float32())
+            a1i.a0 = s0; a1i.a1 = t1; out_insts.push(a1i)
+            let s2 = f.alloc_val(); var a2i = MirInst.make(s2, MirOpKind.OpAdd, MirType.float32())
+            a2i.a0 = s1; a2i.a1 = t2; out_insts.push(a2i)
+            let s3 = f.alloc_val(); var a3i = MirInst.make(s3, MirOpKind.OpAdd, MirType.float32())
+            a3i.a0 = s2; a3i.a1 = t3; out_insts.push(a3i)
+            red_acc = s3
+            ii = mir_inc(ii)
+            continue
+        }
         let ins = bblk.insts[ii]
         let dr = if ins.dst.is_some() { ins.dst.raw() } else { -1 }
-        // Already hoisted once before the chunk loop (invariant bases, invariant loads, float constants)
         if dr >= 0 && dr < inv_map.len() && inv_map[dr] > 0 {
             if dr < inv_splat.len() && inv_splat[dr] > 0 && dr < orig_cap {
                 vec_of[dr] = inv_splat[dr]
+                vec_is_i32[dr] = vec_bool_at(inv_splat_is_i32, dr)
             }
             if dr < orig_cap {
                 l0[dr] = inv_map[dr]; l1[dr] = inv_map[dr]; l2[dr] = inv_map[dr]; l3[dr] = inv_map[dr]
@@ -583,6 +618,7 @@ pure fn mir_emit_f32_vec_chunk(
                         )
                     )
                     vec_of[dr] = sv.raw()
+                    vec_is_i32[dr] = false
                     l0[dr] = fv.raw(); l1[dr] = fv.raw(); l2[dr] = fv.raw(); l3[dr] = fv.raw()
                 }
             }
@@ -591,7 +627,10 @@ pure fn mir_emit_f32_vec_chunk(
                 if lid == k_lid {
                 } else if lid >= 0 && lid < nl && vec_bool_at(loc_stored_in_body, lid) {
                     if dr >= 0 && dr < orig_cap {
-                        if loc_vec[lid] > 0 { vec_of[dr] = loc_vec[lid] }
+                        if loc_vec[lid] > 0 {
+                            vec_of[dr] = loc_vec[lid]
+                            vec_is_i32[dr] = loc_vec_is_i32[lid]
+                        }
                         if loc_l0[lid] > 0 {
                             l0[dr] = loc_l0[lid]; l1[dr] = loc_l1[lid]
                             l2[dr] = loc_l2[lid]; l3[dr] = loc_l3[lid]
@@ -616,8 +655,10 @@ pure fn mir_emit_f32_vec_chunk(
                                 f, out_insts, ins.a0, vec_of, l0, l1, l2, l3, inv_splat
                             )
                             loc_vec[lid] = packed.raw()
+                            loc_vec_is_i32[lid] = false
                         } else {
                             loc_vec[lid] = vec_of[ar]
+                            loc_vec_is_i32[lid] = vec_is_i32[ar]
                         }
                         loc_l0[lid] = l0[ar]; loc_l1[lid] = l1[ar]
                         loc_l2[lid] = l2[ar]; loc_l3[lid] = l3[ar]
@@ -629,6 +670,7 @@ pure fn mir_emit_f32_vec_chunk(
                     let ar = ins.a0.raw()
                     if ar >= 0 && ar < orig_cap {
                         vec_of[dr] = vec_of[ar]
+                        vec_is_i32[dr] = vec_is_i32[ar]
                         l0[dr] = l0[ar]; l1[dr] = l1[ar]; l2[dr] = l2[ar]; l3[dr] = l3[ar]
                     }
                 }
@@ -637,11 +679,11 @@ pure fn mir_emit_f32_vec_chunk(
                 let (ok, base_v, coff, _) = mir_parse_unit_stride_idx(
                     f, ins.a1, k_lid, body_bi, loc_stored_in_body, const_has, const_vals, def_b, def_i, idom, 0
                 )
-                if !ok || dr < 0 || dr >= orig_cap { return false }
+                if !ok || dr < 0 || dr >= orig_cap { return (false, red_acc) }
                 let mapped_base = if base_v.is_some() && vec_int_at(inv_map, base_v.raw(), 0) > 0 {
                     vec_val_id(vec_int_at(inv_map, base_v.raw(), 0))
                 } else { base_v }
-                let off_v = mir_emit_offset_idx(f, out_insts, mapped_base, coff + lane_base)
+                let off_v = mir_emit_vec_chunk_idx(f, out_insts, mapped_base, coff, lane_base, lane_base_v)
                 let dst_v = f.alloc_val()
                 out_insts.push(
                     mir_make_intrin_inst(
@@ -650,16 +692,17 @@ pure fn mir_emit_f32_vec_chunk(
                     )
                 )
                 vec_of[dr] = dst_v.raw()
+                vec_is_i32[dr] = false
             }
             MirOpKind.OpListSet => {
                 let (ok, base_v, coff, _) = mir_parse_unit_stride_idx(
                     f, ins.a1, k_lid, body_bi, loc_stored_in_body, const_has, const_vals, def_b, def_i, idom, 0
                 )
-                if !ok || ins.args.len() != 1 { return false }
+                if !ok || ins.args.len() != 1 { return (false, red_acc) }
                 let mapped_base = if base_v.is_some() && vec_int_at(inv_map, base_v.raw(), 0) > 0 {
                     vec_val_id(vec_int_at(inv_map, base_v.raw(), 0))
                 } else { base_v }
-                let off_v = mir_emit_offset_idx(f, out_insts, mapped_base, coff + lane_base)
+                let off_v = mir_emit_vec_chunk_idx(f, out_insts, mapped_base, coff, lane_base, lane_base_v)
                 let val_vec = mir_vec_get_f32x4(f, out_insts, ins.args[0], vec_of, l0, l1, l2, l3, inv_splat)
                 out_insts.push(
                     mir_make_intrin_inst(
@@ -685,66 +728,121 @@ pure fn mir_emit_f32_vec_chunk(
                     let dv = f.alloc_val()
                     out_insts.push(mir_make_intrin_inst(dv, kind, MirType.f32x4(), [va, vb], false, MirCowGuard.CgNone))
                     vec_of[dr] = dv.raw()
+                    vec_is_i32[dr] = false
+                } else if ins.ty.kind.match(MirTypeKind.MtInt32 | MirTypeKind.MtUInt32)
+                    && ins.int_meta.mode.tag() == MirArithMode.AmWrapping.tag()
+                    && ins.op.match(MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul)
+                    && dr >= 0 && dr < orig_cap
+                    && ((ins.a0.is_some() && ins.a0.raw() < orig_cap && vec_of[ins.a0.raw()] > 0 && vec_is_i32[ins.a0.raw()])
+                    || (ins.a1.is_some() && ins.a1.raw() < orig_cap && vec_of[ins.a1.raw()] > 0 && vec_is_i32[ins.a1.raw()])) {
+                    let va = mir_vec_get_i32x4(
+                        f, out_insts, ins.a0, vec_of, vec_is_i32, l0, l1, l2, l3, inv_splat, inv_splat_is_i32
+                    )
+                    let vb = mir_vec_get_i32x4(
+                        f, out_insts, ins.a1, vec_of, vec_is_i32, l0, l1, l2, l3, inv_splat, inv_splat_is_i32
+                    )
+                    let ik = if ins.op.tag() == MirOpKind.OpAdd.tag() {
+                        MirIntrinKind.MiSimdI32x4Add
+                    } else if ins.op.tag() == MirOpKind.OpSub.tag() {
+                        MirIntrinKind.MiSimdI32x4Sub
+                    } else {
+                        MirIntrinKind.MiSimdI32x4Mul
+                    }
+                    let dv = f.alloc_val()
+                    out_insts.push(mir_make_intrin_inst(dv, ik, MirType.i32x4(), [va, vb], false, MirCowGuard.CgNone))
+                    vec_of[dr] = dv.raw()
+                    vec_is_i32[dr] = true
                 } else if ins.ty.kind.is_int() && dr >= 0 && dr < orig_cap
                     && ins.op.match(MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul) {
-                    let (a0, a1, a2, a3) = mir_vec_get_4lanes(f, out_insts, ins.a0, vec_of, l0, l1, l2, l3, inv_map)
-                    let (b0, b1, b2, b3) = mir_vec_get_4lanes(f, out_insts, ins.a1, vec_of, l0, l1, l2, l3, inv_map)
+                    let (
+                        a0,
+                        a1,
+                        a2,
+                        a3
+                    ) = mir_vec_get_4lanes(f, out_insts, ins.a0, vec_of, vec_is_i32, l0, l1, l2, l3, inv_map)
+                    let (
+                        b0,
+                        b1,
+                        b2,
+                        b3
+                    ) = mir_vec_get_4lanes(f, out_insts, ins.a1, vec_of, vec_is_i32, l0, l1, l2, l3, inv_map)
                     let r0v = f.alloc_val(); var i0 = ins; i0.dst = r0v; i0.a0 = a0; i0.a1 = b0; out_insts.push(i0)
                     let r1v = f.alloc_val(); var i1 = ins; i1.dst = r1v; i1.a0 = a1; i1.a1 = b1; out_insts.push(i1)
                     let r2v = f.alloc_val(); var i2 = ins; i2.dst = r2v; i2.a0 = a2; i2.a1 = b2; out_insts.push(i2)
                     let r3v = f.alloc_val(); var i3 = ins; i3.dst = r3v; i3.a0 = a3; i3.a1 = b3; out_insts.push(i3)
                     l0[dr] = r0v.raw(); l1[dr] = r1v.raw(); l2[dr] = r2v.raw(); l3[dr] = r3v.raw()
                 } else if !ins.ty.kind.is_int() {
-                    return false
+                    return (false, red_acc)
                 }
             }
             MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpFloatFromF32Bits
                 | MirOpKind.OpFloatToF32Bits => {
-                if dr < 0 || dr >= orig_cap { return false }
-                let (a0, a1, a2, a3) = mir_vec_get_4lanes(f, out_insts, ins.a0, vec_of, l0, l1, l2, l3, inv_map)
-                let r0v = f.alloc_val(); var i0 = ins; i0.dst = r0v; i0.a0 = a0; out_insts.push(i0)
-                let r1v = f.alloc_val(); var i1 = ins; i1.dst = r1v; i1.a0 = a1; out_insts.push(i1)
-                let r2v = f.alloc_val(); var i2 = ins; i2.dst = r2v; i2.a0 = a2; out_insts.push(i2)
-                let r3v = f.alloc_val(); var i3 = ins; i3.dst = r3v; i3.a0 = a3; out_insts.push(i3)
-                l0[dr] = r0v.raw(); l1[dr] = r1v.raw(); l2[dr] = r2v.raw(); l3[dr] = r3v.raw()
+                if dr < 0 || dr >= orig_cap { return (false, red_acc) }
+                let ar = if ins.a0.is_some() { ins.a0.raw() } else { -1 }
+                let src_is_f32 = (ar >= 0 && ar < orig_cap && vec_of[ar] > 0 && !vec_is_i32[ar])
+                    || match vec_def_inst(f, def_b, def_i, ar) {
+                    Some(di) => di.ty.is_float32()
+                    None => false
+                }
+                if ins.op.match(MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked)
+                    && ins.ty.kind.tag() == MirTypeKind.MtInt32.tag() && src_is_f32 {
+                    let va = mir_vec_get_f32x4(f, out_insts, ins.a0, vec_of, l0, l1, l2, l3, inv_splat)
+                    let dv = f.alloc_val()
+                    out_insts.push(
+                        mir_make_intrin_inst(
+                            dv, MirIntrinKind.MiSimdF32x4ToI32, MirType.i32x4(), [va], false, MirCowGuard.CgNone
+                        )
+                    )
+                    vec_of[dr] = dv.raw()
+                    vec_is_i32[dr] = true
+                } else if ins.op.tag() == MirOpKind.OpIntCast.tag()
+                    && ins.int_meta.mode.tag() == MirArithMode.AmWrapping.tag()
+                    && ins.ty.kind.match(MirTypeKind.MtInt32 | MirTypeKind.MtUInt32)
+                    && ar >= 0 && ar < orig_cap && vec_of[ar] > 0 && vec_is_i32[ar] {
+                    vec_of[dr] = vec_of[ar]
+                    vec_is_i32[dr] = true
+                } else if ins.op.tag() == MirOpKind.OpFloatFromF32Bits.tag()
+                    && ar >= 0 && ar < orig_cap && vec_of[ar] > 0 && vec_is_i32[ar] {
+                    let dv = f.alloc_val()
+                    out_insts.push(
+                        mir_make_intrin_inst(
+                            dv, MirIntrinKind.MiSimdI32x4ToF32Bits, MirType.f32x4(),
+                            [MirValId.from(vec_of[ar])], false, MirCowGuard.CgNone
+                        )
+                    )
+                    vec_of[dr] = dv.raw()
+                    vec_is_i32[dr] = false
+                } else {
+                    let (
+                        a0,
+                        a1,
+                        a2,
+                        a3
+                    ) = mir_vec_get_4lanes(f, out_insts, ins.a0, vec_of, vec_is_i32, l0, l1, l2, l3, inv_map)
+                    let r0v = f.alloc_val(); var i0 = ins; i0.dst = r0v; i0.a0 = a0; out_insts.push(i0)
+                    let r1v = f.alloc_val(); var i1 = ins; i1.dst = r1v; i1.a0 = a1; out_insts.push(i1)
+                    let r2v = f.alloc_val(); var i2 = ins; i2.dst = r2v; i2.a0 = a2; out_insts.push(i2)
+                    let r3v = f.alloc_val(); var i3 = ins; i3.dst = r3v; i3.a0 = a3; out_insts.push(i3)
+                    l0[dr] = r0v.raw(); l1[dr] = r1v.raw(); l2[dr] = r2v.raw(); l3[dr] = r3v.raw()
+                }
             }
             MirOpKind.OpIntrin => {
                 if ins.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(Int) && ins.args.len() == 4
                     && dr >= 0 && dr < orig_cap {
-                    let (
-                        p00,
-                        p01,
-                        p02,
-                        p03
-                    ) = mir_vec_get_4lanes(f, out_insts, ins.args[0], vec_of, l0, l1, l2, l3, inv_map)
-                    let (
-                        p10,
-                        p11,
-                        p12,
-                        p13
-                    ) = mir_vec_get_4lanes(f, out_insts, ins.args[1], vec_of, l0, l1, l2, l3, inv_map)
-                    let (
-                        p20,
-                        p21,
-                        p22,
-                        p23
-                    ) = mir_vec_get_4lanes(f, out_insts, ins.args[2], vec_of, l0, l1, l2, l3, inv_map)
-                    let (
-                        p30,
-                        p31,
-                        p32,
-                        p33
-                    ) = mir_vec_get_4lanes(f, out_insts, ins.args[3], vec_of, l0, l1, l2, l3, inv_map)
-                    let r0v = f.alloc_val()
-                    out_insts.push(mir_make_intrin_inst(r0v, MirIntrinKind.MiF32SelectGt, MirType.float32(), [p00, p10, p20, p30], false, MirCowGuard.CgNone))
-                    let r1v = f.alloc_val()
-                    out_insts.push(mir_make_intrin_inst(r1v, MirIntrinKind.MiF32SelectGt, MirType.float32(), [p01, p11, p21, p31], false, MirCowGuard.CgNone))
-                    let r2v = f.alloc_val()
-                    out_insts.push(mir_make_intrin_inst(r2v, MirIntrinKind.MiF32SelectGt, MirType.float32(), [p02, p12, p22, p32], false, MirCowGuard.CgNone))
-                    let r3v = f.alloc_val()
-                    out_insts.push(mir_make_intrin_inst(r3v, MirIntrinKind.MiF32SelectGt, MirType.float32(), [p03, p13, p23, p33], false, MirCowGuard.CgNone))
-                    l0[dr] = r0v.raw(); l1[dr] = r1v.raw(); l2[dr] = r2v.raw(); l3[dr] = r3v.raw()
-                } else { return false }
+                    let va = mir_vec_get_f32x4(f, out_insts, ins.args[0], vec_of, l0, l1, l2, l3, inv_splat)
+                    let vb = mir_vec_get_f32x4(f, out_insts, ins.args[1], vec_of, l0, l1, l2, l3, inv_splat)
+                    let vt = mir_vec_get_f32x4(f, out_insts, ins.args[2], vec_of, l0, l1, l2, l3, inv_splat)
+                    let vf = mir_vec_get_f32x4(f, out_insts, ins.args[3], vec_of, l0, l1, l2, l3, inv_splat)
+                    let dv = f.alloc_val()
+                    out_insts.push(
+                        mir_make_intrin_inst(
+                            dv, MirIntrinKind.MiSimdF32x4SelectGt, MirType.f32x4(),
+                            [va, vb, vt, vf], false, MirCowGuard.CgNone
+                        )
+                    )
+                    vec_of[dr] = dv.raw()
+                    vec_is_i32[dr] = false
+                } else { return (false, red_acc) }
             }
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
                 | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
@@ -760,12 +858,12 @@ pure fn mir_emit_f32_vec_chunk(
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
                 | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
                 | MirOpKind.OpClosureNew => {
-                return false
+                return (false, red_acc)
             }
         }
         ii = mir_inc(ii)
     }
-    true
+    (true, red_acc)
 }
 
 /// Validates and vectorizes one constant-trip (`4 <= N <= 64`, `N % 4 == 0`) unit-stride `Float32`
@@ -790,12 +888,23 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
     if body_end < 0 || body_end > bblk.insts.len() { return false }
     let nl = if f.locals.len() > 0 { f.locals.len() } else { 1 }
     var loc_stored_in_body = List.filled(nl, false)
+    var red_lid = -1
+    var red_ld_ii = -1
+    var red_add_ii = -1
+    var red_st_ii = -1
+    var red_term_v = MirValId.none()
     var ii = 0
     while ii < body_end && ii < bblk.insts.len() {
         let ins = bblk.insts[ii]
         if ins.op.tag() == MirOpKind.OpLocalStore.tag() {
             let lid = ins.local_id.raw()
-            if lid == k_lid || !mir_local_only_used_in_block(f, lid, body_bi) { return false }
+            if lid == k_lid { return false }
+            if !mir_local_only_used_in_block(f, lid, body_bi) {
+                if red_lid >= 0 && red_lid != lid { return false }
+                let (rok, rld, radd, rst, rtv) = mir_match_f32_sum_red(f, bblk, body_end, body_bi, lid, def_b, def_i)
+                if !rok { return false }
+                red_lid = lid; red_ld_ii = rld; red_add_ii = radd; red_st_ii = rst; red_term_v = rtv
+            }
             if lid >= 0 && lid < nl { loc_stored_in_body[lid] = true }
         }
         ii = mir_inc(ii)
@@ -872,9 +981,7 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
                 if !ins.ty.is_float32() || ins.imm_str.is_empty() { return false }
             }
             MirOpKind.OpIntrin => {
-                // Only vectorize `MiF32SelectGt` inside compact `trip_n <= 8` loops where vector arithmetic
-                // amortizes scalar lane select; keep larger select-only loops (e.g. N=64 ReLU) branchless scalar.
-                if ins.imm_int != MirIntrinKind.MiF32SelectGt.tag().as(Int) || trip_n > 8 { return false }
+                if ins.imm_int != MirIntrinKind.MiF32SelectGt.tag().as(Int) { return false }
             }
             MirOpKind.OpConstInt | MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpConstBool
                 | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore
@@ -900,7 +1007,7 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
         }
         ii = mir_inc(ii)
     }
-    if !any_k_get_or_set || wr_list.len() == 0 { return false }
+    if !any_k_get_or_set || (wr_list.len() == 0 && red_lid < 0) { return false }
 
     // Fail-closed aliasing check across all written and read containers
     var wi = 0
@@ -936,11 +1043,12 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
         wi = mir_inc(wi)
     }
 
-    // Hoist loop-invariant index bases, invariant Float32 local loads, and constant Float32 literals
-    // ONCE before emitting the `trip_n / 4` SIMD chunks (and cache their `MiSimdF32x4Splat`!).
+    // Hoist loop-invariant index bases, invariant Float32 local loads, and constant Float32/Int32 literals
+    // ONCE before emitting the `trip_n / 4` SIMD chunks (and cache their vector splats!).
     var out_insts List[MirInst] = []
     var inv_map = List.filled(orig_cap, 0)
     var inv_splat = List.filled(orig_cap, 0)
+    var inv_splat_is_i32 = List.filled(orig_cap, false)
     var dep_chg = true
     while dep_chg {
         dep_chg = false
@@ -960,7 +1068,6 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
             di0 = mir_inc(di0)
         }
     }
-    // Also mark loop-invariant Float32 local loads and constant Float32 literals for single-hoist
     var di_f = 0
     while di_f < body_end && di_f < bblk.insts.len() {
         let ins = bblk.insts[di_f]
@@ -972,6 +1079,9 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
                 }
             } else if ins.op.tag() == MirOpKind.OpFloatParse.tag() && ins.ty.is_float32()
                 && !ins.imm_str.is_empty() {
+                inv_base_need[ins.dst.raw()] = true
+            } else if ins.op.tag() == MirOpKind.OpConstInt.tag()
+                && ins.ty.kind.match(MirTypeKind.MtInt32 | MirTypeKind.MtUInt32) {
                 inv_base_need[ins.dst.raw()] = true
             }
         }
@@ -997,21 +1107,50 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
                     )
                 )
                 inv_splat[ins.dst.raw()] = sv.raw()
+            } else if cloned.op.tag() == MirOpKind.OpConstInt.tag()
+                && cloned.ty.kind.match(MirTypeKind.MtInt32 | MirTypeKind.MtUInt32) {
+                let sv = f.alloc_val()
+                out_insts.push(
+                    mir_make_intrin_inst(
+                        sv, MirIntrinKind.MiSimdI32x4Splat, MirType.i32x4(), [nv], false, MirCowGuard.CgNone
+                    )
+                )
+                inv_splat[ins.dst.raw()] = sv.raw()
+                inv_splat_is_i32[ins.dst.raw()] = true
             }
         }
         di1 = mir_inc(di1)
+    }
+    mir_hoist_outer_f32_splats(
+        f, bblk, body_end, body_bi, hdr_bi, red_add_ii, orig_cap, def_b, idom, inv_splat, out_insts
+    )
+
+    var red_acc = MirValId.none()
+    if red_lid >= 0 {
+        red_acc = f.alloc_val()
+        var rld = MirInst.make(red_acc, MirOpKind.OpLocalLoad, MirType.float32())
+        rld.local_id = vec_loc_id(red_lid)
+        out_insts.push(rld)
     }
 
     let nv_chunks = trip_n / 4
     var g = 0
     while g < nv_chunks {
-        if !mir_emit_f32_vec_chunk(
-            f, bblk, body_end, k_lid, body_bi, g * 4, orig_cap,
-            loc_stored_in_body, const_has, const_vals, def_b, def_i, idom, inv_map, inv_splat, out_insts
-        ) {
-            return false
-        }
+        let (ok_c, next_red) = mir_emit_f32_vec_chunk(
+            f, bblk, body_end, k_lid, body_bi, g * 4, MirValId.none(), orig_cap,
+            loc_stored_in_body, const_has, const_vals, def_b, def_i, idom,
+            inv_map, inv_splat, inv_splat_is_i32,
+            red_lid, red_ld_ii, red_add_ii, red_st_ii, red_term_v, red_acc, out_insts
+        )
+        if !ok_c { return false }
+        red_acc = next_red
         g = mir_inc(g)
+    }
+    if red_lid >= 0 && red_acc.is_some() {
+        var rst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.float32())
+        rst.local_id = vec_loc_id(red_lid)
+        rst.a0 = red_acc
+        out_insts.push(rst)
     }
     let end_cv = f.alloc_val()
     var end_ci = MirInst.make(end_cv, MirOpKind.OpConstInt, MirType.int64())
@@ -1078,176 +1217,3 @@ pure fn mir_vectorize_f32_unit_loops(inout f MirFunc) {
 // ============================================================================
 // 3. Shared Loop-Condition Clone & SLP Accumulator Pattern Matchers
 // ============================================================================
-
-/// Clones `hblk.insts` with fresh `MirValId`s into `out_insts` and returns the fresh cond value.
-pure fn mir_clone_hdr_cond(
-    inout f MirFunc,
-    hblk MirBlock,
-    inout out_insts List[MirInst]
-) MirValId {
-    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
-    var cmap = List.filled(cap, 0)
-    var hi = 0
-    while hi < hblk.insts.len() {
-        let hins = hblk.insts[hi]
-        var cl = mir_remap_inst_uses(hins, cmap)
-        if hins.dst.is_some() {
-            let nv = f.alloc_val()
-            cl.dst = nv
-            if hins.dst.raw() < cmap.len() { cmap[hins.dst.raw()] = nv.raw() }
-        }
-        out_insts.push(cl)
-        hi = mir_inc(hi)
-    }
-    mir_remap_val_once(hblk.term.cond, cmap)
-}
-
-/// Checks if two integer SSA values represent the same base expression (`MirValId` or same local load).
-pure fn mir_same_local_or_val(
-    f MirFunc,
-    v0 MirValId,
-    v1 MirValId,
-    def_b List[Int],
-    def_i List[Int]
-) Bool {
-    if !v0.is_some() || !v1.is_some() { return false }
-    if v0.raw() == v1.raw() { return true }
-    vec_same_local_load(f, def_b, def_i, v0.raw(), v1.raw())
-}
-
-/// Parses an index `idx_v` into `(base_v, const_off)` for `base_v + c` (`c in 0..3`) inside `blk_bi`.
-pure fn mir_parse_base_plus_small_const(
-    f MirFunc,
-    idx_v MirValId,
-    blk_bi Int,
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int]
-) (MirValId, Int) {
-    if !idx_v.is_some() { return (MirValId.none(), -1) }
-    let vr = idx_v.raw()
-    if vec_int_at(def_b, vr, -1) == blk_bi {
-        match vec_def_inst(f, def_b, def_i, vr) {
-            Some(ins) => {
-                if (ins.op.tag() == MirOpKind.OpAdd.tag() || ins.op.tag() == MirOpKind.OpAddOvf.tag())
-                    && ins.int_meta.width.tag() == MirIntWidth.W64.tag()
-                    && ins.int_meta.mode.match(MirArithMode.AmWrapping | MirArithMode.AmProvedNsw |
-                    MirArithMode.AmProvedNuw)
-                    && ins.a0.is_some() && ins.a1.is_some() {
-                    let r0 = ins.a0.raw()
-                    let r1 = ins.a1.raw()
-                    let c1 = vec_int_at(const_vals, r1, -1)
-                    if vec_bool_at(const_has, r1) && c1 >= 0 && c1 <= 3 {
-                        return (ins.a0, c1)
-                    }
-                    let c0 = vec_int_at(const_vals, r0, -1)
-                    if vec_bool_at(const_has, r0) && c0 >= 0 && c0 <= 3 {
-                        return (ins.a1, c0)
-                    }
-                }
-            }
-            None => {}
-        }
-    }
-    (idx_v, 0)
-}
-
-/// Matches `l_j = l_j + w[col + j] * sc` at `OpLocalStore` instruction `st_idx` in `body_bi`.
-pure fn mir_match_slp_accum_store(
-    f MirFunc,
-    body_bi Int,
-    st_idx Int,
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int]
-) (Bool, Int, MirValId, MirValId, Int, MirValId, Int, Int, Int, Int) {
-    if body_bi < 0 || body_bi >= f.blocks.len() {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let bblk = f.blocks[body_bi]
-    if st_idx < 0 || st_idx >= bblk.insts.len() {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let st = bblk.insts[st_idx]
-    if st.op.tag() != MirOpKind.OpLocalStore.tag() || !st.a0.is_some() {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let lid = st.local_id.raw()
-    if lid < 0 || lid >= f.locals.len() || f.locals[lid].is_inout || !f.locals[lid].ty.is_float32() {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let add_r = st.a0.raw()
-    if vec_int_at(def_b, add_r, -1) != body_bi {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let add_ii = vec_int_at(def_i, add_r, -1)
-    let add_ins = match vec_blk_inst(bblk, add_ii) {
-        Some(v) => v
-        None => { return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1) }
-    }
-    if !add_ins.op.match(MirOpKind.OpAdd | MirOpKind.OpAddOvf) || !add_ins.ty.is_float32() {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let r0 = add_ins.a0.raw()
-    let r1 = add_ins.a1.raw()
-    if vec_int_at(def_b, r0, -1) != body_bi || vec_int_at(def_b, r1, -1) != body_bi {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let i0 = vec_int_at(def_i, r0, -1)
-    let i1 = vec_int_at(def_i, r1, -1)
-    let ins0 = match vec_blk_inst(bblk, i0) {
-        Some(v) => v
-        None => { return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1) }
-    }
-    let ins1 = match vec_blk_inst(bblk, i1) {
-        Some(v) => v
-        None => { return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1) }
-    }
-    let ld_ii = if ins0.op.tag() == MirOpKind.OpLocalLoad.tag() && ins0.local_id.raw() == lid {
-        i0
-    } else if ins1.op.tag() == MirOpKind.OpLocalLoad.tag() && ins1.local_id.raw() == lid {
-        i1
-    } else { -1 }
-    let mul_ii = if ld_ii == i0 { i1 } else if ld_ii == i1 { i0 } else { -1 }
-    let mul_ins = match vec_blk_inst(bblk, mul_ii) {
-        Some(v) => v
-        None => { return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1) }
-    }
-    if ld_ii < 0 || !mul_ins.op.match(MirOpKind.OpMul | MirOpKind.OpMulOvf) || !mul_ins.ty.is_float32() {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let m0 = mul_ins.a0.raw()
-    let m1 = mul_ins.a1.raw()
-    let gi0 = vec_int_at(def_i, m0, -1)
-    let gi1 = vec_int_at(def_i, m1, -1)
-    let get0 = vec_int_at(def_b, m0, -1) == body_bi && match vec_blk_inst(bblk, gi0) {
-        Some(v) => v.op.tag() == MirOpKind.OpListGet.tag()
-        None => false
-    }
-    let get1 = vec_int_at(def_b, m1, -1) == body_bi && match vec_blk_inst(bblk, gi1) {
-        Some(v) => v.op.tag() == MirOpKind.OpListGet.tag()
-        None => false
-    }
-    let get_ii = if get0 { gi0 } else if get1 { gi1 } else { -1 }
-    let sc_v = if get0 { mul_ins.a1 } else if get1 { mul_ins.a0 } else { MirValId.none() }
-    let get_ins = match vec_blk_inst(bblk, get_ii) {
-        Some(v) => v
-        None => { return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1) }
-    }
-    if !sc_v.is_some() {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    if !get_ins.proved_safe || !get_ins.ty.is_float32()
-        || !mir_val_is_packed_f32_list(f, get_ins.a0, def_b, def_i) {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    let (col_base, lane_off) = mir_parse_base_plus_small_const(
-        f, get_ins.a1, body_bi, const_has, const_vals, def_b, def_i
-    )
-    if !col_base.is_some() || lane_off < 0 || lane_off > 3 {
-        return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
-    }
-    (true, lid, get_ins.a0, col_base, lane_off, sc_v, ld_ii, get_ii, mul_ii, add_ii)
-}

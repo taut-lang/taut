@@ -313,7 +313,8 @@ impl PkgKbcCache {
         strict_overflow Bool,
         pkg_src_sha Text,
         dep_ifaces_sha Text,
-        embed_sha Text
+        embed_sha Text,
+        simd_ext Int
     ) Text {
         let vmeta_key = crypto.crypto_sha256_hex(
             StoreKeyBuilder.verify_meta_payload(
@@ -323,6 +324,7 @@ impl PkgKbcCache {
         )
         let eff_opt = if is_entry { opt_level } else { spec.OptLevel.OptO2 }
         let eff_test = is_entry && is_test_mode
+        let mode_lbl = if simd_ext > 0 { "kbc-se" ++ text.from_int(simd_ext) } else { "kbc" }
         crypto.crypto_sha256_hex(
             StoreKeyBuilder.codegen_obj_payload(
                 PKG_KBC_CACHE_SCHEMA,
@@ -338,7 +340,7 @@ impl PkgKbcCache {
                 eff_test,
                 false,
                 false,
-                "kbc",
+                mode_lbl,
                 dep_ifaces_sha,
                 embed_sha
             )
@@ -459,13 +461,14 @@ impl PkgKbcCache {
         is_lib_mode Bool,
         is_test_mode Bool,
         strict_overflow Bool,
-        cache_dir Text
+        cache_dir Text,
+        simd_ext Int
     ) Result[Option[PkgUnitOutcome], Text] {
         let pkg_src_sha = crypto.crypto_sha256_hex(pkg.rewritten_src)
         let embed_sha = VerifyFineCache.embed_lens_digest(pkg.embeds)
         let key = PkgKbcCache.pkg_kbc_cache_key(
             pkg.mod_key, target, ptr_bits, opt_level, backend_label, is_lib_mode, pkg.is_entry,
-            is_test_mode, strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha
+            is_test_mode, strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha, simd_ext
         )
         var corrupt = false
         if !cache_dir.is_empty() {
@@ -563,7 +566,7 @@ impl PkgKbcCache {
             Err(e) => { return Err("Perceus RC planning failed in `" ++ pkg.mod_key ++ "`: " ++ e) }
         }
         let emitter = mir.KbcEmitter { target_c_main = pkg.is_entry && !is_lib_mode }
-        let kbc = match emitter.emit_module_for_target(m, target) {
+        let kbc = match emitter.emit_module_for_target_with_simd_ext(m, target, simd_ext) {
             Ok(bs) => bs
             Err(_) => { return Ok(None) }
         }
@@ -865,6 +868,17 @@ impl PkgKbcCache {
         include_tests Bool,
         extra_entry_tail Text
     ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text] {
+        PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(in_path, target, opts, include_tests, extra_entry_tail, 0)
+    }
+
+    pub fn try_compile_incremental_kbc_or_bundle_ext(
+        in_path Text,
+        target Text,
+        opts CompileOptions,
+        include_tests Bool,
+        extra_entry_tail Text,
+        simd_ext Int
+    ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text] {
         if opts.no_runtime || opts.lib_kind.is_lib() || opts.no_cache {
             return Ok((None, None))
         }
@@ -1035,7 +1049,7 @@ impl PkgKbcCache {
             let uo_opt = PkgKbcCache.compile_or_load_pkg_unit(
                 cur_pkg, cur_stubs, upstream_externs, cur_dep_sha,
                 target, ptr_bits, opts.opt_level, opts.backend.label(),
-                false, include_tests, opts.strict_overflow, kbc_cache_dir
+                false, include_tests, opts.strict_overflow, kbc_cache_dir, simd_ext
             )?
             match uo_opt {
                 None => { return Ok((None, None)) }
@@ -1138,10 +1152,14 @@ impl PkgKbcCache {
             bopts.quiet_coverage_warn = true
         }
         let target = CompilerPipeline.detect_kova_target(bopts.target_override)
+        let simd_ext = CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin())
         let main_tail = PkgKbcCache.build_test_main_only(tests, filtered_out)
 
         // Fast incremental path for multi-package projects (reuses cached dep `.kbc` units!)
-        match PkgKbcCache.try_compile_incremental_kbc(path, target, bopts, true, main_tail)? {
+        let (inc_test_opt, _) = PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(
+            path, target, bopts, true, main_tail, simd_ext
+        )?
+        match inc_test_opt {
             Some(inc) => {
                 let tmp_run_dir = make_unique_temp_dir("tautc_test_" ++ mod_name)?
                 let kbc_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ ".kbc")
@@ -1238,5 +1256,43 @@ impl PkgKbcCache {
         let run_res = process.Process.spawn_capture(art.out_path, [])
         discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
         Ok((run_res.exit_code, tests.len(), run_res.stdout, run_res.stderr, PkgKbcCacheStats.unused()))
+    }
+}
+
+impl CompilerPipeline {
+    /// Detects Kova SIMD capability (`0` = `<= 105`, `1` = `106..120`, `2` = Wave 4 `125..127`).
+    /// Honors `TAUT_KOVA_SIMD_EXT=0|1|2`, otherwise probes `kova_bin check` with tiny `.kbc` payloads.
+    pub fn detect_kova_simd_ext(kova_bin Text) Int {
+        match env.Env.get("TAUT_KOVA_SIMD_EXT") {
+            Some(raw) => {
+                let s = raw.trim()
+                if s == "0" { return 0 }
+                if s == "1" { return 1 }
+                if s == "2" { return 2 }
+            }
+            None => {}
+        }
+        let pdir = match make_unique_temp_dir("tautc_kprobe") {
+            Ok(d) => d
+            // @allow(silent_err_swallow: best-effort Kova capability probe falls back safely to baseline level 0)
+            Err(_) => { return 0 }
+        }
+        var detected = 0
+        var lvl = 2
+        while lvl >= 1 && detected == 0 {
+            let p_path = loader.PathUtil.join(pdir, "probe" ++ text.from_int(lvl) ++ ".kbc")
+            match mir.kbc_build_simd_ext_probe(lvl) {
+                Ok(bs) => {
+                    if fs.write_bytes(p_path, bs).is_ok()
+                        && process.Process.spawn_capture(kova_bin, ["check", p_path]).is_ok() {
+                        detected = lvl
+                    }
+                }
+                Err(_) => {}
+            }
+            lvl = lvl - 1
+        }
+        remove_temp_dir_best_effort(pdir)
+        detected
     }
 }

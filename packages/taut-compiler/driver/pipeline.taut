@@ -565,6 +565,12 @@ impl CompilerPipeline {
         if t.name == "USize" {
             return mir.MirType.usize_ty(ptr_bits)
         }
+        if t.name == "Float32x4" { return mir.MirType.f32x4() }
+        if t.name == "Float64x2" { return mir.MirType.f64x2() }
+        if t.name == "Int32x4" { return mir.MirType.i32x4() }
+        if t.name == "Int64x2" { return mir.MirType.i64x2() }
+        if t.name == "UInt8x16" { return mir.MirType.u8x16() }
+        if t.name == "V128" { return mir.MirType.v128() }
         match t.kind {
             taut_verify_pure.TyKind.TyInt8 => mir.MirType.int8()
             taut_verify_pure.TyKind.TyUInt8 => mir.MirType.uint8()
@@ -813,7 +819,15 @@ impl CompilerPipeline {
         target_triple Text
     ) Result[KbcCompileOutput, Text] {
         CompilerPipeline.compile_source_to_kbc_full_with_embeds(
-            mod_name, src, strict_overflow, 0, skip_verify, target_triple, false, false, []
+            mod_name,
+            src,
+            strict_overflow,
+            0,
+            skip_verify,
+            target_triple,
+            false,
+            false,
+            []
         )
     }
 
@@ -845,6 +859,25 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob],
         enable_mir_opt Bool
     ) Result[KbcCompileOutput, Text] {
+        CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt_ext(
+            mod_name, src, strict_overflow, max_z3_per_fn, skip_verify, target_triple,
+            is_lib_mode, no_runtime, embeds, enable_mir_opt, 0
+        )
+    }
+
+    pure fn compile_source_to_kbc_full_with_embeds_opt_ext(
+        mod_name Text,
+        src Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        skip_verify Bool,
+        target_triple Text,
+        is_lib_mode Bool,
+        no_runtime Bool,
+        embeds List[mir.MirEmbedBlob],
+        enable_mir_opt Bool,
+        simd_ext Int
+    ) Result[KbcCompileOutput, Text] {
         // Stage 0: Target-aware Comptime / Macro / `@derive_impl` / `.type` / `@target` expansion
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
             Ok(v) => v
@@ -855,17 +888,12 @@ impl CompilerPipeline {
         var gate = spec.GateVerdict.GateSkipped
         var hir = taut_verify_pure.VerifiedHir.new(taut_verify_pure.TypeTable.new())
         var report = taut_verify_pure.VerifyReport {
-            ok = true
-            diagnostics = []
-            warnings = []
-            proofs = []
-            clause_outcomes = []
+            ok = true, diagnostics = [], warnings = [], proofs = [], clause_outcomes = []
             l0_proofs = 0, farkas_certified = 0, bv_certified = 0
             dep_kernel_certs = 0, dep_kernel_theorems = 0
             dep_certs = [], dep_arm_failures = [], proof_step_certs = [], proof_step_replayed = 0
             sorry_taint = taut_verify_pure.SorryTaintReport.empty(), p3 = taut_verify_pure.DepP3Report.empty(), lean_imports = taut_verify_pure.LeanImportReport.empty()
-            clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0
-            hir = hir
+            clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0, hir = hir
         }
         var has_report = false
         if !skip_verify {
@@ -935,22 +963,13 @@ impl CompilerPipeline {
             m.prune_unreachable_from_roots(roots)
         }
         // Validate SSA invariants before optional MIR inlining/specialization & RC planning
-        match m.validate_ssa() {
-            Ok(_) => {}
-            Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
-        }
+        match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
         if enable_mir_opt && !no_runtime {
-            match m.run_inline_and_spec_pass() {
-                Ok(_) => {}
-                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
-            }
+            match m.run_inline_and_spec_pass() { Ok(_) => {}, Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) } }
         }
         // Run formally verified Perceus RC planner (`DEF-134` proved)
         let planner = mir.PerceusPlanner.new()
-        let rc_plans = match planner.run_module(m) {
-            Ok(ps) => ps.len()
-            Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
-        }
+        let rc_plans = match planner.run_module(m) { Ok(ps) => ps.len(), Err(e) => { return Err("Perceus RC planning failed: " ++ e) } }
         // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed (native freestanding / 32-bit MCU path on `--no-runtime`)
         let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
         let kbc = if no_runtime {
@@ -959,30 +978,14 @@ impl CompilerPipeline {
             } else {
                 mir.KbcEmitOptions.for_freestanding(target_triple, !is_lib_mode)
             }
-            match emitter.emit_module_with_options(m, kbc_opts) {
-                Ok(bs) => bs
-                Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
-            }
+            match emitter.emit_module_with_options_ext(m, kbc_opts, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) } }
         } else {
-            match emitter.emit_module_for_target(m, target_triple) {
-                Ok(bs) => bs
-                Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
-            }
+            match emitter.emit_module_for_target_with_simd_ext(m, target_triple, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("KBC v1 emission failed: " ++ e) } }
         }
-        let hdr = match mir.KbcEmitter.validate_header(kbc) {
-            Ok(h) => h
-            Err(e) => { return Err("KBC header validation failed: " ++ e) }
-        }
+        let hdr = match mir.KbcEmitter.validate_header(kbc) { Ok(h) => h, Err(e) => { return Err("KBC header validation failed: " ++ e) } }
         Ok(KbcCompileOutput {
-                kbc = kbc
-                fn_count = hdr.fn_count
-                rc_plans = rc_plans
-                gate = gate
-                summary = summary
-                expanded_src = expanded_src
-                parsed = parsed
-                has_report = has_report
-                report = report
+                kbc = kbc, fn_count = hdr.fn_count, rc_plans = rc_plans, gate = gate, summary = summary
+                expanded_src = expanded_src, parsed = parsed, has_report = has_report, report = report
         })
     }
 
@@ -999,29 +1002,32 @@ impl CompilerPipeline {
         var pkg_kbc_hits = 0
         var pkg_kbc_misses = 0
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
-        let (inc_opt, fallback_bp) = PkgKbcCache.try_compile_incremental_kbc_or_bundle(in_path, target, opts, false, "")?
+        let simd_ext = CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin())
+        let (inc_opt, fallback_bp) = PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(
+            in_path, target, opts, false, "", simd_ext
+        )?
         let compiled = match inc_opt {
             Some(inc) => {
                 prof.mark("pkg_kbc_incremental")
                 pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits
                 pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses
                 KbcCompileOutput {
-                    kbc = inc.kbc
-                    fn_count = inc.fn_count
-                    rc_plans = inc.rc_plans
-                    gate = inc.gate
-                    summary = inc.summary
-                    expanded_src = inc.expanded_src
-                    parsed = inc.parsed
-                    has_report = inc.has_report
-                    report = inc.report
+                    kbc = inc.kbc, fn_count = inc.fn_count, rc_plans = inc.rc_plans, gate = inc.gate
+                    summary = inc.summary, expanded_src = inc.expanded_src, parsed = inc.parsed
+                    has_report = inc.has_report, report = inc.report
                 }
             }
             None => {
                 let bp = fallback_bp ?? CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
                 prof.mark("bundle_load")
                 if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
-                if prof.enabled {
+                if simd_ext > 0 {
+                    CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt_ext(
+                        mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
+                        opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds,
+                        opts.opt_level.tag() != spec.OptLevel.OptO0.tag(), simd_ext
+                    )?
+                } else if prof.enabled {
                     CompilerPipeline.compile_source_to_kbc_profiled(
                         mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
                         opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds,
@@ -1093,6 +1099,10 @@ impl CompilerPipeline {
     /// `--lib static`, `--lib obj`, `--no-runtime`, `--emit-header`) with ZERO LLVM and ZERO Rust!
     /// Integrates No-Op Build Seal (`TAUT_FAST_NOOP`), Global CoW Store, and CPU Jobserver.
     pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
+        if CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin()) > 0 {
+            let target = CompilerPipeline.detect_kova_target(opts.target_override)
+            return CompilerPipeline.compile_file_to_native_core(in_path, target, opts, "")
+        }
         CompilerPipeline.compile_file_to_native_with_store(in_path, opts)
     }
 
@@ -1261,27 +1271,15 @@ impl CompilerPipeline {
         if !keep_work_dir { remove_temp_dir_best_effort(work_dir) }
 
         Ok(BuildArtifact {
-                out_path = link_out.out_path
-                kbc_bytes = stage.kbc_bytes
-                obj_bytes = ArtifactBytes.from(obj_bytes_raw.len())
-                kbc_sha256 = stage.kbc_sha
-                obj_sha256 = obj_sha
-                fn_count = stage.fn_count
-                rc_plans = stage.rc_plans
-                gate = stage.gate
-                check_stats = stage.check_stats
-                zero_c_rt_linked = link_out.zero_c_rt_linked
-                zero_c_obj_bytes = link_out.zero_c_obj_bytes
-                zero_c_obj_sha256 = link_out.zero_c_obj_sha256
-                receipt_path = emitted_receipt_path
-                header_path = emitted_header_path
-                coverage_mode = stage.cov_mode_label
-                pkg_kbc_hits = stage.pkg_kbc_hits
-                pkg_kbc_misses = stage.pkg_kbc_misses
-                obj_cache_hit = obj_cache_hit
-                noop_seal_hit = false
-                noop_shadow_verified = false
-                cow_copy_mode = cow_mode_lbl
+                out_path = link_out.out_path, kbc_bytes = stage.kbc_bytes, obj_bytes = ArtifactBytes.from(obj_bytes_raw.len())
+                kbc_sha256 = stage.kbc_sha, obj_sha256 = obj_sha, fn_count = stage.fn_count
+                rc_plans = stage.rc_plans, gate = stage.gate, check_stats = stage.check_stats
+                zero_c_rt_linked = link_out.zero_c_rt_linked, zero_c_obj_bytes = link_out.zero_c_obj_bytes
+                zero_c_obj_sha256 = link_out.zero_c_obj_sha256, receipt_path = emitted_receipt_path
+                header_path = emitted_header_path, coverage_mode = stage.cov_mode_label
+                pkg_kbc_hits = stage.pkg_kbc_hits, pkg_kbc_misses = stage.pkg_kbc_misses
+                obj_cache_hit = obj_cache_hit, noop_seal_hit = false
+                noop_shadow_verified = false, cow_copy_mode = cow_mode_lbl
         })
     }
 

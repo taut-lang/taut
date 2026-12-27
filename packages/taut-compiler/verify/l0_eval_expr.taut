@@ -804,7 +804,8 @@ impl L0Verifier {
                             if owner_tn.match(
                                 "Text" | "Int" | "Bool" | "Float" | "Float32" | "Float64" | "UInt8" | "UInt16"
                                 | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64" | "USize" | "ISize"
-                            ) || (owner_tn.match("List" | "Bytes" | "Map" | "Set")
+                            ) || (effect_is_simd_vec_ty(owner_tn) && !en.text.match("set_lane" | "store"))
+                                || (owner_tn.match("List" | "Bytes" | "Map" | "Set")
                                 && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
                                 applied_method_frame = true
                             } else if is_ast_span_or_mutspan_expr(self, arena, en.lhs, strip_mod_qual_name(owner_tn), types)

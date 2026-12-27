@@ -1046,10 +1046,10 @@ pure fn d84_prealloc_all_stack_slots_full(
                 let sdr = sins.dst.raw()
                 if sdr >= 0 && sdr < stack_promo.len() && sdr < stack_slots.len() && stack_promo[sdr] {
                     if sins.op.tag() == MirOpKind.OpAllocRecord.tag() {
-                        let nf = sins.args.len()
-                        let alloc_slots = if nf > 0 { nf } else { 1 }
+                        let rec_bytes = mir_record_total_bytes(m, sins.imm_str, sins.args.len())
+                        let rec_align = if mir_record_has_v128(m, sins.imm_str) { 16 } else { 8 }
                         stack_slots[sdr] = fb.emit(
-                            K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 32 + alloc_slots * 8, 8, MK_RAW
+                            K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, rec_bytes, rec_align, MK_RAW
                         )
                     } else if sins.op.tag() == MirOpKind.OpEnumNew.tag() && sins.args.len() > 0 {
                         stack_slots[sdr] = fb.emit(

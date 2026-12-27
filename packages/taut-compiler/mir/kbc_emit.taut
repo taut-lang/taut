@@ -27,113 +27,13 @@ impl KbcEmitter {
         Ok(bs)
     }
 
-    /// Compiles a validated `MirModule` into Kova `.kbc` v1 bytes tailored to `target_triple`.
-    pub pure fn emit_module_for_target(self, m MirModule, target_triple Text) Result[Bytes, Text]
-        ensures match result {
-        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
-        Err(_) => true
-    }
-    {
-        if m.ptr_bits != 32 && m.ptr_bits != 64 {
-            return Err("KBC emit fail-closed: unsupported MIR pointer width")
-        }
-        match m.validate_ssa() {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
-        let user_nf = m.funcs.len()
-        var user_save = -1
-        var user_argc = -1
-        var user_argv = -1
-        var main_idx = -1
-        var si0 = 0
-        while si0 < user_nf {
-            let fnm = m.funcs[si0].name
-            if fnm == "taut_rt_save_args_abi" { user_save = si0 }
-            else if fnm == "taut_rt_saved_argc_abi" { user_argc = si0 }
-            else if fnm == "taut_rt_saved_argv_abi" { user_argv = si0 }
-            else if fnm == "main" && !m.funcs[si0].is_extern { main_idx = si0 }
-            si0 = mir_inc(si0)
-        }
-        var rt = KbcRtSyms.allocate_for_module(user_nf, user_save, user_argc, user_argv)
-        let data_blob_end = m.strings.len() + m.data_blobs.len()
-        rt.unit_enum_blob = data_blob_end
-        rt.cli_args_blob = mir_inc(data_blob_end)
-        let is_wasi = kbc_target_is_wasi(target_triple)
-        let has_os = m.uses_os_abi() || is_wasi
-        let rt_extra = KbcRtSyms.extra_helper_count(user_save, user_argc, user_argv)
-        let os_rt = KbcOsSyms.allocate(user_nf + rt_extra, mir_inc(rt.cli_args_blob), target_triple, rt.cli_args_blob)
-
-        var fbs List[KbcFnBuf] = []
-        var fi = 0
-        while fi < user_nf {
-            let mf = m.funcs[fi]
-            let fbuf = if mf.is_extern && mf.name == "taut_rt_save_args_abi" {
-                build_rt_save_args_abi(rt.cli_args_blob)
-            } else if mf.is_extern && mf.name == "taut_rt_saved_argc_abi" {
-                build_rt_saved_argc_abi(rt.cli_args_blob)
-            } else if mf.is_extern && mf.name == "taut_rt_saved_argv_abi" {
-                build_rt_saved_argv_abi(rt.cli_args_blob)
-            } else if is_wasi && mf.is_extern && mf.name == "taut_sys_env" {
-                build_wasi_sys_env_alias(os_rt.getenv_idx, os_rt.empty_str_blob)
-            } else if has_os && mf.is_extern && mf.name.starts_with("__mir_os_") {
-                kbc_emit_os_helper_for_target(mf.name, rt, os_rt, is_wasi)?
-            } else {
-                self.emit_func(m, mf, rt, target_triple)?
-            }
-            fbs.push(fbuf)
-            fi = mir_inc(fi)
-        }
-        rt.append_helpers_for_target(fbs, user_save < 0, user_argc < 0, user_argv < 0, is_wasi, os_rt.write_idx)
-        if has_os {
-            os_rt.append_helpers_for_target(rt, fbs, is_wasi)
-        }
-        if is_wasi && self.target_c_main && main_idx >= 0 {
-            fbs.push(build_wasi_start_wrapper(main_idx, os_rt.uexit_idx))
-        }
-
-        let total_nf = fbs.len()
-        let has_wave7 = m.has_custom_sections()
-        let kbc_flags = if has_wave7 { KBC_FLAG_EXT_META | KBC_FLAG_WAVE7_META } else { KBC_FLAG_EXT_META }
-        var kbc = Bytes.with_capacity(256)
-        let magic = b"KBC"
-        kbc.push(magic[0])
-        kbc.push(magic[1])
-        kbc.push(magic[2])
-        kbc.push(0u8)
-        discard kbc_push_u32_le_checked(kbc, KBC_VERSION_VAL, "kbc version")?
-        discard kbc_push_u32_le_checked(kbc, kbc_flags, "kbc flags")?
-        discard kbc_push_u32_le_checked(kbc, total_nf, "kbc fn_count")?
-        discard kbc_push_lp_checked(kbc, m.name, "kbc mod name")?
-
-        fi = 0
-        while fi < total_nf {
-            var fb = fbs[fi]
-            let fbytes = encode_fn_buf(fb)?
-            fbs[fi] = fb
-            kbc.append(fbytes)
-            fi = mir_inc(fi)
-        }
-
-        // Data blobs: NUL-terminated .rodata string literals + user @embed/.rodata blobs + unit-enum table (+ OS blobs)
-        discard kbc_append_hosted_blobs_and_trailers(kbc, m, total_nf, has_os, has_wave7)?
-
-        match KbcEmitter.validate_header(kbc) {
-            Ok(_) => {}
-            Err(e) => { return Err(e) }
-        }
-        if kbc.len() >= 32 {
-            return Ok(kbc)
-        }
-        Err("KBC emit fail-closed: truncated KBC header")
-    }
-
     pure fn emit_func(
         self,
         m MirModule,
         mf MirFunc,
         rt KbcRtSyms,
-        target_triple Text
+        target_triple Text,
+        simd_ext_level Int
     ) Result[KbcFnBuf, Text] {
         var ptys List[Int] = []
         var pi = 0
@@ -281,7 +181,8 @@ impl KbcEmitter {
                     const_vals,
                     list_dat_v,
                     addr_hints,
-                    rt
+                    rt,
+                    simd_ext_level
                 )?
                 if ins.dst.is_some() {
                     let dr = ins.dst.raw()
@@ -699,7 +600,7 @@ impl KbcEmitter {
         rt KbcRtSyms
     ) Result[Int, Text] {
         KbcEmitter.emit_inst_with_stack(
-            fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, [], [], [], [], [], [], KbcListAddrHints.empty(), rt
+            fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, [], [], [], [], [], [], KbcListAddrHints.empty(), rt, 0
         )
     }
 
@@ -718,7 +619,8 @@ impl KbcEmitter {
         const_vals List[Int],
         list_dat_v List[Int],
         addr_hints KbcListAddrHints,
-        rt KbcRtSyms
+        rt KbcRtSyms,
+        simd_ext_level Int
     ) Result[Int, Text] {
         let kty = kbc_type_of_mir(ins.ty)
         let a0 = kbc_map_v(m2k, ins.a0.raw())
@@ -926,7 +828,8 @@ impl KbcEmitter {
                 if nf > 128 {
                     return Err("KBC emit fail-closed: record field count exceeds 128")
                 }
-                let alloc_slots = if nf > 0 { nf } else { 1 }
+                let has_v128 = mir_record_has_v128(m, ins.imm_str)
+                let tot_bytes = mir_record_total_bytes(m, ins.imm_str, nf)
                 let promo_slot = if ins.dst.is_some() && ins.dst.raw() < stack_slots.len() {
                     stack_slots[ins.dst.raw()]
                 } else {
@@ -935,7 +838,7 @@ impl KbcEmitter {
                 let ptr_v = if promo_slot >= 0 {
                     promo_slot
                 } else {
-                    let sz_v = fb.const_int(K_TY_I64, 32 + alloc_slots * 8)
+                    let sz_v = fb.const_int(K_TY_I64, tot_bytes)
                     fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
                 }
                 let ridx = m.find_record(ins.imm_str)
@@ -950,6 +853,7 @@ impl KbcEmitter {
                     var def_rc = false
                     var def_f32 = false
                     var def_f64 = false
+                    var def_v128 = false
                     if ridx >= 0 && ridx < m.records.len() {
                         let ftys = m.records[ridx].field_tys
                         if fi >= 0 && fi < ftys.len() {
@@ -958,11 +862,15 @@ impl KbcEmitter {
                             def_rc = fty.is_rc_managed()
                             def_f32 = fty.is_float32()
                             def_f64 = fty.is_float()
+                            def_v128 = fty.is_v128()
                         }
                     }
-                    let ov = fb.const_int(K_TY_I64, 32 + fi * 8)
+                    let f_boff = mir_record_field_byte_offset(m, ins.imm_str, fi)
+                    let ov = fb.const_int(K_TY_I64, f_boff)
                     let fptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
-                    if !def_rc && ((has_def_f && def_f32) || (!has_def_f && fv_ty == K_TY_F32)) {
+                    if !def_rc && ((has_def_f && def_v128) || fv_ty == K_TY_V128) {
+                        discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [fptr, fv_raw])
+                    } else if !def_rc && ((has_def_f && def_f32) || (!has_def_f && fv_ty == K_TY_F32)) {
                         let fv32 = kbc_coerce_to_float_kty(fb, fv_raw, fv_ty, fv_mty, K_TY_F32)
                         discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, fptr, fv32, MK_A0_A1_VID)
                     } else if !def_rc && ((has_def_f && def_f64) || (!has_def_f && fv_ty == K_TY_F64)) {
@@ -973,10 +881,11 @@ impl KbcEmitter {
                         if promo_slot < 0 && (fv_mty.is_rc_managed() || def_rc) {
                             let fvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, fv, 0, MK_A0_VID)
                             discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [fvp])
-                            if fi >= 0 && fi < 64 {
-                                mask_lo = mask_lo | (1u64 << fi.as(UInt64))
-                            } else if fi >= 64 && fi < 128 {
-                                mask_hi = mask_hi | (1u64 << (fi - 64).as(UInt64))
+                            let wslot = (f_boff - 32) / 8
+                            if wslot >= 0 && wslot < 64 {
+                                mask_lo = mask_lo | (1u64 << wslot.as(UInt64))
+                            } else if wslot >= 64 && wslot < 128 {
+                                mask_hi = mask_hi | (1u64 << (wslot - 64).as(UInt64))
                             }
                         }
                         discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, fptr, fv, MK_A0_A1_VID)
@@ -984,7 +893,8 @@ impl KbcEmitter {
                     fi = mir_inc(fi)
                 }
                 let rc_init = if promo_slot >= 0 { -1 } else { 1 }
-                fb.emit_rc_hdr32_val(ptr_v, rc_init, nf, mask_lo.wrapping_as(Int), mask_hi.wrapping_as(Int))
+                let hdr_nf = if has_v128 { (tot_bytes - 32) / 8 } else { nf }
+                fb.emit_rc_hdr32_val(ptr_v, rc_init, hdr_nf, mask_lo.wrapping_as(Int), mask_hi.wrapping_as(Int))
                 ptr_v
             }
             MirOpKind.OpFieldGet => {
@@ -992,10 +902,13 @@ impl KbcEmitter {
                     return Err("KBC emit error: field slot index out of range")
                 }
                 let base_p = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-                let ov = fb.const_int(K_TY_I64, 32 + ins.imm_int * 8)
+                let f_boff = mir_record_field_byte_offset(m, a0_mty.name, ins.imm_int)
+                let ov = fb.const_int(K_TY_I64, f_boff)
                 let fptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, ov, MK_A0_A1_VID)
                 let ld_ty = if kty == K_TY_VOID { K_TY_I64 } else { kty }
-                if ld_ty == K_TY_F32 {
+                if ld_ty == K_TY_V128 {
+                    fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [fptr])
+                } else if ld_ty == K_TY_F32 {
                     fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, fptr, 0, MK_A0_VID)
                 } else if ld_ty == K_TY_F64 {
                     fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, fptr, 0, MK_A0_VID)
@@ -1010,9 +923,12 @@ impl KbcEmitter {
                     return Err("KBC emit error: field slot index out of range")
                 }
                 let base_p = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-                let ov = fb.const_int(K_TY_I64, 32 + ins.imm_int * 8)
+                let f_boff = mir_record_field_byte_offset(m, a0_mty.name, ins.imm_int)
+                let ov = fb.const_int(K_TY_I64, f_boff)
                 let fptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, ov, MK_A0_A1_VID)
-                if a1_mty.is_rc_managed() || ins.ty.is_rc_managed() {
+                if ins.ty.is_v128() || a1_ty == K_TY_V128 {
+                    discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [fptr, a1])
+                } else if a1_mty.is_rc_managed() || ins.ty.is_rc_managed() {
                     let vp = KbcEmitter.coerce_val_mir(fb, a1, a1_ty, a1_mty, K_TY_PTR)
                     KbcEmitter.emit_rc_slot_store(fb, rt, fptr, vp)
                 } else if ins.ty.is_float32() {
@@ -1300,7 +1216,7 @@ impl KbcEmitter {
                     return Err("KBC emit error: field slot index out of range")
                 }
                 let base_p = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-                let ov = fb.const_int(K_TY_I64, 32 + ins.imm_int * 8)
+                let ov = fb.const_int(K_TY_I64, mir_record_field_byte_offset(m, a0_mty.name, ins.imm_int))
                 fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, ov, MK_A0_A1_VID)
             }
             MirOpKind.OpCowEnsureUnique => {
@@ -1333,7 +1249,19 @@ impl KbcEmitter {
                 kbc_emit_d84_inst(m, ins, rt, kty, a0, a0_ty, a0_mty, m2k, m2k_ty, m2k_mty, stack_slots, fb)?
             }
             MirOpKind.OpIntrin => {
-                kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, list_dat_v, addr_hints, rt)?
+                kbc_emit_mir_intrin(
+                    fb,
+                    ins,
+                    m2k,
+                    m2k_ty,
+                    m2k_mty,
+                    const_has,
+                    const_vals,
+                    list_dat_v,
+                    addr_hints,
+                    rt,
+                    simd_ext_level
+                )?
             }
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc => 0
         }

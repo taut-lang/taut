@@ -538,6 +538,7 @@ impl TypeTable {
         discard tbl.intern_prim(TyKind.TyUInt64, "USize")
         discard tbl.intern_prim(TyKind.TyFloat32, "Float16")
         discard tbl.intern_prim(TyKind.TyFloat32, "BFloat16")
+        tbl.init_builtin_simd_types()
         tbl
     }
 
@@ -651,18 +652,6 @@ impl TypeTable {
     pub pure fn get(self, id SemTypeId) Ty
         ensures self.types.len() == 0 => result.id.raw() == 0
     {
-        if self.types.len() == 0 {
-            return Ty {
-                id = SemTypeId.from(0)
-                kind = TyKind.TyUnknown
-                name = "Any"
-                elem = SemTypeId.from(0)
-                extra = SemTypeId.from(0)
-                has_ref = false
-                ref_lo = VERIFY_I64_MIN
-                ref_hi = VERIFY_I64_MAX
-            }
-        }
         let idx = id.raw()
         if idx >= 0 && idx < self.types.len() {
             return self.types[idx]
@@ -820,7 +809,7 @@ impl TypeTable {
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
             | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool"
             | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result"
-            | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4" | "UInt8x16"
+            | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
             | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
         ) {
             return true
@@ -869,6 +858,13 @@ impl TypeTable {
         if name == "BFloat16" { return SemTypeId.from(20) }
         if name == "Text" { return SemTypeId.from(14) }
         if name == "Bytes" { return SemTypeId.from(15) }
+        var si = 21
+        while si < 30 && si < self.types.len()
+            invariant si >= 21
+        {
+            if self.types[si].name == name { return self.types[si].id }
+            si = v_inc(si)
+        }
         match self.find_record(name) {
             Some(r) => { return r.ty_id }
             None => {}

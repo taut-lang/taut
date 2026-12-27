@@ -938,7 +938,18 @@ pure fn mir_field_clean_from_cow_to_call(
                 while ai < ins.args.len() {
                     let av = ins.args[ai].raw()
                     if av == ur { return false }
-                    if av == uf && !(ai == 0 && mir_intrin_is_non_growing_container_arg0(ins)) { return false }
+                    if av == uf && !(ai == 0 && mir_intrin_is_non_growing_container_arg0(ins)) {
+                        var ok_ro_call = false
+                        if ins.op.tag() == MirOpKind.OpCall.tag()
+                            && !mir_val_list_any_in_flag(ins.args, fld_addrs) {
+                            let gidx = m.find_func(ins.imm_str)
+                            if gidx >= 0 && gidx < m.funcs.len() && m.funcs[gidx].name != f.name
+                                && mir_fn_byval_param_readonly_noescape(m.funcs[gidx], ai) {
+                                ok_ro_call = true
+                            }
+                        }
+                        if !ok_ro_call { return false }
+                    }
                     ai = mir_inc(ai)
                 }
                 if mir_val_in_flag(ins.a0, fld_addrs) || mir_val_in_flag(ins.a1, fld_addrs)

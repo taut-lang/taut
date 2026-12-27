@@ -8,70 +8,6 @@ import std.text
 // Perceus Loop-Invariant CoW Uniqueness Hoisting & Fail-Closed MIR Uniqueness Verifier
 // ============================================================================
 
-/// Total exhaustive whitelist of MIR operations permitted on a loop-hoisted uniquely-owned
-/// `List` / `Bytes` container value (strictly as `a0`, never `a1`/`args`/terminator).
-/// Zero closed-enum `_ =>` wildcards (`H22`).
-pure fn mir_op_safe_for_hoisted_cow_container(op MirOpKind) Bool {
-    match op {
-        MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpListGet | MirOpKind.OpBytesGet
-            | MirOpKind.OpListSet | MirOpKind.OpBytesSet | MirOpKind.OpListPush | MirOpKind.OpListPop
-            | MirOpKind.OpBytesPush => true
-        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
-            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
-            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
-            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
-            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
-            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
-            | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
-            | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall
-            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt
-            | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf
-            | MirOpKind.OpNegOvf | MirOpKind.OpListNew | MirOpKind.OpBytesNew | MirOpKind.OpTextLen
-            | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt
-            | MirOpKind.OpListFilled | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr
-            | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
-            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
-            | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
-            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
-            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
-    }
-}
-
-pure fn mir_op_safe_for_hoisted_record_field(op MirOpKind) Bool {
-    match op {
-        MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpListGet | MirOpKind.OpBytesGet
-            | MirOpKind.OpListSet | MirOpKind.OpBytesSet => true
-        MirOpKind.OpListPush | MirOpKind.OpListPop | MirOpKind.OpBytesPush | MirOpKind.OpConstInt
-            | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpParam
-            | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul
-            | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor
-            | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot
-            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
-            | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord
-            | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag
-            | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
-            | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
-            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListNew
-            | MirOpKind.OpBytesNew | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
-            | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpTrap
-            | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
-            | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
-            | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
-            | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
-            | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack
-            | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
-    }
-}
-
-pure fn mir_is_cow_hoistable_container_ty(ty MirType) Bool {
-    ty.kind.tag() == MirTypeKind.MtList.tag()
-        || (ty.kind.tag() == MirTypeKind.MtBytes.tag() && ty.name != "TextBuilder")
-}
-
-pure fn mir_is_cow_hoistable_record_ty(ty MirType) Bool {
-    ty.kind.tag() == MirTypeKind.MtRecord.tag() || ty.kind.tag() == MirTypeKind.MtTuple.tag()
-}
-
 pure fn mir_find_loop_preheader(
     f MirFunc,
     hdr Int,
@@ -375,8 +311,12 @@ impl PerceusPlanner {
                 }
                 if mir_val_in_flag(ins.a1, tracked) { safe = false }
                 if mir_val_list_any_in_flag(ins.args, tracked) {
-                    if !blk_in || !mir_intrin_is_readonly_container_arg0(ins)
+                    if !blk_in || !mir_intrin_is_non_growing_container_arg0(ins)
                         || mir_val_list_tail_in_flag(ins.args, tracked) { safe = false }
+                    else if ins.op.tag() == MirOpKind.OpIntrin.tag()
+                        && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                        has_inloop_mut = true
+                    }
                 }
                 if mir_val_in_flag(ins.a0, tracked) {
                     if !blk_in || !mir_op_safe_for_hoisted_cow_container(ins.op) { safe = false }
@@ -424,7 +364,13 @@ impl PerceusPlanner {
                         var ai = 0
                         while ai < ins.args.len() {
                             if mir_val_in_flag(ins.args[ai], addr_in_loop) { ins.args[ai] = u_addr }
-                            else if ai == 0 && mir_val_in_flag(ins.args[0], tracked) { ins.args[0] = u_pre }
+                            else if ai == 0 && mir_val_in_flag(ins.args[0], tracked) {
+                                ins.args[0] = u_pre
+                                if ins.op.tag() == MirOpKind.OpIntrin.tag()
+                                    && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                                    ins.cow_guard = MirCowGuard.CgUnique
+                                }
+                            }
                             ai = mir_inc(ai)
                         }
                         new_insts.push(ins)
@@ -691,18 +637,18 @@ impl PerceusPlanner {
                 if mir_val_in_flag(ins.a0, faddr_in) && (!blk_in || ot != MirOpKind.OpCowEnsureUnique.tag()) {
                     return false
                 }
+                var call_io_foffs List[Int] = []
                 if mir_val_list_any_in_flag(ins.args, faddr_in) {
                     if !blk_in || ot != MirOpKind.OpCall.tag() { return false }
                     let gidx = m.find_func(ins.imm_str)
                     if gidx < 0 || gidx >= m.funcs.len() || m.funcs[gidx].name == f.name { return false }
-                    var seen_foffs List[Int] = []
                     var ai = 0
                     while ai < ins.args.len() {
                         if mir_val_in_flag(ins.args[ai], faddr_in) {
                             let foff = mir_map_int(val_foff, ins.args[ai].raw())
-                            if mir_find_int_slot(mut_fields, foff) < 0 || mir_find_int_slot(seen_foffs, foff) >= 0
+                            if mir_find_int_slot(mut_fields, foff) < 0 || mir_find_int_slot(call_io_foffs, foff) >= 0
                                 || !mir_fn_inout_param_stays_unique(m, m.funcs[gidx], ai, 0) { return false }
-                            seen_foffs.push(foff)
+                            call_io_foffs.push(foff)
                             has_mut = true
                         }
                         ai = mir_inc(ai)
@@ -710,8 +656,15 @@ impl PerceusPlanner {
                 }
                 if mir_val_list_any_in_flag(ins.args, fval_in) {
                     if !blk_in { return false }
-                    if mir_intrin_is_readonly_container_arg0(ins) {
+                    if mir_intrin_is_non_growing_container_arg0(ins) {
                         if mir_val_list_tail_in_flag(ins.args, fval_in) { return false }
+                        if ins.op.tag() == MirOpKind.OpIntrin.tag()
+                            && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+                            && ins.args.len() > 0 {
+                            let foff = mir_map_int(val_foff, ins.args[0].raw())
+                            if mir_find_int_slot(mut_fields, foff) < 0 { return false }
+                            has_mut = true
+                        }
                     } else if ot == MirOpKind.OpCall.tag() {
                         let gidx = m.find_func(ins.imm_str)
                         if gidx < 0 || gidx >= m.funcs.len() || m.funcs[gidx].name == f.name { return false }
@@ -719,7 +672,7 @@ impl PerceusPlanner {
                         while ai < ins.args.len() {
                             if mir_val_in_flag(ins.args[ai], fval_in) {
                                 let foff = mir_map_int(val_foff, ins.args[ai].raw())
-                                if mir_find_int_slot(mut_fields, foff) >= 0
+                                if mir_find_int_slot(call_io_foffs, foff) >= 0
                                     || !mir_fn_byval_param_readonly_noescape(m.funcs[gidx], ai) { return false }
                             }
                             ai = mir_inc(ai)
@@ -851,8 +804,13 @@ impl PerceusPlanner {
                             } else if mir_val_in_flag(ins.args[ai], fval_in) {
                                 let foff = mir_map_int(val_foff, ins.args[ai].raw())
                                 let ms = mir_find_int_slot(mut_fields, foff)
-                                if ms >= 0 && ms < mut_vals.len() { ins.args[ai] = mut_vals[ms] }
-                                else {
+                                if ms >= 0 && ms < mut_vals.len() {
+                                    ins.args[ai] = mut_vals[ms]
+                                    if ai == 0 && ins.op.tag() == MirOpKind.OpIntrin.tag()
+                                        && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                                        ins.cow_guard = MirCowGuard.CgUnique
+                                    }
+                                } else {
                                     let rs = mir_find_int_slot(ro_only_fields, foff)
                                     if rs >= 0 && rs < ro_vals.len() { ins.args[ai] = ro_vals[rs] }
                                 }
@@ -1252,9 +1210,27 @@ impl MirModule {
                     if ins.a1.raw() == u_rec.raw() || mir_val_in_flag(ins.a1, fld_tracked) {
                         return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW violated by escaping record or field")
                     }
-                    if mir_val_list_any_in_flag(ins.args, fld_tracked)
-                        && (!mir_intrin_is_non_growing_container_arg0(ins) || mir_val_list_tail_in_flag(ins.args, fld_tracked)) {
-                        return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW violated by escaping field arg")
+                    if mir_val_list_any_in_flag(ins.args, fld_tracked) {
+                        var ok_fld_arg = mir_intrin_is_non_growing_container_arg0(ins)
+                            && !mir_val_list_tail_in_flag(ins.args, fld_tracked)
+                        if !ok_fld_arg && ot == MirOpKind.OpCall.tag()
+                            && !(fa_v.is_some() && mir_val_list_has(ins.args, fa_v)) {
+                            let gidx = self.find_func(ins.imm_str)
+                            if gidx >= 0 && gidx < self.funcs.len() && self.funcs[gidx].name != f.name {
+                                ok_fld_arg = true
+                                var cai = 0
+                                while cai < ins.args.len() && ok_fld_arg {
+                                    if mir_val_in_flag(ins.args[cai], fld_tracked)
+                                        && !mir_fn_byval_param_readonly_noescape(self.funcs[gidx], cai) {
+                                        ok_fld_arg = false
+                                    }
+                                    cai = mir_inc(cai)
+                                }
+                            }
+                        }
+                        if !ok_fld_arg {
+                            return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW violated by escaping field arg")
+                        }
                     }
                     if fa_v.is_some() && (ins.a0.raw() == fa_v.raw() || ins.a1.raw() == fa_v.raw()
                         || mir_term_mentions_val(blk.term, fa_v.raw())) {

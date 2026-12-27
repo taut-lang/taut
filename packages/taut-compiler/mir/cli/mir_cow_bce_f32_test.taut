@@ -2329,3 +2329,576 @@ fn test_cow_hoist_inout_rec_call_never_hoists_stale_field_reads() {
     assert rc2 == 0
     assert out2.trim() == "n=6 hits=6 lhits=6"
 }
+
+@test
+fn test_opt13w4_simd_vec_relu2_fast_exp_dynamic_vtop_and_v16_sroa_positive() {
+    // 0. Probe `.kbc` builder produces valid `.kbc` v1 modules for both level 1 and level 2
+    let probe1 = match mir.kbc_build_simd_ext_probe(1) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("probe1 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let probe2 = match mir.kbc_build_simd_ext_probe(2) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("probe2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mir.KbcEmitter.validate_header(probe1).is_ok()
+    assert mir.KbcEmitter.validate_header(probe2).is_ok()
+    assert probe2.len() > probe1.len()
+
+    let src = """
+pub const EXP_SCALE Float32 = 12102203.1615614f32
+pub const EXP_BIAS Int32 = 1065353216i32
+
+record V16 {
+    a Float32x4
+    b Float32x4
+    c Float32x4
+    d Float32x4
+}
+
+impl V16 {
+    pure fn zero() V16 {
+        let z = Float32x4.splat(0.0f32)
+        V16 { a = z, b = z, c = z, d = z }
+    }
+
+    pure fn load(xs List[Float32], off Int) V16 {
+        V16 {
+            a = Float32x4.load(xs, off)
+            b = Float32x4.load(xs, off + 4)
+            c = Float32x4.load(xs, off + 8)
+            d = Float32x4.load(xs, off + 12)
+        }
+    }
+
+    pure fn fma(self, col V16, s Float32x4) V16 {
+        V16 {
+            a = col.a.fma(s, self.a)
+            b = col.b.fma(s, self.b)
+            c = col.c.fma(s, self.c)
+            d = col.d.fma(s, self.d)
+        }
+    }
+}
+
+pure fn store4(inout dst List[Float32], off Int, v Float32x4) {
+    dst[off] = v.lane(0)
+    dst[off + 1] = v.lane(1)
+    dst[off + 2] = v.lane(2)
+    dst[off + 3] = v.lane(3)
+}
+
+pure fn fast_exp4_user(x Float32x4) Float32x4 {
+    let sc = x.mul(Float32x4.splat(EXP_SCALE))
+    let iv = Int32x4.new(
+        sc.lane(0).as!(Int32),
+        sc.lane(1).as!(Int32),
+        sc.lane(2).as!(Int32),
+        sc.lane(3).as!(Int32)
+    )
+    let bits = iv.add(Int32x4.splat(EXP_BIAS))
+    Float32x4.new(
+        Float32.from_bits(bits.lane(0).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(1).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(2).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(3).wrapping_as(UInt32))
+    )
+}
+
+pure fn fast_exp_s(x Float32) Float32 {
+    let sc = (x * EXP_SCALE).as!(Int32)
+    let bits = wrapping { sc + EXP_BIAS }
+    Float32.from_bits(bits.wrapping_as(UInt32))
+}
+
+@noinline
+pub fn relu2_64_and_rmsnorm(x List[Float32], inout h List[Float32]) Float32 {
+    var ss Float32 = 0.0f32
+    var i = 0
+    while i < 16 {
+        let v = x[i]
+        ss = ss + v * v
+        i = i + 1
+    }
+    var r = 0
+    while r < 64 {
+        let v = h[r]
+        h[r] = if v > 0.0f32 { v * v } else { 0.0f32 }
+        r = r + 1
+    }
+    ss
+}
+
+@noinline
+pub fn dynamic_fast_exp_sum(inout logits List[Float32], n Int, inv_t Float32, mx Float32) Float32 {
+    var sum Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        let e = fast_exp_s(logits[i] * inv_t - mx)
+        logits[i] = e
+        sum = sum + e
+        i = i + 1
+    }
+    sum
+}
+
+@noinline
+pub fn lm_head_vtop_hoist(w List[Float32], x List[Float32], inout logits List[Float32], n_strips Int) Float32 {
+    var top Float32 = -3.0e38f32
+    var s = 0
+    while s < n_strips {
+        let sb = s * 64
+        let ob = s * 4
+        let x0 = x[0]
+        var a0 = w[sb] * x0
+        var a1 = w[sb + 1] * x0
+        var a2 = w[sb + 2] * x0
+        var a3 = w[sb + 3] * x0
+        var c = 1
+        while c < 16 {
+            let xc = x[c]
+            let col = sb + c * 4
+            a0 = a0 + w[col] * xc
+            a1 = a1 + w[col + 1] * xc
+            a2 = a2 + w[col + 2] * xc
+            a3 = a3 + w[col + 3] * xc
+            c = c + 1
+        }
+        logits[ob] = a0
+        logits[ob + 1] = a1
+        logits[ob + 2] = a2
+        logits[ob + 3] = a3
+        if a0 > top { top = a0 }
+        if a1 > top { top = a1 }
+        if a2 > top { top = a2 }
+        if a3 > top { top = a3 }
+        s = s + 1
+    }
+    top
+}
+
+@noinline
+pub fn v16_sroa_kernel(w List[Float32], x List[Float32], inout out List[Float32]) Float32 {
+    var acc = V16.zero()
+    var c = 0
+    while c < 16 {
+        let col = V16.load(w, c * 16)
+        acc = acc.fma(col, Float32x4.splat(x[c]))
+        c = c + 1
+    }
+    let ea = fast_exp4_user(acc.a)
+    store4(out, 0, ea)
+    store4(out, 4, acc.b)
+    store4(out, 8, acc.c)
+    store4(out, 12, acc.d)
+    ea.reduce_sum()
+}
+
+pub fn main() Int {
+    var x = List.filled(16, 0.25f32)
+    x[0] = 0.5f32
+    x[5] = -0.75f32
+    var h = List.filled(64, -1.5f32)
+    h[0] = 2.0f32
+    h[17] = 3.0f32
+    h[63] = 0.5f32
+    let ss = relu2_64_and_rmsnorm(x, h)
+
+    var sig = ss.to_bits().as(Int) + h[0].to_bits().as(Int) + h[1].to_bits().as(Int)
+        + h[17].to_bits().as(Int) + h[63].to_bits().as(Int)
+
+    // Test dynamic-trip across 0, 1, 2, 3, 4, 5, 7, 28
+    let ns = [0, 1, 2, 3, 4, 5, 7, 28]
+    var ni = 0
+    while ni < ns.len() {
+        let n = ns[ni]
+        var buf = List.filled(28, -0.5f32)
+        buf[0] = 0.0f32
+        buf[3] = -1.25f32
+        buf[6] = -0.25f32
+        buf[27] = -2.0f32
+        let s = dynamic_fast_exp_sum(buf, n, 2.0f32, 0.0f32)
+        sig = sig + s.to_bits().as(Int) + buf[0].to_bits().as(Int) + buf[6].to_bits().as(Int)
+        ni = ni + 1
+    }
+
+    var w_lm = List.filled(192, 0.125f32)
+    w_lm[0] = 4.0f32
+    w_lm[64] = 5.0f32
+    w_lm[131] = 6.0f32
+    var lm_out = List.filled(12, 0.0f32)
+    let top = lm_head_vtop_hoist(w_lm, x, lm_out, 3)
+    sig = sig + top.to_bits().as(Int) + lm_out[0].to_bits().as(Int) + lm_out[11].to_bits().as(Int)
+
+    var w16 = List.filled(256, 0.05f32)
+    w16[0] = -0.5f32
+    w16[17] = -0.25f32
+    var v16_out = List.filled(16, 0.0f32)
+    let es = v16_sroa_kernel(w16, x, v16_out)
+    sig = sig + es.to_bits().as(Int) + v16_out[0].to_bits().as(Int) + v16_out[15].to_bits().as(Int)
+
+    println(sig)
+    0
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_bounds_and_nsw_expr_ids(parsed.arena)
+    var m = match mir.AstLowerer.lower_program_with_config("opt13w4_pos", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w4_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+
+    // Audit MIR dump for EVERY Wave 4 optimization!
+    let mdump = m.dump()
+    if !mdump.contains("MiSimdF32x4SelectGt")
+        || !mdump.contains("MiSimdF32x4ToI32")
+        || !mdump.contains("MiSimdI32x4Add")
+        || !mdump.contains("MiSimdI32x4ToF32Bits")
+        || !mdump.contains("MiSimdF32x4ReduceMaxGt")
+        || !mdump.contains("dvec_body(")
+        || !mdump.contains("ov128_pre:") {
+        io.println(
+            "W4 MIR MISSING: sel=" ++ (if mdump.contains("MiSimdF32x4SelectGt") { "1" } else { "0" })
+            ++ " to_i32=" ++ (if mdump.contains("MiSimdF32x4ToI32") { "1" } else { "0" })
+            ++ " i32_add=" ++ (if mdump.contains("MiSimdI32x4Add") { "1" } else { "0" })
+            ++ " bits=" ++ (if mdump.contains("MiSimdI32x4ToF32Bits") { "1" } else { "0" })
+            ++ " rmax=" ++ (if mdump.contains("MiSimdF32x4ReduceMaxGt") { "1" } else { "0" })
+            ++ " dvec=" ++ (if mdump.contains("dvec_body(") { "1" } else { "0" })
+            ++ " ov128=" ++ (if mdump.contains("ov128_pre:") { "1" } else { "0" })
+        )
+        assert false
+    }
+    // Verify loop-invariant `inv_t`/`mx` splats were hoisted OUT of `dvec_body` into `dvec_pre`!
+    let dv_pos = mdump.find("dvec_body(") ?? -1
+    assert dv_pos >= 0
+    let dv_tail = mdump[dv_pos..mdump.len()]
+    let dv_end = dv_tail.find("dvec_exit(") ?? dv_tail.len()
+    assert !dv_tail[0..dv_end].contains("MiSimdF32x4Splat")
+
+    // Verify `v16_sroa_kernel` has ZERO `OpAllocRecord` and ZERO `malloc` after MIR SROA!
+    let v16_pos = mdump.find("fn @v16_sroa_kernel") ?? -1
+    assert v16_pos >= 0
+    let v16_tail = mdump[v16_pos..mdump.len()]
+    let v16_end = v16_tail.find("\nfn @") ?? v16_tail.len()
+    let v16_fn_mir = v16_tail[0..v16_end]
+    if v16_fn_mir.contains("OpAllocRecord") || !v16_fn_mir.contains("MiSimdF32x4Store")
+        || !v16_fn_mir.contains("MiSimdF32x4ToI32") || !v16_fn_mir.contains("MiSimdI32x4ToF32Bits") {
+        io.println("W4 V16 MIR:\n" ++ v16_fn_mir)
+        assert false
+    }
+
+    // Emit at simd_ext = 0, 1, 2 (all produce valid `.kbc` headers)
+    let kbc_o2_e0 = match emitter.emit_module_for_target_with_simd_ext(m, "", 0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos e0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_o2_e1 = match emitter.emit_module_for_target_with_simd_ext(m, "", 1) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos e1 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_o2_e2 = match emitter.emit_module_for_target_with_simd_ext(m, "", 2) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos e2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mir.KbcEmitter.validate_header(kbc_o2_e1).is_ok()
+    assert mir.KbcEmitter.validate_header(kbc_o2_e2).is_ok()
+    assert kbc_o2_e0 != kbc_o2_e1
+    assert kbc_o2_e1 != kbc_o2_e2
+
+    let kir0 = decode_kbc_for_perf_test("opt13w4_pos_e0", kbc_o2_e0)
+    let v16_kir = extract_kir_fn_body(kir0, "v16_sroa_kernel__uniq_2")
+    assert !v16_kir.contains("@malloc")
+    assert v16_kir.contains("intrin.v128_fma_f32")
+    assert v16_kir.contains("intrin.v128_store")
+
+    // Bit-for-bit IEEE-754 parity `-O0 == -O2` on live native execution (including `V16` SROA & dynamic-trip!)
+    let (rc0, out0) = run_kbc_native_opt("opt13w4_pos_o0", kbc_o0, "-O0")
+    let (rc2, out2) = run_kbc_native_opt("opt13w4_pos_o2", kbc_o2_e0, "-O2")
+    if rc0 != 0 || rc2 != 0 || out0 != out2 {
+        io.println("FAIL opt13w4_pos parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
+            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+        assert false
+    }
+
+    // If active Kova binary supports level 1 (`kova >= 90993af`), also execute `simd_ext = 1` live!
+    let kova = find_kova_for_mir_test()
+    let p1_file = "/tmp/taut_mir_w4_p1.kbc"
+    if fs.write_bytes(p1_file, probe1).is_ok() {
+        let p1_ok = process.Process.spawn_capture(kova, ["check", p1_file]).is_ok()
+        discard fs.remove_file(p1_file)
+        if p1_ok {
+            let kir1 = decode_kbc_for_perf_test("opt13w4_pos_e1", kbc_o2_e1)
+            assert kir1.contains("intrin.v128_splat_f32")
+            assert kir1.contains("intrin.v128_cmpgt_f32")
+            assert kir1.contains("intrin.v128_bitselect")
+            assert kir1.contains("intrin.v128_reduce_add_f32")
+            let (rce1, oute1) = run_kbc_native_opt("opt13w4_pos_e1_run", kbc_o2_e1, "-O2")
+            assert rce1 == 0 && oute1 == out0
+        }
+    }
+}
+
+@test
+fn test_opt13w4_negative_controls_neg_n_oob_alias_escaping_v16_and_forged_ssa() {
+    // 1. Dynamic-trip negative N, catastrophic cancellation exactness, loop-carried dependency,
+    //    NaN / -0.0 / -Inf on ReLU^2 & v_top, and escaping V16 heap round-trip (`live = 0`)!
+    let src = """
+record V16 {
+    a Float32x4
+    b Float32x4
+    c Float32x4
+    d Float32x4
+}
+
+@noinline
+pub fn make_escaping_v16(s Float32) V16 {
+    V16 {
+        a = Float32x4.new(s, s + 1.0f32, s + 2.0f32, s + 3.0f32)
+        b = Float32x4.splat(s + 10.0f32)
+        c = Float32x4.splat(s + 20.0f32)
+        d = Float32x4.splat(s + 30.0f32)
+    }
+}
+
+@noinline
+pub fn dyn_cancel_sum(xs List[Float32], n Int) Float32 {
+    var sum Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        sum = sum + xs[i]
+        i = i + 1
+    }
+    sum
+}
+
+@noinline
+pub fn dyn_loop_carried_dep(inout a List[Float32], n Int) {
+    var i = 0
+    while i < n {
+        a[i + 1] = a[i] + 1.0f32
+        i = i + 1
+    }
+}
+
+@noinline
+pub fn relu2_nan_negzero(inout h List[Float32]) {
+    var i = 0
+    while i < 16 {
+        let v = h[i]
+        h[i] = if v > 0.0f32 { v * v } else { 0.0f32 }
+        i = i + 1
+    }
+}
+
+pub fn main() Int {
+    // (a) Negative N and 0 on empty list -> 0 loads, no underflow!
+    var empty List[Float32] = []
+    let s_neg = dyn_cancel_sum(empty, -5)
+    let s_zero = dyn_cancel_sum(empty, 0)
+    // (b) Catastrophic cancellation: exact left-to-right IEEE-754 order (`(((1e7 + 1) - 1e7) + 0.5)`)
+    var cancel List[Float32] = [10000000.0f32, 1.0f32, -10000000.0f32, 0.5f32, 0.25f32, 1.0f32, -1.0f32, 0.125f32]
+    let s_can = dyn_cancel_sum(cancel, 8)
+    // (c) Loop-carried dependency `a[i + 1] = a[i] + 1` MUST NOT mis-vectorize!
+    var dep = List.filled(10, 0.0f32)
+    dep[0] = 1.0f32
+    dyn_loop_carried_dep(dep, 8)
+    // (d) NaN & -0.0 on ReLU^2
+    let z Float32 = 0.0f32
+    let nan_f Float32 = z / z
+    var h = List.filled(16, -3.0f32)
+    h[0] = nan_f
+    h[1] = -0.0f32
+    h[2] = 0.0f32
+    h[3] = 2.5f32
+    relu2_nan_negzero(h)
+    // (e) Escaping V16 heap allocation + 16B field layout round-trip!
+    let ev = make_escaping_v16(3.0f32)
+    let v16_check = ev.a.lane(2).to_bits().as(Int) + ev.b.lane(0).to_bits().as(Int)
+        + ev.c.lane(3).to_bits().as(Int) + ev.d.lane(1).to_bits().as(Int)
+    let sig = s_neg.to_bits().as(Int) + s_zero.to_bits().as(Int) + s_can.to_bits().as(Int)
+        + dep[8].to_bits().as(Int) + h[0].to_bits().as(Int) + h[1].to_bits().as(Int)
+        + h[2].to_bits().as(Int) + h[3].to_bits().as(Int) + v16_check
+    println(sig)
+    0
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_bounds_and_nsw_expr_ids(parsed.arena)
+    var m = match mir.AstLowerer.lower_program_with_config("opt13w4_neg", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w4_neg lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_neg o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    // Loop-carried dependency `dyn_loop_carried_dep` MUST NOT vectorize!
+    let mdump = m.dump()
+    let dep_pos = mdump.find("fn @dyn_loop_carried_dep") ?? -1
+    assert dep_pos >= 0
+    let dep_tail = mdump[dep_pos..mdump.len()]
+    let dep_end = dep_tail.find("\nfn @") ?? dep_tail.len()
+    assert !dep_tail[0..dep_end].contains("dvec_body:")
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_neg o2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("opt13w4_neg_o0", kbc_o0, "-O0")
+    let (rc2, out2) = run_kbc_native_opt("opt13w4_neg_o2", kbc_o2, "-O2")
+    if rc0 != 0 || rc2 != 0 || out0 != out2 {
+        io.println("FAIL opt13w4_neg parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
+            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+        assert false
+    }
+
+    // 2. Unproved dynamic-trip OOB loop MUST NOT vectorize and MUST trap!
+    let oob_src = """
+@noinline
+pub fn dyn_unproved_oob(inout xs List[Float32], n Int) {
+    var i = 0
+    while i < n {
+        xs[i] = xs[i] + 1.0f32
+        i = i + 1
+    }
+}
+pub fn main() Int {
+    var xs List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    dyn_unproved_oob(xs, 6)
+    0
+}
+"""
+    var m_oob = match mir.AstLowerer.lower_source("opt13w4_dyn_oob", oob_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m_oob.run_inline_and_spec_pass().is_ok()
+    assert m_oob.validate_ssa().is_ok()
+    assert planner.run_module(m_oob).is_ok()
+    assert !m_oob.dump().contains("dvec_body:")
+    let kbc_oob = match emitter.emit_module(m_oob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc_oob, _) = run_kbc_native_opt("opt13w4_dyn_oob_run", kbc_oob, "-O2")
+    assert rc_oob != 0
+
+    // 3. Forged MIR SSA negative controls for all new Wave 4 `MirIntrinKind` variants!
+    let bad_kinds = [
+        mir.MirIntrinKind.MiSimdF32x4CmpEq,
+        mir.MirIntrinKind.MiSimdF32x4CmpGt,
+        mir.MirIntrinKind.MiSimdF32x4CmpGe,
+        mir.MirIntrinKind.MiSimdF32x4BitSelect,
+        mir.MirIntrinKind.MiSimdF32x4ToI32,
+        mir.MirIntrinKind.MiSimdI32x4ToF32Bits,
+        mir.MirIntrinKind.MiSimdF32x4SelectGt,
+        mir.MirIntrinKind.MiSimdF32x4ReduceMaxGt
+    ]
+    var bk = 0
+    while bk < bad_kinds.len() {
+        let kind = bad_kinds[bk]
+        var mb = mir.MirModule.new("forged_w4_" ++ text.from_int(bk))
+        var fb = mir.MirFunc.new(mir.MirFuncId.from(0), "bad_w4", mir.MirType.int64(), false)
+        let sc = fb.alloc_val()
+        var isc = mir.MirInst.make(sc, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+        isc.imm_int = 7
+        fb.push_inst(mir.MirBlockId.entry(), isc)
+        var bargs List[mir.MirValId] = []
+        var ai = 0
+        while ai < kind.expected_arity() {
+            bargs.push(sc)
+            ai = ai + 1
+        }
+        let dst = fb.alloc_val()
+        var ii = mir.MirInst.make(dst, mir.MirOpKind.OpIntrin, mir.MirType.int64())
+        ii.imm_int = kind.tag().as(Int)
+        ii.args = bargs
+        fb.push_inst(mir.MirBlockId.entry(), ii)
+        fb.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(dst))
+        mb.funcs.push(fb)
+        assert mb.validate_ssa().is_err()
+        bk = bk + 1
+    }
+}

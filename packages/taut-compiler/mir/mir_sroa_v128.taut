@@ -1,0 +1,1079 @@
+// packages/taut-compiler/mir/mir_sroa_v128.taut
+// OPT-13 Wave 4 `V128` Record Layout, Pre-Perceus POD Record SROA (`mir_sroa_pod_records`),
+// Single-Pred Block-Param Elimination, `Float32x4` Peepholes, & Hoist/Inline Predicates.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+
+// ============================================================================
+// Wave 4 `V128` Record Layout, Pre-Perceus POD Record SROA (`mir_sroa_pod_records`),
+// & General `Float32x4` Peepholes (`mir_peephole_f32x4_ops`)
+// ============================================================================
+
+/// Returns true iff record `rec_name` contains at least one 16-byte `V128` SIMD field.
+pure fn mir_record_has_v128(m MirModule, rec_name Text) Bool {
+    if rec_name.is_empty() { return false }
+    let ridx = m.find_record(rec_name)
+    if ridx < 0 || ridx >= m.records.len() { return false }
+    let ftys = m.records[ridx].field_tys
+    var i = 0
+    while i < ftys.len() {
+        if ftys[i].is_v128() { return true }
+        i = mir_inc(i)
+    }
+    false
+}
+
+/// Computes exact byte offset from record base (`32B` header) for field `fidx`.
+/// Returns `32 + fidx * 8` identically for all non-V128 records; aligns 16-byte `V128` fields to 16B.
+pure fn mir_record_field_byte_offset(m MirModule, rec_name Text, fidx Int) Int {
+    if !mir_record_has_v128(m, rec_name) {
+        return 32 + fidx * 8
+    }
+    let ridx = m.find_record(rec_name)
+    if ridx < 0 || ridx >= m.records.len() { return 32 + fidx * 8 }
+    let ftys = m.records[ridx].field_tys
+    var off = 32
+    var i = 0
+    while i < ftys.len() {
+        if ftys[i].is_v128() {
+            if off % 16 != 0 { off = off + 8 }
+            if i == fidx { return off }
+            off = off + 16
+        } else {
+            if i == fidx { return off }
+            off = off + 8
+        }
+        i = mir_inc(i)
+    }
+    off + (fidx - ftys.len()) * 8
+}
+
+/// Computes total allocation size in bytes (including `32B` RC header) for record `rec_name`.
+pure fn mir_record_total_bytes(m MirModule, rec_name Text, nf Int) Int {
+    if !mir_record_has_v128(m, rec_name) {
+        let slots = if nf > 0 { nf } else { 1 }
+        return 32 + slots * 8
+    }
+    let ridx = m.find_record(rec_name)
+    if ridx < 0 || ridx >= m.records.len() {
+        let slots = if nf > 0 { nf } else { 1 }
+        return 32 + slots * 8
+    }
+    let ftys = m.records[ridx].field_tys
+    var off = 32
+    var i = 0
+    while i < ftys.len() {
+        if ftys[i].is_v128() {
+            if off % 16 != 0 { off = off + 8 }
+            off = off + 16
+        } else {
+            off = off + 8
+        }
+        i = mir_inc(i)
+    }
+    if off % 16 != 0 { off = off + 8 }
+    if off < 48 { 48 } else { off }
+}
+
+/// Resolves `OpCopy` chains up to 8 hops to the underlying defining `MirValId`.
+pure fn mir_resolve_copy_val(f MirFunc, v MirValId, def_b List[Int], def_i List[Int]) MirValId {
+    var cur = v
+    var step = 0
+    while step < 8 && cur.is_some() {
+        match vec_def_inst(f, def_b, def_i, cur.raw()) {
+            Some(ins) => {
+                if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some() {
+                    cur = ins.a0
+                } else {
+                    break
+                }
+            }
+            None => { break }
+        }
+        step = mir_inc(step)
+    }
+    cur
+}
+
+/// Returns true iff all fields of `OpAllocRecord` `ins` are non-RC POD values (scalars / V128).
+pure fn mir_alloc_rec_is_pod(m MirModule, ins MirInst) Bool {
+    let ridx = m.find_record(ins.imm_str)
+    if ridx < 0 || ridx >= m.records.len() { return false }
+    let ftys = m.records[ridx].field_tys
+    if ftys.len() == 0 || ftys.len() > 8 || ftys.len() != ins.args.len() { return false }
+    var i = 0
+    while i < ftys.len() {
+        if ftys[i].is_rc_managed() { return false }
+        i = mir_inc(i)
+    }
+    true
+}
+
+/// Counts total SSA uses of each `MirValId` across all blocks & terminators in `f`.
+pure fn mir_count_val_uses(f MirFunc) List[Int] {
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var uses = List.filled(cap, 0)
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.a0.is_some() && ins.a0.raw() < cap { uses[ins.a0.raw()] = mir_inc(uses[ins.a0.raw()]) }
+            if ins.a1.is_some() && ins.a1.raw() < cap { uses[ins.a1.raw()] = mir_inc(uses[ins.a1.raw()]) }
+            var ai = 0
+            while ai < ins.args.len() {
+                if ins.args[ai].is_some() && ins.args[ai].raw() < cap {
+                    uses[ins.args[ai].raw()] = mir_inc(uses[ins.args[ai].raw()])
+                }
+                ai = mir_inc(ai)
+            }
+            ii = mir_inc(ii)
+        }
+        let tm = blk.term
+        if tm.cond.is_some() && tm.cond.raw() < cap { uses[tm.cond.raw()] = mir_inc(uses[tm.cond.raw()]) }
+        if tm.ret_val.is_some() && tm.ret_val.raw() < cap { uses[tm.ret_val.raw()] = mir_inc(uses[tm.ret_val.raw()]) }
+        var ti = 0
+        while ti < tm.args.len() {
+            if tm.args[ti].is_some() && tm.args[ti].raw() < cap {
+                uses[tm.args[ti].raw()] = mir_inc(uses[tm.args[ti].raw()])
+            }
+            ti = mir_inc(ti)
+        }
+        ti = 0
+        while ti < tm.else_args.len() {
+            if tm.else_args[ti].is_some() && tm.else_args[ti].raw() < cap {
+                uses[tm.else_args[ti].raw()] = mir_inc(uses[tm.else_args[ti].raw()])
+            }
+            ti = mir_inc(ti)
+        }
+        bi = mir_inc(bi)
+    }
+    uses
+}
+
+/// Returns `true` iff `ty` is a small (`1..8` fields) POD record with zero RC-managed fields.
+pure fn mir_ty_is_pod_record(m MirModule, ty MirType) Bool {
+    if ty.kind.tag() != MirTypeKind.MtRecord.tag() { return false }
+    let ridx = m.find_record(ty.name)
+    if ridx < 0 || ridx >= m.records.len() { return false }
+    let ftys = m.records[ridx].field_tys
+    if ftys.len() == 0 || ftys.len() > 8 { return false }
+    var fi = 0
+    while fi < ftys.len() {
+        if ftys[fi].is_rc_managed() { return false }
+        fi = mir_inc(fi)
+    }
+    true
+}
+
+/// Eliminates single-predecessor `TermJump` block parameters (`preds[bi] == 1`, `pbi != bi`) by
+/// forwarding `blk.params[k].val -> pblk.term.args[k]`, unlocking `mir_merge_trivial_jump_blocks`
+/// and pre-Perceus `OpFieldGet(OpAllocRecord)` SROA across inlined single-return POD helpers.
+pure fn mir_elim_single_pred_block_params(inout f MirFunc) {
+    if f.is_extern || f.blocks.len() < 2 { return }
+    var round = 0
+    while round < 4 {
+        let preds = mir_count_block_preds(f)
+        let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        var vmap = List.filled(cap, 0)
+        var any_elim = false
+        var pbi = 0
+        while pbi < f.blocks.len() {
+            let ptm = f.blocks[pbi].term
+            if ptm.kind.tag() == MirTermKind.TermJump.tag() && ptm.args.len() > 0 {
+                let tbi = ptm.target.raw()
+                if tbi > 0 && tbi < f.blocks.len() && tbi != pbi && vec_int_at(preds, tbi, 0) == 1
+                    && f.blocks[tbi].params.len() == ptm.args.len() {
+                    var ok_args = true
+                    var k = 0
+                    while k < ptm.args.len() {
+                        let pv = f.blocks[tbi].params[k].val
+                        let av = ptm.args[k]
+                        if !pv.is_some() || !av.is_some() || pv.raw() >= cap || pv.raw() == av.raw() {
+                            ok_args = false; break
+                        }
+                        k = mir_inc(k)
+                    }
+                    if ok_args {
+                        k = 0
+                        while k < ptm.args.len() && k < f.blocks[tbi].params.len() {
+                            vec_int_set(vmap, f.blocks[tbi].params[k].val.raw(), ptm.args[k].raw())
+                            k = mir_inc(k)
+                        }
+                        var tblk = f.blocks[tbi]
+                        tblk.params = []
+                        f.blocks[tbi] = tblk
+                        var pblk = f.blocks[pbi]
+                        pblk.term.args = []
+                        f.blocks[pbi] = pblk
+                        any_elim = true
+                    }
+                }
+            }
+            pbi = mir_inc(pbi)
+        }
+        if !any_elim { break }
+        mir_apply_val_remap_fn(f, vmap)
+        round = mir_inc(round)
+    }
+}
+
+/// Pre-Perceus General POD Record SROA (`mir_sroa_pod_records`):
+///   1. Forwards `OpFieldGet(OpAllocRecord(...), fi)` -> `args[fi]` on immutable records
+///   2. Scalarizes non-escaping POD record locals (`1..8` non-RC scalar/V128 fields, e.g. `V16`)
+///      into independent per-field locals across arbitrary loops & branches (`0` heap allocs!)
+///   3. Eliminates dead pure POD `OpAllocRecord` & `OpCopy` instructions.
+pure fn mir_sroa_pod_records(m MirModule, inout f MirFunc) {
+    if f.is_extern || f.blocks.len() == 0 { return }
+    // Quick check: skip functions with zero `OpAllocRecord`
+    var has_alloc = false
+    var b0 = 0
+    while b0 < f.blocks.len() && !has_alloc {
+        var i0 = 0
+        while i0 < f.blocks[b0].insts.len() {
+            if f.blocks[b0].insts[i0].op.tag() == MirOpKind.OpAllocRecord.tag() {
+                has_alloc = true; break
+            }
+            i0 = mir_inc(i0)
+        }
+        b0 = mir_inc(b0)
+    }
+    if !has_alloc { return }
+    mir_elim_single_pred_block_params(f)
+    mir_merge_trivial_jump_blocks(f)
+
+    var round = 0
+    while round < 8 {
+        let (def_b, def_i) = mir_collect_def_inst_locs(f)
+        let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        var rec_mut = List.filled(cap, false)
+        var bi = 0
+        while bi < f.blocks.len() {
+            var ii = 0
+            while ii < f.blocks[bi].insts.len() {
+                let ins = f.blocks[bi].insts[ii]
+                if ins.op.match(MirOpKind.OpFieldSet | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique)
+                    && ins.a0.is_some() {
+                    let root = mir_resolve_copy_val(f, ins.a0, def_b, def_i)
+                    if root.is_some() && root.raw() < cap { rec_mut[root.raw()] = true }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+
+        // Sub-pass A: SSA `OpFieldGet(immutable OpAllocRecord, fi)` -> `args[fi]`
+        var vmap = List.filled(cap, 0)
+        var any_fwd = false
+        bi = 0
+        while bi < f.blocks.len() {
+            var blk = f.blocks[bi]
+            var ninsts List[MirInst] = []
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.op.tag() == MirOpKind.OpFieldGet.tag() && ins.dst.is_some() && ins.a0.is_some() {
+                    let root = mir_resolve_copy_val(f, ins.a0, def_b, def_i)
+                    if root.is_some() && root.raw() < cap && !rec_mut[root.raw()] {
+                        match vec_def_inst(f, def_b, def_i, root.raw()) {
+                            Some(alloc_ins) => {
+                                if alloc_ins.op.tag() == MirOpKind.OpAllocRecord.tag()
+                                    && ins.imm_int >= 0 && ins.imm_int < alloc_ins.args.len() {
+                                    let fv = alloc_ins.args[ins.imm_int]
+                                    if fv.is_some() && ins.dst.raw() < cap {
+                                        vmap[ins.dst.raw()] = fv.raw()
+                                        any_fwd = true
+                                        ii = mir_inc(ii)
+                                        continue
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                ninsts.push(ins)
+                ii = mir_inc(ii)
+            }
+            blk.insts = ninsts
+            f.blocks[bi] = blk
+            bi = mir_inc(bi)
+        }
+        if any_fwd {
+            mir_apply_val_remap_fn(f, vmap)
+        }
+
+        // Sub-pass B: Non-escaping POD record local scalarization
+        let (def_b2, def_i2) = mir_collect_def_inst_locs(f)
+        let cap2 = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        let nl = f.locals.len()
+        var any_sroa = false
+        var lid = 0
+        while lid < nl && lid < f.locals.len() {
+            let loc = f.locals[lid]
+            if !loc.is_inout && loc.ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                let ridx = m.find_record(loc.ty.name)
+                if ridx >= 0 && ridx < m.records.len() {
+                    let ftys = m.records[ridx].field_tys
+                    let nf = ftys.len()
+                    var all_pod = nf >= 1 && nf <= 8
+                    var fi = 0
+                    while all_pod && fi < nf {
+                        if ftys[fi].is_rc_managed() { all_pod = false }
+                        fi = mir_inc(fi)
+                    }
+                    if all_pod {
+                        var load_val_of_lid = List.filled(cap2, false)
+                        var ok_loc = true
+                        var has_st = false
+                        var bi2 = 0
+                        while ok_loc && bi2 < f.blocks.len() {
+                            var ii2 = 0
+                            while ok_loc && ii2 < f.blocks[bi2].insts.len() {
+                                let ins2 = f.blocks[bi2].insts[ii2]
+                                if ins2.op.uses_local_slot() && ins2.local_id.raw() == lid {
+                                    if ins2.op.tag() == MirOpKind.OpLocalAddr.tag() {
+                                        ok_loc = false
+                                    } else if ins2.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                                        if ins2.dst.is_some() && ins2.dst.raw() < cap2 {
+                                            load_val_of_lid[ins2.dst.raw()] = true
+                                        }
+                                    } else if ins2.op.tag() == MirOpKind.OpLocalStore.tag() {
+                                        has_st = true
+                                        if !ins2.a0.is_some() { ok_loc = false }
+                                    }
+                                }
+                                ii2 = mir_inc(ii2)
+                            }
+                            bi2 = mir_inc(bi2)
+                        }
+                        // Verify EVERY load of `lid` is used ONLY as `OpFieldGet.a0` with `0 <= fi < nf`
+                        bi2 = 0
+                        while ok_loc && has_st && bi2 < f.blocks.len() {
+                            let blk2 = f.blocks[bi2]
+                            var ii2 = 0
+                            while ok_loc && ii2 < blk2.insts.len() {
+                                let ins2 = blk2.insts[ii2]
+                                let u0 = mir_val_in_flag(ins2.a0, load_val_of_lid)
+                                let u1 = mir_val_in_flag(ins2.a1, load_val_of_lid)
+                                let ua = mir_val_list_any_in_flag(ins2.args, load_val_of_lid)
+                                if u1 || ua {
+                                    ok_loc = false
+                                } else if u0 {
+                                    if ins2.op.tag() != MirOpKind.OpFieldGet.tag()
+                                        || ins2.imm_int < 0 || ins2.imm_int >= nf {
+                                        ok_loc = false
+                                    }
+                                }
+                                ii2 = mir_inc(ii2)
+                            }
+                            if mir_term_uses_flag(blk2.term, load_val_of_lid) { ok_loc = false }
+                            bi2 = mir_inc(bi2)
+                        }
+                        if ok_loc && has_st {
+                            var flids List[Int] = []
+                            fi = 0
+                            while fi < nf {
+                                let new_lid = f.locals.len()
+                                f.locals.push(MirLocal {
+                                        id = vec_loc_id(new_lid)
+                                        name = loc.name ++ "__sroa_" ++ text.from_int(fi)
+                                        ty = ftys[fi]
+                                        is_mut = true
+                                        is_heap = false
+                                        is_inout = false
+                                })
+                                flids.push(new_lid)
+                                fi = mir_inc(fi)
+                            }
+                            bi2 = 0
+                            while bi2 < f.blocks.len() {
+                                var blk2 = f.blocks[bi2]
+                                var ninsts List[MirInst] = []
+                                var ii2 = 0
+                                while ii2 < blk2.insts.len() {
+                                    let ins2 = blk2.insts[ii2]
+                                    if ins2.op.tag() == MirOpKind.OpLocalLoad.tag() && ins2.local_id.raw() == lid {
+                                        // Dropped: all uses are rewritten to `OpLocalLoad(flids[fi])`
+                                    } else if ins2.op.tag() == MirOpKind.OpLocalStore.tag()
+                                        && ins2.local_id.raw() == lid {
+                                        let root = mir_resolve_copy_val(f, ins2.a0, def_b2, def_i2)
+                                        let direct_alloc = root.is_some() && root.raw() < cap && !rec_mut[root.raw()]
+                                            && match vec_def_inst(f, def_b2, def_i2, root.raw()) {
+                                            Some(ai) => ai.op.tag() == MirOpKind.OpAllocRecord.tag()
+                                                && ai.args.len() == nf
+                                            None => false
+                                        }
+                                        if direct_alloc {
+                                            match vec_def_inst(f, def_b2, def_i2, root.raw()) {
+                                                Some(ai) => {
+                                                    var fk = 0
+                                                    while fk < nf && fk < ai.args.len() && fk < flids.len() {
+                                                        var stf = MirInst.make(
+                                                            MirValId.none(),
+                                                            MirOpKind.OpLocalStore,
+                                                            ftys[fk]
+                                                        )
+                                                        stf.local_id = vec_loc_id(flids[fk])
+                                                        stf.a0 = ai.args[fk]
+                                                        ninsts.push(stf)
+                                                        fk = mir_inc(fk)
+                                                    }
+                                                }
+                                                None => { ninsts.push(ins2) }
+                                            }
+                                        } else {
+                                            var fk = 0
+                                            while fk < nf && fk < flids.len() {
+                                                let fv = f.alloc_val()
+                                                var fg = MirInst.make(fv, MirOpKind.OpFieldGet, ftys[fk])
+                                                fg.a0 = ins2.a0
+                                                fg.imm_int = fk
+                                                ninsts.push(fg)
+                                                var stf = MirInst.make(
+                                                    MirValId.none(),
+                                                    MirOpKind.OpLocalStore,
+                                                    ftys[fk]
+                                                )
+                                                stf.local_id = vec_loc_id(flids[fk])
+                                                stf.a0 = fv
+                                                ninsts.push(stf)
+                                                fk = mir_inc(fk)
+                                            }
+                                        }
+                                    } else if ins2.op.tag() == MirOpKind.OpFieldGet.tag()
+                                        && mir_val_in_flag(ins2.a0, load_val_of_lid)
+                                        && ins2.imm_int >= 0 && ins2.imm_int < flids.len() {
+                                        var ldf = MirInst.make(ins2.dst, MirOpKind.OpLocalLoad, ins2.ty)
+                                        ldf.local_id = vec_loc_id(flids[ins2.imm_int])
+                                        ninsts.push(ldf)
+                                    } else {
+                                        ninsts.push(ins2)
+                                    }
+                                    ii2 = mir_inc(ii2)
+                                }
+                                blk2.insts = ninsts
+                                f.blocks[bi2] = blk2
+                                bi2 = mir_inc(bi2)
+                            }
+                            any_sroa = true
+                        }
+                    }
+                }
+            }
+            lid = mir_inc(lid)
+        }
+
+        // Sub-pass C: Dead pure POD `OpAllocRecord` & dead `OpCopy` elimination
+        let uses = mir_count_val_uses(f)
+        var any_dce = false
+        bi = 0
+        while bi < f.blocks.len() {
+            var blk = f.blocks[bi]
+            var ninsts List[MirInst] = []
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                let dead_dst = ins.dst.is_some() && ins.dst.raw() < uses.len() && uses[ins.dst.raw()] == 0
+                if dead_dst && ins.op.tag() == MirOpKind.OpAllocRecord.tag() && mir_alloc_rec_is_pod(m, ins) {
+                    any_dce = true
+                } else if dead_dst && ins.op.tag() == MirOpKind.OpCopy.tag() {
+                    any_dce = true
+                } else {
+                    ninsts.push(ins)
+                }
+                ii = mir_inc(ii)
+            }
+            blk.insts = ninsts
+            f.blocks[bi] = blk
+            bi = mir_inc(bi)
+        }
+        if !any_fwd && !any_sroa && !any_dce { break }
+        round = mir_inc(round)
+    }
+}
+
+/// Checks if `v` is defined by `MiSimdF32x4Lane(vec_v, expected_lane)` (or `MiSimdI32x4Lane` if `want_i32`).
+pure fn mir_match_const_simd_lane(
+    f MirFunc,
+    v MirValId,
+    expected_lane Int,
+    want_i32 Bool,
+    const_has List[Bool],
+    const_vals List[Int],
+    def_b List[Int],
+    def_i List[Int]
+) MirValId {
+    let rv = mir_resolve_copy_val(f, v, def_b, def_i)
+    match vec_def_inst(f, def_b, def_i, rv.raw()) {
+        Some(ins) => {
+            let exp_k = if want_i32 { MirIntrinKind.MiSimdI32x4Lane.tag().as(Int) } else { MirIntrinKind.MiSimdF32x4Lane.tag().as(Int) }
+            if ins.op.tag() == MirOpKind.OpIntrin.tag() && ins.imm_int == exp_k && ins.args.len() == 2
+                && vec_bool_at(const_has, ins.args[1].raw())
+                && vec_int_at(const_vals, ins.args[1].raw(), -1) == expected_lane {
+                return ins.args[0]
+            }
+        }
+        None => {}
+    }
+    MirValId.none()
+}
+
+/// Returns `true` iff `a` and `b` represent the same `V128` value within block `bi` (identical SSA ID,
+/// or two `OpLocalLoad`s of the same local in `bi` with no intervening `OpLocalStore` to that local).
+pure fn mir_same_v128_src_in_block(
+    f MirFunc,
+    blk MirBlock,
+    bi Int,
+    a MirValId,
+    b MirValId,
+    def_b List[Int],
+    def_i List[Int]
+) Bool {
+    if !a.is_some() || !b.is_some() { return false }
+    if a.raw() == b.raw() { return true }
+    if !vec_same_local_load(f, def_b, def_i, a.raw(), b.raw()) { return false }
+    if vec_int_at(def_b, a.raw(), -1) != bi || vec_int_at(def_b, b.raw(), -1) != bi { return false }
+    let ia = vec_int_at(def_i, a.raw(), -1)
+    let ib = vec_int_at(def_i, b.raw(), -1)
+    let lo = if ia < ib { ia } else { ib }
+    let hi = if ia < ib { ib } else { ia }
+    if lo < 0 || hi >= blk.insts.len() { return false }
+    let lid = blk.insts[lo].local_id.raw()
+    var k = mir_inc(lo)
+    while k < hi {
+        let ins = blk.insts[k]
+        if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.local_id.raw() == lid { return false }
+        if ins.op.match(MirOpKind.OpLocalAddr | MirOpKind.OpCall | MirOpKind.OpCallIndirect) { return false }
+        k = mir_inc(k)
+    }
+    true
+}
+
+/// Resolves 4 scalar `Float32` values `[v0..v3]` into a `Float32x4` vector (emitting `Splat` or `Mul` if needed).
+pure fn mir_peephole_pack_4_f32_group(
+    inout f MirFunc,
+    blk MirBlock,
+    bi Int,
+    inout out List[MirInst],
+    vs List[MirValId],
+    const_has List[Bool],
+    const_vals List[Int],
+    def_b List[Int],
+    def_i List[Int]
+) MirValId {
+    if vs.len() != 4 { return MirValId.none() }
+    let r0 = mir_resolve_copy_val(f, vs[0], def_b, def_i)
+    let r1 = mir_resolve_copy_val(f, vs[1], def_b, def_i)
+    let r2 = mir_resolve_copy_val(f, vs[2], def_b, def_i)
+    let r3 = mir_resolve_copy_val(f, vs[3], def_b, def_i)
+    // Case 1: all 4 are lanes 0..3 of the same `Float32x4`
+    let lv0 = mir_match_const_simd_lane(f, r0, 0, false, const_has, const_vals, def_b, def_i)
+    if lv0.is_some() {
+        let lv1 = mir_match_const_simd_lane(f, r1, 1, false, const_has, const_vals, def_b, def_i)
+        let lv2 = mir_match_const_simd_lane(f, r2, 2, false, const_has, const_vals, def_b, def_i)
+        let lv3 = mir_match_const_simd_lane(f, r3, 3, false, const_has, const_vals, def_b, def_i)
+        if mir_same_v128_src_in_block(f, blk, bi, lv0, lv1, def_b, def_i)
+            && mir_same_v128_src_in_block(f, blk, bi, lv0, lv2, def_b, def_i)
+            && mir_same_v128_src_in_block(f, blk, bi, lv0, lv3, def_b, def_i) {
+            return lv0
+        }
+    }
+    // Case 2: all 4 are the same scalar Float32 value (or identical FloatParse literal) -> splat
+    var same_s = r0.raw() == r1.raw() && r1.raw() == r2.raw() && r2.raw() == r3.raw()
+    if !same_s {
+        same_s = mir_same_v128_src_in_block(f, blk, bi, r0, r1, def_b, def_i)
+            && mir_same_v128_src_in_block(f, blk, bi, r0, r2, def_b, def_i)
+            && mir_same_v128_src_in_block(f, blk, bi, r0, r3, def_b, def_i)
+    }
+    if !same_s {
+        match vec_def_inst(f, def_b, def_i, r0.raw()) {
+            Some(i0) => {
+                if i0.op.tag() == MirOpKind.OpFloatParse.tag() && !i0.imm_str.is_empty() {
+                    let s0 = i0.imm_str
+                    let ok1 = match vec_def_inst(f, def_b, def_i, r1.raw()) { Some(x) => x.op.tag() == MirOpKind.OpFloatParse.tag() && x.imm_str == s0, None => false }
+                    let ok2 = match vec_def_inst(f, def_b, def_i, r2.raw()) { Some(x) => x.op.tag() == MirOpKind.OpFloatParse.tag() && x.imm_str == s0, None => false }
+                    let ok3 = match vec_def_inst(f, def_b, def_i, r3.raw()) { Some(x) => x.op.tag() == MirOpKind.OpFloatParse.tag() && x.imm_str == s0, None => false }
+                    same_s = ok1 && ok2 && ok3
+                }
+            }
+            None => {}
+        }
+    }
+    if same_s && r0.is_some() {
+        let sv = f.alloc_val()
+        out.push(mir_make_intrin_inst(sv, MirIntrinKind.MiSimdF32x4Splat, MirType.f32x4(), [r0], false, MirCowGuard.CgNone))
+        return sv
+    }
+    // Case 3: `lane(v, q) * lane(v, q)` (e.g. `ReLU^2` on `Float32x4`) -> `MiSimdF32x4Mul(v, v)`
+    var mv_v = MirValId.none()
+    var mul_ok = true
+    var q = 0
+    while q < 4 && mul_ok {
+        let rq = mir_resolve_copy_val(f, vs[q], def_b, def_i)
+        match vec_def_inst(f, def_b, def_i, rq.raw()) {
+            Some(mi) => {
+                if mi.op.match(MirOpKind.OpMul | MirOpKind.OpMulOvf) && mi.ty.is_float32() {
+                    let ma = mir_match_const_simd_lane(f, mi.a0, q, false, const_has, const_vals, def_b, def_i)
+                    let mb = mir_match_const_simd_lane(f, mi.a1, q, false, const_has, const_vals, def_b, def_i)
+                    if ma.is_some() && mir_same_v128_src_in_block(f, blk, bi, ma, mb, def_b, def_i)
+                        && (!mv_v.is_some() || mir_same_v128_src_in_block(f, blk, bi, mv_v, ma, def_b, def_i)) {
+                        if !mv_v.is_some() { mv_v = ma }
+                    } else { mul_ok = false }
+                } else { mul_ok = false }
+            }
+            None => { mul_ok = false }
+        }
+        q = mir_inc(q)
+    }
+    if mul_ok && mv_v.is_some() {
+        let pv = f.alloc_val()
+        out.push(mir_make_intrin_inst(pv, MirIntrinKind.MiSimdF32x4Mul, MirType.f32x4(), [mv_v, mv_v], false, MirCowGuard.CgNone))
+        return pv
+    }
+    MirValId.none()
+}
+
+/// Fast O(N) pre-scan: returns `true` iff `f` contains any `OpIntrin` or `Float32x4`/`Int32x4` value.
+pure fn mir_fn_has_any_simd_v128(f MirFunc) Bool {
+    var bi = 0
+    while bi < f.blocks.len() {
+        var ii = 0
+        while ii < f.blocks[bi].insts.len() {
+            let ins = f.blocks[bi].insts[ii]
+            if ins.op.tag() == MirOpKind.OpIntrin.tag()
+                || ins.ty.name == "Float32x4" || ins.ty.name == "Int32x4" {
+                return true
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    false
+}
+
+/// General `Float32x4` MIR Peepholes (runs on functions with `V128` intrinsics):
+///   1. 4 contiguous `proved_safe` `dst[base+0..3] = v.lane(0..3)` -> `MiSimdF32x4Store(dst, base, v)`
+///   2. `Int32x4.new(s.lane(0..3).as!(Int32))` -> `MiSimdF32x4ToI32(s)`
+///   3. `Float32x4.new(Float32.from_bits(b.lane(0..3)))` -> `MiSimdI32x4ToF32Bits(b)`
+///   4. `Float32x4.new(select_gt(a0..3, b0..3, t0..3, f0..3))` -> `MiSimdF32x4SelectGt(va, vb, vt, vf)`
+///   5. `Float32x4.new(xs[base+0..3])` (all `proved_safe`) -> `MiSimdF32x4Load(xs, base)`
+pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
+    if f.is_extern || !mir_fn_has_any_simd_v128(f) { return }
+    let (const_has, const_vals) = mir_collect_const_ints(f)
+    let (def_b, def_i) = mir_collect_def_inst_locs(f)
+    var changed = false
+    var bi = 0
+    while bi < f.blocks.len() {
+        var blk = f.blocks[bi]
+        let n = blk.insts.len()
+        // Pass 1: Collapse 4 contiguous `OpListSet(dst, base+0..3, v.lane(0..3))` -> `MiSimdF32x4Store`
+        var skip_st = List.filled(if n > 0 { n } else { 1 }, false)
+        var repl_st_vec = List.filled(if n > 0 { n } else { 1 }, 0)
+        var repl_st_base = List.filled(if n > 0 { n } else { 1 }, 0)
+        var i = 0
+        while i < n {
+            let ins = blk.insts[i]
+            if !vec_bool_at(skip_st, i) && ins.op.tag() == MirOpKind.OpListSet.tag() && ins.proved_safe
+                && ins.args.len() == 1
+                && ins.cow_guard.match(MirCowGuard.CgGuarded | MirCowGuard.CgUnique)
+                && mir_val_is_packed_f32_list(f, ins.a0, def_b, def_i) {
+                let v0 = mir_match_const_simd_lane(f, ins.args[0], 0, false, const_has, const_vals, def_b, def_i)
+                if v0.is_some() {
+                    let (b0, o0) = mir_parse_base_plus_small_const(f, ins.a1, bi, const_has, const_vals, def_b, def_i)
+                    if b0.is_some() && o0 == 0 {
+                        var st_idx = [i, -1, -1, -1]
+                        var next_lane = 1
+                        var j = mir_inc(i)
+                        while j < n && next_lane < 4 && j < i + 32 {
+                            let jins = blk.insts[j]
+                            if jins.op.tag() == MirOpKind.OpListSet.tag() && jins.proved_safe && jins.args.len() == 1
+                                && mir_f32_lists_same_identity(f, ins.a0, jins.a0, def_b, def_i) {
+                                let vj = mir_match_const_simd_lane(
+                                    f, jins.args[0], next_lane, false, const_has, const_vals, def_b, def_i
+                                )
+                                let (bj, oj) = mir_parse_base_plus_small_const(
+                                    f, jins.a1, bi, const_has, const_vals, def_b, def_i
+                                )
+                                if mir_same_v128_src_in_block(f, blk, bi, v0, vj, def_b, def_i) && oj == next_lane
+                                    && mir_same_local_or_val(f, b0, bj, def_b, def_i) {
+                                    st_idx[next_lane] = j
+                                    next_lane = mir_inc(next_lane)
+                                } else { break }
+                            } else if jins.op.match(
+                                MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListGet
+                                | MirOpKind.OpListSet | MirOpKind.OpListPush | MirOpKind.OpCowEnsureUnique
+                            ) {
+                                break
+                            } else if jins.op.tag() == MirOpKind.OpIntrin.tag()
+                                && (jins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
+                                || jins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)) {
+                                break
+                            }
+                            j = mir_inc(j)
+                        }
+                        if next_lane == 4 {
+                            vec_int_set(repl_st_vec, st_idx[3], v0.raw())
+                            vec_int_set(repl_st_base, st_idx[3], b0.raw())
+                            vec_bool_set(skip_st, st_idx[0], true)
+                            vec_bool_set(skip_st, st_idx[1], true)
+                            vec_bool_set(skip_st, st_idx[2], true)
+                            changed = true
+                        }
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+
+        // Pass 2: Rewrite `Int32x4.new`, `Float32x4.new`, and apply collapsed 4-stores
+        var out List[MirInst] = []
+        i = 0
+        while i < n {
+            if vec_bool_at(skip_st, i) {
+                i = mir_inc(i)
+                continue
+            }
+            var ins = blk.insts[i]
+            // Mark constant-lane `0..3` `Lane` extracts and `Float32 -> Int32` truncs non-trapping for DCE
+            if ins.op.tag() == MirOpKind.OpIntrin.tag() && ins.args.len() == 2
+                && (ins.imm_int == MirIntrinKind.MiSimdF32x4Lane.tag().as(Int)
+                || ins.imm_int == MirIntrinKind.MiSimdI32x4Lane.tag().as(Int))
+                && vec_bool_at(const_has, ins.args[1].raw()) {
+                let lv_c = vec_int_at(const_vals, ins.args[1].raw(), -1)
+                if lv_c >= 0 && lv_c < 4 { ins.proved_safe = true }
+            } else if ins.op.tag() == MirOpKind.OpIntCastChecked.tag()
+                && ins.ty.kind.tag() == MirTypeKind.MtInt32.tag() && ins.a0.is_some() {
+                let s_f32 = match vec_def_inst(f, def_b, def_i, ins.a0.raw()) {
+                    Some(di) => di.ty.is_float32()
+                    None => false
+                }
+                if s_f32 { ins.int_meta.mode = MirArithMode.AmProvedNsw }
+            }
+            let rsv = vec_int_at(repl_st_vec, i, 0)
+            let rsb = vec_int_at(repl_st_base, i, 0)
+            if rsv > 0 && rsb > 0 {
+                out.push(
+                    mir_make_intrin_inst(
+                        MirValId.none(), MirIntrinKind.MiSimdF32x4Store, MirType.unit(),
+                        [ins.a0, MirValId.from(rsb), MirValId.from(rsv)],
+                        true, ins.cow_guard
+                    )
+                )
+                i = mir_inc(i); continue
+            }
+            if ins.op.tag() == MirOpKind.OpIntrin.tag()
+                && ins.imm_int == MirIntrinKind.MiSimdI32x4New.tag().as(Int) && ins.args.len() == 4 {
+                var src_v = MirValId.none()
+                var ok_cvt = true
+                var q = 0
+                while q < 4 && ok_cvt {
+                    let rq = mir_resolve_copy_val(f, ins.args[q], def_b, def_i)
+                    match vec_def_inst(f, def_b, def_i, rq.raw()) {
+                        Some(ci) => {
+                            if ci.op.match(MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked)
+                                && ci.ty.kind.tag() == MirTypeKind.MtInt32.tag() {
+                                let lv = mir_match_const_simd_lane(
+                                    f,
+                                    ci.a0,
+                                    q,
+                                    false,
+                                    const_has,
+                                    const_vals,
+                                    def_b,
+                                    def_i
+                                )
+                                if lv.is_some()
+                                    && (!src_v.is_some() || mir_same_v128_src_in_block(f, blk, bi, src_v, lv, def_b, def_i)) {
+                                    if !src_v.is_some() { src_v = lv }
+                                } else { ok_cvt = false }
+                            } else { ok_cvt = false }
+                        }
+                        None => { ok_cvt = false }
+                    }
+                    q = mir_inc(q)
+                }
+                if ok_cvt && src_v.is_some() {
+                    out.push(
+                        mir_make_intrin_inst(
+                            ins.dst, MirIntrinKind.MiSimdF32x4ToI32, MirType.i32x4(),
+                            [src_v], false, MirCowGuard.CgNone
+                        )
+                    )
+                    changed = true; i = mir_inc(i); continue
+                }
+            }
+            if ins.op.tag() == MirOpKind.OpIntrin.tag()
+                && ins.imm_int == MirIntrinKind.MiSimdF32x4New.tag().as(Int) && ins.args.len() == 4 {
+                // Pattern 3: `Float32x4.new(Float32.from_bits(b.lane(0..3)[.wrapping_as(UInt32)]))`
+                var src_b = MirValId.none()
+                var ok_bits = true
+                var q = 0
+                while q < 4 && ok_bits {
+                    let rq = mir_resolve_copy_val(f, ins.args[q], def_b, def_i)
+                    match vec_def_inst(f, def_b, def_i, rq.raw()) {
+                        Some(fi) => {
+                            if fi.op.tag() == MirOpKind.OpFloatFromF32Bits.tag() {
+                                var cur_i = mir_resolve_copy_val(f, fi.a0, def_b, def_i)
+                                match vec_def_inst(f, def_b, def_i, cur_i.raw()) {
+                                    Some(ci) => {
+                                        if ci.op.tag() == MirOpKind.OpIntCast.tag()
+                                            && ci.int_meta.mode.tag() == MirArithMode.AmWrapping.tag()
+                                            && ci.ty.kind.match(MirTypeKind.MtInt32 | MirTypeKind.MtUInt32) {
+                                            cur_i = ci.a0
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                let lv = mir_match_const_simd_lane(
+                                    f,
+                                    cur_i,
+                                    q,
+                                    true,
+                                    const_has,
+                                    const_vals,
+                                    def_b,
+                                    def_i
+                                )
+                                if lv.is_some()
+                                    && (!src_b.is_some() || mir_same_v128_src_in_block(f, blk, bi, src_b, lv, def_b, def_i)) {
+                                    if !src_b.is_some() { src_b = lv }
+                                } else { ok_bits = false }
+                            } else { ok_bits = false }
+                        }
+                        None => { ok_bits = false }
+                    }
+                    q = mir_inc(q)
+                }
+                if ok_bits && src_b.is_some() {
+                    out.push(
+                        mir_make_intrin_inst(
+                            ins.dst, MirIntrinKind.MiSimdI32x4ToF32Bits, MirType.f32x4(),
+                            [src_b], false, MirCowGuard.CgNone
+                        )
+                    )
+                    changed = true; i = mir_inc(i); continue
+                }
+                // Pattern 5: `Float32x4.new(xs[base], xs[base+1], xs[base+2], xs[base+3])` -> `MiSimdF32x4Load(xs, base)`
+                var ld_arr = MirValId.none()
+                var ld_base = MirValId.none()
+                var ld_min_ii = i
+                var ok_ld = true
+                q = 0
+                while q < 4 && ok_ld {
+                    let rq = mir_resolve_copy_val(f, ins.args[q], def_b, def_i)
+                    let g_ii = vec_int_at(def_i, rq.raw(), -1)
+                    if vec_int_at(def_b, rq.raw(), -1) == bi && g_ii >= 0 && g_ii < i {
+                        match vec_blk_inst(blk, g_ii) {
+                            Some(gi) => {
+                                if gi.op.tag() == MirOpKind.OpListGet.tag() && gi.proved_safe && gi.ty.is_float32()
+                                    && mir_val_is_packed_f32_list(f, gi.a0, def_b, def_i) {
+                                    let (bv, off) = mir_parse_base_plus_small_const(
+                                        f, gi.a1, bi, const_has, const_vals, def_b, def_i
+                                    )
+                                    if bv.is_some() && off == q {
+                                        if g_ii < ld_min_ii { ld_min_ii = g_ii }
+                                        if q == 0 {
+                                            ld_arr = gi.a0; ld_base = bv
+                                        } else if !mir_f32_lists_same_identity(f, ld_arr, gi.a0, def_b, def_i)
+                                            || !mir_same_local_or_val(f, ld_base, bv, def_b, def_i) {
+                                            ok_ld = false
+                                        }
+                                    } else { ok_ld = false }
+                                } else { ok_ld = false }
+                            }
+                            None => { ok_ld = false }
+                        }
+                    } else { ok_ld = false }
+                    q = mir_inc(q)
+                }
+                if ok_ld && ld_arr.is_some() && ld_base.is_some() {
+                    var scan_k = ld_min_ii
+                    while ok_ld && scan_k < i {
+                        let sk = blk.insts[scan_k]
+                        if sk.op.match(MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListPush |
+                            MirOpKind.OpListPop) {
+                            ok_ld = false
+                        } else if sk.op.tag() == MirOpKind.OpListSet.tag()
+                            && !mir_f32_lists_provably_disjoint(f, sk.a0, ld_arr, def_b, def_i) {
+                            ok_ld = false
+                        } else if sk.op.tag() == MirOpKind.OpIntrin.tag()
+                            && sk.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+                            && sk.args.len() >= 1
+                            && !mir_f32_lists_provably_disjoint(f, sk.args[0], ld_arr, def_b, def_i) {
+                            ok_ld = false
+                        }
+                        scan_k = mir_inc(scan_k)
+                    }
+                    if ok_ld {
+                        out.push(
+                            mir_make_intrin_inst(
+                                ins.dst, MirIntrinKind.MiSimdF32x4Load, MirType.f32x4(),
+                                [ld_arr, ld_base], true, MirCowGuard.CgNone
+                            )
+                        )
+                        changed = true; i = mir_inc(i); continue
+                    }
+                }
+                // Pattern 4: `Float32x4.new(MiF32SelectGt(a_q, b_q, t_q, f_q))`
+                var ga List[MirValId] = []; var gb List[MirValId] = []
+                var gt List[MirValId] = []; var gf List[MirValId] = []
+                var ok_sel = true
+                q = 0
+                while q < 4 && ok_sel {
+                    let rq = mir_resolve_copy_val(f, ins.args[q], def_b, def_i)
+                    match vec_def_inst(f, def_b, def_i, rq.raw()) {
+                        Some(si) => {
+                            if si.op.tag() == MirOpKind.OpIntrin.tag()
+                                && si.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(Int)
+                                && si.args.len() == 4 {
+                                ga.push(si.args[0]); gb.push(si.args[1]); gt.push(si.args[2]); gf.push(si.args[3])
+                            } else { ok_sel = false }
+                        }
+                        None => { ok_sel = false }
+                    }
+                    q = mir_inc(q)
+                }
+                if ok_sel {
+                    var pre_out List[MirInst] = []
+                    let va = mir_peephole_pack_4_f32_group(f, blk, bi, pre_out, ga, const_has, const_vals, def_b, def_i)
+                    let vb = mir_peephole_pack_4_f32_group(f, blk, bi, pre_out, gb, const_has, const_vals, def_b, def_i)
+                    let vt = mir_peephole_pack_4_f32_group(f, blk, bi, pre_out, gt, const_has, const_vals, def_b, def_i)
+                    let vf = mir_peephole_pack_4_f32_group(f, blk, bi, pre_out, gf, const_has, const_vals, def_b, def_i)
+                    if va.is_some() && vb.is_some() && vt.is_some() && vf.is_some() {
+                        var pk = 0
+                        while pk < pre_out.len() {
+                            out.push(pre_out[pk])
+                            pk = mir_inc(pk)
+                        }
+                        out.push(
+                            mir_make_intrin_inst(
+                                ins.dst, MirIntrinKind.MiSimdF32x4SelectGt, MirType.f32x4(),
+                                [va, vb, vt, vf], false, MirCowGuard.CgNone
+                            )
+                        )
+                        changed = true; i = mir_inc(i); continue
+                    }
+                }
+            }
+            out.push(ins)
+            i = mir_inc(i)
+        }
+        blk.insts = out
+        vec_set_block(f, bi, blk)
+        bi = mir_inc(bi)
+    }
+    if changed {
+        mir_dce_pure_insts(f)
+    }
+}
+
+/// Total exhaustive whitelist of MIR operations permitted on a loop-hoisted uniquely-owned
+/// `List` / `Bytes` container value (strictly as `a0`, never `a1`/`args`/terminator).
+/// Zero closed-enum `_ =>` wildcards (`H22`).
+pure fn mir_op_safe_for_hoisted_cow_container(op MirOpKind) Bool {
+    match op {
+        MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpListGet | MirOpKind.OpBytesGet
+            | MirOpKind.OpListSet | MirOpKind.OpBytesSet | MirOpKind.OpListPush | MirOpKind.OpListPop
+            | MirOpKind.OpBytesPush => true
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
+            | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall
+            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt
+            | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf
+            | MirOpKind.OpNegOvf | MirOpKind.OpListNew | MirOpKind.OpBytesNew | MirOpKind.OpTextLen
+            | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt
+            | MirOpKind.OpListFilled | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr
+            | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
+            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
+    }
+}
+
+pure fn mir_op_safe_for_hoisted_record_field(op MirOpKind) Bool {
+    match op {
+        MirOpKind.OpListLen | MirOpKind.OpBytesLen | MirOpKind.OpListGet | MirOpKind.OpBytesGet
+            | MirOpKind.OpListSet | MirOpKind.OpBytesSet => true
+        MirOpKind.OpListPush | MirOpKind.OpListPop | MirOpKind.OpBytesPush | MirOpKind.OpConstInt
+            | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpParam
+            | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul
+            | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor
+            | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot
+            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+            | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord
+            | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag
+            | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+            | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
+            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListNew
+            | MirOpKind.OpBytesNew | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
+            | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpTrap
+            | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
+            | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
+            | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
+            | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
+            | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack
+            | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
+    }
+}
+
+pure fn mir_is_cow_hoistable_container_ty(ty MirType) Bool {
+    ty.kind.tag() == MirTypeKind.MtList.tag()
+        || (ty.kind.tag() == MirTypeKind.MtBytes.tag() && ty.name != "TextBuilder")
+}
+
+pure fn mir_is_cow_hoistable_record_ty(ty MirType) Bool {
+    ty.kind.tag() == MirTypeKind.MtRecord.tag() || ty.kind.tag() == MirTypeKind.MtTuple.tag()
+}
+
+// ============================================================================
+
+pure fn mir_op_is_heap_alloc(op MirOpKind) Bool {
+    match op {
+        MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
+            | MirOpKind.OpListPush | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpTextConcat
+            | MirOpKind.OpTextSlice | MirOpKind.OpTextFromInt | MirOpKind.OpTextFromFloat
+            | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpDynPack | MirOpKind.OpClosureNew => true
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumTag
+            | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+            | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
+            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListLen
+            | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet
+            | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpListPop
+            | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
+            | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+            | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpIntrin => false
+    }
+}
+
+pure fn mir_fn_has_heap_alloc(f MirFunc) Bool {
+    var bi = 0
+    while bi < f.blocks.len() {
+        var ii = 0
+        while ii < f.blocks[bi].insts.len() {
+            let ins = f.blocks[bi].insts[ii]
+            let is_rodata_unit = ins.op.tag() == MirOpKind.OpEnumNew.tag()
+                && ins.args.len() == 0 && ins.imm_int >= 0 && ins.imm_int < 256
+            if !is_rodata_unit && mir_op_is_heap_alloc(ins.op) { return true }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    false
+}

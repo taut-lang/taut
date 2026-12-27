@@ -113,7 +113,7 @@ impl TargetDepAnalyzer {
             | "CInt" | "CUInt" | "CShort" | "CUShort" | "CChar" | "CSChar" | "CUChar"
             | "CIntPtr" | "CUIntPtr" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "RawPtr"
             | "TargetProfile" | "ComptimeTarget"
-            | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4" | "UInt8x16"
+            | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
         )
     }
 
