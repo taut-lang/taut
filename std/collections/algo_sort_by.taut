@@ -431,8 +431,20 @@ pure fn algo_select_pivot_by[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) I
     }
 }
 
+@inline
+pure fn algo_elem_eq_by[T](xs List[T], i Int, j Int, cmp fn(T, T) Int) Bool
+    ensures !result || (0 <= i && i < xs.len() && 0 <= j && j < xs.len())
+{
+    if i < 0 || i >= xs.len() || j < 0 || j >= xs.len() {
+        return false
+    }
+    cmp(xs[i], xs[j]) == 0
+}
+
 /// In-place Pattern-Defeating BlockQuicksort using a custom comparator `cmp(a, b) -> <0 | 0 | >0`.
-pub pure fn sort_by[T](inout xs List[T], cmp fn(T, T) Int) {
+pub pure fn sort_by[T](inout xs List[T], cmp fn(T, T) Int)
+    ensures xs.len() == old(xs.len())
+{
     let n = xs.len()
     if n <= 1 {
         return
@@ -455,15 +467,15 @@ pub pure fn sort_by[T](inout xs List[T], cmp fn(T, T) Int) {
     var was_balanced = true
 
     while true
-        invariant n > 1
+        invariant n > 1 && xs.len() == n
     {
         while lo >= 0 && hi >= lo && hi < xs.len() && hi - lo > 16
-            invariant n > 1
+            invariant n > 1 && xs.len() == n
         {
             let len_s = hi - lo + 1
             algo_select_pivot_by(xs, lo, hi, cmp)
 
-            if leftmost == 0 && lo > 0 && lo < xs.len() && cmp(xs[lo - 1], xs[lo]) == 0 {
+            if leftmost == 0 && lo > 0 && lo < xs.len() && algo_elem_eq_by(xs, lo - 1, lo, cmp) {
                 let p_eq = pdq_partition_by_left(xs, lo, hi, cmp)
                 if p_eq < lo || p_eq >= hi {
                     lo = hi
@@ -472,95 +484,98 @@ pub pure fn sort_by[T](inout xs List[T], cmp fn(T, T) Int) {
                 lo = p_eq + 1
                 leftmost = 0
                 was_balanced = true
-                continue
-            }
-
-            let packed = pdq_partition_by_block(xs, lo, hi, cmp, off_l, off_r)
-            let p = packed >> 1
-            let already = (packed & 1) != 0
-            if p < lo || p > hi {
-                lo = hi
-                break
-            }
-
-            let l_size = p - lo
-            let r_size = hi - p
-            let min_part = len_s / 8
-            let highly_unbalanced = l_size < min_part || r_size < min_part
-
-            if highly_unbalanced {
-                if bad_allowed <= 1 {
-                    heapsort_by_range(xs, lo, hi, cmp)
+            } else {
+                let packed = pdq_partition_by_block(xs, lo, hi, cmp, off_l, off_r)
+                let p = packed >> 1
+                let already = (packed & 1) != 0
+                if p < lo || p > hi {
                     lo = hi
                     break
                 }
-                bad_allowed -= 1
-                if l_size >= 24 {
-                    let q = l_size / 4
-                    let i1 = lo + q
-                    let i2 = p - 1
-                    let i3 = p - 1 - q
-                    if lo >= 0 && lo < xs.len() && i1 >= 0 && i1 < xs.len() && i2 >= 0 && i2 < xs.len() && i3 >= 0
-                        && i3 < xs.len() {
-                        let t1 = xs[lo]
-                        xs[lo] = xs[i1]
-                        xs[i1] = t1
-                        let t2 = xs[i2]
-                        xs[i2] = xs[i3]
-                        xs[i3] = t2
-                    }
-                }
-                if r_size >= 24 {
-                    let q = r_size / 4
-                    let i1 = p + 1
-                    let i2 = p + 1 + q
-                    let i3 = hi - q
-                    if hi >= 0 && hi < xs.len() && i1 >= 0 && i1 < xs.len() && i2 >= 0 && i2 < xs.len() && i3 >= 0
-                        && i3 < xs.len() {
-                        let t1 = xs[i1]
-                        xs[i1] = xs[i2]
-                        xs[i2] = t1
-                        let t2 = xs[hi]
-                        xs[hi] = xs[i3]
-                        xs[i3] = t2
-                    }
-                }
-                was_balanced = false
-            } else {
-                if was_balanced && already {
-                    if partial_insertion_sort_by_range(xs, lo, p - 1, cmp)
-                        && partial_insertion_sort_by_range(xs, p + 1, hi, cmp) {
+
+                let l_size = p - lo
+                let r_size = hi - p
+                let min_part = len_s / 8
+                let highly_unbalanced = l_size < min_part || r_size < min_part
+
+                if highly_unbalanced {
+                    if bad_allowed <= 1 {
+                        heapsort_by_range(xs, lo, hi, cmp)
                         lo = hi
                         break
                     }
+                    bad_allowed -= 1
+                    if l_size >= 24 {
+                        let q = l_size / 4
+                        let i1 = lo + q
+                        let i2 = p - 1
+                        let i3 = p - 1 - q
+                        if lo >= 0 && lo < xs.len() && i1 >= 0 && i1 < xs.len() && i2 >= 0 && i2 < xs.len() && i3 >= 0
+                            && i3 < xs.len() {
+                            let t1 = xs[lo]
+                            xs[lo] = xs[i1]
+                            xs[i1] = t1
+                            let t2 = xs[i2]
+                            xs[i2] = xs[i3]
+                            xs[i3] = t2
+                        }
+                    }
+                    if r_size >= 24 {
+                        let q = r_size / 4
+                        let i1 = p + 1
+                        let i2 = p + 1 + q
+                        let i3 = hi - q
+                        if hi >= 0 && hi < xs.len() && i1 >= 0 && i1 < xs.len() && i2 >= 0 && i2 < xs.len() && i3 >= 0
+                            && i3 < xs.len() {
+                            let t1 = xs[i1]
+                            xs[i1] = xs[i2]
+                            xs[i2] = t1
+                            let t2 = xs[hi]
+                            xs[hi] = xs[i3]
+                            xs[i3] = t2
+                        }
+                    }
+                    was_balanced = false
+                } else {
+                    if was_balanced && already {
+                        let pis_l = partial_insertion_sort_by_range(xs, lo, p - 1, cmp)
+                        if pis_l {
+                            let pis_r = partial_insertion_sort_by_range(xs, p + 1, hi, cmp)
+                            if pis_r {
+                                lo = hi
+                                break
+                            }
+                        }
+                    }
+                    was_balanced = true
                 }
-                was_balanced = true
-            }
 
-            if l_size < r_size {
-                if p + 1 < hi && sp >= 0 && sp < 64 {
-                    stk_lo[sp] = p + 1
-                    stk_hi[sp] = hi
-                    stk_bad[sp] = bad_allowed
-                    stk_leftmost[sp] = 0
-                    sp += 1
+                if l_size < r_size {
+                    if p + 1 < hi && sp >= 0 && sp < 64 {
+                        stk_lo[sp] = p + 1
+                        stk_hi[sp] = hi
+                        stk_bad[sp] = bad_allowed
+                        stk_leftmost[sp] = 0
+                        sp += 1
+                    }
+                    hi = p - 1
+                } else {
+                    if lo < p - 1 && sp >= 0 && sp < 64 {
+                        stk_lo[sp] = lo
+                        stk_hi[sp] = p - 1
+                        stk_bad[sp] = bad_allowed
+                        stk_leftmost[sp] = leftmost
+                        sp += 1
+                    }
+                    lo = p + 1
+                    leftmost = 0
                 }
-                hi = p - 1
-            } else {
-                if lo < p - 1 && sp >= 0 && sp < 64 {
-                    stk_lo[sp] = lo
-                    stk_hi[sp] = p - 1
-                    stk_bad[sp] = bad_allowed
-                    stk_leftmost[sp] = leftmost
-                    sp += 1
-                }
-                lo = p + 1
-                leftmost = 0
+            }
+            if xs.len() != n {
+                break
             }
         }
-        if hi > lo {
-            insertion_sort_by_range(xs, lo, hi, cmp)
-        }
+        insertion_sort_by_range(xs, lo, hi, cmp)
         if sp <= 0 {
             break
         }

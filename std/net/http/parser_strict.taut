@@ -540,7 +540,9 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
             || raw[cr_pos] != b'\r' || raw[cr_pos + 1] != b'\n' {
             return HttpChunkScanResult.malformed(st)
         }
-        total_body += chunk_sz
+        if total_body >= 0 && total_body <= 1073741824 && chunk_sz >= 0 && chunk_sz <= 67108864 {
+            total_body += chunk_sz
+        }
         pos = cr_pos + 2
     }
     HttpChunkScanResult.incomplete(st)

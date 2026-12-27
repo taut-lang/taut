@@ -76,7 +76,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
     var flags = set.Set[Text].new()
     var options = map.Map[Text, Text].new()
     var positionals List[Text] = []
-    let n = len(argv)
+    let n = argv.len()
     var i = 0
     var only_pos = false
     while i < n
@@ -158,15 +158,36 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
 }
 
 impl CliArgs {
-    pub pure fn has_flag(self, name Text) Bool {
+    pub pure fn has_flag(self, name Text) Bool
+        ensures !result || self.flags.len() > 0
+    {
+        if self.flags.len() == 0 {
+            return false
+        }
         self.flags.contains(name)
     }
 
-    pub pure fn get_opt(self, name Text) Option[Text] {
-        self.options.get(name)
+    pub pure fn get_opt(self, name Text) Option[Text]
+        ensures match result {
+        Some(_) => self.options.len() > 0
+        None => true
+    }
+    {
+        if self.options.len() == 0 {
+            return None
+        }
+        match self.options.get(name) {
+            Some(v) => Some(v)
+            None => None
+        }
     }
 
-    pub pure fn get_opt_or(self, name Text, default Text) Text {
+    pub pure fn get_opt_or(self, name Text, default Text) Text
+        ensures self.options.len() != 0 || result.len() == default.len()
+    {
+        if self.options.len() == 0 {
+            return default
+        }
         self.options.get_or(name, default)
     }
 

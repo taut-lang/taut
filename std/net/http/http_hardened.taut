@@ -81,7 +81,11 @@ pub fn http_serve_multiplexed_hardened(
                                 200
                             )
                             if wn503 >= 0 {
-                                http_staged_close_fd(cfd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                                discard http_staged_close_fd(
+                                    cfd,
+                                    HTTP_STAGED_CLOSE_MUX_WAIT_MS,
+                                    HTTP_STAGED_CLOSE_DRAIN_BYTES
+                                )
                             } else {
                                 discard net_close(cfd)
                             }
@@ -197,7 +201,11 @@ pub fn http_serve_multiplexed_hardened(
                     if should_close {
                         reactor_del(rfd, tok)
                         if need_staged_close {
-                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                            discard http_staged_close_fd(
+                                tok,
+                                HTTP_STAGED_CLOSE_MUX_WAIT_MS,
+                                HTTP_STAGED_CLOSE_DRAIN_BYTES
+                            )
                         } else {
                             discard net_close(tok)
                         }

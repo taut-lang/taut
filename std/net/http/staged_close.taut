@@ -131,10 +131,20 @@ impl HalfClosedWrite {
     }
 }
 
-fn http_staged_close_fd(fd Int, max_wait_ms Int, max_drain_bytes Int) {
-    let sfd = os_net.SocketFd.try_from(fd) ?? return
+fn http_staged_close_fd(fd Int, max_wait_ms Int, max_drain_bytes Int) Int
+    ensures result >= 0
+    ensures max_drain_bytes < 0 || result <= max_drain_bytes
+{
+    let sfd = os_net.SocketFd.try_from(fd) ?? return 0
     let wait_ms = if max_wait_ms < 0 { 0 } else { max_wait_ms }
     let drain_lim = if max_drain_bytes < 0 { 0 } else { max_drain_bytes }
     let hc = StagedCloseHandle.begin(sfd)
-    discard hc.drain_and_close(wait_ms, drain_lim)
+    let drained = hc.drain_and_close(wait_ms, drain_lim)
+    if drained < 0 {
+        0
+    } else if max_drain_bytes >= 0 && drained > max_drain_bytes {
+        max_drain_bytes
+    } else {
+        drained
+    }
 }

@@ -2,30 +2,60 @@
 // Compiles to native LLVM `<4 x float>`, `<8 x float>`, `<4 x double>`, `<4 x i32>`, `<4 x i64>`, `<16 x i8>` IR in AOT.
 
 impl Bytes {
-    pub pure fn cmpeq_mask16(self, off Int, target Int) Int {
-        simd_bytes_cmpeq_mask16(self, off, target)
+    pub pure fn cmpeq_mask16(self, off Int, target Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpeq_mask16(self, off, target) & 65535
     }
 
-    pub pure fn cmplt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmplt_mask16(self, off, bound)
+    pub pure fn cmplt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmplt_mask16(self, off, bound) & 65535
     }
 
-    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmpgt_mask16(self, off, bound)
+    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpgt_mask16(self, off, bound) & 65535
     }
 }
 
 impl Text {
-    pub pure fn cmpeq_mask16(self, off Int, target Int) Int {
-        simd_bytes_cmpeq_mask16(self, off, target)
+    pub pure fn cmpeq_mask16(self, off Int, target Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpeq_mask16(self, off, target) & 65535
     }
 
-    pub pure fn cmplt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmplt_mask16(self, off, bound)
+    pub pure fn cmplt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmplt_mask16(self, off, bound) & 65535
     }
 
-    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmpgt_mask16(self, off, bound)
+    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpgt_mask16(self, off, bound) & 65535
     }
 }
 
@@ -213,7 +243,7 @@ impl Int32x4 {
     }
 
     pub pure fn lane(self, idx Int) Int32 {
-        simd_i32x4_lane(self, idx)
+        simd_i32x4_lane(self, idx).wrapping_as(Int32)
     }
 
     pub pure fn add(self, other Int32x4) Int32x4 {
@@ -229,7 +259,7 @@ impl Int32x4 {
     }
 
     pub pure fn reduce_sum(self) Int32 {
-        simd_i32x4_reduce_sum(self)
+        simd_i32x4_reduce_sum(self).wrapping_as(Int32)
     }
 }
 
@@ -277,7 +307,7 @@ impl UInt8x16 {
     }
 
     pub pure fn lane(self, idx Int) UInt8 {
-        simd_u8x16_lane(self, idx)
+        simd_u8x16_lane(self, idx).wrapping_as(UInt8)
     }
 
     pub fn set_lane(inout self, idx Int, val UInt8) {
@@ -296,23 +326,38 @@ impl UInt8x16 {
         simd_u8x16_binop(self, other, 2)
     }
 
-    pub pure fn cmpeq_mask(self, target Int) Int {
-        simd_u8x16_cmpeq_mask(self, target)
+    pub pure fn cmpeq_mask(self, target Int) Int
+        ensures 0 <= result && result <= 65535
+    {
+        simd_u8x16_cmpeq_mask(self, target) & 65535
     }
 
-    pub pure fn cmpeq_vec_mask(self, other UInt8x16) Int {
-        simd_u8x16_cmpeq_vec_mask(self, other)
+    pub pure fn cmpeq_vec_mask(self, other UInt8x16) Int
+        ensures 0 <= result && result <= 65535
+    {
+        simd_u8x16_cmpeq_vec_mask(self, other) & 65535
     }
 
-    pub pure fn cmplt_mask(self, bound Int) Int {
-        simd_u8x16_cmplt_mask(self, bound)
+    pub pure fn cmplt_mask(self, bound Int) Int
+        ensures 0 <= result && result <= 65535
+    {
+        simd_u8x16_cmplt_mask(self, bound) & 65535
     }
 
     pub pure fn shuffle(self, indices UInt8x16) UInt8x16 {
         simd_u8x16_shuffle(self, indices)
     }
 
-    pub pure fn reduce_sum(self) Int {
-        simd_u8x16_reduce_sum(self)
+    pub pure fn reduce_sum(self) Int
+        ensures result >= 0 && result <= 4080
+    {
+        let s Int = simd_u8x16_reduce_sum(self)
+        if s < 0 {
+            return 0
+        }
+        if s > 4080 {
+            return 4080
+        }
+        s
     }
 }

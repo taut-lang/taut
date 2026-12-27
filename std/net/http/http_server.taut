@@ -125,7 +125,7 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
         }
     }
     if need_staged_close {
-        http_staged_close_fd(fd, HTTP_STAGED_CLOSE_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+        discard http_staged_close_fd(fd, HTTP_STAGED_CLOSE_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
     } else {
         discard net_close(fd)
     }
@@ -280,7 +280,7 @@ fn http_serve_conn_draining(
                 sc_wait = if rem <= 0 { 0 } else if rem < sc_wait { rem } else { sc_wait }
             }
         }
-        http_staged_close_fd(fd, sc_wait, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+        discard http_staged_close_fd(fd, sc_wait, HTTP_STAGED_CLOSE_DRAIN_BYTES)
     } else {
         discard net_close(fd)
     }
@@ -690,7 +690,11 @@ pub fn http_serve_multiplexed(
                     if should_close {
                         reactor_del(rfd, tok)
                         if need_staged_close {
-                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                            discard http_staged_close_fd(
+                                tok,
+                                HTTP_STAGED_CLOSE_MUX_WAIT_MS,
+                                HTTP_STAGED_CLOSE_DRAIN_BYTES
+                            )
                         } else {
                             discard net_close(tok)
                         }
@@ -869,7 +873,11 @@ fn http_reuseport_worker(
                     if should_close {
                         reactor_del(wrfd, tok)
                         if need_staged_close {
-                            http_staged_close_fd(tok, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+                            discard http_staged_close_fd(
+                                tok,
+                                HTTP_STAGED_CLOSE_MUX_WAIT_MS,
+                                HTTP_STAGED_CLOSE_DRAIN_BYTES
+                            )
                         } else {
                             discard net_close(tok)
                         }
@@ -1106,7 +1114,7 @@ pub fn http_serve_sharded(
                                 if should_close {
                                     reactor_del(wrfd, tok)
                                     if need_staged_close {
-                                        http_staged_close_fd(
+                                        discard http_staged_close_fd(
                                             tok,
                                             HTTP_STAGED_CLOSE_MUX_WAIT_MS,
                                             HTTP_STAGED_CLOSE_DRAIN_BYTES

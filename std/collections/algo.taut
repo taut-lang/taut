@@ -776,8 +776,10 @@ pure fn algo_select_pivot[T ops.Ord](inout xs List[T], lo Int, hi Int)
     }
 }
 
-pure fn sort_impl[T ops.Ord](inout xs List[T]) {
-    let n = len(xs)
+pure fn sort_impl[T ops.Ord](inout xs List[T])
+    ensures xs.len() == old(xs.len())
+{
+    let n = xs.len()
     if n <= 1 {
         return
     }
@@ -794,10 +796,10 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
     var was_balanced = true
 
     while true
-        invariant n > 1
+        invariant n > 1 && xs.len() == n
     {
         while lo >= 0 && hi >= lo && hi < xs.len() && hi - lo > 7
-            invariant n > 1
+            invariant n > 1 && xs.len() == n
         {
             let len_s = hi - lo + 1
             algo_select_pivot(xs, lo, hi)
@@ -868,9 +870,13 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
                 was_balanced = false
             } else {
                 if was_balanced && already {
-                    if partial_insertion_sort_range(xs, lo, p - 1) && partial_insertion_sort_range(xs, p + 1, hi) {
-                        lo = hi
-                        break
+                    let pis_l = partial_insertion_sort_range(xs, lo, p - 1)
+                    if pis_l {
+                        let pis_r = partial_insertion_sort_range(xs, p + 1, hi)
+                        if pis_r {
+                            lo = hi
+                            break
+                        }
                     }
                 }
                 was_balanced = true
@@ -902,10 +908,11 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
                 lo = p + 1
                 leftmost = 0
             }
+            if xs.len() != n {
+                break
+            }
         }
-        if hi > lo {
-            insertion_sort_range(xs, lo, hi)
-        }
+        insertion_sort_range(xs, lo, hi)
         if sp <= 0 {
             break
         }
@@ -924,6 +931,8 @@ pure fn sort_impl[T ops.Ord](inout xs List[T]) {
 
 /// In-place Pattern-Defeating BlockQuicksort (`pdqsort`) for any `Ord` type:
 /// guaranteed O(n log n) worst-case, O(n) on sorted/equal inputs, branchless inner partition.
-pub pure fn sort[T ops.Ord](inout xs List[T]) {
+pub pure fn sort[T ops.Ord](inout xs List[T])
+    ensures xs.len() == old(xs.len())
+{
     sort_impl(xs)
 }

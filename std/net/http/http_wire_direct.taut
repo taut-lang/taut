@@ -245,7 +245,7 @@ fn http_wire_direct_close_slot(
 {
     if need_staged_close {
         reactor_del(wrfd, fd)
-        http_staged_close_fd(fd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+        discard http_staged_close_fd(fd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
     } else {
         // Kernel `close(fd)` atomically removes `fd` from both Linux `epoll` and macOS `kqueue`.
         discard net_close(fd)

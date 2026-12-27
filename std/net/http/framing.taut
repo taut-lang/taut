@@ -408,7 +408,7 @@ pub pure fn http_message_ready(b Bytes) Bool
     var found_hdr = false
     var hdr_end = 0
     var i = 0
-    while i < n - 3 && i + 3 < b.len()
+    while i >= 0 && i < n - 3 && i < b.len() && i + 3 < b.len()
         invariant i >= 0 && i <= n && n == b.len() && n >= 4
         invariant hdr_end >= 0 && hdr_end <= n
         decreases n - i
@@ -416,8 +416,8 @@ pub pure fn http_message_ready(b Bytes) Bool
         let i1 = i + 1
         let i2 = i + 2
         let i3 = i + 3
-        if i1 < b.len() && i2 < b.len() && i3 < b.len() && b[i] == b'\r' && b[i1] == b'\n' {
-            if b[i2] == b'\r' && b[i3] == b'\n' {
+        if i >= 0 && i < b.len() && i1 >= 0 && i1 < b.len() && i2 >= 0 && i2 < b.len() && i3 >= 0 && i3 < b.len() {
+            if b[i] == b'\r' && b[i1] == b'\n' && b[i2] == b'\r' && b[i3] == b'\n' {
                 hdr_end = i
                 found_hdr = true
                 break

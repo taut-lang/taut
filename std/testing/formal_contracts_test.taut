@@ -1,0 +1,120 @@
+// Regression unit tests for real `std/` bugs caught & fixed via FTDD formal contracts.
+
+import std.collections
+import std.core
+import std.encoding.json
+import std.net.ws
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.text
+
+@test
+fn test_env_empty_key_and_path_guards() {
+    // Regression: `Env.set("", ...)` must fail closed before calling host `sys_set_env`.
+    assert !env.Env.set("", "value")
+    assert match env.Env.get("") {
+        None => true
+        Some(_) => false
+    }
+    assert match env.Env.from_dotenv_file("", "KEY") {
+        None => true
+        Some(_) => false
+    }
+    assert match env.Env.from_dotenv_file(".env", "") {
+        None => true
+        Some(_) => false
+    }
+}
+
+@test
+fn test_bytes_oob_and_int_max_offset_guards() {
+    let empty = Bytes.new(0)
+    assert empty.to_text() == ""
+    assert empty.to_hex() == ""
+    assert empty.get(-1) == 0u8
+    assert empty.get(0) == 0u8
+
+    var buf = Bytes.from_text("ABCDEFGH")
+    let max_i = 9223372036854775807
+    // Regression: negative and `INT_MAX` offsets must return 0 without `off + W` signed overflow.
+    assert buf.get(-1) == 0u8
+    assert buf.get(8) == 0u8
+    assert buf.read_u16_le(-1) == 0u16
+    assert buf.read_u16_le(7) == 0u16
+    assert buf.read_u16_le(max_i) == 0u16
+    assert buf.read_u16_be(max_i) == 0u16
+    assert buf.read_u32_le(-1) == 0u32
+    assert buf.read_u32_le(5) == 0u32
+    assert buf.read_u32_le(max_i) == 0u32
+    assert buf.read_u32_be(max_i) == 0u32
+    assert buf.read_u64_le(-1) == 0u64
+    assert buf.read_u64_le(1) == 0u64
+    assert buf.read_u64_le(max_i) == 0u64
+    assert buf.read_u64_be(max_i) == 0u64
+
+    let sl = buf.slice(0, 4)
+    assert sl.get(-1) == 0u8
+    assert sl.get(4) == 0u8
+    assert sl.get(0) == 65u8
+}
+
+@test
+fn test_sort_and_ordered_set_and_ws_contracts() {
+    var xs = [5, 2, 9, 1, 5, 6]
+    collections.sort(xs)
+    assert xs.len() == 6
+    assert xs[0] == 1 && xs[5] == 9
+
+    var ys = [3, 1, 4, 1, 5, 9, 2, 6]
+    collections.sort_by(ys, |a, b| a - b)
+    assert ys.len() == 8
+    assert ys[0] == 1 && ys[7] == 9
+
+    let empty_list List[Int] = []
+    let s0 = collections.OrderedSet[Int].from_list(empty_list)
+    assert s0.len() == 0
+    let s1 = collections.OrderedSet[Int].from_list([1, 2, 3])
+    assert s0.intersection(s1).len() == 0
+    assert s0.difference(s1).len() == 0
+
+    let key = ws.ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    assert key.len() == 28
+    assert key == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let resp = ws.ws_upgrade_response("dGhlIHNhbXBsZSBub25jZQ==")
+    assert resp.len() == 129
+}
+
+@test
+fn test_text_json_memfs_and_args_contracts() {
+    assert text.from_int(0).len() >= 1
+    assert text.from_int(-9223372036854775807 - 1).len() >= 1
+    assert text.from_float(0.0).len() >= 1
+    assert text.from_f32(1.5f32).len() >= 1
+    assert text.from_byte(65).len() == 1
+    assert (42).to_text().len() >= 1
+    assert (42).to_float().is_finite()
+    assert (3.25).to_text().len() >= 1
+    let empty_parts List[Text] = []
+    assert text.join_text(empty_parts, ",").len() == 0
+
+    let v = core.bytes_view(Bytes.from_text("abc"), 0, 0)
+    assert core.view_to_text(v).len() == 0
+
+    assert json.JsonValue.null().stringify().len() >= 1
+    assert json.encode(true).len() >= 1
+
+    let mfs = fs.MemFs.new()
+    assert match mfs.read_text("/missing") {
+        Ok(_) => false
+        Err(_) => true
+    }
+
+    let empty_args = args.parse_args([], [])
+    assert !empty_args.has_flag("v")
+    assert empty_args.get_opt_or("k", "def") == "def"
+    assert match empty_args.get_int_opt("n", 7) {
+        Ok(n) => n == 7
+        Err(_) => false
+    }
+}

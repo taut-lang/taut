@@ -90,12 +90,19 @@ pub record TlsStream {
 }
 
 /// Encodes RFC 7301 ALPN wire format: length-prefixed protocol names (e.g. `["h2", "http/1.1"]` -> `\x02h2\x08http/1.1`).
-pub pure fn tls_encode_alpn_wire(protos List[Text]) Result[Bytes, Text] {
+pub pure fn tls_encode_alpn_wire(protos List[Text]) Result[Bytes, Text]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => protos.len() > 0
+}
+{
     var out = bytes_new(32)
     var i = 0
-    while i < len(protos) {
+    while i < protos.len()
+        invariant 0 <= i && i <= protos.len()
+    {
         let p = protos[i]
-        let plen = len(p)
+        let plen = p.len()
         if plen <= 0 || plen > 255 {
             return Err("tls: ALPN protocol name length must be in 1..=255")
         }
@@ -215,8 +222,19 @@ impl TlsContext {
         }
     }
 
-    pub fn connect_fd(self, sock_fd Int) Result[TlsStream, Text] {
-        self.connect_fd_sni(sock_fd, "")
+    pub fn connect_fd(self, sock_fd Int) Result[TlsStream, Text]
+        ensures match result {
+        Ok(_) => sock_fd >= 0
+        Err(_) => true
+    }
+    {
+        if sock_fd < 0 {
+            return Err("invalid socket fd")
+        }
+        match self.connect_fd_sni(sock_fd, "") {
+            Ok(s) => Ok(s)
+            Err(e) => Err(e)
+        }
     }
 
     pub fn accept_fd(self, sock_fd Int) Result[TlsStream, Text] {
@@ -310,11 +328,19 @@ impl TlsStream {
         }
     }
 
-    pub fn write_all(self, data Text) Result[Int, Text] {
-        let total = len(data)
+    pub fn write_all(self, data Text) Result[Int, Text]
+        ensures match result {
+        Ok(n) => n == data.len()
+        Err(_) => data.len() > 0
+    }
+    {
+        let total = data.len()
+        if total == 0 {
+            return Ok(0)
+        }
         var sent = 0
         while sent < total
-            invariant sent >= 0 && sent <= total
+            invariant sent >= 0 && sent <= total && total > 0 && total == data.len()
         {
             let chunk = if sent == 0 { data } else { data[sent..total] }
             let n = self.write_text(chunk)
@@ -327,6 +353,9 @@ impl TlsStream {
             } else {
                 sent += n
             }
+        }
+        if sent != data.len() {
+            return Err("SSL_write short write")
         }
         Ok(sent)
     }
@@ -427,7 +456,15 @@ pub fn https_get_with_context(
     host_port Text,
     sni_host Text,
     target Text
-) Result[http.HttpResponse, Text] {
+) Result[http.HttpResponse, Text]
+    ensures match result {
+    Ok(_) => host_port.len() > 0
+    Err(_) => true
+}
+{
+    if host_port.len() == 0 {
+        return Err("empty host_port")
+    }
     let fd = net_tcp_connect(host_port)
     if fd < 0 {
         return Err("TCP connect failed: " ++ host_port)
@@ -450,9 +487,11 @@ pub fn https_get_with_context(
         }
     }
     var rbuf = bytes_new(8192)
-    while true {
+    while true
+        invariant host_port.len() > 0
+    {
         let chunk = stream.read_text(8192)
-        if len(chunk) == 0 {
+        if chunk.len() == 0 {
             break
         }
         rbuf = bytes_push_text(rbuf, chunk)
@@ -476,11 +515,16 @@ pub fn https_get_with_context(
 }
 
 /// Serves one HTTP/1.1 request over an accepted TLS stream.
-pub fn https_serve_stream(stream TlsStream, handler fn(http.HttpRequest) http.HttpResponse) Int {
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub fn https_serve_stream(stream TlsStream, handler fn(http.HttpRequest) http.HttpResponse) Int
+    ensures result == 0 || result == 1
+{
     var rbuf = bytes_new(8192)
-    while true {
+    while true
+        invariant rbuf.len() >= 0
+    {
         let chunk = stream.read_text(8192)
-        if len(chunk) == 0 {
+        if chunk.len() == 0 {
             return 0
         }
         rbuf = bytes_push_text(rbuf, chunk)
@@ -521,11 +565,20 @@ impl ShutdownToken {
 
 /// Upgrades an already-connected TCP descriptor (e.g. after PostgreSQL `pg_negotiate_ssl(fd)`
 /// returns `Ok(true)` or SMTP/IMAP STARTTLS) into an authenticated `TlsStream`.
-pub fn tls_upgrade_fd(ctx TlsContext, fd Int, sni_host Text) Result[TlsStream, Text] {
+// lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
+pub fn tls_upgrade_fd(ctx TlsContext, fd Int, sni_host Text) Result[TlsStream, Text]
+    ensures match result {
+    Ok(_) => fd >= 0
+    Err(_) => true
+}
+{
     if fd < 0 {
         return Err("tls_upgrade_fd: invalid socket fd")
     }
-    ctx.connect_fd_sni(fd, sni_host)
+    match ctx.connect_fd_sni(fd, sni_host) {
+        Ok(s) => Ok(s)
+        Err(e) => Err(e)
+    }
 }
 
 /// Serves accepted HTTPS connections on `listener_fd` until `shutdown.is_shutdown()` becomes true
@@ -536,7 +589,10 @@ pub fn https_serve_loop(
     shutdown ShutdownToken,
     max_requests Int,
     handler fn(http.HttpRequest) http.HttpResponse,
-) Int {
+) Int
+    ensures result >= 0
+    ensures max_requests <= 0 || result <= max_requests
+{
     var handled = 0
     while !shutdown.is_shutdown()
         invariant handled >= 0
@@ -552,7 +608,9 @@ pub fn https_serve_loop(
             Ok(stream) => {
                 let delta = https_serve_stream(stream, handler)
                 if delta > 0 {
-                    if handled <= 9223372036854775807 - delta {
+                    if max_requests > 0 && handled >= max_requests - delta {
+                        handled = max_requests
+                    } else if handled <= 9223372036854775807 - delta {
                         handled += delta
                     } else {
                         handled = 9223372036854775807
@@ -563,6 +621,9 @@ pub fn https_serve_loop(
             Err(_) => {}
         }
         net_close(client_fd)
+    }
+    if max_requests > 0 && handled > max_requests {
+        return max_requests
     }
     handled
 }

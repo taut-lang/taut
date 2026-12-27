@@ -16,8 +16,16 @@ pub import std.prelude.{
 }
 
 /// Generic deterministic state-machine replay helper over any `StateMachine` implementation.
-pub pure fn replay[M StateMachine](initial M, events List[M.Event]) Result[M, M.Rejection] {
+pub pure fn replay[M StateMachine](initial M, events List[M.Event]) Result[M, M.Rejection]
+    ensures match result {
+    Ok(_) => true
+    Err(_) => events.len() > 0
+}
+{
     var state = initial
+    if events.len() == 0 {
+        return Ok(state)
+    }
     for event in events {
         state = state.step(event)?
     }

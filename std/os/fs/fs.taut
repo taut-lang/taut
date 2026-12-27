@@ -106,7 +106,12 @@ impl MemFs {
 }
 
 impl FileSystem for MemFs {
-    fn read_text(self, path Text) Result[Text, FsError] {
+    fn read_text(self, path Text) Result[Text, FsError]
+        ensures match result { Ok(_) => self.files.len() > 0, Err(_) => true }
+    {
+        if self.files.len() == 0 {
+            return Err(NotFound(path))
+        }
         match self.files.get(path) {
             Some(content) => Ok(content)
             None => Err(NotFound(path))
