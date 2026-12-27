@@ -68,6 +68,39 @@ impl GoalsCliRunner {
         Ok(tv.VerifierGoalEngine.query_at_line_col(parsed, src, rep, line, col))
     }
 
+    /// Verifies `raw_parsed` / `raw_src` using the exact same bundled multi-module pipeline
+    /// whenever `file_path` exists on disk with matching contents (sharing identical verifier state
+    /// across `tautc proof-goals`, `tautc goals`, `tautc check --show-goals`, and LSP `taut/proofGoals`).
+    pub fn verify_doc_for_goals(
+        file_path Text,
+        raw_parsed syntax.ParseOutput,
+        raw_src Text,
+        opts CompileOptions
+    ) tv.VerifyReport {
+        if !file_path.is_empty() && fs.is_file(file_path) {
+            let disk_matches = match fs.read(file_path) {
+                Ok(ds) => ds == raw_src
+                // @allow(silent_err_swallow: unreadable disk path falls back cleanly to in-memory buffer)
+                Err(_) => false
+            }
+            if disk_matches {
+                match CompilerPipeline.bundle_entry_path(file_path, opts.std_override, false) {
+                    Ok(bp) => match CompilerPipeline.expand_source_to_parsed_for_target(
+                        file_path, bp.source, opts.target_override
+                    ) {
+                        Ok((exp_src, exp_parsed)) => {
+                            let vo = CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+                            return tv.PureVerifier.check_parsed_with_options(exp_parsed, exp_src, vo)
+                        }
+                        Err(_) => {}
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
+    }
+
     /// Queries live verifier-backed cursor proof goals for `<file>` at 1-based `(line, col)`.
     /// Resolves package/local imports for verification while keeping cursor coordinates exact in `<file>`.
     pub fn query_file_goals(
@@ -81,32 +114,12 @@ impl GoalsCliRunner {
             Err(e) => { return Err("error: failed to read `" ++ file_path ++ "`: " ++ e.message()) }
         }
         let raw_parsed = syntax.Parser.parse_source_with_recovery(raw_src)
-        let rep = match CompilerPipeline.bundle_entry_path(file_path, opts.std_override, false) {
-            Ok(bp) => {
-                match CompilerPipeline.expand_source_to_parsed_for_target(
-                    file_path, bp.source, opts.target_override
-                ) {
-                    Ok((exp_src, exp_parsed)) => {
-                        let vo = CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
-                        tv.PureVerifier.check_parsed_with_options(exp_parsed, exp_src, vo)
-                    }
-                    Err(_) => tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
-                }
-            }
-            Err(_) => tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
-        }
+        let rep = GoalsCliRunner.verify_doc_for_goals(file_path, raw_parsed, raw_src, opts)
         Ok(tv.VerifierGoalEngine.query_at_line_col(raw_parsed, raw_src, rep, line, col))
     }
 
-    /// Executes `--show-goals <file>:<line>:<col>` and prints JSON or human-readable output.
-    pub fn run_spec(spec_text Text, opts CompileOptions) Int {
-        let (file_path, line, col) = match GoalsCliRunner.parse_loc_spec(spec_text) {
-            Ok(v) => v
-            Err(e) => {
-                io.eprintln(e)
-                return 2
-            }
-        }
+    /// Prints JSON or human-readable cursor proof goals for `<file>` at 1-based `(line, col)`.
+    pub fn run_file_line_col(file_path Text, line Int, col Int, opts CompileOptions) Int {
         match GoalsCliRunner.query_file_goals(file_path, line, col, opts) {
             Ok(goals) => {
                 if opts.json_output {
@@ -123,32 +136,113 @@ impl GoalsCliRunner {
         }
     }
 
-    /// CLI entrypoint for `tautc goals [--json] [--std <dir>] <file>:<line>:<col>`.
+    /// Executes `--show-goals <file>:<line>:<col>` and prints JSON or human-readable output.
+    pub fn run_spec(spec_text Text, opts CompileOptions) Int {
+        let (file_path, line, col) = match GoalsCliRunner.parse_loc_spec(spec_text) {
+            Ok(v) => v
+            Err(e) => {
+                io.eprintln(e)
+                return 2
+            }
+        }
+        GoalsCliRunner.run_file_line_col(file_path, line, col, opts)
+    }
+
+    pure fn parse_pos_int_flag(flag_name Text, raw Text) Result[Int, Text] {
+        match raw.trim().parse_int() {
+            Ok(v) => if v >= 1 { Ok(v) } else {
+                Err("error: `" ++ flag_name ++ "` must be >= 1, got `" ++ raw ++ "`")
+            }
+            Err(_) => Err("error: invalid integer `" ++ raw ++ "` for `" ++ flag_name ++ "`")
+        }
+    }
+
+    /// CLI entrypoint for `tautc proof-goals <file> --line <L> --col <C> [--json] [--std <dir>]`
+    /// and `tautc goals [--json] [--std <dir>] <file>:<line>:<col>`.
     pub fn run_argv(tail List[Text]) Int {
         var opts = CompileOptions.default()
         var spec_text = ""
+        var line_opt = 0
+        var col_opt = 0
+        var has_line = false
+        var has_col = false
         var i = 0
         while i < tail.len() {
             let a = tail[i]
             if a == "--help" || a == "-h" {
-                io.println("usage: tautc goals [--json] [--std <dir>] <file>:<line>:<col>")
+                io.println("usage: tautc proof-goals [--json] [--std <dir>] <file> --line <L> --col <C>")
+                io.println("       tautc goals [--json] [--std <dir>] <file>:<line>:<col>")
                 return 0
             } else if a == "--json" {
                 opts.json_output = true
             } else if a == "--std" && d_inc(i) < tail.len() {
                 i = d_inc(i)
                 opts.std_override = tail[i]
+            } else if a == "--line" && d_inc(i) < tail.len() {
+                i = d_inc(i)
+                match GoalsCliRunner.parse_pos_int_flag("--line", tail[i]) {
+                    Ok(v) => {
+                        line_opt = v
+                        has_line = true
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        return 2
+                    }
+                }
+            } else if a.starts_with("--line=") {
+                match GoalsCliRunner.parse_pos_int_flag("--line", a[7..a.len()]) {
+                    Ok(v) => {
+                        line_opt = v
+                        has_line = true
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        return 2
+                    }
+                }
+            } else if a == "--col" && d_inc(i) < tail.len() {
+                i = d_inc(i)
+                match GoalsCliRunner.parse_pos_int_flag("--col", tail[i]) {
+                    Ok(v) => {
+                        col_opt = v
+                        has_col = true
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        return 2
+                    }
+                }
+            } else if a.starts_with("--col=") {
+                match GoalsCliRunner.parse_pos_int_flag("--col", a[6..a.len()]) {
+                    Ok(v) => {
+                        col_opt = v
+                        has_col = true
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        return 2
+                    }
+                }
             } else if spec_text.is_empty() {
                 spec_text = a
             } else {
-                io.eprintln("error: unexpected argument `" ++ a ++ "` to `tautc goals`")
+                io.eprintln("error: unexpected argument `" ++ a ++ "` to `tautc proof-goals`")
                 return 2
             }
             i = d_inc(i)
         }
         if spec_text.is_empty() {
-            io.eprintln("error: `tautc goals` requires `<file>:<line>:<col>`")
+            io.eprintln("error: `tautc proof-goals` requires `<file> --line <L> --col <C>` or `<file>:<line>:<col>`")
             return 2
+        }
+        if has_line || has_col {
+            if !has_line {
+                io.eprintln("error: `--col` requires `--line <L>`")
+                return 2
+            }
+            let eff_col = if has_col { col_opt } else { 1 }
+            return GoalsCliRunner.run_file_line_col(spec_text, line_opt, eff_col, opts)
         }
         GoalsCliRunner.run_spec(spec_text, opts)
     }
@@ -214,7 +308,10 @@ impl DriverLspSession {
                     if doc_idx >= 0 && doc_idx < self.inner.docs.len() {
                         let doc = self.inner.docs[doc_idx]
                         let off = doc.mapper.pos_to_offset(lsp.LspPos.new(line0, char0))
-                        let rep = tv.PureVerifier.check_parsed(doc.parsed, doc.text, self.strict_overflow)
+                        var gopts = CompileOptions.default()
+                        gopts.strict_overflow = self.strict_overflow
+                        gopts.std_override = self.inner.std_override
+                        let rep = GoalsCliRunner.verify_doc_for_goals(doc.path, doc.parsed, doc.text, gopts)
                         let goals = tv.VerifierGoalEngine.query_at_offset(
                             doc.parsed,
                             doc.text,

@@ -76,7 +76,7 @@ impl DriverCliParser {
             | "--s2-compiler" | "--target" | "--max-z3-per-fn"
             | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit" | "--z3-jobs" | "--max-jobs"
             | "--profile-json" | "--cache-dir" | "--store-dir" | "--fast-noop"
-            | "--profile-slow-fns" | "--show-goals" | "--proof-goals"
+            | "--profile-slow-fns" | "--show-goals" | "--proof-goals" | "--dep-cert-out"
         )
     }
 
@@ -301,6 +301,8 @@ impl DriverCliParser {
             opts.cache_dir = val
         } else if key == "--show-goals" || key == "--proof-goals" {
             opts.show_goals_spec = val
+        } else if key == "--dep-cert-out" {
+            opts.dep_cert_out_path = val
         } else {
             return Err("error: unknown option `" ++ key ++ "` (run `tautc --help`)")
         }

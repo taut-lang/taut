@@ -822,7 +822,7 @@ impl ReceiptEmitter {
         if prop_eps.len() > 0 {
             raw_doc = raw_doc.set("property_endpoints", ReceiptPropertyBuilder.to_json_array(prop_eps))
         }
-        raw_doc = cov_stamp.apply_to_doc(raw_doc)
+        raw_doc = DepCertCliHelper.apply_p1_receipt_fields(cov_stamp.apply_to_doc(raw_doc), rep, skip_verify, has_sorry)
 
         let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
         let sealed_json = sealed.stringify()

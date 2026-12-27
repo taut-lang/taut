@@ -1965,6 +1965,18 @@ fn test_layer3_p1_requires_as_binder_fmt_and_e0454_negatives() {
         Ok(_) => { assert false }
         Err(e) => { assert e.code == "E0454" }
     }
+
+    // 5. Negative Controls: trailing retired casts (`requires x as Int`, `requires flag as Bool`) MUST fail closed with `E0454`!
+    let bad_trail_int = "pub pure fn bad_trail1(x Int) Int\n    requires x as Int\n{\n    x\n}\n"
+    match syntax.Parser.parse_source(bad_trail_int) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+    let bad_trail_bool = "pub pure fn bad_trail2(flag Bool) Int\n    requires flag as Bool\n{\n    0\n}\n"
+    match syntax.Parser.parse_source(bad_trail_bool) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
 }
 
 @test

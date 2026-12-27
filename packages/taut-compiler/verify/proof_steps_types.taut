@@ -357,9 +357,10 @@ pub record ProofEqFact {
 }
 
 pub record ProofStepState {
-    pub has_std_proof Bool
-    pub active_eqs    List[ProofEqFact]
-    pub certs         List[ProofStepCertRecord]
+    pub has_std_proof  Bool
+    pub active_eqs     List[ProofEqFact]
+    pub named_premises List[(Text, Text)]
+    pub certs          List[ProofStepCertRecord]
 }
 
 impl ProofStepState {
@@ -367,21 +368,37 @@ impl ProofStepState {
         ProofStepState {
             has_std_proof = false
             active_eqs = []
+            named_premises = []
             certs = []
         }
     }
 
     pub pure fn reset_for_fn(inout self, arena syntax.AstArena, d syntax.DeclNode) {
         self.active_eqs = []
+        self.named_premises = []
         var ci = 0
         while ci < d.clauses.len() {
             let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
             if ck == "requires" {
                 let hname = if ci < d.clause_names.len() { d.clause_names[ci] } else { "" }
+                if !hname.is_empty() {
+                    self.named_premises.push((hname, syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci])))
+                }
                 self.seed_eq_facts_from_pred(arena, d.clauses[ci], hname, "", 0)
             }
             ci = v_inc(ci)
         }
+    }
+
+    pub pure fn find_named_premise(self, name Text) Option[Text] {
+        var i = self.named_premises.len()
+        while i > 0 {
+            i = v_dec(i)
+            if self.named_premises[i].0 == name {
+                return Some(self.named_premises[i].1)
+            }
+        }
+        None
     }
 
     pub pure fn seed_eq_facts_from_pred(

@@ -1,0 +1,332 @@
+// packages/taut-kernel/receipt_dep_bind.taut
+// Fail-Closed Cryptographic Binding & Audit for Layer-3 P1 `dep_kernel_bindings`
+// (declaration, goal formula, exact used dependencies, `bundle_sha256`, `decl_count`)
+// and explicit `has_sorry` / `tainted_by_sorry` trust-boundary enforcement in `taut-receipt-v1`.
+
+import std.crypto
+import std.encoding.json
+import std.text
+
+pub record ReceiptDepBindAuditor {
+    pub strict Bool
+}
+
+impl ReceiptDepBindAuditor {
+    pub pure fn new() ReceiptDepBindAuditor {
+        ReceiptDepBindAuditor { strict = true }
+    }
+
+    /// Canonicalizes `dep_kernel_bindings` in deterministic `serde_json` field order,
+    /// rejecting empty `declaration`/`goal`, malformed 64-hex `bundle_sha256`, non-positive
+    /// `decl_count`, or duplicate declarations.
+    pure fn canon_dep_kernel_bindings(val json.JsonValue) Result[Text, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(
+            KernelErr.new(InvalidFormat, "`dep_kernel_bindings` must be an array")
+        )
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var seen_decls List[Text] = []
+        var i = 0
+        while i < arr.len()
+            invariant i >= 0
+        {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`dep_kernel_bindings` entry must be an object"))
+            }
+            let decl_nm = canon_req_str(e, "declaration")?
+            if is_blank_text(decl_nm) {
+                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry has empty `declaration`"))
+            }
+            if text_list_contains(seen_decls, decl_nm) {
+                return Err(KernelErr.new(DigestMismatch, "duplicate `dep_kernel_bindings` declaration `" ++ decl_nm ++ "`"))
+            }
+            seen_decls.push(decl_nm)
+            let goal_str = canon_req_str(e, "goal")?
+            if is_blank_text(goal_str) {
+                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry has empty `goal`"))
+            }
+            let deps = canon_req_str_list(e, "used_deps")?
+            let bsha = canon_req_str(e, "bundle_sha256")?
+            if !is_lower_hex_digest(bsha) {
+                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry has malformed `bundle_sha256`"))
+            }
+            let dcnt = get_req_obligation_count(e, "decl_count")?
+            if dcnt.raw() <= 0 {
+                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry requires `decl_count` >= 1"))
+            }
+            b.push_byte(123)
+            serde_push_key(b, "declaration", true)
+            serde_push_str(b, decl_nm)
+            serde_push_key(b, "goal", false)
+            serde_push_str(b, goal_str)
+            serde_push_key(b, "used_deps", false)
+            serde_push_str_list(b, deps)
+            serde_push_key(b, "bundle_sha256", false)
+            serde_push_str(b, bsha)
+            serde_push_key(b, "decl_count", false)
+            b.push_int(dcnt.raw())
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        let out = b.finish()
+        if out.len() < 2 {
+            return Err(KernelErr.new(InvalidFormat, "malformed canonical `dep_kernel_bindings`"))
+        }
+        Ok(out)
+    }
+
+    /// Stamps `dep_kernel_bindings_sha256` onto `cur` whenever non-empty `dep_kernel_bindings` is present.
+    pure fn seal_dep_bindings(cur json.JsonValue) json.JsonValue {
+        match cur.get("dep_kernel_bindings") {
+            Some(dv) => {
+                let has_items = match json_as_array_strict(dv) {
+                    Some(arr) => arr.len() > 0
+                    None => false
+                }
+                if has_items {
+                    let db_str = match ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv) {
+                        Ok(c) => c
+                        Err(_) => serde_rewrite_fallback_str(dv.stringify())
+                    }
+                    return cur.set("dep_kernel_bindings_sha256", json.JStr(crypto.crypto_sha256_hex(db_str)))
+                }
+            }
+            None => {}
+        }
+        cur
+    }
+
+    /// Verifies bidirectional `dep_kernel_bindings` <-> `dep_kernel_bindings_sha256` seal fail-closed.
+    pub pure fn verify_dep_bindings_seal(root json.JsonValue) CheckResult
+        ensures result.checks >= 0
+    {
+        var db_sha_opt Option[Text] = None
+        match root.get("dep_kernel_bindings_sha256") {
+            Some(v) => {
+                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`dep_kernel_bindings_sha256` must be string")
+                if s.len() > 0 {
+                    if !is_lower_hex_digest(s) {
+                        return CheckResult.tampered("malformed `dep_kernel_bindings_sha256` digest")
+                    }
+                    db_sha_opt = Some(s)
+                }
+            }
+            None => {}
+        }
+        match root.get("dep_kernel_bindings") {
+            None => {
+                if db_sha_opt.is_some() {
+                    return CheckResult.tampered("`dep_kernel_bindings_sha256` present without `dep_kernel_bindings`")
+                }
+                CheckResult.verified(0)
+            }
+            Some(dv) => {
+                let arr = json_as_array_strict(dv) ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`dep_kernel_bindings` must be an array"
+                )
+                if arr.len() == 0 {
+                    if db_sha_opt.is_some() {
+                        return CheckResult.tampered("`dep_kernel_bindings_sha256` present with empty `dep_kernel_bindings`")
+                    }
+                    return CheckResult.verified(0)
+                }
+                let db_sha = db_sha_opt ?? return CheckResult.tampered(
+                    "`dep_kernel_bindings` missing `dep_kernel_bindings_sha256` seal"
+                )
+                let canon_db = match ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv) {
+                    Ok(c) => c
+                    Err(e) => {
+                        return if e.code == DigestMismatch {
+                            CheckResult.tampered(e.detail)
+                        } else {
+                            CheckResult.rejected(e.code, e.detail)
+                        }
+                    }
+                }
+                if !crypto.ct_eq(db_sha, crypto.crypto_sha256_hex(canon_db)) {
+                    return CheckResult.tampered("`dep_kernel_bindings_sha256` does not match canonical `dep_kernel_bindings`")
+                }
+                CheckResult.verified(arr.len())
+            }
+        }
+    }
+
+    /// Pushes `property_endpoints`, `surfaces`, and `dep_kernel_bindings` canonical outer fields.
+    pure fn push_outer_binding_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+        match root.get("property_endpoints_sha256") {
+            Some(psv) => {
+                let s = psv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints_sha256` must be string"))
+                if s.len() > 0 {
+                    serde_push_key(b, "property_endpoints_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+            None => {}
+        }
+        match root.get("property_endpoints") {
+            Some(pv) => {
+                let parr = json_as_array_strict(pv) ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints` must be array"))
+                if parr.len() > 0 {
+                    serde_push_key(b, "property_endpoints", false)
+                    b.push(ReceiptCanonicalizer.canon_property_endpoints(pv)?)
+                }
+            }
+            None => {}
+        }
+        match root.get("surfaces_sha256") {
+            Some(ssv) => {
+                let s = ssv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`surfaces_sha256` must be string"))
+                if s.len() > 0 {
+                    serde_push_key(b, "surfaces_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+            None => {}
+        }
+        match root.get("surfaces") {
+            Some(sv) => {
+                serde_push_key(b, "surfaces", false)
+                b.push(ReceiptSurfacesCanon.canon_surfaces(sv)?)
+            }
+            None => {}
+        }
+        match root.get("dep_kernel_bindings_sha256") {
+            Some(dsv) => {
+                let s = dsv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`dep_kernel_bindings_sha256` must be string"))
+                if s.len() > 0 {
+                    serde_push_key(b, "dep_kernel_bindings_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+            None => {}
+        }
+        match root.get("dep_kernel_bindings") {
+            Some(dv) => {
+                let darr = json_as_array_strict(dv) ?? return Err(KernelErr.new(InvalidFormat, "`dep_kernel_bindings` must be array"))
+                if darr.len() > 0 {
+                    serde_push_key(b, "dep_kernel_bindings", false)
+                    b.push(ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv)?)
+                }
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+
+    /// Pushes D-81 + Layer-3 P1 root extension fields (`has_sorry`, `tainted_by_sorry`, `axioms`, etc.).
+    pure fn push_d81_and_p1_root_extensions(b text.TextBuilder, root json.JsonValue) {
+        let ext_keys = [
+            "safety_lowering_endpoint",
+            "safety_lowering_verdict",
+            "functional_spec_endpoint",
+            "functional_spec_verdict",
+            "unspec_pub_fns",
+            "overall_verdict",
+            "error_count",
+            "errors",
+            "source_sha256",
+            "coverage_mode",
+            "full_coverage_certified",
+            "coverage_auto_proved",
+            "coverage_external_lean",
+            "coverage_needs_proof",
+            "axioms",
+            "has_sorry",
+            "tainted_by_sorry",
+        ]
+        var i = 0
+        while i < ext_keys.len() {
+            match root.get(ext_keys[i]) {
+                Some(v) => {
+                    serde_push_key(b, ext_keys[i], false)
+                    serde_push_json_val(b, v)
+                }
+                None => {}
+            }
+            i = step_inc(i)
+        }
+    }
+
+    /// Enforces fail-closed consistency between `has_sorry`/`tainted_by_sorry`, `taint_reasons`,
+    /// `receipt_verdict`, `dep_kernel_certs`, and `dep_kernel_bindings`.
+    pub pure fn audit_dep_bindings_and_sorry(
+        root json.JsonValue,
+        receipt_verdict ReceiptVerdict,
+        dep_kernel_certs Int
+    ) CheckResult
+        requires dep_kernel_certs >= 0
+        ensures result.checks >= 0
+    {
+        var has_sorry = false
+        match root.get("has_sorry") {
+            None => {}
+            Some(v) => {
+                let flag = v.as_bool() ?? return CheckResult.rejected(InvalidFormat, "`has_sorry` must be boolean")
+                if flag { has_sorry = true }
+            }
+        }
+        var tainted_sorry = false
+        match root.get("tainted_by_sorry") {
+            None => {}
+            Some(v) => {
+                let flag = v.as_bool() ?? return CheckResult.rejected(InvalidFormat, "`tainted_by_sorry` must be boolean")
+                if flag { tainted_sorry = true }
+            }
+        }
+        var taint_has_sorry = false
+        match root.get("taint_reasons") {
+            None => {}
+            Some(tv) => {
+                match parse_nonblank_text_list(tv, "taint_reasons", false) {
+                    Ok(xs) => {
+                        if text_list_contains(xs, "sorry_unfinished_goal") {
+                            taint_has_sorry = true
+                        }
+                    }
+                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                }
+            }
+        }
+        let any_sorry = has_sorry || tainted_sorry || taint_has_sorry
+        if any_sorry {
+            if receipt_verdict.claims_proved() {
+                return CheckResult.tampered("`sorry()`-tainted receipt cannot claim a proved verdict")
+            }
+            if dep_kernel_certs > 0 {
+                return CheckResult.tampered("`sorry()`-tainted receipt cannot report positive `dep_kernel_certs`")
+            }
+        }
+        match root.get("dep_kernel_bindings") {
+            None => CheckResult.verified(1)
+            Some(dv) => {
+                let arr = json_as_array_strict(dv) ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`dep_kernel_bindings` must be an array"
+                )
+                if any_sorry && arr.len() > 0 {
+                    return CheckResult.tampered("`sorry()`-tainted receipt cannot carry `dep_kernel_bindings`")
+                }
+                match ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv) {
+                    Err(e) => {
+                        return if e.code == DigestMismatch {
+                            CheckResult.tampered(e.detail)
+                        } else {
+                            CheckResult.rejected(e.code, e.detail)
+                        }
+                    }
+                    Ok(_) => {}
+                }
+                if arr.len() != dep_kernel_certs {
+                    return CheckResult.tampered(
+                        "`dep_kernel_bindings` length does not match `proof_summary.dep_kernel_certs`"
+                    )
+                }
+                CheckResult.verified(arr.len())
+            }
+        }
+    }
+}

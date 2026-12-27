@@ -233,6 +233,16 @@ impl SorryTaintAnalyzer {
         while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
+                    if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.body.len() == 0
+                        && syntax.CursorContextExtractor.text_contains_sorry_token(st.name) {
+                        has_sorry = true
+                        sites.push(SorrySite {
+                                fn_name = fn_name
+                                line = st.span.line
+                                col = st.span.col
+                                span = st.span
+                        })
+                    }
                     if st.lhs.is_some() {
                         SorryTaintAnalyzer.collect_expr_sorry_and_calls(
                             arena, st.lhs, fn_name, sites, callees, has_sorry, v_inc(depth)
@@ -285,6 +295,9 @@ impl SorryTaintAnalyzer {
             SorryTaintAnalyzer.collect_expr_sorry_and_calls(arena, d.clauses[ci], qn, sites, callees, has_s, 0)
             ci = v_inc(ci)
         }
+        if d.expr.is_some() {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(arena, d.expr, qn, sites, callees, has_s, 0)
+        }
         SorryTaintAnalyzer.collect_stmts_sorry_and_calls(arena, d.body, qn, sites, callees, has_s, 0)
         SorryFnScanEntry {
             qname = qn
@@ -311,9 +324,11 @@ impl SorryTaintAnalyzer {
         while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkConst.tag() {
                         entries.push(SorryTaintAnalyzer.scan_decl_entry(arena, d, "", sites))
-                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
                         var mi = 0
                         while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
@@ -499,13 +514,30 @@ impl SorryTaintAnalyzer {
             di = v_inc(di)
         }
 
-        // 2. Mark tainted functions as `may_trap = true` so MIR/Kova never treats them as nounwind
+        // 2. Mark ALL tainted functions as `may_trap = true` (inserting if absent) so MIR/Kova never treats them as nounwind
         var ti = 0
         while ti < l0.fn_may_trap.len() {
             if taint.is_tainted(l0.fn_may_trap[ti].fn_name) {
                 l0.fn_may_trap[ti].may_trap = true
             }
             ti = v_inc(ti)
+        }
+        var tfi = 0
+        while tfi < taint.tainted_fns.len() {
+            let tfn = taint.tainted_fns[tfi]
+            var seen_t = false
+            var tj = 0
+            while tj < l0.fn_may_trap.len() {
+                if l0.fn_may_trap[tj].fn_name == tfn {
+                    seen_t = true
+                    break
+                }
+                tj = v_inc(tj)
+            }
+            if !seen_t {
+                l0.fn_may_trap.push(FnTrapInfo { fn_name = tfn, may_trap = true })
+            }
+            tfi = v_inc(tfi)
         }
 
         // 3. Downgrade any `Proved` clause outcome belonging to a tainted function -> `Unsupported`

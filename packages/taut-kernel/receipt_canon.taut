@@ -1067,75 +1067,11 @@ impl ReceiptCanonicalizer {
     }
 
     pure fn push_property_endpoint_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
-        match root.get("property_endpoints_sha256") {
-            Some(psv) => {
-                let s = psv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints_sha256` must be string"))
-                if s.len() > 0 {
-                    serde_push_key(b, "property_endpoints_sha256", false)
-                    serde_push_str(b, s)
-                }
-            }
-            None => {}
-        }
-        match root.get("property_endpoints") {
-            Some(pv) => {
-                let parr = json_as_array_strict(pv) ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints` must be array"))
-                if parr.len() > 0 {
-                    serde_push_key(b, "property_endpoints", false)
-                    b.push(ReceiptCanonicalizer.canon_property_endpoints(pv)?)
-                }
-            }
-            None => {}
-        }
-        match root.get("surfaces_sha256") {
-            Some(ssv) => {
-                let s = ssv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`surfaces_sha256` must be string"))
-                if s.len() > 0 {
-                    serde_push_key(b, "surfaces_sha256", false)
-                    serde_push_str(b, s)
-                }
-            }
-            None => {}
-        }
-        match root.get("surfaces") {
-            Some(sv) => {
-                serde_push_key(b, "surfaces", false)
-                b.push(ReceiptSurfacesCanon.canon_surfaces(sv)?)
-            }
-            None => {}
-        }
-        Ok(true)
+        ReceiptDepBindAuditor.push_outer_binding_fields(b, root)
     }
 
     pure fn push_d81_root_extensions(b text.TextBuilder, root json.JsonValue) {
-        let ext_keys = [
-            "safety_lowering_endpoint",
-            "safety_lowering_verdict",
-            "functional_spec_endpoint",
-            "functional_spec_verdict",
-            "unspec_pub_fns",
-            "overall_verdict",
-            "error_count",
-            "errors",
-            "source_sha256",
-            "coverage_mode",
-            "full_coverage_certified",
-            "coverage_auto_proved",
-            "coverage_external_lean",
-            "coverage_needs_proof",
-            "axioms",
-        ]
-        var i = 0
-        while i < ext_keys.len() {
-            match root.get(ext_keys[i]) {
-                Some(v) => {
-                    serde_push_key(b, ext_keys[i], false)
-                    serde_push_json_val(b, v)
-                }
-                None => {}
-            }
-            i = step_inc(i)
-        }
+        ReceiptDepBindAuditor.push_d81_and_p1_root_extensions(b, root)
     }
 
     /// Canonicalizes a full compiler `VerificationReceipt` in exact Rust field order

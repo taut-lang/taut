@@ -210,7 +210,7 @@ impl CompilerPipeline {
         }
         match syntax.Parser.parse_source(out_src) {
             Ok(ep) => Ok((out_src, ep))
-            Err(pe) => Err(mod_name ++ ": error[E0100]: parse error after comptime expansion: " ++ pe.message)
+            Err(pe) => Err(mod_name ++ ": error[" ++ (if pe.code.starts_with("E045") { pe.code } else { "E0100" }) ++ "]: parse error after comptime expansion: " ++ pe.message)
         }
     }
 
@@ -1298,80 +1298,9 @@ impl CompilerPipeline {
     }
 
     /// Checks a source file (after `comptime` expansion) and emits a canonical fail-closed
-    /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--strict-coverage`).
+    /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--dep-cert-out` / `--strict-coverage`).
     pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
-        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
-        let raw_src = bp.source
-        let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, raw_src, opts.target_override)?
-        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
-            parsed,
-            src,
-            CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
-        )
-        var summary = CompilerPipeline.summary_from_report(rep)
-        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
-        var cov_opt Option[ProofCoverageReport] = None
-        var cov_stamp = ReceiptCoverageStamp.unproved()
-        var cov_warn = ""
-        if eff_policy == CoveragePolicy.UnprovedOptOut {
-            cov_warn = ProofCoverageReporter.format_unproved_warning(path)
-        } else {
-            let cov = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
-            cov_stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
-            if eff_policy == CoveragePolicy.PartialAllowed { cov_warn = cov.format_partial_warning() }
-            cov_opt = Some(cov)
-        }
-        let rec = ReceiptEmitter.emit_parsed_receipt_stamped(
-            path, src, parsed, rep, false, opts.strict_coverage, opts.skip_verify, cov_stamp
-        )
-        if !opts.receipt_out_path.is_empty() {
-            match fs.write(opts.receipt_out_path, rec.receipt_json) {
-                Ok(_) => {}
-                Err(e) => { return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message()) }
-            }
-        }
-        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
-        if opts.strict_coverage && !rec.strict_gate_passed {
-            let strict_msg = "strict-coverage gate rejected `" ++ path
-                ++ "`: safety=" ++ rec.safety_lowering_verdict.label()
-                ++ ", functional=" ++ rec.functional_spec_verdict.label()
-                ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len())
-            summary.ok = false
-            summary.messages.push(strict_msg)
-            summary.diag_count = DiagTotal.from(summary.messages.len())
-            var diag_arr List[json.JsonValue] = []
-            var mi = 0
-            while mi < summary.messages.len() {
-                let code_str = if mi + 1 == summary.messages.len() { "E0790" } else { "E0414" }
-                diag_arr.push(
-                    json.JsonValue.object()
-                    .set("code", json.JStr(code_str))
-                    .set("message", json.JStr(summary.messages[mi]))
-                )
-                mi = d_inc(mi)
-            }
-            summary.json_body = json.JsonValue.object()
-            .set("ok", json.JBool(false))
-            .set("strict_coverage_failed", json.JBool(true))
-            .set("safety_lowering_verdict", json.JStr(rec.safety_lowering_verdict.label()))
-            .set("functional_spec_verdict", json.JStr(rec.functional_spec_verdict.label()))
-            .set("l0_proofs", json.JInt(summary.l0_proofs.raw()))
-            .set("farkas_certified", json.JInt(summary.farkas_certified.raw()))
-            .set("bv_certified", json.JInt(summary.bv_certified.raw()))
-            .set("clauses_proved", json.JInt(summary.clauses_proved.raw()))
-            .set("clauses_refuted", json.JInt(summary.clauses_refuted.raw()))
-            .set("clauses_unsupported", json.JInt(summary.clauses_unsupported.raw()))
-            .set("diagnostics", json.JArr(diag_arr))
-            .stringify()
-        } else if eff_policy == CoveragePolicy.FullRequired && !cov_stamp.full_coverage_certified {
-            match cov_opt {
-                Some(cov) => { summary = ReceiptCoverageStamp.fail_summary_for_coverage(summary, path, cov, cov_stamp) }
-                None => {}
-            }
-        } else {
-            summary = ReceiptCoverageStamp.attach_to_summary(summary, cov_stamp)
-        }
-        Ok((summary, rec))
+        DepCertCliHelper.check_file_with_receipt_impl(path, opts)
     }
 
     /// Independently audits a Taut JSON proof receipt using `taut_kernel.ReceiptAuditor`.

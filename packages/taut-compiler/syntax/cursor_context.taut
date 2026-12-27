@@ -444,6 +444,36 @@ impl CursorContextExtractor {
         found
     }
 
+    pure fn is_sorry_ident_byte(b Int) Bool {
+        (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
+            || (b >= b'0' && b <= b'9') || b == b'_'
+    }
+
+    /// Returns `true` iff raw tactic script `raw` contains a standalone `sorry` token
+    /// (catching `sorry` / `sorry()` inside raw-tactic fallback `StProof` blocks).
+    pub pure fn text_contains_sorry_token(raw Text) Bool {
+        let n = raw.len()
+        if n < 5 {
+            return false
+        }
+        var i = 0
+        while i + 5 <= n {
+            if raw.byte_at(i) == b's'
+                && raw.byte_at(i + 1) == b'o'
+                && raw.byte_at(i + 2) == b'r'
+                && raw.byte_at(i + 3) == b'r'
+                && raw.byte_at(i + 4) == b'y' {
+                let prev_ok = i == 0 || !CursorContextExtractor.is_sorry_ident_byte(raw.byte_at(i - 1))
+                let next_ok = i + 5 >= n || !CursorContextExtractor.is_sorry_ident_byte(raw.byte_at(i + 5))
+                if prev_ok && next_ok {
+                    return true
+                }
+            }
+            i = step_inc(i)
+        }
+        false
+    }
+
     pure fn collect_sorry_lines_stmts(
         arena AstArena,
         stmts List[StmtId],
@@ -461,6 +491,11 @@ impl CursorContextExtractor {
                 let idx = sid.raw() - 1
                 if idx >= 0 && idx < arena.stmts.len() {
                     let s = arena.stmts[idx]
+                    if s.kind.tag() == StmtKind.StProof.tag() && s.body.len() == 0
+                        && CursorContextExtractor.text_contains_sorry_token(s.name) {
+                        lines.push(s.span.line)
+                        found = true
+                    }
                     if s.lhs.is_some()
                         && CursorContextExtractor.collect_sorry_lines_expr(arena, s.lhs, lines, step_inc(depth)) {
                         found = true

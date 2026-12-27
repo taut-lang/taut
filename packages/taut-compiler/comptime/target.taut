@@ -746,7 +746,10 @@ pub pure fn expand_or_keep_parsed_for_target(
     }
     let parsed = match syntax.Parser.parse_source(src) {
         Ok(p) => p
-        Err(pe) => { return Err(mod_name ++ ": error[E0100]: parse error: " ++ pe.message) }
+        Err(pe) => {
+            let pcode = if pe.code.starts_with("E045") { pe.code } else { "E0100" }
+            return Err(mod_name ++ ": error[" ++ pcode ++ "]: parse error: " ++ pe.message)
+        }
     }
     if !arena_needs_comptime_expansion(parsed.arena) {
         return Ok((false, src, parsed))

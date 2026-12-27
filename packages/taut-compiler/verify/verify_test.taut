@@ -9042,3 +9042,68 @@ pub pure fn bad_op_prec(op Op) Int
     let r_neg = PureVerifier.check_source(neg_src, true)
     testing.assert_true(!r_neg.ok && r_neg.clauses_refuted >= 1, "DEF-286 NEG: false contract on enum or-pattern MUST be refuted")
 }
+
+@test
+pub fn test_layer3_p1_sorry_raw_tactic_trait_const_and_named_premise_binding() {
+    // 1. Raw-tactic `proof { intro x; sorry() }` MUST be caught by `SorryTaintAnalyzer`,
+    //    emit `E0751`, clear `proved_sites`, AND block `nounwind`!
+    let raw_tac_src = """
+import std.proof
+
+pub pure fn raw_tac_sorry(x Int) Int
+    requires x >= 1 && x <= 100
+    ensures result >= 1
+{
+    proof {
+        intro x
+        sorry()
+    }
+    100 / x
+}
+"""
+    let r_rt = PureVerifier.check_source(raw_tac_src, true)
+    testing.assert_true(!r_rt.ok && r_rt.has_code(DiagCode.E0751), "raw-tactic proof sorry() MUST fail closed with E0751")
+    testing.assert_true(r_rt.sorry_taint.is_direct("raw_tac_sorry"), "raw_tac_sorry MUST be marked direct sorry")
+    testing.assert_true(r_rt.hir.has_sorry_taint && r_rt.hir.proved_sites.len() == 0, "sorry taint MUST clear proved_sites")
+    testing.assert_true(!EffectAnalyzer.fn_is_nounwind(r_rt.hir.effects, "raw_tac_sorry"), "sorry-tainted fn MUST NOT be nounwind")
+
+    // 2. `sorry()` inside a trait default method MUST be caught by `SorryTaintAnalyzer`!
+    let trait_sorry_src = """
+import std.proof
+
+pub trait Checkable {
+    pure fn check_law(self) Bool {
+        sorry()
+        true
+    }
+}
+"""
+    let r_tr = PureVerifier.check_source(trait_sorry_src, false)
+    testing.assert_true(!r_tr.ok && r_tr.has_code(DiagCode.E0751), "trait default method sorry() MUST fail with E0751")
+    testing.assert_true(r_tr.sorry_taint.has_any_taint(), "trait sorry() MUST set sorry_taint")
+
+    // 3. `requires a > 0 && b > 0 as h` populates `ProofStepState.named_premises` AND rejects runtime leak (`E0703`)!
+    let ok_req_src = """
+import std.proof
+
+pub pure fn bounded_add(a Int, b Int) Int
+    requires a > 0 && b > 0 as h
+    requires a <= 100 && b <= 100
+    ensures result >= 2
+{
+    a + b
+}
+"""
+    match syntax.Parser.parse_source(ok_req_src) {
+        Err(_) => testing.assert_true(false, "bounded_add must parse")
+        Ok(p) => {
+            var ps = ProofStepState.new()
+            let fn_d = p.arena.decls[p.program.decls[1].raw() - 1]
+            ps.reset_for_fn(p.arena, fn_d)
+            testing.assert_true(ps.find_named_premise("h") == Some("((a > 0) && (b > 0))"), "ProofStepState must bind h to full conjunction")
+        }
+    }
+    let leak_src = "import std.proof\npub pure fn bad_h(a Int, b Int) Bool\n    requires a > 0 && b > 0 as h\n{\n    h\n}\n"
+    let r_lk = PureVerifier.check_source(leak_src, false)
+    testing.assert_true(!r_lk.ok && r_lk.has_code(DiagCode.E0703), "runtime use of requires binder h MUST emit E0703")
+}

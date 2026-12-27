@@ -362,6 +362,7 @@ pub record CompileOptions {
     pub watchdog_enabled           Bool
     pub watchdog_heartbeat_ms      Int
     pub show_goals_spec            Text
+    pub dep_cert_out_path          Text
 }
 
 impl CompileOptions {
@@ -455,6 +456,7 @@ impl CompileOptions {
             watchdog_enabled = true
             watchdog_heartbeat_ms = 5000
             show_goals_spec = ""
+            dep_cert_out_path = ""
         }
     }
 }

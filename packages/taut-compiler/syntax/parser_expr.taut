@@ -294,7 +294,11 @@ impl Parser {
             return false
         }
         let t1 = self.peek_offset(1)
-        if !t1.is_kind(TokKind.Ident) {
+        if !t1.is_kind(TokKind.Ident) || t1.text.match(
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+            | "Bool" | "Text" | "Bytes" | "Byte" | "Unit"
+        ) {
             return false
         }
         let t2 = self.peek_offset(2)

@@ -145,6 +145,31 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     testing.assert_true(rec.receipt_json.contains("\"dep_kernel_certs\":4"), "D1 receipt missing dep_kernel_certs:4")
     testing.assert_true(rec.receipt_json.contains("\"dep_kernel_theorems\":4"), "D1 receipt missing dep_kernel_theorems:4")
     testing.assert_true(rec.receipt_json.contains("\"solver_kind\":\"dep_kernel\""), "D1 receipt missing solver_kind:dep_kernel")
+    testing.assert_true(rec.receipt_json.contains("\"dep_kernel_bindings\":["), "D1 receipt missing dep_kernel_bindings")
+    testing.assert_true(rec.receipt_json.contains("\"dep_kernel_bindings_sha256\":\""), "D1 receipt missing dep_kernel_bindings_sha256")
+    testing.assert_true(rec.receipt_json.contains("\"declaration\":\"theorem_irev_involutive\""), "D1 receipt missing theorem binding")
+    testing.assert_true(rec.receipt_json.contains("\"goal\":\"(irev(irev(xs)) == xs)\""), "D1 receipt missing goal binding: " ++ rec.receipt_json)
+    testing.assert_true(rec.receipt_json.contains("\"used_deps\":[\"lemma_irev_append\"]"), "D1 receipt missing used_deps binding")
+
+    // Adversarial Negative Control C: tampering with goal/dependency/hash binding in receipt MUST fail closed!
+    let tampered_goal_rec = rec.receipt_json.replace_all("(irev(irev(xs)) == xs)", "(irev(irev(xs)) == IList.INil)")
+    testing.assert_true(tk.ReceiptAuditor.new().audit_json(tampered_goal_rec).status() == tk.AuditStatus.Tampered, "D1 NegC tampered goal in receipt MUST fail closed")
+    let tampered_dep_rec = rec.receipt_json.replace_all("\"used_deps\":[\"lemma_irev_append\"]", "\"used_deps\":[]")
+    testing.assert_true(tk.ReceiptAuditor.new().audit_json(tampered_dep_rec).status() == tk.AuditStatus.Tampered, "D1 NegC tampered used_deps in receipt MUST fail closed")
+
+    // Test `--dep-cert-out` CLI exporter writes standalone offline-replayable certificate verified by `taut-kernel`!
+    let cert_tmp = "/tmp/taut_p1_unit_dep_cert_" ++ text.from_int(env.Env.cwd().len()) ++ ".json"
+    discard process.Process.spawn_capture("rm", ["-f", cert_tmp])
+    match DepCertCliHelper.write_dep_cert_out(cert_tmp, rep, false) {
+        Ok(cnt) => {
+            testing.assert_true(cnt == 4, "D1 write_dep_cert_out count!=4")
+            let raw_cert = match fs.read(cert_tmp) { Ok(s) => s, Err(_) => "" }
+            testing.assert_true(raw_cert.contains("taut-dep-kernel-cert-v1"), "D1 cert missing format")
+            testing.assert_true(tk.ReceiptAuditor.new().audit_json(raw_cert).status() == tk.AuditStatus.Verified, "D1 exported cert failed offline taut-kernel audit")
+        }
+        Err(e) => { testing.assert_true(false, "D1 write_dep_cert_out failed: " ++ e) }
+    }
+    discard process.Process.spawn_capture("rm", ["-f", cert_tmp])
 
     // Control: ordinary non-DepKernel program MUST report `dep_kernel_certs == 0` (proving zero hardcoding!)
     let ord_src = "pub pure fn inc_safe(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 1\n{\n    x + 1\n}\n"
@@ -322,6 +347,36 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
     testing.assert_true(resp_s[0].contains("\"status\":\"unfinished\""), "D2 resp_s status: " ++ resp_s[0])
     testing.assert_true(resp_s[0].contains("\"hasSorry\":true"), "D2 resp_s hasSorry: " ++ resp_s[0])
     testing.assert_true(resp_s[0].contains("\"outstandingGoals\":[{"), "D2 resp_s outstanding: " ++ resp_s[0])
+
+    // 4. Verify `tautc proof-goals <file> --line L --col C --json` CLI syntax AND byte-identical
+    //    multi-module disk-backed LSP vs CLI `taut/proofGoals` state!
+    let gtmp = "/tmp/taut_p1_goals_cli_lsp_" ++ text.from_int(env.Env.cwd().len())
+    discard process.Process.spawn_capture("rm", ["-rf", gtmp])
+    discard fs.mkdir_all(gtmp)
+    let irev_disk = gtmp ++ "/irev.taut"
+    assert fs.write(irev_disk, irev_src).is_ok()
+    assert GoalsCliRunner.run_argv([
+            irev_disk, "--line", text.from_int(arm1_line), "--col", text.from_int(arm1_col), "--json"
+    ]) == 0
+    let disk_cli_g = match GoalsCliRunner.query_file_goals(irev_disk, arm2_line, arm2_col, CompileOptions.default()) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let disk_uri = "file://" ++ irev_disk
+    var td_disk = json.JsonValue.object()
+    td_disk.put("uri", json.JStr(disk_uri))
+    td_disk.put("version", json.JInt(1))
+    td_disk.put("text", json.JStr(irev_src))
+    var po_disk = json.JsonValue.object()
+    po_disk.put("textDocument", td_disk)
+    discard lsp_sess.handle_message(lsp.JsonRpcCodec.notification("textDocument/didOpen", po_disk))
+    let req_disk = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ disk_uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(arm2_line - 1) ++ ",\"character\":" ++ text.from_int(arm2_col - 1) ++ "}}}"
+    let resp_disk = lsp_sess.handle_message(req_disk)
+    testing.assert_true(resp_disk.len() == 1 && resp_disk[0].contains(disk_cli_g.to_json_text()), "D2 disk LSP vs CLI mismatch")
+    discard process.Process.spawn_capture("rm", ["-rf", gtmp])
 }
 
 @test
@@ -341,7 +396,7 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
         "[package]\nname = \"lib_b\"\nversion = \"0.1.0\"\n\n[dependencies]\nlib_a = { path = \"../lib_a\" }\n"
     ).is_ok()
 
-    let lib_a_clean = "import std.proof\n\npub pure fn lemma_a(x Int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n}\n"
+    let lib_a_clean = "import std.proof\n\npub pure fn lemma_a(x Int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n    assert x >= 1\n}\n"
     let lib_a_sorry = "import std.proof\n\npub pure fn lemma_a(x Int)\n    requires x >= 1 && x <= 100\n    ensures x >= 1\n{\n    sorry()\n}\n"
     let lib_b_main = "import lib_a\n\npub pure fn use_a_safe_div(x Int) Int\n    requires x >= 1 && x <= 100\n    ensures result >= 1\n{\n    lib_a.lemma_a(x)\n    (100 / x) + 1\n}\n"
     assert fs.write(lib_b_dir ++ "/main.taut", lib_b_main).is_ok()
@@ -409,24 +464,38 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     assert rep_warm1.hir.has_sorry_taint
     assert rep_warm1.hir.proved_sites.len() == 0
     assert rep_warm1.hir.float_sites.len() == 0
-    // Security Invariant (a): Receipt MUST NOT be PROVED_CLEAN!
+    // Security Invariant (a): Receipt MUST NOT be PROVED_CLEAN and MUST expose explicit sorry taint flags!
     let rec_warm1 = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_warm1, false, false, false
     )
-    assert rec_warm1.verdict == tk.ReceiptVerdict.Failed
-    assert !rec_warm1.strict_gate_passed
-    assert rec_warm1.receipt_json.contains("sorry_unfinished_goal")
-    assert !rec_warm1.receipt_json.contains("\"PROVED_CLEAN\"")
+    testing.assert_true(rec_warm1.verdict == tk.ReceiptVerdict.Failed, "D3 rec_warm1 verdict!=Failed")
+    testing.assert_true(!rec_warm1.strict_gate_passed, "D3 rec_warm1 strict_gate_passed")
+    testing.assert_true(rec_warm1.receipt_json.contains("sorry_unfinished_goal"), "D3 rec_warm1 missing sorry_unfinished_goal")
+    testing.assert_true(rec_warm1.receipt_json.contains("\"has_sorry\":true"), "D3 rec_warm1 missing has_sorry:true")
+    testing.assert_true(rec_warm1.receipt_json.contains("\"tainted_by_sorry\":true"), "D3 rec_warm1 missing tainted_by_sorry:true")
+    testing.assert_true(!rec_warm1.receipt_json.contains("\"PROVED_CLEAN\""), "D3 rec_warm1 has PROVED_CLEAN")
+    testing.assert_true(DepCertCliHelper.write_dep_cert_out(base ++ "/should_not_exist.json", rep_warm1, true).is_err(), "D3 write_dep_cert_out should reject sorry")
 
     // Run B (second warm-cache run after sorry run — MUST STILL reject and NEVER cache!)
     let (rep_warm2, st_warm2, _) = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], opts
     )
-    assert !rep_warm2.ok
-    assert rep_warm2.has_code(tv.DiagCode.E0751)
-    assert !st_warm2.pkg_tautmeta_hit
-    assert st_warm2.fn_cache_hits == 0
-    assert rep_warm2.hir.proved_sites.len() == 0
+    testing.assert_true(!rep_warm2.ok, "D3 rep_warm2 unexpectedly ok")
+    testing.assert_true(rep_warm2.has_code(tv.DiagCode.E0751), "D3 rep_warm2 missing E0751")
+    testing.assert_true(!st_warm2.pkg_tautmeta_hit, "D3 rep_warm2 hit tautmeta")
+    testing.assert_true(st_warm2.fn_cache_hits == 0, "D3 rep_warm2 fn_cache_hits!=0")
+    testing.assert_true(rep_warm2.hir.proved_sites.len() == 0, "D3 rep_warm2 proved_sites!=0")
+
+    // Run B2 (`check_file_with_receipt` CLI pipeline with warm cache MUST also fail closed!)
+    match CompilerPipeline.check_file_with_receipt(lib_b_dir ++ "/main.taut", opts) {
+        Ok((sum_b2, rec_b2)) => {
+            testing.assert_true(!sum_b2.ok, "D3 sum_b2 unexpectedly ok")
+            testing.assert_true(rec_b2.verdict == tk.ReceiptVerdict.Failed, "D3 rec_b2 verdict!=Failed")
+            testing.assert_true(rec_b2.receipt_json.contains("\"has_sorry\":true"), "D3 rec_b2 missing has_sorry")
+            testing.assert_true(rec_b2.receipt_json.contains("\"tainted_by_sorry\":true"), "D3 rec_b2 missing tainted_by_sorry")
+        }
+        Err(e) => { testing.assert_true(false, "D3 check_file_with_receipt B2 err: " ++ e) }
+    }
 
     // Run C (cold cache directory — MUST reject cleanly as well!)
     var cold_opts = opts
@@ -435,14 +504,32 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     let (rep_cold, st_cold, _) = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], cold_opts
     )
-    assert !rep_cold.ok
-    assert rep_cold.has_code(tv.DiagCode.E0751)
-    assert !st_cold.pkg_tautmeta_hit
-    assert st_cold.fn_cache_hits == 0
+    testing.assert_true(!rep_cold.ok, "D3 rep_cold unexpectedly ok")
+    testing.assert_true(rep_cold.has_code(tv.DiagCode.E0751), "D3 rep_cold missing E0751")
+    testing.assert_true(!st_cold.pkg_tautmeta_hit, "D3 rep_cold hit tautmeta")
+    testing.assert_true(st_cold.fn_cache_hits == 0, "D3 rep_cold fn_cache_hits!=0")
     let rec_cold = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_cold, false, false, false
     )
-    assert rec_cold.verdict == tk.ReceiptVerdict.Failed
+    testing.assert_true(rec_cold.verdict == tk.ReceiptVerdict.Failed, "D3 rec_cold verdict!=Failed")
+
+    // 4. Recovery: remove `sorry()` from Library A -> BOTH Lib A and Lib B turn PROVED_CLEAN on the SAME warm cache!
+    assert fs.write(lib_a_dir ++ "/lib.taut", lib_a_clean).is_ok()
+    match CompilerPipeline.check_file_with_receipt(lib_a_dir ++ "/lib.taut", opts) {
+        Ok((sum_a_fix, rec_a_fix)) => {
+            testing.assert_true(sum_a_fix.ok, "D3 sum_a_fix not ok: " ++ sum_a_fix.json_body)
+            testing.assert_true(rec_a_fix.verdict == tk.ReceiptVerdict.ProvedClean, "D3 rec_a_fix not ProvedClean: " ++ rec_a_fix.receipt_json)
+        }
+        Err(e) => { testing.assert_true(false, "D3 check_file_with_receipt A fix err: " ++ e) }
+    }
+    match CompilerPipeline.check_file_with_receipt(lib_b_dir ++ "/main.taut", opts) {
+        Ok((sum_b_fix, rec_b_fix)) => {
+            testing.assert_true(sum_b_fix.ok, "D3 sum_b_fix not ok: " ++ sum_b_fix.json_body)
+            testing.assert_true(rec_b_fix.verdict == tk.ReceiptVerdict.ProvedClean, "D3 rec_b_fix not ProvedClean: " ++ rec_b_fix.receipt_json)
+            testing.assert_true(!rec_b_fix.receipt_json.contains("\"has_sorry\":true"), "D3 rec_b_fix still has_sorry")
+        }
+        Err(e) => { testing.assert_true(false, "D3 check_file_with_receipt B fix err: " ++ e) }
+    }
 
     discard process.Process.spawn_capture("rm", ["-rf", base])
 }
@@ -492,12 +579,27 @@ fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parit
     let leak_rep = tv.PureVerifier.check_source(leak_src, false)
     assert !leak_rep.ok && leak_rep.has_code(tv.DiagCode.E0703)
 
-    // 3. Negative Control: `requires (x as Int) > 0` MUST STILL fail closed with `E0454`!
+    // 3. Negative Controls: `requires (x as Int) > 0`, `requires x as Int`, and `requires flag as Bool` MUST fail with `E0454`!
     let cast_src = "pub pure fn bad_cast(x Int) Int\n    requires (x as Int) > 0\n{\n    x\n}\n"
     match syntax.Parser.parse_source(cast_src) {
         Ok(_) => { assert false }
         Err(e) => { assert e.code == "E0454" }
     }
+    let trail_int_src = "pub pure fn bad_cast2(x Int) Int\n    requires x as Int\n{\n    x\n}\n"
+    match syntax.Parser.parse_source(trail_int_src) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+    let trail_bool_src = "pub pure fn bad_cast3(flag Bool) Int\n    requires flag as Bool\n{\n    0\n}\n"
+    match syntax.Parser.parse_source(trail_bool_src) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+    // End-to-end driver `CompilerPipeline.check_source` MUST preserve `E0454` (never flatten to `E0100`)!
+    let s_cast1 = CompilerPipeline.check_source(cast_src, false)
+    assert !s_cast1.ok && s_cast1.json_body.contains("\"code\":\"E0454\"")
+    let s_cast2 = CompilerPipeline.check_source(trail_int_src, false)
+    assert !s_cast2.ok && s_cast2.json_body.contains("\"code\":\"E0454\"")
 
     // 4. Ordinary package WITHOUT `import std.proof`: identical parsing, diagnostics, and deterministic KBC!
     let ord = "pub pure fn add_plain(a Int, b Int) Int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result >= 0\n{\n    a + b\n}\npub fn main() Int { add_plain(10, 32) }\n"

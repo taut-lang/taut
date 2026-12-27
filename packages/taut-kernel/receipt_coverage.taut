@@ -970,12 +970,8 @@ impl ReceiptCoverageAuditor {
                         }
                         match pa.get("status") {
                             Some(v) => {
-                                let st = v.as_str() ?? return Err(
-                                    CheckResult.rejected(InvalidFormat, "`paranoid_audit.status` must be string")
-                                )
-                                if st != "PASS" {
-                                    eff_ok = false
-                                }
+                                let st = v.as_str() ?? return Err(CheckResult.rejected(InvalidFormat, "`paranoid_audit.status` must be string"))
+                                if st != "PASS" { eff_ok = false }
                             }
                             None => {}
                         }
@@ -995,6 +991,8 @@ impl ReceiptCoverageAuditor {
                 }
             }
         }
+        let db_chk = ReceiptDepBindAuditor.audit_dep_bindings_and_sorry(root, receipt_verdict, dep_kernel_certs)
+        if !db_chk.is_verified() { return Err(db_chk) }
         Ok(mir_verify_explicit_false)
     }
 
