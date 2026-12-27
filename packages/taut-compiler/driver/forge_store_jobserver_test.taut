@@ -1,0 +1,740 @@
+// packages/taut-compiler/driver/forge_store_jobserver_test.taut
+// Comprehensive FTDD Positive + Negative-Control Regression & Benchmark Suite for P0 Forge-Class
+// Build Velocity Upgrades (#465 §5):
+//   1. Path- & DFS-Order-Independent Global CoW Shared Build Store (`~/.taut/store` / `TAUT_STORE_DIR`)
+//      + `tautc cache du` + `tautc cache doctor [--fix]` (with corrupt quarantine)
+//   2. Domain-Isolated `check` / `build` / `test` Cache Keys (Zero Cross-Eviction)
+//   3. 30ms-Class No-Op Build Seal (`TAUT_FAST_NOOP=1|shadow|0`) + 4 Invalidation Negative Controls
+//   4. Native Cross-Process CPU Jobserver (`TAUT_JOBSERVER_DIR` / `TAUT_MAX_JOBS`) + Stale-PID Reclamation.
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.sync
+import std.testing
+import std.text
+import std.time
+import taut_compiler.loader
+import taut_compiler_driver.spec
+
+fn forge_write_file(path Text, content Text) Bool {
+    let dir = loader.PathUtil.parent_dir(path)
+    if !dir.is_empty() && !fs.is_dir(dir) {
+        if !fs.mkdir_all(dir) {
+            return false
+        }
+    }
+    fs.write(path, content).is_ok()
+}
+
+fn forge_count_files_with_suffix(dir Text, suffix Text) Int {
+    if !fs.is_dir(dir) {
+        return 0
+    }
+    let ents = fs.read_dir(dir)
+    var cnt = 0
+    var i = 0
+    while i < ents.len() {
+        if ents[i].ends_with(suffix) {
+            cnt = d_inc(cnt)
+        }
+        i = d_inc(i)
+    }
+    cnt
+}
+
+fn forge_setup_two_pkg_workspace(root Text, dep_val Int) (Text, Text, Text) {
+    let dep_dir = loader.PathUtil.join(root, "pkg_dep")
+    let app_dir = loader.PathUtil.join(root, "pkg_app")
+    let dep_file = loader.PathUtil.join(dep_dir, "dep.taut")
+    assert forge_write_file(
+        loader.PathUtil.join(root, "taut.toml"),
+        "[workspace]\nmembers = [\"pkg_dep\", \"pkg_app\"]\n"
+    )
+    assert forge_write_file(
+        loader.PathUtil.join(dep_dir, "taut.toml"),
+        "[package]\nname = \"pkg_dep\"\nversion = \"0.1.0\"\n"
+    )
+    assert forge_write_file(
+        dep_file,
+        "pub pure fn base_val(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 1000\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n    x + " ++ text.from_int(dep_val) ++ "\n}\n"
+    )
+    assert forge_write_file(
+        loader.PathUtil.join(app_dir, "taut.toml"),
+        "[package]\nname = \"pkg_app\"\nversion = \"0.1.0\"\n\n[dependencies]\npkg_dep = { path = \"../pkg_dep\" }\n"
+    )
+    assert forge_write_file(
+        loader.PathUtil.join(app_dir, "main.taut"),
+        "import std.text\nimport pkg_dep\n\n"
+        ++ "pub pure fn compute(n Int) Int\n"
+        ++ "    requires n >= 0 && n <= 500\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n    pkg_dep.base_val(n)\n}\n\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    println(\"FORGE_VAL=\" ++ text.from_int(compute(2)))\n"
+        ++ "    0\n}\n"
+    )
+    (dep_dir, app_dir, dep_file)
+}
+
+// ============================================================================
+// 1. Cross-Worktree Path- & DFS-Order-Independent Global CoW Store + du + doctor
+// ============================================================================
+
+@test
+fn test_forge_p0_cross_worktree_cow_store_du_and_doctor() {
+    // Pure model checks: path normalization + DFS permutation invariance
+    assert StoreKeyBuilder.check_domain_isolation_selfhost()
+
+    let work = match make_unique_temp_dir("tautc_forge_wt_cow") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let store_dir = loader.PathUtil.join(work, "global_store")
+    let cache_dir = loader.PathUtil.join(work, "local_cache")
+    let wt_a = loader.PathUtil.join(work, "wt_alpha")
+    let wt_b = loader.PathUtil.join(work, "wt_beta")
+
+    let (_, app_a, _) = forge_setup_two_pkg_workspace(wt_a, 40)
+    let (_, app_b, dep_file_b) = forge_setup_two_pkg_workspace(wt_b, 40)
+
+    // Verify worktree-path-independent dep digest is IDENTICAL across wt_a and wt_b!
+    let bp_a = match CompilerPipeline.bundle_entry_path(app_a, "", false) {
+        Ok(b) => b
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let bp_b = match CompilerPipeline.bundle_entry_path(app_b, "", false) {
+        Ok(b) => b
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert bp_a.source == bp_b.source
+    let dig_a = CacheDepHasher.compute_transitive_dep_digest(app_a, bp_a.source, "", "")
+    let dig_b = CacheDepHasher.compute_transitive_dep_digest(app_b, bp_b.source, "", "")
+    testing.assert_true(dig_a == dig_b, "dep digest must be identical across wt_a and wt_b")
+
+    let out_a = loader.PathUtil.join(wt_a, "build/app_bin")
+    let out_b = loader.PathUtil.join(wt_b, "build/app_bin")
+    assert fs.mkdir_all(loader.PathUtil.parent_dir(out_a))
+    assert fs.mkdir_all(loader.PathUtil.parent_dir(out_b))
+
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.quiet_coverage_warn = true
+    opts.cache_dir = cache_dir
+    opts.store_dir = store_dir
+    opts.opt_level = spec.OptLevel.OptO2
+
+    // 1a. Cold build in Worktree A
+    var opts_a = opts
+    opts_a.out_path = out_a
+    let t_cold = time.Instant.now()
+    let art_a = match CompilerPipeline.compile_file_to_native(app_a, opts_a) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("wt_a cold build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let cold_ms = t_cold.elapsed_ms()
+    testing.assert_true(!art_a.obj_cache_hit, "wt_a cold build must miss obj cache")
+    let run_a = process.Process.spawn_capture(out_a, [])
+    assert run_a.is_ok() && run_a.stdout.trim() == "FORGE_VAL=42"
+
+    // 1b. Warm build in completely separate Worktree B -> 100% CoW Store HIT!
+    var opts_b = opts
+    opts_b.out_path = out_b
+    let t_warm = time.Instant.now()
+    let art_b = match CompilerPipeline.compile_file_to_native(app_b, opts_b) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("wt_b warm CoW build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let warm_wt_ms = t_warm.elapsed_ms()
+    testing.assert_true(art_b.obj_cache_hit, "wt_b must hit Global CoW Store from wt_a!")
+    testing.assert_true(art_b.pkg_kbc_hits == 2 && art_b.pkg_kbc_misses == 0, "wt_b must hit 100% of per-package .kbc units!")
+    testing.assert_true(art_b.kbc_sha256 == art_a.kbc_sha256, "wt_b kbc_sha256 must match wt_a")
+    testing.assert_true(art_b.obj_sha256 == art_a.obj_sha256, "wt_b obj_sha256 must match wt_a")
+    let run_b = process.Process.spawn_capture(out_b, [])
+    assert run_b.is_ok() && run_b.stdout.trim() == "FORGE_VAL=42"
+    io.println(
+        "[MEASURE][CoW-Store] wt_a cold=" ++ text.from_int(cold_ms) ++ "ms -> wt_b warm_cow="
+        ++ text.from_int(warm_wt_ms) ++ "ms (mode=" ++ art_b.cow_copy_mode ++ ")"
+    )
+
+    // 1c. Verify `check` in Worktree B hits 100% of `verify-meta` populated by Worktree A (0 re-verify!)
+    let (chk_b, _, st_b, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_b, opts_b)
+    testing.assert_true(chk_b.ok, "wt_b check must pass")
+    testing.assert_true(st_b.pkg_tautmeta_hit && st_b.fns_verified == 0, "wt_b check must hit verify-meta with 0 re-verify!")
+
+    // 1d. `tautc cache du` and `tautc cache doctor` (healthy state)
+    assert TautcDriver.run_argv(["cache", "du", "--json", "--cache-dir", cache_dir, "--store-dir", store_dir]) == 0
+    assert TautcDriver.run_argv(["cache", "doctor", "--json", "--cache-dir", cache_dir, "--store-dir", store_dir]) == 0
+    let cstore = match CowStore.open(store_dir, cache_dir) {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let lcache = match CacheStore.open(cache_dir) {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let du_rep = cstore.du_report(lcache)
+    assert du_rep.store_bytes.raw() > 0 && du_rep.total_entries.raw() >= 3
+    let j_du = match json.JsonValue.parse(du_rep.to_json()) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert (j_du.get_str("schema") ?? "") == CACHE_DU_SCHEMA
+    assert (j_du.get_int("store_bytes") ?? 0) > 0
+    let doc_ok = cstore.doctor(lcache, false)
+    testing.assert_true(doc_ok.health.is_healthy() && doc_ok.corrupt_files == 0, "fresh store doctor must be healthy")
+    let j_doc = match json.JsonValue.parse(doc_ok.to_json()) { Ok(v) => v, Err(_) => { assert false; json.JNull } }
+    assert (j_doc.get_str("schema") ?? "") == CACHE_DOCTOR_SCHEMA
+    assert j_doc.get_bool("healthy") ?? false
+
+    // 1e. Negative control: corrupt a stored `.objmeta.json`, leave a stray `.tmp` file,
+    //     and plant a dead-PID jobserver lock -> `doctor` detects CORRUPT, `doctor --fix` quarantines & heals!
+    let bad_meta = loader.PathUtil.join(cstore.codegen_obj_dir(), "tampered_bad.objmeta.json")
+    let stray_tmp = loader.PathUtil.join(cstore.codegen_obj_dir(), "partial_write.tmp")
+    assert forge_write_file(bad_meta, "{\"schema\":\"taut-obj-cow-v1\",\"tampered\":true}")
+    assert forge_write_file(stray_tmp, "half-written")
+    let jdir = loader.PathUtil.join(store_dir, "jobserver")
+    let dead_lock = loader.PathUtil.join(jdir, "slot_0.lock")
+    assert forge_write_file(
+        dead_lock,
+        StoreKeyBuilder.format_jobserver_lock(999999, time.now_unix_secs() * 1000, 0, JobKind.JobKova, "deadtok")
+    )
+
+    let doc_bad = cstore.doctor(lcache, false)
+    testing.assert_true(doc_bad.health == DoctorHealth.HealthCorrupt, "tampered store must report CORRUPT")
+    testing.assert_true(doc_bad.corrupt_files >= 2 && doc_bad.stale_locks_found >= 1, "doctor must detect corrupt files + stale lock")
+    assert TautcDriver.run_argv(["cache", "doctor", "--cache-dir", cache_dir, "--store-dir", store_dir]) == 1
+
+    let doc_fix = cstore.doctor(lcache, true)
+    testing.assert_true(doc_fix.health.is_healthy(), "doctor --fix must restore healthy state")
+    testing.assert_true(doc_fix.quarantined_files >= 1 && doc_fix.stale_locks_fixed >= 1, "doctor --fix must quarantine corrupt & reclaim stale lock")
+    assert !fs.is_file(bad_meta) && !fs.is_file(stray_tmp) && !fs.is_file(dead_lock)
+    assert forge_count_files_with_suffix(cstore.quarantine_dir(), ".objmeta.json") >= 1
+
+    // 1f. Negative control: 1-byte edit in `wt_b/pkg_dep/dep.taut` misses CoW cache & updates binary
+    assert forge_write_file(
+        dep_file_b,
+        "pub pure fn base_val(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 1000\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n    x + 41\n}\n"
+    )
+    let art_b2 = match CompilerPipeline.compile_file_to_native(app_b, opts_b) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(!art_b2.obj_cache_hit, "1-byte edit in dep must invalidate CoW obj cache")
+    let run_b2 = process.Process.spawn_capture(out_b, [])
+    assert run_b2.is_ok() && run_b2.stdout.trim() == "FORGE_VAL=43"
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 2. Domain-Isolated `check` <-> `build` <-> `test` <-> `build` (Zero Eviction)
+// ============================================================================
+
+@test
+fn test_forge_p0_domain_isolation_check_build_test_zero_eviction() {
+    let work = match make_unique_temp_dir("tautc_forge_domain_iso") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let store_dir = loader.PathUtil.join(work, "store")
+    let cache_dir = loader.PathUtil.join(work, "cache")
+    let (_, app_dir, _) = forge_setup_two_pkg_workspace(work, 40)
+    // Add `@test` file into `pkg_app` so `check`, `build`, and `test` all operate on the SAME package!
+    assert forge_write_file(
+        loader.PathUtil.join(app_dir, "app_test.taut"),
+        "import pkg_dep\n\n@test\nfn test_forge_app_contract() {\n    assert pkg_dep.base_val(2) == 42\n}\n"
+    )
+
+    let out_bin = loader.PathUtil.join(work, "build/svc_bin")
+    assert fs.mkdir_all(loader.PathUtil.parent_dir(out_bin))
+    let cstore = match CowStore.open(store_dir, cache_dir) {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.quiet_coverage_warn = true
+    opts.cache_dir = cache_dir
+    opts.store_dir = store_dir
+    opts.opt_level = spec.OptLevel.OptO2
+    opts.fast_noop = Some(NoopMode.NoopOff)
+
+    // Step 1: `check` populates `verify-meta` domain (cold verify of 2 pure fns + main)
+    let (s_chk, _, st_chk, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_dir, opts)
+    testing.assert_true(s_chk.ok && st_chk.fns_verified >= 2 && st_chk.fn_cache_hits == 0, "step1 check must populate verify-meta")
+    let meta_after_chk = forge_count_files_with_suffix(
+        loader.PathUtil.join(cstore.verify_meta_dir(), "tautmeta"),
+        ".tautmeta.json"
+    )
+    assert meta_after_chk >= 1
+
+    // Step 2: `build` reuses `verify-meta` (0 redundant verify calls!) & populates `codegen-obj` (mode=build)
+    var b_opts = opts
+    b_opts.out_path = out_bin
+    let art_b1 = match CompilerPipeline.compile_file_to_native(app_dir, b_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("domain_iso build1 failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert !art_b1.obj_cache_hit
+    let obj_after_b1 = forge_count_files_with_suffix(cstore.codegen_obj_dir(), ".o")
+    assert obj_after_b1 >= 1
+
+    // Step 3: `test` runs tests in isolated `tests=1` domain -> NEVER evicts `verify-meta` OR `build` objects!
+    let t_res = match TestResultCache.run_test_path(app_dir, opts) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("domain_iso test failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(t_res.exit_code == 0 && t_res.test_count == 1, "step3 test must pass")
+    // Dependency `.kbc` unit (`pkg_dep`) MUST have hit cache during `test`!
+    testing.assert_true(t_res.pkg_kbc_stats.pkg_kbc_hits >= 1, "test must reuse unchanged pkg_dep .kbc unit!")
+    let obj_after_test = forge_count_files_with_suffix(cstore.codegen_obj_dir(), ".o")
+    testing.assert_true(obj_after_test > obj_after_b1, "test must store under disjoint key without overwriting build .o!")
+
+    // Step 4: alternating back to `build` achieves 100% cache HIT (0 evictions, 0 re-verify, 0 kova compile)!
+    let art_b2 = match CompilerPipeline.compile_file_to_native(app_dir, b_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("domain_iso build2 failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(art_b2.obj_cache_hit, "step4 build after test MUST hit cached build .o (0 cross-eviction)!")
+    testing.assert_true(art_b2.obj_sha256 == art_b1.obj_sha256, "step4 build .o hash must match step2")
+
+    // Step 5: `check` after `build` + `test` still hits 100% `verify-meta` with 0 re-verify!
+    let (s_chk2, _, st_chk2, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_dir, opts)
+    testing.assert_true(s_chk2.ok && st_chk2.pkg_tautmeta_hit && st_chk2.fns_verified == 0, "step5 check must still hit verify-meta with 0 re-verify")
+
+    // Step 6: switching `--opt O0` then back to `--opt O2` never evicts `-O2`!
+    var o0_opts = b_opts
+    o0_opts.opt_level = spec.OptLevel.OptO0
+    let art_o0 = match CompilerPipeline.compile_file_to_native(app_dir, o0_opts) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert !art_o0.obj_cache_hit
+    let art_o2_again = match CompilerPipeline.compile_file_to_native(app_dir, b_opts) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(art_o2_again.obj_cache_hit && art_o2_again.obj_sha256 == art_b1.obj_sha256, "O2 object must survive O0 build with 0 eviction!")
+
+    io.println(
+        "[MEASURE][Domain-Isolation] check->build->test->build: obj_count "
+        ++ text.from_int(obj_after_b1) ++ " -> " ++ text.from_int(obj_after_test)
+        ++ " (0 evictions, 0 redundant verify calls)"
+    )
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 3. 30ms-Class No-Op Build Seal (`TAUT_FAST_NOOP=1|shadow|0`) + 4 Negative Controls
+// ============================================================================
+
+@test
+fn test_forge_p0_noop_build_seal_fast_shadow_and_negative_controls() {
+    // CLI & env parsing positive + fail-closed negative controls
+    assert NoopMode.parse_env("1").is_ok()
+    assert NoopMode.parse_env("shadow").is_ok()
+    assert NoopMode.parse_env("0").is_ok()
+    assert NoopMode.parse_env("invalid_noop").is_err()
+    assert DriverCliParser.parse(["build", "--fast-noop=bogus", "foo.taut"]).exit_code == 2
+
+    let work = match make_unique_temp_dir("tautc_forge_noop_seal") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let store_dir = loader.PathUtil.join(work, "store")
+    let cache_dir = loader.PathUtil.join(work, "cache")
+    let (_, app_dir, dep_file) = forge_setup_two_pkg_workspace(work, 40)
+    let build_dir = loader.PathUtil.join(work, "build")
+    let out_bin = loader.PathUtil.join(build_dir, "app_bin")
+    assert fs.mkdir_all(build_dir)
+    let seal_path = loader.PathUtil.join(build_dir, ".taut_seal_build.json")
+
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.quiet_coverage_warn = true
+    opts.cache_dir = cache_dir
+    opts.store_dir = store_dir
+    opts.opt_level = spec.OptLevel.OptO2
+    opts.out_path = out_bin
+    opts.fast_noop = Some(NoopMode.NoopFast)
+
+    // 3a. Cold build emits `.taut_seal_build.json`
+    let t_full = time.Instant.now()
+    let art1 = match CompilerPipeline.compile_file_to_native(app_dir, opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("noop cold build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let full_ms = t_full.elapsed_ms()
+    assert !art1.noop_seal_hit
+    testing.assert_true(fs.is_file(seal_path), ".taut_seal_build.json must be emitted in build dir")
+
+    // 3b. Warm no-op rebuild (`TAUT_FAST_NOOP=1`) short-circuits in milliseconds!
+    let t_noop = time.Instant.now()
+    let art2 = match CompilerPipeline.compile_file_to_native(app_dir, opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("noop warm build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let noop_ms = t_noop.elapsed_ms()
+    testing.assert_true(art2.noop_seal_hit, "TAUT_FAST_NOOP=1 must short-circuit on matching seal")
+    testing.assert_true(art2.kbc_sha256 == art1.kbc_sha256 && art2.obj_sha256 == art1.obj_sha256, "sealed artifact hashes must match")
+    io.println(
+        "[MEASURE][NoOp-Seal] full_build=" ++ text.from_int(full_ms) ++ "ms -> TAUT_FAST_NOOP=1="
+        ++ text.from_int(noop_ms) ++ "ms"
+    )
+
+    // 3c. `TAUT_FAST_NOOP=shadow` differential self-check verifies seal AND runs full rebuild!
+    var sh_opts = opts
+    sh_opts.fast_noop = Some(NoopMode.NoopShadow)
+    let art_sh = match CompilerPipeline.compile_file_to_native(app_dir, sh_opts) {
+        Ok(a) => a
+        Err(e) => {
+            io.println("noop shadow build failed: " ++ e)
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(art_sh.noop_seal_hit && art_sh.noop_shadow_verified, "TAUT_FAST_NOOP=shadow must verify agreement!")
+
+    // 3c-neg: Shadow verifier MUST fail closed if fresh artifact disagrees with sealed artifact!
+    var fake_fresh = art1
+    fake_fresh.obj_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+    let fake_match = NoopSealMatch { artifact = art2, seal_path = seal_path, out_sha256 = "abcd" }
+    match NoopBuildSeal.verify_shadow_agreement(fake_match, fake_fresh, BuildLibKind.LibExe) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement") }
+    }
+
+    // 3d. NEGATIVE CONTROL 1: Edit 1 byte (same file length!) in imported `pkg_dep/dep.taut` -> MUST invalidate & rebuild!
+    assert forge_write_file(
+        dep_file,
+        "pub pure fn base_val(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 1000\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n    x + 41\n}\n"
+    )
+    let art_nc1 = match CompilerPipeline.compile_file_to_native(app_dir, opts) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(!art_nc1.noop_seal_hit, "NC1: 1-byte edit in imported file MUST invalidate seal!")
+    let run_nc1 = process.Process.spawn_capture(out_bin, [])
+    assert run_nc1.is_ok() && run_nc1.stdout.trim() == "FORGE_VAL=43"
+
+    // Warm hit again after NC1 rebuild
+    let art_nc1_warm = match CompilerPipeline.compile_file_to_native(app_dir, opts) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert art_nc1_warm.noop_seal_hit
+
+    // 3e. NEGATIVE CONTROL 2: Change `--opt` from `O2` -> `O0` -> MUST invalidate & rebuild!
+    var opts_o0 = opts
+    opts_o0.opt_level = spec.OptLevel.OptO0
+    let art_nc2 = match CompilerPipeline.compile_file_to_native(app_dir, opts_o0) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(!art_nc2.noop_seal_hit, "NC2: changing --opt MUST invalidate seal!")
+
+    // 3f. NEGATIVE CONTROL 3: Delete output binary -> MUST invalidate & rebuild!
+    assert fs.remove_file(out_bin)
+    let art_nc3 = match CompilerPipeline.compile_file_to_native(app_dir, opts_o0) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(!art_nc3.noop_seal_hit && fs.is_file(out_bin), "NC3: deleting output binary MUST invalidate & rebuild!")
+
+    // 3g. NEGATIVE CONTROL 4: Tamper `.taut_seal_build.json` -> MUST fail closed, invalidate & rebuild!
+    assert forge_write_file(seal_path, "{\"schema\":\"taut-noop-seal-v1\",\"seal_sha256\":\"tampered\"}")
+    let art_nc4 = match CompilerPipeline.compile_file_to_native(app_dir, opts_o0) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(!art_nc4.noop_seal_hit, "NC4: tampering seal file MUST fail closed & rebuild!")
+    // Fresh rewritten seal now hits cleanly again!
+    let art_nc4_warm = match CompilerPipeline.compile_file_to_native(app_dir, opts_o0) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert art_nc4_warm.noop_seal_hit
+
+    // 3h. `TAUT_FAST_NOOP=0` disables short-circuit cleanly
+    var opts_off = opts_o0
+    opts_off.fast_noop = Some(NoopMode.NoopOff)
+    let art_off = match CompilerPipeline.compile_file_to_native(app_dir, opts_off) {
+        Ok(a) => a
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert !art_off.noop_seal_hit
+
+    remove_temp_dir_best_effort(work)
+}
+
+// ============================================================================
+// 4. Native Cross-Process CPU Jobserver + Stale-PID Reclamation & Concurrency Cap
+// ============================================================================
+
+@test
+fn test_forge_p0_cross_process_jobserver_stale_pid_and_bounded_concurrency() {
+    // 4a. CLI & env validation (fail-closed on 0, negative, >256, non-int)
+    assert DriverCliParser.parse(["build", "--max-jobs", "0", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["build", "--max-jobs", "-3", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["build", "--max-jobs", "500", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["build", "--max-jobs=xyz", "foo.taut"]).exit_code == 2
+    let p_ok = DriverCliParser.parse(["build", "--max-jobs=4", "foo.taut"])
+    assert p_ok.exit_code == 0
+    match p_ok.opts.max_jobs {
+        Some(lim) => { assert lim.raw() == 4 }
+        None => { assert false }
+    }
+
+    let prev_max = env.Env.get("TAUT_MAX_JOBS") ?? ""
+    let prev_jdir = env.Env.get("TAUT_JOBSERVER_DIR") ?? ""
+    discard env.Env.set("TAUT_MAX_JOBS", "0")
+    assert JobserverPool.resolve_limit(None).is_err()
+    assert TautcDriver.run_argv(["build", "foo.taut"]) == 2
+    discard env.Env.set("TAUT_MAX_JOBS", "3")
+    match JobserverPool.resolve_limit(None) {
+        Ok(l) => { assert l.raw() == 3 }
+        Err(_) => { assert false }
+    }
+    discard env.Env.set("TAUT_MAX_JOBS", prev_max)
+
+    let work = match make_unique_temp_dir("tautc_forge_jobserver") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let jdir = loader.PathUtil.join(work, "jobserver")
+    discard env.Env.set("TAUT_JOBSERVER_DIR", jdir)
+    assert JobserverPool.resolve_dir("", "") == loader.PathUtil.normalize(jdir)
+    discard env.Env.set("TAUT_JOBSERVER_DIR", prev_jdir)
+
+    let pool = match JobserverPool.open_at(jdir, JobLimit.from(2), StaleLockAgeMs.from(60000)) {
+        Ok(p) => p
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+
+    // 4b. Bounded cap enforcement (limit = 2)
+    var t0 = match pool.try_acquire(JobKind.JobBuild) {
+        Ok(Some(l)) => l
+        _ => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    var t1 = match pool.try_acquire(JobKind.JobKova) {
+        Ok(Some(l)) => l
+        _ => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert t0.slot_id().raw() == 0 && t1.slot_id().raw() == 1
+    assert t0.job_kind() == JobKind.JobBuild && t1.job_kind() == JobKind.JobKova
+    assert pool.active_count() == 2
+    match pool.try_acquire(JobKind.JobBuild) {
+        Ok(None) => {}
+        _ => { assert false }
+    }
+    assert pool.acquire(JobKind.JobBuild, 25).is_err()
+    assert t0.release() && !t0.is_active()
+    assert t1.release() && pool.active_count() == 0
+
+    // 4c. NEGATIVE CONTROL: Dead-PID stale lockfile MUST be automatically reclaimed!
+    let slot0_path = loader.PathUtil.join(jdir, "slot_0.lock")
+    let now_ms = time.now_unix_secs() * 1000
+    assert forge_write_file(
+        slot0_path,
+        StoreKeyBuilder.format_jobserver_lock(999999, now_ms, 0, JobKind.JobKova, "crashed_worker")
+    )
+    let st_dead = pool.inspect_status()
+    testing.assert_true(st_dead.stale_slots == 1 && st_dead.active_slots == 0, "dead-PID lock must be classified stale")
+    var reclaimed = match pool.try_acquire(JobKind.JobKova) {
+        Ok(Some(l)) => l
+        _ => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(reclaimed.slot_id().raw() == 0, "dead-PID slot 0 must be reclaimed and re-acquired!")
+    assert reclaimed.release() && pool.active_count() == 0
+
+    // 4d. Multi-worker bounded concurrency verification (K = 6 workers sharing TAUT_MAX_JOBS = 2)
+    let swarm_dir = loader.PathUtil.join(work, "jobserver_swarm")
+    let in_flight = AtomicInt.new(0)
+    let peak_in_flight = AtomicInt.new(0)
+    let completed = AtomicInt.new(0)
+    var scope = sync.TaskScope.new()
+    let t_sw = time.Instant.now()
+    var wi = 0
+    while wi < 6 {
+        let sdir_copy = swarm_dir
+        scope.spawn(|| {
+                let sp = match JobserverPool.open_at(sdir_copy, JobLimit.from(2), StaleLockAgeMs.from(60000)) {
+                    Ok(p) => p
+                    Err(_) => { return 0 }
+                }
+                var lease = match sp.acquire(JobKind.JobBuild, 5000) {
+                    Ok(l) => l
+                    Err(_) => { return 0 }
+                }
+                let cur = in_flight.fetch_add(1, sync.ORDER_SEQ_CST) + 1
+                var prev_peak = peak_in_flight.load(sync.ORDER_SEQ_CST)
+                while cur > prev_peak {
+                    if peak_in_flight.cas(prev_peak, cur, sync.ORDER_SEQ_CST) {
+                        break
+                    }
+                    prev_peak = peak_in_flight.load(sync.ORDER_SEQ_CST)
+                }
+                sync.sleep_ms(15)
+                discard in_flight.fetch_sub(1, sync.ORDER_SEQ_CST)
+                discard lease.release()
+                discard completed.fetch_add(1, sync.ORDER_SEQ_CST)
+                1
+        })
+        wi = d_inc(wi)
+    }
+    let res_list = scope.join_all()
+    let sw_ms = t_sw.elapsed_ms()
+    assert res_list.len() == 6
+    assert completed.load(sync.ORDER_SEQ_CST) == 6
+    let peak = peak_in_flight.load(sync.ORDER_SEQ_CST)
+    testing.assert_true(peak >= 1 && peak <= 2, "jobserver MUST enforce cap <= 2, observed peak=" ++ text.from_int(peak))
+    let sp_end = match JobserverPool.open_at(swarm_dir, JobLimit.from(2), StaleLockAgeMs.from(60000)) {
+        Ok(p) => p
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    assert sp_end.active_count() == 0
+    io.println(
+        "[MEASURE][Jobserver] K=6 concurrent workers on TAUT_MAX_JOBS=2: completed=6, peak="
+        ++ text.from_int(peak) ++ " (cap=2), elapsed=" ++ text.from_int(sw_ms) ++ "ms"
+    )
+
+    remove_temp_dir_best_effort(work)
+}

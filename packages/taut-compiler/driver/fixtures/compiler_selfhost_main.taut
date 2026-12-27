@@ -170,6 +170,7 @@ import "../../loader/toml.taut"
 import "../../loader/topo.taut"
 import "../../loader/policy.taut"
 import "../spec/ddc_spec.taut"
+import "../build_store_model.taut"
 import "../types.taut"
 
 /// Self-hosted 64-bit Farkas + BV bounds certification bridge for standalone Stage-2 execution
@@ -270,7 +271,8 @@ pub fn main() Int {
     let wd_z3 = Z3VersionInfo.parse("Z3 version 4.8.12 - 64 bit")
     let wd_ok = VerifyWatchdog.default()
     if !wd_z3.is_legacy() || wd_ok.has_advisories()
-        || !VerifyWatchdogConfig.default().with_soft_budget_ms(1000).budget_exceeded(1000) {
+        || !VerifyWatchdogConfig.default().with_soft_budget_ms(1000).budget_exceeded(1000)
+        || !StoreKeyBuilder.check_domain_isolation_selfhost() {
         println("SELFHOST_COMPILER_FAIL: verify_watchdog")
         return 16
     }

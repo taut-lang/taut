@@ -123,13 +123,47 @@ impl CacheDepHasher {
         xs.push(p)
     }
 
-    /// Computes a deterministic SHA-256 digest over ALL transitive dependencies of `target_path`:
+    /// Resolves enclosing workspace/package root so worktrees (`wt_a` vs `wt_b`) normalize
+    /// identical relative dependency paths to `<ws>/...` and produce identical cache digests.
+    fn resolve_ws_norm_root(base_dir Text) Text {
+        var cur = loader.PathUtil.normalize(base_dir)
+        var best_pkg = ""
+        var step = 0
+        while step < 8 && !cur.is_empty() && cur != "." {
+            let tp = loader.PathUtil.join(cur, "taut.toml")
+            if fs.is_file(tp) {
+                if best_pkg.is_empty() {
+                    best_pkg = cur
+                }
+                match fs.read(tp) {
+                    Ok(raw) => {
+                        if raw.contains("[workspace]") {
+                            return cur
+                        }
+                    }
+                    // @allow(silent_err_swallow: fall back to nearest package dir if manifest unreadable)
+                    Err(_) => {}
+                }
+            }
+            let par = loader.PathUtil.parent_dir(cur)
+            if par == cur || cur == "/" {
+                break
+            }
+            cur = par
+            step = d_inc(step)
+        }
+        if !best_pkg.is_empty() { best_pkg } else { loader.PathUtil.normalize(base_dir) }
+    }
+
+    /// Computes a deterministic, worktree-path-independent SHA-256 digest over ALL transitive
+    /// dependencies of `target_path`:
     ///   - external `@verify.lean("path#thm")` proof files (resolved upward from `target_path`)
     ///   - local relative `.taut` imports (`./...`, `../...`)
     ///   - sibling `*.taut.sig` interface files in `parent_dir(target_path)`
-    ///   - optional `--view-iface` manifest file and `--std` path identity
+    ///   - optional `--view-iface` manifest file and normalized `--std` identity
     /// Mutating ANY external `.lean` proof, sibling `.taut.sig`, or local import immediately changes
-    /// this digest and invalidates all caches fail-closed!
+    /// this digest and invalidates all caches fail-closed, while two worktrees with identical files
+    /// produce the EXACT same digest!
     pub fn compute_transitive_dep_digest(
         target_path Text,
         src Text,
@@ -137,6 +171,7 @@ impl CacheDepHasher {
         view_iface_path Text
     ) Text {
         let base_dir = cov_target_dir(target_path)
+        let ws_root = CacheDepHasher.resolve_ws_norm_root(base_dir)
         let repo_root = match cov_walk_up(base_dir, "taut.toml", 6) {
             Some(tp) => loader.PathUtil.parent_dir(tp)
             None => base_dir
@@ -146,7 +181,7 @@ impl CacheDepHasher {
 
         // 1. External `@verify.lean("path#thm")` proof files across all decls & impl methods
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     match cov_lean_pin(parsed.arena, d.attrs) {
@@ -158,7 +193,7 @@ impl CacheDepHasher {
                     }
                     if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                 Some(md) => match cov_lean_pin(parsed.arena, md.attrs) {
                                     Some(Ok((rel_pin, _))) => {
@@ -182,7 +217,7 @@ impl CacheDepHasher {
         // 2. Local relative imports (`./...`, `../...`, `*.taut`)
         let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
         var ii = 0
-        while ii < len(imps) {
+        while ii < imps.len() {
             let mk = imps[ii].module_key
             if mk.starts_with("./") || mk.starts_with("../") || mk.ends_with(".taut") {
                 CacheDepHasher.push_unique_path(dep_paths, loader.PathUtil.join(base_dir, mk))
@@ -194,7 +229,7 @@ impl CacheDepHasher {
         if !base_dir.is_empty() && fs.is_dir(base_dir) {
             let ents = loader.PathUtil.sort_texts(fs.read_dir(base_dir))
             var ei = 0
-            while ei < len(ents) {
+            while ei < ents.len() {
                 if ents[ei].ends_with(".taut.sig") {
                     CacheDepHasher.push_unique_path(dep_paths, loader.PathUtil.join(base_dir, ents[ei]))
                 }
@@ -207,22 +242,37 @@ impl CacheDepHasher {
             CacheDepHasher.push_unique_path(dep_paths, loader.PathUtil.normalize(view_iface_path))
         }
 
-        let sorted = loader.PathUtil.sort_texts(dep_paths)
-        let b = text.TextBuilder.new()
-        b.push("dep-digest-v1|std="); b.push_line(if std_override.is_empty() { "default" } else { std_override })
+        var rel_keys List[Text] = []
+        var rel_shas List[Text] = []
         var si = 0
-        while si < len(sorted) {
-            let p = sorted[si]
-            b.push("dep:"); b.push(p); b.push("=")
-            if fs.is_file(p) {
+        while si < dep_paths.len() {
+            let p = dep_paths[si]
+            let rk = StoreKeyBuilder.normalize_rel_path(p, ws_root)
+            let sh = if fs.is_file(p) {
                 match fs.read_bytes(p) {
-                    Ok(bs) => b.push_line(CompilerPipeline.sha256_hex_bytes(bs))
-                    Err(_) => b.push_line("READ_ERR")
+                    Ok(bs) => CompilerPipeline.sha256_hex_bytes(bs)
+                    // @allow(silent_err_swallow: unreadable dep encodes sentinel hash to force miss)
+                    Err(_) => "READ_ERR"
                 }
             } else {
-                b.push_line("MISSING")
+                "MISSING"
             }
+            rel_keys.push(rk)
+            rel_shas.push(sh)
             si = d_inc(si)
+        }
+        let (sk, sv) = StoreKeyBuilder.sort_dep_pairs(rel_keys, rel_shas)
+        let norm_std = if std_override.is_empty() {
+            "default"
+        } else {
+            StoreKeyBuilder.normalize_rel_path(std_override, ws_root)
+        }
+        let b = text.TextBuilder.new()
+        b.push("dep-digest-v2|std="); b.push_line(norm_std)
+        var ki = 0
+        while ki < sk.len() && ki < sv.len() {
+            b.push("dep:"); b.push(sk[ki]); b.push("="); b.push_line(sv[ki])
+            ki = d_inc(ki)
         }
         crypto.crypto_sha256_hex(b.finish())
     }

@@ -74,8 +74,9 @@ impl DriverCliParser {
             | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
             | "--lib" | "--soname" | "--install-name" | "--std" | "--peer-compiler"
             | "--s2-compiler" | "--target" | "--max-z3-per-fn"
-            | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit" | "--z3-jobs"
-            | "--profile-json" | "--cache-dir" | "--profile-slow-fns" | "--show-goals" | "--proof-goals"
+            | "--verify-timeout" | "--slow-fn-ms" | "--z3-rlimit" | "--z3-jobs" | "--max-jobs"
+            | "--profile-json" | "--cache-dir" | "--store-dir" | "--fast-noop"
+            | "--profile-slow-fns" | "--show-goals" | "--proof-goals"
         )
     }
 
@@ -262,6 +263,23 @@ impl DriverCliParser {
                     return Err("error: `--z3-jobs` expects an integer >= 1, got `" ++ val ++ "`")
                 }
             }
+        } else if key == "--max-jobs" {
+            match val.trim().parse_int() {
+                Ok(n) => match JobLimit.try_from(n) {
+                    Some(lim) => { opts.max_jobs = Some(lim) }
+                    None => {
+                        return Err("error: `--max-jobs` must be an integer in 1..=256, got `" ++ val ++ "`")
+                    }
+                }
+                Err(_) => {
+                    return Err("error: `--max-jobs` expects an integer >= 1, got `" ++ val ++ "`")
+                }
+            }
+        } else if key == "--store-dir" {
+            opts.store_dir = val
+        } else if key == "--fast-noop" {
+            let nm = NoopMode.parse_env(val)?
+            opts.fast_noop = Some(nm)
         } else if key == "--profile-slow-fns" {
             match val.trim().parse_int() {
                 Ok(n) => {

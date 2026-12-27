@@ -43,7 +43,7 @@ impl TautcDriver {
         b.push_line("  tautc build <file|pkg> [-o <out>] [--target <triple>] [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz | -O0..-Oz] [--debug|-g] [--cache-dir <dir>] [--no-cache] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--no-verify-watchdog] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc run [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz] [--debug|-g] [--c-src <c>] [-L <dir>] [-l <lib>] <file|pkg> [-- <program-args...>]")
         b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz] [--affected] [--force] [--cache-dir <dir>] [--no-cache] [--z3-jobs <N>] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
-        b.push_line("  tautc cache <status|gc|limit|clear> [--max-mb <N>] [--json] [--cache-dir <dir>]")
+        b.push_line("  tautc cache <status|du|doctor|gc|limit|clear> [--max-mb <N>] [--fix|--quarantine] [--json] [--cache-dir <dir>] [--store-dir <dir>]")
         b.push_line("  tautc modelcheck [--json] [--std <dir>] <file.taut>")
         b.push_line("  tautc skill [--list] [--topic <name> | <topic>] [--json] [--verify-examples]")
         b.push_line("  tautc api <dump|check|diff|next> [--baseline <path>|--api-dir <dir>] [--std <dir>] [--out <path>] [--pkg <prefix>] [--require-next] [--json]")
@@ -257,6 +257,20 @@ impl TautcDriver {
             | spec.DriverCmd.CmdTest | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdBootstrapCheck
         ) {
             match Z3SlotPool.resolve_limit(opts.z3_jobs) {
+                Ok(_) => {}
+                Err(e) => {
+                    io.eprintln(e)
+                    return 2
+                }
+            }
+            match JobserverPool.resolve_limit(opts.max_jobs) {
+                Ok(_) => {}
+                Err(e) => {
+                    io.eprintln(e)
+                    return 2
+                }
+            }
+            match NoopBuildSeal.resolve_mode(opts) {
                 Ok(_) => {}
                 Err(e) => {
                     io.eprintln(e)

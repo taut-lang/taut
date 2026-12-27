@@ -102,10 +102,18 @@ record HashedDepTable {
 pub record VerifyFineCache {}
 
 impl VerifyFineCache {
-    /// Resolves active verification cache directory (empty string disables disk caching).
+    /// Resolves active `verify-meta` domain cache directory (empty string disables disk caching).
+    /// Precedence: `--store-dir` -> `TAUT_STORE_DIR` -> `--cache-dir` -> `TAUT_CACHE_DIR` -> `$HOME/.taut/store/domains/verify-meta`.
     pub fn resolve_cache_dir(opts CompileOptions) Text {
         if opts.no_cache {
             return ""
+        }
+        if !opts.store_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(opts.store_dir), "domains/verify-meta")
+        }
+        let store_env = (env.Env.get("TAUT_STORE_DIR") ?? "").trim()
+        if !store_env.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(store_env), "domains/verify-meta")
         }
         if !opts.cache_dir.is_empty() {
             return loader.PathUtil.normalize(opts.cache_dir)
@@ -116,7 +124,7 @@ impl VerifyFineCache {
         }
         let home = (env.Env.get("HOME") ?? "").trim()
         if !home.is_empty() {
-            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".cache/taut/tautc-verify-v2")
+            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".taut/store/domains/verify-meta")
         }
         ""
     }
@@ -304,18 +312,12 @@ impl VerifyFineCache {
         fn_body_sha Text,
         dep_cone_sha Text
     ) Text {
-        let b = text.TextBuilder.new()
-        b.push(VERIFY_FINE_CACHE_SCHEMA)
-        b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
-        b.push("|tkey="); b.push(target_key)
-        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
-        b.push("|mz3="); b.push_int(max_z3_per_fn)
-        b.push("|ext="); b.push(ext_dep_sha)
-        b.push("|emb="); b.push(embed_sha)
-        b.push("|fn="); b.push(fn_name)
-        b.push("|body="); b.push(fn_body_sha)
-        b.push("|cone="); b.push(dep_cone_sha)
-        crypto.crypto_sha256_hex(b.finish())
+        crypto.crypto_sha256_hex(
+            StoreKeyBuilder.verify_fn_payload(
+                VERIFY_FINE_CACHE_SCHEMA, VERIFY_CACHE_COMPILER_VER, target_key,
+                strict_overflow, max_z3_per_fn, ext_dep_sha, embed_sha, fn_name, fn_body_sha, dep_cone_sha
+            )
+        )
     }
 
     pure fn pkg_tautmeta_key(
@@ -326,16 +328,12 @@ impl VerifyFineCache {
         embed_sha Text,
         exp_src_sha Text
     ) Text {
-        let b = text.TextBuilder.new()
-        b.push(PKG_TAUTMETA_CACHE_SCHEMA)
-        b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
-        b.push("|tkey="); b.push(target_key)
-        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
-        b.push("|mz3="); b.push_int(max_z3_per_fn)
-        b.push("|ext="); b.push(ext_dep_sha)
-        b.push("|emb="); b.push(embed_sha)
-        b.push("|src="); b.push(exp_src_sha)
-        crypto.crypto_sha256_hex(b.finish())
+        crypto.crypto_sha256_hex(
+            StoreKeyBuilder.verify_meta_payload(
+                PKG_TAUTMETA_CACHE_SCHEMA, VERIFY_CACHE_COMPILER_VER, target_key,
+                strict_overflow, max_z3_per_fn, ext_dep_sha, embed_sha, exp_src_sha
+            )
+        )
     }
 
     pure fn seed_canonical_str(s tv.CachedFnProofSeed) Text {
@@ -898,22 +896,17 @@ impl VerifyFineCache {
             return (rep32, stats32, prof32)
         }
 
-        // Seal package `.tautmeta` on clean verification so subsequent cross-target checks hit immediately!
+        // Seal package `.tautmeta` atomically on clean verification for cross-worktree/cross-target reuse!
         if rep_t2.ok && !has_sorry_taint && !rep_t2.sorry_taint.has_any_taint() && rep_t2.dep_kernel_certs == 0
             && rep_t2.proof_step_replayed == 0 && rep_t2.proof_step_certs.len() == 0 && !tautmeta_dir.is_empty() {
-            discard fs.mkdir_all(tautmeta_dir)
             let tm_rec = TautMetaCacheRecord {
-                target_key = target_key
-                is_target_dep = tdep.is_target_dependent
-                l0_proofs = rep_t2.l0_proofs
-                farkas_certified = rep_t2.farkas_certified
-                bv_certified = rep_t2.bv_certified
-                clauses_proved = rep_t2.clauses_proved
-                fn_seeds = all_seeds
-                fn_modules = all_mods
+                target_key = target_key, is_target_dep = tdep.is_target_dependent,
+                l0_proofs = rep_t2.l0_proofs, farkas_certified = rep_t2.farkas_certified,
+                bv_certified = rep_t2.bv_certified, clauses_proved = rep_t2.clauses_proved,
+                fn_seeds = all_seeds, fn_modules = all_mods
             }
             let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
-            discard fs.write(tm_fp, VerifyFineCache.serialize_tautmeta(pkg_key, tm_rec))
+            discard CowStore.write_text_atomic(tm_fp, VerifyFineCache.serialize_tautmeta(pkg_key, tm_rec))
         }
         (rep_t2, stats, prof)
     }
@@ -1158,7 +1151,7 @@ impl VerifyFineCache {
                     }
                     let fp = loader.PathUtil.join(fns_dir, fkey ++ ".json")
                     let fm = dep_graph.fn_metas[fidx]
-                    discard fs.write(
+                    discard CowStore.write_text_atomic(
                         fp,
                         VerifyFineCache.serialize_fn_entry(
                             fkey, target_key, iface_sha, cone_sha, fm.callee_deps, fm.type_deps, fresh_seed

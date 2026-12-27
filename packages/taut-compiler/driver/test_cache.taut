@@ -246,7 +246,7 @@ impl TestResultCache {
     }
 
     /// Computes a deterministic SHA-256 digest of all `.taut` and `taut.toml` filenames in `dir`.
-    fn compute_dir_listing_digest(dir Text) Text {
+    pub fn compute_dir_listing_digest(dir Text) Text {
         if !fs.is_dir(dir) {
             return "MISSING_DIR"
         }
@@ -594,6 +594,16 @@ impl TestResultCache {
         path Text,
         opts CompileOptions
     ) Result[(List[TestDepEntry], List[WatchedDirEntry]), Text] {
+        TestResultCache.collect_dependency_closure_mode(path, opts, true)
+    }
+
+    /// Collects the complete sorted transitive dependency closure `(dep_files, watched_dirs)` for `path`
+    /// with configurable `include_tests` (shared by `TestResultCache` and `NoopBuildSeal`).
+    pub fn collect_dependency_closure_mode(
+        path Text,
+        opts CompileOptions,
+        include_tests Bool
+    ) Result[(List[TestDepEntry], List[WatchedDirEntry]), Text] {
         let canon = TestResultCache.canonical_target_path(path)
         var raw_files List[Text] = []
         var fseen = tv.StrIndex.with_capacity(64)
@@ -618,7 +628,7 @@ impl TestResultCache {
 
         match pkg_dir_opt {
             Some(pdir) => {
-                let proj = loader.ProjectLoader.load_project(pdir, opts.std_override, true)
+                let proj = loader.ProjectLoader.load_project(pdir, opts.std_override, include_tests)
                 if proj.is_ok() {
                     let root_toml = loader.PathUtil.join(pdir, "taut.toml")
                     if fs.is_file(root_toml) {

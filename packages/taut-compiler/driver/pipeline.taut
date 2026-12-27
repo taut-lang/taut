@@ -831,50 +831,8 @@ impl CompilerPipeline {
         skip_verify Bool,
         target_triple Text
     ) Result[KbcCompileOutput, Text] {
-        CompilerPipeline.compile_source_to_kbc_full_opts(
-            mod_name,
-            src,
-            strict_overflow,
-            skip_verify,
-            target_triple,
-            false,
-            false
-        )
-    }
-
-    pure fn compile_source_to_kbc_full_opts(
-        mod_name Text,
-        src Text,
-        strict_overflow Bool,
-        skip_verify Bool,
-        target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool
-    ) Result[KbcCompileOutput, Text] {
-        CompilerPipeline.compile_source_to_kbc_full_budget(
-            mod_name,
-            src,
-            strict_overflow,
-            0,
-            skip_verify,
-            target_triple,
-            is_lib_mode,
-            no_runtime
-        )
-    }
-
-    pure fn compile_source_to_kbc_full_budget(
-        mod_name Text,
-        src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
-        target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool
-    ) Result[KbcCompileOutput, Text] {
         CompilerPipeline.compile_source_to_kbc_full_with_embeds(
-            mod_name, src, strict_overflow, max_z3_per_fn, skip_verify, target_triple, is_lib_mode, no_runtime, []
+            mod_name, src, strict_overflow, 0, skip_verify, target_triple, false, false, []
         )
     }
 
@@ -1065,9 +1023,8 @@ impl CompilerPipeline {
                         opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, prof
                     )?
                 } else {
-                    CompilerPipeline.compile_source_to_kbc_full_with_embeds(
-                        mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
-                        opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds
+                    CompilerPipeline.compile_bundled_to_kbc_cached(
+                        in_path, mod_name, bp, target, is_lib_mode, opts
                     )?
                 }
             }
@@ -1128,9 +1085,17 @@ impl CompilerPipeline {
 
     /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + native link/archive (`exe`, `--lib shared`,
     /// `--lib static`, `--lib obj`, `--no-runtime`, `--emit-header`) with ZERO LLVM and ZERO Rust!
-    /// Automatically reuses per-package `.kbc` cache (`PkgKbcCache`) on multi-package builds.
+    /// Integrates No-Op Build Seal (`TAUT_FAST_NOOP`), Global CoW Store, and CPU Jobserver.
     pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
-        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        CompilerPipeline.compile_file_to_native_with_store(in_path, opts)
+    }
+
+    fn compile_file_to_native_core(
+        in_path Text,
+        target Text,
+        opts CompileOptions,
+        pre_obj_key Text
+    ) Result[BuildArtifact, Text] {
         let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
         let need_work_dir = opts.emit_kbc_path.is_empty()
             || opts.emit_obj_path.is_empty()
@@ -1161,22 +1126,40 @@ impl CompilerPipeline {
                 }
             }
         }
-        var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
-        let oflag = opts.opt_level.kova_flag()
-        if !oflag.is_empty() { kova_args.push(oflag) }
-        if opts.debug_info { kova_args.push("-g") }
-        let kj = env.Env.get("TAUT_KOVA_JOBS") ?? ""
-        if !kj.is_empty() {
-            match kj.parse_int() {
-                Ok(jn) => { if jn >= 1 && jn <= 64 { kova_args.push("-j" ++ text.from_int(jn)) } }
-                Err(_) => {}
+        let kbc_obj_key = ObjCowCache.obj_cache_key(
+            stage.kbc_sha, mod_name, target, mir.MirType.target_ptr_bits(target),
+            opts.opt_level, opts.backend.label(), is_lib_mode, false, opts.debug_info,
+            opts.no_runtime, stage.kbc_sha, "kbc"
+        )
+        var obj_cache_hit = false
+        var cow_mode_lbl = ""
+        match ObjCowCache.try_fetch_obj(opts, kbc_obj_key, obj_path) {
+            Some((_, cm)) => {
+                obj_cache_hit = true
+                cow_mode_lbl = cm.label()
             }
-        }
-        let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
-        if !kova_res.is_ok() {
-            if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-            remove_temp_dir_best_effort(work_dir)
-            return Err("kova compile failed (exit=" ++ text.from_int(kova_res.exit_code) ++ "):\n" ++ kova_res.stderr ++ kova_res.stdout)
+            None => {
+                var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+                let oflag = opts.opt_level.kova_flag()
+                if !oflag.is_empty() { kova_args.push(oflag) }
+                if opts.debug_info { kova_args.push("-g") }
+                let kj = env.Env.get("TAUT_KOVA_JOBS") ?? ""
+                if !kj.is_empty() {
+                    match kj.parse_int() {
+                        Ok(jn) => { if jn >= 1 && jn <= 64 { kova_args.push("-j" ++ text.from_int(jn)) } }
+                        // @allow(silent_err_swallow: ignore non-numeric TAUT_KOVA_JOBS hint)
+                        Err(_) => {}
+                    }
+                }
+                var jlease = JobserverPool.acquire_build_slot_for_opts(opts, JobKind.JobKova)
+                let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
+                JobserverPool.release_opt(jlease)
+                if !kova_res.is_ok() {
+                    if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err("kova compile failed (exit=" ++ text.from_int(kova_res.exit_code) ++ "):\n" ++ kova_res.stderr ++ kova_res.stdout)
+                }
+            }
         }
         if !opts.emit_asm_path.is_empty() {
             match CompanionBuildHelper.emit_asm_file(obj_path, opts.emit_asm_path) {
@@ -1197,6 +1180,11 @@ impl CompilerPipeline {
             }
         }
         let obj_sha = CompilerPipeline.sha256_hex_bytes(obj_bytes_raw)
+        if !obj_cache_hit && !opts.no_cache {
+            cow_mode_lbl = CompilerPipeline.persist_compiled_obj(
+                opts, kbc_obj_key, pre_obj_key, stage, obj_sha, target, obj_path
+            )
+        }
         prof.mark("kova_and_obj_sha256")
 
         let out_bin = if !opts.out_path.is_empty() {
@@ -1281,6 +1269,10 @@ impl CompilerPipeline {
                 coverage_mode = stage.cov_mode_label
                 pkg_kbc_hits = stage.pkg_kbc_hits
                 pkg_kbc_misses = stage.pkg_kbc_misses
+                obj_cache_hit = obj_cache_hit
+                noop_seal_hit = false
+                noop_shadow_verified = false
+                cow_copy_mode = cow_mode_lbl
         })
     }
 

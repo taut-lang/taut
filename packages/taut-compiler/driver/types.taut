@@ -77,6 +77,15 @@ pub type Z3SlotId = Int where self >= 0 && self < 256
 @derive(Eq, Ord, Hash, Display)
 pub type StaleLockAgeMs = Int where self >= 1000
 
+@derive(Eq, Ord, Hash, Display)
+pub type JobLimit = Int where self >= 1 && self <= 256
+
+@derive(Eq, Ord, Hash, Display)
+pub type JobSlotId = Int where self >= 0 && self < 256
+
+@derive(Eq, Ord, Hash, Display)
+pub type StoreBytes = Int where self >= 0
+
 impl StageId {
     pub pure fn s0() StageId {
         StageId.from(0)
@@ -342,11 +351,14 @@ pub record CompileOptions {
     pub profile_slow_fns_top       Int
     pub profile_json_path          Text
     pub cache_dir                  Text
+    pub store_dir                  Text
     pub no_cache                   Bool
     pub verify_timeout_ms          Int
     pub slow_fn_ms                 Int
     pub z3_rlimit                  Int
     pub z3_jobs                    Option[Z3JobLimit]
+    pub max_jobs                   Option[JobLimit]
+    pub fast_noop                  Option[NoopMode]
     pub watchdog_enabled           Bool
     pub watchdog_heartbeat_ms      Int
     pub show_goals_spec            Text
@@ -432,11 +444,14 @@ impl CompileOptions {
             profile_slow_fns_top = 20
             profile_json_path = ""
             cache_dir = ""
+            store_dir = ""
             no_cache = false
             verify_timeout_ms = 0
             slow_fn_ms = 2000
             z3_rlimit = 0
             z3_jobs = None
+            max_jobs = None
+            fast_noop = None
             watchdog_enabled = true
             watchdog_heartbeat_ms = 5000
             show_goals_spec = ""
@@ -534,8 +549,12 @@ pub record BuildArtifact {
     pub receipt_path      Text
     pub header_path       Text
     pub coverage_mode     Text
-    pub pkg_kbc_hits      Int
-    pub pkg_kbc_misses    Int
+    pub pkg_kbc_hits         Int
+    pub pkg_kbc_misses       Int
+    pub obj_cache_hit        Bool
+    pub noop_seal_hit        Bool
+    pub noop_shadow_verified Bool
+    pub cow_copy_mode        Text
 }
 
 pub record DdcReport {

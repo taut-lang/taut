@@ -52,6 +52,7 @@ impl PkgKbcCacheStats {
 record PreparedPkgSource {
     mod_key        Text
     is_entry       Bool
+    dep_mod_keys   List[Text]
     hoisted_imps   List[Text]
     rewritten_src  Text
     embeds         List[mir.MirEmbedBlob]
@@ -91,10 +92,17 @@ pub record IncrementalKbcResult {
 pub record PkgKbcCache {}
 
 impl PkgKbcCache {
-    /// Resolves active per-package `.kbc` cache directory (empty string disables disk caching).
+    /// Resolves active `codegen-obj` KBC store directory (empty string disables disk caching).
     pub fn resolve_cache_dir(opts CompileOptions) Text {
         if opts.no_cache {
             return ""
+        }
+        if !opts.store_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(opts.store_dir), "domains/codegen-obj/kbc")
+        }
+        let store_env = (env.Env.get("TAUT_STORE_DIR") ?? "").trim()
+        if !store_env.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(store_env), "domains/codegen-obj/kbc")
         }
         if !opts.cache_dir.is_empty() {
             return loader.PathUtil.join(loader.PathUtil.normalize(opts.cache_dir), "pkg-kbc-v1")
@@ -105,7 +113,7 @@ impl PkgKbcCache {
         }
         let home = (env.Env.get("HOME") ?? "").trim()
         if !home.is_empty() {
-            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".cache/taut/tautc-pkg-kbc-v1")
+            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".taut/store/domains/codegen-obj/kbc")
         }
         ""
     }
@@ -297,26 +305,44 @@ impl PkgKbcCache {
         mod_key Text,
         target Text,
         ptr_bits Int,
+        opt_level spec.OptLevel,
+        backend_label Text,
         is_lib_mode Bool,
         is_entry Bool,
+        is_test_mode Bool,
         strict_overflow Bool,
         pkg_src_sha Text,
         dep_ifaces_sha Text,
         embed_sha Text
     ) Text {
-        let b = text.TextBuilder.new()
-        b.push(PKG_KBC_CACHE_SCHEMA)
-        b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
-        b.push("|mod="); b.push(mod_key)
-        b.push("|tgt="); b.push(target)
-        b.push("|pb="); b.push_int(ptr_bits)
-        b.push("|lib="); b.push(if is_lib_mode { "1" } else { "0" })
-        b.push("|ent="); b.push(if is_entry { "1" } else { "0" })
-        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
-        b.push("|src="); b.push(pkg_src_sha)
-        b.push("|dep="); b.push(dep_ifaces_sha)
-        b.push("|emb="); b.push(embed_sha)
-        crypto.crypto_sha256_hex(b.finish())
+        let vmeta_key = crypto.crypto_sha256_hex(
+            StoreKeyBuilder.verify_meta_payload(
+                PKG_KBC_CACHE_SCHEMA, VERIFY_CACHE_COMPILER_VER, target,
+                strict_overflow, 0, dep_ifaces_sha, embed_sha, pkg_src_sha
+            )
+        )
+        let eff_opt = if is_entry { opt_level } else { spec.OptLevel.OptO2 }
+        let eff_test = is_entry && is_test_mode
+        crypto.crypto_sha256_hex(
+            StoreKeyBuilder.codegen_obj_payload(
+                PKG_KBC_CACHE_SCHEMA,
+                VERIFY_CACHE_COMPILER_VER,
+                vmeta_key,
+                mod_key,
+                target,
+                ptr_bits,
+                eff_opt,
+                backend_label,
+                is_lib_mode,
+                is_entry,
+                eff_test,
+                false,
+                false,
+                "kbc",
+                dep_ifaces_sha,
+                embed_sha
+            )
+        )
     }
 
     pure fn meta_seal(
@@ -428,15 +454,18 @@ impl PkgKbcCache {
         upstream_ifaces_sha Text,
         target Text,
         ptr_bits Int,
+        opt_level spec.OptLevel,
+        backend_label Text,
         is_lib_mode Bool,
+        is_test_mode Bool,
         strict_overflow Bool,
         cache_dir Text
     ) Result[Option[PkgUnitOutcome], Text] {
         let pkg_src_sha = crypto.crypto_sha256_hex(pkg.rewritten_src)
         let embed_sha = VerifyFineCache.embed_lens_digest(pkg.embeds)
         let key = PkgKbcCache.pkg_kbc_cache_key(
-            pkg.mod_key, target, ptr_bits, is_lib_mode, pkg.is_entry,
-            strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha
+            pkg.mod_key, target, ptr_bits, opt_level, backend_label, is_lib_mode, pkg.is_entry,
+            is_test_mode, strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha
         )
         var corrupt = false
         if !cache_dir.is_empty() {
@@ -538,8 +567,14 @@ impl PkgKbcCache {
             let kbc_fp = loader.PathUtil.join(cache_dir, key ++ ".kbc")
             let meta_fp = loader.PathUtil.join(cache_dir, key ++ ".kbcmeta.json")
             let kbc_sha = CompilerPipeline.sha256_hex_bytes(kbc)
-            discard fs.write_bytes(kbc_fp, kbc)
-            discard fs.write(
+            let tmp_kbc = kbc_fp ++ ".wr.tmp"
+            if fs.write_bytes(tmp_kbc, kbc).is_ok() {
+                if !fs.rename(tmp_kbc, kbc_fp) {
+                    discard fs.remove_file(tmp_kbc)
+                    discard fs.write_bytes(kbc_fp, kbc)
+                }
+            }
+            discard CowStore.write_text_atomic(
                 meta_fp,
                 PkgKbcCache.serialize_kbc_meta(
                     key, target, upstream_ifaces_sha, kbc_sha, iface_dig,
@@ -698,6 +733,7 @@ impl PkgKbcCache {
             }
             let lm = proj.modules[mid]
             let is_entry = lm.key == entry_mod_key
+            var mod_deps List[Text] = []
             var mod_imps List[Text] = []
             var mod_embeds List[mir.MirEmbedBlob] = []
             let mb = text.TextBuilder.new()
@@ -706,6 +742,10 @@ impl PkgKbcCache {
                 let fid = lm.file_ids[fi].raw()
                 if fid >= 0 && fid < proj.files.len() {
                     let lf = proj.files[fid]
+                    if !is_entry && lf.path.ends_with("_test.taut") {
+                        fi = d_inc(fi)
+                        continue
+                    }
                     let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
                     discard EmbedAssetResolver.merge_unique(mod_embeds, fembeds)?
                     var qts List[QualTarget] = []
@@ -719,6 +759,9 @@ impl PkgKbcCache {
                             entry_mod_key ++ "." ++ mk
                         } else { "" }
                         if !eff_mk.is_empty() {
+                            if eff_mk != lm.key && !ws_text_list_has(mod_deps, eff_mk) {
+                                mod_deps.push(eff_mk)
+                            }
                             if imp.raw_path.contains("{") {
                                 discard ws_validate_selective_import(
                                     lf.path,
@@ -768,6 +811,7 @@ impl PkgKbcCache {
             pkgs.push(PreparedPkgSource {
                     mod_key = lm.key
                     is_entry = is_entry
+                    dep_mod_keys = loader.PathUtil.sort_texts(mod_deps)
                     hoisted_imps = mod_imps
                     rewritten_src = mod_src
                     embeds = mod_embeds
@@ -784,7 +828,7 @@ impl PkgKbcCache {
         if all_hoisted.len() > 0 { full_b.push_line("") }
         mi = 0
         while mi < pkgs.len() {
-            full_b.push_line(pkgs[mi].rewritten_src)
+            full_b.push(pkgs[mi].rewritten_src)
             mi = d_inc(mi)
         }
         Ok((Some((entry_mod_key, pkgs, full_b.finish(), all_embeds, fn_mods)), None))
@@ -911,7 +955,7 @@ impl PkgKbcCache {
             }
         }
 
-        // 2. Per-package `.kbc` unit compilation / cache lookup (bounded peak RSS: 1 package at a time!)
+        // 2. Per-package `.kbc` unit compilation / cache lookup (DFS-order-independent & bounded RSS!)
         let ptr_bits = mir.MirType.target_ptr_bits(target)
         let kbc_cache_dir = PkgKbcCache.resolve_cache_dir(opts)
         var unit_kbcs List[Bytes] = []
@@ -923,31 +967,68 @@ impl PkgKbcCache {
             pkg_kbc_misses = 0
             corrupt_rejects = 0
         }
-        var stub_parts List[Text] = []
-        var dep_dig_parts List[Text] = ["deps-v1"]
-        var upstream_externs List[Text] = []
+        var done_mod_keys List[Text] = []
+        var done_iface_digs List[Text] = []
+        var done_stubs List[Text] = []
+        var done_ext_fns List[List[Text]] = []
+        var done_trans_deps List[List[Text]] = []
 
         var pi = 0
         while pi < pkgs.len() {
+            let cur_pkg = pkgs[pi]
+            // Compute transitive dependency closure strictly for THIS package (removes DFS & sibling order dependence!)
+            var trans_deps List[Text] = []
+            var dki = 0
+            while dki < cur_pkg.dep_mod_keys.len() {
+                let dm = cur_pkg.dep_mod_keys[dki]
+                if !ws_text_list_has(trans_deps, dm) { trans_deps.push(dm) }
+                var j = 0
+                while j < done_mod_keys.len() && j < done_trans_deps.len() {
+                    if done_mod_keys[j] == dm {
+                        var tk = 0
+                        while tk < done_trans_deps[j].len() {
+                            if !ws_text_list_has(trans_deps, done_trans_deps[j][tk]) {
+                                trans_deps.push(done_trans_deps[j][tk])
+                            }
+                            tk = d_inc(tk)
+                        }
+                    }
+                    j = d_inc(j)
+                }
+                dki = d_inc(dki)
+            }
+            let sorted_deps = loader.PathUtil.sort_texts(trans_deps)
+            var dep_k_list List[Text] = []
+            var dep_v_list List[Text] = []
             let sb = text.TextBuilder.new()
-            var si = 0
-            while si < stub_parts.len() {
-                sb.push_line(stub_parts[si])
-                si = d_inc(si)
+            var upstream_externs List[Text] = []
+            var sdi = 0
+            while sdi < done_mod_keys.len() && sdi < done_iface_digs.len()
+                && sdi < done_stubs.len() && sdi < done_ext_fns.len() {
+                let dmk = done_mod_keys[sdi]
+                if ws_text_list_has(sorted_deps, dmk) {
+                    dep_k_list.push(dmk)
+                    dep_v_list.push(done_iface_digs[sdi])
+                    if !done_stubs[sdi].is_empty() { sb.push_line(done_stubs[sdi]) }
+                    var ei = 0
+                    while ei < done_ext_fns[sdi].len() {
+                        if !ws_text_list_has(upstream_externs, done_ext_fns[sdi][ei]) {
+                            upstream_externs.push(done_ext_fns[sdi][ei])
+                        }
+                        ei = d_inc(ei)
+                    }
+                }
+                sdi = d_inc(sdi)
             }
             let cur_stubs = sb.finish()
-
-            let db = text.TextBuilder.new()
-            var di_p = 0
-            while di_p < dep_dig_parts.len() {
-                db.push(dep_dig_parts[di_p])
-                di_p = d_inc(di_p)
-            }
-            let cur_dep_sha = crypto.crypto_sha256_hex(db.finish())
+            let cur_dep_sha = crypto.crypto_sha256_hex(
+                StoreKeyBuilder.canonical_dep_digest_input(dep_k_list, dep_v_list)
+            )
 
             let uo_opt = PkgKbcCache.compile_or_load_pkg_unit(
-                pkgs[pi], cur_stubs, upstream_externs, cur_dep_sha,
-                target, ptr_bits, false, opts.strict_overflow, kbc_cache_dir
+                cur_pkg, cur_stubs, upstream_externs, cur_dep_sha,
+                target, ptr_bits, opts.opt_level, opts.backend.label(),
+                false, include_tests, opts.strict_overflow, kbc_cache_dir
             )?
             match uo_opt {
                 None => { return Ok((None, None)) }
@@ -962,17 +1043,11 @@ impl PkgKbcCache {
                     if uo.corrupt_reject {
                         stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
                     }
-                    if !uo.iface_stub.is_empty() {
-                        stub_parts.push(uo.iface_stub)
-                    }
-                    dep_dig_parts.push("|" ++ pkgs[pi].mod_key ++ "=" ++ uo.iface_digest)
-                    var ei = 0
-                    while ei < uo.extern_fn_names.len() {
-                        if !ws_text_list_has(upstream_externs, uo.extern_fn_names[ei]) {
-                            upstream_externs.push(uo.extern_fn_names[ei])
-                        }
-                        ei = d_inc(ei)
-                    }
+                    done_mod_keys.push(cur_pkg.mod_key)
+                    done_iface_digs.push(uo.iface_digest)
+                    done_stubs.push(uo.iface_stub)
+                    done_ext_fns.push(uo.extern_fn_names)
+                    done_trans_deps.push(sorted_deps)
                 }
             }
             pi = d_inc(pi)
@@ -1072,15 +1147,46 @@ impl PkgKbcCache {
                         return Err("failed to write test .kbc: " ++ e.message())
                     }
                 }
-                let kova_bin = CompilerPipeline.find_kova_bin()
-                var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
-                let oflag = bopts.opt_level.kova_flag()
-                if !oflag.is_empty() { kova_args.push(oflag) }
-                if bopts.debug_info { kova_args.push("-g") }
-                let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
-                if !kova_res.is_ok() {
-                    discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-                    return Err("kova compile failed: " ++ kova_res.stderr ++ kova_res.stdout)
+                let kbc_sha = CompilerPipeline.sha256_hex_bytes(inc.kbc)
+                let test_obj_key = ObjCowCache.obj_cache_key(
+                    kbc_sha, mod_name, target, mir.MirType.target_ptr_bits(target),
+                    bopts.opt_level, bopts.backend.label(), false, true, bopts.debug_info,
+                    bopts.no_runtime, kbc_sha, "test"
+                )
+                let fetched_test_obj = ObjCowCache.try_fetch_obj(bopts, test_obj_key, obj_path)
+                if fetched_test_obj.is_none() {
+                    let kova_bin = CompilerPipeline.find_kova_bin()
+                    var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+                    let oflag = bopts.opt_level.kova_flag()
+                    if !oflag.is_empty() { kova_args.push(oflag) }
+                    if bopts.debug_info { kova_args.push("-g") }
+                    var jlease = JobserverPool.acquire_build_slot_for_opts(bopts, JobKind.JobTest)
+                    let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
+                    JobserverPool.release_opt(jlease)
+                    if !kova_res.is_ok() {
+                        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                        return Err("kova compile failed: " ++ kova_res.stderr ++ kova_res.stdout)
+                    }
+                    match fs.read_bytes(obj_path) {
+                        Ok(obs) => {
+                            let osha = CompilerPipeline.sha256_hex_bytes(obs)
+                            discard ObjCowCache.store_obj(
+                                bopts,
+                                ObjMetaRecord {
+                                    obj_key = test_obj_key, verify_meta_key = kbc_sha,
+                                    kbc_sha256 = kbc_sha, obj_sha256 = osha, target = target,
+                                    opt_level = bopts.opt_level.cli_name(), backend = bopts.backend.label(),
+                                    is_test_mode = true, fn_count = inc.fn_count, rc_plans = inc.rc_plans,
+                                    gate_tag = inc.gate.tag().as(Int), coverage_mode = bopts.coverage_policy.receipt_mode_label(),
+                                    full_coverage_certified = bopts.coverage_policy == CoveragePolicy.FullRequired,
+                                    exported_syms = []
+                                },
+                                obj_path
+                            )
+                        }
+                        // @allow(silent_err_swallow: best-effort test object store write)
+                        Err(_) => {}
+                    }
                 }
                 bopts.out_path = bin_path
                 let link_res = LibArtifactLinker.finalize_artifact(
