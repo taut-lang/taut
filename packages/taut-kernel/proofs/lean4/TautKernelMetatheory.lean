@@ -1734,6 +1734,1071 @@ theorem thm_receipt_sha256_len (n : Int) :
   unfold receipt_sha256_len_valid
   simp [beq_iff_eq]
 
+-- =========================================================================
+-- 7. Layer-3 P1: Transitive `sorry()` Taint Monoid / Lattice & Fail-Closed
+--    Cache, Trap-Elision, and Receipt Blocking (`sorry_taint.taut`, `receipt_dep_bind.taut`)
+-- =========================================================================
+
+/-- Binary taint semilattice / commutative idempotent monoid (`clean ≤ tainted`). -/
+inductive TaintLevel where
+  | clean
+  | tainted
+  deriving DecidableEq
+
+def TaintLevel.join : TaintLevel → TaintLevel → TaintLevel
+  | .clean, .clean => .clean
+  | _, _ => .tainted
+
+def TaintLevel.le : TaintLevel → TaintLevel → Prop
+  | .clean, _ => True
+  | .tainted, .tainted => True
+  | .tainted, .clean => False
+
+/-- Reflexive-transitive call/reference dependency closure (`B` depends on `A`). -/
+inductive DependsStar {F : Type} (dep : F → F → Prop) : F → F → Prop where
+  | refl (x : F) : DependsStar dep x x
+  | step {x y z : F} : dep x y → DependsStar dep y z → DependsStar dep x z
+
+/-- Iterative `k`-round fixed-point taint propagation mirroring `SorryTaintAnalyzer.analyze_program`. -/
+def taintIter {F : Type} (dep : F → F → Prop) (direct : F → Prop) : Nat → F → Prop
+  | 0, f => direct f
+  | k + 1, f => taintIter dep direct k f ∨ ∃ g, dep f g ∧ taintIter dep direct k g
+
+/-- Exact receipt verdict lattice mirroring `ReceiptVerdict` (`receipt_dep_bind.taut`). -/
+inductive ReceiptVerdictM where
+  | provedClean
+  | provedWithAssumptions
+  | taintedVerdict
+  | failedVerdict
+  deriving DecidableEq
+
+def ReceiptVerdictM.claimsProved : ReceiptVerdictM → Bool
+  | .provedClean | .provedWithAssumptions => true
+  | .taintedVerdict | .failedVerdict => false
+
+def cacheMayInsert (t : TaintLevel) : Bool := t == .clean
+def cacheWarmLookup (entryTaint : TaintLevel) (upstreamAllClean : Bool) : Option TaintLevel :=
+  if entryTaint == .clean && upstreamAllClean then some .clean else none
+def backendElisionAllowed (t : TaintLevel) : Bool := t == .clean
+def fnMayTrapEffective (rawMayTrap : Bool) (t : TaintLevel) : Bool := rawMayTrap || (t == .tainted)
+
+/-- Exact mirror of `ReceiptDepBindAuditor.audit_dep_bindings_and_sorry`. -/
+def auditReceiptSorryGate (hasSorry taintedBySorry taintReasonSorry : Bool)
+    (verdict : ReceiptVerdictM) (depKernelCerts depBindLen leanPkgBindLen : Nat) : Bool :=
+  let anySorry := hasSorry || taintedBySorry || taintReasonSorry
+  if anySorry then
+    !verdict.claimsProved && decide (depKernelCerts = 0) &&
+      decide (depBindLen = 0) && decide (leanPkgBindLen = 0)
+  else
+    decide (depBindLen = depKernelCerts)
+
+theorem thm_taint_join_comm (a b : TaintLevel) :
+    a.join b = b.join a := by
+  cases a <;> cases b <;> rfl
+
+theorem thm_taint_join_assoc (a b c : TaintLevel) :
+    (a.join b).join c = a.join (b.join c) := by
+  cases a <;> cases b <;> cases c <;> rfl
+
+theorem thm_taint_join_idem (a : TaintLevel) :
+    a.join a = a := by
+  cases a <;> rfl
+
+theorem thm_taint_clean_identity (a : TaintLevel) :
+    TaintLevel.clean.join a = a ∧ a.join .clean = a := by
+  cases a <;> exact ⟨rfl, rfl⟩
+
+theorem thm_taint_tainted_absorbing (a : TaintLevel) :
+    TaintLevel.tainted.join a = .tainted ∧ a.join .tainted = .tainted := by
+  cases a <;> exact ⟨rfl, rfl⟩
+
+theorem thm_taint_le_refl (a : TaintLevel) : a.le a := by
+  cases a <;> trivial
+
+theorem thm_taint_le_antisymm (a b : TaintLevel) (h1 : a.le b) (h2 : b.le a) : a = b := by
+  cases a <;> cases b
+  · rfl
+  · exact False.elim h2
+  · exact False.elim h1
+  · rfl
+
+theorem thm_taint_le_trans (a b c : TaintLevel) (h1 : a.le b) (h2 : b.le c) : a.le c := by
+  cases a <;> cases b <;> cases c <;> first | trivial | cases h1 | cases h2
+
+theorem thm_taint_join_lub (a b u : TaintLevel) :
+    (a.le (a.join b) ∧ b.le (a.join b)) ∧
+    (a.le u → b.le u → (a.join b).le u) := by
+  cases a <;> cases b <;> cases u <;> simp [TaintLevel.join, TaintLevel.le]
+
+theorem thm_taint_join_monotone (a1 a2 b1 b2 : TaintLevel)
+    (ha : a1.le a2) (hb : b1.le b2) : (a1.join b1).le (a2.join b2) := by
+  cases a1 <;> cases a2 <;> cases b1 <;> cases b2 <;>
+    first | trivial | cases ha | cases hb
+
+theorem thm_sorry_taint_one_hop {F : Type} (dep : F → F → Prop) (direct : F → Prop)
+    (k : Nat) (a b : F) (hta : taintIter dep direct k a) (hdep : dep b a) :
+    taintIter dep direct (k + 1) b :=
+  Or.inr ⟨a, hdep, hta⟩
+
+theorem thm_sorry_taint_iter_monotone {F : Type} (dep : F → F → Prop) (direct : F → Prop)
+    (k : Nat) (f : F) (h : taintIter dep direct k f) :
+    taintIter dep direct (k + 1) f :=
+  Or.inl h
+
+/-- Multi-hop transitive taint closure: if `A` has `sorry()` and `B` transitively depends on `A`
+    (`DependsStar dep B A`), then `B` is guaranteed tainted in finite rounds! -/
+theorem thm_sorry_taint_multi_hop_star {F : Type} (dep : F → F → Prop) (direct : F → Prop)
+    {a b : F} (hpath : DependsStar dep b a) (ha : direct a) :
+    ∃ k, taintIter dep direct k b := by
+  induction hpath with
+  | refl => exact ⟨0, ha⟩
+  | step hxy _ ih =>
+    rcases ih ha with ⟨k, hk⟩
+    exact ⟨k + 1, Or.inr ⟨_, hxy, hk⟩⟩
+
+/-- Soundness of fixed-point taint propagation: every tainted node has a real transitive path
+    to some direct `sorry()` site (zero phantom taint!). -/
+theorem thm_sorry_taint_iter_sound {F : Type} (dep : F → F → Prop) (direct : F → Prop)
+    (k : Nat) (f : F) (ht : taintIter dep direct k f) :
+    ∃ s, DependsStar dep f s ∧ direct s := by
+  induction k generalizing f with
+  | zero => exact ⟨f, .refl f, ht⟩
+  | succ n ih =>
+    cases ht with
+    | inl hprev => exact ih f hprev
+    | inr hstep =>
+      rcases hstep with ⟨g, hfg, htg⟩
+      rcases ih g htg with ⟨s, hgs, hs⟩
+      exact ⟨s, .step hfg hgs, hs⟩
+
+theorem thm_sorry_clean_direct_implies_all_clean {F : Type} (dep : F → F → Prop)
+    (k : Nat) (f : F) :
+    ¬ taintIter dep (fun _ => False) k f := by
+  intro ht
+  rcases thm_sorry_taint_iter_sound dep (fun _ => False) k f ht with ⟨_, _, hf⟩
+  exact hf
+
+/-- Cold-cache admission blocking: a `tainted` function is NEVER inserted into the clean proof cache! -/
+theorem thm_sorry_blocks_cache_insert (t : TaintLevel) :
+    cacheMayInsert .tainted = false ∧ (cacheMayInsert t = true ↔ t = .clean) := by
+  cases t <;> simp [cacheMayInsert]
+
+/-- Warm-cache invalidation soundness: if ANY upstream dependency becomes `sorry()`-tainted
+    (`upstreamAllClean = false`), warm cache lookup strictly rejects the stale entry (`none`)! -/
+theorem thm_sorry_warm_cache_invalidated_on_upstream_taint (t : TaintLevel) :
+    cacheWarmLookup t false = none ∧ cacheWarmLookup .tainted true = none := by
+  cases t <;> exact ⟨rfl, rfl⟩
+
+/-- Cold & warm cache parity under taint: neither cold insertion nor warm reuse can produce `.clean`
+    when a declaration or its dependency is tainted. -/
+theorem thm_sorry_cold_warm_parity_tainted (upClean : Bool) :
+    cacheMayInsert .tainted = false ∧ cacheWarmLookup .tainted upClean = none := by
+  cases upClean <;> exact ⟨rfl, rfl⟩
+
+/-- Backend trap-elision blocking: any `sorry()`-tainted function strictly blocks ALL safety-check
+    elision (`backendElisionAllowed = false`) and forces `may_trap = true`! -/
+theorem thm_sorry_blocks_trap_elision_and_forces_may_trap (rawMayTrap : Bool) :
+    backendElisionAllowed .tainted = false ∧ fnMayTrapEffective rawMayTrap .tainted = true := by
+  cases rawMayTrap <;> exact ⟨rfl, rfl⟩
+
+/-- Negative control (3-hop chain `0 -> 1 -> 2` with `sorry()` in `2`):
+    `0` is transitively tainted in round 2 and MUST have trap elision disabled! -/
+theorem thm_sorry_3hop_chain_blocks_root_elision_counterexample :
+    let dep : Nat → Nat → Prop := fun a b => (a = 0 ∧ b = 1) ∨ (a = 1 ∧ b = 2)
+    let direct : Nat → Prop := fun x => x = 2
+    taintIter dep direct 2 0 ∧ backendElisionAllowed .tainted = false := by
+  refine ⟨?_, rfl⟩
+  exact Or.inr ⟨1, Or.inl ⟨rfl, rfl⟩, Or.inr ⟨2, Or.inr ⟨rfl, rfl⟩, rfl⟩⟩
+
+/-- Receipt gate blocking: ANY `sorry()` indicator strictly blocks `PROVED_CLEAN`,
+    `PROVED_WITH_ASSUMPTIONS`, positive `dep_kernel_certs`, `dep_kernel_bindings`, and `lean_pkg_bindings`! -/
+theorem thm_sorry_blocks_proved_clean_and_dep_certs
+    (hasS taintS reasonS : Bool) (hor : (hasS || taintS || reasonS) = true)
+    (v : ReceiptVerdictM) (dc db lp : Nat)
+    (hok : auditReceiptSorryGate hasS taintS reasonS v dc db lp = true) :
+    v.claimsProved = false ∧ dc = 0 ∧ db = 0 ∧ lp = 0 := by
+  unfold auditReceiptSorryGate at hok
+  dsimp only at hok
+  simp only [hor, ↓reduceIte, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hok
+  exact ⟨hok.1.1.1, hok.1.1.2, hok.1.2, hok.2⟩
+
+/-- Explicit forged-receipt negative controls under `sorry()` taint (all 4 bypass attempts fail closed!). -/
+theorem thm_sorry_forged_receipt_negative_controls :
+    auditReceiptSorryGate true false false .provedClean 0 0 0 = false ∧
+    auditReceiptSorryGate false true false .provedWithAssumptions 0 0 0 = false ∧
+    auditReceiptSorryGate false true false .taintedVerdict 1 1 0 = false ∧
+    auditReceiptSorryGate false false true .taintedVerdict 0 0 1 = false := by
+  decide
+
+-- =========================================================================
+-- 8. Layer-3 P1/P4/P5a: `dep_kernel_certs` & SHA-256 Bundle Seal Tamper
+--    Rejection (`receipt_dep_bind.taut`, `lean_pkg_receipt.taut`)
+-- =========================================================================
+
+def isLowerHexChar (c : Char) : Bool :=
+  ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f')
+
+def isValidSha256Hex (s : String) : Bool :=
+  decide (s.toList.length = 64) && s.toList.all isLowerHexChar
+
+structure DepBindEntry where
+  declName  : String
+  goal      : String
+  usedDeps  : List String
+  bundleSha : String
+  declCount : Nat
+  deriving DecidableEq
+
+def depEntryWellFormed (e : DepBindEntry) : Bool :=
+  !e.declName.isEmpty && !e.goal.isEmpty && isValidSha256Hex e.bundleSha && decide (e.declCount ≥ 1)
+
+def depBindingsNoDupDecls (entries : List DepBindEntry) : Bool :=
+  listNoDupBool (entries.map DepBindEntry.declName)
+
+def depBindingsCanonValid (entries : List DepBindEntry) : Bool :=
+  !entries.isEmpty && depBindingsNoDupDecls entries && entries.all depEntryWellFormed
+
+/-- Bidirectional cryptographic seal gate mirroring `ReceiptDepBindAuditor.verify_dep_bindings_seal`. -/
+def verifyDepSealBidirectional (hasBindings bindingsNonEmpty hasSeal sealHexValid canonOk sealMatches : Bool) : Bool :=
+  if !hasBindings then !hasSeal
+  else if !bindingsNonEmpty then !hasSeal
+  else hasSeal && sealHexValid && canonOk && sealMatches
+
+/-- Offline dependency closure replay gate: every `d ∈ e.usedDeps` MUST exist in verified `presentDecls`. -/
+def replayDepBundle (presentDecls : List String) (entries : List DepBindEntry) : Bool :=
+  depBindingsCanonValid entries &&
+    entries.all (fun e => e.usedDeps.all (fun d => presentDecls.contains d))
+
+/-- Single-bit flip operator on serialized canonical byte/bit stream `List Bool`. -/
+def flipBit : List Bool → Nat → List Bool
+  | [], _ => []
+  | b :: bs, 0 => (!b) :: bs
+  | b :: bs, n + 1 => b :: flipBit bs n
+
+/-- Standard Lean 4 axioms permitted in P5a `lean_pkg_bindings` (never `sorryAx` or custom axioms!). -/
+def isStandardLeanAxiom (ax : String) : Bool :=
+  ax == "propext" || ax == "Classical.choice" || ax == "Quot.sound"
+
+/-- Exact mirror of `lean_pkg_bindings` axiom audit in `receipt_dep_bind.taut`. -/
+def auditLeanPkgAxioms (verdict : ReceiptVerdictM) (pkgAxioms topAxioms : List String)
+    (hasTopAxioms : Bool) : Bool :=
+  pkgAxioms.all (fun ax =>
+    isStandardLeanAxiom ax &&
+    (verdict != .provedClean) &&
+    (!hasTopAxioms || topAxioms.contains ax))
+
+theorem thm_dep_seal_rejects_bindings_without_sha (sv co sm : Bool) :
+    verifyDepSealBidirectional true true false sv co sm = false := by
+  simp [verifyDepSealBidirectional]
+
+theorem thm_dep_seal_rejects_sha_without_bindings (bn sv co sm : Bool) :
+    verifyDepSealBidirectional false bn true sv co sm = false := by
+  simp [verifyDepSealBidirectional]
+
+theorem thm_dep_seal_rejects_sha_with_empty_bindings (sv co sm : Bool) :
+    verifyDepSealBidirectional true false true sv co sm = false := by
+  simp [verifyDepSealBidirectional]
+
+theorem thm_dep_seal_rejects_malformed_hex_sha :
+    isValidSha256Hex "abcd" = false ∧
+    isValidSha256Hex "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDE0" = false ∧
+    isValidSha256Hex "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg" = false ∧
+    isValidSha256Hex "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" = true := by
+  decide
+
+theorem thm_dep_seal_rejects_digest_mismatch (sv co : Bool) :
+    verifyDepSealBidirectional true true true sv co false = false := by
+  simp [verifyDepSealBidirectional]
+
+theorem thm_dep_seal_accepts_iff_all_guards_hold (hs sv co sm : Bool) :
+    verifyDepSealBidirectional true true hs sv co sm = true ↔
+      (hs = true ∧ sv = true ∧ co = true ∧ sm = true) := by
+  cases hs <;> cases sv <;> cases co <;> cases sm <;> decide
+
+/-- Negative control: vacuous `decl_count = 0` entry is strictly rejected! -/
+theorem thm_dep_entry_rejects_zero_decl_count (d g sha : String) (deps : List String) :
+    depEntryWellFormed { declName := d, goal := g, usedDeps := deps, bundleSha := sha, declCount := 0 } = false := by
+  simp [depEntryWellFormed]
+
+/-- Negative control: blank `declaration` or blank `goal` is strictly rejected! -/
+theorem thm_dep_entry_rejects_blank_decl_or_goal (s sha : String) (deps : List String) (cnt : Nat) :
+    depEntryWellFormed { declName := "", goal := s, usedDeps := deps, bundleSha := sha, declCount := cnt } = false ∧
+    depEntryWellFormed { declName := s, goal := "", usedDeps := deps, bundleSha := sha, declCount := cnt } = false := by
+  simp [depEntryWellFormed]
+
+/-- Negative control: duplicate declaration names in `dep_kernel_bindings` are strictly rejected! -/
+theorem thm_dep_bindings_rejects_duplicate_decl :
+    let sha := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let e : DepBindEntry := { declName := "thm_a", goal := "x == x", usedDeps := [], bundleSha := sha, declCount := 1 }
+    depBindingsCanonValid [e, e] = false := by
+  decide
+
+/-- Negative control: mismatch between `dep_kernel_bindings.length` and `proof_summary.dep_kernel_certs` fails closed! -/
+theorem thm_dep_certs_length_mismatch_rejected (db dc : Nat) (hne : db ≠ dc) :
+    auditReceiptSorryGate false false false .provedClean dc db 0 = false := by
+  unfold auditReceiptSorryGate
+  simp [hne]
+
+/-- Flipping any in-bounds bit strictly mutates the serialized payload (`flipBit bits pos ≠ bits`). -/
+theorem thm_bitflip_strictly_changes_payload (bits : List Bool) (pos : Nat) (h : pos < bits.length) :
+    flipBit bits pos ≠ bits := by
+  induction bits generalizing pos with
+  | nil => cases h
+  | cons b bs ih =>
+    cases pos with
+    | zero =>
+      simp only [flipBit]
+      intro heq
+      injection heq with hb _
+      cases b <;> cases hb
+    | succ k =>
+      simp only [flipBit]
+      intro heq
+      injection heq with _ htail
+      exact ih k (Nat.lt_of_succ_lt_succ h) htail
+
+theorem thm_bitflip_involutive (bits : List Bool) (pos : Nat) :
+    flipBit (flipBit bits pos) pos = bits := by
+  induction bits generalizing pos with
+  | nil => rfl
+  | cons b bs ih =>
+    cases pos with
+    | zero => cases b <;> rfl
+    | succ k => simp [flipBit, ih k]
+
+/-- Core 1-Bit Tamper Rejection Theorem: under any collision-resistant SHA-256 digest function `H`,
+    flipping ANY single bit `pos < payload.length` strictly invalidates the sealed digest! -/
+theorem thm_sha256_1bit_flip_invalidates_seal (H : List Bool → String)
+    (hCollFree : ∀ x y, x ≠ y → H x ≠ H y)
+    (payload : List Bool) (pos : Nat) (hpos : pos < payload.length) :
+    H (flipBit payload pos) ≠ H payload ∧
+    verifyDepSealBidirectional true true true true true (decide (H (flipBit payload pos) = H payload)) = false := by
+  have hne := hCollFree (flipBit payload pos) payload (thm_bitflip_strictly_changes_payload payload pos hpos)
+  refine ⟨hne, ?_⟩
+  simp [verifyDepSealBidirectional, hne]
+
+/-- Mutating a binding's `goal` string strictly invalidates any collision-resistant canonical seal! -/
+theorem thm_goal_mutation_invalidates_seal (H : DepBindEntry → String)
+    (hCollFree : ∀ x y, x ≠ y → H x ≠ H y)
+    (d g1 g2 sha : String) (deps : List String) (cnt : Nat) (hne : g1 ≠ g2) :
+    H { declName := d, goal := g1, usedDeps := deps, bundleSha := sha, declCount := cnt } ≠
+    H { declName := d, goal := g2, usedDeps := deps, bundleSha := sha, declCount := cnt } := by
+  apply hCollFree
+  intro heq
+  injection heq with _ hg
+  exact hne hg
+
+/-- Offline Replay Completeness Invariant: `replayDepBundle` accepts ONLY when every `d ∈ e.usedDeps`
+    is present in `presentDecls`! -/
+theorem thm_replay_requires_every_used_dep (present : List String) (entries : List DepBindEntry)
+    (hok : replayDepBundle present entries = true) :
+    ∀ e ∈ entries, ∀ d ∈ e.usedDeps, d ∈ present := by
+  unfold replayDepBundle at hok
+  simp only [Bool.and_eq_true, List.all_eq_true] at hok
+  intro e he d hd
+  exact List.contains_iff_mem.mp (hok.2 e he d hd)
+
+/-- Negative control: removing ANY required dependency lemma `L` from `presentDecls` breaks offline replay! -/
+theorem thm_replay_missing_dep_lemma_rejected_negative :
+    let sha := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let e : DepBindEntry :=
+      { declName := "thm_main", goal := "a == c", usedDeps := ["lemma_ab", "lemma_bc"],
+        bundleSha := sha, declCount := 2 }
+    replayDepBundle ["lemma_ab"] [e] = false := by
+  decide
+
+theorem thm_replay_complete_deps_accepted :
+    let sha := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let e : DepBindEntry :=
+      { declName := "thm_main", goal := "a == c", usedDeps := ["lemma_ab", "lemma_bc"],
+        bundleSha := sha, declCount := 2 }
+    replayDepBundle ["lemma_ab", "lemma_bc"] [e] = true := by
+  decide
+
+/-- Negative control (P5a): non-standard or `sorryAx` axiom in `lean_pkg_bindings` is strictly rejected! -/
+theorem thm_lean_pkg_forbids_nonstandard_axiom_negative :
+    auditLeanPkgAxioms .provedWithAssumptions ["sorryAx"] ["sorryAx"] true = false ∧
+    auditLeanPkgAxioms .provedWithAssumptions ["my_custom_axiom"] ["my_custom_axiom"] true = false := by
+  decide
+
+/-- Negative control (P5a): `PROVED_CLEAN` contradicts ANY Lean axiom in `lean_pkg_bindings`! -/
+theorem thm_lean_pkg_proved_clean_rejects_any_axiom_negative :
+    auditLeanPkgAxioms .provedClean ["Classical.choice"] ["Classical.choice"] true = false ∧
+    auditLeanPkgAxioms .provedClean ["propext"] ["propext"] true = false := by
+  decide
+
+/-- Negative control (P5a): omitting a `lean_pkg_bindings` axiom from top-level `axioms` fails closed! -/
+theorem thm_lean_pkg_omitted_top_axiom_rejected_negative :
+    auditLeanPkgAxioms .provedWithAssumptions ["propext", "Classical.choice"] ["propext"] true = false ∧
+    auditLeanPkgAxioms .provedWithAssumptions ["propext", "Classical.choice"] ["propext", "Classical.choice"] true = true := by
+  decide
+
+-- =========================================================================
+-- 9. Layer-3 P3: Unbounded Inductive `Nat` & Checked `D-08` Machine `Int`
+--    Bridge (`dep_p3_nat_bridge.taut`, `dep_p3_prelude.taut`)
+-- =========================================================================
+
+/-- Peano inductive unbounded `Nat` (`Nat.zero` / `Nat.succ`). -/
+inductive PNat where
+  | zero
+  | succ (n : PNat)
+  deriving DecidableEq
+
+def PNat.toNat : PNat → Nat
+  | .zero => 0
+  | .succ n => n.toNat + 1
+
+def PNat.ofNat : Nat → PNat
+  | 0 => .zero
+  | n + 1 => .succ (PNat.ofNat n)
+
+def PNat.add : PNat → PNat → PNat
+  | a, .zero => a
+  | a, .succ b => .succ (PNat.add a b)
+
+def PNat.pred : PNat → PNat
+  | .zero => .zero
+  | .succ n => n
+
+/-- Exact truncated natural subtraction (`0 - 1 = 0`). -/
+def PNat.sub : PNat → PNat → PNat
+  | a, .zero => a
+  | a, .succ b => (PNat.sub a b).pred
+
+/-- Bounded D-08 machine integer widths (`dep_p3_nat_bridge.taut`). -/
+inductive D08IntTy where
+  | i8 | u8 | i16 | u16 | i32 | u32 | i64 | u64
+  deriving DecidableEq
+
+def d08MaxVal : D08IntTy → Nat
+  | .i8  => 127
+  | .u8  => 255
+  | .i16 => 32767
+  | .u16 => 65535
+  | .i32 => 2147483647
+  | .u32 => 4294967295
+  | .i64 => 9223372036854775807
+  | .u64 => 18446744073709551615
+
+/-- Checked bridge from unbounded `PNat` to bounded D-08 machine integer (`Nat.to_int_checked`). -/
+def natToD08Checked (ty : D08IntTy) (p : PNat) : Option Int :=
+  if p.toNat ≤ d08MaxVal ty then some (p.toNat : Int) else none
+
+/-- Symbolic upper-bound constants mirroring `DepP3NatBridge.sym_ub_satisfies_target`. -/
+inductive SymUbTag where
+  | symI8 | symU8 | symI16 | symU16 | symI32 | symU32 | symI64 | symU64
+  deriving DecidableEq
+
+def symUbMax : SymUbTag → Nat
+  | .symI8  => 127
+  | .symU8  => 255
+  | .symI16 => 32767
+  | .symU16 => 65535
+  | .symI32 => 2147483647
+  | .symU32 => 4294967295
+  | .symI64 => 9223372036854775807
+  | .symU64 => 18446744073709551615
+
+def symUbSatisfiesTarget (sym : SymUbTag) (ty : D08IntTy) : Bool :=
+  match sym with
+  | .symI8  => true
+  | .symU8  => ty != .i8
+  | .symI16 => ty != .i8 && ty != .u8
+  | .symU16 => ty != .i8 && ty != .u8 && ty != .i16
+  | .symI32 => ty != .i8 && ty != .u8 && ty != .i16 && ty != .u16
+  | .symU32 => ty != .i8 && ty != .u8 && ty != .i16 && ty != .u16 && ty != .i32
+  | .symI64 => ty == .i64 || ty == .u64
+  | .symU64 => ty == .u64
+
+theorem thm_pnat_zero_ne_succ (n : PNat) : PNat.zero ≠ PNat.succ n := by
+  intro h; cases h
+
+theorem thm_pnat_succ_inj (m n : PNat) (h : PNat.succ m = PNat.succ n) : m = n := by
+  injection h
+
+theorem thm_pnat_toNat_ofNat_id (n : Nat) : (PNat.ofNat n).toNat = n := by
+  induction n with
+  | zero => rfl
+  | succ k ih => simp [PNat.ofNat, PNat.toNat, ih]
+
+theorem thm_pnat_ofNat_toNat_id (p : PNat) : PNat.ofNat p.toNat = p := by
+  induction p with
+  | zero => rfl
+  | succ k ih => simp [PNat.toNat, PNat.ofNat, ih]
+
+/-- Core truncated subtraction pin: `0 - 1 = 0` on inductive `Nat` (NEVER `-1`!). -/
+theorem thm_pnat_sub_zero_one_eq_zero :
+    PNat.sub .zero (.succ .zero) = .zero := rfl
+
+theorem thm_pnat_sub_zero_left (b : PNat) :
+    PNat.sub .zero b = .zero := by
+  induction b with
+  | zero => rfl
+  | succ k ih => simp [PNat.sub, ih, PNat.pred]
+
+theorem thm_pnat_sub_zero_right (a : PNat) :
+    PNat.sub a .zero = a := rfl
+
+theorem thm_pnat_toNat_add (a b : PNat) :
+    (PNat.add a b).toNat = a.toNat + b.toNat := by
+  induction b with
+  | zero => rfl
+  | succ k ih => simp [PNat.add, PNat.toNat, ih]; omega
+
+private theorem pnat_toNat_pred (a : PNat) : a.pred.toNat = a.toNat - 1 := by
+  cases a with
+  | zero => rfl
+  | succ k => simp [PNat.pred, PNat.toNat]
+
+theorem thm_pnat_toNat_sub (a b : PNat) :
+    (PNat.sub a b).toNat = a.toNat - b.toNat := by
+  induction b with
+  | zero => simp [PNat.sub, PNat.toNat]
+  | succ k ih =>
+    simp only [PNat.sub, pnat_toNat_pred, ih, PNat.toNat]
+    omega
+
+theorem thm_pnat_sub_self_zero (a : PNat) :
+    PNat.sub a a = .zero := by
+  have h : (PNat.sub a a).toNat = 0 := by rw [thm_pnat_toNat_sub]; omega
+  have h2 := congrArg PNat.ofNat h
+  rw [thm_pnat_ofNat_toNat_id] at h2
+  exact h2
+
+theorem thm_pnat_sub_eq_zero_of_le (a b : PNat) (hle : a.toNat ≤ b.toNat) :
+    PNat.sub a b = .zero := by
+  have h : (PNat.sub a b).toNat = 0 := by rw [thm_pnat_toNat_sub]; omega
+  have h2 := congrArg PNat.ofNat h
+  rw [thm_pnat_ofNat_toNat_id] at h2
+  exact h2
+
+theorem thm_pnat_sub_add_cancel_of_ge (a b : PNat) (hge : b.toNat ≤ a.toNat) :
+    PNat.add (PNat.sub a b) b = a := by
+  have h : (PNat.add (PNat.sub a b) b).toNat = a.toNat := by
+    rw [thm_pnat_toNat_add, thm_pnat_toNat_sub]; omega
+  have h2 := congrArg PNat.ofNat h
+  rw [thm_pnat_ofNat_toNat_id, thm_pnat_ofNat_toNat_id] at h2
+  exact h2
+
+theorem thm_pnat_always_nonneg_int (p : PNat) : (0 : Int) ≤ (p.toNat : Int) := by
+  omega
+
+/-- Negative control: NO unbounded `Nat` value can ever equal `-1` (so `0 - 1 == -1` is rejected!). -/
+theorem thm_pnat_never_neg_one_negative (p : PNat) : (p.toNat : Int) ≠ -1 := by
+  omega
+
+/-- Negative control (unguarded `decreases` on `Nat`): at `n = 0`, `0 - 1 = 0` is NOT strictly
+    smaller than `0`, proving `n > 0` guard is mandatory for well-founded recursion! -/
+theorem thm_pnat_unguarded_sub1_nondecreasing_counterexample :
+    ¬ ((PNat.sub .zero (.succ .zero)).toNat < PNat.zero.toNat) := by
+  decide
+
+theorem thm_pnat_guarded_sub_strictly_decreases (n k : PNat) (hn : n.toNat > 0) (hk : k.toNat ≥ 1) :
+    (PNat.sub n k).toNat < n.toNat := by
+  rw [thm_pnat_toNat_sub]
+  omega
+
+/-- D-08 Bridge Soundness: `natToD08Checked ty p = some v` guarantees exact lossless value in `[0, d08MaxVal ty]`. -/
+theorem thm_d08_checked_bridge_sound (ty : D08IntTy) (p : PNat) (v : Int)
+    (h : natToD08Checked ty p = some v) :
+    v = (p.toNat : Int) ∧ 0 ≤ v ∧ v ≤ (d08MaxVal ty : Int) := by
+  unfold natToD08Checked at h
+  split at h
+  · injection h with hv
+    subst hv
+    omega
+  · cases h
+
+theorem thm_d08_checked_bridge_complete_iff (ty : D08IntTy) (p : PNat) :
+    (natToD08Checked ty p).isSome = true ↔ p.toNat ≤ d08MaxVal ty := by
+  unfold natToD08Checked
+  split <;> simp [*]
+
+/-- Negative control: overflowing `Nat` values fail closed (`none`) across `Int8`, `UInt8`, `Int64`, `UInt64`! -/
+theorem thm_d08_bridge_overflow_rejected_negative :
+    natToD08Checked .i8 (PNat.ofNat 128) = none ∧
+    natToD08Checked .u8 (PNat.ofNat 256) = none ∧
+    natToD08Checked .i64 (PNat.ofNat (d08MaxVal .i64 + 1)) = none ∧
+    natToD08Checked .u64 (PNat.ofNat (d08MaxVal .u64 + 1)) = none ∧
+    natToD08Checked .i8 (PNat.ofNat 127) = some 127 ∧
+    natToD08Checked .u8 (PNat.ofNat 255) = some 255 := by
+  simp only [natToD08Checked, thm_pnat_toNat_ofNat_id, d08MaxVal]
+  decide
+
+/-- Negative control (Unboundedness vs Fixed-Width Crossing):
+    for EVERY D-08 machine integer type `ty`, there exists an unbounded `Nat` (`d08MaxVal ty + 1`)
+    that overflows `ty` — proving unchecked `Nat -> Int` coercion is universally UNSOUND! -/
+theorem thm_d08_unbounded_crossing_requires_evidence (ty : D08IntTy) :
+    ∃ p : PNat, p.toNat = d08MaxVal ty + 1 ∧ natToD08Checked ty p = none := by
+  refine ⟨PNat.ofNat (d08MaxVal ty + 1), thm_pnat_toNat_ofNat_id _, ?_⟩
+  unfold natToD08Checked
+  rw [thm_pnat_toNat_ofNat_id]
+  have h : ¬(d08MaxVal ty + 1 ≤ d08MaxVal ty) := by omega
+  simp [h]
+
+/-- Exact Soundness of `DepP3NatBridge.sym_ub_satisfies_target` across ALL 8×8 `(SymUbTag, D08IntTy)` pairs! -/
+theorem thm_d08_sym_ub_hierarchy_sound (sym : SymUbTag) (ty : D08IntTy) :
+    symUbSatisfiesTarget sym ty = true ↔ symUbMax sym ≤ d08MaxVal ty := by
+  cases sym <;> cases ty <;> decide
+
+/-- Negative control: `INT64_MAX` bound does NOT satisfy `Int32` or `UInt32` crossing! -/
+theorem thm_d08_i64_max_not_fit_i32_negative :
+    symUbSatisfiesTarget .symI64 .i32 = false ∧ symUbSatisfiesTarget .symI64 .u32 = false := by
+  decide
+
+-- =========================================================================
+-- 10. Layer-3 P3: `Fin[N]` Bounds Invariant & Replayable Omitted-Branch
+--     Elimination (`dep_p3_exec.taut`, `dep_p3_prelude.taut`)
+-- =========================================================================
+
+/-- Bounded natural index `Fin[N]` carrying explicit proof `val < n`. -/
+structure PFin (n : Nat) where
+  val   : Nat
+  isLt  : val < n
+
+def PFin.elim0 {R : Type} (f : PFin 0) : R :=
+  False.elim (Nat.not_lt_zero f.val f.isLt)
+
+/-- Replayable `Eq.rec` + `Fin.elim0` witness mirroring `dep_p3_exec.taut` (`p3_omit_*_FinEq0`). -/
+def PFin.elimEqZero {R : Type} {n : Nat} (h : n = 0) (f : PFin n) : R :=
+  PFin.elim0 (h ▸ f)
+
+def PFin.succLift {n : Nat} (f : PFin n) : PFin (n + 1) :=
+  ⟨f.val, Nat.lt_succ_of_lt f.isLt⟩
+
+def PFin.weaken {n m : Nat} (hle : n ≤ m) (f : PFin n) : PFin m :=
+  ⟨f.val, Nat.lt_of_lt_of_le f.isLt hle⟩
+
+/-- Exact mirror of `exec_omitted_match` Case A (`Fin[N]` branch omission gate). -/
+def execOmitFinCheck (coveredMk : Bool) (nVal : Option Nat) (hasZeroHyp : Bool) : Bool :=
+  if coveredMk then true
+  else match nVal with
+    | some 0 => true
+    | _ => hasZeroHyp
+
+/-- Exact mirror of `p3_prove_nat_ne_false` index disjointness check (Case B indexed families). -/
+def natIdxDisjoint (ctorIdx scrutIdx : Nat) : Bool :=
+  decide (ctorIdx ≠ scrutIdx)
+
+theorem thm_pfin_bounds_invariant (n : Nat) (f : PFin n) : f.val < n := f.isLt
+
+theorem thm_pfin_zero_empty (f : PFin 0) : False :=
+  Nat.not_lt_zero f.val f.isLt
+
+theorem thm_pfin_elim0_any_target (R : Type) (f : PFin 0) : Nonempty R :=
+  ⟨PFin.elim0 f⟩
+
+theorem thm_pfin_elim_eq_zero_transport (R : Type) (n : Nat) (h : n = 0) (f : PFin n) : Nonempty R :=
+  ⟨PFin.elimEqZero h f⟩
+
+theorem thm_pfin_pos_inhabited (n : Nat) (h : n > 0) : Nonempty (PFin n) :=
+  ⟨⟨0, h⟩⟩
+
+/-- NEGATIVE CONTROL (`Fin[1]` non-empty rejection):
+    `Fin[1]` IS inhabited (`0 < 1`), so omitting `Fin.mk` on `Fin[1]` MUST be rejected fail-closed! -/
+theorem thm_pfin_1_inhabited_rejects_omission_negative :
+    Nonempty (PFin 1) ∧ ¬(PFin 1 → False) ∧ execOmitFinCheck false (some 1) false = false := by
+  refine ⟨⟨⟨0, by decide⟩⟩, ?_, rfl⟩
+  intro h
+  exact h ⟨0, by decide⟩
+
+/-- Negative control: for EVERY positive `k + 1`, `Fin[k + 1]` is inhabited and omission fails closed! -/
+theorem thm_pfin_succ_n_rejects_omission_negative (k : Nat) :
+    ¬(PFin (k + 1) → False) ∧ execOmitFinCheck false (some (k + 1)) false = false := by
+  refine ⟨fun h => h ⟨0, Nat.zero_lt_succ k⟩, rfl⟩
+
+/-- Negative control: symbolic `Fin[n]` without a `n == 0` hypothesis fails closed! -/
+theorem thm_pfin_symbolic_without_zero_hyp_rejected_negative :
+    execOmitFinCheck false none false = false ∧ ∃ n : Nat, Nonempty (PFin n) :=
+  ⟨rfl, 1, ⟨⟨0, by decide⟩⟩⟩
+
+theorem thm_pfin_covered_mk_always_accepted (nOpt : Option Nat) (hasH : Bool) :
+    execOmitFinCheck true nOpt hasH = true := rfl
+
+theorem thm_pfin_zero_or_hyp_accepted :
+    execOmitFinCheck false (some 0) false = true ∧
+    execOmitFinCheck false none true = true := ⟨rfl, rfl⟩
+
+theorem thm_pfin_eq_iff_val_eq (n : Nat) (x y : PFin n) :
+    x = y ↔ x.val = y.val := by
+  cases x; cases y
+  constructor
+  · intro h; injection h
+  · intro h; simp only at h; subst h; rfl
+
+theorem thm_pfin_1_subsingleton (x y : PFin 1) : x = y := by
+  rw [thm_pfin_eq_iff_val_eq]
+  have hx := x.isLt
+  have hy := y.isLt
+  omega
+
+theorem thm_pfin_succ_lift_preserves_val (n : Nat) (f : PFin n) :
+    f.succLift.val = f.val ∧ f.succLift.val < n + 1 :=
+  ⟨rfl, f.succLift.isLt⟩
+
+theorem thm_pfin_weaken_bound_preserves_val (n m : Nat) (hle : n ≤ m) (f : PFin n) :
+    (f.weaken hle).val = f.val ∧ (f.weaken hle).val < m :=
+  ⟨rfl, (f.weaken hle).isLt⟩
+
+/-- Exact `Fin[N]` → D-08 bridge theorem: whenever `n ≤ d08MaxVal ty`, every `f : Fin[n]`
+    crosses cleanly to D-08 `ty` via `natToD08Checked` with zero overflow! -/
+theorem thm_pfin_bridge_to_d08_safe (ty : D08IntTy) (n : Nat) (hle : n ≤ d08MaxVal ty) (f : PFin n) :
+    f.val < d08MaxVal ty ∧ natToD08Checked ty (PNat.ofNat f.val) = some (f.val : Int) := by
+  have hlt : f.val < d08MaxVal ty := Nat.lt_of_lt_of_le f.isLt hle
+  refine ⟨hlt, ?_⟩
+  unfold natToD08Checked
+  rw [thm_pnat_toNat_ofNat_id]
+  have hle' : f.val ≤ d08MaxVal ty := Nat.le_of_lt hlt
+  simp [hle']
+
+/-- Replayable indexed-family witness: `0 = k + 1 → False` (omitting `VNil` on `Vec[T, k+1]`). -/
+theorem thm_idx_family_zero_vs_succ_impossible (k : Nat) (h : 0 = k + 1) : False :=
+  Nat.noConfusion h
+
+/-- Replayable indexed-family witness: `k + 1 = 0 → False` (omitting `VCons` on `Vec[T, 0]`). -/
+theorem thm_idx_family_succ_vs_zero_impossible (k : Nat) (h : k + 1 = 0) : False :=
+  Nat.noConfusion h
+
+theorem thm_idx_family_succ_peel_sound (a b : Nat) (h : a + 1 = b + 1) : a = b := by
+  omega
+
+theorem thm_idx_family_offset_shift_impossible (k d : Nat) (hd : d ≥ 1) : k ≠ k + d := by
+  omega
+
+/-- Negative control: a constructor whose return index equals the scrutinee index `k` is reachable
+    (`natIdxDisjoint k k = false`) and MUST NOT be omitted! -/
+theorem thm_idx_family_reachable_ctor_rejected_negative (k : Nat) :
+    natIdxDisjoint k k = false := by
+  simp [natIdxDisjoint]
+
+/-- Indexed-family omitted-branch exhaustiveness soundness:
+    if every constructor `c ∉ covered` has return index `ctorIdx c ≠ scrutIdx`, then ANY value
+    whose constructor `c` satisfies `ctorIdx c = scrutIdx` MUST be in `covered`! -/
+theorem thm_idx_family_omitted_exhaustiveness_sound {C : Type} [DecidableEq C]
+    (covered : List C) (ctorIdx : C → Nat) (scrutIdx : Nat)
+    (homit : ∀ c, c ∉ covered → natIdxDisjoint (ctorIdx c) scrutIdx = true)
+    (c : C) (hmatch : ctorIdx c = scrutIdx) : c ∈ covered := by
+  by_cases hc : c ∈ covered
+  · exact hc
+  · have hdisj := homit c hc
+    unfold natIdxDisjoint at hdisj
+    have hne : ctorIdx c ≠ scrutIdx := of_decide_eq_true hdisj
+    exact absurd hmatch hne
+
+-- =========================================================================
+-- 11. Layer-3 P2: `calc { ... }` Equality-Chain Transitivity & Strict
+--     IEEE-754 `==` Non-Reflexivity on `NaN` (`proof_steps.taut`, `proof_steps_solvers.taut`)
+-- =========================================================================
+
+inductive CalcOp where
+  | opEq | opLt | opLe | opNe
+  deriving DecidableEq
+
+structure CalcEdge (α : Type) where
+  lhs : α
+  rhs : α
+  op  : CalcOp
+  deriving DecidableEq
+
+inductive CalcCheckOutcome where
+  | ok
+  | errEmpty
+  | errNonEqEdge (idx : Nat)
+  | errFailedEdge (idx : Nat)
+  deriving DecidableEq
+
+/-- Exact executable checker for `calc` chains mirroring `p2_check_calc_edges` (`proof_steps.taut`). -/
+def checkCalcEdgesAux {α : Type} (edgeValid : α → α → Bool) :
+    Nat → List (CalcEdge α) → CalcCheckOutcome
+  | _, [] => .ok
+  | idx, e :: es =>
+    if e.op != .opEq then .errNonEqEdge idx
+    else if !edgeValid e.lhs e.rhs then .errFailedEdge idx
+    else checkCalcEdgesAux edgeValid (idx + 1) es
+
+def checkCalcChain {α : Type} (edgeValid : α → α → Bool) (edges : List (CalcEdge α)) : CalcCheckOutcome :=
+  if edges.isEmpty then .errEmpty else checkCalcEdgesAux edgeValid 0 edges
+
+/-- Connected chain predicate: every adjacent edge shares its endpoint (`e_i.rhs = e_{i+1}.lhs`),
+    with overall chain endpoints `(first, last)`. -/
+inductive CalcConnected {α : Type} (R : α → α → Prop) : α → α → List (CalcEdge α) → Prop where
+  | single {a b : α} : R a b → CalcConnected R a b [{ lhs := a, rhs := b, op := .opEq }]
+  | cons {a b c : α} {rest : List (CalcEdge α)} :
+      R a b → CalcConnected R b c rest →
+      CalcConnected R a c ({ lhs := a, rhs := b, op := .opEq } :: rest)
+
+/-- Type compatibility gate mirroring `p2_check_calc_edge_types`. -/
+inductive CalcTyKind where
+  | cInt | cFloat32 | cFloat64 | cBool | cEnum (n : String) | cRecord (n : String)
+  deriving DecidableEq
+
+def calcEdgeTypesCompatible (lt rt : CalcTyKind) : Bool :=
+  decide (lt = rt)
+
+/-- Exact IEEE-754 binary64 semantic value model separating `NaN` payloads, signed zeros,
+    `±Inf`, and ordered non-zero finite magnitudes. -/
+inductive Ieee64Val where
+  | nan (payload : Nat)
+  | negInf
+  | negFin (mag : Nat) (hpos : mag > 0)
+  | negZero
+  | posZero
+  | posFin (mag : Nat) (hpos : mag > 0)
+  | posInf
+  deriving DecidableEq
+
+def Ieee64Val.isNonNaN : Ieee64Val → Bool
+  | .nan _ => false
+  | _ => true
+
+def Ieee64Val.isNegSign : Ieee64Val → Bool
+  | .negInf | .negFin _ _ | .negZero => true
+  | _ => false
+
+/-- Exact IEEE-754 `==` predicate (`NaN == x = false`, `+0.0 == -0.0 = true`). -/
+def ieee64Eq (a b : Ieee64Val) : Bool :=
+  match a, b with
+  | .nan _, _ | _, .nan _ => false
+  | .posZero, .posZero | .negZero, .negZero | .posZero, .negZero | .negZero, .posZero => true
+  | .posInf, .posInf | .negInf, .negInf => true
+  | .posFin ma _, .posFin mb _ => decide (ma = mb)
+  | .negFin ma _, .negFin mb _ => decide (ma = mb)
+  | _, _ => false
+
+/-- Exact mirror of `L0Verifier.p2_check_refl_sound` (`D-80` IEEE-754 reflexivity gate). -/
+def rflAllowedGate (isFloat isKnownNonNaN isNonEqPartialEq : Bool) : Bool :=
+  (!isFloat || isKnownNonNaN) && !isNonEqPartialEq
+
+/-- Core `calc` General Transitive Relation Soundness Theorem (arbitrary chain length `n ≥ 1`). -/
+theorem thm_calc_rel_chain_transitive {α : Type} (R : α → α → Prop)
+    (htrans : ∀ x y z, R x y → R y z → R x z)
+    {a b : α} {edges : List (CalcEdge α)}
+    (hc : CalcConnected R a b edges) : R a b := by
+  induction hc with
+  | single h => exact h
+  | cons hab _ ih => exact htrans _ _ _ hab ih
+
+/-- Core `calc` Equality-Chain Transitivity Theorem (`a_0 == a_1 == ... == a_n → a_0 = a_n`). -/
+theorem thm_calc_eq_chain_transitive {α : Type} {a b : α} {edges : List (CalcEdge α)}
+    (hc : CalcConnected Eq a b edges) : a = b :=
+  thm_calc_rel_chain_transitive Eq (fun _ _ _ h1 h2 => h1.trans h2) hc
+
+theorem thm_calc_two_chains_compose {α : Type} {a b c : α} {e1 e2 : List (CalcEdge α)}
+    (h1 : CalcConnected Eq a b e1) (h2 : CalcConnected Eq b c e2) : a = c :=
+  (thm_calc_eq_chain_transitive h1).trans (thm_calc_eq_chain_transitive h2)
+
+/-- Negative control: empty `calc { }` block is strictly rejected! -/
+theorem thm_calc_empty_chain_rejected_negative {α : Type} (ev : α → α → Bool) :
+    checkCalcChain ev [] = .errEmpty := rfl
+
+/-- Negative control: non-`==` operator (`<`, `<=`, `!=`) in v1 `calc` is strictly rejected with edge index! -/
+theorem thm_calc_non_eq_edge_rejected_negative :
+    let ev : Int → Int → Bool := fun a b => a == b
+    checkCalcChain ev [{ lhs := 1, rhs := 2, op := .opLt }] = .errNonEqEdge 0 ∧
+    checkCalcChain ev [{ lhs := 1, rhs := 1, op := .opEq }, { lhs := 1, rhs := 2, op := .opLe }] = .errNonEqEdge 1 ∧
+    checkCalcChain ev [{ lhs := 1, rhs := 2, op := .opNe }] = .errNonEqEdge 0 := by
+  decide
+
+/-- Exact failing-edge localization: if edge 0 succeeds and edge 1 fails, `checkCalcChain` reports `.errFailedEdge 1`. -/
+theorem thm_calc_failing_edge_localized :
+    let ev : Int → Int → Bool := fun a b => a == b
+    checkCalcChain ev [{ lhs := 3, rhs := 3, op := .opEq }, { lhs := 3, rhs := 4, op := .opEq }] = .errFailedEdge 1 ∧
+    checkCalcChain ev [{ lhs := 3, rhs := 3, op := .opEq }, { lhs := 3, rhs := 3, op := .opEq }] = .ok := by
+  decide
+
+/-- Negative control: incompatible types in a `calc` edge (`Int vs Float64`, `Float32 vs Float64`,
+    mismatched enums/records) fail closed! -/
+theorem thm_calc_edge_type_mismatch_rejected_negative :
+    calcEdgeTypesCompatible .cInt .cFloat64 = false ∧
+    calcEdgeTypesCompatible .cFloat32 .cFloat64 = false ∧
+    calcEdgeTypesCompatible (.cEnum "A") (.cEnum "B") = false ∧
+    calcEdgeTypesCompatible (.cRecord "R1") (.cRecord "R2") = false := by
+  decide
+
+/-- STRICT IEEE-754 `==` NON-REFLEXIVITY ON `NaN`: `NaN == NaN` is FALSE (`¬∀ x, x == x`)! -/
+theorem thm_ieee64_eq_nan_irrefl (p q : Nat) :
+    ieee64Eq (.nan p) (.nan q) = false ∧ ¬(∀ x : Ieee64Val, ieee64Eq x x = true) := by
+  refine ⟨rfl, ?_⟩
+  intro hall
+  have h := hall (.nan 0)
+  cases h
+
+theorem thm_ieee64_eq_nan_left_false (p : Nat) (b : Ieee64Val) :
+    ieee64Eq (.nan p) b = false := by
+  cases b <;> rfl
+
+theorem thm_ieee64_eq_nan_right_false (a : Ieee64Val) (p : Nat) :
+    ieee64Eq a (.nan p) = false := by
+  cases a <;> rfl
+
+/-- Exact Reflexivity Characterization: `ieee64Eq x x = true ↔ x.isNonNaN = true`! -/
+theorem thm_ieee64_eq_refl_iff_non_nan (x : Ieee64Val) :
+    ieee64Eq x x = true ↔ x.isNonNaN = true := by
+  cases x <;> simp [ieee64Eq, Ieee64Val.isNonNaN]
+
+theorem thm_ieee64_eq_symm (a b : Ieee64Val) :
+    ieee64Eq a b = ieee64Eq b a := by
+  cases a <;> cases b <;> simp [ieee64Eq]
+  · constructor <;> exact Eq.symm
+  · constructor <;> exact Eq.symm
+
+theorem thm_ieee64_eq_trans (a b c : Ieee64Val)
+    (hab : ieee64Eq a b = true) (hbc : ieee64Eq b c = true) :
+    ieee64Eq a c = true := by
+  cases a <;> cases b <;> cases c <;> simp [ieee64Eq] at hab hbc ⊢ <;> omega
+
+theorem thm_ieee64_eq_signed_zeros_true :
+    ieee64Eq .posZero .negZero = true ∧ ieee64Eq .negZero .posZero = true :=
+  ⟨rfl, rfl⟩
+
+/-- Negative control: IEEE-754 `==` is NOT Leibniz substitutivity (`+0.0 == -0.0` yet opposite sign bits)! -/
+theorem thm_ieee64_eq_not_leibniz_counterexample :
+    ieee64Eq .posZero .negZero = true ∧
+    Ieee64Val.posZero.isNegSign = false ∧
+    Ieee64Val.negZero.isNegSign = true ∧
+    Ieee64Val.posZero.isNegSign ≠ Ieee64Val.negZero.isNegSign := by
+  decide
+
+/-- NEGATIVE CONTROL (`D-80` `rfl()` Gate):
+    `rfl()` on arbitrary unconstrained IEEE-754 float `==` MUST be rejected fail-closed! -/
+theorem thm_rfl_gate_rejects_unconstrained_float_negative (nonEq : Bool) :
+    rflAllowedGate true false nonEq = false := by
+  cases nonEq <;> rfl
+
+/-- Negative control: non-`Eq` `PartialEq` type parameters also reject `rfl()` fail-closed! -/
+theorem thm_rfl_gate_rejects_non_eq_partial_eq_negative (isFlt isNN : Bool) :
+    rflAllowedGate isFlt isNN true = false := by
+  cases isFlt <;> cases isNN <;> rfl
+
+/-- Positive soundness: when `x` is proved non-NaN (`Finite[Float]` / `!x.is_nan()`), `rfl()` is sound! -/
+theorem thm_rfl_gate_accepts_proved_non_nan_float (x : Ieee64Val) (hnn : x.isNonNaN = true) :
+    rflAllowedGate true true false = true ∧ ieee64Eq x x = true :=
+  ⟨rfl, (thm_ieee64_eq_refl_iff_non_nan x).mpr hnn⟩
+
+theorem thm_rfl_gate_accepts_int_and_nat (x : Int) (n : PNat) :
+    rflAllowedGate false false false = true ∧ x = x ∧ n = n :=
+  ⟨rfl, rfl, rfl⟩
+
+/-- End-to-end IEEE-754 `calc` chain soundness:
+    if a non-empty connected `calc` chain satisfies `ieee64Eq` on every edge, then
+    `ieee64Eq first last = true` AND BOTH endpoints are proved `NonNaN` (no `NaN` can slip into a valid chain)! -/
+theorem thm_calc_ieee64_chain_sound_and_non_nan {a b : Ieee64Val} {edges : List (CalcEdge Ieee64Val)}
+    (hc : CalcConnected (fun x y => ieee64Eq x y = true) a b edges) :
+    ieee64Eq a b = true ∧ a.isNonNaN = true ∧ b.isNonNaN = true := by
+  have hab : ieee64Eq a b = true := thm_calc_rel_chain_transitive _ thm_ieee64_eq_trans hc
+  refine ⟨hab, ?_, ?_⟩
+  · cases a <;> first | rfl | (rw [thm_ieee64_eq_nan_left_false] at hab; cases hab)
+  · cases b <;> first | rfl | (rw [thm_ieee64_eq_nan_right_false] at hab; cases hab)
+
+-- =========================================================================
+-- Mandatory `#print axioms` Audit for ALL 105 New Layer-3 P1–P5a Theorems
+-- =========================================================================
+#print axioms thm_taint_join_comm
+#print axioms thm_taint_join_assoc
+#print axioms thm_taint_join_idem
+#print axioms thm_taint_clean_identity
+#print axioms thm_taint_tainted_absorbing
+#print axioms thm_taint_le_refl
+#print axioms thm_taint_le_antisymm
+#print axioms thm_taint_le_trans
+#print axioms thm_taint_join_lub
+#print axioms thm_taint_join_monotone
+#print axioms thm_sorry_taint_one_hop
+#print axioms thm_sorry_taint_iter_monotone
+#print axioms thm_sorry_taint_multi_hop_star
+#print axioms thm_sorry_taint_iter_sound
+#print axioms thm_sorry_clean_direct_implies_all_clean
+#print axioms thm_sorry_blocks_cache_insert
+#print axioms thm_sorry_warm_cache_invalidated_on_upstream_taint
+#print axioms thm_sorry_cold_warm_parity_tainted
+#print axioms thm_sorry_blocks_trap_elision_and_forces_may_trap
+#print axioms thm_sorry_3hop_chain_blocks_root_elision_counterexample
+#print axioms thm_sorry_blocks_proved_clean_and_dep_certs
+#print axioms thm_sorry_forged_receipt_negative_controls
+#print axioms thm_dep_seal_rejects_bindings_without_sha
+#print axioms thm_dep_seal_rejects_sha_without_bindings
+#print axioms thm_dep_seal_rejects_sha_with_empty_bindings
+#print axioms thm_dep_seal_rejects_malformed_hex_sha
+#print axioms thm_dep_seal_rejects_digest_mismatch
+#print axioms thm_dep_seal_accepts_iff_all_guards_hold
+#print axioms thm_dep_entry_rejects_zero_decl_count
+#print axioms thm_dep_entry_rejects_blank_decl_or_goal
+#print axioms thm_dep_bindings_rejects_duplicate_decl
+#print axioms thm_dep_certs_length_mismatch_rejected
+#print axioms thm_bitflip_strictly_changes_payload
+#print axioms thm_bitflip_involutive
+#print axioms thm_sha256_1bit_flip_invalidates_seal
+#print axioms thm_goal_mutation_invalidates_seal
+#print axioms thm_replay_requires_every_used_dep
+#print axioms thm_replay_missing_dep_lemma_rejected_negative
+#print axioms thm_replay_complete_deps_accepted
+#print axioms thm_lean_pkg_forbids_nonstandard_axiom_negative
+#print axioms thm_lean_pkg_proved_clean_rejects_any_axiom_negative
+#print axioms thm_lean_pkg_omitted_top_axiom_rejected_negative
+#print axioms thm_pnat_zero_ne_succ
+#print axioms thm_pnat_succ_inj
+#print axioms thm_pnat_toNat_ofNat_id
+#print axioms thm_pnat_ofNat_toNat_id
+#print axioms thm_pnat_sub_zero_one_eq_zero
+#print axioms thm_pnat_sub_zero_left
+#print axioms thm_pnat_sub_zero_right
+#print axioms thm_pnat_toNat_add
+#print axioms thm_pnat_toNat_sub
+#print axioms thm_pnat_sub_self_zero
+#print axioms thm_pnat_sub_eq_zero_of_le
+#print axioms thm_pnat_sub_add_cancel_of_ge
+#print axioms thm_pnat_always_nonneg_int
+#print axioms thm_pnat_never_neg_one_negative
+#print axioms thm_pnat_unguarded_sub1_nondecreasing_counterexample
+#print axioms thm_pnat_guarded_sub_strictly_decreases
+#print axioms thm_d08_checked_bridge_sound
+#print axioms thm_d08_checked_bridge_complete_iff
+#print axioms thm_d08_bridge_overflow_rejected_negative
+#print axioms thm_d08_unbounded_crossing_requires_evidence
+#print axioms thm_d08_sym_ub_hierarchy_sound
+#print axioms thm_d08_i64_max_not_fit_i32_negative
+#print axioms thm_pfin_bounds_invariant
+#print axioms thm_pfin_zero_empty
+#print axioms thm_pfin_elim0_any_target
+#print axioms thm_pfin_elim_eq_zero_transport
+#print axioms thm_pfin_pos_inhabited
+#print axioms thm_pfin_1_inhabited_rejects_omission_negative
+#print axioms thm_pfin_succ_n_rejects_omission_negative
+#print axioms thm_pfin_symbolic_without_zero_hyp_rejected_negative
+#print axioms thm_pfin_covered_mk_always_accepted
+#print axioms thm_pfin_zero_or_hyp_accepted
+#print axioms thm_pfin_eq_iff_val_eq
+#print axioms thm_pfin_1_subsingleton
+#print axioms thm_pfin_succ_lift_preserves_val
+#print axioms thm_pfin_weaken_bound_preserves_val
+#print axioms thm_pfin_bridge_to_d08_safe
+#print axioms thm_idx_family_zero_vs_succ_impossible
+#print axioms thm_idx_family_succ_vs_zero_impossible
+#print axioms thm_idx_family_succ_peel_sound
+#print axioms thm_idx_family_offset_shift_impossible
+#print axioms thm_idx_family_reachable_ctor_rejected_negative
+#print axioms thm_idx_family_omitted_exhaustiveness_sound
+#print axioms thm_calc_rel_chain_transitive
+#print axioms thm_calc_eq_chain_transitive
+#print axioms thm_calc_two_chains_compose
+#print axioms thm_calc_empty_chain_rejected_negative
+#print axioms thm_calc_non_eq_edge_rejected_negative
+#print axioms thm_calc_failing_edge_localized
+#print axioms thm_calc_edge_type_mismatch_rejected_negative
+#print axioms thm_ieee64_eq_nan_irrefl
+#print axioms thm_ieee64_eq_nan_left_false
+#print axioms thm_ieee64_eq_nan_right_false
+#print axioms thm_ieee64_eq_refl_iff_non_nan
+#print axioms thm_ieee64_eq_symm
+#print axioms thm_ieee64_eq_trans
+#print axioms thm_ieee64_eq_signed_zeros_true
+#print axioms thm_ieee64_eq_not_leibniz_counterexample
+#print axioms thm_rfl_gate_rejects_unconstrained_float_negative
+#print axioms thm_rfl_gate_rejects_non_eq_partial_eq_negative
+#print axioms thm_rfl_gate_accepts_proved_non_nan_float
+#print axioms thm_rfl_gate_accepts_int_and_nat
+#print axioms thm_calc_ieee64_chain_sound_and_non_nan
+
 end TautKernelMetatheory
 
 open TautKernelMetatheory
