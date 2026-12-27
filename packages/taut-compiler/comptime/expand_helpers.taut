@@ -709,3 +709,356 @@ impl ComptimeEvaluator {
         Ok(out)
     }
 }
+
+impl ComptimeExpander {
+    /// Stage 1 package-local expansion for a single module (`expand_loaded_modules` helper).
+    pure fn expand_stage1_module(
+        inout ctx ComptimeContext,
+        inout cur_mod ExpandedModule,
+        m1 Int,
+        inout deferred List[DeferredComptimeItem]
+    ) Bool {
+        ctx.active_pkg = cur_mod.pkg_name
+        ctx.active_file = cur_mod.file_path
+        ctx.active_imports = cur_mod.imports
+        ctx.active_attr_scope = cur_mod.attr_scope
+        var stage1_changed = false
+        var next_decls List[syntax.DeclId] = []
+        var stage1_imps List[syntax.DeclId] = []
+        let cdecls = cur_mod.decls
+        var di = 0
+        while di < cdecls.len() {
+            let did = cdecls[di]
+            match ctx.get_decl(did) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkComptime.tag() && d.expr.is_some() {
+                        var ev = ComptimeEvaluator.new(ctx)
+                        var env = CtEnv.new()
+                        match ev.expand_comptime_decl_expr(d.expr, env, 0) {
+                            Ok(gen) => {
+                                if ev.used_whole_program_reflection {
+                                    deferred.push(DeferredComptimeItem {
+                                            module_idx = m1
+                                            decl_id = did
+                                            origin_pkg = cur_mod.pkg_name
+                                            origin_file = cur_mod.file_path
+                                            origin_imports = cur_mod.imports
+                                            origin_attr_scope = cur_mod.attr_scope
+                                            span = d.span
+                                    })
+                                    next_decls.push(did)
+                                } else {
+                                    ctx = ev.ctx
+                                    var gi = 0
+                                    while gi < gen.len() {
+                                        match ctx.get_decl(gen[gi]) {
+                                            Some(gd) => {
+                                                ctx.record_origin(
+                                                    gd.id,
+                                                    "comptime_stage1",
+                                                    "comptime",
+                                                    cur_mod.pkg_name,
+                                                    cur_mod.file_path,
+                                                    d.span
+                                                )
+                                            }
+                                            None => {}
+                                        }
+                                        next_decls.push(gen[gi])
+                                        gi = ct_step_inc(gi)
+                                    }
+                                    cur_mod.erased_comptime_decls.push(did)
+                                    stage1_changed = true
+                                }
+                            }
+                            Err(_) => {
+                                deferred.push(DeferredComptimeItem {
+                                        module_idx = m1
+                                        decl_id = did
+                                        origin_pkg = cur_mod.pkg_name
+                                        origin_file = cur_mod.file_path
+                                        origin_imports = cur_mod.imports
+                                        origin_attr_scope = cur_mod.attr_scope
+                                        span = d.span
+                                })
+                                next_decls.push(did)
+                            }
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkMacroCall.tag() && !d.name.contains(".") {
+                        var ev = ComptimeEvaluator.new(ctx)
+                        match ComptimeExpander.expand_top_level_macro(ev, cur_mod, d) {
+                            Ok(out) => {
+                                if ev.used_whole_program_reflection {
+                                    next_decls.push(did)
+                                } else {
+                                    ctx = ev.ctx
+                                    ctx.apply_injected_quote_imports(cur_mod, out.injected, stage1_imps)
+                                    var gi = 0
+                                    while gi < out.decls.len() {
+                                        next_decls.push(out.decls[gi])
+                                        gi = ct_step_inc(gi)
+                                    }
+                                    cur_mod.erased_comptime_decls.push(did)
+                                    stage1_changed = true
+                                }
+                            }
+                            Err(_) => {
+                                next_decls.push(did)
+                            }
+                        }
+                    } else {
+                        next_decls.push(did)
+                    }
+                }
+                None => {}
+            }
+            di = ct_step_inc(di)
+        }
+        cur_mod.decls = prepend_decls_after_file_attrs(ctx.arena, stage1_imps, next_decls)
+        stage1_changed
+    }
+
+    /// Stage 2 single-module reflection & cross-package macro expansion (`expand_loaded_modules` helper).
+    pure fn expand_stage2_module(
+        inout ctx ComptimeContext,
+        inout cur_mod2 ExpandedModule,
+        deferred List[DeferredComptimeItem]
+    ) Result[(Bool, Int, Option[ComptimeError]), ComptimeError] {
+        ctx.active_pkg = cur_mod2.pkg_name
+        ctx.active_file = cur_mod2.file_path
+        ctx.active_imports = cur_mod2.imports
+        ctx.active_attr_scope = cur_mod2.attr_scope
+        var expanded_any = false
+        var pending_count = 0
+        var first_pending_err Option[ComptimeError] = None
+        var next_decls List[syntax.DeclId] = []
+        var stage2_imps List[syntax.DeclId] = []
+        let cdecls2 = cur_mod2.decls
+        var di = 0
+        while di < cdecls2.len() {
+            let did = cdecls2[di]
+            match ctx.get_decl(did) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkComptime.tag() && d.expr.is_some() {
+                        var def_i = 0
+                        while def_i < deferred.len() {
+                            if deferred[def_i].decl_id.raw() == did.raw() {
+                                ctx.active_pkg = deferred[def_i].origin_pkg
+                                ctx.active_file = deferred[def_i].origin_file
+                                ctx.active_imports = deferred[def_i].origin_imports
+                                ctx.active_attr_scope = deferred[def_i].origin_attr_scope
+                                break
+                            }
+                            def_i = ct_step_inc(def_i)
+                        }
+                        var ev = ComptimeEvaluator.new(ctx)
+                        var env = CtEnv.new()
+                        match ev.expand_comptime_decl_expr(d.expr, env, 0) {
+                            Ok(gen) => {
+                                ctx = ev.ctx
+                                var gi = 0
+                                while gi < gen.len() {
+                                    let gdid = gen[gi]
+                                    match ctx.get_decl(gdid) {
+                                        Some(gd) => {
+                                            ctx.record_origin(
+                                                gd.id,
+                                                "comptime_stage2",
+                                                "comptime",
+                                                cur_mod2.pkg_name,
+                                                cur_mod2.file_path,
+                                                d.span
+                                            )
+                                        }
+                                        None => {}
+                                    }
+                                    ctx.index_decl(cur_mod2.pkg_name, cur_mod2.file_path, gdid, true)
+                                    next_decls.push(gdid)
+                                    cur_mod2.stage2_generated = ct_step_inc(cur_mod2.stage2_generated)
+                                    gi = ct_step_inc(gi)
+                                }
+                                cur_mod2.erased_comptime_decls.push(did)
+                                expanded_any = true
+                            }
+                            Err(err) => {
+                                let retryable = err.kind.tag() == ComptimeErrKind.ErrEval.tag()
+                                    || err.kind.tag() == ComptimeErrKind.ErrUnresolvedMacro.tag()
+                                if !retryable {
+                                    return Err(err)
+                                }
+                                pending_count = ct_step_inc(pending_count)
+                                if first_pending_err.is_none() {
+                                    first_pending_err = Some(err)
+                                }
+                                next_decls.push(did)
+                            }
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkMacroCall.tag() {
+                        var ev = ComptimeEvaluator.new(ctx)
+                        match ComptimeExpander.expand_top_level_macro(ev, cur_mod2, d) {
+                            Ok(out) => {
+                                ctx = ev.ctx
+                                ctx.apply_injected_quote_imports(cur_mod2, out.injected, stage2_imps)
+                                var gi = 0
+                                while gi < out.decls.len() {
+                                    let gdid = out.decls[gi]
+                                    ctx.index_decl(cur_mod2.pkg_name, cur_mod2.file_path, gdid, true)
+                                    next_decls.push(gdid)
+                                    cur_mod2.stage2_generated = ct_step_inc(cur_mod2.stage2_generated)
+                                    gi = ct_step_inc(gi)
+                                }
+                                cur_mod2.erased_comptime_decls.push(did)
+                                expanded_any = true
+                            }
+                            Err(err) => {
+                                let retryable = err.kind.tag() == ComptimeErrKind.ErrEval.tag()
+                                    || err.kind.tag() == ComptimeErrKind.ErrUnresolvedMacro.tag()
+                                if !retryable {
+                                    return Err(err)
+                                }
+                                pending_count = ct_step_inc(pending_count)
+                                if first_pending_err.is_none() {
+                                    first_pending_err = Some(err)
+                                }
+                                next_decls.push(did)
+                            }
+                        }
+                    } else {
+                        next_decls.push(did)
+                    }
+                }
+                None => {}
+            }
+            di = ct_step_inc(di)
+        }
+        cur_mod2.decls = prepend_decls_after_file_attrs(ctx.arena, stage2_imps, next_decls)
+        Ok((expanded_any, pending_count, first_pending_err))
+    }
+
+    /// Pass 3 `@derive_impl` expansion for a single module (`expand_loaded_modules` helper).
+    pure fn expand_derive_impls_module(
+        inout ctx ComptimeContext,
+        inout cur_mod3 ExpandedModule
+    ) Result[Bool, ComptimeError] {
+        ctx.active_pkg = cur_mod3.pkg_name
+        ctx.active_file = cur_mod3.file_path
+        ctx.active_imports = cur_mod3.imports
+        ctx.active_attr_scope = cur_mod3.attr_scope
+        var derived_decls List[syntax.DeclId] = []
+        var derived_imps List[syntax.DeclId] = []
+        let cdecls3 = cur_mod3.decls
+        var di = 0
+        while di < cdecls3.len() {
+            let did = cdecls3[di]
+            match ctx.get_decl(did) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                        var ai = 0
+                        while ai < d.attrs.len() {
+                            if d.attrs[ai].path == "derive" {
+                                var arg_i = 0
+                                while arg_i < d.attrs[ai].args.len() {
+                                    let trait_name = ctx.expr_to_str(d.attrs[ai].args[arg_i])
+                                    match ctx.lookup_derive_impl(trait_name) {
+                                        Some(gen_ref) => {
+                                            match ctx.get_decl(gen_ref.decl_id) {
+                                                Some(gen_fn) => {
+                                                    let gen_decls = ctx.invoke_derive_impl_hygienic(
+                                                        cur_mod3,
+                                                        derived_imps,
+                                                        d,
+                                                        trait_name,
+                                                        gen_ref,
+                                                        gen_fn
+                                                    )?
+                                                    var gi = 0
+                                                    while gi < gen_decls.len() {
+                                                        derived_decls.push(gen_decls[gi])
+                                                        gi = ct_step_inc(gi)
+                                                    }
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    arg_i = ct_step_inc(arg_i)
+                                }
+                            }
+                            ai = ct_step_inc(ai)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = ct_step_inc(di)
+        }
+        if derived_imps.len() > 0 {
+            cur_mod3.decls = prepend_decls_after_file_attrs(ctx.arena, derived_imps, cur_mod3.decls)
+        }
+        var ddi = 0
+        while ddi < derived_decls.len() {
+            ctx.index_decl(cur_mod3.pkg_name, cur_mod3.file_path, derived_decls[ddi], true)
+            cur_mod3.decls.push(derived_decls[ddi])
+            ddi = ct_step_inc(ddi)
+        }
+        Ok(true)
+    }
+
+    /// Pass 5 comptime item erasure for a single module (`expand_loaded_modules` helper).
+    pure fn erase_comptime_items_module(
+        inout ctx ComptimeContext,
+        inout cur_mod5 ExpandedModule
+    ) {
+        var kept List[syntax.DeclId] = []
+        let cdecls5 = cur_mod5.decls
+        var di = 0
+        while di < cdecls5.len() {
+            let did = cdecls5[di]
+            match ctx.get_decl(did) {
+                Some(d) => {
+                    let is_erased = d.kind.tag() == syntax.DeclKind.DkMacro.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkComptime.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkMacroCall.tag()
+                        || (d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.is_comptime)
+                        || (d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.is_comptime)
+                        || (d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        && ctx.is_comptime_record_exact(cur_mod5.pkg_name, d.name))
+                    if is_erased {
+                        cur_mod5.erased_comptime_decls.push(did)
+                    } else {
+                        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && d.methods.len() > 0 {
+                            var kept_m List[syntax.DeclId] = []
+                            var mi = 0
+                            while mi < d.methods.len() {
+                                let mdid = d.methods[mi]
+                                match ctx.get_decl(mdid) {
+                                    Some(md) => {
+                                        if md.is_comptime {
+                                            cur_mod5.erased_comptime_decls.push(mdid)
+                                        } else {
+                                            kept_m.push(mdid)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = ct_step_inc(mi)
+                            }
+                            let idx = did.raw() - 1
+                            if idx >= 0 && idx < ctx.arena.decls.len() {
+                                var nd = ctx.arena.decls[idx]
+                                nd.methods = kept_m
+                                ctx.arena.decls[idx] = nd
+                            }
+                        }
+                        kept.push(did)
+                    }
+                }
+                None => {}
+            }
+            di = ct_step_inc(di)
+        }
+        cur_mod5.decls = kept
+    }
+}

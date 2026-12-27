@@ -246,23 +246,23 @@ fn ensure_mt_tls_key_raw(out_key MutPtr[UInt64]) Bool {
     }
     if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
         let dtor = unsafe { c_fn_ptr(mt_cache_flush_and_destroy) }
-        var k UInt64 = 0u64
-        if pal_tls_key_create_raw(dtor, unsafe { MutPtr.of(k) }) {
-            unsafe {
-                discard atomic_store_raw(key_p, k.wrapping_as(Int), 2)
-                discard atomic_store_raw(st_p, 2, 2)
-                out_key.write(k)
-            }
-            return true
+        // DEF-304: Fail closed via `abort()` if OS TLS key creation fails (`EAGAIN` / `FLS_OUT_OF_INDEXES`).
+        // NEVER leave `g_zc_mt_tls_key == 0` and fall back to key `0`!
+        let created = pal_tls_key_create_or_abort(dtor)
+        let k = created.raw()
+        unsafe {
+            discard atomic_store_raw(key_p, k.wrapping_as(Int), 2)
+            discard atomic_store_raw(st_p, 2, 2)
+            out_key.write(k)
         }
-        unsafe { discard atomic_store_raw(st_p, 0, 2) }
-        return false
+        return true
     }
     while unsafe { atomic_load_raw(st_p, 1) } == 1 {}
     if unsafe { atomic_load_raw(st_p, 1) } == 2 {
         unsafe { out_key.write(atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
         true
     } else {
+        pal_tls_key_create_fatal()
         false
     }
 }

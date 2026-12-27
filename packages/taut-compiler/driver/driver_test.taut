@@ -2520,3 +2520,63 @@ fn test_wasi_taut_sys_env_zero_env_imports_and_live_wasmtime() {
     }
     remove_temp_dir_best_effort(tmp)
 }
+
+@test
+fn test_def304_shared_lib_link_flags_linux_nodelete_and_cross_os_parity() {
+    var opts = CompileOptions.default()
+    opts.lib_kind = BuildLibKind.LibShared
+    opts.shared_soname = "libkova.so.1"
+
+    // 1. Linux ELF (`x86_64-linux` & `aarch64-linux`): MUST include `-Wl,-z,nodelete` (`DF_1_NODELETE`, `DEF-304`)
+    let lx64 = LibArtifactLinker.build_shared_link_prefix_args("x86_64-linux", opts)
+    var has_shared_x64 = false
+    var has_fpic_x64 = false
+    var has_hidden_x64 = false
+    var has_nodelete_x64 = false
+    var has_soname_x64 = false
+    var i = 0
+    while i < lx64.len() {
+        if lx64[i] == "-shared" { has_shared_x64 = true }
+        if lx64[i] == "-fPIC" { has_fpic_x64 = true }
+        if lx64[i] == "-fvisibility=hidden" { has_hidden_x64 = true }
+        if lx64[i] == "-Wl,-z,nodelete" { has_nodelete_x64 = true }
+        if lx64[i] == "-Wl,-soname,libkova.so.1" { has_soname_x64 = true }
+        i = d_inc(i)
+    }
+    assert has_shared_x64 && has_fpic_x64 && has_hidden_x64 && has_nodelete_x64 && has_soname_x64
+
+    let la64 = LibArtifactLinker.build_shared_link_prefix_args("aarch64-linux", opts)
+    var has_nodelete_a64 = false
+    i = 0
+    while i < la64.len() {
+        if la64[i] == "-Wl,-z,nodelete" { has_nodelete_a64 = true }
+        i = d_inc(i)
+    }
+    assert has_nodelete_a64
+
+    // 2. Negative control (macOS Mach-O): Apple ld64 rejects `-z nodelete` (dyld pins TLS dylibs natively)
+    let mac_args = LibArtifactLinker.build_shared_link_prefix_args("aarch64-macos", opts)
+    var mac_has_dylib = false
+    var mac_has_install_name = false
+    var mac_has_nodelete = false
+    i = 0
+    while i < mac_args.len() {
+        if mac_args[i] == "-dynamiclib" { mac_has_dylib = true }
+        if mac_args[i] == "-Wl,-install_name,libkova.so.1" { mac_has_install_name = true }
+        if mac_args[i] == "-Wl,-z,nodelete" { mac_has_nodelete = true }
+        i = d_inc(i)
+    }
+    assert mac_has_dylib && mac_has_install_name && !mac_has_nodelete
+
+    // 3. Negative control (Windows PE/DLL): lld-link rejects `-z nodelete` (DEF-292 pins DLL via `GetModuleHandleExA`)
+    let win_args = LibArtifactLinker.build_shared_link_prefix_args("x86_64-windows", opts)
+    var win_has_shared = false
+    var win_has_nodelete = false
+    i = 0
+    while i < win_args.len() {
+        if win_args[i] == "-shared" { win_has_shared = true }
+        if win_args[i] == "-Wl,-z,nodelete" { win_has_nodelete = true }
+        i = d_inc(i)
+    }
+    assert win_has_shared && !win_has_nodelete
+}

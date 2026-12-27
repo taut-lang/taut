@@ -635,6 +635,34 @@ impl DynTraitChecker {
         }
         let vtables = build_dyn_vtables(arena, prog, traits, hir.types, diags)
         var coercions List[DynCoercionSite] = []
+        var has_dyn_ty = false
+        var ti_chk = 0
+        while ti_chk < arena.types.len() {
+            if arena.types[ti_chk].kind.tag() == syntax.TypeKind.TyDyn.tag() {
+                has_dyn_ty = true
+                break
+            }
+            ti_chk = v_inc(ti_chk)
+        }
+        if !has_dyn_ty {
+            var sti = 0
+            while sti < hir.types.types.len() {
+                if hir.types.types[sti].kind.tag() == TyKind.TyDyn.tag() {
+                    has_dyn_ty = true
+                    break
+                }
+                sti = v_inc(sti)
+            }
+        }
+        if !has_dyn_ty {
+            return DynSummary { traits = traits, vtables = vtables, coercions = coercions }
+        }
+        var esc_idx = StrIndex.with_capacity(escape_summaries.len())
+        var esi = 0
+        while esi < escape_summaries.len() {
+            esc_idx.insert_if_absent(escape_summaries[esi].fn_name, esi)
+            esi = v_inc(esi)
+        }
         di = 0
         while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
@@ -647,7 +675,10 @@ impl DynTraitChecker {
                                 pi = v_inc(pi)
                             }
                             check_dyn_type_id(arena, d.ret_ty, traits, diags, 0)
-                            let esc_opt = EscapeAnalyzer.find_summary(escape_summaries, d.name)
+                            let ehit = esc_idx.get(d.name)
+                            let esc_opt = if ehit >= 0 && ehit < escape_summaries.len() {
+                                Some(escape_summaries[ehit])
+                            } else { None }
                             check_dyn_stmts_and_exprs(arena, d.body, traits, vtables, hir, esc_opt, coercions, diags, 0)
                         }
                         syntax.DeclKind.DkImpl => {
@@ -661,7 +692,10 @@ impl DynTraitChecker {
                                             pi = v_inc(pi)
                                         }
                                         check_dyn_type_id(arena, md.ret_ty, traits, diags, 0)
-                                        let esc_opt = EscapeAnalyzer.find_summary(escape_summaries, d.name ++ "." ++ md.name)
+                                        let ehit = esc_idx.get(d.name ++ "." ++ md.name)
+                                        let esc_opt = if ehit >= 0 && ehit < escape_summaries.len() {
+                                            Some(escape_summaries[ehit])
+                                        } else { None }
                                         check_dyn_stmts_and_exprs(
                                             arena,
                                             md.body,

@@ -1014,33 +1014,56 @@ pure fn shift_len_local_rel_le(
     }
 }
 
+/// Zero-allocation check whether `a` and `b` share at least one linear variable name.
+pure fn lin_shares_any_term(a LinExpr, b LinExpr) Bool {
+    var i = 0
+    while i < a.terms.len() {
+        let nm = a.terms[i].name
+        var j = 0
+        while j < b.terms.len() {
+            if b.terms[j].name == nm { return true }
+            j = v_inc(j)
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
 /// Sound 2-fact Farkas addition (`diff = f_i + f_j + rem2 <= 0`) and 1-step `rel_le -> sym_lin`
 /// substitution (`x <= v + k` where `v` has exact `sym_lin(v)` => `x + rest <= sym_lin(v) + k + rest`).
 pure fn proves_lin_le_via_facts_ext(env L0Env, diff LinExpr) Bool {
     // 1. 2-Fact Farkas combination: `diff - f_i - f_j <= 0`
+    //    Skip facts disjoint from `diff` (cannot cancel any term of `diff`; strictly sound & avoids O(M^2) allocs!).
+    let nf = env.ext.lin_le_facts.len()
     var i = 0
-    while i < env.ext.lin_le_facts.len() {
-        match diff.sub(env.ext.lin_le_facts[i].lin) {
-            Some(rem1) => {
-                let riv1 = rem1.eval_interval(env)
-                if !riv1.empty && riv1.hi <= 0 { return true }
-                var j = v_inc(i)
-                while j < env.ext.lin_le_facts.len() {
-                    match rem1.sub(env.ext.lin_le_facts[j].lin) {
-                        Some(rem2) => {
-                            if (rem2.is_const() && rem2.const_val <= 0)
-                                || rem2.proves_scaled_rel_le_in_env(env) {
-                                return true
+    while i < nf {
+        let fi = env.ext.lin_le_facts[i].lin
+        if lin_shares_any_term(diff, fi) {
+            match diff.sub(fi) {
+                Some(rem1) => {
+                    let riv1 = rem1.eval_interval(env)
+                    if !riv1.empty && riv1.hi <= 0 { return true }
+                    var j = v_inc(i)
+                    while j < nf {
+                        let fj = env.ext.lin_le_facts[j].lin
+                        if lin_shares_any_term(rem1, fj) {
+                            match rem1.sub(fj) {
+                                Some(rem2) => {
+                                    if (rem2.is_const() && rem2.const_val <= 0)
+                                        || rem2.proves_scaled_rel_le_in_env(env) {
+                                        return true
+                                    }
+                                    let riv2 = rem2.eval_interval(env)
+                                    if !riv2.empty && riv2.hi <= 0 { return true }
+                                }
+                                None => {}
                             }
-                            let riv2 = rem2.eval_interval(env)
-                            if !riv2.empty && riv2.hi <= 0 { return true }
                         }
-                        None => {}
+                        j = v_inc(j)
                     }
-                    j = v_inc(j)
                 }
+                None => {}
             }
-            None => {}
         }
         i = v_inc(i)
     }

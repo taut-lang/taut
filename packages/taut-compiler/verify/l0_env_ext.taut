@@ -452,7 +452,7 @@ impl L0EnvExt {
         }
         var ads List[AssumedDisj] = []
         var i = 0
-        if other.assumed_disjs.len() > 0 {
+        if self.assumed_disjs.len() > 0 && other.assumed_disjs.len() > 0 {
             while i < self.assumed_disjs.len() {
                 let ad = self.assumed_disjs[i]
                 if !ad.has_unknown && !text_list_hits_any(ad.vars, mutated) {
@@ -469,7 +469,7 @@ impl L0EnvExt {
             }
         }
         var bfs List[BoolVarFact] = []
-        if other.bool_facts.len() > 0 {
+        if self.bool_facts.len() > 0 && other.bool_facts.len() > 0 {
             i = 0
             while i < self.bool_facts.len() {
                 let bf = self.bool_facts[i]
@@ -487,7 +487,7 @@ impl L0EnvExt {
             }
         }
         var dfs List[DivFact] = []
-        if other.div_facts.len() > 0 {
+        if self.div_facts.len() > 0 && other.div_facts.len() > 0 {
             i = 0
             while i < self.div_facts.len() {
                 let df = self.div_facts[i]
@@ -507,7 +507,7 @@ impl L0EnvExt {
             }
         }
         var mzs List[ModZeroFact] = []
-        if other.mod_zero_facts.len() > 0 {
+        if self.mod_zero_facts.len() > 0 && other.mod_zero_facts.len() > 0 {
             i = 0
             while i < self.mod_zero_facts.len() {
                 let mz = self.mod_zero_facts[i]
@@ -526,7 +526,7 @@ impl L0EnvExt {
             }
         }
         var dubs List[DivUbFact] = []
-        if other.div_ub_facts.len() > 0 {
+        if self.div_ub_facts.len() > 0 && other.div_ub_facts.len() > 0 {
             i = 0
             while i < self.div_ub_facts.len() {
                 let dub = self.div_ub_facts[i]
@@ -546,7 +546,7 @@ impl L0EnvExt {
             }
         }
         var sll List[SymLinBinding] = []
-        if other.sym_len_lin.len() > 0 {
+        if self.sym_len_lin.len() > 0 && other.sym_len_lin.len() > 0 {
             i = 0
             while i < self.sym_len_lin.len() {
                 let b = self.sym_len_lin[i]
@@ -564,7 +564,7 @@ impl L0EnvExt {
             }
         }
         var reqs List[RangeEqFact] = []
-        if other.range_eq_facts.len() > 0 {
+        if self.range_eq_facts.len() > 0 && other.range_eq_facts.len() > 0 {
             i = 0
             while i < self.range_eq_facts.len() {
                 let rq = self.range_eq_facts[i]
@@ -585,7 +585,7 @@ impl L0EnvExt {
             }
         }
         var eeqs List[ElemRelFact] = []
-        if other.elem_eq_facts.len() > 0 {
+        if self.elem_eq_facts.len() > 0 && other.elem_eq_facts.len() > 0 {
             i = 0
             while i < self.elem_eq_facts.len() {
                 let ef = self.elem_eq_facts[i]
@@ -605,7 +605,7 @@ impl L0EnvExt {
             }
         }
         var enes List[ElemRelFact] = []
-        if other.elem_ne_witnesses.len() > 0 {
+        if self.elem_ne_witnesses.len() > 0 && other.elem_ne_witnesses.len() > 0 {
             i = 0
             while i < self.elem_ne_witnesses.len() {
                 let ef = self.elem_ne_witnesses[i]
@@ -625,24 +625,7 @@ impl L0EnvExt {
             }
         }
         let llfs = join_lin_le_facts_convex(self.lin_le_facts, other.lin_le_facts, mutated)
-        var lrls List[RelDiffBound] = []
-        if other.local_rel_le.len() > 0 {
-            i = 0
-            while i < self.local_rel_le.len() {
-                let r = self.local_rel_le[i]
-                var j = 0
-                while j < other.local_rel_le.len() {
-                    let or = other.local_rel_le[j]
-                    if or.lhs == r.lhs && or.rhs == r.rhs {
-                        let md = if r.max_diff > or.max_diff { r.max_diff } else { or.max_diff }
-                        lrls.push(RelDiffBound { lhs = r.lhs, rhs = r.rhs, max_diff = md })
-                        break
-                    }
-                    j = v_inc(j)
-                }
-                i = v_inc(i)
-            }
-        }
+        let lrls = join_local_rel_le(self.local_rel_le, other.local_rel_le)
 
         var lsl = merge_local_sym_lins(self.local_sym_lin, other.local_sym_lin)
 

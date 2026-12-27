@@ -596,12 +596,16 @@ impl PerceusPlanner {
             bi = mir_inc(bi)
         }
         if !safe || (mut_fields.len() == 0 && mut_scal_fields.len() == 0 && !has_call_rec_addr) { return }
-        // Mutated scalar fields stay in-loop (never hoisted as read-only)
+        // Mutated scalar fields (and ALL fields when passing `&rec` to an `inout` callee!) stay in-loop
+        if has_call_rec_addr {
+            ro_fields = []
+            ro_tys = []
+        }
         var vi = 0
         while vi < cap {
-            if fscal_in[vi] && mir_find_int_slot(mut_scal_fields, val_foff[vi]) >= 0 {
-                fscal_in[vi] = false
-                drop_v[vi] = false
+            if (fscal_in[vi] && (has_call_rec_addr || mir_find_int_slot(mut_scal_fields, val_foff[vi]) >= 0))
+                || (has_call_rec_addr && fval_in[vi]) {
+                fscal_in[vi] = false; fval_in[vi] = false; drop_v[vi] = false
             }
             vi = mir_inc(vi)
         }

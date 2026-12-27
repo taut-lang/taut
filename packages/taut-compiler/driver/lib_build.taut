@@ -691,6 +691,44 @@ impl LibArtifactLinker {
         }
     }
 
+    /// Constructs platform-native prefix linker flags for `--lib shared` (`LibShared`):
+    ///   - macOS Mach-O: `-dynamiclib` + `-fvisibility=hidden` (+ optional `-install_name`, dyld pins TLS dylibs)
+    ///   - Windows PE/DLL: `-shared` (runtime `pal_win32_and_wasm.taut` pins FLS-bearing DLLs via
+    ///     `GET_MODULE_HANDLE_EX_FLAG_PIN` per `DEF-292`)
+    ///   - Linux ELF: `-shared` + `-fPIC` + `-fvisibility=hidden` + `-Wl,-z,nodelete` (`DF_1_NODELETE`,
+    ///     preventing host `dlclose` from unloading embedded `taut-rt` TLS destructors and exhausting
+    ///     `PTHREAD_KEYS_MAX` per `DEF-304`) + optional `-Wl,-soname,<name>`.
+    pub pure fn build_shared_link_prefix_args(target Text, opts CompileOptions) List[Text] {
+        let is_mac = target.ends_with("-macos")
+        let is_win = target.ends_with("-windows")
+        var cc_args List[Text] = []
+        if is_mac {
+            cc_args.push("-dynamiclib")
+            if target == "x86_64-macos" {
+                cc_args.push("-arch")
+                cc_args.push("x86_64")
+            }
+            cc_args.push("-fvisibility=hidden")
+            if !opts.shared_soname.is_empty() {
+                cc_args.push("-Wl,-install_name," ++ opts.shared_soname)
+            }
+            if opts.no_runtime {
+                cc_args.push("-Wl,-undefined,dynamic_lookup")
+            }
+        } else if is_win {
+            cc_args.push("-shared")
+        } else {
+            cc_args.push("-shared")
+            cc_args.push("-fPIC")
+            cc_args.push("-fvisibility=hidden")
+            cc_args.push("-Wl,-z,nodelete")
+            if !opts.shared_soname.is_empty() {
+                cc_args.push("-Wl,-soname," ++ opts.shared_soname)
+            }
+        }
+        cc_args
+    }
+
     /// Unified final link/archive/object step for `tautc build` supporting:
     ///   - Executable (`LibExe`), including `--zero-c-rt` and `--no-runtime --emit-obj` freestanding shortcut
     ///   - Object-only (`LibObj`)
@@ -795,33 +833,8 @@ impl LibArtifactLinker {
         }
 
         if opts.lib_kind == BuildLibKind.LibShared {
-            let is_mac = target.ends_with("-macos")
-            let is_win = target.ends_with("-windows")
             let cc_bin = CompanionBuildHelper.find_cc_bin()
-            var cc_args List[Text] = []
-            if is_mac {
-                cc_args.push("-dynamiclib")
-                if target == "x86_64-macos" {
-                    cc_args.push("-arch")
-                    cc_args.push("x86_64")
-                }
-                cc_args.push("-fvisibility=hidden")
-                if !opts.shared_soname.is_empty() {
-                    cc_args.push("-Wl,-install_name," ++ opts.shared_soname)
-                }
-                if opts.no_runtime {
-                    cc_args.push("-Wl,-undefined,dynamic_lookup")
-                }
-            } else if is_win {
-                cc_args.push("-shared")
-            } else {
-                cc_args.push("-shared")
-                cc_args.push("-fPIC")
-                cc_args.push("-fvisibility=hidden")
-                if !opts.shared_soname.is_empty() {
-                    cc_args.push("-Wl,-soname," ++ opts.shared_soname)
-                }
-            }
+            var cc_args = LibArtifactLinker.build_shared_link_prefix_args(target, opts)
             CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
             CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
             let exp_args = match LibArtifactLinker.write_shared_export_spec(target, exported_syms, aux_dir) {

@@ -62,6 +62,78 @@ pub type PosixFd = Int32 where self >= 0i32
 @derive(Eq, Hash)
 pub type OsTlsKey = UInt64
 
+/// Win32 `FLS_OUT_OF_INDEXES` sentinel returned by `FlsAlloc` on slot exhaustion (`0xFFFFFFFF`).
+pub const WIN32_FLS_OUT_OF_INDEXES UInt32 = 0xFFFFFFFFu32
+
+/// Win32 `GET_MODULE_HANDLE_EX_FLAG_PIN` (`0x00000001`): pins a DLL for process lifetime (`DEF-292`).
+pub const WIN32_GMHE_FLAG_PIN UInt32 = 0x00000001u32
+
+/// Win32 `GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS` (`0x00000004`): resolve module from code address.
+pub const WIN32_GMHE_FLAG_FROM_ADDRESS UInt32 = 0x00000004u32
+
+/// Combined `GetModuleHandleExA` flags pinning the module owning a registered FLS destructor (`DEF-292`).
+@mem.no_heap
+@verify.checkfree
+pub pure fn win32_pin_module_from_addr_flags() UInt32
+    ensures result == 5u32
+{
+    WIN32_GMHE_FLAG_PIN | WIN32_GMHE_FLAG_FROM_ADDRESS
+}
+
+/// Fail-closed check for POSIX `pthread_key_create` return code (`0` = ok, non-zero e.g. `EAGAIN` = fatal, `DEF-304`).
+@mem.no_heap
+@verify.checkfree
+pub pure fn tls_key_posix_rc_ok(rc CInt) Bool
+    ensures result == (rc == 0i32)
+{
+    rc == 0i32
+}
+
+/// Fail-closed check for Win32 `FlsAlloc` index (`FLS_OUT_OF_INDEXES` = fatal, `DEF-304`).
+@mem.no_heap
+@verify.checkfree
+pub pure fn tls_key_win32_fls_ok(idx UInt32) Bool
+    ensures result == (idx != WIN32_FLS_OUT_OF_INDEXES)
+{
+    idx != WIN32_FLS_OUT_OF_INDEXES
+}
+
+/// Fail-closed check for Wasm32 freestanding static TLS slot allocator (`1..=4` valid, else fatal, `DEF-304`).
+@mem.no_heap
+@verify.checkfree
+pub pure fn tls_key_wasm_slot_ok(id Int) Bool
+    ensures result == (id >= 1 && id <= 4)
+{
+    id >= 1 && id <= 4
+}
+
+/// Validates an OS TLS key creation attempt (`DEF-304`): returns `Some(OsTlsKey)` iff creation
+/// succeeded (`ok == true`), and strictly `None` on failure — NEVER substituting key `0`.
+@verify.checkfree
+pub pure fn tls_key_validate_created(ok Bool, raw_key UInt64) Option[OsTlsKey] {
+    if ok { Some(OsTlsKey.from(raw_key)) } else { None }
+}
+
+/// Fatal fail-closed abort path when OS TLS key creation fails (`EAGAIN` / `FLS_OUT_OF_INDEXES`, `DEF-304`).
+fn pal_tls_key_create_fatal() {
+    let msg = c"taut-rt fatal (DEF-304): OS TLS key creation failed (PTHREAD_KEYS_MAX / FLS_OUT_OF_INDEXES exhausted); refusing unsafe key=0 fallback\n"
+    let p = msg.as(Ptr[UInt8])
+    let n = wasi_env_cstr_len(p)
+    discard pal_write_stderr_bytes(p, n)
+    pal_abort_process()
+}
+
+/// Creates an OS TLS key with destructor `dtor`, failing closed via `abort()` on error (`DEF-304`).
+/// NEVER silently falls back to `key == 0` (preventing `TautSlabHeap*` vs `TautMtCache*` type confusion).
+fn pal_tls_key_create_or_abort(dtor Ptr[CVoid]) OsTlsKey {
+    var k UInt64 = 0u64
+    if !pal_tls_key_create_raw(dtor, unsafe { MutPtr.of(k) }) {
+        pal_tls_key_create_fatal()
+        return OsTlsKey.from(0u64)
+    }
+    OsTlsKey.from(k)
+}
+
 @mem.no_heap
 @verify.checkfree
 pub pure fn null_cvoid() MutPtr[CVoid] {
@@ -709,7 +781,7 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
 fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     var k UInt64 = 0u64
     let rc = unsafe { pthread_key_create(MutPtr.of(k), dtor) }
-    if rc == 0i32 {
+    if tls_key_posix_rc_ok(rc) {
         unsafe { out_key.write(k) }
         true
     } else {
@@ -1057,7 +1129,7 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
 fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     var k UInt32 = 0u32
     let rc = unsafe { pthread_key_create(MutPtr.of(k), dtor) }
-    if rc == 0i32 {
+    if tls_key_posix_rc_ok(rc) {
         unsafe { out_key.write(k.as(UInt64)) }
         true
     } else {

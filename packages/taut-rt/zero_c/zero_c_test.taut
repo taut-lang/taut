@@ -1255,3 +1255,64 @@ fn test_zero_c_wasi_env_table_scanner_edge_cases() {
     pal_heap_free(raw_buf)
     testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO live objects after WASI env scanner tests")
 }
+
+// =========================================================================
+// 12. DEF-304 & DEF-292 Fail-Closed OS TLS Key Guard & DLL Pinning Contracts
+// =========================================================================
+
+@test
+fn test_def304_def292_tls_key_fail_closed_and_distinct_keys() {
+    // 1. Positive & negative controls for POSIX `pthread_key_create` return-code guard (`DEF-304`)
+    testing.assert_true(tls_key_posix_rc_ok(0i32), "POSIX rc==0 succeeds")
+    testing.assert_false(tls_key_posix_rc_ok(11i32), "POSIX EAGAIN (11) fails closed")
+    testing.assert_false(tls_key_posix_rc_ok(12i32), "POSIX ENOMEM (12) fails closed")
+    testing.assert_false(tls_key_posix_rc_ok(-1i32), "POSIX negative rc fails closed")
+
+    // 2. Positive & negative controls for Win32 `FlsAlloc` index guard (`DEF-304`) & DLL pin flags (`DEF-292`)
+    testing.assert_true(tls_key_win32_fls_ok(0u32), "Win32 FLS index 0 is valid")
+    testing.assert_true(tls_key_win32_fls_ok(127u32), "Win32 FLS index 127 is valid")
+    testing.assert_true(tls_key_win32_fls_ok(0xFFFFFFFEu32), "Win32 FLS index max-1 is valid")
+    testing.assert_false(
+        tls_key_win32_fls_ok(WIN32_FLS_OUT_OF_INDEXES),
+        "Win32 FLS_OUT_OF_INDEXES (0xFFFFFFFF) fails closed",
+    )
+    testing.assert_eq_int(
+        win32_pin_module_from_addr_flags().as(Int),
+        5,
+        "GET_MODULE_HANDLE_EX_FLAG_PIN (1) | FROM_ADDRESS (4) == 5",
+    )
+
+    // 3. Positive & negative controls for Wasm32 static TLS key slot guard (`DEF-304`)
+    testing.assert_false(tls_key_wasm_slot_ok(0), "Wasm slot 0 rejected")
+    testing.assert_true(tls_key_wasm_slot_ok(1), "Wasm slot 1 valid")
+    testing.assert_true(tls_key_wasm_slot_ok(4), "Wasm slot 4 valid")
+    testing.assert_false(tls_key_wasm_slot_ok(5), "Wasm slot 5 overflow fails closed")
+
+    // 4. Negative control: `tls_key_validate_created` NEVER returns key `0` on failure!
+    match tls_key_validate_created(false, 0u64) {
+        Some(_) => testing.assert_true(false, "failed key creation must NEVER yield Some(0)")
+        None => testing.assert_true(true, "failed key creation returns None -> abort path")
+    }
+    match tls_key_validate_created(false, 99u64) {
+        Some(_) => testing.assert_true(false, "failed key creation must reject stale raw_key")
+        None => testing.assert_true(true, "failed key creation ignores stale out_key")
+    }
+    match tls_key_validate_created(true, 42u64) {
+        Some(k) => testing.assert_eq_int(k.raw().wrapping_as(Int), 42, "valid key preserved")
+        None => testing.assert_true(false, "valid key must return Some")
+    }
+
+    // 5. Live host TLS key creation & zero key-0 collision between MT cache and trace TLS blocks
+    let br = PerceusTlsBridge.current()
+    let tr = ThreadTrace.current()
+    testing.assert_true(br.is_valid(), "Perceus MT TLS bridge initialized")
+    testing.assert_true(tr.is_valid(), "ThreadTrace TLS block initialized")
+    let mt_state = unsafe { atomic_load_raw(static_addr(g_zc_mt_tls_state), 1) }
+    let tr_state = unsafe { atomic_load_raw(static_addr(g_zc_trace_tls_state), 1) }
+    let mt_key = unsafe { atomic_load_raw(static_addr(g_zc_mt_tls_key), 1) }
+    let tr_key = unsafe { atomic_load_raw(static_addr(g_zc_trace_tls_key), 1) }
+    testing.assert_eq_int(mt_state, 2, "MT TLS key state == Ready(2)")
+    testing.assert_eq_int(tr_state, 2, "Trace TLS key state == Ready(2)")
+    testing.assert_true(mt_key != tr_key, "MT cache and Trace TLS MUST hold distinct OS keys")
+    testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO live objects after DEF-304/DEF-292 test")
+}

@@ -52,10 +52,19 @@ pub pure fn join_lin_le_facts_convex(
     var i = 0
     while i < a.len() {
         let fa = a[i].lin
+        if i < b.len() {
+            let fb_same = b[i].lin
+            if lin_terms_match_sign(fa, fb_same) == 1 {
+                let mc = if fa.const_val < fb_same.const_val { fa.const_val } else { fb_same.const_val }
+                out.push(LinLeFact { lin = LinExpr { const_val = mc, terms = fa.terms } })
+                i = v_inc(i)
+                continue
+            }
+        }
         var j = 0
         while j < b.len() {
             let fb = b[j].lin
-            if fa.same_terms(fb) {
+            if lin_terms_match_sign(fa, fb) == 1 {
                 let mc = if fa.const_val < fb.const_val { fa.const_val } else { fb.const_val }
                 out.push(LinLeFact { lin = LinExpr { const_val = mc, terms = fa.terms } })
                 break
@@ -76,11 +85,50 @@ pub pure fn widen_lin_le_facts(a List[LinLeFact], b List[LinLeFact]) List[LinLeF
     var i = 0
     while i < a.len() {
         let fa = a[i].lin
+        if i < b.len() {
+            let fb_same = b[i].lin
+            if lin_terms_match_sign(fa, fb_same) == 1 {
+                if fa.const_val <= fb_same.const_val { out.push(a[i]) }
+                i = v_inc(i)
+                continue
+            }
+        }
         var j = 0
         while j < b.len() {
             let fb = b[j].lin
-            if fa.same_terms(fb) && fa.const_val <= fb.const_val {
+            if lin_terms_match_sign(fa, fb) == 1 && fa.const_val <= fb.const_val {
                 out.push(a[i])
+                break
+            }
+            j = v_inc(j)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Sound convex join for `local_rel_le` with index-aligned fast-path (`a` and `b` share order).
+pub pure fn join_local_rel_le(a List[RelDiffBound], b List[RelDiffBound]) List[RelDiffBound] {
+    var out List[RelDiffBound] = []
+    if a.len() == 0 || b.len() == 0 { return out }
+    var i = 0
+    while i < a.len() {
+        let r = a[i]
+        if i < b.len() {
+            let or_same = b[i]
+            if or_same.lhs == r.lhs && or_same.rhs == r.rhs {
+                let md = if r.max_diff > or_same.max_diff { r.max_diff } else { or_same.max_diff }
+                out.push(RelDiffBound { lhs = r.lhs, rhs = r.rhs, max_diff = md })
+                i = v_inc(i)
+                continue
+            }
+        }
+        var j = 0
+        while j < b.len() {
+            let or = b[j]
+            if or.lhs == r.lhs && or.rhs == r.rhs {
+                let md = if r.max_diff > or.max_diff { r.max_diff } else { or.max_diff }
+                out.push(RelDiffBound { lhs = r.lhs, rhs = r.rhs, max_diff = md })
                 break
             }
             j = v_inc(j)
@@ -100,6 +148,14 @@ pub pure fn widen_local_rel_le(a List[RelDiffBound], b List[RelDiffBound]) List[
     var i = 0
     while i < a.len() {
         let r = a[i]
+        if i < b.len() {
+            let ob_same = b[i]
+            if ob_same.lhs == r.lhs && ob_same.rhs == r.rhs {
+                if ob_same.max_diff <= r.max_diff { out.push(r) }
+                i = v_inc(i)
+                continue
+            }
+        }
         var j = 0
         while j < b.len() {
             let ob = b[j]

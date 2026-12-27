@@ -294,6 +294,22 @@ impl ClosureTierAnalyzer {
         inout diags List[Diag]
     ) List[ClosureSiteSummary] {
         var out List[ClosureSiteSummary] = []
+        var has_lambda = false
+        var ei = 0
+        while ei < arena.exprs.len() {
+            if arena.exprs[ei].kind.tag() == syntax.ExprKind.ExLambda.tag() {
+                has_lambda = true
+                break
+            }
+            ei = v_inc(ei)
+        }
+        if !has_lambda { return out }
+        var esc_idx = StrIndex.with_capacity(escape_summaries.len())
+        var esi = 0
+        while esi < escape_summaries.len() {
+            esc_idx.insert_if_absent(escape_summaries[esi].fn_name, esi)
+            esi = v_inc(esi)
+        }
         var di = 0
         while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
@@ -309,7 +325,10 @@ impl ClosureTierAnalyzer {
                             })
                             pi = v_inc(pi)
                         }
-                        let esc_opt = EscapeAnalyzer.find_summary(escape_summaries, d.name)
+                        let ehit = esc_idx.get(d.name)
+                        let esc_opt = if ehit >= 0 && ehit < escape_summaries.len() {
+                            Some(escape_summaries[ehit])
+                        } else { None }
                         clos_scan_stmts(arena, d.name, d.body, esc_opt, vars, out, diags, 0)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
@@ -328,7 +347,10 @@ impl ClosureTierAnalyzer {
                                             })
                                             pi = v_inc(pi)
                                         }
-                                        let esc_opt = EscapeAnalyzer.find_summary(escape_summaries, qn)
+                                        let ehit = esc_idx.get(qn)
+                                        let esc_opt = if ehit >= 0 && ehit < escape_summaries.len() {
+                                            Some(escape_summaries[ehit])
+                                        } else { None }
                                         clos_scan_stmts(arena, qn, md.body, esc_opt, vars, out, diags, 0)
                                     }
                                 }

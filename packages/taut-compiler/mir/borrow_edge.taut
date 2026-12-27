@@ -247,6 +247,113 @@ impl PerceusPlanner {
     ///   (1) `@mem.borrows` `OpCall` results (local & cross-module),
     ///   (2) `OpLocalStore`/`OpLocalLoad` local slot chains,
     ///   (3) aggregate `@mem.view` `OpAllocRecord` & `OpFieldGet`,
+    pure fn propagate_view_borrow_inst(
+        ins MirInst,
+        cap Int,
+        local_stores List[List[MirValId]],
+        is_view_val List[Bool],
+        inout edges List[BorrowEdge],
+        inout carries_borrow List[Bool],
+        inout is_borrow_parent List[Bool]
+    ) Bool {
+        if !ins.dst.is_some() {
+            return false
+        }
+        var changed = false
+        let dv = ins.dst.raw()
+        if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+            let lid = ins.local_id.raw()
+            if lid >= 0 && lid < local_stores.len() {
+                var si = 0
+                while si < local_stores[lid].len() {
+                    let sv = local_stores[lid][si]
+                    let svr = sv.raw()
+                    let dv_in_chain = dv >= 0 && dv < cap && dv < is_view_val.len()
+                        && dv < carries_borrow.len() && dv < is_borrow_parent.len()
+                        && (is_view_val[dv] || carries_borrow[dv] || is_borrow_parent[dv])
+                    let sv_in_chain = svr >= 0 && svr < cap && svr < is_view_val.len()
+                        && svr < carries_borrow.len()
+                        && (is_view_val[svr] || carries_borrow[svr])
+                    if dv_in_chain || sv_in_chain {
+                        let old_n = edges.len()
+                        mir_add_borrow_edge_uniq(edges, ins.dst, sv)
+                        if edges.len() > old_n { changed = true }
+                        if svr >= 0 && svr < cap && svr < is_borrow_parent.len() && !is_borrow_parent[svr] {
+                            is_borrow_parent[svr] = true
+                            changed = true
+                        }
+                        if dv >= 0 && dv < cap && svr >= 0 && svr < cap
+                            && svr < carries_borrow.len() && dv < carries_borrow.len()
+                            && carries_borrow[svr] && !carries_borrow[dv] {
+                            carries_borrow[dv] = true
+                            changed = true
+                        }
+                    }
+                    si = mir_inc(si)
+                }
+            }
+        }
+        if ins.op.tag() == MirOpKind.OpAllocRecord.tag() || ins.op.tag() == MirOpKind.OpEnumNew.tag() {
+            var ai = 0
+            while ai < ins.args.len() {
+                let av = ins.args[ai]
+                let avr = av.raw()
+                if avr >= 0 && avr < cap && avr < is_view_val.len() && avr < carries_borrow.len()
+                    && (is_view_val[avr] || carries_borrow[avr]) {
+                    let old_n = edges.len()
+                    mir_add_borrow_edge_uniq(edges, ins.dst, av)
+                    if edges.len() > old_n { changed = true }
+                    if dv >= 0 && dv < cap && dv < carries_borrow.len() && !carries_borrow[dv] {
+                        carries_borrow[dv] = true
+                        changed = true
+                    }
+                }
+                ai = mir_inc(ai)
+            }
+        }
+        if ins.op.is_borrow_projection() && ins.a0.is_some() {
+            let avr = ins.a0.raw()
+            if dv >= 0 && dv < cap && avr >= 0 && avr < cap
+                && avr < carries_borrow.len() && dv < carries_borrow.len()
+                && carries_borrow[avr] && !carries_borrow[dv] {
+                carries_borrow[dv] = true
+                changed = true
+            }
+        }
+        changed
+    }
+
+    pure fn propagate_view_borrow_edge_args(
+        edge_args List[MirValId],
+        tgt_params List[MirBlockParam],
+        cap Int,
+        is_view_val List[Bool],
+        inout edges List[BorrowEdge],
+        inout carries_borrow List[Bool]
+    ) Bool {
+        var changed = false
+        var ai = 0
+        while ai < edge_args.len() && ai < tgt_params.len() {
+            let av = edge_args[ai]
+            let bpv = tgt_params[ai].val
+            let avr = av.raw()
+            let bpr = bpv.raw()
+            if avr >= 0 && avr < cap && avr < is_view_val.len() && avr < carries_borrow.len()
+                && (is_view_val[avr] || carries_borrow[avr]
+                || (bpr >= 0 && bpr < cap && bpr < is_view_val.len() && is_view_val[bpr])) {
+                let old_n = edges.len()
+                mir_add_borrow_edge_uniq(edges, bpv, av)
+                if edges.len() > old_n { changed = true }
+                if bpr >= 0 && bpr < cap && bpr < carries_borrow.len() && !carries_borrow[bpr] {
+                    carries_borrow[bpr] = true
+                    changed = true
+                }
+            }
+            ai = mir_inc(ai)
+        }
+        changed
+    }
+
     ///   (4) `Option`/`Result` `OpEnumNew` & `OpEnumPayload`,
     ///   (5) CFG `TermJump`/`TermBranch` block-arg merges (`arg -> target.param`),
     /// and returns `(edges, is_view_val)` where `is_view_val[v]` marks zero-RC view values!
@@ -307,7 +414,6 @@ impl PerceusPlanner {
                         local_stores[lid].push(ins.a0)
                     }
                 }
-                // Path 1: `@mem.borrows(k)` `OpCall` results (cross-module & local!)
                 if ins.op.tag() == MirOpKind.OpCall.tag() && ins.dst.is_some() {
                     let bidx = if ins.borrow_arg_idx >= 0 {
                         ins.borrow_arg_idx
@@ -318,15 +424,10 @@ impl PerceusPlanner {
                         mir_add_borrow_edge_uniq(edges, ins.dst, ins.args[bidx])
                         let dv = ins.dst.raw()
                         let pv = ins.args[bidx].raw()
-                        if dv >= 0 && dv < cap {
-                            carries_borrow[dv] = true
-                        }
-                        if pv >= 0 && pv < cap {
-                            is_borrow_parent[pv] = true
-                        }
+                        if dv >= 0 && dv < cap { carries_borrow[dv] = true }
+                        if pv >= 0 && pv < cap { is_borrow_parent[pv] = true }
                     }
                 }
-                // Existing borrow projections (`OpFieldGet`, `OpEnumPayload`, `OpCopy`, `OpListGet`)
                 if ins.op.is_borrow_projection() && ins.dst.is_some() && ins.a0.is_some() {
                     mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0)
                     let dv = ins.dst.raw()
@@ -352,116 +453,30 @@ impl PerceusPlanner {
                 let blk = f.blocks[bi]
                 var ii = 0
                 while ii < blk.insts.len() {
-                    let ins = blk.insts[ii]
-                    if ins.dst.is_some() {
-                        let dv = ins.dst.raw()
-                        // Path 2: `OpLocalLoad` bridges stored view/borrowed-owner values into loaded SSA value
-                        // (without adding spurious edges on unrelated non-view locals!)
-                        if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
-                            let lid = ins.local_id.raw()
-                            if lid >= 0 && lid < local_stores.len() {
-                                var si = 0
-                                while si < local_stores[lid].len() {
-                                    let sv = local_stores[lid][si]
-                                    let svr = sv.raw()
-                                    let dv_in_chain = dv >= 0 && dv < cap
-                                        && (is_view_val[dv] || carries_borrow[dv] || is_borrow_parent[dv])
-                                    let sv_in_chain = svr >= 0 && svr < cap
-                                        && (is_view_val[svr] || carries_borrow[svr])
-                                    if dv_in_chain || sv_in_chain {
-                                        let old_n = edges.len()
-                                        mir_add_borrow_edge_uniq(edges, ins.dst, sv)
-                                        if edges.len() > old_n { changed = true }
-                                        if svr >= 0 && svr < cap && !is_borrow_parent[svr] {
-                                            is_borrow_parent[svr] = true
-                                            changed = true
-                                        }
-                                        if dv >= 0 && dv < cap && svr >= 0 && svr < cap && carries_borrow[svr]
-                                            && !carries_borrow[dv] {
-                                            carries_borrow[dv] = true
-                                            changed = true
-                                        }
-                                    }
-                                    si = mir_inc(si)
-                                }
-                            }
-                        }
-                        // Path 3 & 4: Aggregate `@mem.view` struct construction (`OpAllocRecord`) &
-                        // `Option`/`Result` construction (`OpEnumNew`) propagate borrow edges from args!
-                        if ins.op.tag() == MirOpKind.OpAllocRecord.tag()
-                            || ins.op.tag() == MirOpKind.OpEnumNew.tag() {
-                            var ai = 0
-                            while ai < ins.args.len() {
-                                let av = ins.args[ai]
-                                let avr = av.raw()
-                                if avr >= 0 && avr < cap && (is_view_val[avr] || carries_borrow[avr]) {
-                                    let old_n = edges.len()
-                                    mir_add_borrow_edge_uniq(edges, ins.dst, av)
-                                    if edges.len() > old_n { changed = true }
-                                    if dv >= 0 && dv < cap && !carries_borrow[dv] {
-                                        carries_borrow[dv] = true
-                                        changed = true
-                                    }
-                                }
-                                ai = mir_inc(ai)
-                            }
-                        }
-                        // Propagate `carries_borrow` across `OpFieldGet` / `OpEnumPayload` / `OpCopy`
-                        if ins.op.is_borrow_projection() && ins.a0.is_some() {
-                            let avr = ins.a0.raw()
-                            if dv >= 0 && dv < cap && avr >= 0 && avr < cap && carries_borrow[avr]
-                                && !carries_borrow[dv] {
-                                carries_borrow[dv] = true
-                                changed = true
-                            }
-                        }
+                    if PerceusPlanner.propagate_view_borrow_inst(
+                        blk.insts[ii], cap, local_stores, is_view_val, edges, carries_borrow, is_borrow_parent
+                    ) {
+                        changed = true
                     }
                     ii = mir_inc(ii)
                 }
-                // Path 5: CFG branch merges (`TermJump`/`TermBranch` args -> target `blk.params`)
                 let tm = blk.term
                 if tm.kind.tag() == MirTermKind.TermJump.tag() || tm.kind.tag() == MirTermKind.TermBranch.tag() {
                     let tb = tm.target.raw()
                     if tb >= 0 && tb < f.blocks.len() {
-                        var tai = 0
-                        while tai < tm.args.len() && tai < f.blocks[tb].params.len() {
-                            let av = tm.args[tai]
-                            let bpv = f.blocks[tb].params[tai].val
-                            let avr = av.raw()
-                            let bpr = bpv.raw()
-                            if avr >= 0 && avr < cap
-                                && (is_view_val[avr] || carries_borrow[avr] || (bpr >= 0 && bpr < cap && is_view_val[bpr])) {
-                                let old_n = edges.len()
-                                mir_add_borrow_edge_uniq(edges, bpv, av)
-                                if edges.len() > old_n { changed = true }
-                                if bpr >= 0 && bpr < cap && !carries_borrow[bpr] {
-                                    carries_borrow[bpr] = true
-                                    changed = true
-                                }
-                            }
-                            tai = mir_inc(tai)
+                        if PerceusPlanner.propagate_view_borrow_edge_args(
+                            tm.args, f.blocks[tb].params, cap, is_view_val, edges, carries_borrow
+                        ) {
+                            changed = true
                         }
                     }
                     if tm.kind.tag() == MirTermKind.TermBranch.tag() {
                         let eb = tm.else_target.raw()
                         if eb >= 0 && eb < f.blocks.len() {
-                            var eai = 0
-                            while eai < tm.else_args.len() && eai < f.blocks[eb].params.len() {
-                                let av = tm.else_args[eai]
-                                let bpv = f.blocks[eb].params[eai].val
-                                let avr = av.raw()
-                                let bpr = bpv.raw()
-                                if avr >= 0 && avr < cap
-                                    && (is_view_val[avr] || carries_borrow[avr] || (bpr >= 0 && bpr < cap && is_view_val[bpr])) {
-                                    let old_n = edges.len()
-                                    mir_add_borrow_edge_uniq(edges, bpv, av)
-                                    if edges.len() > old_n { changed = true }
-                                    if bpr >= 0 && bpr < cap && !carries_borrow[bpr] {
-                                        carries_borrow[bpr] = true
-                                        changed = true
-                                    }
-                                }
-                                eai = mir_inc(eai)
+                            if PerceusPlanner.propagate_view_borrow_edge_args(
+                                tm.else_args, f.blocks[eb].params, cap, is_view_val, edges, carries_borrow
+                            ) {
+                                changed = true
                             }
                         }
                     }

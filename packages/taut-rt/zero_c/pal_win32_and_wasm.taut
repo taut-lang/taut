@@ -100,6 +100,9 @@ extern "C" fn HeapFree(heap WinHandle, flags UInt32, mem MutPtr[CVoid]) CInt
 extern "C" fn FlsAlloc(callback Ptr[CVoid]) UInt32
 
 @target(os = "windows")
+extern "C" fn GetModuleHandleExA(flags UInt32, module_name Ptr[CVoid], out_module MutPtr[WinHandle]) CInt
+
+@target(os = "windows")
 extern "C" fn FlsGetValue(fls_idx UInt32) MutPtr[CVoid]
 
 @target(os = "windows")
@@ -399,10 +402,23 @@ fn pal_vm_free_page_64k(page MutPtr[CVoid]) {
 
 @target(os = "windows")
 fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
+    // DEF-292: Pin the owning DLL (`GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN`)
+    // whenever registering a non-null FLS destructor so a host `FreeLibrary` cannot unmap `dtor`
+    // before `ExitProcess` executes `ntdll!RtlProcessFlsData` (0 UCRT, pure `kernel32.dll`).
+    if (dtor.as(USize)) != 0usize {
+        var pinned = WinHandle.from(null_cvoid())
+        unsafe {
+            discard GetModuleHandleExA(
+                win32_pin_module_from_addr_flags(),
+                dtor,
+                MutPtr.of(pinned),
+            )
+        }
+    }
     // Win32 Fiber-Local Storage (`FlsAlloc`) invokes `dtor(val)` automatically on thread/fiber exit
     // (exact parity with POSIX `pthread_key_create` + `taut_slab.h` `ts_win_fls_dtor`, 0 UCRT).
     let idx = unsafe { FlsAlloc(dtor) }
-    if idx == 0xFFFFFFFFu32 {
+    if !tls_key_win32_fls_ok(idx) {
         false
     } else {
         unsafe { out_key.write(idx.as(UInt64)) }
@@ -754,7 +770,7 @@ fn pal_tls_key_create_raw(dtor Ptr[CVoid], out_key MutPtr[UInt64]) Bool {
     discard dtor
     let p = unsafe { static_addr(g_wasm_tls_key_next) }
     let id = unsafe { atomic_fetch_add_raw(p, 1, 0) }
-    if id >= 1 && id <= 4 {
+    if tls_key_wasm_slot_ok(id) {
         unsafe { out_key.write(id.wrapping_as(UInt64)) }
         true
     } else {

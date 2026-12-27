@@ -138,7 +138,7 @@ impl L0Env {
         while i < self.ext.lin_le_facts.len() {
             let ex = self.ext.lin_le_facts[i].lin
             let dlen = diff.terms.len() - ex.terms.len()
-            if dlen >= -2 && dlen <= 2 {
+            if dlen >= -2 && dlen <= 2 && lin_shares_any_term(diff, ex) {
                 match diff.sub(ex) {
                     Some(rem) => {
                         if (rem.is_const() && rem.const_val <= 0) || rem.proves_scaled_rel_le_in_env(self) {

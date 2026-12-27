@@ -2279,3 +2279,53 @@ pub fn main() Int {
     m_bad4.funcs.push(f4)
     assert m_bad4.validate_ssa().is_err()
 }
+
+@test
+fn test_cow_hoist_inout_rec_call_never_hoists_stale_field_reads() {
+    // FTDD regression: passing `&rec` to an `inout` callee inside a loop can mutate ANY field of `rec`
+    // (scalar or container). `PerceusPlanner.hoist_loop_cow_unique` MUST NEVER hoist `OpFieldGet`
+    // reads of `rec` into the loop preheader across an `inout` record call (`has_call_rec_addr`).
+    let src = "import std.text\nrecord RecCounter {\n    pub n Int\n    pub xs List[Int]\n}\n@noinline\npure fn bump_rec(inout c RecCounter) {\n    c.n = wrapping { c.n + 1 }\n    c.xs.push(c.n)\n}\npub fn main() Int {\n    var c = RecCounter { n = 0, xs = [] }\n    var pass = 0\n    var hits = 0\n    var len_hits = 0\n    while pass < 3 {\n        let prev = c.n\n        var i = 0\n        while i < 2 {\n            let before = c.n\n            let blen = c.xs.len()\n            bump_rec(c)\n            if c.n > before { hits = wrapping { hits + 1 } }\n            if c.xs.len() > blen { len_hits = wrapping { len_hits + 1 } }\n            i = wrapping { i + 1 }\n        }\n        if c.n == prev { break }\n        pass = wrapping { pass + 1 }\n    }\n    println(\"n=\" ++ text.from_int(c.n) ++ \" hits=\" ++ text.from_int(hits) ++ \" lhits=\" ++ text.from_int(len_hits))\n    0\n}\n"
+    var m0 = match mir.AstLowerer.lower_source("cow_hoist_rec_inout", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    let emitter = mir.KbcEmitter.new()
+    assert m0.validate_ssa().is_ok()
+    assert planner.run_module(m0).is_ok()
+    let kbc0 = match emitter.emit_module(m0) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("cow_hoist_rec_inout_o0", kbc0, "-O0")
+    assert rc0 == 0
+    assert out0.trim() == "n=6 hits=6 lhits=6"
+
+    var m2 = match mir.AstLowerer.lower_source("cow_hoist_rec_inout_opt", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m2.run_inline_and_spec_pass().is_ok()
+    assert m2.validate_ssa().is_ok()
+    assert planner.run_module(m2).is_ok()
+    let kbc2 = match emitter.emit_module(m2) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc2, out2) = run_kbc_native_opt("cow_hoist_rec_inout_o2", kbc2, "-O2")
+    assert rc2 == 0
+    assert out2.trim() == "n=6 hits=6 lhits=6"
+}

@@ -1217,3 +1217,39 @@ pure fn mir_val_list_tail_in_flag(vs List[MirValId], flags List[Bool]) Bool {
     }
     false
 }
+
+record MirUniqCallerCtx {
+    def_b     List[Int]
+    def_i     List[Int]
+    idom      List[Int]
+    reachable List[Bool]
+}
+
+pure fn mir_fn_has_cow_on_inout_local(f MirFunc, clid Int) Bool {
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var is_addr = List.filled(cap, false)
+    var bi = 0
+    while bi < f.blocks.len() {
+        var ii = 0
+        while ii < f.blocks[bi].insts.len() {
+            let ins = f.blocks[bi].insts[ii]
+            if ins.op.tag() == MirOpKind.OpLocalAddr.tag() && ins.local_id.raw() == clid
+                && ins.dst.is_some() && ins.dst.raw() < cap {
+                is_addr[ins.dst.raw()] = true
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    bi = 0
+    while bi < f.blocks.len() {
+        var ii = 0
+        while ii < f.blocks[bi].insts.len() {
+            let ins = f.blocks[bi].insts[ii]
+            if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() && mir_val_in_flag(ins.a0, is_addr) { return true }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    false
+}

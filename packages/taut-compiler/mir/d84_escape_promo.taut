@@ -130,6 +130,260 @@ impl MirModule {
         }
     }
 
+    pure fn scan_hosted_stack_promo_inst(
+        self,
+        bi Int,
+        ins MirInst,
+        cap Int,
+        nloc Int,
+        def_bb List[Int],
+        val_tys List[MirType],
+        stored_to_local List[Bool],
+        inout promo List[Bool],
+        inout escaped List[Bool],
+        inout used_other_bb List[Bool],
+        inout clos_fn_recv List[Int],
+        inout loc_bad List[Bool],
+        inout loc_stores List[Int],
+        inout loc_store_bb List[Int]
+    ) {
+        if ins.a0.is_some() && ins.a0.raw() < cap && ins.a0.raw() < def_bb.len()
+            && ins.a0.raw() < used_other_bb.len() && def_bb[ins.a0.raw()] != bi {
+            used_other_bb[ins.a0.raw()] = true
+        }
+        if ins.a1.is_some() && ins.a1.raw() < cap && ins.a1.raw() < def_bb.len()
+            && ins.a1.raw() < used_other_bb.len() && def_bb[ins.a1.raw()] != bi {
+            used_other_bb[ins.a1.raw()] = true
+        }
+        match ins.op {
+            MirOpKind.OpAllocRecord => {
+                mir_mark_val_list_flags(escaped, ins.args)
+                let nf = ins.args.len()
+                if ins.dst.is_some() && ins.dst.raw() < cap && ins.dst.raw() < promo.len() && nf <= 128 {
+                    let ridx = self.find_record(ins.imm_str)
+                    var all_non_rc = true
+                    var fi = 0
+                    while fi < nf {
+                        let ar = ins.args[fi].raw()
+                        let arg_rc = ar >= 0 && ar < cap && ar < val_tys.len() && val_tys[ar].is_rc_managed()
+                        let def_rc = ridx >= 0 && ridx < self.records.len()
+                            && fi < self.records[ridx].field_tys.len()
+                            && self.records[ridx].field_tys[fi].is_rc_managed()
+                        if arg_rc || def_rc {
+                            all_non_rc = false
+                        }
+                        fi = mir_inc(fi)
+                    }
+                    if all_non_rc {
+                        promo[ins.dst.raw()] = true
+                    }
+                }
+            }
+            MirOpKind.OpEnumNew => {
+                mir_mark_val_list_flags(escaped, ins.args)
+                let np = ins.args.len()
+                if ins.dst.is_some() && ins.dst.raw() < cap && ins.dst.raw() < promo.len() && np > 0 && np <= 64 {
+                    var all_non_rc = true
+                    var ei = 0
+                    while ei < np {
+                        let ar = ins.args[ei].raw()
+                        if ar >= 0 && ar < cap && ar < val_tys.len() && val_tys[ar].is_rc_managed() {
+                            all_non_rc = false
+                        }
+                        ei = mir_inc(ei)
+                    }
+                    if all_non_rc {
+                        promo[ins.dst.raw()] = true
+                    }
+                }
+            }
+            MirOpKind.OpCall => {
+                mir_mark_val_flag(escaped, ins.a0)
+                mir_mark_val_flag(escaped, ins.a1)
+                var cai = 0
+                while cai < ins.args.len() {
+                    if self.callee_param_escapes(ins.imm_str, cai) {
+                        mir_mark_val_flag(escaped, ins.args[cai])
+                    }
+                    cai = mir_inc(cai)
+                }
+            }
+            MirOpKind.OpCallIndirect => {
+                mir_mark_val_flag(escaped, ins.a0)
+                mir_mark_val_flag(escaped, ins.a1)
+                let a0r = ins.a0.raw()
+                let self_clos = if a0r >= 0 && a0r < clos_fn_recv.len() { clos_fn_recv[a0r] } else { -1 }
+                var ci = 0
+                while ci < ins.args.len() {
+                    let is_self_env = ci == 0 && self_clos >= 0 && ins.args[0].raw() == self_clos
+                    if !is_self_env {
+                        mir_mark_val_flag(escaped, ins.args[ci])
+                    }
+                    ci = mir_inc(ci)
+                }
+            }
+            MirOpKind.OpListNew | MirOpKind.OpListSet | MirOpKind.OpIntrin => {
+                mir_mark_val_flag(escaped, ins.a0)
+                mir_mark_val_flag(escaped, ins.a1)
+                mir_mark_val_list_flags(escaped, ins.args)
+            }
+            MirOpKind.OpFieldGet => {
+                if ins.imm_str == "__clos_fn" && ins.dst.is_some() && ins.a0.is_some()
+                    && ins.dst.raw() < clos_fn_recv.len() {
+                    clos_fn_recv[ins.dst.raw()] = ins.a0.raw()
+                }
+            }
+            MirOpKind.OpDynPack => {
+                mir_mark_val_flag(escaped, ins.a0)
+                let a0_is_rc = ins.a0.is_some() && ins.a0.raw() < cap && ins.a0.raw() < val_tys.len()
+                    && val_tys[ins.a0.raw()].is_rc_managed()
+                if ins.dst.is_some() && ins.dst.raw() < cap && ins.dst.raw() < promo.len()
+                    && ins.dst.raw() < stored_to_local.len()
+                    && (!a0_is_rc || !stored_to_local[ins.dst.raw()]) {
+                    promo[ins.dst.raw()] = true
+                }
+            }
+            MirOpKind.OpClosureNew => {
+                mir_mark_val_list_flags(escaped, ins.args)
+                let nc = ins.args.len()
+                if ins.dst.is_some() && ins.dst.raw() < cap && ins.dst.raw() < promo.len() && nc > 0 && nc <= 62 {
+                    var all_non_rc = true
+                    var ci = 0
+                    while ci < nc {
+                        let ar = ins.args[ci].raw()
+                        if ar >= 0 && ar < cap && ar < val_tys.len() && val_tys[ar].is_rc_managed() {
+                            all_non_rc = false
+                        }
+                        ci = mir_inc(ci)
+                    }
+                    if all_non_rc {
+                        promo[ins.dst.raw()] = true
+                    }
+                }
+            }
+            MirOpKind.OpFieldSet | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpListPush
+                | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr | MirOpKind.OpBytesPush
+                | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr => {
+                mir_mark_val_flag(escaped, ins.a0)
+                mir_mark_val_flag(escaped, ins.a1)
+            }
+            MirOpKind.OpLocalAddr => {
+                let lid = ins.local_id.raw()
+                if lid >= 0 && lid < nloc && lid < loc_bad.len() {
+                    loc_bad[lid] = true
+                }
+            }
+            MirOpKind.OpLocalStore => {
+                let lid = ins.local_id.raw()
+                if lid >= 0 && lid < nloc && lid < loc_bad.len()
+                    && lid < loc_stores.len() && lid < loc_store_bb.len() {
+                    loc_stores[lid] = mir_inc(loc_stores[lid])
+                    if loc_stores[lid] > 1 {
+                        loc_bad[lid] = true
+                    }
+                    loc_store_bb[lid] = bi
+                    if ins.a0.is_some() && ins.a0.raw() < cap && ins.a0.raw() < def_bb.len()
+                        && def_bb[ins.a0.raw()] != bi {
+                        loc_bad[lid] = true
+                    }
+                }
+            }
+            MirOpKind.OpLocalLoad | MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr
+                | MirOpKind.OpConstUnit | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy
+                | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem
+                | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr
+                | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe
+                | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc
+                | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpRcInc
+                | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr
+                | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf
+                | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpBytesNew | MirOpKind.OpBytesLen
+                | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
+                | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpTrap | MirOpKind.OpTextSlice
+                | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+                | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
+                | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpFnAddr
+                | MirOpKind.OpVtableLoad => {}
+        }
+    }
+
+    pure fn propagate_hosted_stack_escapes(
+        mf MirFunc,
+        cap Int,
+        nloc Int,
+        bb0_has_pred Bool,
+        def_bb List[Int],
+        loc_used_other_bb List[Bool],
+        inout escaped List[Bool],
+        inout loc_bad List[Bool]
+    ) {
+        var changed = true
+        var iter = 0
+        while changed && iter < 8 {
+            changed = false
+            var bi = 0
+            while bi < mf.blocks.len() {
+                let blk = mf.blocks[bi]
+                var ii = 0
+                while ii < blk.insts.len() {
+                    let ins = blk.insts[ii]
+                    if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.dst.is_some() && ins.a0.is_some() {
+                        let dr = ins.dst.raw()
+                        let sr = ins.a0.raw()
+                        if dr < cap && sr < cap && dr < escaped.len() && sr < escaped.len()
+                            && escaped[dr] && !escaped[sr] {
+                            escaped[sr] = true
+                            changed = true
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpDynPack.tag() && ins.dst.is_some() && ins.a0.is_some() {
+                        let dr = ins.dst.raw()
+                        let sr = ins.a0.raw()
+                        if dr < cap && sr < cap && dr < escaped.len() && sr < escaped.len()
+                            && escaped[dr] && !escaped[sr] {
+                            escaped[sr] = true
+                            changed = true
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpClosureNew.tag() && ins.dst.is_some() {
+                        let dr = ins.dst.raw()
+                        if dr < cap && dr < escaped.len() && escaped[dr] {
+                            var ci = 0
+                            while ci < ins.args.len() {
+                                let sr = ins.args[ci].raw()
+                                if sr >= 0 && sr < cap && sr < escaped.len() && !escaped[sr] {
+                                    escaped[sr] = true
+                                    changed = true
+                                }
+                                ci = mir_inc(ci)
+                            }
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() {
+                        let dr = ins.dst.raw()
+                        let lid = ins.local_id.raw()
+                        if dr < cap && dr < escaped.len() && lid >= 0 && lid < nloc && lid < loc_bad.len()
+                            && escaped[dr] && !loc_bad[lid] {
+                            loc_bad[lid] = true
+                            changed = true
+                        }
+                    } else if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
+                        let lid = ins.local_id.raw()
+                        let sr = ins.a0.raw()
+                        if sr < cap && sr < escaped.len() && sr < def_bb.len()
+                            && lid >= 0 && lid < nloc && lid < loc_bad.len() && lid < loc_used_other_bb.len() {
+                            let cross_bb_non_entry = loc_used_other_bb[lid] && (def_bb[sr] != 0 || bb0_has_pred)
+                            if (loc_bad[lid] || cross_bb_non_entry) && !escaped[sr] {
+                                escaped[sr] = true
+                                changed = true
+                            }
+                        }
+                    }
+                    ii = mir_inc(ii)
+                }
+                bi = mir_inc(bi)
+            }
+            iter = mir_inc(iter)
+        }
+    }
+
     /// Sound conservative intra/inter-procedural escape analysis for hosted-mode non-escaping stack promotion.
     /// Marks ONLY scalar-only `OpAllocRecord`, payload `OpEnumNew`, non-escaping `OpDynPack` (when data is non-RC
     /// or not stored into a local slot), and scalar-capture Tier-1 `OpClosureNew` (`0` escapes, no mutation/CoW,
@@ -221,160 +475,10 @@ impl MirModule {
             let blk = mf.blocks[bi]
             var ii = 0
             while ii < blk.insts.len() {
-                let ins = blk.insts[ii]
-                if ins.a0.is_some() && ins.a0.raw() < cap && def_bb[ins.a0.raw()] != bi {
-                    used_other_bb[ins.a0.raw()] = true
-                }
-                if ins.a1.is_some() && ins.a1.raw() < cap && def_bb[ins.a1.raw()] != bi {
-                    used_other_bb[ins.a1.raw()] = true
-                }
-                match ins.op {
-                    MirOpKind.OpAllocRecord => {
-                        mir_mark_val_list_flags(escaped, ins.args)
-                        let nf = ins.args.len()
-                        if ins.dst.is_some() && ins.dst.raw() < cap && nf <= 128 {
-                            let ridx = self.find_record(ins.imm_str)
-                            var all_non_rc = true
-                            var fi = 0
-                            while fi < nf {
-                                let ar = ins.args[fi].raw()
-                                let arg_rc = ar >= 0 && ar < cap && val_tys[ar].is_rc_managed()
-                                let def_rc = ridx >= 0 && ridx < self.records.len()
-                                    && fi < self.records[ridx].field_tys.len()
-                                    && self.records[ridx].field_tys[fi].is_rc_managed()
-                                if arg_rc || def_rc {
-                                    all_non_rc = false
-                                }
-                                fi = mir_inc(fi)
-                            }
-                            if all_non_rc {
-                                promo[ins.dst.raw()] = true
-                            }
-                        }
-                    }
-                    MirOpKind.OpEnumNew => {
-                        mir_mark_val_list_flags(escaped, ins.args)
-                        let np = ins.args.len()
-                        if ins.dst.is_some() && ins.dst.raw() < cap && np > 0 && np <= 64 {
-                            var all_non_rc = true
-                            var ei = 0
-                            while ei < np {
-                                let ar = ins.args[ei].raw()
-                                if ar >= 0 && ar < cap && val_tys[ar].is_rc_managed() {
-                                    all_non_rc = false
-                                }
-                                ei = mir_inc(ei)
-                            }
-                            if all_non_rc {
-                                promo[ins.dst.raw()] = true
-                            }
-                        }
-                    }
-                    MirOpKind.OpCall => {
-                        mir_mark_val_flag(escaped, ins.a0)
-                        mir_mark_val_flag(escaped, ins.a1)
-                        var cai = 0
-                        while cai < ins.args.len() {
-                            if self.callee_param_escapes(ins.imm_str, cai) {
-                                mir_mark_val_flag(escaped, ins.args[cai])
-                            }
-                            cai = mir_inc(cai)
-                        }
-                    }
-                    MirOpKind.OpCallIndirect => {
-                        mir_mark_val_flag(escaped, ins.a0)
-                        mir_mark_val_flag(escaped, ins.a1)
-                        let a0r = ins.a0.raw()
-                        let self_clos = if a0r >= 0 && a0r < clos_fn_recv.len() { clos_fn_recv[a0r] } else { -1 }
-                        var ci = 0
-                        while ci < ins.args.len() {
-                            let is_self_env = ci == 0 && self_clos >= 0 && ins.args[0].raw() == self_clos
-                            if !is_self_env {
-                                mir_mark_val_flag(escaped, ins.args[ci])
-                            }
-                            ci = mir_inc(ci)
-                        }
-                    }
-                    MirOpKind.OpListNew | MirOpKind.OpListSet | MirOpKind.OpIntrin => {
-                        mir_mark_val_flag(escaped, ins.a0)
-                        mir_mark_val_flag(escaped, ins.a1)
-                        mir_mark_val_list_flags(escaped, ins.args)
-                    }
-                    MirOpKind.OpFieldGet => {
-                        if ins.imm_str == "__clos_fn" && ins.dst.is_some() && ins.a0.is_some()
-                            && ins.dst.raw() < clos_fn_recv.len() {
-                            clos_fn_recv[ins.dst.raw()] = ins.a0.raw()
-                        }
-                    }
-                    MirOpKind.OpDynPack => {
-                        mir_mark_val_flag(escaped, ins.a0)
-                        let a0_is_rc = ins.a0.is_some() && ins.a0.raw() < cap && val_tys[ins.a0.raw()].is_rc_managed()
-                        if ins.dst.is_some() && ins.dst.raw() < cap
-                            && (!a0_is_rc || !stored_to_local[ins.dst.raw()]) {
-                            promo[ins.dst.raw()] = true
-                        }
-                    }
-                    MirOpKind.OpClosureNew => {
-                        mir_mark_val_list_flags(escaped, ins.args)
-                        let nc = ins.args.len()
-                        if ins.dst.is_some() && ins.dst.raw() < cap && nc > 0 && nc <= 62 {
-                            var all_non_rc = true
-                            var ci = 0
-                            while ci < nc {
-                                let ar = ins.args[ci].raw()
-                                if ar >= 0 && ar < cap && val_tys[ar].is_rc_managed() {
-                                    all_non_rc = false
-                                }
-                                ci = mir_inc(ci)
-                            }
-                            if all_non_rc {
-                                promo[ins.dst.raw()] = true
-                            }
-                        }
-                    }
-                    MirOpKind.OpFieldSet | MirOpKind.OpFieldAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpListPush
-                        | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr | MirOpKind.OpBytesPush
-                        | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr => {
-                        mir_mark_val_flag(escaped, ins.a0)
-                        mir_mark_val_flag(escaped, ins.a1)
-                    }
-                    MirOpKind.OpLocalAddr => {
-                        let lid = ins.local_id.raw()
-                        if lid >= 0 && lid < nloc && lid < loc_bad.len() {
-                            loc_bad[lid] = true
-                        }
-                    }
-                    MirOpKind.OpLocalStore => {
-                        let lid = ins.local_id.raw()
-                        if lid >= 0 && lid < nloc && lid < loc_bad.len()
-                            && lid < loc_stores.len() && lid < loc_store_bb.len() {
-                            loc_stores[lid] = mir_inc(loc_stores[lid])
-                            if loc_stores[lid] > 1 {
-                                loc_bad[lid] = true
-                            }
-                            loc_store_bb[lid] = bi
-                            if ins.a0.is_some() && ins.a0.raw() < cap && def_bb[ins.a0.raw()] != bi {
-                                loc_bad[lid] = true
-                            }
-                        }
-                    }
-                    MirOpKind.OpLocalLoad | MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr
-                        | MirOpKind.OpConstUnit | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy
-                        | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem
-                        | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr
-                        | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe
-                        | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc
-                        | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpRcInc
-                        | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr
-                        | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf
-                        | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpBytesNew | MirOpKind.OpBytesLen
-                        | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
-                        | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpTrap | MirOpKind.OpTextSlice
-                        | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
-                        | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
-                        | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpFnAddr
-                        | MirOpKind.OpVtableLoad => {}
-                }
+                self.scan_hosted_stack_promo_inst(
+                    bi, blk.insts[ii], cap, nloc, def_bb, val_tys, stored_to_local,
+                    promo, escaped, used_other_bb, clos_fn_recv, loc_bad, loc_stores, loc_store_bb
+                )
                 ii = mir_inc(ii)
             }
             let tm = blk.term
@@ -402,67 +506,9 @@ impl MirModule {
             bi = mir_inc(bi)
         }
 
-        var changed = true
-        var iter = 0
-        while changed && iter < 8 {
-            changed = false
-            bi = 0
-            while bi < mf.blocks.len() {
-                let blk = mf.blocks[bi]
-                var ii = 0
-                while ii < blk.insts.len() {
-                    let ins = blk.insts[ii]
-                    if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.dst.is_some() && ins.a0.is_some() {
-                        let dr = ins.dst.raw()
-                        let sr = ins.a0.raw()
-                        if dr < cap && sr < cap && escaped[dr] && !escaped[sr] {
-                            escaped[sr] = true
-                            changed = true
-                        }
-                    } else if ins.op.tag() == MirOpKind.OpDynPack.tag() && ins.dst.is_some() && ins.a0.is_some() {
-                        let dr = ins.dst.raw()
-                        let sr = ins.a0.raw()
-                        if dr < cap && sr < cap && escaped[dr] && !escaped[sr] {
-                            escaped[sr] = true
-                            changed = true
-                        }
-                    } else if ins.op.tag() == MirOpKind.OpClosureNew.tag() && ins.dst.is_some() {
-                        let dr = ins.dst.raw()
-                        if dr < cap && escaped[dr] {
-                            var ci = 0
-                            while ci < ins.args.len() {
-                                let sr = ins.args[ci].raw()
-                                if sr >= 0 && sr < cap && !escaped[sr] {
-                                    escaped[sr] = true
-                                    changed = true
-                                }
-                                ci = mir_inc(ci)
-                            }
-                        }
-                    } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() {
-                        let dr = ins.dst.raw()
-                        let lid = ins.local_id.raw()
-                        if dr < cap && lid >= 0 && lid < nloc && lid < loc_bad.len() && escaped[dr] && !loc_bad[lid] {
-                            loc_bad[lid] = true
-                            changed = true
-                        }
-                    } else if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
-                        let lid = ins.local_id.raw()
-                        let sr = ins.a0.raw()
-                        if sr < cap && lid >= 0 && lid < nloc && lid < loc_bad.len() && lid < loc_used_other_bb.len() {
-                            let cross_bb_non_entry = loc_used_other_bb[lid] && (def_bb[sr] != 0 || bb0_has_pred)
-                            if (loc_bad[lid] || cross_bb_non_entry) && !escaped[sr] {
-                                escaped[sr] = true
-                                changed = true
-                            }
-                        }
-                    }
-                    ii = mir_inc(ii)
-                }
-                bi = mir_inc(bi)
-            }
-            iter = mir_inc(iter)
-        }
+        MirModule.propagate_hosted_stack_escapes(
+            mf, cap, nloc, bb0_has_pred, def_bb, loc_used_other_bb, escaped, loc_bad
+        )
 
         var vi = 0
         while vi < cap {

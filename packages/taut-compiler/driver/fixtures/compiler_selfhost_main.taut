@@ -537,6 +537,13 @@ pub fn main() Int {
             return 5
         }
     }
+    match m.run_inline_and_spec_pass() {
+        Ok(_) => {}
+        Err(e) => {
+            println("SELFHOST_COMPILER_FAIL: inline_spec: " ++ e)
+            return 17
+        }
+    }
     let planner = PerceusPlanner.new()
     let plans = match planner.run_module(m) {
         Ok(ps) => ps

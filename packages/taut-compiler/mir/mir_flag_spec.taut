@@ -191,6 +191,221 @@ pure fn mir_store_dominates_load(idom List[Int], sbb Int, sii Int, lbb Int, lii 
     block_dominates(idom, sbb, lbb)
 }
 
+record MirConstFoldState {
+    has_int  List[Bool]
+    int_val  List[Int]
+    has_bool List[Bool]
+    bool_val List[Bool]
+    has_etag List[Bool]
+    etag_val List[Int]
+}
+
+impl MirConstFoldState {
+    pure fn copy_slot(inout self, dst Int, src Int, cap Int) {
+        if dst < 0 || dst >= cap || src < 0 || src >= cap { return }
+        if src < self.has_int.len() && dst < self.has_int.len() && src < self.int_val.len() && dst < self.int_val.len()
+            && self.has_int[src] {
+            self.has_int[dst] = true
+            self.int_val[dst] = self.int_val[src]
+        }
+        if src < self.has_bool.len() && dst < self.has_bool.len() && src < self.bool_val.len()
+            && dst < self.bool_val.len() && self.has_bool[src] {
+            self.has_bool[dst] = true
+            self.bool_val[dst] = self.bool_val[src]
+        }
+        if src < self.has_etag.len() && dst < self.has_etag.len() && src < self.etag_val.len()
+            && dst < self.etag_val.len() && self.has_etag[src] {
+            self.has_etag[dst] = true
+            self.etag_val[dst] = self.etag_val[src]
+        }
+    }
+}
+
+pure fn mir_fold_const_branches_inst(
+    inout blk MirBlock,
+    bi Int,
+    ii Int,
+    cap Int,
+    ss_ok List[Bool],
+    ss_val List[Int],
+    ss_bb List[Int],
+    ss_ii List[Int],
+    idom List[Int],
+    inout st MirConstFoldState
+) Bool {
+    if ii < 0 || ii >= blk.insts.len() { return false }
+    var ins = blk.insts[ii]
+    let dr = ins.dst.raw()
+    let a0r = ins.a0.raw()
+    let a1r = ins.a1.raw()
+    if !ins.dst.is_some() || dr < 0 || dr >= cap
+        || dr >= st.has_int.len() || dr >= st.int_val.len()
+        || dr >= st.has_bool.len() || dr >= st.bool_val.len()
+        || dr >= st.has_etag.len() || dr >= st.etag_val.len() {
+        return false
+    }
+    if ins.op.tag() == MirOpKind.OpConstInt.tag() {
+        st.has_int[dr] = true; st.int_val[dr] = ins.imm_int; return false
+    }
+    if ins.op.tag() == MirOpKind.OpConstBool.tag() {
+        st.has_bool[dr] = true; st.bool_val[dr] = ins.imm_int != 0; return false
+    }
+    if ins.op.tag() == MirOpKind.OpEnumNew.tag() && ins.args.len() == 0 {
+        st.has_etag[dr] = true; st.etag_val[dr] = ins.imm_int; return false
+    }
+    if ins.op.tag() == MirOpKind.OpCopy.tag() {
+        st.copy_slot(dr, a0r, cap)
+        return false
+    }
+    if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+        let lr = ins.local_id.raw()
+        if lr >= 0 && lr < ss_ok.len() && lr < ss_bb.len() && lr < ss_ii.len()
+            && lr < ss_val.len() && ss_ok[lr]
+            && mir_store_dominates_load(idom, ss_bb[lr], ss_ii[lr], bi, ii) {
+            st.copy_slot(dr, ss_val[lr], cap)
+        }
+        return false
+    }
+    if ins.op.tag() == MirOpKind.OpEnumTag.tag()
+        && a0r >= 0 && a0r < cap && a0r < st.has_etag.len() && a0r < st.etag_val.len() && st.has_etag[a0r] {
+        var repl = MirInst.make(ins.dst, MirOpKind.OpConstInt, MirType.int64())
+        repl.imm_int = st.etag_val[a0r]
+        blk.insts[ii] = repl
+        st.has_int[dr] = true; st.int_val[dr] = st.etag_val[a0r]
+        return true
+    }
+    if ins.op.tag() == MirOpKind.OpNot.tag()
+        && a0r >= 0 && a0r < cap && a0r < st.has_bool.len() && a0r < st.bool_val.len() && st.has_bool[a0r] {
+        let nb = !st.bool_val[a0r]
+        var repl = MirInst.make(ins.dst, MirOpKind.OpConstBool, MirType.bool_ty())
+        repl.imm_int = if nb { 1 } else { 0 }
+        blk.insts[ii] = repl
+        st.has_bool[dr] = true; st.bool_val[dr] = nb
+        return true
+    }
+    if (ins.op.tag() == MirOpKind.OpEq.tag() || ins.op.tag() == MirOpKind.OpNe.tag())
+        && a0r >= 0 && a0r < cap && a1r >= 0 && a1r < cap
+        && a0r < st.has_int.len() && a1r < st.has_int.len() && a0r < st.int_val.len() && a1r < st.int_val.len()
+        && a0r < st.has_bool.len() && a1r < st.has_bool.len() && a0r < st.bool_val.len() && a1r < st.bool_val.len()
+        && a0r < st.has_etag.len() && a1r < st.has_etag.len() && a0r < st.etag_val.len() && a1r < st.etag_val.len() {
+        let is_eq = ins.op.tag() == MirOpKind.OpEq.tag()
+        var folded_ok = false
+        var res_b = false
+        if st.has_int[a0r] && st.has_int[a1r] {
+            folded_ok = true
+            res_b = if is_eq { st.int_val[a0r] == st.int_val[a1r] } else { st.int_val[a0r] != st.int_val[a1r] }
+        } else if st.has_bool[a0r] && st.has_bool[a1r] {
+            folded_ok = true
+            res_b = if is_eq { st.bool_val[a0r] == st.bool_val[a1r] } else { st.bool_val[a0r] != st.bool_val[a1r] }
+        } else if st.has_etag[a0r] && st.has_etag[a1r] {
+            folded_ok = true
+            res_b = if is_eq { st.etag_val[a0r] == st.etag_val[a1r] } else { st.etag_val[a0r] != st.etag_val[a1r] }
+        }
+        if folded_ok {
+            var repl = MirInst.make(ins.dst, MirOpKind.OpConstBool, MirType.bool_ty())
+            repl.imm_int = if res_b { 1 } else { 0 }
+            blk.insts[ii] = repl
+            st.has_bool[dr] = true; st.bool_val[dr] = res_b
+            return true
+        }
+    }
+    false
+}
+
+pure fn mir_fold_const_block_term(
+    f MirFunc,
+    inout blk MirBlock,
+    cap Int,
+    pred_cnt List[Int],
+    inout st MirConstFoldState
+) Int {
+    var folded = 0
+    let tm = blk.term
+    if tm.kind.tag() == MirTermKind.TermBranch.tag() {
+        let cr = tm.cond.raw()
+        if cr >= 0 && cr < cap && cr < st.has_bool.len() && cr < st.bool_val.len() && st.has_bool[cr] {
+            blk.term = if st.bool_val[cr] { MirTerm.jump(tm.target, tm.args) } else { MirTerm.jump(tm.else_target, tm.else_args) }
+            folded = 1
+        }
+    } else if tm.kind.tag() == MirTermKind.TermSwitch.tag() {
+        let sr = tm.cond.raw()
+        if sr >= 0 && sr < cap && sr < st.has_int.len() && sr < st.int_val.len() && st.has_int[sr] {
+            let sval = st.int_val[sr]
+            var hit_bb = tm.target
+            var ci = 0
+            while ci < tm.cases.len() {
+                if tm.cases[ci].tag == sval {
+                    hit_bb = tm.cases[ci].target
+                    break
+                }
+                ci = mir_inc(ci)
+            }
+            blk.term = MirTerm.jump(hit_bb, [])
+            folded = 1
+        }
+    }
+    if blk.term.kind.tag() == MirTermKind.TermJump.tag() {
+        let tb = blk.term.target.raw()
+        if tb >= 0 && tb < f.blocks.len() && tb < pred_cnt.len() && pred_cnt[tb] == 1 {
+            let tparams = f.blocks[tb].params
+            var pi = 0
+            while pi < tparams.len() && pi < blk.term.args.len() {
+                st.copy_slot(tparams[pi].val.raw(), blk.term.args[pi].raw(), cap)
+                pi = mir_inc(pi)
+            }
+        }
+    }
+    folded
+}
+
+pure fn mir_fold_const_branches_round(inout f MirFunc) (Bool, Int) {
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var st = MirConstFoldState {
+        has_int = List.filled(cap, false), int_val = List.filled(cap, 0),
+        has_bool = List.filled(cap, false), bool_val = List.filled(cap, false),
+        has_etag = List.filled(cap, false), etag_val = List.filled(cap, 0)
+    }
+    let (ss_ok, ss_val, ss_bb, ss_ii) = mir_find_single_store_locals(f)
+    let (idom, _) = compute_cfg_dominators(f)
+    var pred_cnt = List.filled(f.blocks.len(), 0)
+    var bi = 0
+    while bi < f.blocks.len() {
+        let sc = cfg_block_succs(f, bi)
+        var si = 0
+        while si < sc.len() {
+            let t = sc[si]
+            if t >= 0 && t < pred_cnt.len() { pred_cnt[t] = mir_inc(pred_cnt[t]) }
+            si = mir_inc(si)
+        }
+        bi = mir_inc(bi)
+    }
+    var changed = false
+    var folded = 0
+    var pass = 0
+    while pass < 3 {
+        bi = 0
+        while bi < f.blocks.len() {
+            var blk = f.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                if mir_fold_const_branches_inst(blk, bi, ii, cap, ss_ok, ss_val, ss_bb, ss_ii, idom, st) {
+                    changed = true
+                }
+                ii = mir_inc(ii)
+            }
+            let tf = mir_fold_const_block_term(f, blk, cap, pred_cnt, st)
+            if tf > 0 {
+                folded = folded + tf
+                changed = true
+            }
+            f.blocks[bi] = blk
+            bi = mir_inc(bi)
+        }
+        pass = mir_inc(pass)
+    }
+    (changed, folded)
+}
+
 pure fn mir_fold_const_branches(inout f MirFunc) Int {
     if f.is_extern || f.blocks.len() == 0 {
         return 0
@@ -198,196 +413,8 @@ pure fn mir_fold_const_branches(inout f MirFunc) Int {
     var total_folded = 0
     var round = 0
     while round < 4 {
-        let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
-        var has_int = List.filled(cap, false)
-        var int_val = List.filled(cap, 0)
-        var has_bool = List.filled(cap, false)
-        var bool_val = List.filled(cap, false)
-        var has_etag = List.filled(cap, false)
-        var etag_val = List.filled(cap, 0)
-        let (ss_ok, ss_val, ss_bb, ss_ii) = mir_find_single_store_locals(f)
-        let (idom, _) = compute_cfg_dominators(f)
-
-        var pred_cnt = List.filled(f.blocks.len(), 0)
-        var bi = 0
-        while bi < f.blocks.len() {
-            let sc = cfg_block_succs(f, bi)
-            var si = 0
-            while si < sc.len() {
-                let t = sc[si]
-                if t >= 0 && t < pred_cnt.len() { pred_cnt[t] = mir_inc(pred_cnt[t]) }
-                si = mir_inc(si)
-            }
-            bi = mir_inc(bi)
-        }
-
-        var changed = false
-        var pass = 0
-        while pass < 3 {
-            bi = 0
-            while bi < f.blocks.len() {
-                var blk = f.blocks[bi]
-                var ii = 0
-                while ii < blk.insts.len() {
-                    var ins = blk.insts[ii]
-                    let dr = ins.dst.raw()
-                    let a0r = ins.a0.raw()
-                    let a1r = ins.a1.raw()
-                    if ins.op.tag() == MirOpKind.OpConstInt.tag() && ins.dst.is_some() && dr < cap {
-                        has_int[dr] = true
-                        int_val[dr] = ins.imm_int
-                    } else if ins.op.tag() == MirOpKind.OpConstBool.tag() && ins.dst.is_some() && dr < cap {
-                        has_bool[dr] = true
-                        bool_val[dr] = ins.imm_int != 0
-                    } else if ins.op.tag() == MirOpKind.OpEnumNew.tag() && ins.args.len() == 0
-                        && ins.dst.is_some() && dr < cap {
-                        has_etag[dr] = true
-                        etag_val[dr] = ins.imm_int
-                    } else if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.dst.is_some()
-                        && dr < cap && a0r >= 0 && a0r < cap {
-                        if has_int[a0r] {
-                            has_int[dr] = true
-                            int_val[dr] = int_val[a0r]
-                        }
-                        if has_bool[a0r] {
-                            has_bool[dr] = true
-                            bool_val[dr] = bool_val[a0r]
-                        }
-                        if has_etag[a0r] {
-                            has_etag[dr] = true
-                            etag_val[dr] = etag_val[a0r]
-                        }
-                    } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some()
-                        && dr >= 0 && dr < cap {
-                        let lr = ins.local_id.raw()
-                        if lr >= 0 && lr < ss_ok.len() && lr < ss_bb.len() && lr < ss_ii.len()
-                            && lr < ss_val.len() && ss_ok[lr]
-                            && mir_store_dominates_load(idom, ss_bb[lr], ss_ii[lr], bi, ii) {
-                            let sv Int = ss_val[lr]
-                            if sv >= 0 && sv < cap {
-                                if sv < has_int.len() && sv < int_val.len() && dr >= 0
-                                    && dr < has_int.len() && dr < int_val.len() && has_int[sv] {
-                                    has_int[dr] = true
-                                    int_val[dr] = int_val[sv]
-                                }
-                                if sv < has_bool.len() && sv < bool_val.len() && dr >= 0
-                                    && dr < has_bool.len() && dr < bool_val.len() && has_bool[sv] {
-                                    has_bool[dr] = true
-                                    bool_val[dr] = bool_val[sv]
-                                }
-                                if sv < has_etag.len() && sv < etag_val.len() && dr >= 0
-                                    && dr < has_etag.len() && dr < etag_val.len() && has_etag[sv] {
-                                    has_etag[dr] = true
-                                    etag_val[dr] = etag_val[sv]
-                                }
-                            }
-                        }
-                    } else if ins.op.tag() == MirOpKind.OpEnumTag.tag() && ins.dst.is_some()
-                        && dr < cap && a0r >= 0 && a0r < cap && has_etag[a0r] {
-                        var repl = MirInst.make(ins.dst, MirOpKind.OpConstInt, MirType.int64())
-                        repl.imm_int = etag_val[a0r]
-                        blk.insts[ii] = repl
-                        has_int[dr] = true
-                        int_val[dr] = etag_val[a0r]
-                        changed = true
-                    } else if ins.op.tag() == MirOpKind.OpNot.tag() && ins.dst.is_some()
-                        && dr < cap && a0r >= 0 && a0r < cap && has_bool[a0r] {
-                        let nb = !bool_val[a0r]
-                        var repl = MirInst.make(ins.dst, MirOpKind.OpConstBool, MirType.bool_ty())
-                        repl.imm_int = if nb { 1 } else { 0 }
-                        blk.insts[ii] = repl
-                        has_bool[dr] = true
-                        bool_val[dr] = nb
-                        changed = true
-                    } else if (ins.op.tag() == MirOpKind.OpEq.tag() || ins.op.tag() == MirOpKind.OpNe.tag())
-                        && ins.dst.is_some() && dr < cap
-                        && a0r >= 0 && a0r < cap && a1r >= 0 && a1r < cap {
-                        let is_eq = ins.op.tag() == MirOpKind.OpEq.tag()
-                        var folded_ok = false
-                        var res_b = false
-                        if has_int[a0r] && has_int[a1r] {
-                            folded_ok = true
-                            res_b = if is_eq { int_val[a0r] == int_val[a1r] } else { int_val[a0r] != int_val[a1r] }
-                        } else if has_bool[a0r] && has_bool[a1r] {
-                            folded_ok = true
-                            res_b = if is_eq { bool_val[a0r] == bool_val[a1r] } else { bool_val[a0r] != bool_val[a1r] }
-                        } else if has_etag[a0r] && has_etag[a1r] {
-                            folded_ok = true
-                            res_b = if is_eq { etag_val[a0r] == etag_val[a1r] } else { etag_val[a0r] != etag_val[a1r] }
-                        }
-                        if folded_ok {
-                            var repl = MirInst.make(ins.dst, MirOpKind.OpConstBool, MirType.bool_ty())
-                            repl.imm_int = if res_b { 1 } else { 0 }
-                            blk.insts[ii] = repl
-                            has_bool[dr] = true
-                            bool_val[dr] = res_b
-                            changed = true
-                        }
-                    }
-                    ii = mir_inc(ii)
-                }
-                let tm = blk.term
-                if tm.kind.tag() == MirTermKind.TermBranch.tag() {
-                    let cr = tm.cond.raw()
-                    if cr >= 0 && cr < cap && has_bool[cr] {
-                        if bool_val[cr] {
-                            blk.term = MirTerm.jump(tm.target, tm.args)
-                        } else {
-                            blk.term = MirTerm.jump(tm.else_target, tm.else_args)
-                        }
-                        total_folded = mir_inc(total_folded)
-                        changed = true
-                    }
-                } else if tm.kind.tag() == MirTermKind.TermSwitch.tag() {
-                    let sr = tm.cond.raw()
-                    if sr >= 0 && sr < cap && has_int[sr] {
-                        let sval = int_val[sr]
-                        var hit_bb = tm.target
-                        var ci = 0
-                        while ci < tm.cases.len() {
-                            if tm.cases[ci].tag == sval {
-                                hit_bb = tm.cases[ci].target
-                                break
-                            }
-                            ci = mir_inc(ci)
-                        }
-                        blk.term = MirTerm.jump(hit_bb, [])
-                        total_folded = mir_inc(total_folded)
-                        changed = true
-                    }
-                }
-                // Single-predecessor jump block-param constant propagation
-                if blk.term.kind.tag() == MirTermKind.TermJump.tag() {
-                    let tb = blk.term.target.raw()
-                    if tb >= 0 && tb < f.blocks.len() && tb < pred_cnt.len() && pred_cnt[tb] == 1 {
-                        let tparams = f.blocks[tb].params
-                        var pi = 0
-                        while pi < tparams.len() && pi < blk.term.args.len() {
-                            let av = blk.term.args[pi].raw()
-                            let pv = tparams[pi].val.raw()
-                            if av >= 0 && av < cap && pv >= 0 && pv < cap {
-                                if has_int[av] {
-                                    has_int[pv] = true
-                                    int_val[pv] = int_val[av]
-                                }
-                                if has_bool[av] {
-                                    has_bool[pv] = true
-                                    bool_val[pv] = bool_val[av]
-                                }
-                                if has_etag[av] {
-                                    has_etag[pv] = true
-                                    etag_val[pv] = etag_val[av]
-                                }
-                            }
-                            pi = mir_inc(pi)
-                        }
-                    }
-                }
-                f.blocks[bi] = blk
-                bi = mir_inc(bi)
-            }
-            pass = mir_inc(pass)
-        }
+        let (changed, rf) = mir_fold_const_branches_round(f)
+        total_folded = total_folded + rf
         if !changed {
             break
         }
@@ -791,6 +818,170 @@ pure fn mir_spec_loop_flag_params(inout m MirModule, is_rec List[Bool], inout st
     }
 }
 
+pure fn mir_collect_const_flag_vals(f MirFunc, cap Int) (List[Int], List[Int]) {
+    var c_kind = List.filled(cap, 0) // 1 = bool, 2 = unit enum
+    var c_tag = List.filled(cap, 0)
+    let (ss_ok, ss_val, ss_bb, ss_ii) = mir_find_single_store_locals(f)
+    let (idom, _) = compute_cfg_dominators(f)
+    var prop_round = 0
+    while prop_round < 3 {
+        var p_changed = false
+        var bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                let dr = ins.dst.raw()
+                if ins.dst.is_some() && dr >= 0 && dr < cap && dr < c_kind.len() && dr < c_tag.len()
+                    && c_kind[dr] == 0 {
+                    if ins.op.tag() == MirOpKind.OpConstBool.tag() {
+                        c_kind[dr] = 1
+                        c_tag[dr] = if ins.imm_int != 0 { 1 } else { 0 }
+                        p_changed = true
+                    } else if ins.op.tag() == MirOpKind.OpEnumNew.tag() && ins.args.len() == 0 {
+                        c_kind[dr] = 2
+                        c_tag[dr] = ins.imm_int
+                        p_changed = true
+                    } else if ins.op.tag() == MirOpKind.OpCopy.tag()
+                        && ins.a0.is_some() && ins.a0.raw() >= 0 && ins.a0.raw() < cap
+                        && ins.a0.raw() < c_kind.len() && ins.a0.raw() < c_tag.len()
+                        && c_kind[ins.a0.raw()] != 0 {
+                        c_kind[dr] = c_kind[ins.a0.raw()]
+                        c_tag[dr] = c_tag[ins.a0.raw()]
+                        p_changed = true
+                    } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                        let lr = ins.local_id.raw()
+                        if lr >= 0 && lr < ss_ok.len() && lr < ss_bb.len() && lr < ss_ii.len()
+                            && lr < ss_val.len() && ss_ok[lr]
+                            && mir_store_dominates_load(idom, ss_bb[lr], ss_ii[lr], bi, ii) {
+                            let sv Int = ss_val[lr]
+                            if sv >= 0 && sv < c_kind.len() && sv < c_tag.len() && c_kind[sv] != 0 {
+                                c_kind[dr] = c_kind[sv]
+                                c_tag[dr] = c_tag[sv]
+                                p_changed = true
+                            }
+                        }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        if !p_changed {
+            break
+        }
+        prop_round = mir_inc(prop_round)
+    }
+    (c_kind, c_tag)
+}
+
+pure fn mir_try_spec_const_call_inst(
+    inout m MirModule,
+    fi Int,
+    inout ins MirInst,
+    cap Int,
+    c_kind List[Int],
+    c_tag List[Int],
+    is_rec List[Bool],
+    max_clones Int,
+    inout stats MirInlineStats
+) (Bool, Bool) {
+    if ins.op.tag() != MirOpKind.OpCall.tag() {
+        return (false, false)
+    }
+    let gidx = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len()
+        && m.funcs[ins.imm_int].name == ins.imm_str {
+        ins.imm_int
+    } else {
+        m.find_func(ins.imm_str)
+    }
+    if gidx < 0 || gidx >= m.funcs.len() || gidx == fi {
+        return (false, false)
+    }
+    let g = m.funcs[gidx]
+    let grec = gidx < is_rec.len() && is_rec[gidx]
+    if !mir_fn_spec_eligible(m, g, grec) || ins.args.len() != g.params.len() {
+        return (false, false)
+    }
+    var ai = 0
+    while ai < ins.args.len() {
+        let ar = ins.args[ai].raw()
+        if !g.params[ai].is_inout && ar >= 0 && ar < cap && ar < c_kind.len() && ar < c_tag.len()
+            && c_kind[ar] != 0 {
+            let (is_two, _, _) = mir_find_two_variant_unit_enum(m, g.params[ai].ty)
+            if is_two && mir_param_used_for_branch_or_call(g, g.params[ai].val, false) {
+                let is_b = c_kind[ar] == 1
+                let tag = c_tag[ar]
+                let cname = g.name ++ "__spec_p" ++ text.from_int(ai) ++ "_" ++ text.from_int(tag)
+                var cidx = m.find_func(cname)
+                var created = false
+                if cidx < 0 && stats.spec_clones < max_clones {
+                    cidx = m.funcs.len()
+                    let (cf, fcnt) = mir_build_specialized_clone(
+                        g, MirFuncId.from(cidx), cname, ai, is_b, tag
+                    )
+                    m.funcs.push(cf)
+                    mir_copy_escape_hint_for_clone(m, g.name, cname)
+                    stats.spec_clones = mir_inc(stats.spec_clones)
+                    stats.folded_branches = stats.folded_branches + fcnt
+                    created = true
+                }
+                if cidx >= 0 {
+                    ins.imm_str = cname
+                    ins.imm_int = cidx
+                    return (true, created)
+                }
+            }
+        }
+        ai = mir_inc(ai)
+    }
+    (false, false)
+}
+
+pure fn mir_spec_const_call_args_in_fn(
+    inout m MirModule,
+    fi Int,
+    is_rec List[Bool],
+    max_clones Int,
+    inout stats MirInlineStats
+) Bool {
+    if fi < 0 || fi >= m.funcs.len() {
+        return false
+    }
+    var f = m.funcs[fi]
+    if f.is_extern || f.blocks.len() == 0 {
+        return false
+    }
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    let (c_kind, c_tag) = mir_collect_const_flag_vals(f, cap)
+    var created_any = false
+    var f_changed = false
+    var bi = 0
+    while bi < f.blocks.len() && stats.spec_clones < max_clones {
+        var blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() && stats.spec_clones < max_clones {
+            var ins = blk.insts[ii]
+            let (rewritten, created) = mir_try_spec_const_call_inst(
+                m, fi, ins, cap, c_kind, c_tag, is_rec, max_clones, stats
+            )
+            if rewritten {
+                blk.insts[ii] = ins
+                f_changed = true
+            }
+            if created { created_any = true }
+            ii = mir_inc(ii)
+        }
+        f.blocks[bi] = blk
+        bi = mir_inc(bi)
+    }
+    if f_changed && fi < m.funcs.len() {
+        m.funcs[fi] = f
+    }
+    created_any
+}
+
 pure fn mir_spec_const_call_args(inout m MirModule, is_rec List[Bool], inout stats MirInlineStats) {
     let b = MirInlineBudget.default()
     var round = 0
@@ -799,126 +990,8 @@ pure fn mir_spec_const_call_args(inout m MirModule, is_rec List[Bool], inout sta
         let cur_nf = m.funcs.len()
         var fi = 0
         while fi < cur_nf && stats.spec_clones < b.spec_max_clones {
-            var f = m.funcs[fi]
-            if f.is_extern || f.blocks.len() == 0 {
-                fi = mir_inc(fi)
-                continue
-            }
-            let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
-            var c_kind = List.filled(cap, 0) // 1 = bool, 2 = unit enum
-            var c_tag = List.filled(cap, 0)
-            let (ss_ok, ss_val, ss_bb, ss_ii) = mir_find_single_store_locals(f)
-            let (idom, _) = compute_cfg_dominators(f)
-            var prop_round = 0
-            while prop_round < 3 {
-                var p_changed = false
-                var bi = 0
-                while bi < f.blocks.len() {
-                    let blk = f.blocks[bi]
-                    var ii = 0
-                    while ii < blk.insts.len() {
-                        let ins = blk.insts[ii]
-                        let dr = ins.dst.raw()
-                        if ins.dst.is_some() && dr >= 0 && dr < cap && c_kind[dr] == 0 {
-                            if ins.op.tag() == MirOpKind.OpConstBool.tag() {
-                                c_kind[dr] = 1
-                                c_tag[dr] = if ins.imm_int != 0 { 1 } else { 0 }
-                                p_changed = true
-                            } else if ins.op.tag() == MirOpKind.OpEnumNew.tag() && ins.args.len() == 0 {
-                                c_kind[dr] = 2
-                                c_tag[dr] = ins.imm_int
-                                p_changed = true
-                            } else if ins.op.tag() == MirOpKind.OpCopy.tag()
-                                && ins.a0.is_some() && ins.a0.raw() >= 0 && ins.a0.raw() < cap
-                                && c_kind[ins.a0.raw()] != 0 {
-                                c_kind[dr] = c_kind[ins.a0.raw()]
-                                c_tag[dr] = c_tag[ins.a0.raw()]
-                                p_changed = true
-                            } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
-                                let lr = ins.local_id.raw()
-                                if lr >= 0 && lr < ss_ok.len() && lr < ss_bb.len() && lr < ss_ii.len()
-                                    && lr < ss_val.len() && ss_ok[lr]
-                                    && mir_store_dominates_load(idom, ss_bb[lr], ss_ii[lr], bi, ii) {
-                                    let sv Int = ss_val[lr]
-                                    if sv >= 0 && sv < c_kind.len() && sv < c_tag.len()
-                                        && dr >= 0 && dr < c_kind.len() && dr < c_tag.len()
-                                        && c_kind[sv] != 0 {
-                                        c_kind[dr] = c_kind[sv]
-                                        c_tag[dr] = c_tag[sv]
-                                        p_changed = true
-                                    }
-                                }
-                            }
-                        }
-                        ii = mir_inc(ii)
-                    }
-                    bi = mir_inc(bi)
-                }
-                if !p_changed {
-                    break
-                }
-                prop_round = mir_inc(prop_round)
-            }
-            var f_changed = false
-            var bi = 0
-            while bi < f.blocks.len() && stats.spec_clones < b.spec_max_clones {
-                var blk = f.blocks[bi]
-                var ii = 0
-                while ii < blk.insts.len() && stats.spec_clones < b.spec_max_clones {
-                    var ins = blk.insts[ii]
-                    if ins.op.tag() == MirOpKind.OpCall.tag() {
-                        let gidx = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len()
-                            && m.funcs[ins.imm_int].name == ins.imm_str {
-                            ins.imm_int
-                        } else {
-                            m.find_func(ins.imm_str)
-                        }
-                        if gidx >= 0 && gidx < m.funcs.len() && gidx != fi {
-                            let g = m.funcs[gidx]
-                            let grec = gidx < is_rec.len() && is_rec[gidx]
-                            if mir_fn_spec_eligible(m, g, grec) && ins.args.len() == g.params.len() {
-                                var ai = 0
-                                while ai < ins.args.len() {
-                                    let ar = ins.args[ai].raw()
-                                    if !g.params[ai].is_inout && ar >= 0 && ar < cap && c_kind[ar] != 0 {
-                                        let (is_two, _, _) = mir_find_two_variant_unit_enum(m, g.params[ai].ty)
-                                        if is_two && mir_param_used_for_branch_or_call(g, g.params[ai].val, false) {
-                                            let is_b = c_kind[ar] == 1
-                                            let tag = c_tag[ar]
-                                            let cname = g.name ++ "__spec_p" ++ text.from_int(ai) ++ "_" ++ text.from_int(tag)
-                                            var cidx = m.find_func(cname)
-                                            if cidx < 0 && stats.spec_clones < b.spec_max_clones {
-                                                cidx = m.funcs.len()
-                                                let (cf, fcnt) = mir_build_specialized_clone(
-                                                    g, MirFuncId.from(cidx), cname, ai, is_b, tag
-                                                )
-                                                m.funcs.push(cf)
-                                                mir_copy_escape_hint_for_clone(m, g.name, cname)
-                                                stats.spec_clones = mir_inc(stats.spec_clones)
-                                                stats.folded_branches = stats.folded_branches + fcnt
-                                                created_any = true
-                                            }
-                                            if cidx >= 0 {
-                                                ins.imm_str = cname
-                                                ins.imm_int = cidx
-                                                blk.insts[ii] = ins
-                                                f_changed = true
-                                                break
-                                            }
-                                        }
-                                    }
-                                    ai = mir_inc(ai)
-                                }
-                            }
-                        }
-                    }
-                    ii = mir_inc(ii)
-                }
-                f.blocks[bi] = blk
-                bi = mir_inc(bi)
-            }
-            if f_changed {
-                m.funcs[fi] = f
+            if mir_spec_const_call_args_in_fn(m, fi, is_rec, b.spec_max_clones, stats) {
+                created_any = true
             }
             fi = mir_inc(fi)
         }

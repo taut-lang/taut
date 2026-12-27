@@ -582,6 +582,123 @@ impl L0Verifier {
     }
 
     /// Synthesizes a genuine `FarkasUnsat` certificate refuting `neg_lin <= neg_rhs` using
+    pure fn p2_eliminate_one_lin_eq_var(
+        ci Int,
+        eq_defs List[P2LinEqEntry],
+        inout cur_vars List[Text],
+        inout cur_coeffs List[Int],
+        inout rows List[KernelFarkasRowSpec],
+        inout weights List[Int],
+        inout rhs_sum Int
+    ) Option[Bool] {
+        if ci < 0 || ci >= cur_vars.len() || ci >= cur_coeffs.len() {
+            return Some(false)
+        }
+        let coeff = cur_coeffs[ci]
+        if coeff == 0 {
+            return Some(false)
+        }
+        let vname = cur_vars[ci]
+        var di = 0
+        while di < eq_defs.len() {
+            if eq_defs[di].var_name == vname {
+                let rlin = eq_defs[di].rhs_lin
+                let w = if coeff < 0 {
+                    match v_checked_sub(0, coeff) { Some(v) => v, None => { return None } }
+                } else {
+                    coeff
+                }
+                let sign = if coeff < 0 { 1 } else { -1 }
+                var rterms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = vname, coeff = sign }]
+                var k = 0
+                while k < rlin.terms.len() {
+                    let rt = rlin.terms[k]
+                    if rt.coeff != 0 {
+                        let tc = match v_checked_mul(wrapping { 0 - sign }, rt.coeff) {
+                            Some(v) => v
+                            None => { return None }
+                        }
+                        rterms.push(KernelFarkasTermSpec { var_name = rt.name, coeff = tc })
+                        let delta = match v_checked_mul(w, tc) { Some(v) => v, None => { return None } }
+                        var found = false
+                        var ui = 0
+                        while ui < cur_vars.len() && ui < cur_coeffs.len() {
+                            if cur_vars[ui] == rt.name {
+                                cur_coeffs[ui] = match v_checked_add(cur_coeffs[ui], delta) {
+                                    Some(v) => v
+                                    None => { return None }
+                                }
+                                found = true
+                                break
+                            }
+                            ui = v_inc(ui)
+                        }
+                        if !found {
+                            cur_vars.push(rt.name)
+                            cur_coeffs.push(delta)
+                        }
+                    }
+                    k = v_inc(k)
+                }
+                let rrhs = match v_checked_mul(sign, rlin.const_val) { Some(v) => v, None => { return None } }
+                let drhs = match v_checked_mul(w, rrhs) { Some(v) => v, None => { return None } }
+                rhs_sum = match v_checked_add(rhs_sum, drhs) { Some(v) => v, None => { return None } }
+                cur_coeffs[ci] = 0
+                rows.push(KernelFarkasRowSpec { terms = rterms, rhs = rrhs })
+                weights.push(w)
+                return Some(true)
+            }
+            di = v_inc(di)
+        }
+        Some(false)
+    }
+
+    pure fn p2_build_farkas_const_cert(
+        lhs_lin LinExpr,
+        rhs_lin LinExpr,
+        strict_lt Bool
+    ) Option[KernelStepSpec] {
+        var r0_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$lhs", coeff = 1 }]
+        var r1_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$rhs", coeff = -1 }]
+        var li = 0
+        while li < lhs_lin.terms.len() {
+            let lt = lhs_lin.terms[li]
+            if lt.coeff != 0 {
+                let neg_c = match v_checked_sub(0, lt.coeff) { Some(v) => v, None => { return None } }
+                r0_terms.push(KernelFarkasTermSpec { var_name = lt.name, coeff = neg_c })
+            }
+            li = v_inc(li)
+        }
+        var ri = 0
+        while ri < rhs_lin.terms.len() {
+            let rt = rhs_lin.terms[ri]
+            if rt.coeff != 0 {
+                r1_terms.push(KernelFarkasTermSpec { var_name = rt.name, coeff = rt.coeff })
+            }
+            ri = v_inc(ri)
+        }
+        let r1_rhs = match v_checked_sub(0, rhs_lin.const_val) { Some(v) => v, None => { return None } }
+        let r2_rhs = if strict_lt { 0 } else { -1 }
+        let r0 = KernelFarkasRowSpec { terms = r0_terms, rhs = lhs_lin.const_val }
+        let r1 = KernelFarkasRowSpec { terms = r1_terms, rhs = r1_rhs }
+        let r2 = KernelFarkasRowSpec {
+            terms = [
+                KernelFarkasTermSpec { var_name = "$lhs", coeff = -1 },
+                KernelFarkasTermSpec { var_name = "$rhs", coeff = 1 },
+            ]
+            rhs = r2_rhs
+        }
+        let tot = match v_checked_add(lhs_lin.const_val, r1_rhs) {
+            Some(s1) => match v_checked_add(s1, r2_rhs) { Some(s2) => s2, None => { return None } }
+            None => { return None }
+        }
+        if tot < 0 {
+            Some(KernelStepSpec.farkas([r0, r1, r2], [1, 1, 1]))
+        } else {
+            None
+        }
+    }
+
     /// active linear equalities (`local_eqs`) and variable bounds (`env.bindings`, `env.rels`).
     /// Returns `Some(KernelStepSpec.farkas(...))` ONLY when all variable residuals cancel to 0
     /// and the weighted RHS sum is strictly `< 0`!
@@ -593,14 +710,11 @@ impl L0Verifier {
         strict_lt Bool,
         bctx P2ByContext
     ) Option[KernelStepSpec] {
-        // Goal: `lhs_lin <= rhs_lin` (or `<= rhs_lin - 1` when `strict_lt`).
-        // Negated goal (to refute as UNSAT): `rhs_lin - lhs_lin <= -1` (or `<= 0` when `strict_lt`).
         let diff = match lhs_lin.sub(rhs_lin) {
             Some(d) => d
             None => { return None }
         }
         let target_hi = if strict_lt { -1 } else { 0 }
-        // Negated goal: `-diff <= -(target_hi + 1)` -> `sum(-c_i * x_i) <= diff.const_val - target_hi - 1`
         let neg_rhs_0 = match v_checked_sub(diff.const_val, wrapping { target_hi + 1 }) {
             Some(v) => v
             None => { return None }
@@ -622,52 +736,13 @@ impl L0Verifier {
             }
             ti = v_inc(ti)
         }
-        // Pure constant contradiction (e.g. `lhs_lin - rhs_lin` cancels identically to `c <= target_hi`)!
         if cur_vars.len() == 0 {
             if neg_rhs_0 < 0 {
-                // Emit explicit `$lhs`/`$rhs` definition rows so FarkasChecker verifies non-empty 3-row cert!
-                var r0_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$lhs", coeff = 1 }]
-                var r1_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$rhs", coeff = -1 }]
-                var li = 0
-                while li < lhs_lin.terms.len() {
-                    let lt = lhs_lin.terms[li]
-                    if lt.coeff != 0 {
-                        let neg_c = match v_checked_sub(0, lt.coeff) { Some(v) => v, None => { return None } }
-                        r0_terms.push(KernelFarkasTermSpec { var_name = lt.name, coeff = neg_c })
-                    }
-                    li = v_inc(li)
-                }
-                var ri = 0
-                while ri < rhs_lin.terms.len() {
-                    let rt = rhs_lin.terms[ri]
-                    if rt.coeff != 0 {
-                        r1_terms.push(KernelFarkasTermSpec { var_name = rt.name, coeff = rt.coeff })
-                    }
-                    ri = v_inc(ri)
-                }
-                let r1_rhs = match v_checked_sub(0, rhs_lin.const_val) { Some(v) => v, None => { return None } }
-                let r2_rhs = if strict_lt { 0 } else { -1 }
-                let r0 = KernelFarkasRowSpec { terms = r0_terms, rhs = lhs_lin.const_val }
-                let r1 = KernelFarkasRowSpec { terms = r1_terms, rhs = r1_rhs }
-                let r2 = KernelFarkasRowSpec {
-                    terms = [
-                        KernelFarkasTermSpec { var_name = "$lhs", coeff = -1 },
-                        KernelFarkasTermSpec { var_name = "$rhs", coeff = 1 },
-                    ]
-                    rhs = r2_rhs
-                }
-                let tot = match v_checked_add(lhs_lin.const_val, r1_rhs) {
-                    Some(s1) => match v_checked_add(s1, r2_rhs) { Some(s2) => s2, None => { return None } }
-                    None => { return None }
-                }
-                if tot < 0 {
-                    return Some(KernelStepSpec.farkas([r0, r1, r2], [1, 1, 1]))
-                }
+                return L0Verifier.p2_build_farkas_const_cert(lhs_lin, rhs_lin, strict_lt)
             }
             return None
         }
 
-        // Collect linear equality definitions `v == L` from `bctx.eqs`
         var eq_defs List[P2LinEqEntry] = []
         var ei = 0
         while ei < bctx.eqs.len() {
@@ -696,70 +771,22 @@ impl L0Verifier {
         var weights List[Int] = [1]
         var rhs_sum = neg_rhs_0
 
-        // Iteratively eliminate variables that have linear equality definitions (`v - L = 0`)
         var elim_round = 0
         while elim_round < 8 {
             var eliminated_any = false
             var ci = 0
             while ci < cur_vars.len() && ci < cur_coeffs.len() {
-                let coeff = cur_coeffs[ci]
-                if coeff != 0 {
-                    let vname = cur_vars[ci]
-                    var di = 0
-                    while di < eq_defs.len() {
-                        if eq_defs[di].var_name == vname {
-                            let rlin = eq_defs[di].rhs_lin
-                            // If `coeff < 0`, add `w = -coeff` times `(v - rlin <= rlin.const_val)`;
-                            // if `coeff > 0`, add `w = coeff` times `(-v + rlin <= -rlin.const_val)`.
-                            let w = if coeff < 0 {
-                                match v_checked_sub(0, coeff) { Some(v) => v, None => { return None } }
-                            } else {
-                                coeff
-                            }
-                            let sign = if coeff < 0 { 1 } else { -1 }
-                            var rterms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = vname, coeff = sign }]
-                            var k = 0
-                            while k < rlin.terms.len() {
-                                let rt = rlin.terms[k]
-                                if rt.coeff != 0 {
-                                    let tc = match v_checked_mul(wrapping { 0 - sign }, rt.coeff) {
-                                        Some(v) => v
-                                        None => { return None }
-                                    }
-                                    rterms.push(KernelFarkasTermSpec { var_name = rt.name, coeff = tc })
-                                    let delta = match v_checked_mul(w, tc) { Some(v) => v, None => { return None } }
-                                    // Update cur_vars / cur_coeffs
-                                    var found = false
-                                    var ui = 0
-                                    while ui < cur_vars.len() && ui < cur_coeffs.len() {
-                                        if cur_vars[ui] == rt.name {
-                                            cur_coeffs[ui] = match v_checked_add(cur_coeffs[ui], delta) {
-                                                Some(v) => v
-                                                None => { return None }
-                                            }
-                                            found = true
-                                            break
-                                        }
-                                        ui = v_inc(ui)
-                                    }
-                                    if !found {
-                                        cur_vars.push(rt.name)
-                                        cur_coeffs.push(delta)
-                                    }
-                                }
-                                k = v_inc(k)
-                            }
-                            let rrhs = match v_checked_mul(sign, rlin.const_val) { Some(v) => v, None => { return None } }
-                            let drhs = match v_checked_mul(w, rrhs) { Some(v) => v, None => { return None } }
-                            rhs_sum = match v_checked_add(rhs_sum, drhs) { Some(v) => v, None => { return None } }
-                            cur_coeffs[ci] = 0
-                            rows.push(KernelFarkasRowSpec { terms = rterms, rhs = rrhs })
-                            weights.push(w)
-                            eliminated_any = true
-                            break
-                        }
-                        di = v_inc(di)
-                    }
+                match L0Verifier.p2_eliminate_one_lin_eq_var(
+                    ci,
+                    eq_defs,
+                    cur_vars,
+                    cur_coeffs,
+                    rows,
+                    weights,
+                    rhs_sum
+                ) {
+                    Some(did_elim) => { if did_elim { eliminated_any = true } }
+                    None => { return None }
                 }
                 ci = v_inc(ci)
             }
