@@ -3,7 +3,7 @@
 // `Text` or `List[HttpHeader]` heap allocations while preserving 100% strict RFC 9112 smuggling
 // protection (bare CR/LF, NUL, obs-fold, CL+TE, duplicate/missing Host, header size cap -> 431).
 
-import std.ffi as ffi
+import std.ffi
 import std.sync
 import std.net.reactor
 import std.verify

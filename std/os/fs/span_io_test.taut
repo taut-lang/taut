@@ -3,8 +3,8 @@
 //   - Seek + sub-window `read_into`, empty span, EOF, and closed-handle error paths
 //   - Verified across LLVM AOT (`live=0`), Kova AOT, ASan+UBSan, and TSan
 
-import std.io as io
-import std.mem as mem
+import std.io
+import std.mem
 
 @test
 fn test_file_span_io_arena_roundtrip() {

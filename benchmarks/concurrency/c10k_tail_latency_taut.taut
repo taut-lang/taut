@@ -4,11 +4,10 @@
 // across 160 waves (1,600,000 real escaping heap allocations/reclamations).
 // Perceus RC reclaims evicted slots in O(1) without ever tracing the 500k live heap!
 
-import std.core as ops
 import std.os.io
 import std.text
 import std.time as tm
-import std.sync as sync
+import std.sync
 import std.collections as algo
 
 pub record SessionNode {
@@ -43,12 +42,12 @@ pub fn build_sessions(live_n Int) List[SessionNode] {
         let tag = f"sess-{i & 1023}-{(h >> 8) & 255}"
         let reg = regions[i & 3]
         sessions = push(sessions, SessionNode {
-            id = i,
-            account = (h & 65535) + 1000,
-            balance = ((h >> 16) & 1048575) + 500,
-            epoch = i & 63,
-            tag,
-            region = reg
+                id = i,
+                account = (h & 65535) + 1000,
+                balance = ((h >> 16) & 1048575) + 500,
+                epoch = i & 63,
+                tag,
+                region = reg
         })
         i += 1
     }

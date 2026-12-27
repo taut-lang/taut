@@ -1,5 +1,5 @@
 // Regression tests for strict RFC 8259 JSON parsing & exact IEEE-754 double serialization.
-import std.encoding.json as json
+import std.encoding.json
 
 @test
 fn json_exact_ieee754_float_roundtrip() {

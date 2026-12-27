@@ -5,14 +5,11 @@
 import std.os.env
 import std.os.io
 import std.text
-import std.sync as sync
-import std.net.http as http
+import std.sync
+import std.net.http
 
 pub fn main() Int {
-    let port_str = match env.Env.get("BENCH_PORT") {
-        Some(v) => v
-        None => "0"
-    }
+    let port_str = env.Env.get("BENCH_PORT") ?? "0"
     let workers = match env.Env.get("BENCH_WORKERS") {
         Some(v) => match v.parse_int() {
             Ok(n) => if n >= 1 && n <= 32 { n } else { 8 }

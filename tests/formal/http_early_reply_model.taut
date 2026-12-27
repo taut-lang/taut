@@ -22,7 +22,7 @@
 
 import std.core as ops
 import std.ffi
-import std.net.http as http
+import std.net.http
 import std.verify
 
 @ffi.repr(UInt8)

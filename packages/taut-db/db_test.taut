@@ -2,7 +2,7 @@
 // (CSPRNG SCRAM-SHA-256 + ServerSignature, 'E'->'Z' recovery, 15 Binary/Text OIDs,
 // non-blocking deadlines, @linear PgTx) and Thread-Safe Bounded `DbPool` + `@linear PoolLease`.
 
-import taut_db.ddl as ddl
+import taut_db.ddl
 import taut_db.postgres.*
 import taut_db.pool.*
 import taut_db.sqlite.*
