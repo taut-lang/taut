@@ -124,9 +124,21 @@ impl KbcOsSyms {
     }
 
     pure fn append_helpers(self, rt KbcRtSyms, inout fbs List[KbcFnBuf]) {
-        fbs.push(KbcFnBuf.new_extern("write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]))
+        self.append_helpers_for_target(rt, fbs, false)
+    }
+
+    pure fn append_helpers_for_target(self, rt KbcRtSyms, inout fbs List[KbcFnBuf], is_wasi Bool) {
+        if is_wasi {
+            // WASI Preview 1 ABI: `fd_write` (slot 0), `environ_sizes_get` (slot 1), `environ_get` (slot 2),
+            // defined `getenv` (slot 13), `proc_exit` (slot 21). All unreferenced slots are pruned pre-Kova.
+            fbs.push(KbcFnBuf.new_extern("fd_write", [K_TY_I32, K_TY_PTR, K_TY_I32, K_TY_PTR], [K_TY_I32]))
+            fbs.push(KbcFnBuf.new_extern("environ_sizes_get", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+            fbs.push(KbcFnBuf.new_extern("environ_get", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
+            fbs.push(KbcFnBuf.new_extern("read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
+            fbs.push(KbcFnBuf.new_extern("fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]))
+        }
         fbs.push(KbcFnBuf.new_extern("fclose", [K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("fread", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
         fbs.push(KbcFnBuf.new_extern("fwrite", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
@@ -137,7 +149,13 @@ impl KbcOsSyms {
         fbs.push(KbcFnBuf.new_extern("closedir", [K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("mkdir", [K_TY_PTR, K_TY_I32], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("unlink", [K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("getenv", [K_TY_PTR], [K_TY_PTR]))
+        if is_wasi {
+            fbs.push(build_wasi_getenv(
+                    rt.malloc_idx, rt.memcpy_idx, rt.strlen_idx, rt.free_idx, self.read_idx, self.fopen_idx
+            ))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("getenv", [K_TY_PTR], [K_TY_PTR]))
+        }
         fbs.push(KbcFnBuf.new_extern("getcwd", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
         fbs.push(KbcFnBuf.new_extern("pipe", [K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("fork", [], [K_TY_I32]))
@@ -145,9 +163,17 @@ impl KbcOsSyms {
         fbs.push(KbcFnBuf.new_extern("close", [K_TY_I32], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("execvp", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("waitpid", [K_TY_I32, K_TY_PTR, K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("_exit", [K_TY_I32], []))
+        if is_wasi {
+            fbs.push(KbcFnBuf.new_extern("proc_exit", [K_TY_I32], []))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("_exit", [K_TY_I32], []))
+        }
         fbs.push(KbcFnBuf.new_extern("gettimeofday", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
-        fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx))
+        if is_wasi {
+            fbs.push(KbcFnBuf.new_extern("__mir_os_drain_fd_stub", [K_TY_I32], [K_TY_PTR]))
+        } else {
+            fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx))
+        }
     }
 }
 
@@ -506,9 +532,20 @@ impl KbcEmitter {
     }
 }
 
-/// Dispatches any `__mir_os_*` extern function to its self-contained POSIX `.kbc` implementation.
-pure fn kbc_emit_os_helper(name Text, rt KbcRtSyms, os_rt KbcOsSyms) Result[KbcFnBuf, Text] {
-    if name == "__mir_os_write_fd" { return Ok(build_os_write_fd(rt.strlen_idx, os_rt.write_idx)) }
+/// Dispatches any `__mir_os_*` extern function to its self-contained POSIX or WASI `.kbc` implementation.
+pure fn kbc_emit_os_helper_for_target(
+    name Text,
+    rt KbcRtSyms,
+    os_rt KbcOsSyms,
+    is_wasi Bool
+) Result[KbcFnBuf, Text] {
+    if name == "__mir_os_write_fd" {
+        return Ok(if is_wasi {
+                build_wasi_os_write_fd(rt.strlen_idx, os_rt.write_idx)
+            } else {
+                build_os_write_fd(rt.strlen_idx, os_rt.write_idx)
+        })
+    }
     if name == "__mir_os_read_fd" { return Ok(build_os_read_fd(rt.malloc_idx, os_rt.read_idx)) }
     if name == "__mir_os_argc" { return Ok(build_os_argc(os_rt.cli_args_blob)) }
     if name == "__mir_os_argv_at" { return Ok(build_os_argv_at(os_rt.cli_args_blob, os_rt.empty_str_blob)) }

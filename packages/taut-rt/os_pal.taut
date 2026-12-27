@@ -232,17 +232,7 @@ pub fn rt_sys_write_stdout(s Int) Int { rt_write_std_fd(1i32, s) }
 @ffi.export("taut_sys_write_stderr")
 pub fn rt_sys_write_stderr(s Int) Int { rt_write_std_fd(2i32, s) }
 
-// --- Direct OS Environment & CWD ---
-
-@mem.no_heap
-@ffi.export("taut_sys_env")
-pub fn rt_sys_env(key Int) Int {
-    unsafe {
-        let v = getenv(rt_text_cstr(PalObjPtr.from(key)))
-        if (v.as(Int)) == 0 { return taut_text_new(PalAddr.from(0), 0isize).raw() }
-        taut_text_new(PalAddr.from(v.as(Int)), strlen(v).as!(ISize)).raw()
-    }
-}
+// --- Direct OS Environment & CWD (see `os_pal_sys.taut` for cross-OS + WASI `taut_sys_env`) ---
 
 @mem.no_heap
 fn rt_obj_has_byte(obj PalObjPtr, target_byte Int) Bool {

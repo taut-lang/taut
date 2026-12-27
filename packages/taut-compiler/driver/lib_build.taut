@@ -13,6 +13,7 @@ import taut_compiler.loader
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
+import taut_comptime_pure as ct
 import taut_verify_pure as tv
 
 record PruneKbcFnSpan {
@@ -316,6 +317,11 @@ impl LibArtifactLinker {
             if main_i >= 0 && main_i < live_fn.len() {
                 live_fn[main_i] = true
                 queue.push(main_i)
+            }
+            let start_i = fn_idx.get("_start")
+            if start_i >= 0 && start_i < live_fn.len() && !live_fn[start_i] {
+                live_fn[start_i] = true
+                queue.push(start_i)
             }
         }
         var ei = 0
@@ -722,6 +728,26 @@ impl LibArtifactLinker {
             })
         }
 
+        // WebAssembly / WASI Preview 1 output: Kova already emits a complete `.wasm` module at `obj_path`.
+        // Rewrite WASI Preview 1 imports from `"env"` -> `"wasi_snapshot_preview1"` and size linear memory.
+        if target.contains("wasm") {
+            let raw_wasm = match fs.read_bytes(obj_path) {
+                Ok(b) => b
+                Err(e) => { return Err("failed to read wasm module `" ++ obj_path ++ "`: " ++ e.message()) }
+            }
+            let final_wasm = LibArtifactLinker.finalize_wasi_wasm(raw_wasm, target.contains("wasi"))?
+            match fs.write_bytes(out_bin, final_wasm) {
+                Ok(_) => {}
+                Err(e) => { return Err("failed to write wasm output `" ++ out_bin ++ "`: " ++ e.message()) }
+            }
+            return Ok(LibLinkOutcome {
+                    out_path = out_bin
+                    zero_c_rt_linked = false
+                    zero_c_obj_bytes = ArtifactBytes.from(0)
+                    zero_c_obj_sha256 = ""
+            })
+        }
+
         // Compile optional `--c-src` companion C/ObjC sources into `.o` objects inside an isolated dir.
         let need_aux_dir = work_dir.is_empty() && (opts.c_srcs.len() > 0 || opts.lib_kind == BuildLibKind.LibShared)
         let aux_dir = if need_aux_dir { make_unique_temp_dir("tautc_aux")? } else { work_dir }
@@ -902,5 +928,212 @@ impl LibArtifactLinker {
                 zero_c_obj_bytes = zc_bytes
                 zero_c_obj_sha256 = zc_sha
         })
+    }
+
+    pure fn wasm_read_uleb(buf Bytes, start Int) Result[(Int, Int), Text] {
+        var pos = start
+        var shift = 0
+        var val = 0
+        while pos < buf.len() && shift <= 28 {
+            let b = buf[pos].as(Int)
+            pos = d_inc(pos)
+            val = val | ((b & 127) << shift)
+            if (b & 128) == 0 {
+                return Ok((val, pos))
+            }
+            shift = d_add(shift, 7)
+        }
+        Err("truncated or overflowing Wasm ULEB128")
+    }
+
+    pure fn wasm_push_uleb(inout out Bytes, v Int) {
+        var cur = if v < 0 { 0 } else { v }
+        var more = true
+        while more {
+            let lo = cur & 127
+            cur = cur >> 7
+            if cur == 0 {
+                out.push(lo.as!(UInt8))
+                more = false
+            } else {
+                out.push((lo | 128).as!(UInt8))
+            }
+        }
+    }
+
+    pure fn wasm_read_name(buf Bytes, start Int) Result[(Text, Int), Text] {
+        let (nlen, p1) = LibArtifactLinker.wasm_read_uleb(buf, start)?
+        if nlen < 0 || p1 > buf.len() || nlen > buf.len() - p1 {
+            return Err("truncated Wasm name")
+        }
+        var raw = Bytes.with_capacity(nlen)
+        var i = 0
+        while i < nlen {
+            raw.push(buf[d_add(p1, i)])
+            i = d_inc(i)
+        }
+        Ok((raw.to_text(), d_add(p1, nlen)))
+    }
+
+    pure fn wasm_push_name(inout out Bytes, s Text) {
+        let bs = s.to_bytes()
+        LibArtifactLinker.wasm_push_uleb(out, bs.len())
+        var i = 0
+        while i < bs.len() {
+            out.push(bs[i])
+            i = d_inc(i)
+        }
+    }
+
+    pure fn is_wasi_preview1_import(name Text) Bool {
+        name.match(
+            "environ_sizes_get" | "environ_get" | "fd_write" | "fd_read" | "fd_close"
+            | "proc_exit" | "args_sizes_get" | "args_get" | "clock_time_get" | "random_get"
+        )
+    }
+
+    /// Rewrites Section 2 (`Import`) entries for WASI Preview 1 functions from `"env"` to
+    /// `"wasi_snapshot_preview1"` so `wasmtime` / `wasmvm` resolve them natively with zero `env::*` shims.
+    pure fn wasm_rewrite_wasi_import_section(sec Bytes) Result[Bytes, Text] {
+        let (cnt, p0) = LibArtifactLinker.wasm_read_uleb(sec, 0)?
+        var pos = p0
+        var out = Bytes.with_capacity(d_add(sec.len(), 64))
+        LibArtifactLinker.wasm_push_uleb(out, cnt)
+        var i = 0
+        while i < cnt {
+            let (mod_nm, p1) = LibArtifactLinker.wasm_read_name(sec, pos)?
+            let (fld_nm, p2) = LibArtifactLinker.wasm_read_name(sec, p1)?
+            if p2 >= sec.len() { return Err("truncated Wasm import descriptor") }
+            let kind = sec[p2].as(Int)
+            pos = d_inc(p2)
+            let new_mod = if mod_nm == "env" && kind == 0 && LibArtifactLinker.is_wasi_preview1_import(fld_nm) {
+                "wasi_snapshot_preview1"
+            } else {
+                mod_nm
+            }
+            LibArtifactLinker.wasm_push_name(out, new_mod)
+            LibArtifactLinker.wasm_push_name(out, fld_nm)
+            out.push(kind.as!(UInt8))
+            if kind == 0 {
+                let (tidx, p3) = LibArtifactLinker.wasm_read_uleb(sec, pos)?
+                LibArtifactLinker.wasm_push_uleb(out, tidx)
+                pos = p3
+            } else if kind == 1 {
+                if pos >= sec.len() { return Err("truncated Wasm table import") }
+                out.push(sec[pos])
+                pos = d_inc(pos)
+                if pos >= sec.len() { return Err("truncated Wasm table limits") }
+                let lf = sec[pos].as(Int)
+                out.push(sec[pos])
+                pos = d_inc(pos)
+                let (lmin, p3) = LibArtifactLinker.wasm_read_uleb(sec, pos)?
+                LibArtifactLinker.wasm_push_uleb(out, lmin)
+                pos = p3
+                if (lf & 1) != 0 {
+                    let (lmax, p4) = LibArtifactLinker.wasm_read_uleb(sec, pos)?
+                    LibArtifactLinker.wasm_push_uleb(out, lmax)
+                    pos = p4
+                }
+            } else if kind == 2 {
+                if pos >= sec.len() { return Err("truncated Wasm mem limits") }
+                let lf = sec[pos].as(Int)
+                out.push(sec[pos])
+                pos = d_inc(pos)
+                let (lmin, p3) = LibArtifactLinker.wasm_read_uleb(sec, pos)?
+                LibArtifactLinker.wasm_push_uleb(out, lmin)
+                pos = p3
+                if (lf & 1) != 0 {
+                    let (lmax, p4) = LibArtifactLinker.wasm_read_uleb(sec, pos)?
+                    LibArtifactLinker.wasm_push_uleb(out, lmax)
+                    pos = p4
+                }
+            } else if kind == 3 {
+                if d_add(pos, 2) > sec.len() { return Err("truncated Wasm global import") }
+                out.push(sec[pos])
+                out.push(sec[d_inc(pos)])
+                pos = d_add(pos, 2)
+            } else {
+                return Err("unsupported Wasm import kind")
+            }
+            i = d_inc(i)
+        }
+        Ok(out)
+    }
+
+    pure fn wasm_bump_wasi_memory_section(sec Bytes, min_pages Int) Result[Bytes, Text] {
+        let (cnt, p0) = LibArtifactLinker.wasm_read_uleb(sec, 0)?
+        if cnt != 1 || p0 >= sec.len() {
+            return Ok(sec)
+        }
+        let flags = sec[p0].as(Int)
+        if flags != 0 {
+            return Ok(sec)
+        }
+        let (cur_pages, p1) = LibArtifactLinker.wasm_read_uleb(sec, d_inc(p0))?
+        if p1 != sec.len() || cur_pages >= min_pages {
+            return Ok(sec)
+        }
+        var out = Bytes.with_capacity(8)
+        LibArtifactLinker.wasm_push_uleb(out, 1)
+        out.push(0u8)
+        LibArtifactLinker.wasm_push_uleb(out, min_pages)
+        Ok(out)
+    }
+
+    /// Validates a `.wasm` binary header and finalizes WASI Preview 1 import modules + linear memory size.
+    pub pure fn finalize_wasi_wasm(raw Bytes, is_wasi Bool) Result[Bytes, Text] {
+        if raw.len() < 8 || raw[0] != 0u8 || raw[1] != 97u8 || raw[2] != 115u8 || raw[3] != 109u8 {
+            return Err("invalid Wasm module header (expected \\0asm)")
+        }
+        if !is_wasi {
+            return Ok(raw)
+        }
+        var out = Bytes.with_capacity(d_add(raw.len(), 64))
+        LibArtifactLinker.append_slice(out, raw, 0, 8)
+        var pos = 8
+        while pos < raw.len() {
+            let sec_id = raw[pos].as(Int)
+            pos = d_inc(pos)
+            let (sec_len, p_body) = LibArtifactLinker.wasm_read_uleb(raw, pos)?
+            if sec_len < 0 || p_body > raw.len() || sec_len > raw.len() - p_body {
+                return Err("truncated Wasm section payload")
+            }
+            let p_end = d_add(p_body, sec_len)
+            var payload = Bytes.with_capacity(sec_len)
+            LibArtifactLinker.append_slice(payload, raw, p_body, p_end)
+            let new_payload = if sec_id == 2 {
+                LibArtifactLinker.wasm_rewrite_wasi_import_section(payload)?
+            } else if sec_id == 5 {
+                LibArtifactLinker.wasm_bump_wasi_memory_section(payload, 64)?
+            } else {
+                payload
+            }
+            out.push(sec_id.as!(UInt8))
+            LibArtifactLinker.wasm_push_uleb(out, new_payload.len())
+            LibArtifactLinker.append_slice(out, new_payload, 0, new_payload.len())
+            pos = p_end
+        }
+        Ok(out)
+    }
+
+    /// Maps full target triples onto canonical Kova / WASI target names (`wasm32-wasi` preserved for WASI link).
+    pub pure fn normalize_kova_target(raw Text) Text {
+        let trimmed = raw.trim()
+        match ct.ComptimeTarget.parse(trimmed) {
+            Ok(t) => {
+                if t.arch == "riscv32" { return "riscv32" }
+                if t.arch == "riscv64" { return "riscv64" }
+                if t.arch == "arm32" { return "thumbv7em" }
+                if t.arch == "xtensa" { return "xtensa" }
+                if t.arch == "wasm32" { return if t.os == "wasi" { "wasm32-wasi" } else { "wasm32" } }
+                if t.triple.match(
+                    "aarch64-macos" | "x86_64-macos" | "aarch64-linux" | "x86_64-linux" | "x86_64-windows"
+                ) {
+                    return t.triple
+                }
+                trimmed
+            }
+            Err(_) => trimmed
+        }
     }
 }

@@ -438,8 +438,10 @@ pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
 
 pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) Bool {
     mod_nm == "math" && fn_nm.match(
-        "abs" | "min" | "max" | "clamp" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
-        | "floor" | "ceil" | "round" | "trunc" | "pow" | "exp" | "log" | "log2" | "log10" | "is_nan" | "is_finite"
+        "abs" | "fabs" | "min" | "max" | "clamp" | "sqrt" | "sqrt_nonnegative_float" | "math_sqrt"
+        | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
+        | "floor" | "ceil" | "round" | "trunc" | "rint" | "pow" | "exp" | "log" | "log2" | "log10"
+        | "is_nan" | "is_finite"
     )
 }
 
@@ -989,4 +991,69 @@ pure fn effect_is_ident_start(b Int) Bool {
 
 pure fn effect_is_ident_cont(b Int) Bool {
     effect_is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+impl Resolver {
+    pure fn resolve_builtin_math_mod_call(
+        self,
+        mod_name Text,
+        fn_name Text,
+        arg_tys List[SemTypeId]
+    ) Option[SemTypeId] {
+        if mod_name == "math" && arg_tys.len() == 1 {
+            let a0t = self.types.get(arg_tys[0])
+            if fn_name.match("sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "fabs" | "trunc" | "rint") {
+                return Some(if a0t.name == "Float32" { arg_tys[0] } else { self.types.ty_float() })
+            }
+            if fn_name.match("abs" | "floor" | "ceil") {
+                return Some(
+                    if a0t.kind.is_float_scalar() || a0t.is_int_scalar() { arg_tys[0] } else { self.types.ty_float() }
+                )
+            }
+        }
+        None
+    }
+
+    pure fn resolve_builtin_float_static_call(
+        inout self,
+        type_qual_name Text,
+        method_name Text
+    ) Option[SemTypeId] {
+        if type_qual_name == "Float"
+            && method_name.match(
+            "parse_lossy" | "from_bits" | "sqrt" | "sqrt_nonnegative_float"
+            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+        ) {
+            return Some(self.types.ty_float())
+        }
+        if type_qual_name == "Float" && method_name == "parse" {
+            return Some(self.types.intern_compound(
+                    TyKind.TyResult, "Result", self.types.ty_float(), self.types.ty_text()
+            ))
+        }
+        if type_qual_name == "Float32"
+            && method_name.match(
+            "from_bits" | "parse_lossy" | "sqrt" | "sqrt_nonnegative_float"
+            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+        ) {
+            return Some(self.types.lookup_named_type("Float32"))
+        }
+        None
+    }
+
+    pure fn find_variant_owner_enum(self, vname Text) Option[EnumInfo] {
+        var i = 0
+        while i < self.types.enums.len() {
+            let e = self.types.enums[i]
+            var vi = 0
+            while vi < e.variants.len() {
+                if e.variants[vi] == vname {
+                    return Some(e)
+                }
+                vi = v_inc(vi)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
 }

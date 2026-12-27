@@ -785,20 +785,6 @@ impl AstLowerer {
         Ok(dst)
     }
 
-    pure fn lower_tuple_idx_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
-        let base_v = self.lower_expr(e.lhs, mir_inc(depth))?
-        let foff = AstLowerer.parse_int_literal(e.text)
-        let idx = if foff < 0 { 0 } else { foff }
-        let ety = self.tuple_elem_type(self.val_type(base_v), idx)
-        let dst = self.fresh_val(ety)
-        var ins = MirInst.make(dst, MirOpKind.OpFieldGet, ety)
-        ins.a0 = base_v
-        ins.imm_int = idx
-        ins.imm_str = e.text
-        self.emit_inst(ins)
-        Ok(dst)
-    }
-
     pure fn lower_field_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
         // Check qualified unit enum variant `Enum.Variant` / `mod.Enum.Variant` or module constant `mod.CONST`
         if e.lhs.is_some() {
@@ -1135,6 +1121,10 @@ impl AstLowerer {
                         let sv_args = self.lower_expr_list(e.args, depth)?
                         let sv = self.try_lower_simd_static(eid, ln.text, e.text, sv_args)?
                         if sv.is_some() { return Ok(sv) }
+                    }
+                    match self.try_lower_math_qual_call(ln.text, e.text, e.args, depth)? {
+                        Some(mv) => { return Ok(mv) }
+                        None => {}
                     }
                     let static_name = self.find_method_func(ln.text, e.text, 0)?
                     if !static_name.is_empty() {

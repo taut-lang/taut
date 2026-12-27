@@ -938,3 +938,92 @@ impl KbcFnBuf {
         }
     }
 }
+
+impl KbcEmitter {
+    /// Validates a `.kbc` v1 binary header fail-closed.
+    pub pure fn validate_header(buf Bytes) Result[KbcHeaderInfo, Text]
+        ensures match result {
+        Ok(h) => h.version == KBC_VERSION_VAL && h.fn_count >= 0 && h.fn_count <= 1048576
+        Err(_) => true
+    }
+    {
+        let n = buf.len()
+        if n < 20 { return Err("truncated .kbc buffer (< 20 bytes)") }
+        let magic = (buf[0].as(Int)) | ((buf[1].as(Int)) << 8) | ((buf[2].as(Int)) << 16) | ((buf[3].as(Int)) << 24)
+        if magic != KBC_MAGIC_VAL { return Err("invalid .kbc magic (expected KBC\\0)") }
+        let ver = (buf[4].as(Int)) | ((buf[5].as(Int)) << 8) | ((buf[6].as(Int)) << 16) | ((buf[7].as(Int)) << 24)
+        if ver != KBC_VERSION_VAL { return Err("unsupported .kbc version") }
+        let flags = (buf[8].as(Int)) | ((buf[9].as(Int)) << 8) | ((buf[10].as(Int)) << 16) | ((buf[11].as(Int)) << 24)
+        let fn_count = (buf[12].as(Int)) | ((buf[13].as(Int)) << 8) | ((buf[14].as(Int)) << 16) | ((buf[15].as(Int)) << 24)
+        if fn_count < 0 || fn_count > 1048576 || n < kbc_header_min_bytes(fn_count) {
+            return Err("invalid .kbc function count for module byte size")
+        }
+        Ok(KbcHeaderInfo { version = ver, flags = flags, fn_count = fn_count })
+    }
+}
+
+/// Returns `true` for compiler-intercepted hardware SIMD/AES/CLMUL/bitop/FP extern declarations
+/// (lowered directly to `MirOpKind.OpIntrin` so they never link against external symbols).
+pure fn mir_is_hw_intrin_extern(name Text) Bool {
+    name.match(
+        "__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last" | "__mir_aes_imc"
+        | "__mir_clmul_lo" | "__mir_clmul_hi" | "__mir_v128_load" | "__mir_v128_store"
+        | "__mir_v128_load_bytes" | "__mir_v128_store_bytes" | "__mir_v128_and" | "__mir_v128_or"
+        | "__mir_v128_xor" | "__mir_v128_from_u64x2" | "__mir_v128_lane_u64" | "__mir_clz" | "__mir_ctz"
+        | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
+        | "__mir_fsqrt" | "__mir_fsqrt_nonneg" | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil"
+        | "__mir_ftrunc" | "__mir_frint"
+    )
+}
+
+/// Scans `mf` for compile-time constant integer SSA values (through `OpCopy`) so `KbcEmitter`
+/// can lower constant-lane vector extraction & constant-byte `cmpeq_mask16` with 0 stack spills.
+pure fn mir_collect_const_ints(mf MirFunc) (List[Bool], List[Int]) {
+    let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+    var has_c = List.filled(cap, false)
+    var val_c = List.filled(cap, 0)
+    var bi = 0
+    while bi < mf.blocks.len() {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.dst.is_some() {
+                let dr = ins.dst.raw()
+                if dr >= 0 && dr < cap {
+                    if ins.op.tag() == MirOpKind.OpConstInt.tag() {
+                        has_c[dr] = true
+                        val_c[dr] = ins.imm_int
+                    } else if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some() {
+                        let sr = ins.a0.raw()
+                        if sr >= 0 && sr < cap && has_c[sr] {
+                            has_c[dr] = true
+                            val_c[dr] = val_c[sr]
+                        }
+                    }
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    (has_c, val_c)
+}
+
+/// Lowers `sqrt_nonnegative_float(x)` / `math.sqrt(x)` branchlessly to `select(x <= 0.0, 0.0, fsqrt(x))`
+/// (single `fsqrt + fcmp + fcsel` on AArch64, zero `bl` call, bit-exact IEEE-754 for `<= 0.0`, `-0.0`, `-Inf`, `NaN`).
+pure fn kbc_emit_fsqrt_nonneg_intrin(
+    inout fb KbcFnBuf,
+    is_f32 Bool,
+    v0 Int,
+    t0 Int,
+    mt0 MirType
+) Int {
+    let fty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
+    let xmty = if is_f32 { MirType.float32() } else { MirType.float64() }
+    let xv = kbc_coerce_to_float_kty(fb, v0, t0, mt0, fty)
+    let root = fb.emit_intrin(KbcIntrinId.Fsqrt, fty, [xv])
+    let zero = fb.const_float(fty, 0)
+    let le0 = kbc_emit_float_cmp(fb, is_f32, KbcFcmpPred.Ole, false, xv, fty, xmty, zero, fty, xmty)
+    fb.emit_select(fty, le0, zero, root)
+}

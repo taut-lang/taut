@@ -555,10 +555,9 @@ impl AstLowerer {
             self.emit_inst(fin)
             return Ok(dst)
         }
-        if type_name.match("Float" | "Float64" | "Float32")
-            && method_name.match("parse_lossy" | "from_bits" | "from_int")
-            && arg_vals.len() == 1 {
-            return Ok(self.lower_float_static(type_name, method_name, arg_vals))
+        if type_name.match("Float" | "Float64" | "Float32") && arg_vals.len() == 1 {
+            let fv = self.lower_float_static(type_name, method_name, arg_vals)
+            if fv.is_some() { return Ok(fv) }
         }
         // `@distinct` `T.from(v)` (0-byte scalar erasure!) and `T.try_from(v)` (bounds-checked `Option[T]`)
         let didx = self.module.find_distinct(type_name)

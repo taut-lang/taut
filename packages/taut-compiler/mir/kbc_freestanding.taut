@@ -1065,6 +1065,12 @@ pure fn kbc_canonical_intrin_tag(id KbcIntrinId) Int {
         KbcIntrinId.Rotl => 15
         KbcIntrinId.Rotr => 16
         KbcIntrinId.Fma => 30
+        KbcIntrinId.Fsqrt => 31
+        KbcIntrinId.Fabs => 32
+        KbcIntrinId.Ffloor => 34
+        KbcIntrinId.Fceil => 35
+        KbcIntrinId.Ftrunc => 36
+        KbcIntrinId.Frint => 37
         KbcIntrinId.Fmin => 38
         KbcIntrinId.Fmax => 39
         KbcIntrinId.AesEnc => 53

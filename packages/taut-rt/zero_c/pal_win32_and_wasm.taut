@@ -490,10 +490,165 @@ fn pal_abort_process() {
     while true {}
 }
 
+// =========================================================================
+// 2b. Target-Independent WASI Preview 1 `KEY=VAL` Environment Table Scanner
+// =========================================================================
+
+@mem.no_heap
+fn wasi_env_cstr_len(s Ptr[UInt8]) USize {
+    if (s.as(USize)) == 0usize {
+        return 0usize
+    }
+    var n USize = 0usize
+    while unsafe { s.add(n.wrapping_as(Int)).read() } != 0u8 {
+        n = n.wrapping_add(1usize)
+    }
+    n
+}
+
+/// Matches a single NUL-terminated `"KEY=VAL"` WASI environ entry against `key[0..key_len]`.
+/// Enforces exact `entry[key_len] == '='` (defeating prefix traps like `FOO` vs `FOOBAR=1`)
+/// and returns a pointer immediately after the FIRST `'='` (preserving `KEY=a=b` and empty `KEY=`).
+@mem.no_heap
+fn wasi_env_match_entry(entry Ptr[UInt8], key Ptr[UInt8], key_len USize) Ptr[UInt8] {
+    if (entry.as(USize)) == 0usize || (key.as(USize)) == 0usize || key_len == 0usize {
+        return 0usize.as(Ptr[UInt8])
+    }
+    var i USize = 0usize
+    while i < key_len {
+        let idx = i.wrapping_as(Int)
+        let eb = unsafe { entry.add(idx).read() }
+        let kb = unsafe { key.add(idx).read() }
+        if eb == 0u8 || eb != kb {
+            return 0usize.as(Ptr[UInt8])
+        }
+        i = i.wrapping_add(1usize)
+    }
+    let sep = unsafe { entry.add(key_len.wrapping_as(Int)).read() }
+    if sep != 61u8 {
+        return 0usize.as(Ptr[UInt8])
+    }
+    unsafe { entry.add(key_len.wrapping_add(1usize).wrapping_as(Int)) }
+}
+
+/// Scans a WASI `environ_get` 32-bit pointer table (`count` entries relative to `base_addr`,
+/// where `base_addr == 0usize` on wasm32 linear memory) for `key[0..key_len]`.
+@mem.no_heap
+fn wasi_env_find_in_table(
+    env_ptrs Ptr[UInt32],
+    count USize,
+    base_addr USize,
+    key Ptr[UInt8],
+    key_len USize
+) Ptr[UInt8] {
+    if count == 0usize || (env_ptrs.as(USize)) == 0usize || (key.as(USize)) == 0usize || key_len == 0usize {
+        return 0usize.as(Ptr[UInt8])
+    }
+    var i USize = 0usize
+    while i < count {
+        let raw_off = unsafe { env_ptrs.add(i.wrapping_as(Int)).read() }
+        let addr = base_addr.wrapping_add(raw_off.as(USize))
+        if addr != 0usize {
+            let hit = wasi_env_match_entry(addr.as(Ptr[UInt8]), key, key_len)
+            if (hit.as(USize)) != 0usize {
+                return hit
+            }
+        }
+        i = i.wrapping_add(1usize)
+    }
+    0usize.as(Ptr[UInt8])
+}
+
+/// Looks up `key` in a WASI `environ_get` table and copies its NUL-terminated value into `out_buf`.
+/// Returns copied byte length (`>= 0`, including `0` for `KEY=`), or `-1isize` on miss / empty table.
+@mem.no_heap
+fn wasi_env_lookup_into_buf(
+    env_ptrs Ptr[UInt32],
+    count USize,
+    base_addr USize,
+    key CStr,
+    out_buf MutPtr[UInt8],
+    out_cap USize
+) ISize {
+    let key_p = key.as(Ptr[UInt8])
+    let klen = wasi_env_cstr_len(key_p)
+    if klen == 0usize || out_cap == 0usize || (out_buf.as(USize)) == 0usize {
+        return -1isize
+    }
+    let val_p = wasi_env_find_in_table(env_ptrs, count, base_addr, key_p, klen)
+    if (val_p.as(USize)) == 0usize {
+        return -1isize
+    }
+    let vlen = wasi_env_cstr_len(val_p)
+    let max_copy = out_cap.wrapping_sub(1usize)
+    let n = if vlen < max_copy { vlen } else { max_copy }
+    var i USize = 0usize
+    while i < n {
+        let idx = i.wrapping_as(Int)
+        unsafe { out_buf.add(idx).write(val_p.add(idx).read()) }
+        i = i.wrapping_add(1usize)
+    }
+    unsafe { out_buf.add(n.wrapping_as(Int)).write(0u8) }
+    n.wrapping_as(ISize)
+}
+
+@target(arch = "wasm32")
+extern "C" fn environ_sizes_get(count_ptr MutPtr[UInt32], buf_size_ptr MutPtr[UInt32]) UInt32
+
+@target(arch = "wasm32")
+extern "C" fn environ_get(environ_ptr MutPtr[UInt32], environ_buf_ptr MutPtr[UInt8]) UInt32
+
+@target(arch = "wasm32")
+extern "C" fn malloc(n USize) MutPtr[CVoid]
+
+@target(arch = "wasm32")
+extern "C" fn free(p MutPtr[CVoid])
+
 @target(arch = "wasm32")
 fn pal_getenv_raw(name CStr) CStr {
-    discard name
-    null_cvoid().as(CStr)
+    let key_p = name.as(Ptr[UInt8])
+    let klen = wasi_env_cstr_len(key_p)
+    if klen == 0usize {
+        return null_cvoid().as(CStr)
+    }
+    var count UInt32 = 0u32
+    var buf_size UInt32 = 0u32
+    let rc1 = unsafe { environ_sizes_get(mut_ptr_of(count), mut_ptr_of(buf_size)) }
+    if rc1 != 0u32 || count == 0u32 || buf_size == 0u32 {
+        return null_cvoid().as(CStr)
+    }
+    let ptr_bytes = (count.as(USize)).wrapping_mul(4usize)
+    let ptrs = unsafe { malloc(ptr_bytes) }.as(MutPtr[UInt32])
+    let buf = unsafe { malloc(buf_size.as(USize)) }.as(MutPtr[UInt8])
+    if (ptrs.as(USize)) == 0usize || (buf.as(USize)) == 0usize {
+        if (buf.as(USize)) != 0usize { unsafe { free(buf.as(MutPtr[CVoid])) } }
+        if (ptrs.as(USize)) != 0usize { unsafe { free(ptrs.as(MutPtr[CVoid])) } }
+        return null_cvoid().as(CStr)
+    }
+    let rc2 = unsafe { environ_get(ptrs, buf) }
+    var res = null_cvoid().as(CStr)
+    if rc2 == 0u32 {
+        let hit = wasi_env_find_in_table(ptrs.as(Ptr[UInt32]), count.as(USize), 0usize, key_p, klen)
+        if (hit.as(USize)) != 0usize {
+            let vlen = wasi_env_cstr_len(hit)
+            let out = unsafe { malloc(vlen.wrapping_add(1usize)) }.as(MutPtr[UInt8])
+            if (out.as(USize)) != 0usize {
+                var i USize = 0usize
+                while i < vlen {
+                    let idx = i.wrapping_as(Int)
+                    unsafe { out.add(idx).write(hit.add(idx).read()) }
+                    i = i.wrapping_add(1usize)
+                }
+                unsafe { out.add(vlen.wrapping_as(Int)).write(0u8) }
+                res = out.as(CStr)
+            }
+        }
+    }
+    unsafe {
+        free(buf.as(MutPtr[CVoid]))
+        free(ptrs.as(MutPtr[CVoid]))
+    }
+    res
 }
 
 @target(arch = "wasm32")

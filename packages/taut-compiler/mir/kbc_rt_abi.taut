@@ -155,13 +155,35 @@ impl KbcRtSyms {
         emit_argc Bool,
         emit_argv Bool
     ) {
-        fbs.push(KbcFnBuf.new_extern("malloc", [K_TY_I64], [K_TY_PTR]))
-        fbs.push(KbcFnBuf.new_extern("realloc", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
-        fbs.push(KbcFnBuf.new_extern("memcpy", [K_TY_PTR, K_TY_PTR, K_TY_I64], [K_TY_PTR]))
-        fbs.push(KbcFnBuf.new_extern("strlen", [K_TY_PTR], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("strcmp", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("puts", [K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("putchar", [K_TY_I32], [K_TY_I32]))
+        self.append_helpers_for_target(fbs, emit_save, emit_argc, emit_argv, false, -1)
+    }
+
+    pure fn append_helpers_for_target(
+        self,
+        inout fbs List[KbcFnBuf],
+        emit_save Bool,
+        emit_argc Bool,
+        emit_argv Bool,
+        is_wasi Bool,
+        wasi_fd_write_idx Int
+    ) {
+        if is_wasi {
+            fbs.push(build_wasi_malloc(self.cli_args_blob))
+            fbs.push(build_wasi_realloc(self.malloc_idx, self.memcpy_idx))
+            fbs.push(build_wasi_memcpy())
+            fbs.push(build_wasi_strlen())
+            fbs.push(build_wasi_strcmp())
+            fbs.push(build_wasi_puts(self.strlen_idx, wasi_fd_write_idx))
+            fbs.push(build_wasi_putchar(wasi_fd_write_idx))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("malloc", [K_TY_I64], [K_TY_PTR]))
+            fbs.push(KbcFnBuf.new_extern("realloc", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
+            fbs.push(KbcFnBuf.new_extern("memcpy", [K_TY_PTR, K_TY_PTR, K_TY_I64], [K_TY_PTR]))
+            fbs.push(KbcFnBuf.new_extern("strlen", [K_TY_PTR], [K_TY_I64]))
+            fbs.push(KbcFnBuf.new_extern("strcmp", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+            fbs.push(KbcFnBuf.new_extern("puts", [K_TY_PTR], [K_TY_I32]))
+            fbs.push(KbcFnBuf.new_extern("putchar", [K_TY_I32], [K_TY_I32]))
+        }
         fbs.push(build_print_int_helper(self.putchar_idx, self.print_int_idx))
         fbs.push(build_list_new_helper(self.malloc_idx))
         fbs.push(build_list_push_helper(self.realloc_idx, self.rc_inc_idx))
@@ -185,7 +207,11 @@ impl KbcRtSyms {
         fbs.push(build_tb_finish_helper(self.malloc_idx, self.memcpy_idx))
         fbs.push(KbcFnBuf.new_extern("strtod", [K_TY_PTR, K_TY_PTR], [K_TY_F64]))
         fbs.push(build_text_from_float_helper(self.malloc_idx, self.strlen_idx, self.memcpy_idx, self.text_fint_idx))
-        fbs.push(KbcFnBuf.new_extern("free", [K_TY_PTR], []))
+        if is_wasi {
+            fbs.push(build_wasi_free(self.cli_args_blob))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("free", [K_TY_PTR], []))
+        }
         fbs.push(build_rc_inc_helper())
         fbs.push(kbc_build_rc_dec_fast(self.rc_dec_cold_idx))
         fbs.push(build_rec_cow_unique_helper(self.malloc_idx, self.memcpy_idx, self.rc_inc_idx))
@@ -1175,131 +1201,5 @@ pure fn build_rc_dec_cold_helper(free_idx Int, rc_dec_idx Int) KbcFnBuf {
     fb.switch_to(bb_free_self)
     discard fb.emit_call(free_idx, K_TY_VOID, [v_p])
     fb.emit_ret([])
-    fb
-}
-
-/// CoW uniqueness guard for `List[T]`: clones header & backing array when `rc > 1`, retaining RC elements.
-pure fn build_list_cow_unique_helper(malloc_idx Int, memcpy_idx Int, rc_inc_idx Int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_list_cow_unique", [K_TY_PTR], [K_TY_PTR])
-    let v_p = 0
-    let bb_chk = fb.alloc_bb()
-    let bb_clone = fb.alloc_bb()
-    let bb_loop = fb.alloc_bb()
-    let bb_body = fb.alloc_bb()
-    let bb_done = fb.alloc_bb()
-    let bb_same = fb.alloc_bb()
-    let v_i = fb.add_bb_param(bb_loop, K_TY_I64)
-
-    let zero = fb.const_int(K_TY_I64, 0)
-    let one = fb.const_int(K_TY_I64, 1)
-    let p_i64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, v_p, 0, MK_A0_VID)
-    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p_i64, zero, MK_A0_A1_VID)
-    fb.emit_br(is_null, bb_same, [], bb_chk, [])
-
-    fb.switch_to(bb_chk)
-    let rc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, v_p, 0, MK_A0_VID)
-    let gt1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, rc, one, MK_A0_A1_VID)
-    fb.emit_br(gt1, bb_clone, [], bb_same, [])
-
-    fb.switch_to(bb_clone)
-    let off8 = fb.const_int(K_TY_I64, 8)
-    let off16 = fb.const_int(K_TY_I64, 16)
-    let off24 = fb.const_int(K_TY_I64, 24)
-    let off32 = fb.const_int(K_TY_I64, 32)
-    let pm = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off8, MK_A0_A1_VID)
-    let pl = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off16, MK_A0_A1_VID)
-    let pc = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off24, MK_A0_A1_VID)
-    let pd = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off32, MK_A0_A1_VID)
-    let meta = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pm, 0, MK_A0_VID)
-    let cur_len = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pl, 0, MK_A0_VID)
-    let cur_cap = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pc, 0, MK_A0_VID)
-    let old_dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, pd, 0, MK_A0_VID)
-    let sz40 = fb.const_int(K_TY_I64, 40)
-    let nh = fb.emit_call(malloc_idx, K_TY_PTR, [sz40])
-    let (_, stride) = fb.emit_list_stride_sel(meta)
-    let cap_b = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_cap, stride, MK_A0_A1_VID)
-    let len_b = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_len, stride, MK_A0_A1_VID)
-    let nd = fb.emit_call(malloc_idx, K_TY_PTR, [cap_b])
-    discard fb.emit_call(memcpy_idx, K_TY_PTR, [nd, old_dat, len_b])
-    fb.emit_buf_hdr40(nh, meta, cur_len, cur_cap, nd)
-    let el_bit = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, meta, one, MK_A0_A1_VID)
-    let inc_els = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, el_bit, zero, MK_A0_A1_VID)
-    fb.emit_br(inc_els, bb_loop, [zero], bb_done, [])
-
-    fb.switch_to(bb_loop)
-    let more = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_i, cur_len, MK_A0_A1_VID)
-    fb.emit_br(more, bb_body, [], bb_done, [])
-
-    fb.switch_to(bb_body)
-    let c8 = fb.const_int(K_TY_I64, 8)
-    let boff = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, v_i, c8, MK_A0_A1_VID)
-    let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, nd, boff, MK_A0_A1_VID)
-    let ev64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, ep, 0, MK_A0_VID)
-    let evp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, ev64, 0, MK_A0_VID)
-    discard fb.emit_call(rc_inc_idx, K_TY_VOID, [evp])
-    let ni = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
-    fb.emit_jmp(bb_loop, [ni])
-
-    fb.switch_to(bb_done)
-    let dec_rc = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, rc, one, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, v_p, dec_rc, MK_A0_A1_VID)
-    fb.emit_ret([nh])
-
-    fb.switch_to(bb_same)
-    fb.emit_ret([v_p])
-    fb
-}
-
-/// CoW uniqueness guard for `Bytes` (interior-mutable `TextBuilder` handles pass through without cloning).
-pure fn build_bytes_cow_unique_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_bytes_cow_unique", [K_TY_PTR], [K_TY_PTR])
-    let v_p = 0
-    let bb_kind = fb.alloc_bb()
-    let bb_chk = fb.alloc_bb()
-    let bb_clone = fb.alloc_bb()
-    let bb_same = fb.alloc_bb()
-
-    let zero = fb.const_int(K_TY_I64, 0)
-    let one = fb.const_int(K_TY_I64, 1)
-    let p_i64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, v_p, 0, MK_A0_VID)
-    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p_i64, zero, MK_A0_A1_VID)
-    fb.emit_br(is_null, bb_same, [], bb_kind, [])
-
-    fb.switch_to(bb_kind)
-    let off8 = fb.const_int(K_TY_I64, 8)
-    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off8, MK_A0_A1_VID)
-    let meta = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_meta, 0, MK_A0_VID)
-    let sh56 = fb.const_int(K_TY_I64, 56)
-    let kind = fb.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I64, 0, meta, sh56, MK_A0_A1_VID)
-    let k_tb = fb.const_int(K_TY_I64, KbcObjKind.ObjTb.tag().as(Int))
-    let is_tb = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, kind, k_tb, MK_A0_A1_VID)
-    fb.emit_br(is_tb, bb_same, [], bb_chk, [])
-
-    fb.switch_to(bb_chk)
-    let rc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, v_p, 0, MK_A0_VID)
-    let gt1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, rc, one, MK_A0_A1_VID)
-    fb.emit_br(gt1, bb_clone, [], bb_same, [])
-
-    fb.switch_to(bb_clone)
-    let off16 = fb.const_int(K_TY_I64, 16)
-    let off24 = fb.const_int(K_TY_I64, 24)
-    let off32 = fb.const_int(K_TY_I64, 32)
-    let pl = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off16, MK_A0_A1_VID)
-    let pc = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off24, MK_A0_A1_VID)
-    let pd = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off32, MK_A0_A1_VID)
-    let cur_len = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pl, 0, MK_A0_VID)
-    let cur_cap = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pc, 0, MK_A0_VID)
-    let old_dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, pd, 0, MK_A0_VID)
-    let sz40 = fb.const_int(K_TY_I64, 40)
-    let nh = fb.emit_call(malloc_idx, K_TY_PTR, [sz40])
-    let nd = fb.emit_call(malloc_idx, K_TY_PTR, [cur_cap])
-    discard fb.emit_call(memcpy_idx, K_TY_PTR, [nd, old_dat, cur_len])
-    fb.emit_buf_hdr40(nh, meta, cur_len, cur_cap, nd)
-    let dec_rc = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, rc, one, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, v_p, dec_rc, MK_A0_A1_VID)
-    fb.emit_ret([nh])
-
-    fb.switch_to(bb_same)
-    fb.emit_ret([v_p])
     fb
 }

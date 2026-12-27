@@ -665,6 +665,10 @@ impl Resolver {
                         if rn.text == "text" && en.text == "from_int" {
                             return self.types.ty_text()
                         }
+                        match self.resolve_builtin_math_mod_call(rn.text, en.text, arg_tys) {
+                            Some(mt) => { return mt }
+                            None => {}
+                        }
                         match self.find_fn_overload(arena, en.text, en.args.len(), en.arg_names, arg_tys) {
                             Some(fsig) => {
                                 self.hir.record_resolved_call(eid, ResolvedCallKind.RcDirectFn, en.text, "")
@@ -752,19 +756,9 @@ impl Resolver {
                         && en.text.match("from_int" | "from_float" | "from_bool" | "from_byte") {
                         return self.types.ty_text()
                     }
-                    if type_qual_name == "Float" && (en.text == "parse_lossy" || en.text == "from_bits") {
-                        return self.types.ty_float()
-                    }
-                    if type_qual_name == "Float" && en.text == "parse" {
-                        return self.types.intern_compound(
-                            TyKind.TyResult,
-                            "Result",
-                            self.types.ty_float(),
-                            self.types.ty_text()
-                        )
-                    }
-                    if type_qual_name == "Float32" && (en.text == "from_bits" || en.text == "parse_lossy") {
-                        return self.types.lookup_named_type("Float32")
+                    match self.resolve_builtin_float_static_call(type_qual_name, en.text) {
+                        Some(ft) => { return ft }
+                        None => {}
                     }
                     if type_qual_name == "Int" && (en.text == "parse" || en.text == "from_text") {
                         return self.types.intern_compound(
@@ -868,6 +862,10 @@ impl Resolver {
         ) {
             return recv_id
         }
+        if recv_t.kind.is_float_scalar() && en.args.len() == 0
+            && en.text.match("sqrt" | "abs" | "floor" | "ceil" | "trunc" | "rint") {
+            return recv_id
+        }
         // Check `impl` methods on receiver type — enforce DEF-137!
         let recv_owner = strip_generic_inst_args(recv_t.name)
         match self.find_method_overload(arena, recv_owner, en.text, true, en.args.len(), en.arg_names, arg_tys) {
@@ -961,22 +959,6 @@ impl Resolver {
             None => {}
         }
         self.types.ty_unknown()
-    }
-
-    pure fn find_variant_owner_enum(self, vname Text) Option[EnumInfo] {
-        var i = 0
-        while i < self.types.enums.len() {
-            let e = self.types.enums[i]
-            var vi = 0
-            while vi < e.variants.len() {
-                if e.variants[vi] == vname {
-                    return Some(e)
-                }
-                vi = v_inc(vi)
-            }
-            i = v_inc(i)
-        }
-        None
     }
 
     pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {

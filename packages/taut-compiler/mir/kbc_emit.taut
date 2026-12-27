@@ -13,27 +13,6 @@ impl KbcEmitter {
         KbcEmitter { target_c_main = true }
     }
 
-    /// Validates a `.kbc` v1 binary header fail-closed.
-    pub pure fn validate_header(buf Bytes) Result[KbcHeaderInfo, Text]
-        ensures match result {
-        Ok(h) => h.version == KBC_VERSION_VAL && h.fn_count >= 0 && h.fn_count <= 1048576
-        Err(_) => true
-    }
-    {
-        let n = buf.len()
-        if n < 20 { return Err("truncated .kbc buffer (< 20 bytes)") }
-        let magic = (buf[0].as(Int)) | ((buf[1].as(Int)) << 8) | ((buf[2].as(Int)) << 16) | ((buf[3].as(Int)) << 24)
-        if magic != KBC_MAGIC_VAL { return Err("invalid .kbc magic (expected KBC\\0)") }
-        let ver = (buf[4].as(Int)) | ((buf[5].as(Int)) << 8) | ((buf[6].as(Int)) << 16) | ((buf[7].as(Int)) << 24)
-        if ver != KBC_VERSION_VAL { return Err("unsupported .kbc version") }
-        let flags = (buf[8].as(Int)) | ((buf[9].as(Int)) << 8) | ((buf[10].as(Int)) << 16) | ((buf[11].as(Int)) << 24)
-        let fn_count = (buf[12].as(Int)) | ((buf[13].as(Int)) << 8) | ((buf[14].as(Int)) << 16) | ((buf[15].as(Int)) << 24)
-        if fn_count < 0 || fn_count > 1048576 || n < kbc_header_min_bytes(fn_count) {
-            return Err("invalid .kbc function count for module byte size")
-        }
-        Ok(KbcHeaderInfo { version = ver, flags = flags, fn_count = fn_count })
-    }
-
     /// Directly compiles a validated `MirModule` into Kova `.kbc` v1 binary bytes.
     pub pure fn emit_module(self, m MirModule) Result[Bytes, Text]
         ensures match result {
@@ -66,19 +45,22 @@ impl KbcEmitter {
         var user_save = -1
         var user_argc = -1
         var user_argv = -1
+        var main_idx = -1
         var si0 = 0
         while si0 < user_nf {
             let fnm = m.funcs[si0].name
             if fnm == "taut_rt_save_args_abi" { user_save = si0 }
             else if fnm == "taut_rt_saved_argc_abi" { user_argc = si0 }
             else if fnm == "taut_rt_saved_argv_abi" { user_argv = si0 }
+            else if fnm == "main" && !m.funcs[si0].is_extern { main_idx = si0 }
             si0 = mir_inc(si0)
         }
         var rt = KbcRtSyms.allocate_for_module(user_nf, user_save, user_argc, user_argv)
         let data_blob_end = m.strings.len() + m.data_blobs.len()
         rt.unit_enum_blob = data_blob_end
         rt.cli_args_blob = mir_inc(data_blob_end)
-        let has_os = m.uses_os_abi()
+        let is_wasi = kbc_target_is_wasi(target_triple)
+        let has_os = m.uses_os_abi() || is_wasi
         let rt_extra = KbcRtSyms.extra_helper_count(user_save, user_argc, user_argv)
         let os_rt = KbcOsSyms.allocate(user_nf + rt_extra, mir_inc(rt.cli_args_blob), target_triple, rt.cli_args_blob)
 
@@ -92,17 +74,22 @@ impl KbcEmitter {
                 build_rt_saved_argc_abi(rt.cli_args_blob)
             } else if mf.is_extern && mf.name == "taut_rt_saved_argv_abi" {
                 build_rt_saved_argv_abi(rt.cli_args_blob)
+            } else if is_wasi && mf.is_extern && mf.name == "taut_sys_env" {
+                build_wasi_sys_env_alias(os_rt.getenv_idx, os_rt.empty_str_blob)
             } else if has_os && mf.is_extern && mf.name.starts_with("__mir_os_") {
-                kbc_emit_os_helper(mf.name, rt, os_rt)?
+                kbc_emit_os_helper_for_target(mf.name, rt, os_rt, is_wasi)?
             } else {
                 self.emit_func(m, mf, rt, target_triple)?
             }
             fbs.push(fbuf)
             fi = mir_inc(fi)
         }
-        rt.append_helpers_for_module(fbs, user_save < 0, user_argc < 0, user_argv < 0)
+        rt.append_helpers_for_target(fbs, user_save < 0, user_argc < 0, user_argv < 0, is_wasi, os_rt.write_idx)
         if has_os {
-            os_rt.append_helpers(rt, fbs)
+            os_rt.append_helpers_for_target(rt, fbs, is_wasi)
+        }
+        if is_wasi && self.target_c_main && main_idx >= 0 {
+            fbs.push(build_wasi_start_wrapper(main_idx, os_rt.uexit_idx))
         }
 
         let total_nf = fbs.len()

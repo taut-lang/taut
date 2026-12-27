@@ -573,6 +573,12 @@ pub enum KbcIntrinId {
     Rotl = 15
     Rotr = 16
     Fma = 30
+    Fsqrt = 31
+    Fabs = 32
+    Ffloor = 34
+    Fceil = 35
+    Ftrunc = 36
+    Frint = 37
     Fmin = 38
     Fmax = 39
     AesEnc = 53
@@ -608,52 +614,6 @@ pub enum KbcIntrinId {
     V128UsumU8I64 = 103
     V128ExtractF64Lo = 104
     V128ExtractF64Hi = 105
-}
-
-/// Returns `true` for compiler-intercepted hardware SIMD/AES/CLMUL/bitop extern declarations
-/// (lowered directly to `MirOpKind.OpIntrin` so they never link against external symbols).
-pure fn mir_is_hw_intrin_extern(name Text) Bool {
-    name.match(
-        "__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last" | "__mir_aes_imc"
-        | "__mir_clmul_lo" | "__mir_clmul_hi" | "__mir_v128_load" | "__mir_v128_store"
-        | "__mir_v128_load_bytes" | "__mir_v128_store_bytes" | "__mir_v128_and" | "__mir_v128_or"
-        | "__mir_v128_xor" | "__mir_v128_from_u64x2" | "__mir_v128_lane_u64" | "__mir_clz" | "__mir_ctz"
-        | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
-    )
-}
-
-/// Scans `mf` for compile-time constant integer SSA values (through `OpCopy`) so `KbcEmitter`
-/// can lower constant-lane vector extraction & constant-byte `cmpeq_mask16` with 0 stack spills.
-pure fn mir_collect_const_ints(mf MirFunc) (List[Bool], List[Int]) {
-    let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
-    var has_c = List.filled(cap, false)
-    var val_c = List.filled(cap, 0)
-    var bi = 0
-    while bi < mf.blocks.len() {
-        let blk = mf.blocks[bi]
-        var ii = 0
-        while ii < blk.insts.len() {
-            let ins = blk.insts[ii]
-            if ins.dst.is_some() {
-                let dr = ins.dst.raw()
-                if dr >= 0 && dr < cap {
-                    if ins.op.tag() == MirOpKind.OpConstInt.tag() {
-                        has_c[dr] = true
-                        val_c[dr] = ins.imm_int
-                    } else if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some() {
-                        let sr = ins.a0.raw()
-                        if sr >= 0 && sr < cap && has_c[sr] {
-                            has_c[dr] = true
-                            val_c[dr] = val_c[sr]
-                        }
-                    }
-                }
-            }
-            ii = mir_inc(ii)
-        }
-        bi = mir_inc(bi)
-    }
-    (has_c, val_c)
 }
 
 impl KbcFnBuf {
@@ -1289,6 +1249,21 @@ pure fn kbc_emit_mir_intrin(
             let xv = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, res_kty)
             let sv = KbcEmitter.coerce_val_mir(fb, v1, t1, mt1, res_kty)
             fb.emit_intrin(iid, res_kty, [xv, sv])
+        }
+        MirIntrinKind.MiFsqrt | MirIntrinKind.MiFabs | MirIntrinKind.MiFfloor
+            | MirIntrinKind.MiFceil | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint => {
+            let iid = if kind.tag() == MirIntrinKind.MiFsqrt.tag() { KbcIntrinId.Fsqrt }
+            else if kind.tag() == MirIntrinKind.MiFabs.tag() { KbcIntrinId.Fabs }
+            else if kind.tag() == MirIntrinKind.MiFfloor.tag() { KbcIntrinId.Ffloor }
+            else if kind.tag() == MirIntrinKind.MiFceil.tag() { KbcIntrinId.Fceil }
+            else if kind.tag() == MirIntrinKind.MiFtrunc.tag() { KbcIntrinId.Ftrunc }
+            else { KbcIntrinId.Frint }
+            let fty = if ins.ty.is_float32() { K_TY_F32 } else { K_TY_F64 }
+            let xv = kbc_coerce_to_float_kty(fb, v0, t0, mt0, fty)
+            fb.emit_intrin(iid, fty, [xv])
+        }
+        MirIntrinKind.MiFsqrtNonneg => {
+            kbc_emit_fsqrt_nonneg_intrin(fb, ins.ty.is_float32(), v0, t0, mt0)
         }
     }
     Ok(out_vid)

@@ -2390,3 +2390,107 @@ fn test_d84_full_pipeline_hir_escape_hints_dyn_and_closures_e2e() {
     }
     assert promoted_cnt >= 2
 }
+
+@test
+fn test_wasi_taut_sys_env_zero_env_imports_and_live_wasmtime() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let tmp = match make_unique_temp_dir("tautc_wasi_env") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let src_p = loader.PathUtil.join(tmp, "wasi_env_probe.taut")
+    let wasm_p = loader.PathUtil.join(tmp, "wasi_env_probe.wasm")
+    let src = "import std.os.env\n"
+        ++ "import std.os.io\n"
+        ++ "pub fn fmt_opt(o Option[Text]) Text {\n"
+        ++ "    match o {\n"
+        ++ "        Some(v) => v\n"
+        ++ "        None => \"MISSING\"\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let a = fmt_opt(env.Env.get(\"BENCH_QUICK\"))\n"
+        ++ "    let b = fmt_opt(env.Env.get(\"MULTI\"))\n"
+        ++ "    let c = fmt_opt(env.Env.get(\"FOO\"))\n"
+        ++ "    let d = fmt_opt(env.Env.get(\"EMPTY\"))\n"
+        ++ "    let e = fmt_opt(env.Env.get(\"NO_SUCH_KEY\"))\n"
+        ++ "    io.println(a ++ \"|\" ++ b ++ \"|\" ++ c ++ \"|\" ++ d ++ \"|\" ++ e)\n"
+        ++ "    0\n"
+        ++ "}\n"
+    match fs.write(src_p, src) {
+        Ok(_) => {}
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    var opts = CompileOptions.default()
+    opts.target_override = "wasm32-wasi"
+    opts.out_path = wasm_p
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.no_cache = true
+    match CompilerPipeline.compile_file_to_native(src_p, opts) {
+        Err(e) => {
+            io.println("wasi_env compile err: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+        Ok(art) => {
+            assert fs.is_file(art.out_path)
+            let wbytes = match fs.read_bytes(art.out_path) {
+                Ok(b) => b
+                Err(_) => Bytes.new(0)
+            }
+            // Valid Wasm magic header `\0asm`
+            assert wbytes.len() > 32
+            assert wbytes[0] == 0u8 && wbytes[1] == 97u8 && wbytes[2] == 115u8 && wbytes[3] == 109u8
+        }
+    }
+    // 1. Inspect Wasm imports via `wasm-objdump -x`: ZERO `env.` / `taut_sys_env` imports, HAS `wasi_snapshot_preview1`!
+    let objdump_chk = process.Process.spawn_capture("wasm-objdump", ["-x", wasm_p])
+    if objdump_chk.is_ok() {
+        assert !objdump_chk.stdout.contains("taut_sys_env")
+        assert !objdump_chk.stdout.contains("<env.")
+        assert objdump_chk.stdout.contains("wasi_snapshot_preview1.environ_sizes_get")
+        assert objdump_chk.stdout.contains("wasi_snapshot_preview1.environ_get")
+        assert objdump_chk.stdout.contains("wasi_snapshot_preview1.fd_write")
+    }
+    // 2. Validate spec conformance via `wasm-tools validate` if installed
+    let wt_chk = process.Process.spawn_capture("wasm-tools", ["validate", wasm_p])
+    if wt_chk.exit_code == 0 || !wt_chk.stderr.is_empty() {
+        if !wt_chk.is_ok() {
+            io.println("wasm-tools validate failed: " ++ wt_chk.stderr)
+        }
+        assert wt_chk.is_ok()
+    }
+    // 3. Execute live under `wasmtime` (both empty env AND populated edge-case env!)
+    let wt0 = process.Process.spawn_capture("wasmtime", [wasm_p])
+    if wt0.is_ok() {
+        assert wt0.stdout.trim() == "MISSING|MISSING|MISSING|MISSING|MISSING"
+        let wt1 = process.Process.spawn_capture(
+            "wasmtime",
+            [
+                "--env", "BENCH_QUICKER=9",
+                "--env", "FOOBAR=7",
+                "--env", "MULTI=a=b=c",
+                "--env", "EMPTY=",
+                "--env", "BENCH_QUICK=1",
+                wasm_p
+            ]
+        )
+        if !wt1.is_ok() {
+            io.println("wasmtime env run failed: " ++ wt1.stderr)
+        }
+        assert wt1.is_ok()
+        assert wt1.stdout.trim() == "1|a=b=c|MISSING||MISSING"
+    }
+    remove_temp_dir_best_effort(tmp)
+}

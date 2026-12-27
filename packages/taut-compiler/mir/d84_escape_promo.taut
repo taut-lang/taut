@@ -793,3 +793,314 @@ pure fn build_list_filled_helper(malloc_idx Int, rc_inc_idx Int) KbcFnBuf {
     fb.emit_ret([hdr])
     fb
 }
+
+/// CoW uniqueness guard for `List[T]`: clones header & backing array when `rc != 1`, retaining RC elements
+/// and never mutating immortal (`rc == -1`, `DEF-291`) headers in place.
+pure fn build_list_cow_unique_helper(malloc_idx Int, memcpy_idx Int, rc_inc_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_list_cow_unique", [K_TY_PTR], [K_TY_PTR])
+    let v_p = 0
+    let bb_chk = fb.alloc_bb()
+    let bb_clone = fb.alloc_bb()
+    let bb_loop = fb.alloc_bb()
+    let bb_body = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let bb_dec = fb.alloc_bb()
+    let bb_ret = fb.alloc_bb()
+    let bb_same = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_loop, K_TY_I64)
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let p_i64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, v_p, 0, MK_A0_VID)
+    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p_i64, zero, MK_A0_A1_VID)
+    fb.emit_br(is_null, bb_same, [], bb_chk, [])
+
+    fb.switch_to(bb_chk)
+    let rc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, v_p, 0, MK_A0_VID)
+    let ne1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, rc, one, MK_A0_A1_VID)
+    fb.emit_br(ne1, bb_clone, [], bb_same, [])
+
+    fb.switch_to(bb_clone)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let off16 = fb.const_int(K_TY_I64, 16)
+    let off24 = fb.const_int(K_TY_I64, 24)
+    let off32 = fb.const_int(K_TY_I64, 32)
+    let pm = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off8, MK_A0_A1_VID)
+    let pl = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off16, MK_A0_A1_VID)
+    let pc = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off24, MK_A0_A1_VID)
+    let pd = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off32, MK_A0_A1_VID)
+    let meta = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pm, 0, MK_A0_VID)
+    let cur_len = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pl, 0, MK_A0_VID)
+    let cur_cap = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pc, 0, MK_A0_VID)
+    let old_dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, pd, 0, MK_A0_VID)
+    let sz40 = fb.const_int(K_TY_I64, 40)
+    let nh = fb.emit_call(malloc_idx, K_TY_PTR, [sz40])
+    let (_, stride) = fb.emit_list_stride_sel(meta)
+    let cap_b = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_cap, stride, MK_A0_A1_VID)
+    let len_b = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_len, stride, MK_A0_A1_VID)
+    let nd = fb.emit_call(malloc_idx, K_TY_PTR, [cap_b])
+    discard fb.emit_call(memcpy_idx, K_TY_PTR, [nd, old_dat, len_b])
+    fb.emit_buf_hdr40(nh, meta, cur_len, cur_cap, nd)
+    let el_bit = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, meta, one, MK_A0_A1_VID)
+    let inc_els = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, el_bit, zero, MK_A0_A1_VID)
+    fb.emit_br(inc_els, bb_loop, [zero], bb_done, [])
+
+    fb.switch_to(bb_loop)
+    let more = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_i, cur_len, MK_A0_A1_VID)
+    fb.emit_br(more, bb_body, [], bb_done, [])
+
+    fb.switch_to(bb_body)
+    let c8 = fb.const_int(K_TY_I64, 8)
+    let boff = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, v_i, c8, MK_A0_A1_VID)
+    let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, nd, boff, MK_A0_A1_VID)
+    let ev64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, ep, 0, MK_A0_VID)
+    let evp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, ev64, 0, MK_A0_VID)
+    discard fb.emit_call(rc_inc_idx, K_TY_VOID, [evp])
+    let ni = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [ni])
+
+    fb.switch_to(bb_done)
+    let gt1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, rc, one, MK_A0_A1_VID)
+    fb.emit_br(gt1, bb_dec, [], bb_ret, [])
+
+    fb.switch_to(bb_dec)
+    let dec_rc = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, rc, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, v_p, dec_rc, MK_A0_A1_VID)
+    fb.emit_jmp(bb_ret, [])
+
+    fb.switch_to(bb_ret)
+    fb.emit_ret([nh])
+
+    fb.switch_to(bb_same)
+    fb.emit_ret([v_p])
+    fb
+}
+
+/// CoW uniqueness guard for `Bytes` (interior-mutable `TextBuilder` handles pass through without cloning;
+/// clones whenever `rc != 1` without mutating immortal `rc == -1` headers, `DEF-291`).
+pure fn build_bytes_cow_unique_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_bytes_cow_unique", [K_TY_PTR], [K_TY_PTR])
+    let v_p = 0
+    let bb_kind = fb.alloc_bb()
+    let bb_chk = fb.alloc_bb()
+    let bb_clone = fb.alloc_bb()
+    let bb_dec = fb.alloc_bb()
+    let bb_ret = fb.alloc_bb()
+    let bb_same = fb.alloc_bb()
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let p_i64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, v_p, 0, MK_A0_VID)
+    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p_i64, zero, MK_A0_A1_VID)
+    fb.emit_br(is_null, bb_same, [], bb_kind, [])
+
+    fb.switch_to(bb_kind)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off8, MK_A0_A1_VID)
+    let meta = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_meta, 0, MK_A0_VID)
+    let sh56 = fb.const_int(K_TY_I64, 56)
+    let kind = fb.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I64, 0, meta, sh56, MK_A0_A1_VID)
+    let k_tb = fb.const_int(K_TY_I64, KbcObjKind.ObjTb.tag().as(Int))
+    let is_tb = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, kind, k_tb, MK_A0_A1_VID)
+    fb.emit_br(is_tb, bb_same, [], bb_chk, [])
+
+    fb.switch_to(bb_chk)
+    let rc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, v_p, 0, MK_A0_VID)
+    let ne1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, rc, one, MK_A0_A1_VID)
+    fb.emit_br(ne1, bb_clone, [], bb_same, [])
+
+    fb.switch_to(bb_clone)
+    let off16 = fb.const_int(K_TY_I64, 16)
+    let off24 = fb.const_int(K_TY_I64, 24)
+    let off32 = fb.const_int(K_TY_I64, 32)
+    let pl = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off16, MK_A0_A1_VID)
+    let pc = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off24, MK_A0_A1_VID)
+    let pd = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, off32, MK_A0_A1_VID)
+    let cur_len = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pl, 0, MK_A0_VID)
+    let cur_cap = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, pc, 0, MK_A0_VID)
+    let old_dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, pd, 0, MK_A0_VID)
+    let sz40 = fb.const_int(K_TY_I64, 40)
+    let nh = fb.emit_call(malloc_idx, K_TY_PTR, [sz40])
+    let nd = fb.emit_call(malloc_idx, K_TY_PTR, [cur_cap])
+    discard fb.emit_call(memcpy_idx, K_TY_PTR, [nd, old_dat, cur_len])
+    fb.emit_buf_hdr40(nh, meta, cur_len, cur_cap, nd)
+    let gt1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, rc, one, MK_A0_A1_VID)
+    fb.emit_br(gt1, bb_dec, [], bb_ret, [])
+
+    fb.switch_to(bb_dec)
+    let dec_rc = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, rc, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, v_p, dec_rc, MK_A0_A1_VID)
+    fb.emit_jmp(bb_ret, [])
+
+    fb.switch_to(bb_ret)
+    fb.emit_ret([nh])
+
+    fb.switch_to(bb_same)
+    fb.emit_ret([v_p])
+    fb
+}
+
+/// Sound preloading plan for loop-invariant `List[T]` backing-buffer pointers (`hdr + 32`).
+record MirListDatPlan {
+    preload_param List[Bool]
+    param_of_val  List[Int]
+    preload_cow   List[Bool]
+}
+
+/// Computes which `List[T]` params, `OpCowEnsureUnique`, and read-only hoisted `OpFieldGet` values
+/// have provably immutable backing `data` pointers (`hdr + 32`, never reallocated by `OpListPush`)
+/// so `KbcEmitter` preloads `dat` ONCE in `bb0` / loop preheaders!
+pure fn mir_build_list_dat_plan(mf MirFunc) MirListDatPlan {
+    let np = mf.params.len()
+    let nl = mf.locals.len()
+    let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+    var preload_param = List.filled(if np > 0 { np } else { 1 }, false)
+    var param_of_val = List.filled(cap, -1)
+    var preload_cow = List.filled(cap, false)
+    var store_cnt = List.filled(if nl > 0 { nl } else { 1 }, 0)
+    var has_addr = List.filled(if nl > 0 { nl } else { 1 }, false)
+    var loc_param = List.filled(if nl > 0 { nl } else { 1 }, -1)
+    var is_cow_list = List.filled(cap, false)
+    var is_cow_rec = List.filled(cap, false)
+    var cow_unsafe = List.filled(cap, false)
+    var val_uses_dat = List.filled(cap, false)
+    var rec_mut_base List[Int] = []
+    var rec_mut_foff List[Int] = []
+    var fget_vals List[Int] = []
+    var fget_base List[Int] = []
+    var fget_foff List[Int] = []
+    var has_any_push = false
+
+    var bi = 0
+    while bi < mf.blocks.len() {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            let op_tag = ins.op.tag()
+            if op_tag == MirOpKind.OpListPush.tag() { has_any_push = true }
+            if ins.op.uses_local_slot() {
+                let lid = ins.local_id.raw()
+                if lid >= 0 && lid < nl && lid < store_cnt.len() && lid < loc_param.len() && lid < has_addr.len() {
+                    if op_tag == MirOpKind.OpLocalStore.tag() {
+                        store_cnt[lid] = mir_inc(store_cnt[lid])
+                        if bi == 0 && ins.a0.is_some() {
+                            var pi = 0
+                            while pi < np {
+                                if !mf.params[pi].is_inout
+                                    && mf.params[pi].ty.kind.tag() == MirTypeKind.MtList.tag()
+                                    && mf.params[pi].val.raw() == ins.a0.raw() {
+                                    loc_param[lid] = pi
+                                    break
+                                }
+                                pi = mir_inc(pi)
+                            }
+                        }
+                    } else if op_tag == MirOpKind.OpLocalAddr.tag() {
+                        has_addr[lid] = true
+                    }
+                }
+            }
+            if op_tag == MirOpKind.OpCowEnsureUnique.tag() && ins.dst.is_some() && ins.dst.raw() < cap {
+                if ins.ty.kind.tag() == MirTypeKind.MtList.tag() { is_cow_list[ins.dst.raw()] = true }
+                else if mir_is_cow_hoistable_record_ty(ins.ty) { is_cow_rec[ins.dst.raw()] = true }
+            } else if op_tag == MirOpKind.OpFieldGet.tag()
+                && ins.ty.kind.tag() == MirTypeKind.MtList.tag()
+                && ins.dst.is_some() && ins.dst.raw() < cap && ins.a0.is_some() {
+                fget_vals.push(ins.dst.raw())
+                fget_base.push(ins.a0.raw())
+                fget_foff.push(ins.imm_int)
+            } else if (op_tag == MirOpKind.OpFieldAddr.tag() || op_tag == MirOpKind.OpFieldSet.tag())
+                && ins.a0.is_some() {
+                rec_mut_base.push(ins.a0.raw())
+                rec_mut_foff.push(ins.imm_int)
+            }
+            if op_tag == MirOpKind.OpListGet.tag()
+                || op_tag == MirOpKind.OpListSet.tag()
+                || op_tag == MirOpKind.OpListElemAddr.tag() {
+                let ar = ins.a0.raw()
+                if ins.a0.is_some() && ar >= 0 && ar < cap { val_uses_dat[ar] = true }
+            } else if op_tag == MirOpKind.OpIntrin.tag() && ins.args.len() > 0 {
+                let ar = ins.args[0].raw()
+                if ins.args[0].is_some() && ar >= 0 && ar < cap { val_uses_dat[ar] = true }
+            }
+            if op_tag == MirOpKind.OpListPush.tag() || op_tag == MirOpKind.OpCall.tag()
+                || op_tag == MirOpKind.OpLocalStore.tag() || op_tag == MirOpKind.OpFieldSet.tag() {
+                if ins.a0.is_some() && ins.a0.raw() < cap { cow_unsafe[ins.a0.raw()] = true }
+                if ins.a1.is_some() && ins.a1.raw() < cap { cow_unsafe[ins.a1.raw()] = true }
+                var ai = 0
+                while ai < ins.args.len() {
+                    if ins.args[ai].is_some() && ins.args[ai].raw() < cap { cow_unsafe[ins.args[ai].raw()] = true }
+                    ai = mir_inc(ai)
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+
+    var fgi = 0
+    while fgi < fget_vals.len() && fgi < fget_base.len() && fgi < fget_foff.len() {
+        let fv = fget_vals[fgi]
+        let fb_v = fget_base[fgi]
+        let foff = fget_foff[fgi]
+        if fb_v >= 0 && fb_v < cap && is_cow_rec[fb_v] && fv >= 0 && fv < cap {
+            var field_mut = false
+            var rmi = 0
+            while rmi < rec_mut_base.len() && rmi < rec_mut_foff.len() {
+                if rec_mut_base[rmi] == fb_v && rec_mut_foff[rmi] == foff {
+                    field_mut = true
+                    break
+                }
+                rmi = mir_inc(rmi)
+            }
+            if !field_mut { is_cow_list[fv] = true }
+        }
+        fgi = mir_inc(fgi)
+    }
+
+    var vi = 0
+    while vi < cap {
+        if is_cow_list[vi] && !cow_unsafe[vi] && val_uses_dat[vi] { preload_cow[vi] = true }
+        vi = mir_inc(vi)
+    }
+    if !has_any_push {
+        var pi = 0
+        while pi < np {
+            if !mf.params[pi].is_inout && mf.params[pi].ty.kind.tag() == MirTypeKind.MtList.tag() {
+                let pvr = mf.params[pi].val.raw()
+                if pvr >= 0 && pvr < cap {
+                    param_of_val[pvr] = pi
+                    if val_uses_dat[pvr] && pi < preload_param.len() { preload_param[pi] = true }
+                }
+            }
+            pi = mir_inc(pi)
+        }
+        bi = 0
+        while bi < mf.blocks.len() {
+            let blk = mf.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() && ins.dst.raw() < cap {
+                    let lid = ins.local_id.raw()
+                    if lid >= 0 && lid < nl && lid < loc_param.len() && lid < store_cnt.len() && lid < has_addr.len()
+                        && loc_param[lid] >= 0 && store_cnt[lid] == 1 && !has_addr[lid] {
+                        let p_idx = loc_param[lid]
+                        param_of_val[ins.dst.raw()] = p_idx
+                        if val_uses_dat[ins.dst.raw()] && p_idx < preload_param.len() {
+                            preload_param[p_idx] = true
+                        }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+    }
+    MirListDatPlan { preload_param = preload_param, param_of_val = param_of_val, preload_cow = preload_cow }
+}
+
+pure fn kbc_map_dat(vmap List[Int], v Int) Int {
+    if v >= 0 && v < vmap.len() { vmap[v] } else { -1 }
+}

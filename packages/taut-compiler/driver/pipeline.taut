@@ -86,26 +86,7 @@ impl CompilerPipeline {
         "kova"
     }
 
-    /// Maps full target triples (e.g. `riscv32imac`, `thumbv7em-none-eabihf`, `xtensa-esp32`)
-    /// onto Kova's canonical backend target names (`riscv32`, `thumbv7em`, `xtensa`, `wasm32`, etc.).
-    pure fn normalize_kova_target(raw Text) Text {
-        let trimmed = raw.trim()
-        match ct.ComptimeTarget.parse(trimmed) {
-            Ok(t) => {
-                if t.arch == "riscv32" { return "riscv32" }
-                if t.arch == "riscv64" { return "riscv64" }
-                if t.arch == "arm32" { return "thumbv7em" }
-                if t.arch == "xtensa" { return "xtensa" }
-                if t.arch == "wasm32" { return "wasm32" }
-                if t.triple.match("aarch64-macos" | "x86_64-macos" | "aarch64-linux" | "x86_64-linux" |
-                    "x86_64-windows") {
-                    return t.triple
-                }
-                trimmed
-            }
-            Err(_) => trimmed
-        }
-    }
+    pure fn normalize_kova_target(raw Text) Text { LibArtifactLinker.normalize_kova_target(raw) }
 
     /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`).
     pub fn detect_kova_target(override_target Text) Text {
@@ -1061,7 +1042,8 @@ impl CompilerPipeline {
             }
         }
         let exported_syms = CHeaderEmitter.collect_ffi_export_symbols(compiled.parsed.arena, compiled.parsed.program)
-        let (final_kbc, final_fn_count) = if opts.opt_level.is_size_opt() && !opts.no_runtime {
+        let (final_kbc, final_fn_count) = if (opts.opt_level.is_size_opt() || target.contains("wasm"))
+            && !opts.no_runtime {
             LibArtifactLinker.prune_kbc_for_size_opt(compiled.kbc, compiled.fn_count, is_lib_mode, exported_syms)
         } else {
             (compiled.kbc, compiled.fn_count)
@@ -1139,7 +1121,8 @@ impl CompilerPipeline {
                 cow_mode_lbl = cm.label()
             }
             None => {
-                var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+                let kova_target = if target == "wasm32-wasi" { "wasm32" } else { target }
+                var kova_args List[Text] = ["compile", kbc_path, kova_target, obj_path]
                 let oflag = opts.opt_level.kova_flag()
                 if !oflag.is_empty() { kova_args.push(oflag) }
                 if opts.debug_info { kova_args.push("-g") }
@@ -1193,6 +1176,8 @@ impl CompilerPipeline {
             loader.PathUtil.join(work_dir, "lib" ++ mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
         } else if opts.lib_kind == BuildLibKind.LibObj {
             loader.PathUtil.join(work_dir, mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
+        } else if target.contains("wasm") {
+            loader.PathUtil.join(work_dir, mod_name ++ ".wasm")
         } else {
             loader.PathUtil.join(work_dir, mod_name ++ "_bin")
         }
