@@ -278,7 +278,7 @@ pub pure fn sh_emit_ast_fused_kernel(
         var wgsl_total_nm = total_nm
         var pi = 0
         for fp in fused_params {
-            let gnm = sh_wgsl_global_name(wgsl_globals, fused_name, fp.name)
+            let gnm = wgsl_globals.wgsl_global_name(fused_name, fp.name)
             let bt = sh_map_type_str(fp.elem_ty, target)
             sh_replace_map_val(wgsl_k1, fp.name, gnm)
             sh_replace_map_val(wgsl_k2, fp.name, gnm)
@@ -459,7 +459,7 @@ pub pure fn sh_emit_ast_fused_chain(
         var wgsl_total_nm = total_nm
         var pi = 0
         for fp in fused_params {
-            let gnm = sh_wgsl_global_name(wgsl_globals, fused_name, fp.name)
+            let gnm = wgsl_globals.wgsl_global_name(fused_name, fp.name)
             let bt = sh_map_type_str(fp.elem_ty, target)
             var wi = 0
             while wi < wgsl_substs.len() {

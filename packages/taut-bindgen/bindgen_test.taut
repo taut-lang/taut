@@ -77,17 +77,17 @@ pure fn sample_kova_abi_json() Text {
 
 @test
 fn test_abi_size_alignment_and_struct_layout() {
-    testing.assert_eq_int(abi_size_of(AbiType.Void), 0, "Void size")
-    testing.assert_eq_int(abi_align_of(AbiType.Void), 1, "Void align")
-    testing.assert_eq_int(abi_size_of(AbiType.Bool), 1, "Bool size")
-    testing.assert_eq_int(abi_size_of(AbiType.I16), 2, "I16 size")
-    testing.assert_eq_int(abi_size_of(AbiType.U32), 4, "U32 size")
-    testing.assert_eq_int(abi_size_of(AbiType.F32), 4, "F32 size")
-    testing.assert_eq_int(abi_size_of(AbiType.I64), 8, "I64 size")
-    testing.assert_eq_int(abi_size_of(AbiType.F64), 8, "F64 size")
-    testing.assert_eq_int(abi_size_of(AbiType.CStr), 8, "CStr size")
-    testing.assert_eq_int(abi_size_of(AbiType.Ptr), 8, "Ptr size")
-    testing.assert_eq_int(abi_size_of(AbiType.MutPtr), 8, "MutPtr size")
+    testing.assert_eq_int(AbiType.Void.size(), 0, "Void size")
+    testing.assert_eq_int(AbiType.Void.align(), 1, "Void align")
+    testing.assert_eq_int(AbiType.Bool.size(), 1, "Bool size")
+    testing.assert_eq_int(AbiType.I16.size(), 2, "I16 size")
+    testing.assert_eq_int(AbiType.U32.size(), 4, "U32 size")
+    testing.assert_eq_int(AbiType.F32.size(), 4, "F32 size")
+    testing.assert_eq_int(AbiType.I64.size(), 8, "I64 size")
+    testing.assert_eq_int(AbiType.F64.size(), 8, "F64 size")
+    testing.assert_eq_int(AbiType.CStr.size(), 8, "CStr size")
+    testing.assert_eq_int(AbiType.Ptr.size(), 8, "Ptr size")
+    testing.assert_eq_int(AbiType.MutPtr.size(), 8, "MutPtr size")
 
     // Verify exact C-ABI padding & tail-alignment for `{ flag: u8, count: u64, tag: u16 }` -> offsets 0, 8, 16; size 24; align 8.
     let st = AbiStruct.new("PaddedHeader", "Mixed alignment test", [

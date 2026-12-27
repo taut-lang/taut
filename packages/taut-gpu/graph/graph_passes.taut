@@ -824,7 +824,7 @@ impl CompiledGraph {
             OptGeneralFusion => gp_cse_eliminate(valid)
         }
         let stages = gp_fuse_stages(cse_g, opt_mode)
-        let plan = gp_plan_memory(cse_g, stages)
+        let plan = cse_g.plan_memory(stages)
         discard plan.verify_no_conflicts()?
         Ok(CompiledGraph { module = cse_g, opt_mode, cse_saved = saved, stages, mem_plan = plan })
     }

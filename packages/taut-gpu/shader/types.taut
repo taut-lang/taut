@@ -555,59 +555,61 @@ pub pure fn sh_zero_init_msl(cty Text) Option[Text] {
     None
 }
 
-pub pure fn sh_collect_struct_field_types(bundle ShaderBundle, target ShaderTarget) TextMap {
-    var out = TextMap.new()
-    for st in bundle.structs {
-        for f in st.fields {
-            out.set(st.name ++ "::" ++ f.name, sh_map_type_str(f.ty, target))
+impl ShaderBundle {
+    pub pure fn collect_struct_field_types(self, target ShaderTarget) TextMap {
+        var out = TextMap.new()
+        for st in self.structs {
+            for f in st.fields {
+                out.set(st.name ++ "::" ++ f.name, sh_map_type_str(f.ty, target))
+            }
         }
+        out
     }
-    out
-}
 
-pub pure fn sh_collect_bf16_packed_structs(bundle ShaderBundle) (TextMap, List[PackedStructField]) {
-    var struct_words = TextMap.new()
-    var fields List[PackedStructField] = []
-    for st in bundle.structs {
-        var has_bf16 = false
-        for f in st.fields {
-            if f.ty == "BFloat16" {
-                has_bf16 = true
-            }
-        }
-        if !has_bf16 {
-            continue
-        }
-        var off = 0
-        for f in st.fields {
-            let (sz, align, kind) = if f.ty == "BFloat16" {
-                (2, 2, "bf16")
-            } else if f.ty == "Float16" {
-                (2, 2, "f16")
-            } else if f.ty == "Float32" || f.ty == "Float" || f.ty == "Float64" {
-                (4, 4, "f32")
-            } else if f.ty == "UInt32" || f.ty == "UInt64" || f.ty == "USize" || f.ty == "Bool" {
-                (4, 4, "u32")
-            } else {
-                (4, 4, "i32")
-            }
-            off = sh_align_up(off, align)
-            fields.push(
-                PackedStructField {
-                    struct_name = st.name,
-                    field_name = f.name,
-                    byte_offset = off,
-                    kind
+    pub pure fn collect_bf16_packed_structs(self) (TextMap, List[PackedStructField]) {
+        var struct_words = TextMap.new()
+        var fields List[PackedStructField] = []
+        for st in self.structs {
+            var has_bf16 = false
+            for f in st.fields {
+                if f.ty == "BFloat16" {
+                    has_bf16 = true
                 }
-            )
-            if off >= 0 && off < 1048576 && sz >= 0 && sz <= 64 {
-                off += sz
             }
+            if !has_bf16 {
+                continue
+            }
+            var off = 0
+            for f in st.fields {
+                let (sz, align, kind) = if f.ty == "BFloat16" {
+                    (2, 2, "bf16")
+                } else if f.ty == "Float16" {
+                    (2, 2, "f16")
+                } else if f.ty.match("Float32" | "Float" | "Float64") {
+                    (4, 4, "f32")
+                } else if f.ty.match("UInt32" | "UInt64" | "USize" | "Bool") {
+                    (4, 4, "u32")
+                } else {
+                    (4, 4, "i32")
+                }
+                off = sh_align_up(off, align)
+                fields.push(
+                    PackedStructField {
+                        struct_name = st.name,
+                        field_name = f.name,
+                        byte_offset = off,
+                        kind
+                    }
+                )
+                if off >= 0 && off < 1048576 && sz >= 0 && sz <= 64 {
+                    off += sz
+                }
+            }
+            let words = if off >= 1 && off < 1048576 { (off + 3) / 4 } else { 1 }
+            struct_words.set(st.name, words.to_text())
         }
-        let words = if off >= 1 && off < 1048576 { (off + 3) / 4 } else { 1 }
-        struct_words.set(st.name, words.to_text())
+        (struct_words, fields)
     }
-    (struct_words, fields)
 }
 
 pub pure fn sh_find_packed_field(
@@ -627,16 +629,18 @@ pub pure fn sh_find_packed_field(
 // 4. AST Predicates & Shared-Array / Builtin Scanners
 // =========================================================================
 
-pub pure fn sh_wgsl_global_name(inout used TextSet, owner Text, field Text) Text {
-    let raw = owner ++ "__" ++ field
-    let base = if raw.starts_with("__") { "tn" ++ raw } else { raw }
-    var cand = base
-    var suffix = 0
-    while !used.insert(cand) {
-        if suffix < 1048576 {
-            suffix += 1
+impl TextSet {
+    pub pure fn wgsl_global_name(inout self, owner Text, field Text) Text {
+        let raw = owner ++ "__" ++ field
+        let base = if raw.starts_with("__") { "tn" ++ raw } else { raw }
+        var cand = base
+        var suffix = 0
+        while !self.insert(cand) {
+            if suffix < 1048576 {
+                suffix += 1
+            }
+            cand = base ++ "_" ++ suffix.to_text()
         }
-        cand = base ++ "_" ++ suffix.to_text()
+        cand
     }
-    cand
 }

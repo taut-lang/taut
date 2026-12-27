@@ -86,29 +86,31 @@ impl GeneratedArtifact {
     }
 }
 
-/// Emits one or all 7 target language binding artifacts for `mod`.
-pub pure fn emit_artifacts_for_lang(mod AbiModule, lang TargetLang) List[GeneratedArtifact]
-    ensures len(result) >= 1
-{
-    let stem = lower_pkg_ident(mod.name)
-    let pascal = to_pascal_case(mod.name)
-    match lang {
-        TargetLang.LangC => [GeneratedArtifact.new("c", stem ++ ".h", mod.emit_c())]
-        TargetLang.LangPython => [GeneratedArtifact.new("python", stem ++ ".py", mod.emit_python())]
-        TargetLang.LangRust => [GeneratedArtifact.new("rust", stem ++ ".rs", mod.emit_rust())]
-        TargetLang.LangTypeScript => [GeneratedArtifact.new("ts", stem ++ ".d.ts", mod.emit_typescript())]
-        TargetLang.LangGo => [GeneratedArtifact.new("go", stem ++ ".go", mod.emit_go())]
-        TargetLang.LangSwift => [GeneratedArtifact.new("swift", pascal ++ ".swift", mod.emit_swift())]
-        TargetLang.LangKotlin => [GeneratedArtifact.new("kotlin", pascal ++ ".kt", mod.emit_kotlin())]
-        TargetLang.LangAll => [
-            GeneratedArtifact.new("c", stem ++ ".h", mod.emit_c()),
-            GeneratedArtifact.new("python", stem ++ ".py", mod.emit_python()),
-            GeneratedArtifact.new("rust", stem ++ ".rs", mod.emit_rust()),
-            GeneratedArtifact.new("ts", stem ++ ".d.ts", mod.emit_typescript()),
-            GeneratedArtifact.new("go", stem ++ ".go", mod.emit_go()),
-            GeneratedArtifact.new("swift", pascal ++ ".swift", mod.emit_swift()),
-            GeneratedArtifact.new("kotlin", pascal ++ ".kt", mod.emit_kotlin()),
-        ]
+impl AbiModule {
+    /// Emits one or all 7 target language binding artifacts for `self`.
+    pub pure fn emit_artifacts_for_lang(self, lang TargetLang) List[GeneratedArtifact]
+        ensures result.len() >= 1
+    {
+        let stem = lower_pkg_ident(self.name)
+        let pascal = to_pascal_case(self.name)
+        match lang {
+            TargetLang.LangC => [GeneratedArtifact.new("c", stem ++ ".h", self.emit_c())]
+            TargetLang.LangPython => [GeneratedArtifact.new("python", stem ++ ".py", self.emit_python())]
+            TargetLang.LangRust => [GeneratedArtifact.new("rust", stem ++ ".rs", self.emit_rust())]
+            TargetLang.LangTypeScript => [GeneratedArtifact.new("ts", stem ++ ".d.ts", self.emit_typescript())]
+            TargetLang.LangGo => [GeneratedArtifact.new("go", stem ++ ".go", self.emit_go())]
+            TargetLang.LangSwift => [GeneratedArtifact.new("swift", pascal ++ ".swift", self.emit_swift())]
+            TargetLang.LangKotlin => [GeneratedArtifact.new("kotlin", pascal ++ ".kt", self.emit_kotlin())]
+            TargetLang.LangAll => [
+                GeneratedArtifact.new("c", stem ++ ".h", self.emit_c()),
+                GeneratedArtifact.new("python", stem ++ ".py", self.emit_python()),
+                GeneratedArtifact.new("rust", stem ++ ".rs", self.emit_rust()),
+                GeneratedArtifact.new("ts", stem ++ ".d.ts", self.emit_typescript()),
+                GeneratedArtifact.new("go", stem ++ ".go", self.emit_go()),
+                GeneratedArtifact.new("swift", pascal ++ ".swift", self.emit_swift()),
+                GeneratedArtifact.new("kotlin", pascal ++ ".kt", self.emit_kotlin()),
+            ]
+        }
     }
 }
 
@@ -309,12 +311,12 @@ impl BindgenCli {
                 }
             }
         }
-        let out = emit_artifacts_for_lang(mod, target)
+        let out = mod.emit_artifacts_for_lang(target)
         BindgenCliResult {
             ok = true,
             exit_code = 0,
             artifacts = out,
-            message = "generated " ++ len(out).to_text() ++ " binding artifact(s) for " ++ mod.name,
+            message = "generated " ++ out.len().to_text() ++ " binding artifact(s) for " ++ mod.name,
         }
     }
 }

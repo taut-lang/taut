@@ -1,0 +1,737 @@
+// apps/taut-ai-bench/kernels/sd_turbo_attn_ops.taut
+// Part B2: SD-Turbo CLIP Embedding, LayerNorm/GroupNorm, FlashAttention-2 MMA,
+// Softmax, Activations, Upsample/Concat & NHWC/CHW/RGB24 Layout Conversions
+
+import taut_nn.gpu
+import taut_ai.kernels.{GpuParams, wg_simd_sum_256}
+
+// 13. CLIP Token + Position Embedding Lookup (`[seq_len, dim]` -> Float16)
+@gpu.kernel
+pub fn k_clip_embed(
+    tok_emb List[Float16],
+    pos_emb List[Float16],
+    tok_ids List[Int32],
+    inout out List[Float16],
+    p GpuParams,
+) {
+    let idx = gpu_global_id_x()
+    let seq_len = p.p0.as(Int)
+    let dim = p.p1.as(Int)
+    if dim > 0 && idx < seq_len * dim {
+        let pos = idx / dim
+        let d = idx - pos * dim
+        let tid = tok_ids[pos].as(Int)
+        let v = (tok_emb[tid * dim + d].as(Float32)) + (pos_emb[pos * dim + d].as(Float32))
+        out[idx] = v.as!(Float16)
+    }
+}
+
+// 14. Generic LayerNorm (`Float16` & `Float32` IO, FP32 accumulation, 1 TG of 256 threads/row)
+@gpu.kernel
+@gpu.specialize(k_layernorm_f16 = Float16, k_layernorm_f32 = Float32)
+pub fn k_layernorm_impl[T](
+    x List[T],
+    w List[T],
+    b List[T],
+    inout out List[T],
+    p GpuParams,
+) {
+    var sh = gpu_shared_f32(8)
+    let row = gpu_group_id_x()
+    let tid = gpu_local_id_x()
+    let dim = p.p1.as(Int)
+    if row < (p.p0.as(Int)) && dim > 0 {
+        let base = row * dim
+        var s1 Float32 = 0.0f32
+        for i in tid..dim step 256 {
+            s1 += x[base + i].as(Float32)
+        }
+        let mean = wg_simd_sum_256(sh, s1) / (dim.as(Float32))
+
+        var s2 Float32 = 0.0f32
+        for j in tid..dim step 256 {
+            let diff = (x[base + j].as(Float32)) - mean
+            s2 = gpu_fma(diff, diff, s2)
+        }
+        let inv = gpu_rsqrt(wg_simd_sum_256(sh, s2) / (dim.as(Float32)) + p.f0)
+
+        for k in tid..dim step 256 {
+            let norm = ((x[base + k].as(Float32)) - mean) * inv
+            out[base + k] = gpu_fma(norm, w[k].as(Float32), b[k].as(Float32)).as!(T)
+        }
+    }
+}
+
+// 15a. Coalesced 2-Pass NHWC GroupNorm(32) Pass 1: Stats over 100% contiguous pixels!
+//      64 TGs x 256 threads read `[p_start..p_end, 0..C)` with 1x DRAM traffic -> writes 64 x 32 partials!
+//      Dispatch: grid=(n_tgs, 1, 1), tg=(256, 1, 1) where `n_tgs = min(64, HW)`
+//      `p0=HW, p1=C, p2=n_groups(32), p3=n_tgs`
+@gpu.kernel
+pub fn k_gn_nhwc_stats_f16(
+    x List[Float16],
+    inout part_sum List[Float32],
+    inout part_sq List[Float32],
+    p GpuParams,
+) {
+    var sh_s = gpu_shared_f32(256)
+    var sh_q = gpu_shared_f32(256)
+    var g_s = gpu_shared_f32(32)
+    var g_q = gpu_shared_f32(32)
+    let tg = gpu_group_id_x()
+    let tid = gpu_local_id_x()
+    let hw = p.p0.as(Int)
+    let c_dim = p.p1.as(Int)
+    let n_groups = p.p2.as(Int)
+    let n_tgs = p.p3.as(Int)
+
+    if tid < 32 {
+        g_s[tid] = 0.0
+        g_q[tid] = 0.0
+    }
+    gpu_barrier()
+
+    if n_groups > 0 && n_tgs > 0 {
+        let cpg = c_dim / n_groups
+        let chunk = (hw + n_tgs - 1) / n_tgs
+        let p_start = tg * chunk
+        let p_end_raw = p_start + chunk
+        let p_end = if p_end_raw < hw { p_end_raw } else { hw }
+
+        if c_dim == 128 {
+            // 256 threads read 2 consecutive pixels (256 contiguous halfs = 512 B) per step!
+            var acc_s Float32 = 0.0
+            var acc_q Float32 = 0.0
+            let dp = tid >> 7
+            let c_my = tid & 127
+            var pix = p_start + dp
+            while pix < p_end {
+                let v = x[(pix << 7) + c_my].as(Float32)
+                acc_s += v
+                acc_q = gpu_fma(v, v, acc_q)
+                pix += 2
+            }
+            sh_s[tid] = acc_s
+            sh_q[tid] = acc_q
+            gpu_barrier()
+            if tid < 32 {
+                let c0 = tid << 2
+                g_s[tid] = (sh_s[c0] + sh_s[c0 + 1] + sh_s[c0 + 2] + sh_s[c0 + 3]) +
+                (sh_s[128 + c0] + sh_s[128 + c0 + 1] + sh_s[128 + c0 + 2] + sh_s[128 + c0 + 3])
+                g_q[tid] = (sh_q[c0] + sh_q[c0 + 1] + sh_q[c0 + 2] + sh_q[c0 + 3]) +
+                (sh_q[128 + c0] + sh_q[128 + c0 + 1] + sh_q[128 + c0 + 2] + sh_q[128 + c0 + 3])
+            }
+        } else if cpg > 0 {
+            var c0 = 0
+            while c0 < c_dim {
+                let c_my = c0 + tid
+                var acc_s Float32 = 0.0
+                var acc_q Float32 = 0.0
+                if c_my < c_dim {
+                    var pix = p_start
+                    while pix < p_end {
+                        let v = x[pix * c_dim + c_my].as(Float32)
+                        acc_s += v
+                        acc_q = gpu_fma(v, v, acc_q)
+                        pix += 1
+                    }
+                }
+                sh_s[tid] = acc_s
+                sh_q[tid] = acc_q
+                gpu_barrier()
+                if tid < 32 {
+                    let g_lo = tid * cpg
+                    let g_hi = g_lo + cpg
+                    let lo = if g_lo > c0 { g_lo } else { c0 }
+                    let c0_end = if c0 + 256 < c_dim { c0 + 256 } else { c_dim }
+                    let hi = if g_hi < c0_end { g_hi } else { c0_end }
+                    var gs Float32 = g_s[tid]
+                    var gq Float32 = g_q[tid]
+                    var cc = lo
+                    while cc < hi {
+                        gs += sh_s[cc - c0]
+                        gq += sh_q[cc - c0]
+                        cc += 1
+                    }
+                    g_s[tid] = gs
+                    g_q[tid] = gq
+                }
+                gpu_barrier()
+                c0 += 256
+            }
+        }
+    }
+
+    if tid < 32 {
+        part_sum[tg * 32 + tid] = g_s[tid]
+        part_sq[tg * 32 + tid] = g_q[tid]
+    }
+}
+
+// 15b. Coalesced 2-Pass NHWC GroupNorm(32) Pass 2: Normalize + Optional SiLU + Optional 1px Zero-Pad!
+//      Dispatch: grid=(H + 2*out_pad, 1, 1), tg=(256, 1, 1) -> 1 TG per output row, 100% coalesced!
+//      `p0=H, p1=W, p2=C, p3=n_groups(32), p4=n_tgs, p5=do_silu(0/1), p6=out_pad(0/1), f0=eps`
+@gpu.kernel
+pub fn k_gn_nhwc_norm_f16(
+    x List[Float16],
+    w List[Float16],
+    b List[Float16],
+    part_sum List[Float32],
+    part_sq List[Float32],
+    inout out List[Float16],
+    p GpuParams,
+) {
+    var sh_m = gpu_shared_f32(32)
+    var sh_iv = gpu_shared_f32(32)
+    let oy = gpu_group_id_x()
+    let tid = gpu_local_id_x()
+    let h = p.p0.as(Int)
+    let w_dim = p.p1.as(Int)
+    let c_dim = p.p2.as(Int)
+    let n_groups = p.p3.as(Int)
+    let n_tgs = p.p4.as(Int)
+    let do_silu = (p.p5.as(Int)) != 0
+    let out_pad = p.p6.as(Int)
+    let w_out = w_dim + 2 * out_pad
+
+    if n_groups > 0 {
+        let cpg = c_dim / n_groups
+        let g_elems = h * w_dim * cpg
+        if tid < 32 && g_elems > 0 {
+            var s Float32 = 0.0
+            var q Float32 = 0.0
+            var t = 0
+            while t < n_tgs {
+                s += part_sum[t * 32 + tid]
+                q += part_sq[t * 32 + tid]
+                t += 1
+            }
+            let mean = s / (g_elems.as(Float32))
+            let var_raw = q / (g_elems.as(Float32)) - mean * mean
+            let var_v = if var_raw > 0.0f32 { var_raw } else { 0.0 }
+            sh_m[tid] = mean
+            sh_iv[tid] = gpu_rsqrt(var_v + p.f0)
+        }
+        gpu_barrier()
+
+        let out_row = oy * w_out * c_dim
+        if out_pad != 0 && (oy == 0 || oy == h + 1) {
+            let row_n = w_out * c_dim
+            var i = tid
+            while i < row_n {
+                out[out_row + i] = 0.0.as!(Float16)
+                i += 256
+            }
+        } else if cpg > 0 {
+            if out_pad != 0 {
+                // Zero left & right border pixels (ox=0 and ox=W+1)
+                let right_base = out_row + (w_dim + 1) * c_dim
+                var z = tid
+                while z < c_dim {
+                    out[out_row + z] = 0.0.as!(Float16)
+                    out[right_base + z] = 0.0.as!(Float16)
+                    z += 256
+                }
+            }
+            let in_row = (oy - out_pad) * w_dim * c_dim
+            let out_int = out_row + out_pad * c_dim
+            if c_dim == 128 {
+                let dp = tid >> 7
+                let c_my = tid & 127
+                let g = c_my >> 2
+                let wc = (w[c_my].as(Float32)) * sh_iv[g]
+                let bc = (b[c_my].as(Float32)) - sh_m[g] * wc
+                var px = dp
+                while px < w_dim {
+                    let off = (px << 7) + c_my
+                    var val = gpu_fma(x[in_row + off].as(Float32), wc, bc)
+                    if do_silu {
+                        let neg = if -val > 40.0f32 { 40.0f32 } else if -val < -40.0f32 { -40.0f32 } else { -val }
+                        val = val / (1.0 + gpu_exp(neg))
+                    }
+                    out[out_int + off] = val.as!(Float16)
+                    px += 2
+                }
+            } else {
+                var c0 = 0
+                while c0 < c_dim {
+                    let c_my = c0 + tid
+                    if c_my < c_dim {
+                        let g = c_my / cpg
+                        let wc = (w[c_my].as(Float32)) * sh_iv[g]
+                        let bc = (b[c_my].as(Float32)) - sh_m[g] * wc
+                        var px = 0
+                        while px < w_dim {
+                            let off = px * c_dim + c_my
+                            var val = gpu_fma(x[in_row + off].as(Float32), wc, bc)
+                            if do_silu {
+                                let neg = if -val > 40.0f32 { 40.0f32 } else if -val < -40.0f32 { -40.0f32 } else { -val }
+                                val = val / (1.0 + gpu_exp(neg))
+                            }
+                            out[out_int + off] = val.as!(Float16)
+                            px += 1
+                        }
+                    }
+                    c0 += 256
+                }
+            }
+        }
+    }
+}
+
+// 16. Direct-Device Hardware Tensor-Core FlashAttention-2 (`D=64`, ZERO `threadgroup_barrier()`!)
+//     5x faster than scalar MHA on UNet 4096x4096x5 (13.5 ms vs 66.9 ms)!
+//     Each simdgroup owns 8 query rows x 64 dims (`o[0..7]` in `_tn_mma_c[0..7]`, `s[0..3]` in `_tn_mma_c[8..11]`).
+//     Dispatch: grid=(seq_q/32, n_heads, 1), tg=(128, 1, 1) (requires seq_q, seq_kv multiples of 32!)
+//     `p0=seq_q, p1=seq_kv, p2=n_heads, f0=scale(0.125)`
+@gpu.kernel(simdgroup_mma = true)
+pub fn k_flash_attn_d64_mma(
+    q List[Float16],
+    k List[Float16],
+    v List[Float16],
+    inout out List[Float16],
+    p GpuParams,
+) {
+    var sh_s = gpu_shared_f32(1024)  // 4 sgs x 8 x 32 scores (4 KB)
+    var sh_p = gpu_shared_f16(1024)  // 4 sgs x 8 x 32 probs  (2 KB)
+    var sh_ml = gpu_shared_f32(96)   // 4 sgs x (8 m + 8 l + 8 alpha) (384 B)
+    let lane = gpu_lane_id()
+    let sg = gpu_simdgroup_id()
+    let seq_q = p.p0.as(Int)
+    let seq_kv = p.p1.as(Int)
+    let n_heads = p.p2.as(Int)
+    let stride = n_heads * 64
+    let h = gpu_group_id_y()
+    let q0 = (gpu_group_id_x() * 4 + sg) * 8
+
+    if q0 < seq_q && h < n_heads {
+        let my_s = sg * 256
+        let my_p = sg * 256
+        let ml_b = sg * 24
+        if lane < 8 {
+            sh_ml[ml_b + lane] = -1000000000.0
+            sh_ml[ml_b + 8 + lane] = 0.0
+        }
+        gpu_simd_barrier()
+
+        gpu_mma_zero(0); gpu_mma_zero(1); gpu_mma_zero(2); gpu_mma_zero(3)
+        gpu_mma_zero(4); gpu_mma_zero(5); gpu_mma_zero(6); gpu_mma_zero(7)
+
+        let q_base = q0 * stride + h * 64
+        let h_off = h * 64
+        var kv0 = 0
+        while kv0 < seq_kv {
+            gpu_mma_zero(8); gpu_mma_zero(9); gpu_mma_zero(10); gpu_mma_zero(11)
+            var kk = 0
+            while kk < 64 {
+                gpu_mma_load_a(0, q, q_base + kk, stride, 0)
+                gpu_mma_load_a(1, q, q_base + kk + 8, stride, 0)
+                let kb0 = (kv0 + 0) * stride + h_off + kk
+                let kb1 = (kv0 + 8) * stride + h_off + kk
+                let kb2 = (kv0 + 16) * stride + h_off + kk
+                let kb3 = (kv0 + 24) * stride + h_off + kk
+                gpu_mma_load_b(0, k, kb0, stride, 1); gpu_mma_load_b(1, k, kb0 + 8, stride, 1)
+                gpu_mma_mad(8, 0, 0); gpu_mma_mad(8, 1, 1)
+                gpu_mma_load_b(0, k, kb1, stride, 1); gpu_mma_load_b(1, k, kb1 + 8, stride, 1)
+                gpu_mma_mad(9, 0, 0); gpu_mma_mad(9, 1, 1)
+                gpu_mma_load_b(0, k, kb2, stride, 1); gpu_mma_load_b(1, k, kb2 + 8, stride, 1)
+                gpu_mma_mad(10, 0, 0); gpu_mma_mad(10, 1, 1)
+                gpu_mma_load_b(0, k, kb3, stride, 1); gpu_mma_load_b(1, k, kb3 + 8, stride, 1)
+                gpu_mma_mad(11, 0, 0); gpu_mma_mad(11, 1, 1)
+                kk += 16
+            }
+            gpu_mma_store_sh(8, sh_s, my_s + 0, 32)
+            gpu_mma_store_sh(9, sh_s, my_s + 8, 32)
+            gpu_mma_store_sh(10, sh_s, my_s + 16, 32)
+            gpu_mma_store_sh(11, sh_s, my_s + 24, 32)
+            gpu_simd_barrier()
+
+            var need_r = 0
+            var r = 0
+            while r < 8 {
+                let vs = sh_s[my_s + r * 32 + lane] * p.f0
+                let rmax = gpu_simd_max(vs)
+                let old_m = sh_ml[ml_b + r]
+                let new_m = if rmax > old_m { rmax } else { old_m }
+                let a = gpu_exp(old_m - new_m)
+                let pv = gpu_exp(vs - new_m)
+                let rsum = gpu_simd_sum(pv)
+                if a < 0.999999 { need_r = 1 }
+                gpu_simd_barrier()
+                if lane == 0 {
+                    sh_ml[ml_b + r] = new_m
+                    sh_ml[ml_b + 8 + r] = sh_ml[ml_b + 8 + r] * a + rsum
+                    sh_ml[ml_b + 16 + r] = a
+                }
+                gpu_simd_barrier()
+                sh_p[my_p + r * 32 + lane] = pv.as!(Float16)
+                r += 1
+            }
+            gpu_simd_barrier()
+
+            if kv0 > 0 && need_r != 0 {
+                // Rescale o[0..3]
+                gpu_mma_store_sh(0, sh_s, my_s + 0, 32)
+                gpu_mma_store_sh(1, sh_s, my_s + 8, 32)
+                gpu_mma_store_sh(2, sh_s, my_s + 16, 32)
+                gpu_mma_store_sh(3, sh_s, my_s + 24, 32)
+                gpu_simd_barrier()
+                var rr = 0
+                while rr < 8 {
+                    sh_s[my_s + rr * 32 + lane] = sh_s[my_s + rr * 32 + lane] * sh_ml[ml_b + 16 + rr]
+                    rr += 1
+                }
+                gpu_simd_barrier()
+                gpu_mma_load_c(0, sh_s, my_s + 0, 32)
+                gpu_mma_load_c(1, sh_s, my_s + 8, 32)
+                gpu_mma_load_c(2, sh_s, my_s + 16, 32)
+                gpu_mma_load_c(3, sh_s, my_s + 24, 32)
+
+                // Rescale o[4..7]
+                gpu_mma_store_sh(4, sh_s, my_s + 0, 32)
+                gpu_mma_store_sh(5, sh_s, my_s + 8, 32)
+                gpu_mma_store_sh(6, sh_s, my_s + 16, 32)
+                gpu_mma_store_sh(7, sh_s, my_s + 24, 32)
+                gpu_simd_barrier()
+                var rr2 = 0
+                while rr2 < 8 {
+                    sh_s[my_s + rr2 * 32 + lane] = sh_s[my_s + rr2 * 32 + lane] * sh_ml[ml_b + 16 + rr2]
+                    rr2 += 1
+                }
+                gpu_simd_barrier()
+                gpu_mma_load_c(4, sh_s, my_s + 0, 32)
+                gpu_mma_load_c(5, sh_s, my_s + 8, 32)
+                gpu_mma_load_c(6, sh_s, my_s + 16, 32)
+                gpu_mma_load_c(7, sh_s, my_s + 24, 32)
+            }
+
+            var kp = 0
+            while kp < 32 {
+                gpu_mma_load_a(0, sh_p, my_p + kp, 32, 0)
+                let vp = (kv0 + kp) * stride + h_off
+                gpu_mma_load_b(0, v, vp + 0, stride, 0)
+                gpu_mma_load_b(1, v, vp + 8, stride, 0)
+                gpu_mma_load_b(2, v, vp + 16, stride, 0)
+                gpu_mma_load_b(3, v, vp + 24, stride, 0)
+                gpu_mma_mad(0, 0, 0); gpu_mma_mad(1, 0, 1)
+                gpu_mma_mad(2, 0, 2); gpu_mma_mad(3, 0, 3)
+                gpu_mma_load_b(0, v, vp + 32, stride, 0)
+                gpu_mma_load_b(1, v, vp + 40, stride, 0)
+                gpu_mma_load_b(2, v, vp + 48, stride, 0)
+                gpu_mma_load_b(3, v, vp + 56, stride, 0)
+                gpu_mma_mad(4, 0, 0); gpu_mma_mad(5, 0, 1)
+                gpu_mma_mad(6, 0, 2); gpu_mma_mad(7, 0, 3)
+                kp += 8
+            }
+            gpu_simd_barrier()
+            kv0 += 32
+        }
+
+        // Normalize and write out[q0..q0+7, h*64..h*64+63]
+        gpu_mma_store_sh(0, sh_s, my_s + 0, 32)
+        gpu_mma_store_sh(1, sh_s, my_s + 8, 32)
+        gpu_mma_store_sh(2, sh_s, my_s + 16, 32)
+        gpu_mma_store_sh(3, sh_s, my_s + 24, 32)
+        gpu_simd_barrier()
+        var r0 = 0
+        while r0 < 8 {
+            out[q_base + r0 * stride + lane] = (sh_s[my_s + r0 * 32 + lane] / sh_ml[ml_b + 8 + r0]).as!(Float16)
+            r0 += 1
+        }
+        gpu_simd_barrier()
+        gpu_mma_store_sh(4, sh_s, my_s + 0, 32)
+        gpu_mma_store_sh(5, sh_s, my_s + 8, 32)
+        gpu_mma_store_sh(6, sh_s, my_s + 16, 32)
+        gpu_mma_store_sh(7, sh_s, my_s + 24, 32)
+        gpu_simd_barrier()
+        var r1 = 0
+        while r1 < 8 {
+            out[q_base + r1 * stride + 32 + lane] = (sh_s[my_s + r1 * 32 + lane] / sh_ml[ml_b + 8 + r1]).as!(Float16)
+            r1 += 1
+        }
+    }
+}
+
+// 17. Zero-Barrier Generic Simdgroup FlashAttention `D=64` (`Float16` & `Float32` IO)
+@gpu.kernel
+@gpu.specialize(k_mha_d64 = Float16, k_mha_d64_f32 = Float32)
+pub fn k_mha_d64_impl[T](
+    q List[T],
+    k List[T],
+    v List[T],
+    inout out List[T],
+    p GpuParams,
+) {
+    let qi = gpu_group_id_x() * 4 + gpu_simdgroup_id()
+    let h = gpu_group_id_y()
+    let lane = gpu_lane_id()
+    let q_len = p.p0.as(Int)
+    let kv_len = p.p1.as(Int)
+    let n_heads = p.p2.as(Int)
+    let causal = (p.p3.as(Int)) != 0
+    if qi < q_len && h < n_heads {
+        let stride = n_heads * 64
+        let h_off = h * 64
+        let qbase = qi * stride + h_off
+        let q0 = q[qbase + lane].as(Float32)
+        let q1 = q[qbase + lane + 32].as(Float32)
+        let lim_raw = if causal { qi + 1 } else { kv_len }
+        let lim = if lim_raw < kv_len { lim_raw } else { kv_len }
+
+        var m_val Float32 = -1000000000.0f32
+        var l_val Float32 = 0.0f32
+        var acc0 Float32 = 0.0f32
+        var acc1 Float32 = 0.0f32
+        for t in 0..lim {
+            let kbase = t * stride + h_off
+            let prod = gpu_fma(q0, k[kbase + lane].as(Float32), q1 * (k[kbase + lane + 32].as(Float32)))
+            let score = gpu_simd_sum(prod) * p.f0
+            let m_new = if score > m_val { score } else { m_val }
+            let alpha = gpu_exp(m_val - m_new)
+            let prob = gpu_exp(score - m_new)
+            l_val = l_val * alpha + prob
+            acc0 = gpu_fma(prob, v[kbase + lane].as(Float32), acc0 * alpha)
+            acc1 = gpu_fma(prob, v[kbase + lane + 32].as(Float32), acc1 * alpha)
+            m_val = m_new
+        }
+        let inv_l = 1.0f32 / l_val
+        out[qbase + lane] = (acc0 * inv_l).as!(T)
+        out[qbase + lane + 32] = (acc1 * inv_l).as!(T)
+    }
+}
+
+// 18. Row-wise In-Place Softmax (`Float16` IO, FP32 accum) — Stage 2 of 3-Stage MMA VAE Mid-Attention!
+//     Dispatch: grid=(rows, 1, 1), tg=(256, 1, 1), `p0=rows, p1=cols`
+@gpu.kernel
+pub fn k_softmax_rows_f16(inout x List[Float16], p GpuParams) {
+    var sh = gpu_shared_f32(16)
+    let row = gpu_group_id_x()
+    let tid = gpu_local_id_x()
+    let lane = gpu_lane_id()
+    let sg = gpu_simdgroup_id()
+    let cols = p.p1.as(Int)
+    if row < (p.p0.as(Int)) && cols > 0 {
+        let base = row * cols
+        var mx Float32 = -1000000000.0
+        var i = tid
+        while i < cols {
+            let v = x[base + i].as(Float32)
+            if v > mx { mx = v }
+            i += 256
+        }
+        let sg_m = gpu_simd_max(mx)
+        if lane == 0 { sh[sg] = sg_m }
+        gpu_barrier()
+        if sg == 0 {
+            let v = if lane < 8 { sh[lane] } else { -1000000000.0 }
+            let tot_m = gpu_simd_max(v)
+            if lane == 0 { sh[8] = tot_m }
+        }
+        gpu_barrier()
+        let rmax = sh[8]
+        gpu_barrier()
+
+        var sm Float32 = 0.0
+        var j = tid
+        while j < cols {
+            let ev = gpu_exp((x[base + j].as(Float32)) - rmax)
+            x[base + j] = ev.as!(Float16)
+            sm += ev
+            j += 256
+        }
+        let sg_s = gpu_simd_sum(sm)
+        if lane == 0 { sh[sg] = sg_s }
+        gpu_barrier()
+        if sg == 0 {
+            let v = if lane < 8 { sh[lane] } else { 0.0 }
+            let tot_s = gpu_simd_sum(v)
+            if lane == 0 { sh[9] = 1.0 / tot_s }
+        }
+        gpu_barrier()
+        let inv = sh[9]
+
+        var k = tid
+        while k < cols {
+            x[base + k] = ((x[base + k].as(Float32)) * inv).as!(Float16)
+            k += 256
+        }
+    }
+}
+
+// 19. Generic 2D Matrix Transpose `[rows, cols] -> [cols, rows]` (`Float16` & `Float32`)
+@gpu.kernel
+@gpu.specialize(k_transpose_2d_f16 = Float16, k_transpose_2d_f32 = Float32)
+pub fn k_transpose_2d_impl[T](src List[T], inout dst List[T], p GpuParams) {
+    let idx = gpu_global_id_x()
+    let rows = p.p0.as(Int)
+    let cols = p.p1.as(Int)
+    if cols > 0 && idx < rows * cols {
+        let r = idx / cols
+        let c = idx - r * cols
+        dst[c * rows + r] = src[idx]
+    }
+}
+
+// 20. FP16 Elementwise Activations & NHWC Spatial Utilities
+@gpu.kernel
+pub fn k_gelu_f16(x List[Float16], inout out List[Float16], p GpuParams) {
+    let i = gpu_global_id_x()
+    if i < (p.p0.as(Int)) {
+        let v = x[i].as(Float32)
+        let raw_in = 0.79788456f32 * (v + 0.044715f32 * v * v * v)
+        let inner = if raw_in > 12.0f32 { 12.0f32 } else if raw_in < -12.0f32 { -12.0f32 } else { raw_in }
+        out[i] = (0.5f32 * v * (1.0f32 + gpu_tanh(inner))).as!(Float16)
+    }
+}
+
+@gpu.kernel
+pub fn k_geglu_f16(x List[Float16], inout out List[Float16], p GpuParams) {
+    let idx = gpu_global_id_x()
+    let rows = p.p0.as(Int)
+    let d = p.p1.as(Int)
+    if d > 0 && idx < rows * d {
+        let r = idx / d
+        let c = idx - r * d
+        let v = x[r * (2 * d) + c].as(Float32)
+        let g = x[r * (2 * d) + d + c].as(Float32)
+        let raw_in = 0.79788456f32 * (g + 0.044715f32 * g * g * g)
+        let inner = if raw_in > 12.0f32 { 12.0f32 } else if raw_in < -12.0f32 { -12.0f32 } else { raw_in }
+        let gelu_g = 0.5f32 * g * (1.0f32 + gpu_tanh(inner))
+        out[idx] = (v * gelu_g).as!(Float16)
+    }
+}
+
+@gpu.kernel
+pub fn k_silu_f16(x List[Float16], inout out List[Float16], p GpuParams) {
+    let i = gpu_global_id_x()
+    if i < (p.p0.as(Int)) {
+        let v = x[i].as(Float32)
+        let neg = if -v > 40.0f32 { 40.0f32 } else if -v < -40.0f32 { -40.0f32 } else { -v }
+        out[i] = (v / (1.0 + gpu_exp(neg))).as!(Float16)
+    }
+}
+
+@gpu.kernel
+pub fn k_add_temb_nhwc_f16(x List[Float16], temb List[Float16], inout out List[Float16], p GpuParams) {
+    let idx = gpu_global_id_x()
+    let c_dim = p.p0.as(Int)
+    let hw = p.p1.as(Int)
+    if c_dim > 0 && idx < hw * c_dim {
+        let c = idx - (idx / c_dim) * c_dim
+        out[idx] = ((x[idx].as(Float32)) + (temb[c].as(Float32))).as!(Float16)
+    }
+}
+
+// 21. 2x Nearest Upsample NHWC + Optional Fused 1-Pixel Zero-Pad (`out_pad = 0 or 1`)!
+//     `p0=C, p1=H_in, p2=W_in, p3=out_pad(0/1)`
+@gpu.kernel
+pub fn k_upsample2x_nhwc_f16(src List[Float16], inout dst List[Float16], p GpuParams) {
+    let idx = gpu_global_id_x()
+    let c_dim = p.p0.as(Int)
+    let h_in = p.p1.as(Int)
+    let w_in = p.p2.as(Int)
+    let pad = p.p3.as(Int)
+    let h2 = h_in * 2
+    let w2 = w_in * 2
+    let h_out = h2 + 2 * pad
+    let w_out = w2 + 2 * pad
+    if c_dim > 0 && w_out > 0 && idx < h_out * w_out * c_dim {
+        let pix = idx / c_dim
+        let c = idx - pix * c_dim
+        let py = pix / w_out
+        let px = pix - py * w_out
+        let oy = py - pad
+        let ox = px - pad
+        if oy >= 0 && oy < h2 && ox >= 0 && ox < w2 {
+            dst[idx] = src[((oy >> 1) * w_in + (ox >> 1)) * c_dim + c]
+        } else {
+            dst[idx] = 0.0.as!(Float16)
+        }
+    }
+}
+
+// 22. NHWC Channel Concat: `[HW, C1]` + `[HW, C2]` -> `[HW, C1+C2]` (FP16)
+@gpu.kernel
+pub fn k_concat_nhwc_f16(a List[Float16], b List[Float16], inout out List[Float16], p GpuParams) {
+    let idx = gpu_global_id_x()
+    let c1 = p.p0.as(Int)
+    let c2 = p.p1.as(Int)
+    let hw = p.p2.as(Int)
+    let ct = c1 + c2
+    if ct > 0 && idx < hw * ct {
+        let pix = idx / ct
+        let c = idx - pix * ct
+        out[idx] = if c < c1 { a[pix * c1 + c] } else { b[pix * c2 + (c - c1)] }
+    }
+}
+
+// (`k_add_vec_f16` is now specialized via `@gpu.specialize` on `std.ai.kernels.k_add_vec_impl[T]`.)
+
+@gpu.kernel
+pub fn k_copy_f16(src List[Float16], inout dst List[Float16], p GpuParams) {
+    let i = gpu_global_id_x()
+    if i < (p.p0.as(Int)) {
+        dst[i] = src[i]
+    }
+}
+
+// 23. Boundary Conversions between FP32 CHW Latents and FP16 NHWC Network + RGB24 Output
+@gpu.kernel
+pub fn k_chw_f32_to_nhwc_f16(src List[Float32], inout dst List[Float16], p GpuParams) {
+    let idx = gpu_global_id_x()
+    let c_dim = p.p0.as(Int)
+    let hw = p.p1.as(Int)
+    if c_dim > 0 && idx < hw * c_dim {
+        let pix = idx / c_dim
+        let c = idx - pix * c_dim
+        dst[idx] = (src[c * hw + pix] * p.f0).as!(Float16)
+    }
+}
+
+@gpu.kernel
+pub fn k_nhwc_f16_to_chw_f32(src List[Float16], inout dst List[Float32], p GpuParams) {
+    let idx = gpu_global_id_x()
+    let c_dim = p.p0.as(Int)
+    let hw = p.p1.as(Int)
+    if hw > 0 && idx < c_dim * hw {
+        let c = idx / hw
+        let pix = idx - c * hw
+        dst[idx] = src[pix * c_dim + c].as(Float32)
+    }
+}
+
+@gpu.kernel
+@gpu.specialize(
+    k_f32_to_f16 = [Float32, Float16],
+    k_f16_to_f32 = [Float16, Float32],
+)
+pub fn k_cast_vec_impl[SrcT, DstT](src List[SrcT], inout dst List[DstT], p GpuParams) {
+    let i = gpu_global_id_x()
+    if i < (p.p0.as(Int)) {
+        dst[i] = src[i].as!(DstT)
+    }
+}
+
+@gpu.kernel
+pub fn k_axpby_f32(a List[Float32], b List[Float32], inout out List[Float32], p GpuParams) {
+    let i = gpu_global_id_x()
+    if i < (p.p0.as(Int)) {
+        out[i] = gpu_fma(p.f0, a[i], p.f1 * b[i])
+    }
+}
+
+@gpu.kernel
+pub fn k_nhwc_f16_to_rgb24(src List[Float16], inout out List[UInt8], p GpuParams) {
+    let px = gpu_global_id_x()
+    let hw = p.p0.as(Int)
+    if px < hw {
+        let base = px * 3
+        var c = 0
+        while c < 3 {
+            let v = (src[base + c].as(Float32)) * 0.5f32 + 0.5f32
+            let cl = if v < 0.0f32 { 0.0f32 } else if v > 1.0f32 { 1.0f32 } else { v }
+            let u = (cl * 255.0f32 + 0.5f32).as!(Int)
+            out[base + c] = u.as!(UInt8)
+            c += 1
+        }
+    }
+}

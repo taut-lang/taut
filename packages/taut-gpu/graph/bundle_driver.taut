@@ -33,7 +33,7 @@ pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Res
         for cg in graphs {
             tb.push(cg.emit_msl_body_ex(true)?)
         }
-        return Ok(shader.sh_emit_msl(bundle, tb.finish()))
+        return Ok(bundle.emit_msl(tb.finish()))
     }
 
     if kind == "wgsl" {
@@ -42,7 +42,7 @@ pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Res
         for cg in graphs {
             tb.push(cg.emit_wgsl_body()?)
         }
-        return Ok(shader.sh_emit_wgsl(bundle, tb.finish()))
+        return Ok(bundle.emit_wgsl(tb.finish()))
     }
 
     if kind == "webgpu" || kind == "mjs" {
@@ -51,8 +51,8 @@ pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Res
         for cg in graphs {
             tb.push(cg.emit_wgsl_body()?)
         }
-        let wgsl = shader.sh_emit_wgsl(bundle, tb.finish())
-        return Ok(shader.sh_emit_webgpu_host_mjs(bundle, wgsl))
+        let wgsl = bundle.emit_wgsl(tb.finish())
+        return Ok(bundle.emit_webgpu_host_mjs(wgsl))
     }
 
     if kind == "cuda" || kind == "cu" {
@@ -61,7 +61,7 @@ pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Res
         for cg in graphs {
             tb.push(cg.emit_cuda_body_ex(tile.TtCuda, true)?)
         }
-        return Ok(shader.sh_emit_cuda_or_hip(bundle, tb.finish(), false))
+        return Ok(bundle.emit_cuda_or_hip(tb.finish(), false))
     }
 
     if kind == "hip" || kind == "rocm" {
@@ -70,7 +70,7 @@ pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Res
         for cg in graphs {
             tb.push(cg.emit_cuda_body_ex(tile.TtHip, true)?)
         }
-        return Ok(shader.sh_emit_cuda_or_hip(bundle, tb.finish(), true))
+        return Ok(bundle.emit_cuda_or_hip(tb.finish(), true))
     }
 
     if kind == "spirv-glsl" || kind == "glsl" || kind == "vulkan" {
@@ -79,7 +79,7 @@ pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Res
         for cg in graphs {
             tb.push(cg.emit_glsl_body()?)
         }
-        return Ok(shader.sh_emit_spirv_glsl(bundle, tb.finish()))
+        return Ok(bundle.emit_spirv_glsl(tb.finish()))
     }
 
     if kind == "stablehlo" || kind == "hlo" {
@@ -88,7 +88,7 @@ pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Res
             let cg = CompiledGraph.compile(gm, OptGeneralFusion)?
             return cg.emit_stablehlo()
         }
-        return shader.sh_emit_pointwise_stablehlo(bundle)
+        return bundle.emit_pointwise_stablehlo()
     }
 
     if kind == "mlir" {

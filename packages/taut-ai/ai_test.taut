@@ -76,7 +76,7 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     //     tg_qmatmul (dense float/int), tg_rope, tg_gqa_attention, tg_paged_attention,
     //     tg_conv2d, tg_conv2d_3x3, tg_ragged_matmul, tg_block_sparse_matmul!
     let qa = tensor.tensor2d_of(1, 2, [2.0f32, 3.0f32])
-    let qb = tensor.tensor2d_of(2, 1, [4.as(Int8), 5.as(Int8)])
+    let qb = tensor.tensor2d_of(2, 1, [4i8, 5i8])
     let qc = tensor.tg_qmatmul(qa, qb)
     assert qc.rows == 1 && qc.cols == 1 && math.abs((qc.data[0].as(Float)) - 23.0) < 0.001
 
@@ -130,9 +130,9 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     assert c3.rows == 4 && c3.cols == 1 && math.abs((c3.data[3].as(Float)) - 8.0) < 0.001
 
     // 11. Verified Multi-Backend DeviceTensor, Analytical Autograd (finite-diff check) & Training Convergence!
-    let dt0 = device_tensor_zeros(2, 3, Cpu)
-    let dt = device_tensor_to_backend(dt0, Metal)
-    assert backend_name(dt.backend) == "metal" && len(dt.data) == 6
+    let dt0 = DeviceTensor.zeros(2, 3, Cpu)
+    let dt = dt0.to_backend(Metal)
+    assert backend_name(dt.backend) == "metal" && dt.data.len() == 6
 
     // Finite-difference check on Softmax+CrossEntropy gradient
     let eps = 0.0001
@@ -179,9 +179,9 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     assert len(toks) == 4 && toks[0] == TOK_BOS && toks[1] == 72 && toks[2] == 105 && toks[3] == TOK_EOS
 
     // 12. Seamless DeviceTensor <-> tg_matmul dispatch
-    let dta = device_tensor_from(2, 3, Metal, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
-    let dtb = device_tensor_from(3, 2, Metal, [7.0, 8.0, 9.0, 10.0, 11.0, 12.0])
-    let dtc = device_tensor_matmul(dta, dtb)
+    let dta = DeviceTensor.from(2, 3, Metal, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let dtb = DeviceTensor.from(3, 2, Metal, [7.0, 8.0, 9.0, 10.0, 11.0, 12.0])
+    let dtc = dta.matmul(dtb)
     assert dtc.rows == 2 && dtc.cols == 2 && backend_name(dtc.backend) == "metal"
     assert math.abs(dtc.data[0] - 58.0) < 0.001 && math.abs(dtc.data[3] - 154.0) < 0.001
 

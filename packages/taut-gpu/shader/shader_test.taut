@@ -16,34 +16,34 @@ pub fn test_shader_bundle_all_six_backends_and_contracts() {
             return
         }
     }
-    let msl = sh_emit_msl(b, "")
+    let msl = b.emit_msl("")
     assert msl.contains("#include <metal_stdlib>")
     assert msl.contains("kernel void difference(")
     assert msl.contains("// @taut.dispatch.v1 ")
 
-    let wgsl = sh_emit_wgsl(b, "")
+    let wgsl = b.emit_wgsl("")
     assert wgsl.contains("@compute @workgroup_size(2, 1, 1)")
     assert wgsl.contains("fn difference(")
     assert !wgsl.contains("enable f16;")
     assert !wgsl.contains("enable subgroups;")
 
-    let mjs = sh_emit_webgpu_host_mjs(b, wgsl)
+    let mjs = b.emit_webgpu_host_mjs(wgsl)
     assert mjs.contains("export async function createTautWebGpu(")
     assert mjs.contains("UNIFORM_LAYOUTS")
     assert mjs.contains("dispatchContracts")
 
-    let cuda = sh_emit_cuda_or_hip(b, "", false)
+    let cuda = b.emit_cuda_or_hip("", false)
     assert cuda.contains("__global__ void difference(")
 
-    let hip = sh_emit_cuda_or_hip(b, "", true)
+    let hip = b.emit_cuda_or_hip("", true)
     assert hip.contains("#include <hip/hip_runtime.h>")
     assert hip.contains("difference(")
 
-    let glsl = sh_emit_spirv_glsl(b, "")
+    let glsl = b.emit_spirv_glsl("")
     assert glsl.contains("#version 460")
     assert glsl.contains("layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;")
 
-    match sh_emit_pointwise_stablehlo(b) {
+    match b.emit_pointwise_stablehlo() {
         Ok(hlo) => {
             assert hlo.contains("func.func public @difference(")
             assert hlo.contains("tensor<8xf32>")
@@ -64,7 +64,7 @@ pub fn test_pointwise_stablehlo_rejects_non_lane_gather_fail_closed() {
             return
         }
     }
-    match sh_emit_pointwise_stablehlo(b) {
+    match b.emit_pointwise_stablehlo() {
         Ok(_) => { assert false }
         Err(msg) => {
             assert msg.contains("StableHLO cannot lower @gpu.kernel `bounded`")
@@ -82,7 +82,7 @@ pub fn test_wgsl_bf16_packed_helpers_hoisted() {
             return
         }
     }
-    let wgsl = sh_emit_wgsl(b, "")
+    let wgsl = b.emit_wgsl("")
     assert wgsl.contains("fn taut_bf16_to_f32(")
     assert !wgsl.contains("enable f16;")
 }

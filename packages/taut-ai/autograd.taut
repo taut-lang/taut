@@ -4,7 +4,6 @@
 // and deterministic byte-level tokenization with zero heap leaks (Perceus RC live=0).
 
 import std.core as types
-import std.math
 import taut_gpu.tensor
 
 pub enum DeviceBackend {
@@ -36,77 +35,80 @@ pub record DeviceTensor {
     data    List[Float]
 }
 
-pub pure fn device_tensor_zeros(rows types.Positive[Int], cols types.Positive[Int], backend DeviceBackend) DeviceTensor
-    ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
-{
-    let buf = List.filled(rows * cols, 0.0)
-    DeviceTensor {
-        rows = rows,
-        cols = cols,
-        backend = backend,
-        data = buf,
-    }
-}
-
-pub pure fn device_tensor_from(
-    rows types.Positive[Int],
-    cols types.Positive[Int],
-    backend DeviceBackend,
-    data List[Float]
-) DeviceTensor
-    requires len(data) == rows * cols
-    ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
-{
-    DeviceTensor { rows, cols, backend, data }
-}
-
-pub pure fn device_tensor_to_backend(t DeviceTensor, dst DeviceBackend) DeviceTensor
-    requires len(t.data) == t.rows * t.cols
-    ensures result.rows == t.rows && result.cols == t.cols && len(result.data) == t.rows * t.cols
-{
-    DeviceTensor { ..t, backend = dst }
-}
-
-/// Live `DeviceTensor` matrix multiplication bridged seamlessly to `std/gpu/tensor.taut` `tg_matmul`
-/// (executes via Metal/CUDA/Vulkan/ROCm shader graph when dispatched on GPU or exact Float32 host ref on CPU).
-pub pure fn device_tensor_matmul(a DeviceTensor, b DeviceTensor) DeviceTensor
-    requires a.cols == b.rows &&
-a.rows <= 4096 && a.cols <= 4096 && b.cols <= 4096 &&
-len(a.data) == a.rows * a.cols &&
-len(b.data) == b.rows * b.cols
-ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
-{
-    let a_len = a.rows * a.cols
-    var af = List.filled(a_len, 0.0f32)
-    var i = 0
-    while i < a_len invariant len(af) == a_len {
-        af[i] = a.data[i].as!(Float32)
-        i += 1
-    }
-    let b_len = b.rows * b.cols
-    var bf = List.filled(b_len, 0.0f32)
-    var j = 0
-    while j < b_len invariant len(bf) == b_len {
-        bf[j] = b.data[j].as!(Float32)
-        j += 1
-    }
-    let ta = tensor.tensor2d_from_data(a.rows, a.cols, af)
-    let tb = tensor.tensor2d_from_data(b.rows, b.cols, bf)
-    let tc = tensor.tg_matmul(ta, tb)
-    let out_len = a.rows * b.cols
-    var out = List.filled(out_len, 0.0)
-    var k = 0
-    while k < out_len invariant len(out) == out_len {
-        if k < len(tc.data) {
-            out[k] = tc.data[k].as(Float)
+impl DeviceTensor {
+    pub pure fn zeros(rows types.Positive[Int], cols types.Positive[Int], backend DeviceBackend) DeviceTensor
+        ensures result.rows == rows && result.cols == cols && result.data.len() == rows * cols
+    {
+        let buf = List.filled(rows * cols, 0.0)
+        DeviceTensor {
+            rows = rows,
+            cols = cols,
+            backend = backend,
+            data = buf,
         }
-        k += 1
     }
-    DeviceTensor {
-        rows = a.rows,
-        cols = b.cols,
-        backend = a.backend,
-        data = out,
+
+    pub pure fn from(
+        rows types.Positive[Int],
+        cols types.Positive[Int],
+        backend DeviceBackend,
+        data List[Float]
+    ) DeviceTensor
+        requires data.len() == rows * cols
+        ensures result.rows == rows && result.cols == cols && result.data.len() == rows * cols
+    {
+        DeviceTensor { rows, cols, backend, data }
+    }
+
+    pub pure fn to_backend(self, dst DeviceBackend) DeviceTensor
+        requires self.data.len() == self.rows * self.cols
+        ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
+    {
+        DeviceTensor { ..self, backend = dst }
+    }
+
+    /// Live `DeviceTensor` matrix multiplication bridged seamlessly to `taut_gpu.tensor` `tg_matmul`
+    /// (executes via Metal/CUDA/Vulkan/ROCm shader graph when dispatched on GPU or exact Float32 host ref on CPU).
+    pub pure fn matmul(self, other DeviceTensor) DeviceTensor
+        requires self.cols == other.rows
+        && self.rows <= 4096 && self.cols <= 4096 && other.cols <= 4096
+        && self.data.len() == self.rows * self.cols
+        && other.data.len() == other.rows * other.cols
+        ensures result.rows == self.rows && result.cols == other.cols
+        && result.data.len() == self.rows * other.cols
+    {
+        let a_len = self.rows * self.cols
+        var af = List.filled(a_len, 0.0f32)
+        var i = 0
+        while i < a_len invariant af.len() == a_len {
+            af[i] = self.data[i].as!(Float32)
+            i += 1
+        }
+        let b_len = other.rows * other.cols
+        var bf = List.filled(b_len, 0.0f32)
+        var j = 0
+        while j < b_len invariant bf.len() == b_len {
+            bf[j] = other.data[j].as!(Float32)
+            j += 1
+        }
+        let ta = tensor.tensor2d_from_data(self.rows, self.cols, af)
+        let tb = tensor.tensor2d_from_data(other.rows, other.cols, bf)
+        let tc = tensor.tg_matmul(ta, tb)
+        let out_len = self.rows * other.cols
+        var out = List.filled(out_len, 0.0)
+        var k = 0
+        while k < out_len invariant out.len() == out_len {
+            if k < tc.data.len() {
+                out[k] = tc.data[k].as(Float)
+            }
+            k += 1
+        }
+        DeviceTensor {
+            rows = self.rows,
+            cols = other.cols,
+            backend = self.backend,
+            data = out,
+        }
     }
 }
 
@@ -313,12 +315,12 @@ pub const TOK_EOS Int = 257
 
 pub pure fn byte_tokenize(s Text, add_bos Bool, add_eos Bool) List[Int] {
     var ids List[Int] = []
-    if add_bos { ids = push(ids, TOK_BOS) }
+    if add_bos { ids.push(TOK_BOS) }
     var i = 0
-    while i < len(s) {
-        ids = push(ids, s.byte_at(i))
+    while i < s.len() {
+        ids.push(s.byte_at(i))
         i += 1
     }
-    if add_eos { ids = push(ids, TOK_EOS) }
+    if add_eos { ids.push(TOK_EOS) }
     ids
 }
