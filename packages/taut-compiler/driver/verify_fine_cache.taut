@@ -19,8 +19,8 @@ import taut_compiler.syntax
 import taut_verify_pure as tv
 
 pub const VERIFY_FINE_CACHE_SCHEMA Text = "taut-fn-verify-cache-v2"
-pub const PKG_TAUTMETA_CACHE_SCHEMA Text = "taut-pkg-tautmeta-v2"
-pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.1"
+pub const PKG_TAUTMETA_CACHE_SCHEMA Text = "taut-pkg-tautmeta-v3"
+pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.2"
 
 pub record FnModuleBinding {
     pub fn_name     Text
@@ -87,6 +87,7 @@ record TautMetaCacheRecord {
     clauses_proved     Int
     fn_seeds           List[tv.CachedFnProofSeed]
     fn_modules         List[Text]
+    proved_sites       List[tv.ProvedSiteEntry]
 }
 
 record HashedDepTable {
@@ -538,6 +539,12 @@ impl VerifyFineCache {
             }
             i = d_inc(i)
         }
+        var psi = 0
+        while psi < rec.proved_sites.len() {
+            b.push("\nP|"); b.push_int(rec.proved_sites[psi].expr_id.raw())
+            b.push(":"); b.push_int(rec.proved_sites[psi].kind.tag().as(Int))
+            psi = d_inc(psi)
+        }
         crypto.crypto_sha256_hex(b.finish())
     }
 
@@ -554,6 +561,13 @@ impl VerifyFineCache {
             )
             i = d_inc(i)
         }
+        var psarr List[json.JsonValue] = []
+        var psi = 0
+        while psi < rec.proved_sites.len() {
+            psarr.push(json.JInt(rec.proved_sites[psi].expr_id.raw()))
+            psarr.push(json.JInt(rec.proved_sites[psi].kind.tag().as(Int)))
+            psi = d_inc(psi)
+        }
         json.JsonValue.object()
         .set("schema", json.JStr(PKG_TAUTMETA_CACHE_SCHEMA))
         .set("pkg_key", json.JStr(pkg_key))
@@ -565,6 +579,7 @@ impl VerifyFineCache {
         .set("bv_certified", json.JInt(rec.bv_certified))
         .set("clauses_proved", json.JInt(rec.clauses_proved))
         .set("fn_seeds", json.JArr(sarr))
+        .set("proved_sites", json.JArr(psarr))
         .set("entry_sha256", json.JStr(seal))
         .stringify()
     }
@@ -604,6 +619,22 @@ impl VerifyFineCache {
             }
             _ => { return None }
         }
+        var psites List[tv.ProvedSiteEntry] = []
+        match jv.get("proved_sites") {
+            Some(json.JArr(parr)) => {
+                if parr.len() % 2 != 0 { return None }
+                var pi = 0
+                while pi + 1 < parr.len() {
+                    let eid_i = match parr[pi] { json.JInt(n) => n, _ => { return None } }
+                    let kt_i = match parr[pi + 1] { json.JInt(n) => n, _ => { return None } }
+                    if eid_i < 0 || kt_i < 0 || kt_i > 255 { return None }
+                    let kind = tv.ProvedSiteKind.from_tag(kt_i.as(UInt8)) ?? return None
+                    psites.push(tv.ProvedSiteEntry { expr_id = syntax.ExprId.from(eid_i), kind = kind })
+                    pi = pi + 2
+                }
+            }
+            _ => { return None }
+        }
         let rec = TautMetaCacheRecord {
             target_key = expected_target_key
             is_target_dep = td
@@ -613,6 +644,7 @@ impl VerifyFineCache {
             clauses_proved = cpp
             fn_seeds = seeds
             fn_modules = mods
+            proved_sites = psites
         }
         if claimed != VerifyFineCache.tautmeta_seal(expected_key, rec) {
             return None
@@ -733,6 +765,7 @@ impl VerifyFineCache {
         var hir = tv.VerifiedHir.new(tv.TypeTable.new())
         hir.fn_safety = l0.fn_safety_summaries
         hir.fn_metrics = l0.fn_metrics
+        hir.proved_sites = tm_rec.proved_sites
         let warnings = tv.collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
         Some(tv.VerifyReport {
                 ok = true
@@ -901,7 +934,7 @@ impl VerifyFineCache {
                 target_key = target_key, is_target_dep = tdep.is_target_dependent,
                 l0_proofs = rep_t2.l0_proofs, farkas_certified = rep_t2.farkas_certified,
                 bv_certified = rep_t2.bv_certified, clauses_proved = rep_t2.clauses_proved,
-                fn_seeds = all_seeds, fn_modules = all_mods
+                fn_seeds = all_seeds, fn_modules = all_mods, proved_sites = rep_t2.hir.proved_sites
             }
             let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
             discard CowStore.write_text_atomic(tm_fp, VerifyFineCache.serialize_tautmeta(pkg_key, tm_rec))

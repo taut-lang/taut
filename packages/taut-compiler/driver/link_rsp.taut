@@ -20,7 +20,12 @@ pub record LinkRspHelper {}
 impl LinkRspHelper {
     /// Returns `true` when `target` denotes a Windows target triple.
     pub pure fn is_windows_target(target Text) Bool {
-        target.ends_with("-windows") || target.contains("-windows-") || target.starts_with("windows-")
+        target == "windows"
+            || target.ends_with("-windows")
+            || target.contains("-windows-")
+            || target.starts_with("windows-")
+            || target.ends_with("-msvc")
+            || target.contains("-mingw")
     }
 
     /// Computes the total serialized byte length of `args` (each arg plus 1 separator byte),

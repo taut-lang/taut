@@ -244,6 +244,7 @@ impl KbcEmitter {
         let skip_cow_vals = stack_pre.skip_cow_vals
 
         let (const_has, const_vals) = mir_collect_const_ints(mf)
+        let addr_hints = mir_build_list_addr_hints(mf, const_has, const_vals)
         let dat_plan = mir_build_list_dat_plan(mf)
         var list_dat_v = List.filled(m2k_len, -1)
         var pdi = 0
@@ -279,6 +280,7 @@ impl KbcEmitter {
                     const_has,
                     const_vals,
                     list_dat_v,
+                    addr_hints,
                     rt
                 )?
                 if ins.dst.is_some() {
@@ -696,7 +698,9 @@ impl KbcEmitter {
         loc_slots List[Int],
         rt KbcRtSyms
     ) Result[Int, Text] {
-        KbcEmitter.emit_inst_with_stack(fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, [], [], [], [], [], [], rt)
+        KbcEmitter.emit_inst_with_stack(
+            fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, [], [], [], [], [], [], KbcListAddrHints.empty(), rt
+        )
     }
 
     pure fn emit_inst_with_stack(
@@ -713,6 +717,7 @@ impl KbcEmitter {
         const_has List[Bool],
         const_vals List[Int],
         list_dat_v List[Int],
+        addr_hints KbcListAddrHints,
         rt KbcRtSyms
     ) Result[Int, Text] {
         let kty = kbc_type_of_mir(ins.ty)
@@ -1096,7 +1101,7 @@ impl KbcEmitter {
                 let p_len = if ins.dst.is_some() && ins.dst.raw() < list_const_lens.len() {
                     list_const_lens[ins.dst.raw()]
                 } else { 0 }
-                KbcEmitter.emit_list_inst(fb, m, ins, m2k, m2k_ty, m2k_mty, list_dat_v, p_slot, p_len, rt)?
+                KbcEmitter.emit_list_inst(fb, m, ins, m2k, m2k_ty, m2k_mty, list_dat_v, addr_hints, p_slot, p_len, rt)?
             }
             MirOpKind.OpListLen => {
                 let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
@@ -1328,7 +1333,7 @@ impl KbcEmitter {
                 kbc_emit_d84_inst(m, ins, rt, kty, a0, a0_ty, a0_mty, m2k, m2k_ty, m2k_mty, stack_slots, fb)?
             }
             MirOpKind.OpIntrin => {
-                kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, list_dat_v, rt)?
+                kbc_emit_mir_intrin(fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, list_dat_v, addr_hints, rt)?
             }
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc => 0
         }

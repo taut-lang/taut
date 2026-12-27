@@ -53,7 +53,7 @@ pure fn emit_lean_frame_theorems_impl(
                 b.push("  ")
                 b.push(lean_sanitize_ident(r.field_names[fi]))
                 b.push(" : ")
-                b.push_line(lean_map_type_name(r.field_tys[fi], recs))
+                b.push_line(lean_map_type_name_with_enums(r.field_tys[fi], recs, unit_enums))
                 fi = v_inc(fi)
             }
             b.push_line("deriving Repr, DecidableEq")
@@ -312,6 +312,10 @@ pure fn topo_sort_lean_recs(recs List[FrameRecDef]) List[FrameRecDef] {
 }
 
 pure fn lean_map_type_name(tname Text, recs List[FrameRecDef]) Text {
+    lean_map_type_name_with_enums(tname, recs, [])
+}
+
+pure fn lean_map_type_name_with_enums(tname Text, recs List[FrameRecDef], enums List[LeanEnumDef]) Text {
     if tname == "Bool" {
         return "Bool"
     }
@@ -326,7 +330,10 @@ pure fn lean_map_type_name(tname Text, recs List[FrameRecDef]) Text {
     }
     match find_lean_rec(recs, tname) {
         Some(r) => lean_sanitize_ident(r.name)
-        None => "Int"
+        None => match find_lean_enum(enums, tname) {
+            Some(ed) => lean_sanitize_ident(ed.name)
+            None => "Int"
+        }
     }
 }
 

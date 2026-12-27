@@ -563,7 +563,7 @@ impl MirModule {
                     discard self.validate_inst_cow_guard(f, bi, ins, a0_ty, a1_ty, a0_op, def_block, idom, reachable)?
                     discard d84_validate_inst(self, f.name, ins)?
                     if ins.op.tag() == MirOpKind.OpIntrin.tag() {
-                        discard MirModule.validate_inst_intrin(f.name, ins, def_tys, def_ops)?
+                        discard self.validate_inst_intrin(f, bi, ins, def_tys, def_ops, def_block, idom, reachable)?
                     }
                     cursor2 = mir_inc(cursor2)
                     ii = mir_inc(ii)

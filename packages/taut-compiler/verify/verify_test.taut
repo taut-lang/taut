@@ -9044,7 +9044,6 @@ pub pure fn bad_op_prec(op Op) Int
 }
 
 @test
-<<<<<<< HEAD
 pub fn test_layer3_p1_sorry_raw_tactic_trait_const_and_named_premise_binding() {
     // 1. Raw-tactic `proof { intro x; sorry() }` MUST be caught by `SorryTaintAnalyzer`,
     //    emit `E0751`, clear `proved_sites`, AND block `nounwind`!

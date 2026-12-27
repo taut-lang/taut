@@ -2221,6 +2221,8 @@ fn test_def288_windows_and_16kb_link_rsp_response_file() {
     assert LinkRspHelper.is_windows_target("x86_64-pc-windows-msvc")
     assert LinkRspHelper.is_windows_target("aarch64-windows")
     assert LinkRspHelper.is_windows_target("windows-msvc")
+    assert LinkRspHelper.is_windows_target("windows")
+    assert LinkRspHelper.is_windows_target("x86_64-w64-mingw32")
     assert !LinkRspHelper.is_windows_target("aarch64-apple-darwin")
     assert !LinkRspHelper.is_windows_target("x86_64-unknown-linux-gnu")
     assert !LinkRspHelper.is_windows_target("")
@@ -2277,6 +2279,18 @@ fn test_def288_windows_and_16kb_link_rsp_response_file() {
     }
     assert out.exit_code == 0
     assert !fs.is_file(rsp_file)
+    // Cleanup MUST also run when the linker exits non-zero (`/usr/bin/false`)!
+    let fail_out = match LinkRspHelper.spawn_cc_link("/usr/bin/false", large_args, "", tmp) {
+        Ok(o) => o
+        Err(e) => {
+            io.println("spawn_cc_link failure test errored: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert fail_out.exit_code != 0
+    assert !fs.is_file(rsp_file)
     remove_temp_dir_best_effort(tmp)
 }
 
@@ -2313,6 +2327,18 @@ fn test_def286_live_lean4_enum_decidable_eq_and_or_pattern_e2e() {
         ++ "    match op {\n"
         ++ "        Op.Add | Op.Sub => 1\n"
         ++ "        Op.Mul | Op.Div => 2\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn op_decidable_or(op Op) Int\n"
+        ++ "    ensures result >= 1 && result <= 3\n"
+        ++ "{\n"
+        ++ "    if op == Op.Add || op == Op.Sub {\n"
+        ++ "        1\n"
+        ++ "    } else {\n"
+        ++ "        match op {\n"
+        ++ "            Op.Add | Op.Sub | Op.Mul => 2\n"
+        ++ "            Op.Div => 3\n"
+        ++ "        }\n"
         ++ "    }\n"
         ++ "}\n"
     assert fs.write(src_f, src).is_ok()

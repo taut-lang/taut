@@ -890,6 +890,7 @@ pure fn kbc_emit_mir_intrin(
     const_has List[Bool],
     const_vals List[Int],
     list_dat_v List[Int],
+    addr_hints KbcListAddrHints,
     rt KbcRtSyms
 ) Result[Int, Text] {
     let Some(kind) = MirIntrinKind.from_code(ins.imm_int) else {
@@ -959,8 +960,25 @@ pure fn kbc_emit_mir_intrin(
         }
         MirIntrinKind.MiSimdF32x4Load => {
             let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
-            let base = fb.emit_list_ptr_checked_n(v0, t0, mt0, off64, 4, ins.proved_safe, kbc_map_dat(list_dat_v, r0))
+            let base = kbc_emit_list_ptr_checked_hinted(
+                fb, v0, t0, mt0, r1, off64, 4, ins.proved_safe, kbc_map_dat(list_dat_v, r0), addr_hints, m2k
+            )
             fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [base])
+        }
+        MirIntrinKind.MiSimdF32x4Store => {
+            discard kbc_require_cow_guard(ins.cow_guard, "MiSimdF32x4Store")?
+            let off64 = KbcEmitter.coerce_to_i64_mir(fb, v1, t1, mt1)
+            let base = kbc_emit_list_ptr_checked_hinted(
+                fb, v0, t0, mt0, r1, off64, 4, ins.proved_safe, kbc_map_dat(list_dat_v, r0), addr_hints, m2k
+            )
+            discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [base, v2])
+            0
+        }
+        MirIntrinKind.MiF32SelectGt => {
+            let cmp_gt = kbc_emit_float_cmp(fb, true, KbcFcmpPred.Ogt, false, v0, t0, mt0, v1, t1, mt1)
+            let f2 = kbc_coerce_to_float_kty(fb, v2, t2, mt2, K_TY_F32)
+            let f3 = kbc_coerce_to_float_kty(fb, v3, t3, mt3, K_TY_F32)
+            fb.emit_select(K_TY_F32, cmp_gt, f2, f3)
         }
         MirIntrinKind.MiSimdF32x4Lane => {
             let (hc, cv) = kbc_intrin_const_arg(ins, 1, const_has, const_vals)

@@ -3,7 +3,6 @@
 // Method Lowering, and Packed-Float32 List Data-Pointer Hoisting.
 
 import std.text
-import taut_compiler.syntax
 
 // ============================================================================
 // Perceus Loop-Invariant CoW Uniqueness Hoisting & Fail-Closed MIR Uniqueness Verifier
@@ -1119,7 +1118,7 @@ impl MirModule {
                         return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted CoW violated by escaping/aliasing container inside uniqueness region")
                     }
                     if mir_val_list_any_in_flag(ins.args, tracked)
-                        && (!mir_intrin_is_readonly_container_arg0(ins) || mir_val_list_tail_in_flag(ins.args, tracked)) {
+                        && (!mir_intrin_is_non_growing_container_arg0(ins) || mir_val_list_tail_in_flag(ins.args, tracked)) {
                         return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted CoW violated by escaping/aliasing container inside uniqueness region")
                     }
                     if mir_val_in_flag(ins.a0, tracked) {
@@ -1250,7 +1249,7 @@ impl MirModule {
                         return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW violated by escaping record or field")
                     }
                     if mir_val_list_any_in_flag(ins.args, fld_tracked)
-                        && (!mir_intrin_is_readonly_container_arg0(ins) || mir_val_list_tail_in_flag(ins.args, fld_tracked)) {
+                        && (!mir_intrin_is_non_growing_container_arg0(ins) || mir_val_list_tail_in_flag(ins.args, fld_tracked)) {
                         return Err("SSA error in `" ++ f.name ++ "`: CgUnique nested CoW violated by escaping field arg")
                     }
                     if fa_v.is_some() && (ins.a0.raw() == fa_v.raw() || ins.a1.raw() == fa_v.raw()

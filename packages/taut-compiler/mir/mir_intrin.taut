@@ -76,6 +76,8 @@ pub enum MirIntrinKind {
     MiSimdF32x4Select = 21
     MiSimdF32x4ReduceSum = 22
     MiSimdF32x4Dot = 23
+    MiSimdF32x4Store = 24
+    MiF32SelectGt = 25
     MiSimdF64x2New = 30
     MiSimdF64x2Splat = 31
     MiSimdF64x2Load = 32
@@ -163,6 +165,8 @@ impl MirIntrinKind {
             21 => Some(MirIntrinKind.MiSimdF32x4Select)
             22 => Some(MirIntrinKind.MiSimdF32x4ReduceSum)
             23 => Some(MirIntrinKind.MiSimdF32x4Dot)
+            24 => Some(MirIntrinKind.MiSimdF32x4Store)
+            25 => Some(MirIntrinKind.MiF32SelectGt)
             30 => Some(MirIntrinKind.MiSimdF64x2New)
             31 => Some(MirIntrinKind.MiSimdF64x2Splat)
             32 => Some(MirIntrinKind.MiSimdF64x2Load)
@@ -264,22 +268,26 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiBitRotr => 2
             MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Fma
-                | MirIntrinKind.MiSimdF32x4Select | MirIntrinKind.MiSimdF64x2Fma
+                | MirIntrinKind.MiSimdF32x4Select | MirIntrinKind.MiSimdF32x4Store
+                | MirIntrinKind.MiSimdF64x2Fma
                 | MirIntrinKind.MiSimdU8x16StoreBytes | MirIntrinKind.MiSimdU8x16SetLane => 3
-            MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdI32x4New => 4
+            MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdI32x4New
+                | MirIntrinKind.MiF32SelectGt => 4
         }
     }
 
     pub pure fn is_void(self) Bool {
         match self {
-            MirIntrinKind.MiV128StorePtr | MirIntrinKind.MiSimdU8x16StoreBytes => true
+            MirIntrinKind.MiV128StorePtr | MirIntrinKind.MiSimdU8x16StoreBytes
+                | MirIntrinKind.MiSimdF32x4Store => true
             MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4New
                 | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane
                 | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
                 | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
                 | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot | MirIntrinKind.MiSimdF64x2New
+                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
+                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF64x2New
                 | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
                 | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
                 | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
@@ -310,13 +318,15 @@ impl MirIntrinKind {
         match self {
             MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Load
+                | MirIntrinKind.MiSimdF32x4Store
                 | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdU8x16LoadBytes
                 | MirIntrinKind.MiSimdU8x16StoreBytes => false
             MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Lane
                 | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
                 | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
                 | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot | MirIntrinKind.MiSimdF64x2New
+                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
+                | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF64x2New
                 | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Lane | MirIntrinKind.MiSimdF64x2Add
                 | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul | MirIntrinKind.MiSimdF64x2Div
                 | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max | MirIntrinKind.MiSimdF64x2Fma
@@ -345,14 +355,16 @@ impl MirIntrinKind {
     pub pure fn requires_simd_or_crypto_hw(self) Bool {
         match self {
             MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt | MirIntrinKind.MiBitRev
-                | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr => false
+                | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr
+                | MirIntrinKind.MiF32SelectGt => false
             MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4New
                 | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane
                 | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
                 | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
                 | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot | MirIntrinKind.MiSimdF64x2New
+                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
+                | MirIntrinKind.MiSimdF32x4Store | MirIntrinKind.MiSimdF64x2New
                 | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
                 | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
                 | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
@@ -415,11 +427,17 @@ pure fn mir_intrin_v128_matches(ty MirType, expected Text) Bool {
 impl MirModule {
     /// Fail-closed SSA validator for `MirOpKind.OpIntrin` (arity, operand types, result type, CoW guard).
     pure fn validate_inst_intrin(
-        fn_name Text,
+        self,
+        f MirFunc,
+        use_bi Int,
         ins MirInst,
         def_tys List[MirType],
-        def_ops List[MirOpKind]
+        def_ops List[MirOpKind],
+        def_block List[Int],
+        idom List[Int],
+        reachable List[Bool]
     ) Result[Bool, Text] {
+        let fn_name = f.name
         if ins.a0.is_some() || ins.a1.is_some() {
             return Err("SSA error in `" ++ fn_name ++ "`: OpIntrin must carry all operands in args")
         }
@@ -477,6 +495,42 @@ impl MirModule {
             MirIntrinKind.MiSimdF32x4ReduceSum => mir_intrin_v128_matches(t0, "Float32x4") && rty.is_float32()
             MirIntrinKind.MiSimdF32x4Dot => {
                 mir_intrin_v128_matches(t0, "Float32x4") && mir_intrin_v128_matches(t1, "Float32x4") && rty.is_float32()
+            }
+            MirIntrinKind.MiSimdF32x4Store => {
+                let f_ok = t0.is_packed_f32_list() && t1.kind.is_int() && mir_intrin_v128_matches(t2, "Float32x4")
+                if !f_ok {
+                    false
+                } else {
+                    let a0_v = ins.args[0]
+                    let a0_r = a0_v.raw()
+                    let a0_op = if a0_r >= 0 && a0_r < def_ops.len() { def_ops[a0_r] } else { MirOpKind.OpConstUnit }
+                    match ins.cow_guard {
+                        MirCowGuard.CgNone | MirCowGuard.CgUnguarded => {
+                            return Err("SSA error in `" ++ fn_name ++ "`: OpIntrin `MiSimdF32x4Store` missing MirCowGuard")
+                        }
+                        MirCowGuard.CgGuarded => {
+                            if a0_op.tag() != MirOpKind.OpCowEnsureUnique.tag() {
+                                return Err("SSA error in `" ++ fn_name ++ "`: guarded `MiSimdF32x4Store` requires OpCowEnsureUnique")
+                            }
+                            true
+                        }
+                        MirCowGuard.CgUnique => {
+                            if a0_op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                                discard self.verify_hoisted_cow_unique(f, use_bi, a0_v, def_block, idom, reachable)?
+                                true
+                            } else if a0_op.tag() == MirOpKind.OpLocalLoad.tag() {
+                                discard verify_unique_inout_local_mutation(self, f, a0_v, def_block)?
+                                true
+                            } else {
+                                return Err("SSA error in `" ++ fn_name ++ "`: CgUnique `MiSimdF32x4Store` requires unique container")
+                            }
+                        }
+                    }
+                }
+            }
+            MirIntrinKind.MiF32SelectGt => {
+                ins.cow_guard == MirCowGuard.CgNone
+                    && t0.is_float32() && t1.is_float32() && t2.is_float32() && t3.is_float32() && rty.is_float32()
             }
             MirIntrinKind.MiSimdF64x2New => mir_intrin_is_f64(t0) && mir_intrin_is_f64(t1)
                 && mir_intrin_v128_matches(rty, "Float64x2")

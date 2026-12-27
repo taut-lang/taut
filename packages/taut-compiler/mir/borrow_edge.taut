@@ -722,7 +722,7 @@ pure fn mir_fn_inout_param_stays_unique(m MirModule, f MirFunc, pi Int, depth In
                 return false
             }
             if mir_val_list_any_in_flag(ins.args, val_v) {
-                if !is_cont || !mir_intrin_is_readonly_container_arg0(ins)
+                if !is_cont || !mir_intrin_is_non_growing_container_arg0(ins)
                     || mir_val_list_tail_in_flag(ins.args, val_v) {
                     return false
                 }

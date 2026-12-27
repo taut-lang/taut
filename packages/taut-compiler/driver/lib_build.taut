@@ -636,14 +636,14 @@ impl LibArtifactLinker {
         if fs.is_file(out_path) {
             discard fs.remove_file(out_path)
         }
-        if target.ends_with("-windows") {
+        if LinkRspHelper.is_windows_target(target) {
             var lar_args List[Text] = ["rcs", out_path]
             var i = 0
             while i < objs.len() {
                 lar_args.push(objs[i])
                 i = d_inc(i)
             }
-            let lar = process.Process.spawn_capture("llvm-ar", lar_args)
+            let lar = LinkRspHelper.spawn_cc_link("llvm-ar", lar_args, target, "")?
             if lar.is_ok() {
                 return Ok(true)
             }
@@ -653,7 +653,7 @@ impl LibArtifactLinker {
                 msvc_args.push(objs[i])
                 i = d_inc(i)
             }
-            let lib_res = process.Process.spawn_capture("lib.exe", msvc_args)
+            let lib_res = LinkRspHelper.spawn_cc_link("lib.exe", msvc_args, target, "")?
             if !lib_res.is_ok() {
                 return Err("static archive failed (`llvm-ar` and `lib.exe`): " ++ lib_res.stderr ++ lar.stderr)
             }

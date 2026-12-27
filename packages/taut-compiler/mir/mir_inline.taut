@@ -1266,6 +1266,8 @@ impl MirModule {
             self.funcs[efi] = ef
             efi = mir_inc(efi)
         }
+        // 7. General OPT-13 Wave 3 MIR SIMD vectorization, V128 LICM/accum-SSA, and 4-lane SLP
+        mir_run_wave3_vec_passes(self)
         discard self.validate_ssa()?
         Ok(stats)
     }

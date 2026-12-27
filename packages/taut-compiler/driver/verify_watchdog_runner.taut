@@ -814,6 +814,8 @@ impl CompilerPipeline {
             h_res.frames = tv.FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
             h_res.fn_safety = hir.fn_safety
             h_res.fn_metrics = hir.fn_metrics
+            h_res.proved_sites = hir.proved_sites
+            h_res.float_sites = hir.float_sites
             hir = h_res
         }
         let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)

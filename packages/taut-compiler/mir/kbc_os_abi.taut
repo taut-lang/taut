@@ -469,6 +469,7 @@ impl KbcEmitter {
         m2k_ty List[Int],
         m2k_mty List[MirType],
         list_dat_v List[Int],
+        addr_hints KbcListAddrHints,
         promo_slot Int,
         promo_len Int,
         rt KbcRtSyms
@@ -556,7 +557,11 @@ impl KbcEmitter {
             let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
             let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
             let cdat = kbc_map_dat(list_dat_v, ins.a0.raw())
-            return Ok(fb.emit_list_get_typed(lp, idx64, kty, a0_mty.is_packed_f32_list(), ins.proved_safe, cdat))
+            return Ok(
+                kbc_emit_list_get_hinted(
+                    fb, lp, ins.a1.raw(), idx64, kty, a0_mty.is_packed_f32_list(), ins.proved_safe, cdat, addr_hints, m2k
+                )
+            )
         }
         if ins.op.tag() == MirOpKind.OpListSet.tag() {
             discard kbc_require_cow_guard(ins.cow_guard, "OpListSet")?
@@ -569,7 +574,9 @@ impl KbcEmitter {
             let elem_is_rc = !is_f32 && (raw_mt.is_rc_managed() || KbcEmitter.mir_type_name_is_rc(m, a0_mty.elem_name))
             if !elem_is_rc {
                 let cdat = kbc_map_dat(list_dat_v, ins.a0.raw())
-                fb.emit_list_set_inline_typed(lp, idx64, raw_v, raw_t, raw_mt, is_f32, ins.proved_safe, cdat)
+                kbc_emit_list_set_hinted(
+                    fb, lp, ins.a1.raw(), idx64, raw_v, raw_t, raw_mt, is_f32, ins.proved_safe, cdat, addr_hints, m2k
+                )
             } else {
                 if !ins.proved_safe { fb.emit_buf_bounds_check(lp, idx64) }
                 let v64 = KbcEmitter.coerce_to_i64_mir(fb, raw_v, raw_t, raw_mt)
