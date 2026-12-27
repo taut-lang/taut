@@ -191,10 +191,21 @@ impl CliArgs {
         self.options.get_or(name, default)
     }
 
-    pub pure fn get_int_opt(self, name Text, default Int) Result[Int, Text] {
+    pub pure fn get_int_opt(self, name Text, default Int) Result[Int, Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => self.options.len() > 0
+    }
+    {
+        if self.options.len() == 0 {
+            return Ok(default)
+        }
         match self.options.get(name) {
             None => Ok(default)
-            Some(v) => v.parse_int()
+            Some(v) => match v.parse_int() {
+                Ok(n) => Ok(n)
+                Err(e) => Err(e)
+            }
         }
     }
 

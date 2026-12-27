@@ -873,7 +873,9 @@ impl TomlDeserializer {
         }
     }
 
-    pure fn active_raw(self) Result[Text, serde.SerdeError] {
+    pure fn active_raw(self) Result[Text, serde.SerdeError]
+        ensures match result { Ok(_) => true, Err(e) => e.pos == 0 }
+    {
         match self.cur_raw {
             Some(r) => Ok(r.trim())
             None => match self.cur_doc.entries.get(self.cur_key) {

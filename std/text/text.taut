@@ -434,7 +434,8 @@ impl Text {
             var m = simd_bytes_cmpeq_mask16(self, i, first)
             if m > 0 {
                 while m > 0
-                    invariant m >= 0
+                    invariant m >= 0 && 0 <= i && i <= slen && i <= slen - 16 && nlen >= 1 && nlen == needle.len()
+                    && slen == self.len()
                 {
                     let off = ctz(m)
                     if off < 0 || off >= 16 {

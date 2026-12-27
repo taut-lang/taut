@@ -72,7 +72,12 @@ impl Float32x4 {
         simd_f32x4_load(xs, off)
     }
 
-    pub pure fn lane(self, idx Int) Float32 {
+    pub pure fn lane(self, idx Int) Float32
+        ensures (idx >= 0 && idx < 4) || is_finite(result)
+    {
+        if idx < 0 || idx >= 4 {
+            return 0.0f32
+        }
         simd_f32x4_lane(self, idx)
     }
 
@@ -130,7 +135,12 @@ impl Float32x8 {
         simd_f32x8_load(xs, off)
     }
 
-    pub pure fn lane(self, idx Int) Float32 {
+    pub pure fn lane(self, idx Int) Float32
+        ensures (idx >= 0 && idx < 8) || is_finite(result)
+    {
+        if idx < 0 || idx >= 8 {
+            return 0.0f32
+        }
         simd_f32x8_lane(self, idx)
     }
 
@@ -188,7 +198,12 @@ impl Float64x4 {
         simd_f64x4_load(xs, off)
     }
 
-    pub pure fn lane(self, idx Int) Float {
+    pub pure fn lane(self, idx Int) Float
+        ensures (idx >= 0 && idx < 4) || is_finite(result)
+    {
+        if idx < 0 || idx >= 4 {
+            return 0.0
+        }
         simd_f64x4_lane(self, idx)
     }
 
@@ -242,7 +257,12 @@ impl Int32x4 {
         simd_i32x4_splat(v)
     }
 
-    pub pure fn lane(self, idx Int) Int32 {
+    pub pure fn lane(self, idx Int) Int32
+        ensures (idx >= 0 && idx < 4) || result == 0i32
+    {
+        if idx < 0 || idx >= 4 {
+            return 0i32
+        }
         simd_i32x4_lane(self, idx).wrapping_as(Int32)
     }
 
@@ -272,7 +292,12 @@ impl Int64x4 {
         simd_i64x4_splat(v)
     }
 
-    pub pure fn lane(self, idx Int) Int {
+    pub pure fn lane(self, idx Int) Int
+        ensures (idx >= 0 && idx < 4) || result == 0
+    {
+        if idx < 0 || idx >= 4 {
+            return 0
+        }
         simd_i64x4_lane(self, idx)
     }
 
@@ -306,11 +331,19 @@ impl UInt8x16 {
         simd_u8x16_load_bytes(s, off)
     }
 
-    pub pure fn lane(self, idx Int) UInt8 {
+    pub pure fn lane(self, idx Int) UInt8
+        ensures (idx >= 0 && idx < 16) || result == 0u8
+    {
+        if idx < 0 || idx >= 16 {
+            return 0u8
+        }
         simd_u8x16_lane(self, idx).wrapping_as(UInt8)
     }
 
     pub fn set_lane(inout self, idx Int, val UInt8) {
+        if idx < 0 || idx >= 16 {
+            return
+        }
         self = simd_u8x16_set_lane(self, idx, val)
     }
 

@@ -651,21 +651,21 @@ pure fn _sat_mul[T Integer](a T, b T) T {
     }
     if a > z {
         if b > z {
-            if b != z && a > T.max_value() / b {
+            if b != z && a > T.max_value().div(b) {
                 return T.max_value()
             }
         } else {
-            if a != z && b < T.min_value() / a {
+            if a != z && b < T.min_value().div(a) {
                 return T.min_value()
             }
         }
     } else {
         if b > z {
-            if b != z && a < T.min_value() / b {
+            if b != z && a < T.min_value().div(b) {
                 return T.min_value()
             }
         } else {
-            if b != z && a < T.max_value() / b {
+            if b != z && a < T.max_value().div(b) {
                 return T.max_value()
             }
         }

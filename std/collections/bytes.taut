@@ -45,7 +45,12 @@ impl Bytes {
         bytes_get(self, idx).wrapping_as(UInt8)
     }
 
-    pub pure fn set(inout self, idx Int, val UInt8) {
+    pub pure fn set(inout self, idx Int, val UInt8)
+        ensures idx >= 0 || self.len() == old(self.len())
+    {
+        if idx < 0 || idx >= self.len() {
+            return
+        }
         self = bytes_set(self, idx, val)
     }
 
@@ -53,19 +58,39 @@ impl Bytes {
         self = bytes_push(self, val)
     }
 
-    pub pure fn append(inout self, other Bytes) {
+    pub pure fn append(inout self, other Bytes)
+        ensures other.len() > 0 || self.len() == old(self.len())
+    {
+        if other.len() == 0 {
+            return
+        }
         self = bytes_append(self, other)
     }
 
-    pub pure fn append_range(inout self, src Bytes, start Int, count Int) {
-        self = bytes_append_range(self, src, start, count)
+    pub pure fn append_range(inout self, src Bytes, start Int, count Int)
+        ensures (count > 0 && start >= 0 && start < src.len()) || self.len() == old(self.len())
+    {
+        let slen = src.len()
+        if count > 0 && start >= 0 && start < slen {
+            self = bytes_append_range(self, src, start, count)
+        }
     }
 
-    pub pure fn append_text(inout self, s Text) {
+    pub pure fn append_text(inout self, s Text)
+        ensures s.len() > 0 || self.len() == old(self.len())
+    {
+        if s.len() == 0 {
+            return
+        }
         self = bytes_push_text(self, s)
     }
 
-    pub pure fn push_text(inout self, s Text) {
+    pub pure fn push_text(inout self, s Text)
+        ensures s.len() > 0 || self.len() == old(self.len())
+    {
+        if s.len() == 0 {
+            return
+        }
         self = bytes_push_text(self, s)
     }
 
@@ -196,27 +221,57 @@ impl Bytes {
         bytes_read_u64_be(self, off).wrapping_as(UInt64)
     }
 
-    pub pure fn write_u16_le(inout self, off Int, val UInt16) {
+    pub pure fn write_u16_le(inout self, off Int, val UInt16)
+        ensures off >= 0 || self.len() == old(self.len())
+    {
+        if off < 0 || self.len() < 2 || off > self.len() - 2 {
+            return
+        }
         self = bytes_write_u16_le(self, off, val)
     }
 
-    pub pure fn write_u16_be(inout self, off Int, val UInt16) {
+    pub pure fn write_u16_be(inout self, off Int, val UInt16)
+        ensures off >= 0 || self.len() == old(self.len())
+    {
+        if off < 0 || self.len() < 2 || off > self.len() - 2 {
+            return
+        }
         self = bytes_write_u16_be(self, off, val)
     }
 
-    pub pure fn write_u32_le(inout self, off Int, val UInt32) {
+    pub pure fn write_u32_le(inout self, off Int, val UInt32)
+        ensures off >= 0 || self.len() == old(self.len())
+    {
+        if off < 0 || self.len() < 4 || off > self.len() - 4 {
+            return
+        }
         self = bytes_write_u32_le(self, off, val)
     }
 
-    pub pure fn write_u32_be(inout self, off Int, val UInt32) {
+    pub pure fn write_u32_be(inout self, off Int, val UInt32)
+        ensures off >= 0 || self.len() == old(self.len())
+    {
+        if off < 0 || self.len() < 4 || off > self.len() - 4 {
+            return
+        }
         self = bytes_write_u32_be(self, off, val)
     }
 
-    pub pure fn write_u64_le(inout self, off Int, val UInt64) {
+    pub pure fn write_u64_le(inout self, off Int, val UInt64)
+        ensures off >= 0 || self.len() == old(self.len())
+    {
+        if off < 0 || self.len() < 8 || off > self.len() - 8 {
+            return
+        }
         self = bytes_write_u64_le(self, off, val)
     }
 
-    pub pure fn write_u64_be(inout self, off Int, val UInt64) {
+    pub pure fn write_u64_be(inout self, off Int, val UInt64)
+        ensures off >= 0 || self.len() == old(self.len())
+    {
+        if off < 0 || self.len() < 8 || off > self.len() - 8 {
+            return
+        }
         self = bytes_write_u64_be(self, off, val)
     }
 
@@ -267,10 +322,8 @@ impl BytesSlice {
     }
 
     @mem.no_cow
-    pub pure fn is_empty(self) Bool
-        ensures result == (self.len() == 0)
-    {
-        if self.len() == 0 { true } else { false }
+    pub pure fn is_empty(self) Bool {
+        self.len() == 0
     }
 
     @mem.no_cow

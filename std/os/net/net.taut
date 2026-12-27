@@ -143,7 +143,10 @@ pub fn tcp_connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream
 
 /// Polls a raw socket descriptor for readability up to `timeout_ms` milliseconds
 /// (`1` = readable/EOF, `0` = timeout, `< 0` = error; handles POSIX `EINTR` transparently).
-pub fn poll_readable(fd Int, timeout_ms Int) Int {
+pub fn poll_readable(fd Int, timeout_ms Int) Int
+    ensures fd >= 0 || result == -1
+{
+    if fd < 0 { return -1 }
     unsafe { taut_net_poll_readable(fd, timeout_ms) }
 }
 
@@ -275,11 +278,12 @@ impl TcpStream {
     }
 
     /// Connects to `host:port` with a bounded connect timeout in milliseconds (`timeout_ms < 0` waits indefinitely).
-    pub fn connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int] {
-        let fd = unsafe { taut_net_tcp_connect_timeout(text_cstr_ptr(host), len(host), port, timeout_ms) }
-        if fd < 0 {
-            return Err(fd)
-        }
+    pub fn connect_timeout(host Text, port Int, timeout_ms Int) Result[TcpStream, Int]
+        ensures match result { Ok(s) => s.fd >= 0 && host.len() > 0 && port >= 0 && port <= 65535, Err(e) => e < 0 }
+    {
+        if host.len() == 0 || port < 0 || port > 65535 { return Err(-1) }
+        let fd = unsafe { taut_net_tcp_connect_timeout(text_cstr_ptr(host), host.len(), port, timeout_ms) }
+        if fd < 0 { return Err(fd) }
         Ok(TcpStream { fd, open_state = atomic_new(1) })
     }
 
@@ -1102,9 +1106,7 @@ pub fn has_reuseport_lb() Bool {
 pub fn raw_tcp_listen(addr Text) Int
     ensures result >= -1
 {
-    if addr.len() == 0 {
-        return -1
-    }
+    if addr.len() == 0 { return -1 }
     let fd Int = net_tcp_listen(addr)
     if fd < 0 { -1 } else { fd }
 }
@@ -1112,9 +1114,7 @@ pub fn raw_tcp_listen(addr Text) Int
 pub fn raw_tcp_local_port(fd Int) Int
     ensures result >= -1 && result <= 65535
 {
-    if fd < 0 {
-        return -1
-    }
+    if fd < 0 { return -1 }
     let p Int = net_tcp_local_port(fd)
     if p < 0 || p > 65535 { -1 } else { p }
 }
@@ -1122,9 +1122,7 @@ pub fn raw_tcp_local_port(fd Int) Int
 pub fn raw_tcp_accept(fd Int) Int
     ensures result >= -1
 {
-    if fd < 0 {
-        return -1
-    }
+    if fd < 0 { return -1 }
     let cfd Int = net_tcp_accept(fd)
     if cfd < 0 { -1 } else { cfd }
 }
@@ -1132,26 +1130,36 @@ pub fn raw_tcp_accept(fd Int) Int
 pub fn raw_tcp_connect(addr Text) Int
     ensures result >= -1
 {
-    if addr.len() == 0 {
-        return -1
-    }
+    if addr.len() == 0 { return -1 }
     let fd Int = net_tcp_connect(addr)
     if fd < 0 { -1 } else { fd }
 }
 
-pub fn raw_tcp_connect_timeout(host Text, port Int, timeout_ms Int) Int {
-    unsafe { taut_net_tcp_connect_timeout(text_cstr_ptr(host), len(host), port, timeout_ms) }
+pub fn raw_tcp_connect_timeout(host Text, port Int, timeout_ms Int) Int
+    ensures (host.len() > 0 && port >= 0 && port <= 65535) || result == -1
+{
+    if host.len() == 0 || port < 0 || port > 65535 { return -1 }
+    unsafe { taut_net_tcp_connect_timeout(text_cstr_ptr(host), host.len(), port, timeout_ms) }
 }
 
-pub fn raw_poll_readable(fd Int, timeout_ms Int) Int {
+pub fn raw_poll_readable(fd Int, timeout_ms Int) Int
+    ensures fd >= 0 || result == -1
+{
+    if fd < 0 { return -1 }
     unsafe { taut_net_poll_readable(fd, timeout_ms) }
 }
 
-pub fn raw_set_timeout(fd Int, recv_ms Int, send_ms Int) Bool {
+pub fn raw_set_timeout(fd Int, recv_ms Int, send_ms Int) Bool
+    ensures !result || fd >= 0
+{
+    if fd < 0 { return false }
     unsafe { taut_net_set_timeout(fd, recv_ms, send_ms) != 0 }
 }
 
-pub fn raw_set_reuseport(fd Int, on Bool) Bool {
+pub fn raw_set_reuseport(fd Int, on Bool) Bool
+    ensures !result || fd >= 0
+{
+    if fd < 0 { return false }
     unsafe { taut_net_set_reuseport(fd, if on { 1 } else { 0 }) != 0 }
 }
 
@@ -1184,48 +1192,35 @@ pub fn raw_read_text(fd Int, max_bytes Int) Text
 pub fn raw_write(fd Int, data Bytes) Int
     ensures result >= -2
 {
-    if fd < 0 {
-        return -1
-    }
+    if fd < 0 { return -1 }
     let n Int = net_write(fd, data)
-    if n < -2 {
-        return -1
-    }
-    n
+    if n < -2 { -1 } else { n }
 }
 
 pub fn raw_write_text(fd Int, s Text) Int
     ensures result >= -2
 {
-    if fd < 0 {
-        return -1
-    }
+    if fd < 0 { return -1 }
     let n Int = net_write_text(fd, s)
-    if n < -2 {
-        return -1
-    }
-    n
+    if n < -2 { -1 } else { n }
 }
 
 pub fn raw_set_nonblocking(fd Int, nb Bool) Bool
     ensures !result || fd >= 0
 {
-    if fd < 0 {
-        return false
-    }
+    if fd < 0 { return false }
     net_set_nonblocking(fd, nb)
 }
 
 pub fn raw_set_nodelay(fd Int, on Bool) Bool
     ensures !result || fd >= 0
 {
-    if fd < 0 {
-        return false
-    }
+    if fd < 0 { return false }
     net_set_nodelay(fd, on)
 }
 
 pub fn raw_close(fd Int) {
+    if fd < 0 { return }
     discard net_close(fd)
 }
 
@@ -1233,18 +1228,13 @@ pub fn raw_close(fd Int) {
 /// Returns bytes received (`>= 0`, `0` on EOF), `-2` on `EAGAIN`/`WouldBlock`, or `-1` on error.
 pub fn raw_read_into_bytes(fd Int, inout dst Bytes, max_bytes Int) Int
     requires max_bytes >= 0
+    ensures (fd >= 0 && max_bytes > 0) || result == 0
 {
-    if fd < 0 || max_bytes <= 0 {
-        return 0
-    }
+    if fd < 0 || max_bytes <= 0 { return 0 }
     let cap = dst.len()
-    if dst.len() <= 0 {
-        return 0
-    }
+    if dst.len() <= 0 { return 0 }
     let lim = if max_bytes < cap { max_bytes } else { cap }
-    if lim <= 0 {
-        return 0
-    }
+    if lim <= 0 { return 0 }
     // Guarantee `dst` is uniquely owned (`rc == 1`) before writing its backing payload in-place.
     dst[0] = 0u8
     unsafe {
@@ -1257,14 +1247,11 @@ pub fn raw_read_into_bytes(fd Int, inout dst Bytes, max_bytes Int) Int
 /// Returns bytes written (`>= 0`), `-2` on `EAGAIN`/`WouldBlock`, or `-1` on error.
 pub fn raw_write_bytes_range(fd Int, src Bytes, off Int, count Int) Int
     requires off >= 0 && count >= 0
+    ensures (fd >= 0 && count > 0 && off < src.len()) || result == 0
 {
-    if fd < 0 || count <= 0 {
-        return 0
-    }
+    if fd < 0 || count <= 0 { return 0 }
     let slen = src.len()
-    if off >= slen {
-        return 0
-    }
+    if off >= slen { return 0 }
     let rem = slen - off
     let lim = if count < rem { count } else { rem }
     unsafe {

@@ -156,7 +156,15 @@ impl TlsContext {
         }
     }
 
-    pub fn load_cert_key(self, cert_path Text, key_path Text) Result[Bool, Text] {
+    pub fn load_cert_key(self, cert_path Text, key_path Text) Result[Bool, Text]
+        ensures match result {
+        Ok(_) => cert_path.len() > 0 && key_path.len() > 0
+        Err(_) => true
+    }
+    {
+        if cert_path.len() == 0 || key_path.len() == 0 {
+            return Err("tls: empty certificate or key path")
+        }
         unsafe {
             let cp = text_cstr_ptr(cert_path)
             if SSL_CTX_use_certificate_chain_file(self.raw, cp) != 1 {
@@ -171,7 +179,15 @@ impl TlsContext {
     }
 
     /// Configures client ALPN protocol list (RFC 7301, e.g. `["h2", "http/1.1"]`).
-    pub fn set_alpn_protos(self, protos List[Text]) Result[Bool, Text] {
+    pub fn set_alpn_protos(self, protos List[Text]) Result[Bool, Text]
+        ensures match result {
+        Ok(_) => protos.len() > 0
+        Err(_) => true
+    }
+    {
+        if protos.len() == 0 {
+            return Err("tls: empty ALPN protocol list")
+        }
         match tls_encode_alpn_wire(protos) {
             Err(e) => Err(e)
             Ok(wire) => {
@@ -202,13 +218,21 @@ impl TlsContext {
         }
     }
 
-    pub fn connect_fd_sni(self, sock_fd Int, sni_host Text) Result[TlsStream, Text] {
+    pub fn connect_fd_sni(self, sock_fd Int, sni_host Text) Result[TlsStream, Text]
+        ensures match result {
+        Ok(_) => sock_fd >= 0 && sock_fd <= 2147483647
+        Err(_) => true
+    }
+    {
+        if sock_fd < 0 || sock_fd > 2147483647 {
+            return Err("invalid socket fd")
+        }
         unsafe {
             let ssl = SSL_new(self.raw)
             if ptr_is_null(ssl) {
                 return Err("SSL_new failed")
             }
-            SSL_set_fd(ssl, sock_fd.as!(CInt))
+            SSL_set_fd(ssl, sock_fd.as(CInt))
             if len(sni_host) > 0 {
                 let hp = text_cstr_ptr(sni_host)
                 SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME.as(CInt), 0, hp.as(Ptr[CVoid]))
@@ -237,13 +261,21 @@ impl TlsContext {
         }
     }
 
-    pub fn accept_fd(self, sock_fd Int) Result[TlsStream, Text] {
+    pub fn accept_fd(self, sock_fd Int) Result[TlsStream, Text]
+        ensures match result {
+        Ok(_) => sock_fd >= 0 && sock_fd <= 2147483647
+        Err(_) => true
+    }
+    {
+        if sock_fd < 0 || sock_fd > 2147483647 {
+            return Err("invalid socket fd")
+        }
         unsafe {
             let ssl = SSL_new(self.raw)
             if ptr_is_null(ssl) {
                 return Err("SSL_new failed")
             }
-            SSL_set_fd(ssl, sock_fd.as!(CInt))
+            SSL_set_fd(ssl, sock_fd.as(CInt))
             let rc = SSL_accept(ssl)
             if rc != 1 {
                 SSL_free(ssl)
@@ -320,11 +352,20 @@ impl TlsStream {
         }
     }
 
-    pub fn write_text(self, data Text) Int {
+    pub fn write_text(self, data Text) Int
+        ensures data.len() > 0 || result == 0
+    {
+        let total = data.len()
+        if total == 0 {
+            return 0
+        }
+        if self.fd < 0 {
+            return -1
+        }
+        let n = if total > 2147483647 { 2147483647 } else { total }
         unsafe {
             let ptr = text_cstr_ptr(data)
-            let n = len(data)
-            SSL_write(self.raw, ptr, n.as!(CInt)).as(Int)
+            SSL_write(self.raw, ptr, n.as(CInt)).as(Int)
         }
     }
 
@@ -421,7 +462,12 @@ impl TlsStream {
         }
     }
 
-    pub fn is_open(self) Bool {
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
+        if self.fd < 0 {
+            return false
+        }
         atomic_load(self.open_state, 2) != 0
     }
 
@@ -518,7 +564,11 @@ pub fn https_get_with_context(
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
 pub fn https_serve_stream(stream TlsStream, handler fn(http.HttpRequest) http.HttpResponse) Int
     ensures result == 0 || result == 1
+    ensures stream.fd >= 0 || result == 0
 {
+    if stream.fd < 0 {
+        return 0
+    }
     var rbuf = bytes_new(8192)
     while true
         invariant rbuf.len() >= 0
@@ -592,7 +642,11 @@ pub fn https_serve_loop(
 ) Int
     ensures result >= 0
     ensures max_requests <= 0 || result <= max_requests
+    ensures listener_fd >= 0 || result == 0
 {
+    if listener_fd < 0 {
+        return 0
+    }
     var handled = 0
     while !shutdown.is_shutdown()
         invariant handled >= 0

@@ -3,10 +3,12 @@
 import std.collections
 import std.core
 import std.encoding.json
+import std.log
 import std.net.ws
 import std.os.args
 import std.os.env
 import std.os.fs
+import std.os.net as os_net
 import std.text
 
 @test
@@ -117,4 +119,73 @@ fn test_text_json_memfs_and_args_contracts() {
         Ok(n) => n == 7
         Err(_) => false
     }
+}
+
+@test
+fn test_bytes_write_oob_and_int_max_guards() {
+    var buf = Bytes.from_text("ABCDEFGH")
+    // Regression: negative & OOB write offsets must preserve length & content safely.
+    // (`INT64_MAX + W` overflow protection in `std/collections/bytes.taut` is also verified on AOT;
+    // frozen Stage-0 Kova lowers `b.write_u*` as an intrinsic before `impl Bytes`.)
+    buf.set(-1, 90u8)
+    buf.set(8, 90u8)
+    buf.write_u16_le(-1, 0x1234u16)
+    buf.write_u16_le(7, 0x1234u16)
+    buf.write_u16_be(-1, 0x1234u16)
+    buf.write_u16_be(7, 0x1234u16)
+    buf.write_u32_le(-1, 0x12345678u32)
+    buf.write_u32_le(5, 0x12345678u32)
+    buf.write_u32_be(-1, 0x12345678u32)
+    buf.write_u32_be(5, 0x12345678u32)
+    buf.write_u64_le(-1, 1u64)
+    buf.write_u64_le(1, 1u64)
+    buf.write_u64_be(-1, 1u64)
+    buf.write_u64_be(1, 1u64)
+    buf.append(Bytes.new(0))
+    buf.append_range(Bytes.from_text("XYZ"), 3, 2)
+    buf.append_range(Bytes.from_text("XYZ"), 0, 0)
+    buf.append_range(Bytes.from_text("XYZ"), 0, -1)
+    buf.append_text("")
+    buf.push_text("")
+    assert buf.len() == 8
+    assert buf.to_text() == "ABCDEFGH"
+
+    // Regression: BytesSlice.is_empty uses slice length, not backing buffer length.
+    let sl_empty = buf.slice(3, 3)
+    assert sl_empty.is_empty() && sl_empty.len() == 0
+    let sl_nonempty = buf.slice(0, 4)
+    assert !sl_nonempty.is_empty() && sl_nonempty.len() == 4
+}
+
+@test
+fn test_os_net_negative_fd_and_invalid_port_guards() {
+    // Regression: negative fd / empty host / out-of-range port fail closed before C FFI.
+    assert os_net.poll_readable(-1, 0) == -1
+    assert os_net.raw_poll_readable(-1, 0) == -1
+    assert !os_net.raw_set_timeout(-1, 10, 10)
+    assert !os_net.raw_set_reuseport(-1, true)
+    assert os_net.raw_tcp_connect_timeout("", 80, 10) == -1
+    assert os_net.raw_tcp_connect_timeout("127.0.0.1", -1, 10) == -1
+    assert os_net.raw_tcp_connect_timeout("127.0.0.1", 70000, 10) == -1
+    assert match os_net.TcpStream.connect_timeout("", 80, 10) {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
+    assert match os_net.TcpStream.connect_timeout("127.0.0.1", 70000, 10) {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
+    var dst = Bytes.from_text("ABCD")
+    assert os_net.raw_read_into_bytes(-1, dst, 4) == 0
+    assert os_net.raw_write_bytes_range(-1, dst, 0, 4) == 0
+    assert os_net.raw_write_bytes_range(1, dst, 4, 2) == 0
+    os_net.raw_close(-1)
+}
+
+@test
+fn test_logger_format_record_non_empty() {
+    // Structured logger deterministic non-empty formatting contract
+    let lg = log.Logger.json("svc")
+    let line = lg.format_record(0, log.LOG_INFO, "hello", [])
+    assert line.len() >= 1
 }
