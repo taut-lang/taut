@@ -74,7 +74,7 @@ impl MirLowerConfig {
 /// Returns true iff any entry in `arg_names` carries a non-empty named argument label.
 pure fn mir_call_has_named_args(arg_names List[Text]) Bool {
     var i = 0
-    while i < len(arg_names) {
+    while i < arg_names.len() {
         if !arg_names[i].is_empty() {
             return true
         }
@@ -97,7 +97,7 @@ impl AstLowerer {
         if fidx < 0 {
             return
         }
-        while len(self.fn_decl_ids) <= fidx {
+        while self.fn_decl_ids.len() <= fidx {
             self.fn_decl_ids.push(syntax.DeclId.none())
         }
         self.fn_decl_ids[fidx] = did
@@ -107,14 +107,14 @@ impl AstLowerer {
     /// then `fn_decl_ids[fidx]`), verifying name/kind parity fail-closed against `self.arena`.
     pure fn lookup_callee_decl(self, fidx Int, fname Text, hint_decl_id syntax.DeclId) Option[syntax.DeclNode] {
         var did = hint_decl_id
-        if !did.is_some() && fidx >= 0 && fidx < len(self.fn_decl_ids) {
+        if !did.is_some() && fidx >= 0 && fidx < self.fn_decl_ids.len() {
             did = self.fn_decl_ids[fidx]
         }
         if !did.is_some() {
             return None
         }
         let idx = did.raw() - 1
-        if idx >= 0 && idx < len(self.arena.decls) {
+        if idx >= 0 && idx < self.arena.decls.len() {
             let d = self.arena.decls[idx]
             if d.kind.tag() == syntax.DeclKind.DkFn.tag()
                 && (d.name == fname || fname.ends_with("__" ++ d.name)) {
@@ -127,11 +127,11 @@ impl AstLowerer {
     /// Returns a `VerifiedHir` `MirCallBindingHint` for `eid` if present (fail-closed on `ExprId(0)`).
     pure fn hint_call_binding(self, eid syntax.ExprId) Option[MirCallBindingHint] {
         let raw = eid.raw()
-        if !self.has_hir || raw <= 0 || raw >= len(self.call_bind_idx) {
+        if !self.has_hir || raw <= 0 || raw >= self.call_bind_idx.len() {
             return None
         }
         let idx = self.call_bind_idx[raw]
-        if idx >= 0 && idx < len(self.call_bind_table) {
+        if idx >= 0 && idx < self.call_bind_table.len() {
             Some(self.call_bind_table[idx])
         } else {
             None
@@ -168,10 +168,10 @@ impl AstLowerer {
             && ka.len() > 8 && kb.len() > 8 {
             let pa = AstLowerer.split_top_level_key(ka[7..ka.len() - 1], b',')
             let pb = AstLowerer.split_top_level_key(kb[7..kb.len() - 1], b',')
-            let ok_a = if len(pa) > 0 { pa[0] } else { "" }
-            let er_a = if len(pa) > 1 { pa[1] } else { "" }
-            let ok_b = if len(pb) > 0 { pb[0] } else { "" }
-            let er_b = if len(pb) > 1 { pb[1] } else { "" }
+            let ok_a = if pa.len() > 0 { pa[0] } else { "" }
+            let er_a = if pa.len() > 1 { pa[1] } else { "" }
+            let ok_b = if pb.len() > 0 { pb[0] } else { "" }
+            let er_b = if pb.len() > 1 { pb[1] } else { "" }
             let mok = AstLowerer.merge_type_keys_rec(ok_a, ok_b, mir_inc(depth), max_depth)
             let mer = AstLowerer.merge_type_keys_rec(er_a, er_b, mir_inc(depth), max_depth)
             if (!ok_a.is_empty() && !ok_b.is_empty() && mok.is_empty())
@@ -184,11 +184,11 @@ impl AstLowerer {
             && ka.len() > 7 && kb.len() > 7 {
             let pa = AstLowerer.split_top_level_key(ka[6..ka.len() - 1], b';')
             let pb = AstLowerer.split_top_level_key(kb[6..kb.len() - 1], b';')
-            if len(pa) == len(pb) {
+            if pa.len() == pb.len() {
                 let tb = text.TextBuilder.new()
                 tb.push("Tuple[")
                 var ti = 0
-                while ti < len(pa) {
+                while ti < pa.len() {
                     if ti > 0 {
                         tb.push(";")
                     }
@@ -215,28 +215,28 @@ impl AstLowerer {
         param_offset Int,
         depth Int
     ) Result[List[MirValId], Text] {
-        var is_io = List.filled(len(arg_exprs), false)
-        if fidx >= 0 && fidx < len(self.module.funcs) {
+        var is_io = List.filled(arg_exprs.len(), false)
+        if fidx >= 0 && fidx < self.module.funcs.len() {
             let params = self.module.funcs[fidx].params
             var k = 0
-            while k < len(arg_exprs) && k < len(is_io) {
+            while k < arg_exprs.len() && k < is_io.len() {
                 let pi = param_offset + k
-                if pi >= 0 && pi < len(params) && params[pi].is_inout {
+                if pi >= 0 && pi < params.len() && params[pi].is_inout {
                     is_io[k] = true
                 }
                 k = mir_inc(k)
             }
         }
-        var out = List.filled(len(arg_exprs), MirValId.none())
+        var out = List.filled(arg_exprs.len(), MirValId.none())
         var i = 0
-        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
+        while i < arg_exprs.len() && i < is_io.len() && i < out.len() {
             if !is_io[i] {
                 out[i] = self.lower_expr(arg_exprs[i], mir_inc(depth))?
             }
             i = mir_inc(i)
         }
         i = 0
-        while i < len(arg_exprs) && i < len(is_io) && i < len(out) {
+        while i < arg_exprs.len() && i < is_io.len() && i < out.len() {
             if is_io[i] {
                 out[i] = self.lower_inout_place_addr(arg_exprs[i], mir_inc(depth))?
             }
@@ -279,12 +279,12 @@ impl AstLowerer {
         if !need_plan {
             match decl_opt {
                 Some(cd) => {
-                    let expected_n = if len(cd.params) > off { len(cd.params) - off } else { 0 }
-                    if len(arg_exprs) != expected_n {
+                    let expected_n = if cd.params.len() > off { cd.params.len() - off } else { 0 }
+                    if arg_exprs.len() != expected_n {
                         need_plan = true
                     } else {
                         var pi = off
-                        while pi < len(cd.params) {
+                        while pi < cd.params.len() {
                             if cd.params[pi].named_only || cd.params[pi].is_var || cd.params[pi].has_def {
                                 need_plan = true
                                 break
@@ -320,7 +320,7 @@ impl AstLowerer {
                         let plan = match syntax.CallParamBinder.bind_fn_call(
                             cd.params,
                             off,
-                            len(arg_exprs),
+                            arg_exprs.len(),
                             arg_names
                         ) {
                             Ok(p) => p
@@ -332,7 +332,7 @@ impl AstLowerer {
                         slot_map = plan.slot_map()
                         def_order = plan.default_eval_order
                         var si = 0
-                        while si < len(plan.slots) {
+                        while si < plan.slots.len() {
                             if plan.slots[si].source.tag() == syntax.SlotSourceKind.SrcPack.tag() {
                                 pack_slot = plan.slots[si].formal_index
                                 pack_indices = plan.slots[si].pack_indices
@@ -343,13 +343,13 @@ impl AstLowerer {
                     }
                     None => {
                         // Synthetic/extern function without AST decl: bind by MIR param names if named
-                        if fidx < 0 || fidx >= len(self.module.funcs) {
+                        if fidx < 0 || fidx >= self.module.funcs.len() {
                             return self.lower_positional_call_args_fast(fidx, arg_exprs, off, depth)
                         }
                         let mparams = self.module.funcs[fidx].params
                         var specs List[syntax.ParamSpec] = []
                         var pi = off
-                        while pi < len(mparams) {
+                        while pi < mparams.len() {
                             specs.push(syntax.ParamSpec {
                                     name = mparams[pi].name
                                     kind = syntax.ParamKind.PkValue
@@ -363,7 +363,7 @@ impl AstLowerer {
                         }
                         let plan = match syntax.CallParamBinder.bind(
                             specs,
-                            syntax.CallParamBinder.args_from_call(len(arg_exprs), arg_names),
+                            syntax.CallParamBinder.args_from_call(arg_exprs.len(), arg_names),
                             false
                         ) {
                             Ok(p) => p
@@ -380,15 +380,15 @@ impl AstLowerer {
         }
 
         // Step 2: Identify `inout` call-site argument indices via `slot_map`
-        let n_args = len(arg_exprs)
+        let n_args = arg_exprs.len()
         var arg_is_io = List.filled(n_args, false)
-        if fidx >= 0 && fidx < len(self.module.funcs) {
+        if fidx >= 0 && fidx < self.module.funcs.len() {
             let mparams = self.module.funcs[fidx].params
             var si = 0
-            while si < len(slot_map) {
+            while si < slot_map.len() {
                 let ai = slot_map[si]
                 let pi = off + si
-                if ai >= 0 && ai < len(arg_is_io) && pi >= 0 && pi < len(mparams) && mparams[pi].is_inout {
+                if ai >= 0 && ai < arg_is_io.len() && pi >= 0 && pi < mparams.len() && mparams[pi].is_inout {
                     arg_is_io[ai] = true
                 }
                 si = mir_inc(si)
@@ -398,36 +398,36 @@ impl AstLowerer {
         // Step 3 (Rule 1): Evaluate ALL non-`inout` explicit arguments strictly left-to-right in `eval_order`!
         var evaled = List.filled(n_args, MirValId.none())
         var ei = 0
-        while ei < len(eval_order) {
+        while ei < eval_order.len() {
             let ai = eval_order[ei]
-            if ai >= 0 && ai < len(arg_exprs) && ai < len(arg_is_io) && ai < len(evaled) && !arg_is_io[ai] {
+            if ai >= 0 && ai < arg_exprs.len() && ai < arg_is_io.len() && ai < evaled.len() && !arg_is_io[ai] {
                 evaled[ai] = self.lower_expr(arg_exprs[ai], mir_inc(depth))?
             }
             ei = mir_inc(ei)
         }
         ei = 0
-        while ei < len(eval_order) {
+        while ei < eval_order.len() {
             let ai = eval_order[ei]
-            if ai >= 0 && ai < len(arg_exprs) && ai < len(arg_is_io) && ai < len(evaled) && arg_is_io[ai] {
+            if ai >= 0 && ai < arg_exprs.len() && ai < arg_is_io.len() && ai < evaled.len() && arg_is_io[ai] {
                 evaled[ai] = self.lower_inout_place_addr(arg_exprs[ai], mir_inc(depth))?
             }
             ei = mir_inc(ei)
         }
 
         // Step 4: Assemble formal-ordered slots (explicit + variadic pack)
-        let n_slots = len(slot_map)
+        let n_slots = slot_map.len()
         var formal_vals = List.filled(n_slots, MirValId.none())
         var si = 0
-        while si < n_slots && si < len(slot_map) && si < len(formal_vals) {
+        while si < n_slots && si < slot_map.len() && si < formal_vals.len() {
             let ai = slot_map[si]
-            if ai >= 0 && ai < len(evaled) {
+            if ai >= 0 && ai < evaled.len() {
                 formal_vals[si] = evaled[ai]
             } else if si == pack_slot {
                 var pack_elems List[MirValId] = []
                 var elem_nm = "Int"
-                if fidx >= 0 && fidx < len(self.module.funcs) {
+                if fidx >= 0 && fidx < self.module.funcs.len() {
                     let pi = off + si
-                    if pi >= 0 && pi < len(self.module.funcs[fidx].params) {
+                    if pi >= 0 && pi < self.module.funcs[fidx].params.len() {
                         let pty = self.module.funcs[fidx].params[pi].ty
                         if pty.kind.tag() == MirTypeKind.MtList.tag() && !pty.elem_name.is_empty() {
                             elem_nm = pty.elem_name
@@ -435,9 +435,9 @@ impl AstLowerer {
                     }
                 }
                 var pk = 0
-                while pk < len(pack_indices) {
+                while pk < pack_indices.len() {
                     let pai = pack_indices[pk]
-                    if pai >= 0 && pai < len(evaled) {
+                    if pai >= 0 && pai < evaled.len() {
                         let ev = evaled[pai]
                         if pk == 0 && elem_nm == "Int" {
                             let ek = AstLowerer.mir_type_key(self.val_type(ev))
@@ -458,7 +458,7 @@ impl AstLowerer {
         }
 
         // Step 5 (Rule 3): Evaluate omitted defaults in strict declaration order inside clean callee scope!
-        if len(def_order) > 0 {
+        if def_order.len() > 0 {
             let cd = match decl_opt {
                 Some(d) => d
                 None => {
@@ -488,9 +488,9 @@ impl AstLowerer {
                 }
             }
             var dsi = 0
-            while dsi < n_slots && dsi < len(slot_map) && dsi < len(formal_vals) {
+            while dsi < n_slots && dsi < slot_map.len() && dsi < formal_vals.len() {
                 let pi = off + dsi
-                if pi >= 0 && pi < len(cd.params) && dsi < len(formal_vals) {
+                if pi >= 0 && pi < cd.params.len() && dsi < formal_vals.len() {
                     let pm_name = cd.params[pi].name
                     let is_omitted = slot_map[dsi] < 0 && dsi != pack_slot
                     if is_omitted {
@@ -504,8 +504,8 @@ impl AstLowerer {
                         match def_res {
                             Ok(dv) => {
                                 var coerced = dv
-                                if fidx >= 0 && fidx < len(self.module.funcs) && pi >= 0
-                                    && pi < len(self.module.funcs[fidx].params) {
+                                if fidx >= 0 && fidx < self.module.funcs.len() && pi >= 0
+                                    && pi < self.module.funcs[fidx].params.len() {
                                     let pty = self.module.funcs[fidx].params[pi].ty
                                     if pty.kind.is_int() {
                                         coerced = self.coerce_mir_int(dv, pty)
@@ -521,8 +521,8 @@ impl AstLowerer {
                     }
                     // Bind formal param `dsi` into `def_scope` so subsequent dependent defaults (`dsi+1..`) see it!
                     if !pm_name.is_empty() && formal_vals[dsi].is_some() {
-                        let is_io_slot = fidx >= 0 && fidx < len(self.module.funcs)
-                            && pi >= 0 && pi < len(self.module.funcs[fidx].params)
+                        let is_io_slot = fidx >= 0 && fidx < self.module.funcs.len()
+                            && pi >= 0 && pi < self.module.funcs[fidx].params.len()
                             && self.module.funcs[fidx].params[pi].is_inout
                         if !is_io_slot {
                             let fv = formal_vals[dsi]
@@ -538,16 +538,16 @@ impl AstLowerer {
                             dst_st.a0 = fv
                             self.emit_inst(dst_st)
                             def_scope.push(LocalScopeEntry { name = pm_name, lid = d_lid })
-                        } else if slot_map[dsi] >= 0 && slot_map[dsi] < len(arg_exprs) {
+                        } else if slot_map[dsi] >= 0 && slot_map[dsi] < arg_exprs.len() {
                             // Bind caller's writable local slot directly for `inout` params so dependent
                             // defaults (e.g. `b Int = x` or `b Int = mark(log, 3)`) see the bound `inout` param!
                             let io_eid = arg_exprs[slot_map[dsi]]
                             if io_eid.is_some() {
                                 let io_idx = io_eid.raw() - 1
-                                if io_idx >= 0 && io_idx < len(self.arena.exprs) {
+                                if io_idx >= 0 && io_idx < self.arena.exprs.len() {
                                     let io_en = self.arena.exprs[io_idx]
                                     if io_en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                                        var si_l = len(saved_scope)
+                                        var si_l = saved_scope.len()
                                         while si_l > 0 {
                                             si_l = si_l - 1
                                             if saved_scope[si_l].name == io_en.text {
@@ -685,7 +685,7 @@ impl AstLowerer {
     }
 
     pure fn const_val_from_binding(self, cidx Int) Option[MirConstEvalVal] {
-        if cidx < 0 || cidx >= len(self.consts) {
+        if cidx < 0 || cidx >= self.consts.len() {
             return None
         }
         let cb = self.consts[cidx]
@@ -711,11 +711,11 @@ impl AstLowerer {
         depth Int,
         in_wrap Bool
     ) Option[MirConstEvalVal] {
-        if len(stmts) != 1 || !stmts[0].is_some() {
+        if stmts.len() != 1 || !stmts[0].is_some() {
             return None
         }
         let sidx = stmts[0].raw() - 1
-        if sidx < 0 || sidx >= len(self.arena.stmts) {
+        if sidx < 0 || sidx >= self.arena.stmts.len() {
             return None
         }
         let st = self.arena.stmts[sidx]
@@ -723,7 +723,7 @@ impl AstLowerer {
             return None
         }
         let eidx = st.expr.raw() - 1
-        if eidx < 0 || eidx >= len(self.arena.exprs) {
+        if eidx < 0 || eidx >= self.arena.exprs.len() {
             return None
         }
         self.eval_const_int_val_d(self.arena.exprs[eidx], mir_inc(depth), in_wrap)
@@ -772,7 +772,7 @@ impl AstLowerer {
         }
         let li = en.lhs.raw() - 1
         let ri = en.rhs.raw() - 1
-        if li < 0 || li >= len(self.arena.exprs) || ri < 0 || ri >= len(self.arena.exprs) {
+        if li < 0 || li >= self.arena.exprs.len() || ri < 0 || ri >= self.arena.exprs.len() {
             return None
         }
         let Some(lv) = self.eval_const_int_val_d(self.arena.exprs[li], mir_inc(depth), in_wrap) else {
@@ -901,7 +901,7 @@ impl AstLowerer {
             syntax.ExprKind.ExField => {
                 if !en.lhs.is_some() { return None }
                 let lidx = en.lhs.raw() - 1
-                if lidx < 0 || lidx >= len(self.arena.exprs) { return None }
+                if lidx < 0 || lidx >= self.arena.exprs.len() { return None }
                 let ln = self.arena.exprs[lidx]
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
                     && ln.text != "self"
@@ -915,7 +915,7 @@ impl AstLowerer {
             syntax.ExprKind.ExUnary => {
                 if !en.lhs.is_some() { return None }
                 let sub_i = en.lhs.raw() - 1
-                if sub_i < 0 || sub_i >= len(self.arena.exprs) { return None }
+                if sub_i < 0 || sub_i >= self.arena.exprs.len() { return None }
                 let sub_n = self.arena.exprs[sub_i]
                 match en.un_op {
                     syntax.UnOpKind.UnNeg => {
@@ -960,7 +960,7 @@ impl AstLowerer {
             syntax.ExprKind.ExCast => {
                 if !en.lhs.is_some() { return None }
                 let lidx = en.lhs.raw() - 1
-                if lidx < 0 || lidx >= len(self.arena.exprs) { return None }
+                if lidx < 0 || lidx >= self.arena.exprs.len() { return None }
                 let Some(sv) = self.eval_const_int_val_d(self.arena.exprs[lidx], mir_inc(depth), in_wrap) else {
                     return None
                 }
@@ -970,12 +970,12 @@ impl AstLowerer {
             syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe => self.eval_const_single_stmt_expr(en.stmts, depth, in_wrap)
             syntax.ExprKind.ExComptime => {
                 if en.text != "comptime" { return None }
-                if len(en.stmts) == 1 {
+                if en.stmts.len() == 1 {
                     return self.eval_const_single_stmt_expr(en.stmts, depth, in_wrap)
                 }
-                if len(en.stmts) == 0 && en.lhs.is_some() {
+                if en.stmts.len() == 0 && en.lhs.is_some() {
                     let lidx = en.lhs.raw() - 1
-                    if lidx >= 0 && lidx < len(self.arena.exprs) {
+                    if lidx >= 0 && lidx < self.arena.exprs.len() {
                         return self.eval_const_int_val_d(self.arena.exprs[lidx], mir_inc(depth), in_wrap)
                     }
                 }
@@ -984,15 +984,15 @@ impl AstLowerer {
             syntax.ExprKind.ExMethodCall => {
                 if !en.lhs.is_some() { return None }
                 let lidx = en.lhs.raw() - 1
-                if lidx < 0 || lidx >= len(self.arena.exprs) { return None }
+                if lidx < 0 || lidx >= self.arena.exprs.len() { return None }
                 let ln = self.arena.exprs[lidx]
-                if en.text == "from" && len(en.args) == 1 && ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                if en.text == "from" && en.args.len() == 1 && ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     let didx = self.module.find_distinct(ln.text)
-                    if didx >= 0 && didx < len(self.module.distincts) {
+                    if didx >= 0 && didx < self.module.distincts.len() {
                         let bty = self.module.distincts[didx].base_ty
                         if bty.kind.is_int() && en.args[0].is_some() {
                             let aidx = en.args[0].raw() - 1
-                            if aidx >= 0 && aidx < len(self.arena.exprs) {
+                            if aidx >= 0 && aidx < self.arena.exprs.len() {
                                 let Some(av) = self.eval_const_int_val_d(self.arena.exprs[aidx], mir_inc(depth), in_wrap) else {
                                     return None
                                 }
@@ -1001,24 +1001,24 @@ impl AstLowerer {
                         }
                     }
                 }
-                if en.text == "raw" && len(en.args) == 0 {
+                if en.text == "raw" && en.args.len() == 0 {
                     return self.eval_const_int_val_d(ln, mir_inc(depth), in_wrap)
                 }
-                if en.text == "tag" && len(en.args) == 0 {
+                if en.text == "tag" && en.args.len() == 0 {
                     if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.lhs.is_some() {
                         let e_lidx = ln.lhs.raw() - 1
-                        if e_lidx >= 0 && e_lidx < len(self.arena.exprs)
+                        if e_lidx >= 0 && e_lidx < self.arena.exprs.len()
                             && self.arena.exprs[e_lidx].kind.tag() == syntax.ExprKind.ExIdent.tag() {
                             let (ei, vi) = self.find_enum_variant(self.arena.exprs[e_lidx].text, ln.text)
-                            if ei >= 0 && ei < len(self.module.enums) && vi >= 0
-                                && vi < len(self.module.enums[ei].variant_tags) {
+                            if ei >= 0 && ei < self.module.enums.len() && vi >= 0
+                                && vi < self.module.enums[ei].variant_tags.len() {
                                 return Some(MirConstEvalVal.make(self.module.enums[ei].variant_tags[vi], 64, false, false))
                             }
                         }
                     } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                         let (ei, vi) = self.find_enum_variant("", ln.text)
-                        if ei >= 0 && ei < len(self.module.enums) && vi >= 0
-                            && vi < len(self.module.enums[ei].variant_tags) {
+                        if ei >= 0 && ei < self.module.enums.len() && vi >= 0
+                            && vi < self.module.enums[ei].variant_tags.len() {
                             return Some(MirConstEvalVal.make(self.module.enums[ei].variant_tags[vi], 64, false, false))
                         }
                     }
@@ -1060,7 +1060,7 @@ impl AstLowerer {
         }
         if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             let cidx = self.find_const(en.text)
-            if cidx >= 0 && cidx < len(self.consts) && !self.consts[cidx].is_embed_blob
+            if cidx >= 0 && cidx < self.consts.len() && !self.consts[cidx].is_embed_blob
                 && self.consts[cidx].ty.kind.tag() == MirTypeKind.MtText.tag() {
                 return Some(self.consts[cidx].str_val)
             }
@@ -1071,7 +1071,7 @@ impl AstLowerer {
             && en.lhs.is_some() && en.rhs.is_some() {
             let li = en.lhs.raw() - 1
             let ri = en.rhs.raw() - 1
-            if li >= 0 && li < len(self.arena.exprs) && ri >= 0 && ri < len(self.arena.exprs) {
+            if li >= 0 && li < self.arena.exprs.len() && ri >= 0 && ri < self.arena.exprs.len() {
                 let Some(ls) = self.eval_const_text_expr_d(self.arena.exprs[li], mir_inc(depth)) else { return None }
                 let Some(rs) = self.eval_const_text_expr_d(self.arena.exprs[ri], mir_inc(depth)) else { return None }
                 return Some(ls ++ rs)
@@ -1088,7 +1088,7 @@ impl AstLowerer {
             && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
             && en.lhs.is_some() {
             let lidx = en.lhs.raw() - 1
-            if lidx >= 0 && lidx < len(self.arena.exprs)
+            if lidx >= 0 && lidx < self.arena.exprs.len()
                 && self.arena.exprs[lidx].kind.tag() == syntax.ExprKind.ExFloat.tag() {
                 return Some("-" ++ self.arena.exprs[lidx].text)
             }
@@ -1103,13 +1103,13 @@ impl AstLowerer {
         }
         if !d.expr.is_some() { return Ok(false) }
         let eidx = d.expr.raw() - 1
-        if eidx < 0 || eidx >= len(self.arena.exprs) { return Ok(false) }
+        if eidx < 0 || eidx >= self.arena.exprs.len() { return Ok(false) }
         let en = self.arena.exprs[eidx]
         let has_ret_ty = d.ret_ty.is_some()
         var is_array_ty = false
         if has_ret_ty {
             let rtidx = d.ret_ty.raw() - 1
-            if rtidx >= 0 && rtidx < len(self.arena.types) {
+            if rtidx >= 0 && rtidx < self.arena.types.len() {
                 is_array_ty = self.arena.types[rtidx].kind.tag() == syntax.TypeKind.TyArray.tag()
             }
         }
@@ -1236,194 +1236,5 @@ impl AstLowerer {
             }
         }
         Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
-    }
-
-    pure fn try_lower_simd_hw_tail_call(
-        inout self,
-        cname Text,
-        arg_eids List[syntax.ExprId],
-        av List[MirValId],
-        bce Bool
-    ) Result[Option[MirValId], Text] {
-        let na = len(av)
-        if cname == "simd_i64x2_new" && na == 2 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2New, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_i64x2_splat" && na == 1 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Splat, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_i64x2_lane" && na == 2 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Lane, MirType.int64(), av, false, MirCowGuard.CgNone)))
-        }
-        if na == 2 && cname.match("simd_i64x2_add" | "simd_i64x2_sub" | "simd_i64x2_mul") {
-            let k = if cname == "simd_i64x2_add" { MirIntrinKind.MiSimdI64x2Add } else if cname == "simd_i64x2_sub" { MirIntrinKind.MiSimdI64x2Sub } else { MirIntrinKind.MiSimdI64x2Mul }
-            return Ok(Some(self.emit_mir_intrin(k, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_i64x2_reduce_sum" && na == 1 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2ReduceSum, MirType.int64(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_u8x16_splat" && na == 1 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Splat, MirType.u8x16(), av, false, MirCowGuard.CgNone)))
-        }
-        if (cname == "simd_u8x16_load_bytes" || cname == "__mir_v128_load_bytes") && na == 2 {
-            let rty = if cname == "__mir_v128_load_bytes" { MirType.v128() } else { MirType.u8x16() }
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, rty, av, bce, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_u8x16_lane" && na == 2 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Lane, MirType.uint8(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_u8x16_set_lane" && na == 3 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16SetLane, MirType.u8x16(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_u8x16_binop" && na == 3 {
-            let Some(op_c) = self.mir_const_int_expr(arg_eids[2]) else {
-                return Err("simd_u8x16_binop requires compile-time constant op tag")
-            }
-            if op_c == 2 {
-                return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128Xor, MirType.u8x16(), [av[0], av[1]], false, MirCowGuard.CgNone)))
-            }
-            return Err("unsupported simd_u8x16_binop tag")
-        }
-        if cname == "simd_u8x16_cmpeq_mask" && na == 2 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpeqMask, MirType.int64(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_u8x16_cmplt_mask" && na == 2 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpltMask, MirType.int64(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "simd_u8x16_reduce_sum" && na == 1 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16ReduceSum, MirType.int64(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "__mir_v128_load" && na == 1 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128LoadPtr, MirType.v128(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "__mir_v128_store" && na == 2 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128StorePtr, MirType.unit(), av, false, MirCowGuard.CgNone)))
-        }
-        if na == 2 && cname.match("__mir_v128_and" | "__mir_v128_or" | "__mir_v128_xor") {
-            let k = if cname == "__mir_v128_and" { MirIntrinKind.MiV128And } else if cname == "__mir_v128_or" { MirIntrinKind.MiV128Or } else { MirIntrinKind.MiV128Xor }
-            return Ok(Some(self.emit_mir_intrin(k, MirType.v128(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "__mir_v128_from_u64x2" && na == 2 {
-            let a0 = self.coerce_intrin_i64(av[0])
-            let a1 = self.coerce_intrin_i64(av[1])
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128FromU64x2, MirType.v128(), [a0, a1], false, MirCowGuard.CgNone)))
-        }
-        if cname == "__mir_v128_lane_u64" && na == 2 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128LaneU64, MirType.uint64(), av, false, MirCowGuard.CgNone)))
-        }
-        if na == 2 && cname.match("__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last") {
-            let k = if cname == "__mir_aes_enc" { MirIntrinKind.MiAesEnc }
-            else if cname == "__mir_aes_enc_last" { MirIntrinKind.MiAesEncLast }
-            else if cname == "__mir_aes_dec" { MirIntrinKind.MiAesDec }
-            else { MirIntrinKind.MiAesDecLast }
-            return Ok(Some(self.emit_mir_intrin(k, MirType.v128(), av, false, MirCowGuard.CgNone)))
-        }
-        if cname == "__mir_aes_imc" && na == 1 {
-            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiAesImc, MirType.v128(), av, false, MirCowGuard.CgNone)))
-        }
-        if (cname == "__mir_clmul_lo" || cname == "__mir_clmul_hi") && na == 2 {
-            let a0 = self.coerce_intrin_i64(av[0])
-            let a1 = self.coerce_intrin_i64(av[1])
-            let rty = if self.val_type(av[0]).kind.tag() == MirTypeKind.MtUInt64.tag() { MirType.uint64() } else { MirType.int64() }
-            let k = if cname == "__mir_clmul_lo" { MirIntrinKind.MiClmulLo } else { MirIntrinKind.MiClmulHi }
-            return Ok(Some(self.emit_mir_intrin(k, rty, [a0, a1], false, MirCowGuard.CgNone)))
-        }
-        if na == 1 && cname.match("clz" | "__mir_clz" | "ctz" | "__mir_ctz" | "popcnt" | "__mir_popcnt") {
-            let k = if cname.ends_with("clz") { MirIntrinKind.MiBitClz } else if cname.ends_with("ctz") { MirIntrinKind.MiBitCtz } else { MirIntrinKind.MiBitPopcnt }
-            return Ok(Some(self.emit_mir_intrin(k, MirType.int64(), av, false, MirCowGuard.CgNone)))
-        }
-        if na == 1 && cname.match("__mir_bitrev64" | "bswap" | "__mir_bswap") {
-            let k = if cname == "__mir_bitrev64" { MirIntrinKind.MiBitRev } else { MirIntrinKind.MiBitBswap }
-            let rty = if self.val_type(av[0]).kind.is_int() { self.val_type(av[0]) } else { MirType.int64() }
-            return Ok(Some(self.emit_mir_intrin(k, rty, av, false, MirCowGuard.CgNone)))
-        }
-        if na == 2 && cname.match("rotl" | "__mir_rotl" | "rotr" | "__mir_rotr") {
-            let k = if cname.ends_with("rotl") { MirIntrinKind.MiBitRotl } else { MirIntrinKind.MiBitRotr }
-            let rty = if self.val_type(av[0]).kind.is_int() { self.val_type(av[0]) } else { MirType.int64() }
-            return Ok(Some(self.emit_mir_intrin(k, rty, av, false, MirCowGuard.CgNone)))
-        }
-        Ok(None)
-    }
-
-    pure fn try_lower_simd_static(
-        inout self,
-        eid syntax.ExprId,
-        type_name Text,
-        method_name Text,
-        arg_vals List[MirValId]
-    ) Result[MirValId, Text] {
-        let na = len(arg_vals)
-        let bce = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
-        if type_name == "Float32x4" {
-            if method_name == "new" && na == 4 {
-                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float32())
-                let a1 = self.coerce_mir_float(arg_vals[1], MirType.float32())
-                let a2 = self.coerce_mir_float(arg_vals[2], MirType.float32())
-                let a3 = self.coerce_mir_float(arg_vals[3], MirType.float32())
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4New, MirType.f32x4(), [a0, a1, a2, a3], false, MirCowGuard.CgNone))
-            }
-            if method_name == "splat" && na == 1 {
-                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float32())
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Splat, MirType.f32x4(), [a0], false, MirCowGuard.CgNone))
-            }
-            if method_name == "load" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Load, MirType.f32x4(), arg_vals, bce, MirCowGuard.CgNone))
-            }
-        }
-        if type_name == "Float64x2" {
-            if method_name == "new" && na == 2 {
-                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float64())
-                let a1 = self.coerce_mir_float(arg_vals[1], MirType.float64())
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2New, MirType.f64x2(), [a0, a1], false, MirCowGuard.CgNone))
-            }
-            if method_name == "splat" && na == 1 {
-                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float64())
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Splat, MirType.f64x2(), [a0], false, MirCowGuard.CgNone))
-            }
-            if method_name == "load" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Load, MirType.f64x2(), arg_vals, bce, MirCowGuard.CgNone))
-            }
-        }
-        if type_name == "Int32x4" {
-            if method_name == "new" && na == 4 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4New, MirType.i32x4(), arg_vals, false, MirCowGuard.CgNone))
-            }
-            if method_name == "splat" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4Splat, MirType.i32x4(), arg_vals, false, MirCowGuard.CgNone))
-            }
-        }
-        if type_name == "Int64x2" {
-            if method_name == "new" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2New, MirType.i64x2(), arg_vals, false, MirCowGuard.CgNone))
-            }
-            if method_name == "splat" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Splat, MirType.i64x2(), arg_vals, false, MirCowGuard.CgNone))
-            }
-        }
-        if type_name == "UInt8x16" {
-            if method_name == "splat" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Splat, MirType.u8x16(), arg_vals, false, MirCowGuard.CgNone))
-            }
-            if (method_name == "load_bytes" || method_name == "load_text") && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, MirType.u8x16(), arg_vals, bce, MirCowGuard.CgNone))
-            }
-        }
-        if type_name == "V128" {
-            if method_name == "load" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128LoadPtr, MirType.v128(), arg_vals, false, MirCowGuard.CgNone))
-            }
-            if method_name == "store" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128StorePtr, MirType.unit(), arg_vals, false, MirCowGuard.CgNone))
-            }
-            if (method_name == "load_bytes" || method_name == "load_text") && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, MirType.v128(), arg_vals, bce, MirCowGuard.CgNone))
-            }
-            if method_name == "from_u64x2" && na == 2 {
-                let a0 = self.coerce_intrin_i64(arg_vals[0])
-                let a1 = self.coerce_intrin_i64(arg_vals[1])
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128FromU64x2, MirType.v128(), [a0, a1], false, MirCowGuard.CgNone))
-            }
-        }
-        Ok(MirValId.none())
     }
 }

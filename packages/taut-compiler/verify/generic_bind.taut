@@ -39,7 +39,7 @@ impl GenericSubst {
 
     pure fn find(self, name Text) Option[GenericSubstEntry] {
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             if self.entries[i].name == name {
                 return Some(self.entries[i])
             }
@@ -50,7 +50,7 @@ impl GenericSubst {
 
     pure fn set(inout self, name Text, kind syntax.ParamKind, canon_key Text, ty_id SemTypeId) {
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             if self.entries[i].name == name {
                 self.entries[i] = GenericSubstEntry {
                     name = name
@@ -166,7 +166,7 @@ pure fn collect_default_expr_idents(
             collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
             collect_default_expr_idents(arena, en.rhs, out, v_inc(depth))
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 collect_default_expr_idents(arena, en.args[ai], out, v_inc(depth))
                 ai = v_inc(ai)
             }
@@ -179,7 +179,7 @@ pure fn collect_default_expr_idents(
         syntax.ExprKind.ExMatch => {
             collect_default_expr_idents(arena, en.lhs, out, v_inc(depth))
             var ai = 0
-            while ai < len(en.arms) {
+            while ai < en.arms.len() {
                 collect_default_expr_idents(arena, en.arms[ai].guard, out, v_inc(depth))
                 collect_default_expr_idents(arena, en.arms[ai].body, out, v_inc(depth))
                 ai = v_inc(ai)
@@ -204,7 +204,7 @@ pure fn collect_default_stmts_idents(
         return
     }
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(st) => {
                 collect_default_expr_idents(arena, st.lhs, out, v_inc(depth))
@@ -229,10 +229,10 @@ pure fn find_circular_param_default_ref(
     var refs List[Text] = []
     collect_default_expr_idents(arena, def_expr, refs, 0)
     var ri = 0
-    while ri < len(refs) {
+    while ri < refs.len() {
         let nm = refs[ri]
         var pj = if pi < 0 { 0 } else { pi }
-        while pj >= 0 && pj < len(params) {
+        while pj >= 0 && pj < params.len() {
             if !params[pj].name.is_empty() && params[pj].name == nm {
                 return Some(nm)
             }
@@ -249,7 +249,7 @@ pure fn collect_type_id_names(arena syntax.AstArena, tid syntax.TypeId, inout ou
         return
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return
     }
     let tn = arena.types[idx]
@@ -257,12 +257,12 @@ pure fn collect_type_id_names(arena syntax.AstArena, tid syntax.TypeId, inout ou
         out.push(tn.name)
     }
     var i = 0
-    while i < len(tn.args) {
+    while i < tn.args.len() {
         collect_type_id_names(arena, tn.args[i], out, v_inc(depth))
         i = v_inc(i)
     }
     var gi = 0
-    while gi < len(tn.generic_args) {
+    while gi < tn.generic_args.len() {
         collect_type_id_names(arena, tn.generic_args[gi].ty, out, v_inc(depth))
         collect_default_expr_idents(arena, tn.generic_args[gi].const_expr, out, v_inc(depth))
         gi = v_inc(gi)
@@ -281,7 +281,7 @@ impl TypeTable {
         decl_id syntax.DeclId
     ) {
         var i = 0
-        while i < len(self.generic_decls) {
+        while i < self.generic_decls.len() {
             if self.generic_decls[i].name == name {
                 self.generic_decls[i] = GenericDeclEntry {
                     name = name
@@ -303,7 +303,7 @@ impl TypeTable {
 
     pure fn find_generic_decl(self, name Text) Option[GenericDeclEntry] {
         var i = 0
-        while i < len(self.generic_decls) {
+        while i < self.generic_decls.len() {
             if self.generic_decls[i].name == name {
                 return Some(self.generic_decls[i])
             }
@@ -321,14 +321,14 @@ impl TypeTable {
         base_ty SemTypeId
     ) SemTypeId {
         var i = 0
-        while i < len(self.types) {
+        while i < self.types.len() {
             let t = self.types[i]
             if !t.has_ref && t.kind.tag() == base_kind.tag() && t.name == canonical_name {
                 return t.id
             }
             i = v_inc(i)
         }
-        let id = SemTypeId.from(len(self.types))
+        let id = SemTypeId.from(self.types.len())
         self.types.push(Ty {
                 id = id
                 kind = base_kind
@@ -347,7 +347,7 @@ impl Resolver {
     /// Checks declaration-site generic parameter defaults for self-circular or forward references (`E0201`).
     pure fn check_generic_decl_defaults(inout self, arena syntax.AstArena, d syntax.DeclNode) {
         var gi = 0
-        while gi < len(d.generic_params) {
+        while gi < d.generic_params.len() {
             let gp = d.generic_params[gi]
             if gp.has_def {
                 var refs List[Text] = []
@@ -358,10 +358,10 @@ impl Resolver {
                     collect_default_expr_idents(arena, gp.def_expr, refs, 0)
                 }
                 var ri = 0
-                while ri < len(refs) {
+                while ri < refs.len() {
                     let rname = refs[ri]
                     var gj = gi
-                    while gj < len(d.generic_params) {
+                    while gj < d.generic_params.len() {
                         if d.generic_params[gj].name == rname {
                             let msg = if gj == gi {
                                 "default for generic parameter `" ++ gp.name ++ "` of `" ++ d.name
@@ -453,10 +453,10 @@ impl Resolver {
                     syntax.GenericArgKind.GaType => {
                         // Identifier const generic arg (`M` or module `const N`), OR type-into-const error!
                         let tidx = ga.ty.raw() - 1
-                        if tidx >= 0 && tidx < len(arena.types) {
+                        if tidx >= 0 && tidx < arena.types.len() {
                             let tn = arena.types[tidx]
-                            if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && len(tn.args) == 0
-                                && len(tn.generic_args) == 0 {
+                            if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && tn.args.len() == 0
+                                && tn.generic_args.len() == 0 {
                                 match subst.find(tn.name) {
                                     Some(se) => {
                                         if se.kind.tag() == syntax.ParamKind.PkConst.tag() {
@@ -543,14 +543,14 @@ impl Resolver {
             return ("Any", self.types.ty_unknown())
         }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) {
+        if idx < 0 || idx >= arena.types.len() {
             return ("Any", self.types.ty_unknown())
         }
         let tn = arena.types[idx]
         match tn.kind {
             syntax.TypeKind.TyNamed => {
                 // 1. Check substitution map for generic type/const parameter
-                if len(tn.args) == 0 && len(tn.generic_args) == 0 {
+                if tn.args.len() == 0 && tn.generic_args.len() == 0 {
                     match subst.find(tn.name) {
                         Some(se) => { return (se.canon_key, se.ty_id) }
                         None => {}
@@ -559,7 +559,7 @@ impl Resolver {
                 // 2. Unfold transparent `alias` (non-nominal `is_distinct == false`) for canonical type identity
                 match self.types.find_distinct(tn.name) {
                     Some(di) => {
-                        if !di.is_distinct && !di.has_bounds && len(tn.args) == 0 && len(tn.generic_args) == 0 {
+                        if !di.is_distinct && !di.has_bounds && tn.args.len() == 0 && tn.generic_args.len() == 0 {
                             let bt = self.types.get(di.base_ty)
                             if bt.kind.tag() != TyKind.TyUnknown.tag() {
                                 return (bt.display_name(), di.base_ty)
@@ -569,17 +569,17 @@ impl Resolver {
                     None => {}
                 }
                 // 3. Built-in generic containers
-                if tn.name == "List" && len(tn.args) >= 1 {
+                if tn.name == "List" && tn.args.len() >= 1 {
                     let (ek, etid) = self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
                     let cid = self.types.intern_compound(TyKind.TyList, "List", etid, self.types.ty_unknown())
                     return ("List[" ++ ek ++ "]", cid)
                 }
-                if tn.name == "Option" && len(tn.args) >= 1 {
+                if tn.name == "Option" && tn.args.len() >= 1 {
                     let (ek, etid) = self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
                     let cid = self.types.intern_compound(TyKind.TyOption, "Option", etid, self.types.ty_unknown())
                     return ("Option[" ++ ek ++ "]", cid)
                 }
-                if tn.name == "Result" && len(tn.args) >= 2 {
+                if tn.name == "Result" && tn.args.len() >= 2 {
                     let (ok_k, ok_t) = self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
                     let (er_k, er_t) = self.canonicalize_type_under_subst(arena, tn.args[1], subst, v_inc(depth))
                     let cid = self.types.intern_compound(TyKind.TyResult, "Result", ok_t, er_t)
@@ -589,17 +589,17 @@ impl Resolver {
                     return self.resolve_alg_type_node(arena, tn, subst, v_inc(depth))
                 }
                 // 4. User generic `record` / `enum` / `type` / `alias` with structured `generic_params`!
-                let gargs = if len(tn.generic_args) > 0 {
+                let gargs = if tn.generic_args.len() > 0 {
                     tn.generic_args
                 } else {
                     Resolver.synth_generic_args_from_types(arena, tn.args)
                 }
                 match self.types.find_generic_decl(tn.name) {
                     Some(gde) => {
-                        if len(gargs) > 0 {
+                        if gargs.len() > 0 {
                             match arena_get_decl(arena, gde.decl_id) {
                                 Some(gd) => {
-                                    if len(gd.generic_params) > 0 {
+                                    if gd.generic_params.len() > 0 {
                                         return self.instantiate_generic_type_decl(
                                             arena, gde, gd, gargs, subst, tn.span, v_inc(depth)
                                         )
@@ -625,7 +625,7 @@ impl Resolver {
                 var e0 = self.types.ty_unknown()
                 var e1 = self.types.ty_unknown()
                 var ti = 0
-                while ti < len(tn.args) {
+                while ti < tn.args.len() {
                     if ti > 0 { b.push(", ") }
                     let (ek, et) = self.canonicalize_type_under_subst(arena, tn.args[ti], subst, v_inc(depth))
                     b.push(ek)
@@ -638,7 +638,7 @@ impl Resolver {
                 (b.finish(), cid)
             }
             syntax.TypeKind.TyArray => {
-                let (ek, et) = if len(tn.args) >= 1 {
+                let (ek, et) = if tn.args.len() >= 1 {
                     self.canonicalize_type_under_subst(arena, tn.args[0], subst, v_inc(depth))
                 } else {
                     ("Any", self.types.ty_unknown())
@@ -656,10 +656,10 @@ impl Resolver {
     pure fn synth_generic_args_from_types(arena syntax.AstArena, tids List[syntax.TypeId]) List[syntax.GenericArgNode] {
         var out List[syntax.GenericArgNode] = []
         var i = 0
-        while i < len(tids) {
+        while i < tids.len() {
             let tid = tids[i]
             let tidx = tid.raw() - 1
-            let sp = if tid.is_some() && tidx >= 0 && tidx < len(arena.types) {
+            let sp = if tid.is_some() && tidx >= 0 && tidx < arena.types.len() {
                 arena.types[tidx].span
             } else {
                 syntax.Span.zero()
@@ -707,7 +707,7 @@ impl Resolver {
         var local_subst = outer_subst
         var slot_keys List[Text] = []
         var si = 0
-        while si < len(plan.slots) && si < len(gd.generic_params) {
+        while si < plan.slots.len() && si < gd.generic_params.len() {
             let gp = gd.generic_params[si]
             let sl = plan.slots[si]
             let pkind = match gp.kind {
@@ -718,7 +718,7 @@ impl Resolver {
             match sl.source {
                 syntax.SlotSourceKind.SrcExplicit => {
                     let ai = sl.arg_index
-                    if ai >= 0 && ai < len(gargs) {
+                    if ai >= 0 && ai < gargs.len() {
                         match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp, v_inc(depth)) {
                             Ok((ck, ctid)) => {
                                 slot_keys.push(ck)
@@ -736,10 +736,10 @@ impl Resolver {
                     let pb = text.TextBuilder.new()
                     pb.push("(")
                     var pi = 0
-                    while pi < len(sl.pack_indices) {
+                    while pi < sl.pack_indices.len() {
                         let ai = sl.pack_indices[pi]
                         if pi > 0 { pb.push(", ") }
-                        if ai >= 0 && ai < len(gargs) {
+                        if ai >= 0 && ai < gargs.len() {
                             match self.resolve_single_generic_arg(arena, gp, gargs[ai], local_subst, sp, v_inc(depth)) {
                                 Ok((ck, _)) => { pb.push(ck) }
                                 Err(_) => {
@@ -784,14 +784,14 @@ impl Resolver {
         // Transparent generic `alias` (non-nominal, unrefined) unfolds its RHS under `local_subst`
         // so e.g. `Vec[4] == Vec[4, Float32] == Vec[4, DType = Float32] == Matrix[4, 1, Float32]`!
         if gd.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && !gd.is_distinct
-            && len(gd.clauses) == 0 && gd.ret_ty.is_some() {
+            && gd.clauses.len() == 0 && gd.ret_ty.is_some() {
             return self.canonicalize_type_under_subst(arena, gd.ret_ty, local_subst, v_inc(depth))
         }
         let cb = text.TextBuilder.new()
         cb.push(gd.name)
         cb.push("[")
         var ki = 0
-        while ki < len(slot_keys) {
+        while ki < slot_keys.len() {
             if ki > 0 { cb.push(", ") }
             cb.push(slot_keys[ki])
             ki = v_inc(ki)
@@ -811,12 +811,12 @@ impl Resolver {
         gargs List[syntax.GenericArgNode],
         sp syntax.Span
     ) SemTypeId {
-        if len(gargs) == 0 {
+        if gargs.len() == 0 {
             return self.types.ty_unknown()
         }
         match self.types.find_generic_decl(tname) {
             Some(gde) => match arena_get_decl(arena, gde.decl_id) {
-                Some(gd) => if len(gd.generic_params) > 0 {
+                Some(gd) => if gd.generic_params.len() > 0 {
                     let (_, itid) = self.instantiate_generic_type_decl(
                         arena, gde, gd, gargs, GenericSubst.empty(), sp, 0
                     )
@@ -876,7 +876,7 @@ impl Resolver {
                     if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
                         || ln.kind.tag() == syntax.ExprKind.ExField.tag() {
                         base_name = ln.text
-                        if len(gargs) == 0 {
+                        if gargs.len() == 0 {
                             gargs = ln.generic_args
                         }
                     }
@@ -884,12 +884,12 @@ impl Resolver {
                 None => {}
             }
         }
-        if len(gargs) > 0 {
+        if gargs.len() > 0 {
             match self.types.find_generic_decl(base_name) {
                 Some(gde) => {
                     match arena_get_decl(arena, gde.decl_id) {
                         Some(gd) => {
-                            if len(gd.generic_params) > 0 {
+                            if gd.generic_params.len() > 0 {
                                 let (_, inst_tid) = self.instantiate_generic_type_decl(
                                     arena, gde, gd, gargs, GenericSubst.empty(), en.span, 0
                                 )
@@ -928,7 +928,7 @@ impl Resolver {
             return
         }
         let fidx = formal_tid.raw() - 1
-        if fidx < 0 || fidx >= len(arena.types) {
+        if fidx < 0 || fidx >= arena.types.len() {
             return
         }
         let ftn = arena.types[fidx]
@@ -936,9 +936,9 @@ impl Resolver {
             return
         }
         // 1. Direct match against a generic type parameter `T`
-        if len(ftn.args) == 0 && len(ftn.generic_args) == 0 {
+        if ftn.args.len() == 0 && ftn.generic_args.len() == 0 {
             var gi = 0
-            while gi < len(gparams) {
+            while gi < gparams.len() {
                 if gparams[gi].name == ftn.name && gparams[gi].kind.tag() == syntax.GenericParamKind.GpType.tag() {
                     let cur_key = at.display_name()
                     match subst.find(ftn.name) {
@@ -965,25 +965,25 @@ impl Resolver {
             }
         }
         // 2. Built-in container recursion (`List[T]`, `Option[T]`, `Result[T, E]`)
-        if ftn.name == "List" && at.kind.tag() == TyKind.TyList.tag() && len(ftn.args) >= 1 {
+        if ftn.name == "List" && at.kind.tag() == TyKind.TyList.tag() && ftn.args.len() >= 1 {
             self.unify_generic_param_from_ty(
                 arena, fn_name, gparams, ftn.args[0], at.elem, subst, had_conflict, sp, v_inc(depth)
             )
             return
         }
-        if ftn.name == "Option" && at.kind.tag() == TyKind.TyOption.tag() && len(ftn.args) >= 1 {
+        if ftn.name == "Option" && at.kind.tag() == TyKind.TyOption.tag() && ftn.args.len() >= 1 {
             self.unify_generic_param_from_ty(
                 arena, fn_name, gparams, ftn.args[0], at.elem, subst, had_conflict, sp, v_inc(depth)
             )
             return
         }
         if ftn.name == "Result" && at.kind.tag() == TyKind.TyResult.tag() {
-            if len(ftn.args) >= 1 {
+            if ftn.args.len() >= 1 {
                 self.unify_generic_param_from_ty(
                     arena, fn_name, gparams, ftn.args[0], at.elem, subst, had_conflict, sp, v_inc(depth)
                 )
             }
-            if len(ftn.args) >= 2 {
+            if ftn.args.len() >= 2 {
                 self.unify_generic_param_from_ty(
                     arena, fn_name, gparams, ftn.args[1], at.extra, subst, had_conflict, sp, v_inc(depth)
                 )
@@ -996,18 +996,18 @@ impl Resolver {
         if actual_head == ftn.name && at.name.contains("[") {
             let actual_parts = split_canonical_generic_args(at.name)
             var slot_formal_tids List[syntax.TypeId] = ftn.args
-            if len(ftn.generic_args) > 0 {
+            if ftn.generic_args.len() > 0 {
                 match self.types.find_generic_decl(ftn.name) {
                     Some(gde) => match arena_get_decl(arena, gde.decl_id) {
-                        Some(gd) => if len(gd.generic_params) > 0 {
+                        Some(gd) => if gd.generic_params.len() > 0 {
                             match syntax.CallParamBinder.bind_generic_args(gd, ftn.generic_args, false) {
                                 Ok(bplan) => {
                                     var mapped List[syntax.TypeId] = []
                                     var bsi = 0
-                                    while bsi < len(bplan.slots) {
+                                    while bsi < bplan.slots.len() {
                                         let bsl = bplan.slots[bsi]
                                         if bsl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
-                                            && bsl.arg_index >= 0 && bsl.arg_index < len(ftn.generic_args) {
+                                            && bsl.arg_index >= 0 && bsl.arg_index < ftn.generic_args.len() {
                                             mapped.push(ftn.generic_args[bsl.arg_index].ty)
                                         } else {
                                             mapped.push(syntax.TypeId.none())
@@ -1025,13 +1025,13 @@ impl Resolver {
                 }
             }
             var ai = 0
-            while ai < len(slot_formal_tids) && ai < len(actual_parts) {
+            while ai < slot_formal_tids.len() && ai < actual_parts.len() {
                 let fa_idx = slot_formal_tids[ai].raw() - 1
-                if slot_formal_tids[ai].is_some() && fa_idx >= 0 && fa_idx < len(arena.types) {
+                if slot_formal_tids[ai].is_some() && fa_idx >= 0 && fa_idx < arena.types.len() {
                     let fan = arena.types[fa_idx]
-                    if fan.kind.tag() == syntax.TypeKind.TyNamed.tag() && len(fan.args) == 0 {
+                    if fan.kind.tag() == syntax.TypeKind.TyNamed.tag() && fan.args.len() == 0 {
                         var gi = 0
-                        while gi < len(gparams) {
+                        while gi < gparams.len() {
                             if gparams[gi].name == fan.name {
                                 let pk = match gparams[gi].kind {
                                     syntax.GenericParamKind.GpType => syntax.ParamKind.PkType
@@ -1089,7 +1089,7 @@ impl Resolver {
         base_ret_ty SemTypeId,
         sp syntax.Span
     ) SemTypeId {
-        if len(fd.generic_params) == 0 {
+        if fd.generic_params.len() == 0 {
             return base_ret_ty
         }
         // Step 1: Bind explicit generic args (enforcing `, *,`, unknown names, duplicates, pos-after-named!)
@@ -1107,7 +1107,7 @@ impl Resolver {
         }
         var subst = GenericSubst.empty()
         var si = 0
-        while si < len(gplan.slots) && si < len(fd.generic_params) {
+        while si < gplan.slots.len() && si < fd.generic_params.len() {
             let gp = fd.generic_params[si]
             let sl = gplan.slots[si]
             let pk = match gp.kind {
@@ -1118,7 +1118,7 @@ impl Resolver {
             match sl.source {
                 syntax.SlotSourceKind.SrcExplicit => {
                     let ai = sl.arg_index
-                    if ai >= 0 && ai < len(call_gargs) {
+                    if ai >= 0 && ai < call_gargs.len() {
                         match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp, 0) {
                             Ok((ck, ctid)) => { subst.set(gp.name, pk, ck, ctid) }
                             Err(_) => { return self.types.ty_error() }
@@ -1129,10 +1129,10 @@ impl Resolver {
                     let pb = text.TextBuilder.new()
                     pb.push("(")
                     var pi = 0
-                    while pi < len(sl.pack_indices) {
+                    while pi < sl.pack_indices.len() {
                         let ai = sl.pack_indices[pi]
                         if pi > 0 { pb.push(", ") }
-                        if ai >= 0 && ai < len(call_gargs) {
+                        if ai >= 0 && ai < call_gargs.len() {
                             match self.resolve_single_generic_arg(arena, gp, call_gargs[ai], subst, sp, 0) {
                                 Ok((ck, _)) => { pb.push(ck) }
                                 Err(_) => {
@@ -1155,12 +1155,12 @@ impl Resolver {
         var had_conflict = false
         let off = if param_offset < 0 { 0 } else { param_offset }
         var vi = 0
-        while vi < len(val_plan.slots) {
+        while vi < val_plan.slots.len() {
             let vsl = val_plan.slots[vi]
             let fp_idx = off + vi
             if vsl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
-                && vsl.arg_index >= 0 && vsl.arg_index < len(arg_tys)
-                && fp_idx >= 0 && fp_idx < len(fd.params) {
+                && vsl.arg_index >= 0 && vsl.arg_index < arg_tys.len()
+                && fp_idx >= 0 && fp_idx < fd.params.len() {
                 self.unify_generic_param_from_ty(
                     arena,
                     fd.name,
@@ -1195,7 +1195,7 @@ impl Resolver {
 
         // Step 3: Apply declared defaults ONLY to generic parameters still undetermined!
         var di = 0
-        while di < len(fd.generic_params) {
+        while di < fd.generic_params.len() {
             let gp = fd.generic_params[di]
             if subst.find(gp.name).is_none() {
                 if gp.has_def {
@@ -1233,12 +1233,12 @@ impl Resolver {
 
         // Step 4: Verify bound value argument types against substituted formal parameter types
         vi = 0
-        while vi < len(val_plan.slots) {
+        while vi < val_plan.slots.len() {
             let vsl = val_plan.slots[vi]
             let fp_idx = off + vi
             if vsl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
-                && vsl.arg_index >= 0 && vsl.arg_index < len(arg_tys)
-                && fp_idx >= 0 && fp_idx < len(fd.params) && fd.params[fp_idx].ty.is_some() {
+                && vsl.arg_index >= 0 && vsl.arg_index < arg_tys.len()
+                && fp_idx >= 0 && fp_idx < fd.params.len() && fd.params[fp_idx].ty.is_some() {
                 let (_, exp_ty) = self.canonicalize_type_under_subst(arena, fd.params[fp_idx].ty, subst, 0)
                 if !self.types_compatible(exp_ty, arg_tys[vsl.arg_index]) {
                     self.add_diag(
@@ -1303,12 +1303,12 @@ impl Resolver {
         )
         match arena_get_decl(arena, decl_id) {
             Some(fd) => {
-                if len(fd.generic_params) > 0 {
+                if fd.generic_params.len() > 0 {
                     return self.resolve_generic_call_site(
                         arena, fd, offset, call_gargs, plan, arg_tys, expected_ret_ty, base_ret_ty, sp
                     )
                 }
-                if len(call_gargs) > 0 && len(fd.type_params) == 0 {
+                if call_gargs.len() > 0 && fd.type_params.len() == 0 {
                     self.add_diag(
                         DiagCode.E0202,
                         "function `" ++ callee_name ++ "` does not accept generic arguments",
@@ -1320,7 +1320,7 @@ impl Resolver {
             None => {}
         }
         var si = 0
-        while si < len(plan.slots) {
+        while si < plan.slots.len() {
             let sl = plan.slots[si]
             let pi = offset + si
             self.check_bound_slot_arg_ty(callee_name, sl, pi, param_names, param_tys, arg_tys, sp)
@@ -1358,13 +1358,13 @@ impl Resolver {
             Some(d) => d
             None => { return fallback_ret_ty }
         }
-        if !md.ret_ty.is_some() || len(gd.generic_params) == 0 {
+        if !md.ret_ty.is_some() || gd.generic_params.len() == 0 {
             return fallback_ret_ty
         }
         let parts = split_canonical_generic_args(inst_name)
         var subst = GenericSubst.empty()
         var i = 0
-        while i < len(gd.generic_params) && i < len(parts) {
+        while i < gd.generic_params.len() && i < parts.len() {
             let gp = gd.generic_params[i]
             let pk = match gp.kind {
                 syntax.GenericParamKind.GpType => syntax.ParamKind.PkType

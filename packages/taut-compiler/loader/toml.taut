@@ -39,12 +39,12 @@ impl PathUtil {
         let parts = raw.split("/")
         var stack List[Text] = []
         var i = 0
-        while i < len(parts) {
+        while i < parts.len() {
             let seg = parts[i]
             if seg.is_empty() || seg == "." {
                 // Skip redundant separator or current-dir segment
             } else if seg == ".." {
-                let n = len(stack)
+                let n = stack.len()
                 if n > 0 && stack[n - 1] != ".." {
                     var trimmed List[Text] = []
                     var j = 0
@@ -61,7 +61,7 @@ impl PathUtil {
             }
             i = sat_inc(i)
         }
-        if len(stack) == 0 {
+        if stack.len() == 0 {
             if is_abs { return "/" } else { return "." }
         }
         let b = text.TextBuilder.new()
@@ -69,7 +69,7 @@ impl PathUtil {
             b.push("/")
         }
         var k = 0
-        while k < len(stack) {
+        while k < stack.len() {
             if k > 0 {
                 b.push("/")
             }
@@ -189,29 +189,29 @@ impl PathUtil {
 
     /// Deterministic ascending lexicographic sort (insertion sort — small module/file lists).
     pub pure fn sort_texts(items List[Text]) List[Text]
-        ensures len(result) == len(items)
+        ensures result.len() == items.len()
     {
         var out List[Text] = []
         var i = 0
-        while i < len(items)
-            invariant i >= 0 && i <= len(items) && len(out) == i
+        while i < items.len()
+            invariant i >= 0 && i <= items.len() && out.len() == i
         {
             out.push(items[i])
             i = sat_inc(i)
         }
         var j = 1
-        while j < len(out)
-            invariant j >= 1 && len(out) == len(items)
+        while j < out.len()
+            invariant j >= 1 && out.len() == items.len()
         {
             let key = out[j]
             var k = j
-            while k > 0 && k < len(out) && PathUtil.text_lt(key, out[k - 1])
-                invariant k >= 0 && k <= j && len(out) == len(items)
+            while k > 0 && k < out.len() && PathUtil.text_lt(key, out[k - 1])
+                invariant k >= 0 && k <= j && out.len() == items.len()
             {
                 out[k] = out[k - 1]
                 k = sat_dec(k)
             }
-            if k >= 0 && k < len(out) {
+            if k >= 0 && k < out.len() {
                 out[k] = key
             }
             j = sat_inc(j)
@@ -221,16 +221,16 @@ impl PathUtil {
 
     /// Deduplicates an already-sorted `List[Text]` preserving ascending order.
     pub pure fn sort_unique(items List[Text]) List[Text]
-        ensures len(result) <= len(items)
+        ensures result.len() <= items.len()
     {
         let sorted = PathUtil.sort_texts(items)
         var out List[Text] = []
         var i = 0
-        while i < len(sorted)
-            invariant i >= 0 && i <= len(sorted) && len(out) <= i
+        while i < sorted.len()
+            invariant i >= 0 && i <= sorted.len() && out.len() <= i
         {
             let cur = sorted[i]
-            if len(out) == 0 || out[len(out) - 1] != cur {
+            if out.len() == 0 || out[out.len() - 1] != cur {
                 out.push(cur)
             }
             i = i + 1
@@ -453,7 +453,7 @@ impl ManifestParser {
         }
         let segs = raw.split("/")
         var i = 0
-        while i < len(segs) {
+        while i < segs.len() {
             if segs[i] == ".." {
                 return Err(
                     LoaderError.make(
@@ -494,7 +494,7 @@ impl ManifestParser {
             let inner = safe_slice(trimmed, 1, trimmed.len() - 1)
             let fields = ManifestParser.split_inline_table_fields(inner)
             var i = 0
-            while i < len(fields) {
+            while i < fields.len() {
                 let entry = fields[i].trim()
                 match entry.find("=") {
                     Some(eq_pos) => {
@@ -543,7 +543,7 @@ impl ManifestParser {
     /// Upserts a dependency entry by name in `deps`, merging all fields.
     pure fn upsert_dep(inout deps List[DepSpec], spec DepSpec) {
         var i = 0
-        while i < len(deps) {
+        while i < deps.len() {
             if deps[i].name == spec.name {
                 let old = deps[i]
                 let p = if spec.path.is_empty() { old.path } else { spec.path }

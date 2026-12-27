@@ -374,10 +374,10 @@ impl ProofStepState {
     pub pure fn reset_for_fn(inout self, arena syntax.AstArena, d syntax.DeclNode) {
         self.active_eqs = []
         var ci = 0
-        while ci < len(d.clauses) {
-            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+        while ci < d.clauses.len() {
+            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
             if ck == "requires" {
-                let hname = if ci < len(d.clause_names) { d.clause_names[ci] } else { "" }
+                let hname = if ci < d.clause_names.len() { d.clause_names[ci] } else { "" }
                 self.seed_eq_facts_from_pred(arena, d.clauses[ci], hname, "", 0)
             }
             ci = v_inc(ci)
@@ -448,7 +448,7 @@ impl ProofStepState {
             return false
         }
         var i = 0
-        while i < len(self.active_eqs) {
+        while i < self.active_eqs.len() {
             let eq = self.active_eqs[i]
             if (eq.lhs_euf == lhs_euf && eq.rhs_euf == rhs_euf)
                 || (eq.lhs_euf == rhs_euf && eq.rhs_euf == lhs_euf) {
@@ -544,7 +544,7 @@ pub pure fn p2_expr_to_euf_with_subst(
     match en.kind {
         syntax.ExprKind.ExIdent => {
             var si = 0
-            while si < len(sub_names) && si < len(sub_eufs) {
+            while si < sub_names.len() && si < sub_eufs.len() {
                 if sub_names[si] == en.text {
                     return sub_eufs[si]
                 }
@@ -589,10 +589,10 @@ pub pure fn p2_expr_to_euf_with_subst(
             let head = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
             let b = text.TextBuilder.new()
             b.push(head)
-            if len(en.args) > 0 {
+            if en.args.len() > 0 {
                 b.push("(")
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     if ai > 0 { b.push(", ") }
                     b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
                     ai = v_inc(ai)
@@ -605,7 +605,7 @@ pub pure fn p2_expr_to_euf_with_subst(
             let recv = p2_expr_to_euf_with_subst(arena, en.lhs, sub_names, sub_eufs, v_inc(depth))
             let mname = p2_sanitize_euf_sym(en.text)
             // Unify `xs.len()` with `len(xs)` (Scheme A parity)
-            if mname == "len" && len(en.args) == 0 {
+            if mname == "len" && en.args.len() == 0 {
                 return "len(" ++ recv ++ ")"
             }
             // Constructor-style qualified call `IList.ICons(h, t)`
@@ -618,10 +618,10 @@ pub pure fn p2_expr_to_euf_with_subst(
                 b.push(recv)
                 b.push(".")
                 b.push(mname)
-                if len(en.args) > 0 {
+                if en.args.len() > 0 {
                     b.push("(")
                     var ai = 0
-                    while ai < len(en.args) {
+                    while ai < en.args.len() {
                         if ai > 0 { b.push(", ") }
                         b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
                         ai = v_inc(ai)
@@ -634,7 +634,7 @@ pub pure fn p2_expr_to_euf_with_subst(
                 b.push("(")
                 b.push(recv)
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     b.push(", ")
                     b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
                     ai = v_inc(ai)
@@ -651,10 +651,10 @@ pub pure fn p2_expr_to_euf_with_subst(
         syntax.ExprKind.ExList => {
             let b = text.TextBuilder.new()
             b.push("list")
-            if len(en.args) > 0 {
+            if en.args.len() > 0 {
                 b.push("(")
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     if ai > 0 { b.push(", ") }
                     b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
                     ai = v_inc(ai)
@@ -666,10 +666,10 @@ pub pure fn p2_expr_to_euf_with_subst(
         syntax.ExprKind.ExTuple => {
             let b = text.TextBuilder.new()
             b.push("tuple")
-            if len(en.args) > 0 {
+            if en.args.len() > 0 {
                 b.push("(")
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     if ai > 0 { b.push(", ") }
                     b.push(p2_expr_to_euf_with_subst(arena, en.args[ai], sub_names, sub_eufs, v_inc(depth)))
                     ai = v_inc(ai)
@@ -679,14 +679,14 @@ pub pure fn p2_expr_to_euf_with_subst(
             b.finish()
         }
         syntax.ExprKind.ExOld => {
-            if len(en.args) == 1 {
+            if en.args.len() == 1 {
                 "old(" ++ p2_expr_to_euf_with_subst(arena, en.args[0], sub_names, sub_eufs, v_inc(depth)) ++ ")"
             } else {
                 "old_empty"
             }
         }
         syntax.ExprKind.ExBlock => {
-            if len(en.stmts) == 1 {
+            if en.stmts.len() == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         return p2_expr_to_euf_with_subst(arena, st.expr, sub_names, sub_eufs, v_inc(depth))
@@ -727,7 +727,7 @@ pub pure fn p2_expr_to_text_with_subst(
     match en.kind {
         syntax.ExprKind.ExIdent => {
             var si = 0
-            while si < len(sub_names) && si < len(sub_texts) {
+            while si < sub_names.len() && si < sub_texts.len() {
                 if sub_names[si] == en.text {
                     return sub_texts[si]
                 }
@@ -749,7 +749,7 @@ pub pure fn p2_expr_to_text_with_subst(
             b.push(head)
             b.push("(")
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 if ai > 0 { b.push(", ") }
                 b.push(p2_expr_to_text_with_subst(arena, en.args[ai], sub_names, sub_texts, v_inc(depth)))
                 ai = v_inc(ai)
@@ -765,7 +765,7 @@ pub pure fn p2_expr_to_text_with_subst(
             b.push(en.text)
             b.push("(")
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 if ai > 0 { b.push(", ") }
                 b.push(p2_expr_to_text_with_subst(arena, en.args[ai], sub_names, sub_texts, v_inc(depth)))
                 ai = v_inc(ai)

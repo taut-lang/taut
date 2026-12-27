@@ -103,21 +103,21 @@ impl CursorProofGoals {
         CursorProofGoals.push_jstr(b, self.branch)
         b.push(",\"branchAssumptions\":[")
         var bi = 0
-        while bi < len(self.branch_assumptions) {
+        while bi < self.branch_assumptions.len() {
             if bi > 0 { b.push(",") }
             CursorProofGoals.push_jstr(b, self.branch_assumptions[bi])
             bi = v_inc(bi)
         }
         b.push("],\"clauses\":[")
         var ci = 0
-        while ci < len(self.clauses) {
+        while ci < self.clauses.len() {
             if ci > 0 { b.push(",") }
             CursorProofGoals.push_jstr(b, self.clauses[ci])
             ci = v_inc(ci)
         }
         b.push("],\"hypotheses\":[")
         var hi = 0
-        while hi < len(self.hypotheses) {
+        while hi < self.hypotheses.len() {
             if hi > 0 { b.push(",") }
             let h = self.hypotheses[hi]
             b.push("{\"name\":")
@@ -135,14 +135,14 @@ impl CursorProofGoals {
         }
         b.push("],\"goals\":[")
         var gi = 0
-        while gi < len(self.goals) {
+        while gi < self.goals.len() {
             if gi > 0 { b.push(",") }
             CursorProofGoals.push_goal_json(b, self.goals[gi])
             gi = v_inc(gi)
         }
         b.push("],\"outstandingGoals\":[")
         var oi = 0
-        while oi < len(self.outstanding_goals) {
+        while oi < self.outstanding_goals.len() {
             if oi > 0 { b.push(",") }
             CursorProofGoals.push_goal_json(b, self.outstanding_goals[oi])
             oi = v_inc(oi)
@@ -153,7 +153,7 @@ impl CursorProofGoals {
         b.push(if self.transitively_tainted { "true" } else { "false" })
         b.push(",\"taintChain\":[")
         var ti = 0
-        while ti < len(self.taint_chain) {
+        while ti < self.taint_chain.len() {
             if ti > 0 { b.push(",") }
             CursorProofGoals.push_jstr(b, self.taint_chain[ti])
             ti = v_inc(ti)
@@ -170,7 +170,7 @@ impl CursorProofGoals {
         CursorProofGoals.push_jstr(b, self.step_goal_after)
         b.push(",\"stepHistory\":[")
         var shi = 0
-        while shi < len(self.step_history) {
+        while shi < self.step_history.len() {
             if shi > 0 { b.push(",") }
             let sh = self.step_history[shi]
             b.push("{\"stepIndex\":")
@@ -194,7 +194,7 @@ impl CursorProofGoals {
         }
         b.push("],\"calcEdges\":[")
         var cei = 0
-        while cei < len(self.calc_edges) {
+        while cei < self.calc_edges.len() {
             if cei > 0 { b.push(",") }
             let ce = self.calc_edges[cei]
             b.push("{\"edgeIndex\":")
@@ -222,7 +222,7 @@ impl CursorProofGoals {
         }
         b.push("],\"exposedTactics\":[")
         var eti = 0
-        while eti < len(self.exposed_tactics) {
+        while eti < self.exposed_tactics.len() {
             if eti > 0 { b.push(",") }
             CursorProofGoals.push_jstr(b, self.exposed_tactics[eti])
             eti = v_inc(eti)
@@ -260,20 +260,20 @@ impl CursorProofGoals {
             b.push(self.branch)
             b.push("\n")
         }
-        if len(self.branch_assumptions) > 0 {
+        if self.branch_assumptions.len() > 0 {
             b.push("  Branch Assumptions:\n")
             var bi = 0
-            while bi < len(self.branch_assumptions) {
+            while bi < self.branch_assumptions.len() {
                 b.push("    - ")
                 b.push(self.branch_assumptions[bi])
                 b.push("\n")
                 bi = v_inc(bi)
             }
         }
-        if len(self.hypotheses) > 0 {
+        if self.hypotheses.len() > 0 {
             b.push("  Hypotheses:\n")
             var hi = 0
-            while hi < len(self.hypotheses) {
+            while hi < self.hypotheses.len() {
                 let h = self.hypotheses[hi]
                 b.push("    ")
                 if !h.name.is_empty() {
@@ -287,12 +287,12 @@ impl CursorProofGoals {
                 hi = v_inc(hi)
             }
         }
-        if len(self.outstanding_goals) > 0 {
+        if self.outstanding_goals.len() > 0 {
             b.push("  Outstanding Unproved Goals (")
-            b.push_int(len(self.outstanding_goals))
+            b.push_int(self.outstanding_goals.len())
             b.push("):\n")
             var oi = 0
-            while oi < len(self.outstanding_goals) {
+            while oi < self.outstanding_goals.len() {
                 let og = self.outstanding_goals[oi]
                 b.push("    |- ")
                 b.push(if !og.specialized_target.is_empty() { og.specialized_target } else { og.target })
@@ -304,10 +304,10 @@ impl CursorProofGoals {
                 b.push("\n")
                 oi = v_inc(oi)
             }
-        } else if len(self.goals) > 0 {
+        } else if self.goals.len() > 0 {
             b.push("  Goals (all discharged):\n")
             var gi = 0
-            while gi < len(self.goals) {
+            while gi < self.goals.len() {
                 let g = self.goals[gi]
                 b.push("    [")
                 b.push(g.status)
@@ -326,10 +326,10 @@ impl CursorProofGoals {
             b.push(self.step_goal_after)
             b.push("\n")
         }
-        if len(self.calc_edges) > 0 {
+        if self.calc_edges.len() > 0 {
             b.push("  Calc Chain Edges:\n")
             var cei = 0
-            while cei < len(self.calc_edges) {
+            while cei < self.calc_edges.len() {
                 let ce = self.calc_edges[cei]
                 b.push("    #")
                 b.push_int(ce.edge_index)
@@ -363,7 +363,7 @@ impl VerifierGoalEngine {
         var any_refuted = false
         var any_unsup = false
         var i = 0
-        while i < len(rep.clause_outcomes) {
+        while i < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[i]
             if co.fn_name == fn_name {
                 match co.status {
@@ -379,7 +379,7 @@ impl VerifierGoalEngine {
 
     pure fn find_dep_cert_ok(rep VerifyReport, fn_name Text) Bool {
         var i = 0
-        while i < len(rep.dep_certs) {
+        while i < rep.dep_certs.len() {
             if rep.dep_certs[i].fn_name == fn_name && rep.dep_certs[i].replayed_ok {
                 return true
             }
@@ -390,7 +390,7 @@ impl VerifierGoalEngine {
 
     pure fn find_arm_failure_reason(rep VerifyReport, fn_name Text, arm_idx Int) Text {
         var i = 0
-        while i < len(rep.dep_arm_failures) {
+        while i < rep.dep_arm_failures.len() {
             let f = rep.dep_arm_failures[i]
             if f.fn_name == fn_name && f.arm_index == arm_idx {
                 return f.reason
@@ -457,14 +457,14 @@ impl VerifierGoalEngine {
 
         var branch_assumptions List[Text] = []
         var bsi = 0
-        while bsi < len(ctx.branch_steps) {
+        while bsi < ctx.branch_steps.len() {
             branch_assumptions.push(ctx.branch_steps[bsi].assumption)
             bsi = v_inc(bsi)
         }
         var all_hyps = ctx.hypotheses
         let idx_hyps = DepP3NatBridge.extract_indexed_branch_hyps(parsed.arena, parsed.program, ctx)
         var ihi = 0
-        while ihi < len(idx_hyps) {
+        while ihi < idx_hyps.len() {
             let ih = idx_hyps[ihi]
             if !list_has_text(branch_assumptions, ih) {
                 branch_assumptions.push(ih)
@@ -495,7 +495,7 @@ impl VerifierGoalEngine {
         }
 
         var hi = 0
-        while hi < len(ctx.hypotheses) {
+        while hi < ctx.hypotheses.len() {
             let h = ctx.hypotheses[hi]
             if h.kind.match("param_where" | "requires" | "requires_named") {
                 let lbl = if !h.name.is_empty() { h.prop ++ " as " ++ h.name } else { h.prop }
@@ -513,11 +513,11 @@ impl VerifierGoalEngine {
         }
 
         var ei = 0
-        while ei < len(ctx.ensures_targets) {
+        while ei < ctx.ensures_targets.len() {
             let tgt = ctx.ensures_targets[ei]
-            var spec_t = if ei < len(ctx.specialized_targets) { ctx.specialized_targets[ei] } else { tgt }
+            var spec_t = if ei < ctx.specialized_targets.len() { ctx.specialized_targets[ei] } else { tgt }
             var si_h = 0
-            while si_h < len(idx_hyps) {
+            while si_h < idx_hyps.len() {
                 let h_s = idx_hyps[si_h]
                 let n_h = h_s.len()
                 var eq_p = -1
@@ -579,7 +579,7 @@ impl VerifierGoalEngine {
 
         var p2_fail_reason = ""
         var fpi = 0
-        while fpi < len(rep.proof_step_certs) {
+        while fpi < rep.proof_step_certs.len() {
             let fpc = rep.proof_step_certs[fpi]
             if fpc.fn_name == fn_name && !fpc.replayed_ok && !fpc.error_detail.is_empty() {
                 p2_fail_reason = fpc.error_detail
@@ -589,7 +589,7 @@ impl VerifierGoalEngine {
         }
 
         var bpi = 0
-        while bpi < len(ctx.body_proof_goals) {
+        while bpi < ctx.body_proof_goals.len() {
             let bpg = ctx.body_proof_goals[bpi]
             let bp_failed = ctx.cursor_in_sorry_branch || is_tainted || !p2_fail_reason.is_empty()
             let bp_st = if bp_failed { "unfinished" } else { "proved" }
@@ -614,11 +614,11 @@ impl VerifierGoalEngine {
             bpi = v_inc(bpi)
         }
 
-        let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || len(ctx.clauses_summary) > 0
-            || len(ctx.body_proof_goals) > 0 || is_direct_sorry
+        let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || ctx.clauses_summary.len() > 0
+            || ctx.body_proof_goals.len() > 0 || is_direct_sorry
         let overall = if !ctx.pin_target.is_empty() {
             "pinned"
-        } else if len(outstanding) > 0 {
+        } else if outstanding.len() > 0 {
             if any_refuted && !ctx.cursor_in_sorry_branch && !is_tainted { "refuted" } else { "unfinished" }
         } else if dep_ok {
             "proved"
@@ -638,19 +638,19 @@ impl VerifierGoalEngine {
         var step_hist List[ProofGoalStepSnapshot] = []
         var calc_edg List[CalcEdgeOutcome] = []
         var p2i = 0
-        while p2i < len(rep.proof_step_certs) {
+        while p2i < rep.proof_step_certs.len() {
             let pc = rep.proof_step_certs[p2i]
             if pc.fn_name == fn_name {
                 if ctx.active_by_assert_line > 0 && pc.kind == "assert_by" && pc.line == ctx.active_by_assert_line {
                     step_hist = pc.step_snapshots
-                    if ctx.active_by_stmt_idx >= 0 && ctx.active_by_stmt_idx < len(pc.step_snapshots) {
+                    if ctx.active_by_stmt_idx >= 0 && ctx.active_by_stmt_idx < pc.step_snapshots.len() {
                         let sn = pc.step_snapshots[ctx.active_by_stmt_idx]
                         active_step_idx = sn.step_index
                         step_tac = sn.tactic
                         step_before = sn.goal_before
                         step_after = sn.goal_after
-                    } else if len(pc.step_snapshots) > 0 {
-                        let sn = pc.step_snapshots[len(pc.step_snapshots) - 1]
+                    } else if pc.step_snapshots.len() > 0 {
+                        let sn = pc.step_snapshots[pc.step_snapshots.len() - 1]
                         active_step_idx = sn.step_index
                         step_tac = sn.tactic
                         step_before = sn.goal_before
@@ -659,9 +659,9 @@ impl VerifierGoalEngine {
                 }
                 if ctx.active_calc_line > 0
                     && ((pc.kind == "calc" && pc.line == ctx.active_calc_line)
-                    || (pc.kind == "assert_by" && len(pc.calc_edges) > 0 && pc.line <= ctx.active_calc_line)) {
+                    || (pc.kind == "assert_by" && pc.calc_edges.len() > 0 && pc.line <= ctx.active_calc_line)) {
                     calc_edg = pc.calc_edges
-                    if ctx.active_calc_edge_idx >= 0 && ctx.active_calc_edge_idx < len(pc.calc_edges) {
+                    if ctx.active_calc_edge_idx >= 0 && ctx.active_calc_edge_idx < pc.calc_edges.len() {
                         let ce = pc.calc_edges[ctx.active_calc_edge_idx]
                         active_step_idx = ce.edge_index
                         step_tac = ce.justification

@@ -37,8 +37,8 @@ impl L0Verifier {
             }
         }
         var ri = 0
-        let n_rl = len(body_env.rel_le)
-        while ri < n_rl && ri < len(body_env.rel_le) {
+        let n_rl = body_env.rel_le.len()
+        while ri < n_rl && ri < body_env.rel_le.len() {
             let rb = body_env.rel_le[ri]
             let r_iv = body_env.get(rb.rhs)
             if !r_iv.empty && r_iv.hi < VERIFY_I64_MAX {
@@ -54,8 +54,8 @@ impl L0Verifier {
             }
             ri = v_inc(ri)
         }
-        var lri = 0; let n_lrl = len(body_env.ext.local_rel_le)
-        while lri < n_lrl && lri < len(body_env.ext.local_rel_le) {
+        var lri = 0; let n_lrl = body_env.ext.local_rel_le.len()
+        while lri < n_lrl && lri < body_env.ext.local_rel_le.len() {
             let rb = body_env.ext.local_rel_le[lri]
             let r_iv = body_env.get(rb.rhs)
             if !r_iv.empty && r_iv.hi < VERIFY_I64_MAX {
@@ -102,7 +102,7 @@ impl L0Verifier {
         cand L0Env
     ) Bool {
         var vi = 0
-        while vi < len(cand.bindings) {
+        while vi < cand.bindings.len() {
             let nm = cand.bindings[vi].name
             let t_iv = cand.get(nm)
             let e_iv = entry_env.get(nm)
@@ -118,7 +118,7 @@ impl L0Verifier {
             vi = v_inc(vi)
         }
         var li = 0
-        while li < len(cand.lt_len) {
+        while li < cand.lt_len.len() {
             let b = cand.lt_len[li]
             if !entry_env.proves_lt_len(b.idx_var, b.arr_var)
                 || (has_step && !step_env.proves_lt_len(b.idx_var, b.arr_var)) {
@@ -127,7 +127,7 @@ impl L0Verifier {
             li = v_inc(li)
         }
         var lj = 0
-        while lj < len(cand.le_len) {
+        while lj < cand.le_len.len() {
             let b = cand.le_len[lj]
             if !entry_env.proves_le_len(b.idx_var, b.arr_var)
                 || (has_step && !step_env.proves_le_len(b.idx_var, b.arr_var)) {
@@ -136,7 +136,7 @@ impl L0Verifier {
             lj = v_inc(lj)
         }
         var ei = 0
-        while ei < len(cand.eq_len) {
+        while ei < cand.eq_len.len() {
             let b = cand.eq_len[ei]
             if !entry_env.has_eq_len(b.idx_var, b.arr_var)
                 || (has_step && !step_env.has_eq_len(b.idx_var, b.arr_var)) {
@@ -145,7 +145,7 @@ impl L0Verifier {
             ei = v_inc(ei)
         }
         var ri = 0
-        while ri < len(cand.rel_le) {
+        while ri < cand.rel_le.len() {
             let rb = cand.rel_le[ri]
             let e_iv_l = entry_env.get(rb.lhs)
             let e_iv_r = entry_env.get(rb.rhs)
@@ -190,7 +190,7 @@ impl L0Verifier {
         let step1 = self.eval_while_step_once(arena, st, loop_env, body_locals, body_writes, "", "", types, depth)
         var cand = if step1.0 { entry_env.join(step1.1) } else { entry_env.clone_env() }
         var ri = 0
-        while ri < len(loop_env.rel_le) {
+        while ri < loop_env.rel_le.len() {
             let rb = loop_env.rel_le[ri]
             let u_iv = cand.get(rb.rhs)
             if !u_iv.empty && u_iv.hi < VERIFY_I64_MAX {
@@ -209,8 +209,8 @@ impl L0Verifier {
         var trial = loop_env.clone_env()
         var tightened = false
         var bi = 0
-        let n_b = len(trial.bindings)
-        while bi < n_b && bi < len(trial.bindings) {
+        let n_b = trial.bindings.len()
+        while bi < n_b && bi < trial.bindings.len() {
             let nm = trial.bindings[bi].name
             let old_iv = trial.bindings[bi].iv
             let c_iv = cand.get(nm)
@@ -227,7 +227,7 @@ impl L0Verifier {
             let step2 = self.eval_while_step_once(arena, st, trial, body_locals, body_writes, "", "", types, depth)
             if L0Verifier.verify_post_fixpoint_full(entry_env, step2.0, step2.1, trial) {
                 var ai = 0
-                while ai < len(trial.bindings) {
+                while ai < trial.bindings.len() {
                     let nm = trial.bindings[ai].name
                     loop_env.set(nm, trial.get(nm))
                     ai = v_inc(ai)
@@ -240,7 +240,7 @@ impl L0Verifier {
             return
         }
         var wi = 0
-        while wi < len(body_writes) {
+        while wi < body_writes.len() {
             let v = body_writes[wi]
             let v_cur = loop_env.get(v)
             if !v_cur.empty && v_cur.hi == VERIFY_I64_MAX {
@@ -248,7 +248,7 @@ impl L0Verifier {
                     Some(max_dv) => {
                         if max_dv >= 0 {
                             var ui = 0
-                            while ui < len(body_writes) {
+                            while ui < body_writes.len() {
                                 let u = body_writes[ui]
                                 if u != v {
                                     let u_iv = loop_env.get(u)
@@ -309,7 +309,7 @@ pure fn coupled_stmts_are_pure_acyclic(
         return false
     }
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(s) => {
                 match s.kind {
@@ -327,7 +327,7 @@ pure fn coupled_stmts_are_pure_acyclic(
                         ) {
                             return false
                         }
-                        if len(s.else_body) > 0 {
+                        if s.else_body.len() > 0 {
                             return false
                         }
                     }
@@ -358,7 +358,7 @@ pure fn coupled_stmts_are_pure_acyclic(
                             && !coupled_expr_is_pure_acyclic(arena, s.expr, v_name, u_name, in_wrap, false, v_inc(depth)) {
                             return false
                         }
-                        if len(s.body) > 0 {
+                        if s.body.len() > 0 {
                             return false
                         }
                     }
@@ -488,7 +488,7 @@ pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], 
     }
     var total = 0
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(s) => {
                 if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
@@ -580,7 +580,7 @@ pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], 
 pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId], u Text) Option[Int] {
     var total = 0
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(s) => {
                 if s.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
@@ -632,7 +632,7 @@ pure fn expr_is_param_minus_one_d(arena syntax.AstArena, eid syntax.ExprId, para
     if depth > 16 || !eid.is_some() { return false }
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(st) => {
                         if st.kind.tag() == syntax.StmtKind.StExpr.tag() && st.expr.is_some() {
@@ -711,15 +711,15 @@ pure fn cond_is_pos_param(arena syntax.AstArena, eid syntax.ExprId, param Text) 
 pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
     var candidates List[Text] = []
     var di = 0
-    while di < len(arena.decls) {
+    while di < arena.decls.len() {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag()
             && d.is_pure && !attrs_has(d.attrs, "verify.opaque")
-            && len(d.params) == 1 && len(d.body) == 1 {
+            && d.params.len() == 1 && d.body.len() == 1 {
             let p = d.params[0].name
             let p_is_int = if d.params[0].ty.is_some() {
                 let tidx = d.params[0].ty.raw() - 1
-                tidx >= 0 && tidx < len(arena.types) && arena.types[tidx].name == "Int"
+                tidx >= 0 && tidx < arena.types.len() && arena.types[tidx].name == "Int"
             } else {
                 false
             }
@@ -739,7 +739,7 @@ pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
                                                 && expr_is_param_minus_one(arena, be.rhs, p) {
                                                 is_dec = true
                                             } else if cond_is_pos_param(arena, be.cond, p)
-                                                && len(be.stmts) == 1 {
+                                                && be.stmts.len() == 1 {
                                                 match arena_get_stmt(arena, be.stmts[0]) {
                                                     Some(ts) => {
                                                         if ts.kind.tag() == syntax.StmtKind.StExpr.tag()
@@ -767,9 +767,9 @@ pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
         }
         di = v_inc(di)
     }
-    var seen_idx = StrIndex.with_capacity(len(arena.decls))
+    var seen_idx = StrIndex.with_capacity(arena.decls.len())
     var d_cnt = 0
-    while d_cnt < len(arena.decls) {
+    while d_cnt < arena.decls.len() {
         let d2 = arena.decls[d_cnt]
         if d2.kind.tag() == syntax.DeclKind.DkFn.tag() && !d2.name.is_empty() {
             let prev = seen_idx.get(d2.name)
@@ -779,7 +779,7 @@ pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
     }
     var verified List[Text] = []
     var ci = 0
-    while ci < len(candidates) {
+    while ci < candidates.len() {
         let nm = candidates[ci]
         if seen_idx.get(nm) == 1 {
             verified.push(nm)
@@ -799,12 +799,12 @@ pure fn match_verified_pos_dec_call(
     shadowed_names List[Text],
     env L0Env
 ) Option[syntax.ExprId] {
-    if len(pos_dec_fns) == 0 {
+    if pos_dec_fns.len() == 0 {
         return None
     }
     match arena_get_expr(arena, eid) {
         Some(re) => {
-            if re.kind.tag() == syntax.ExprKind.ExCall.tag() && len(re.args) == 1 {
+            if re.kind.tag() == syntax.ExprKind.ExCall.tag() && re.args.len() == 1 {
                 match arena_get_expr(arena, re.lhs) {
                     Some(cn) => {
                         if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -812,14 +812,14 @@ pure fn match_verified_pos_dec_call(
                                 return None
                             }
                             var bi = 0
-                            while bi < len(env.bindings) {
+                            while bi < env.bindings.len() {
                                 if env.bindings[bi].name == cn.text {
                                     return None
                                 }
                                 bi = v_inc(bi)
                             }
                             var pi = 0
-                            while pi < len(pos_dec_fns) {
+                            while pi < pos_dec_fns.len() {
                                 if pos_dec_fns[pi] == cn.text {
                                     return Some(re.args[0])
                                 }
@@ -852,8 +852,8 @@ impl L0Verifier {
         inout env L0Env,
         types TypeTable
     ) (Bool, Bool, Interval) {
-        let np = len(psum.param_names)
-        if len(en.args) != np || len(arg_ivs) != np {
+        let np = psum.param_names.len()
+        if en.args.len() != np || arg_ivs.len() != np {
             return (false, false, Interval.top())
         }
         // Map positional & named arguments to formal parameter indices `0..np`
@@ -867,8 +867,8 @@ impl L0Verifier {
         }
         var seen_named = false
         var ai = 0
-        while ai < len(en.args) && ai < len(arg_ivs) {
-            let aname = if ai < len(en.arg_names) { en.arg_names[ai] } else { "" }
+        while ai < en.args.len() && ai < arg_ivs.len() {
+            let aname = if ai < en.arg_names.len() { en.arg_names[ai] } else { "" }
             var pidx = ai
             if !aname.is_empty() {
                 seen_named = true
@@ -879,7 +879,7 @@ impl L0Verifier {
             } else if seen_named {
                 return (false, false, Interval.top())
             }
-            if pidx < 0 || pidx >= np || pidx >= len(mapped_args) || pidx >= len(mapped_ivs)
+            if pidx < 0 || pidx >= np || pidx >= mapped_args.len() || pidx >= mapped_ivs.len()
                 || mapped_args[pidx].is_some() {
                 return (false, false, Interval.top())
             }
@@ -891,7 +891,7 @@ impl L0Verifier {
         // Build pre-call evaluation environment (with `old(k)` mirrored for unmutated bindings)
         var pre_env = env.clone_env()
         var bi = 0
-        while bi < len(env.bindings) {
+        while bi < env.bindings.len() {
             let b = env.bindings[bi]
             if !env.is_path_mutated(key_root_ident(b.name), b.name) {
                 pre_env.set("old(" ++ b.name ++ ")", b.iv)
@@ -904,7 +904,7 @@ impl L0Verifier {
         var to_lins List[LinExpr] = []
         var arg_places List[Text] = []
         var pk = 0
-        while pk < np && pk < len(mapped_args) {
+        while pk < np && pk < mapped_args.len() {
             let aeid = mapped_args[pk]
             let pkey = "param:" ++ text.from_int(pk)
             match expr_arr_key_in_env(arena, aeid, env) {
@@ -923,7 +923,7 @@ impl L0Verifier {
 
         var pf_refs List[Text] = []
         var ti = 0
-        while ti < len(psum.transitions) {
+        while ti < psum.transitions.len() {
             psum.transitions[ti].rhs.collect_pfield_terms(pf_refs)
             ti = v_inc(ti)
         }
@@ -931,22 +931,22 @@ impl L0Verifier {
             psum.ret_transition.collect_pfield_terms(pf_refs)
         }
         var pri = 0
-        while pri < len(psum.preconds) {
+        while pri < psum.preconds.len() {
             psum.preconds[pri].lhs.collect_pfield_terms(pf_refs)
             psum.preconds[pri].rhs.collect_pfield_terms(pf_refs)
             pri = v_inc(pri)
         }
         var rfi = 0
-        while rfi < len(pf_refs) {
+        while rfi < pf_refs.len() {
             let ref_key = pf_refs[rfi]
             match parse_pfield_key(ref_key) {
                 Some(parsed) => {
                     let p_idx = parsed.param_idx
-                    if p_idx >= 0 && p_idx < len(arg_places) {
+                    if p_idx >= 0 && p_idx < arg_places.len() {
                         let base_pl = arg_places[p_idx]
                         if !base_pl.is_empty() {
                             let full_key = base_pl ++ "." ++ parsed.field_path
-                            let rec_ty = if p_idx < len(psum.param_type_names) {
+                            let rec_ty = if p_idx < psum.param_type_names.len() {
                                 psum.param_type_names[p_idx]
                             } else { "" }
                             let field_iv = env.get(full_key).intersect(
@@ -980,12 +980,12 @@ impl L0Verifier {
 
         // 1. Discharge EVERY synthesized helper precondition against caller's pre-call state (fail-closed!)
         pri = 0
-        while pri < len(psum.preconds) {
+        while pri < psum.preconds.len() {
             let pr = psum.preconds[pri]
             match pr.kind {
                 PreParamRange => {
                     let pr_idx = pr.param_idx
-                    if pr_idx >= 0 && pr_idx < len(mapped_ivs) && pr_idx < len(psum.param_names) {
+                    if pr_idx >= 0 && pr_idx < mapped_ivs.len() && pr_idx < psum.param_names.len() {
                         self.check_interval_contract(
                             arena,
                             psum.param_names[pr_idx],
@@ -1175,10 +1175,10 @@ impl L0Verifier {
         var out_lins List[LinExpr] = []
         var out_ivs List[Interval] = []
         ti = 0
-        while ti < len(psum.transitions) {
+        while ti < psum.transitions.len() {
             let t = psum.transitions[ti]
             let t_pidx = t.param_idx
-            if t_pidx >= 0 && t_pidx < len(arg_places) {
+            if t_pidx >= 0 && t_pidx < arg_places.len() {
                 let base_pl = arg_places[t_pidx]
                 if !base_pl.is_empty() {
                     let target_key = if t.field_path.is_empty() {
@@ -1189,7 +1189,7 @@ impl L0Verifier {
                     match t.rhs.subst(from_keys, to_lins, true) {
                         Some(sub_lin) => {
                             var post_iv = sub_lin.eval_interval(pre_env)
-                            if !t.field_path.is_empty() && t_pidx < len(psum.param_type_names) {
+                            if !t.field_path.is_empty() && t_pidx < psum.param_type_names.len() {
                                 let fb = record_field_decl_bounds(
                                     arena,
                                     types,
@@ -1260,7 +1260,7 @@ impl L0Verifier {
 
         // 4. Install exact post-call affine transitions & intervals onto caller's `L0Env`
         var oi = 0
-        while oi < len(out_keys) && oi < len(out_ivs) && oi < len(out_has_lin) && oi < len(out_lins) {
+        while oi < out_keys.len() && oi < out_ivs.len() && oi < out_has_lin.len() && oi < out_lins.len() {
             env.set(out_keys[oi], out_ivs[oi])
             if out_has_lin[oi] {
                 env.set_sym_lin(out_keys[oi], out_lins[oi])
@@ -1329,7 +1329,7 @@ impl L0Verifier {
             }
             return Parity.Unknown
         }
-        if k == syntax.ExprKind.ExIf.tag() && len(en.stmts) == 1 && en.rhs.is_some() {
+        if k == syntax.ExprKind.ExIf.tag() && en.stmts.len() == 1 && en.rhs.is_some() {
             match arena_get_stmt(arena, en.stmts[0]) {
                 Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
                     var t_env = env.clone_env()
@@ -1344,7 +1344,7 @@ impl L0Verifier {
             }
             return Parity.Unknown
         }
-        if (k == syntax.ExprKind.ExBlock.tag() || k == syntax.ExprKind.ExWrapping.tag()) && len(en.stmts) == 1 {
+        if (k == syntax.ExprKind.ExBlock.tag() || k == syntax.ExprKind.ExWrapping.tag()) && en.stmts.len() == 1 {
             match arena_get_stmt(arena, en.stmts[0]) {
                 Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                     return self.eval_expr_parity(arena, st.expr, env, types, v_inc(depth))
@@ -1388,7 +1388,7 @@ impl L0Verifier {
                     }
                     if found_p.tag() == Parity.Unknown.tag() {
                         var ci = 0
-                        while ci < len(fs.clauses) {
+                        while ci < fs.clauses.len() {
                             let cid = fs.clauses[ci]
                             if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
                                 let ep = extract_parity_from_where(arena, cid, "result", 0)
@@ -1413,7 +1413,7 @@ impl L0Verifier {
             return Parity.Unknown
         }
         if k == syntax.ExprKind.ExMethodCall.tag() {
-            if en.text == "raw" && len(en.args) == 0 {
+            if en.text == "raw" && en.args.len() == 0 {
                 return self.eval_expr_parity(arena, en.lhs, env, types, v_inc(depth))
             }
             let recv_ty = self.infer_l0_ty_name(arena, en.lhs, types, 0)

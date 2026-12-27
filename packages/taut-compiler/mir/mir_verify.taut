@@ -5,7 +5,7 @@ import std.text
 
 pure fn cfg_block_succs(f MirFunc, bi Int) List[Int] {
     var out List[Int] = []
-    if bi < 0 || bi >= len(f.blocks) {
+    if bi < 0 || bi >= f.blocks.len() {
         return out
     }
     let tm = f.blocks[bi].term
@@ -18,7 +18,7 @@ pure fn cfg_block_succs(f MirFunc, bi Int) List[Int] {
         MirTermKind.TermSwitch => {
             out.push(tm.target.raw())
             var ci = 0
-            while ci < len(tm.cases) {
+            while ci < tm.cases.len() {
                 out.push(tm.cases[ci].target.raw())
                 ci = mir_inc(ci)
             }
@@ -32,12 +32,12 @@ pure fn intersect_idom(idom List[Int], rpo_num List[Int], b1 Int, b2 Int) Int {
     var f1 = b1
     var f2 = b2
     var steps = 0
-    let max_steps = mir_inc(len(idom))
+    let max_steps = mir_inc(idom.len())
     while f1 != f2 && steps < max_steps {
         var s1 = 0
-        while f1 >= 0 && f1 < len(rpo_num) && f2 >= 0 && f2 < len(rpo_num)
+        while f1 >= 0 && f1 < rpo_num.len() && f2 >= 0 && f2 < rpo_num.len()
             && rpo_num[f1] > rpo_num[f2] && s1 < max_steps {
-            if f1 >= 0 && f1 < len(idom) && idom[f1] >= 0 && idom[f1] != f1 {
+            if f1 >= 0 && f1 < idom.len() && idom[f1] >= 0 && idom[f1] != f1 {
                 f1 = idom[f1]
             } else {
                 break
@@ -45,9 +45,9 @@ pure fn intersect_idom(idom List[Int], rpo_num List[Int], b1 Int, b2 Int) Int {
             s1 = mir_inc(s1)
         }
         var s2 = 0
-        while f1 >= 0 && f1 < len(rpo_num) && f2 >= 0 && f2 < len(rpo_num)
+        while f1 >= 0 && f1 < rpo_num.len() && f2 >= 0 && f2 < rpo_num.len()
             && rpo_num[f2] > rpo_num[f1] && s2 < max_steps {
-            if f2 >= 0 && f2 < len(idom) && idom[f2] >= 0 && idom[f2] != f2 {
+            if f2 >= 0 && f2 < idom.len() && idom[f2] >= 0 && idom[f2] != f2 {
                 f2 = idom[f2]
             } else {
                 break
@@ -61,7 +61,7 @@ pure fn intersect_idom(idom List[Int], rpo_num List[Int], b1 Int, b2 Int) Int {
 
 /// Computes `(idom, reachable)` for `f` via iterative DFS RPO + Cooper-Harvey-Kennedy dominators.
 pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
-    let nb = len(f.blocks)
+    let nb = f.blocks.len()
     if nb == 0 {
         return ([], [])
     }
@@ -69,7 +69,7 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     var post List[Int] = []
     var stk_b List[Int] = [0]
     var stk_si List[Int] = [0]
-    if len(reachable) > 0 {
+    if reachable.len() > 0 {
         reachable[0] = true
     }
     var total_edges = 0
@@ -83,19 +83,19 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     }
     let dfs_lim = if nb < 10000000 { nb * 2 + total_edges + 2 } else { 200000000 }
     var dfs_steps = 0
-    while len(stk_b) > 0 && len(stk_b) == len(stk_si) && dfs_steps < dfs_lim {
+    while stk_b.len() > 0 && stk_b.len() == stk_si.len() && dfs_steps < dfs_lim {
         dfs_steps = mir_inc(dfs_steps)
-        let top = len(stk_b) - 1
-        if top < 0 || top >= len(stk_b) || top >= len(stk_si) {
+        let top = stk_b.len() - 1
+        if top < 0 || top >= stk_b.len() || top >= stk_si.len() {
             break
         }
         let b = stk_b[top]
         let si = stk_si[top]
         let succs = cfg_block_succs(f, b)
-        if si >= 0 && si < len(succs) {
+        if si >= 0 && si < succs.len() {
             stk_si[top] = mir_inc(si)
             let nxt = succs[si]
-            if nxt >= 0 && nxt < len(reachable) && !reachable[nxt] {
+            if nxt >= 0 && nxt < reachable.len() && !reachable[nxt] {
                 reachable[nxt] = true
                 stk_b.push(nxt)
                 stk_si.push(0)
@@ -108,12 +108,12 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     }
     var rpo_order List[Int] = []
     var rpo_num = List.filled(nb, -1)
-    var pi = len(post) - 1
-    while pi >= 0 && pi < len(post) {
+    var pi = post.len() - 1
+    while pi >= 0 && pi < post.len() {
         let blk_id = post[pi]
-        let r_idx = len(rpo_order)
+        let r_idx = rpo_order.len()
         rpo_order.push(blk_id)
-        if blk_id >= 0 && blk_id < len(rpo_num) {
+        if blk_id >= 0 && blk_id < rpo_num.len() {
             rpo_num[blk_id] = r_idx
         }
         pi = pi - 1
@@ -125,13 +125,13 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
         bi = mir_inc(bi)
     }
     bi = 0
-    while bi < nb && bi < len(reachable) {
+    while bi < nb && bi < reachable.len() {
         if reachable[bi] {
             let succs = cfg_block_succs(f, bi)
             var si = 0
-            while si < len(succs) {
+            while si < succs.len() {
                 let s = succs[si]
-                if s >= 0 && s < len(preds) {
+                if s >= 0 && s < preds.len() {
                     preds[s].push(bi)
                 }
                 si = mir_inc(si)
@@ -140,7 +140,7 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
         bi = mir_inc(bi)
     }
     var idom = List.filled(nb, -1)
-    if len(idom) > 0 {
+    if idom.len() > 0 {
         idom[0] = 0
     }
     var changed = true
@@ -149,15 +149,15 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     while changed && iter < max_iter {
         changed = false
         var ri = 1
-        while ri < len(rpo_order) {
+        while ri < rpo_order.len() {
             let b = rpo_order[ri]
-            if b >= 0 && b < len(preds) && b < len(idom) {
+            if b >= 0 && b < preds.len() && b < idom.len() {
                 let ps = preds[b]
                 var new_idom = -1
                 var k = 0
-                while k < len(ps) {
+                while k < ps.len() {
                     let p = ps[k]
-                    if p >= 0 && p < len(idom) && idom[p] >= 0 {
+                    if p >= 0 && p < idom.len() && idom[p] >= 0 {
                         if new_idom < 0 {
                             new_idom = p
                         } else {
@@ -184,8 +184,8 @@ pure fn block_dominates(idom List[Int], dom Int, node Int) Bool {
     }
     var cur = node
     var steps = 0
-    let max_steps = mir_inc(len(idom))
-    while steps < max_steps && cur >= 0 && cur < len(idom) {
+    let max_steps = mir_inc(idom.len())
+    while steps < max_steps && cur >= 0 && cur < idom.len() {
         if cur == dom {
             return true
         }
@@ -264,7 +264,7 @@ impl MirModule {
             return Err("SSA error in `" ++ fn_name ++ "`: undefined " ++ ctx)
         }
         let vr = v.raw()
-        if vr < 1 || vr >= len(def_pos) || vr >= len(def_block) {
+        if vr < 1 || vr >= def_pos.len() || vr >= def_block.len() {
             return Err("SSA error in `" ++ fn_name ++ "`: undefined " ++ ctx)
         }
         if def_pos[vr] < 0 {
@@ -277,8 +277,8 @@ impl MirModule {
             }
             return Ok(true)
         }
-        if bi >= 0 && bi < len(reachable) && reachable[bi] {
-            if db < 0 || db >= len(reachable) {
+        if bi >= 0 && bi < reachable.len() && reachable[bi] {
+            if db < 0 || db >= reachable.len() {
                 return Err(
                     "SSA error in `" ++ fn_name ++ "`: cross-block value used in `"
                     ++ blk_label ++ "` is not dominated by defining block on " ++ ctx
@@ -291,7 +291,7 @@ impl MirModule {
                 )
             }
         } else {
-            if db < 0 || db >= len(reachable) {
+            if db < 0 || db >= reachable.len() {
                 return Err("SSA error in `" ++ fn_name ++ "`: cross-block use from unreachable block on " ++ ctx)
             }
             if !reachable[db] {
@@ -314,20 +314,20 @@ impl MirModule {
         reachable List[Bool],
         edge_ctx Text
     ) Result[Bool, Text] {
-        if tgt < 0 || tgt >= len(f.blocks) || !ssa_target_valid(tgt, len(f.blocks)) {
+        if tgt < 0 || tgt >= f.blocks.len() || !ssa_target_valid(tgt, f.blocks.len()) {
             return Err("SSA error in `" ++ f.name ++ "`: " ++ edge_ctx ++ " target out of range")
         }
         let dst_params = f.blocks[tgt].params
-        if !ssa_block_param_arity_ok(len(args), len(dst_params)) {
+        if !ssa_block_param_arity_ok(args.len(), dst_params.len()) {
             return Err("SSA error in `" ++ f.name ++ "`: " ++ edge_ctx ++ " block-param arity mismatch")
         }
         var ai = 0
-        while ai < len(args) && ai < len(dst_params) {
+        while ai < args.len() && ai < dst_params.len() {
             discard MirModule.check_val_dominated(
                 f.name, blk_label, bi, 0, true, args[ai], def_pos, def_block, idom, reachable, edge_ctx ++ " arg"
             )?
             let av = args[ai].raw()
-            if av >= 0 && av < len(def_tys) {
+            if av >= 0 && av < def_tys.len() {
                 let actual_ty = def_tys[av]
                 let exp_ty = dst_params[ai].ty
                 if !MirModule.edge_types_compatible(actual_ty, exp_ty) {
@@ -352,20 +352,20 @@ impl MirModule {
     pub pure fn validate_ssa(self) Result[Bool, Text]
         ensures match result {
         Ok(_) => true
-        Err(_) => len(self.funcs) > 0
+        Err(_) => self.funcs.len() > 0
     }
     {
-        if len(self.funcs) == 0 {
+        if self.funcs.len() == 0 {
             return Ok(true)
         }
         var fi = 0
-        while fi < len(self.funcs) {
+        while fi < self.funcs.len() {
             let f = self.funcs[fi]
             if f.is_extern {
                 fi = mir_inc(fi)
                 continue
             }
-            let nb = len(f.blocks)
+            let nb = f.blocks.len()
             if nb == 0 {
                 return Err("SSA error in `" ++ f.name ++ "`: non-extern function has 0 basic blocks")
             }
@@ -376,9 +376,9 @@ impl MirModule {
             var def_ops = List.filled(max_v, MirOpKind.OpConstUnit)
             var cursor = 0
             var pi = 0
-            while pi < len(f.params) {
+            while pi < f.params.len() {
                 let pv = f.params[pi].val.raw()
-                if pv < 1 || pv >= len(def_pos) || pv >= len(def_block) {
+                if pv < 1 || pv >= def_pos.len() || pv >= def_block.len() {
                     return Err("SSA error in `" ++ f.name ++ "`: invalid param value id")
                 }
                 if def_pos[pv] >= 0 {
@@ -386,10 +386,10 @@ impl MirModule {
                 }
                 def_pos[pv] = cursor
                 def_block[pv] = 0
-                if pv < len(def_tys) {
+                if pv < def_tys.len() {
                     def_tys[pv] = f.params[pi].ty
                 }
-                if pv < len(def_ops) {
+                if pv < def_ops.len() {
                     def_ops[pv] = MirOpKind.OpParam
                 }
                 cursor = mir_inc(cursor)
@@ -403,9 +403,9 @@ impl MirModule {
                     return Err("SSA error in `" ++ f.name ++ "`: block `" ++ blk.label ++ "` missing terminator")
                 }
                 var bpi = 0
-                while bpi < len(blk.params) {
+                while bpi < blk.params.len() {
                     let bpv = blk.params[bpi].val.raw()
-                    if bpv < 1 || bpv >= len(def_pos) || bpv >= len(def_block) {
+                    if bpv < 1 || bpv >= def_pos.len() || bpv >= def_block.len() {
                         return Err("SSA error in `" ++ f.name ++ "`: invalid block param value id")
                     }
                     if def_pos[bpv] >= 0 {
@@ -413,21 +413,21 @@ impl MirModule {
                     }
                     def_pos[bpv] = cursor
                     def_block[bpv] = bi
-                    if bpv < len(def_tys) {
+                    if bpv < def_tys.len() {
                         def_tys[bpv] = blk.params[bpi].ty
                     }
-                    if bpv < len(def_ops) {
+                    if bpv < def_ops.len() {
                         def_ops[bpv] = MirOpKind.OpBlockParam
                     }
                     cursor = mir_inc(cursor)
                     bpi = mir_inc(bpi)
                 }
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
                     if ins.dst.is_some() {
                         let dv = ins.dst.raw()
-                        if dv < 0 || dv >= len(def_pos) || dv >= len(def_block) {
+                        if dv < 0 || dv >= def_pos.len() || dv >= def_block.len() {
                             return Err("SSA error in `" ++ f.name ++ "`: dst value id out of range")
                         }
                         if def_pos[dv] >= 0 {
@@ -435,10 +435,10 @@ impl MirModule {
                         }
                         def_pos[dv] = cursor
                         def_block[dv] = bi
-                        if dv < len(def_tys) {
+                        if dv < def_tys.len() {
                             def_tys[dv] = ins.ty
                         }
-                        if dv < len(def_ops) {
+                        if dv < def_ops.len() {
                             def_ops[dv] = ins.op
                         }
                     }
@@ -472,7 +472,7 @@ impl MirModule {
                             return Err("SSA error in `" ++ f.name ++ "`: switch default target out of range")
                         }
                         var ci0 = 0
-                        while ci0 < len(tm0.cases) {
+                        while ci0 < tm0.cases.len() {
                             let ctb = tm0.cases[ci0].target.raw()
                             if ctb < 0 || ctb >= nb || !ssa_target_valid(ctb, nb) {
                                 return Err("SSA error in `" ++ f.name ++ "`: switch case target out of range")
@@ -489,17 +489,17 @@ impl MirModule {
             }
             let (idom, reachable) = compute_cfg_dominators(f)
             // Pass 2: validate full dominator-tree SSA dominance, local bounds, CFG edges & types
-            var cursor2 = len(f.params)
+            var cursor2 = f.params.len()
             bi = 0
             while bi < nb {
                 let blk = f.blocks[bi]
                 var bpi = 0
-                while bpi < len(blk.params) {
+                while bpi < blk.params.len() {
                     cursor2 = mir_inc(cursor2)
                     bpi = mir_inc(bpi)
                 }
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
                     let use_p = cursor2
                     if ins.a0.is_some() {
@@ -513,24 +513,24 @@ impl MirModule {
                         )?
                     }
                     var ai = 0
-                    while ai < len(ins.args) {
+                    while ai < ins.args.len() {
                         discard MirModule.check_val_dominated(
                             f.name, blk.label, bi, use_p, false, ins.args[ai], def_pos, def_block, idom, reachable, "call/aggregate arg"
                         )?
                         ai = mir_inc(ai)
                     }
                     if ins.op.uses_local_slot() {
-                        if ins.local_id.raw() >= len(f.locals) {
+                        if ins.local_id.raw() >= f.locals.len() {
                             return Err("SSA error in `" ++ f.name ++ "`: local index out of range")
                         }
                     }
-                    if ins.op.tag() == MirOpKind.OpEnumNew.tag() && len(ins.args) > 100000 {
+                    if ins.op.tag() == MirOpKind.OpEnumNew.tag() && ins.args.len() > 100000 {
                         return Err("SSA error in `" ++ f.name ++ "`: enum payload count exceeds 100000")
                     }
                     if ins.op.tag() == MirOpKind.OpEnumPayload.tag() && (ins.imm_int < 0 || ins.imm_int > 100000) {
                         return Err("SSA error in `" ++ f.name ++ "`: enum payload slot index out of range")
                     }
-                    if ins.op.tag() == MirOpKind.OpAllocRecord.tag() && len(ins.args) > 100000 {
+                    if ins.op.tag() == MirOpKind.OpAllocRecord.tag() && ins.args.len() > 100000 {
                         return Err("SSA error in `" ++ f.name ++ "`: record field count exceeds 100000")
                     }
                     if (ins.op.tag() == MirOpKind.OpFieldGet.tag() || ins.op.tag() == MirOpKind.OpFieldSet.tag())
@@ -543,17 +543,17 @@ impl MirModule {
                         && ins.ty.kind.tag() != MirTypeKind.MtPtr.tag()) {
                         return Err("SSA error in `" ++ f.name ++ "`: scalar cast target must be integer, bool, float, or ptr")
                     }
-                    let a0_ty = if ins.a0.is_some() && ins.a0.raw() < len(def_tys) {
+                    let a0_ty = if ins.a0.is_some() && ins.a0.raw() < def_tys.len() {
                         def_tys[ins.a0.raw()]
                     } else {
                         MirType.unit()
                     }
-                    let a1_ty = if ins.a1.is_some() && ins.a1.raw() < len(def_tys) {
+                    let a1_ty = if ins.a1.is_some() && ins.a1.raw() < def_tys.len() {
                         def_tys[ins.a1.raw()]
                     } else {
                         MirType.unit()
                     }
-                    let a0_op = if ins.a0.is_some() && ins.a0.raw() < len(def_ops) {
+                    let a0_op = if ins.a0.is_some() && ins.a0.raw() < def_ops.len() {
                         def_ops[ins.a0.raw()]
                     } else {
                         MirOpKind.OpConstUnit
@@ -580,7 +580,7 @@ impl MirModule {
                             f.name, blk.label, bi, 0, true, tm.cond, def_pos, def_block, idom, reachable, "branch condition"
                         )?
                         let cr = tm.cond.raw()
-                        if cr >= 0 && cr < len(def_tys) && def_tys[cr].kind.tag() != MirTypeKind.MtBool.tag() {
+                        if cr >= 0 && cr < def_tys.len() && def_tys[cr].kind.tag() != MirTypeKind.MtBool.tag() {
                             return Err("SSA error in `" ++ f.name ++ "`: branch condition must have Bool type, got `" ++ def_tys[cr].name ++ "`")
                         }
                         discard MirModule.check_edge_args(
@@ -595,24 +595,24 @@ impl MirModule {
                             f.name, blk.label, bi, 0, true, tm.cond, def_pos, def_block, idom, reachable, "switch scrutinee"
                         )?
                         let sr = tm.cond.raw()
-                        let scrut_ty = if sr >= 0 && sr < len(def_tys) { def_tys[sr] } else { MirType.unit() }
+                        let scrut_ty = if sr >= 0 && sr < def_tys.len() { def_tys[sr] } else { MirType.unit() }
                         if !scrut_ty.kind.is_int() && scrut_ty.kind.tag() != MirTypeKind.MtBool.tag() {
                             return Err("SSA error in `" ++ f.name ++ "`: switch scrutinee must be integer or Bool, got `" ++ scrut_ty.name ++ "`")
                         }
                         let db = tm.target.raw()
-                        if db < 0 || db >= len(f.blocks) || !ssa_target_valid(db, nb) {
+                        if db < 0 || db >= f.blocks.len() || !ssa_target_valid(db, nb) {
                             return Err("SSA error in `" ++ f.name ++ "`: switch default target out of range")
                         }
-                        if len(f.blocks[db].params) != 0 {
+                        if f.blocks[db].params.len() != 0 {
                             return Err("SSA error in `" ++ f.name ++ "`: switch default target block expects block params")
                         }
                         var ci = 0
-                        while ci < len(tm.cases) {
+                        while ci < tm.cases.len() {
                             let ctb = tm.cases[ci].target.raw()
-                            if ctb < 0 || ctb >= len(f.blocks) || !ssa_target_valid(ctb, nb) {
+                            if ctb < 0 || ctb >= f.blocks.len() || !ssa_target_valid(ctb, nb) {
                                 return Err("SSA error in `" ++ f.name ++ "`: switch case target out of range")
                             }
-                            if len(f.blocks[ctb].params) != 0 {
+                            if f.blocks[ctb].params.len() != 0 {
                                 return Err("SSA error in `" ++ f.name ++ "`: switch case target block expects block params")
                             }
                             let ctag = tm.cases[ci].tag
@@ -620,7 +620,7 @@ impl MirModule {
                                 return Err("SSA error in `" ++ f.name ++ "`: switch case key out of range for scrutinee type `" ++ scrut_ty.name ++ "`")
                             }
                             var pj = 0
-                            while pj < ci && pj < len(tm.cases) {
+                            while pj < ci && pj < tm.cases.len() {
                                 if tm.cases[pj].tag == ctag {
                                     return Err("SSA error in `" ++ f.name ++ "`: duplicate switch case key")
                                 }
@@ -635,7 +635,7 @@ impl MirModule {
                                 f.name, blk.label, bi, 0, true, tm.ret_val, def_pos, def_block, idom, reachable, "return value"
                             )?
                             let rv = tm.ret_val.raw()
-                            if f.ret_ty.kind.tag() != MirTypeKind.MtUnit.tag() && rv >= 0 && rv < len(def_tys) {
+                            if f.ret_ty.kind.tag() != MirTypeKind.MtUnit.tag() && rv >= 0 && rv < def_tys.len() {
                                 if !MirModule.edge_types_compatible(def_tys[rv], f.ret_ty) {
                                     return Err(
                                         "SSA error in `" ++ f.name ++ "`: return value type mismatch: got `"
@@ -853,7 +853,7 @@ impl MirModule {
         b.push("mir_module ")
         b.push_line(self.name)
         var fi = 0
-        while fi < len(self.funcs) {
+        while fi < self.funcs.len() {
             let f = self.funcs[fi]
             if f.is_extern {
                 b.push("extern fn @")
@@ -866,7 +866,7 @@ impl MirModule {
             b.push(f.name)
             b.push("(")
             var pi = 0
-            while pi < len(f.params) {
+            while pi < f.params.len() {
                 if pi > 0 {
                     b.push(", ")
                 }
@@ -880,14 +880,14 @@ impl MirModule {
             b.push(f.ret_ty.name)
             b.push_line(" {")
             var bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 let blk = f.blocks[bi]
                 b.push("  ")
                 b.push(blk.label)
-                if len(blk.params) > 0 {
+                if blk.params.len() > 0 {
                     b.push("(")
                     var bpi = 0
-                    while bpi < len(blk.params) {
+                    while bpi < blk.params.len() {
                         if bpi > 0 {
                             b.push(", ")
                         }
@@ -901,7 +901,7 @@ impl MirModule {
                 }
                 b.push_line(":")
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
                     b.push("    ")
                     if ins.dst.is_some() {
@@ -943,10 +943,10 @@ impl MirModule {
                         b.push(", %")
                         b.push_int(ins.a1.raw())
                     }
-                    if len(ins.args) > 0 {
+                    if ins.args.len() > 0 {
                         b.push("(")
                         var ai = 0
-                        while ai < len(ins.args) {
+                        while ai < ins.args.len() {
                             if ai > 0 {
                                 b.push(", ")
                             }
@@ -1031,13 +1031,13 @@ impl MirModule {
 
         // Validate static data blobs (`.rodata`, `.data`, `.bss`, custom sections) fail-closed
         var di = 0
-        while di < len(self.data_blobs) {
+        while di < self.data_blobs.len() {
             let db = self.data_blobs[di]
             if db.name.is_empty() || db.name == "__mir_unit_enums" || db.name.starts_with(".str.") {
                 return Err("freestanding --no-runtime invalid data blob symbol name `" ++ db.name ++ "`")
             }
             var pj = 0
-            while pj < di && pj < len(self.data_blobs) {
+            while pj < di && pj < self.data_blobs.len() {
                 if self.data_blobs[pj].name == db.name {
                     return Err("freestanding --no-runtime duplicate data blob symbol `" ++ db.name ++ "`")
                 }
@@ -1057,7 +1057,7 @@ impl MirModule {
             }
             match db.kind {
                 MirDataKind.DkBss => {
-                    if db.bss_size <= 0 || len(db.bytes) != 0 {
+                    if db.bss_size <= 0 || db.bytes.len() != 0 {
                         return Err("freestanding --no-runtime invalid .bss blob `" ++ db.name ++ "`")
                     }
                 }
@@ -1072,7 +1072,7 @@ impl MirModule {
 
         var checked_fns = 0
         var fi = 0
-        while fi < len(self.funcs) {
+        while fi < self.funcs.len() {
             let f = self.funcs[fi]
             if !mir_is_valid_section_name(f.section_name, true) {
                 return Err(
@@ -1088,7 +1088,7 @@ impl MirModule {
                 if mir_is_freestanding_intrinsic(f.name) {
                     let bname = mir_intrinsic_blob_name(f.name)
                     if !bname.is_empty() {
-                        if len(f.params) != 0 {
+                        if f.params.len() != 0 {
                             return Err("freestanding --no-runtime blob intrinsic `" ++ f.name ++ "` must take 0 params")
                         }
                         if self.find_data_blob(bname).is_none() {
@@ -1097,10 +1097,10 @@ impl MirModule {
                     } else if f.name.match(
                         "__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" | "__mir_ptr_write32"
                     ) {
-                        if len(f.params) != 3 {
+                        if f.params.len() != 3 {
                             return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 3 params")
                         }
-                    } else if len(f.params) != 2 {
+                    } else if f.params.len() != 2 {
                         return Err("freestanding --no-runtime intrinsic `" ++ f.name ++ "` must take 2 params")
                     }
                     fi = mir_inc(fi)
@@ -1117,7 +1117,7 @@ impl MirModule {
                 }
                 discard mir_check_freestanding_target_ty(f.ret_ty, target_triple, allow_f64, allow_f32, f.name)?
                 var epi = 0
-                while epi < len(f.params) {
+                while epi < f.params.len() {
                     discard mir_check_freestanding_target_ty(
                         f.params[epi].ty,
                         target_triple,
@@ -1132,7 +1132,7 @@ impl MirModule {
             }
             // Validate parameter, local, and return types
             var pi = 0
-            while pi < len(f.params) {
+            while pi < f.params.len() {
                 let pty = f.params[pi].ty
                 let p_ok = self.type_is_flat_scalar_pod(pty) || pty.kind.tag() == MirTypeKind.MtText.tag()
                 if !p_ok {
@@ -1153,7 +1153,7 @@ impl MirModule {
             }
             discard mir_check_freestanding_target_ty(f.ret_ty, target_triple, allow_f64, allow_f32, f.name)?
             var lti = 0
-            while lti < len(f.locals) {
+            while lti < f.locals.len() {
                 discard mir_check_freestanding_target_ty(f.locals[lti].ty, target_triple, allow_f64, allow_f32, f.name)?
                 lti = mir_inc(lti)
             }
@@ -1163,7 +1163,7 @@ impl MirModule {
             var val_tys = List.filled(cap, MirType.unit())
             var val_ops = List.filled(cap, MirOpKind.OpConstUnit)
             pi = 0
-            while pi < len(f.params) {
+            while pi < f.params.len() {
                 let pv = f.params[pi].val.raw()
                 if pv >= 0 && pv < cap {
                     val_tys[pv] = f.params[pi].ty
@@ -1172,10 +1172,10 @@ impl MirModule {
                 pi = mir_inc(pi)
             }
             var bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 let blk = f.blocks[bi]
                 var bpi = 0
-                while bpi < len(blk.params) {
+                while bpi < blk.params.len() {
                     let bp = blk.params[bpi]
                     discard mir_check_freestanding_target_ty(bp.ty, target_triple, allow_f64, allow_f32, f.name)?
                     if bp.val.raw() >= 0 && bp.val.raw() < cap {
@@ -1185,7 +1185,7 @@ impl MirModule {
                     bpi = mir_inc(bpi)
                 }
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
                     if ins.dst.is_some() && ins.dst.raw() < cap {
                         val_tys[ins.dst.raw()] = if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some()
@@ -1204,14 +1204,14 @@ impl MirModule {
             // Reject loop-header block parameters carrying composite POD pointers (prevents loop-alias hazard)
             let (idom, _) = compute_cfg_dominators(f)
             bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 let succs = cfg_block_succs(f, bi)
                 var si = 0
-                while si < len(succs) {
+                while si < succs.len() {
                     let tgt = succs[si]
-                    if tgt >= 0 && tgt < len(f.blocks) && block_dominates(idom, tgt, bi) {
+                    if tgt >= 0 && tgt < f.blocks.len() && block_dominates(idom, tgt, bi) {
                         var bpi = 0
-                        while bpi < len(f.blocks[tgt].params) {
+                        while bpi < f.blocks[tgt].params.len() {
                             if self.pod_slot_count(f.blocks[tgt].params[bpi].ty) > 0 {
                                 return Err(
                                     "freestanding --no-runtime forbids loop-carried POD block param in `"
@@ -1228,10 +1228,10 @@ impl MirModule {
 
             // Audit every instruction in every block fail-closed
             bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 let blk = f.blocks[bi]
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
                     let bad_sym = mir_freestanding_op_forbidden_sym(ins.op)
                     if !bad_sym.is_empty() {
@@ -1260,7 +1260,7 @@ impl MirModule {
                                     ++ "` in `" ++ f.name ++ "`"
                                 )
                             }
-                        } else if ins.imm_int >= len(self.strings) {
+                        } else if ins.imm_int >= self.strings.len() {
                             return Err("freestanding --no-runtime string literal index out of range in `" ++ f.name ++ "`")
                         }
                     }
@@ -1276,14 +1276,14 @@ impl MirModule {
                         )
                     }
                     if ins.op.tag() == MirOpKind.OpAllocRecord.tag() {
-                        if len(ins.args) > 128 || self.pod_slot_count(ins.ty) == 0 {
+                        if ins.args.len() > 128 || self.pod_slot_count(ins.ty) == 0 {
                             return Err(
                                 "freestanding --no-runtime forbids heap/non-POD allocation `"
                                 ++ ins.imm_str ++ "` (op `OpAllocRecord` in `" ++ f.name ++ "`)"
                             )
                         }
                         var ai = 0
-                        while ai < len(ins.args) {
+                        while ai < ins.args.len() {
                             let ar = ins.args[ai].raw()
                             let aty = if ar >= 0 && ar < cap { val_tys[ar] } else { MirType.unit() }
                             if !aty.is_flat_scalar() && !self.enum_is_unit_rodata(aty) {
@@ -1295,16 +1295,16 @@ impl MirModule {
                             ai = mir_inc(ai)
                         }
                     } else if ins.op.tag() == MirOpKind.OpEnumNew.tag() {
-                        let is_rodata_unit = len(ins.args) == 0 && ins.imm_int >= 0 && ins.imm_int < 256
+                        let is_rodata_unit = ins.args.len() == 0 && ins.imm_int >= 0 && ins.imm_int < 256
                         if !is_rodata_unit {
-                            if len(ins.args) > 64 || self.pod_slot_count(ins.ty) == 0 {
+                            if ins.args.len() > 64 || self.pod_slot_count(ins.ty) == 0 {
                                 return Err(
                                     "freestanding --no-runtime forbids heap/non-POD enum `"
                                     ++ ins.imm_str ++ "` (op `OpEnumNew` in `" ++ f.name ++ "`)"
                                 )
                             }
                             var ei = 0
-                            while ei < len(ins.args) {
+                            while ei < ins.args.len() {
                                 let ar = ins.args[ei].raw()
                                 let aty = if ar >= 0 && ar < cap { val_tys[ar] } else { MirType.unit() }
                                 if !aty.is_flat_scalar() && !self.enum_is_unit_rodata(aty) {
@@ -1317,20 +1317,20 @@ impl MirModule {
                             }
                         }
                     } else if ins.op.tag() == MirOpKind.OpCall.tag() {
-                        let cname = if ins.imm_int >= 0 && ins.imm_int < len(self.funcs) {
+                        let cname = if ins.imm_int >= 0 && ins.imm_int < self.funcs.len() {
                             self.funcs[ins.imm_int].name
                         } else {
                             ins.imm_str
                         }
-                        let is_intrin = ins.imm_int >= 0 && ins.imm_int < len(self.funcs)
+                        let is_intrin = ins.imm_int >= 0 && ins.imm_int < self.funcs.len()
                             && self.funcs[ins.imm_int].is_extern && mir_is_freestanding_intrinsic(cname)
                         if !is_intrin && mir_is_forbidden_freestanding_sym(cname) {
                             return Err("freestanding --no-runtime forbids heap/runtime call: " ++ cname)
                         }
-                        if !is_intrin && ins.imm_int >= 0 && ins.imm_int < len(self.funcs)
+                        if !is_intrin && ins.imm_int >= 0 && ins.imm_int < self.funcs.len()
                             && self.funcs[ins.imm_int].is_extern {
                             var ai = 0
-                            while ai < len(ins.args) {
+                            while ai < ins.args.len() {
                                 let ar = ins.args[ai].raw()
                                 if ar >= 0 && ar < cap && self.pod_slot_count(val_tys[ar]) > 0 {
                                     return Err(
@@ -1371,7 +1371,7 @@ impl MirModule {
                         }
                     } else if ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
                         let lid = ins.local_id.raw()
-                        if lid >= 0 && lid < len(f.locals) {
+                        if lid >= 0 && lid < f.locals.len() {
                             let lty = f.locals[lid].ty
                             let loc_ok = self.type_is_flat_scalar_pod(lty)
                                 || (lty.kind.tag() == MirTypeKind.MtEnum.tag() && lty.name == "Option"
@@ -1385,7 +1385,7 @@ impl MirModule {
                         }
                     } else if ins.op.tag() == MirOpKind.OpLocalStore.tag() {
                         let lid = ins.local_id.raw()
-                        if lid >= 0 && lid < len(f.locals) {
+                        if lid >= 0 && lid < f.locals.len() {
                             let lty = f.locals[lid].ty
                             let st_ok = self.type_is_flat_scalar_pod(lty)
                                 || lty.kind.tag() == MirTypeKind.MtText.tag()

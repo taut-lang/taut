@@ -23,7 +23,7 @@ fn assert_expand_and_reparse(src Text, expected List[Text]) Text {
         }
     }
     var i = 0
-    while i < len(expected) {
+    while i < expected.len() {
         testing.assert_true(
             out.contains(expected[i]),
             "expanded output missing `" ++ expected[i] ++ "`:\n" ++ out
@@ -37,7 +37,7 @@ fn assert_expand_and_reparse(src Text, expected List[Text]) Text {
             dummy_parse_output()
         }
     }
-    testing.assert_true(len(reparsed.errors) == 0, "re-parse must produce 0 errors")
+    testing.assert_true(reparsed.errors.len() == 0, "re-parse must produce 0 errors")
     match assert_post_expansion_closed(reparsed.arena, reparsed.program.decls) {
         Ok(_) => {}
         Err(ce) => {
@@ -238,8 +238,8 @@ pub fn main_call() Text {
         }
     }
     testing.assert_true(reg_mod.stage2_generated >= 3, "Stage-2 should generate TOOL_COUNT, dispatch_tool, internal_helper")
-    testing.assert_true(len(reg_mod.imports) == 2, "origin imports must be preserved across Stage-2")
-    testing.assert_true(len(reg_mod.attr_scope) >= 1, "origin attr_scope must contain imported @tool")
+    testing.assert_true(reg_mod.imports.len() == 2, "origin imports must be preserved across Stage-2")
+    testing.assert_true(reg_mod.attr_scope.len() >= 1, "origin attr_scope must contain imported @tool")
 
     let sp = syntax.Span.zero()
     let sym_fn = res.resolve_cross_pkg_symbol("caller_pkg", "registry_pkg", "dispatch_tool", sp)
@@ -281,7 +281,7 @@ pub fn main_call() Text {
     testing.assert_true(reg_src.contains("\"delete_file\""), "delete_file branch missing:\n" ++ reg_src)
     testing.assert_true(reg_src.contains("// @expanded-from comptime_stage2"), "Stage-2 origin comment missing:\n" ++ reg_src)
     match syntax.Parser.parse_source(reg_src) {
-        Ok(p) => { testing.assert_true(len(p.errors) == 0, "Stage-2 formatted module must re-parse cleanly") }
+        Ok(p) => { testing.assert_true(p.errors.len() == 0, "Stage-2 formatted module must re-parse cleanly") }
         Err(se) => { testing.assert_true(false, "Stage-2 formatted module failed re-parse: " ++ se.message) }
     }
 }
@@ -645,7 +645,7 @@ pub fn compute(v Int) Int {
     testing.assert_true(user_src.contains("tmp + y"), "caller reference to `tmp` must not be captured:\n" ++ user_src)
 
     match syntax.Parser.parse_source(user_src) {
-        Ok(p) => { testing.assert_true(len(p.errors) == 0, "expanded macro user module must re-parse cleanly") }
+        Ok(p) => { testing.assert_true(p.errors.len() == 0, "expanded macro user module must re-parse cleanly") }
         Err(se) => { testing.assert_true(false, "expanded macro user module failed re-parse: " ++ se.message) }
     }
 
@@ -734,7 +734,7 @@ fn test_t3b_p2_7_strongly_typed_reflection_and_comptime_record_erasure() {
     }
     testing.assert_true(f_meta.has_attr("tool"), "FnInfo.has_attr")
     testing.assert_true(f_meta.attr_arg("tool") == "read_file", "FnInfo.attr_arg")
-    testing.assert_true(len(f_meta.non_self_params()) == 1, "FnInfo.non_self_params")
+    testing.assert_true(f_meta.non_self_params().len() == 1, "FnInfo.non_self_params")
     testing.assert_true(f_meta.params[0].doc == "File path.", "ParamInfo.doc")
 
     let src = """
@@ -769,7 +769,7 @@ comptime {
             }
         }
     }
-    testing.assert_true(len(res.modules[0].erased_comptime_decls) == 3, "comptime block, ToolSpec, and describe_spec must all be erased")
+    testing.assert_true(res.modules[0].erased_comptime_decls.len() == 3, "comptime block, ToolSpec, and describe_spec must all be erased")
     let out = ExpandFmt.format_module(res, 0, ExpandFormatOptions.default())
     testing.assert_true(out.contains("pub const SPEC_LABEL Text = \"grep/3\""), "SPEC_LABEL missing:\n" ++ out)
     testing.assert_true(!out.contains("record ToolSpec"), "comptime record MUST be erased from runtime output:\n" ++ out)
@@ -994,7 +994,7 @@ pub pure fn sum_upto(n Int) Int {
     var dst = syntax.AstArena.new()
     var cloned_decls List[syntax.DeclId] = []
     var di = 0
-    while di < len(parsed.program.decls) {
+    while di < parsed.program.decls.len() {
         match AstCloner.clone_decl(parsed.arena, dst, parsed.program.decls[di], 0) {
             Ok(nd) => cloned_decls.push(nd)
             Err(_) => { testing.assert_true(false, "AstCloner.clone_decl failed") }
@@ -1003,7 +1003,7 @@ pub pure fn sum_upto(n Int) Int {
     }
     var fb = text.TextBuilder.new()
     var ci = 0
-    while ci < len(cloned_decls) {
+    while ci < cloned_decls.len() {
         fb.push(ExpandFmt.decl_to_text(dst, cloned_decls[ci], [], ExpandFormatOptions.clean()))
         ci = ct_step_inc(ci)
     }
@@ -1016,7 +1016,7 @@ pub pure fn sum_upto(n Int) Int {
     // Reparse the ExpandFmt output cleanly!
     match syntax.Parser.parse_source(formatted) {
         Ok(p2) => {
-            testing.assert_true(len(p2.program.decls) == len(parsed.program.decls), "reparse decl count preserved")
+            testing.assert_true(p2.program.decls.len() == parsed.program.decls.len(), "reparse decl count preserved")
         }
         Err(e) => {
             testing.assert_true(false, "reparse of ExpandFmt output failed: " ++ e.message)
@@ -1450,7 +1450,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
         "aarch64-none", "x86_64-windows", "aarch64-windows"
     ]
     var ti64 = 0
-    while ti64 < len(targets64) {
+    while ti64 < targets64.len() {
         match ComptimeTarget.parse(targets64[ti64]) {
             Ok(t) => { testing.assert_true(t.ptr_bytes == 8 && t.pointer_width == 64, "64-bit target " ++ targets64[ti64]) }
             Err(e) => { testing.assert_true(false, "failed to parse " ++ targets64[ti64] ++ ": " ++ e.message) }
@@ -1644,7 +1644,7 @@ fn test_v08_rc2_embed_path_validation_positive_and_fail_closed() {
         "@embed(\"assets/ok.bin\")\npub fn not_a_const() Int { 0 }\n",
     ]
     var i = 0
-    while i < len(bad_cases) {
+    while i < bad_cases.len() {
         match ComptimeExpander.expand_source_for_target(bad_cases[i], "riscv32imac") {
             Ok(_) => { testing.assert_true(false, "unsafe @embed case MUST fail closed: " ++ bad_cases[i]) }
             Err(e) => { testing.assert_true(e.code == "E0908", "expected E0908, got " ++ e.format("test.taut")) }
@@ -1738,11 +1738,11 @@ pub pure fn bounded(x Int) Int
             var dst = syntax.AstArena.new()
             match AstCloner.import_program_decls(parsed.arena, parsed.program, dst) {
                 Ok(cloned_decls) => {
-                    testing.assert_true(len(cloned_decls) == len(parsed.program.decls), "AstCloner keeps @file decl count")
+                    testing.assert_true(cloned_decls.len() == parsed.program.decls.len(), "AstCloner keeps @file decl count")
                     let cd0 = dst.decls[cloned_decls[0].raw() - 1]
                     let cd1 = dst.decls[cloned_decls[1].raw() - 1]
-                    testing.assert_true(cd0.is_file_attr() && len(cd0.attrs) == 1 && len(cd0.attrs[0].args) == 3, "AstCloner keeps 3 args on @file #0")
-                    testing.assert_true(cd1.is_file_attr() && len(cd1.attrs) == 1 && len(cd1.attrs[0].args) == 1, "AstCloner keeps arg on @file #1")
+                    testing.assert_true(cd0.is_file_attr() && cd0.attrs.len() == 1 && cd0.attrs[0].args.len() == 3, "AstCloner keeps 3 args on @file #0")
+                    testing.assert_true(cd1.is_file_attr() && cd1.attrs.len() == 1 && cd1.attrs[0].args.len() == 1, "AstCloner keeps arg on @file #1")
                 }
                 Err(e) => { testing.assert_true(false, "AstCloner failed: " ++ e.format("d88_ct.taut")) }
             }

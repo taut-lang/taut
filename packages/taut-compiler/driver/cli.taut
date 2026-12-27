@@ -165,7 +165,7 @@ impl TautcDriver {
         }
         var srv = lsp.LspServer.new()
         let init_out = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")
-        if len(init_out) != 1 || !init_out[0].contains("taut-lsp-pure") {
+        if init_out.len() != 1 || !init_out[0].contains("taut-lsp-pure") {
             return Err("LSP initialize failed")
         }
         let auditor = taut_kernel.ReceiptAuditor.new()
@@ -190,14 +190,14 @@ impl TautcDriver {
     }
 
     pub fn run_argv(argv List[Text]) Int {
-        if len(argv) == 0 {
+        if argv.len() == 0 {
             io.print(TautcDriver.usage())
             return 0
         }
         if argv[0] == "goals" {
             var goals_tail List[Text] = []
             var gi = 1
-            while gi < len(argv) {
+            while gi < argv.len() {
                 goals_tail.push(argv[gi])
                 gi = d_inc(gi)
             }
@@ -207,7 +207,7 @@ impl TautcDriver {
         if cmd.tag() == spec.DriverCmd.CmdApi.tag() {
             var api_tail List[Text] = []
             var ai = 1
-            while ai < len(argv) {
+            while ai < argv.len() {
                 api_tail.push(argv[ai])
                 ai = d_inc(ai)
             }
@@ -216,7 +216,7 @@ impl TautcDriver {
         if cmd.tag() == spec.DriverCmd.CmdSkill.tag() {
             var skill_tail List[Text] = []
             var si = 1
-            while si < len(argv) {
+            while si < argv.len() {
                 skill_tail.push(argv[si])
                 si = d_inc(si)
             }
@@ -225,7 +225,7 @@ impl TautcDriver {
         if cmd.tag() == spec.DriverCmd.CmdCache.tag() {
             var cache_tail List[Text] = []
             var ci = 1
-            while ci < len(argv) {
+            while ci < argv.len() {
                 cache_tail.push(argv[ci])
                 ci = d_inc(ci)
             }
@@ -243,7 +243,7 @@ impl TautcDriver {
         let opts = parsed_cli.opts
         let target = parsed_cli.target
         let all_targets = parsed_cli.all_targets()
-        if len(opts.c_srcs) > 0 {
+        if opts.c_srcs.len() > 0 {
             match CompanionBuildHelper.validate_c_srcs_exist(opts.c_srcs) {
                 Ok(_) => {}
                 Err(e) => {
@@ -306,7 +306,7 @@ impl TautcDriver {
                     io.eprintln("error: `check` requires <path>")
                     return 2
                 }
-                if len(all_targets) > 1 {
+                if all_targets.len() > 1 {
                     return CliMultiPathRunner.run_check_multi(all_targets, opts)
                 }
                 if opts.warn_redundant_checks {
@@ -321,8 +321,8 @@ impl TautcDriver {
                                 io.println(
                                     "EMITTED VIEW INTERFACE: " ++ opts.emit_view_iface_path
                                     ++ " (module=" ++ mf.module_name
-                                    ++ ", records=" ++ text.from_int(len(mf.records))
-                                    ++ ", fns=" ++ text.from_int(len(mf.fns))
+                                    ++ ", records=" ++ text.from_int(mf.records.len())
+                                    ++ ", fns=" ++ text.from_int(mf.fns.len())
                                     ++ ", payload_sha256=" ++ mf.payload_sha256 ++ ")"
                                 )
                             }
@@ -772,11 +772,11 @@ impl TautcDriver {
                 }
                 match CompilerPipeline.expand_path(target, opts) {
                     Ok(mods) => {
-                        if len(mods) == 1 {
+                        if mods.len() == 1 {
                             io.print(mods[0].source)
                         } else {
                             var mi = 0
-                            while mi < len(mods) {
+                            while mi < mods.len() {
                                 if mi > 0 {
                                     io.println("")
                                 }
@@ -838,12 +838,12 @@ fn cov_discover_dir_taut_files_rec(
     depth Int,
     inout out List[Text]
 ) {
-    if depth > 16 || len(out) >= 512 {
+    if depth > 16 || out.len() >= 512 {
         return
     }
     let entries = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
     var i = 0
-    while i < len(entries) && len(out) < 512 {
+    while i < entries.len() && out.len() < 512 {
         let nm = entries[i]
         let full = loader.PathUtil.join(cur_dir, nm)
         if fs.is_dir(full) {
@@ -869,19 +869,19 @@ pure fn cov_group_files_by_dir(files List[Text]) (List[Text], List[List[Text]]) 
     var dirs List[Text] = []
     var groups List[List[Text]] = []
     var i = 0
-    while i < len(files) {
+    while i < files.len() {
         let f = files[i]
         let d = loader.PathUtil.parent_dir(f)
         var found = -1
         var di = 0
-        while di < len(dirs) {
+        while di < dirs.len() {
             if dirs[di] == d {
                 found = di
                 break
             }
             di = d_inc(di)
         }
-        if found >= 0 && found < len(groups) {
+        if found >= 0 && found < groups.len() {
             groups[found].push(f)
         } else {
             dirs.push(d)
@@ -895,7 +895,7 @@ pure fn cov_group_files_by_dir(files List[Text]) (List[Text], List[List[Text]]) 
 pure fn cov_strip_quals(src Text, quals List[Text]) Text {
     var cur = src
     var i = 0
-    while i < len(quals) {
+    while i < quals.len() {
         match strip_module_qualifier_tokens(cur, quals[i]) {
             Ok(s) => { cur = s }
             Err(_) => {}
@@ -907,7 +907,7 @@ pure fn cov_strip_quals(src Text, quals List[Text]) Text {
 
 pure fn cov_range_has_no_diags(rep taut_verify_pure.VerifyReport, lo Int, hi Int) Bool {
     var i = 0
-    while i < len(rep.diagnostics) {
+    while i < rep.diagnostics.len() {
         let ln = rep.diagnostics[i].line
         if ln >= lo && ln <= hi {
             return false
@@ -956,7 +956,7 @@ impl ProofCoverageReporter {
         var parsed_list List[syntax.ParseOutput] = []
         var line_counts List[Int] = []
         var fi = 0
-        while fi < len(pfiles) {
+        while fi < pfiles.len() {
             let fp = pfiles[fi]
             let raw = match fs.read(fp) {
                 Ok(s) => s
@@ -971,7 +971,7 @@ impl ProofCoverageReporter {
             }
             exp_srcs.push(exp_s)
             parsed_list.push(parsed_s)
-            line_counts.push(len(exp_s.lines()))
+            line_counts.push(exp_s.lines().len())
             fi = d_inc(fi)
         }
 
@@ -984,10 +984,10 @@ impl ProofCoverageReporter {
         let body_b = text.TextBuilder.new()
         var dep_line_cnt = 0
         var di = 0
-        while di < len(dep_srcs) {
+        while di < dep_srcs.len() {
             let dls = dep_srcs[di].lines()
             var dli = 0
-            while dli < len(dls) {
+            while dli < dls.len() {
                 body_b.push_line(dls[dli])
                 dep_line_cnt = d_inc(dep_line_cnt)
                 dli = d_inc(dli)
@@ -1004,14 +1004,14 @@ impl ProofCoverageReporter {
         var file_body_offs List[Int] = []
         var cur_body_off = dep_line_cnt
         fi = 0
-        while fi < len(exp_srcs) && fi < len(parsed_list) {
+        while fi < exp_srcs.len() && fi < parsed_list.len() {
             file_body_offs.push(cur_body_off)
             let no_imp = cov_strip_imports_preserve_lines(exp_srcs[fi], parsed_list[fi], imp_lines)
-            let fquals = if fi < len(per_file_quals) { per_file_quals[fi] } else { [] }
-            let stripped_q = if len(fquals) > 0 { cov_strip_quals(no_imp, fquals) } else { no_imp }
+            let fquals = if fi < per_file_quals.len() { per_file_quals[fi] } else { [] }
+            let stripped_q = if fquals.len() > 0 { cov_strip_quals(no_imp, fquals) } else { no_imp }
             let fls = stripped_q.lines()
             var fli = 0
-            while fli < len(fls) {
+            while fli < fls.len() {
                 body_b.push_line(fls[fli])
                 cur_body_off = d_inc(cur_body_off)
                 fli = d_inc(fli)
@@ -1027,11 +1027,11 @@ impl ProofCoverageReporter {
 
         let hdr_b = text.TextBuilder.new()
         var ii = 0
-        while ii < len(imp_lines) {
+        while ii < imp_lines.len() {
             hdr_b.push_line(imp_lines[ii])
             ii = d_inc(ii)
         }
-        let hdr_cnt = len(imp_lines)
+        let hdr_cnt = imp_lines.len()
         let comb_src = hdr_b.finish() ++ body_b.finish()
         let vopts = CompilerPipeline.verify_options(opts).with_embed_lens(embed_lens)
 
@@ -1055,8 +1055,8 @@ impl ProofCoverageReporter {
                 )
                 if !comb_rep.ok {
                     fi = 0
-                    while fi < len(pfiles) && fi < len(parsed_list) && fi < len(file_body_offs)
-                        && fi < len(line_counts) {
+                    while fi < pfiles.len() && fi < parsed_list.len() && fi < file_body_offs.len()
+                        && fi < line_counts.len() {
                         let off_k = d_add(hdr_cnt, file_body_offs[fi])
                         if cov_range_has_no_diags(comb_rep, d_inc(off_k), d_add(off_k, line_counts[fi])) {
                             let f_pfns = ProofCoverageReporter.collect_proved_fns(
@@ -1071,7 +1071,7 @@ impl ProofCoverageReporter {
                                 comb_auto_recs
                             )
                             var pi = 0
-                            while pi < len(f_pfns) {
+                            while pi < f_pfns.len() {
                                 if !cov_has_text(pkg_pfns, f_pfns[pi]) { pkg_pfns.push(f_pfns[pi]) }
                                 pi = d_inc(pi)
                             }
@@ -1081,7 +1081,7 @@ impl ProofCoverageReporter {
                 }
                 var out_entries List[ProofCoverageEntry] = []
                 fi = 0
-                while fi < len(pfiles) && fi < len(exp_srcs) && fi < len(parsed_list) && fi < len(file_body_offs) {
+                while fi < pfiles.len() && fi < exp_srcs.len() && fi < parsed_list.len() && fi < file_body_offs.len() {
                     let off_k = d_add(hdr_cnt, file_body_offs[fi])
                     var f_rep = ProofCoverageReporter.analyze_ctx(
                         CovCtx {
@@ -1113,7 +1113,7 @@ impl ProofCoverageReporter {
                         }
                     }
                     var ei = 0
-                    while ei < len(f_rep.entries) {
+                    while ei < f_rep.entries.len() {
                         out_entries.push(f_rep.entries[ei])
                         ei = d_inc(ei)
                     }
@@ -1125,10 +1125,10 @@ impl ProofCoverageReporter {
                 // Conservative per-file fallback if combined unit has duplicate top-level decls across scripts.
                 var fb_entries List[ProofCoverageEntry] = []
                 fi = 0
-                while fi < len(pfiles) {
+                while fi < pfiles.len() {
                     let fr = ProofCoverageReporter.analyze_file(pfiles[fi], opts)?
                     var ei = 0
-                    while ei < len(fr.entries) {
+                    while ei < fr.entries.len() {
                         fb_entries.push(fr.entries[ei])
                         ei = d_inc(ei)
                     }
@@ -1145,7 +1145,7 @@ impl ProofCoverageReporter {
     /// entry to its exact source file path and line number.
     pub fn analyze_dir(dir_path Text, opts CompileOptions) Result[ProofCoverageReport, Text] {
         let files = cov_discover_dir_taut_files(dir_path)
-        if len(files) == 0 {
+        if files.len() == 0 {
             return Ok(ProofCoverageReport {
                     target = dir_path
                     total_fns = 0
@@ -1164,13 +1164,13 @@ impl ProofCoverageReporter {
         let (pkg_dirs, pkg_groups) = cov_group_files_by_dir(files)
         var all_entries List[ProofCoverageEntry] = []
         var gi = 0
-        while gi < len(pkg_dirs) && gi < len(pkg_groups) {
+        while gi < pkg_dirs.len() && gi < pkg_groups.len() {
             let unit_entries = ProofCoverageReporter.analyze_pkg_unit(pkg_dirs[gi], pkg_groups[gi], opts)?
             var ei = 0
-            while ei < len(unit_entries) {
+            while ei < unit_entries.len() {
                 var e = unit_entries[ei]
                 if e.root_id.starts_with("root_") {
-                    e.root_id = "root_" ++ text.from_int(len(all_entries))
+                    e.root_id = "root_" ++ text.from_int(all_entries.len())
                 }
                 all_entries.push(e)
                 ei = d_inc(ei)
@@ -1185,7 +1185,7 @@ impl ProofCoverageReporter {
         var elwk = 0
         var nc = 0
         var k = 0
-        while k < len(all_entries) {
+        while k < all_entries.len() {
             let e = all_entries[k]
             if e.is_transparent_pure { tc = d_inc(tc) }
             match e.bucket {
@@ -1202,7 +1202,7 @@ impl ProofCoverageReporter {
             }
             k = d_inc(k)
         }
-        let tot = len(all_entries)
+        let tot = all_entries.len()
         let ok = tot > 0 && nc == 0 && d_add(ac, ec) == tot
         let msg = if tot == 0 {
             "FAIL-CLOSED: vacuous 0/0 package directory rejected by `--require-full-coverage`"

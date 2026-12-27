@@ -50,7 +50,7 @@ impl ProofStepGate {
                 }
             }
             syntax.StmtKind.StAssert => {
-                if len(st.body) > 0 && st.name != "assert_block" {
+                if st.body.len() > 0 && st.name != "assert_block" {
                     return ProofStepGate.stmt_uses_layer3_tactic(arena, st.body[0], v_inc(depth))
                 }
                 false
@@ -80,13 +80,13 @@ impl ProofStepGate {
         if en.rhs.is_some() { ProofStepGate.check_expr_proof_gate(arena, en.rhs, diags, v_inc(depth)) }
         if en.cond.is_some() { ProofStepGate.check_expr_proof_gate(arena, en.cond, diags, v_inc(depth)) }
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             ProofStepGate.check_expr_proof_gate(arena, en.args[ai], diags, v_inc(depth))
             ai = v_inc(ai)
         }
         ProofStepGate.check_stmts_proof_gate(arena, en.stmts, diags, v_inc(depth))
         var mi = 0
-        while mi < len(en.arms) {
+        while mi < en.arms.len() {
             if en.arms[mi].guard.is_some() {
                 ProofStepGate.check_expr_proof_gate(arena, en.arms[mi].guard, diags, v_inc(depth))
             }
@@ -105,7 +105,7 @@ impl ProofStepGate {
             return
         }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     match st.kind {
@@ -119,14 +119,14 @@ impl ProofStepGate {
                             ))
                         }
                         syntax.StmtKind.StAssert => {
-                            if st.name != "assert_block" && len(st.body) > 0 {
+                            if st.name != "assert_block" && st.body.len() > 0 {
                                 match arena_get_stmt(arena, st.body[0]) {
                                     Some(by_blk) => {
                                         if by_blk.kind.tag() == syntax.StmtKind.StProof.tag() {
-                                            var needs_proof_mod = len(by_blk.body) == 0
+                                            var needs_proof_mod = by_blk.body.len() == 0
                                                 && !by_blk.name.trim().is_empty()
                                             var bi = 0
-                                            while !needs_proof_mod && bi < len(by_blk.body) {
+                                            while !needs_proof_mod && bi < by_blk.body.len() {
                                                 if ProofStepGate.stmt_uses_layer3_tactic(arena, by_blk.body[bi], 0) {
                                                     needs_proof_mod = true
                                                 }
@@ -182,7 +182,7 @@ impl ProofStepGate {
             return
         }
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -197,7 +197,7 @@ impl ProofStepGate {
                         ProofStepGate.check_stmts_proof_gate(arena, d.body, diags, 0)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -250,7 +250,7 @@ impl P2ByContext {
     pure fn new(env L0Env, eqs List[ProofEqFact]) P2ByContext {
         var eq_copy List[ProofEqFact] = []
         var i = 0
-        while i < len(eqs) {
+        while i < eqs.len() {
             eq_copy.push(eqs[i])
             i = v_inc(i)
         }
@@ -270,7 +270,7 @@ impl P2ByContext {
     pure fn render_assumptions(self) List[Text] {
         var out List[Text] = []
         var i = 0
-        while i < len(self.eqs) {
+        while i < self.eqs.len() {
             let eq = self.eqs[i]
             let lbl = if !eq.name.is_empty() {
                 eq.name ++ " : " ++ eq.lhs_text ++ " == " ++ eq.rhs_text
@@ -281,7 +281,7 @@ impl P2ByContext {
             i = v_inc(i)
         }
         var ri = 0
-        while ri < len(self.revealed_fns) {
+        while ri < self.revealed_fns.len() {
             out.push("revealed(" ++ self.revealed_fns[ri] ++ ")")
             ri = v_inc(ri)
         }
@@ -289,7 +289,7 @@ impl P2ByContext {
     }
 
     pure fn find_eq_by_name(self, name Text) Option[ProofEqFact] {
-        var i = len(self.eqs)
+        var i = self.eqs.len()
         while i > 0 {
             i = v_dec(i)
             if self.eqs[i].name == name {
@@ -310,7 +310,7 @@ impl P2ByContext {
             return
         }
         var i = 0
-        while i < len(self.euf_eqs) {
+        while i < self.euf_eqs.len() {
             if self.euf_eqs[i].0 == lhs && self.euf_eqs[i].1 == rhs {
                 return
             }
@@ -346,7 +346,7 @@ pure fn p2_extract_call_name_args(arena syntax.AstArena, eid syntax.ExprId) Opti
 pure fn p2_collect_rules(steps List[KernelStepSpec]) List[Text] {
     var out List[Text] = []
     var i = 0
-    while i < len(steps) {
+    while i < steps.len() {
         let rn = steps[i].rule_name()
         if !list_has_text(out, rn) {
             out.push(rn)
@@ -382,7 +382,7 @@ pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types Ty
             if head_enum { return true }
             if p2_expr_uses_adt_enum(arena, en.lhs, types, v_inc(depth)) { return true }
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
                 ai = v_inc(ai)
             }
@@ -402,7 +402,7 @@ pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types Ty
             }
             if cal_enum { return true }
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 if p2_expr_uses_adt_enum(arena, en.args[ai], types, v_inc(depth)) { return true }
                 ai = v_inc(ai)
             }
@@ -432,11 +432,11 @@ impl L0Verifier {
     /// Looks up a declared top-level pure/proof function by name.
     pure fn p2_find_fn_decl(self, arena syntax.AstArena, name Text) Option[syntax.DeclNode] {
         let idx = self.fn_decl_idx.get(name)
-        if idx >= 0 && idx < len(arena.decls) {
+        if idx >= 0 && idx < arena.decls.len() {
             return Some(arena.decls[idx])
         }
         var di = 0
-        while di < len(arena.decls) {
+        while di < arena.decls.len() {
             if arena.decls[di].kind.tag() == syntax.DeclKind.DkFn.tag() && arena.decls[di].name == name {
                 return Some(arena.decls[di])
             }
@@ -546,7 +546,7 @@ impl L0Verifier {
                         Some(fd) => {
                             let is_op = attrs_has(fd.attrs, "verify.opaque")
                             let allowed = !is_op || list_has_text(revealed_fns, cname)
-                            if allowed && fd.is_pure && len(fd.params) == len(cargs) && len(fd.body) == 1 {
+                            if allowed && fd.is_pure && fd.params.len() == cargs.len() && fd.body.len() == 1 {
                                 match arena_get_stmt(arena, fd.body[0]) {
                                     Some(bs) => {
                                         if bs.kind.tag() == syntax.StmtKind.StExpr.tag()
@@ -554,7 +554,7 @@ impl L0Verifier {
                                             var pnames List[Text] = []
                                             var arg_eufs List[Text] = []
                                             var pi = 0
-                                            while pi < len(fd.params) && pi < len(cargs) {
+                                            while pi < fd.params.len() && pi < cargs.len() {
                                                 pnames.push(fd.params[pi].name)
                                                 arg_eufs.push(self.p2_unfold_euf(arena, cargs[pi], revealed_fns, unfold_eqs, v_inc(depth)))
                                                 pi = v_inc(pi)
@@ -623,14 +623,14 @@ impl L0Verifier {
                         Some(fd) => {
                             let is_op = attrs_has(fd.attrs, "verify.opaque")
                             let allowed = !is_op || list_has_text(revealed_fns, cname)
-                            if allowed && fd.is_pure && len(fd.params) == len(cargs) && len(fd.body) == 1 {
+                            if allowed && fd.is_pure && fd.params.len() == cargs.len() && fd.body.len() == 1 {
                                 match arena_get_stmt(arena, fd.body[0]) {
                                     Some(bs) => {
                                         if bs.kind.tag() == syntax.StmtKind.StExpr.tag()
                                             && !expr_mentions_ident(arena, bs.expr, cname, 0) {
                                             var sub_env = env.clone_env()
                                             var pi = 0
-                                            while pi < len(fd.params) && pi < len(cargs) {
+                                            while pi < fd.params.len() && pi < cargs.len() {
                                                 match self.p2_expr_to_lin_revealed(
                                                     arena,
                                                     cargs[pi],
@@ -717,7 +717,7 @@ impl L0Verifier {
         var cur_vars List[Text] = []
         var cur_coeffs List[Int] = []
         var ti = 0
-        while ti < len(diff.terms) {
+        while ti < diff.terms.len() {
             let t = diff.terms[ti]
             if t.coeff != 0 {
                 let nc = match v_checked_sub(0, t.coeff) {
@@ -731,13 +731,13 @@ impl L0Verifier {
             ti = v_inc(ti)
         }
         // Pure constant contradiction (e.g. `lhs_lin - rhs_lin` cancels identically to `c <= target_hi`)!
-        if len(cur_vars) == 0 {
+        if cur_vars.len() == 0 {
             if neg_rhs_0 < 0 {
                 // Emit explicit `$lhs`/`$rhs` definition rows so FarkasChecker verifies non-empty 3-row cert!
                 var r0_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$lhs", coeff = 1 }]
                 var r1_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$rhs", coeff = -1 }]
                 var li = 0
-                while li < len(lhs_lin.terms) {
+                while li < lhs_lin.terms.len() {
                     let lt = lhs_lin.terms[li]
                     if lt.coeff != 0 {
                         let neg_c = match v_checked_sub(0, lt.coeff) { Some(v) => v, None => { return None } }
@@ -746,7 +746,7 @@ impl L0Verifier {
                     li = v_inc(li)
                 }
                 var ri = 0
-                while ri < len(rhs_lin.terms) {
+                while ri < rhs_lin.terms.len() {
                     let rt = rhs_lin.terms[ri]
                     if rt.coeff != 0 {
                         r1_terms.push(KernelFarkasTermSpec { var_name = rt.name, coeff = rt.coeff })
@@ -778,7 +778,7 @@ impl L0Verifier {
         // Collect linear equality definitions `v == L` from `bctx.eqs`
         var eq_defs List[P2LinEqEntry] = []
         var ei = 0
-        while ei < len(bctx.eqs) {
+        while ei < bctx.eqs.len() {
             let eq = bctx.eqs[ei]
             if eq.lhs_eid.is_some() && eq.rhs_eid.is_some() {
                 match arena_get_expr(arena, eq.lhs_eid) {
@@ -809,12 +809,12 @@ impl L0Verifier {
         while elim_round < 8 {
             var eliminated_any = false
             var ci = 0
-            while ci < len(cur_vars) && ci < len(cur_coeffs) {
+            while ci < cur_vars.len() && ci < cur_coeffs.len() {
                 let coeff = cur_coeffs[ci]
                 if coeff != 0 {
                     let vname = cur_vars[ci]
                     var di = 0
-                    while di < len(eq_defs) {
+                    while di < eq_defs.len() {
                         if eq_defs[di].var_name == vname {
                             let rlin = eq_defs[di].rhs_lin
                             // If `coeff < 0`, add `w = -coeff` times `(v - rlin <= rlin.const_val)`;
@@ -827,7 +827,7 @@ impl L0Verifier {
                             let sign = if coeff < 0 { 1 } else { -1 }
                             var rterms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = vname, coeff = sign }]
                             var k = 0
-                            while k < len(rlin.terms) {
+                            while k < rlin.terms.len() {
                                 let rt = rlin.terms[k]
                                 if rt.coeff != 0 {
                                     let tc = match v_checked_mul(wrapping { 0 - sign }, rt.coeff) {
@@ -839,7 +839,7 @@ impl L0Verifier {
                                     // Update cur_vars / cur_coeffs
                                     var found = false
                                     var ui = 0
-                                    while ui < len(cur_vars) && ui < len(cur_coeffs) {
+                                    while ui < cur_vars.len() && ui < cur_coeffs.len() {
                                         if cur_vars[ui] == rt.name {
                                             cur_coeffs[ui] = match v_checked_add(cur_coeffs[ui], delta) {
                                                 Some(v) => v
@@ -881,15 +881,15 @@ impl L0Verifier {
         // First try 2-var exact diff bound if exactly two variables remain with opposite equal coefficients!
         var rem_idx List[Int] = []
         var ri0 = 0
-        while ri0 < len(cur_coeffs) {
+        while ri0 < cur_coeffs.len() {
             if cur_coeffs[ri0] != 0 { rem_idx.push(ri0) }
             ri0 = v_inc(ri0)
         }
-        if len(rem_idx) == 2 {
+        if rem_idx.len() == 2 {
             let i0 = rem_idx[0]
             let i1 = rem_idx[1]
-            if i0 >= 0 && i0 < len(cur_coeffs) && i0 < len(cur_vars)
-                && i1 >= 0 && i1 < len(cur_coeffs) && i1 < len(cur_vars) {
+            if i0 >= 0 && i0 < cur_coeffs.len() && i0 < cur_vars.len()
+                && i1 >= 0 && i1 < cur_coeffs.len() && i1 < cur_vars.len() {
                 let c0 = cur_coeffs[i0]
                 let c1 = cur_coeffs[i1]
                 if c0 == wrapping { 0 - c1 } {
@@ -926,7 +926,7 @@ impl L0Verifier {
 
         // Close all remaining non-zero coefficients with interval bounds from `bctx.env`
         var vi = 0
-        while vi < len(cur_vars) && vi < len(cur_coeffs) {
+        while vi < cur_vars.len() && vi < cur_coeffs.len() {
             let c = cur_coeffs[vi]
             if c != 0 {
                 let vn = cur_vars[vi]
@@ -1196,7 +1196,7 @@ impl L0Verifier {
         if !fd.is_pure && !fd.is_proof && !fd.is_ghost {
             return Err("`" ++ cname ++ "` is not a pure/proof lemma")
         }
-        if len(fd.params) != len(cargs) {
+        if fd.params.len() != cargs.len() {
             return Err("lemma `" ++ cname ++ "` arity mismatch")
         }
         if SorryTaintAnalyzer.decl_has_direct_sorry(arena, fd) {
@@ -1208,7 +1208,7 @@ impl L0Verifier {
         var arg_txts List[Text] = []
         var call_env = bctx.env.clone_env()
         var pi = 0
-        while pi < len(fd.params) && pi < len(cargs) {
+        while pi < fd.params.len() && pi < cargs.len() {
             let pn = fd.params[pi].name
             pnames.push(pn)
             arg_eufs.push(p2_expr_to_euf(arena, cargs[pi], 0))
@@ -1222,8 +1222,8 @@ impl L0Verifier {
             pi = v_inc(pi)
         }
         var ci = 0
-        while ci < len(fd.clauses) {
-            let ck = if ci < len(fd.clause_kinds) { fd.clause_kinds[ci] } else { "" }
+        while ci < fd.clauses.len() {
+            let ck = if ci < fd.clause_kinds.len() { fd.clause_kinds[ci] } else { "" }
             if ck == "requires" {
                 let prev_sup = self.suppress_diags
                 self.suppress_diags = true
@@ -1242,8 +1242,8 @@ impl L0Verifier {
         }
         // Extract instantiated equality `ensures` clause
         ci = 0
-        while ci < len(fd.clauses) {
-            let ck = if ci < len(fd.clause_kinds) { fd.clause_kinds[ci] } else { "" }
+        while ci < fd.clauses.len() {
+            let ck = if ci < fd.clause_kinds.len() { fd.clause_kinds[ci] } else { "" }
             if ck == "ensures" {
                 match arena_get_expr(arena, fd.clauses[ci]) {
                     Some(en) => {

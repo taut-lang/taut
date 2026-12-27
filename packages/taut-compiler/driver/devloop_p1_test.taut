@@ -136,7 +136,7 @@ fn test_item1_selective_test_cache_and_negative_controls() {
         }
     }
     let aff_dep = rgraph.affected_targets([dep_file])
-    assert len(aff_dep) == 1 && aff_dep[0] == loader.PathUtil.normalize(app_a_dir)
+    assert aff_dep.len() == 1 && aff_dep[0] == loader.PathUtil.normalize(app_a_dir)
 
     // 1c. Workspace CLI `--affected` run hits cached entries cleanly
     let rc_ws = TautcDriver.run_argv([
@@ -232,7 +232,7 @@ fn test_item1_selective_test_cache_and_negative_controls() {
     let tfiles = fs.read_dir(tcache_dir)
     var corrupted_any = false
     var fi = 0
-    while fi < len(tfiles) {
+    while fi < tfiles.len() {
         if tfiles[fi].ends_with(".testcache.json") {
             let fp = loader.PathUtil.join(tcache_dir, tfiles[fi])
             assert fs.write(fp, "{\"schema\":\"taut-test-result-v1\",\"ok\":true,\"tampered\":true}").is_ok()
@@ -610,7 +610,7 @@ fn test_item3_z3_slot_pool_cap_stale_recovery_and_cli_validation() {
     }
     let swarm_res = scope.join_all()
     let swarm_ms = t_sw0.elapsed_ms()
-    assert len(swarm_res) == 4
+    assert swarm_res.len() == 4
     assert completed.load(sync.ORDER_SEQ_CST) == 4
     let observed_peak = peak_in_flight.load(sync.ORDER_SEQ_CST)
     assert observed_peak >= 1 && observed_peak <= 2
@@ -739,8 +739,8 @@ fn test_item4_opt_os_binary_size_stripping_and_debug_preservation() {
     let nm_dbg = process.Process.spawn_capture("nm", [hello_os_dbg_bin])
     if nm_dbg.is_ok() {
         assert nm_dbg.stdout.contains("main")
-        let cnt_os = if nm_os.is_ok() { len(nm_os.stdout.lines()) } else { 0 }
-        let cnt_dbg = len(nm_dbg.stdout.lines())
+        let cnt_os = if nm_os.is_ok() { nm_os.stdout.lines().len() } else { 0 }
+        let cnt_dbg = nm_dbg.stdout.lines().len()
         assert cnt_os <= cnt_dbg
     }
 

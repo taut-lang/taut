@@ -182,7 +182,7 @@ impl DocAnalyzer {
         var emitted_star = false
         var saw_var = false
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pm = d.params[pi]
             if pi > 0 { b.push(", ") }
             if pm.named_only && !emitted_star && !saw_var {
@@ -200,10 +200,10 @@ impl DocAnalyzer {
             b.push(" ")
             b.push(DocAnalyzer.render_type(arena, d.ret_ty, 0))
         }
-        if len(d.effects) > 0 {
+        if d.effects.len() > 0 {
             b.push(" / ")
             var ei = 0
-            while ei < len(d.effects) {
+            while ei < d.effects.len() {
                 if ei > 0 { b.push(" + ") }
                 b.push(d.effects[ei])
                 ei = loader.sat_inc(ei)
@@ -219,14 +219,14 @@ impl DocAnalyzer {
         // Attributes
         var badges List[Text] = []
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             let ap = d.attrs[ai].path
             b.push("@")
             b.push(ap)
-            if len(d.attrs[ai].args) > 0 {
+            if d.attrs[ai].args.len() > 0 {
                 b.push("(")
                 var aj = 0
-                while aj < len(d.attrs[ai].args) {
+                while aj < d.attrs[ai].args.len() {
                     if aj > 0 { b.push(", ") }
                     b.push(DocAnalyzer.render_expr_short(arena, d.attrs[ai].args[aj], 0))
                     aj = loader.sat_inc(aj)
@@ -285,7 +285,7 @@ impl DocAnalyzer {
                     b.push(" = ")
                     b.push(DocAnalyzer.render_type(arena, d.ret_ty, 0))
                 }
-                if len(d.clauses) > 0 {
+                if d.clauses.len() > 0 {
                     b.push(" where ")
                     b.push(DocAnalyzer.render_expr_short(arena, d.clauses[0], 0))
                 } else if d.expr.is_some() {
@@ -305,8 +305,8 @@ impl DocAnalyzer {
         }
         if d.kind.tag() != syntax.DeclKind.DkTypeAlias.tag() {
             var ci = 0
-            while ci < len(d.clauses) {
-                let ck = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+            while ci < d.clauses.len() {
+                let ck = if ci < d.clause_kinds.len() && !d.clause_kinds[ci].is_empty() {
                     d.clause_kinds[ci]
                 } else {
                     "where"
@@ -319,10 +319,10 @@ impl DocAnalyzer {
             }
         }
         b.push("\n```")
-        if len(badges) > 0 {
+        if badges.len() > 0 {
             b.push("\n\nBadges: ")
             var bi = 0
-            while bi < len(badges) {
+            while bi < badges.len() {
                 if bi > 0 { b.push(" | ") }
                 b.push("`")
                 b.push(badges[bi])
@@ -337,7 +337,7 @@ impl DocAnalyzer {
     pure fn diagnostics_json(doc OpenDoc) json.JsonValue {
         var arr = json.JsonValue.array()
         var i = 0
-        while i < len(doc.parsed.errors) {
+        while i < doc.parsed.errors.len() {
             let err = doc.parsed.errors[i]
             var d = json.JsonValue.object()
             d.put("range", doc.mapper.span_to_range(err.span).to_json())
@@ -349,7 +349,7 @@ impl DocAnalyzer {
             i = loader.sat_inc(i)
         }
         var ci = 0
-        while ci < len(doc.cycle_errors) {
+        while ci < doc.cycle_errors.len() {
             let cerr = doc.cycle_errors[ci]
             var d = json.JsonValue.object()
             d.put("range", LspRange.new(LspPos.new(0, 0), LspPos.new(0, 1)).to_json())
@@ -369,11 +369,11 @@ impl DocAnalyzer {
         let prog = doc.parsed.program
         var arr = json.JsonValue.array()
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             let did = prog.decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
-                if idx >= 0 && idx < len(arena.decls) {
+                if idx >= 0 && idx < arena.decls.len() {
                     let d = arena.decls[idx]
                     if d.kind.tag() != syntax.DeclKind.DkImport.tag() {
                         let range_j = doc.mapper.span_to_range(d.span).to_json()
@@ -389,14 +389,14 @@ impl DocAnalyzer {
                         sym.put("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag().as(Int)))
                         sym.put("range", range_j)
                         sym.put("selectionRange", range_j)
-                        if len(d.methods) > 0 {
+                        if d.methods.len() > 0 {
                             var children = json.JsonValue.array()
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 let mdid = d.methods[mi]
                                 if mdid.is_some() {
                                     let midx = mdid.raw() - 1
-                                    if midx >= 0 && midx < len(arena.decls) {
+                                    if midx >= 0 && midx < arena.decls.len() {
                                         let m = arena.decls[midx]
                                         let mr = doc.mapper.span_to_range(m.span).to_json()
                                         var msym = json.JsonValue.object()
@@ -428,11 +428,11 @@ impl DocAnalyzer {
         name Text
     ) Option[(syntax.DeclNode, Text)] {
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             let did = prog.decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
-                if idx >= 0 && idx < len(arena.decls) {
+                if idx >= 0 && idx < arena.decls.len() {
                     let d = arena.decls[idx]
                     if d.kind.tag() != syntax.DeclKind.DkImport.tag()
                         && d.kind.tag() != syntax.DeclKind.DkImpl.tag()
@@ -442,11 +442,11 @@ impl DocAnalyzer {
                     if d.kind.tag() == syntax.DeclKind.DkImpl.tag() || d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
                         if qual.is_empty() || qual == d.name {
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 let mdid = d.methods[mi]
                                 if mdid.is_some() {
                                     let midx = mdid.raw() - 1
-                                    if midx >= 0 && midx < len(arena.decls) {
+                                    if midx >= 0 && midx < arena.decls.len() {
                                         let m = arena.decls[midx]
                                         if m.name == name {
                                             return Some((m, d.name))
@@ -484,7 +484,7 @@ impl DocAnalyzer {
         }
         // 2. Other open documents in the LSP session
         var oi = 0
-        while oi < len(open_docs) {
+        while oi < open_docs.len() {
             let od = open_docs[oi]
             if od.uri != doc.uri {
                 match DocAnalyzer.find_decl_in_ast(od.parsed.arena, od.parsed.program, qual, name) {
@@ -500,7 +500,7 @@ impl DocAnalyzer {
         match ws {
             Some(proj) => {
                 var fi = 0
-                while fi < len(proj.files) {
+                while fi < proj.files.len() {
                     let lf = proj.files[fi]
                     match DocAnalyzer.find_decl_in_ast(lf.arena, lf.program, qual, name) {
                         Some(found) => {
@@ -650,10 +650,10 @@ impl DocAnalyzer {
                     return json.JsonValue.null()
                 }
                 let sig_label = DocAnalyzer.format_fn_signature(hit.2, d, hit.4)
-                let skip_self = !call.0.is_empty() && len(d.params) > 0 && d.params[0].name == "self"
+                let skip_self = !call.0.is_empty() && d.params.len() > 0 && d.params[0].name == "self"
                 var params_arr = json.JsonValue.array()
                 var pi = if skip_self { 1 } else { 0 }
-                while pi < len(d.params) {
+                while pi < d.params.len() {
                     var pinfo = json.JsonValue.object()
                     pinfo.put("label", json.JStr(DocAnalyzer.format_param_sig(hit.2, d.params[pi])))
                     params_arr.append(pinfo)
@@ -687,15 +687,15 @@ impl DocAnalyzer {
         }
         var found = false
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             let sid = stmts[i]
             let sidx = sid.raw() - 1
-            if sid.is_some() && sidx >= 0 && sidx < len(arena.stmts) {
+            if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
                 let s = arena.stmts[sidx]
                 match s.kind {
                     StProof => {
                         let pb = text.TextBuilder.new()
-                        if len(s.body) > 0 {
+                        if s.body.len() > 0 {
                             pb.push(syntax.SyntaxFmt.stmts_to_text(arena, s.body))
                         } else {
                             pb.push(s.name.trim())
@@ -709,9 +709,9 @@ impl DocAnalyzer {
                         found = true
                     }
                     StAssert => {
-                        if len(s.body) > 0 && s.name != "assert_block" {
+                        if s.body.len() > 0 && s.name != "assert_block" {
                             let bidx = s.body[0].raw() - 1
-                            if bidx >= 0 && bidx < len(arena.stmts)
+                            if bidx >= 0 && bidx < arena.stmts.len()
                                 && arena.stmts[bidx].kind.tag() == syntax.StmtKind.StProof.tag() {
                                 var g = json.JsonValue.object()
                                 g.put("id", json.JInt(gid))
@@ -753,20 +753,20 @@ impl DocAnalyzer {
     /// Finds the enclosing declaration (or method) containing byte offset `off`.
     pure fn find_enclosing_decl(arena syntax.AstArena, prog syntax.ProgramNode, off Int) Option[syntax.DeclNode] {
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             let did = prog.decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
-                if idx >= 0 && idx < len(arena.decls) {
+                if idx >= 0 && idx < arena.decls.len() {
                     let d = arena.decls[idx]
                     if off >= d.span.start.raw() && off <= d.span.end.raw() {
                         // Prefer enclosing method inside impl/trait block if cursor is inside one
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             let mdid = d.methods[mi]
                             if mdid.is_some() {
                                 let midx = mdid.raw() - 1
-                                if midx >= 0 && midx < len(arena.decls) {
+                                if midx >= 0 && midx < arena.decls.len() {
                                     let m = arena.decls[midx]
                                     if off >= m.span.start.raw() && off <= m.span.end.raw() {
                                         return Some(m)
@@ -818,7 +818,7 @@ impl DocAnalyzer {
             gid = loader.sat_inc(gid)
         }
         var hi = 0
-        while hi < len(ctx.hypotheses) {
+        while hi < ctx.hypotheses.len() {
             let h = ctx.hypotheses[hi]
             var ho = json.JsonValue.object()
             ho.put("name", json.JStr(h.name))
@@ -830,13 +830,13 @@ impl DocAnalyzer {
             hi = loader.sat_inc(hi)
         }
         var bi = 0
-        while bi < len(ctx.branch_steps) {
+        while bi < ctx.branch_steps.len() {
             let bs = ctx.branch_steps[bi]
             bassumps.append(json.JStr(bs.assumption))
             bi = loader.sat_inc(bi)
         }
         var ci = 0
-        while ci < len(ctx.clauses_summary) {
+        while ci < ctx.clauses_summary.len() {
             let cdisp = ctx.clauses_summary[ci]
             clauses.append(json.JStr(cdisp))
             let ckind = if cdisp.starts_with("requires ") {
@@ -864,9 +864,9 @@ impl DocAnalyzer {
             ci = loader.sat_inc(ci)
         }
         var ei = 0
-        while ei < len(ctx.ensures_targets) {
+        while ei < ctx.ensures_targets.len() {
             let etxt = ctx.ensures_targets[ei]
-            let stxt = if ei < len(ctx.specialized_targets) && !ctx.specialized_targets[ei].is_empty() {
+            let stxt = if ei < ctx.specialized_targets.len() && !ctx.specialized_targets[ei].is_empty() {
                 ctx.specialized_targets[ei]
             } else {
                 etxt
@@ -894,7 +894,7 @@ impl DocAnalyzer {
             ei = loader.sat_inc(ei)
         }
         var bpi = 0
-        while bpi < len(ctx.body_proof_goals) {
+        while bpi < ctx.body_proof_goals.len() {
             let bp = ctx.body_proof_goals[bpi]
             var g = json.JsonValue.object()
             g.put("id", json.JInt(gid))
@@ -909,8 +909,8 @@ impl DocAnalyzer {
             gid = loader.sat_inc(gid)
             bpi = loader.sat_inc(bpi)
         }
-        let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || len(ctx.clauses_summary) > 0
-            || len(ctx.ensures_targets) > 0 || len(ctx.body_proof_goals) > 0 || ctx.decl_has_sorry
+        let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || ctx.clauses_summary.len() > 0
+            || ctx.ensures_targets.len() > 0 || ctx.body_proof_goals.len() > 0 || ctx.decl_has_sorry
         let status = if ctx.cursor_in_sorry_branch || ctx.decl_has_sorry {
             "unfinished"
         } else if !ctx.pin_target.is_empty() {

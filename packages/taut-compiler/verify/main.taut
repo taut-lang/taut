@@ -18,7 +18,7 @@ impl PureVerifier {
     /// Runs the complete Pure-Taut resolve -> L0/kernel verify -> safety rules -> borrow-view pipeline
     /// on an already-parsed `syntax.ParseOutput` (avoiding re-parsing and preserving exact `ExprId`s for MIR!).
     pub pure fn check_parsed(parsed syntax.ParseOutput, src Text, strict_overflow Bool) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, [])
     }
@@ -31,7 +31,7 @@ impl PureVerifier {
         strict_overflow Bool,
         view_ifaces List[ViewInterfaceManifest]
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_full(parsed, src, strict_overflow, view_ifaces, [])
     }
@@ -42,7 +42,7 @@ impl PureVerifier {
         src Text,
         opts VerifyOptions
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_all(parsed, src, opts, [], [])
     }
@@ -55,7 +55,7 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         let opts = if strict_overflow { VerifyOptions.strict() } else { VerifyOptions.default() }
         PureVerifier.check_parsed_all(parsed, src, opts, view_ifaces, sig_verified_impls)
@@ -69,7 +69,7 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_all_with_sig_fns(parsed, src, opts, view_ifaces, sig_verified_impls, [], false)
     }
@@ -84,12 +84,12 @@ impl PureVerifier {
         sig_verified_fns List[Text],
         enforce_sig_witness Bool
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         let strict_overflow = opts.strict_overflow
         var diags List[Diag] = []
         var pe = 0
-        while pe < len(parsed.errors) {
+        while pe < parsed.errors.len() {
             let se = parsed.errors[pe]
             diags.push(Diag {
                     code = DiagCode.E0001
@@ -104,7 +104,7 @@ impl PureVerifier {
         // Pass 0: Canonical D-88 `@file(...)` & `impl`-block attribute validation + normalization
         let (np, fa_diags) = FileAttrNormalizer.normalize_parsed(parsed)
         var fai = 0
-        while fai < len(fa_diags) {
+        while fai < fa_diags.len() {
             diags.push(fa_diags[fai])
             fai = v_inc(fai)
         }
@@ -114,7 +114,7 @@ impl PureVerifier {
         var resolver = Resolver.new()
         var hir = resolver.resolve_program(np.arena, np.program)
         var ri = 0
-        while ri < len(resolver.diagnostics) {
+        while ri < resolver.diagnostics.len() {
             diags.push(resolver.diagnostics[ri])
             ri = v_inc(ri)
         }
@@ -129,20 +129,20 @@ impl PureVerifier {
         if opts.ptr_width_bits > 0 {
             l0.with_target_ptr_width(opts.ptr_width_bits)
         }
-        if len(opts.embed_lens) > 0 {
+        if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
-        l0.with_hir_expr_types(hir.expr_types, len(np.arena.exprs))
+        l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())
         // Pre-seed verified callee `ensures` ONLY from cryptographically verified separate-compilation interfaces!
         var vi_l0 = 0
-        while vi_l0 < len(view_ifaces) {
+        while vi_l0 < view_ifaces.len() {
             let vmf = view_ifaces[vi_l0]
             if vmf.hash_verified && vmf.format == VIEW_IFACE_FORMAT {
                 var vfi = 0
-                while vfi < len(vmf.fns) {
+                while vfi < vmf.fns.len() {
                     let vf = vmf.fns[vfi]
                     let vqn = if vf.owner_type.is_empty() { vf.name } else { vf.owner_type ++ "." ++ vf.name }
                     if !vqn.is_empty() {
@@ -155,7 +155,7 @@ impl PureVerifier {
         }
         // Pre-seed verified callee `ensures` from cryptographically verified `.taut.sig` witnesses!
         var sf_i = 0
-        while sf_i < len(sig_verified_fns) {
+        while sf_i < sig_verified_fns.len() {
             let sfn = sig_verified_fns[sf_i]
             if !sfn.is_empty() {
                 l0.mark_verified_ensures(sfn)
@@ -164,7 +164,7 @@ impl PureVerifier {
         }
         l0.verify_program(np.arena, np.program, hir.types)
         var li = 0
-        while li < len(l0.diagnostics) {
+        while li < l0.diagnostics.len() {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
@@ -186,7 +186,7 @@ impl PureVerifier {
         var safety = SafetyChecker.new()
         safety.check_program(np.arena, np.program, hir)
         var si = 0
-        while si < len(safety.diagnostics) {
+        while si < safety.diagnostics.len() {
             diags.push(safety.diagnostics[si])
             si = v_inc(si)
         }
@@ -195,7 +195,7 @@ impl PureVerifier {
         var bv = BorrowViewChecker.with_verified_ifaces_and_sig_fns(view_ifaces, sig_verified_fns, enforce_sig_witness)
         bv.check_program(np.arena, np.program, hir)
         var bvi = 0
-        while bvi < len(bv.diagnostics) {
+        while bvi < bv.diagnostics.len() {
             diags.push(bv.diagnostics[bvi])
             bvi = v_inc(bvi)
         }
@@ -204,7 +204,7 @@ impl PureVerifier {
         var nocow = NoCowChecker.new()
         nocow.check_program(np.arena, np.program, hir)
         var nci = 0
-        while nci < len(nocow.diagnostics) {
+        while nci < nocow.diagnostics.len() {
             diags.push(nocow.diagnostics[nci])
             nci = v_inc(nci)
         }
@@ -234,9 +234,9 @@ impl PureVerifier {
         p3_rep DepP3Report,
         hir VerifiedHir
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
-        if len(diags) == 0 && all_clauses_ok && !sorry_taint.has_any_taint() && p3_rep.ok {
+        if diags.len() == 0 && all_clauses_ok && !sorry_taint.has_any_taint() && p3_rep.ok {
             VerifyReport {
                 ok = true
                 diagnostics = []
@@ -302,12 +302,12 @@ impl PureVerifier {
         hir.has_sorry_taint = sorry_taint.has_any_taint()
         var dep_rep = DepKernelElabReplayer.elaborate_and_replay_program(parsed.arena, parsed.program, sorry_taint)
         var ci = 0
-        while ci < len(dep_rep.certs) {
+        while ci < dep_rep.certs.len() {
             let cert = dep_rep.certs[ci]
             if cert.replayed_ok && !sorry_taint.is_tainted(cert.fn_name) {
                 var upgraded = false
                 var coi = 0
-                while coi < len(l0.clause_outcomes) {
+                while coi < l0.clause_outcomes.len() {
                     let co = l0.clause_outcomes[coi]
                     if co.fn_name == cert.fn_name
                         && co.kind.tag() == ClauseKind.ClauseEnsures.tag()
@@ -325,7 +325,7 @@ impl PureVerifier {
                         }
                         l0.clauses_proved = v_inc(l0.clauses_proved)
                         l0.proofs.push(ProofEntry {
-                                id = ObligId.from(v_inc(len(l0.proofs)))
+                                id = ObligId.from(v_inc(l0.proofs.len()))
                                 tier = ProofTier.TierDepKernel
                                 detail = "DepKernel offline replay: `" ++ cert.fn_name ++ "`"
                                 line = co.line
@@ -339,7 +339,7 @@ impl PureVerifier {
                     let marker = "`" ++ cert.fn_name ++ "`"
                     var kept List[Diag] = []
                     var di = 0
-                    while di < len(diags) {
+                    while di < diags.len() {
                         let d = diags[di]
                         let drop_e0411 = d.code.tag() == DiagCode.E0411.tag()
                             && d.message.contains(marker)
@@ -351,7 +351,7 @@ impl PureVerifier {
                     }
                     diags = kept
                     var fsi = 0
-                    while fsi < len(l0.fn_safety_summaries) {
+                    while fsi < l0.fn_safety_summaries.len() {
                         if l0.fn_safety_summaries[fsi].fn_name == cert.fn_name {
                             l0.fn_safety_summaries[fsi].has_diag = false
                             l0.fn_safety_summaries[fsi].has_safety_proof = true
@@ -365,7 +365,7 @@ impl PureVerifier {
         }
         // Surface exact failing-edge `E0751` diagnostics from ADT `calc` chains rejected by `DepKernel`!
         var afi = 0
-        while afi < len(dep_rep.arm_failures) {
+        while afi < dep_rep.arm_failures.len() {
             let af = dep_rep.arm_failures[afi]
             if af.edge_index >= 1 && af.line > 0 {
                 diags.push(Diag {
@@ -396,7 +396,7 @@ impl PureVerifier {
             var ifn List[Text] = []
             var ic List[Text] = []
             var vi = 0
-            while vi < len(ex.verified_items) {
+            while vi < ex.verified_items.len() {
                 ik.push(ex.verified_items[vi].kind); ifn.push(ex.verified_items[vi].fn_name); ic.push(ex.verified_items[vi].cert_name)
                 vi = v_inc(vi)
             }
@@ -404,7 +404,7 @@ impl PureVerifier {
             var em List[Text] = []
             var es List[Int] = []
             var ei = 0
-            while ei < len(ex.errors) {
+            while ei < ex.errors.len() {
                 ec.push(ex.errors[ei].code); em.push(ex.errors[ei].message); es.push(ex.errors[ei].span_start)
                 ei = v_inc(ei)
             }
@@ -430,7 +430,7 @@ impl PureVerifier {
         var out List[ProofStepCertRecord] = []
         var replayed = 0
         var i = 0
-        while i < len(l0.proof_state.certs) {
+        while i < l0.proof_state.certs.len() {
             var c = l0.proof_state.certs[i]
             if sorry_taint.is_tainted(c.fn_name) {
                 c.replayed_ok = false
@@ -451,7 +451,7 @@ impl PureVerifier {
                         c.kernel_rules = ["DepKernel"]
                         c.error_detail = ""
                         var ei = 0
-                        while ei < len(c.calc_edges) {
+                        while ei < c.calc_edges.len() {
                             c.calc_edges[ei].status = "proved"
                             c.calc_edges[ei].kernel_rule = "DepKernel"
                             c.calc_edges[ei].reason = ""
@@ -464,11 +464,11 @@ impl PureVerifier {
                 if !dep_ok {
                     c.replayed_ok = false
                     var afi = 0
-                    while afi < len(dep_rep.arm_failures) {
+                    while afi < dep_rep.arm_failures.len() {
                         let af = dep_rep.arm_failures[afi]
                         if af.fn_name == c.fn_name && af.edge_index >= 1 {
                             let idx0 = v_dec(af.edge_index)
-                            if idx0 >= 0 && idx0 < len(c.calc_edges) {
+                            if idx0 >= 0 && idx0 < c.calc_edges.len() {
                                 c.calc_edges[idx0].status = "failed"
                                 c.calc_edges[idx0].reason = af.reason
                                 c.error_detail = af.reason
@@ -481,10 +481,10 @@ impl PureVerifier {
                 i = v_inc(i)
                 continue
             }
-            if len(c.spec_steps) > 0 && c.error_detail.is_empty() {
+            if c.spec_steps.len() > 0 && c.error_detail.is_empty() {
                 var jsteps List[json.JsonValue] = []
                 var si = 0
-                while si < len(c.spec_steps) {
+                while si < c.spec_steps.len() {
                     jsteps.push(c.spec_steps[si].to_json_value())
                     si = v_inc(si)
                 }
@@ -542,12 +542,12 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) IncrVerifySession
-        ensures len(parsed.errors) > 0 => len(result.diags) > 0
+        ensures parsed.errors.len() > 0 => result.diags.len() > 0
     {
         var diags List[Diag] = []
         var pe = 0
-        while pe < len(parsed.errors)
-            invariant pe >= 0 && pe <= len(parsed.errors) && len(diags) == pe
+        while pe < parsed.errors.len()
+            invariant pe >= 0 && pe <= parsed.errors.len() && diags.len() == pe
         {
             let se = parsed.errors[pe]
             diags.push(Diag {
@@ -564,46 +564,46 @@ impl PureVerifier {
         FileAttrNormalizer.check_deny_wildcard_program(np.arena, np.program, dw_diags)
         var resolver = Resolver.new()
         var hir = resolver.resolve_program(np.arena, np.program)
-        if len(parsed.errors) > 0 {
+        if parsed.errors.len() > 0 {
             var fai1 = 0
-            while fai1 < len(fa_diags)
-                invariant fai1 >= 0 && fai1 <= len(fa_diags) && len(diags) >= 1
+            while fai1 < fa_diags.len()
+                invariant fai1 >= 0 && fai1 <= fa_diags.len() && diags.len() >= 1
             {
                 diags.push(fa_diags[fai1])
                 fai1 = v_inc(fai1)
             }
             var dwi1 = 0
-            while dwi1 < len(dw_diags)
-                invariant dwi1 >= 0 && dwi1 <= len(dw_diags) && len(diags) >= 1
+            while dwi1 < dw_diags.len()
+                invariant dwi1 >= 0 && dwi1 <= dw_diags.len() && diags.len() >= 1
             {
                 diags.push(dw_diags[dwi1])
                 dwi1 = v_inc(dwi1)
             }
             var ri1 = 0
-            while ri1 < len(resolver.diagnostics)
-                invariant ri1 >= 0 && ri1 <= len(resolver.diagnostics) && len(diags) >= 1
+            while ri1 < resolver.diagnostics.len()
+                invariant ri1 >= 0 && ri1 <= resolver.diagnostics.len() && diags.len() >= 1
             {
                 diags.push(resolver.diagnostics[ri1])
                 ri1 = v_inc(ri1)
             }
         } else {
             var fai2 = 0
-            while fai2 < len(fa_diags)
-                invariant fai2 >= 0 && fai2 <= len(fa_diags)
+            while fai2 < fa_diags.len()
+                invariant fai2 >= 0 && fai2 <= fa_diags.len()
             {
                 diags.push(fa_diags[fai2])
                 fai2 = v_inc(fai2)
             }
             var dwi2 = 0
-            while dwi2 < len(dw_diags)
-                invariant dwi2 >= 0 && dwi2 <= len(dw_diags)
+            while dwi2 < dw_diags.len()
+                invariant dwi2 >= 0 && dwi2 <= dw_diags.len()
             {
                 diags.push(dw_diags[dwi2])
                 dwi2 = v_inc(dwi2)
             }
             var ri2 = 0
-            while ri2 < len(resolver.diagnostics)
-                invariant ri2 >= 0 && ri2 <= len(resolver.diagnostics)
+            while ri2 < resolver.diagnostics.len()
+                invariant ri2 >= 0 && ri2 <= resolver.diagnostics.len()
             {
                 diags.push(resolver.diagnostics[ri2])
                 ri2 = v_inc(ri2)
@@ -617,21 +617,21 @@ impl PureVerifier {
         if opts.ptr_width_bits > 0 {
             l0.with_target_ptr_width(opts.ptr_width_bits)
         }
-        if len(opts.embed_lens) > 0 {
+        if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
-        l0.with_hir_expr_types(hir.expr_types, len(np.arena.exprs))
+        l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())
         var vi_l0 = 0
-        while vi_l0 < len(view_ifaces)
-            invariant vi_l0 >= 0 && vi_l0 <= len(view_ifaces)
+        while vi_l0 < view_ifaces.len()
+            invariant vi_l0 >= 0 && vi_l0 <= view_ifaces.len()
         {
             let vmf = view_ifaces[vi_l0]
             if vmf.hash_verified && vmf.format == VIEW_IFACE_FORMAT {
                 var vfi = 0
-                while vfi < len(vmf.fns) {
+                while vfi < vmf.fns.len() {
                     let vf = vmf.fns[vfi]
                     let vqn = if vf.owner_type.is_empty() { vf.name } else { vf.owner_type ++ "." ++ vf.name }
                     if !vqn.is_empty() {
@@ -653,7 +653,7 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sess IncrVerifySession
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         let (np, _) = FileAttrNormalizer.normalize_parsed(parsed)
         var diags = sess.diags
@@ -661,7 +661,7 @@ impl PureVerifier {
         var l0 = sess.l0
         l0.finish_program_incremental(np.arena, np.program, sess.types_idx)
         var li = 0
-        while li < len(l0.diagnostics) {
+        while li < l0.diagnostics.len() {
             diags.push(l0.diagnostics[li])
             li = v_inc(li)
         }
@@ -682,7 +682,7 @@ impl PureVerifier {
         var safety = SafetyChecker.new()
         safety.check_program(np.arena, np.program, hir)
         var si = 0
-        while si < len(safety.diagnostics) {
+        while si < safety.diagnostics.len() {
             diags.push(safety.diagnostics[si])
             si = v_inc(si)
         }
@@ -690,7 +690,7 @@ impl PureVerifier {
         var bv = BorrowViewChecker.with_verified_ifaces(view_ifaces)
         bv.check_program(np.arena, np.program, hir)
         var bvi = 0
-        while bvi < len(bv.diagnostics) {
+        while bvi < bv.diagnostics.len() {
             diags.push(bv.diagnostics[bvi])
             bvi = v_inc(bvi)
         }
@@ -698,7 +698,7 @@ impl PureVerifier {
         var nocow = NoCowChecker.new()
         nocow.check_program(np.arena, np.program, hir)
         var nci = 0
-        while nci < len(nocow.diagnostics) {
+        while nci < nocow.diagnostics.len() {
             diags.push(nocow.diagnostics[nci])
             nci = v_inc(nci)
         }
@@ -746,7 +746,7 @@ impl PureVerifier {
         sig_verified_fns List[Text],
         enforce_sig_witness Bool
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
             Err(se) => VerifyReport.syntax_error(se)
@@ -761,7 +761,7 @@ impl PureVerifier {
 
     /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with explicit `VerifyOptions`.
     pub pure fn check_source_with_options(src Text, opts VerifyOptions) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
             Err(se) => VerifyReport.syntax_error(se)
@@ -771,7 +771,7 @@ impl PureVerifier {
 
     /// Runs the complete Pure-Taut parse -> resolve -> L0/kernel verify -> safety rules pipeline.
     pub pure fn check_source(src Text, strict_overflow Bool) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
             Err(se) => VerifyReport.syntax_error(se)
@@ -824,7 +824,7 @@ pure fn run_builtin_self_test() Bool {
 
 pub fn main() Int {
     let argv = args.raw_args()
-    if len(argv) < 2 {
+    if argv.len() < 2 {
         io.println("usage: taut-verify-pure check <file.taut> [--strict-overflow] [--json] | --self-test | --help")
         return 2
     }
@@ -838,16 +838,16 @@ pub fn main() Int {
         return 0
     }
     if cmd == "emit-lean-compositional" {
-        if len(argv) < 3 {
+        if argv.len() < 3 {
             io.println("error: missing <file.taut> argument")
             return 2
         }
         let in_path = argv[2]
         var out_path = ""
         var oi = 3
-        while oi < len(argv) {
+        while oi < argv.len() {
             let ni = v_inc(oi)
-            if argv[oi] == "--out" && ni < len(argv) {
+            if argv[oi] == "--out" && ni < argv.len() {
                 out_path = argv[ni]
                 oi = v_inc(ni)
             } else {
@@ -905,16 +905,16 @@ pub fn main() Int {
         }
     }
     if cmd == "emit-lean-frames" {
-        if len(argv) < 3 {
+        if argv.len() < 3 {
             io.println("error: missing <file.taut> argument")
             return 2
         }
         let in_path = argv[2]
         var out_path = ""
         var oi = 3
-        while oi < len(argv) {
+        while oi < argv.len() {
             let ni = v_inc(oi)
-            if argv[oi] == "--out" && ni < len(argv) {
+            if argv[oi] == "--out" && ni < argv.len() {
                 out_path = argv[ni]
                 oi = v_inc(ni)
             } else {
@@ -963,7 +963,7 @@ pub fn main() Int {
         var json_mode = false
         var max_z3 = 0
         var i = 2
-        while i < len(argv) {
+        while i < argv.len() {
             let a = argv[i]
             if a == "--strict-overflow" {
                 strict_ov = true
@@ -971,7 +971,7 @@ pub fn main() Int {
                 json_mode = true
             } else if a == "--max-z3-per-fn" {
                 let ni = v_inc(i)
-                if ni < len(argv) {
+                if ni < argv.len() {
                     match parse_int_lit(argv[ni]) {
                         Some(v) => { max_z3 = if v < 0 { 0 } else { v } }
                         None => {}
@@ -1016,7 +1016,7 @@ pub fn main() Int {
 
 impl DepElabState {
     /// Initializes the self-contained zero-axiom kernel prelude (`Nat`, `Eq`, `Int`, `Bool`,
-    /// `Eq.symm`, `Eq.trans`, `Eq.congrArg`) and mirrors every declaration into `decls_json`.
+    /// `Eq.symm`, `Eq.trans`, `Eq.congrArg`) via `taut_kernel.DepP1Prelude`.
     pure fn init_prelude() Result[DepElabState, Text] {
         var st = DepElabState {
             kernel = tk.DepKernel.new()
@@ -1025,186 +1025,7 @@ impl DepElabState {
             ctors = []
             fns = []
         }
-        let empty_lp List[Text] = []
-        let prop = st.kernel.terms.mk_prop()
-        let type0 = st.kernel.mk_type0()
-
-        // 1. `Nat : Type 0`
-        let nat_c = st.kernel.terms.mk_c("Nat")
-        let nat_succ_ty = st.kernel.terms.mk_arrow(nat_c, nat_c)
-        match st.register_ind(
-            tk.DepIndInput.new(
-                "Nat",
-                empty_lp,
-                0,
-                type0,
-                [tk.DepCtorInput.new("Nat.zero", nat_c), tk.DepCtorInput.new("Nat.succ", nat_succ_ty)]
-            )
-        ) {
-            Err(e) => { return Err("prelude Nat failed: " ++ e.detail) }
-            Ok(_) => {}
-        }
-
-        // 2. `Eq.{u} (A : Type u) (a : A) : A -> Prop` (subsingleton Prop)
-        let u_lv = st.kernel.levels.param("u")
-        let type_u = st.kernel.mk_type_u(u_lv)
-        let eq_c = st.kernel.terms.mk_const("Eq", [u_lv])
-        let b0 = st.kernel.terms.mk_bvar(0)
-        let b1 = st.kernel.terms.mk_bvar(1)
-        let eq_pi_b = st.kernel.terms.mk_pi("b", b1, prop)
-        let eq_pi_a = st.kernel.terms.mk_pi("a", b0, eq_pi_b)
-        let eq_ty = st.kernel.terms.mk_pi("A", type_u, eq_pi_a)
-        let refl_ret = st.kernel.terms.mk_apps(eq_c, [b1, b0, b0])
-        let eq_refl_a = st.kernel.terms.mk_pi("a", b0, refl_ret)
-        let eq_refl_ty = st.kernel.terms.mk_pi("A", type_u, eq_refl_a)
-        match st.register_ind(
-            tk.DepIndInput.new("Eq", ["u"], 2, eq_ty, [tk.DepCtorInput.new("Eq.refl", eq_refl_ty)])
-        ) {
-            Err(e) => { return Err("prelude Eq failed: " ++ e.detail) }
-            Ok(_) => {}
-        }
-
-        // 3. `Int : Type 0` (exact Lean-4 inductive encoding, zero custom axioms!)
-        let int_c = st.kernel.terms.mk_c("Int")
-        let nat_to_int = st.kernel.terms.mk_arrow(nat_c, int_c)
-        match st.register_ind(
-            tk.DepIndInput.new(
-                "Int",
-                empty_lp,
-                0,
-                type0,
-                [tk.DepCtorInput.new("Int.ofNat", nat_to_int), tk.DepCtorInput.new("Int.negSucc", nat_to_int)]
-            )
-        ) {
-            Err(e) => { return Err("prelude Int failed: " ++ e.detail) }
-            Ok(_) => {}
-        }
-
-        // 4. `Bool : Type 0`
-        let bool_c = st.kernel.terms.mk_c("Bool")
-        match st.register_ind(
-            tk.DepIndInput.new(
-                "Bool",
-                empty_lp,
-                0,
-                type0,
-                [tk.DepCtorInput.new("Bool.false", bool_c), tk.DepCtorInput.new("Bool.true", bool_c)]
-            )
-        ) {
-            Err(e) => { return Err("prelude Bool failed: " ++ e.detail) }
-            Ok(_) => {}
-        }
-
-        // 5. `Eq.symm : Π (A : Type 0) (a b : A) (h : Eq.{0} A a b), Eq.{0} A b a`
-        let lv0 = st.kernel.levels.zero()
-        let eq0 = st.kernel.terms.mk_const("Eq", [lv0])
-        let eq_refl0 = st.kernel.terms.mk_const("Eq.refl", [lv0])
-        let eq_rec00 = st.kernel.terms.mk_rec("Eq.rec", [lv0, lv0])
-        let fv_A = st.kernel.fresh_fvar()
-        let fv_a = st.kernel.fresh_fvar()
-        let fv_b = st.kernel.fresh_fvar()
-        let fv_h = st.kernel.fresh_fvar()
-        let t_A = st.kernel.terms.mk_fvar(fv_A)
-        let t_a = st.kernel.terms.mk_fvar(fv_a)
-        let t_b = st.kernel.terms.mk_fvar(fv_b)
-        let t_h = st.kernel.terms.mk_fvar(fv_h)
-        let eq_ab = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_b])
-        let eq_ba = st.kernel.terms.mk_apps(eq0, [t_A, t_b, t_a])
-        var symm_ty = st.mk_pi_fv(fv_h, "h", eq_ab, eq_ba)
-        symm_ty = st.mk_pi_fv(fv_b, "b", t_A, symm_ty)
-        symm_ty = st.mk_pi_fv(fv_a, "a", t_A, symm_ty)
-        symm_ty = st.mk_pi_fv(fv_A, "A", type0, symm_ty)
-
-        let fv_x = st.kernel.fresh_fvar()
-        let fv_e = st.kernel.fresh_fvar()
-        let t_x = st.kernel.terms.mk_fvar(fv_x)
-        let symm_dom = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_x])
-        let symm_cod = st.kernel.terms.mk_apps(eq0, [t_A, t_x, t_a])
-        let symm_mot_1 = st.mk_lam_fv(fv_e, "e", symm_dom, symm_cod)
-        let symm_mot = st.mk_lam_fv(fv_x, "x", t_A, symm_mot_1)
-        let refl_a = st.kernel.terms.mk_apps(eq_refl0, [t_A, t_a])
-        var symm_val = st.kernel.terms.mk_apps(eq_rec00, [t_A, t_a, symm_mot, refl_a, t_b, t_h])
-        symm_val = st.mk_lam_fv(fv_h, "h", eq_ab, symm_val)
-        symm_val = st.mk_lam_fv(fv_b, "b", t_A, symm_val)
-        symm_val = st.mk_lam_fv(fv_a, "a", t_A, symm_val)
-        symm_val = st.mk_lam_fv(fv_A, "A", type0, symm_val)
-        match st.register_def(tk.DepDefInput.new("Eq.symm", empty_lp, symm_ty, symm_val, true)) {
-            Err(e) => { return Err("prelude Eq.symm failed: " ++ e.detail) }
-            Ok(_) => {}
-        }
-
-        // 6. `Eq.trans : Π (A : Type 0) (a b c : A) (h1 : Eq.{0} A a b) (h2 : Eq.{0} A b c), Eq.{0} A a c`
-        let fv_c = st.kernel.fresh_fvar()
-        let fv_h1 = st.kernel.fresh_fvar()
-        let fv_h2 = st.kernel.fresh_fvar()
-        let t_c = st.kernel.terms.mk_fvar(fv_c)
-        let t_h1 = st.kernel.terms.mk_fvar(fv_h1)
-        let t_h2 = st.kernel.terms.mk_fvar(fv_h2)
-        let eq_bc = st.kernel.terms.mk_apps(eq0, [t_A, t_b, t_c])
-        let eq_ac = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_c])
-        var trans_ty = st.mk_pi_fv(fv_h2, "h2", eq_bc, eq_ac)
-        trans_ty = st.mk_pi_fv(fv_h1, "h1", eq_ab, trans_ty)
-        trans_ty = st.mk_pi_fv(fv_c, "c", t_A, trans_ty)
-        trans_ty = st.mk_pi_fv(fv_b, "b", t_A, trans_ty)
-        trans_ty = st.mk_pi_fv(fv_a, "a", t_A, trans_ty)
-        trans_ty = st.mk_pi_fv(fv_A, "A", type0, trans_ty)
-
-        let fv_tx = st.kernel.fresh_fvar()
-        let fv_te = st.kernel.fresh_fvar()
-        let t_tx = st.kernel.terms.mk_fvar(fv_tx)
-        let trans_dom = st.kernel.terms.mk_apps(eq0, [t_A, t_b, t_tx])
-        let trans_cod = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_tx])
-        let trans_mot_1 = st.mk_lam_fv(fv_te, "e", trans_dom, trans_cod)
-        let trans_mot = st.mk_lam_fv(fv_tx, "x", t_A, trans_mot_1)
-        var trans_val = st.kernel.terms.mk_apps(eq_rec00, [t_A, t_b, trans_mot, t_h1, t_c, t_h2])
-        trans_val = st.mk_lam_fv(fv_h2, "h2", eq_bc, trans_val)
-        trans_val = st.mk_lam_fv(fv_h1, "h1", eq_ab, trans_val)
-        trans_val = st.mk_lam_fv(fv_c, "c", t_A, trans_val)
-        trans_val = st.mk_lam_fv(fv_b, "b", t_A, trans_val)
-        trans_val = st.mk_lam_fv(fv_a, "a", t_A, trans_val)
-        trans_val = st.mk_lam_fv(fv_A, "A", type0, trans_val)
-        match st.register_def(tk.DepDefInput.new("Eq.trans", empty_lp, trans_ty, trans_val, true)) {
-            Err(e) => { return Err("prelude Eq.trans failed: " ++ e.detail) }
-            Ok(_) => {}
-        }
-
-        // 7. `Eq.congrArg : Π (A B : Type 0) (f : A -> B) (a b : A) (h : Eq.{0} A a b), Eq.{0} B (f a) (f b)`
-        let fv_B = st.kernel.fresh_fvar()
-        let fv_f = st.kernel.fresh_fvar()
-        let t_B = st.kernel.terms.mk_fvar(fv_B)
-        let t_f = st.kernel.terms.mk_fvar(fv_f)
-        let f_ty = st.kernel.terms.mk_arrow(t_A, t_B)
-        let fa = st.kernel.terms.mk_app(t_f, t_a)
-        let fb = st.kernel.terms.mk_app(t_f, t_b)
-        let eq_fafb = st.kernel.terms.mk_apps(eq0, [t_B, fa, fb])
-        var cong_ty = st.mk_pi_fv(fv_h, "h", eq_ab, eq_fafb)
-        cong_ty = st.mk_pi_fv(fv_b, "b", t_A, cong_ty)
-        cong_ty = st.mk_pi_fv(fv_a, "a", t_A, cong_ty)
-        cong_ty = st.mk_pi_fv(fv_f, "f", f_ty, cong_ty)
-        cong_ty = st.mk_pi_fv(fv_B, "B", type0, cong_ty)
-        cong_ty = st.mk_pi_fv(fv_A, "A", type0, cong_ty)
-
-        let fv_cx = st.kernel.fresh_fvar()
-        let fv_ce = st.kernel.fresh_fvar()
-        let t_cx = st.kernel.terms.mk_fvar(fv_cx)
-        let f_cx = st.kernel.terms.mk_app(t_f, t_cx)
-        let cong_dom = st.kernel.terms.mk_apps(eq0, [t_A, t_a, t_cx])
-        let cong_cod = st.kernel.terms.mk_apps(eq0, [t_B, fa, f_cx])
-        let cong_mot_1 = st.mk_lam_fv(fv_ce, "e", cong_dom, cong_cod)
-        let cong_mot = st.mk_lam_fv(fv_cx, "x", t_A, cong_mot_1)
-        let refl_fa = st.kernel.terms.mk_apps(eq_refl0, [t_B, fa])
-        var cong_val = st.kernel.terms.mk_apps(eq_rec00, [t_A, t_a, cong_mot, refl_fa, t_b, t_h])
-        cong_val = st.mk_lam_fv(fv_h, "h", eq_ab, cong_val)
-        cong_val = st.mk_lam_fv(fv_b, "b", t_A, cong_val)
-        cong_val = st.mk_lam_fv(fv_a, "a", t_A, cong_val)
-        cong_val = st.mk_lam_fv(fv_f, "f", f_ty, cong_val)
-        cong_val = st.mk_lam_fv(fv_B, "B", type0, cong_val)
-        cong_val = st.mk_lam_fv(fv_A, "A", type0, cong_val)
-        match st.register_def(tk.DepDefInput.new("Eq.congrArg", empty_lp, cong_ty, cong_val, true)) {
-            Err(e) => { return Err("prelude Eq.congrArg failed: " ++ e.detail) }
-            Ok(_) => {}
-        }
-
+        discard tk.DepP1Prelude.init(st.kernel, st.decls_json, st.ind_names)?
         Ok(st)
     }
 
@@ -1228,7 +1049,7 @@ impl DepElabState {
     ) Result[tk.TermId, (Int, Int, Int, Text)]
         requires fuel >= 0
     {
-        if len(calc_st.body) == 0 {
+        if calc_st.body.len() == 0 {
             return Err((1, calc_st.span.line, calc_st.span.col, "empty `calc` chain inside match arm"))
         }
         let lv0 = self.kernel.levels.zero()
@@ -1248,7 +1069,7 @@ impl DepElabState {
         var has_pf = false
         var acc_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_c, init_t])
         var ei = 0
-        while ei < len(calc_st.body) {
+        while ei < calc_st.body.len() {
             let edge_num = v_inc(ei)
             let est = match arena_get_stmt(arena, calc_st.body[ei]) {
                 Some(s) => s
@@ -1263,7 +1084,7 @@ impl DepElabState {
             }
             var step_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_c, cur_t])
             var edge_ok = false
-            if len(est.body) == 0 {
+            if est.body.len() == 0 {
                 return Err((edge_num, est.span.line, est.span.col, "missing justification for `calc` edge"))
             }
             let jst = match arena_get_stmt(arena, est.body[0]) {
@@ -1274,7 +1095,7 @@ impl DepElabState {
             var edge_ev List[tk.TermId] = []
             var is_rfl_only = true
             var jsi = 0
-            while jsi < len(jstmts) {
+            while jsi < jstmts.len() {
                 match arena_get_stmt(arena, jstmts[jsi]) {
                     Some(js) => if js.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         if syntax.CursorContextExtractor.expr_is_sorry_call(arena, js.expr) {
@@ -1285,7 +1106,7 @@ impl DepElabState {
                                 let tk_k = CheckedTacticKind.parse_name(cn)
                                 if tk_k.tag() == CheckedTacticKind.TacRfl.tag() {
                                 } else if (tk_k.tag() == CheckedTacticKind.TacRw.tag()
-                                    || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && len(ca) == 1 {
+                                    || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && ca.len() == 1 {
                                     is_rfl_only = false
                                     match self.collect_arm_evidence_calls(
                                         arena, ca[0], thm_name, rec_idx, locals, recs, edge_ev, used_deps
@@ -1310,7 +1131,7 @@ impl DepElabState {
                 }
                 jsi = v_inc(jsi)
             }
-            if is_rfl_only && len(edge_ev) == 0 {
+            if is_rfl_only && edge_ev.len() == 0 {
                 match self.kernel.is_def_eq(ctx, cur_t, next_t, fuel) {
                     Ok(true) => { edge_ok = true }
                     _ => {
@@ -1345,7 +1166,7 @@ impl DepElabState {
         }
         match self.kernel.is_def_eq(ctx, cur_t, arm_grhs, fuel) {
             Ok(true) => Ok(acc_pf)
-            _ => Err((len(calc_st.body), calc_st.span.line, calc_st.span.col, "`calc` final RHS does not match arm RHS goal"))
+            _ => Err((calc_st.body.len(), calc_st.span.line, calc_st.span.col, "`calc` final RHS does not match arm RHS goal"))
         }
     }
 }
@@ -1370,7 +1191,7 @@ impl DepKernelElabReplayer {
         }
         var rep = DepElabReport.empty()
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {

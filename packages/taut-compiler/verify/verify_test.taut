@@ -561,11 +561,11 @@ pub fn test_soundness_60_bounded_arithmetic_differential_gate() {
         ("inv_37_rel_conj_sneaky_fail", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    x + 1\n}\n"),
         ("inv_38_nested_early_ret_fall_bad", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x < y {\n        if x == 0 {\n            return y\n        }\n    }\n    x - 1\n}\n"),
     ]
-    testing.assert_eq(len(invalid_cases), 38, "must have exactly 38 invalid cases")
+    testing.assert_eq(invalid_cases.len(), 38, "must have exactly 38 invalid cases")
 
     var wrong_true = 0
     var i = 0
-    while i < len(invalid_cases) {
+    while i < invalid_cases.len() {
         let pair = invalid_cases[i]
         let rep = PureVerifier.check_source(pair.1, false)
         if rep.ok || rep.all_clauses_proved() {
@@ -601,11 +601,11 @@ pub fn test_soundness_60_bounded_arithmetic_differential_gate() {
         ("val_21_early_ret_both_arms", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x && result >= y\n{\n    if x >= y {\n        return x\n    } else {\n        return y\n    }\n}\n"),
         ("val_22_nested_clamp_const", "pub pure fn f(x Int) Int\n    requires x >= -50 && x <= 150\n    ensures result >= 0 && result <= 100\n{\n    if x < 0 {\n        0\n    } else if x > 100 {\n        100\n    } else {\n        x\n    }\n}\n"),
     ]
-    testing.assert_eq(len(valid_cases), 22, "must have exactly 22 valid cases")
+    testing.assert_eq(valid_cases.len(), 22, "must have exactly 22 valid cases")
 
     var valid_proved = 0
     var j = 0
-    while j < len(valid_cases) {
+    while j < valid_cases.len() {
         let pair = valid_cases[j]
         let rep = PureVerifier.check_source(pair.1, false)
         // A valid case must NEVER be spuriously refuted (E0414)!
@@ -657,7 +657,7 @@ pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
     ]
 
     var m_i = 0
-    while m_i < len(mutant_cases) {
+    while m_i < mutant_cases.len() {
         let mp = mutant_cases[m_i]
         let mr = PureVerifier.check_source(mp.1, false)
         testing.assert_true(!mr.ok && !mr.all_clauses_proved(), "Stage-3 WrongTrue on mutant: " ++ mp.0)
@@ -667,7 +667,7 @@ pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
     var v_ok = 0
     var failed_names = ""
     var v_i = 0
-    while v_i < len(valid_cases) {
+    while v_i < valid_cases.len() {
         let vp = valid_cases[v_i]
         let vr = PureVerifier.check_source(vp.1, false)
         testing.assert_eq(vr.clauses_refuted, 0, "Stage-3 spurious E0414 on valid case: " ++ vp.0)
@@ -678,7 +678,7 @@ pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
         }
         v_i = v_inc(v_i)
     }
-    testing.assert_eq(v_ok, len(valid_cases), "Stage-3 valid refactoring cases failed:" ++ failed_names)
+    testing.assert_eq(v_ok, valid_cases.len(), "Stage-3 valid refactoring cases failed:" ++ failed_names)
 }
 
 @test
@@ -901,7 +901,7 @@ pub fn reset_all(inout acc Account) {
         }
     }
     testing.assert_true(f_rid.is_readonly && !f_rid.is_readnone, "read_id reads memory so readonly && !readnone")
-    testing.assert_true(len(f_rid.params) == 1 && f_rid.params[0].reads.format() == "[id]" && f_rid.params[0].writes.is_empty(), "read_id must read only [id] and write nothing")
+    testing.assert_true(f_rid.params.len() == 1 && f_rid.params[0].reads.format() == "[id]" && f_rid.params[0].writes.is_empty(), "read_id must read only [id] and write nothing")
 
     // 3. set_balance: plain `=` reads [], writes ["balance"]
     let f_set = match rep.hir.find_frame("set_balance") {
@@ -2305,7 +2305,7 @@ fn test_codex_r1_11_soundness_regressions() {
         overflow8,
     ]
     var bi = 0
-    while bi < len(bad_lean_srcs) {
+    while bi < bad_lean_srcs.len() {
         let bsrc = bad_lean_srcs[bi]
         match syntax.Parser.parse_source(bsrc) {
             Ok(bp) => {
@@ -2410,7 +2410,7 @@ pub fn test_codex_r2_6_soundness_regressions() {
         "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int, b Int)\n    requires a >= 0 && b >= 0\n    ensures s.x == a - b\n{ h(s, a - b) }\n",
     ]
     var li = 0
-    while li < len(lean_ok_srcs) {
+    while li < lean_ok_srcs.len() {
         let lsrc = lean_ok_srcs[li]
         match syntax.Parser.parse_source(lsrc) {
             Ok(lp) => {
@@ -4116,7 +4116,7 @@ pub pure fn bad_wrap_enclosing_dec(a List[Int]) Int
 pure fn count_proved_sites_of_kind(sites List[ProvedSiteEntry], kind ProvedSiteKind) Int {
     var n = 0
     var i = 0
-    while i < len(sites) {
+    while i < sites.len() {
         if sites[i].kind.tag() == kind.tag() {
             n = v_inc(n)
         }
@@ -4127,7 +4127,7 @@ pure fn count_proved_sites_of_kind(sites List[ProvedSiteEntry], kind ProvedSiteK
 
 pure fn has_resolved_call_target(calls List[ResolvedCallEntry], kind ResolvedCallKind, target Text) Bool {
     var i = 0
-    while i < len(calls) {
+    while i < calls.len() {
         if calls[i].kind.tag() == kind.tag() && calls[i].target == target {
             return true
         }
@@ -4192,9 +4192,9 @@ pub pure fn safe_all(
 
     // 2. IR-1D Fail-closed ExprId(0) (`DUMMY`) guard
     var hir_mut = r_p.hir
-    let prev_cnt = len(hir_mut.proved_sites)
+    let prev_cnt = hir_mut.proved_sites.len()
     hir_mut.record_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsNoSignedWrap)
-    testing.assert_true(len(hir_mut.proved_sites) == prev_cnt, "ExprId(0) MUST NOT be recorded in VerifiedHir.proved_sites")
+    testing.assert_true(hir_mut.proved_sites.len() == prev_cnt, "ExprId(0) MUST NOT be recorded in VerifiedHir.proved_sites")
     testing.assert_true(!hir_mut.has_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsNoSignedWrap), "ExprId(0) MUST ALWAYS fail closed")
 
     // 3. IR-1D Negative controls: unconstrained add, MIN/-1 possible div, loop-widening taint revocation, & USize width
@@ -4391,7 +4391,7 @@ pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
         "pub fn f(inout m Map[Int, Int], k Int, v Int) ensures m.get(k) == Some(v) { m.remove(k) }",
     ]
     var ni = 0
-    while ni < len(neg_e0414) {
+    while ni < neg_e0414.len() {
         let rn = PureVerifier.check_source(neg_e0414[ni], false)
         testing.assert_true(!rn.ok && rn.has_code(DiagCode.E0414), "D-82 S2 negative must refute with E0414"); ni = v_inc(ni)
     }
@@ -4401,7 +4401,7 @@ pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
         "pub fn f(inout m Map[Int, Int], k Int, v Int, k2 Int) ensures m.get(k2) == old(m.get(k2)) { m.set(k, v) }",
     ]
     ni = 0
-    while ni < len(neg_fc) {
+    while ni < neg_fc.len() {
         let rn = PureVerifier.check_source(neg_fc[ni], false)
         testing.assert_true(!rn.ok && rn.clauses_proved == 0, "D-82 S2 unguarded negative must fail closed"); ni = v_inc(ni)
     }
@@ -4464,7 +4464,7 @@ pub pure fn scan_for_range_and_elems(xs List[Int]) Int {
     testing.assert_true(r_pos.ok && r_pos.clauses_proved == 2, "§8 POS: plain while/for counted loops + len(xs)+1 verify with 0 errors under strict overflow")
     var auto_loop_proofs = 0
     var pi = 0
-    while pi < len(r_pos.proofs) {
+    while pi < r_pos.proofs.len() {
         if r_pos.proofs[pi].detail.starts_with("auto-counted loop ") { auto_loop_proofs = v_inc(auto_loop_proofs) }
         pi = v_inc(pi)
     }
@@ -4509,7 +4509,7 @@ pub fn bad_grow_loop(inout xs List[Int]) Int {
     let r_ng = PureVerifier.check_source(neg_grow, true)
     var grow_auto = 0
     var gi = 0
-    while gi < len(r_ng.proofs) {
+    while gi < r_ng.proofs.len() {
         if r_ng.proofs[gi].detail.starts_with("auto-counted loop ") { grow_auto = v_inc(grow_auto) }
         gi = v_inc(gi)
     }
@@ -4686,7 +4686,7 @@ fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
     let r_wdc = PureVerifier.check_source(wrong_dir_cd, false)
     var has_auto_bad = false
     var wi = 0
-    while wi < len(r_wdc.proofs) {
+    while wi < r_wdc.proofs.len() {
         if r_wdc.proofs[wi].detail.starts_with("auto-counted loop ") { has_auto_bad = true }
         wi = v_inc(wi)
     }
@@ -4723,7 +4723,7 @@ fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
     let r_rp = PureVerifier.check_source(rec_pos, true)
     var has_rec_ok = false
     var ri = 0
-    while ri < len(r_rp.proofs) {
+    while ri < r_rp.proofs.len() {
         if r_rp.proofs[ri].detail.starts_with("auto-bounded recursion `scan_rec_ok`") { has_rec_ok = true }
         ri = v_inc(ri)
     }
@@ -4733,7 +4733,7 @@ fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
     let r_rn = PureVerifier.check_source(rec_neg, true)
     var has_rec_bad = false
     var rni = 0
-    while rni < len(r_rn.proofs) {
+    while rni < r_rn.proofs.len() {
         if r_rn.proofs[rni].detail.starts_with("auto-bounded recursion `scan_rec_bad`") { has_rec_bad = true }
         rni = v_inc(rni)
     }
@@ -5237,7 +5237,7 @@ pub pure fn hard_fn(a Int, b Int) Int {
 """
     match syntax.Parser.parse_source(ast_src) {
         Ok(p) => {
-            testing.assert_true(len(p.program.decls) == 2, "2 parsed decls")
+            testing.assert_true(p.program.decls.len() == 2, "2 parsed decls")
             match arena_get_decl(p.arena, p.program.decls[0]) {
                 Some(d0) => {
                     let m0 = WatchdogAstMetrics.inspect_fn_decl(p.arena, d0)
@@ -5284,7 +5284,7 @@ pub pure fn hard_fn(a Int, b Int) Int {
     testing.assert_true(d_slow.is_flagged && d_slow.has_cause(WatchdogCauseKind.CauseSlowExecution), "cause: pure slow execution")
 
     let top = wd_full.slowest_entries(2)
-    testing.assert_true(len(top) == 2 && top[0].fn_name == "heavy_crypto" && top[1].fn_name == "pure_slow", "descending slowest sort")
+    testing.assert_true(top.len() == 2 && top[0].fn_name == "heavy_crypto" && top[1].fn_name == "pure_slow", "descending slowest sort")
 
     let adv_rep = wd_full.format_advisory_report(5)
     testing.assert_true(adv_rep.contains("[verify-watchdog] ADVISORY:") && adv_rep.contains("heavy_crypto"), "advisory header & fn")
@@ -5405,7 +5405,7 @@ pub pure fn bump_ok(c Counter) Counter
 }
 """
     let r_ru_ok = PureVerifier.check_source(rec_upd_ok, true)
-    let ru_msg = if len(r_ru_ok.diagnostics) > 0 { r_ru_ok.diagnostics[0].code.name() ++ ": " ++ r_ru_ok.diagnostics[0].message } else { "ok" }
+    let ru_msg = if r_ru_ok.diagnostics.len() > 0 { r_ru_ok.diagnostics[0].code.name() ++ ": " ++ r_ru_ok.diagnostics[0].message } else { "ok" }
     testing.assert_true(r_ru_ok.ok, "RecordUpdate pos failed: " ++ ru_msg)
 
     let rec_upd_neg = """
@@ -5462,7 +5462,7 @@ pure fn scc_b(x Int, depth Int) Int {
     var got_a = false
     var got_b = false
     var pi = 0
-    while pi < len(r_scc_ok.proofs) {
+    while pi < r_scc_ok.proofs.len() {
         if r_scc_ok.proofs[pi].detail.starts_with("auto-bounded recursion `scc_a`") { got_a = true }
         if r_scc_ok.proofs[pi].detail.starts_with("auto-bounded recursion `scc_b`") { got_b = true }
         pi = v_inc(pi)
@@ -5482,7 +5482,7 @@ pure fn bad_b(x Int, depth Int) Int {
     let r_scc_neg = PureVerifier.check_source(scc_neg, false)
     var got_bad = false
     pi = 0
-    while pi < len(r_scc_neg.proofs) {
+    while pi < r_scc_neg.proofs.len() {
         if r_scc_neg.proofs[pi].detail.starts_with("auto-bounded recursion `bad_") { got_bad = true }
         pi = v_inc(pi)
     }
@@ -5501,7 +5501,7 @@ pure fn ung_b(x Int, depth Int) Int {
     let r_scc_ung = PureVerifier.check_source(scc_neg_ung, false)
     var got_ung = false
     pi = 0
-    while pi < len(r_scc_ung.proofs) {
+    while pi < r_scc_ung.proofs.len() {
         if r_scc_ung.proofs[pi].detail.starts_with("auto-bounded recursion `ung_") { got_ung = true }
         pi = v_inc(pi)
     }
@@ -5525,7 +5525,7 @@ pure fn scan_step2_and_elem_mut(inout xs List[Int], flag Bool) Int {
     let r_loop_ok = PureVerifier.check_source(loop_ok, false)
     var got_loop_ok = false
     pi = 0
-    while pi < len(r_loop_ok.proofs) {
+    while pi < r_loop_ok.proofs.len() {
         if r_loop_ok.proofs[pi].detail.starts_with("auto-counted loop ") { got_loop_ok = true }
         pi = v_inc(pi)
     }
@@ -5543,7 +5543,7 @@ pure fn scan_zero_step_neg(xs List[Int], flag Bool) Int {
     let r_loop_neg1 = PureVerifier.check_source(loop_neg_zero_step, false)
     var got_neg1 = false
     pi = 0
-    while pi < len(r_loop_neg1.proofs) {
+    while pi < r_loop_neg1.proofs.len() {
         if r_loop_neg1.proofs[pi].detail.starts_with("auto-counted loop ") { got_neg1 = true }
         pi = v_inc(pi)
     }
@@ -5565,7 +5565,7 @@ pure fn scan_push_in_match_neg(inout xs List[Int], flag Bool) Int {
     let r_loop_neg2 = PureVerifier.check_source(loop_neg_push_in_match, false)
     var got_neg2 = false
     pi = 0
-    while pi < len(r_loop_neg2.proofs) {
+    while pi < r_loop_neg2.proofs.len() {
         if r_loop_neg2.proofs[pi].detail.starts_with("auto-counted loop ") { got_neg2 = true }
         pi = v_inc(pi)
     }
@@ -5605,7 +5605,7 @@ pub pure fn cap_ok(cur_cap Int, min_needed Int) Int
     let r_rt_pos = PureVerifier.check_source(rtcore_pos, false)
     var rt_msg = ""
     var rdi = 0
-    while rdi < len(r_rt_pos.diagnostics) {
+    while rdi < r_rt_pos.diagnostics.len() {
         rt_msg = rt_msg ++ " | " ++ r_rt_pos.diagnostics[rdi].message
         rdi = v_inc(rdi)
     }
@@ -5749,7 +5749,7 @@ pure fn rev_scan_ge0_ok(xs List[Int]) Int {
     var cc_rec = false
     var cc_loops = 0
     pi = 0
-    while pi < len(r_cc_pos.proofs) {
+    while pi < r_cc_pos.proofs.len() {
         if r_cc_pos.proofs[pi].detail.starts_with("auto-bounded recursion `rec_const_ok`") { cc_rec = true }
         if r_cc_pos.proofs[pi].detail.starts_with("auto-counted loop ") { cc_loops = v_inc(cc_loops) }
         pi = v_inc(pi)
@@ -5757,7 +5757,7 @@ pure fn rev_scan_ge0_ok(xs List[Int]) Int {
     let loops_s = if cc_loops == 2 { "2" } else if cc_loops == 1 { "1" } else { "0" }
     var cc_msg = "ok=" ++ (if r_cc_pos.ok { "1" } else { "0" }) ++ " rec=" ++ (if cc_rec { "1" } else { "0" }) ++ " loops=" ++ loops_s
     var cdi = 0
-    while cdi < len(r_cc_pos.diagnostics) {
+    while cdi < r_cc_pos.diagnostics.len() {
         cc_msg = cc_msg ++ " | " ++ r_cc_pos.diagnostics[cdi].message
         cdi = v_inc(cdi)
     }
@@ -5778,7 +5778,7 @@ pure fn rev_scan_ge0_infinite_neg(n Int) Int
     let r_cc_neg = PureVerifier.check_source(countdown_ge0_sat_neg, false)
     var cc_neg_loop = false
     pi = 0
-    while pi < len(r_cc_neg.proofs) {
+    while pi < r_cc_neg.proofs.len() {
         if r_cc_neg.proofs[pi].detail.starts_with("auto-counted loop ") { cc_neg_loop = true }
         pi = v_inc(pi)
     }
@@ -5805,7 +5805,7 @@ pure fn check_b(x Int, depth Int, max_depth Int) Int {
     var ps_a = false
     var ps_b = false
     var pi = 0
-    while pi < len(r_ps.proofs) {
+    while pi < r_ps.proofs.len() {
         if r_ps.proofs[pi].detail.starts_with("auto-bounded recursion `check_a`") { ps_a = true }
         if r_ps.proofs[pi].detail.starts_with("auto-bounded recursion `check_b`") { ps_b = true }
         pi = v_inc(pi)
@@ -5822,7 +5822,7 @@ pure fn bump_bound_neg(x Int, depth Int, max_depth Int) Int {
     let r_pn = PureVerifier.check_source(param_scc_neg, false)
     var pn_hit = false
     pi = 0
-    while pi < len(r_pn.proofs) {
+    while pi < r_pn.proofs.len() {
         if r_pn.proofs[pi].detail.starts_with("auto-bounded recursion `bump_bound_neg`") { pn_hit = true }
         pi = v_inc(pi)
     }
@@ -5901,7 +5901,7 @@ pub pure fn pure_find_and_map(s Text) Bool {
     let r_ep = PureVerifier.check_source(eff_pos, false)
     var ep_io = false
     var si = 0
-    while si < len(r_ep.hir.effects) {
+    while si < r_ep.hir.effects.len() {
         if r_ep.hir.effects[si].fn_name == "pure_find_and_map" {
             ep_io = r_ep.hir.effects[si].total_effects.io
         }
@@ -6179,7 +6179,7 @@ pure fn deep_if_chain_loop(n Int) Int requires n >= 0 ensures result >= 0 {
     let r_w5_pos = PureVerifier.check_source(w5_pos, false)
     var w5_auto = 0
     var w5i = 0
-    while w5i < len(r_w5_pos.proofs) {
+    while w5i < r_w5_pos.proofs.len() {
         if r_w5_pos.proofs[w5i].detail.starts_with("auto-counted loop ") { w5_auto = v_inc(w5_auto) }
         w5i = v_inc(w5i)
     }
@@ -6199,7 +6199,7 @@ pure fn unbounded_le_loop(limit Int) Int {
     let r_w5_neg = PureVerifier.check_source(w5_neg, false)
     var w5_neg_auto = false
     var w5ni = 0
-    while w5ni < len(r_w5_neg.proofs) {
+    while w5ni < r_w5_neg.proofs.len() {
         if r_w5_neg.proofs[w5ni].detail.starts_with("auto-counted loop ") { w5_neg_auto = true }
         w5ni = v_inc(w5ni)
     }
@@ -6294,7 +6294,7 @@ pub pure fn fmt_node(d Node, depth Int) Int {
     let r_w5d = PureVerifier.check_source(w5d_pos, false)
     var w5d_rec = false
     var w5di = 0
-    while w5di < len(r_w5d.proofs) {
+    while w5di < r_w5d.proofs.len() {
         if r_w5d.proofs[w5di].detail.starts_with("auto-bounded recursion `fmt_node`") { w5d_rec = true }
         w5di = v_inc(w5di)
     }
@@ -6326,7 +6326,7 @@ pure fn scan_opts(xs List[Option[Int]]) Int {
     let r_mp = PureVerifier.check_source(exmatch_pos, false)
     var mp_ok = false
     var mpi = 0
-    while mpi < len(r_mp.proofs) {
+    while mpi < r_mp.proofs.len() {
         if r_mp.proofs[mpi].detail.contains("auto-counted loop") { mp_ok = true }
         mpi = v_inc(mpi)
     }
@@ -6352,7 +6352,7 @@ pure fn bad_scan_opts(xs List[Option[Int]]) Int {
     let r_mn = PureVerifier.check_source(exmatch_neg_nostep, false)
     var mn_auto = false
     var mni = 0
-    while mni < len(r_mn.proofs) {
+    while mni < r_mn.proofs.len() {
         if r_mn.proofs[mni].detail.contains("auto-counted loop") { mn_auto = true }
         mni = v_inc(mni)
     }
@@ -6369,7 +6369,7 @@ pure fn grow_to(inout buf List[Int], idx Int) {
     let r_pp = PureVerifier.check_source(push_pos, false)
     var pp_auto = false
     var ppi = 0
-    while ppi < len(r_pp.proofs) {
+    while ppi < r_pp.proofs.len() {
         if r_pp.proofs[ppi].detail.contains("auto-counted loop") { pp_auto = true }
         ppi = v_inc(ppi)
     }
@@ -6386,7 +6386,7 @@ pure fn bad_grow_cond(inout buf List[Int], idx Int, flag Bool) {
     let r_pn1 = PureVerifier.check_source(push_neg_cond, false)
     var pn1_auto = false
     var pn1i = 0
-    while pn1i < len(r_pn1.proofs) {
+    while pn1i < r_pn1.proofs.len() {
         if r_pn1.proofs[pn1i].detail.contains("auto-counted loop") { pn1_auto = true }
         pn1i = v_inc(pn1i)
     }
@@ -6404,7 +6404,7 @@ pure fn bad_grow_cancel(inout buf List[Int], idx Int) {
     let r_pn2 = PureVerifier.check_source(push_neg_cancel, false)
     var pn2_auto = false
     var pn2i = 0
-    while pn2i < len(r_pn2.proofs) {
+    while pn2i < r_pn2.proofs.len() {
         if r_pn2.proofs[pn2i].detail.contains("auto-counted loop") { pn2_auto = true }
         pn2i = v_inc(pn2i)
     }
@@ -6423,7 +6423,7 @@ pure fn shrink_to(inout buf List[Int], mark Int)
     let r_pop_p = PureVerifier.check_source(pop_pos, false)
     var pop_p_auto = false
     var pop_pi = 0
-    while pop_pi < len(r_pop_p.proofs) {
+    while pop_pi < r_pop_p.proofs.len() {
         if r_pop_p.proofs[pop_pi].detail.contains("auto-counted loop") { pop_p_auto = true }
         pop_pi = v_inc(pop_pi)
     }
@@ -6440,7 +6440,7 @@ pure fn bad_shrink_neg(inout buf List[Int], mark Int) {
     let r_pop_n = PureVerifier.check_source(pop_neg_unbounded, false)
     var pop_n_auto = false
     var pop_ni = 0
-    while pop_ni < len(r_pop_n.proofs) {
+    while pop_ni < r_pop_n.proofs.len() {
         if r_pop_n.proofs[pop_ni].detail.contains("auto-counted loop") { pop_n_auto = true }
         pop_ni = v_inc(pop_ni)
     }
@@ -6475,7 +6475,7 @@ impl EvalState {
     let r_pos = PureVerifier.check_source(pos_src, false)
     var pos_hits = 0
     var pi = 0
-    while pi < len(r_pos.proofs) {
+    while pi < r_pos.proofs.len() {
         if r_pos.proofs[pi].detail.contains("auto-bounded recursion")
             && r_pos.proofs[pi].detail.contains("self.rec_depth") {
             pos_hits = v_inc(pos_hits)
@@ -6502,7 +6502,7 @@ impl EvalState {
     let r_n1 = PureVerifier.check_source(neg1, false)
     var n1_hit = false
     var i1 = 0
-    while i1 < len(r_n1.proofs) {
+    while i1 < r_n1.proofs.len() {
         if r_n1.proofs[i1].detail.contains("auto-bounded recursion") { n1_hit = true }
         i1 = v_inc(i1)
     }
@@ -6529,7 +6529,7 @@ impl EvalState {
     let r_n2 = PureVerifier.check_source(neg2, false)
     var n2_hit = false
     var i2 = 0
-    while i2 < len(r_n2.proofs) {
+    while i2 < r_n2.proofs.len() {
         if r_n2.proofs[i2].detail.contains("auto-bounded recursion") { n2_hit = true }
         i2 = v_inc(i2)
     }
@@ -6557,7 +6557,7 @@ impl EvalState {
     let r_n3 = PureVerifier.check_source(neg3, false)
     var n3_hit = false
     var i3 = 0
-    while i3 < len(r_n3.proofs) {
+    while i3 < r_n3.proofs.len() {
         if r_n3.proofs[i3].detail.contains("auto-bounded recursion") { n3_hit = true }
         i3 = v_inc(i3)
     }
@@ -6585,7 +6585,7 @@ impl EvalState {
     let r_n4 = PureVerifier.check_source(neg4, false)
     var n4_hit = false
     var i4 = 0
-    while i4 < len(r_n4.proofs) {
+    while i4 < r_n4.proofs.len() {
         if r_n4.proofs[i4].detail.contains("auto-bounded recursion") { n4_hit = true }
         i4 = v_inc(i4)
     }
@@ -6612,7 +6612,7 @@ impl EvalState {
     let r_n5 = PureVerifier.check_source(neg5, false)
     var n5_hit = false
     var i5 = 0
-    while i5 < len(r_n5.proofs) {
+    while i5 < r_n5.proofs.len() {
         if r_n5.proofs[i5].detail.contains("auto-bounded recursion") { n5_hit = true }
         i5 = v_inc(i5)
     }
@@ -6641,7 +6641,7 @@ pure fn leaf_rep(n Int) Rep
 }
 """
     let r_dp = PureVerifier.check_source(dag_pos, false)
-    testing.assert_true(r_dp.ok && len(r_dp.diagnostics) == 0, "Wave 8 POS1: forward DAG callers must prove cleanly")
+    testing.assert_true(r_dp.ok && r_dp.diagnostics.len() == 0, "Wave 8 POS1: forward DAG callers must prove cleanly")
 
     // 2. NEG1: Circular mutual ensures cycle MUST fail closed (never self-bootstraps!)
     let dag_neg = """
@@ -6827,7 +6827,7 @@ impl EvB {
     var has_a_rec = false
     var has_b_rec = false
     var cpi = 0
-    while cpi < len(r_cp.proofs) {
+    while cpi < r_cp.proofs.len() {
         if r_cp.proofs[cpi].detail.starts_with("auto-bounded recursion `EvA.eval_expr`") { has_a_rec = true }
         if r_cp.proofs[cpi].detail.starts_with("auto-bounded recursion `EvB.eval_expr`") { has_b_rec = true }
         cpi = v_inc(cpi)
@@ -6849,7 +6849,7 @@ impl EvC {
     let r_cn = PureVerifier.check_source(cross_neg, false)
     var has_c_rec = false
     var cni = 0
-    while cni < len(r_cn.proofs) {
+    while cni < r_cn.proofs.len() {
         if r_cn.proofs[cni].detail.starts_with("auto-bounded recursion `EvC.eval_expr`") { has_c_rec = true }
         cni = v_inc(cni)
     }
@@ -7008,9 +7008,9 @@ pub pure fn color_code(c Color) Int {
     testing.assert_true(r_pd.ok, "D-88 POS2: exhaustive match with @file(deny(wildcard_match)) must pass")
     let parsed_pd = match syntax.Parser.parse_source(pos_deny) { Ok(p) => p, Err(_) => { testing.assert_true(false, "parse"); return } }
     let (norm_pd, nd_pd) = FileAttrNormalizer.normalize_parsed(parsed_pd)
-    testing.assert_true(len(nd_pd) == 0, "D-88 POS2a: normalize_parsed produces 0 diags")
+    testing.assert_true(nd_pd.len() == 0, "D-88 POS2a: normalize_parsed produces 0 diags")
     let w_pd = collect_legacy_wrapping_warnings(norm_pd.arena, norm_pd.program)
-    testing.assert_true(len(w_pd) == 0, "D-88 POS2b: @file(allow(legacy_wrapping_block)) suppresses W0460 warnings")
+    testing.assert_true(w_pd.len() == 0, "D-88 POS2b: @file(allow(legacy_wrapping_block)) suppresses W0460 warnings")
 
     // 3. Positive: `impl`-level `@mem.no_heap` and `@mem.no_cow` propagate cleanly to methods
     let pos_impl = """
@@ -7161,7 +7161,7 @@ pub pure fn bad_wc(c Color) Int {
         "@file(bogus.unknown)\npub pure fn f() Int { 0 }\n",
     ]
     var fi = 0
-    while fi < len(forbidden_cases) {
+    while fi < forbidden_cases.len() {
         let rf = PureVerifier.check_source(forbidden_cases[fi], false)
         testing.assert_true(!rf.ok && rf.has_code(DiagCode.E0701), "D-88 NEG7 forbidden @file MUST fail E0701: " ++ forbidden_cases[fi])
         fi = v_inc(fi)
@@ -7228,7 +7228,7 @@ pub pure fn push_one_dot(inout xs List[Int], v Int)
     let r_p1 = PureVerifier.check_source(pos_dot_len, false)
     var p1_all = ""
     var p1i = 0
-    while p1i < len(r_p1.diagnostics) {
+    while p1i < r_p1.diagnostics.len() {
         p1_all = p1_all ++ " | " ++ r_p1.diagnostics[p1i].message
         p1i = v_inc(p1i)
     }
@@ -7258,7 +7258,7 @@ pub pure fn slice_at(s Slice, i Int) UInt8
     let r_sd = PureVerifier.check_source(slice_dot, false)
     var sd_all = ""
     var sdi = 0
-    while sdi < len(r_sd.diagnostics) {
+    while sdi < r_sd.diagnostics.len() {
         sd_all = sd_all ++ " | " ++ r_sd.diagnostics[sdi].message
         sdi = v_inc(sdi)
     }
@@ -7313,15 +7313,15 @@ pub pure fn len_plus_one(xs List[Int]) Int
 """
     let r_ld = PureVerifier.check_source(lean_dot, false)
     let r_lp = PureVerifier.check_source(lean_proc, false)
-    let ld_msg = if len(r_ld.diagnostics) > 0 { r_ld.diagnostics[0].message } else { "ok" }
-    let lp_msg = if len(r_lp.diagnostics) > 0 { r_lp.diagnostics[0].message } else { "ok" }
+    let ld_msg = if r_ld.diagnostics.len() > 0 { r_ld.diagnostics[0].message } else { "ok" }
+    let lp_msg = if r_lp.diagnostics.len() > 0 { r_lp.diagnostics[0].message } else { "ok" }
     testing.assert_true(r_ld.ok && r_lp.ok, "Scheme A Lean4 inputs verify cleanly: ld=" ++ ld_msg ++ " | lp=" ++ lp_msg)
     match LeanExporter.export_lean4_bundle(lean_dot, r_ld) {
         Ok(bd) => match LeanExporter.export_lean4_bundle(lean_proc, r_lp) {
             Ok(bp) => {
                 testing.assert_true(bd.spec_lean == bp.spec_lean, "Scheme A Lean4 parity: xs.len() and len(xs) MUST emit byte-identical spec_lean")
                 testing.assert_true(bd.spec_lean.contains("((xs).length : Int)"), "Scheme A Lean4 emits ((xs).length : Int)")
-                testing.assert_true(len(bd.obligations) == 1 && bd.obligations[0].kernel_steps_json.contains("\"farkas_unsat\""), "Scheme A Lean4 synthesizes real Farkas cert")
+                testing.assert_true(bd.obligations.len() == 1 && bd.obligations[0].kernel_steps_json.contains("\"farkas_unsat\""), "Scheme A Lean4 synthesizes real Farkas cert")
                 testing.assert_true(bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json, "Scheme A Lean4 Farkas cert identical for xs.len() vs len(xs)")
             }
             Err(e) => { testing.assert_true(false, "len(xs) Lean export failed: " ++ e) }
@@ -7389,12 +7389,12 @@ fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
     let nan_f64_by = "import std.proof\npub pure fn bad_f64_rfl(x Float) Bool {\n    assert x == x by {\n        rfl()\n    }\n    true\n}\n"
     let r_nf64 = PureVerifier.check_source(nan_f64_by, false)
     testing.assert_true(!r_nf64.ok && r_nf64.has_code(DiagCode.E0751), "P2 NEG-NaN-f64-by: unconstrained Float `rfl()` MUST fail E0751")
-    testing.assert_true(len(r_nf64.diagnostics) > 0 && r_nf64.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f64-by diagnostic must explain IEEE-754 NaN")
+    testing.assert_true(r_nf64.diagnostics.len() > 0 && r_nf64.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f64-by diagnostic must explain IEEE-754 NaN")
 
     let nan_f32_calc = "import std.proof\npub pure fn bad_f32_calc(x Float32) Bool {\n    calc {\n        x\n        == x : refl()\n    }\n    true\n}\n"
     let r_nf32 = PureVerifier.check_source(nan_f32_calc, false)
     testing.assert_true(!r_nf32.ok && r_nf32.has_code(DiagCode.E0751), "P2 NEG-NaN-f32-calc: unconstrained Float32 `calc`/`refl()` MUST fail E0751")
-    testing.assert_true(len(r_nf32.diagnostics) > 0 && r_nf32.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f32-calc diagnostic must explain IEEE-754 NaN")
+    testing.assert_true(r_nf32.diagnostics.len() > 0 && r_nf32.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f32-calc diagnostic must explain IEEE-754 NaN")
 
     let nan_subterm_rw = "import std.proof\npub pure fn mix_f(a Int, x Float) Float { x }\npub pure fn bad_subterm_f(a Int, b Int, x Float) Bool\n    requires a == b as h\n{\n    assert mix_f(a, x) == mix_f(b, x) by {\n        rw(h)\n    }\n    true\n}\n"
     let r_nsub = PureVerifier.check_source(nan_subterm_rw, false)
@@ -7433,10 +7433,10 @@ fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
         ++ "    true\n"
         ++ "}\n"
     let r_gr = PureVerifier.check_source(green_refl, false)
-    let gr_d0 = if len(r_gr.diagnostics) > 0 { r_gr.diagnostics[0].format() } else { "none" }
+    let gr_d0 = if r_gr.diagnostics.len() > 0 { r_gr.diagnostics[0].format() } else { "none" }
     testing.assert_true(r_gr.ok && r_gr.proof_step_replayed == 5, "P2 POS-Refl-NaN-Green failed: d0=" ++ gr_d0)
     var gci = 0
-    while gci < len(r_gr.proof_step_certs) {
+    while gci < r_gr.proof_step_certs.len() {
         let cert = r_gr.proof_step_certs[gci]
         testing.assert_true(cert.replayed_ok && cert.bundle_sha256.len() == 64, "P2 POS cert not sealed/replayed")
         testing.assert_true(PureVerifier.replay_proof_step_bundle_offline(cert.bundle_json).is_ok(), "P2 POS offline kernel replay failed")
@@ -7456,7 +7456,7 @@ fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
         ++ "}\n"
     let r_brc = PureVerifier.check_source(bad_rel_calc, false)
     testing.assert_true(!r_brc.ok && r_brc.has_code(DiagCode.E0751), "P2 NEG-CalcOp: `<=` in v1 calc MUST fail E0751")
-    testing.assert_true(len(r_brc.diagnostics) > 0 && r_brc.diagnostics[0].line == 7 && r_brc.diagnostics[0].message.contains("equality chains (`==`) only"), "P2 NEG-CalcOp must report exact edge line 7")
+    testing.assert_true(r_brc.diagnostics.len() > 0 && r_brc.diagnostics[0].line == 7 && r_brc.diagnostics[0].message.contains("equality chains (`==`) only"), "P2 NEG-CalcOp must report exact edge line 7")
 
     // 4. Exact failing-edge localization in a 3-edge `calc`: edge #1 ok, edge #2 FAILS (line 11), edge #3 ok!
     let fail_edge2 = "import std.proof\n"
@@ -7474,7 +7474,7 @@ fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
         ++ "}\n"
     let r_fe2 = PureVerifier.check_source(fail_edge2, false)
     testing.assert_true(!r_fe2.ok && r_fe2.has_code(DiagCode.E0751), "P2 NEG-Edge2: broken edge #2 MUST fail E0751")
-    testing.assert_true(len(r_fe2.diagnostics) == 1, "P2 NEG-Edge2 should report exact failing edge diagnostic")
+    testing.assert_true(r_fe2.diagnostics.len() == 1, "P2 NEG-Edge2 should report exact failing edge diagnostic")
     testing.assert_true(r_fe2.diagnostics[0].line == 9, "P2 NEG-Edge2 MUST pinpoint line 9 (edge #2), got " ++ r_fe2.diagnostics[0].format())
     testing.assert_true(r_fe2.diagnostics[0].message.contains("edge #2") && r_fe2.diagnostics[0].message.contains("b == c"), "P2 NEG-Edge2 must quote edge #2 and `b == c`")
 
@@ -7536,7 +7536,7 @@ fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
         ++ "    true\n"
         ++ "}\n"
     let r_ft = PureVerifier.check_source(full_tactics, false)
-    let ft_d0 = if len(r_ft.diagnostics) > 0 { r_ft.diagnostics[0].format() } else { "none" }
+    let ft_d0 = if r_ft.diagnostics.len() > 0 { r_ft.diagnostics[0].format() } else { "none" }
     testing.assert_true(r_ft.ok && r_ft.proof_step_replayed == 4, "P2 POS-MultiTactic failed: d0=" ++ ft_d0)
     // Tampering with a sealed Farkas/BV/EUF proof certificate MUST be rejected offline by `taut-kernel`!
     let good_bundle = r_ft.proof_step_certs[0].bundle_json
@@ -7575,7 +7575,7 @@ fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
         ++ "}\n"
     let r_sh = PureVerifier.check_source(sorry_calc, false)
     testing.assert_true(!r_sh.ok && r_sh.sorry_taint.is_direct("helper_hole") && r_sh.sorry_taint.is_tainted("caller_of_hole"), "P2 NEG-SorryCalc: sorry() in calc MUST taint helper_hole and transitively caller_of_hole")
-    testing.assert_true(r_sh.proof_step_replayed == 0 && len(r_sh.hir.proved_sites) == 0, "P2 NEG-SorryCalc: sorry-tainted program MUST emit 0 replayed certs and 0 proved_sites")
+    testing.assert_true(r_sh.proof_step_replayed == 0 && r_sh.hir.proved_sites.len() == 0, "P2 NEG-SorryCalc: sorry-tainted program MUST emit 0 replayed certs and 0 proved_sites")
 }
 
 @test
@@ -7613,7 +7613,7 @@ impl MiniVec {
 }
 """
     let r_rwp = PureVerifier.check_source(rec_where_pos, false)
-    let rwp_d0 = if len(r_rwp.diagnostics) > 0 { r_rwp.diagnostics[0].format() } else { "none" }
+    let rwp_d0 = if r_rwp.diagnostics.len() > 0 { r_rwp.diagnostics[0].format() } else { "none" }
     testing.assert_true(r_rwp.ok, "Std95 L0 POS 1 (record where len==count) failed: " ++ rwp_d0)
 
     // 1. NEG: `inout self` violating `record where len(buf) == count` MUST fail closed (`E0411`)!
@@ -7703,7 +7703,7 @@ pub pure fn b_roundtrip_text(s Text) Text
 }
 """
     let r_bp = PureVerifier.check_source(bytes_pos, false)
-    let bp_d0 = if len(r_bp.diagnostics) > 0 { r_bp.diagnostics[0].format() } else { "none" }
+    let bp_d0 = if r_bp.diagnostics.len() > 0 { r_bp.diagnostics[0].format() } else { "none" }
     testing.assert_true(r_bp.ok, "Std95 L0 POS 2 (Bytes StdIntrinsic length transfer) failed: " ++ bp_d0)
 
     // 2. NEG: Wrong `Bytes` length postconditions & provably OOB `bytes_set` MUST fail closed!
@@ -7765,7 +7765,7 @@ pub pure fn copy_plus_one(xs List[Int]) List[Int]
 }
 """
     let r_ep = PureVerifier.check_source(edge_pos, false)
-    let ep_d0 = if len(r_ep.diagnostics) > 0 { r_ep.diagnostics[0].format() } else { "none" }
+    let ep_d0 = if r_ep.diagnostics.len() > 0 { r_ep.diagnostics[0].format() } else { "none" }
     testing.assert_true(r_ep.ok, "Std95 L0 POS 3 (BinNe/field>=len/3-var/local-push) failed: " ++ ep_d0)
 
     // 3. NEG: Missing `start + sz <= cap` guard MUST fail closed!
@@ -7867,7 +7867,7 @@ pub pure fn char_bnd_alias(s Text, idx Int) Bool
 }
 """
     let r_r2p = PureVerifier.check_source(r2_pos, false)
-    let r2p_d0 = if len(r_r2p.diagnostics) > 0 { r_r2p.diagnostics[0].format() } else { "none" }
+    let r2p_d0 = if r_r2p.diagnostics.len() > 0 { r_r2p.diagnostics[0].format() } else { "none" }
     testing.assert_true(r_r2p.ok, "Std95 L0 Round 2 POS failed: " ++ r2p_d0)
 
     // 4. Round 2 NEG: Mutating `self.head = self.cap` MUST fail `where cap == 0 || head < cap`!
@@ -8043,7 +8043,7 @@ pure fn checkfree_sum_loop(n Int, chunk Int) Int {
     let r_r5p = PureVerifier.check_source(r5_pos, false)
     var r5p_all = ""
     var r5di = 0
-    while r5di < len(r_r5p.diagnostics) {
+    while r5di < r_r5p.diagnostics.len() {
         r5p_all = r5p_all ++ "\n  " ++ r_r5p.diagnostics[r5di].format()
         r5di = v_inc(r5di)
     }
@@ -8076,7 +8076,7 @@ pure fn walk_bad(v JsonMini) Int {
     var ok_walk_cert = false
     var bad_walk_cert = false
     var pi = 0
-    while pi < len(r_adt.proofs) {
+    while pi < r_adt.proofs.len() {
         if r_adt.proofs[pi].detail.starts_with("auto-bounded recursion `walk_ok`") { ok_walk_cert = true }
         if r_adt.proofs[pi].detail.starts_with("auto-bounded recursion `walk_bad`") { bad_walk_cert = true }
         pi = v_inc(pi)

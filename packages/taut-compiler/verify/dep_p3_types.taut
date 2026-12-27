@@ -67,20 +67,20 @@ impl DepP3Report {
     }
 
     pub pure fn has_axioms(self) Bool {
-        len(self.transitive_axioms) > 0 || len(self.declared_axioms) > 0
+        self.transitive_axioms.len() > 0 || self.declared_axioms.len() > 0
     }
 
     pub pure fn all_axioms(self) List[Text] {
         var out List[Text] = []
         var i = 0
-        while i < len(self.declared_axioms) {
+        while i < self.declared_axioms.len() {
             if !list_has_text(out, self.declared_axioms[i]) {
                 out.push(self.declared_axioms[i])
             }
             i = v_inc(i)
         }
         var j = 0
-        while j < len(self.transitive_axioms) {
+        while j < self.transitive_axioms.len() {
             if !list_has_text(out, self.transitive_axioms[j]) {
                 out.push(self.transitive_axioms[j])
             }
@@ -91,7 +91,7 @@ impl DepP3Report {
 
     pub pure fn find_omitted_witness(self, fn_name Text) Option[DepP3OmittedWitnessRecord] {
         var i = 0
-        while i < len(self.omitted_witnesses) {
+        while i < self.omitted_witnesses.len() {
             if self.omitted_witnesses[i].fn_name == fn_name {
                 return Some(self.omitted_witnesses[i])
             }
@@ -109,11 +109,11 @@ impl KernelStepSpec {
             KernelStepSpecKind.SpecFarkas => {
                 var cs List[json.JsonValue] = []
                 var ri = 0
-                while ri < len(sp.farkas_rows) {
+                while ri < sp.farkas_rows.len() {
                     let row = sp.farkas_rows[ri]
                     var ts List[json.JsonValue] = []
                     var ti = 0
-                    while ti < len(row.terms) {
+                    while ti < row.terms.len() {
                         ts.push(json.JArr([json.JStr(row.terms[ti].var_name), json.JInt(row.terms[ti].coeff)]))
                         ti = v_inc(ti)
                     }
@@ -122,7 +122,7 @@ impl KernelStepSpec {
                 }
                 var ws List[json.JsonValue] = []
                 var wi = 0
-                while wi < len(sp.farkas_weights) {
+                while wi < sp.farkas_weights.len() {
                     ws.push(json.JInt(sp.farkas_weights[wi]))
                     wi = v_inc(wi)
                 }
@@ -134,7 +134,7 @@ impl KernelStepSpec {
             KernelStepSpecKind.SpecEuf => {
                 var eqs List[json.JsonValue] = []
                 var ei = 0
-                while ei < len(sp.euf_eqs) {
+                while ei < sp.euf_eqs.len() {
                     eqs.push(json.JArr([json.JStr(sp.euf_eqs[ei].0), json.JStr(sp.euf_eqs[ei].1)]))
                     ei = v_inc(ei)
                 }
@@ -212,13 +212,13 @@ pub pure fn p3_upgrade_verified_nat_clauses(
     inout diags List[Diag]
 ) {
     var i = 0
-    while i < len(verified_nat_fns) {
+    while i < verified_nat_fns.len() {
         let fn_nm = verified_nat_fns[i]
-        let cnm = if i < len(verified_nat_certs) { verified_nat_certs[i] } else { "p3_nat" }
+        let cnm = if i < verified_nat_certs.len() { verified_nat_certs[i] } else { "p3_nat" }
         if !fn_nm.is_empty() && !sorry_taint.is_tainted(fn_nm) {
             var upgraded = false
             var coi = 0
-            while coi < len(l0.clause_outcomes) {
+            while coi < l0.clause_outcomes.len() {
                 let co = l0.clause_outcomes[coi]
                 if co.fn_name == fn_nm && co.kind.tag() == ClauseKind.ClauseEnsures.tag()
                     && co.status.tag() != ClauseStatus.Proved.tag() {
@@ -236,7 +236,7 @@ pub pure fn p3_upgrade_verified_nat_clauses(
                     }
                     l0.clauses_proved = v_inc(l0.clauses_proved)
                     l0.proofs.push(ProofEntry {
-                            id = ObligId.from(v_inc(len(l0.proofs)))
+                            id = ObligId.from(v_inc(l0.proofs.len()))
                             tier = ProofTier.TierDepKernel
                             detail = "DepKernel P3 Nat replay: `" ++ fn_nm ++ "` (" ++ cnm ++ ")"
                             line = co.line
@@ -250,7 +250,7 @@ pub pure fn p3_upgrade_verified_nat_clauses(
                 let marker = "`" ++ fn_nm ++ "`"
                 var kept List[Diag] = []
                 var di = 0
-                while di < len(diags) {
+                while di < diags.len() {
                     let d = diags[di]
                     let drop_d = (d.code.tag() == DiagCode.E0411.tag() || d.code.tag() == DiagCode.E0412.tag())
                         && d.message.contains(marker)
@@ -295,19 +295,19 @@ pub pure fn p3_apply_exec_summary(
     var nat_certs List[Text] = []
     var nat_fns List[Text] = []
     var vi = 0
-    while vi < len(item_kinds) && vi < len(item_fns) && vi < len(item_certs) {
+    while vi < item_kinds.len() && vi < item_fns.len() && vi < item_certs.len() {
         let k = item_kinds[vi]
         let fnm = item_fns[vi]
         let cnm = item_certs[vi]
         if k == "inductive" {
             var ii = 0
-            while ii < len(inds) {
+            while ii < inds.len() {
                 if inds[ii].name == fnm { inds[ii].verified_ok = true }
                 ii = v_inc(ii)
             }
         } else if k == "omitted_match" {
             var oi = 0
-            while oi < len(omits) {
+            while oi < omits.len() {
                 if omits[oi].fn_name == fnm && omits[oi].cert_name.is_empty() {
                     omits[oi].cert_name = cnm
                     omits[oi].replayed_ok = ok
@@ -324,7 +324,7 @@ pub pure fn p3_apply_exec_summary(
         vi = v_inc(vi)
     }
     var ei = 0
-    while ei < len(err_codes) && ei < len(err_msgs) && ei < len(err_starts) {
+    while ei < err_codes.len() && ei < err_msgs.len() && ei < err_starts.len() {
         let (ln, cl) = p3_offset_to_line_col(src, err_starts[ei])
         let dcode = if err_codes[ei] == "E0301" { DiagCode.E0301 } else { DiagCode.E0751 }
         diags.push(Diag {
@@ -339,7 +339,7 @@ pub pure fn p3_apply_exec_summary(
     }
     var merged_ax = trans_ax
     var kai = 0
-    while kai < len(ex_axioms) {
+    while kai < ex_axioms.len() {
         if !list_has_text(merged_ax, ex_axioms[kai]) { merged_ax.push(ex_axioms[kai]) }
         kai = v_inc(kai)
     }

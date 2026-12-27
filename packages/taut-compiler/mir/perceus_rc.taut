@@ -123,13 +123,13 @@ impl RcPlan {
         b.push("rc_plan @")
         b.push(self.func_name)
         b.push(" edges=")
-        b.push_int(len(self.borrow_edges))
+        b.push_int(self.borrow_edges.len())
         b.push(" incs=")
-        b.push_int(len(self.rc_incs))
+        b.push_int(self.rc_incs.len())
         b.push(" decs=")
-        b.push_int(len(self.rc_decs))
+        b.push_int(self.rc_decs.len())
         b.push(" managed_locals=")
-        b.push_int(len(self.managed_locals))
+        b.push_int(self.managed_locals.len())
         b.push(" shared_epilogue=")
         b.push(if self.has_shared_epilog { "true" } else { "false" })
         b.push(" epilogue_ops=")
@@ -156,7 +156,7 @@ impl PerceusPlanner {
             return
         }
         let idx = v.raw()
-        if idx >= 0 && idx < len(last_use) {
+        if idx >= 0 && idx < last_use.len() {
             if pos > last_use[idx] {
                 last_use[idx] = pos
             }
@@ -189,7 +189,7 @@ impl PerceusPlanner {
 
         // Function parameters may be shared with callers (`alias_count >= 2`, conservative CoW guard)
         var p_i = 0
-        while p_i < len(f.params) {
+        while p_i < f.params.len() {
             let pv = f.params[p_i].val.raw()
             if pv >= 0 && pv < cap {
                 alias_count[pv] = 2
@@ -197,7 +197,7 @@ impl PerceusPlanner {
                     || (f.params[p_i].ty.kind.tag() == MirTypeKind.MtPtr.tag() && !f.params[p_i].ty.is_v128()) {
                     is_interior_mut_val[pv] = true
                 }
-                if f.params[p_i].ty.is_managed() && !(pv < len(is_view_val) && is_view_val[pv]) {
+                if f.params[p_i].ty.is_managed() && !(pv < is_view_val.len() && is_view_val[pv]) {
                     is_managed_val[pv] = true
                 }
             }
@@ -205,10 +205,10 @@ impl PerceusPlanner {
         }
         // Pre-scan block defs for `OpCowEnsureUnique`, `TextBuilder`, and `MtPtr` values (block-order independent)
         var sbi = 0
-        while sbi < len(f.blocks) {
+        while sbi < f.blocks.len() {
             let sblk = f.blocks[sbi]
             var sbpi = 0
-            while sbpi < len(sblk.params) {
+            while sbpi < sblk.params.len() {
                 let bpv = sblk.params[sbpi].val.raw()
                 if bpv >= 0 && bpv < cap
                     && (sblk.params[sbpi].ty.name == "TextBuilder"
@@ -218,7 +218,7 @@ impl PerceusPlanner {
                 sbpi = mir_inc(sbpi)
             }
             var sii = 0
-            while sii < len(sblk.insts) {
+            while sii < sblk.insts.len() {
                 let sins = sblk.insts[sii]
                 if sins.dst.is_some() {
                     let sdv = sins.dst.raw()
@@ -239,17 +239,17 @@ impl PerceusPlanner {
 
         var cursor = 0
         var bi = 0
-        while bi < len(f.blocks) {
+        while bi < f.blocks.len() {
             let blk = f.blocks[bi]
             var ii = 0
-            while ii < len(blk.insts) {
+            while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
                 // Track value definitions & ownership (views incur ZERO RC inc/dec!)
                 if ins.dst.is_some() {
                     let dv = ins.dst.raw()
                     if dv >= 0 && dv < cap {
                         def_block[dv] = bi
-                        let dv_is_view = (dv < len(is_view_val) && is_view_val[dv]) || m.is_view_type(ins.ty)
+                        let dv_is_view = (dv < is_view_val.len() && is_view_val[dv]) || m.is_view_type(ins.ty)
                         if ins.ty.is_managed() && !dv_is_view {
                             is_managed_val[dv] = true
                         }
@@ -287,7 +287,7 @@ impl PerceusPlanner {
                 PerceusPlanner.record_use(direct_last, ins.a0, cursor)
                 PerceusPlanner.record_use(direct_last, ins.a1, cursor)
                 var ai = 0
-                while ai < len(ins.args) {
+                while ai < ins.args.len() {
                     PerceusPlanner.record_use(direct_last, ins.args[ai], cursor)
                     ai = mir_inc(ai)
                 }
@@ -345,7 +345,7 @@ impl PerceusPlanner {
                     || ins.op.tag() == MirOpKind.OpListNew.tag()
                     || ins.op.tag() == MirOpKind.OpListSet.tag() {
                     var ti = 0
-                    while ti < len(ins.args) {
+                    while ti < ins.args.len() {
                         let sv = ins.args[ti].raw()
                         if sv >= 0 && sv < cap {
                             if is_owned_temp[sv] {
@@ -368,7 +368,7 @@ impl PerceusPlanner {
             PerceusPlanner.record_use(direct_last, tm.cond, cursor)
             PerceusPlanner.record_use(direct_last, tm.ret_val, cursor)
             var tai = 0
-            while tai < len(tm.args) {
+            while tai < tm.args.len() {
                 PerceusPlanner.record_use(direct_last, tm.args[tai], cursor)
                 let tv = tm.args[tai].raw()
                 if tv >= 0 && tv < cap {
@@ -377,7 +377,7 @@ impl PerceusPlanner {
                 tai = mir_inc(tai)
             }
             var eai = 0
-            while eai < len(tm.else_args) {
+            while eai < tm.else_args.len() {
                 PerceusPlanner.record_use(direct_last, tm.else_args[eai], cursor)
                 let ev = tm.else_args[eai].raw()
                 if ev >= 0 && ev < cap {
@@ -417,10 +417,10 @@ impl PerceusPlanner {
         }
         var changed = true
         var pass_lim = 0
-        while changed && pass_lim <= len(edges) {
+        while changed && pass_lim <= edges.len() {
             changed = false
             var ei = 0
-            while ei < len(edges) {
+            while ei < edges.len() {
                 let ed = edges[ei]
                 let c_idx = ed.child.raw()
                 let p_idx = ed.parent.raw()
@@ -439,7 +439,7 @@ impl PerceusPlanner {
         // Schedule `RcInc` for managed borrowed children that escape via return or local store
         var incs List[RcAction] = []
         var ei2 = 0
-        while ei2 < len(edges) {
+        while ei2 < edges.len() {
             let ed = edges[ei2]
             let c_idx = ed.child.raw()
             if c_idx >= 0 && c_idx < cap && is_managed_val[c_idx] && ret_vals[c_idx] {
@@ -473,7 +473,7 @@ impl PerceusPlanner {
         // Keep only verified last-use moves where `inst_pos >= eff_last[src]` (source dead after move)
         var verified_moves List[LastUseMove] = []
         var cmi = 0
-        while cmi < len(cand_moves) {
+        while cmi < cand_moves.len() {
             let cm = cand_moves[cmi]
             let s_idx = cm.src.raw()
             if s_idx >= 0 && s_idx < cap && perceus_move_at_last_use(cm.inst_pos, eff_last[s_idx]) {
@@ -485,7 +485,7 @@ impl PerceusPlanner {
         // Collect managed local slots (excluding pass-by-slot `inout` params and zero-RC `@mem.view` locals!)
         var mlocals List[MirLocalId] = []
         var li = 0
-        while li < len(f.locals) {
+        while li < f.locals.len() {
             if f.locals[li].is_heap && !f.locals[li].is_inout && !m.is_view_type(f.locals[li].ty) {
                 mlocals.push(f.locals[li].id)
             }
@@ -494,9 +494,9 @@ impl PerceusPlanner {
         let tr_clamped = if try_ret_count < 0 { 0 } else if try_ret_count <= 100000 { try_ret_count } else { 100000 }
         let br_clamped = if base_ret_count < 0 { 0 } else if base_ret_count <= 100000 { base_ret_count } else { 100000 }
         let ret_count = try_epilogue_exits(tr_clamped, br_clamped)
-        let use_epilog = self.enable_shared_epilogue && ret_count >= 2 && len(mlocals) >= 1
+        let use_epilog = self.enable_shared_epilogue && ret_count >= 2 && mlocals.len() >= 1
         let rc_clamped = if ret_count <= 1000000 { ret_count } else { 1000000 }
-        let ml_clamped = if len(mlocals) <= 1000000 { len(mlocals) } else { 1000000 }
+        let ml_clamped = if mlocals.len() <= 1000000 { mlocals.len() } else { 1000000 }
         let ep_ops = perceus_epilogue_ops(rc_clamped, ml_clamped)
 
         RcPlan {
@@ -531,7 +531,7 @@ impl PerceusPlanner {
         }
         // Emit `OpRcDropLocal` for every managed local once in the shared epilogue
         var mi = 0
-        while mi < len(plan.managed_locals) {
+        while mi < plan.managed_locals.len() {
             let lid = plan.managed_locals[mi]
             var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, MirType.unit())
             drop_ins.local_id = lid
@@ -542,7 +542,7 @@ impl PerceusPlanner {
 
         // Redirect every original `TermReturn` block to jump to `%__mir_ret_epilogue`
         var bi = 0
-        while bi < ep_bb.raw() && bi < len(f.blocks) {
+        while bi < ep_bb.raw() && bi < f.blocks.len() {
             if f.blocks[bi].term.kind.tag() == MirTermKind.TermReturn.tag() {
                 let rv = f.blocks[bi].term.ret_val
                 if has_ret && rv.is_some() {
@@ -551,7 +551,7 @@ impl PerceusPlanner {
                     let z = f.alloc_val()
                     var zi = MirInst.make(z, MirOpKind.OpConstInt, f.ret_ty)
                     zi.imm_int = 0
-                    if bi < len(f.blocks) {
+                    if bi < f.blocks.len() {
                         f.blocks[bi].insts.push(zi)
                         f.blocks[bi].term = MirTerm.jump(ep_bb, [z])
                     }
@@ -577,8 +577,8 @@ impl PerceusPlanner {
             return
         }
         let vr = v.raw()
-        if vr < 0 || vr >= len(def_blk) || vr >= len(used_other_blk)
-            || vr >= len(max_same_inst) || vr >= len(used_in_term) {
+        if vr < 0 || vr >= def_blk.len() || vr >= used_other_blk.len()
+            || vr >= max_same_inst.len() || vr >= used_in_term.len() {
             return
         }
         if def_blk[vr] >= 0 && bi != def_blk[vr] {
@@ -592,11 +592,11 @@ impl PerceusPlanner {
 
     pure fn branch_args_need_rc_inc(f MirFunc, tgt MirBlockId, args List[MirValId]) Bool {
         let tb = tgt.raw()
-        if tb < 0 || tb >= len(f.blocks) {
+        if tb < 0 || tb >= f.blocks.len() {
             return false
         }
         var i = 0
-        while i < len(args) && i < len(f.blocks[tb].params) {
+        while i < args.len() && i < f.blocks[tb].params.len() {
             if f.blocks[tb].params[i].ty.is_rc_managed() {
                 return true
             }
@@ -617,25 +617,25 @@ impl PerceusPlanner {
             return
         }
         // Step 0: split `TermBranch` edges that pass RC-managed non-view block params so `OpRcInc` runs ONLY on the taken edge
-        let orig_nb = len(f.blocks)
+        let orig_nb = f.blocks.len()
         var sbi = 0
-        while sbi < orig_nb && sbi < len(f.blocks) {
+        while sbi < orig_nb && sbi < f.blocks.len() {
             let tm0 = f.blocks[sbi].term
             if tm0.kind.tag() == MirTermKind.TermBranch.tag() {
                 if PerceusPlanner.branch_args_need_rc_inc(f, tm0.target, tm0.args) {
                     let tr_t = f.new_block("__rc_br_t")
                     f.set_term(tr_t, MirTerm.jump(tm0.target, tm0.args))
-                    if sbi < len(f.blocks) {
+                    if sbi < f.blocks.len() {
                         f.blocks[sbi].term.target = tr_t
                         f.blocks[sbi].term.args = []
                     }
                 }
-                if sbi < len(f.blocks) {
+                if sbi < f.blocks.len() {
                     let tm1 = f.blocks[sbi].term
                     if PerceusPlanner.branch_args_need_rc_inc(f, tm1.else_target, tm1.else_args) {
                         let tr_e = f.new_block("__rc_br_e")
                         f.set_term(tr_e, MirTerm.jump(tm1.else_target, tm1.else_args))
-                        if sbi < len(f.blocks) {
+                        if sbi < f.blocks.len() {
                             f.blocks[sbi].term.else_target = tr_e
                             f.blocks[sbi].term.else_args = []
                         }
@@ -655,7 +655,7 @@ impl PerceusPlanner {
         var borrow_edges = view_edges
 
         var pi = 0
-        while pi < len(f.params) {
+        while pi < f.params.len() {
             let pv = f.params[pi].val.raw()
             if pv >= 0 && pv < cap {
                 def_blk[pv] = 0
@@ -664,24 +664,24 @@ impl PerceusPlanner {
             pi = mir_inc(pi)
         }
         var bi = 0
-        while bi < len(f.blocks) {
+        while bi < f.blocks.len() {
             let blk = f.blocks[bi]
             var bpi = 0
-            while bpi < len(blk.params) {
+            while bpi < blk.params.len() {
                 let bp = blk.params[bpi]
                 let pv = bp.val.raw()
                 if pv >= 0 && pv < cap {
                     def_blk[pv] = bi
                     def_inst[pv] = -2
                     def_tys[pv] = bp.ty
-                    if bp.ty.is_rc_managed() && !(pv < len(is_view_val) && is_view_val[pv]) && !m.is_view_type(bp.ty) {
+                    if bp.ty.is_rc_managed() && !(pv < is_view_val.len() && is_view_val[pv]) && !m.is_view_type(bp.ty) {
                         is_owned[pv] = true
                     }
                 }
                 bpi = mir_inc(bpi)
             }
             var ii = 0
-            while ii < len(blk.insts) {
+            while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
                 if ins.dst.is_some() {
                     let dv = ins.dst.raw()
@@ -694,7 +694,7 @@ impl PerceusPlanner {
                         } else {
                             def_tys[dv] = ins.ty
                         }
-                        if ins.op.is_owned_rc_alloc(ins.ty) && !(dv < len(is_view_val) && is_view_val[dv])
+                        if ins.op.is_owned_rc_alloc(ins.ty) && !(dv < is_view_val.len() && is_view_val[dv])
                             && !m.is_view_type(ins.ty) {
                             is_owned[dv] = true
                         }
@@ -720,15 +720,15 @@ impl PerceusPlanner {
             vi0 = mir_inc(vi0)
         }
         bi = 0
-        while bi < len(f.blocks) {
+        while bi < f.blocks.len() {
             let blk = f.blocks[bi]
             var ii = 0
-            while ii < len(blk.insts) {
+            while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
                 PerceusPlanner.mark_rc_use(ins.a0, bi, ii, false, def_blk, used_other_blk, max_same_inst, used_in_term)
                 PerceusPlanner.mark_rc_use(ins.a1, bi, ii, false, def_blk, used_other_blk, max_same_inst, used_in_term)
                 var ai = 0
-                while ai < len(ins.args) {
+                while ai < ins.args.len() {
                     PerceusPlanner.mark_rc_use(
                         ins.args[ai],
                         bi,
@@ -747,7 +747,7 @@ impl PerceusPlanner {
             PerceusPlanner.mark_rc_use(tm.cond, bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term)
             PerceusPlanner.mark_rc_use(tm.ret_val, bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term)
             var tai = 0
-            while tai < len(tm.args) {
+            while tai < tm.args.len() {
                 PerceusPlanner.mark_rc_use(
                     tm.args[tai],
                     bi,
@@ -761,7 +761,7 @@ impl PerceusPlanner {
                 tai = mir_inc(tai)
             }
             var eai = 0
-            while eai < len(tm.else_args) {
+            while eai < tm.else_args.len() {
                 PerceusPlanner.mark_rc_use(
                     tm.else_args[eai],
                     bi,
@@ -778,10 +778,10 @@ impl PerceusPlanner {
         }
         var changed = true
         var pass_lim = 0
-        while changed && pass_lim <= len(borrow_edges) {
+        while changed && pass_lim <= borrow_edges.len() {
             changed = false
             var ei = 0
-            while ei < len(borrow_edges) {
+            while ei < borrow_edges.len() {
                 let ed = borrow_edges[ei]
                 let c = ed.child.raw()
                 let p = ed.parent.raw()
@@ -806,14 +806,14 @@ impl PerceusPlanner {
         }
 
         // Step 3: materialize spills, `OpRcInc`, and `OpRcDec` inside every block
-        let nb = len(f.blocks)
+        let nb = f.blocks.len()
         bi = 0
-        while bi < nb && bi < len(f.blocks) {
+        while bi < nb && bi < f.blocks.len() {
             let blk = f.blocks[bi]
             var new_insts List[MirInst] = []
             var same_blk_owned List[Int] = []
             var bpi = 0
-            while bpi < len(blk.params) {
+            while bpi < blk.params.len() {
                 let pv = blk.params[bpi].val
                 let vr = pv.raw()
                 if vr >= 0 && vr < cap && is_owned[vr] {
@@ -837,7 +837,7 @@ impl PerceusPlanner {
                 bpi = mir_inc(bpi)
             }
             var ii = 0
-            while ii < len(blk.insts) {
+            while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
                 if ins.dst.is_some() {
                     let vr = ins.dst.raw()
@@ -859,7 +859,7 @@ impl PerceusPlanner {
                         new_insts.push(dc)
                     }
                 }
-                var oi = len(same_blk_owned) - 1
+                var oi = same_blk_owned.len() - 1
                 while oi >= 0 {
                     let ov = same_blk_owned[oi]
                     if ov >= 0 && ov < cap && !used_in_term[ov] && max_same_inst[ov] == ii {
@@ -875,9 +875,9 @@ impl PerceusPlanner {
             let tm = blk.term
             if tm.kind.tag() == MirTermKind.TermJump.tag() {
                 let tgt = tm.target.raw()
-                if tgt >= 0 && tgt < len(f.blocks) {
+                if tgt >= 0 && tgt < f.blocks.len() {
                     var tai = 0
-                    while tai < len(tm.args) && tai < len(f.blocks[tgt].params) {
+                    while tai < tm.args.len() && tai < f.blocks[tgt].params.len() {
                         let pty_j = f.blocks[tgt].params[tai].ty
                         if pty_j.is_rc_managed() && !m.is_view_type(pty_j) {
                             var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
@@ -890,7 +890,7 @@ impl PerceusPlanner {
             } else if tm.kind.tag() == MirTermKind.TermReturn.tag() && tm.ret_val.is_some() {
                 let rv_r = tm.ret_val.raw()
                 let rv_is_view = m.is_view_type(f.ret_ty)
-                    || (rv_r >= 0 && rv_r < cap && rv_r < len(is_view_val) && is_view_val[rv_r])
+                    || (rv_r >= 0 && rv_r < cap && rv_r < is_view_val.len() && is_view_val[rv_r])
                 let rv_rc = !rv_is_view
                     && (f.ret_ty.is_rc_managed() || (rv_r >= 0 && rv_r < cap && def_tys[rv_r].is_rc_managed()))
                 if rv_rc {
@@ -899,7 +899,7 @@ impl PerceusPlanner {
                     new_insts.push(inc_i)
                 }
             }
-            var toi = len(same_blk_owned) - 1
+            var toi = same_blk_owned.len() - 1
             while toi >= 0 {
                 let ov = same_blk_owned[toi]
                 if ov >= 0 && ov < cap && used_in_term[ov] {
@@ -909,7 +909,7 @@ impl PerceusPlanner {
                 }
                 toi = toi - 1
             }
-            if bi < len(f.blocks) {
+            if bi < f.blocks.len() {
                 f.blocks[bi].insts = new_insts
             }
             bi = mir_inc(bi)
@@ -918,7 +918,7 @@ impl PerceusPlanner {
         // Step 4: route returns through `%__mir_ret_epilogue` dropping ALL non-`inout`, non-`@mem.view` RC-managed locals
         var rc_locals List[MirLocalId] = []
         var li = 0
-        while li < len(f.locals) {
+        while li < f.locals.len() {
             if f.locals[li].ty.is_rc_managed() && !f.locals[li].is_inout && !m.is_view_type(f.locals[li].ty) {
                 rc_locals.push(f.locals[li].id)
             }
@@ -926,13 +926,13 @@ impl PerceusPlanner {
         }
         var ret_blocks = 0
         var rbi = 0
-        while rbi < len(f.blocks) {
+        while rbi < f.blocks.len() {
             if f.blocks[rbi].term.kind.tag() == MirTermKind.TermReturn.tag() {
                 ret_blocks = mir_inc(ret_blocks)
             }
             rbi = mir_inc(rbi)
         }
-        if len(rc_locals) == 0 || ret_blocks == 0 {
+        if rc_locals.len() == 0 || ret_blocks == 0 {
             return
         }
         let ep_bb = f.new_block("%__mir_ret_epilogue")
@@ -943,7 +943,7 @@ impl PerceusPlanner {
             ep_ret_val = f.add_block_param(ep_bb, rty_copy)
         }
         var dli = 0
-        while dli < len(rc_locals) {
+        while dli < rc_locals.len() {
             var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, MirType.unit())
             drop_ins.local_id = rc_locals[dli]
             f.push_inst(ep_bb, drop_ins)
@@ -952,7 +952,7 @@ impl PerceusPlanner {
         f.set_term(ep_bb, MirTerm.ret(ep_ret_val))
 
         var jbi = 0
-        while jbi < ep_bb.raw() && jbi < len(f.blocks) {
+        while jbi < ep_bb.raw() && jbi < f.blocks.len() {
             if f.blocks[jbi].term.kind.tag() == MirTermKind.TermReturn.tag() {
                 let rv = f.blocks[jbi].term.ret_val
                 if has_ret && rv.is_some() {
@@ -961,7 +961,7 @@ impl PerceusPlanner {
                     let z = f.alloc_val()
                     var zi = MirInst.make(z, MirOpKind.OpConstInt, f.ret_ty)
                     zi.imm_int = 0
-                    if jbi < len(f.blocks) {
+                    if jbi < f.blocks.len() {
                         f.blocks[jbi].insts.push(zi)
                         f.blocks[jbi].term = MirTerm.jump(ep_bb, [z])
                     }
@@ -975,13 +975,13 @@ impl PerceusPlanner {
 
     /// Runs Perceus RC planning, fail-closed verification, and exact RC + epilogue materialization across a module.
     pub pure fn run_module(self, inout m MirModule) Result[List[RcPlan], Text]
-        ensures len(m.funcs) == old(len(m.funcs))
+        ensures m.funcs.len() == old(m.funcs.len())
     {
-        let n_funcs = len(m.funcs)
+        let n_funcs = m.funcs.len()
         var plans List[RcPlan] = []
         var fi = 0
-        while fi < n_funcs && fi < len(m.funcs)
-            invariant fi >= 0 && fi <= n_funcs && len(m.funcs) == n_funcs && len(plans) <= fi
+        while fi < n_funcs && fi < m.funcs.len()
+            invariant fi >= 0 && fi <= n_funcs && m.funcs.len() == n_funcs && plans.len() <= fi
         {
             var f = m.funcs[fi]
             if !f.is_extern {
@@ -1014,17 +1014,17 @@ impl RcVerifier {
     pub pure fn verify_rc_plan_soundness(f MirFunc, plan RcPlan) Result[Bool, Text]
         ensures match result {
         Ok(_) => true
-        Err(_) => (len(plan.borrow_edges) > 0 || len(plan.rc_decs) > 0 || len(plan.cow_sites) > 0 || len(plan.last_use_moves) > 0)
+        Err(_) => (plan.borrow_edges.len() > 0 || plan.rc_decs.len() > 0 || plan.cow_sites.len() > 0 || plan.last_use_moves.len() > 0)
     }
     {
-        if len(plan.borrow_edges) == 0 && len(plan.rc_decs) == 0 && len(plan.cow_sites) == 0
-            && len(plan.last_use_moves) == 0 {
+        if plan.borrow_edges.len() == 0 && plan.rc_decs.len() == 0 && plan.cow_sites.len() == 0
+            && plan.last_use_moves.len() == 0 {
             return Ok(true)
         }
-        let n = len(plan.effective_last_use)
+        let n = plan.effective_last_use.len()
         // 1. Check DEF-134 invariant: every borrow edge `child -> parent` has `eff[parent] >= eff[child]`
         var ei = 0
-        while ei < len(plan.borrow_edges) {
+        while ei < plan.borrow_edges.len() {
             let ed = plan.borrow_edges[ei]
             let c_idx = ed.child.raw()
             let p_idx = ed.parent.raw()
@@ -1039,9 +1039,9 @@ impl RcVerifier {
         let cap = if n > 0 { n } else { 1 }
         var is_escaped = List.filled(cap, false)
         var evi = 0
-        while evi < len(plan.escaped_vals) {
+        while evi < plan.escaped_vals.len() {
             let ev_idx = plan.escaped_vals[evi].raw()
-            if ev_idx >= 0 && ev_idx < len(is_escaped) {
+            if ev_idx >= 0 && ev_idx < is_escaped.len() {
                 is_escaped[ev_idx] = true
             }
             evi = mir_inc(evi)
@@ -1050,10 +1050,10 @@ impl RcVerifier {
         //    and occurs strictly at/after effective last use (zero UAF)
         var drop_seen = List.filled(cap, false)
         var di = 0
-        while di < len(plan.rc_decs) {
+        while di < plan.rc_decs.len() {
             let act = plan.rc_decs[di]
             let v_idx = act.val.raw()
-            if v_idx < 0 || v_idx >= n || v_idx >= len(drop_seen) {
+            if v_idx < 0 || v_idx >= n || v_idx >= drop_seen.len() {
                 return Err("RC_VERIFY FAIL in `" ++ f.name ++ "`: RcDec references out-of-range value")
             }
             if drop_seen[v_idx] {
@@ -1071,7 +1071,7 @@ impl RcVerifier {
         // 3. Check D-82 Slice 5 MVS-CoW refinement precondition on every mutating site:
         //    in-place mutation on a shared/non-unique binding WITHOUT a CoW guard fails closed!
         var ci = 0
-        while ci < len(plan.cow_sites) {
+        while ci < plan.cow_sites.len() {
             let site = plan.cow_sites[ci]
             let t_idx = site.target.raw()
             if t_idx < 0 || t_idx >= n {
@@ -1085,10 +1085,10 @@ impl RcVerifier {
         // 4. Check D-82 Slice 5 Last-Use Move precondition (`lastUseMove_preserves_refinement`):
         //    source must be dead after move (`move_pos >= eff_last[src]`) and MUST NOT also be dropped!
         var mi = 0
-        while mi < len(plan.last_use_moves) {
+        while mi < plan.last_use_moves.len() {
             let mv = plan.last_use_moves[mi]
             let s_idx = mv.src.raw()
-            if s_idx < 0 || s_idx >= n || s_idx >= len(drop_seen) {
+            if s_idx < 0 || s_idx >= n || s_idx >= drop_seen.len() {
                 return Err("RC_SOUNDNESS_FAIL [MOVE_INVALID] in `" ++ f.name ++ "`: last-use move source out of range")
             }
             if !perceus_move_at_last_use(mv.inst_pos, plan.effective_last_use[s_idx]) {
@@ -1106,11 +1106,11 @@ impl RcVerifier {
     pub pure fn verify_rc_plan(f MirFunc, plan RcPlan) Result[Bool, Text]
         ensures match result {
         Ok(_) => true
-        Err(_) => (len(plan.borrow_edges) > 0 || len(plan.rc_decs) > 0 || len(plan.cow_sites) > 0 || len(plan.last_use_moves) > 0)
+        Err(_) => (plan.borrow_edges.len() > 0 || plan.rc_decs.len() > 0 || plan.cow_sites.len() > 0 || plan.last_use_moves.len() > 0)
     }
     {
-        if len(plan.borrow_edges) == 0 && len(plan.rc_decs) == 0 && len(plan.cow_sites) == 0
-            && len(plan.last_use_moves) == 0 {
+        if plan.borrow_edges.len() == 0 && plan.rc_decs.len() == 0 && plan.cow_sites.len() == 0
+            && plan.last_use_moves.len() == 0 {
             return Ok(true)
         }
         match RcVerifier.verify_rc_plan_soundness(f, plan) {

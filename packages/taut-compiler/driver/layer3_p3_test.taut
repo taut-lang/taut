@@ -6,7 +6,6 @@
 
 import std.encoding.json
 import std.testing
-import taut_compiler.syntax
 import taut_kernel as tk
 import taut_verify_pure as tv
 
@@ -39,7 +38,7 @@ fn p3_lsp_query_goals(uri Text, src Text, line0 Int, char0 Int) Text {
         .set("position", json.JsonValue.object().set("line", json.JInt(line0)).set("character", json.JInt(char0)))
     )
     let replies = sess.handle_message(req.stringify())
-    assert len(replies) == 1
+    assert replies.len() == 1
     match json.JsonValue.parse(replies[0]) {
         Ok(root) => match root.get("result") {
             Some(r) => r.stringify()
@@ -69,12 +68,12 @@ fn test_p3_d1_universes_strict_positivity_and_indexed_inductive_families() {
         ++ "}\n"
         ++ "pub pure fn id_pos(x Int) Int requires x >= 0 ensures result == x { x }\n"
     let rep = tv.PureVerifier.check_source(ok_src, false)
-    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "" }
+    let d0 = if rep.diagnostics.len() > 0 { rep.diagnostics[0].format() } else { "" }
     testing.assert_true(rep.ok, "valid P3 inductives must pass: " ++ d0)
     testing.assert_true(rep.p3.ok, "p3 report must be ok")
-    testing.assert_eq(len(rep.p3.inductives), 3, "expected 3 verified inductives")
+    testing.assert_eq(rep.p3.inductives.len(), 3, "expected 3 verified inductives")
     testing.assert_true(rep.p3.inductives[0].verified_ok && rep.p3.inductives[1].verified_ok && rep.p3.inductives[2].verified_ok, "all 3 inductives must replay cleanly in DepKernel")
-    testing.assert_eq(len(rep.p3.all_axioms()), 0, "clean inductives must have 0 axioms")
+    testing.assert_eq(rep.p3.all_axioms().len(), 0, "clean inductives must have 0 axioms")
     testing.assert_true(
         tk.DepP3KernelExecutor.verify_bundle_json(rep.p3.bundle_json).status() == tk.AuditStatus.Verified,
         "sealed P3 inductive bundle must replay offline"
@@ -148,9 +147,9 @@ fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
         ++ "    ensures Nat.succ(m) - Nat.succ(n) == m - n\n"
         ++ "{}\n"
     let r_nat = tv.PureVerifier.check_source(nat_ok, false)
-    let e0 = if len(r_nat.diagnostics) > 0 { r_nat.diagnostics[0].format() } else { "" }
+    let e0 = if r_nat.diagnostics.len() > 0 { r_nat.diagnostics[0].format() } else { "" }
     testing.assert_true(r_nat.ok, "unbounded Nat truncated subtraction theorems must pass: " ++ e0)
-    testing.assert_eq(len(r_nat.p3.nat_certs), 3, "all 3 Nat theorems must have kernel certs")
+    testing.assert_eq(r_nat.p3.nat_certs.len(), 3, "all 3 Nat theorems must have kernel certs")
     testing.assert_true(
         tk.DepP3KernelExecutor.verify_bundle_json(r_nat.p3.bundle_json).status() == tk.AuditStatus.Verified,
         "Nat truncated subtraction bundle must replay offline"
@@ -185,7 +184,7 @@ fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
         ++ "    Nat.to_int_checked(n)\n"
         ++ "}\n"
     let r_br = tv.PureVerifier.check_source(bridge_ok, false)
-    let be0 = if len(r_br.diagnostics) > 0 { r_br.diagnostics[0].format() } else { "" }
+    let be0 = if r_br.diagnostics.len() > 0 { r_br.diagnostics[0].format() } else { "" }
     testing.assert_true(r_br.ok, "range-guarded and checked Nat->Int bridges must pass: " ++ be0)
 
     // 4. Negative: direct coercion `Nat -> Int` without range evidence -> MUST REJECT!
@@ -245,9 +244,9 @@ fn test_p3_d3_fin_n_and_replayable_omitted_match_branches_and_tamper_controls() 
         ++ "    }\n"
         ++ "}\n"
     let rep = tv.PureVerifier.check_source(ok_src, false)
-    let e0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "" }
+    let e0 = if rep.diagnostics.len() > 0 { rep.diagnostics[0].format() } else { "" }
     testing.assert_true(rep.ok, "provably impossible omitted match branches must pass: " ++ e0)
-    testing.assert_eq(len(rep.p3.omitted_witnesses), 3, "expected 3 replayable impossibility witnesses")
+    testing.assert_eq(rep.p3.omitted_witnesses.len(), 3, "expected 3 replayable impossibility witnesses")
     testing.assert_true(
         rep.p3.omitted_witnesses[0].replayed_ok && rep.p3.omitted_witnesses[1].replayed_ok
         && rep.p3.omitted_witnesses[2].replayed_ok,
@@ -331,9 +330,9 @@ fn test_p3_d4_well_founded_recursion_and_explicit_axiom_receipts() {
         ++ "}\n"
         ++ "pub pure fn clean_rt(x Int) Int requires x >= 0 ensures result >= 0 { x }\n"
     let r_wf = tv.PureVerifier.check_source(wf_ok, false)
-    let wfe = if len(r_wf.diagnostics) > 0 { r_wf.diagnostics[0].format() } else { "" }
+    let wfe = if r_wf.diagnostics.len() > 0 { r_wf.diagnostics[0].format() } else { "" }
     testing.assert_true(r_wf.ok, "valid well-founded & structural proof recursion must pass: " ++ wfe)
-    testing.assert_eq(len(r_wf.p3.wf_certs), 2, "expected 2 kernel AccNat WF certs")
+    testing.assert_eq(r_wf.p3.wf_certs.len(), 2, "expected 2 kernel AccNat WF certs")
 
     // Clean receipt: `PROVED_CLEAN` with `axioms: []`, strict audit == `Verified`!
     let clean_rec = ReceiptEmitter.emit_source_receipt("wf_clean.taut", wf_ok, r_wf, false, true, false)
@@ -374,12 +373,12 @@ fn test_p3_d4_well_founded_recursion_and_explicit_axiom_receipts() {
         ++ "}\n"
         ++ "pub pure fn rt_fn(x Int) Int requires x >= 0 ensures result >= 0 { x }\n"
     let r_ax = tv.PureVerifier.check_source(ax_src, false)
-    let axe = if len(r_ax.diagnostics) > 0 { r_ax.diagnostics[0].format() } else { "" }
+    let axe = if r_ax.diagnostics.len() > 0 { r_ax.diagnostics[0].format() } else { "" }
     testing.assert_true(r_ax.ok, "explicit @proof.axiom module must verify structurally: " ++ axe)
-    testing.assert_true(len(r_ax.p3.all_axioms()) == 1 && r_ax.p3.all_axioms()[0] == "prop_ext", "prop_ext must be recorded in p3 axioms")
+    testing.assert_true(r_ax.p3.all_axioms().len() == 1 && r_ax.p3.all_axioms()[0] == "prop_ext", "prop_ext must be recorded in p3 axioms")
     var saw_trans = false
     var di = 0
-    while di < len(r_ax.p3.axiom_deps) {
+    while di < r_ax.p3.axiom_deps.len() {
         if r_ax.p3.axiom_deps[di].fn_name == "lemma_b" && r_ax.p3.axiom_deps[di].axiom_name == "prop_ext"
             && r_ax.p3.axiom_deps[di].transitive {
             saw_trans = true
@@ -447,7 +446,7 @@ fn test_p3_d5_goal_view_parity_indexed_branch_hyps_and_zero_byte_kbc_erasure() {
     testing.assert_true(cli_goals.in_proof, "cursor in VCons arm must be in_proof")
     testing.assert_true(cli_json.contains("n == Nat.succ(k)"), "CLI goal view must show indexed branch hypothesis `n == Nat.succ(k)`: " ++ cli_json)
     testing.assert_true(lsp_json.contains("n == Nat.succ(k)"), "LSP goal view must show indexed branch hypothesis `n == Nat.succ(k)`: " ++ lsp_json)
-    testing.assert_true(len(cli_goals.outstanding_goals) >= 1, "unfinished dependent branch must have remaining goal")
+    testing.assert_true(cli_goals.outstanding_goals.len() >= 1, "unfinished dependent branch must have remaining goal")
     testing.assert_true(cli_goals.outstanding_goals[0].specialized_target.contains("Nat.succ(k)"), "specialized goal must substitute n -> Nat.succ(k)")
     testing.assert_eq(cli_json, lsp_json, "CLI --proof-goals and LSP taut/proofGoals MUST produce identical JSON")
 

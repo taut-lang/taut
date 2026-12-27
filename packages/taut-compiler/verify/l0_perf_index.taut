@@ -63,10 +63,10 @@ impl L0MethodDeclIndex {
             return
         }
         let b = self.by_name.get(name)
-        if b >= 0 && b < len(self.buckets) {
+        if b >= 0 && b < self.buckets.len() {
             self.buckets[b].push(decl_idx)
         } else {
-            let nb = len(self.buckets)
+            let nb = self.buckets.len()
             self.buckets.push([decl_idx])
             self.by_name.insert_if_absent(name, nb)
         }
@@ -75,16 +75,16 @@ impl L0MethodDeclIndex {
     pure fn build(arena syntax.AstArena, pure_bool_decls List[Int]) L0MethodDeclIndex {
         var out = L0MethodDeclIndex {
             indexed = true
-            by_name = StrIndex.with_capacity(len(arena.decls))
+            by_name = StrIndex.with_capacity(arena.decls.len())
             buckets = []
-            by_qual = StrIndex.with_capacity(len(arena.decls))
+            by_qual = StrIndex.with_capacity(arena.decls.len())
             std_import_aliases = []
             const_expr_idx = StrIndex.with_capacity(64)
             const_exprs = []
-            pure_bool_idx = StrIndex.with_capacity(len(pure_bool_decls))
+            pure_bool_idx = StrIndex.with_capacity(pure_bool_decls.len())
         }
         var di = 0
-        while di < len(arena.decls) {
+        while di < arena.decls.len() {
             let d = arena.decls[di]
             let dk = d.kind.tag()
             if dk == syntax.DeclKind.DkFn.tag() {
@@ -94,9 +94,9 @@ impl L0MethodDeclIndex {
                 }
             } else if dk == syntax.DeclKind.DkExtern.tag() {
                 var emi = 0
-                while emi < len(d.methods) {
+                while emi < d.methods.len() {
                     let mid = d.methods[emi].raw() - 1
-                    if mid >= 0 && mid < len(arena.decls) {
+                    if mid >= 0 && mid < arena.decls.len() {
                         let md = arena.decls[mid]
                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.name.is_empty() {
                             out.by_qual.insert_if_absent(md.name, mid)
@@ -106,9 +106,9 @@ impl L0MethodDeclIndex {
                 }
             } else if dk == syntax.DeclKind.DkImpl.tag() {
                 var mi = 0
-                while mi < len(d.methods) {
+                while mi < d.methods.len() {
                     let mid = d.methods[mi].raw() - 1
-                    if mid >= 0 && mid < len(arena.decls) {
+                    if mid >= 0 && mid < arena.decls.len() {
                         let md = arena.decls[mid]
                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                             out.add_decl_entry(md.name, mid)
@@ -121,7 +121,7 @@ impl L0MethodDeclIndex {
                 }
             } else if dk == syntax.DeclKind.DkConst.tag() {
                 if !d.name.is_empty() && d.expr.is_some() && out.const_expr_idx.get(d.name) < 0 {
-                    let ci = len(out.const_exprs)
+                    let ci = out.const_exprs.len()
                     out.const_exprs.push(d.expr)
                     out.const_expr_idx.insert_if_absent(d.name, ci)
                 }
@@ -143,9 +143,9 @@ impl L0MethodDeclIndex {
             di = v_inc(di)
         }
         var pi = 0
-        while pi < len(pure_bool_decls) {
+        while pi < pure_bool_decls.len() {
             let pidx = pure_bool_decls[pi]
-            if pidx >= 0 && pidx < len(arena.decls) {
+            if pidx >= 0 && pidx < arena.decls.len() {
                 out.pure_bool_idx.insert_if_absent(arena.decls[pidx].name, pidx)
             }
             pi = v_inc(pi)
@@ -155,7 +155,7 @@ impl L0MethodDeclIndex {
 
     pure fn decl_indices_for_name(self, name Text) List[Int] {
         let b = self.by_name.get(name)
-        if b >= 0 && b < len(self.buckets) {
+        if b >= 0 && b < self.buckets.len() {
             return self.buckets[b]
         }
         []
@@ -163,7 +163,7 @@ impl L0MethodDeclIndex {
 
     pure fn find_const_expr(self, name Text) syntax.ExprId {
         let ci = self.const_expr_idx.get(name)
-        if ci >= 0 && ci < len(self.const_exprs) {
+        if ci >= 0 && ci < self.const_exprs.len() {
             return self.const_exprs[ci]
         }
         syntax.ExprId.none()
@@ -174,7 +174,7 @@ impl L0Verifier {
     /// Returns `true` iff expression `eid` may evaluate to an IEEE-754 float (fail-closed `true` on unknown HIR type).
     pure fn expr_may_be_float(self, eid syntax.ExprId, types TypeTable) Bool {
         let raw = eid.raw()
-        if raw <= 0 || raw >= len(self.hir_expr_tys) {
+        if raw <= 0 || raw >= self.hir_expr_tys.len() {
             return true
         }
         let tid = self.hir_expr_tys[raw]
@@ -188,7 +188,7 @@ impl L0Verifier {
         if qn.is_empty() || self.has_verified_ensures(qn) {
             return
         }
-        let idx = len(self.verified_ensures_fns)
+        let idx = self.verified_ensures_fns.len()
         self.verified_ensures_fns.push(qn)
         if self.verified_ensures_idx.cap <= 0 {
             self.verified_ensures_idx = StrIndex.with_capacity(64)
@@ -197,10 +197,10 @@ impl L0Verifier {
     }
 
     pure fn has_verified_ensures(self, qn Text) Bool {
-        if len(self.verified_ensures_fns) == 0 {
+        if self.verified_ensures_fns.len() == 0 {
             return false
         }
-        if self.verified_ensures_idx.indexed_len == len(self.verified_ensures_fns) {
+        if self.verified_ensures_idx.indexed_len == self.verified_ensures_fns.len() {
             return self.verified_ensures_idx.get(qn) >= 0
         }
         list_has_text(self.verified_ensures_fns, qn)
@@ -210,7 +210,7 @@ impl L0Verifier {
         if qn.is_empty() || self.has_failed_ensures(qn) {
             return
         }
-        let idx = len(self.failed_ensures_fns)
+        let idx = self.failed_ensures_fns.len()
         self.failed_ensures_fns.push(qn)
         if self.failed_ensures_idx.cap <= 0 {
             self.failed_ensures_idx = StrIndex.with_capacity(32)
@@ -219,10 +219,10 @@ impl L0Verifier {
     }
 
     pure fn has_failed_ensures(self, qn Text) Bool {
-        if len(self.failed_ensures_fns) == 0 {
+        if self.failed_ensures_fns.len() == 0 {
             return false
         }
-        if self.failed_ensures_idx.indexed_len == len(self.failed_ensures_fns) {
+        if self.failed_ensures_idx.indexed_len == self.failed_ensures_fns.len() {
             return self.failed_ensures_idx.get(qn) >= 0
         }
         list_has_text(self.failed_ensures_fns, qn)
@@ -245,7 +245,7 @@ impl L0Verifier {
             return L0Verifier.find_fn_or_extern_decl(arena, fname)
         }
         let hit = self.method_decl_idx.by_qual.get(fname)
-        if hit >= 0 && hit < len(arena.decls) {
+        if hit >= 0 && hit < arena.decls.len() {
             return Some(arena.decls[hit])
         }
         None
@@ -258,9 +258,9 @@ impl L0Verifier {
         if self.method_decl_idx.indexed {
             let idxs = self.method_decl_idx.decl_indices_for_name(name)
             var ii = 0
-            while ii < len(idxs) {
+            while ii < idxs.len() {
                 let idx = idxs[ii]
-                if idx >= 0 && idx < len(arena.decls)
+                if idx >= 0 && idx < arena.decls.len()
                     && arena.decls[idx].kind.tag() == syntax.DeclKind.DkFn.tag() {
                     match_cnt = v_inc(match_cnt)
                     matched_idx = idx
@@ -269,7 +269,7 @@ impl L0Verifier {
             }
         } else {
             var di = 0
-            while di < len(arena.decls) {
+            while di < arena.decls.len() {
                 let pd = arena.decls[di]
                 if pd.kind.tag() == syntax.DeclKind.DkFn.tag() && pd.name == name {
                     match_cnt = v_inc(match_cnt)
@@ -295,10 +295,10 @@ pure fn find_non_generic_type_alias_target(
         return types.find_type_alias_target(name)
     }
     var di = 0
-    while di < len(arena.decls) {
+    while di < arena.decls.len() {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.name == name && d.ret_ty.is_some() {
-            if len(d.type_params) > 0 {
+            if d.type_params.len() > 0 {
                 return syntax.TypeId.none()
             }
             return d.ret_ty
@@ -319,7 +319,7 @@ pure fn resolve_fn_type_param_inouts_indexed(
         return []
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return []
     }
     let tn = arena.types[idx]
@@ -346,13 +346,13 @@ pure fn bitfield_record_repr_name_indexed(arena syntax.AstArena, types TypeTable
     }
     if types.rec_arena_indexed {
         let di = types.find_record_decl_idx(rec_name)
-        if di < 0 || di >= len(arena.decls) {
+        if di < 0 || di >= arena.decls.len() {
             return ""
         }
         let d = arena.decls[di]
         var has_bit = false
         var fi = 0
-        while fi < len(d.fields) {
+        while fi < d.fields.len() {
             if d.fields[fi].bit_w > 0 {
                 has_bit = true
                 break
@@ -361,9 +361,9 @@ pure fn bitfield_record_repr_name_indexed(arena syntax.AstArena, types TypeTable
         }
         if !has_bit { return "" }
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             let a = d.attrs[ai]
-            if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && len(a.args) > 0 {
+            if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && a.args.len() > 0 {
                 match arena_get_expr(arena, a.args[0]) {
                     Some(en) => {
                         let tn = en.text.trim()
@@ -383,7 +383,7 @@ pure fn bitfield_record_repr_name_indexed(arena syntax.AstArena, types TypeTable
 
 pure fn text_list_hits_key(vars List[Text], target Text) Bool {
     var i = 0
-    while i < len(vars) {
+    while i < vars.len() {
         if env_key_overlaps(vars[i], target) {
             return true
         }
@@ -397,22 +397,22 @@ pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
         || a.self_var != b.self_var {
         return false
     }
-    if len(a.subst_names) != len(b.subst_names) || len(a.subst_exprs) != len(b.subst_exprs)
-        || len(a.vars) != len(b.vars) {
+    if a.subst_names.len() != b.subst_names.len() || a.subst_exprs.len() != b.subst_exprs.len()
+        || a.vars.len() != b.vars.len() {
         return false
     }
     var i = 0
-    while i < len(a.subst_names) {
+    while i < a.subst_names.len() {
         if a.subst_names[i] != b.subst_names[i] { return false }
         i = v_inc(i)
     }
     var j = 0
-    while j < len(a.subst_exprs) {
+    while j < a.subst_exprs.len() {
         if a.subst_exprs[j].raw() != b.subst_exprs[j].raw() { return false }
         j = v_inc(j)
     }
     var k = 0
-    while k < len(a.vars) {
+    while k < a.vars.len() {
         if a.vars[k] != b.vars[k] { return false }
         k = v_inc(k)
     }
@@ -421,7 +421,7 @@ pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
 
 pure fn text_list_hits_any(vars List[Text], targets List[Text]) Bool {
     var i = 0
-    while i < len(targets) {
+    while i < targets.len() {
         if text_list_hits_key(vars, targets[i]) {
             return true
         }
@@ -431,11 +431,11 @@ pure fn text_list_hits_any(vars List[Text], targets List[Text]) Bool {
 }
 
 pure fn text_lists_eq_fast(a List[Text], b List[Text]) Bool {
-    if len(a) != len(b) {
+    if a.len() != b.len() {
         return false
     }
     var i = 0
-    while i < len(a) {
+    while i < a.len() {
         if a[i] != b[i] {
             return false
         }
@@ -445,7 +445,7 @@ pure fn text_lists_eq_fast(a List[Text], b List[Text]) Bool {
 }
 
 pure fn join_text_list_fast(a List[Text], b List[Text]) List[Text] {
-    if len(a) == 0 || len(b) == 0 {
+    if a.len() == 0 || b.len() == 0 {
         return []
     }
     if text_lists_eq_fast(a, b) {
@@ -455,10 +455,10 @@ pure fn join_text_list_fast(a List[Text], b List[Text]) List[Text] {
 }
 
 pure fn merge_text_list_fast(a List[Text], b List[Text]) List[Text] {
-    if len(a) == 0 {
+    if a.len() == 0 {
         return b
     }
-    if len(b) == 0 || text_lists_eq_fast(a, b) {
+    if b.len() == 0 || text_lists_eq_fast(a, b) {
         return a
     }
     merge_mutated_vars(a, b)
@@ -537,9 +537,9 @@ impl L0ConstTable {
     /// Indexes unoverridden nominal `type` names once per program for O(1) `allows_nominal_from_identity`
     /// and O(1) shadowing checks inside `L0Env` invalidation (zero per-env list copying/scanning!).
     pure fn populate_nominal_from(inout self, nominal_names List[Text]) {
-        self.nominal_from_idx = StrIndex.with_capacity(len(nominal_names))
+        self.nominal_from_idx = StrIndex.with_capacity(nominal_names.len())
         var i = 0
-        while i < len(nominal_names) {
+        while i < nominal_names.len() {
             self.nominal_from_idx.insert_if_absent(nominal_names[i], i)
             i = v_inc(i)
         }
@@ -563,10 +563,10 @@ impl L0Env {
             self.mutated_vars.push(name)
         }
         self.remove_finite(name)
-        if len(self.sym_lin) > 0 {
+        if self.sym_lin.len() > 0 {
             var kept_sym List[SymLinBinding] = []
             var i = 0
-            while i < len(self.sym_lin) {
+            while i < self.sym_lin.len() {
                 let b = self.sym_lin[i]
                 if !env_key_is_or_under(b.name, name) && !b.lin.mentions_or_under(name) {
                     kept_sym.push(b)
@@ -575,10 +575,10 @@ impl L0Env {
             }
             self.sym_lin = kept_sym
         }
-        if len(self.rel_le) > 0 {
+        if self.rel_le.len() > 0 {
             var kept_rel List[RelDiffBound] = []
             var j = 0
-            while j < len(self.rel_le) {
+            while j < self.rel_le.len() {
                 let r = self.rel_le[j]
                 if !env_key_is_or_under(r.lhs, name) && !env_key_is_or_under(r.rhs, name) {
                     kept_rel.push(r)
@@ -587,10 +587,10 @@ impl L0Env {
             }
             self.rel_le = kept_rel
         }
-        if len(self.ne_consts) > 0 {
+        if self.ne_consts.len() > 0 {
             var kept_ne List[VarNeConst] = []
             var k = 0
-            while k < len(self.ne_consts) {
+            while k < self.ne_consts.len() {
                 let nc = self.ne_consts[k]
                 if !env_key_is_or_under(nc.name, name) {
                     kept_ne.push(nc)
@@ -609,7 +609,7 @@ impl L0Env {
     /// Fast direct check: true iff `self.rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
     pure fn has_direct_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
         var i = 0
-        while i < len(self.rel_le) {
+        while i < self.rel_le.len() {
             let r = self.rel_le[i]
             if r.lhs == lhs && r.rhs == rhs && r.max_diff <= max_diff {
                 return true
@@ -622,7 +622,7 @@ impl L0Env {
     /// Fast direct check: true iff `self.ext.local_rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
     pure fn has_local_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
         var i = 0
-        while i < len(self.ext.local_rel_le) {
+        while i < self.ext.local_rel_le.len() {
             let r = self.ext.local_rel_le[i]
             if r.lhs == lhs && r.rhs == rhs && r.max_diff <= max_diff {
                 return true
@@ -635,7 +635,7 @@ impl L0Env {
     /// Resets strictly nested lengths under `base` (`base[...]` / `base.*`) while keeping `len(base)` intact.
     pure fn reset_strict_nested_len_under(inout self, base Text) {
         var i = 0
-        while i < len(self.len_map) {
+        while i < self.len_map.len() {
             let nm = self.len_map[i].name
             if env_key_is_strict_under(nm, base) {
                 self.len_map[i] = EnvBinding { name = nm, iv = Interval.alloc_len() }
@@ -647,10 +647,10 @@ impl L0Env {
     /// Removes `lt_len`/`le_len`/`eq_len` bounds strictly nested under `base` (`base[...]` / `base.*`)
     /// while leaving `base`'s own length relations intact.
     pure fn clear_strict_nested_len_bounds(inout self, base Text) {
-        if len(self.lt_len) > 0 {
+        if self.lt_len.len() > 0 {
             var n_lt List[SymLenBound] = []
             var i = 0
-            while i < len(self.lt_len) {
+            while i < self.lt_len.len() {
                 let iv = self.lt_len[i].idx_var
                 let av = self.lt_len[i].arr_var
                 if !env_key_is_strict_under(iv, base) && !env_key_is_strict_under(av, base) {
@@ -660,10 +660,10 @@ impl L0Env {
             }
             self.lt_len = n_lt
         }
-        if len(self.le_len) > 0 {
+        if self.le_len.len() > 0 {
             var n_le List[SymLenBound] = []
             var j = 0
-            while j < len(self.le_len) {
+            while j < self.le_len.len() {
                 let iv = self.le_len[j].idx_var
                 let av = self.le_len[j].arr_var
                 if !env_key_is_strict_under(iv, base) && !env_key_is_strict_under(av, base) {
@@ -673,10 +673,10 @@ impl L0Env {
             }
             self.le_len = n_le
         }
-        if len(self.eq_len) > 0 {
+        if self.eq_len.len() > 0 {
             var n_eq List[SymLenBound] = []
             var k = 0
-            while k < len(self.eq_len) {
+            while k < self.eq_len.len() {
                 let iv = self.eq_len[k].idx_var
                 let av = self.eq_len[k].arr_var
                 if !env_key_is_strict_under(iv, base) && !env_key_is_strict_under(av, base)
@@ -731,21 +731,21 @@ pure fn env_key_depends_on_index(key Text, target Text) Bool {
 /// - Branch-only entries are marked `conditional = true` so they NEVER overwrite sibling paths
 ///   while still participating in exit joins and diagnostic verification.
 pure fn merge_defer_entries(a List[DeferEntry], b List[DeferEntry]) List[DeferEntry] {
-    if len(a) == 0 && len(b) == 0 {
+    if a.len() == 0 && b.len() == 0 {
         return []
     }
     var out List[DeferEntry] = []
     var k = 0
-    while k < len(a) && k < len(b) && a[k].stmt.raw() == b[k].stmt.raw() {
+    while k < a.len() && k < b.len() && a[k].stmt.raw() == b[k].stmt.raw() {
         out.push(DeferEntry { stmt = a[k].stmt, conditional = a[k].conditional || b[k].conditional })
         k = v_inc(k)
     }
     var ai = k
-    while ai < len(a) {
+    while ai < a.len() {
         let sid = a[ai].stmt
         var dup = false
         var oi = 0
-        while oi < len(out) {
+        while oi < out.len() {
             if out[oi].stmt.raw() == sid.raw() { dup = true }
             oi = v_inc(oi)
         }
@@ -755,11 +755,11 @@ pure fn merge_defer_entries(a List[DeferEntry], b List[DeferEntry]) List[DeferEn
         ai = v_inc(ai)
     }
     var bi = k
-    while bi < len(b) {
+    while bi < b.len() {
         let sid = b[bi].stmt
         var dup = false
         var oi = 0
-        while oi < len(out) {
+        while oi < out.len() {
             if out[oi].stmt.raw() == sid.raw() { dup = true }
             oi = v_inc(oi)
         }
@@ -772,12 +772,12 @@ pure fn merge_defer_entries(a List[DeferEntry], b List[DeferEntry]) List[DeferEn
 }
 
 pure fn intersect_text_lists(a List[Text], b List[Text]) List[Text] {
-    if len(a) == 0 || len(b) == 0 {
+    if a.len() == 0 || b.len() == 0 {
         return []
     }
     var out List[Text] = []
     var i = 0
-    while i < len(a) {
+    while i < a.len() {
         let s = a[i]
         if list_has_text(b, s) && !list_has_text(out, s) {
             out.push(s)
@@ -815,7 +815,7 @@ impl L0Verifier {
                 Some(ie) => if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() && ie.text != st.name {
                     let spfx = ie.text ++ "."
                     var bi = 0
-                    while bi < len(pre_bind_env.bindings) {
+                    while bi < pre_bind_env.bindings.len() {
                         if pre_bind_env.bindings[bi].name.starts_with(spfx) {
                             env.set(
                                 st.name ++ "." ++ text_tail_from(pre_bind_env.bindings[bi].name, spfx.len()),
@@ -915,7 +915,7 @@ pure fn resolve_result_float_subexpr(
     }
     if re.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
         var i = 0
-        while i < len(re.arg_names) && i < len(re.args) {
+        while i < re.arg_names.len() && i < re.args.len() {
             if re.arg_names[i] == ae.text {
                 return Some(re.args[i])
             }
@@ -926,7 +926,7 @@ pure fn resolve_result_float_subexpr(
     if re.kind.tag() == syntax.ExprKind.ExTuple.tag() {
         match parse_int_lit(ae.text) {
             Some(ti) => {
-                if ti >= 0 && ti < len(re.args) {
+                if ti >= 0 && ti < re.args.len() {
                     return Some(re.args[ti])
                 }
             }

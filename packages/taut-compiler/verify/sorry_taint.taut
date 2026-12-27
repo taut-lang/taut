@@ -44,7 +44,7 @@ impl SorryTaintReport {
     }
 
     pub pure fn has_any_taint(self) Bool {
-        len(self.tainted_fns) > 0 || len(self.direct_fns) > 0
+        self.tainted_fns.len() > 0 || self.direct_fns.len() > 0
     }
 
     pub pure fn is_direct(self, fn_name Text) Bool {
@@ -57,7 +57,7 @@ impl SorryTaintReport {
 
     pub pure fn find_chain(self, fn_name Text) Option[SorryTaintChain] {
         var i = 0
-        while i < len(self.chains) {
+        while i < self.chains.len() {
             if self.chains[i].fn_name == fn_name {
                 return Some(self.chains[i])
             }
@@ -69,7 +69,7 @@ impl SorryTaintReport {
     pub pure fn format_chain(chain List[Text]) Text {
         let b = text.TextBuilder.new()
         var i = 0
-        while i < len(chain) {
+        while i < chain.len() {
             if i > 0 { b.push(" -> ") }
             b.push(chain[i])
             i = v_inc(i)
@@ -194,7 +194,7 @@ impl SorryTaintAnalyzer {
             )
         }
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             SorryTaintAnalyzer.collect_expr_sorry_and_calls(
                 arena, en.args[ai], fn_name, sites, callees, has_sorry, v_inc(depth)
             )
@@ -204,7 +204,7 @@ impl SorryTaintAnalyzer {
             arena, en.stmts, fn_name, sites, callees, has_sorry, v_inc(depth)
         )
         var mi = 0
-        while mi < len(en.arms) {
+        while mi < en.arms.len() {
             if en.arms[mi].guard.is_some() {
                 SorryTaintAnalyzer.collect_expr_sorry_and_calls(
                     arena, en.arms[mi].guard, fn_name, sites, callees, has_sorry, v_inc(depth)
@@ -230,7 +230,7 @@ impl SorryTaintAnalyzer {
             return
         }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if st.lhs.is_some() {
@@ -261,7 +261,7 @@ impl SorryTaintAnalyzer {
         var callees List[Text] = []
         var found = false
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             SorryTaintAnalyzer.collect_expr_sorry_and_calls(
                 arena, d.clauses[ci], d.name, sites, callees, found, 0
             )
@@ -281,7 +281,7 @@ impl SorryTaintAnalyzer {
         var callees List[Text] = []
         var has_s = false
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             SorryTaintAnalyzer.collect_expr_sorry_and_calls(arena, d.clauses[ci], qn, sites, callees, has_s, 0)
             ci = v_inc(ci)
         }
@@ -308,14 +308,14 @@ impl SorryTaintAnalyzer {
         var entries List[SorryFnScanEntry] = []
         var sites List[SorrySite] = []
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         entries.push(SorryTaintAnalyzer.scan_decl_entry(arena, d, "", sites))
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -338,7 +338,7 @@ impl SorryTaintAnalyzer {
         var tainted_fns List[Text] = []
         var chains List[SorryTaintChain] = []
         var ei = 0
-        while ei < len(entries) {
+        while ei < entries.len() {
             if entries[ei].has_sorry {
                 let qn = entries[ei].qname
                 SorryTaintAnalyzer.push_unique_name(direct_fns, qn)
@@ -349,22 +349,22 @@ impl SorryTaintAnalyzer {
         }
 
         // Fixed-point transitive propagation across call/reference edges
-        if len(direct_fns) > 0 {
-            let max_iters = v_inc(len(entries))
+        if direct_fns.len() > 0 {
+            let max_iters = v_inc(entries.len())
             var iter = 0
             var changed = true
             while changed && iter < max_iters {
                 changed = false
                 var fi = 0
-                while fi < len(entries) {
+                while fi < entries.len() {
                     let fe = entries[fi]
                     if !list_has_text(tainted_fns, fe.qname) {
                         var ci = 0
-                        while ci < len(fe.callees) {
+                        while ci < fe.callees.len() {
                             let callee = fe.callees[ci]
                             var matched_idx = -1
                             var ti = 0
-                            while ti < len(chains) {
+                            while ti < chains.len() {
                                 let tfn = chains[ti].fn_name
                                 if tfn == callee || tfn.ends_with("." ++ callee) {
                                     matched_idx = ti
@@ -372,11 +372,11 @@ impl SorryTaintAnalyzer {
                                 }
                                 ti = v_inc(ti)
                             }
-                            if matched_idx >= 0 && matched_idx < len(chains) {
+                            if matched_idx >= 0 && matched_idx < chains.len() {
                                 let tgt = chains[matched_idx]
                                 var new_chain List[Text] = [fe.qname]
                                 var k = 0
-                                while k < len(tgt.chain) {
+                                while k < tgt.chain.len() {
                                     new_chain.push(tgt.chain[k])
                                     k = v_inc(k)
                                 }
@@ -408,10 +408,10 @@ impl SorryTaintAnalyzer {
             return
         }
         let r = eid.raw()
-        if r > 0 && r < len(l0.tainted_bits) {
+        if r > 0 && r < l0.tainted_bits.len() {
             l0.tainted_bits[r] = 127
         }
-        if r > 0 && r < len(l0.float_tainted_bits) {
+        if r > 0 && r < l0.float_tainted_bits.len() {
             l0.float_tainted_bits[r] = 7
         }
         let en = match arena_get_expr(arena, eid) {
@@ -422,13 +422,13 @@ impl SorryTaintAnalyzer {
         if en.rhs.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, en.rhs, l0, v_inc(depth)) }
         if en.cond.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, en.cond, l0, v_inc(depth)) }
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             SorryTaintAnalyzer.taint_expr_tree(arena, en.args[ai], l0, v_inc(depth))
             ai = v_inc(ai)
         }
         SorryTaintAnalyzer.taint_stmt_list(arena, en.stmts, l0, v_inc(depth))
         var mi = 0
-        while mi < len(en.arms) {
+        while mi < en.arms.len() {
             if en.arms[mi].guard.is_some() {
                 SorryTaintAnalyzer.taint_expr_tree(arena, en.arms[mi].guard, l0, v_inc(depth))
             }
@@ -442,7 +442,7 @@ impl SorryTaintAnalyzer {
             return
         }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if st.lhs.is_some() { SorryTaintAnalyzer.taint_expr_tree(arena, st.lhs, l0, v_inc(depth)) }
@@ -471,7 +471,7 @@ impl SorryTaintAnalyzer {
         }
         // 1. Taint all expression sites in every tainted declaration
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -480,7 +480,7 @@ impl SorryTaintAnalyzer {
                         }
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     let qn = d.name ++ "." ++ md.name
@@ -501,7 +501,7 @@ impl SorryTaintAnalyzer {
 
         // 2. Mark tainted functions as `may_trap = true` so MIR/Kova never treats them as nounwind
         var ti = 0
-        while ti < len(l0.fn_may_trap) {
+        while ti < l0.fn_may_trap.len() {
             if taint.is_tainted(l0.fn_may_trap[ti].fn_name) {
                 l0.fn_may_trap[ti].may_trap = true
             }
@@ -510,7 +510,7 @@ impl SorryTaintAnalyzer {
 
         // 3. Downgrade any `Proved` clause outcome belonging to a tainted function -> `Unsupported`
         var ci = 0
-        while ci < len(l0.clause_outcomes) {
+        while ci < l0.clause_outcomes.len() {
             let co = l0.clause_outcomes[ci]
             if taint.is_tainted(co.fn_name) && co.status.tag() == ClauseStatus.Proved.tag() {
                 l0.clause_outcomes[ci] = ClauseOutcome {
@@ -528,7 +528,7 @@ impl SorryTaintAnalyzer {
 
         // 4. Emit fail-closed `E0751` diagnostics for direct `sorry()` holes and transitive dependents
         var si = 0
-        while si < len(taint.sites) {
+        while si < taint.sites.len() {
             let s = taint.sites[si]
             diags.push(
                 Diag.new(
@@ -541,7 +541,7 @@ impl SorryTaintAnalyzer {
             si = v_inc(si)
         }
         var chi = 0
-        while chi < len(taint.chains) {
+        while chi < taint.chains.len() {
             let ch = taint.chains[chi]
             if !taint.is_direct(ch.fn_name) {
                 diags.push(
@@ -567,14 +567,14 @@ impl SorryTaintAnalyzer {
         inout diags List[Diag]
     ) {
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         SorryTaintAnalyzer.check_decl_req_binders(arena, d, diags)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -598,17 +598,17 @@ impl SorryTaintAnalyzer {
         d syntax.DeclNode,
         inout diags List[Diag]
     ) {
-        if d.is_ghost || d.is_proof || len(d.clause_names) == 0 {
+        if d.is_ghost || d.is_proof || d.clause_names.len() == 0 {
             return
         }
         var binders List[Text] = []
         var ci = 0
-        while ci < len(d.clause_names) {
+        while ci < d.clause_names.len() {
             let nm = d.clause_names[ci]
             if !nm.is_empty() {
                 var shadows_param = false
                 var pi = 0
-                while pi < len(d.params) {
+                while pi < d.params.len() {
                     if d.params[pi].name == nm { shadows_param = true }
                     pi = v_inc(pi)
                 }
@@ -618,7 +618,7 @@ impl SorryTaintAnalyzer {
             }
             ci = v_inc(ci)
         }
-        if len(binders) == 0 {
+        if binders.len() == 0 {
             return
         }
         SorryTaintAnalyzer.scan_runtime_stmts_for_binders(arena, d.body, binders, d.name, diags, 0)
@@ -636,7 +636,7 @@ impl SorryTaintAnalyzer {
             return
         }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     match st.kind {
@@ -703,25 +703,25 @@ impl SorryTaintAnalyzer {
             SorryTaintAnalyzer.scan_runtime_expr_for_binders(arena, en.cond, binders, fn_name, diags, v_inc(depth))
         }
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             SorryTaintAnalyzer.scan_runtime_expr_for_binders(arena, en.args[ai], binders, fn_name, diags, v_inc(depth))
             ai = v_inc(ai)
         }
         SorryTaintAnalyzer.scan_runtime_stmts_for_binders(arena, en.stmts, binders, fn_name, diags, v_inc(depth))
         var mi = 0
-        while mi < len(en.arms) {
+        while mi < en.arms.len() {
             // Respect pattern shadowing (e.g. `IList.ICons(h, t)`)!
             var arm_bvars List[Text] = []
             syntax.CursorContextExtractor.collect_pat_bound_vars(arena, en.arms[mi].pat, arm_bvars, 0)
             var kept List[Text] = []
             var bi = 0
-            while bi < len(binders) {
+            while bi < binders.len() {
                 if !list_has_text(arm_bvars, binders[bi]) {
                     kept.push(binders[bi])
                 }
                 bi = v_inc(bi)
             }
-            if len(kept) > 0 {
+            if kept.len() > 0 {
                 SorryTaintAnalyzer.scan_runtime_expr_for_binders(
                     arena, en.arms[mi].body, kept, fn_name, diags, v_inc(depth)
                 )

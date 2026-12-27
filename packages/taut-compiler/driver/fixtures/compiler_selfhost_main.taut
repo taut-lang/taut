@@ -43,12 +43,14 @@ import "../../comptime/expand.taut"
 import "../../comptime/expand_fmt_atoms.taut"
 import "../../comptime/expand_fmt.taut"
 import "../../mir/mir_ir.taut"
+import "../../mir/mir_intrin.taut"
 import "../../mir/high_mir_meta.taut"
 import "../../mir/high_mir_pcc_types.taut"
 import "../../mir/high_mir_pcc_sym.taut"
 import "../../mir/high_mir_pcc.taut"
 import "../../mir/mir_verify.taut"
 import "../../mir/borrow_edge.taut"
+import "../../mir/cow_hoist.taut"
 import "../../mir/perceus_rc.taut"
 import "../../mir/coro_lower.taut"
 import "../../mir/kbc_buf.taut"
@@ -68,6 +70,7 @@ import "../../mir/lower_expr.taut"
 import "../../mir/lower_algebraic.taut"
 import "../../mir/lower_match.taut"
 import "../../mir/lower_stmt.taut"
+import "../../mir/lower_intrin.taut"
 import "../../mir/d84_dyn_closure.taut"
 import "../../mir/d84_escape_promo.taut"
 import "../../verify/types.taut"
@@ -141,6 +144,9 @@ import "../../verify/trait_law_lex.taut"
 import "../../verify/l0_ergonomics.taut"
 import "../../verify/l0_eval_stmt.taut"
 import "../../verify/l0_eval_expr.taut"
+import "../../verify/l0_env_narrow.taut"
+import "../../verify/l0_eval_record.taut"
+import "../../verify/l0_std_rules.taut"
 import "../../verify/resolve.taut"
 import "../../verify/resolve_expr.taut"
 import "../../verify/matmul_bind.taut"
@@ -252,7 +258,7 @@ impl KernelProofBridge {
 pure fn fnv1a_kbc_checksum(bs Bytes) Int {
     var h = 1469598103934665603
     var i = 0
-    while i < len(bs) {
+    while i < bs.len() {
         h = wrapping { (h ^ bs[i]) * 1099511628211 }
         i = mir_inc(i)
     }
@@ -303,7 +309,7 @@ pub fn main() Int {
             TopoNode.new("mir", ["syntax"]),
             TopoNode.new("syntax", []),
     ])
-    if !topo.ok || len(topo.order) != 3 {
+    if !topo.ok || topo.order.len() != 3 {
         println("SELFHOST_COMPILER_FAIL: topo_sort")
         return 12
     }
@@ -332,7 +338,7 @@ pub fn main() Int {
     // 2b. Exercise Stage-2 Pure-Taut Verifier (`Resolver` + `FrameAnalyzer` + `L0Verifier` + `SafetyChecker` + `EffectAnalyzer`) LIVE!
     var resolver = Resolver.new()
     var hir = resolver.resolve_program(parsed.arena, parsed.program)
-    if len(resolver.diagnostics) != 0 {
+    if resolver.diagnostics.len() != 0 {
         println("SELFHOST_COMPILER_FAIL: resolve")
         return 9
     }
@@ -341,11 +347,11 @@ pub fn main() Int {
     var l0 = L0Verifier.with_source(false, sample)
     l0.with_frames(frames)
     l0.with_trait_laws(hir.trait_laws)
-    l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+    l0.with_hir_expr_types(hir.expr_types, parsed.arena.exprs.len())
     l0.verify_program(parsed.arena, parsed.program, hir.types)
     hir.private_summaries = l0.private_summaries
     hir.proved_sites = l0.clean_proved_sites()
-    if len(l0.diagnostics) != 0 {
+    if l0.diagnostics.len() != 0 {
         println("SELFHOST_COMPILER_FAIL: l0")
         return 11
     }
@@ -354,7 +360,7 @@ pub fn main() Int {
     var eff = EffectAnalyzer.new()
     eff.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
     hir.effects = eff.summaries
-    if len(safety.diagnostics) != 0 || len(eff.diagnostics) != 0 || len(frames) < 2 {
+    if safety.diagnostics.len() != 0 || eff.diagnostics.len() != 0 || frames.len() < 2 {
         println("SELFHOST_COMPILER_FAIL: safety_frame_or_effects")
         return 10
     }
@@ -377,7 +383,7 @@ pub fn main() Int {
             sl0.with_private_summaries(ssums)
             sl0.verify_program(sp.arena, sp.program, shir.types)
             let slean = LeanExporter.emit_compositional_lean(sp.arena, sp.program, sframes, ssums, stock_src)
-            if len(sl0.diagnostics) != 0 || sl0.clauses_proved != 2 || !slean.contains("theorem reserve_contract") {
+            if sl0.diagnostics.len() != 0 || sl0.clauses_proved != 2 || !slean.contains("theorem reserve_contract") {
                 println("SELFHOST_COMPILER_FAIL: slice4bc_stock")
                 return 14
             }
@@ -390,7 +396,7 @@ pub fn main() Int {
     // 2d. Build full `IR-1D` `VerifiedHir` -> `MirLowerConfig` handoff (identical to `CompilerPipeline.build_mir_lower_config`)!
     var m_hints List[MirExprTypeHint] = []
     var hi = 0
-    while hi < len(hir.expr_types) {
+    while hi < hir.expr_types.len() {
         let he = hir.expr_types[hi]
         if he.expr_id.is_some() {
             let st = hir.types.get(he.ty_id)
@@ -421,7 +427,7 @@ pub fn main() Int {
     }
     var m_psites List[MirProvedSiteHint] = []
     var psi = 0
-    while psi < len(hir.proved_sites) {
+    while psi < hir.proved_sites.len() {
         let ps = hir.proved_sites[psi]
         let bit = match ps.kind {
             ProvedSiteKind.PsNoSignedWrap => MirProvedFlag.MpfNsw.bit()
@@ -440,7 +446,7 @@ pub fn main() Int {
     }
     var m_rcalls List[MirResolvedCallHint] = []
     var rci = 0
-    while rci < len(hir.resolved_calls) {
+    while rci < hir.resolved_calls.len() {
         let rc = hir.resolved_calls[rci]
         let kt = match rc.kind {
             ResolvedCallKind.RcDirectFn => MirCallHintKind.MchDirect.code()
@@ -462,7 +468,7 @@ pub fn main() Int {
     }
     var m_cbinds List[MirCallBindingHint] = []
     var cbi = 0
-    while cbi < len(hir.call_bindings) {
+    while cbi < hir.call_bindings.len() {
         let cb = hir.call_bindings[cbi]
         if cb.expr_id.is_some() {
             m_cbinds.push(MirCallBindingHint {
@@ -504,7 +510,7 @@ pub fn main() Int {
         }
     }
     var fi = 0
-    while fi < len(frames) {
+    while fi < frames.len() {
         let f = frames[fi]
         let nw = EffectAnalyzer.fn_is_nounwind(hir.effects, f.fn_name)
         discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nw, f.digest)
@@ -546,9 +552,9 @@ pub fn main() Int {
     out.push("SELFHOST_COMPILER_OK fns=")
     out.push_int(hdr.fn_count)
     out.push(" rc_plans=")
-    out.push_int(len(plans))
+    out.push_int(plans.len())
     out.push(" kbc_bytes=")
-    out.push_int(len(kbc))
+    out.push_int(kbc.len())
     out.push(" fnv64=")
     out.push_int(chk)
     println(out.finish())

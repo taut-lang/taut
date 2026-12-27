@@ -76,11 +76,11 @@ pub record CoroLowerPlan {
 
 impl MirModule {
     pub pure fn find_coro_plan(self, fn_name Text) Int
-        ensures result >= -1 && result < len(self.coro_plans)
+        ensures result >= -1 && result < self.coro_plans.len()
     {
         var i = 0
-        while i < len(self.coro_plans)
-            invariant i >= 0 && i <= len(self.coro_plans)
+        while i < self.coro_plans.len()
+            invariant i >= 0 && i <= self.coro_plans.len()
         {
             if self.coro_plans[i].fn_name == fn_name { return i }
             i = mir_inc(i)
@@ -99,8 +99,8 @@ impl MirModule {
         is_nounwind Bool,
         frame_digest UInt64
     ) Bool
-        ensures len(self.funcs) == old(len(self.funcs))
-        ensures result => len(self.funcs) > 0
+        ensures self.funcs.len() == old(self.funcs.len())
+        ensures result => self.funcs.len() > 0
     {
         var idx = self.find_func(fn_name)
         if idx < 0 {
@@ -117,7 +117,7 @@ impl MirModule {
             }
             idx = self.find_func(b.finish())
         }
-        if idx >= 0 && idx < len(self.funcs) {
+        if idx >= 0 && idx < self.funcs.len() {
             var f = self.funcs[idx]
             f.set_frame_meta(mem_readonly, mem_readnone, is_nounwind, frame_digest)
             self.funcs[idx] = f
@@ -132,7 +132,7 @@ impl CoroLowerPlan {
     /// conservation, and unclipped observable state lower/upper bounds (`L_raw <= U`).
     pub pure fn validate(self) Result[Bool, Text]
         ensures match result {
-        Ok(_) => self.frame_bytes >= 8 && len(self.slots) >= 1 && self.min_states_l_raw >= 1
+        Ok(_) => self.frame_bytes >= 8 && self.slots.len() >= 1 && self.min_states_l_raw >= 1
             && self.actual_states_u >= 1 && self.naive_states >= 1
         Err(_) => true
     }
@@ -145,11 +145,11 @@ impl CoroLowerPlan {
                 "E_CORO_FRAME_SIZE: frame_bytes=" ++ text.from_int(self.frame_bytes) ++ " must be >= 8 and 8-byte aligned"
             )
         }
-        if len(self.slots) < 1 || self.slots[0].offset != 0 || self.slots[0].size_bytes != 8 {
+        if self.slots.len() < 1 || self.slots[0].offset != 0 || self.slots[0].size_bytes != 8 {
             return Err("E_CORO_HEADER_SLOT: slot 0 must be 8-byte state tag at offset 0")
         }
         var i = 0
-        while i < len(self.slots) {
+        while i < self.slots.len() {
             let s = self.slots[i]
             if s.offset < 0 || s.size_bytes <= 0 || s.align_bytes <= 0 {
                 return Err("E_CORO_SLOT_RANGE: slot `" ++ s.name ++ "` has negative offset or non-positive size/align")
@@ -161,7 +161,7 @@ impl CoroLowerPlan {
                 return Err("E_CORO_SLOT_OOB: slot `" ++ s.name ++ "` exceeds frame_bytes")
             }
             var j = mir_inc(i)
-            while j < len(self.slots) {
+            while j < self.slots.len() {
                 let t = self.slots[j]
                 let disjoint = (s.offset + s.size_bytes <= t.offset) || (t.offset + t.size_bytes <= s.offset)
                 if !disjoint {
@@ -248,10 +248,10 @@ impl AstLowerer {
         }
 
         // `<name>__ctor(params...) -> Ptr`
-        let ctor_id = MirFuncId.from(len(self.module.funcs))
+        let ctor_id = MirFuncId.from(self.module.funcs.len())
         var f_ctor = MirFunc.new(ctor_id, full_name ++ "__ctor", MirType.ptr_ty(), false)
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let p = d.params[pi]
             match self.validate_type_id_supported(p.ty) {
                 Ok(_) => {}
@@ -265,21 +265,21 @@ impl AstLowerer {
         self.module.funcs.push(f_ctor)
 
         // `<name>__poll(frame Ptr) -> Int`
-        let poll_id = MirFuncId.from(len(self.module.funcs))
+        let poll_id = MirFuncId.from(self.module.funcs.len())
         var f_poll = MirFunc.new(poll_id, full_name ++ "__poll", MirType.int64(), false)
         let pv_poll = f_poll.alloc_val()
         f_poll.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_poll, is_inout = false })
         self.module.funcs.push(f_poll)
 
         // `<name>__cancel(frame Ptr) -> Int`
-        let cancel_id = MirFuncId.from(len(self.module.funcs))
+        let cancel_id = MirFuncId.from(self.module.funcs.len())
         var f_cancel = MirFunc.new(cancel_id, full_name ++ "__cancel", MirType.int64(), false)
         let pv_cancel = f_cancel.alloc_val()
         f_cancel.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_cancel, is_inout = false })
         self.module.funcs.push(f_cancel)
 
         // `<name>__drop(frame Ptr) -> Int`
-        let drop_id = MirFuncId.from(len(self.module.funcs))
+        let drop_id = MirFuncId.from(self.module.funcs.len())
         var f_drop = MirFunc.new(drop_id, full_name ++ "__drop", MirType.int64(), false)
         let pv_drop = f_drop.alloc_val()
         f_drop.params.push(MirParam { name = "__frame", ty = MirType.ptr_ty(), val = pv_drop, is_inout = false })
@@ -292,7 +292,7 @@ impl AstLowerer {
             return syntax.ExprId.none()
         }
         let idx = await_eid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.exprs) {
+        if idx < 0 || idx >= self.arena.exprs.len() {
             return syntax.ExprId.none()
         }
         let en = self.arena.exprs[idx]
@@ -304,14 +304,14 @@ impl AstLowerer {
             return syntax.ExprId.none()
         }
         let iidx = inner_id.raw() - 1
-        if iidx >= 0 && iidx < len(self.arena.exprs) {
+        if iidx >= 0 && iidx < self.arena.exprs.len() {
             let inner = self.arena.exprs[iidx]
             if inner.kind.tag() == syntax.ExprKind.ExCall.tag() && inner.lhs.is_some() {
                 let cidx = inner.lhs.raw() - 1
-                if cidx >= 0 && cidx < len(self.arena.exprs) {
+                if cidx >= 0 && cidx < self.arena.exprs.len() {
                     let cn = self.arena.exprs[cidx]
                     if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "yield_val"
-                        && len(inner.args) >= 1 {
+                        && inner.args.len() >= 1 {
                         return inner.args[0]
                     }
                 }
@@ -325,7 +325,7 @@ impl AstLowerer {
             return false
         }
         let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.exprs) {
+        if idx < 0 || idx >= self.arena.exprs.len() {
             return false
         }
         self.arena.exprs[idx].kind.tag() == syntax.ExprKind.ExAwait.tag()
@@ -337,11 +337,11 @@ impl AstLowerer {
         var suspends List[CoroSuspendPoint] = []
         var defers List[CoroDeferAction] = []
         var i = 0
-        while i < len(body) {
+        while i < body.len() {
             let sid = body[i]
             if sid.is_some() {
                 let sidx = sid.raw() - 1
-                if sidx >= 0 && sidx < len(self.arena.stmts) {
+                if sidx >= 0 && sidx < self.arena.stmts.len() {
                     let st = self.arena.stmts[sidx]
                     if st.kind.tag() == syntax.StmtKind.StDefer.tag() {
                         defers.push(CoroDeferAction { stmts = st.body, expr = st.expr })
@@ -389,7 +389,7 @@ impl AstLowerer {
             return false
         }
         let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.exprs) {
+        if idx < 0 || idx >= self.arena.exprs.len() {
             return false
         }
         let en = self.arena.exprs[idx]
@@ -420,7 +420,7 @@ impl AstLowerer {
             return CoroXorScan { saw_xor = false, saw_bare = false }
         }
         let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.exprs) {
+        if idx < 0 || idx >= self.arena.exprs.len() {
             return CoroXorScan { saw_xor = false, saw_bare = false }
         }
         let en = self.arena.exprs[idx]
@@ -442,7 +442,7 @@ impl AstLowerer {
         saw_x = s1.saw_xor || s2.saw_xor || s3.saw_xor
         saw_b = s1.saw_bare || s2.saw_bare || s3.saw_bare
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             let sa = self.scan_expr_for_xor_pair(en.args[ai], lhs_name, rhs_name, next_d)
             if sa.saw_xor { saw_x = true }
             if sa.saw_bare { saw_b = true }
@@ -468,11 +468,11 @@ impl AstLowerer {
         var saw_b = false
         let next_d = mir_inc(depth)
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             let sid = stmts[i]
             if sid.is_some() {
                 let sidx = sid.raw() - 1
-                if sidx >= 0 && sidx < len(self.arena.stmts) {
+                if sidx >= 0 && sidx < self.arena.stmts.len() {
                     let st = self.arena.stmts[sidx]
                     let s1 = self.scan_expr_for_xor_pair(st.lhs, lhs_name, rhs_name, next_d)
                     let s2 = self.scan_expr_for_xor_pair(st.expr, lhs_name, rhs_name, next_d)
@@ -491,19 +491,19 @@ impl AstLowerer {
     /// ONLY through their XOR/inequality quotient (`pA != pB`) after suspension, enabling exact
     /// 3-state (`0=closed, 1=pending_false, 2=pending_true`) observable-state frame compression.
     pure fn detect_xor_obs_pair(self, d syntax.DeclNode, split CoroBodySplit) (Bool, Text, Text) {
-        if len(split.suspends) != 1 || len(split.segments) != 2 {
+        if split.suspends.len() != 1 || split.segments.len() != 2 {
             return (false, "", "")
         }
         var bool_params List[Text] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pty = self.resolve_type_id(d.params[pi].ty, 0)
             if pty.kind.tag() == MirTypeKind.MtBool.tag() {
                 bool_params.push(d.params[pi].name)
             }
             pi = mir_inc(pi)
         }
-        if len(bool_params) < 2 {
+        if bool_params.len() < 2 {
             return (false, "", "")
         }
         let p0 = bool_params[0]
@@ -518,7 +518,7 @@ impl AstLowerer {
             return (false, "", "")
         }
         var di = 0
-        while di < len(split.defers) {
+        while di < split.defers.len() {
             let df_e = self.scan_expr_for_xor_pair(split.defers[di].expr, p0, p1, 0)
             let df_s = self.scan_stmts_for_xor_pair(split.defers[di].stmts, p0, p1, 0)
             if df_e.saw_xor || df_e.saw_bare || df_s.saw_xor || df_s.saw_bare {
@@ -535,10 +535,10 @@ impl AstLowerer {
     }
 
     pure fn emit_defer_cleanups(inout self, defers List[CoroDeferAction]) Result[Bool, Text] {
-        var i = len(defers) - 1
+        var i = defers.len() - 1
         while i >= 0 {
             let df = defers[i]
-            if len(df.stmts) > 0 {
+            if df.stmts.len() > 0 {
                 match self.lower_block_stmts_val(df.stmts, 0) {
                     Ok(_) => {}
                     Err(e) => { return Err(e) }
@@ -556,7 +556,7 @@ impl AstLowerer {
 
     pure fn spill_frame_slots(inout self, frame_val MirValId, slots List[CoroFrameSlot]) {
         var si = 1
-        while si < len(slots) {
+        while si < slots.len() {
             let sl = slots[si]
             let lid_raw = self.find_local(sl.name)
             if lid_raw >= 0 {
@@ -576,7 +576,7 @@ impl AstLowerer {
 
     pure fn load_frame_slots_to_locals(inout self, frame_val MirValId, slots List[CoroFrameSlot]) {
         var si = 1
-        while si < len(slots) {
+        while si < slots.len() {
             let sl = slots[si]
             let fv = self.fresh_val(sl.ty)
             var fg = MirInst.make(fv, MirOpKind.OpFieldGet, sl.ty)
@@ -597,7 +597,7 @@ impl AstLowerer {
     /// `<fn>__cancel`, `<fn>__drop`, and the sync `block_on` driver `<fn>`.
     pure fn lower_async_fn(inout self, d syntax.DeclNode, full_name Text) Result[Bool, Text] {
         let split = self.split_async_body(d.body)
-        let k_susp = len(split.suspends)
+        let k_susp = split.suspends.len()
         let (use_obs_comp, xor_lhs, xor_rhs) = self.detect_xor_obs_pair(d, split)
 
         // Collect frame slots (slot 0 is always 8-byte `__coro_state`).
@@ -611,13 +611,13 @@ impl AstLowerer {
         })
         var naive_slot_count = 1
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let p = d.params[pi]
             let pty = self.resolve_type_id(p.ty, 0)
             naive_slot_count = mir_inc(naive_slot_count)
             let folded = use_obs_comp && (p.name == xor_lhs || p.name == xor_rhs)
             if !folded {
-                let nsl = len(slots)
+                let nsl = slots.len()
                 let off = if nsl >= 0 && nsl <= 100000 { nsl * 8 } else { 0 }
                 slots.push(CoroFrameSlot {
                         name = p.name
@@ -635,7 +635,7 @@ impl AstLowerer {
             let sp = split.suspends[si]
             if !sp.bind_name.is_empty() {
                 naive_slot_count = mir_inc(naive_slot_count)
-                let nsl = len(slots)
+                let nsl = slots.len()
                 let off = if nsl >= 0 && nsl <= 100000 { nsl * 8 } else { 0 }
                 slots.push(CoroFrameSlot {
                         name = sp.bind_name
@@ -649,10 +649,10 @@ impl AstLowerer {
         }
 
         let frame_rec_name = "__CoroFrame_" ++ full_name
-        let n_final_slots = len(slots)
+        let n_final_slots = slots.len()
         let frame_bytes = if n_final_slots >= 1 && n_final_slots <= 100000 { n_final_slots * 8 } else { 8 }
         let naive_bytes = if naive_slot_count >= 1 && naive_slot_count <= 100000 { naive_slot_count * 8 } else { 8 }
-        let has_defer = len(split.defers) > 0
+        let has_defer = split.defers.len() > 0
         let init_res = if has_defer { 1 } else { 0 }
 
         // Observable-state bounds:
@@ -697,7 +697,7 @@ impl AstLowerer {
         var rf_names List[Text] = []
         var rf_tys List[MirType] = []
         var fi = 0
-        while fi < len(slots) {
+        while fi < slots.len() {
             rf_names.push(slots[fi].name)
             rf_tys.push(slots[fi].ty)
             fi = mir_inc(fi)
@@ -730,7 +730,7 @@ impl AstLowerer {
 
     pure fn begin_coro_fn(inout self, fn_name Text) Result[Int, Text] {
         let fidx = self.module.find_func(fn_name)
-        if fidx < 0 || fidx >= len(self.module.funcs) {
+        if fidx < 0 || fidx >= self.module.funcs.len() {
             return Err("internal error: unregistered coroutine function `" ++ fn_name ++ "`")
         }
         self.cur_fn = self.module.funcs[fidx]
@@ -745,9 +745,9 @@ impl AstLowerer {
         self.coro_xor_local = MirLocalId.zero()
         let fparams = self.cur_fn.params
         var pi = 0
-        while pi < len(fparams) {
+        while pi < fparams.len() {
             let pm = fparams[pi]
-            while len(self.val_tys) <= pm.val.raw() {
+            while self.val_tys.len() <= pm.val.raw() {
                 self.val_tys.push(MirType.int64())
             }
             self.val_tys[pm.val.raw()] = pm.ty
@@ -790,7 +790,7 @@ impl AstLowerer {
             let bb_f = self.fresh_block("ctor_xor_f")
             let bb_m = self.fresh_block("ctor_xor_m")
             let st_p = self.cur_fn.add_block_param(bb_m, MirType.int64())
-            while len(self.val_tys) <= st_p.raw() {
+            while self.val_tys.len() <= st_p.raw() {
                 self.val_tys.push(MirType.int64())
             }
             self.val_tys[st_p.raw()] = MirType.int64()
@@ -807,7 +807,7 @@ impl AstLowerer {
 
         var alloc_args List[MirValId] = [init_state]
         var si = 1
-        while si < len(plan.slots) {
+        while si < plan.slots.len() {
             let sl = plan.slots[si]
             let lid = self.find_local(sl.name)
             if lid >= 0 {
@@ -821,7 +821,7 @@ impl AstLowerer {
             }
             si = mir_inc(si)
         }
-        let fty = MirType.record_ty(plan.frame_record_name, len(plan.slots))
+        let fty = MirType.record_ty(plan.frame_record_name, plan.slots.len())
         let fptr = self.fresh_val(fty)
         var ains = MirInst.make(fptr, MirOpKind.OpAllocRecord, fty)
         ains.imm_str = plan.frame_record_name
@@ -834,7 +834,7 @@ impl AstLowerer {
     }
 
     pure fn finish_coro_fn(inout self, fidx Int) {
-        if fidx >= 0 && fidx < len(self.module.funcs) {
+        if fidx >= 0 && fidx < self.module.funcs.len() {
             self.module.funcs[fidx] = self.cur_fn
         }
     }
@@ -844,7 +844,7 @@ impl AstLowerer {
             Ok(i) => i
             Err(e) => { return Err(e) }
         }
-        if len(self.cur_fn.params) == 0 {
+        if self.cur_fn.params.len() == 0 {
             return Err("internal error: coroutine poll missing frame param")
         }
         let frame_val = self.cur_fn.params[0].val
@@ -873,7 +873,7 @@ impl AstLowerer {
         self.cur_bb = bb_active
         self.load_frame_slots_to_locals(frame_val, plan.slots)
 
-        if plan.obs_compressed && len(split.segments) >= 2 && len(split.suspends) >= 1 {
+        if plan.obs_compressed && split.segments.len() >= 2 && split.suspends.len() >= 1 {
             // 3-state compressed observable quotient dispatch:
             //   `ENTRY_FALSE (3) -> PENDING_FALSE (1)` (suspend, return -1)
             //   `ENTRY_TRUE  (4) -> PENDING_TRUE  (2)` (suspend, return -1)
@@ -1016,9 +1016,9 @@ impl AstLowerer {
         }
 
         // General `k`-suspend state machine: states `1..=k` suspend, state `k+1` completes!
-        let k = len(split.suspends)
+        let k = split.suspends.len()
         var si = 0
-        while si < k && si < len(split.segments) {
+        while si < k && si < split.segments.len() {
             let st_num = mir_inc(si)
             let c_st = self.emit_const_int(st_num)
             let is_st = self.fresh_val(MirType.bool_ty())
@@ -1068,7 +1068,7 @@ impl AstLowerer {
         }
 
         // Final segment (`state == k + 1`): compute final result, close frame, run `defer` ONCE!
-        if k >= len(split.segments) {
+        if k >= split.segments.len() {
             return Err("internal error: coroutine missing trailing segment")
         }
         let tail_v = self.lower_block_stmts_val(split.segments[k], 0)?
@@ -1097,7 +1097,7 @@ impl AstLowerer {
             Ok(i) => i
             Err(e) => { return Err(e) }
         }
-        if len(self.cur_fn.params) == 0 {
+        if self.cur_fn.params.len() == 0 {
             return Err("internal error: coroutine cancel missing frame param")
         }
         let frame_val = self.cur_fn.params[0].val
@@ -1147,7 +1147,7 @@ impl AstLowerer {
             Ok(i) => i
             Err(e) => { return Err(e) }
         }
-        if len(self.cur_fn.params) == 0 {
+        if self.cur_fn.params.len() == 0 {
             return Err("internal error: coroutine drop missing frame param")
         }
         let frame_val = self.cur_fn.params[0].val
@@ -1167,7 +1167,7 @@ impl AstLowerer {
         }
         var cargs List[MirValId] = []
         var pi = 0
-        while pi < len(self.cur_fn.params) {
+        while pi < self.cur_fn.params.len() {
             cargs.push(self.cur_fn.params[pi].val)
             pi = mir_inc(pi)
         }
@@ -1178,7 +1178,7 @@ impl AstLowerer {
         let bb_loop = self.fresh_block("coro_poll_loop")
         let bb_done = self.fresh_block("coro_poll_done")
         let done_val = self.cur_fn.add_block_param(bb_done, MirType.int64())
-        while len(self.val_tys) <= done_val.raw() {
+        while self.val_tys.len() <= done_val.raw() {
             self.val_tys.push(MirType.int64())
         }
         self.val_tys[done_val.raw()] = MirType.int64()

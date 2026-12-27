@@ -65,7 +65,7 @@ impl ZeroCRuntimeLinker {
         }
         let roots = [env.Env.cwd(), loader.PathUtil.parent_dir(loader.PathUtil.normalize(entry_path))]
         var ri = 0
-        while ri < len(roots) {
+        while ri < roots.len() {
             var cur = roots[ri]
             var step = 0
             while step < 10 && !cur.is_empty() {
@@ -122,7 +122,7 @@ impl ZeroCRuntimeLinker {
         }
         var found = 0
         var i = 0
-        while i < len(entries) {
+        while i < entries.len() {
             let name = entries[i]
             if name.ends_with(".taut") && !name.ends_with("_test.taut") {
                 let full = loader.PathUtil.join(zero_c_dir, name)
@@ -176,7 +176,7 @@ impl ZeroCRuntimeLinker {
         let lines = nm_stdout.lines()
         var total_undefs = 0
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let norm = ZeroCRuntimeLinker.normalize_nm_undef_symbol(lines[i])
             if !norm.is_empty() {
                 total_undefs = d_inc(total_undefs)
@@ -296,7 +296,7 @@ impl ZeroCRuntimeLinker {
                 rt_root = rt_root
                 zero_c_dir = zero_c_dir
                 obj_path = obj_path
-                obj_bytes = ArtifactBytes.from(len(raw_bytes))
+                obj_bytes = ArtifactBytes.from(raw_bytes.len())
                 obj_sha256 = obj_sha
         })
     }
@@ -331,7 +331,7 @@ impl ZeroCRuntimeLinker {
         cc_args.push(app_obj)
         cc_args.push(zero_c_obj)
         var ei = 0
-        while ei < len(extra_objs) {
+        while ei < extra_objs.len() {
             cc_args.push(extra_objs[ei])
             ei = d_inc(ei)
         }
@@ -354,7 +354,7 @@ impl ZeroCRuntimeLinker {
         var dylibs List[Text] = []
         let lines = res.stdout.lines()
         var i = 1
-        while i < len(lines) {
+        while i < lines.len() {
             let line = lines[i].trim()
             if !line.is_empty() {
                 var sp Int = line.len()

@@ -463,7 +463,7 @@ impl SyntaxFmt {
         }
         let segs = SyntaxFmt.sf_split_top_level_semis(code)
         var si = 0
-        while si < len(segs) {
+        while si < segs.len() {
             SyntaxFmt.sf_expand_seg_braces(segs[si], step_inc(depth), out)
             si = step_inc(si)
         }
@@ -481,12 +481,12 @@ impl SyntaxFmt {
         }
         var lines List[Text] = []
         SyntaxFmt.sf_expand_code_semis(code, 0, lines)
-        if len(lines) == 0 {
+        if lines.len() == 0 {
             return if comment.is_empty() { [] } else { [comment] }
         }
         if !comment.is_empty() {
-            let last_i = step_dec(len(lines))
-            if last_i < len(lines) {
+            let last_i = step_dec(lines.len())
+            if last_i < lines.len() {
                 lines[last_i] = lines[last_i] ++ " " ++ comment
             }
         }
@@ -591,7 +591,7 @@ impl SyntaxFmt {
         var prev_blank = true
         var emitted_any = false
         var i = 0
-        while i < len(raw_lines) {
+        while i < raw_lines.len() {
             let raw = raw_lines[i]
             if in_triple {
                 let no_cr = if raw.ends_with("\r") { raw[0..step_dec(raw.len())] } else { raw }
@@ -617,7 +617,7 @@ impl SyntaxFmt {
             }
             let expanded = SyntaxFmt.sf_expand_line_semis(trimmed)
             var ei = 0
-            while ei < len(expanded) {
+            while ei < expanded.len() {
                 let eline = expanded[ei]
                 let (lead_close, delta, next_triple) = SyntaxFmt.sf_scan_line_delims(eline, false)
                 var line_depth = depth - lead_close
@@ -642,5 +642,42 @@ impl SyntaxFmt {
             Ok(_) => Ok(formatted)
             Err(se) => Err("formatter internal parse error: " ++ se.message)
         }
+    }
+
+    pure fn fmt_hir_decl_item(arena AstArena, did DeclId, b text.TextBuilder) {
+        if !did.is_some() { return }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= arena.decls.len() { return }
+        let d = arena.decls[idx]
+        b.push("{\"id\":"); b.push_int(d.id.raw())
+        b.push(",\"kind\":"); SyntaxFmt.push_json_str(b, d.kind.name())
+        b.push(",\"vis\":"); SyntaxFmt.push_json_str(b, d.vis.name())
+        b.push(",\"name\":"); SyntaxFmt.push_json_str(b, d.name)
+        b.push(",\"doc\":"); SyntaxFmt.push_json_str(b, d.doc)
+        b.push(",\"line\":"); b.push_int(d.span.line)
+        b.push(",\"col\":"); b.push_int(d.span.col)
+        b.push(",\"params\":"); b.push_int(d.params.len())
+        b.push(",\"fields\":"); b.push_int(d.fields.len())
+        b.push(",\"variants\":"); b.push_int(d.variants.len())
+        b.push(",\"methods\":"); b.push_int(d.methods.len())
+        b.push("}")
+    }
+
+    /// Emits a deterministic JSON summary of the parsed AST/HIR suitable for downstream stages.
+    pub pure fn to_hir_json(arena AstArena, prog ProgramNode) Text {
+        let b = text.TextBuilder.new()
+        b.push("{\"schema\":\"taut-compiler.syntax.hir.v1\",\"program_id\":")
+        b.push_int(prog.id.raw()); b.push(",\"nodes\":"); b.push_int(arena.node_count())
+        b.push(",\"decls\":"); b.push_int(arena.decl_count()); b.push(",\"stmts\":"); b.push_int(arena.stmt_count())
+        b.push(",\"exprs\":"); b.push_int(arena.expr_count()); b.push(",\"types\":"); b.push_int(arena.type_count())
+        b.push(",\"pats\":"); b.push_int(arena.pat_count()); b.push(",\"items\":[")
+        var i = 0
+        while i < prog.decls.len() {
+            if i > 0 { b.push(",") }
+            SyntaxFmt.fmt_hir_decl_item(arena, prog.decls[i], b)
+            i = step_inc(i)
+        }
+        b.push("]}")
+        b.finish()
     }
 }

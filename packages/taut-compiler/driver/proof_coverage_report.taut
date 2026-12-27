@@ -1,4 +1,4 @@
-// packages/taut-compiler/driver/proof_coverage_ext.taut
+// packages/taut-compiler/driver/proof_coverage_report.taut
 // Sound proof-coverage extensions:
 //   1. Per-function isolated `collect_proved_fns` fixpoint (zero cross-function `rep.ok` poisoning)
 //   2. Sound transparent pure delegations (pure `StdIntrinsic` wrappers, declared-`pure` trait methods,
@@ -78,11 +78,11 @@ pure fn cov_is_pure_stdlib_method_call(mname Text) Bool {
 /// Checks if a local trait declaration in `a` declares `mname` as `pure fn` (NEVER impure traits!).
 pure fn cov_is_declared_pure_trait_method(a sx.AstArena, mname Text) Bool {
     var di = 0
-    while di < len(a.decls) {
+    while di < a.decls.len() {
         let d = a.decls[di]
         if d.kind.tag() == sx.DeclKind.DkTrait.tag() {
             var mi = 0
-            while mi < len(d.methods) {
+            while mi < d.methods.len() {
                 match tv.arena_get_decl(a, d.methods[mi]) {
                     Some(md) => {
                         if md.name == mname && md.is_pure {
@@ -107,13 +107,13 @@ pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Bool
     let nd = d_inc(d)
     if en.kind.is_pure_literal() || cov_ek(en, sx.ExprKind.ExIdent)
         || cov_path(a, eid, nd) || cov_acc(a, eid, nd)
-        || (cov_ek(en, sx.ExprKind.ExList) && len(en.args) == 0) {
+        || (cov_ek(en, sx.ExprKind.ExList) && en.args.len() == 0) {
         return true
     }
     if cov_ek(en, sx.ExprKind.ExCast) && en.text.match(".as" | ".wrapping_as" | ".as?") {
         return cov_deleg_arg(a, en.lhs, pfns, nd)
     }
-    if cov_ek(en, sx.ExprKind.ExWrapping) && len(en.stmts) == 1 {
+    if cov_ek(en, sx.ExprKind.ExWrapping) && en.stmts.len() == 1 {
         return match tv.arena_get_stmt(a, en.stmts[0]) {
             Some(st) => st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn)
                 && cov_wrapping_total_expr(a, st.expr, pfns, nd)
@@ -152,7 +152,7 @@ pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Bool
     }
     if cov_ek(en, sx.ExprKind.ExRecordLit) || cov_ek(en, sx.ExprKind.ExTuple) || cov_ek(en, sx.ExprKind.ExList) {
         var i = 0
-        while i < len(en.args) {
+        while i < en.args.len() {
             if !cov_deleg_arg(a, en.args[i], pfns, nd) { return false }
             i = d_inc(i)
         }
@@ -187,7 +187,7 @@ pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Boo
     if cov_ek(en, sx.ExprKind.ExCast) && en.text.match(".as" | ".wrapping_as" | ".as?") {
         return cov_deleg_call(a, en.lhs, pfns, nd) || cov_deleg_arg(a, en.lhs, pfns, nd)
     }
-    if cov_ek(en, sx.ExprKind.ExWrapping) && len(en.stmts) == 1 {
+    if cov_ek(en, sx.ExprKind.ExWrapping) && en.stmts.len() == 1 {
         return match tv.arena_get_stmt(a, en.stmts[0]) {
             Some(st) => st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn)
                 && cov_wrapping_total_expr(a, st.expr, pfns, nd)
@@ -211,7 +211,7 @@ pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Boo
             || cname == "serde_err"
         if !ok_target { return false }
         var i = 0
-        while i < len(en.args) {
+        while i < en.args.len() {
             if !cov_deleg_arg(a, en.args[i], pfns, nd) { return false }
             i = d_inc(i)
         }
@@ -231,7 +231,7 @@ pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int) Boo
             return false
         }
         var i = 0
-        while i < len(en.args) {
+        while i < en.args.len() {
             if !cov_deleg_arg(a, en.args[i], pfns, nd) { return false }
             i = d_inc(i)
         }
@@ -279,10 +279,10 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int
     if cov_deleg_call(a, eid, pfns, nd) || cov_is_pure_cast_accessor(a, eid, pfns) {
         return true
     }
-    if cov_ek(en, sx.ExprKind.ExRecordLit) && len(en.args) > 0 {
+    if cov_ek(en, sx.ExprKind.ExRecordLit) && en.args.len() > 0 {
         var has_call_field = false
         var i = 0
-        while i < len(en.args) {
+        while i < en.args.len() {
             if cov_deleg_call(a, en.args[i], pfns, nd) || cov_pure_deleg_expr(a, en.args[i], pfns, nd) {
                 has_call_field = true
             } else if !cov_deleg_arg(a, en.args[i], pfns, nd) {
@@ -292,23 +292,23 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int
         }
         return has_call_field
     }
-    if cov_ek(en, sx.ExprKind.ExBlock) && len(en.stmts) == 1 {
+    if cov_ek(en, sx.ExprKind.ExBlock) && en.stmts.len() == 1 {
         return match tv.arena_get_stmt(a, en.stmts[0]) {
             Some(st) => st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn)
                 && cov_pure_deleg_expr(a, st.expr, pfns, nd)
             None => false
         }
     }
-    if cov_ek(en, sx.ExprKind.ExMatch) && len(en.arms) > 0
+    if cov_ek(en, sx.ExprKind.ExMatch) && en.arms.len() > 0
         && (cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd) || cov_deleg_call(a, en.lhs, pfns, nd)) {
         var has_call_arm = cov_deleg_call(a, en.lhs, pfns, nd)
         var i = 0
-        while i < len(en.arms) {
+        while i < en.arms.len() {
             if en.arms[i].guard.is_some() { return false }
             let ab = en.arms[i].body
             let ab_ok_blk = match tv.arena_get_expr(a, ab) {
                 Some(be) => cov_ek(be, sx.ExprKind.ExBlock)
-                    && (len(be.stmts) == 0 || cov_pure_deleg_stmts(a, be.stmts, pfns, true, true, false, nd))
+                    && (be.stmts.len() == 0 || cov_pure_deleg_stmts(a, be.stmts, pfns, true, true, false, nd))
                 None => false
             }
             if cov_pure_deleg_expr(a, ab, pfns, nd) || ab_ok_blk {
@@ -330,20 +330,20 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns List[Text], d Int
 /// Checks parametric generic value move/swap (`take[T](inout slot T, replacement T) T`, `swap[T](inout a T, inout b T)`):
 /// ALL params have an unconstrained generic type parameter `T` in `d.type_params`, and body has <= 4 pure ident moves!
 pure fn cov_is_parametric_generic_swap(a sx.AstArena, d sx.DeclNode) Bool {
-    if len(d.type_params) == 0 || len(d.params) < 2 || len(d.body) == 0 || len(d.body) > 4 {
+    if d.type_params.len() == 0 || d.params.len() < 2 || d.body.len() == 0 || d.body.len() > 4 {
         return false
     }
     var pi = 0
-    while pi < len(d.params) {
+    while pi < d.params.len() {
         let tid = d.params[pi].ty
         if !tid.is_some() { return false }
         let tidx = tid.raw() - 1
-        if tidx < 0 || tidx >= len(a.types) { return false }
+        if tidx < 0 || tidx >= a.types.len() { return false }
         if !cov_has_text(d.type_params, a.types[tidx].name) { return false }
         pi = d_inc(pi)
     }
     var si = 0
-    while si < len(d.body) {
+    while si < d.body.len() {
         let st = match tv.arena_get_stmt(a, d.body[si]) { Some(v) => v, None => { return false } }
         let ok = if st.kind.match(sx.StmtKind.StLet | sx.StmtKind.StVar) {
             !cov_ident(a, st.expr).is_empty()
@@ -374,11 +374,11 @@ pure fn cov_pure_deleg_stmts(
     require_call Bool,
     d Int
 ) Bool {
-    if d > 10 || len(stmts) == 0 || len(stmts) > 16 { return false }
+    if d > 10 || stmts.len() == 0 || stmts.len() > 16 { return false }
     let nd = d_inc(d)
     var saw_deleg_call = false
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match tv.arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         let ok = if st.kind.match(sx.StmtKind.StLet | sx.StmtKind.StVar) {
             if cov_deleg_call(a, st.expr, pfns, nd) || cov_pure_deleg_expr(a, st.expr, pfns, nd) {
@@ -439,7 +439,7 @@ pure fn cov_pure_deleg_stmts(
                     None => false
                 }
             } else {
-                (i == len(stmts) - 1 || st.kind.tag() == sx.StmtKind.StReturn.tag())
+                (i == stmts.len() - 1 || st.kind.tag() == sx.StmtKind.StReturn.tag())
                     && (cov_path(a, st.expr, 0) || cov_ctor(a, st.expr, pfns, 0)
                     || cov_elit(a, st.expr, 0) || cov_acc(a, st.expr, 0)
                     || cov_ek_id(a, st.expr, sx.ExprKind.ExIndex)
@@ -465,15 +465,15 @@ pure fn cov_pure_deleg_stmts(
 /// Checks if a single-stmt pure indexed getter (`requires` + `self.buf[i]` / `self.owner[self.start + idx]`)
 /// or structural enum `PartialEq.eq` is a transparent total pure definition (already proved zero-diag by L0!).
 pure fn cov_is_verified_pure_getter_or_eq(a sx.AstArena, d sx.DeclNode, pfns List[Text]) Bool {
-    if len(d.body) != 1 { return false }
+    if d.body.len() != 1 { return false }
     let st = match tv.arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
     if !st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) || !st.expr.is_some() { return false }
     // 1. Bounds-contracted pure indexed getter (`Slice.get`, `FixedVec.get`)
-    if len(d.clauses) > 0 && cov_ek_id(a, st.expr, sx.ExprKind.ExIndex) {
+    if d.clauses.len() > 0 && cov_ek_id(a, st.expr, sx.ExprKind.ExIndex) {
         return true
     }
     // 2. Structural `PartialEq.eq` over enum variants (`PartialEq::IoError.eq`: nested match returning `a == b` / `false`)
-    if d.name == "eq" && len(d.params) == 2 && cov_ek_id(a, st.expr, sx.ExprKind.ExMatch) {
+    if d.name == "eq" && d.params.len() == 2 && cov_ek_id(a, st.expr, sx.ExprKind.ExMatch) {
         return cov_is_pure_struct_eq_match(a, st.expr, 0)
     }
     false
@@ -486,9 +486,9 @@ pure fn cov_is_pure_struct_eq_match(a sx.AstArena, eid sx.ExprId, d Int) Bool {
     if cov_ek(en, sx.ExprKind.ExBinary) && en.bin_op.tag() == sx.BinOpKind.BinEq.tag() {
         return cov_path(a, en.lhs, 0) && cov_path(a, en.rhs, 0)
     }
-    if cov_ek(en, sx.ExprKind.ExMatch) && len(en.arms) > 0 && cov_path(a, en.lhs, 0) {
+    if cov_ek(en, sx.ExprKind.ExMatch) && en.arms.len() > 0 && cov_path(a, en.lhs, 0) {
         var i = 0
-        while i < len(en.arms) {
+        while i < en.arms.len() {
             if en.arms[i].guard.is_some() || !cov_is_pure_struct_eq_match(a, en.arms[i].body, d_inc(d)) {
                 return false
             }
@@ -519,7 +519,7 @@ pure fn cov_non_pure_kw_safe_wrapper(
     if has_inout && cov_is_parametric_generic_swap(a, d) {
         return Some("parametric generic value transfer")
     }
-    if len(d.body) == 1 {
+    if d.body.len() == 1 {
         match tv.arena_get_stmt(a, d.body[0]) {
             Some(st) => {
                 if has_inout && st.kind.tag() == sx.StmtKind.StAssign.tag()
@@ -551,7 +551,7 @@ pure fn cov_is_upper_ident(a sx.AstArena, eid sx.ExprId) Bool {
 /// — exact early-return dual of Wave-5's `if in_bounds { self.buf[idx] } else { fallback }`!
 /// Only runs when `d.is_pure && !has_inout && !vs.has_diag && !sc.has_loop` (L0 already proved E0410 safe!).
 pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, pfns List[Text]) Bool {
-    let n = len(d.body)
+    let n = d.body.len()
     if n < 2 || n > 8 { return false }
     let last = match tv.arena_get_stmt(a, d.body[n - 1]) { Some(v) => v, None => { return false } }
     if !last.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) || !cov_ek_id(a, last.expr, sx.ExprKind.ExIndex) {
@@ -567,7 +567,7 @@ pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, p
             }
         } else if st.kind.tag() == sx.StmtKind.StExpr.tag() && cov_ek_id(a, st.expr, sx.ExprKind.ExIf) {
             let ok_g = match tv.arena_get_expr(a, st.expr) {
-                Some(ie) => !ie.rhs.is_some() && len(ie.stmts) == 1 && match tv.arena_get_stmt(a, ie.stmts[0]) {
+                Some(ie) => !ie.rhs.is_some() && ie.stmts.len() == 1 && match tv.arena_get_stmt(a, ie.stmts[0]) {
                     Some(rs) => rs.kind.tag() == sx.StmtKind.StReturn.tag()
                         && (cov_path(a, rs.expr, 0) || cov_elit(a, rs.expr, 0) || cov_ctor(a, rs.expr, pfns, 0))
                     None => false
@@ -588,11 +588,11 @@ pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, p
 /// `d.is_pure && !has_inout && !d.ret_ty.is_some() && !vs.has_io && !vs.has_diag`, calling ONLY
 /// `buf_push_*` / proved pure helpers (with local `var`/`let`/unary-neg/`if`/`else if` dispatch).
 pure fn cov_unit_buf_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns List[Text], d Int) Bool {
-    if d > 8 || len(stmts) == 0 || len(stmts) > 16 { return false }
+    if d > 8 || stmts.len() == 0 || stmts.len() > 16 { return false }
     let nd = d_inc(d)
     var saw_buf_call = false
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match tv.arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         let ok = if st.kind.match(sx.StmtKind.StLet | sx.StmtKind.StVar) {
             true
@@ -664,7 +664,7 @@ pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) Bool {
         let cn = cov_ident(a, en.lhs)
         if !cov_is_pure_std_intrinsic_call(cn) { return false }
         var i = 0
-        while i < len(en.args) {
+        while i < en.args.len() {
             if !(cov_path(a, en.args[i], 0) || cov_elit(a, en.args[i], 0) || cov_ctor(a, en.args[i], [], 0)) {
                 return false
             }
@@ -672,7 +672,7 @@ pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) Bool {
         }
         return true
     }
-    if cov_ek(en, sx.ExprKind.ExRecordLit) && len(en.args) == 1 {
+    if cov_ek(en, sx.ExprKind.ExRecordLit) && en.args.len() == 1 {
         return cov_is_direct_pure_intrinsic_expr(a, en.args[0])
     }
     false
@@ -685,23 +685,23 @@ pure fn cov_ek_id(a sx.AstArena, eid sx.ExprId, k sx.ExprKind) Bool {
 /// Checks if a single-match `Option`/`Result` combinator (`map`, `and_then`, `filter`, `or_else`,
 /// `map_err`, `unwrap_or_else`) only forwards its callback parameter without any direct IO or loops.
 pure fn cov_is_pure_opt_res_combinator(a sx.AstArena, d sx.DeclNode, owner_nm Text) Bool {
-    if !owner_nm.match("Option" | "Result") || len(d.body) != 1 || len(d.params) < 2 {
+    if !owner_nm.match("Option" | "Result") || d.body.len() != 1 || d.params.len() < 2 {
         return false
     }
     var cb_names List[Text] = []
     var pi = 1
-    while pi < len(d.params) {
+    while pi < d.params.len() {
         if !d.params[pi].name.is_empty() { cb_names.push(d.params[pi].name) }
         pi = d_inc(pi)
     }
     let last = match tv.arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
     if !last.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) { return false }
     let me = match tv.arena_get_expr(a, cov_unw(a, last.expr)) { Some(v) => v, None => { return false } }
-    if !cov_ek(me, sx.ExprKind.ExMatch) || len(me.arms) == 0 || cov_ident(a, me.lhs) != "self" {
+    if !cov_ek(me, sx.ExprKind.ExMatch) || me.arms.len() == 0 || cov_ident(a, me.lhs) != "self" {
         return false
     }
     var ai = 0
-    while ai < len(me.arms) {
+    while ai < me.arms.len() {
         if me.arms[ai].guard.is_some() { return false }
         if !cov_comb_arm_ok(a, me.arms[ai].body, cb_names, 0) { return false }
         ai = d_inc(ai)
@@ -718,7 +718,7 @@ pure fn cov_comb_arm_ok(a sx.AstArena, eid sx.ExprId, cb_names List[Text], d Int
         let cn = cov_ident(a, en.lhs)
         if cn.match("Some" | "Ok" | "Err") || cov_has_text(cb_names, cn) {
             var i = 0
-            while i < len(en.args) {
+            while i < en.args.len() {
                 if !cov_comb_arm_ok(a, en.args[i], cb_names, nd) { return false }
                 i = d_inc(i)
             }
@@ -886,7 +886,7 @@ pure fn cov_pub_transparent_ext(
     //    - On free functions (`owner_nm.is_empty()`): ONLY declared-`pure` trait methods / proved pure helpers / pure `StdIntrinsic`s
     //      (NEVER raw `xs.push(v)` on an arbitrary free `inout xs List[T]` without `ensures`!).
     if has_inout {
-        let free_raw_push = owner_nm.is_empty() && len(d.body) == 1 && match tv.arena_get_stmt(a, d.body[0]) {
+        let free_raw_push = owner_nm.is_empty() && d.body.len() == 1 && match tv.arena_get_stmt(a, d.body[0]) {
             Some(st) => st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StDiscard)
                 && match tv.arena_get_expr(a, st.expr) {
                 Some(me) => cov_ek(me, sx.ExprKind.ExMethodCall)
@@ -903,13 +903,13 @@ pure fn cov_pub_transparent_ext(
     }
     // 4. Non-`inout` pure constant (`Bounded.max_value`/`min_value`), cast accessor, verified getter/eq,
     //    pure `Unit` buffer formatter (`buf_push_int`), or pure delegation
-    if !sc.has_loop && len(d.body) == 1 {
+    if !sc.has_loop && d.body.len() == 1 {
         match tv.arena_get_stmt(a, d.body[0]) {
             Some(st) => if st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) {
                 if cov_is_pure_cast_accessor(a, st.expr, pfns) {
                     return Some("pure cast accessor")
                 }
-                if len(d.params) == 0 && d.name.match("max_value" | "min_value" | "zero" | "one")
+                if d.params.len() == 0 && d.name.match("max_value" | "min_value" | "zero" | "one")
                     && cov_elit(a, st.expr, 0) {
                     return Some("pure bounded constant")
                 }
@@ -946,7 +946,7 @@ fn cov_collect_proved_fns_per_fn(
 ) List[Text] {
     var proved List[Text] = []
     var ei = 0
-    while ei < len(eps) {
+    while ei < eps.len() {
         if eps[ei].kind.tag() == tk.PropertyKind.FunctionalSpec.tag() && eps[ei].is_proved() {
             if !cov_has_text(proved, eps[ei].fn_name) { proved.push(eps[ei].fn_name) }
         }
@@ -957,12 +957,12 @@ fn cov_collect_proved_fns_per_fn(
     while pass < 3 {
         unproved_names = []
         var di = 0
-        while di < len(ds) {
+        while di < ds.len() {
             let ndi = d_inc(di)
-            let nxt = if ndi < len(ds) { match tv.arena_get_decl(a, ds[ndi]) { Some(x) => x.span.line, None => 0 } } else { 0 }
+            let nxt = if ndi < ds.len() { match tv.arena_get_decl(a, ds[ndi]) { Some(x) => x.span.line, None => 0 } } else { 0 }
             match tv.arena_get_decl(a, ds[di]) {
                 Some(d) => if cov_is_fn(d) {
-                    let last_ln = if len(d.body) > 0 { match tv.arena_get_stmt(a, d.body[len(d.body) - 1]) { Some(st) => if st.span.line > d.span.line { st.span.line } else { d.span.line }, None => d.span.line } } else { d.span.line }
+                    let last_ln = if d.body.len() > 0 { match tv.arena_get_stmt(a, d.body[d.body.len() - 1]) { Some(st) => if st.span.line > d.span.line { st.span.line } else { d.span.line }, None => d.span.line } } else { d.span.line }
                     let end_ln = if nxt > last_ln { d_dec(nxt) } else { d_add(last_ln, 4) }
                     let vs = ReceiptPropertyBuilder.fn_verify_status(rep, eps, d.name, d.name, d.span.line, end_ln, off)
                     var ok = cov_decl_has_nonvac_ensures(a, d) && cov_has_text(proved, d.name) && !vs.has_diag
@@ -979,7 +979,7 @@ fn cov_collect_proved_fns_per_fn(
                             var has_io_p = false
                             var p_lvars List[Text] = []
                             var dpi = 0
-                            while dpi < len(d.params) {
+                            while dpi < d.params.len() {
                                 if d.params[dpi].is_inout { has_io_p = true }
                                 if !d.params[dpi].name.is_empty() { p_lvars.push(d.params[dpi].name) }
                                 dpi = d_inc(dpi)
@@ -1008,16 +1008,16 @@ fn cov_collect_proved_fns_per_fn(
                     if !ok && !cov_has_text(unproved_names, d.name) { unproved_names.push(d.name) }
                 } else if d.kind.tag() == sx.DeclKind.DkImpl.tag() {
                     var mi = 0
-                    while mi < len(d.methods) {
+                    while mi < d.methods.len() {
                         let nmi = d_inc(mi)
-                        let mn = if nmi < len(d.methods) { match tv.arena_get_decl(a, d.methods[nmi]) { Some(x) => x.span.line, None => nxt } } else { nxt }
+                        let mn = if nmi < d.methods.len() { match tv.arena_get_decl(a, d.methods[nmi]) { Some(x) => x.span.line, None => nxt } } else { nxt }
                         match tv.arena_get_decl(a, d.methods[mi]) {
                             Some(md) => if cov_is_fn(md) {
                                 let qn_dot = if !d.name.is_empty() { d.name ++ "." ++ md.name } else { md.name }
                                 let qn_tr = if !d.target_name.is_empty() && !d.name.is_empty() {
                                     d.target_name ++ "::" ++ d.name ++ "." ++ md.name
                                 } else { qn_dot }
-                                let last_ln = if len(md.body) > 0 { match tv.arena_get_stmt(a, md.body[len(md.body) - 1]) { Some(st) => if st.span.line > md.span.line { st.span.line } else { md.span.line }, None => md.span.line } } else { md.span.line }
+                                let last_ln = if md.body.len() > 0 { match tv.arena_get_stmt(a, md.body[md.body.len() - 1]) { Some(st) => if st.span.line > md.span.line { st.span.line } else { md.span.line }, None => md.span.line } } else { md.span.line }
                                 let end_ln = if mn > last_ln { d_dec(mn) } else { d_add(last_ln, 4) }
                                 let vs = ReceiptPropertyBuilder.fn_verify_status(
                                     rep,
@@ -1046,7 +1046,7 @@ fn cov_collect_proved_fns_per_fn(
                                         var has_io_p = false
                                         var m_lvars List[Text] = []
                                         var mpi = 0
-                                        while mpi < len(md.params) {
+                                        while mpi < md.params.len() {
                                             if md.params[mpi].is_inout { has_io_p = true }
                                             if !md.params[mpi].name.is_empty() { m_lvars.push(md.params[mpi].name) }
                                             mpi = d_inc(mpi)
@@ -1102,7 +1102,7 @@ fn cov_collect_proved_fns_per_fn(
     }
     var out List[Text] = []
     var pi = 0
-    while pi < len(proved) {
+    while pi < proved.len() {
         if !cov_has_text(unproved_names, proved[pi]) && !cov_has_text(out, proved[pi]) {
             out.push(proved[pi])
         }

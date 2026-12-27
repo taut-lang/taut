@@ -100,11 +100,11 @@ impl KbcFnBuf {
     ) List[Int] {
         var out List[Int] = []
         var i = 0
-        while i < len(args) {
+        while i < args.len() {
             let v = kbc_map_v(m2k, args[i].raw())
             let vt = kbc_map_v(m2k_ty, args[i].raw())
             let vmt = kbc_map_mty(m2k_mty, args[i].raw())
-            if target_bb >= 0 && target_bb < len(mf.blocks) && i < len(mf.blocks[target_bb].params) {
+            if target_bb >= 0 && target_bb < mf.blocks.len() && i < mf.blocks[target_bb].params.len() {
                 let exp_ty = kbc_type_of_mir(mf.blocks[target_bb].params[i].ty)
                 let cv = self.coerce_val_mir_32(v, vt, vmt, exp_ty)
                 out.push(cv)
@@ -211,7 +211,7 @@ impl KbcFnBuf {
             let Some(bidx) = m.find_data_blob(bname) else {
                 return Err("freestanding --no-runtime fail-closed: unresolved data blob `" ++ bname ++ "`")
             }
-            return Ok(self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW))
+            return Ok(self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW))
         }
         let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" |
             "__mir_ptr_write32")
@@ -220,7 +220,7 @@ impl KbcFnBuf {
             return Err("freestanding --no-runtime fail-closed: unknown freestanding intrinsic `" ++ cname ++ "`")
         }
         let exp_argc = if is_write { 3 } else { 2 }
-        if len(args) != exp_argc {
+        if args.len() != exp_argc {
             return Err("freestanding --no-runtime fail-closed: invalid arg count for `" ++ cname ++ "`")
         }
         let flags = if cname.starts_with("__mir_mmio_") { K_FLAG_VOLATILE } else { K_FLAG_NONE }
@@ -244,7 +244,7 @@ impl KbcFnBuf {
         )
         let addr_p = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, off_v, MK_A0_A1_VID)
         if is_write {
-            if len(args) < 3 {
+            if args.len() < 3 {
                 return Err("freestanding MMIO/ptr write intrinsic requires 3 arguments")
             }
             let val_v = self.coerce_val_for_width(
@@ -399,18 +399,18 @@ impl KbcFnBuf {
             return Err("KBC32 emit fail-closed: TermSwitch unsupported scrutinee type `" ++ scrut_mty.name ++ "`")
         }
         let def_tgt = tm.target.raw()
-        if def_tgt < 0 || def_tgt >= len(mf.blocks) || len(mf.blocks[def_tgt].params) != 0 {
+        if def_tgt < 0 || def_tgt >= mf.blocks.len() || mf.blocks[def_tgt].params.len() != 0 {
             return Err("KBC32 emit fail-closed: TermSwitch invalid default target")
         }
         var ci = 0
-        while ci < len(tm.cases) {
+        while ci < tm.cases.len() {
             let ct = tm.cases[ci].target.raw()
-            if ct < 0 || ct >= len(mf.blocks) || len(mf.blocks[ct].params) != 0
+            if ct < 0 || ct >= mf.blocks.len() || mf.blocks[ct].params.len() != 0
                 || !MirModule.switch_key_in_range(scrut_mty, tm.cases[ci].tag) {
                 return Err("KBC32 emit fail-closed: TermSwitch invalid case target or key")
             }
             var pj = 0
-            while pj < ci && pj < len(tm.cases) {
+            while pj < ci && pj < tm.cases.len() {
                 if tm.cases[pj].tag == tm.cases[ci].tag {
                     return Err("KBC32 emit fail-closed: TermSwitch duplicate case key")
                 }
@@ -418,16 +418,16 @@ impl KbcFnBuf {
             }
             ci = mir_inc(ci)
         }
-        if len(tm.cases) == 0 {
+        if tm.cases.len() == 0 {
             self.emit_jmp(def_tgt, [])
             return Ok(true)
         }
         let scrut32 = self.coerce_to_i32_mir(raw_sv, raw_sty, scrut_mty)
         ci = 0
-        while ci < len(tm.cases) {
+        while ci < tm.cases.len() {
             let eq = self.icmp_imm_32(K_ICMP_EQ, scrut32, tm.cases[ci].tag)
             let ctgt = tm.cases[ci].target.raw()
-            if mir_inc(ci) == len(tm.cases) {
+            if mir_inc(ci) == tm.cases.len() {
                 self.emit_br(eq, ctgt, [], def_tgt, [])
             } else {
                 let nxt_bb = self.alloc_bb()
@@ -479,7 +479,7 @@ impl KbcFnBuf {
                     let Some(bidx) = m.find_data_blob(ins.imm_str) else {
                         return Err("KBC32 emit fail-closed: unresolved data blob `" ++ ins.imm_str ++ "`")
                     }
-                    Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW), K_TY_PTR))
+                    Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW), K_TY_PTR))
                 } else {
                     Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW), K_TY_PTR))
                 }
@@ -704,16 +704,16 @@ impl KbcFnBuf {
             MirOpKind.OpLocalStore => {
                 let lid = ins.local_id.raw()
                 let slot = kbc_map_v(loc_slots, lid)
-                let pbuf = if lid >= 0 && lid < len(loc_pod_bufs) { loc_pod_bufs[lid] } else { -1 }
-                let pslots = if lid >= 0 && lid < len(loc_pod_slots) { loc_pod_slots[lid] } else { 0 }
-                let lty = if lid >= 0 && lid < len(mf.locals) { mf.locals[lid].ty } else { ins.ty }
+                let pbuf = if lid >= 0 && lid < loc_pod_bufs.len() { loc_pod_bufs[lid] } else { -1 }
+                let pslots = if lid >= 0 && lid < loc_pod_slots.len() { loc_pod_slots[lid] } else { 0 }
+                let lty = if lid >= 0 && lid < mf.locals.len() { mf.locals[lid].ty } else { ins.ty }
                 let is_enum = lty.kind.tag() == MirTypeKind.MtEnum.tag()
                 let stride = m.pod_slot_stride(lty, 4)
                 if pbuf >= 0 && pslots > 0 {
                     let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
                     self.emit_copy_pod_words_32(m, lty, pbuf, src_p, pslots, stride, is_enum)
                     discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pbuf, MK_A0_A1_VID)
-                } else if lid >= 0 && lid < len(mf.locals) && mf.locals[lid].is_inout && pslots > 0 {
+                } else if lid >= 0 && lid < mf.locals.len() && mf.locals[lid].is_inout && pslots > 0 {
                     let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
                     let dst_p = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot, 0, MK_A0_VID)
                     self.emit_copy_pod_words_32(m, lty, dst_p, src_p, pslots, stride, is_enum)
@@ -739,7 +739,7 @@ impl KbcFnBuf {
                 Ok((0, K_TY_I32))
             }
             MirOpKind.OpAllocRecord => {
-                let nf = len(ins.args)
+                let nf = ins.args.len()
                 if nf > 128 || site_slot < 0 {
                     return Err("freestanding32 fail-closed: invalid OpAllocRecord stack slot in `" ++ mf.name ++ "`")
                 }
@@ -795,7 +795,7 @@ impl KbcFnBuf {
                 Ok((self.ptr_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4)), K_TY_PTR))
             }
             MirOpKind.OpEnumNew => {
-                let n_pay = len(ins.args)
+                let n_pay = ins.args.len()
                 if n_pay == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
                     if rt.unit_enum_blob < 0 {
                         return Err("freestanding32 fail-closed: missing unit-enum .rodata blob")
@@ -867,7 +867,7 @@ impl KbcFnBuf {
             }
             MirOpKind.OpCall => {
                 let cidx = ins.imm_int
-                if cidx < 0 || cidx >= len(m.funcs) {
+                if cidx < 0 || cidx >= m.funcs.len() {
                     return Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.imm_str)
                 }
                 let callee = m.funcs[cidx]
@@ -879,11 +879,11 @@ impl KbcFnBuf {
                 if mir_is_forbidden_freestanding_sym(callee.name) {
                     return Err("freestanding --no-runtime forbids heap/runtime call: " ++ callee.name)
                 }
-                let kbc_cidx = if cidx < len(fn_to_kbc) { fn_to_kbc[cidx] } else { -1 }
+                let kbc_cidx = if cidx < fn_to_kbc.len() { fn_to_kbc[cidx] } else { -1 }
                 if kbc_cidx < 0 {
                     return Err("freestanding32 fail-closed: unmapped callee `" ++ callee.name ++ "`")
                 }
-                let callee_sret = if cidx < len(fn_sret_slots) { fn_sret_slots[cidx] } else { 0 }
+                let callee_sret = if cidx < fn_sret_slots.len() { fn_sret_slots[cidx] } else { 0 }
                 var cargs List[Int] = []
                 if callee_sret > 0 {
                     if site_slot < 0 {
@@ -892,11 +892,11 @@ impl KbcFnBuf {
                     cargs.push(site_slot)
                 }
                 var ai = 0
-                while ai < len(ins.args) {
+                while ai < ins.args.len() {
                     let av = kbc_map_v(m2k, ins.args[ai].raw())
                     let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
                     let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
-                    if ai < len(callee.params) {
+                    if ai < callee.params.len() {
                         let exp_ty = if callee.params[ai].is_inout { K_TY_PTR } else { kbc_type_of_mir(callee.params[ai].ty) }
                         let ca = self.coerce_val_mir_32(av, at, amt, exp_ty)
                         cargs.push(ca)

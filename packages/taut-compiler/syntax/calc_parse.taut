@@ -11,7 +11,7 @@ impl Parser {
     /// Parses a term or justification expression inside `calc { ... }`, stopping cleanly before
     /// any top-level relation operator (`==`, `!=`, `<`, `<=`, `>`, `>=`) even across newlines.
     pure fn parse_calc_subexpr(inout self) Result[ExprId, SyntaxError]
-        ensures len(self.tokens) == old(len(self.tokens))
+        ensures self.tokens.len() == old(self.tokens.len())
     {
         let prev_in = self.in_calc_term
         let prev_base = self.calc_paren_base
@@ -48,7 +48,7 @@ impl Parser {
     /// edge `k` as `StProof(label = "calc_step", name = op_str, lhs = e_{k-1}, expr = e_k, body = [just])`
     /// preserving the exact per-edge `Span` for failing-edge diagnostics and `taut/proofGoals`.
     pub pure fn parse_calc_stmt(inout self, start_sp Span) Result[StmtId, SyntaxError]
-        ensures len(self.tokens) == old(len(self.tokens))
+        ensures self.tokens.len() == old(self.tokens.len())
     {
         // Consume contextual `calc` identifier and opening `{`
         discard self.bump()
@@ -61,7 +61,7 @@ impl Parser {
         self.no_struct_lit = false
 
         while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
-            invariant len(self.tokens) == old(len(self.tokens))
+            invariant self.tokens.len() == old(self.tokens.len())
         {}
         if self.at(TokKind.RBrace) || self.at_eof() {
             self.allow_top_requires_as = prev_req_as
@@ -83,10 +83,10 @@ impl Parser {
         var prev_term = init_term
         var steps List[StmtId] = []
         while !self.at(TokKind.RBrace) && !self.at_eof()
-            invariant len(self.tokens) == old(len(self.tokens))
+            invariant self.tokens.len() == old(self.tokens.len())
         {
             while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
-                invariant len(self.tokens) == old(len(self.tokens))
+                invariant self.tokens.len() == old(self.tokens.len())
             {}
             if self.at(TokKind.RBrace) || self.at_eof() {
                 break
@@ -184,7 +184,7 @@ impl Parser {
             prev_term = rhs_term
 
             while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
-                invariant len(self.tokens) == old(len(self.tokens))
+                invariant self.tokens.len() == old(self.tokens.len())
             {}
         }
 
@@ -221,21 +221,21 @@ impl SyntaxFmt {
             SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
         }
         var i = 0
-        while i < len(s.body) {
+        while i < s.body.len() {
             let sid = s.body[i]
             if sid.is_some() {
                 let sidx = sid.raw() - 1
-                if sidx >= 0 && sidx < len(arena.stmts) {
+                if sidx >= 0 && sidx < arena.stmts.len() {
                     let st = arena.stmts[sidx]
                     b.push("; ")
                     b.push(if !st.name.is_empty() { st.name } else { "==" })
                     b.push(" ")
                     SyntaxFmt.fmt_expr(arena, st.expr, b, step_inc(depth))
-                    if len(st.body) > 0 {
+                    if st.body.len() > 0 {
                         let jid = st.body[0]
                         if jid.is_some() {
                             let jidx = jid.raw() - 1
-                            if jidx >= 0 && jidx < len(arena.stmts) {
+                            if jidx >= 0 && jidx < arena.stmts.len() {
                                 let jst = arena.stmts[jidx]
                                 if jst.kind.tag() == StmtKind.StProof.tag() {
                                     b.push(" : ")
@@ -252,5 +252,90 @@ impl SyntaxFmt {
             i = step_inc(i)
         }
         b.push(" }")
+    }
+}
+
+impl Parser {
+    /// Parses interpolated `{expr[:spec]}` segments inside an `f"..."` literal.
+    pub pure fn parse_fstr_parts(inout self, raw Text, sp Span) Result[List[ExprId], SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        var parts List[ExprId] = []
+        let n = raw.len()
+        var i = 0
+        while i < n
+            invariant self.tokens.len() == old(self.tokens.len())
+        {
+            let ch = raw.byte_at(i)
+            if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
+                i = step_inc(step_inc(i))
+                continue
+            }
+            if ch == b'}' && i + 1 < n && raw.byte_at(i + 1) == b'}' {
+                i = step_inc(step_inc(i))
+                continue
+            }
+            if ch == b'{' {
+                let expr_start = step_inc(i)
+                var depth = 1
+                var in_s = false
+                var j = expr_start
+                var expr_end Int = n
+                while j < n && depth > 0
+                    invariant j >= 0
+                    invariant self.tokens.len() == old(self.tokens.len())
+                {
+                    let b = raw.byte_at(j)
+                    if in_s {
+                        if b == b'\\' {
+                            j = step_inc(step_inc(j))
+                            continue
+                        }
+                        if b == b'"' {
+                            in_s = false
+                        }
+                    } else {
+                        if b == b'"' {
+                            in_s = true
+                        } else if b == b'{' {
+                            depth = step_inc(depth)
+                        } else if b == b'}' {
+                            depth = step_dec(depth)
+                            if depth == 0 {
+                                expr_end = j
+                                break
+                            }
+                        } else if b == b':' && depth == 1 && expr_end == n {
+                            expr_end = j
+                        }
+                    }
+                    j = step_inc(j)
+                }
+                if depth > 0 {
+                    return Err(SyntaxError.new("E0022", "unterminated `{...}` interpolation in f-string", sp))
+                }
+                if expr_start < expr_end && expr_end <= n {
+                    let sub_src = raw[expr_start..expr_end]
+                    match Lexer.tokenize(sub_src) {
+                        Ok(sub_toks) => {
+                            var sub_p = Parser.new_with_source(sub_src, sub_toks, false)
+                            match sub_p.parse_expr() {
+                                Ok(_) => {
+                                    let pnid = self.arena.alloc_node_id()
+                                    let pnode = ExprNode.make(pnid, ExprKind.ExStr, sub_src, sp)
+                                    parts.push(self.arena.alloc_expr(pnode))
+                                }
+                                Err(e) => { return Err(SyntaxError.new(e.code, e.message, sp)) }
+                            }
+                        }
+                        Err(e) => { return Err(SyntaxError.new(e.code, e.message, sp)) }
+                    }
+                }
+                i = step_inc(j)
+                continue
+            }
+            i = step_inc(i)
+        }
+        Ok(parts)
     }
 }

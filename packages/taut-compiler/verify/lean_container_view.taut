@@ -278,3 +278,130 @@ impl LeanExporter {
         Ok(b.finish())
     }
 }
+
+impl LeanExporter {
+    /// Gate C3: Exports a verified Taut program into a canonical, 0-`sorry`,
+    /// `taut-lean --strict` AND official Lean 4 compatible `TautSpecDefs.lean`
+    /// plus per-obligation standalone `.lean` proof files and real `taut-kernel` proof steps!
+    pure fn export_lean4_bundle(src Text, rep VerifyReport) Result[LeanExportBundle, Text] {
+        if !rep.ok || !rep.all_clauses_proved() {
+            return Err("FAIL-CLOSED: refusing to export Lean 4 bundle for unverified or failing source")
+        }
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => { return Err("error[E0100]: parse error during Lean 4 export: " ++ pe.message) }
+        }
+        LeanExporter.export_lean4_bundle_parsed(parsed, src, rep)
+    }
+
+    /// Exports a verified `ParseOutput` + `VerifyReport` into a canonical Lean 4 proof bundle
+    /// without re-parsing source, supporting BOTH pure scalar/frame exports AND `D-82` Slice 4c /
+    /// Narrow Slice `S-2` compositional private-helper specifications (`take_spec`, `reserve_contract`).
+    pub pure fn export_lean4_bundle_parsed(
+        parsed syntax.ParseOutput,
+        src Text,
+        rep VerifyReport
+    ) Result[LeanExportBundle, Text]
+        ensures match result {
+        Ok(_) => rep.ok
+        Err(_) => true
+    }
+    {
+        if !rep.ok || !rep.all_clauses_proved() {
+            return Err("FAIL-CLOSED: refusing to export Lean 4 bundle for unverified or failing source")
+        }
+        match LeanExporter.export_lean4_bundle_parsed_impl(parsed, src, rep) {
+            Ok(b) => Ok(b)
+            Err(e) => Err(e)
+        }
+    }
+
+    pure fn export_lean4_bundle_parsed_impl(
+        parsed syntax.ParseOutput,
+        src Text,
+        rep VerifyReport
+    ) Result[LeanExportBundle, Text] {
+        let arena = parsed.arena
+        let prog = parsed.program
+
+        // 0. D-82 Slice 4c / Narrow Slice S-2: compositional private-helper + caller contract bundle
+        if LeanExporter.has_compositional_contract_callers(arena, prog, rep.hir.private_summaries, src) {
+            return match LeanExporter.emit_compositional_lean_bundle_impl(arena, prog, rep.hir, src) {
+                Ok(b) => Ok(b)
+                Err(e) => Err(e)
+            }
+        }
+
+        // 1. Frame structures, canonical FNV-64 digests, & unmodified-field preservation theorems (`by rfl`)
+        let frame_lean = FrameAnalyzer.emit_lean_frame_theorems(arena, prog, rep.hir.frames)
+        let frame_thms = collect_emitted_lean_theorems(frame_lean)
+        let frame_preamble = extract_lean_defs_preamble(frame_lean)
+
+        var full_b = text.TextBuilder.new()
+        full_b.push(frame_lean)
+
+        var def_acc = frame_preamble
+
+        var obls List[LeanExportObligation] = []
+        var fi = 0
+        while fi < frame_thms.len() {
+            let thm = frame_thms[fi]
+            let blk = extract_single_lean_theorem_block(frame_lean, thm)
+            let prop_norm = extract_lean_theorem_prop_from_block(blk, thm)
+            let ksteps = build_frame_kernel_steps_json(thm, blk)?
+            let obl_src = frame_preamble ++ "\n" ++ blk
+            let oid = "obl_" ++ text.from_int(obls.len())
+            obls.push(LeanExportObligation {
+                    id = oid
+                    fn_name = thm
+                    theorem_name = thm
+                    file_name = oid ++ "_" ++ thm ++ ".lean"
+                    proposition = prop_norm
+                    kernel_steps_json = ksteps
+                    lean_source = obl_src
+            })
+            fi = v_inc(fi)
+        }
+
+        // 2. Pure scalar/bool/unit-enum function & unit-enum impl method definitions + verified `ensures` theorems
+        let unit_enums = collect_lean_unit_enums(arena, prog)
+        var contract_cnt = 0
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let added_i = lean_export_impl_block_obligations(
+                            src,
+                            arena,
+                            d,
+                            unit_enums,
+                            full_b,
+                            def_acc,
+                            obls
+                        )?
+                        if added_i > 0 && contract_cnt <= VERIFY_I64_MAX - added_i {
+                            contract_cnt = contract_cnt + added_i
+                        }
+                    } else {
+                        let added = export_single_pure_fn_obligations(
+                            src, arena, d, "", unit_enums, full_b, def_acc, obls
+                        )?
+                        if added > 0 && contract_cnt <= VERIFY_I64_MAX - added {
+                            contract_cnt = contract_cnt + added
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        Ok(LeanExportBundle {
+                spec_lean = full_b.finish()
+                obligations = obls
+                frame_theorem_count = frame_thms.len()
+                contract_theorem_count = contract_cnt
+        })
+    }
+}

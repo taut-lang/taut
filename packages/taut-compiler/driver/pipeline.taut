@@ -142,11 +142,11 @@ impl CompilerPipeline {
 
     /// Converts a `VerifyReport` into a `CheckSummary`.
     pure fn summary_from_report(rep taut_verify_pure.VerifyReport) CheckSummary
-        ensures !result.ok || len(result.messages) == 0
+        ensures !result.ok || result.messages.len() == 0
     {
         var msgs List[Text] = []
         var i = 0
-        while i < len(rep.diagnostics) {
+        while i < rep.diagnostics.len() {
             msgs.push(rep.diagnostics[i].format())
             i = d_inc(i)
         }
@@ -156,9 +156,9 @@ impl CompilerPipeline {
         let cp = if rep.clauses_proved < 0 { 0 } else { rep.clauses_proved }
         let cr = if rep.clauses_refuted < 0 { 0 } else { rep.clauses_refuted }
         let cu = if rep.clauses_unsupported < 0 { 0 } else { rep.clauses_unsupported }
-        let strict_ok = rep.ok && rep.all_clauses_proved() && len(msgs) == 0
+        let strict_ok = rep.ok && rep.all_clauses_proved() && msgs.len() == 0
         let jbody = taut_verify_pure.PureVerifier.format_json(rep)
-        if len(msgs) == 0 {
+        if msgs.len() == 0 {
             CheckSummary {
                 ok = strict_ok
                 files_checked = 1
@@ -184,7 +184,7 @@ impl CompilerPipeline {
                 clauses_proved = ProofTotal.from(cp)
                 clauses_refuted = DiagTotal.from(cr)
                 clauses_unsupported = DiagTotal.from(cu)
-                diag_count = DiagTotal.from(len(msgs))
+                diag_count = DiagTotal.from(msgs.len())
                 messages = msgs
                 json_body = jbody
             }
@@ -253,7 +253,7 @@ impl CompilerPipeline {
             if !proj.is_ok() {
                 let b = text.TextBuilder.new()
                 var ei = 0
-                while ei < len(proj.errors) {
+                while ei < proj.errors.len() {
                     if ei > 0 { b.push("\n") }
                     b.push(proj.errors[ei].display())
                     ei = d_inc(ei)
@@ -262,15 +262,15 @@ impl CompilerPipeline {
             }
             var mod_sources List[ct.ModuleSource] = []
             var oi = 0
-            while oi < len(proj.topo_order) {
+            while oi < proj.topo_order.len() {
                 let mid = proj.topo_order[oi].raw()
-                if mid >= 0 && mid < len(proj.modules) {
+                if mid >= 0 && mid < proj.modules.len() {
                     let lm = proj.modules[mid]
                     if lm.origin.tag() != loader.DepOrigin.OriginStd.tag() {
                         var fi = 0
-                        while fi < len(lm.file_ids) {
+                        while fi < lm.file_ids.len() {
                             let fid = lm.file_ids[fi].raw()
-                            if fid >= 0 && fid < len(proj.files) {
+                            if fid >= 0 && fid < proj.files.len() {
                                 let lf = proj.files[fid]
                                 mod_sources.push(ct.ModuleSource.new(lm.key, lf.path, lf.source))
                             }
@@ -280,7 +280,7 @@ impl CompilerPipeline {
                 }
                 oi = d_inc(oi)
             }
-            if len(mod_sources) == 0 {
+            if mod_sources.len() == 0 {
                 return Err("error[E0101]: no local `.taut` modules found in `" ++ path ++ "`")
             }
             if !opts.target_override.is_empty() {
@@ -322,7 +322,7 @@ impl CompilerPipeline {
 
     /// Formats a `CheckSummary` for a fail-closed comptime / parse / loader error (`E0900`–`E0909`, `E0100`–`E0102`).
     pure fn check_summary_from_comptime_err(msg Text) CheckSummary
-        ensures !result.ok && len(result.messages) == 1
+        ensures !result.ok && result.messages.len() == 1
     {
         let code_str = CompilerPipeline.extract_diag_code(msg, "E0900")
         let diag_obj = json.JsonValue.object()
@@ -351,7 +351,7 @@ impl CompilerPipeline {
     /// Expands comptime/macros (`D-03`) and checks a single source string through
     /// `taut_verify_pure` (single parse on zero-comptime fast path).
     pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary
-        ensures !result.ok || len(result.messages) == 0
+        ensures !result.ok || result.messages.len() == 0
     {
         let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed("input.taut", src) {
             Ok(v) => v
@@ -409,7 +409,7 @@ impl CompilerPipeline {
                     "FAIL-CLOSED `--strict-coverage` rejected `" ++ path
                     ++ "` before `--export-lean4` (safety=" ++ drv_rec.safety_lowering_verdict.label()
                     ++ ", functional=" ++ drv_rec.functional_spec_verdict.label()
-                    ++ ", unspec_pub_fns=" ++ text.from_int(len(drv_rec.unspec_pub_fns)) ++ ")"
+                    ++ ", unspec_pub_fns=" ++ text.from_int(drv_rec.unspec_pub_fns.len()) ++ ")"
                 )
             }
         }
@@ -438,7 +438,7 @@ impl CompilerPipeline {
         var topo_nodes List[loader.TopoNode] = []
         var queue List[Text] = [norm_entry]
         var head = 0
-        while head < len(queue) {
+        while head < queue.len() {
             if head >= 4096 {
                 return Err("error[E0101]: local import traversal queue exceeded 4096 entries")
             }
@@ -446,7 +446,7 @@ impl CompilerPipeline {
             head = d_inc(head)
             var already = false
             var vi = 0
-            while vi < len(visited_paths) {
+            while vi < visited_paths.len() {
                 if visited_paths[vi] == cur {
                     already = true
                 }
@@ -455,7 +455,7 @@ impl CompilerPipeline {
             if already {
                 continue
             }
-            if len(visited_paths) >= 256 {
+            if visited_paths.len() >= 256 {
                 return Err("error[E0101]: local import graph exceeded maximum 256 files at `" ++ cur ++ "`")
             }
             let src = match fs.read(cur) {
@@ -469,14 +469,14 @@ impl CompilerPipeline {
             var deps List[Text] = []
             let cur_dir = loader.PathUtil.parent_dir(cur)
             var ii = 0
-            while ii < len(imps) {
+            while ii < imps.len() {
                 let raw_k = imps[ii].module_key
                 if raw_k.starts_with("./") || raw_k.starts_with("../") || raw_k.ends_with(".taut") {
                     let dep_cand = loader.PathUtil.join(cur_dir, raw_k)
                     if fs.is_dir(dep_cand) {
                         let ents = loader.PathUtil.sort_texts(fs.read_dir(dep_cand))
                         var ei = 0
-                        while ei < len(ents) {
+                        while ei < ents.len() {
                             let fnm = ents[ei]
                             if fnm.ends_with(".taut") && !fnm.ends_with("_test.taut") {
                                 let sub_path = loader.PathUtil.join(dep_cand, fnm)
@@ -497,7 +497,7 @@ impl CompilerPipeline {
             topo_nodes.push(loader.TopoNode.new(cur, deps))
         }
         // Single-file fast path (preserves exact source text verbatim)
-        if len(visited_paths) == 1 && len(visited_srcs) > 0 {
+        if visited_paths.len() == 1 && visited_srcs.len() > 0 {
             return Ok((visited_srcs[0], all_embeds))
         }
         // Verify acyclicity across local file imports via pinned `loader.TopoSorter`
@@ -510,20 +510,20 @@ impl CompilerPipeline {
         var seen_imports List[Text] = []
         let b = text.TextBuilder.new()
         var oi = 0
-        while oi < len(sorted.order) {
+        while oi < sorted.order.len() {
             let target = sorted.order[oi]
             var idx = 0
-            while idx < len(visited_paths) && idx < len(visited_srcs) {
+            while idx < visited_paths.len() && idx < visited_srcs.len() {
                 if visited_paths[idx] == target {
                     let lines = visited_srcs[idx].lines()
                     var li = 0
-                    while li < len(lines) {
+                    while li < lines.len() {
                         let t = lines[li].trim()
                         if t.starts_with("import ")
                             && !(t.starts_with("import \"./") || t.starts_with("import \"../")) {
                             var dup = false
                             var si = 0
-                            while si < len(seen_imports) {
+                            while si < seen_imports.len() {
                                 if seen_imports[si] == t {
                                     dup = true
                                 }
@@ -542,15 +542,15 @@ impl CompilerPipeline {
             oi = d_inc(oi)
         }
         oi = 0
-        while oi < len(sorted.order) {
+        while oi < sorted.order.len() {
             let target = sorted.order[oi]
             var idx = 0
-            while idx < len(visited_paths) && idx < len(visited_srcs) {
+            while idx < visited_paths.len() && idx < visited_srcs.len() {
                 if visited_paths[idx] == target {
                     let eff_src = lower_local_file_attrs_source(visited_paths[idx], visited_srcs[idx])?
                     let lines = eff_src.lines()
                     var li = 0
-                    while li < len(lines) {
+                    while li < lines.len() {
                         let t = lines[li].trim()
                         if !t.starts_with("import ") {
                             b.push_line(lines[li])
@@ -674,7 +674,7 @@ impl CompilerPipeline {
     pure fn build_mir_lower_config(hir taut_verify_pure.VerifiedHir, ptr_bits Int) mir.MirLowerConfig {
         var hints List[mir.MirExprTypeHint] = []
         var i = 0
-        while i < len(hir.expr_types) {
+        while i < hir.expr_types.len() {
             let entry = hir.expr_types[i]
             if entry.expr_id.is_some() {
                 let mty = CompilerPipeline.mir_type_from_sem_ty(hir.types, entry.ty_id, ptr_bits, 0)
@@ -687,7 +687,7 @@ impl CompilerPipeline {
         var psites List[mir.MirProvedSiteHint] = []
         if !hir.has_sorry_taint {
             var pi = 0
-            while pi < len(hir.proved_sites) {
+            while pi < hir.proved_sites.len() {
                 let ps = hir.proved_sites[pi]
                 let bit = CompilerPipeline.mir_proved_bit_from_kind(ps.kind)
                 if ps.expr_id.is_some() && bit != 0 {
@@ -698,7 +698,7 @@ impl CompilerPipeline {
         }
         var rcalls List[mir.MirResolvedCallHint] = []
         var ci = 0
-        while ci < len(hir.resolved_calls) {
+        while ci < hir.resolved_calls.len() {
             let rc = hir.resolved_calls[ci]
             let ktag = CompilerPipeline.mir_call_kind_from_hir(rc.kind)
             if rc.expr_id.is_some() && ktag != mir.MirCallHintKind.MchNone.code() {
@@ -713,7 +713,7 @@ impl CompilerPipeline {
         }
         var cbinds List[mir.MirCallBindingHint] = []
         var cbi = 0
-        while cbi < len(hir.call_bindings) {
+        while cbi < hir.call_bindings.len() {
             let cb = hir.call_bindings[cbi]
             if cb.expr_id.is_some() {
                 cbinds.push(mir.MirCallBindingHint {
@@ -728,8 +728,8 @@ impl CompilerPipeline {
             }
             cbi = d_inc(cbi)
         }
-        let has_hir = len(hints) > 0 || len(psites) > 0 || len(rcalls) > 0 || len(cbinds) > 0
-            || len(hir.frames) > 0 || len(hir.effects) > 0
+        let has_hir = hints.len() > 0 || psites.len() > 0 || rcalls.len() > 0 || cbinds.len() > 0
+            || hir.frames.len() > 0 || hir.effects.len() > 0
         mir.MirLowerConfig {
             ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
             has_hir = has_hir
@@ -761,7 +761,7 @@ impl CompilerPipeline {
             Err(e) => { return Err("MIR lowering failed: " ++ e) }
         }
         var fi = 0
-        while fi < len(hir.frames) {
+        while fi < hir.frames.len() {
             let f = hir.frames[fi]
             let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(hir.effects, f.fn_name)
             discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
@@ -784,7 +784,7 @@ impl CompilerPipeline {
             Err(e) => { return Err("MIR lowering failed: " ++ e) }
         }
         var fi = 0
-        while fi < len(frames) {
+        while fi < frames.len() {
             let f = frames[fi]
             let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(effects, f.fn_name)
             discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
@@ -948,9 +948,9 @@ impl CompilerPipeline {
         // Collect `@ffi.export` roots so freestanding `--no-runtime` builds skip lowering dead unused helpers
         let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
         var taut_roots List[Text] = []
-        if no_runtime && len(ffi_renames) > 0 {
+        if no_runtime && ffi_renames.len() > 0 {
             var tri = 0
-            while tri < len(ffi_renames) {
+            while tri < ffi_renames.len() {
                 taut_roots.push(ffi_renames[tri].taut_name)
                 tri = d_inc(tri)
             }
@@ -961,15 +961,15 @@ impl CompilerPipeline {
         // Lower parsed AST directly with typed `VerifiedHir` (types, calls, proved sites, frames, effects, embeds)!
         var m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
         // Apply `@ffi.export("custom_name")` symbol renames directly onto MIR functions before KBC emission.
-        if len(ffi_renames) > 0 {
+        if ffi_renames.len() > 0 {
             LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames)
         }
         // In freestanding `--no-runtime` builds with explicit `@ffi.export` entry points, prune unreachable
         // non-exported helpers (e.g. unused RamFS / 64-bit arch code) before freestanding verification & KBC emit.
-        if no_runtime && len(ffi_renames) > 0 {
+        if no_runtime && ffi_renames.len() > 0 {
             var roots List[Text] = []
             var ri = 0
-            while ri < len(ffi_renames) {
+            while ri < ffi_renames.len() {
                 roots.push(ffi_renames[ri].export_name)
                 ri = d_inc(ri)
             }
@@ -986,7 +986,7 @@ impl CompilerPipeline {
         // Run formally verified Perceus RC planner (`DEF-134` proved)
         let planner = mir.PerceusPlanner.new()
         let rc_plans = match planner.run_module(m) {
-            Ok(ps) => len(ps)
+            Ok(ps) => ps.len()
             Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
         }
         // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed (native freestanding / 32-bit MCU path on `--no-runtime`)
@@ -1099,7 +1099,7 @@ impl CompilerPipeline {
                     "FAIL-CLOSED `--strict-coverage` rejected `" ++ mod_name
                     ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
                     ++ ", functional=" ++ rec.functional_spec_verdict.label()
-                    ++ ", unspec_pub_fns=" ++ text.from_int(len(rec.unspec_pub_fns)) ++ ")"
+                    ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len()) ++ ")"
                 )
             }
         }
@@ -1118,7 +1118,7 @@ impl CompilerPipeline {
         }
         prof.mark("kbc_sha256_write")
         Ok(KbcPreparedStage {
-                mod_name = mod_name, kbc_path = kbc_path, kbc_bytes = ArtifactBytes.from(len(final_kbc)),
+                mod_name = mod_name, kbc_path = kbc_path, kbc_bytes = ArtifactBytes.from(final_kbc.len()),
                 kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = compiled.rc_plans, gate = compiled.gate,
                 check_stats = compiled.summary, cov_mode_label = cov_stamp.mode.label(),
                 pkg_kbc_hits = pkg_kbc_hits, pkg_kbc_misses = pkg_kbc_misses,
@@ -1136,7 +1136,7 @@ impl CompilerPipeline {
             || opts.emit_obj_path.is_empty()
             || opts.out_path.is_empty()
             || opts.lib_kind == BuildLibKind.LibShared
-            || len(opts.c_srcs) > 0
+            || opts.c_srcs.len() > 0
         let work_dir = if need_work_dir { make_unique_temp_dir("tautc_build")? } else { "" }
         let keep_work_dir = opts.out_path.is_empty() && !(opts.no_runtime && !opts.emit_obj_path.is_empty())
         var prof = PhaseProfiler.from_env()
@@ -1266,7 +1266,7 @@ impl CompilerPipeline {
         Ok(BuildArtifact {
                 out_path = link_out.out_path
                 kbc_bytes = stage.kbc_bytes
-                obj_bytes = ArtifactBytes.from(len(obj_bytes_raw))
+                obj_bytes = ArtifactBytes.from(obj_bytes_raw.len())
                 kbc_sha256 = stage.kbc_sha
                 obj_sha256 = obj_sha
                 fn_count = stage.fn_count
@@ -1358,14 +1358,14 @@ impl CompilerPipeline {
             let strict_msg = "strict-coverage gate rejected `" ++ path
                 ++ "`: safety=" ++ rec.safety_lowering_verdict.label()
                 ++ ", functional=" ++ rec.functional_spec_verdict.label()
-                ++ ", unspec_pub_fns=" ++ text.from_int(len(rec.unspec_pub_fns))
+                ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len())
             summary.ok = false
             summary.messages.push(strict_msg)
-            summary.diag_count = DiagTotal.from(len(summary.messages))
+            summary.diag_count = DiagTotal.from(summary.messages.len())
             var diag_arr List[json.JsonValue] = []
             var mi = 0
-            while mi < len(summary.messages) {
-                let code_str = if mi + 1 == len(summary.messages) { "E0790" } else { "E0414" }
+            while mi < summary.messages.len() {
+                let code_str = if mi + 1 == summary.messages.len() { "E0790" } else { "E0414" }
                 diag_arr.push(
                     json.JsonValue.object()
                     .set("code", json.JStr(code_str))

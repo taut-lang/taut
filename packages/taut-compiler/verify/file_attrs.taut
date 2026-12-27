@@ -127,7 +127,7 @@ impl FileAttrNormalizer {
 
     /// Evaluates a positive integer literal argument for `mem.max_stack(N)`.
     pure fn parse_positive_stack_arg(arena syntax.AstArena, args List[syntax.ExprId]) Option[Int] {
-        if len(args) != 1 {
+        if args.len() != 1 {
             return None
         }
         let en = arena_get_expr(arena, args[0]) ?? return None
@@ -144,7 +144,7 @@ impl FileAttrNormalizer {
     pure fn validate_file_spec_attr(arena syntax.AstArena, a syntax.AttrNode) Result[Bool, Text] {
         let p = a.path
         if p.match("mem.no_heap" | "mem.no_cow" | "verify.checkfree") {
-            if len(a.args) != 0 {
+            if a.args.len() != 0 {
                 return Err("`@file(" ++ p ++ ")` takes no arguments")
             }
             return Ok(true)
@@ -156,11 +156,11 @@ impl FileAttrNormalizer {
             return Ok(true)
         }
         if p == "deny" {
-            if len(a.args) == 0 {
+            if a.args.len() == 0 {
                 return Err("`@file(deny(...))` requires at least one lint identifier (e.g. `wildcard_match`)")
             }
             var ai = 0
-            while ai < len(a.args) {
+            while ai < a.args.len() {
                 let ae = arena_get_expr(arena, a.args[ai])
                 let ok_arg = match ae {
                     Some(n) => n.kind.tag() == syntax.ExprKind.ExIdent.tag()
@@ -175,11 +175,11 @@ impl FileAttrNormalizer {
             return Ok(true)
         }
         if p == "allow" {
-            if len(a.args) == 0 {
+            if a.args.len() == 0 {
                 return Err("`@file(allow(...))` requires at least one non-safety warning lint name")
             }
             var ai = 0
-            while ai < len(a.args) {
+            while ai < a.args.len() {
                 let ae = arena_get_expr(arena, a.args[ai])
                 let ok_arg = match ae {
                     Some(n) => n.kind.tag() == syntax.ExprKind.ExIdent.tag()
@@ -200,9 +200,9 @@ impl FileAttrNormalizer {
         if a.path.match("mem.no_heap" | "mem.no_cow" | "mem.max_stack" | "verify.checkfree" | "deny") {
             return true
         }
-        if a.path == "allow" && len(a.args) > 0 {
+        if a.path == "allow" && a.args.len() > 0 {
             var ai = 0
-            while ai < len(a.args) {
+            while ai < a.args.len() {
                 let ok = match arena_get_expr(arena, a.args[ai]) {
                     Some(n) => n.kind.tag() == syntax.ExprKind.ExIdent.tag()
                         && FileAttrNormalizer.is_warning_only_allow_name(n.text)
@@ -220,7 +220,7 @@ impl FileAttrNormalizer {
     pure fn min_max_stack(arena syntax.AstArena, attrs List[syntax.AttrNode]) Int {
         var best = -1
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             if attrs[i].path == "mem.max_stack" {
                 match FileAttrNormalizer.parse_positive_stack_arg(arena, attrs[i].args) {
                     Some(v) => {
@@ -252,7 +252,7 @@ impl FileAttrNormalizer {
             || attrs_has(enclosing, "verify.checkfree")
             || enc_stack > 0
         var i = 0
-        while i < len(inner_attrs) {
+        while i < inner_attrs.len() {
             let a = inner_attrs[i]
             if a.path == "mem.max_stack" {
                 match FileAttrNormalizer.parse_positive_stack_arg(arena, a.args) {
@@ -280,7 +280,7 @@ impl FileAttrNormalizer {
             }
             if enc_has_rt && a.path == "allow" {
                 var ai = 0
-                while ai < len(a.args) {
+                while ai < a.args.len() {
                     match arena_get_expr(arena, a.args[ai]) {
                         Some(ae) => if ae.kind.tag() == syntax.ExprKind.ExIdent.tag()
                             && FileAttrNormalizer.is_safety_opt_out_allow_name(ae.text) {
@@ -303,11 +303,11 @@ impl FileAttrNormalizer {
 
     pure fn attr_list_has_exact(arena syntax.AstArena, attrs List[syntax.AttrNode], cand syntax.AttrNode) Bool {
         var i = 0
-        while i < len(attrs) {
-            if attrs[i].path == cand.path && len(attrs[i].args) == len(cand.args) {
+        while i < attrs.len() {
+            if attrs[i].path == cand.path && attrs[i].args.len() == cand.args.len() {
                 var same = true
                 var ai = 0
-                while ai < len(cand.args) {
+                while ai < cand.args.len() {
                     if syntax.SyntaxFmt.expr_to_text(arena, attrs[i].args[ai])
                     != syntax.SyntaxFmt.expr_to_text(arena, cand.args[ai]) {
                         same = false
@@ -330,7 +330,7 @@ impl FileAttrNormalizer {
     ) List[syntax.AttrNode] {
         var out = existing
         var i = 0
-        while i < len(extra) {
+        while i < extra.len() {
             let a = extra[i]
             let skip = is_erased_spec && FileAttrNormalizer.is_runtime_restriction_attr(a.path)
             if !skip && !FileAttrNormalizer.attr_list_has_exact(arena, out, a) {
@@ -351,7 +351,7 @@ impl FileAttrNormalizer {
         var diags List[Diag] = []
         var saw_non_file = false
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.is_file_attr() {
@@ -364,10 +364,10 @@ impl FileAttrNormalizer {
                             ))
                         }
                         var ai = 0
-                        while ai < len(d.attrs) {
+                        while ai < d.attrs.len() {
                             let fa = d.attrs[ai]
                             var ei = 0
-                            while ei < len(fa.args) {
+                            while ei < fa.args.len() {
                                 match FileAttrNormalizer.extract_file_spec_attr(arena, fa.args[ei], fa.id) {
                                     Some(spec_a) => {
                                         match FileAttrNormalizer.validate_file_spec_attr(arena, spec_a) {
@@ -419,10 +419,10 @@ impl FileAttrNormalizer {
         var diags = init_diags
         var norm_arena = parsed.arena
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             let did = parsed.program.decls[di]
             let idx = did.raw() - 1
-            if idx >= 0 && idx < len(norm_arena.decls) {
+            if idx >= 0 && idx < norm_arena.decls.len() {
                 let d = norm_arena.decls[idx]
                 match d.kind {
                     syntax.DeclKind.DkFn => {
@@ -432,7 +432,7 @@ impl FileAttrNormalizer {
                                 norm_arena, d.name, d.attrs, file_attrs, diags
                             )
                         }
-                        if len(file_attrs) > 0 {
+                        if file_attrs.len() > 0 {
                             var d2 = d
                             d2.attrs = FileAttrNormalizer.merge_effective_attrs(
                                 norm_arena, d.attrs, file_attrs, is_erased
@@ -446,7 +446,7 @@ impl FileAttrNormalizer {
                         )
                         var impl_prop List[syntax.AttrNode] = []
                         var iai = 0
-                        while iai < len(d.attrs) {
+                        while iai < d.attrs.len() {
                             let ia = d.attrs[iai]
                             if FileAttrNormalizer.is_propagatable_impl_attr(norm_arena, ia) {
                                 match FileAttrNormalizer.validate_file_spec_attr(norm_arena, ia) {
@@ -462,9 +462,9 @@ impl FileAttrNormalizer {
                             norm_arena, file_attrs, impl_prop, false
                         )
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             let midx = d.methods[mi].raw() - 1
-                            if midx >= 0 && midx < len(norm_arena.decls) {
+                            if midx >= 0 && midx < norm_arena.decls.len() {
                                 let md = norm_arena.decls[midx]
                                 if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                     let m_erased = md.is_ghost || md.is_proof
@@ -473,7 +473,7 @@ impl FileAttrNormalizer {
                                             norm_arena, d.name ++ "." ++ md.name, md.attrs, combined, diags
                                         )
                                     }
-                                    if len(combined) > 0 {
+                                    if combined.len() > 0 {
                                         var md2 = md
                                         md2.attrs = FileAttrNormalizer.merge_effective_attrs(
                                             norm_arena, md.attrs, combined, m_erased
@@ -512,7 +512,7 @@ impl FileAttrNormalizer {
             syntax.PatKind.PatIdent => p.name.len() > 0 && p.name.byte_at(0) >= b'A' && p.name.byte_at(0) <= b'Z'
             syntax.PatKind.PatOr => {
                 var i = 0
-                while i < len(p.sub_pats) {
+                while i < p.sub_pats.len() {
                     if FileAttrNormalizer.pat_is_enum_variant_like(arena, p.sub_pats[i], v_inc(depth)) {
                         return true
                     }
@@ -520,7 +520,7 @@ impl FileAttrNormalizer {
                 }
                 false
             }
-            syntax.PatKind.PatBind => len(p.sub_pats) > 0
+            syntax.PatKind.PatBind => p.sub_pats.len() > 0
                 && FileAttrNormalizer.pat_is_enum_variant_like(arena, p.sub_pats[0], v_inc(depth))
             syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
                 | syntax.PatKind.PatRange | syntax.PatKind.PatTuple | syntax.PatKind.PatRecord
@@ -544,14 +544,14 @@ impl FileAttrNormalizer {
                 FileAttrNormalizer.check_deny_wildcard_expr(arena, en.lhs, fn_name, diags, v_inc(depth))
                 var has_variant = false
                 var ai = 0
-                while ai < len(en.arms) {
+                while ai < en.arms.len() {
                     if FileAttrNormalizer.pat_is_enum_variant_like(arena, en.arms[ai].pat, 0) {
                         has_variant = true
                     }
                     ai = v_inc(ai)
                 }
                 var bi = 0
-                while bi < len(en.arms) {
+                while bi < en.arms.len() {
                     let arm = en.arms[bi]
                     if has_variant && !arm.guard.is_some() {
                         match arena_get_pat(arena, arm.pat) {
@@ -601,7 +601,7 @@ impl FileAttrNormalizer {
                 FileAttrNormalizer.check_deny_wildcard_expr(arena, en.lhs, fn_name, diags, v_inc(depth))
                 FileAttrNormalizer.check_deny_wildcard_expr(arena, en.rhs, fn_name, diags, v_inc(depth))
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     FileAttrNormalizer.check_deny_wildcard_expr(arena, en.args[ai], fn_name, diags, v_inc(depth))
                     ai = v_inc(ai)
                 }
@@ -624,7 +624,7 @@ impl FileAttrNormalizer {
             return
         }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => match st.kind {
                     syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
@@ -660,7 +660,7 @@ impl FileAttrNormalizer {
         inout diags List[Diag]
     ) {
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => match d.kind {
                     syntax.DeclKind.DkFn => {
@@ -671,7 +671,7 @@ impl FileAttrNormalizer {
                     }
                     syntax.DeclKind.DkImpl => {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag()
                                     && attr_has_arg_ident(arena, md.attrs, "deny", "wildcard_match") {
@@ -699,16 +699,16 @@ impl FileAttrNormalizer {
     pure fn render_attr_lines(arena syntax.AstArena, attrs List[syntax.AttrNode], is_erased Bool) Text {
         let b = text.TextBuilder.new()
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             let a = attrs[i]
             let skip = is_erased && FileAttrNormalizer.is_runtime_restriction_attr(a.path)
             if !skip {
                 b.push("@")
                 b.push(a.path)
-                if len(a.args) > 0 {
+                if a.args.len() > 0 {
                     b.push("(")
                     var ai = 0
-                    while ai < len(a.args) {
+                    while ai < a.args.len() {
                         if ai > 0 { b.push(", ") }
                         b.push(syntax.SyntaxFmt.expr_to_text(arena, a.args[ai]))
                         ai = v_inc(ai)
@@ -732,18 +732,18 @@ impl FileAttrNormalizer {
         prog syntax.ProgramNode
     ) Result[List[FileAttrSourceEdit], Text] {
         let (file_attrs, fdiags) = FileAttrNormalizer.collect_and_validate_file_attrs(arena, prog)
-        if len(fdiags) > 0 {
+        if fdiags.len() > 0 {
             let d0 = fdiags[0]
             return Err("error[" ++ d0.code.code_str() ++ "] " ++ fpath ++ ":" ++ text.from_int(d0.line) ++ ": " ++ d0.message)
         }
         var edits List[FileAttrSourceEdit] = []
-        if len(file_attrs) == 0 {
+        if file_attrs.len() == 0 {
             return Ok(edits)
         }
         // Validate per-item monotonicity inside this file before stripping `@file(...)`
         var m_diags List[Diag] = []
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.is_file_attr() {
@@ -777,7 +777,7 @@ impl FileAttrNormalizer {
             }
             di = v_inc(di)
         }
-        if len(m_diags) > 0 {
+        if m_diags.len() > 0 {
             let d0 = m_diags[0]
             return Err("error[" ++ d0.code.code_str() ++ "] " ++ fpath ++ ":" ++ text.from_int(d0.line) ++ ": " ++ d0.message)
         }

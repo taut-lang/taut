@@ -1,0 +1,460 @@
+// packages/taut-kernel/dep_p1_prelude.taut
+// Pure Zero-Axiom Layer-3 P1 DepKernel Prelude (`Nat`, `Eq`, `Int`, `Bool`,
+// `Eq.symm`, `Eq.trans`, `Eq.congrArg`) and Kernel-Checked Equality Rewriter
+// (`DepEqRewriter`: `Eq.refl` + `Eq.symm` + `Eq.trans` + `Eq.congrArg`).
+
+import std.encoding.json
+
+pub record DepP1Prelude {}
+
+impl DepP1Prelude {
+    pure fn reg_ind(
+        inout kernel DepKernel,
+        inout decls List[json.JsonValue],
+        inout ind_names List[Text],
+        ind DepIndInput
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => decls.len() >= 1 && ind_names.len() >= 1
+        Err(_) => true
+    }
+    {
+        discard DepIndVerifier.add_inductive(kernel, ind)?
+        decls.push(DepBundleCodec.encode_inductive(kernel.levels, kernel.terms, ind))
+        ind_names.push(ind.name)
+        Ok(true)
+    }
+
+    pure fn reg_def(
+        inout kernel DepKernel,
+        inout decls List[json.JsonValue],
+        def DepDefInput
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => decls.len() >= 1
+        Err(_) => true
+    }
+    {
+        discard kernel.add_def(def)?
+        decls.push(DepBundleCodec.encode_def(kernel.levels, kernel.terms, def))
+        Ok(true)
+    }
+
+    /// Initializes the zero-axiom Layer-3 P1 kernel prelude (`Nat`, `Eq`, `Int`, `Bool`,
+    /// `Eq.symm`, `Eq.trans`, `Eq.congrArg`) and mirrors every declaration into `decls`.
+    pub pure fn init(
+        inout kernel DepKernel,
+        inout decls List[json.JsonValue],
+        inout ind_names List[Text]
+    ) Result[Bool, Text]
+        ensures match result {
+        Ok(_) => decls.len() >= 1
+        Err(_) => true
+    }
+    {
+        let empty_lp List[Text] = []
+        let prop = kernel.terms.mk_prop()
+        let type0 = kernel.mk_type0()
+
+        // 1. `Nat : Type 0`
+        let nat_c = kernel.terms.mk_c("Nat")
+        let nat_succ_ty = kernel.terms.mk_arrow(nat_c, nat_c)
+        match DepP1Prelude.reg_ind(
+            kernel,
+            decls,
+            ind_names,
+            DepIndInput.new(
+                "Nat",
+                empty_lp,
+                0,
+                type0,
+                [DepCtorInput.new("Nat.zero", nat_c), DepCtorInput.new("Nat.succ", nat_succ_ty)]
+            )
+        ) {
+            Err(e) => { return Err("prelude Nat failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 2. `Eq.{u} (A : Type u) (a : A) : A -> Prop` (subsingleton Prop)
+        let u_lv = kernel.levels.param("u")
+        let type_u = kernel.mk_type_u(u_lv)
+        let eq_c = kernel.terms.mk_const("Eq", [u_lv])
+        let b0 = kernel.terms.mk_bvar(0)
+        let b1 = kernel.terms.mk_bvar(1)
+        let eq_pi_b = kernel.terms.mk_pi("b", b1, prop)
+        let eq_pi_a = kernel.terms.mk_pi("a", b0, eq_pi_b)
+        let eq_ty = kernel.terms.mk_pi("A", type_u, eq_pi_a)
+        let refl_ret = kernel.terms.mk_apps(eq_c, [b1, b0, b0])
+        let eq_refl_a = kernel.terms.mk_pi("a", b0, refl_ret)
+        let eq_refl_ty = kernel.terms.mk_pi("A", type_u, eq_refl_a)
+        match DepP1Prelude.reg_ind(
+            kernel,
+            decls,
+            ind_names,
+            DepIndInput.new("Eq", ["u"], 2, eq_ty, [DepCtorInput.new("Eq.refl", eq_refl_ty)])
+        ) {
+            Err(e) => { return Err("prelude Eq failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 3. `Int : Type 0` (exact Lean-4 inductive encoding, zero custom axioms!)
+        let int_c = kernel.terms.mk_c("Int")
+        let nat_to_int = kernel.terms.mk_arrow(nat_c, int_c)
+        match DepP1Prelude.reg_ind(
+            kernel,
+            decls,
+            ind_names,
+            DepIndInput.new(
+                "Int",
+                empty_lp,
+                0,
+                type0,
+                [DepCtorInput.new("Int.ofNat", nat_to_int), DepCtorInput.new("Int.negSucc", nat_to_int)]
+            )
+        ) {
+            Err(e) => { return Err("prelude Int failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 4. `Bool : Type 0`
+        let bool_c = kernel.terms.mk_c("Bool")
+        match DepP1Prelude.reg_ind(
+            kernel,
+            decls,
+            ind_names,
+            DepIndInput.new(
+                "Bool",
+                empty_lp,
+                0,
+                type0,
+                [DepCtorInput.new("Bool.false", bool_c), DepCtorInput.new("Bool.true", bool_c)]
+            )
+        ) {
+            Err(e) => { return Err("prelude Bool failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 5. `Eq.symm : Π (A : Type 0) (a b : A) (h : Eq.{0} A a b), Eq.{0} A b a`
+        let lv0 = kernel.levels.zero()
+        let eq0 = kernel.terms.mk_const("Eq", [lv0])
+        let eq_refl0 = kernel.terms.mk_const("Eq.refl", [lv0])
+        let eq_rec00 = kernel.terms.mk_rec("Eq.rec", [lv0, lv0])
+        let fv_A = kernel.fresh_fvar()
+        let fv_a = kernel.fresh_fvar()
+        let fv_b = kernel.fresh_fvar()
+        let fv_h = kernel.fresh_fvar()
+        let t_A = kernel.terms.mk_fvar(fv_A)
+        let t_a = kernel.terms.mk_fvar(fv_a)
+        let t_b = kernel.terms.mk_fvar(fv_b)
+        let t_h = kernel.terms.mk_fvar(fv_h)
+        let eq_ab = kernel.terms.mk_apps(eq0, [t_A, t_a, t_b])
+        let eq_ba = kernel.terms.mk_apps(eq0, [t_A, t_b, t_a])
+        var symm_ty = DepP3Prelude.mk_pi_fv(kernel, fv_h, "h", eq_ab, eq_ba)
+        symm_ty = DepP3Prelude.mk_pi_fv(kernel, fv_b, "b", t_A, symm_ty)
+        symm_ty = DepP3Prelude.mk_pi_fv(kernel, fv_a, "a", t_A, symm_ty)
+        symm_ty = DepP3Prelude.mk_pi_fv(kernel, fv_A, "A", type0, symm_ty)
+
+        let fv_x = kernel.fresh_fvar()
+        let fv_e = kernel.fresh_fvar()
+        let t_x = kernel.terms.mk_fvar(fv_x)
+        let symm_dom = kernel.terms.mk_apps(eq0, [t_A, t_a, t_x])
+        let symm_cod = kernel.terms.mk_apps(eq0, [t_A, t_x, t_a])
+        let symm_mot_1 = DepP3Prelude.mk_lam_fv(kernel, fv_e, "e", symm_dom, symm_cod)
+        let symm_mot = DepP3Prelude.mk_lam_fv(kernel, fv_x, "x", t_A, symm_mot_1)
+        let refl_a = kernel.terms.mk_apps(eq_refl0, [t_A, t_a])
+        var symm_val = kernel.terms.mk_apps(eq_rec00, [t_A, t_a, symm_mot, refl_a, t_b, t_h])
+        symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_h, "h", eq_ab, symm_val)
+        symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", t_A, symm_val)
+        symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", t_A, symm_val)
+        symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type0, symm_val)
+        match DepP1Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.symm", empty_lp, symm_ty, symm_val, true)) {
+            Err(e) => { return Err("prelude Eq.symm failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 6. `Eq.trans : Π (A : Type 0) (a b c : A) (h1 : Eq.{0} A a b) (h2 : Eq.{0} A b c), Eq.{0} A a c`
+        let fv_c = kernel.fresh_fvar()
+        let fv_h1 = kernel.fresh_fvar()
+        let fv_h2 = kernel.fresh_fvar()
+        let t_c = kernel.terms.mk_fvar(fv_c)
+        let t_h1 = kernel.terms.mk_fvar(fv_h1)
+        let t_h2 = kernel.terms.mk_fvar(fv_h2)
+        let eq_bc = kernel.terms.mk_apps(eq0, [t_A, t_b, t_c])
+        let eq_ac = kernel.terms.mk_apps(eq0, [t_A, t_a, t_c])
+        var trans_ty = DepP3Prelude.mk_pi_fv(kernel, fv_h2, "h2", eq_bc, eq_ac)
+        trans_ty = DepP3Prelude.mk_pi_fv(kernel, fv_h1, "h1", eq_ab, trans_ty)
+        trans_ty = DepP3Prelude.mk_pi_fv(kernel, fv_c, "c", t_A, trans_ty)
+        trans_ty = DepP3Prelude.mk_pi_fv(kernel, fv_b, "b", t_A, trans_ty)
+        trans_ty = DepP3Prelude.mk_pi_fv(kernel, fv_a, "a", t_A, trans_ty)
+        trans_ty = DepP3Prelude.mk_pi_fv(kernel, fv_A, "A", type0, trans_ty)
+
+        let fv_tx = kernel.fresh_fvar()
+        let fv_te = kernel.fresh_fvar()
+        let t_tx = kernel.terms.mk_fvar(fv_tx)
+        let trans_dom = kernel.terms.mk_apps(eq0, [t_A, t_b, t_tx])
+        let trans_cod = kernel.terms.mk_apps(eq0, [t_A, t_a, t_tx])
+        let trans_mot_1 = DepP3Prelude.mk_lam_fv(kernel, fv_te, "e", trans_dom, trans_cod)
+        let trans_mot = DepP3Prelude.mk_lam_fv(kernel, fv_tx, "x", t_A, trans_mot_1)
+        var trans_val = kernel.terms.mk_apps(eq_rec00, [t_A, t_b, trans_mot, t_h1, t_c, t_h2])
+        trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_h2, "h2", eq_bc, trans_val)
+        trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_h1, "h1", eq_ab, trans_val)
+        trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_c, "c", t_A, trans_val)
+        trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", t_A, trans_val)
+        trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", t_A, trans_val)
+        trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type0, trans_val)
+        match DepP1Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.trans", empty_lp, trans_ty, trans_val, true)) {
+            Err(e) => { return Err("prelude Eq.trans failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        // 7. `Eq.congrArg : Π (A B : Type 0) (f : A -> B) (a b : A) (h : Eq.{0} A a b), Eq.{0} B (f a) (f b)`
+        let fv_B = kernel.fresh_fvar()
+        let fv_f = kernel.fresh_fvar()
+        let t_B = kernel.terms.mk_fvar(fv_B)
+        let t_f = kernel.terms.mk_fvar(fv_f)
+        let f_ty = kernel.terms.mk_arrow(t_A, t_B)
+        let fa = kernel.terms.mk_app(t_f, t_a)
+        let fb = kernel.terms.mk_app(t_f, t_b)
+        let eq_fafb = kernel.terms.mk_apps(eq0, [t_B, fa, fb])
+        var cong_ty = DepP3Prelude.mk_pi_fv(kernel, fv_h, "h", eq_ab, eq_fafb)
+        cong_ty = DepP3Prelude.mk_pi_fv(kernel, fv_b, "b", t_A, cong_ty)
+        cong_ty = DepP3Prelude.mk_pi_fv(kernel, fv_a, "a", t_A, cong_ty)
+        cong_ty = DepP3Prelude.mk_pi_fv(kernel, fv_f, "f", f_ty, cong_ty)
+        cong_ty = DepP3Prelude.mk_pi_fv(kernel, fv_B, "B", type0, cong_ty)
+        cong_ty = DepP3Prelude.mk_pi_fv(kernel, fv_A, "A", type0, cong_ty)
+
+        let fv_cx = kernel.fresh_fvar()
+        let fv_ce = kernel.fresh_fvar()
+        let t_cx = kernel.terms.mk_fvar(fv_cx)
+        let f_cx = kernel.terms.mk_app(t_f, t_cx)
+        let cong_dom = kernel.terms.mk_apps(eq0, [t_A, t_a, t_cx])
+        let cong_cod = kernel.terms.mk_apps(eq0, [t_B, fa, f_cx])
+        let cong_mot_1 = DepP3Prelude.mk_lam_fv(kernel, fv_ce, "e", cong_dom, cong_cod)
+        let cong_mot = DepP3Prelude.mk_lam_fv(kernel, fv_cx, "x", t_A, cong_mot_1)
+        let refl_fa = kernel.terms.mk_apps(eq_refl0, [t_B, fa])
+        var cong_val = kernel.terms.mk_apps(eq_rec00, [t_A, t_a, cong_mot, refl_fa, t_b, t_h])
+        cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_h, "h", eq_ab, cong_val)
+        cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", t_A, cong_val)
+        cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", t_A, cong_val)
+        cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_f, "f", f_ty, cong_val)
+        cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_B, "B", type0, cong_val)
+        cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type0, cong_val)
+        match DepP1Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.congrArg", empty_lp, cong_ty, cong_val, true)) {
+            Err(e) => { return Err("prelude Eq.congrArg failed: " ++ e.detail) }
+            Ok(_) => {}
+        }
+
+        if decls.len() == 0 {
+            return Err("prelude failed to register declarations")
+        }
+        Ok(true)
+    }
+}
+
+pub record DepEqRewriter {}
+
+impl DepEqRewriter {
+    /// Extracts `(lhs_term, rhs_term, eq_ty_term)` from a term whose WHNF type is `Eq.{0} A l r`.
+    pub pure fn extract_eq_endpoints(
+        inout kernel DepKernel,
+        ctx LocalCtx,
+        ev TermId,
+        fuel Int
+    ) Option[(TermId, TermId, TermId)]
+        requires fuel >= 0
+    {
+        let ety = match kernel.infer_type(ctx, ev, fuel) {
+            Ok(t) => t
+            Err(_) => { return None }
+        }
+        let ety_w = match kernel.whnf(ctx, ety, fuel) {
+            Ok(t) => t
+            Err(_) => { return None }
+        }
+        let (hd, args) = kernel.terms.split_app(ety_w)
+        match kernel.terms.as_named_ref(hd) {
+            Some((nm, _)) => {
+                if nm == "Eq" && args.len() == 3 {
+                    return Some((args[1], args[2], args[0]))
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Tries to rewrite `cur` into a new term using a single equality evidence `ev : Eq A src dst`
+    /// either directly (`is_def_eq(cur, src)`) OR inside a WHNF application argument via `Eq.congrArg`!
+    pub pure fn try_apply_eq_step(
+        inout kernel DepKernel,
+        ctx LocalCtx,
+        cur TermId,
+        eq_ty_t TermId,
+        ev TermId,
+        src_t TermId,
+        dst_t TermId,
+        ev_ty_t TermId,
+        fuel Int,
+        depth Int
+    ) Option[(TermId, TermId)]
+        requires fuel >= 0
+        ensures match result {
+        Some(_) => depth <= 6
+        None => true
+    }
+    {
+        if depth > 6 {
+            return None
+        }
+        match kernel.is_def_eq(ctx, cur, src_t, fuel) {
+            Ok(true) => { return Some((dst_t, ev)) }
+            _ => {}
+        }
+        let cur_w = match kernel.whnf(ctx, cur, fuel) {
+            Ok(w) => w
+            Err(_) => { return None }
+        }
+        let (hd, args) = kernel.terms.split_app(cur_w)
+        if args.len() == 0 {
+            return None
+        }
+        var ai = 0
+        while ai < args.len()
+            invariant ai >= 0 && ai <= args.len()
+        {
+            let sub_res = DepEqRewriter.try_apply_eq_step(
+                kernel, ctx, args[ai], ev_ty_t, ev, src_t, dst_t, ev_ty_t, fuel, step_inc(depth)
+            )
+            match sub_res {
+                Some((new_arg, sub_pf)) => {
+                    let z_fv = kernel.fresh_fvar()
+                    let z_t = kernel.terms.mk_fvar(z_fv)
+                    var lam_args List[TermId] = []
+                    var next_args List[TermId] = []
+                    var k = 0
+                    while k < args.len()
+                        invariant k >= 0 && k <= args.len()
+                    {
+                        if k == ai {
+                            lam_args.push(z_t)
+                            next_args.push(new_arg)
+                        } else {
+                            lam_args.push(args[k])
+                            next_args.push(args[k])
+                        }
+                        k = step_inc(k)
+                    }
+                    let lam_body = kernel.terms.mk_apps(hd, lam_args)
+                    let ctx_lam = DepP3Prelude.mk_lam_fv(kernel, z_fv, "z", ev_ty_t, lam_body)
+                    match kernel.infer_type(ctx, ctx_lam, fuel) {
+                        Ok(_) => {
+                            let cong_c = kernel.terms.mk_c("Eq.congrArg")
+                            let step_pf = kernel.terms.mk_apps(
+                                cong_c,
+                                [ev_ty_t, eq_ty_t, ctx_lam, args[ai], new_arg, sub_pf]
+                            )
+                            let next_term = kernel.terms.mk_apps(hd, next_args)
+                            match kernel.infer_type(ctx, step_pf, fuel) {
+                                Ok(_) => { return Some((next_term, step_pf)) }
+                                Err(_) => {}
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+                None => {}
+            }
+            ai = step_inc(ai)
+        }
+        None
+    }
+
+    /// Builds a kernel-checked equality proof `Eq eq_ty goal_lhs goal_rhs` STRICTLY using
+    /// `Eq.refl` + the exact user-provided `evidence` terms (recursive IH / lemma calls in the arm).
+    /// NEVER performs global lemma search: missing a required lemma call fails closed!
+    pub pure fn prove_arm_from_evidence(
+        inout kernel DepKernel,
+        ctx LocalCtx,
+        eq_ty_t TermId,
+        goal_lhs TermId,
+        goal_rhs TermId,
+        evidence List[TermId],
+        fuel Int
+    ) Result[TermId, Text]
+        requires fuel >= 0
+        ensures match result {
+        Ok(_) => fuel >= 0
+        Err(_) => true
+    }
+    {
+        let lv0 = kernel.levels.zero()
+        let eq_refl0 = kernel.terms.mk_const("Eq.refl", [lv0])
+        let eq_symm = kernel.terms.mk_c("Eq.symm")
+        let eq_trans = kernel.terms.mk_c("Eq.trans")
+
+        var cur = goal_lhs
+        var has_pf = false
+        var acc_pf = kernel.terms.mk_apps(eq_refl0, [eq_ty_t, goal_lhs])
+        var used = List.filled(evidence.len(), false)
+
+        let max_steps = step_inc(evidence.len())
+        var step = 0
+        while step <= max_steps
+            invariant step >= 0
+        {
+            match kernel.is_def_eq(ctx, cur, goal_rhs, fuel) {
+                Ok(true) => { return Ok(acc_pf) }
+                _ => {}
+            }
+            var advanced = false
+            var ei = 0
+            while ei < evidence.len() && ei < used.len()
+                invariant ei >= 0 && ei <= evidence.len() && ei <= used.len()
+            {
+                if !used[ei] {
+                    match DepEqRewriter.extract_eq_endpoints(kernel, ctx, evidence[ei], fuel) {
+                        Some((e_lhs, e_rhs, e_ty)) => {
+                            var applied = DepEqRewriter.try_apply_eq_step(
+                                kernel, ctx, cur, eq_ty_t, evidence[ei], e_lhs, e_rhs, e_ty, fuel, 0
+                            )
+                            if applied.is_none() {
+                                let rev_ev = kernel.terms.mk_apps(eq_symm, [e_ty, e_lhs, e_rhs, evidence[ei]])
+                                applied = DepEqRewriter.try_apply_eq_step(
+                                    kernel, ctx, cur, eq_ty_t, rev_ev, e_rhs, e_lhs, e_ty, fuel, 0
+                                )
+                            }
+                            match applied {
+                                Some((nxt, step_pf)) => {
+                                    if !has_pf {
+                                        acc_pf = step_pf
+                                        has_pf = true
+                                    } else {
+                                        acc_pf = kernel.terms.mk_apps(
+                                            eq_trans,
+                                            [eq_ty_t, goal_lhs, cur, nxt, acc_pf, step_pf]
+                                        )
+                                    }
+                                    cur = nxt
+                                    used[ei] = true
+                                    advanced = true
+                                    break
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ei = step_inc(ei)
+            }
+            if !advanced {
+                break
+            }
+            step = step_inc(step)
+        }
+        match kernel.is_def_eq(ctx, cur, goal_rhs, fuel) {
+            Ok(true) => Ok(acc_pf)
+            _ => Err("arm goal not discharged by provided lemma/IH calls")
+        }
+    }
+}

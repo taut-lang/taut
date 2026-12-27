@@ -275,12 +275,12 @@ impl LoaderError {
     }
 
     pub pure fn cycle_error(path Text, chain List[Text]) LoaderError
-        ensures result.kind.tag() == LoaderErrKind.ErrImportCycle.tag() && len(result.cycle) == len(chain)
+        ensures result.kind.tag() == LoaderErrKind.ErrImportCycle.tag() && result.cycle.len() == chain.len()
     {
         let b = text.TextBuilder.new()
         b.push("import cycle detected: ")
         var i = 0
-        while i < len(chain) {
+        while i < chain.len() {
             if i > 0 {
                 b.push(" -> ")
             }
@@ -434,15 +434,15 @@ impl PackageManifest {
 
     pub pure fn find_dep(self, dep_name Text) Option[DepSpec]
         ensures match result {
-        Some(_) => len(self.deps) > 0
+        Some(_) => self.deps.len() > 0
         None => true
     }
     {
-        if len(self.deps) == 0 {
+        if self.deps.len() == 0 {
             return None
         }
         var i = 0
-        while i < len(self.deps) {
+        while i < self.deps.len() {
             if self.deps[i].name == dep_name {
                 return Some(self.deps[i])
             }
@@ -484,11 +484,11 @@ pub record LoadedFile {
 
 impl LoadedFile {
     pub pure fn is_ok(self) Bool {
-        len(self.parse_errors) == 0
+        self.parse_errors.len() == 0
     }
 
     pub pure fn decl_count(self) Int {
-        len(self.program.decls)
+        self.program.decls.len()
     }
 }
 
@@ -529,7 +529,7 @@ pub record LoadedProject {
 
 impl LoadedProject {
     pub pure fn is_ok(self) Bool {
-        len(self.errors) == 0
+        self.errors.len() == 0
     }
 
     pub pure fn total_decls(self) Int
@@ -537,10 +537,10 @@ impl LoadedProject {
     {
         var total = 0
         var i = 0
-        while i < len(self.files)
+        while i < self.files.len()
             invariant i >= 0 && total >= 0
         {
-            total = sat_add(total, len(self.files[i].program.decls))
+            total = sat_add(total, self.files[i].program.decls.len())
             i = sat_inc(i)
         }
         total
@@ -551,7 +551,7 @@ impl LoadedProject {
     {
         var total = 0
         var i = 0
-        while i < len(self.files)
+        while i < self.files.len()
             invariant i >= 0 && total >= 0
         {
             total = sat_add(total, self.files[i].arena.node_count())
@@ -561,15 +561,15 @@ impl LoadedProject {
     }
 
     pub pure fn has_cycle_error(self) Bool
-        ensures len(self.errors) == 0 => !result
+        ensures self.errors.len() == 0 => !result
     {
-        if len(self.errors) == 0 {
+        if self.errors.len() == 0 {
             return false
         }
         var found = false
         var i = 0
-        while i < len(self.errors)
-            invariant i >= 0 && (len(self.errors) == 0 => !found)
+        while i < self.errors.len()
+            invariant i >= 0 && (self.errors.len() == 0 => !found)
         {
             if self.errors[i].code == "E0102" {
                 found = true

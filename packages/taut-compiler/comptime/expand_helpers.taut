@@ -11,10 +11,10 @@ impl ComptimeExpander {
         sources List[ModuleSource],
         target ComptimeTarget
     ) Result[ExpansionResult, ComptimeError]
-        ensures match result { Ok(_) => true, Err(_) => len(sources) > 0 }
+        ensures match result { Ok(_) => true, Err(_) => sources.len() > 0 }
     {
         var ctx = ComptimeContext.with_target(target)
-        if len(sources) == 0 {
+        if sources.len() == 0 {
             return Ok(ExpansionResult {
                     arena = ctx.arena
                     modules = []
@@ -24,7 +24,7 @@ impl ComptimeExpander {
         }
         var modules List[ExpandedModule] = []
         var mi = 0
-        while mi < len(sources) {
+        while mi < sources.len() {
             let ms = sources[mi]
             let parsed = match syntax.Parser.parse_source(ms.src) {
                 Ok(p) => p
@@ -37,7 +37,7 @@ impl ComptimeExpander {
             discard validate_module_embed_attrs(ctx.arena, imported)?
             var imps List[ImportBinding] = []
             var di = 0
-            while di < len(imported) {
+            while di < imported.len() {
                 match ctx.get_decl(imported[di]) {
                     Some(d) => {
                         if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
@@ -77,7 +77,7 @@ impl ComptimeExpander {
         }
         var out List[syntax.GenericArgNode] = []
         var i = 0
-        while i < len(gargs) {
+        while i < gargs.len() {
             let ga = gargs[i]
             let nty = if ga.ty.is_some() {
                 ComptimeExpander.expand_in_type(ev, m, ga.ty, ct_step_inc(depth))?
@@ -119,7 +119,7 @@ impl ComptimeExpander {
         }
         var nargs List[syntax.TypeId] = []
         var i = 0
-        while i < len(t.args) {
+        while i < t.args.len() {
             nargs.push(ComptimeExpander.expand_in_type(ev, m, t.args[i], ct_step_inc(depth))?)
             i = ct_step_inc(i)
         }
@@ -127,7 +127,7 @@ impl ComptimeExpander {
         let nret = ComptimeExpander.expand_in_type(ev, m, t.ret_ty, ct_step_inc(depth))?
         let nlen = ComptimeExpander.expand_in_expr(ev, m, t.arr_len, ct_step_inc(depth))?
         let idx = tid.raw() - 1
-        if idx >= 0 && idx < len(ev.ctx.arena.types) {
+        if idx >= 0 && idx < ev.ctx.arena.types.len() {
             var nt = ev.ctx.arena.types[idx]
             nt.args = nargs
             nt.generic_args = ngargs
@@ -149,11 +149,11 @@ impl ComptimeExpander {
         }
         var out List[syntax.AttrNode] = []
         var ai = 0
-        while ai < len(attrs) {
+        while ai < attrs.len() {
             let a = attrs[ai]
             var a_args List[syntax.ExprId] = []
             var aj = 0
-            while aj < len(a.args) {
+            while aj < a.args.len() {
                 a_args.push(ComptimeExpander.expand_in_expr(ev, m, a.args[aj], ct_step_inc(depth))?)
                 aj = ct_step_inc(aj)
             }
@@ -177,20 +177,20 @@ impl ComptimeExpander {
     ) Bool {
         var changed = false
         var mr = 0
-        while mr < len(modules) {
+        while mr < modules.len() {
             ctx.active_pkg = modules[mr].pkg_name
             ctx.active_file = modules[mr].file_path
             ctx.active_imports = modules[mr].imports
             ctx.active_attr_scope = modules[mr].attr_scope
             var di = 0
-            while di < len(modules[mr].decls) {
+            while di < modules[mr].decls.len() {
                 let did = modules[mr].decls[di]
                 match ctx.get_decl(did) {
                     Some(d) => {
                         if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
                             var has_splice = false
                             var fi = 0
-                            while fi < len(d.fields) {
+                            while fi < d.fields.len() {
                                 if d.fields[fi].comptime_expr.is_some() {
                                     has_splice = true
                                     break
@@ -204,7 +204,7 @@ impl ComptimeExpander {
                                     Ok(nf) => {
                                         ctx = ev.ctx
                                         let idx = did.raw() - 1
-                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                        if idx >= 0 && idx < ctx.arena.decls.len() {
                                             var nd = ctx.arena.decls[idx]
                                             nd.fields = nf
                                             ctx.arena.decls[idx] = nd
@@ -217,7 +217,7 @@ impl ComptimeExpander {
                         } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
                             var has_vsplice = false
                             var vi = 0
-                            while vi < len(d.variants) {
+                            while vi < d.variants.len() {
                                 if d.variants[vi].comptime_expr.is_some() {
                                     has_vsplice = true
                                     break
@@ -231,7 +231,7 @@ impl ComptimeExpander {
                                     Ok(nv) => {
                                         ctx = ev.ctx
                                         let idx = did.raw() - 1
-                                        if idx >= 0 && idx < len(ctx.arena.decls) {
+                                        if idx >= 0 && idx < ctx.arena.decls.len() {
                                             var nd = ctx.arena.decls[idx]
                                             nd.variants = nv
                                             ctx.arena.decls[idx] = nd
@@ -266,7 +266,7 @@ impl ComptimeExpander {
         let is_prop = e.kind.tag() == syntax.ExprKind.ExField.tag()
             && e.text.match("size" | "size_bytes" | "align" | "align_bytes" | "name")
         let is_off = e.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-            && e.text == "offset_of" && len(e.args) == 1
+            && e.text == "offset_of" && e.args.len() == 1
         if !is_prop && !is_off {
             return Ok(None)
         }
@@ -316,7 +316,7 @@ impl ComptimeExpander {
     ) Result[List[syntax.ParamNode], ComptimeError] {
         var nparams List[syntax.ParamNode] = []
         var pi = 0
-        while pi < len(raw_params) {
+        while pi < raw_params.len() {
             var pm = raw_params[pi]
             pm.ty = ComptimeExpander.expand_in_type(ev, m, pm.ty, ct_step_inc(depth))?
             if pm.where_expr.is_some() {
@@ -326,7 +326,7 @@ impl ComptimeExpander {
                     ev.runtime_locals.push(pm.name)
                 }
                 var prev_i = 0
-                while prev_i < len(nparams) {
+                while prev_i < nparams.len() {
                     if !nparams[prev_i].name.is_empty() {
                         ev.runtime_locals.push(nparams[prev_i].name)
                     }
@@ -350,7 +350,7 @@ impl ComptimeExpander {
     pure fn push_decl_generic_params(inout ev ComptimeEvaluator, tps List[Text]) List[Text] {
         let saved = ev.generic_type_params
         var i = 0
-        while i < len(tps) {
+        while i < tps.len() {
             let raw = tps[i].trim()
             var end Int = raw.len()
             var ci = 0
@@ -480,21 +480,21 @@ impl ExpandFmt {
             b.push("\n")
         }
         var i = 0
-        while i < len(s.body) {
+        while i < s.body.len() {
             let sid = s.body[i]
             if sid.is_some() {
                 let sidx = sid.raw() - 1
-                if sidx >= 0 && sidx < len(arena.stmts) {
+                if sidx >= 0 && sidx < arena.stmts.len() {
                     let st = arena.stmts[sidx]
                     ExpandFmt.push_indent(b, inner)
                     b.push(if !st.name.is_empty() { st.name } else { "==" })
                     b.push(" ")
                     ExpandFmt.fmt_expr(arena, st.expr, b, inner, ct_step_inc(depth))
-                    if len(st.body) > 0 {
+                    if st.body.len() > 0 {
                         let jid = st.body[0]
                         if jid.is_some() {
                             let jidx = jid.raw() - 1
-                            if jidx >= 0 && jidx < len(arena.stmts) {
+                            if jidx >= 0 && jidx < arena.stmts.len() {
                                 let jst = arena.stmts[jidx]
                                 if jst.kind.tag() == syntax.StmtKind.StProof.tag() {
                                     b.push(" :")
@@ -513,5 +513,199 @@ impl ExpandFmt {
         }
         ExpandFmt.push_indent(b, indent)
         b.push("}\n")
+    }
+}
+
+impl ComptimeContext {
+    pure fn find_imported_comptime_fn(
+        self,
+        target_pkg Text,
+        raw_path Text,
+        sp syntax.Span
+    ) Result[Option[IndexedDecl], ComptimeError] {
+        var fj = self.fn_decls.len()
+        while fj > 0 {
+            fj = ct_step_dec(fj)
+            let f = self.fn_decls[fj]
+            if f.name == raw_path && f.pkg_name == target_pkg {
+                match self.get_decl(f.decl_id) {
+                    Some(fd) => {
+                        if fd.is_comptime {
+                            discard self.check_decl_visibility(f.pkg_name, "comptime fn", raw_path, f.decl_id, sp)?
+                            return Ok(Some(f))
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Invokes a `@derive_impl` comptime generator with:
+    ///   1. `TypeInfo` built in the target type's defining file scope (so field aliases/refinements resolve there),
+    ///   2. Fresh `HygieneId` + caller-module `avoid_names` (preventing macro-local capture!),
+    ///   3. Active file scope switched to the `@derive_impl`'s defining module (so private helpers & imports resolve!),
+    ///   4. Definition-site import hygiene for cross-package `quote items`.
+    pure fn invoke_derive_impl_hygienic(
+        inout self,
+        inout target_mod ExpandedModule,
+        inout out_imp_decls List[syntax.DeclId],
+        target_decl syntax.DeclNode,
+        trait_name Text,
+        gen_ref IndexedDecl,
+        gen_fn syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        var ev = ComptimeEvaluator.new(self)
+        // 1. Build TypeInfo strictly in the target record/enum's defining scope
+        let ti = ev.ctx.build_type_info_checked(target_decl.name, target_decl.span)?
+        let ti_val = ev.heap.box_type_info(ti)
+        // 2. Collect caller names + allocate fresh HygieneId
+        var avoid List[Text] = []
+        Hygienizer.collect_names_decls(ev.ctx.arena, target_mod.decls, avoid, 0)
+        let hyg_id = ev.ctx.fresh_hygiene_id()
+        // 3. Switch to @derive_impl defining module scope & bind cross-package quote target
+        let prev_pkg = ev.ctx.active_pkg
+        let prev_file = ev.ctx.active_file
+        let prev_imps = ev.ctx.active_imports
+        let prev_attrs = ev.ctx.active_attr_scope
+        ev.active_macro_hyg_id = hyg_id
+        ev.active_macro_avoid = avoid
+        ev.quote_target_pkg = target_mod.pkg_name
+        ev.quote_target_imports = target_mod.imports
+        ev.quote_injected_imports = []
+        if !gen_ref.pkg_name.is_empty() {
+            ev.ctx.activate_file_scope(gen_ref.pkg_name, gen_ref.file_path)
+        }
+        let outcome = ev.invoke_fn_with_writebacks(gen_fn, [ti_val], target_decl.span)
+        let injected = ev.quote_injected_imports
+        ev.ctx.active_pkg = prev_pkg
+        ev.ctx.active_file = prev_file
+        ev.ctx.active_imports = prev_imps
+        ev.ctx.active_attr_scope = prev_attrs
+        ev.active_macro_hyg_id = HygieneId.none()
+        ev.quote_target_pkg = ""
+        ev.quote_target_imports = []
+        ev.quote_injected_imports = []
+        if !outcome.flow.is_normal() {
+            return Err(outcome.flow.err)
+        }
+        let res_node = ev.heap.get(outcome.flow.val)
+        var out List[syntax.DeclId] = []
+        if res_node.kind.tag() == CtValKind.CvQuoteItems.tag() {
+            self = ev.ctx
+            var gi = 0
+            while gi < res_node.ast_decls.len() {
+                let gdid = res_node.ast_decls[gi]
+                match self.get_decl(gdid) {
+                    Some(gd) => {
+                        self.record_origin(
+                            gd.id,
+                            "derive_impl",
+                            trait_name ++ "(" ++ target_decl.name ++ ")",
+                            target_mod.pkg_name,
+                            target_mod.file_path,
+                            target_decl.span
+                        )
+                    }
+                    None => {}
+                }
+                out.push(gdid)
+                gi = ct_step_inc(gi)
+            }
+        } else if res_node.kind.tag() == CtValKind.CvText.tag() && !res_node.text_val.trim().is_empty() {
+            let parsed = match syntax.Parser.parse_source(res_node.text_val) {
+                Ok(p) => p
+                Err(se) => {
+                    return Err(ComptimeError.parse_err(
+                            "parse error in `@derive_impl(" ++ trait_name ++ ")`: " ++ se.message,
+                            target_decl.span
+                    ))
+                }
+            }
+            self = ev.ctx
+            let imp = AstCloner.import_program_decls(parsed.arena, parsed.program, self.arena)?
+            var gi = 0
+            while gi < imp.len() {
+                match self.get_decl(imp[gi]) {
+                    Some(gd) => {
+                        self.record_origin(
+                            gd.id,
+                            "derive_impl",
+                            trait_name ++ "(" ++ target_decl.name ++ ")",
+                            target_mod.pkg_name,
+                            target_mod.file_path,
+                            target_decl.span
+                        )
+                    }
+                    None => {}
+                }
+                out.push(imp[gi])
+                gi = ct_step_inc(gi)
+            }
+        } else {
+            self = ev.ctx
+        }
+        self.apply_injected_quote_imports(target_mod, injected, out_imp_decls)
+        Ok(out)
+    }
+}
+
+impl ComptimeEvaluator {
+    pure fn instantiate_decls(
+        inout self,
+        decls List[syntax.DeclId],
+        inout env CtEnv,
+        depth Int
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        if depth > MAX_AST_DEPTH {
+            return Err(ComptimeError.budget_exceeded("quote item instantiation depth exceeded", syntax.Span.zero()))
+        }
+        var out List[syntax.DeclId] = []
+        var i = 0
+        while i < decls.len() {
+            let did = decls[i]
+            match self.ctx.get_decl(did) {
+                Some(d) => {
+                    // Item-level `comptime for` / `comptime if` / `comptime match` / `comptime { ... }` inside `quote items`
+                    if d.kind.tag() == syntax.DeclKind.DkComptime.tag() && d.expr.is_some() {
+                        let generated = self.expand_comptime_decl_expr(d.expr, env, ct_step_inc(depth))?
+                        var gi = 0
+                        while gi < generated.len() {
+                            out.push(generated[gi])
+                            gi = ct_step_inc(gi)
+                        }
+                        i = ct_step_inc(i)
+                        continue
+                    }
+                    // Item-level `unquote(items)` inside `quote items`
+                    if d.kind.tag() == syntax.DeclKind.DkMacroCall.tag() && d.name == "unquote" && d.expr.is_some() {
+                        let uf = self.eval_unquote_arg(d.expr, env, ct_step_inc(depth))
+                        if !uf.is_normal() {
+                            return Err(uf.err)
+                        }
+                        let un = self.heap.get(uf.val)
+                        if un.kind.tag() == CtValKind.CvQuoteItems.tag() {
+                            var qi = 0
+                            while qi < un.ast_decls.len() {
+                                let src_copy = self.ctx.arena
+                                out.push(AstCloner.clone_decl(src_copy, self.ctx.arena, un.ast_decls[qi], 0)?)
+                                qi = ct_step_inc(qi)
+                            }
+                        }
+                        i = ct_step_inc(i)
+                        continue
+                    }
+                    let saved_gtp = ComptimeExpander.push_decl_generic_params(self, d.type_params)
+                    let inst_res = self.instantiate_single_decl(did, d, env, depth)
+                    self.generic_type_params = saved_gtp
+                    let inst_id = inst_res?
+                    out.push(inst_id)
+                }
+                None => {}
+            }
+            i = ct_step_inc(i)
+        }
+        Ok(out)
     }
 }

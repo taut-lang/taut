@@ -40,7 +40,7 @@ pure fn emit_lean_frame_theorems_impl(
     // 1. Emit Lean 4 structures in topological dependency order (dependencies before dependents)
     var used_recs List[Text] = []
     var ri = 0
-    while ri < len(recs) {
+    while ri < recs.len() {
         let r = recs[ri]
         let sname = lean_sanitize_ident(r.name)
         if !frame_text_list_contains(used_recs, sname) {
@@ -49,7 +49,7 @@ pure fn emit_lean_frame_theorems_impl(
             b.push(sname)
             b.push_line(" where")
             var fi = 0
-            while fi < len(r.field_names) && fi < len(r.field_tys) {
+            while fi < r.field_names.len() && fi < r.field_tys.len() {
                 b.push("  ")
                 b.push(lean_sanitize_ident(r.field_names[fi]))
                 b.push(" : ")
@@ -66,7 +66,7 @@ pure fn emit_lean_frame_theorems_impl(
     //    with deterministic collision disambiguation (`Pair.reset` vs `Pair_reset` -> unique Lean ids).
     var used_lean_fns List[Text] = []
     var si = 0
-    while si < len(frames) {
+    while si < frames.len() {
         let f = frames[si]
         let lean_fn = lean_alloc_unique_ident(used_lean_fns, lean_sanitize_ident(f.fn_name))
         b.push("-- frame_digest: ")
@@ -80,7 +80,7 @@ pure fn emit_lean_frame_theorems_impl(
         b.push_line("")
 
         var pi = 0
-        while pi < len(f.params) {
+        while pi < f.params.len() {
             let p = f.params[pi]
             if p.is_inout {
                 let pty = lookup_lean_param_ty(fn_ptys, f.fn_name, pi)
@@ -115,14 +115,14 @@ record LeanFnParamTys {
 pure fn collect_lean_record_defs(arena syntax.AstArena, prog syntax.ProgramNode) List[FrameRecDef] {
     var out List[FrameRecDef] = []
     var i = 0
-    while i < len(prog.decls) {
+    while i < prog.decls.len() {
         match arena_get_decl(arena, prog.decls[i]) {
             Some(d) => {
                 if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_ghost {
                     var fnames List[Text] = []
                     var ftys List[Text] = []
                     var fi = 0
-                    while fi < len(d.fields) {
+                    while fi < d.fields.len() {
                         if !d.fields[fi].is_ghost {
                             fnames.push(d.fields[fi].name)
                             ftys.push(frame_ast_type_head(arena, d.fields[fi].ty))
@@ -142,7 +142,7 @@ pure fn collect_lean_record_defs(arena syntax.AstArena, prog syntax.ProgramNode)
 pure fn collect_lean_fn_param_tys(arena syntax.AstArena, prog syntax.ProgramNode) List[LeanFnParamTys] {
     var out List[LeanFnParamTys] = []
     var i = 0
-    while i < len(prog.decls) {
+    while i < prog.decls.len() {
         match arena_get_decl(arena, prog.decls[i]) {
             Some(d) => {
                 match d.kind {
@@ -150,7 +150,7 @@ pure fn collect_lean_fn_param_tys(arena syntax.AstArena, prog syntax.ProgramNode
                         if !d.is_ghost && !d.is_proof {
                             var ptys List[Text] = []
                             var pi = 0
-                            while pi < len(d.params) {
+                            while pi < d.params.len() {
                                 ptys.push(frame_ast_type_head(arena, d.params[pi].ty))
                                 pi = v_inc(pi)
                             }
@@ -159,13 +159,13 @@ pure fn collect_lean_fn_param_tys(arena syntax.AstArena, prog syntax.ProgramNode
                     }
                     syntax.DeclKind.DkImpl => {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
                                         var ptys List[Text] = []
                                         var pi = 0
-                                        while pi < len(md.params) {
+                                        while pi < md.params.len() {
                                             let p = md.params[pi]
                                             if p.name == "self" {
                                                 ptys.push(d.name)
@@ -201,9 +201,9 @@ pure fn collect_lean_fn_param_tys(arena syntax.AstArena, prog syntax.ProgramNode
 
 pure fn lookup_lean_param_ty(tbl List[LeanFnParamTys], fn_name Text, pidx Int) Text {
     var i = 0
-    while i < len(tbl) {
+    while i < tbl.len() {
         if tbl[i].fn_name == fn_name {
-            if pidx >= 0 && pidx < len(tbl[i].param_tys) {
+            if pidx >= 0 && pidx < tbl[i].param_tys.len() {
                 return tbl[i].param_tys[pidx]
             }
             return ""
@@ -215,7 +215,7 @@ pure fn lookup_lean_param_ty(tbl List[LeanFnParamTys], fn_name Text, pidx Int) T
 
 pure fn find_lean_rec(recs List[FrameRecDef], name Text) Option[FrameRecDef] {
     var i = 0
-    while i < len(recs) {
+    while i < recs.len() {
         if recs[i].name == name {
             return Some(recs[i])
         }
@@ -261,23 +261,23 @@ pure fn lean_alloc_unique_ident(inout used List[Text], base Text) Text {
 /// Topologically sorts record definitions so every nested field record type is emitted BEFORE
 /// any enclosing record that references it (preventing Lean 4 forward-reference errors).
 pure fn topo_sort_lean_recs(recs List[FrameRecDef]) List[FrameRecDef] {
-    let n = len(recs)
+    let n = recs.len()
     var emitted = List.filled(if n > 0 { n } else { 1 }, false)
     var out List[FrameRecDef] = []
     var round = 0
-    while len(out) < n && round <= n {
+    while out.len() < n && round <= n {
         var progressed = false
         var i = 0
-        while i < n && i < len(emitted) {
+        while i < n && i < emitted.len() {
             if !emitted[i] {
                 let r = recs[i]
                 var deps_ready = true
                 var fi = 0
-                while fi < len(r.field_tys) {
+                while fi < r.field_tys.len() {
                     let fty = r.field_tys[fi]
                     if fty != r.name {
                         var j = 0
-                        while j < n && j < len(emitted) {
+                        while j < n && j < emitted.len() {
                             if recs[j].name == fty && !emitted[j] {
                                 deps_ready = false
                             }
@@ -297,7 +297,7 @@ pure fn topo_sort_lean_recs(recs List[FrameRecDef]) List[FrameRecDef] {
         if !progressed {
             // Break any hypothetical mutual recursion deterministically in source order
             var k = 0
-            while k < n && k < len(emitted) {
+            while k < n && k < emitted.len() {
                 if !emitted[k] {
                     emitted[k] = true
                     out.push(recs[k])
@@ -348,7 +348,7 @@ pure fn emit_lean_param_frame_theorems(
     var mod_tys List[Text] = []
     var preserved_paths List[Text] = []
     var fi = 0
-    while fi < len(rdef.field_names) && fi < len(rdef.field_tys) {
+    while fi < rdef.field_names.len() && fi < rdef.field_tys.len() {
         let fname = rdef.field_names[fi]
         let fty = rdef.field_tys[fi]
         if !p.writes.touches_field(fname) {
@@ -360,7 +360,7 @@ pure fn emit_lean_param_frame_theorems(
                 Some(sub_r) => {
                     if !exact_whole {
                         var sfi = 0
-                        while sfi < len(sub_r.field_names) && sfi < len(sub_r.field_tys) {
+                        while sfi < sub_r.field_names.len() && sfi < sub_r.field_tys.len() {
                             let sub_f = sub_r.field_names[sfi]
                             let sub_path = fname ++ "." ++ sub_f
                             if !p.writes.touches_field(sub_path) {
@@ -395,7 +395,7 @@ pure fn emit_lean_param_frame_theorems(
     let call_args = text.TextBuilder.new()
     call_args.push(pre_var)
     var mi = 0
-    while mi < len(mod_names) && mi < len(mod_tys) {
+    while mi < mod_names.len() && mi < mod_tys.len() {
         let wvar = lean_sanitize_ident(mod_names[mi]) ++ "_next"
         binders.push(" (")
         binders.push(wvar)
@@ -417,7 +417,7 @@ pure fn emit_lean_param_frame_theorems(
     b.push(" : ")
     b.push(rname)
     b.push_line(" :=")
-    if len(mod_names) == 0 {
+    if mod_names.len() == 0 {
         b.push("  ")
         b.push_line(pre_var)
     } else {
@@ -426,7 +426,7 @@ pure fn emit_lean_param_frame_theorems(
         b.push(" with ")
         var emitted = 0
         fi = 0
-        while fi < len(rdef.field_names) && fi < len(rdef.field_tys) {
+        while fi < rdef.field_names.len() && fi < rdef.field_tys.len() {
             let fname = rdef.field_names[fi]
             let fty = rdef.field_tys[fi]
             if p.writes.touches_field(fname) {
@@ -445,7 +445,7 @@ pure fn emit_lean_param_frame_theorems(
                             b.push(" with ")
                             var sub_em = 0
                             var sfi = 0
-                            while sfi < len(sub_r.field_names) {
+                            while sfi < sub_r.field_names.len() {
                                 let sf = sub_r.field_names[sfi]
                                 let spath = fname ++ "." ++ sf
                                 if p.writes.touches_field(spath) {
@@ -485,7 +485,7 @@ pure fn emit_lean_param_frame_theorems(
 
     // Emit individual field-preservation theorem per untouched field (`acc_post.id = acc_pre.id`)
     var pi = 0
-    while pi < len(preserved_paths) {
+    while pi < preserved_paths.len() {
         let ppath = preserved_paths[pi]
         b.push("theorem ")
         b.push(lean_fn)
@@ -513,7 +513,7 @@ pure fn emit_lean_param_frame_theorems(
     }
 
     // Emit combined conjunction theorem for all untouched fields
-    if len(preserved_paths) > 0 {
+    if preserved_paths.len() > 0 {
         b.push("theorem ")
         b.push(lean_fn)
         b.push("_frame_")
@@ -529,7 +529,7 @@ pure fn emit_lean_param_frame_theorems(
         b.push_line(call_str)
         b.push("    ")
         pi = 0
-        while pi < len(preserved_paths) {
+        while pi < preserved_paths.len() {
             if pi > 0 {
                 b.push(" ∧ ")
             }
@@ -544,12 +544,12 @@ pure fn emit_lean_param_frame_theorems(
         }
         b.push_line(" := by")
         b.push("  exact ")
-        if len(preserved_paths) == 1 {
+        if preserved_paths.len() == 1 {
             b.push_line("rfl")
         } else {
             b.push("⟨")
             pi = 0
-            while pi < len(preserved_paths) {
+            while pi < preserved_paths.len() {
                 if pi > 0 {
                     b.push(", ")
                 }
@@ -590,7 +590,7 @@ pure fn lean_scalar_type_opt(arena syntax.AstArena, tid syntax.TypeId) Option[Te
         return None
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return None
     }
     let tn = arena.types[idx].name
@@ -778,7 +778,7 @@ pure fn emit_lean_expr_full(
                 | syntax.BinOpKind.BinMatMul => None
         }
         syntax.ExprKind.ExIf => {
-            if len(en.stmts) != 1 || !en.rhs.is_some() {
+            if en.stmts.len() != 1 || !en.rhs.is_some() {
                 return None
             }
             let then_eid = match arena_get_stmt(arena, en.stmts[0]) {
@@ -800,7 +800,7 @@ pure fn emit_lean_expr_full(
         syntax.ExprKind.ExMatch => emit_lean_match_expr(arena, en, as_prop, container_params, enums, depth)
         syntax.ExprKind.ExField => if as_prop { None } else { emit_lean_enum_field_opt(arena, en, enums) }
         syntax.ExprKind.ExBlock => {
-            if len(en.stmts) == 1 {
+            if en.stmts.len() == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         return emit_lean_expr_full(arena, st.expr, as_prop, container_params, enums, v_inc(depth))
@@ -836,7 +836,7 @@ pure fn collect_emitted_lean_theorems(lean_src Text) List[Text] {
     var out List[Text] = []
     let lines = lean_src.lines()
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         let t = lines[i].trim()
         if t.starts_with("theorem ") && t.len() > 8 {
             let rest = t[8..t.len()]
@@ -866,7 +866,7 @@ pure fn extract_lean_defs_preamble(lean_src Text) Text {
     let lines = lean_src.lines()
     var skipping = false
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         let t = lines[i].trim()
         if t.starts_with("theorem ") {
             skipping = true
@@ -889,7 +889,7 @@ pure fn extract_single_lean_theorem_block(lean_src Text, target_name Text) Text 
     let pfx = "theorem " ++ target_name
     var capturing = false
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         let t = lines[i].trim()
         if capturing {
             if t.starts_with("theorem ") || t.starts_with("structure ") || t.starts_with("inductive ")
@@ -991,7 +991,7 @@ pure fn lean_ast_contains_if(arena syntax.AstArena, eid syntax.ExprId, depth Int
             if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
                 return true
             }
-            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {
                 return match arena_get_stmt(arena, en.stmts[0]) {
                     Some(st) => st.kind.tag() == syntax.StmtKind.StExpr.tag()
                         && lean_ast_contains_if(arena, st.expr, v_inc(depth))
@@ -1020,13 +1020,13 @@ pure fn export_single_pure_fn_obligations(
     if d.kind.tag() != syntax.DeclKind.DkFn.tag() || d.is_ghost || d.is_proof {
         return Ok(0)
     }
-    if len(d.clauses) == 0 {
+    if d.clauses.len() == 0 {
         return Ok(0)
     }
     let qual_name = if owner_enum.is_empty() { d.name } else { owner_enum ++ "." ++ d.name }
     var has_ensures = false
     var hci = 0
-    while hci < len(d.clauses) {
+    while hci < d.clauses.len() {
         if classify_fn_clause(src, arena, d.clauses[hci]).tag() == FnClauseKind.FnEnsures.tag() {
             has_ensures = true
             break
@@ -1045,7 +1045,7 @@ pure fn export_single_pure_fn_obligations(
     if !d.is_pure {
         return Err("FAIL-CLOSED: non-pure function `" ++ qual_name ++ "` with contracts cannot be exported to Lean 4")
     }
-    if len(d.body) != 1 {
+    if d.body.len() != 1 {
         return Err("FAIL-CLOSED: multi-statement function `" ++ qual_name ++ "` with contracts cannot be faithfully exported to Lean 4")
     }
     let ret_lean_ty = match lean_ret_type_with_enums_opt(arena, d.ret_ty, enums) {
@@ -1092,7 +1092,7 @@ pure fn export_single_pure_fn_obligations(
     var ens_cids List[syntax.ExprId] = []
     var ens_is_eq_body List[Bool] = []
     var ci = 0
-    while ci < len(d.clauses) {
+    while ci < d.clauses.len() {
         let cid = d.clauses[ci]
         let ck = classify_fn_clause(src, arena, cid)
         if ck.tag() == FnClauseKind.FnRequires.tag() {
@@ -1120,7 +1120,7 @@ pure fn export_single_pure_fn_obligations(
         }
         ci = v_inc(ci)
     }
-    if len(ens_props) == 0 {
+    if ens_props.len() == 0 {
         return Ok(0)
     }
     full_b.push(fn_def)
@@ -1129,7 +1129,7 @@ pure fn export_single_pure_fn_obligations(
     let call_app = if cstr.is_empty() { fn_id } else { "(" ++ fn_id ++ cstr ++ ")" }
     let req_b = text.TextBuilder.new()
     var ri = 0
-    while ri < len(req_hyps) {
+    while ri < req_hyps.len() {
         let r_idx = ri
         req_b.push(" (h_req_")
         req_b.push_int(r_idx)
@@ -1144,7 +1144,7 @@ pure fn export_single_pure_fn_obligations(
     let all_params_bool = bool_params.len() > 0 && bool_params.len() == d.params.len()
     let has_enum_params = enum_params.len() > 0
     var ei = 0
-    while ei < len(ens_props) && ei < len(ens_is_eq_body) && ei < len(ens_cids) {
+    while ei < ens_props.len() && ei < ens_is_eq_body.len() && ei < ens_cids.len() {
         let thm_name = "taut_obl_" ++ fn_id ++ "_ensures_" ++ text.from_int(ei)
         let prop_raw = pstr ++ req_hdr ++ " :\n    let result := " ++ call_app ++ "\n    " ++ ens_props[ei]
         let prop_norm = normalize_lean_ws(prop_raw)
@@ -1191,10 +1191,10 @@ pure fn export_single_pure_fn_obligations(
                 }
                 tb.push_line("")
             }
-            if all_params_bool && len(bool_params) <= 3 {
+            if all_params_bool && bool_params.len() <= 3 {
                 tb.push("  ")
                 var bi = 0
-                while bi < len(bool_params) {
+                while bi < bool_params.len() {
                     if bi > 0 { tb.push(" <;> ") }
                     tb.push("cases ")
                     tb.push(bool_params[bi])
@@ -1215,7 +1215,7 @@ pure fn export_single_pure_fn_obligations(
             arena, qual_name, ret_lean_ty, d, enums, enum_params, enum_param_tys,
             container_params, body_eid, body_lean, req_cids, req_hyps, ens_cids[ei], ens_props[ei], ens_is_eq_body[ei]
         )?
-        let oid = "obl_" ++ text.from_int(len(obls))
+        let oid = "obl_" ++ text.from_int(obls.len())
         obls.push(LeanExportObligation {
                 id = oid
                 fn_name = qual_name
@@ -1229,131 +1229,4 @@ pure fn export_single_pure_fn_obligations(
         ei = v_inc(ei)
     }
     Ok(added)
-}
-
-impl LeanExporter {
-    /// Gate C3: Exports a verified Taut program into a canonical, 0-`sorry`,
-    /// `taut-lean --strict` AND official Lean 4 compatible `TautSpecDefs.lean`
-    /// plus per-obligation standalone `.lean` proof files and real `taut-kernel` proof steps!
-    pure fn export_lean4_bundle(src Text, rep VerifyReport) Result[LeanExportBundle, Text] {
-        if !rep.ok || !rep.all_clauses_proved() {
-            return Err("FAIL-CLOSED: refusing to export Lean 4 bundle for unverified or failing source")
-        }
-        let parsed = match syntax.Parser.parse_source(src) {
-            Ok(p) => p
-            Err(pe) => { return Err("error[E0100]: parse error during Lean 4 export: " ++ pe.message) }
-        }
-        LeanExporter.export_lean4_bundle_parsed(parsed, src, rep)
-    }
-
-    /// Exports a verified `ParseOutput` + `VerifyReport` into a canonical Lean 4 proof bundle
-    /// without re-parsing source, supporting BOTH pure scalar/frame exports AND `D-82` Slice 4c /
-    /// Narrow Slice `S-2` compositional private-helper specifications (`take_spec`, `reserve_contract`).
-    pub pure fn export_lean4_bundle_parsed(
-        parsed syntax.ParseOutput,
-        src Text,
-        rep VerifyReport
-    ) Result[LeanExportBundle, Text]
-        ensures match result {
-        Ok(_) => rep.ok
-        Err(_) => true
-    }
-    {
-        if !rep.ok || !rep.all_clauses_proved() {
-            return Err("FAIL-CLOSED: refusing to export Lean 4 bundle for unverified or failing source")
-        }
-        match LeanExporter.export_lean4_bundle_parsed_impl(parsed, src, rep) {
-            Ok(b) => Ok(b)
-            Err(e) => Err(e)
-        }
-    }
-
-    pure fn export_lean4_bundle_parsed_impl(
-        parsed syntax.ParseOutput,
-        src Text,
-        rep VerifyReport
-    ) Result[LeanExportBundle, Text] {
-        let arena = parsed.arena
-        let prog = parsed.program
-
-        // 0. D-82 Slice 4c / Narrow Slice S-2: compositional private-helper + caller contract bundle
-        if LeanExporter.has_compositional_contract_callers(arena, prog, rep.hir.private_summaries, src) {
-            return match LeanExporter.emit_compositional_lean_bundle_impl(arena, prog, rep.hir, src) {
-                Ok(b) => Ok(b)
-                Err(e) => Err(e)
-            }
-        }
-
-        // 1. Frame structures, canonical FNV-64 digests, & unmodified-field preservation theorems (`by rfl`)
-        let frame_lean = FrameAnalyzer.emit_lean_frame_theorems(arena, prog, rep.hir.frames)
-        let frame_thms = collect_emitted_lean_theorems(frame_lean)
-        let frame_preamble = extract_lean_defs_preamble(frame_lean)
-
-        var full_b = text.TextBuilder.new()
-        full_b.push(frame_lean)
-
-        var def_acc = frame_preamble
-
-        var obls List[LeanExportObligation] = []
-        var fi = 0
-        while fi < len(frame_thms) {
-            let thm = frame_thms[fi]
-            let blk = extract_single_lean_theorem_block(frame_lean, thm)
-            let prop_norm = extract_lean_theorem_prop_from_block(blk, thm)
-            let ksteps = build_frame_kernel_steps_json(thm, blk)?
-            let obl_src = frame_preamble ++ "\n" ++ blk
-            let oid = "obl_" ++ text.from_int(len(obls))
-            obls.push(LeanExportObligation {
-                    id = oid
-                    fn_name = thm
-                    theorem_name = thm
-                    file_name = oid ++ "_" ++ thm ++ ".lean"
-                    proposition = prop_norm
-                    kernel_steps_json = ksteps
-                    lean_source = obl_src
-            })
-            fi = v_inc(fi)
-        }
-
-        // 2. Pure scalar/bool/unit-enum function & unit-enum impl method definitions + verified `ensures` theorems
-        let unit_enums = collect_lean_unit_enums(arena, prog)
-        var contract_cnt = 0
-        var di = 0
-        while di < len(prog.decls) {
-            match arena_get_decl(arena, prog.decls[di]) {
-                Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
-                        let added_i = lean_export_impl_block_obligations(
-                            src,
-                            arena,
-                            d,
-                            unit_enums,
-                            full_b,
-                            def_acc,
-                            obls
-                        )?
-                        if added_i > 0 && contract_cnt <= VERIFY_I64_MAX - added_i {
-                            contract_cnt = contract_cnt + added_i
-                        }
-                    } else {
-                        let added = export_single_pure_fn_obligations(
-                            src, arena, d, "", unit_enums, full_b, def_acc, obls
-                        )?
-                        if added > 0 && contract_cnt <= VERIFY_I64_MAX - added {
-                            contract_cnt = contract_cnt + added
-                        }
-                    }
-                }
-                None => {}
-            }
-            di = v_inc(di)
-        }
-
-        Ok(LeanExportBundle {
-                spec_lean = full_b.finish()
-                obligations = obls
-                frame_theorem_count = len(frame_thms)
-                contract_theorem_count = contract_cnt
-        })
-    }
 }

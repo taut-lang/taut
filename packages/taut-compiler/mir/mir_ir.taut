@@ -1261,7 +1261,7 @@ pub record MirFunc {
 
 impl MirFunc {
     pub pure fn new(id MirFuncId, name Text, ret_ty MirType, is_extern Bool) MirFunc
-        ensures result.next_val == 0 && (is_extern => len(result.blocks) == 0) && (!is_extern => len(result.blocks) == 1)
+        ensures result.next_val == 0 && (is_extern => result.blocks.len() == 0) && (!is_extern => result.blocks.len() == 1)
     {
         var f = MirFunc {
             id = id
@@ -1305,7 +1305,7 @@ impl MirFunc {
 
     pub pure fn alloc_val(inout self) MirValId
         ensures result.raw() >= 1 && self.next_val == result.raw()
-        ensures len(self.blocks) == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len())
     {
         let cur = if self.next_val < 0 { 0 } else { self.next_val }
         let nxt = if cur < MIR_MAX_INT { cur + 1 } else { MIR_MAX_INT }
@@ -1314,16 +1314,16 @@ impl MirFunc {
     }
 
     pub pure fn new_block(inout self, label Text) MirBlockId
-        ensures len(self.blocks) == old(len(self.blocks)) + 1
-        ensures result.raw() == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len()) + 1
+        ensures result.raw() == old(self.blocks.len())
     {
-        let bid = MirBlockId.from(len(self.blocks))
+        let bid = MirBlockId.from(self.blocks.len())
         self.blocks.push(MirBlock.new(bid, label))
         bid
     }
 
     pub pure fn add_block_param(inout self, bid MirBlockId, ty MirType) MirValId
-        ensures len(self.blocks) == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len())
         ensures result.raw() >= 1
     {
         let cur = if self.next_val < 0 { 0 } else { self.next_val }
@@ -1331,7 +1331,7 @@ impl MirFunc {
         self.next_val = nxt
         let v = MirValId.from(nxt)
         let idx = bid.raw()
-        if idx >= 0 && idx < len(self.blocks) {
+        if idx >= 0 && idx < self.blocks.len() {
             var blk = self.blocks[idx]
             blk.params.push(MirBlockParam { val = v, ty = ty })
             self.blocks[idx] = blk
@@ -1340,10 +1340,10 @@ impl MirFunc {
     }
 
     pub pure fn add_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId
-        ensures len(self.locals) == old(len(self.locals)) + 1
-        ensures result.raw() == old(len(self.locals))
+        ensures self.locals.len() == old(self.locals.len()) + 1
+        ensures result.raw() == old(self.locals.len())
     {
-        let lid = MirLocalId.from(len(self.locals))
+        let lid = MirLocalId.from(self.locals.len())
         self.locals.push(MirLocal {
                 id = lid
                 name = name
@@ -1356,7 +1356,7 @@ impl MirFunc {
     }
 
     pure fn add_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
-        let lid = MirLocalId.from(len(self.locals))
+        let lid = MirLocalId.from(self.locals.len())
         self.locals.push(MirLocal {
                 id = lid
                 name = name
@@ -1369,10 +1369,10 @@ impl MirFunc {
     }
 
     pub pure fn push_inst(inout self, bid MirBlockId, inst MirInst)
-        ensures len(self.blocks) == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len())
     {
         let idx = bid.raw()
-        if idx >= 0 && idx < len(self.blocks) {
+        if idx >= 0 && idx < self.blocks.len() {
             var blk = self.blocks[idx]
             blk.insts.push(inst)
             self.blocks[idx] = blk
@@ -1380,10 +1380,10 @@ impl MirFunc {
     }
 
     pub pure fn set_term(inout self, bid MirBlockId, term MirTerm)
-        ensures len(self.blocks) == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len())
     {
         let idx = bid.raw()
-        if idx >= 0 && idx < len(self.blocks) {
+        if idx >= 0 && idx < self.blocks.len() {
             var blk = self.blocks[idx]
             blk.term = term
             self.blocks[idx] = blk

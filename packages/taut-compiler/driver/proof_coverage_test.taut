@@ -161,7 +161,7 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
     io.println("| Module | Total | AutoProvedByKernel | (transparent_pure_def) | ExternalLeanProved | NeedsProofOrSpec | Covered % |")
     io.println("|---|---:|---:|---:|---:|---:|---:|")
     var fi = 0
-    while fi < len(sample_files) {
+    while fi < sample_files.len() {
         let rel = sample_files[fi]
         let cov = match ProofCoverageReporter.analyze_file(loader.PathUtil.join(root, rel), CompileOptions.default()) {
             Ok(r) => r
@@ -692,7 +692,7 @@ fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
     var tot_ext = 0
     var tot_need = 0
     var fi = 0
-    while fi < len(kernel_files) {
+    while fi < kernel_files.len() {
         let rel = kernel_files[fi]
         let cov = match ProofCoverageReporter.analyze_file(loader.PathUtil.join(root, rel), CompileOptions.default()) {
             Ok(r) => r
@@ -706,7 +706,7 @@ fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
         assert cov.full_coverage_ok
         assert cov.require_full_coverage().is_ok()
         var ei = 0
-        while ei < len(cov.entries) {
+        while ei < cov.entries.len() {
             assert cov.entries[ei].bucket.tag() != ProofCoverageBucket.NeedsProofOrSpec.tag()
             assert cov.entries[ei].gap_reason.tag() != CoverageGapReason.UnprovedObligation.tag()
             ei = d_inc(ei)
@@ -798,7 +798,7 @@ fn test_wave0_proof_strength_and_explicit_is_transparent_pure_classification() {
     assert fk.full_coverage_ok && fk.external_lean_exact >= 3
     var saw_fk_exact = false
     var fi = 0
-    while fi < len(fk.entries) {
+    while fi < fk.entries.len() {
         if fk.entries[fi].fn_name == "farkas_weight_nonneg" {
             assert fk.entries[fi].proof_strength.tag() == ProofStrength.ExternalLeanExact.tag()
             assert !fk.entries[fi].is_transparent_pure
@@ -822,7 +822,7 @@ fn test_wave0_proof_strength_and_explicit_is_transparent_pure_classification() {
     assert bv.full_coverage_ok && bv.external_lean_weakened >= 1
     var saw_bv_weak = false
     var bi = 0
-    while bi < len(bv.entries) {
+    while bi < bv.entries.len() {
         if bv.entries[bi].fn_name == "bv_valid_width" {
             assert bv.entries[bi].proof_strength.tag() == ProofStrength.ExternalLeanWeakened.tag()
             assert !bv.entries[bi].is_transparent_pure

@@ -46,12 +46,12 @@ impl DepP3PlanBuilder {
     pure fn render_type_for_kernel(arena syntax.AstArena, tid syntax.TypeId) Text {
         if !tid.is_some() { return "" }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) { return "" }
+        if idx < 0 || idx >= arena.types.len() { return "" }
         let tn = arena.types[idx]
         if tn.kind.tag() == syntax.TypeKind.TyFn.tag() {
             let b = text.TextBuilder.new()
             var i = 0
-            while i < len(tn.args) {
+            while i < tn.args.len() {
                 b.push(DepP3PlanBuilder.render_type_for_kernel(arena, tn.args[i]))
                 b.push(" -> ")
                 i = v_inc(i)
@@ -72,7 +72,7 @@ impl DepP3PlanBuilder {
         DepP3PlanBuilder.extract_univ_params_from_text(sort_txt, level_params)
 
         var gi0 = 0
-        while gi0 < len(d.generic_params) {
+        while gi0 < d.generic_params.len() {
             let gp = d.generic_params[gi0]
             DepP3PlanBuilder.extract_univ_params_from_text(gp.bound_text, level_params)
             gi0 = v_inc(gi0)
@@ -81,7 +81,7 @@ impl DepP3PlanBuilder {
         // Classify each generic param as level param, uniform param, or dependent index
         var has_gadt_ret = false
         var vi0 = 0
-        while vi0 < len(d.variants) {
+        while vi0 < d.variants.len() {
             if d.variants[vi0].ret_ty.is_some() { has_gadt_ret = true }
             vi0 = v_inc(vi0)
         }
@@ -91,7 +91,7 @@ impl DepP3PlanBuilder {
         var index_names List[Text] = []
         var index_tys List[Text] = []
         var gi = 0
-        while gi < len(d.generic_params) {
+        while gi < d.generic_params.len() {
             let gp = d.generic_params[gi]
             let btxt = gp.bound_text.trim()
             if list_has_text(level_params, gp.name) && btxt.is_empty() {
@@ -111,13 +111,13 @@ impl DepP3PlanBuilder {
 
         var lp_json List[json.JsonValue] = []
         var li = 0
-        while li < len(level_params) {
+        while li < level_params.len() {
             lp_json.push(json.JStr(level_params[li]))
             li = v_inc(li)
         }
         var p_json List[json.JsonValue] = []
         var pi = 0
-        while pi < len(param_names) && pi < len(param_tys) {
+        while pi < param_names.len() && pi < param_tys.len() {
             p_json.push(
                 json.JsonValue.object()
                 .set("name", json.JStr(param_names[pi]))
@@ -127,7 +127,7 @@ impl DepP3PlanBuilder {
         }
         var i_json List[json.JsonValue] = []
         var ii = 0
-        while ii < len(index_names) && ii < len(index_tys) {
+        while ii < index_names.len() && ii < index_tys.len() {
             i_json.push(
                 json.JsonValue.object()
                 .set("name", json.JStr(index_names[ii]))
@@ -138,12 +138,12 @@ impl DepP3PlanBuilder {
 
         var ctors_json List[json.JsonValue] = []
         var vi = 0
-        while vi < len(d.variants) {
+        while vi < d.variants.len() {
             let vn = d.variants[vi]
             var fields_json List[json.JsonValue] = []
             var fi = 0
-            while fi < len(vn.payload) {
-                let fnm = if fi < len(vn.payload_names) && !vn.payload_names[fi].is_empty() {
+            while fi < vn.payload.len() {
+                let fnm = if fi < vn.payload_names.len() && !vn.payload_names[fi].is_empty() {
                     vn.payload_names[fi]
                 } else {
                     "f" ++ text.from_int(fi)
@@ -157,7 +157,7 @@ impl DepP3PlanBuilder {
                 fi = v_inc(fi)
             }
             var sfi = 0
-            while sfi < len(vn.fields) {
+            while sfi < vn.fields.len() {
                 let sf = vn.fields[sfi]
                 let fty = DepP3PlanBuilder.render_type_for_kernel(arena, sf.ty)
                 fields_json.push(
@@ -171,8 +171,8 @@ impl DepP3PlanBuilder {
             if vn.ret_ty.is_some() {
                 let rtxt = DepP3PlanBuilder.render_type_for_kernel(arena, vn.ret_ty)
                 let (_, rargs) = DepP3NatBridge.split_ty_head_args(rtxt)
-                var ri = len(param_names)
-                while ri < len(rargs) {
+                var ri = param_names.len()
+                while ri < rargs.len() {
                     ret_idx_json.push(json.JStr(rargs[ri]))
                     ri = v_inc(ri)
                 }
@@ -189,7 +189,7 @@ impl DepP3PlanBuilder {
         ind_recs.push(DepP3InductiveRecord {
                 name = d.name
                 sort_text = if sort_txt.is_empty() { "inferred" } else { sort_txt }
-                ctor_count = len(d.variants)
+                ctor_count = d.variants.len()
                 verified_ok = false
         })
 
@@ -210,7 +210,7 @@ impl DepP3PlanBuilder {
         DepP3PlanBuilder.extract_univ_params_from_text(rtxt, lps)
         var p_json List[json.JsonValue] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pm = d.params[pi]
             let pty = if pm.ty.is_some() { DepP3PlanBuilder.render_type_for_kernel(arena, pm.ty) } else { "Prop" }
             DepP3PlanBuilder.extract_univ_params_from_text(pty, lps)
@@ -219,7 +219,7 @@ impl DepP3PlanBuilder {
         }
         var lp_json List[json.JsonValue] = []
         var li = 0
-        while li < len(lps) {
+        while li < lps.len() {
             lp_json.push(json.JStr(lps[li]))
             li = v_inc(li)
         }
@@ -240,7 +240,7 @@ impl DepP3PlanBuilder {
         // Detect explicit `Type[u] : Type[u]` self-impredicativity in return type / let annotations
         var univ_names List[Text] = []
         var gi = 0
-        while gi < len(d.generic_params) {
+        while gi < d.generic_params.len() {
             let gp = d.generic_params[gi]
             if gp.bound_text.is_empty() {
                 univ_names.push(gp.name)
@@ -252,7 +252,7 @@ impl DepP3PlanBuilder {
         DepP3PlanBuilder.extract_univ_params_from_text(ret_txt, univ_names)
         // `requires u < v` / `requires u < u` between universe parameters
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             match arena_get_expr(arena, d.clauses[ci]) {
                 Some(ce) => {
                     DepP3PlanBuilder.collect_univ_rel_expr(arena, ce, univ_names, out, 0)
@@ -263,7 +263,7 @@ impl DepP3PlanBuilder {
         }
         // Check `proof fn bad[u]() Type[u] { Type[u] }` or `let x Type[u] = Type[u]`
         var si = 0
-        while si < len(d.body) {
+        while si < d.body.len() {
             match arena_get_stmt(arena, d.body[si]) {
                 Some(st) => {
                     if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
@@ -282,7 +282,7 @@ impl DepP3PlanBuilder {
                             )
                         }
                     } else if (st.kind.tag() == syntax.StmtKind.StReturn.tag()
-                        || (st.kind.tag() == syntax.StmtKind.StExpr.tag() && si == v_dec(len(d.body))))
+                        || (st.kind.tag() == syntax.StmtKind.StExpr.tag() && si == v_dec(d.body.len())))
                         && ret_txt.starts_with("Type[") && st.expr.is_some() {
                         let rhs = syntax.SyntaxFmt.expr_to_text(arena, st.expr).trim()
                         if rhs == ret_txt {
@@ -369,7 +369,7 @@ impl DepP3PlanBuilder {
             let scrut_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs).trim()
             var scrut_ty = ""
             var pi = 0
-            while pi < len(param_names) && pi < len(param_tys) {
+            while pi < param_names.len() && pi < param_tys.len() {
                 if param_names[pi] == scrut_txt {
                     scrut_ty = param_tys[pi]
                     break
@@ -382,7 +382,7 @@ impl DepP3PlanBuilder {
                     var has_wild = false
                     var covered List[json.JsonValue] = []
                     var ai = 0
-                    while ai < len(en.arms) {
+                    while ai < en.arms.len() {
                         let arm = en.arms[ai]
                         if arm.pat.is_some() {
                             let ptxt = syntax.SyntaxFmt.pat_to_text(arena, arm.pat).trim()
@@ -400,7 +400,7 @@ impl DepP3PlanBuilder {
                     if !has_wild {
                         var p_json List[json.JsonValue] = []
                         var j = 0
-                        while j < len(param_names) && j < len(param_tys) {
+                        while j < param_names.len() && j < param_tys.len() {
                             if param_tys[j] == "Nat" {
                                 p_json.push(
                                     json.JsonValue.object()
@@ -412,7 +412,7 @@ impl DepP3PlanBuilder {
                         }
                         var h_json List[json.JsonValue] = []
                         var hi = 0
-                        while hi < len(hyps) {
+                        while hi < hyps.len() {
                             h_json.push(json.JStr(hyps[hi]))
                             hi = v_inc(hi)
                         }
@@ -436,7 +436,7 @@ impl DepP3PlanBuilder {
                 }
             }
             var arm_i = 0
-            while arm_i < len(en.arms) {
+            while arm_i < en.arms.len() {
                 DepP3PlanBuilder.collect_omitted_matches_in_expr(
                     arena, en.arms[arm_i].body, fn_name, param_names, param_tys, hyps, ind_names, out, recs, v_inc(depth)
                 )
@@ -491,7 +491,7 @@ impl DepP3PlanBuilder {
         var p_names = param_names
         var p_tys = param_tys
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
@@ -527,7 +527,7 @@ impl DepP3PlanBuilder {
         var nat_params List[Text] = []
         var p_json List[json.JsonValue] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pm = d.params[pi]
             let pty = if pm.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, pm.ty) } else { "" }
             if pty == "Nat" {
@@ -540,8 +540,8 @@ impl DepP3PlanBuilder {
         var subst_from List[Text] = []
         var subst_to List[Text] = []
         var ri = 0
-        while ri < len(d.clauses) {
-            let ck = if ri < len(d.clause_kinds) { d.clause_kinds[ri] } else { "" }
+        while ri < d.clauses.len() {
+            let ck = if ri < d.clause_kinds.len() { d.clause_kinds[ri] } else { "" }
             if ck == "requires" {
                 match arena_get_expr(arena, d.clauses[ri]) {
                     Some(ce) => {
@@ -565,8 +565,8 @@ impl DepP3PlanBuilder {
         }
 
         var ci = 0
-        while ci < len(d.clauses) {
-            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+        while ci < d.clauses.len() {
+            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
             if ck == "ensures" {
                 match arena_get_expr(arena, d.clauses[ci]) {
                     Some(ce) => {
@@ -574,11 +574,11 @@ impl DepP3PlanBuilder {
                             && ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
                             var lt = syntax.SyntaxFmt.expr_to_text(arena, ce.lhs).trim()
                             var rt = syntax.SyntaxFmt.expr_to_text(arena, ce.rhs).trim()
-                            let mentions_nat = len(nat_params) > 0
+                            let mentions_nat = nat_params.len() > 0
                                 || lt.contains("Nat.") || rt.contains("Nat.")
                             if mentions_nat {
                                 var si = 0
-                                while si < len(subst_from) && si < len(subst_to) {
+                                while si < subst_from.len() && si < subst_to.len() {
                                     lt = DepP3NatBridge.subst_ident_in_text(lt, subst_from[si], subst_to[si])
                                     rt = DepP3NatBridge.subst_ident_in_text(rt, subst_from[si], subst_to[si])
                                     si = v_inc(si)
@@ -625,7 +625,7 @@ impl DepP3PlanBuilder {
         var omit_recs List[DepP3OmittedWitnessRecord] = []
 
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && attrs_has(d.attrs, "proof.inductive") {
@@ -641,7 +641,7 @@ impl DepP3PlanBuilder {
         }
 
         var fi = 0
-        while fi < len(prog.decls) {
+        while fi < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[fi]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !sorry_taint.is_tainted(d.name) {
@@ -650,7 +650,7 @@ impl DepP3PlanBuilder {
                         var pnames List[Text] = []
                         var ptys List[Text] = []
                         var pi = 0
-                        while pi < len(d.params) {
+                        while pi < d.params.len() {
                             pnames.push(d.params[pi].name)
                             ptys.push(
                                 if d.params[pi].ty.is_some() {
@@ -662,7 +662,7 @@ impl DepP3PlanBuilder {
                             pi = v_inc(pi)
                         }
                         var gi = 0
-                        while gi < len(d.generic_params) {
+                        while gi < d.generic_params.len() {
                             let gp = d.generic_params[gi]
                             if gp.bound_text.trim() == "Nat" && !list_has_text(pnames, gp.name) {
                                 pnames.push(gp.name)
@@ -672,8 +672,8 @@ impl DepP3PlanBuilder {
                         }
                         var hyps List[Text] = []
                         var ci = 0
-                        while ci < len(d.clauses) {
-                            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+                        while ci < d.clauses.len() {
+                            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
                             if ck == "requires" || ck == "where" {
                                 let ht = syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci]).trim()
                                 if ht.contains("==") { hyps.push(ht) }
@@ -692,7 +692,7 @@ impl DepP3PlanBuilder {
 
         var wf_json List[json.JsonValue] = []
         var wi = 0
-        while wi < len(wf_checks) {
+        while wi < wf_checks.len() {
             let wf = wf_checks[wi]
             wf_json.push(
                 json.JsonValue.object()
@@ -705,8 +705,8 @@ impl DepP3PlanBuilder {
             wi = v_inc(wi)
         }
 
-        let has_any = len(univ_cs) > 0 || len(inds) > 0 || len(axioms) > 0
-            || len(nat_thms) > 0 || len(omit_matches) > 0 || len(wf_json) > 0
+        let has_any = univ_cs.len() > 0 || inds.len() > 0 || axioms.len() > 0
+            || nat_thms.len() > 0 || omit_matches.len() > 0 || wf_json.len() > 0
         if !has_any {
             return ("", false, [], [])
         }

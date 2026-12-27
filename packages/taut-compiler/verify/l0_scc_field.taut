@@ -93,8 +93,8 @@ pure fn decl_peek_has_field_rec_guard(
     ct L0ConstTable
 ) Bool {
     if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
-        || owner_ty.is_empty() || len(d.params) == 0 || d.params[0].name != "self"
-        || !d.params[0].is_inout || len(d.body) < 5 || len(d.body) > 6 {
+        || owner_ty.is_empty() || d.params.len() == 0 || d.params[0].name != "self"
+        || !d.params[0].is_inout || d.body.len() < 5 || d.body.len() > 6 {
         return false
     }
     let st0 = match arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
@@ -131,7 +131,7 @@ pure fn stmts_may_mutate_any_field(a syntax.AstArena, stmts List[syntax.StmtId],
     if d > 128 { return true }
     let nd = v_inc(d)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return true } }
         if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
             if assign_lhs_touches_field_or_self(a, st.lhs, field, false, 0) {
@@ -177,12 +177,12 @@ pure fn expr_may_mutate_any_field(a syntax.AstArena, eid syntax.ExprId, field Te
         return true
     }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         if expr_may_mutate_any_field(a, en.args[ai], field, nd) { return true }
         ai = v_inc(ai)
     }
     var mi = 0
-    while mi < len(en.arms) {
+    while mi < en.arms.len() {
         if expr_may_mutate_any_field(a, en.arms[mi].guard, field, nd)
             || expr_may_mutate_any_field(a, en.arms[mi].body, field, nd) {
             return true
@@ -201,7 +201,7 @@ pure fn prog_has_external_field_mutation(
     cut_decl_ids List[Int]
 ) Bool {
     var di = 0
-    while di < len(prog.decls) {
+    while di < prog.decls.len() {
         let did = prog.decls[di]
         match arena_get_decl(a, did) {
             Some(d) => match d.kind {
@@ -211,7 +211,7 @@ pure fn prog_has_external_field_mutation(
                 }
                 syntax.DeclKind.DkImpl => {
                     var mi = 0
-                    while mi < len(d.methods) {
+                    while mi < d.methods.len() {
                         let mdid = d.methods[mi]
                         if !list_has_int(cut_decl_ids, mdid.raw()) {
                             match arena_get_decl(a, mdid) {
@@ -253,12 +253,12 @@ pure fn expr_has_early_exit(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
         return true
     }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         if expr_has_early_exit(a, en.args[ai], nd) { return true }
         ai = v_inc(ai)
     }
     var mi = 0
-    while mi < len(en.arms) {
+    while mi < en.arms.len() {
         if expr_has_early_exit(a, en.arms[mi].guard, nd) || expr_has_early_exit(a, en.arms[mi].body, nd) {
             return true
         }
@@ -271,7 +271,7 @@ pure fn stmts_have_early_exit(a syntax.AstArena, stmts List[syntax.StmtId], d In
     if d > 24 { return true }
     let nd = v_inc(d)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return true } }
         if st.kind.match(syntax.StmtKind.StReturn | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue) {
             return true
@@ -322,12 +322,12 @@ pure fn expr_calls_any_scc(
         return true
     }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         if expr_calls_any_scc(a, en.args[ai], owner_ty, name_map, scc, nd) { return true }
         ai = v_inc(ai)
     }
     var mi = 0
-    while mi < len(en.arms) {
+    while mi < en.arms.len() {
         if expr_calls_any_scc(a, en.arms[mi].guard, owner_ty, name_map, scc, nd)
             || expr_calls_any_scc(a, en.arms[mi].body, owner_ty, name_map, scc, nd) {
             return true
@@ -348,7 +348,7 @@ pure fn stmts_call_any_scc(
     if d > 24 { return true }
     let nd = v_inc(d)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return true } }
         if expr_calls_any_scc(a, st.expr, owner_ty, name_map, scc, nd)
             || stmts_call_any_scc(a, st.body, owner_ty, name_map, scc, nd)
@@ -441,12 +441,12 @@ pure fn expr_scc_field_safe(
         return false
     }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         if !expr_scc_field_safe(a, en.args[ai], owner_ty, field, name_map, scc, nd) { return false }
         ai = v_inc(ai)
     }
     var mi = 0
-    while mi < len(en.arms) {
+    while mi < en.arms.len() {
         if !expr_scc_field_safe(a, en.arms[mi].guard, owner_ty, field, name_map, scc, nd)
             || !expr_scc_field_safe(a, en.arms[mi].body, owner_ty, field, name_map, scc, nd) {
             return false
@@ -468,7 +468,7 @@ pure fn stmts_scc_field_safe(
     if d > 128 { return false }
     let nd = v_inc(d)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
             if assign_lhs_touches_field_or_self(a, st.lhs, field, true, 0) {
@@ -507,8 +507,8 @@ pure fn detect_field_depth_cut_wrapper(
 ) FieldCutWrapperMeta {
     let no_cut = FieldCutWrapperMeta { is_cut = false, field_name = "", bound = 0 }
     if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
-        || owner_ty.is_empty() || len(d.params) == 0 || d.params[0].name != "self"
-        || !d.params[0].is_inout || len(d.body) < 5 || len(d.body) > 6 {
+        || owner_ty.is_empty() || d.params.len() == 0 || d.params[0].name != "self"
+        || !d.params[0].is_inout || d.body.len() < 5 || d.body.len() > 6 {
         return no_cut
     }
     // Stmt 0: `if self.<f> >= K { return <base> }`
@@ -569,7 +569,7 @@ pure fn detect_field_depth_cut_wrapper(
     }
     if !expr_is_ident_named(a, st4.expr, saved_nm) { return no_cut }
     // Optional Stmt 5: pure return of `res` (0 SCC calls, 0 field mutations)
-    if len(d.body) == 6 {
+    if d.body.len() == 6 {
         if !has_res || st3.name.is_empty() { return no_cut }
         let st5 = match arena_get_stmt(a, d.body[5]) { Some(v) => v, None => { return no_cut } }
         if st5.kind.tag() != syntax.StmtKind.StExpr.tag() && st5.kind.tag() != syntax.StmtKind.StReturn.tag() {
@@ -592,10 +592,10 @@ impl L0Verifier {
         adj List[List[Int]],
         scc List[Int]
     ) Bool {
-        if len(scc) == 0 { return false }
-        let n_scc = len(scc)
+        if scc.len() == 0 { return false }
+        let n_scc = scc.len()
         let first_m = scc[0]
-        if first_m < 0 || first_m >= len(nodes) { return false }
+        if first_m < 0 || first_m >= nodes.len() { return false }
         let owner_ty = nodes[first_m].owner_ty
         if owner_ty.is_empty() { return false }
 
@@ -606,11 +606,11 @@ impl L0Verifier {
         var si = 0
         while si < n_scc {
             let m = scc[si]
-            if m < 0 || m >= len(nodes) || nodes[m].owner_ty != owner_ty {
+            if m < 0 || m >= nodes.len() || nodes[m].owner_ty != owner_ty {
                 return false
             }
             let md = match arena_get_decl(a, nodes[m].decl_id) { Some(v) => v, None => { return false } }
-            if !md.is_pure || md.is_unsafe || attrs_has(md.attrs, "verify.opaque") || len(md.body) == 0 {
+            if !md.is_pure || md.is_unsafe || attrs_has(md.attrs, "verify.opaque") || md.body.len() == 0 {
                 return false
             }
             let cm = detect_field_depth_cut_wrapper(a, md, owner_ty, name_map, scc, self.unit_inc_fns, self.const_table)
@@ -628,7 +628,7 @@ impl L0Verifier {
             }
             si = v_inc(si)
         }
-        if len(cut_decl_ids) == 0 || field_name.is_empty() { return false }
+        if cut_decl_ids.len() == 0 || field_name.is_empty() { return false }
 
         // Global non-mutation check: zero functions outside `cut_decl_ids` may assign to `.<field_name>`!
         if prog_has_external_field_mutation(a, prog, field_name, cut_decl_ids) {
@@ -638,19 +638,19 @@ impl L0Verifier {
         // Verify every non-cut SCC member is field-safe, single-receiver (`self`), and `G \ C` is a DAG!
         var non_cut_edges List[List[Int]] = []
         si = 0
-        while si < n_scc && si < len(is_cut_flags) {
+        while si < n_scc && si < is_cut_flags.len() {
             var outs List[Int] = []
             if !is_cut_flags[si] {
                 let m = scc[si]
-                if m < 0 || m >= len(nodes) || m >= len(adj) { return false }
+                if m < 0 || m >= nodes.len() || m >= adj.len() { return false }
                 let md = match arena_get_decl(a, nodes[m].decl_id) { Some(v) => v, None => { return false } }
                 if !stmts_scc_field_safe(a, md.body, owner_ty, field_name, name_map, scc, 0) {
                     return false
                 }
                 var ei = 0
-                while ei < len(adj[m]) {
+                while ei < adj[m].len() {
                     let dst_s = list_index_of_int(scc, adj[m][ei])
-                    if dst_s >= 0 && dst_s < len(is_cut_flags) && !is_cut_flags[dst_s] {
+                    if dst_s >= 0 && dst_s < is_cut_flags.len() && !is_cut_flags[dst_s] {
                         outs.push(dst_s)
                     }
                     ei = v_inc(ei)
@@ -666,7 +666,7 @@ impl L0Verifier {
         si = 0
         while si < n_scc {
             let m = scc[si]
-            if m >= 0 && m < len(nodes) {
+            if m >= 0 && m < nodes.len() {
                 match arena_get_decl(a, nodes[m].decl_id) {
                     Some(md) => {
                         self.add_proof(
@@ -686,7 +686,7 @@ impl L0Verifier {
     /// Direct zero-graph scan for structural ADT recursion when no depth-guarded SCCs exist in the module.
     pure fn certify_structural_adt_nodes_direct(inout self, a syntax.AstArena, nodes List[RecNodeMeta]) {
         var ni = 0
-        while ni < len(nodes) {
+        while ni < nodes.len() {
             discard self.try_certify_structural_adt_rec(a, nodes, [ni])
             ni = v_inc(ni)
         }
@@ -702,7 +702,7 @@ impl L0Verifier {
         scc_done List[Bool]
     ) {
         var ni = 0
-        while ni < len(nodes) && ni < len(adj) && ni < len(scc_done) {
+        while ni < nodes.len() && ni < adj.len() && ni < scc_done.len() {
             if !scc_done[ni] && list_has_int(adj[ni], ni) {
                 discard self.try_certify_structural_adt_rec(a, nodes, [ni])
             }
@@ -720,30 +720,30 @@ impl L0Verifier {
         nodes List[RecNodeMeta],
         scc List[Int]
     ) Bool {
-        if len(scc) != 1 { return false }
+        if scc.len() != 1 { return false }
         let m = scc[0]
-        if m < 0 || m >= len(nodes) { return false }
+        if m < 0 || m >= nodes.len() { return false }
         let d = match arena_get_decl(a, nodes[m].decl_id) {
             Some(v) => v
             None => { return false }
         }
-        if !d.is_pure || d.is_unsafe || len(d.body) == 0 { return false }
+        if !d.is_pure || d.is_unsafe || d.body.len() == 0 { return false }
         // Collect enum names declared in this AST arena so we ONLY certify finite inductive enum params.
         var enum_names List[Text] = []
         var di = 0
-        while di < len(a.decls) {
+        while di < a.decls.len() {
             if a.decls[di].kind.tag() == syntax.DeclKind.DkEnum.tag() && !a.decls[di].name.is_empty() {
                 enum_names.push(a.decls[di].name)
             }
             di = v_inc(di)
         }
-        if len(enum_names) == 0 { return false }
+        if enum_names.len() == 0 { return false }
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let p = d.params[pi]
             if !p.is_inout && !p.name.is_empty() && p.ty.is_some() {
                 let tidx = p.ty.raw() - 1
-                let p_tn = if tidx >= 0 && tidx < len(a.types) { strip_mod_qual_name(a.types[tidx].name) } else { "" }
+                let p_tn = if tidx >= 0 && tidx < a.types.len() { strip_mod_qual_name(a.types[tidx].name) } else { "" }
                 if list_has_text(enum_names, p_tn) {
                     var saw_rec = false
                     if stmts_all_rec_calls_struct_subterm(a, d.body, d.name, p.name, pi, [], saw_rec, 0) && saw_rec {
@@ -765,7 +765,7 @@ impl L0Verifier {
 /// Checks whether `eid` is a strict structural subterm of one of `sub_binds`:
 /// `bind`, `bind[idx]`, or `bind[idx].field` (finite inductive enum payload projection).
 pure fn expr_is_struct_subterm_of(a syntax.AstArena, eid syntax.ExprId, sub_binds List[Text]) Bool {
-    if len(sub_binds) == 0 || !eid.is_some() { return false }
+    if sub_binds.len() == 0 || !eid.is_some() { return false }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         return list_has_text(sub_binds, en.text)
@@ -786,15 +786,15 @@ pure fn expr_is_struct_subterm_of(a syntax.AstArena, eid syntax.ExprId, sub_bind
 pure fn collect_variant_pat_binds(a syntax.AstArena, pid syntax.PatId, inout out List[Text], d Int) {
     if d > 8 || !pid.is_some() { return }
     let idx = pid.raw() - 1
-    if idx < 0 || idx >= len(a.pats) { return }
+    if idx < 0 || idx >= a.pats.len() { return }
     let pat = a.pats[idx]
     if pat.kind.tag() == syntax.PatKind.PatVariant.tag() {
         var i = 0
-        while i < len(pat.sub_pats) {
+        while i < pat.sub_pats.len() {
             let sp = pat.sub_pats[i]
             if sp.is_some() {
                 let sidx = sp.raw() - 1
-                if sidx >= 0 && sidx < len(a.pats) && a.pats[sidx].kind.tag() == syntax.PatKind.PatIdent.tag()
+                if sidx >= 0 && sidx < a.pats.len() && a.pats[sidx].kind.tag() == syntax.PatKind.PatIdent.tag()
                     && !a.pats[sidx].name.is_empty() && !list_has_text(out, a.pats[sidx].name) {
                     out.push(a.pats[sidx].name)
                 }
@@ -803,7 +803,7 @@ pure fn collect_variant_pat_binds(a syntax.AstArena, pid syntax.PatId, inout out
         }
     } else if pat.kind.tag() == syntax.PatKind.PatOr.tag() {
         var i = 0
-        while i < len(pat.sub_pats) {
+        while i < pat.sub_pats.len() {
             collect_variant_pat_binds(a, pat.sub_pats[i], out, v_inc(d))
             i = v_inc(i)
         }
@@ -823,7 +823,7 @@ pure fn stmts_all_rec_calls_struct_subterm(
     if d > 32 { return false }
     let nd = v_inc(d)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         let ok = match st.kind {
             syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
@@ -911,7 +911,7 @@ pure fn expr_all_rec_calls_struct_subterm(
         }
         if is_self {
             saw_rec = true
-            if param_slot < 0 || param_slot >= len(en.args) { return false }
+            if param_slot < 0 || param_slot >= en.args.len() { return false }
             if !expr_is_struct_subterm_of(a, en.args[param_slot], sub_binds) { return false }
         }
     }
@@ -924,7 +924,7 @@ pure fn expr_all_rec_calls_struct_subterm(
             None => false
         }
         var ai = 0
-        while ai < len(en.arms) {
+        while ai < en.arms.len() {
             var arm_binds = sub_binds
             if matching_param {
                 collect_variant_pat_binds(a, en.arms[ai].pat, arm_binds, 0)
@@ -953,7 +953,7 @@ pure fn expr_all_rec_calls_struct_subterm(
         return false
     }
     var i = 0
-    while i < len(en.args) {
+    while i < en.args.len() {
         if !expr_all_rec_calls_struct_subterm(a, en.args[i], fn_name, param_name, param_slot, sub_binds, saw_rec, nd) {
             return false
         }
@@ -979,7 +979,7 @@ pure fn shift_len_local_rel_le(
 ) {
     let lk = "#len:" ++ arr_key
     var i = 0
-    while i < len(pre_lrel) {
+    while i < pre_lrel.len() {
         let r = pre_lrel[i]
         if r.lhs == lk && r.rhs != lk {
             if delta > 0 {
@@ -1019,13 +1019,13 @@ pure fn shift_len_local_rel_le(
 pure fn proves_lin_le_via_facts_ext(env L0Env, diff LinExpr) Bool {
     // 1. 2-Fact Farkas combination: `diff - f_i - f_j <= 0`
     var i = 0
-    while i < len(env.ext.lin_le_facts) {
+    while i < env.ext.lin_le_facts.len() {
         match diff.sub(env.ext.lin_le_facts[i].lin) {
             Some(rem1) => {
                 let riv1 = rem1.eval_interval(env)
                 if !riv1.empty && riv1.hi <= 0 { return true }
                 var j = v_inc(i)
-                while j < len(env.ext.lin_le_facts) {
+                while j < env.ext.lin_le_facts.len() {
                     match rem1.sub(env.ext.lin_le_facts[j].lin) {
                         Some(rem2) => {
                             if (rem2.is_const() && rem2.const_val <= 0)
@@ -1046,7 +1046,7 @@ pure fn proves_lin_le_via_facts_ext(env L0Env, diff LinExpr) Bool {
     }
     // 2. Sound 1-step `rel_le` / `local_rel_le` -> `sym_lin` substitution (proves `bytes_view`, `Slice.split_at`)
     var ti = 0
-    while ti < len(diff.terms) {
+    while ti < diff.terms.len() {
         let t = diff.terms[ti]
         if t.coeff == 1 {
             if proves_lin_subst_pos_term(env, diff, t.name, env.rel_le)
@@ -1065,7 +1065,7 @@ pure fn proves_lin_le_via_facts_ext(env L0Env, diff LinExpr) Bool {
 }
 
 pure fn extract_len_sym_arr(s Text) Text {
-    let n = len(s)
+    let n = s.len()
     if s.starts_with("#len:") && n >= 5 { return s[5..n] }
     if s.starts_with("old(len(") && s.ends_with("))") && n >= 10 { return s[8..n - 2] }
     ""
@@ -1102,7 +1102,7 @@ pure fn lin_diff_le_zero_in_env(env L0Env, d2 LinExpr) Bool {
 
 pure fn proves_lin_subst_pos_term(env L0Env, diff LinExpr, tname Text, rels List[RelDiffBound]) Bool {
     var ri = 0
-    while ri < len(rels) {
+    while ri < rels.len() {
         let r = rels[ri]
         if r.lhs == tname && r.rhs != tname && !env.is_mutated(r.rhs) && !env.is_mutated(key_root_ident(r.rhs)) {
             match env.get_sym_lin(r.rhs) {
@@ -1128,7 +1128,7 @@ pure fn proves_lin_subst_pos_term(env L0Env, diff LinExpr, tname Text, rels List
 
 pure fn proves_lin_subst_neg_term(env L0Env, diff LinExpr, tname Text, rels List[RelDiffBound]) Bool {
     var ri = 0
-    while ri < len(rels) {
+    while ri < rels.len() {
         let r = rels[ri]
         if r.rhs == tname && r.lhs != tname && !env.is_mutated(r.lhs) && !env.is_mutated(key_root_ident(r.lhs)) {
             match env.get_sym_lin(r.lhs) {
@@ -1150,257 +1150,4 @@ pure fn proves_lin_subst_neg_term(env L0Env, diff LinExpr, tname Text, rels List
         ri = v_inc(ri)
     }
     false
-}
-
-/// Snapshots refined pre-mutation bounds into `old(<key>)` and `#old_len:<key>` BEFORE the first mutation
-/// of `<key>` so `ensures` clauses referencing `old(self.count)` / `old(len(self))` preserve entry guards!
-pure fn snapshot_pre_mutation_old_facts(root Text, key Text, inout env L0Env) {
-    if !env.is_path_mutated(root, key) {
-        let old_v = "old(" ++ key ++ ")"
-        env.set(old_v, env.get(old_v).intersect(env.get(key)))
-        let old_lk = "#old_len:" ++ key
-        env.set(old_lk, env.get(old_lk).intersect(env.get_len(key)))
-    }
-}
-
-/// True iff any function contract clause mentions `old(...)` or `result`, avoiding `local_rel_le`
-/// bloat at entry of contractless methods on large records (e.g. `L0Verifier` with 50+ fields).
-pure fn clauses_need_old_rels(arena syntax.AstArena, clauses List[syntax.ExprId]) Bool {
-    var i = 0
-    while i < len(clauses) {
-        if expr_mentions_result_or_old(arena, clauses[i], 0) { return true }
-        i = v_inc(i)
-    }
-    false
-}
-
-/// Seeds `old(<fk>) == <fk>` in `local_rel_le` for scalar fields of `inout` record parameters at entry.
-pure fn seed_inout_record_scalar_old_rel(fk Text, inout env L0Env) {
-    env.add_local_rel_le("old(" ++ fk ++ ")", fk, 0)
-    env.add_local_rel_le(fk, "old(" ++ fk ++ ")", 0)
-}
-
-/// Merges unmutated `old(x)` / `old(len(x))` refinements AND pre-mutation snapshots into `env_with_res`.
-pure fn merge_old_env_refinements(entry_env L0Env, lin_env L0Env, inout env_with_res L0Env) {
-    var ebi = 0
-    while ebi < len(entry_env.bindings) {
-        let eb = entry_env.bindings[ebi]
-        let ok = "old(" ++ eb.name ++ ")"
-        let refined = if !lin_env.is_path_mutated(key_root_ident(eb.name), eb.name) {
-            eb.iv.intersect(lin_env.get(eb.name))
-        } else {
-            eb.iv.intersect(lin_env.get(ok))
-        }
-        env_with_res.set(ok, refined)
-        ebi = v_inc(ebi)
-    }
-    var eli = 0
-    while eli < len(entry_env.len_map) {
-        let el = entry_env.len_map[eli]
-        let cur_old = el.iv.intersect(lin_env.get("#old_len:" ++ el.name))
-        let refined = if !lin_env.is_path_mutated(key_root_ident(el.name), el.name) {
-            cur_old.intersect(lin_env.get_len(el.name))
-        } else {
-            cur_old
-        }
-        env_with_res.set(old_len_sym(el.name), refined)
-        eli = v_inc(eli)
-    }
-}
-
-/// Copies container length (`len_map` & `sym_len_lin`) on `dst = rhs_ident` (e.g. `self.buf = cleared`).
-pure fn copy_container_assign_len(
-    arena syntax.AstArena,
-    dst Text,
-    rhs_eid syntax.ExprId,
-    pre_env L0Env,
-    inout env L0Env
-) {
-    let rv = match arena_get_expr(arena, rhs_eid) {
-        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text != dst { en.text } else { "" }
-        None => ""
-    }
-    if rv.is_empty() { return }
-    let r_len = pre_env.get_len(rv)
-    if !r_len.empty && (r_len.lo > 0 || r_len.hi < MAX_ALLOC_LEN) {
-        env.set_len(dst, r_len)
-        env.add_local_rel_le("#len:" ++ dst, "#len:" ++ rv, 0)
-        env.add_local_rel_le("#len:" ++ rv, "#len:" ++ dst, 0)
-    }
-    match pre_env.get_sym_len_lin(rv) {
-        Some(sl) => { env.set_sym_len_lin(dst, sl) }
-        None => {}
-    }
-}
-
-/// Sound unit-decrement relation preservation on `v = rhs` where `pre_env` proves `rhs == v - 1`
-/// (or `v = v - 1`): shifts `lhs - v <= d` -> `d + 1` and `v - rhs2 <= d` -> `d - 1` (proves `FixedVec.pop`!).
-pure fn preserve_field_unit_inc_or_dec(
-    arena syntax.AstArena,
-    fkey Text,
-    assign_op syntax.AssignOpKind,
-    rhs_eid syntax.ExprId,
-    cur_fiv Interval,
-    pre_env L0Env,
-    inout env L0Env
-) {
-    var is_inc = false
-    var is_dec = false
-    if assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
-        is_inc = eval_const_int_in_env(arena, rhs_eid, pre_env, 0) == Some(1)
-    } else if assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
-        is_dec = eval_const_int_in_env(arena, rhs_eid, pre_env, 0) == Some(1)
-    } else if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
-        match arena_get_expr(arena, rhs_eid) {
-            Some(re) => {
-                if re.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                    && re.bin_op.tag() == syntax.BinOpKind.BinAdd.tag()
-                    && extract_ident_or_raw_in_env(arena, re.lhs, pre_env) == Some(fkey)
-                    && eval_const_int_in_env(arena, re.rhs, pre_env, 0) == Some(1) {
-                    is_inc = true
-                } else if re.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                    && re.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
-                    && extract_ident_or_raw_in_env(arena, re.lhs, pre_env) == Some(fkey)
-                    && eval_const_int_in_env(arena, re.rhs, pre_env, 0) == Some(1) {
-                    is_dec = true
-                } else if re.kind.tag() == syntax.ExprKind.ExIdent.tag() && re.text != fkey {
-                    let d1 = pre_env.best_local_or_rel_le(re.text, fkey)
-                    let d2 = pre_env.best_local_or_rel_le(fkey, re.text)
-                    if d1 == Some(-1) && d2 == Some(1) { is_dec = true }
-                    if d1 == Some(1) && d2 == Some(-1) { is_inc = true }
-                    if !is_dec && !is_inc {
-                        match pre_env.get_sym_lin(re.text) {
-                            Some(sl) => if len(sl.terms) == 1 && sl.terms[0].coeff == 1 {
-                                let tnm = sl.terms[0].name
-                                let matches_f = tnm == fkey
-                                    || (tnm == "old(" ++ fkey ++ ")"
-                                    && !pre_env.is_path_mutated(key_root_ident(fkey), fkey))
-                                if matches_f && sl.const_val == -1 { is_dec = true }
-                                if matches_f && sl.const_val == 1 { is_inc = true }
-                            }
-                            None => {}
-                        }
-                    }
-                }
-            }
-            None => {}
-        }
-    }
-    if is_inc && !cur_fiv.empty && cur_fiv.hi < VERIFY_I64_MAX {
-        env.preserve_rel_le_on_unit_inc(pre_env, fkey)
-    } else if is_dec && !cur_fiv.empty && cur_fiv.lo > VERIFY_I64_MIN {
-        preserve_rel_list_on_unit_dec(pre_env.rel_le, fkey, env)
-        preserve_rel_list_on_unit_dec(pre_env.ext.local_rel_le, fkey, env)
-    }
-}
-
-pure fn preserve_rel_list_on_unit_dec(rels List[RelDiffBound], var_name Text, inout env L0Env) {
-    var i = 0
-    while i < len(rels) {
-        let r = rels[i]
-        if r.lhs == var_name && r.rhs != var_name {
-            match v_checked_sub(r.max_diff, 1) {
-                Some(nd) => { env.add_local_rel_le(var_name, r.rhs, nd) }
-                None => {}
-            }
-        } else if r.rhs == var_name && r.lhs != var_name {
-            match v_checked_add(r.max_diff, 1) {
-                Some(nd) => { env.add_local_rel_le(r.lhs, var_name, nd) }
-                None => {}
-            }
-        }
-        i = v_inc(i)
-    }
-}
-
-/// Maps `x.len()` -> `Some("<x>.len")` ONLY when `env.has_binding("<x>.len")` (e.g. `Span`/`MutSpan`
-/// record field `.len`, NEVER builtin container `List`/`Bytes`/`Text`).
-pure fn extract_span_len_field_key(
-    arena syntax.AstArena,
-    en syntax.ExprNode,
-    env L0Env,
-    depth Int
-) Option[Text] {
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0 {
-        match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
-            Some(bk) => {
-                let lk = bk ++ ".len"
-                if env.has_binding(lk) { return Some(lk) }
-            }
-            None => {}
-        }
-    }
-    None
-}
-
-/// Checks whether a `local_rel_le` symbol key (`x`, `self.f`, `#len:self.f`, `#old_len:self.f`, `old(self.f)`)
-/// refers strictly to an outer binding/container visible in `env` (never leaking block-local `local_decls`!).
-pure fn scope_local_rel_key_visible(
-    env L0Env,
-    key Text,
-    local_decls List[Text],
-    has_locals Bool
-) Bool {
-    let n = len(key)
-    let base = if key.starts_with("#len:") && n > 5 {
-        key[5..n]
-    } else if key.starts_with("#old_len:") && n > 9 {
-        key[9..n]
-    } else if key.starts_with("old(") && key.ends_with(")") && n > 5 {
-        key[4..n - 1]
-    } else {
-        key
-    }
-    let r = key_root_ident(base)
-    if r.is_empty() || (has_locals && list_has_text(local_decls, r)) {
-        return false
-    }
-    if env.has_binding(base) || env.has_binding(r) {
-        return true
-    }
-    var li = 0
-    while li < len(env.len_map) {
-        let ln = env.len_map[li].name
-        if ln == base || ln == r || key_root_ident(ln) == r {
-            return true
-        }
-        li = v_inc(li)
-    }
-    false
-}
-
-/// Extends `extract_local_rel_key` with `old(x)` -> `"old(x)"`, `old(len(a))` -> `"#old_len:a"`,
-/// and `len(a)` / `len(result)` -> `"#len:a"` for direct `local_rel_le` relational discharge.
-pure fn extract_local_rel_key_ext(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    env L0Env,
-    ret_eid syntax.ExprId,
-    allow_result Bool
-) Option[(Text, Bool)] {
-    match arena_get_expr(arena, eid) {
-        Some(en) => if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
-            match extract_len_target_name(arena, en.args[0]) {
-                Some(ak) => { return Some(("#old_len:" ++ ak, true)) }
-                None => match extract_ident_or_raw_in_env(arena, en.args[0], env) {
-                    Some(vk) => { return Some(("old(" ++ vk ++ ")", true)) }
-                    None => {}
-                }
-            }
-        }
-        None => {}
-    }
-    match extract_len_target_name_in_env(arena, eid, env) {
-        Some(ak) => {
-            if allow_result && ak == "result" && ret_eid.is_some() {
-                match expr_arr_key_in_env(arena, ret_eid, env) {
-                    Some(rk) => { return Some(("#len:" ++ rk, true)) }
-                    None => {}
-                }
-            }
-            return Some(("#len:" ++ ak, true))
-        }
-        None => {}
-    }
-    None
 }

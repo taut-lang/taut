@@ -81,11 +81,11 @@ impl LinExpr {
     }
 
     pub pure fn is_const(self) Bool {
-        len(self.terms) == 0
+        self.terms.len() == 0
     }
 
     pub pure fn single_term(self) Option[LinTerm] {
-        if len(self.terms) == 1 {
+        if self.terms.len() == 1 {
             Some(self.terms[0])
         } else {
             None
@@ -94,7 +94,7 @@ impl LinExpr {
 
     pure fn mentions(self, target Text) Bool {
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             if self.terms[i].name == target {
                 return true
             }
@@ -107,7 +107,7 @@ impl LinExpr {
     /// Never matches `"old(...)"` entry-state snapshots when `target` is a live variable/field key.
     pure fn mentions_or_under(self, target Text) Bool {
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             if env_key_is_or_under(self.terms[i].name, target) {
                 return true
             }
@@ -119,7 +119,7 @@ impl LinExpr {
     /// True iff any term overlaps bidirectionally with `target` (`a` overlaps `a[0]` and vice versa).
     pure fn mentions_overlapping(self, target Text) Bool {
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             if env_key_overlaps(self.terms[i].name, target) {
                 return true
             }
@@ -130,7 +130,7 @@ impl LinExpr {
 
     pure fn mentions_any(self, names List[Text]) Bool {
         var i = 0
-        while i < len(names) {
+        while i < names.len() {
             if self.mentions(names[i]) {
                 return true
             }
@@ -144,7 +144,7 @@ impl LinExpr {
         let nc = wrapping { 0 - self.const_val }
         var ts List[LinTerm] = []
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             let t = self.terms[i]
             match v_checked_sub(0, t.coeff) {
                 Some(ncoeff) => if ncoeff != 0 { ts.push(LinTerm { name = t.name, coeff = ncoeff }) }
@@ -165,7 +165,7 @@ impl LinExpr {
         }
         var ts List[LinTerm] = []
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             let t = self.terms[i]
             let ncoeff = match v_checked_mul(t.coeff, factor) {
                 Some(v) => v
@@ -186,16 +186,16 @@ impl LinExpr {
         }
         var acc List[LinTerm] = []
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             acc.push(self.terms[i])
             i = v_inc(i)
         }
         var j = 0
-        while j < len(other.terms) {
+        while j < other.terms.len() {
             let ot = other.terms[j]
             var found = false
             var k = 0
-            while k < len(acc) {
+            while k < acc.len() {
                 if acc[k].name == ot.name {
                     let sum_c = match v_checked_add(acc[k].coeff, ot.coeff) {
                         Some(v) => v
@@ -214,7 +214,7 @@ impl LinExpr {
         }
         var clean List[LinTerm] = []
         var m = 0
-        while m < len(acc) {
+        while m < acc.len() {
             if acc[m].coeff != 0 {
                 clean.push(acc[m])
             }
@@ -232,7 +232,7 @@ impl LinExpr {
 
     pure fn equals(self, other LinExpr) Bool {
         match self.sub(other) {
-            Some(d) => d.const_val == 0 && len(d.terms) == 0
+            Some(d) => d.const_val == 0 && d.terms.len() == 0
             None => false
         }
     }
@@ -247,11 +247,11 @@ impl LinExpr {
     ) Option[LinExpr] {
         var acc = LinExpr.constant(self.const_val)
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             let t = self.terms[i]
             var mapped = false
             var j = 0
-            while j < len(from_names) && j < len(to_exprs) {
+            while j < from_names.len() && j < to_exprs.len() {
                 if from_names[j] == t.name {
                     let scaled = match to_exprs[j].scale(t.coeff) {
                         Some(s) => s
@@ -284,7 +284,7 @@ impl LinExpr {
     /// Collects unique `"pfield:..."` symbolic variable names referenced by this expression.
     pure fn collect_pfield_terms(self, inout out List[Text]) {
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             let nm = self.terms[i].name
             if nm.starts_with("pfield:") && !list_has_text(out, nm) {
                 out.push(nm)
@@ -295,7 +295,7 @@ impl LinExpr {
 
     /// Recognizes `1*lhs + (-1)*rhs + offset` (in either term order).
     pure fn as_diff_pair(self) Option[DiffPair] {
-        if len(self.terms) != 2 {
+        if self.terms.len() != 2 {
             return None
         }
         let t0 = self.terms[0]
@@ -313,7 +313,7 @@ impl LinExpr {
     pure fn eval_interval(self, env L0Env) Interval {
         var acc = Interval.point(self.const_val)
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             let t = self.terms[i]
             let v_iv = LinExpr.eval_term_interval(t.name, env)
             let m = v_iv.mul(Interval.point(t.coeff))
@@ -340,7 +340,7 @@ impl LinExpr {
         var all_non_pos = self.const_val <= 0
         var has_strict_neg = self.const_val < 0
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             let t = self.terms[i]
             let iv = env.get(t.name)
             if iv.empty {
@@ -376,14 +376,14 @@ impl LinExpr {
 pure fn merge_mutated_vars(a List[Text], b List[Text]) List[Text] {
     var out List[Text] = []
     var i = 0
-    while i < len(a) {
+    while i < a.len() {
         if !list_has_text(out, a[i]) {
             out.push(a[i])
         }
         i = v_inc(i)
     }
     var j = 0
-    while j < len(b) {
+    while j < b.len() {
         if !list_has_text(out, b[j]) {
             out.push(b[j])
         }
@@ -397,16 +397,16 @@ pure fn merge_sym_lins(
     b List[SymLinBinding],
     mutated List[Text]
 ) List[SymLinBinding] {
-    if len(a) == 0 || len(b) == 0 {
+    if a.len() == 0 || b.len() == 0 {
         return []
     }
     var out List[SymLinBinding] = []
     var i = 0
-    while i < len(a) {
+    while i < a.len() {
         let ba = a[i]
         if !ba.lin.mentions_any(mutated) {
             var j = 0
-            while j < len(b) {
+            while j < b.len() {
                 if b[j].name == ba.name && ba.lin.equals(b[j].lin) {
                     out.push(ba)
                     break
@@ -420,12 +420,12 @@ pure fn merge_sym_lins(
 }
 
 pure fn merge_rel_bounds(a L0Env, b L0Env, mutated List[Text]) List[RelDiffBound] {
-    if len(a.rel_le) == 0 {
+    if a.rel_le.len() == 0 {
         return []
     }
     var out List[RelDiffBound] = []
     var i = 0
-    while i < len(a.rel_le) {
+    while i < a.rel_le.len() {
         let ra = a.rel_le[i]
         if !list_has_text(mutated, ra.lhs) && !list_has_text(mutated, ra.rhs) {
             match b.best_diff_le(ra.lhs, ra.rhs) {
@@ -453,7 +453,7 @@ impl L0Env {
             return true
         }
         var i = 0
-        while i < len(self.mutated_vars) {
+        while i < self.mutated_vars.len() {
             let mv = self.mutated_vars[i]
             if env_key_is_dotted_under(fkey, mv) || env_key_is_dotted_under(mv, fkey) {
                 return true
@@ -472,7 +472,7 @@ impl L0Env {
             return
         }
         var i = 0
-        while i < len(self.sym_lin) {
+        while i < self.sym_lin.len() {
             if self.sym_lin[i].name == name {
                 self.sym_lin[i] = SymLinBinding { name = name, lin = lin }
                 return
@@ -483,12 +483,12 @@ impl L0Env {
     }
 
     pure fn clear_sym_lin(inout self, name Text) {
-        if len(self.sym_lin) == 0 {
+        if self.sym_lin.len() == 0 {
             return
         }
         var kept List[SymLinBinding] = []
         var i = 0
-        while i < len(self.sym_lin) {
+        while i < self.sym_lin.len() {
             if self.sym_lin[i].name != name {
                 kept.push(self.sym_lin[i])
             }
@@ -498,7 +498,7 @@ impl L0Env {
     }
 
     pure fn get_sym_lin(self, name Text) Option[LinExpr] {
-        var i = len(self.sym_lin)
+        var i = self.sym_lin.len()
         while i > 0 {
             let idx = v_dec(i)
             if self.sym_lin[idx].name == name {
@@ -533,7 +533,7 @@ impl L0Env {
             None => {}
         }
         var i = 0
-        while i < len(self.rel_le) {
+        while i < self.rel_le.len() {
             if self.rel_le[i].lhs == lhs && self.rel_le[i].rhs == rhs {
                 let tighter = if max_diff < self.rel_le[i].max_diff { max_diff } else { self.rel_le[i].max_diff }
                 self.rel_le[i] = RelDiffBound { lhs = lhs, rhs = rhs, max_diff = tighter }
@@ -555,7 +555,7 @@ impl L0Env {
         var best_has = false
         var best_val = 0
         var i = 0
-        while i < len(self.rel_le) {
+        while i < self.rel_le.len() {
             let r = self.rel_le[i]
             if r.lhs == lhs && r.rhs == rhs {
                 if !best_has || r.max_diff < best_val {
@@ -567,11 +567,11 @@ impl L0Env {
         }
         // 1-hop transitive closure: `lhs - mid <= c1 /\ mid - rhs <= c2 => lhs - rhs <= c1 + c2`
         var a = 0
-        while a < len(self.rel_le) {
+        while a < self.rel_le.len() {
             let ra = self.rel_le[a]
             if ra.lhs == lhs {
                 var b = 0
-                while b < len(self.rel_le) {
+                while b < self.rel_le.len() {
                     let rb = self.rel_le[b]
                     if rb.lhs == ra.rhs && rb.rhs == rhs {
                         match v_checked_add(ra.max_diff, rb.max_diff) {
@@ -612,17 +612,17 @@ impl L0Env {
             return true
         }
         var i = 0
-        while i < len(self.bindings) {
+        while i < self.bindings.len() {
             if self.bindings[i].iv.empty {
                 return true
             }
             i = v_inc(i)
         }
         var a = 0
-        while a < len(self.rel_le) {
+        while a < self.rel_le.len() {
             let ra = self.rel_le[a]
             var b = 0
-            while b < len(self.rel_le) {
+            while b < self.rel_le.len() {
                 let rb = self.rel_le[b]
                 if ra.lhs == rb.rhs && ra.rhs == rb.lhs {
                     match v_checked_add(ra.max_diff, rb.max_diff) {
@@ -895,7 +895,7 @@ pure fn expr_to_lin(
             None => None
         }
         ExOld => {
-            if len(en.args) == 1 {
+            if en.args.len() == 1 {
                 let oenv = env.old_state_env()
                 match container_len_to_lin(arena, en.args[0], oenv, v_inc(depth), true) {
                     Some(cl) => Some(cl)
@@ -906,12 +906,12 @@ pure fn expr_to_lin(
             }
         }
         ExMethodCall => {
-            if (en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs))
-                || (en.text == "tag" && len(en.args) == 0) {
+            if (en.text == "raw" && en.args.len() == 0 && env.allows_raw_identity(arena, en.lhs))
+                || (en.text == "tag" && en.args.len() == 0) {
                 expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
-            } else if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
+            } else if en.text == "from" && en.args.len() == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
                 expr_to_lin(arena, en.args[0], env, ret_lin_opt, allow_result, v_inc(depth))
-            } else if en.text == "len" && len(en.args) == 0 {
+            } else if en.text == "len" && en.args.len() == 0 {
                 container_len_to_lin(arena, eid, env, v_inc(depth), allow_result)
             } else { None }
         }
@@ -947,7 +947,7 @@ pure fn expr_to_lin(
             // Sound non-overflowing `wrapping { a + b }` / `wrapping { a - b }`: ONLY admit as exact
             // mathematical affine expression when BOTH operands are proven 64-bit signed `Int`/`Int64`
             // (never narrow `UInt8`/`Int32`/etc.) AND operand intervals PROVE zero 64-bit wraparound!
-            if len(en.stmts) == 1 {
+            if en.stmts.len() == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(ws) => {
                         if ws.kind.tag() == syntax.StmtKind.StExpr.tag() {
@@ -1004,7 +1004,7 @@ pure fn expr_to_lin(
         }
         ExCall => container_len_to_lin(arena, eid, env, v_inc(depth), allow_result)
         ExCast => if en.text.match(".as" | ".as!") && !en.flag && en.ty.is_some()
-            && en.ty.raw() > 0 && en.ty.raw() <= len(arena.types)
+            && en.ty.raw() > 0 && en.ty.raw() <= arena.types.len()
             && arena.types[en.ty.raw() - 1].name.match("Int" | "Int64") {
             expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
         } else { None }
@@ -1046,7 +1046,7 @@ pure fn expr_struct_eq_pure(
         ExBinary => a.bin_op.tag() == b.bin_op.tag()
             && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
             && expr_struct_eq_pure(arena, a.rhs, b.rhs, env, v_inc(depth))
-        ExMethodCall => a.text == "raw" && b.text == "raw" && len(a.args) == 0 && len(b.args) == 0
+        ExMethodCall => a.text == "raw" && b.text == "raw" && a.args.len() == 0 && b.args.len() == 0
             && env.allows_raw_identity(arena, a.lhs)
             && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
         ExCall => call_struct_eq_pure(arena, a, b, env, v_inc(depth))
@@ -1073,16 +1073,16 @@ pure fn stmt_list_has_break(arena syntax.AstArena, stmts List[syntax.StmtId], de
         return true
     }
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(st) => {
                 if st.kind.tag() == syntax.StmtKind.StBreak.tag() {
                     return true
                 }
-                if len(st.body) > 0 && stmt_list_has_break(arena, st.body, v_inc(depth)) {
+                if st.body.len() > 0 && stmt_list_has_break(arena, st.body, v_inc(depth)) {
                     return true
                 }
-                if len(st.else_body) > 0 && stmt_list_has_break(arena, st.else_body, v_inc(depth)) {
+                if st.else_body.len() > 0 && stmt_list_has_break(arena, st.else_body, v_inc(depth)) {
                     return true
                 }
                 if st.expr.is_some() && expr_has_break(arena, st.expr, v_inc(depth)) {
@@ -1102,14 +1102,14 @@ pure fn expr_has_break(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool
     }
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if len(en.stmts) > 0 && stmt_list_has_break(arena, en.stmts, v_inc(depth)) {
+            if en.stmts.len() > 0 && stmt_list_has_break(arena, en.stmts, v_inc(depth)) {
                 return true
             }
             if en.rhs.is_some() && expr_has_break(arena, en.rhs, v_inc(depth)) {
                 return true
             }
             var ai = 0
-            while ai < len(en.arms) {
+            while ai < en.arms.len() {
                 if expr_has_break(arena, en.arms[ai].body, v_inc(depth)) {
                     return true
                 }
@@ -1128,11 +1128,11 @@ pure fn stmt_list_bound_names(arena syntax.AstArena, stmts List[syntax.StmtId], 
     }
     var out List[Text] = []
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(st) => {
                 if st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
-                    if len(st.name) > 0 && !list_has_text(out, st.name) {
+                    if st.name.len() > 0 && !list_has_text(out, st.name) {
                         out.push(st.name)
                     }
                 } else if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
@@ -1149,14 +1149,14 @@ pure fn stmt_list_bound_names(arena syntax.AstArena, stmts List[syntax.StmtId], 
                         None => { return ["*"] }
                     }
                 }
-                if len(st.body) > 0 {
+                if st.body.len() > 0 {
                     let sub = stmt_list_bound_names(arena, st.body, v_inc(depth))
                     if list_has_text(sub, "*") {
                         return ["*"]
                     }
                     out = merge_mutated_vars(out, sub)
                 }
-                if len(st.else_body) > 0 {
+                if st.else_body.len() > 0 {
                     let sub = stmt_list_bound_names(arena, st.else_body, v_inc(depth))
                     if list_has_text(sub, "*") {
                         return ["*"]
@@ -1178,7 +1178,7 @@ pure fn expr_mentions_any_name(
     names List[Text],
     depth Int
 ) Bool {
-    if len(names) == 0 {
+    if names.len() == 0 {
         return false
     }
     if depth > 16 || list_has_text(names, "*") {
@@ -1196,13 +1196,13 @@ pure fn expr_mentions_any_name(
                 return true
             }
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 if expr_mentions_any_name(arena, en.args[ai], names, v_inc(depth)) {
                     return true
                 }
                 ai = v_inc(ai)
             }
-            if len(en.stmts) > 0 || len(en.arms) > 0 {
+            if en.stmts.len() > 0 || en.arms.len() > 0 {
                 return true
             }
             false
@@ -1229,7 +1229,7 @@ pure fn pack_target_bit_width(arena syntax.AstArena, tid syntax.TypeId) Int {
         return 0
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return 0
     }
     let tn = arena.types[idx]
@@ -1257,15 +1257,15 @@ pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.ExprId)
     if target_bits <= 0 {
         return None
     }
-    let nargs = len(pn.args)
+    let nargs = pn.args.len()
     if nargs < 2 || nargs % 2 != 0 {
         return None
     }
     var fields List[PackField] = []
     var i = 0
-    while i >= 0 && i < len(pn.args) {
+    while i >= 0 && i < pn.args.len() {
         let ni = v_inc(i)
-        if ni >= len(pn.args) {
+        if ni >= pn.args.len() {
             break
         }
         let range_eid = pn.args[i]
@@ -1304,7 +1304,7 @@ pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.ExprId)
         }
         let mask = if w <= 62 { wrapping { (1 << w) - 1 } } else { 0 }
         var k = 0
-        while k < len(fields) {
+        while k < fields.len() {
             let prev = fields[k]
             if !(hi < prev.lo || prev.hi < lo) {
                 return None
@@ -1329,14 +1329,14 @@ pure fn unwrap_int_cast_or_raw(
     }
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0
                 && env.allows_raw_identity(arena, en.lhs) {
                 return unwrap_int_cast_or_raw(arena, en.lhs, env, v_inc(depth))
             }
             if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
                 if en.ty.is_some() {
                     let tidx = en.ty.raw() - 1
-                    if tidx >= 0 && tidx < len(arena.types) {
+                    if tidx >= 0 && tidx < arena.types.len() {
                         let nm = arena.types[tidx].name
                         if nm == "Int" || nm == "Int64" {
                             return unwrap_int_cast_or_raw(arena, en.lhs, env, v_inc(depth))
@@ -1348,71 +1348,4 @@ pure fn unwrap_int_cast_or_raw(
         }
         None => eid
     }
-}
-
-pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
-    let base = unwrap_int_cast_or_raw(arena, eid, env, 0)
-    match arena_get_expr(arena, base) {
-        Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "result"
-        None => false
-    }
-}
-
-/// Recognizes `((result[.as(Int)] >> shift) & mask)` or `(result[.as(Int)] & mask)` (`shift = 0`).
-pure fn extract_result_bitfield_slice(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    env L0Env
-) Option[ResultBitSlice] {
-    let en = match arena_get_expr(arena, eid) {
-        Some(n) => n
-        None => { return None }
-    }
-    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinBitAnd.tag() {
-        return None
-    }
-    var mask = 0
-    var target = syntax.ExprId.none()
-    match eval_const_int_expr(arena, en.rhs, 0) {
-        Some(m) => {
-            if m > 0 {
-                mask = m
-                target = en.lhs
-            }
-        }
-        None => {
-            match eval_const_int_expr(arena, en.lhs, 0) {
-                Some(m) => {
-                    if m > 0 {
-                        mask = m
-                        target = en.rhs
-                    }
-                }
-                None => {}
-            }
-        }
-    }
-    if mask <= 0 || !target.is_some() {
-        return None
-    }
-    if is_result_expr(arena, target, env) {
-        return Some(ResultBitSlice { shift = 0, mask = mask })
-    }
-    match arena_get_expr(arena, target) {
-        Some(sn) => {
-            if sn.kind.tag() == syntax.ExprKind.ExBinary.tag() && sn.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
-                && is_result_expr(arena, sn.lhs, env) {
-                match eval_const_int_expr(arena, sn.rhs, 0) {
-                    Some(sh) => {
-                        if sh >= 0 && sh < 64 {
-                            return Some(ResultBitSlice { shift = sh, mask = mask })
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-        None => {}
-    }
-    None
 }

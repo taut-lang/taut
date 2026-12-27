@@ -284,7 +284,7 @@ pure fn is_definitely_reflexive_param_type(
         return false
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return false
     }
     let tn = arena.types[idx]
@@ -295,7 +295,7 @@ pure fn is_definitely_reflexive_param_type(
     if list_has_text(type_params, tn.name) {
         return false
     }
-    if tn.name.match("NonNegative" | "Positive" | "NonZero") && len(tn.args) >= 1 {
+    if tn.name.match("NonNegative" | "Positive" | "NonZero") && tn.args.len() >= 1 {
         return is_definitely_reflexive_param_type(arena, tn.args[0], type_params, types, v_inc(depth))
     }
     if tn.name == "Finite" {
@@ -371,7 +371,7 @@ impl L0Verifier {
         } else {
             var ok = true
             var i = 0
-            while i < len(self.clause_outcomes) {
+            while i < self.clause_outcomes.len() {
                 if self.clause_outcomes[i].status.tag() != ClauseStatus.Proved.tag() {
                     ok = false
                     break
@@ -433,7 +433,7 @@ impl L0Verifier {
 
     pure fn requires_mentions_place(self, arena syntax.AstArena, place Text) Bool {
         var i = 0
-        while i < len(self.active_requires) {
+        while i < self.active_requires.len() {
             if expr_mentions_place_or_root(arena, self.active_requires[i], place, 0) {
                 return true
             }
@@ -524,7 +524,7 @@ impl L0Verifier {
         // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
         // unfold non-opaque, precondition-verified, non-recursive single-expression pure helper body
         // with strictly isolated callee parameter type / non-reflexivity context (ZERO caller type leak!).
-        if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
             let arg_is_result = match arena_get_expr(arena, en.args[0]) {
                 Some(a0) => a0.kind.tag() == syntax.ExprKind.ExIdent.tag() && a0.text == "result"
                 None => false
@@ -534,17 +534,17 @@ impl L0Verifier {
                     Some(cn) => {
                         if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                             let matched_idx = self.find_unique_fn_decl_idx(arena, cn.text)
-                            if matched_idx >= 0 && matched_idx < len(arena.decls) {
+                            if matched_idx >= 0 && matched_idx < arena.decls.len() {
                                 let pd = arena.decls[matched_idx]
                                 if pd.is_pure && !attrs_has(pd.attrs, "verify.opaque")
-                                    && len(pd.params) == 1 && len(pd.body) == 1 {
+                                    && pd.params.len() == 1 && pd.body.len() == 1 {
                                     match arena_get_stmt(arena, pd.body[0]) {
                                         Some(bs) => {
                                             if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
                                                 let p0 = pd.params[0].name
                                                 let p0_ty_nm = if pd.params[0].ty.is_some() {
                                                     let tidx = pd.params[0].ty.raw() - 1
-                                                    if tidx >= 0 && tidx < len(arena.types) {
+                                                    if tidx >= 0 && tidx < arena.types.len() {
                                                         arena.types[tidx].name
                                                     } else {
                                                         ""
@@ -574,7 +574,7 @@ impl L0Verifier {
                                                 self.active_non_refl = if p0_non_refl { [p0] } else { [] }
                                                 var reqs_ok = true
                                                 var rqi = 0
-                                                while rqi < len(pd.clauses) && rqi < len(pd.clause_kinds) {
+                                                while rqi < pd.clauses.len() && rqi < pd.clause_kinds.len() {
                                                     if pd.clause_kinds[rqi] == "requires" {
                                                         let rres = self.verify_pred_expr(
                                                             arena,
@@ -653,7 +653,7 @@ impl L0Verifier {
         var ens_eval_env = env.clone_env()
         if allow_result {
             var pi = 0
-            while pi < len(self.active_all_params) {
+            while pi < self.active_all_params.len() {
                 let pname = self.active_all_params[pi]
                 if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
@@ -666,7 +666,7 @@ impl L0Verifier {
                 pi = v_inc(pi)
             }
             var ipi = 0
-            while ipi < len(self.active_inout_params) {
+            while ipi < self.active_inout_params.len() {
                 let ip = self.active_inout_params[ipi]
                 if ip != "result" && env.is_shadowed_inout(ip) {
                     ens_eval_env.invalidate_var(ip)
@@ -894,13 +894,13 @@ impl L0Verifier {
                         var env_with_res = lin_env.clone_env()
                         if allow_result {
                             var mi = 0
-                            while mi < len(lin_env.mutated_vars) {
+                            while mi < lin_env.mutated_vars.len() {
                                 let mv = lin_env.mutated_vars[mi]
                                 env_with_res.set(mv, self.active_entry_env.get(mv))
                                 mi = v_inc(mi)
                             }
                             var bi = 0
-                            while bi < len(env_with_res.bindings) {
+                            while bi < env_with_res.bindings.len() {
                                 let bn = env_with_res.bindings[bi].name
                                 if lin_env.is_mutated(bn) || lin_env.is_mutated(key_root_ident(bn)) {
                                     env_with_res.bindings[bi] = EnvBinding {
@@ -912,7 +912,7 @@ impl L0Verifier {
                             }
                             merge_old_env_refinements(self.active_entry_env, lin_env, env_with_res)
                             var cli = 0
-                            while cli < len(lin_env.len_map) {
+                            while cli < lin_env.len_map.len() {
                                 let cl = lin_env.len_map[cli]
                                 env_with_res.set("#len:" ++ cl.name, lin_env.get_len(cl.name))
                                 cli = v_inc(cli)
@@ -920,7 +920,7 @@ impl L0Verifier {
                             env_with_res.set("$result", ret_iv)
                         } else {
                             var cli2 = 0
-                            while cli2 < len(lin_env.len_map) {
+                            while cli2 < lin_env.len_map.len() {
                                 let cl2 = lin_env.len_map[cli2]
                                 env_with_res.set("#len:" ++ cl2.name, lin_env.get_len(cl2.name))
                                 cli2 = v_inc(cli2)
@@ -1181,7 +1181,7 @@ impl L0Verifier {
         var eval_env = env.clone_env()
         if allow_result {
             var pi = 0
-            while pi < len(self.active_all_params) {
+            while pi < self.active_all_params.len() {
                 let pname = self.active_all_params[pi]
                 if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     eval_env.set(pname, self.active_entry_env.get(pname))
@@ -1190,7 +1190,7 @@ impl L0Verifier {
                 pi = v_inc(pi)
             }
             var ipi = 0
-            while ipi < len(self.active_inout_params) {
+            while ipi < self.active_inout_params.len() {
                 let ip = self.active_inout_params[ipi]
                 if ip != "result" && env.is_shadowed_inout(ip) {
                     eval_env.invalidate_var(ip)
@@ -1288,11 +1288,11 @@ impl L0Verifier {
             Some(br) => { return br }
             None => {}
         }
-        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(en.arms) > 0 {
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && en.arms.len() > 0 {
             var rem_env = cur_env.clone_env()
             var comb = AtomicCheckRes.proved(ProofTier.TierL0Interval, "match predicate vacuous", false)
             var ai = 0
-            while ai < len(en.arms) {
+            while ai < en.arms.len() {
                 let arm = en.arms[ai]
                 var arm_env = rem_env.clone_env()
                 narrow_match_repr_enum_arm(arena, en.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
@@ -1408,34 +1408,5 @@ impl L0Verifier {
             }
         }
         atom
-    }
-
-    pure fn check_field_assign_ag(
-        inout self,
-        arena syntax.AstArena,
-        lhs_obj syntax.ExprId,
-        fname Text,
-        assign_op syntax.AssignOpKind,
-        rhs_eid syntax.ExprId,
-        post_fiv Interval,
-        pre_env L0Env,
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) {
-        let owner = self.infer_l0_ty_name(arena, lhs_obj, types, 0)
-        if owner.is_empty() {
-            return
-        }
-        let ftid = record_direct_field_type_id_indexed(arena, types, owner, fname)
-        let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
-        self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, pre_env, types, sp)
-        let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
-        if !oblig.has_any() {
-            return
-        }
-        let lbl = "field assignment `" ++ owner ++ "." ++ fname ++ "` (`" ++ oblig.display_name ++ "`)"
-        let chk_env = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { pre_env } else { env }
-        discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, chk_env, types, lbl, sp)
     }
 }

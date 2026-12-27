@@ -210,12 +210,12 @@ impl BitPackDecomp {
         }
         var out List[BitSlice] = []
         var i = 0
-        while i < len(self.slices) {
+        while i < self.slices.len() {
             out.push(self.slices[i])
             i = v_inc(i)
         }
         var j = 0
-        while j < len(other.slices) {
+        while j < other.slices.len() {
             out.push(other.slices[j])
             j = v_inc(j)
         }
@@ -241,7 +241,7 @@ impl BitPackDecomp {
         }
         var out List[BitSlice] = []
         var i = 0
-        while i < len(self.slices) {
+        while i < self.slices.len() {
             let sl = self.slices[i]
             let ns = sl.shift + k
             if ns >= width_bits {
@@ -347,13 +347,13 @@ impl L0Verifier {
                         }
                         None => {}
                     }
-                    if en.text == "len" && len(en.args) == 0 {
+                    if en.text == "len" && en.args.len() == 0 {
                         let recv_under = unwrap_underlying_int_head_name(arena, types, recv_tn, 0)
                         if is_builtin_len_container_name(recv_tn) || is_builtin_len_container_name(recv_under) {
                             return "Int"
                         }
                     }
-                    if en.text == "raw" && len(en.args) == 0
+                    if en.text == "raw" && en.args.len() == 0
                         && self.is_unoverridden_nominal_raw_fast(recv_tn, types) {
                         let base_tn = unwrap_underlying_int_head_name(arena, types, recv_tn, 0)
                         if int_nonneg_bits_for_head(base_tn, self.ptr_width_bits) > 0 { return base_tn }
@@ -577,13 +577,13 @@ impl L0Verifier {
             return None
         }
         let decomp = self.decompose_bitpack_expr(arena, ret_eid, env, types, ret_w, 0)
-        if !decomp.valid || len(decomp.slices) == 0 {
+        if !decomp.valid || decomp.slices.len() == 0 {
             return None
         }
         let window_mask = if slice.shift == 0 { slice.mask } else { slice.mask << slice.shift }
         var matched_idx = -1
         var si = 0
-        while si < len(decomp.slices) {
+        while si < decomp.slices.len() {
             let sl = decomp.slices[si]
             let sl_shifted_mask = if sl.shift == 0 { sl.possible_ones } else { sl.possible_ones << sl.shift }
             if (sl_shifted_mask & window_mask) != 0 {
@@ -595,7 +595,7 @@ impl L0Verifier {
             }
             si = v_inc(si)
         }
-        if matched_idx < 0 || matched_idx >= len(decomp.slices) {
+        if matched_idx < 0 || matched_idx >= decomp.slices.len() {
             return None
         }
         let msl = decomp.slices[matched_idx]
@@ -629,7 +629,7 @@ impl L0Verifier {
         match types.find_record(rec_tn) {
             Some(rinfo) => {
                 var rfi = 0
-                while rfi < len(rinfo.fields) {
+                while rfi < rinfo.fields.len() {
                     let fname = rinfo.fields[rfi].name
                     let fty = types.get(rinfo.fields[rfi].ty)
                     let fk = prefix ++ "." ++ fname
@@ -686,7 +686,7 @@ impl L0Verifier {
                     var w_exprs List[syntax.ExprId] = []
                     collect_record_where_obligations(arena, types, rec_tn, prefix, w_recs, w_pfxs, w_exprs, 0)
                     var wi = 0
-                    while wi < len(w_recs) && wi < len(w_pfxs) && wi < len(w_exprs) {
+                    while wi < w_recs.len() && wi < w_pfxs.len() && wi < w_exprs.len() {
                         refine_env_from_record_where(
                             arena, w_exprs[wi], w_pfxs[wi], types.record_field_names(w_recs[wi]), env, 0
                         )
@@ -721,10 +721,10 @@ impl L0Verifier {
             None => { return types.ty_unknown() }
         }
         if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            var bi = len(bind_names)
+            var bi = bind_names.len()
             while bi > 0 {
                 bi = v_dec(bi)
-                if bi < len(bind_tys) && bind_names[bi] == en.text {
+                if bi < bind_tys.len() && bind_names[bi] == en.text {
                     return bind_tys[bi]
                 }
             }
@@ -767,7 +767,7 @@ impl L0Verifier {
                 Some(ln) => {
                     if ln.kind.tag() == syntax.ExprKind.ExCast.tag() && ln.text == ".as?" && ln.ty.is_some() {
                         let tidx = ln.ty.raw() - 1
-                        if tidx >= 0 && tidx < len(arena.types) {
+                        if tidx >= 0 && tidx < arena.types.len() {
                             return self.lookup_ty_id_by_name(arena.types[tidx].name, types)
                         }
                     }
@@ -779,7 +779,7 @@ impl L0Verifier {
                             None => {}
                         }
                     }
-                    if ln.kind.tag() == syntax.ExprKind.ExCall.tag() && len(ln.args) == 1 {
+                    if ln.kind.tag() == syntax.ExprKind.ExCall.tag() && ln.args.len() == 1 {
                         match arena_get_expr(arena, ln.lhs) {
                             Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
                                 && (cn.text == "Some" || cn.text == "Ok") {
@@ -859,8 +859,8 @@ impl L0Verifier {
             }
         }
         if en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
-            if len(en.stmts) > 0 {
-                let last_idx = len(en.stmts) - 1
+            if en.stmts.len() > 0 {
+                let last_idx = en.stmts.len() - 1
                 match arena_get_stmt(arena, en.stmts[last_idx]) {
                     Some(ls) => {
                         if ls.kind.tag() == syntax.StmtKind.StExpr.tag() && ls.expr.is_some() {
@@ -877,14 +877,14 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some()
             && !en.flag && en.text != ".as?" {
             let tidx = en.ty.raw() - 1
-            if tidx >= 0 && tidx < len(arena.types) {
+            if tidx >= 0 && tidx < arena.types.len() {
                 let found = self.lookup_ty_id_by_name(arena.types[tidx].name, types)
                 if found.raw() > 0 { return found }
             }
         }
         if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
-            if len(en.stmts) > 0 {
-                let last_idx = len(en.stmts) - 1
+            if en.stmts.len() > 0 {
+                let last_idx = en.stmts.len() - 1
                 let blk_decls = collect_block_local_decls(arena, en.stmts)
                 match arena_get_stmt(arena, en.stmts[last_idx]) {
                     Some(ls) => {
@@ -892,7 +892,7 @@ impl L0Verifier {
                             var sub_bn = bind_names
                             var sub_bt = bind_tys
                             var bdi = 0
-                            while bdi < len(blk_decls) {
+                            while bdi < blk_decls.len() {
                                 sub_bn.push(blk_decls[bdi])
                                 sub_bt.push(types.ty_unknown())
                                 bdi = v_inc(bdi)
@@ -906,7 +906,7 @@ impl L0Verifier {
             return types.ty_unknown()
         }
         if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
-            if !en.rhs.is_some() || len(en.stmts) == 0 {
+            if !en.rhs.is_some() || en.stmts.len() == 0 {
                 return types.ty_unknown()
             }
             let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0)
@@ -920,7 +920,7 @@ impl L0Verifier {
             if then_div {
                 return rtid
             }
-            let last_idx = len(en.stmts) - 1
+            let last_idx = en.stmts.len() - 1
             let then_decls = collect_block_local_decls(arena, en.stmts)
             match arena_get_stmt(arena, en.stmts[last_idx]) {
                 Some(ls) => {
@@ -928,7 +928,7 @@ impl L0Verifier {
                         var sub_bn = bind_names
                         var sub_bt = bind_tys
                         var tdi = 0
-                        while tdi < len(then_decls) {
+                        while tdi < then_decls.len() {
                             sub_bn.push(then_decls[tdi])
                             sub_bt.push(types.ty_unknown())
                             tdi = v_inc(tdi)
@@ -961,7 +961,7 @@ impl L0Verifier {
                 match types.find_record(base_t) {
                     Some(ri) => {
                         var fi = 0
-                        while fi < len(ri.fields) {
+                        while fi < ri.fields.len() {
                             if ri.fields[fi].name == en.text {
                                 return ri.fields[fi].ty
                             }
@@ -1046,17 +1046,17 @@ impl L0Verifier {
                     Some(tms) => { return tms.ret_ty }
                     None => {}
                 }
-                if en.text == "raw" && len(en.args) == 0
+                if en.text == "raw" && en.args.len() == 0
                     && self.is_unoverridden_nominal_raw_fast(recv_t, types) {
                     let under = unwrap_underlying_int_head_name(arena, types, recv_t, 0)
                     if is_scalar_int_type_head(under, types) {
                         return self.lookup_ty_id_by_name(under, types)
                     }
                 }
-                if en.text == "len" && len(en.args) == 0 && is_builtin_len_container_name(recv_t) {
+                if en.text == "len" && en.args.len() == 0 && is_builtin_len_container_name(recv_t) {
                     return types.ty_int()
                 }
-                if en.text == "byte_at" && len(en.args) == 1 && recv_t.match("Text" | "Bytes") {
+                if en.text == "byte_at" && en.args.len() == 1 && recv_t.match("Text" | "Bytes") {
                     return types.ty_int()
                 }
             }
@@ -1097,7 +1097,7 @@ impl L0Verifier {
             }
         }
         let hr = eid.raw()
-        if len(bind_names) == 0 && hr > 0 && hr < len(self.hir_expr_tys) && self.hir_expr_tys[hr].raw() > 0 {
+        if bind_names.len() == 0 && hr > 0 && hr < self.hir_expr_tys.len() && self.hir_expr_tys[hr].raw() > 0 {
             return self.hir_expr_tys[hr]
         }
         types.ty_unknown()
@@ -1167,7 +1167,7 @@ impl L0Verifier {
             match arena_get_expr(arena, en.lhs) {
                 Some(ln) => {
                     if ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                        && ((ln.text == "to_int" && len(ln.args) == 0)
+                        && ((ln.text == "to_int" && ln.args.len() == 0)
                         || ln.text.match("as_int" | "get_int" | "get_int_opt")) {
                         let rt = types.get(
                             self.infer_l0_ty_id_binds(arena, ln.lhs, types, bind_names, bind_tys, v_inc(depth))
@@ -1188,7 +1188,7 @@ impl L0Verifier {
         }
         var res_id = types.ty_unknown()
         var ai = 0
-        while ai < len(en.arms) {
+        while ai < en.arms.len() {
             let arm = en.arms[ai]
             if expr_diverges_all_paths(arena, arm.body, 0) {
                 ai = v_inc(ai)
@@ -1198,7 +1198,7 @@ impl L0Verifier {
             var arm_bt = bind_tys
             let pbinds = collect_pat_bound_names(arena, arm.pat, 0)
             var pbi = 0
-            while pbi < len(pbinds) {
+            while pbi < pbinds.len() {
                 arm_bn.push(pbinds[pbi])
                 arm_bt.push(types.ty_unknown())
                 pbi = v_inc(pbi)
@@ -1206,7 +1206,7 @@ impl L0Verifier {
             if arm.pat.is_some() {
                 match arena_get_pat(arena, arm.pat) {
                     Some(pn) => {
-                        if pn.kind.tag() == syntax.PatKind.PatVariant.tag() && len(pn.sub_pats) == 1 {
+                        if pn.kind.tag() == syntax.PatKind.PatVariant.tag() && pn.sub_pats.len() == 1 {
                             match arena_get_pat(arena, pn.sub_pats[0]) {
                                 Some(sp) => {
                                     if sp.kind.tag() == syntax.PatKind.PatIdent.tag() {
@@ -1305,7 +1305,7 @@ pure fn expr_is_proven_int_for_lin(
                     None => false
                 }
             }
-            syntax.ExprKind.ExOld => len(en.args) == 1
+            syntax.ExprKind.ExOld => en.args.len() == 1
                 && expr_is_proven_int_for_lin(arena, en.args[0], env, false, v_inc(depth))
             syntax.ExprKind.ExUnary => en.un_op.match(syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnBitNot)
                 && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
@@ -1317,20 +1317,20 @@ pure fn expr_is_proven_int_for_lin(
             ) && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
                 && expr_is_proven_int_for_lin(arena, en.rhs, env, ret_is_int_dom, v_inc(depth))
             syntax.ExprKind.ExMethodCall => {
-                if en.text == "raw" && len(en.args) == 0 && env.allows_raw_identity(arena, en.lhs) {
+                if en.text == "raw" && en.args.len() == 0 && env.allows_raw_identity(arena, en.lhs) {
                     return expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
                 }
-                if en.text == "tag" && len(en.args) == 0
+                if en.text == "tag" && en.args.len() == 0
                     && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth)) {
                     return true
                 }
-                if en.text == "from" && len(en.args) == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
+                if en.text == "from" && en.args.len() == 1 && env.allows_nominal_from_identity(arena, en.lhs) {
                     return expr_is_proven_int_for_lin(arena, en.args[0], env, ret_is_int_dom, v_inc(depth))
                 }
                 expr_is_proven_int_in_env(arena, eid, env, v_inc(depth))
             }
             syntax.ExprKind.ExWrapping | syntax.ExprKind.ExBlock => {
-                if len(en.stmts) == 1 {
+                if en.stmts.len() == 1 {
                     match arena_get_stmt(arena, en.stmts[0]) {
                         Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                             return expr_is_proven_int_for_lin(arena, st.expr, env, ret_is_int_dom, v_inc(depth))
@@ -1353,25 +1353,5 @@ pure fn expr_is_proven_int_for_lin(
                 | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
         }
         None => false
-    }
-}
-
-impl L0Verifier {
-    pure fn check_i64_div_overflow(inout self, a Interval, b Interval, sp syntax.Span) {
-        if !self.in_ghost { self.active_may_trap = true }
-        let sure_trap = !a.empty && a.is_point() && a.lo == VERIFY_I64_MIN && !b.empty && b.is_point() && b.lo == -1
-        if (self.strict_overflow && !self.defer_helper_ovf) || sure_trap {
-            let m = "potential 64-bit signed division/remainder overflow (`I64_MIN / -1`)"
-            self.add_diag(DiagCode.E0412, m, "guard dividend away from `I64_MIN` or divisor away from `-1`", sp)
-        }
-    }
-
-    pure fn check_i64_shr_overflow(inout self, b Interval, sp syntax.Span) {
-        if !self.in_ghost { self.active_may_trap = true }
-        let sure_oob = !b.empty && (b.hi < 0 || b.lo >= 64)
-        if (self.strict_overflow && !self.defer_helper_ovf) || sure_oob {
-            let m = "potential out-of-range shift amount in `>>` (" ++ b.format() ++ ")"
-            self.add_diag(DiagCode.E0412, m, "bound shift amount to `0..63` or wrap in `wrapping { ... }`", sp)
-        }
     }
 }

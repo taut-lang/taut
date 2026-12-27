@@ -127,14 +127,14 @@ impl PkgKbcCache {
         b.push(d.name)
         b.push("(")
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             if pi > 0 { b.push(", ") }
             let p = d.params[pi]
             if p.is_inout { b.push("inout ") }
             b.push(p.name)
             if p.ty.is_some() {
                 let tidx = p.ty.raw() - 1
-                if tidx >= 0 && tidx < len(arena.types) {
+                if tidx >= 0 && tidx < arena.types.len() {
                     let ts = PkgKbcCache.safe_span_slice(src, arena.types[tidx].span)
                     if !ts.is_empty() {
                         b.push(" ")
@@ -153,7 +153,7 @@ impl PkgKbcCache {
         b.push(")")
         if d.ret_ty.is_some() {
             let ridx = d.ret_ty.raw() - 1
-            if ridx >= 0 && ridx < len(arena.types) {
+            if ridx >= 0 && ridx < arena.types.len() {
                 let rs = PkgKbcCache.safe_span_slice(src, arena.types[ridx].span)
                 if !rs.is_empty() {
                     b.push(" ")
@@ -170,7 +170,7 @@ impl PkgKbcCache {
 
     pure fn attrs_has_any_path(attrs List[syntax.AttrNode], p Text) Bool {
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             if attrs[i].path == p { return true }
             i = d_inc(i)
         }
@@ -179,12 +179,12 @@ impl PkgKbcCache {
 
     pure fn enum_has_name_derive(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             if attrs[i].path == "derive" {
                 var ai = 0
-                while ai < len(attrs[i].args) {
+                while ai < attrs[i].args.len() {
                     let eid = attrs[i].args[ai].raw()
-                    if eid > 0 && eid <= len(arena.exprs) {
+                    if eid > 0 && eid <= arena.exprs.len() {
                         if arena.exprs[eid - 1].text.match("EnumName" | "Name") {
                             return true
                         }
@@ -214,7 +214,7 @@ impl PkgKbcCache {
         let b = text.TextBuilder.new()
         var ext_fns List[Text] = []
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if PkgKbcCache.attrs_has_any_path(d.attrs, "codegen.link_section")
@@ -231,7 +231,7 @@ impl PkgKbcCache {
                         || dk == syntax.DeclKind.DkUnion.tag() || dk == syntax.DeclKind.DkTypeAlias.tag()
                         || dk == syntax.DeclKind.DkConst.tag() || dk == syntax.DeclKind.DkStaticVar.tag()
                         || dk == syntax.DeclKind.DkExtern.tag() {
-                        if len(d.type_params) > 0 {
+                        if d.type_params.len() > 0 {
                             return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
                         }
                         let raw_d = PkgKbcCache.safe_span_slice(pkg_src, d.span)
@@ -243,7 +243,7 @@ impl PkgKbcCache {
                         }
                     } else if dk == syntax.DeclKind.DkFn.tag() {
                         if !d.is_ghost && !d.is_proof {
-                            if len(d.type_params) > 0 {
+                            if d.type_params.len() > 0 {
                                 return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
                             }
                             b.push_line(PkgKbcCache.format_fn_stub(arena, pkg_src, d, ""))
@@ -252,16 +252,16 @@ impl PkgKbcCache {
                             }
                         }
                     } else if dk == syntax.DeclKind.DkImpl.tag() {
-                        if len(d.type_params) > 0 || !d.target_name.is_empty() {
+                        if d.type_params.len() > 0 || !d.target_name.is_empty() {
                             return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
                         }
                         b.push("impl "); b.push(d.name); b.push_line(" {")
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
-                                        if len(md.type_params) > 0 || md.is_async {
+                                        if md.type_params.len() > 0 || md.is_async {
                                             return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
                                         }
                                         b.push("    ")
@@ -341,7 +341,7 @@ impl PkgKbcCache {
         b.push("|rc="); b.push_int(rc_plans)
         b.push("|stub="); b.push(stub_src)
         var i = 0
-        while i < len(ext_fns) {
+        while i < ext_fns.len() {
             b.push("|e="); b.push(ext_fns[i])
             i = d_inc(i)
         }
@@ -401,7 +401,7 @@ impl PkgKbcCache {
         match jv.get("extern_fn_names") {
             Some(json.JArr(arr)) => {
                 var i = 0
-                while i < len(arr) {
+                while i < arr.len() {
                     match arr[i] {
                         json.JStr(s) => ext_fns.push(s)
                         _ => { return None }
@@ -493,7 +493,7 @@ impl PkgKbcCache {
 
         let ub = text.TextBuilder.new()
         var hi = 0
-        while hi < len(pkg.hoisted_imps) {
+        while hi < pkg.hoisted_imps.len() {
             ub.push_line(pkg.hoisted_imps[hi])
             hi = d_inc(hi)
         }
@@ -543,7 +543,7 @@ impl PkgKbcCache {
                 meta_fp,
                 PkgKbcCache.serialize_kbc_meta(
                     key, target, upstream_ifaces_sha, kbc_sha, iface_dig,
-                    hdr.fn_count, len(plans), stub_src, own_ext_fns
+                    hdr.fn_count, plans.len(), stub_src, own_ext_fns
                 )
             )
         }
@@ -555,7 +555,7 @@ impl PkgKbcCache {
                     cache_hit = false
                     corrupt_reject = corrupt
                     fn_count = hdr.fn_count
-                    rc_plans = len(plans)
+                    rc_plans = plans.len()
         }))
     }
 
@@ -566,7 +566,7 @@ impl PkgKbcCache {
             return false
         }
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match tv.arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if PkgKbcCache.attrs_has_any_path(d.attrs, "codegen.link_section")
@@ -583,18 +583,18 @@ impl PkgKbcCache {
                         || dk == syntax.DeclKind.DkUnion.tag() || dk == syntax.DeclKind.DkTypeAlias.tag()
                         || dk == syntax.DeclKind.DkConst.tag() || dk == syntax.DeclKind.DkStaticVar.tag()
                         || dk == syntax.DeclKind.DkExtern.tag() {
-                        if len(d.type_params) > 0 { return false }
+                        if d.type_params.len() > 0 { return false }
                     } else if dk == syntax.DeclKind.DkFn.tag() {
-                        if !d.is_ghost && !d.is_proof && len(d.type_params) > 0 { return false }
+                        if !d.is_ghost && !d.is_proof && d.type_params.len() > 0 { return false }
                     } else if dk == syntax.DeclKind.DkImpl.tag() {
-                        if len(d.type_params) > 0 || !d.target_name.is_empty() { return false }
+                        if d.type_params.len() > 0 || !d.target_name.is_empty() { return false }
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag()
                                         && !md.is_ghost && !md.is_proof
-                                        && (len(md.type_params) > 0 || md.is_async) {
+                                        && (md.type_params.len() > 0 || md.is_async) {
                                         return false
                                     }
                                 }
@@ -626,7 +626,7 @@ impl PkgKbcCache {
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
             var ei = 0
-            while ei < len(proj.errors) {
+            while ei < proj.errors.len() {
                 if ei > 0 { eb.push("\n") }
                 eb.push(proj.errors[ei].display())
                 ei = d_inc(ei)
@@ -640,9 +640,9 @@ impl PkgKbcCache {
         var all_embeds List[mir.MirEmbedBlob] = []
         var eligible = true
         var oi = 0
-        while oi < len(proj.topo_order) {
+        while oi < proj.topo_order.len() {
             let mid = proj.topo_order[oi].raw()
-            if mid >= 0 && mid < len(proj.modules) {
+            if mid >= 0 && mid < proj.modules.len() {
                 let lm = proj.modules[mid]
                 if should_inline_std_module(lm.key) {
                     eligible = false
@@ -653,9 +653,9 @@ impl PkgKbcCache {
                     inlined_mod_keys.push(lm.key)
                     mod_indices.push(mid)
                     var fi = 0
-                    while fi < len(lm.file_ids) {
+                    while fi < lm.file_ids.len() {
                         let fid = lm.file_ids[fi].raw()
-                        if fid >= 0 && fid < len(proj.files) {
+                        if fid >= 0 && fid < proj.files.len() {
                             let lf = proj.files[fid]
                             if is_dep && !PkgKbcCache.file_arena_is_pkg_kbc_eligible(lf.arena, lf.program) {
                                 eligible = false
@@ -675,7 +675,7 @@ impl PkgKbcCache {
             oi = d_inc(oi)
         }
         // Per-package caching activates whenever eligible AND there are >= 2 local/workspace packages!
-        if !eligible || len(mod_indices) < 2 {
+        if !eligible || mod_indices.len() < 2 {
             if extra_entry_tail.is_empty() {
                 let bp = CompilerPipeline.bundle_from_loaded_project(proj, pkg_dir, entry_file)?
                 return Ok((None, Some(bp)))
@@ -690,9 +690,9 @@ impl PkgKbcCache {
         let full_b = text.TextBuilder.new()
 
         var mi = 0
-        while mi < len(mod_indices) {
+        while mi < mod_indices.len() {
             let mid = mod_indices[mi]
-            if mid < 0 || mid >= len(proj.modules) {
+            if mid < 0 || mid >= proj.modules.len() {
                 mi = d_inc(mi)
                 continue
             }
@@ -702,15 +702,15 @@ impl PkgKbcCache {
             var mod_embeds List[mir.MirEmbedBlob] = []
             let mb = text.TextBuilder.new()
             var fi = 0
-            while fi < len(lm.file_ids) {
+            while fi < lm.file_ids.len() {
                 let fid = lm.file_ids[fi].raw()
-                if fid >= 0 && fid < len(proj.files) {
+                if fid >= 0 && fid < proj.files.len() {
                     let lf = proj.files[fid]
                     let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
                     discard EmbedAssetResolver.merge_unique(mod_embeds, fembeds)?
                     var qts List[QualTarget] = []
                     var ii = 0
-                    while ii < len(lf.imports) {
+                    while ii < lf.imports.len() {
                         let imp = lf.imports[ii]
                         let mk = imp.module_key
                         let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
@@ -777,13 +777,13 @@ impl PkgKbcCache {
 
         // Compose canonical full raw source (for verification gate & coverage checks)
         var hi = 0
-        while hi < len(all_hoisted) {
+        while hi < all_hoisted.len() {
             full_b.push_line(all_hoisted[hi])
             hi = d_inc(hi)
         }
-        if len(all_hoisted) > 0 { full_b.push_line("") }
+        if all_hoisted.len() > 0 { full_b.push_line("") }
         mi = 0
-        while mi < len(pkgs) {
+        while mi < pkgs.len() {
             full_b.push_line(pkgs[mi].rewritten_src)
             mi = d_inc(mi)
         }
@@ -839,7 +839,7 @@ impl PkgKbcCache {
         // Fast-fail eligibility pre-check BEFORE full-program expansion/verification so ineligible
         // multi-package builds (e.g. generic/comptime dependencies) never expand or verify twice!
         var chk_i = 0
-        while chk_i < len(pkgs) {
+        while chk_i < pkgs.len() {
             if !pkgs[chk_i].is_entry {
                 if !PkgKbcCache.extract_pkg_iface_stub(pkgs[chk_i].rewritten_src).eligible {
                     return Ok((None, None))
@@ -918,7 +918,7 @@ impl PkgKbcCache {
         var total_rc_plans = 0
         var stats = PkgKbcCacheStats {
             used_incremental_merge = true
-            total_packages = len(pkgs)
+            total_packages = pkgs.len()
             pkg_kbc_hits = 0
             pkg_kbc_misses = 0
             corrupt_rejects = 0
@@ -928,10 +928,10 @@ impl PkgKbcCache {
         var upstream_externs List[Text] = []
 
         var pi = 0
-        while pi < len(pkgs) {
+        while pi < pkgs.len() {
             let sb = text.TextBuilder.new()
             var si = 0
-            while si < len(stub_parts) {
+            while si < stub_parts.len() {
                 sb.push_line(stub_parts[si])
                 si = d_inc(si)
             }
@@ -939,7 +939,7 @@ impl PkgKbcCache {
 
             let db = text.TextBuilder.new()
             var di_p = 0
-            while di_p < len(dep_dig_parts) {
+            while di_p < dep_dig_parts.len() {
                 db.push(dep_dig_parts[di_p])
                 di_p = d_inc(di_p)
             }
@@ -967,7 +967,7 @@ impl PkgKbcCache {
                     }
                     dep_dig_parts.push("|" ++ pkgs[pi].mod_key ++ "=" ++ uo.iface_digest)
                     var ei = 0
-                    while ei < len(uo.extern_fn_names) {
+                    while ei < uo.extern_fn_names.len() {
                         if !ws_text_list_has(upstream_externs, uo.extern_fn_names[ei]) {
                             upstream_externs.push(uo.extern_fn_names[ei])
                         }
@@ -1002,7 +1002,7 @@ impl PkgKbcCache {
         let hb = text.TextBuilder.new()
         hb.push_line("pub fn main() Int {")
         var ti = 0
-        while ti < len(tests) {
+        while ti < tests.len() {
             let tn = tests[ti]
             hb.push("    ")
             hb.push(tn)
@@ -1013,7 +1013,7 @@ impl PkgKbcCache {
             ti = d_inc(ti)
         }
         hb.push("    println(\"test result: ok. ")
-        hb.push_int(len(tests))
+        hb.push_int(tests.len())
         hb.push(" passed; 0 failed")
         if filtered_out > 0 {
             hb.push("; ")
@@ -1036,17 +1036,17 @@ impl PkgKbcCache {
         let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
         let all_tests = discover_test_fn_names(parsed.arena, parsed.program)
-        if len(all_tests) == 0 {
+        if all_tests.len() == 0 {
             return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
         }
         let tests = CliMultiPathRunner.filter_test_names(all_tests, opts.test_filter, opts.test_exact)
-        if len(tests) == 0 {
+        if tests.len() == 0 {
             return Err(
                 "error: `--filter " ++ opts.test_filter ++ "` matched 0 of "
-                ++ text.from_int(len(all_tests)) ++ " `@test` function(s) in `" ++ path ++ "`"
+                ++ text.from_int(all_tests.len()) ++ " `@test` function(s) in `" ++ path ++ "`"
             )
         }
-        let filtered_out = len(all_tests) - len(tests)
+        let filtered_out = all_tests.len() - tests.len()
         let raw_mod = CompilerPipeline.module_name_from_path(path)
         let mod_name = if raw_mod.is_empty() || raw_mod.match("." | "..") { "taut_test" } else { raw_mod }
         var bopts = opts
@@ -1095,7 +1095,7 @@ impl PkgKbcCache {
                 }
                 let run_res = process.Process.spawn_capture(out_bin, [])
                 discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-                return Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr, inc.cache_stats))
+                return Ok((run_res.exit_code, tests.len(), run_res.stdout, run_res.stderr, inc.cache_stats))
             }
             None => {}
         }
@@ -1124,6 +1124,6 @@ impl PkgKbcCache {
         }
         let run_res = process.Process.spawn_capture(art.out_path, [])
         discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-        Ok((run_res.exit_code, len(tests), run_res.stdout, run_res.stderr, PkgKbcCacheStats.unused()))
+        Ok((run_res.exit_code, tests.len(), run_res.stdout, run_res.stderr, PkgKbcCacheStats.unused()))
     }
 }

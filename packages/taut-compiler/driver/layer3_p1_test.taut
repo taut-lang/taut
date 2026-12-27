@@ -73,7 +73,7 @@ fn load_real_production_irev_source() Text {
 fn find_line_col_of(src Text, needle Text) (Int, Int) {
     let lines = src.lines()
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         match lines[i].find(needle) {
             Some(c) => { return (i + 1, c + 1) }
             None => {}
@@ -99,9 +99,9 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
         }
     }
     let rep = tv.PureVerifier.check_parsed(parsed, irev_src, false)
-    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "none" }
-    testing.assert_true(rep.ok, "D1 rep.ok false: certs=" ++ text.from_int(rep.dep_kernel_certs) ++ " diags=" ++ text.from_int(len(rep.diagnostics)) ++ " first=" ++ d0)
-    testing.assert_true(len(rep.diagnostics) == 0, "D1 diags!=0")
+    let d0 = if rep.diagnostics.len() > 0 { rep.diagnostics[0].format() } else { "none" }
+    testing.assert_true(rep.ok, "D1 rep.ok false: certs=" ++ text.from_int(rep.dep_kernel_certs) ++ " diags=" ++ text.from_int(rep.diagnostics.len()) ++ " first=" ++ d0)
+    testing.assert_true(rep.diagnostics.len() == 0, "D1 diags!=0")
     testing.assert_true(rep.all_clauses_proved(), "D1 all_clauses_proved false")
     testing.assert_true(rep.dep_kernel_certs == 4, "D1 dep_kernel_certs!=4")
     testing.assert_true(rep.dep_kernel_theorems == 4, "D1 dep_kernel_theorems!=4")
@@ -111,7 +111,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     var thm_bundle = ""
     var thm_deps List[Text] = []
     var ci = 0
-    while ci < len(rep.dep_certs) {
+    while ci < rep.dep_certs.len() {
         let cert = rep.dep_certs[ci]
         testing.assert_true(cert.replayed_ok, "D1 cert not replayed_ok: " ++ cert.fn_name)
         testing.assert_true(cert.bundle_sha256.len() == 64, "D1 sha len!=64")
@@ -127,7 +127,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
         ci = ci + 1
     }
     testing.assert_true(found_thm, "D1 theorem_irev_involutive cert missing")
-    testing.assert_true(len(thm_deps) == 1 && thm_deps[0] == "lemma_irev_append", "D1 used_deps mismatch")
+    testing.assert_true(thm_deps.len() == 1 && thm_deps[0] == "lemma_irev_append", "D1 used_deps mismatch")
 
     // Verify receipt records ONLY live replayed `dep_kernel_certs == 4` (never hardcoded!)
     let rec = ReceiptEmitter.emit_parsed_receipt(
@@ -167,7 +167,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     let false_rep = tv.PureVerifier.check_parsed(false_p, false_src, false)
     testing.assert_true(!false_rep.ok, "D1 NegA false_rep unexpectedly ok")
     testing.assert_true(false_rep.dep_kernel_certs == 3, "D1 NegA certs!=3, got " ++ text.from_int(false_rep.dep_kernel_certs))
-    testing.assert_true(len(false_rep.dep_arm_failures) >= 1, "D1 NegA arm_failures==0")
+    testing.assert_true(false_rep.dep_arm_failures.len() >= 1, "D1 NegA arm_failures==0")
     let false_rec = ReceiptEmitter.emit_parsed_receipt("false.taut", false_src, false_p, false_rep, false, false, false)
     testing.assert_true(false_rec.verdict == tk.ReceiptVerdict.Failed, "D1 NegA receipt not Failed")
 
@@ -197,7 +197,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     let mc_rep = tv.PureVerifier.check_parsed(mc_p, missing_call_src, false)
     testing.assert_true(!mc_rep.ok, "D1 NegB2 mc_rep unexpectedly ok")
     testing.assert_true(mc_rep.dep_kernel_certs == 3, "D1 NegB2 certs!=3")
-    testing.assert_true(len(mc_rep.dep_arm_failures) >= 1, "D1 NegB2 arm_failures==0")
+    testing.assert_true(mc_rep.dep_arm_failures.len() >= 1, "D1 NegB2 arm_failures==0")
 }
 
 @test
@@ -234,15 +234,15 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
     testing.assert_true(g_arm1.in_proof && g_arm1.theorem == "theorem_irev_involutive", "D2 arm1 decl: " ++ g_arm1.to_json_text())
     testing.assert_true(g_arm1.dep_kernel_replayed, "D2 arm1 not dep_kernel_replayed: " ++ g_arm1.to_json_text())
     testing.assert_true(g_arm1.status == "proved", "D2 arm1 status!=proved: " ++ g_arm1.to_json_text())
-    testing.assert_true(len(g_arm1.branch_assumptions) == 1 && g_arm1.branch_assumptions[0] == "xs == IList.INil", "D2 arm1 branch: " ++ g_arm1.to_json_text())
-    testing.assert_true(len(g_arm1.outstanding_goals) == 0, "D2 arm1 outstanding!=0")
+    testing.assert_true(g_arm1.branch_assumptions.len() == 1 && g_arm1.branch_assumptions[0] == "xs == IList.INil", "D2 arm1 branch: " ++ g_arm1.to_json_text())
+    testing.assert_true(g_arm1.outstanding_goals.len() == 0, "D2 arm1 outstanding!=0")
 
     testing.assert_true(g_arm2.in_proof && g_arm2.theorem == "theorem_irev_involutive", "D2 arm2 decl: " ++ g_arm2.to_json_text())
     testing.assert_true(g_arm2.dep_kernel_replayed, "D2 arm2 not dep_kernel_replayed")
     testing.assert_true(g_arm2.status == "proved", "D2 arm2 status!=proved: " ++ g_arm2.to_json_text())
-    testing.assert_true(len(g_arm2.branch_assumptions) == 1 && g_arm2.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 arm2 branch: " ++ g_arm2.to_json_text())
+    testing.assert_true(g_arm2.branch_assumptions.len() == 1 && g_arm2.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 arm2 branch: " ++ g_arm2.to_json_text())
     testing.assert_true(g_arm1.branch_assumptions[0] != g_arm2.branch_assumptions[0], "D2 branches identical")
-    testing.assert_true(len(g_arm2.outstanding_goals) == 0, "D2 arm2 outstanding!=0")
+    testing.assert_true(g_arm2.outstanding_goals.len() == 0, "D2 arm2 outstanding!=0")
 
     // 2. LSP query via `DriverLspSession` MUST return the EXACT SAME verifier-backed JSON state!
     var lsp_sess = DriverLspSession.new()
@@ -257,14 +257,14 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
 
     let req1 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(arm1_line - 1) ++ ",\"character\":" ++ text.from_int(arm1_col - 1) ++ "}}}"
     let resp1 = lsp_sess.handle_message(req1)
-    testing.assert_true(len(resp1) == 1, "D2 resp1 len!=1")
+    testing.assert_true(resp1.len() == 1, "D2 resp1 len!=1")
     testing.assert_true(resp1[0].contains("\"xs == IList.INil\""), "D2 resp1 missing INil: " ++ resp1[0])
     testing.assert_true(!resp1[0].contains("\"xs == IList.ICons(h, t)\""), "D2 resp1 has ICons")
     testing.assert_true(resp1[0].contains("\"depKernelReplayed\":true"), "D2 resp1 not replayed")
 
     let req2 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(arm2_line - 1) ++ ",\"character\":" ++ text.from_int(arm2_col - 1) ++ "}}}"
     let resp2 = lsp_sess.handle_message(req2)
-    testing.assert_true(len(resp2) == 1, "D2 resp2 len!=1")
+    testing.assert_true(resp2.len() == 1, "D2 resp2 len!=1")
     testing.assert_true(resp2[0].contains("\"xs == IList.ICons(h, t)\""), "D2 resp2 missing ICons: " ++ resp2[0])
     testing.assert_true(!resp2[0].contains("\"xs == IList.INil\""), "D2 resp2 has INil")
     testing.assert_true(resp2[0].contains("\"depKernelReplayed\":true"), "D2 resp2 not replayed")
@@ -286,8 +286,8 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
     testing.assert_true(g_sorry.status == "unfinished", "D2 sorry status!=unfinished: " ++ g_sorry.to_json_text())
     testing.assert_true(g_sorry.has_sorry, "D2 sorry has_sorry false")
     testing.assert_true(!g_sorry.dep_kernel_replayed, "D2 sorry unexpectedly replayed")
-    testing.assert_true(len(g_sorry.outstanding_goals) >= 1, "D2 sorry outstanding==0: " ++ g_sorry.to_json_text())
-    testing.assert_true(len(g_sorry.branch_assumptions) == 1 && g_sorry.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 sorry branch: " ++ g_sorry.to_json_text())
+    testing.assert_true(g_sorry.outstanding_goals.len() >= 1, "D2 sorry outstanding==0: " ++ g_sorry.to_json_text())
+    testing.assert_true(g_sorry.branch_assumptions.len() == 1 && g_sorry.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 sorry branch: " ++ g_sorry.to_json_text())
     testing.assert_true(g_sorry.format_human().contains("Outstanding Unproved Goals"), "D2 sorry human missing Outstanding Unproved Goals: " ++ g_sorry.format_human())
     testing.assert_true(g_sorry.format_human().contains("irev(irev(IList.ICons(h, t))) == IList.ICons(h, t)"), "D2 sorry human missing specialized goal")
 
@@ -306,7 +306,7 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
         }
     }
     testing.assert_true(g_ml.status == "unfinished", "D2 missing-lemma status!=unfinished: " ++ g_ml.to_json_text())
-    testing.assert_true(len(g_ml.outstanding_goals) >= 1, "D2 missing-lemma outstanding==0: " ++ g_ml.to_json_text())
+    testing.assert_true(g_ml.outstanding_goals.len() >= 1, "D2 missing-lemma outstanding==0: " ++ g_ml.to_json_text())
     testing.assert_true(g_ml.branch_assumptions[0] == "xs == IList.ICons(h, t)", "D2 missing-lemma branch mismatch")
 
     var td2 = json.JsonValue.object()
@@ -318,7 +318,7 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
     discard lsp_sess.handle_message(lsp.JsonRpcCodec.notification("textDocument/didOpen", p_open2))
     let req_s = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/sorry_irev.taut\"},\"position\":{\"line\":" ++ text.from_int(s_line - 1) ++ ",\"character\":" ++ text.from_int(s_col) ++ "}}}"
     let resp_s = lsp_sess.handle_message(req_s)
-    testing.assert_true(len(resp_s) == 1, "D2 resp_s len!=1")
+    testing.assert_true(resp_s.len() == 1, "D2 resp_s len!=1")
     testing.assert_true(resp_s[0].contains("\"status\":\"unfinished\""), "D2 resp_s status: " ++ resp_s[0])
     testing.assert_true(resp_s[0].contains("\"hasSorry\":true"), "D2 resp_s hasSorry: " ++ resp_s[0])
     testing.assert_true(resp_s[0].contains("\"outstandingGoals\":[{"), "D2 resp_s outstanding: " ++ resp_s[0])
@@ -326,7 +326,7 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
 
 @test
 fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_and_elision() {
-    let base = "/tmp/taut_layer3_p1_sorry_taint_" ++ text.from_int(len(env.Env.cwd()))
+    let base = "/tmp/taut_layer3_p1_sorry_taint_" ++ text.from_int(env.Env.cwd().len())
     let lib_a_dir = base ++ "/lib_a"
     let lib_b_dir = base ++ "/lib_b"
     let cache_dir = base ++ "/vcache"
@@ -372,7 +372,7 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     )
     assert rep_clean.ok
     assert !rep_clean.hir.has_sorry_taint
-    assert len(rep_clean.hir.proved_sites) > 0
+    assert rep_clean.hir.proved_sites.len() > 0
     let rec_clean = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_c, parsed_c, rep_clean, false, false, false
     )
@@ -407,8 +407,8 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     assert st_warm1.fn_cache_hits == 0
     // Security Invariant (c): ZERO safety-check elision / optimization authorized for tainted decls!
     assert rep_warm1.hir.has_sorry_taint
-    assert len(rep_warm1.hir.proved_sites) == 0
-    assert len(rep_warm1.hir.float_sites) == 0
+    assert rep_warm1.hir.proved_sites.len() == 0
+    assert rep_warm1.hir.float_sites.len() == 0
     // Security Invariant (a): Receipt MUST NOT be PROVED_CLEAN!
     let rec_warm1 = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_warm1, false, false, false
@@ -426,7 +426,7 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     assert rep_warm2.has_code(tv.DiagCode.E0751)
     assert !st_warm2.pkg_tautmeta_hit
     assert st_warm2.fn_cache_hits == 0
-    assert len(rep_warm2.hir.proved_sites) == 0
+    assert rep_warm2.hir.proved_sites.len() == 0
 
     // Run C (cold cache directory — MUST reject cleanly as well!)
     var cold_opts = opts
@@ -453,7 +453,7 @@ fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parit
     let src = "import std.proof\n\npub pure fn add_pos(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n    requires a <= 1000 && b <= 1000\n    ensures result >= 2\n{\n    a + b\n}\n"
     let rep = tv.PureVerifier.check_source(src, true)
     assert rep.ok
-    assert len(rep.diagnostics) == 0
+    assert rep.diagnostics.len() == 0
 
     let g_cli = match GoalsCliRunner.query_source_goals(src, 8, 5, true) {
         Ok(g) => g
@@ -465,7 +465,7 @@ fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parit
     assert g_cli.in_proof && g_cli.theorem == "add_pos"
     var has_h_cli = false
     var hi = 0
-    while hi < len(g_cli.hypotheses) {
+    while hi < g_cli.hypotheses.len() {
         if g_cli.hypotheses[hi].name == "h" && g_cli.hypotheses[hi].prop == "((a > 0) && (b > 0))" {
             has_h_cli = true
         }
@@ -483,7 +483,7 @@ fn test_p1_deliverable4_requires_as_h_goals_ghost_erasure_and_ordinary_pkg_parit
     po.put("textDocument", td)
     discard sess.handle_message(lsp.JsonRpcCodec.notification("textDocument/didOpen", po))
     let r_lsp = sess.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/req_as.taut\"},\"position\":{\"line\":7,\"character\":4}}}")
-    assert len(r_lsp) == 1
+    assert r_lsp.len() == 1
     assert r_lsp[0].contains("\"name\":\"h\"")
     assert r_lsp[0].contains("((a > 0) && (b > 0))")
 

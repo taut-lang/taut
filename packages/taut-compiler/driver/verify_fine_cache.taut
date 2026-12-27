@@ -123,7 +123,7 @@ impl VerifyFineCache {
 
     pure fn lookup_module_for_fn(bindings List[FnModuleBinding], fn_name Text, fallback Text) Text {
         var i = 0
-        while i < len(bindings) {
+        while i < bindings.len() {
             if bindings[i].fn_name == fn_name {
                 return bindings[i].module_name
             }
@@ -136,25 +136,25 @@ impl VerifyFineCache {
     pure fn collect_fn_modules_from_project(proj loader.LoadedProject) List[FnModuleBinding] {
         var out List[FnModuleBinding] = []
         var oi = 0
-        while oi < len(proj.topo_order) {
+        while oi < proj.topo_order.len() {
             let mid = proj.topo_order[oi].raw()
-            if mid >= 0 && mid < len(proj.modules) {
+            if mid >= 0 && mid < proj.modules.len() {
                 let lm = proj.modules[mid]
                 if lm.origin.tag() != loader.DepOrigin.OriginStd.tag() {
                     var fi = 0
-                    while fi < len(lm.file_ids) {
+                    while fi < lm.file_ids.len() {
                         let fid = lm.file_ids[fi].raw()
-                        if fid >= 0 && fid < len(proj.files) {
+                        if fid >= 0 && fid < proj.files.len() {
                             let lf = proj.files[fid]
                             var di = 0
-                            while di < len(lf.program.decls) {
+                            while di < lf.program.decls.len() {
                                 match tv.arena_get_decl(lf.arena, lf.program.decls[di]) {
                                     Some(d) => {
                                         if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                             out.push(FnModuleBinding { fn_name = d.name, module_name = lm.key })
                                         } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                                             var mi = 0
-                                            while mi < len(d.methods) {
+                                            while mi < d.methods.len() {
                                                 match tv.arena_get_decl(lf.arena, d.methods[mi]) {
                                                     Some(md) => {
                                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -187,14 +187,14 @@ impl VerifyFineCache {
     }
 
     pure fn embed_lens_digest(embeds List[mir.MirEmbedBlob]) Text {
-        if len(embeds) == 0 {
+        if embeds.len() == 0 {
             return "no-embeds"
         }
         let b = text.TextBuilder.new()
         b.push("embeds-v1")
         var i = 0
-        while i < len(embeds) {
-            b.push("|"); b.push(embeds[i].const_name); b.push("="); b.push_int(len(embeds[i].bytes))
+        while i < embeds.len() {
+            b.push("|"); b.push(embeds[i].const_name); b.push("="); b.push_int(embeds[i].bytes.len())
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -202,7 +202,7 @@ impl VerifyFineCache {
 
     pure fn find_text_idx(xs List[Text], key Text) Int {
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             if xs[i] == key { return i }
             i = d_inc(i)
         }
@@ -213,7 +213,7 @@ impl VerifyFineCache {
         var tnames List[Text] = []
         var tshas List[Text] = []
         var ti = 0
-        while ti < len(graph.type_metas) {
+        while ti < graph.type_metas.len() {
             let tm = graph.type_metas[ti]
             tnames.push(tm.name)
             tshas.push(crypto.crypto_sha256_hex(tm.kind_label ++ "|" ++ tm.name ++ "|" ++ tm.canonical_def_text))
@@ -224,7 +224,7 @@ impl VerifyFineCache {
         var fifaces List[Text] = []
         var fbodies List[Text] = []
         var fi = 0
-        while fi < len(graph.fn_metas) {
+        while fi < graph.fn_metas.len() {
             let fm = graph.fn_metas[fi]
             fnames.push(fm.fn_name)
             fifaces.push(crypto.crypto_sha256_hex(fm.iface_text))
@@ -235,12 +235,12 @@ impl VerifyFineCache {
         let all_b = text.TextBuilder.new()
         all_b.push("all-ifaces-v2")
         ti = 0
-        while ti < len(tnames) && ti < len(tshas) {
+        while ti < tnames.len() && ti < tshas.len() {
             all_b.push("|T:"); all_b.push(tnames[ti]); all_b.push("="); all_b.push(tshas[ti])
             ti = d_inc(ti)
         }
         fi = 0
-        while fi < len(fnames) && fi < len(fifaces) {
+        while fi < fnames.len() && fi < fifaces.len() {
             all_b.push("|F:"); all_b.push(fnames[fi]); all_b.push("="); all_b.push(fifaces[fi])
             fi = d_inc(fi)
         }
@@ -248,16 +248,16 @@ impl VerifyFineCache {
 
         var cones List[Text] = []
         fi = 0
-        while fi < len(graph.fn_metas) {
+        while fi < graph.fn_metas.len() {
             let fm = graph.fn_metas[fi]
             let cb = text.TextBuilder.new()
             cb.push("cone-v2")
             var ci = 0
-            while ci < len(fm.transitive_callees) {
+            while ci < fm.transitive_callees.len() {
                 let cname = fm.transitive_callees[ci]
                 let cidx = VerifyFineCache.find_text_idx(fnames, cname)
                 cb.push("|C:"); cb.push(cname); cb.push("=")
-                if cidx >= 0 && cidx < len(fifaces) {
+                if cidx >= 0 && cidx < fifaces.len() {
                     cb.push(fifaces[cidx])
                 } else {
                     cb.push("EXT")
@@ -265,11 +265,11 @@ impl VerifyFineCache {
                 ci = d_inc(ci)
             }
             var tdi = 0
-            while tdi < len(fm.transitive_types) {
+            while tdi < fm.transitive_types.len() {
                 let tname = fm.transitive_types[tdi]
                 let tidx = VerifyFineCache.find_text_idx(tnames, tname)
                 cb.push("|T:"); cb.push(tname); cb.push("=")
-                if tidx >= 0 && tidx < len(tshas) {
+                if tidx >= 0 && tidx < tshas.len() {
                     cb.push(tshas[tidx])
                 } else {
                     cb.push("EXT")
@@ -353,14 +353,14 @@ impl VerifyFineCache {
         b.push("|"); b.push(if s.auto_rec_proved { "1" } else { "0" })
         b.push("|loops:")
         var i = 0
-        while i < len(s.auto_loop_rel_lines) {
+        while i < s.auto_loop_rel_lines.len() {
             if i > 0 { b.push(",") }
             b.push_int(s.auto_loop_rel_lines[i])
             i = d_inc(i)
         }
         b.push("|cls:")
         i = 0
-        while i < len(s.proved_clause_rel_lines) {
+        while i < s.proved_clause_rel_lines.len() {
             if i > 0 { b.push(",") }
             b.push_int(s.proved_clause_rel_lines[i])
             i = d_inc(i)
@@ -385,7 +385,7 @@ impl VerifyFineCache {
     pure fn ints_to_jarr(xs List[Int]) json.JsonValue {
         var arr List[json.JsonValue] = []
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             arr.push(json.JInt(xs[i]))
             i = d_inc(i)
         }
@@ -395,7 +395,7 @@ impl VerifyFineCache {
     pure fn texts_to_jarr(xs List[Text]) json.JsonValue {
         var arr List[json.JsonValue] = []
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             arr.push(json.JStr(xs[i]))
             i = d_inc(i)
         }
@@ -407,7 +407,7 @@ impl VerifyFineCache {
             Some(json.JArr(arr)) => {
                 var out List[Int] = []
                 var i = 0
-                while i < len(arr) {
+                while i < arr.len() {
                     match arr[i] {
                         json.JInt(v) => out.push(v)
                         _ => { return None }
@@ -532,9 +532,9 @@ impl VerifyFineCache {
         b.push("|bv="); b.push_int(rec.bv_certified)
         b.push("|cp="); b.push_int(rec.clauses_proved)
         var i = 0
-        while i < len(rec.fn_seeds) {
+        while i < rec.fn_seeds.len() {
             b.push("\nS|"); b.push(VerifyFineCache.seed_canonical_str(rec.fn_seeds[i]))
-            if i < len(rec.fn_modules) {
+            if i < rec.fn_modules.len() {
                 b.push("|m=")
                 b.push(rec.fn_modules[i])
             }
@@ -547,8 +547,8 @@ impl VerifyFineCache {
         let seal = VerifyFineCache.tautmeta_seal(pkg_key, rec)
         var sarr List[json.JsonValue] = []
         var i = 0
-        while i < len(rec.fn_seeds) {
-            let mname = if i < len(rec.fn_modules) { rec.fn_modules[i] } else { "" }
+        while i < rec.fn_seeds.len() {
+            let mname = if i < rec.fn_modules.len() { rec.fn_modules[i] } else { "" }
             sarr.push(
                 json.JsonValue.object()
                 .set("module", json.JStr(mname))
@@ -594,7 +594,7 @@ impl VerifyFineCache {
         match jv.get("fn_seeds") {
             Some(json.JArr(arr)) => {
                 var i = 0
-                while i < len(arr) {
+                while i < arr.len() {
                     let it = arr[i]
                     let mn = it.get_str("module") ?? return None
                     let sj = it.get("seed") ?? return None
@@ -627,13 +627,13 @@ impl VerifyFineCache {
         fn_name Text,
         inout cursor Int
     ) Option[tv.CachedFnProofSeed] {
-        if cursor >= 0 && cursor < len(seeds) && seeds[cursor].fn_name == fn_name {
+        if cursor >= 0 && cursor < seeds.len() && seeds[cursor].fn_name == fn_name {
             let s = seeds[cursor]
             cursor = d_inc(cursor)
             return Some(s)
         }
         var i = 0
-        while i < len(seeds) {
+        while i < seeds.len() {
             if seeds[i].fn_name == fn_name {
                 cursor = d_inc(i)
                 return Some(seeds[i])
@@ -658,10 +658,10 @@ impl VerifyFineCache {
         l0.with_max_z3_per_fn(vopts.max_z3_per_fn)
         var cursor = 0
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && len(d.body) > 0
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.body.len() > 0
                         && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test") {
                         match VerifyFineCache.find_seed_at_or_scan(tm_rec.fn_seeds, d.name, cursor) {
                             Some(sd) => {
@@ -688,10 +688,10 @@ impl VerifyFineCache {
                         }
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                 Some(md) => {
-                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && len(md.body) > 0
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.body.len() > 0
                                         && !md.is_ghost && !md.is_proof && !tv.attrs_has(md.attrs, "test") {
                                         let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
                                         match VerifyFineCache.find_seed_at_or_scan(tm_rec.fn_seeds, qn, cursor) {
@@ -729,7 +729,7 @@ impl VerifyFineCache {
             }
             di = d_inc(di)
         }
-        if len(l0.diagnostics) > 0 {
+        if l0.diagnostics.len() > 0 {
             return None
         }
         var hir = tv.VerifiedHir.new(tv.TypeTable.new())
@@ -798,8 +798,8 @@ impl VerifyFineCache {
                 exp_src,
                 CompilerPipeline.verify_options_with_embeds(opts, embeds)
             )
-            stats.fns_verified = len(rep.hir.fn_metrics)
-            stats.fn_cache_misses = len(rep.hir.fn_metrics)
+            stats.fns_verified = rep.hir.fn_metrics.len()
+            stats.fn_cache_misses = rep.hir.fn_metrics.len()
             return (rep, stats, prof)
         }
 
@@ -900,7 +900,7 @@ impl VerifyFineCache {
 
         // Seal package `.tautmeta` on clean verification so subsequent cross-target checks hit immediately!
         if rep_t2.ok && !has_sorry_taint && !rep_t2.sorry_taint.has_any_taint() && rep_t2.dep_kernel_certs == 0
-            && rep_t2.proof_step_replayed == 0 && len(rep_t2.proof_step_certs) == 0 && !tautmeta_dir.is_empty() {
+            && rep_t2.proof_step_replayed == 0 && rep_t2.proof_step_certs.len() == 0 && !tautmeta_dir.is_empty() {
             discard fs.mkdir_all(tautmeta_dir)
             let tm_rec = TautMetaCacheRecord {
                 target_key = target_key
@@ -962,7 +962,7 @@ impl VerifyFineCache {
         var fns_dir_ready = false
 
         var di = 0
-        while di < len(norm_p.program.decls) && !wd.budget_tripped {
+        while di < norm_p.program.decls.len() && !wd.budget_tripped {
             match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -973,7 +973,7 @@ impl VerifyFineCache {
                         )
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) && !wd.budget_tripped {
+                        while mi < d.methods.len() && !wd.budget_tripped {
                             match tv.arena_get_decl(norm_p.arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -1046,7 +1046,7 @@ impl VerifyFineCache {
     ) {
         let qn = if self_ty.is_empty() { d.name } else { self_ty ++ "." ++ d.name }
         let mod_name = VerifyFineCache.lookup_module_for_fn(fn_mod_map, qn, default_module)
-        let counted_fn = len(d.body) > 0 && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
+        let counted_fn = d.body.len() > 0 && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
         if wd.config.enabled && counted_fn {
             let pre_ms = run_t0.elapsed_ns() / 1000000
             VerifyWatchdogRunner.emit_heartbeat_if_due(wd, pre_ms, qn, opts.ai_json)
@@ -1057,17 +1057,17 @@ impl VerifyFineCache {
         let is_sorry_tainted = sorry_taint.is_tainted(qn)
         let fidx = if !fns_dir.is_empty()
             && !is_sorry_tainted { VerifyFineCache.find_text_idx(htbl.fn_names, qn) } else { -1 }
-        let can_cache = !fns_dir.is_empty() && !is_sorry_tainted && fidx >= 0 && fidx < len(dep_graph.fn_metas)
-            && fidx < len(htbl.fn_iface_shas) && fidx < len(htbl.fn_cone_shas)
-            && fidx < len(htbl.fn_body_shas)
+        let can_cache = !fns_dir.is_empty() && !is_sorry_tainted && fidx >= 0 && fidx < dep_graph.fn_metas.len()
+            && fidx < htbl.fn_iface_shas.len() && fidx < htbl.fn_cone_shas.len()
+            && fidx < htbl.fn_body_shas.len()
             && !dep_graph.fn_metas[fidx].is_uncacheable
             && !dep_graph.fn_metas[fidx].has_sorry
-        let has_ens = if fidx >= 0 && fidx < len(dep_graph.fn_metas) {
+        let has_ens = if fidx >= 0 && fidx < dep_graph.fn_metas.len() {
             dep_graph.fn_metas[fidx].has_ensures
         } else {
             var ci = 0
             var found_ens = false
-            while ci < len(d.clause_kinds) {
+            while ci < d.clause_kinds.len() {
                 if d.clause_kinds[ci] == "ensures" { found_ens = true }
                 ci = d_inc(ci)
             }
@@ -1077,8 +1077,8 @@ impl VerifyFineCache {
         var fkey = ""
         var iface_sha = ""
         var cone_sha = ""
-        if can_cache && fidx >= 0 && fidx < len(htbl.fn_iface_shas)
-            && fidx < len(htbl.fn_cone_shas) && fidx < len(htbl.fn_body_shas) {
+        if can_cache && fidx >= 0 && fidx < htbl.fn_iface_shas.len()
+            && fidx < htbl.fn_cone_shas.len() && fidx < htbl.fn_body_shas.len() {
             iface_sha = htbl.fn_iface_shas[fidx]
             cone_sha = htbl.fn_cone_shas[fidx]
             fkey = VerifyFineCache.fn_cache_key(
@@ -1131,7 +1131,7 @@ impl VerifyFineCache {
         }
 
         // Cache miss (or uncacheable): verify function live!
-        let m_before = len(sess.l0.fn_metrics)
+        let m_before = sess.l0.fn_metrics.len()
         let unsup_before = sess.l0.clauses_unsupported
         let need_clock = want_profile || (wd.config.enabled && counted_fn)
         let t0_opt Option[time.Instant] = if need_clock { Some(time.Instant.now()) } else { None }
@@ -1151,7 +1151,7 @@ impl VerifyFineCache {
                     saved_seeds.push(fresh_seed)
                     saved_mods.push(mod_name)
                 }
-                if can_cache && counted_fn && fidx >= 0 && fidx < len(dep_graph.fn_metas) {
+                if can_cache && counted_fn && fidx >= 0 && fidx < dep_graph.fn_metas.len() {
                     if !fns_dir_ready {
                         discard fs.mkdir_all(fns_dir)
                         fns_dir_ready = true
@@ -1170,8 +1170,8 @@ impl VerifyFineCache {
         }
         var fn_l0 = 0
         var fn_z3 = 0
-        let lidx = d_dec(len(sess.l0.fn_metrics))
-        if len(sess.l0.fn_metrics) > m_before && lidx < len(sess.l0.fn_metrics) {
+        let lidx = d_dec(sess.l0.fn_metrics.len())
+        if sess.l0.fn_metrics.len() > m_before && lidx < sess.l0.fn_metrics.len() {
             let last_m = sess.l0.fn_metrics[lidx]
             fn_l0 = last_m.l0_proved
             fn_z3 = last_m.l1_z3_queries
@@ -1302,7 +1302,7 @@ impl VerifyFineCache {
         }
         var warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
         var wi = 0
-        while wi < len(rep.warnings) {
+        while wi < rep.warnings.len() {
             warn = if warn.is_empty() { rep.warnings[wi] } else { warn ++ "\n" ++ rep.warnings[wi] }
             wi = d_inc(wi)
         }
@@ -1310,104 +1310,5 @@ impl VerifyFineCache {
             warn = if warn.is_empty() { stats.watchdog_advisory } else { warn ++ "\n" ++ stats.watchdog_advisory }
         }
         (ReceiptCoverageStamp.attach_to_summary(base, stamp), Some(cov), warn, stats, prof)
-    }
-
-    /// Unified cached + profiled directory package or multi-member `[workspace]` check.
-    pub fn check_workspace_or_package_with_policy_and_profile(
-        dir Text,
-        opts CompileOptions
-    ) (CheckSummary, Text, VerifyFineCacheStats, VerifyProfileReport) {
-        let norm_dir = loader.PathUtil.normalize(dir)
-        var agg_stats = VerifyFineCacheStats.empty(false, "target=any")
-        var agg_prof = VerifyProfileReport.empty(norm_dir, "target=any", false)
-        let man = match loader.ManifestParser.load_dir(norm_dir) {
-            Ok(m) => m
-            Err(e) => {
-                return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "", agg_stats, agg_prof)
-            }
-        }
-        let target_dirs = if len(man.members) > 0 {
-            match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
-                Ok(ds) => ds
-                Err(e) => {
-                    return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "", agg_stats, agg_prof)
-                }
-            }
-        } else {
-            [norm_dir]
-        }
-        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
-        var total_files = 0
-        var total_mods = 0
-        var total_l0 = 0
-        var total_fk = 0
-        var total_bv = 0
-        var total_cp = 0
-        var total_cr = 0
-        var total_cu = 0
-        var all_ok = true
-        var all_msgs List[Text] = []
-        let wb = text.TextBuilder.new()
-        var has_warn = false
-        var first_stats = true
-        var mi = 0
-        while mi < len(target_dirs) {
-            let mdir = target_dirs[mi]
-            let (msum, _, mwarn, mstats, mprof) = VerifyFineCache.check_file_with_policy_and_profile(mdir, opts)
-            if first_stats {
-                agg_stats = mstats
-                agg_prof = mprof
-                first_stats = false
-            } else {
-                agg_stats.merge_into(mstats)
-                agg_prof.merge_into(mprof)
-            }
-            if !mwarn.is_empty() {
-                if has_warn { wb.push("\n") }
-                wb.push(mwarn)
-                has_warn = true
-            }
-            total_files = d_add(total_files, msum.files_checked)
-            total_mods = d_add(total_mods, msum.modules_loaded)
-            total_l0 = d_add(total_l0, msum.l0_proofs.raw())
-            total_fk = d_add(total_fk, msum.farkas_certified.raw())
-            total_bv = d_add(total_bv, msum.bv_certified.raw())
-            total_cp = d_add(total_cp, msum.clauses_proved.raw())
-            total_cr = d_add(total_cr, msum.clauses_refuted.raw())
-            total_cu = d_add(total_cu, msum.clauses_unsupported.raw())
-            if !msum.ok {
-                all_ok = false
-                var di = 0
-                while di < len(msum.messages) {
-                    all_msgs.push(msum.messages[di])
-                    di = d_inc(di)
-                }
-            }
-            mi = d_inc(mi)
-        }
-        let jb = json.JsonValue.object()
-        .set("ok", json.JBool(all_ok && len(all_msgs) == 0 && total_cr == 0 && total_cu == 0))
-        .set("coverage_mode", json.JStr(eff_policy.receipt_mode_label()))
-        .set("full_coverage_certified", json.JBool(all_ok && eff_policy == CoveragePolicy.FullRequired))
-        .set("files_checked", json.JInt(total_files))
-        .set("modules", json.JInt(total_mods))
-        .set("clauses_proved", json.JInt(total_cp))
-        .set("diagnostics", json.JInt(len(all_msgs)))
-        .stringify()
-        let out_sum = CheckSummary {
-            ok = all_ok && len(all_msgs) == 0 && total_cr == 0 && total_cu == 0
-            files_checked = total_files
-            modules_loaded = total_mods
-            l0_proofs = ProofTotal.from(if total_l0 < 0 { 0 } else { total_l0 })
-            farkas_certified = ProofTotal.from(if total_fk < 0 { 0 } else { total_fk })
-            bv_certified = ProofTotal.from(if total_bv < 0 { 0 } else { total_bv })
-            clauses_proved = ProofTotal.from(if total_cp < 0 { 0 } else { total_cp })
-            clauses_refuted = DiagTotal.from(if total_cr < 0 { 0 } else { total_cr })
-            clauses_unsupported = DiagTotal.from(if total_cu < 0 { 0 } else { total_cu })
-            diag_count = DiagTotal.from(len(all_msgs))
-            messages = all_msgs
-            json_body = jb
-        }
-        (out_sum, wb.finish(), agg_stats, agg_prof)
     }
 }

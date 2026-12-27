@@ -198,7 +198,7 @@ impl Z3SlotPool {
         var token = ""
         let lines = raw.lines()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let tr = lines[i].trim()
             if tr.starts_with("pid=") && tr.len() > 4 {
                 match tr[4..tr.len()].trim().parse_int() {

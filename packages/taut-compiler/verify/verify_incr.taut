@@ -64,7 +64,7 @@ impl L0Verifier {
         if !types_idx.alias_indexed || !types_idx.rec_arena_indexed {
             types_idx.index_arena(arena)
         }
-        let site_cap = v_inc(len(arena.exprs))
+        let site_cap = v_inc(arena.exprs.len())
         self.proved_bits = List.filled(site_cap, 0)
         self.tainted_bits = List.filled(site_cap, 0)
         self.float_proved_bits = List.filled(site_cap, 0)
@@ -78,17 +78,17 @@ impl L0Verifier {
         self.has_inout_fns = mut_tbl.1
         self.any_record_where = false
         var rwi = 0
-        while rwi < len(types_idx.records) {
-            if len(types_idx.records[rwi].where_exprs) > 0 {
+        while rwi < types_idx.records.len() {
+            if types_idx.records[rwi].where_exprs.len() > 0 {
                 self.any_record_where = true
                 break
             }
             rwi = v_inc(rwi)
         }
-        if len(self.frame_summaries) == 0 {
+        if self.frame_summaries.len() == 0 {
             self.frame_summaries = FrameAnalyzer.compute_program_frames(arena, prog)
         }
-        if len(self.private_summaries) == 0 {
+        if self.private_summaries.len() == 0 {
             self.private_summaries = FnSummaryAnalyzer.compute_program_summaries(
                 arena,
                 prog,
@@ -98,16 +98,16 @@ impl L0Verifier {
             )
         }
         self.frame_index = L0FrameIndex.build(self.frame_summaries)
-        self.priv_sum_idx = StrIndex.with_capacity(len(self.private_summaries))
+        self.priv_sum_idx = StrIndex.with_capacity(self.private_summaries.len())
         var psi = 0
-        let n_ps = len(self.private_summaries)
-        while psi < n_ps && psi < len(self.private_summaries) {
+        let n_ps = self.private_summaries.len()
+        while psi < n_ps && psi < self.private_summaries.len() {
             self.priv_sum_idx.insert_if_absent(self.private_summaries[psi].qualified_name, psi)
             psi = v_inc(psi)
         }
-        self.fn_decl_idx = StrIndex.with_capacity(len(types_idx.fns))
+        self.fn_decl_idx = StrIndex.with_capacity(types_idx.fns.len())
         var fdi = 0
-        while fdi < len(arena.decls) {
+        while fdi < arena.decls.len() {
             if arena.decls[fdi].kind.tag() == syntax.DeclKind.DkFn.tag() {
                 self.fn_decl_idx.insert_if_absent(arena.decls[fdi].name, fdi)
             }
@@ -115,9 +115,9 @@ impl L0Verifier {
         }
         self.has_user_raw_ov = program_has_user_raw_method(self.frame_summaries, types_idx)
         self.nominal_from_cache = []
-        self.nominal_raw_idx = StrIndex.with_capacity(len(types_idx.distincts))
+        self.nominal_raw_idx = StrIndex.with_capacity(types_idx.distincts.len())
         var ndi = 0
-        while ndi < len(types_idx.distincts) {
+        while ndi < types_idx.distincts.len() {
             let di_ent = types_idx.distincts[ndi]
             let tn = di_ent.name
             if types_idx.find_method(tn, "from").is_none() && self.find_frame_summary(tn ++ ".from").is_none() {
@@ -130,7 +130,7 @@ impl L0Verifier {
             ndi = v_inc(ndi)
         }
         var ci = 0
-        while ci < len(prog.decls) {
+        while ci < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[ci]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
@@ -144,7 +144,7 @@ impl L0Verifier {
         if !self.trait_state.registry.built {
             let tlaws = TraitLawRegistry.build(arena, prog, types_idx)
             var tldi = 0
-            while tldi < len(tlaws.diagnostics) {
+            while tldi < tlaws.diagnostics.len() {
                 self.diagnostics.push(tlaws.diagnostics[tldi])
                 tldi = v_inc(tldi)
             }
@@ -154,17 +154,17 @@ impl L0Verifier {
         self.const_table.populate_fn_meta(arena, self.non_inout_fns, self.has_inout_fns)
         self.const_table.populate_nominal_from(self.nominal_from_cache)
         self.method_decl_idx = L0MethodDeclIndex.build(arena, self.pure_bool_fns)
-        self.verified_ensures_idx = StrIndex.with_capacity(if len(self.verified_ensures_fns) > 64 { len(self.verified_ensures_fns) } else { 64 })
-        let n_ve = len(self.verified_ensures_fns)
+        self.verified_ensures_idx = StrIndex.with_capacity(if self.verified_ensures_fns.len() > 64 { self.verified_ensures_fns.len() } else { 64 })
+        let n_ve = self.verified_ensures_fns.len()
         var vei = 0
-        while vei < n_ve && vei < len(self.verified_ensures_fns) {
+        while vei < n_ve && vei < self.verified_ensures_fns.len() {
             self.verified_ensures_idx.insert_if_absent(self.verified_ensures_fns[vei], vei)
             vei = v_inc(vei)
         }
-        self.failed_ensures_idx = StrIndex.with_capacity(if len(self.failed_ensures_fns) > 32 { len(self.failed_ensures_fns) } else { 32 })
-        let n_fe = len(self.failed_ensures_fns)
+        self.failed_ensures_idx = StrIndex.with_capacity(if self.failed_ensures_fns.len() > 32 { self.failed_ensures_fns.len() } else { 32 })
+        let n_fe = self.failed_ensures_fns.len()
         var fei = 0
-        while fei < n_fe && fei < len(self.failed_ensures_fns) {
+        while fei < n_fe && fei < self.failed_ensures_fns.len() {
             self.failed_ensures_idx.insert_if_absent(self.failed_ensures_fns[fei], fei)
             fei = v_inc(fei)
         }
@@ -188,9 +188,9 @@ impl L0Verifier {
         None => true
     }
     {
-        let p_start = len(self.proofs)
-        let c_start = len(self.clause_outcomes)
-        let d_start = len(self.diagnostics)
+        let p_start = self.proofs.len()
+        let c_start = self.clause_outcomes.len()
+        let d_start = self.diagnostics.len()
         let r_start = self.clauses_refuted
         let u_start = self.clauses_unsupported
         let l0_start = self.l0_proofs
@@ -205,7 +205,7 @@ impl L0Verifier {
 
         // Fail-closed: NEVER cache functions containing `sorry()` OR with diagnostics/refuted/unsupported clauses!
         if SorryTaintAnalyzer.decl_has_direct_sorry(arena, d)
-            || len(self.diagnostics) > d_start || self.clauses_refuted > r_start || self.clauses_unsupported > u_start {
+            || self.diagnostics.len() > d_start || self.clauses_refuted > r_start || self.clauses_unsupported > u_start {
             return None
         }
         let fn_l0 = if self.l0_proofs >= l0_start { self.l0_proofs - l0_start } else { 0 }
@@ -213,26 +213,26 @@ impl L0Verifier {
         let fn_bv = if self.bv_certified >= bv_start { self.bv_certified - bv_start } else { 0 }
         let fn_cp = if self.clauses_proved >= cp_start { self.clauses_proved - cp_start } else { 0 }
         var fn_z3 = 0
-        if len(self.fn_metrics) > 0 {
-            let m_idx = v_dec(len(self.fn_metrics))
-            if m_idx >= 0 && m_idx < len(self.fn_metrics) {
+        if self.fn_metrics.len() > 0 {
+            let m_idx = v_dec(self.fn_metrics.len())
+            if m_idx >= 0 && m_idx < self.fn_metrics.len() {
                 let last_m = self.fn_metrics[m_idx]
                 if last_m.fn_name == qn { fn_z3 = last_m.l1_z3_queries }
             }
         }
         var may_t = false
-        if len(self.fn_may_trap) > 0 {
-            let t_idx = v_dec(len(self.fn_may_trap))
-            if t_idx >= 0 && t_idx < len(self.fn_may_trap) {
+        if self.fn_may_trap.len() > 0 {
+            let t_idx = v_dec(self.fn_may_trap.len())
+            if t_idx >= 0 && t_idx < self.fn_may_trap.len() {
                 let last_t = self.fn_may_trap[t_idx]
                 if last_t.fn_name == qn { may_t = last_t.may_trap }
             }
         }
         var has_sp = false
         var best_t = ProofTier.TierL0Interval.tag().as(Int)
-        if len(self.fn_safety_summaries) > 0 {
-            let s_idx = v_dec(len(self.fn_safety_summaries))
-            if s_idx >= 0 && s_idx < len(self.fn_safety_summaries) {
+        if self.fn_safety_summaries.len() > 0 {
+            let s_idx = v_dec(self.fn_safety_summaries.len())
+            if s_idx >= 0 && s_idx < self.fn_safety_summaries.len() {
                 let last_s = self.fn_safety_summaries[s_idx]
                 if last_s.fn_name == qn {
                     has_sp = last_s.has_safety_proof
@@ -243,7 +243,7 @@ impl L0Verifier {
         var loop_rels List[Int] = []
         var auto_rec = false
         var pi = p_start
-        while pi < len(self.proofs) {
+        while pi < self.proofs.len() {
             let det = self.proofs[pi].detail
             if det.starts_with("auto-counted loop ") {
                 let rel = self.proofs[pi].line - d.span.line
@@ -255,7 +255,7 @@ impl L0Verifier {
         }
         var cl_rels List[Int] = []
         var ci = c_start
-        while ci < len(self.clause_outcomes) {
+        while ci < self.clause_outcomes.len() {
             if self.clause_outcomes[ci].status.tag() == ClauseStatus.Proved.tag() {
                 cl_rels.push(self.clause_outcomes[ci].line - d.span.line)
             }
@@ -285,7 +285,7 @@ impl L0Verifier {
         d syntax.DeclNode,
         seed CachedFnProofSeed
     )
-        ensures len(self.fn_metrics) > 0 && len(self.fn_may_trap) > 0 && len(self.fn_safety_summaries) > 0
+        ensures self.fn_metrics.len() > 0 && self.fn_may_trap.len() > 0 && self.fn_safety_summaries.len() > 0
     {
         let qn = seed.fn_name
         let exceeded = self.max_z3_per_fn > 0 && seed.l1_z3_queries > self.max_z3_per_fn
@@ -323,9 +323,9 @@ impl L0Verifier {
             self.mark_verified_ensures(qn)
         }
         var li = 0
-        while li < len(seed.auto_loop_rel_lines) {
+        while li < seed.auto_loop_rel_lines.len() {
             let ln = d.span.line + seed.auto_loop_rel_lines[li]
-            let oid = ObligId.from(len(self.proofs))
+            let oid = ObligId.from(self.proofs.len())
             self.proofs.push(ProofEntry {
                     id = oid
                     tier = ProofTier.TierL0Interval
@@ -335,7 +335,7 @@ impl L0Verifier {
             li = v_inc(li)
         }
         if seed.auto_rec_proved {
-            let oid = ObligId.from(len(self.proofs))
+            let oid = ObligId.from(self.proofs.len())
             self.proofs.push(ProofEntry {
                     id = oid
                     tier = ProofTier.TierL0Interval
@@ -344,7 +344,7 @@ impl L0Verifier {
             })
         }
         var ci = 0
-        while ci < len(seed.proved_clause_rel_lines) {
+        while ci < seed.proved_clause_rel_lines.len() {
             let ln = d.span.line + seed.proved_clause_rel_lines[ci]
             self.clause_outcomes.push(ClauseOutcome {
                     fn_name = d.name
@@ -473,12 +473,12 @@ impl L0Verifier {
                             }
                             else if expr_is_text_builder_ctor(arena, st.expr) { "TextBuilder" }
                             else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                                && ie.text == "from" && len(ie.args) == 1
+                                && ie.text == "from" && ie.args.len() == 1
                                 && env.allows_nominal_from_identity(arena, ie.lhs) {
                                 match arena_get_expr(arena, ie.lhs) { Some(tn) => tn.text, None => "Any" }
                             }
                             else if ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                                && ie.text == "filled" && len(ie.args) == 2
+                                && ie.text == "filled" && ie.args.len() == 2
                                 && expr_is_ident_named(arena, ie.lhs, "List")
                                 && self.lookup_active_var_ty("List").is_empty()
                                 && types.find_distinct("List").is_none() {
@@ -551,7 +551,7 @@ impl L0Verifier {
             } else if list_has_text(self.active_non_refl, st.name) {
                 var kept_nr List[Text] = []
                 var nri = 0
-                while nri < len(self.active_non_refl) {
+                while nri < self.active_non_refl.len() {
                     if self.active_non_refl[nri] != st.name { kept_nr.push(self.active_non_refl[nri]) }
                     nri = v_inc(nri)
                 }
@@ -591,7 +591,7 @@ impl L0Verifier {
             }
             if st.ty.is_some() {
                 let st_fn_inouts = resolve_fn_type_param_inouts_indexed(arena, st.ty, types, 0)
-                if len(st_fn_inouts) > 0 {
+                if st_fn_inouts.len() > 0 {
                     self.active_fn_inouts.push(FnParamInoutEntry {
                             name = st.name
                             inouts = st_fn_inouts
@@ -610,7 +610,7 @@ impl L0Verifier {
                                 }
                                 None => match types.find_fn(ie.text) {
                                     Some(fs) => {
-                                        if len(fs.param_inout) > 0 {
+                                        if fs.param_inout.len() > 0 {
                                             self.active_fn_inouts.push(FnParamInoutEntry {
                                                     name = st.name
                                                     inouts = fs.param_inout
@@ -632,7 +632,7 @@ impl L0Verifier {
         } else if st.pat.is_some() {
             let pat_binds = collect_pat_bound_names(arena, st.pat, 0)
             var pbi = 0
-            while pbi < len(pat_binds) {
+            while pbi < pat_binds.len() {
                 let bn = pat_binds[pbi]
                 if self.is_active_param(bn) {
                     env.invalidate_var(bn)
@@ -648,7 +648,7 @@ impl L0Verifier {
                 match arena_get_pat(arena, st.pat) {
                     Some(tpn) => {
                         if tpn.kind.tag() == syntax.PatKind.PatTuple.tag()
-                            && len(tpn.sub_pats) == 2 {
+                            && tpn.sub_pats.len() == 2 {
                             let r_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
                             let r_ty = types.get(r_tid)
                             var elem_tids List[SemTypeId] = []
@@ -659,7 +659,7 @@ impl L0Verifier {
                                 match arena_get_expr(arena, st.expr) {
                                     Some(te) => {
                                         if te.kind.tag() == syntax.ExprKind.ExTuple.tag()
-                                            && len(te.args) == 2 {
+                                            && te.args.len() == 2 {
                                             elem_tids.push(self.infer_l0_ty_id(arena, te.args[0], types, 0))
                                             elem_tids.push(self.infer_l0_ty_id(arena, te.args[1], types, 0))
                                         }
@@ -668,7 +668,7 @@ impl L0Verifier {
                                 }
                             }
                             var ti = 0
-                            while ti < len(elem_tids) && ti < len(tpn.sub_pats) {
+                            while ti < elem_tids.len() && ti < tpn.sub_pats.len() {
                                 match arena_get_pat(arena, tpn.sub_pats[ti]) {
                                     Some(sp) => {
                                         if sp.kind.tag() == syntax.PatKind.PatIdent.tag()
@@ -718,7 +718,7 @@ impl L0Verifier {
                 }
             }
         }
-        if len(st.else_body) > 0 {
+        if st.else_body.len() > 0 {
             var else_env = pre_bind_env.clone_env()
             discard self.eval_stmt_list(arena, st.else_body, else_env, types, v_inc(depth))
             if !stmt_list_diverges_all_paths(arena, st.else_body, 0) && !else_env.is_unreachable() {

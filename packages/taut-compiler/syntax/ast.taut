@@ -885,58 +885,58 @@ impl AstArena {
     }
 
     pub pure fn alloc_type(inout self, node TypeNode) TypeId
-        ensures len(self.types) == old(len(self.types)) + 1 && result.raw() == len(self.types)
+        ensures self.types.len() == old(self.types.len()) + 1 && result.raw() == self.types.len()
     {
         self.types.push(node)
-        TypeId.from(len(self.types))
+        TypeId.from(self.types.len())
     }
 
     pub pure fn alloc_pat(inout self, node PatNode) PatId
-        ensures len(self.pats) == old(len(self.pats)) + 1 && result.raw() == len(self.pats)
+        ensures self.pats.len() == old(self.pats.len()) + 1 && result.raw() == self.pats.len()
     {
         self.pats.push(node)
-        PatId.from(len(self.pats))
+        PatId.from(self.pats.len())
     }
 
     pub pure fn alloc_expr(inout self, node ExprNode) ExprId
-        ensures len(self.exprs) == old(len(self.exprs)) + 1 && result.raw() == len(self.exprs)
+        ensures self.exprs.len() == old(self.exprs.len()) + 1 && result.raw() == self.exprs.len()
     {
         self.exprs.push(node)
-        ExprId.from(len(self.exprs))
+        ExprId.from(self.exprs.len())
     }
 
     pub pure fn alloc_stmt(inout self, node StmtNode) StmtId
-        ensures len(self.stmts) == old(len(self.stmts)) + 1 && result.raw() == len(self.stmts)
+        ensures self.stmts.len() == old(self.stmts.len()) + 1 && result.raw() == self.stmts.len()
     {
         self.stmts.push(node)
-        StmtId.from(len(self.stmts))
+        StmtId.from(self.stmts.len())
     }
 
     pub pure fn alloc_decl(inout self, node DeclNode) DeclId
-        ensures len(self.decls) == old(len(self.decls)) + 1 && result.raw() == len(self.decls)
+        ensures self.decls.len() == old(self.decls.len()) + 1 && result.raw() == self.decls.len()
     {
         self.decls.push(node)
-        DeclId.from(len(self.decls))
+        DeclId.from(self.decls.len())
     }
 
     pub pure fn expr_count(self) Int {
-        len(self.exprs)
+        self.exprs.len()
     }
 
     pub pure fn stmt_count(self) Int {
-        len(self.stmts)
+        self.stmts.len()
     }
 
     pub pure fn decl_count(self) Int {
-        len(self.decls)
+        self.decls.len()
     }
 
     pub pure fn type_count(self) Int {
-        len(self.types)
+        self.types.len()
     }
 
     pub pure fn pat_count(self) Int {
-        len(self.pats)
+        self.pats.len()
     }
 
     pub pure fn node_count(self) Int {

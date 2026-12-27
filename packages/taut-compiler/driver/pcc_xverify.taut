@@ -76,13 +76,13 @@ impl PccMutationAuditor {
     /// Generates single-point mutants strictly inside `fn_name`'s body (never touching contracts!)
     /// by delegating to the unified AST-span slicer (`SpecAstSlicer.generate_ast_mutants`).
     pub pure fn generate_mutants(src Text, fn_name Text) List[(Text, Text, Text)]
-        ensures src.len() == 0 => len(result) == 0
+        ensures src.len() == 0 => result.len() == 0
     {
         if src.len() == 0 { return [] }
         let ast_muts = SpecAstSlicer.generate_ast_mutants(src, fn_name)
         var out List[(Text, Text, Text)] = []
         var i = 0
-        while i < len(ast_muts) {
+        while i < ast_muts.len() {
             let m = ast_muts[i]
             out.push((m.id, m.description, m.mutated_source))
             i = d_inc(i)
@@ -138,7 +138,7 @@ impl PccMutationAuditor {
         }
 
         let muts = PccMutationAuditor.generate_mutants(scoped_src, fn_name)
-        let n_muts = len(muts)
+        let n_muts = muts.len()
         var verdicts List[MutVerdict] = []
         var details List[Text] = []
         var witnesses List[Text] = []
@@ -248,10 +248,10 @@ impl PccMutationAuditor {
         let (outcomes, b_calls) = PccMutateBatch.run_combined_batch(scoped_bundle, batch_items)
         lean_calls = d_add(lean_calls, b_calls)
         var bi = 0
-        while bi < len(batch_items) && bi < len(outcomes) {
+        while bi < batch_items.len() && bi < outcomes.len() {
             let orig_i = batch_items[bi].mut_idx
             let oc = outcomes[bi]
-            if orig_i >= 0 && orig_i < len(verdicts) && orig_i < len(details) && orig_i < len(witnesses) {
+            if orig_i >= 0 && orig_i < verdicts.len() && orig_i < details.len() && orig_i < witnesses.len() {
                 if !oc.survived {
                     verdicts[orig_i] = MutVerdict.MutKilled
                     details[orig_i] = "killed by kernel (" ++ oc.fail_thm ++ ")"
@@ -359,7 +359,7 @@ impl PccMutationAuditor {
         var weak = 0
         var concrete_wits = 0
         var i = 0
-        while i < len(muts) {
+        while i < muts.len() {
             let (mid, mdesc, msrc) = muts[i]
             match syntax.Parser.parse_source(msrc) {
                 Err(pe) => {
@@ -399,10 +399,10 @@ impl PccMutationAuditor {
             }
             i = d_inc(i)
         }
-        let pct = if len(muts) <= 0 { 100 } else { (killed * 100) / len(muts) }
+        let pct = if muts.len() <= 0 { 100 } else { (killed * 100) / muts.len() }
         let rep = MutationAuditReport {
             fn_name = fn_name
-            total = len(muts)
+            total = muts.len()
             killed = killed
             equivalent = 0
             survived_weak_spec = weak
@@ -484,23 +484,23 @@ impl PccMutationAuditor {
         }
         var target_fns List[Text] = []
         var fi = 0
-        while fi < len(orig_bundle.functions) {
+        while fi < orig_bundle.functions.len() {
             let fmeta = orig_bundle.functions[fi]
-            if len(fmeta.ens_props) > 0 {
+            if fmeta.ens_props.len() > 0 {
                 if filter_fn.is_empty() || fmeta.fn_name == filter_fn {
                     target_fns.push(fmeta.fn_name)
                 }
             }
             fi = d_inc(fi)
         }
-        if len(target_fns) == 0 {
+        if target_fns.len() == 0 {
             if !filter_fn.is_empty() {
                 return Err("error[PCC-MUTATE]: contracted function `" ++ filter_fn ++ "` not found")
             }
             return Err("error[PCC-MUTATE]: no contracted functions with `ensures` found to audit")
         }
         // Single-function fast path delegates directly to `audit_bundle_fn_cached`.
-        if len(target_fns) == 1 {
+        if target_fns.len() == 1 {
             let tfn = target_fns[0]
             let scoped = PccMutateFast.extract_scoped_source(src, tfn)
             let ckey = cache.key_for(tfn, scoped)
@@ -522,7 +522,7 @@ impl PccMutationAuditor {
         //   3. Run Stage 1 (scoped slice + concrete contract falsification) & Stage 2 (concrete witness probe)
         //      in-process across ALL uncached functions
         //   4. Run ONE combined `PccMutateBatch.run_combined_batch` across ALL uncached functions!
-        let n_fns = len(target_fns)
+        let n_fns = target_fns.len()
         var reports List[MutationAuditReport] = []
         var is_cached List[Bool] = []
         var fn_ckeys List[Text] = []
@@ -569,9 +569,9 @@ impl PccMutationAuditor {
 
         var all_batch List[BatchMutItem] = []
         ti = 0
-        while ti < n_fns && ti < len(is_cached) && ti < len(target_fns)
-            && ti < len(fn_mut_ids) && ti < len(fn_mut_descs)
-            && ti < len(fn_verdicts) && ti < len(fn_details) && ti < len(fn_witnesses) && ti < len(fn_ckills) {
+        while ti < n_fns && ti < is_cached.len() && ti < target_fns.len()
+            && ti < fn_mut_ids.len() && ti < fn_mut_descs.len()
+            && ti < fn_verdicts.len() && ti < fn_details.len() && ti < fn_witnesses.len() && ti < fn_ckills.len() {
             if !is_cached[ti] {
                 let tfn = target_fns[ti]
                 let scoped = PccMutateFast.extract_scoped_source(src, tfn)
@@ -594,33 +594,33 @@ impl PccMutationAuditor {
                 var vds List[MutVerdict] = []; var dets List[Text] = []; var wits List[Text] = []
                 var ckills = 0
                 var mi = 0
-                while mi < len(muts) {
+                while mi < muts.len() {
                     let (mid, mdesc, msrc) = muts[mi]
                     ids.push(mid); descs.push(mdesc)
                     vds.push(MutVerdict.MutKilled); dets.push(""); wits.push("")
-                    let cur_m = len(dets) - 1
+                    let cur_m = dets.len() - 1
                     match syntax.Parser.parse_source(msrc) {
-                        Err(pe) => { if cur_m >= 0 && cur_m < len(dets) { dets[cur_m] = "rejected at parse: " ++ pe.message } }
+                        Err(pe) => { if cur_m >= 0 && cur_m < dets.len() { dets[cur_m] = "rejected at parse: " ++ pe.message } }
                         Ok(mp) => match mir.AstLowerer.lower_program_with_config(
                             tfn ++ "_" ++ mid, mp.arena, mp.program, mir.MirLowerConfig.default()
                         ) {
-                            Err(le) => { if cur_m >= 0 && cur_m < len(dets) { dets[cur_m] = "rejected at MIR lowering: " ++ le } }
+                            Err(le) => { if cur_m >= 0 && cur_m < dets.len() { dets[cur_m] = "rejected at MIR lowering: " ++ le } }
                             Ok(mmir) => match PccMutateFast.falsify_mutant_contract(mmir, tfn, mp.arena, mp.program, msrc) {
                                 Some(cex_r) => {
-                                    if cur_m >= 0 && cur_m < len(dets) {
+                                    if cur_m >= 0 && cur_m < dets.len() {
                                         dets[cur_m] = "killed by fast concrete probe (" ++ cex_r ++ ")"
                                     }
                                     ckills = d_inc(ckills)
                                 }
                                 None => match mir.HighMirPccExporter.export_pre_rc_module(mmir, mp.arena, mp.program, msrc) {
-                                    Err(pe) => { if cur_m >= 0 && cur_m < len(dets) { dets[cur_m] = "rejected at PCC export: " ++ pe.message } }
+                                    Err(pe) => { if cur_m >= 0 && cur_m < dets.len() { dets[cur_m] = "rejected at PCC export: " ++ pe.message } }
                                     Ok(mbundle) => {
                                         var needs_eq = true
                                         match PccMutateFast.find_distinguishing_witness(
                                             scoped_mir, mmir, tfn, orig_parsed.arena, orig_parsed.program, scoped
                                         ) {
                                             Some(wit) => {
-                                                if cur_m >= 0 && cur_m < len(wits) {
+                                                if cur_m >= 0 && cur_m < wits.len() {
                                                     wits[cur_m] = wit.format_compact()
                                                 }
                                                 needs_eq = false
@@ -660,7 +660,7 @@ impl PccMutationAuditor {
         // ONE single cross-function `taut-lean --strict` invocation for ALL uncached functions!
         let (outcomes, total_lean_calls) = PccMutateBatch.run_combined_batch(orig_bundle, all_batch)
         var bi = 0
-        while bi < len(all_batch) && bi < len(outcomes) {
+        while bi < all_batch.len() && bi < outcomes.len() {
             let it = all_batch[bi]
             let oc = outcomes[bi]
             let f_i = it.fn_idx
@@ -692,16 +692,16 @@ impl PccMutationAuditor {
         let tot_ms = t_all.elapsed_ms()
         var first_miss = true
         ti = 0
-        while ti < n_fns && ti < len(is_cached) && ti < len(fn_mut_ids) && ti < len(fn_mut_descs)
-            && ti < len(fn_verdicts) && ti < len(fn_details) && ti < len(fn_witnesses)
-            && ti < len(target_fns) && ti < len(fn_ckills) && ti < len(reports) && ti < len(fn_ckeys) {
+        while ti < n_fns && ti < is_cached.len() && ti < fn_mut_ids.len() && ti < fn_mut_descs.len()
+            && ti < fn_verdicts.len() && ti < fn_details.len() && ti < fn_witnesses.len()
+            && ti < target_fns.len() && ti < fn_ckills.len() && ti < reports.len() && ti < fn_ckeys.len() {
             if !is_cached[ti] {
-                let n_m = len(fn_mut_ids[ti])
+                let n_m = fn_mut_ids[ti].len()
                 var ents List[MutantEntry] = []
                 var k_cnt = 0; var e_cnt = 0; var w_cnt = 0; var cw_cnt = 0
                 var mi = 0
-                while mi < n_m && mi < len(fn_mut_descs[ti]) && mi < len(fn_verdicts[ti])
-                    && mi < len(fn_details[ti]) && mi < len(fn_witnesses[ti]) {
+                while mi < n_m && mi < fn_mut_descs[ti].len() && mi < fn_verdicts[ti].len()
+                    && mi < fn_details[ti].len() && mi < fn_witnesses[ti].len() {
                     let vd = fn_verdicts[ti][mi]
                     match vd {
                         MutVerdict.MutKilled => { k_cnt = d_inc(k_cnt) }
@@ -781,9 +781,9 @@ impl PccDiffOracle {
         llvm_o0 List[Text],
         llvm_o2 List[Text]
     ) DiffOracleReport {
-        let n = len(lean_out)
+        let n = lean_out.len()
         var mismatch = ""
-        if n == 0 || len(kova_o0) != n || len(kova_o2) != n || len(llvm_o0) != n || len(llvm_o2) != n {
+        if n == 0 || kova_o0.len() != n || kova_o2.len() != n || llvm_o0.len() != n || llvm_o2.len() != n {
             mismatch = "P0_MISMATCH: oracle vector length mismatch across backends"
         } else {
             var i = 0
@@ -814,7 +814,7 @@ impl PccDiffOracle {
         var out List[Text] = []
         let lines = stdout.lines()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let t = lines[i].trim()
             match t.strip_prefix(pfx) {
                 Some(rest) => { out.push(rest.trim()) }
@@ -904,7 +904,7 @@ impl PccCexTestSynth {
         var pairs List[(Text, Text)] = []
         let args_b = text.TextBuilder.new()
         var i = 0
-        while i < len(mir_bindings) {
+        while i < mir_bindings.len() {
             let (vid, val) = mir_bindings[i]
             let src_name = match prov.resolve_src_var(vid) {
                 Some(m) => m.display_name()
@@ -922,7 +922,7 @@ impl PccCexTestSynth {
         b.push(fn_name)
         b.push_line("() {")
         var pi = 0
-        while pi < len(pairs) {
+        while pi < pairs.len() {
             let (nm, vl) = pairs[pi]
             b.push("    let ")
             b.push(nm)
@@ -971,13 +971,13 @@ impl PccCexTestSynth {
         var pairs List[(Text, Text)] = []
         let args_b = text.TextBuilder.new()
         var i = 0
-        while i < len(mir_bindings) {
+        while i < mir_bindings.len() {
             let (vid, val) = mir_bindings[i]
             let src_name = match prov.resolve_src_var(vid) {
                 Some(m) => m.display_name()
                 None => "arg_" ++ text.from_int(i)
             }
-            let lit = if i < len(param_tys) {
+            let lit = if i < param_tys.len() {
                 PccCexTestSynth.literal_for_mir_type(val, param_tys[i])
             } else {
                 text.from_int(val)
@@ -993,7 +993,7 @@ impl PccCexTestSynth {
         b.push(fn_name)
         b.push_line("() {")
         var pi = 0
-        while pi < len(pairs) {
+        while pi < pairs.len() {
             let (nm, vl) = pairs[pi]
             b.push("    let ")
             b.push(nm)

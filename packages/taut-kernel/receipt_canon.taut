@@ -1416,14 +1416,4 @@ impl ReceiptCanonicalizer {
         b.push_byte(125)
         Ok(b.finish())
     }
-
-    /// Canonicalizes any `taut-receipt-v1` root (full Rust compiler schema when full
-    /// telemetry fields are present; compact schema for minimal unit fixtures).
-    pure fn canon_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
-        if ReceiptCanonicalizer.is_full_compiler_receipt(root) {
-            ReceiptCanonicalizer.canon_full_outer_receipt(root)
-        } else {
-            ReceiptCanonicalizer.canon_compact_outer_receipt(root)
-        }
-    }
 }

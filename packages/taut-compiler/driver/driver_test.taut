@@ -233,7 +233,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
         Ok(res) => {
             assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
             assert res.4.ok && res.4.all_clauses_proved() && res.4.clauses_proved.raw() == 1
-            assert len(res.0) > 0
+            assert res.0.len() > 0
         }
     }
 
@@ -243,7 +243,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
         Ok(res) => {
             assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
             assert res.4.ok && res.4.all_clauses_proved() && res.4.clauses_proved.raw() == 2
-            assert len(res.0) > 0
+            assert res.0.len() > 0
         }
     }
 
@@ -529,7 +529,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
         taut_kernel.CanonicalLayer.MachineCodeLeafTv,
     ]
     var li = 0
-    while li < len(all_layers) {
+    while li < all_layers.len() {
         let lbl = ReceiptEmitter.canonical_layer_label(all_layers[li])
         assert taut_kernel.CanonicalLayer.parse(lbl).is_some()
         li = d_inc(li)
@@ -545,7 +545,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_cov.functional_spec_verdict == taut_kernel.CoverageVerdict.Covered
     assert r_cov.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
     assert r_cov.functional_spec_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
-    assert len(r_cov.unspec_pub_fns) == 0
+    assert r_cov.unspec_pub_fns.len() == 0
     assert r_cov.expected_obligations >= 1 && r_cov.verified_obligations == r_cov.expected_obligations
     assert r_cov.strict_gate_passed
     assert aud.audit_json(r_cov.receipt_json).status() == taut_kernel.AuditStatus.Verified
@@ -589,7 +589,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_split.safety_lowering_verdict == taut_kernel.CoverageVerdict.Covered
     assert r_split.functional_spec_endpoint.is_none()
     assert r_split.functional_spec_verdict == taut_kernel.CoverageVerdict.Uncovered
-    assert len(r_split.unspec_pub_fns) == 1 && r_split.unspec_pub_fns[0] == "helper"
+    assert r_split.unspec_pub_fns.len() == 1 && r_split.unspec_pub_fns[0] == "helper"
     assert !r_split.strict_gate_passed
     assert aud.audit_json(r_split.receipt_json).status() == taut_kernel.AuditStatus.Verified
     assert aud.audit_json_strict(r_split.receipt_json).status() == taut_kernel.AuditStatus.Rejected
@@ -910,7 +910,7 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
             if os_res.stdout.trim() == "Darwin" {
                 match ZeroCRuntimeLinker.list_macos_dylibs(art.out_path) {
                     Ok(dylibs) => {
-                        assert len(dylibs) == 1
+                        assert dylibs.len() == 1
                         assert dylibs[0] == "/usr/lib/libSystem.B.dylib"
                     }
                     Err(_) => { assert false }
@@ -941,7 +941,7 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
 pure fn join_expanded_sources(mods List[ct.ExpandedModuleSource]) Text {
     let b = text.TextBuilder.new()
     var i = 0
-    while i < len(mods) {
+    while i < mods.len() {
         if i > 0 { b.push("\n") }
         b.push(mods[i].source)
         i = d_inc(i)
@@ -951,7 +951,7 @@ pure fn join_expanded_sources(mods List[ct.ExpandedModuleSource]) Text {
 
 pure fn messages_contain(msgs List[Text], needle Text) Bool {
     var i = 0
-    while i < len(msgs) {
+    while i < msgs.len() {
         if msgs[i].contains(needle) {
             return true
         }
@@ -1036,7 +1036,7 @@ pub pure fn probe_packet() Int {
     match CompilerPipeline.expand_path(pkg_dir, exp_opts) {
         Err(_) => { assert false }
         Ok(mods) => {
-            assert len(mods) >= 2
+            assert mods.len() >= 2
             let expanded = join_expanded_sources(mods)
             assert expanded.contains("// @expanded-from")
             assert expanded.contains("pub const BASE_MAGIC Int = 21")
@@ -1340,7 +1340,7 @@ fn test_stage1_expand_cli_spans_show_erased_and_verified_json_derive() {
     exp_opts.show_erased = true
     match CompilerPipeline.expand_path(tmp_path, exp_opts) {
         Ok(mods) => {
-            assert len(mods) == 1
+            assert mods.len() == 1
             let s = mods[0].source
             assert s.contains("// @expanded-from derive_impl Eq(Account)")
             assert s.contains("// @expanded-from derive_impl JsonCheck(Account)")
@@ -1628,7 +1628,7 @@ fn test_v07_lean4_prime_identifier_and_char_literal_fail_closed() {
         "theorem bad_neg : Prop := ¬'a\n",
     ]
     var bi = 0
-    while bi < len(bad_chars) {
+    while bi < bad_chars.len() {
         assert LeanStaticAuditor.tokenize(bad_chars[bi]).is_err()
         bi = d_inc(bi)
     }
@@ -1688,7 +1688,7 @@ fn test_v07_package_dir_proof_coverage_cohesive_and_vacuous_fail_closed() {
     var saw_sub = false
     var saw_ops = false
     var ei = 0
-    while ei < len(cov.entries) {
+    while ei < cov.entries.len() {
         let ef = cov.entries[ei].file
         assert !ef.ends_with("_test.taut")
         if ef == types_f { saw_types = true }

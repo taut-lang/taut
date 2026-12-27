@@ -28,7 +28,7 @@ impl ParsedDriverCli {
             out.push(self.target)
         }
         var i = 0
-        while i < len(self.extra_targets) {
+        while i < self.extra_targets.len() {
             out.push(self.extra_targets[i])
             i = d_inc(i)
         }
@@ -312,25 +312,25 @@ impl DriverCliParser {
 
     /// Parses all CLI arguments after `argv[0]` into validated `(opts, target, extra_targets)` or exit code 2.
     pub pure fn parse(argv List[Text]) ParsedDriverCli {
-        let cmd = if len(argv) > 0 { spec.DriverCmd.parse(argv[0]) } else { spec.DriverCmd.CmdHelp }
+        let cmd = if argv.len() > 0 { spec.DriverCmd.parse(argv[0]) } else { spec.DriverCmd.CmdHelp }
         let multi_ok = DriverCliParser.cmd_allows_multi_target(cmd)
         let is_run_cmd = cmd.tag() == spec.DriverCmd.CmdRun.tag()
         var opts = CompileOptions.default()
         var target = ""
         var extra_targets List[Text] = []
         var i = 1
-        while i < len(argv) {
+        while i < argv.len() {
             let a = argv[i]
             if a == "--" {
                 var ri = d_inc(i)
                 if is_run_cmd {
-                    while ri < len(argv) {
+                    while ri < argv.len() {
                         opts.run_args.push(argv[ri])
                         ri = d_inc(ri)
                     }
                     break
                 }
-                while ri < len(argv) {
+                while ri < argv.len() {
                     let pa = argv[ri]
                     if target.is_empty() {
                         target = pa
@@ -410,7 +410,7 @@ impl DriverCliParser {
                 opts.profile_slow_fns_print = true
                 opts.profile_slow_fns_top = 20
                 let next_i = d_inc(i)
-                if next_i < len(argv) {
+                if next_i < argv.len() {
                     let cand = argv[next_i].trim()
                     match cand.parse_int() {
                         Ok(n) => {
@@ -448,7 +448,7 @@ impl DriverCliParser {
                 opts.emit_cex_test = true
                 opts.verify_pcc = true
                 let next_i = d_inc(i)
-                if next_i < len(argv) {
+                if next_i < argv.len() {
                     let cand = argv[next_i]
                     if cand.match("-" | "stdout") {
                         opts.emit_cex_test_path = "-"
@@ -456,7 +456,7 @@ impl DriverCliParser {
                     } else if !cand.starts_with("-") {
                         var has_later_pos = !target.is_empty()
                         var scan = d_inc(next_i)
-                        while scan < len(argv) && !has_later_pos {
+                        while scan < argv.len() && !has_later_pos {
                             let sa = argv[scan]
                             if sa == "--" {
                                 break
@@ -502,7 +502,7 @@ impl DriverCliParser {
                 // default mode for `lsp`
             } else if DriverCliParser.is_strict_value_option(a) {
                 let next_i = d_inc(i)
-                if next_i >= len(argv) {
+                if next_i >= argv.len() {
                     return DriverCliParser.fail_parse("error: option `" ++ a ++ "` requires a value")
                 }
                 let val = argv[next_i]
@@ -564,7 +564,7 @@ impl DriverCliParser {
                 "error: conflicting flags: `--write-spec-lock` and `--lock-specs` are mutually exclusive"
             )
         }
-        if len(extra_targets) > 0 && cmd.tag() == spec.DriverCmd.CmdCheck.tag()
+        if extra_targets.len() > 0 && cmd.tag() == spec.DriverCmd.CmdCheck.tag()
             && (!opts.export_lean4_dir.is_empty() || !opts.receipt_out_path.is_empty()
             || !opts.write_spec_lock_path.is_empty() || !opts.emit_view_iface_path.is_empty()) {
             return DriverCliParser.fail_parse(

@@ -69,11 +69,11 @@ impl LibArtifactLinker {
         renames List[FfiExportRename]
     ) {
         var ri = 0
-        while ri < len(renames) {
+        while ri < renames.len() {
             let rn = renames[ri]
             if !rn.export_name.is_empty() && rn.taut_name != rn.export_name {
                 var fi = 0
-                while fi < len(m.funcs) {
+                while fi < m.funcs.len() {
                     if m.funcs[fi].name == rn.taut_name && !m.funcs[fi].is_extern {
                         m.funcs[fi].name = rn.export_name
                     }
@@ -86,13 +86,13 @@ impl LibArtifactLinker {
     }
 
     pure fn read_u32_le(buf Bytes, off Int) Result[Int, Text] {
-        if off < 0 || off >= len(buf) {
+        if off < 0 || off >= buf.len() {
             return Err("truncated .kbc u32 at offset " ++ text.from_int(off))
         }
         let o1 = off + 1
         let o2 = off + 2
         let o3 = off + 3
-        if o1 >= len(buf) || o2 >= len(buf) || o3 >= len(buf) {
+        if o1 >= buf.len() || o2 >= buf.len() || o3 >= buf.len() {
             return Err("truncated .kbc u32 at offset " ++ text.from_int(off))
         }
         let b0 = buf[off].as(Int)
@@ -103,11 +103,11 @@ impl LibArtifactLinker {
     }
 
     pure fn read_u16_le(buf Bytes, off Int) Result[Int, Text] {
-        if off < 0 || off >= len(buf) {
+        if off < 0 || off >= buf.len() {
             return Err("truncated .kbc u16 at offset " ++ text.from_int(off))
         }
         let o1 = off + 1
-        if o1 >= len(buf) {
+        if o1 >= buf.len() {
             return Err("truncated .kbc u16 at offset " ++ text.from_int(off))
         }
         let b0 = buf[off].as(Int)
@@ -123,10 +123,10 @@ impl LibArtifactLinker {
     }
 
     pure fn append_slice(inout out Bytes, src Bytes, start Int, end Int) {
-        let s = if start < 0 { 0 } else if start > len(src) { len(src) } else { start }
-        let e = if end < s { s } else if end > len(src) { len(src) } else { end }
+        let s = if start < 0 { 0 } else if start > src.len() { src.len() } else { start }
+        let e = if end < s { s } else if end > src.len() { src.len() } else { end }
         var i = s
-        while i < e && i < len(src) {
+        while i < e && i < src.len() {
             out.push(src[i])
             i = d_inc(i)
         }
@@ -137,7 +137,7 @@ impl LibArtifactLinker {
         var pos = off
         let name_len = LibArtifactLinker.read_u32_le(buf, pos)?
         pos = d_add(pos, 4)
-        if name_len < 0 || pos + name_len > len(buf) {
+        if name_len < 0 || pos + name_len > buf.len() {
             return Err("truncated .kbc fn name")
         }
         pos = d_add(pos, name_len)
@@ -147,42 +147,42 @@ impl LibArtifactLinker {
         // param_cnt + u16 params
         let pcnt = LibArtifactLinker.read_u32_le(buf, pos)?
         pos = d_add(pos, 4)
-        if pcnt < 0 || pos + pcnt * 2 > len(buf) {
+        if pcnt < 0 || pos + pcnt * 2 > buf.len() {
             return Err("truncated .kbc fn params")
         }
         pos = d_add(pos, pcnt * 2)
         // ret_cnt + u16 rets
         let rcnt = LibArtifactLinker.read_u32_le(buf, pos)?
         pos = d_add(pos, 4)
-        if rcnt < 0 || pos + rcnt * 2 > len(buf) {
+        if rcnt < 0 || pos + rcnt * 2 > buf.len() {
             return Err("truncated .kbc fn rets")
         }
         pos = d_add(pos, rcnt * 2)
         // const_cnt + u64 consts
         let ccnt = LibArtifactLinker.read_u32_le(buf, pos)?
         pos = d_add(pos, 4)
-        if ccnt < 0 || pos + ccnt * 8 > len(buf) {
+        if ccnt < 0 || pos + ccnt * 8 > buf.len() {
             return Err("truncated .kbc fn consts")
         }
         pos = d_add(pos, ccnt * 8)
         // pool_cnt + u32 pool
         let plcnt = LibArtifactLinker.read_u32_le(buf, pos)?
         pos = d_add(pos, 4)
-        if plcnt < 0 || pos + plcnt * 4 > len(buf) {
+        if plcnt < 0 || pos + plcnt * 4 > buf.len() {
             return Err("truncated .kbc fn pool")
         }
         pos = d_add(pos, plcnt * 4)
         // block_cnt + 16B block headers
         let bcnt = LibArtifactLinker.read_u32_le(buf, pos)?
         pos = d_add(pos, 4)
-        if bcnt < 0 || pos + bcnt * 16 > len(buf) {
+        if bcnt < 0 || pos + bcnt * 16 > buf.len() {
             return Err("truncated .kbc fn blocks")
         }
         pos = d_add(pos, bcnt * 16)
         // inst_cnt + 16B instructions
         let icnt = LibArtifactLinker.read_u32_le(buf, pos)?
         pos = d_add(pos, 4)
-        if icnt < 0 || pos + icnt * 16 > len(buf) {
+        if icnt < 0 || pos + icnt * 16 > buf.len() {
             return Err("truncated .kbc fn insts")
         }
         var uses_helper = false
@@ -208,7 +208,7 @@ impl LibArtifactLinker {
     pure fn read_lp_text(buf Bytes, off Int) Result[(Text, Int), Text] {
         let slen = LibArtifactLinker.read_u32_le(buf, off)?
         let start = d_add(off, 4)
-        if slen < 0 || start > len(buf) || slen > len(buf) - start {
+        if slen < 0 || start > buf.len() || slen > buf.len() - start {
             return Err("truncated .kbc length-prefixed string")
         }
         var raw = Bytes.with_capacity(slen)
@@ -222,9 +222,9 @@ impl LibArtifactLinker {
 
     pure fn push_lp_text(inout out Bytes, s Text) {
         let bs = s.to_bytes()
-        LibArtifactLinker.push_u32_le(out, len(bs))
+        LibArtifactLinker.push_u32_le(out, bs.len())
         var i = 0
-        while i < len(bs) {
+        while i < bs.len() {
             out.push(bs[i])
             i = d_inc(i)
         }
@@ -257,27 +257,27 @@ impl LibArtifactLinker {
             let is_ext = (cc & 65536) != 0
             let pcnt = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if pcnt < 0 || pos + pcnt * 2 > len(kbc) { return Err("truncated .kbc fn params") }
+            if pcnt < 0 || pos + pcnt * 2 > kbc.len() { return Err("truncated .kbc fn params") }
             pos = d_add(pos, pcnt * 2)
             let rcnt = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if rcnt < 0 || pos + rcnt * 2 > len(kbc) { return Err("truncated .kbc fn rets") }
+            if rcnt < 0 || pos + rcnt * 2 > kbc.len() { return Err("truncated .kbc fn rets") }
             pos = d_add(pos, rcnt * 2)
             let ccnt = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if ccnt < 0 || pos + ccnt * 8 > len(kbc) { return Err("truncated .kbc fn consts") }
+            if ccnt < 0 || pos + ccnt * 8 > kbc.len() { return Err("truncated .kbc fn consts") }
             pos = d_add(pos, ccnt * 8)
             let plcnt = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if plcnt < 0 || pos + plcnt * 4 > len(kbc) { return Err("truncated .kbc fn pool") }
+            if plcnt < 0 || pos + plcnt * 4 > kbc.len() { return Err("truncated .kbc fn pool") }
             pos = d_add(pos, plcnt * 4)
             let bcnt = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if bcnt < 0 || pos + bcnt * 16 > len(kbc) { return Err("truncated .kbc fn blocks") }
+            if bcnt < 0 || pos + bcnt * 16 > kbc.len() { return Err("truncated .kbc fn blocks") }
             pos = d_add(pos, bcnt * 16)
             let icnt = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if icnt < 0 || pos + icnt * 16 > len(kbc) { return Err("truncated .kbc fn insts") }
+            if icnt < 0 || pos + icnt * 16 > kbc.len() { return Err("truncated .kbc fn insts") }
             let inst_start = pos
             pos = d_add(pos, icnt * 16)
             fn_idx.insert_if_absent(fn_name, fi)
@@ -302,34 +302,34 @@ impl LibArtifactLinker {
             pos = d_add(pos, 4)
             let dlen = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if dlen < 0 || pos + dlen > len(kbc) { return Err("truncated .kbc blob data") }
+            if dlen < 0 || pos + dlen > kbc.len() { return Err("truncated .kbc blob data") }
             blobs.push(PruneKbcBlobSpan { name = bname, align_val = balign, data_start = pos, data_end = d_add(pos, dlen) })
             pos = d_add(pos, dlen)
             bi = d_inc(bi)
         }
 
         // Seed reachability roots
-        var live_fn = List.filled(len(fns), false)
+        var live_fn = List.filled(fns.len(), false)
         var queue List[Int] = []
         if !is_lib_mode {
             let main_i = fn_idx.get("main")
-            if main_i >= 0 && main_i < len(live_fn) {
+            if main_i >= 0 && main_i < live_fn.len() {
                 live_fn[main_i] = true
                 queue.push(main_i)
             }
         }
         var ei = 0
-        while ei < len(exported_syms) {
+        while ei < exported_syms.len() {
             let ex_i = fn_idx.get(exported_syms[ei])
-            if ex_i >= 0 && ex_i < len(live_fn) && !live_fn[ex_i] {
+            if ex_i >= 0 && ex_i < live_fn.len() && !live_fn[ex_i] {
                 live_fn[ex_i] = true
                 queue.push(ex_i)
             }
             ei = d_inc(ei)
         }
-        if is_lib_mode && len(queue) == 0 {
+        if is_lib_mode && queue.len() == 0 {
             fi = 0
-            while fi < len(fns) {
+            while fi < fns.len() {
                 let fnm = fns[fi].name
                 if !fns[fi].is_extern && !fnm.starts_with("__mir_") && !fnm.starts_with("__taut_") {
                     live_fn[fi] = true
@@ -338,17 +338,17 @@ impl LibArtifactLinker {
                 fi = d_inc(fi)
             }
         }
-        if len(queue) == 0 {
+        if queue.len() == 0 {
             return Ok((kbc, hdr.fn_count))
         }
 
         // BFS across `K_OP_CALL` edges & collect referenced `K_OP_SYM_ADDR` blobs
-        var live_blob = List.filled(len(blobs), false)
+        var live_blob = List.filled(blobs.len(), false)
         var qh = 0
-        while qh < len(queue) {
+        while qh < queue.len() {
             let cur = queue[qh]
             qh = d_inc(qh)
-            if cur >= 0 && cur < len(fns) {
+            if cur >= 0 && cur < fns.len() {
                 let f = fns[cur]
                 var ii = 0
                 while ii < f.inst_count {
@@ -356,13 +356,13 @@ impl LibArtifactLinker {
                     let op = LibArtifactLinker.read_u16_le(kbc, ioff)?
                     let ex = LibArtifactLinker.read_u16_le(kbc, d_add(ioff, 6))?
                     if op == mir.K_OP_CALL {
-                        if ex < 0 || ex >= len(live_fn) { return Err("K_OP_CALL index out of range") }
+                        if ex < 0 || ex >= live_fn.len() { return Err("K_OP_CALL index out of range") }
                         if !live_fn[ex] {
                             live_fn[ex] = true
                             queue.push(ex)
                         }
                     } else if op == mir.K_OP_SYM_ADDR {
-                        if ex < 0 || ex >= len(live_blob) { return Err("K_OP_SYM_ADDR index out of range") }
+                        if ex < 0 || ex >= live_blob.len() { return Err("K_OP_SYM_ADDR index out of range") }
                         live_blob[ex] = true
                     }
                     ii = d_inc(ii)
@@ -371,37 +371,37 @@ impl LibArtifactLinker {
         }
 
         // Build compact remap tables
-        var fn_remap = List.filled(len(fns), -1)
+        var fn_remap = List.filled(fns.len(), -1)
         var new_fn_cnt = 0
         fi = 0
-        while fi < len(fns) {
+        while fi < fns.len() {
             if live_fn[fi] {
                 fn_remap[fi] = new_fn_cnt
                 new_fn_cnt = d_inc(new_fn_cnt)
             }
             fi = d_inc(fi)
         }
-        var blob_remap = List.filled(len(blobs), -1)
+        var blob_remap = List.filled(blobs.len(), -1)
         var new_blob_cnt = 0
         bi = 0
-        while bi < len(blobs) {
+        while bi < blobs.len() {
             if live_blob[bi] {
                 blob_remap[bi] = new_blob_cnt
                 new_blob_cnt = d_inc(new_blob_cnt)
             }
             bi = d_inc(bi)
         }
-        if new_fn_cnt == len(fns) && new_blob_cnt == len(blobs) {
+        if new_fn_cnt == fns.len() && new_blob_cnt == blobs.len() {
             return Ok((kbc, hdr.fn_count))
         }
 
         // Re-emit pruned `.kbc` v1 binary with patched instruction targets
-        var out = Bytes.with_capacity(if len(kbc) > 256 { len(kbc) / 2 } else { 256 })
+        var out = Bytes.with_capacity(if kbc.len() > 256 { kbc.len() / 2 } else { 256 })
         LibArtifactLinker.append_slice(out, kbc, 0, 12)
         LibArtifactLinker.push_u32_le(out, new_fn_cnt)
         LibArtifactLinker.push_lp_text(out, mod_name)
         fi = 0
-        while fi < len(fns) {
+        while fi < fns.len() {
             if live_fn[fi] {
                 let f = fns[fi]
                 LibArtifactLinker.append_slice(out, kbc, f.fn_start, f.inst_start)
@@ -411,10 +411,12 @@ impl LibArtifactLinker {
                     let op = LibArtifactLinker.read_u16_le(kbc, ioff)?
                     var ex = LibArtifactLinker.read_u16_le(kbc, d_add(ioff, 6))?
                     if op == mir.K_OP_CALL {
-                        if ex < 0 || ex >= len(fn_remap) || fn_remap[ex] < 0 { return Err("unmapped pruned K_OP_CALL") }
+                        if ex < 0 || ex >= fn_remap.len() || fn_remap[ex] < 0 {
+                            return Err("unmapped pruned K_OP_CALL")
+                        }
                         ex = fn_remap[ex]
                     } else if op == mir.K_OP_SYM_ADDR {
-                        if ex < 0 || ex >= len(blob_remap) || blob_remap[ex] < 0 {
+                        if ex < 0 || ex >= blob_remap.len() || blob_remap[ex] < 0 {
                             return Err("unmapped pruned K_OP_SYM_ADDR")
                         }
                         ex = blob_remap[ex]
@@ -429,7 +431,7 @@ impl LibArtifactLinker {
         }
         LibArtifactLinker.push_u32_le(out, new_blob_cnt)
         bi = 0
-        while bi < len(blobs) {
+        while bi < blobs.len() {
             if live_blob[bi] {
                 let b = blobs[bi]
                 LibArtifactLinker.push_lp_text(out, b.name)
@@ -485,7 +487,7 @@ impl LibArtifactLinker {
         var pos = 16
         let mod_len = LibArtifactLinker.read_u32_le(kbc, pos)?
         pos = d_add(pos, 4)
-        if mod_len < 0 || pos + mod_len > len(kbc) {
+        if mod_len < 0 || pos + mod_len > kbc.len() {
             return Err("truncated .kbc module name")
         }
         pos = d_add(pos, mod_len)
@@ -520,7 +522,7 @@ impl LibArtifactLinker {
         while bi < total_blobs {
             let bl_nlen = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if bl_nlen < 0 || pos + bl_nlen + 8 > len(kbc) {
+            if bl_nlen < 0 || pos + bl_nlen + 8 > kbc.len() {
                 return Err("truncated .kbc blob header")
             }
             pos = d_add(pos, bl_nlen)
@@ -528,7 +530,7 @@ impl LibArtifactLinker {
             pos = d_add(pos, 4)
             let dlen = LibArtifactLinker.read_u32_le(kbc, pos)?
             pos = d_add(pos, 4)
-            if dlen < 0 || pos + dlen > len(kbc) {
+            if dlen < 0 || pos + dlen > kbc.len() {
                 return Err("truncated .kbc blob data")
             }
             pos = d_add(pos, dlen)
@@ -569,7 +571,7 @@ impl LibArtifactLinker {
         exported_syms List[Text],
         work_dir Text
     ) Result[List[Text], Text] {
-        if len(exported_syms) == 0 {
+        if exported_syms.len() == 0 {
             return Ok([])
         }
         let is_mac = target.ends_with("-macos")
@@ -578,7 +580,7 @@ impl LibArtifactLinker {
             let exp_path = loader.PathUtil.join(work_dir, "tautc_exports.txt")
             let b = text.TextBuilder.new()
             var i = 0
-            while i < len(exported_syms) {
+            while i < exported_syms.len() {
                 b.push("_")
                 b.push_line(exported_syms[i])
                 i = d_inc(i)
@@ -592,7 +594,7 @@ impl LibArtifactLinker {
             let b = text.TextBuilder.new()
             b.push_line("EXPORTS")
             var i = 0
-            while i < len(exported_syms) {
+            while i < exported_syms.len() {
                 b.push("    ")
                 b.push_line(exported_syms[i])
                 i = d_inc(i)
@@ -607,7 +609,7 @@ impl LibArtifactLinker {
             b.push_line("{")
             b.push_line("  global:")
             var i = 0
-            while i < len(exported_syms) {
+            while i < exported_syms.len() {
                 b.push("    ")
                 b.push(exported_syms[i])
                 b.push_line(";")
@@ -631,7 +633,7 @@ impl LibArtifactLinker {
         if target.ends_with("-windows") {
             var lar_args List[Text] = ["rcs", out_path]
             var i = 0
-            while i < len(objs) {
+            while i < objs.len() {
                 lar_args.push(objs[i])
                 i = d_inc(i)
             }
@@ -641,7 +643,7 @@ impl LibArtifactLinker {
             }
             var msvc_args List[Text] = ["/NOLOGO", "/OUT:" ++ out_path]
             i = 0
-            while i < len(objs) {
+            while i < objs.len() {
                 msvc_args.push(objs[i])
                 i = d_inc(i)
             }
@@ -653,7 +655,7 @@ impl LibArtifactLinker {
         }
         var ar_args List[Text] = ["rcs", out_path]
         var i = 0
-        while i < len(objs) {
+        while i < objs.len() {
             ar_args.push(objs[i])
             i = d_inc(i)
         }
@@ -721,7 +723,7 @@ impl LibArtifactLinker {
         }
 
         // Compile optional `--c-src` companion C/ObjC sources into `.o` objects inside an isolated dir.
-        let need_aux_dir = work_dir.is_empty() && (len(opts.c_srcs) > 0 || opts.lib_kind == BuildLibKind.LibShared)
+        let need_aux_dir = work_dir.is_empty() && (opts.c_srcs.len() > 0 || opts.lib_kind == BuildLibKind.LibShared)
         let aux_dir = if need_aux_dir { make_unique_temp_dir("tautc_aux")? } else { work_dir }
         let c_objs = match CompanionBuildHelper.compile_c_companions(in_path, target, opts, aux_dir) {
             Ok(os) => os
@@ -751,7 +753,7 @@ impl LibArtifactLinker {
                 objs.push(zc_obj)
             }
             var ci = 0
-            while ci < len(c_objs) {
+            while ci < c_objs.len() {
                 objs.push(c_objs[ci])
                 ci = d_inc(ci)
             }
@@ -804,7 +806,7 @@ impl LibArtifactLinker {
                 }
             }
             var ei = 0
-            while ei < len(exp_args) {
+            while ei < exp_args.len() {
                 cc_args.push(exp_args[ei])
                 ei = d_inc(ei)
             }
@@ -813,7 +815,7 @@ impl LibArtifactLinker {
                 cc_args.push(zc_obj)
             }
             var ci = 0
-            while ci < len(c_objs) {
+            while ci < c_objs.len() {
                 cc_args.push(c_objs[ci])
                 ci = d_inc(ci)
             }
@@ -872,7 +874,7 @@ impl LibArtifactLinker {
             CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
             cc_args.push(obj_path)
             var ci = 0
-            while ci < len(c_objs) {
+            while ci < c_objs.len() {
                 cc_args.push(c_objs[ci])
                 ci = d_inc(ci)
             }

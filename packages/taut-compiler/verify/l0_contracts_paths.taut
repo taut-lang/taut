@@ -12,7 +12,7 @@ impl L0Verifier {
         }
         match arena_get_expr(arena, eid) {
             Some(re) => re.kind.match(syntax.ExprKind.ExIf | syntax.ExprKind.ExBlock)
-                || (re.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(re.arms) > 0)
+                || (re.kind.tag() == syntax.ExprKind.ExMatch.tag() && re.arms.len() > 0)
             None => false
         }
     }
@@ -25,7 +25,7 @@ impl L0Verifier {
         let dot_pref = src_prefix ++ "."
         let plen = src_prefix.len()
         var li = 0
-        while li < len(src.len_map) {
+        while li < src.len_map.len() {
             let b = src.len_map[li]
             if (b.name.starts_with(br_pref) || b.name.starts_with(dot_pref)) && b.name.len() > plen {
                 let suffix = b.name[plen..b.name.len()]
@@ -34,7 +34,7 @@ impl L0Verifier {
             li = v_inc(li)
         }
         var ei = 0
-        while ei < len(src.eq_len) {
+        while ei < src.eq_len.len() {
             if src.eq_len[ei].arr_var == src_prefix {
                 dst.add_eq_len(src.eq_len[ei].idx_var, dst_prefix)
             }
@@ -44,7 +44,7 @@ impl L0Verifier {
         let lsrc_dot = "#len:" ++ src_prefix ++ "."
         let lsrc_len = lsrc_exact.len()
         var ri = 0
-        while ri < len(src.ext.local_rel_le) {
+        while ri < src.ext.local_rel_le.len() {
             let r = src.ext.local_rel_le[ri]
             let nl = if r.lhs == lsrc_exact {
                 "#len:" ++ dst_prefix
@@ -93,15 +93,15 @@ impl L0Verifier {
         match arena_get_expr(arena, ret_eid) {
             Some(rn) => {
                 if rn.kind.tag() == syntax.ExprKind.ExList.tag() {
-                    dst_env.set_len("$result", Interval.point(len(rn.args)))
+                    dst_env.set_len("$result", Interval.point(rn.args.len()))
                     var ei = 0
-                    while ei < len(rn.args) {
+                    while ei < rn.args.len() {
                         match arena_get_expr(arena, rn.args[ei]) {
                             Some(sub) => {
                                 if sub.kind.tag() == syntax.ExprKind.ExList.tag() {
                                     dst_env.set_len(
                                         "$result[" ++ text.from_int(ei) ++ "]",
-                                        Interval.point(len(sub.args))
+                                        Interval.point(sub.args.len())
                                     )
                                 }
                             }
@@ -114,7 +114,7 @@ impl L0Verifier {
                 } else if rn.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
                     dst_env.set_len("$result", Interval.alloc_len())
                     var rfi = 0
-                    while rfi < len(rn.args) && rfi < len(rn.arg_names) {
+                    while rfi < rn.args.len() && rfi < rn.arg_names.len() {
                         if !rn.arg_names[rfi].is_empty() {
                             let fk = "$result." ++ rn.arg_names[rfi]
                             match expr_arr_key_in_env(arena, rn.args[rfi], src_env) {
@@ -164,7 +164,7 @@ impl L0Verifier {
         ret_iv Interval,
         types TypeTable
     ) AtomicCheckRes {
-        if len(env.defers) == 0 {
+        if env.defers.len() == 0 {
             return self.verify_pred_expr(arena, ecid, true, env, ret_eid, ret_iv, true, types, 0)
         }
         let ret_stale = self.ret_expr_invalidated_by_defers(arena, ret_eid, env.defers)
@@ -195,7 +195,7 @@ impl L0Verifier {
                 Some(re) => {
                     if re.kind.tag() == syntax.ExprKind.ExIf.tag() {
                         let i_eff = summarize_expr_effects_indexed(arena, ret_eid, self.frame_index, [], [])
-                        if len(i_eff.writes) == 0 && !i_eff.has_call_effect && !i_eff.has_return
+                        if i_eff.writes.len() == 0 && !i_eff.has_call_effect && !i_eff.has_return
                             && !i_eff.has_unknown_node {
                             match self.verify_cmp_with_if_expr(
                                 arena, ecid, true, env, ret_eid, ret_iv, true, types, 0
@@ -263,9 +263,9 @@ impl L0Verifier {
                         var b_env = env.clone_env()
                         return self.verify_ensures_on_branch_stmts(arena, ecid, re.stmts, b_env, types, v_inc(depth))
                     }
-                    if re.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(re.arms) > 0 {
+                    if re.kind.tag() == syntax.ExprKind.ExMatch.tag() && re.arms.len() > 0 {
                         let m_eff = summarize_expr_effects_indexed(arena, ret_eid, self.frame_index, [], [])
-                        if len(m_eff.writes) == 0 && !m_eff.has_call_effect && !m_eff.has_return
+                        if m_eff.writes.len() == 0 && !m_eff.has_call_effect && !m_eff.has_return
                             && !m_eff.has_unknown_node {
                             let direct_m = self.verify_pred_with_defers(arena, ecid, env, ret_eid, ret_iv, types)
                             if direct_m.status.tag() == ClauseStatus.Proved.tag() {
@@ -306,7 +306,7 @@ impl L0Verifier {
         var seen_bool_false = false
         var scrut_mutated = false
         var ai = 0
-        while ai < len(re.arms) {
+        while ai < re.arms.len() {
             if rem_env.is_unreachable() {
                 break
             }
@@ -417,7 +417,7 @@ impl L0Verifier {
                         PatStr | PatTuple | PatVariant | PatRecord | PatOr | PatBind | PatUnquote => {
                             let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
                             var bi = 0
-                            while bi < len(pat_binds) {
+                            while bi < pat_binds.len() {
                                 if self.is_active_param(pat_binds[bi]) {
                                     arm_env.invalidate_var(pat_binds[bi])
                                 } else {
@@ -496,7 +496,7 @@ impl L0Verifier {
         if split_depth > 6 {
             return AtomicCheckRes.unsupported("path split depth limit exceeded")
         }
-        let n = len(stmts)
+        let n = stmts.len()
         if n == 0 {
             return self.verify_pred_with_defers(arena, ecid, env, syntax.ExprId.none(), Interval.top(), types)
         }
@@ -645,7 +645,7 @@ impl L0Verifier {
             return None
         }
         let ie = match arena_get_expr(arena, ie_eid) { Some(n) => n, None => { return None } }
-        if ie.kind.tag() != syntax.ExprKind.ExIf.tag() || !ie.rhs.is_some() || len(ie.stmts) != 1 {
+        if ie.kind.tag() != syntax.ExprKind.ExIf.tag() || !ie.rhs.is_some() || ie.stmts.len() != 1 {
             return None
         }
         let ts = match arena_get_stmt(arena, ie.stmts[0]) { Some(s) => s, None => { return None } }
@@ -653,7 +653,7 @@ impl L0Verifier {
             return None
         }
         let else_expr = match arena_get_expr(arena, ie.rhs) {
-            Some(er) => if er.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(er.stmts) == 1 {
+            Some(er) => if er.kind.tag() == syntax.ExprKind.ExBlock.tag() && er.stmts.len() == 1 {
                 match arena_get_stmt(arena, er.stmts[0]) {
                     Some(es) => if es.kind.tag() == syntax.StmtKind.StExpr.tag() { es.expr } else { ie.rhs }
                     None => ie.rhs
@@ -857,7 +857,7 @@ impl L0Verifier {
         if b_env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable branch", false)
         }
-        let n = len(stmts)
+        let n = stmts.len()
         if n == 0 {
             return self.verify_pred_with_defers(arena, ecid, b_env, syntax.ExprId.none(), Interval.top(), types)
         }
@@ -869,7 +869,7 @@ impl L0Verifier {
         if last_idx > 0 {
             var prefix List[syntax.StmtId] = []
             var i = 0
-            while i < last_idx && i < len(stmts) {
+            while i < last_idx && i < stmts.len() {
                 prefix.push(stmts[i])
                 i = v_inc(i)
             }
@@ -916,7 +916,7 @@ impl L0Verifier {
             return
         }
         var res = self.verify_ensures_on_expr(arena, ecid, env, ret_eid, ret_iv, types, 0)
-        if allow_stmt_split && res.status.tag() == ClauseStatus.Unsupported.tag() && len(body) >= 2 {
+        if allow_stmt_split && res.status.tag() == ClauseStatus.Unsupported.tag() && body.len() >= 2 {
             let split_res = self.verify_ensures_on_stmt_list(
                 arena,
                 ecid,
@@ -1037,7 +1037,7 @@ impl L0Verifier {
             self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Proved, ret_ty_name, sp)
             return
         }
-        if tail_eid.is_some() && len(self.active_params) >= 1 {
+        if tail_eid.is_some() && self.active_params.len() >= 1 {
             let p0 = self.active_params[0]
             match probe_concrete_counterexample(
                 arena,
@@ -1080,17 +1080,17 @@ impl L0Verifier {
             return
         }
         var i = 0
-        let n_wr = len(self.active_where_recs)
-        while i < n_wr && i < len(self.active_where_recs)
-            && i < len(self.active_where_prefixes)
-            && i < len(self.active_where_exprs) {
+        let n_wr = self.active_where_recs.len()
+        while i < n_wr && i < self.active_where_recs.len()
+            && i < self.active_where_prefixes.len()
+            && i < self.active_where_exprs.len() {
             let pfx = self.active_where_prefixes[i]
             if exit_env.has_any_mutation_under(pfx) {
                 let rec_nm = self.active_where_recs[i]
                 let wexpr = self.active_where_exprs[i]
                 var res = self.verify_record_where_in_env(arena, rec_nm, pfx, wexpr, exit_env, types)
                 if allow_stmt_split && res.status.tag() == ClauseStatus.Unsupported.tag()
-                    && len(self.active_body) > 0 {
+                    && self.active_body.len() > 0 {
                     let act_body = self.active_body
                     let split_res = self.verify_record_where_on_stmt_list(
                         arena,
@@ -1261,7 +1261,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable
     ) AtomicCheckRes {
-        if len(env.defers) == 0 {
+        if env.defers.len() == 0 {
             return self.verify_record_where_in_env(arena, rec_nm, pfx, wexpr, env, types)
         }
         var post_env = env.clone_env()
@@ -1286,7 +1286,7 @@ impl L0Verifier {
         if split_depth > 6 {
             return AtomicCheckRes.unsupported("record where path split depth exceeded")
         }
-        let n = len(stmts)
+        let n = stmts.len()
         var cur_env = env.clone_env()
         var idx = 0
         while idx < n {
@@ -1376,7 +1376,7 @@ impl L0Verifier {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable then path", false)
         } else if stmt_list_returns_all_paths(arena, if_ex.stmts, 0) {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "then path checked at explicit return", false)
-        } else if len(rest) == 0 {
+        } else if rest.len() == 0 {
             self.check_rw_list(arena, rec_nm, pfx, wexpr, if_ex.stmts, then_env, types, nd)
         } else {
             let (div, then_out) = self.eval_branch_block_for_split(arena, if_ex.stmts, then_env, types)
@@ -1397,7 +1397,7 @@ impl L0Verifier {
                 } else if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
                     if stmt_list_returns_all_paths(arena, er.stmts, 0) {
                         AtomicCheckRes.proved(ProofTier.TierL0Interval, "else path checked at explicit return", false)
-                    } else if len(rest) == 0 {
+                    } else if rest.len() == 0 {
                         self.check_rw_list(arena, rec_nm, pfx, wexpr, er.stmts, else_env, types, nd)
                     } else {
                         let (div, el_out) = self.eval_branch_block_for_split(arena, er.stmts, else_env, types)
@@ -1413,33 +1413,4 @@ impl L0Verifier {
         }
         combine_conj_status(s_then, s_else)
     }
-}
-
-pure fn build_record_where_entry_env(prefix Text, rec_fields List[Text]) L0Env {
-    var out = L0Env.new()
-    var i = 0
-    while i < len(rec_fields) {
-        let fnm = rec_fields[i]
-        let old_lin = LinExpr.var_term("old(" ++ prefix ++ "." ++ fnm ++ ")")
-        out.sym_lin.push(SymLinBinding { name = fnm, lin = old_lin })
-        out.sym_lin.push(SymLinBinding { name = "self." ++ fnm, lin = old_lin })
-        i = v_inc(i)
-    }
-    out
-}
-
-pure fn lin_terms_all_entry_fields_of(lin LinExpr, prefix Text) Bool {
-    if len(lin.terms) == 0 {
-        return false
-    }
-    let want_pfx = "old(" ++ prefix ++ "."
-    var i = 0
-    while i < len(lin.terms) {
-        let nm = lin.terms[i].name
-        if !nm.starts_with(want_pfx) || !nm.ends_with(")") {
-            return false
-        }
-        i = v_inc(i)
-    }
-    true
 }

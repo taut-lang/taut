@@ -16,14 +16,14 @@ pure fn resolve_subst_expr(
     snames List[Text],
     sexprs List[syntax.ExprId]
 ) syntax.ExprId {
-    if len(snames) == 0 || !eid.is_some() {
+    if snames.len() == 0 || !eid.is_some() {
         return eid
     }
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                 var i = 0
-                while i < len(snames) && i < len(sexprs) {
+                while i < snames.len() && i < sexprs.len() {
                     if snames[i] == en.text {
                         return if sexprs[i].is_some() { sexprs[i] } else { eid }
                     }
@@ -47,7 +47,7 @@ pure fn subst_expr_is_closed_and_safe(
     env L0Env,
     depth Int
 ) Bool {
-    if !is_callee_expr && len(snames) == 0 {
+    if !is_callee_expr && snames.len() == 0 {
         return true
     }
     if depth > 12 || !eid.is_some() {
@@ -65,7 +65,7 @@ pure fn subst_expr_is_closed_and_safe(
                     && subst_expr_is_closed_and_safe(arena, en.rhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExMethodCall => {
-                en.text.match("len" | "raw" | "tag") && len(en.args) == 0
+                en.text.match("len" | "raw" | "tag") && en.args.len() == 0
                     && subst_expr_is_closed_and_safe(arena, en.lhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExCall => {
@@ -73,7 +73,7 @@ pure fn subst_expr_is_closed_and_safe(
                     Some(cn) => {
                         if cn.kind.tag() != syntax.ExprKind.ExIdent.tag() { return false }
                         var ai = 0
-                        while ai < len(en.args) {
+                        while ai < en.args.len() {
                             if !subst_expr_is_closed_and_safe(arena, en.args[ai], snames, is_callee_expr, env, v_inc(depth)) {
                                 return false
                             }
@@ -111,7 +111,7 @@ pure fn resolve_subst_arr_key(
     if depth > 12 || !eid.is_some() {
         return None
     }
-    if len(snames) == 0 {
+    if snames.len() == 0 {
         return match extract_ident_or_raw_in_env(arena, eid, env) {
             Some(k) => Some(k)
             None => match extract_field_path_key(arena, eid) { Some(fp) => Some(fp.key), None => None }
@@ -123,7 +123,7 @@ pure fn resolve_subst_arr_key(
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         var i = 0
-        while i < len(snames) && i < len(sexprs) {
+        while i < snames.len() && i < sexprs.len() {
             if snames[i] == en.text {
                 return if sexprs[i].is_some() {
                     match extract_ident_or_raw_in_env(arena, sexprs[i], env) {
@@ -145,7 +145,7 @@ pure fn resolve_subst_arr_key(
             None => { return None }
         }
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0 {
         if !env.has_user_raw_override {
             return resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, v_inc(depth))
         }
@@ -154,7 +154,7 @@ pure fn resolve_subst_arr_key(
             None => {}
         }
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
         match resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, v_inc(depth)) {
             Some(bk) => if env.is_int_scalar_var(bk) { return Some(bk) }
             None => {}
@@ -174,7 +174,7 @@ pure fn resolve_subst_len_target(
     if !eid.is_some() {
         return None
     }
-    if len(snames) == 0 {
+    if snames.len() == 0 {
         return extract_len_target_name_in_env(arena, eid, env)
     }
     let en = match arena_get_expr(arena, eid) {
@@ -183,7 +183,7 @@ pure fn resolve_subst_len_target(
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         var i = 0
-        while i < len(snames) && i < len(sexprs) {
+        while i < snames.len() && i < sexprs.len() {
             if snames[i] == en.text {
                 return extract_len_target_name_in_env(arena, sexprs[i], env)
             }
@@ -191,7 +191,7 @@ pure fn resolve_subst_len_target(
         }
         return None
     }
-    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
         match arena_get_expr(arena, en.lhs) {
             Some(cn) => {
                 if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" {
@@ -201,7 +201,7 @@ pure fn resolve_subst_len_target(
             None => {}
         }
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0
         && env_allows_builtin_len(arena, en.lhs, env) {
         return resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, 0)
     }
@@ -220,7 +220,7 @@ pure fn eval_subst_const_int(
     if depth > 12 || !eid.is_some() {
         return None
     }
-    if len(snames) == 0 {
+    if snames.len() == 0 {
         return eval_const_int_in_env(arena, eid, env, 0)
     }
     let en = match arena_get_expr(arena, eid) {
@@ -230,7 +230,7 @@ pure fn eval_subst_const_int(
     if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
         return parse_int_lit(en.text)
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
         match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
             Some((_, dv)) => { return Some(dv) }
             None => {}
@@ -238,7 +238,7 @@ pure fn eval_subst_const_int(
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         var i = 0
-        while i < len(snames) && i < len(sexprs) {
+        while i < snames.len() && i < sexprs.len() {
             if snames[i] == en.text {
                 return if sexprs[i].is_some() { eval_const_int_in_env(arena, sexprs[i], env, 0) } else { None }
             }
@@ -271,7 +271,7 @@ pure fn eval_subst_lin(
     if depth > 12 || !eid.is_some() {
         return None
     }
-    if len(snames) == 0 {
+    if snames.len() == 0 {
         return expr_to_lin_with_len(arena, eid, env, 0)
     }
     let en = match arena_get_expr(arena, eid) {
@@ -286,7 +286,7 @@ pure fn eval_subst_lin(
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         var i = 0
-        while i < len(snames) && i < len(sexprs) {
+        while i < snames.len() && i < sexprs.len() {
             if snames[i] == en.text {
                 return if sexprs[i].is_some() { expr_to_lin(arena, sexprs[i], env, None, false, 0) } else { Some(LinExpr.var_term(en.text)) }
             }
@@ -331,7 +331,7 @@ pure fn eval_subst_lin(
             let lv = env.get_len(ak)
             if lv.is_point() { return Some(LinExpr.constant(lv.lo)) }
             var ei = 0
-            while ei < len(env.eq_len) {
+            while ei < env.eq_len.len() {
                 if env.eq_len[ei].arr_var == ak && !env.eq_len[ei].idx_var.starts_with("#") {
                     return Some(LinExpr.var_term(env.eq_len[ei].idx_var))
                 }
@@ -355,7 +355,7 @@ pure fn subst_expr_is_proven_int(
     if depth > 12 || !eid.is_some() {
         return false
     }
-    if len(snames) == 0 {
+    if snames.len() == 0 {
         return expr_is_proven_int_in_env(arena, eid, env, 0)
     }
     let en = match arena_get_expr(arena, eid) {
@@ -367,7 +367,7 @@ pure fn subst_expr_is_proven_int(
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         var i = 0
-        while i < len(snames) && i < len(sexprs) {
+        while i < snames.len() && i < sexprs.len() {
             if snames[i] == en.text {
                 return if sexprs[i].is_some() { expr_is_proven_int_in_env(arena, sexprs[i], env, 0) } else { env.is_int_scalar_var(en.text) }
             }
@@ -398,12 +398,12 @@ pure fn subst_expr_is_proven_int(
         return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
             && subst_expr_is_proven_int(arena, en.rhs, snames, sexprs, env, v_inc(depth))
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
         return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
     }
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && !en.flag && en.text != ".as?" && en.ty.is_some() {
         let tidx = en.ty.raw() - 1
-        if tidx >= 0 && tidx < len(arena.types)
+        if tidx >= 0 && tidx < arena.types.len()
             && arena.types[tidx].name.match(
             "Int" | "Int64" | "Int32" | "Int16" | "Int8"
             | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "ISize"
@@ -436,7 +436,7 @@ pure fn expr_is_pure_subst_arg(
                     && expr_is_pure_subst_arg(arena, en.rhs, env, v_inc(depth))
             }
             syntax.ExprKind.ExMethodCall => {
-                if len(en.args) != 0 || !expr_is_pure_subst_arg(arena, en.lhs, env, v_inc(depth)) {
+                if en.args.len() != 0 || !expr_is_pure_subst_arg(arena, en.lhs, env, v_inc(depth)) {
                     return false
                 }
                 if en.text == "raw" {
@@ -478,12 +478,12 @@ pure fn order_pure_helper_call_args(
     pd syntax.DeclNode,
     en syntax.ExprNode
 ) Option[(List[Text], List[syntax.ExprId])] {
-    if len(pd.params) != len(en.args) {
+    if pd.params.len() != en.args.len() {
         return None
     }
     var pnames List[Text] = []
     var pi = 0
-    while pi < len(pd.params) {
+    while pi < pd.params.len() {
         if pd.params[pi].is_inout { return None }
         pnames.push(pd.params[pi].name)
         pi = v_inc(pi)
@@ -493,12 +493,12 @@ pure fn order_pure_helper_call_args(
     }
     match order_call_arg_indices(en.args, en.arg_names, pnames, 0) {
         Ok(perm) => {
-            if len(perm) != len(pnames) { return None }
+            if perm.len() != pnames.len() { return None }
             var ord List[syntax.ExprId] = []
             var k = 0
-            while k < len(perm) {
+            while k < perm.len() {
                 let ci = perm[k]
-                if ci < 0 || ci >= len(en.args) { return None }
+                if ci < 0 || ci >= en.args.len() { return None }
                 ord.push(en.args[ci])
                 k = v_inc(k)
             }
@@ -533,13 +533,13 @@ pure fn eval_subst_interval_pure(
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                 var i = 0
-                while i < len(snames) && i < len(sexprs) {
+                while i < snames.len() && i < sexprs.len() {
                     if snames[i] == en.text {
                         return eval_subst_interval_pure(arena, sexprs[i], [], [], false, env, v_inc(depth))
                     }
                     i = v_inc(i)
                 }
-                if !is_callee_expr && len(snames) == 0 {
+                if !is_callee_expr && snames.len() == 0 {
                     return env.get(en.text)
                 }
                 if env.has_const_name(en.text) {
@@ -547,11 +547,11 @@ pure fn eval_subst_interval_pure(
                 }
                 return Interval.top()
             }
-            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && len(en.args) == 0
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0
                 && subst_allows_builtin_len(arena, en.lhs, snames, sexprs, is_callee_expr, env) {
                 return Interval.alloc_len()
             }
-            if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+            if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1
                 && expr_is_ident_named(arena, en.lhs, "len") {
                 return Interval.alloc_len()
             }
@@ -627,7 +627,7 @@ pure fn helper_decl_requires_satisfied(
     env L0Env
 ) Bool {
     var i = 0
-    while i < len(pd.clauses) && i < len(pd.clause_kinds) {
+    while i < pd.clauses.len() && i < pd.clause_kinds.len() {
         if pd.clause_kinds[i] == "requires" {
             if !subst_req_clause_holds(arena, pd.clauses[i], p_names, a_exprs, env, 0) {
                 return false
@@ -641,7 +641,7 @@ pure fn helper_decl_requires_satisfied(
 /// Returns `true` iff `pd` has NO `requires` clauses.
 pure fn helper_decl_has_no_requires(pd syntax.DeclNode) Bool {
     var i = 0
-    while i < len(pd.clause_kinds) {
+    while i < pd.clause_kinds.len() {
         if pd.clause_kinds[i] == "requires" {
             return false
         }
@@ -652,7 +652,7 @@ pure fn helper_decl_has_no_requires(pd syntax.DeclNode) Bool {
 
 /// O(N log N) iterative bottom-up merge sort + dedup for precomputed call-effect tables.
 pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
-    let n = len(items)
+    let n = items.len()
     if n <= 1 {
         return items
     }
@@ -666,7 +666,7 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
     var passes = 0
     while width < n && passes < 64 {
         passes = v_inc(passes)
-        let clen = len(cur)
+        let clen = cur.len()
         var next List[Text] = []
         var left = 0; var lsteps = 0
         while left < clen && lsteps < clen {
@@ -704,8 +704,8 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
     }
     var uniq List[Text] = []
     var ui = 0
-    while ui < len(cur) {
-        if len(uniq) == 0 || uniq[len(uniq) - 1] != cur[ui] {
+    while ui < cur.len() {
+        if uniq.len() == 0 || uniq[uniq.len() - 1] != cur[ui] {
             uniq.push(cur[ui])
         }
         ui = v_inc(ui)
@@ -716,12 +716,12 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
 /// O(log N) binary search on a sorted `List[Text]`.
 pure fn sorted_text_contains(xs List[Text], target Text) Bool {
     var lo = 0
-    var hi = len(xs)
+    var hi = xs.len()
     var steps = 0
     while lo < hi && steps < 64 {
         steps = v_inc(steps)
         let mid = lo + ((hi - lo) / 2)
-        if mid < 0 || mid >= len(xs) {
+        if mid < 0 || mid >= xs.len() {
             return false
         }
         let cur = xs[mid]
@@ -743,13 +743,13 @@ pure fn precompute_call_mut_tables(arena syntax.AstArena) (List[Text], List[Text
     var all_names List[Text] = []
     var io_names List[Text] = []
     var i = 0
-    while i < len(arena.decls) {
+    while i < arena.decls.len() {
         let d = arena.decls[i]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
             all_names.push(d.name)
             var has_io = false
             var pi = 0
-            while pi < len(d.params) {
+            while pi < d.params.len() {
                 if d.params[pi].is_inout {
                     has_io = true
                     break
@@ -766,7 +766,7 @@ pure fn precompute_call_mut_tables(arena syntax.AstArena) (List[Text], List[Text
     let sorted_all = scope_sort_unique_texts(all_names)
     var non_io List[Text] = []
     var ai = 0
-    while ai < len(sorted_all) {
+    while ai < sorted_all.len() {
         if !sorted_text_contains(sorted_io, sorted_all[ai]) {
             non_io.push(sorted_all[ai])
         }
@@ -787,7 +787,7 @@ pure fn expr_only_depends_on_ident(
         return false
     }
     var i = 0
-    while i < len(vars) {
+    while i < vars.len() {
         let rt = key_root_ident(vars[i])
         if rt != only_ident && !env.has_const_name(rt) {
             return false
@@ -806,19 +806,19 @@ pure fn project_assumed_disjs_to_call_env(
     arg_keys List[Text],
     inout call_env L0Env
 ) {
-    if len(env.ext.assumed_disjs) == 0 {
+    if env.ext.assumed_disjs.len() == 0 {
         return
     }
     var ai = 0
-    while ai < len(env.ext.assumed_disjs) {
+    while ai < env.ext.assumed_disjs.len() {
         let ad = env.ext.assumed_disjs[ai]
-        if !ad.has_unknown && len(ad.subst_names) == 1 && len(ad.subst_exprs) == 1
+        if !ad.has_unknown && ad.subst_names.len() == 1 && ad.subst_exprs.len() == 1
             && expr_only_depends_on_ident(arena, ad.expr, ad.subst_names[0], env) {
             match expr_arr_key_in_env(arena, ad.subst_exprs[0], env) {
                 Some(src_k) => {
                     let src_root = key_root_ident(src_k)
                     var pi = 0
-                    while pi < len(arg_keys) && pi < len(pnames) {
+                    while pi < arg_keys.len() && pi < pnames.len() {
                         let ak = arg_keys[pi]
                         let matches_direct = !ak.is_empty() && ak == src_k
                         let matches_sym = if !ak.is_empty() && !matches_direct {
@@ -852,7 +852,7 @@ pure fn project_assumed_disjs_to_call_env(
                                 var collides = src_root.is_empty() || src_root == "self"
                                     || list_has_text(pnames, src_root) || list_has_text(pnames, src_k)
                                 var vi = 0
-                                while !collides && vi < len(ad.vars) {
+                                while !collides && vi < ad.vars.len() {
                                     let vr = key_root_ident(ad.vars[vi])
                                     if vr == "self" || list_has_text(pnames, vr) {
                                         collides = true
@@ -861,7 +861,7 @@ pure fn project_assumed_disjs_to_call_env(
                                 }
                                 // Also ensure `call_env` has no pre-existing binding overlapping `src_k`!
                                 var bi = 0
-                                while !collides && bi < len(call_env.bindings) {
+                                while !collides && bi < call_env.bindings.len() {
                                     if env_key_overlaps(call_env.bindings[bi].name, src_k) {
                                         collides = true
                                     }
@@ -893,7 +893,7 @@ pure fn project_assumed_disjs_to_call_env(
             let src_k = ad.self_var
             let src_root = key_root_ident(src_k)
             var pi = 0
-            while pi < len(arg_keys) && pi < len(pnames) {
+            while pi < arg_keys.len() && pi < pnames.len() {
                 let ak = arg_keys[pi]
                 let matches_direct = !ak.is_empty() && ak == src_k
                 let matches_sym = if !ak.is_empty() && !matches_direct {
@@ -945,7 +945,7 @@ impl L0Verifier {
         if depth > 12 || !eid.is_some() {
             return Interval.top()
         }
-        if !is_callee_expr && len(snames) == 0 {
+        if !is_callee_expr && snames.len() == 0 {
             return self.eval_expr_silent(arena, eid, env, types)
         }
         let en = match arena_get_expr(arena, eid) {
@@ -963,7 +963,7 @@ impl L0Verifier {
         }
         if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             var i = 0
-            while i < len(snames) && i < len(sexprs) {
+            while i < snames.len() && i < sexprs.len() {
                 if snames[i] == en.text {
                     return self.eval_expr_silent(arena, sexprs[i], env, types)
                 }
@@ -1055,12 +1055,12 @@ impl L0Verifier {
                         Some(fs) => {
                             if !fs.is_pure { return false }
                             var pi = 0
-                            while pi < len(fs.param_inout) {
+                            while pi < fs.param_inout.len() {
                                 if fs.param_inout[pi] { return false }
                                 pi = v_inc(pi)
                             }
                             var ai = 0
-                            while ai < len(en.args) {
+                            while ai < en.args.len() {
                                 if !expr_is_pure_subst_arg(arena, en.args[ai], env, 0) { return false }
                                 ai = v_inc(ai)
                             }
@@ -1132,10 +1132,10 @@ impl L0Verifier {
                 )
                 match arena_get_decl(arena, mi.decl_id) {
                     Some(md) => {
-                        if len(md.clauses) > 0 {
+                        if md.clauses.len() > 0 {
                             var req_pnames List[Text] = []
                             var rpi = off
-                            while rpi < len(mi.param_names) {
+                            while rpi < mi.param_names.len() {
                                 req_pnames.push(mi.param_names[rpi])
                                 rpi = v_inc(rpi)
                             }
@@ -1177,12 +1177,12 @@ impl L0Verifier {
         types TypeTable,
         sp syntax.Span
     ) {
-        if self.suppress_diags || len(clauses) == 0 {
+        if self.suppress_diags || clauses.len() == 0 {
             return
         }
         var has_req = false
         var ci = 0
-        while ci < len(clauses) {
+        while ci < clauses.len() {
             if self.classify_clause(arena, clauses[ci]).tag() == FnClauseKind.FnRequires.tag() {
                 has_req = true
                 break
@@ -1195,7 +1195,7 @@ impl L0Verifier {
         var call_env = env.empty_preserving_raw_flags()
         // Seed top-level const bindings so callee `requires` referencing module constants resolve.
         var cni = 0
-        while cni < len(env.const_names) {
+        while cni < env.const_names.len() {
             let cn = env.const_names[cni]
             call_env.add_const_name(cn)
             call_env.set(cn, env.get(cn))
@@ -1223,11 +1223,11 @@ impl L0Verifier {
         }
         var arg_keys List[Text] = []
         var pi = 0
-        while pi < len(pnames) && pi < len(ord_ivs) {
+        while pi < pnames.len() && pi < ord_ivs.len() {
             let pn = pnames[pi]
             call_env.set(pn, ord_ivs[pi])
             var ak = ""
-            if pi < len(ord_args) && ord_args[pi].is_some() {
+            if pi < ord_args.len() && ord_args[pi].is_some() {
                 let a_is_int = expr_is_proven_int_in_env(arena, ord_args[pi], env, 0)
                 let a_is_i64 = expr_is_proven_i64_in_env(arena, ord_args[pi], env, 0)
                 let a_is_flt = self.is_float_expr(arena, ord_args[pi], types, 0)
@@ -1242,7 +1242,7 @@ impl L0Verifier {
                         }
                         copy_dotted_fields_to_call_env(k, pn, env, call_env)
                         var ni = 0
-                        while ni < len(env.ne_consts) {
+                        while ni < env.ne_consts.len() {
                             if env.ne_consts[ni].name == k {
                                 call_env.add_ne_const(pn, env.ne_consts[ni].val)
                             }
@@ -1259,10 +1259,10 @@ impl L0Verifier {
             seed_inline_self_span_in_call_env(arena, self_eid, pnames, arg_keys, env, call_env)
         }
         var ai = 0
-        while ai < len(arg_keys) && ai < len(pnames) {
+        while ai < arg_keys.len() && ai < pnames.len() {
             if !arg_keys[ai].is_empty() {
                 var aj = 0
-                while aj < len(arg_keys) && aj < len(pnames) {
+                while aj < arg_keys.len() && aj < pnames.len() {
                     if ai != aj && !arg_keys[aj].is_empty() {
                         match env.best_diff_le(arg_keys[ai], arg_keys[aj]) {
                             Some(d) => { call_env.add_rel_le(pnames[ai], pnames[aj], d) }
@@ -1275,7 +1275,7 @@ impl L0Verifier {
             ai = v_inc(ai)
         }
         var ri = 0
-        while ri < len(env.rel_le) {
+        while ri < env.rel_le.len() {
             let r = env.rel_le[ri]
             let nl = map_callee_rel_key(r.lhs, self_key, arg_keys, pnames, env)
             let nr = map_callee_rel_key(r.rhs, self_key, arg_keys, pnames, env)
@@ -1284,7 +1284,7 @@ impl L0Verifier {
         }
         project_assumed_disjs_to_call_env(arena, env, pnames, arg_keys, call_env)
         ci = 0
-        while ci < len(clauses) {
+        while ci < clauses.len() {
             let cid = clauses[ci]
             if self.classify_clause(arena, cid).tag() == FnClauseKind.FnRequires.tag() {
                 let res = self.verify_pred_expr(
@@ -1335,7 +1335,7 @@ impl L0Verifier {
         if self.suppress_diags {
             return true
         }
-        let n = len(body)
+        let n = body.len()
         if n == 0 {
             return true
         }
@@ -1346,7 +1346,7 @@ impl L0Verifier {
         if last_idx > 0 {
             var prefix List[syntax.StmtId] = []
             var i = 0
-            while i < last_idx && i < len(body) {
+            while i < last_idx && i < body.len() {
                 prefix.push(body[i])
                 i = v_inc(i)
             }
@@ -1423,7 +1423,7 @@ pure fn copy_dotted_fields_to_call_env(src_key Text, dst_pfx Text, env L0Env, in
     let dot = src_key ++ "."
     let slen = src_key.len()
     var bi = 0
-    while bi < len(env.bindings) {
+    while bi < env.bindings.len() {
         if env.bindings[bi].name.starts_with(dot) {
             let fk = dst_pfx ++ text_tail_from(env.bindings[bi].name, slen)
             call_env.set(fk, env.bindings[bi].iv)

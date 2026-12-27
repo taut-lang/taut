@@ -38,7 +38,7 @@ pub fn main() Int {
             discard e
         }
         Ok(m) => {
-            assert len(m.funcs) == 2
+            assert m.funcs.len() == 2
             match m.validate_ssa() {
                 Ok(ok) => { assert ok }
                 Err(_) => { assert false }
@@ -142,10 +142,10 @@ pub fn read_nested() Int {
     let f = m.funcs[fidx]
     let plan = planner.plan_function(f)
     // Must discover transitive borrow chain edges (`outer -> inner -> val`)
-    assert len(plan.borrow_edges) >= 2
+    assert plan.borrow_edges.len() >= 2
     // Verify DEF-134 holds on EVERY edge in the planned output
     var ei = 0
-    while ei < len(plan.borrow_edges) {
+    while ei < plan.borrow_edges.len() {
         let ed = plan.borrow_edges[ei]
         let p_last = plan.effective_last_use[ed.parent.raw()]
         let c_last = plan.effective_last_use[ed.child.raw()]
@@ -158,7 +158,7 @@ pub fn read_nested() Int {
     }
 
     // Negative control 1 (DEF-134 UAF injection): force a premature RcDec before effective last use
-    assert len(plan.rc_decs) >= 1
+    assert plan.rc_decs.len() >= 1
     var bad_uaf = plan
     bad_uaf.rc_decs[0].inst_pos = 0
     // Ensure effective_last_use > 0 for that temporary so inst_pos=0 is strictly premature
@@ -211,10 +211,10 @@ pub fn multi_exit(x Int) Int {
     match planner.run_module(m) {
         Err(_) => { assert false }
         Ok(plans) => {
-            assert len(plans) == 1
+            assert plans.len() == 1
             let p = plans[0]
             assert p.return_count == 3
-            assert len(p.managed_locals) == 2
+            assert p.managed_locals.len() == 2
             assert p.has_shared_epilog
             assert p.epilogue_ops == mir.perceus_epilogue_ops(3, 2)
             assert p.epilogue_ops == 5
@@ -281,10 +281,10 @@ pub fn main() Int {
         }
     }
     // Determinism: identical byte length and byte-by-byte contents
-    assert len(b1) == len(b2)
-    assert len(b1) > 200
+    assert b1.len() == b2.len()
+    assert b1.len() > 200
     var i = 0
-    while i < len(b1) {
+    while i < b1.len() {
         assert b1[i] == b2[i]
         i = mir.mir_inc(i)
     }
@@ -405,7 +405,7 @@ pub fn check_tag(v Int) Int {
             return
         }
     }
-    assert len(m.distincts) == 1
+    assert m.distincts.len() == 1
     assert m.distincts[0].has_lo && m.distincts[0].lo == 1
     assert m.distincts[0].has_hi && m.distincts[0].hi == 65535
     let w = m.distincts[0].base_ty.word_len
@@ -421,7 +421,7 @@ pub fn check_tag(v Int) Int {
     let emitter = mir.KbcEmitter.new()
     match emitter.emit_module(m) {
         Ok(kbc) => {
-            assert len(kbc) > 200
+            assert kbc.len() > 200
         }
         Err(_) => { assert false }
     }
@@ -479,9 +479,9 @@ pub fn read_list_nested() Int {
     assert fidx >= 0
     let rf = m.funcs[fidx]
     let rplan = planner.plan_function(rf)
-    assert len(rplan.borrow_edges) >= 3
+    assert rplan.borrow_edges.len() >= 3
     var ei = 0
-    while ei < len(rplan.borrow_edges) {
+    while ei < rplan.borrow_edges.len() {
         let ed = rplan.borrow_edges[ei]
         assert mir.perceus_parent_covers_child(
             rplan.effective_last_use[ed.parent.raw()],
@@ -494,7 +494,7 @@ pub fn read_list_nested() Int {
         Err(_) => { assert false }
     }
     // Negative control: premature RcDec on container parent MUST fail closed with DEF-134
-    assert len(rplan.rc_decs) >= 1
+    assert rplan.rc_decs.len() >= 1
     var bad_plan = rplan
     bad_plan.rc_decs[0].inst_pos = 0
     if bad_plan.effective_last_use[bad_plan.rc_decs[0].val.raw()] > 0 {
@@ -509,12 +509,12 @@ pub fn read_list_nested() Int {
         Ok(plans) => {
             var found_try = false
             var pi = 0
-            while pi < len(plans) {
+            while pi < plans.len() {
                 if plans[pi].func_name == "sum_two_try" {
                     found_try = true
                     assert plans[pi].return_count == mir.try_epilogue_exits(2, 1)
                     assert plans[pi].has_shared_epilog
-                    assert len(plans[pi].managed_locals) >= 1
+                    assert plans[pi].managed_locals.len() >= 1
                 }
                 pi = mir.mir_inc(pi)
             }
@@ -571,7 +571,7 @@ pub fn main() Int {
         }
     }
     // Ghost proof function MUST be 0-byte erased (only `check_farkas_vec` and `main` remain)
-    assert len(m.funcs) == 2
+    assert m.funcs.len() == 2
     assert m.find_func("lemma_farkas_sound") < 0
     let planner = mir.PerceusPlanner.new()
     match planner.run_module(m) {
@@ -615,8 +615,8 @@ pub fn mutate_shared_list(xs List[Int]) List[Int] {
     let plan = planner.plan_function(f)
 
     // 1. Positive control: emitted Perceus RC plan passes full soundness audit
-    assert len(plan.cow_sites) >= 1
-    assert len(plan.escaped_vals) >= 1
+    assert plan.cow_sites.len() >= 1
+    assert plan.escaped_vals.len() >= 1
     assert mir.perceus_cow_mutation_safe(1, false, mir.CowMutMode.CowUniqueInPlace)
     assert mir.perceus_cow_mutation_safe(2, true, mir.CowMutMode.CowGuarded)
     assert !mir.perceus_cow_mutation_safe(2, false, mir.CowMutMode.CowUniqueInPlace)
@@ -714,7 +714,7 @@ pub fn use_both() Int {
         }
     }
     assert m.validate_ssa().is_ok()
-    assert len(m.enums) >= 2
+    assert m.enums.len() >= 2
 
     let lo = mir.AstLowerer {
         arena = syntax.AstArena.new()
@@ -871,7 +871,7 @@ fn find_kova_for_mir_test() Text {
         "/Users/lijie/source/taut-lang/kova/target/kova"
     ]
     var i = 0
-    while i < len(candidates) {
+    while i < candidates.len() {
         if fs.is_file(candidates[i]) {
             return candidates[i]
         }
@@ -1262,7 +1262,7 @@ pub fn main() Int {
     // Collect exact binary expr IDs for `a + b` (signed) and `u + v` (unsigned) from parsed arena
     var psites List[mir.MirProvedSiteHint] = []
     var ei = 0
-    while ei < len(parsed.arena.exprs) {
+    while ei < parsed.arena.exprs.len() {
         let en = parsed.arena.exprs[ei]
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
             let eid = syntax.ExprId.from(mir.mir_inc(ei))
@@ -1271,7 +1271,7 @@ pub fn main() Int {
         }
         ei = mir.mir_inc(ei)
     }
-    assert len(psites) >= 4
+    assert psites.len() >= 4
 
     var cfg_ok = mir.MirLowerConfig.default()
     cfg_ok.has_hir = true
@@ -1425,17 +1425,17 @@ pub pure fn count_down(n Int) Int
     }
     assert bundle.has_tdiv
     assert bundle.lean_source.contains("Int.tdiv")
-    assert len(bundle.theorems) >= 5
+    assert bundle.theorems.len() >= 5
 
     // Verify all 4 provenance tables are populated on `div_branch`
     let f0_idx = bundle.mir_module.find_func("div_branch")
     assert f0_idx >= 0
     let f0 = bundle.mir_module.funcs[f0_idx]
     assert f0.is_strict_pre_rc()
-    assert len(f0.prov.inst_origins) >= 1
-    assert len(f0.prov.vc_origins) >= 1
-    assert len(f0.prov.var_map) >= 2
-    assert len(f0.prov.branch_origins) >= 2
+    assert f0.prov.inst_origins.len() >= 1
+    assert f0.prov.vc_origins.len() >= 1
+    assert f0.prov.var_map.len() >= 2
+    assert f0.prov.branch_origins.len() >= 2
     match f0.prov.resolve_src_var(f0.params[0].val) {
         Some(m) => { assert m.display_name() == "x" }
         None => { assert false }
@@ -1445,8 +1445,8 @@ pub pure fn count_down(n Int) Int
     let f1_idx = bundle.mir_module.find_func("count_down")
     assert f1_idx >= 0
     let f1 = bundle.mir_module.funcs[f1_idx]
-    assert len(f1.prov.loop_specs) == 1
-    assert len(f1.prov.loop_specs[0].invariant_ids) == 1
+    assert f1.prov.loop_specs.len() == 1
+    assert f1.prov.loop_specs[0].invariant_ids.len() == 1
     assert f1.prov.loop_specs[0].decreases_id.is_some()
 
     // Negative control: post-RC MIR (`OpRcInc`) fails closed
@@ -1850,10 +1850,10 @@ pub fn main() Int {
     assert m.validate_ssa().is_ok()
     // Prove emitted MIR holds exact constants (268435456 and 2147483648), NEVER silent 0!
     let xn_fi = m.find_func("get_xn_bit")
-    assert xn_fi >= 0 && len(m.funcs[xn_fi].blocks) > 0 && len(m.funcs[xn_fi].blocks[0].insts) > 0
+    assert xn_fi >= 0 && m.funcs[xn_fi].blocks.len() > 0 && m.funcs[xn_fi].blocks[0].insts.len() > 0
     assert m.funcs[xn_fi].blocks[0].insts[0].imm_int == 268435456
     let mc_fi = m.find_func("get_mcause_int_bit")
-    assert mc_fi >= 0 && len(m.funcs[mc_fi].blocks) > 0 && len(m.funcs[mc_fi].blocks[0].insts) > 0
+    assert mc_fi >= 0 && m.funcs[mc_fi].blocks.len() > 0 && m.funcs[mc_fi].blocks[0].insts.len() > 0
     assert m.funcs[mc_fi].blocks[0].insts[0].imm_int == 2147483648
     let dumped = m.dump()
     assert dumped.contains("268435456") && dumped.contains("2147483648")
@@ -1896,7 +1896,7 @@ pub fn main() Int {
         "pub enum BadDiscr { A = 1 / 0 }\npub fn main() Int { 0 }\n",
     ]
     var bi = 0
-    while bi < len(bad_cases) {
+    while bi < bad_cases.len() {
         match mir.AstLowerer.lower_source("bad_const_" ++ text.from_int(bi), bad_cases[bi]) {
             Ok(_) => {
                 io.println("FAIL-CLOSED VIOLATION: bad const case #" ++ text.from_int(bi) ++ " succeeded!")

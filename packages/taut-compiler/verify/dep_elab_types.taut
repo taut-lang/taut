@@ -197,7 +197,7 @@ impl DepElabReport {
 
     pub pure fn find_cert(self, fn_name Text) Option[DepKernelCertRecord] {
         var i = 0
-        while i < len(self.certs) {
+        while i < self.certs.len() {
             if self.certs[i].fn_name == fn_name {
                 return Some(self.certs[i])
             }
@@ -215,7 +215,7 @@ impl DepElabReport {
 
     pub pure fn find_arm_failure(self, fn_name Text, arm_idx Int) Option[DepArmFailure] {
         var i = 0
-        while i < len(self.arm_failures) {
+        while i < self.arm_failures.len() {
             let f = self.arm_failures[i]
             if f.fn_name == fn_name && (f.arm_index == arm_idx || arm_idx < 0) {
                 return Some(f)
@@ -247,7 +247,7 @@ record DepElabFnInfo {
 pure fn dep_ast_type_name(arena syntax.AstArena, tid syntax.TypeId) Text {
     if !tid.is_some() { return "" }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) { return "" }
+    if idx < 0 || idx >= arena.types.len() { return "" }
     let tn = arena.types[idx]
     if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() { tn.name } else { "" }
 }
@@ -258,7 +258,7 @@ pure fn dep_match_arm_for_ctor(
     ci DepElabCtorInfo
 ) Option[(Int, syntax.MatchArmNode, List[Text])] {
     var ai = 0
-    while ai < len(arms) {
+    while ai < arms.len() {
         let arm = arms[ai]
         if arm.guard.is_some() {
             ai = v_inc(ai)
@@ -266,16 +266,16 @@ pure fn dep_match_arm_for_ctor(
         }
         if arm.pat.is_some() {
             let pidx = arm.pat.raw() - 1
-            if pidx >= 0 && pidx < len(arena.pats) {
+            if pidx >= 0 && pidx < arena.pats.len() {
                 let pn = arena.pats[pidx]
                 if pn.kind.tag() == syntax.PatKind.PatVariant.tag()
                     && (pn.name == ci.ctor_name || pn.name == ci.short_name)
-                    && len(pn.sub_pats) == len(ci.field_tys) {
+                    && pn.sub_pats.len() == ci.field_tys.len() {
                     var bnames List[Text] = []
                     var si = 0
-                    while si < len(pn.sub_pats) {
+                    while si < pn.sub_pats.len() {
                         let spidx = pn.sub_pats[si].raw() - 1
-                        if spidx >= 0 && spidx < len(arena.pats) {
+                        if spidx >= 0 && spidx < arena.pats.len() {
                             let sp = arena.pats[spidx]
                             if sp.kind.tag() == syntax.PatKind.PatIdent.tag() {
                                 bnames.push(sp.name)
@@ -291,7 +291,7 @@ pure fn dep_match_arm_for_ctor(
                 }
                 if pn.kind.tag() == syntax.PatKind.PatIdent.tag()
                     && (pn.name == ci.ctor_name || pn.name == ci.short_name)
-                    && len(ci.field_tys) == 0 {
+                    && ci.field_tys.len() == 0 {
                     return Some((ai, arm, []))
                 }
             }
@@ -302,7 +302,7 @@ pure fn dep_match_arm_for_ctor(
 }
 
 pure fn dep_extract_body_match(arena syntax.AstArena, body List[syntax.StmtId]) Option[syntax.ExprNode] {
-    if len(body) != 1 { return None }
+    if body.len() != 1 { return None }
     match arena_get_stmt(arena, body[0]) {
         Some(st) => {
             if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
@@ -323,7 +323,7 @@ pure fn dep_extract_body_match(arena syntax.AstArena, body List[syntax.StmtId]) 
 pure fn dep_extract_arm_calc(arena syntax.AstArena, arm_body syntax.ExprId) Option[syntax.StmtNode] {
     match arena_get_expr(arena, arm_body) {
         Some(be) => {
-            if be.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(be.stmts) == 1 {
+            if be.kind.tag() == syntax.ExprKind.ExBlock.tag() && be.stmts.len() == 1 {
                 match arena_get_stmt(arena, be.stmts[0]) {
                     Some(st) => if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label == "calc" {
                         return Some(st)
@@ -363,7 +363,7 @@ pure fn verify_report_format_json_impl(report VerifyReport) Text {
     b.push_int(report.clauses_unsupported)
     b.push(",\"diagnostics\":[")
     var i = 0
-    while i < len(report.diagnostics) {
+    while i < report.diagnostics.len() {
         if i > 0 { b.push(",") }
         let d = report.diagnostics[i]
         b.push("{\"code\":\"")
@@ -381,7 +381,7 @@ pure fn verify_report_format_json_impl(report VerifyReport) Text {
     b.push(FrameAnalyzer.format_frames_json(report.hir.frames))
     b.push(",\"fn_metrics\":[")
     var mi = 0
-    while mi < len(report.hir.fn_metrics) {
+    while mi < report.hir.fn_metrics.len() {
         if mi > 0 { b.push(",") }
         let m = report.hir.fn_metrics[mi]
         b.push("{\"fn_name\":\"")
@@ -414,11 +414,11 @@ pure fn verify_report_format_human_impl(report VerifyReport) Text {
         b.push_int(report.clauses_proved)
         b.push(")")
     } else {
-        if len(report.diagnostics) == 0 {
+        if report.diagnostics.len() == 0 {
             b.push("error[E0411]: fail-closed verification rejected unproved/refuted contract clauses")
         }
         var i = 0
-        while i < len(report.diagnostics) {
+        while i < report.diagnostics.len() {
             if i > 0 { b.push("\n") }
             b.push(report.diagnostics[i].format())
             i = v_inc(i)

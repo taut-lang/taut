@@ -15,7 +15,6 @@
 //      cold + warm cache, and zero-regression `calc`-as-identifier compilation without `import std.proof`.
 
 import std.encoding.json
-import std.os.env
 import std.os.fs
 import std.testing
 import std.text
@@ -29,7 +28,7 @@ import taut_verify_pure as tv
 fn p2_find_line_col(src Text, needle Text) (Int, Int) {
     let lines = src.lines()
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         match lines[i].find(needle) {
             Some(c) => { return (i + 1, c + 1) }
             None => {}
@@ -110,14 +109,14 @@ fn test_p2_theorem1_real_adt_list_reversal_calc_offline_kernel_replay_and_failin
         }
     }
     let rep = tv.PureVerifier.check_parsed(parsed, thm1_src, false)
-    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "none" }
+    let d0 = if rep.diagnostics.len() > 0 { rep.diagnostics[0].format() } else { "none" }
     testing.assert_true(rep.ok && rep.dep_kernel_certs == 4, "Thm1 failed: certs=" ++ text.from_int(rep.dep_kernel_certs) ++ " d0=" ++ d0)
     testing.assert_true(rep.proof_step_replayed >= 2, "Thm1 calc certs not replayed: " ++ text.from_int(rep.proof_step_replayed))
 
     // Replay the sealed `theorem_irev_involutive_calc` bundle completely offline in empty `taut-kernel` (0 Lean!)
     var thm_bundle = ""
     var ci = 0
-    while ci < len(rep.dep_certs) {
+    while ci < rep.dep_certs.len() {
         if rep.dep_certs[ci].fn_name == "theorem_irev_involutive_calc" {
             testing.assert_true(rep.dep_certs[ci].replayed_ok, "Thm1 dep_cert not replayed_ok")
             thm_bundle = rep.dep_certs[ci].bundle_json
@@ -154,7 +153,7 @@ fn test_p2_theorem1_real_adt_list_reversal_calc_offline_kernel_replay_and_failin
     testing.assert_true(!bad_rep.ok && bad_rep.has_code(tv.DiagCode.E0751), "Thm1 NEG broken edge #2 MUST fail E0751")
     var found_exact_edge = false
     var di = 0
-    while di < len(bad_rep.diagnostics) {
+    while di < bad_rep.diagnostics.len() {
         let dg = bad_rep.diagnostics[di]
         if dg.code.tag() == tv.DiagCode.E0751.tag()
             && dg.line == bad_edge_line
@@ -212,10 +211,10 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
         }
     }
     let rep = tv.PureVerifier.check_parsed(parsed, thm2_src, false)
-    let d0 = if len(rep.diagnostics) > 0 { rep.diagnostics[0].format() } else { "none" }
+    let d0 = if rep.diagnostics.len() > 0 { rep.diagnostics[0].format() } else { "none" }
     testing.assert_true(rep.ok && rep.proof_step_replayed == 4, "Thm2 failed: replayed=" ++ text.from_int(rep.proof_step_replayed) ++ " d0=" ++ d0)
     var i = 0
-    while i < len(rep.proof_step_certs) {
+    while i < rep.proof_step_certs.len() {
         let c = rep.proof_step_certs[i]
         testing.assert_true(c.replayed_ok && c.bundle_sha256.len() == 64, "Thm2 cert not replayed")
         testing.assert_true(
@@ -344,7 +343,7 @@ fn test_p2_step_by_step_goal_view_shared_lsp_and_cli_proof_goals_flag() {
     testing.assert_true(g1.step_goal_before == "b == c" && g1.step_goal_after == "c == c", "g1 before/after mismatch: " ++ g1.to_json_text())
     testing.assert_true(g2.active_step_index == 2 && g2.step_tactic == "rfl()", "g2 step mismatch: " ++ g2.to_json_text())
     testing.assert_true(g2.step_goal_before == "c == c" && g2.step_goal_after == "QED (0 goals)", "g2 before/after mismatch: " ++ g2.to_json_text())
-    testing.assert_true(len(g0.step_history) == 3, "step_history should contain all 3 steps")
+    testing.assert_true(g0.step_history.len() == 3, "step_history should contain all 3 steps")
 
     // Verify LSP `DriverLspSession` (`taut/proofGoals`) produces the EXACT SAME step-by-step state!
     let uri = "file:///ws/p2_steps.taut"
@@ -360,11 +359,11 @@ fn test_p2_step_by_step_goal_view_shared_lsp_and_cli_proof_goals_flag() {
 
     let req_s0 = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(l_s0 - 1) ++ ",\"character\":" ++ text.from_int(c_s0) ++ "}}}"
     let resp_s0 = lsp_sess.handle_message(req_s0)
-    testing.assert_true(len(resp_s0) == 1 && resp_s0[0].contains("\"stepGoalBefore\":\"a == c\"") && resp_s0[0].contains("\"stepGoalAfter\":\"b == c\""), "LSP step 0 goal mismatch: " ++ (if len(resp_s0) > 0 { resp_s0[0] } else { "" }))
+    testing.assert_true(resp_s0.len() == 1 && resp_s0[0].contains("\"stepGoalBefore\":\"a == c\"") && resp_s0[0].contains("\"stepGoalAfter\":\"b == c\""), "LSP step 0 goal mismatch: " ++ (if resp_s0.len() > 0 { resp_s0[0] } else { "" }))
 
     let req_s1 = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(l_s1 - 1) ++ ",\"character\":" ++ text.from_int(c_s1) ++ "}}}"
     let resp_s1 = lsp_sess.handle_message(req_s1)
-    testing.assert_true(len(resp_s1) == 1 && resp_s1[0].contains("\"stepGoalBefore\":\"b == c\"") && resp_s1[0].contains("\"stepGoalAfter\":\"c == c\""), "LSP step 1 goal mismatch: " ++ (if len(resp_s1) > 0 { resp_s1[0] } else { "" }))
+    testing.assert_true(resp_s1.len() == 1 && resp_s1[0].contains("\"stepGoalBefore\":\"b == c\"") && resp_s1[0].contains("\"stepGoalAfter\":\"c == c\""), "LSP step 1 goal mismatch: " ++ (if resp_s1.len() > 0 { resp_s1[0] } else { "" }))
 
     // 3. Cursor inside a `calc { ... }` chain pinpoints proved edge #1 vs failing edge #2!
     let bad_calc = "import std.proof\n"
@@ -394,7 +393,7 @@ fn test_p2_step_by_step_goal_view_shared_lsp_and_cli_proof_goals_flag() {
             return
         }
     }
-    testing.assert_true(len(ge1.calc_edges) == 2 && ge1.calc_edges[0].status == "proved" && ge1.calc_edges[1].status == "failed", "calc_edges statuses mismatch: " ++ ge1.to_json_text())
+    testing.assert_true(ge1.calc_edges.len() == 2 && ge1.calc_edges[0].status == "proved" && ge1.calc_edges[1].status == "failed", "calc_edges statuses mismatch: " ++ ge1.to_json_text())
     testing.assert_true(ge1.active_step_index == 1 && ge1.step_goal_after.contains("edge proved"), "ge1 active edge mismatch: " ++ ge1.to_json_text())
     testing.assert_true(ge2.active_step_index == 2 && ge2.step_goal_after.contains("FAILED"), "ge2 failing edge mismatch: " ++ ge2.to_json_text())
     testing.assert_true(ge2.status == "unfinished", "ge2 overall status must be unfinished: " ++ ge2.to_json_text())

@@ -21,7 +21,7 @@ import taut_compiler.syntax
 pure fn collect_simd_bounds_expr_ids(arena syntax.AstArena) List[mir.MirProvedSiteHint] {
     var out List[mir.MirProvedSiteHint] = []
     var ei = 0
-    while ei < len(arena.exprs) {
+    while ei < arena.exprs.len() {
         let en = arena.exprs[ei]
         let is_simd_m = en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
             && en.text.match("cmpeq_mask16" | "cmplt_mask16" | "cmpgt_mask16" | "load" | "load_bytes" | "load_text" |

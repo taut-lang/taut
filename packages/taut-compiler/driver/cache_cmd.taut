@@ -80,7 +80,7 @@ impl CacheStatusReport {
             None => b.push_line(" MB (default)")
         }
         var i = 0
-        while i < len(self.buckets) {
+        while i < self.buckets.len() {
             let bk = self.buckets[i]
             b.push("  ")
             b.push(bk.name)
@@ -97,7 +97,7 @@ impl CacheStatusReport {
     pub pure fn to_json(self) Text {
         var barr List[json.JsonValue] = []
         var i = 0
-        while i < len(self.buckets) {
+        while i < self.buckets.len() {
             let bk = self.buckets[i]
             barr.push(
                 json.JsonValue.object()
@@ -315,12 +315,12 @@ impl CacheStore {
         depth Int,
         inout out List[ScannedCacheFile]
     ) {
-        if depth > 8 || len(out) >= 65536 || !fs.is_dir(cur_dir) {
+        if depth > 8 || out.len() >= 65536 || !fs.is_dir(cur_dir) {
             return
         }
         let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
         var i = 0
-        while i < len(ents) && len(out) < 65536 {
+        while i < ents.len() && out.len() < 65536 {
             let nm = ents[i]
             if depth == 0 && (nm == CACHE_CONFIG_FILENAME || nm == "z3-pool" || nm.starts_with(".")) {
                 i = d_inc(i)
@@ -418,7 +418,7 @@ impl CacheStore {
         var o_cnt = 0
         var o_bytes = 0
         var i = 0
-        while i < len(files)
+        while i < files.len()
             invariant i >= 0
             invariant v_cnt >= 0 && v_bytes >= 0
             invariant k_cnt >= 0 && k_bytes >= 0
@@ -476,13 +476,13 @@ impl CacheStore {
 
     pure fn build_gc_units(files List[ScannedCacheFile]) List[GcEntryUnit] {
         var units List[GcEntryUnit] = []
-        var key_idx = tv.StrIndex.with_capacity(if len(files) > 16 { len(files) } else { 16 })
+        var key_idx = tv.StrIndex.with_capacity(if files.len() > 16 { files.len() } else { 16 })
         var i = 0
-        while i < len(files) {
+        while i < files.len() {
             let f = files[i]
             let gkey = CacheStore.logical_group_key(f.path)
             let slot = key_idx.get(gkey)
-            if slot >= 0 && slot < len(units) {
+            if slot >= 0 && slot < units.len() {
                 var u = units[slot]
                 u.files.push(f.path)
                 u.size_bytes = d_add(u.size_bytes, f.size_bytes)
@@ -491,7 +491,7 @@ impl CacheStore {
                 }
                 units[slot] = u
             } else {
-                let nslot = len(units)
+                let nslot = units.len()
                 key_idx.insert_if_absent(gkey, nslot)
                 units.push(GcEntryUnit {
                         primary_path = gkey
@@ -504,10 +504,10 @@ impl CacheStore {
         }
         // Sort ascending by `mtime_ns` (oldest = least recently used first), tie-break by path.
         var j = 1
-        while j < len(units) {
+        while j < units.len() {
             let key = units[j]
             var k = j
-            while k > 0 && k < len(units) {
+            while k > 0 && k < units.len() {
                 let prev = units[k - 1]
                 let older = key.mtime_ns < prev.mtime_ns
                     || (key.mtime_ns == prev.mtime_ns && key.primary_path < prev.primary_path)
@@ -517,7 +517,7 @@ impl CacheStore {
                 units[k] = prev
                 k = d_dec(k)
             }
-            if k >= 0 && k < len(units) {
+            if k >= 0 && k < units.len() {
                 units[k] = key
             }
             j = d_inc(j)
@@ -531,7 +531,7 @@ impl CacheStore {
         let units = CacheStore.build_gc_units(files)
         var total_b = 0
         var i = 0
-        while i < len(units)
+        while i < units.len()
             invariant i >= 0 && total_b >= 0
         {
             total_b = d_add(total_b, units[i].size_bytes)
@@ -540,15 +540,15 @@ impl CacheStore {
         var rem_b = total_b
         var freed_b = 0
         var evicted_entries = 0
-        let total_entries = len(units)
+        let total_entries = units.len()
         i = 0
-        while i < len(units) && rem_b > max_bytes.raw()
+        while i < units.len() && rem_b > max_bytes.raw()
             invariant i >= 0 && rem_b >= 0 && freed_b >= 0 && evicted_entries >= 0
         {
             let u = units[i]
             var all_ok = true
             var fi = 0
-            while fi < len(u.files) {
+            while fi < u.files.len() {
                 if fs.is_file(u.files[fi]) && !fs.remove_file(u.files[fi]) {
                     all_ok = false
                 }
@@ -587,7 +587,7 @@ impl CacheStore {
         var freed_b = 0
         var removed = 0
         var i = 0
-        while i < len(files)
+        while i < files.len()
             invariant i >= 0 && freed_b >= 0 && removed >= 0
         {
             let f = files[i]
@@ -640,7 +640,7 @@ impl CacheCmd {
         var want_help = false
 
         var i = 0
-        while i < len(tail) {
+        while i < tail.len() {
             let a = tail[i]
             if a.match("-h" | "--help" | "help") {
                 want_help = true
@@ -660,7 +660,7 @@ impl CacheCmd {
                 max_mb = Some(CacheCmd.parse_budget_mb("--max-mb", a[9..a.len()])?)
             } else if a.match("--cache-dir" | "--dir" | "--max-mb") {
                 let nxt = d_inc(i)
-                if nxt >= len(tail) {
+                if nxt >= tail.len() {
                     return Err("error: option `" ++ a ++ "` requires a value")
                 }
                 let val = tail[nxt]

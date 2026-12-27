@@ -57,7 +57,7 @@ pure fn ws_mangle_priv_sym(mod_key Text, sym_name Text) Text {
 
 pure fn ws_find_priv_rename(renames List[PrivRename], mod_key Text, sym_name Text) Text {
     var i = 0
-    while i < len(renames) {
+    while i < renames.len() {
         if renames[i].mod_key == mod_key && renames[i].old_name == sym_name {
             return renames[i].new_name
         }
@@ -92,7 +92,7 @@ pure fn module_key_default_alias(mod_key Text) Text {
 
 pure fn ws_text_list_has(xs List[Text], item Text) Bool {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == item { return true }
         i = d_inc(i)
     }
@@ -101,7 +101,7 @@ pure fn ws_text_list_has(xs List[Text], item Text) Bool {
 
 pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) Int {
     var i = 0
-    while i < len(syms) {
+    while i < syms.len() {
         if syms[i].mod_key == mod_key && syms[i].sym_name == sym_name {
             return i
         }
@@ -112,7 +112,7 @@ pure fn ws_find_sym_in_mod(syms List[ModSymEntry], mod_key Text, sym_name Text) 
 
 pure fn ws_find_sym_other_mod_idx(syms List[ModSymEntry], cur_mod Text, sym_name Text) Int {
     var i = 0
-    while i < len(syms) {
+    while i < syms.len() {
         if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod {
             return i
         }
@@ -123,7 +123,7 @@ pure fn ws_find_sym_other_mod_idx(syms List[ModSymEntry], cur_mod Text, sym_name
 
 pure fn ws_find_qual_target(qts List[QualTarget], qual Text) Text {
     var i = 0
-    while i < len(qts) {
+    while i < qts.len() {
         if qts[i].qual == qual {
             return qts[i].target_mod
         }
@@ -144,7 +144,7 @@ pure fn ws_push_sym_checked(
         return Ok(true)
     }
     let other_idx = ws_find_sym_other_mod_idx(syms, mod_key, sym_name)
-    if other_idx >= 0 && other_idx < len(syms) {
+    if other_idx >= 0 && other_idx < syms.len() {
         let other = syms[other_idx]
         if other.is_pub && is_pub && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
             return Err(
@@ -161,7 +161,7 @@ pure fn ws_push_sym_checked(
         }
     }
     let existing = ws_find_sym_in_mod(syms, mod_key, sym_name)
-    if existing < 0 || existing >= len(syms) {
+    if existing < 0 || existing >= syms.len() {
         syms.push(ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = is_pub })
     } else if is_pub && !syms[existing].is_pub {
         syms[existing] = ModSymEntry { mod_key = mod_key, sym_name = sym_name, is_pub = true }
@@ -180,9 +180,9 @@ pure fn collect_file_top_level_syms(
     inout renames List[PrivRename]
 ) Result[Bool, Text] {
     var i = 0
-    while i < len(prog.decls) {
+    while i < prog.decls.len() {
         let did = prog.decls[i].raw()
-        if did > 0 && did <= len(arena.decls) {
+        if did > 0 && did <= arena.decls.len() {
             let d = arena.decls[did - 1]
             let is_pub = d.vis.tag() == syntax.VisKind.VisPub.tag()
             let dk = d.kind.tag()
@@ -197,9 +197,9 @@ pure fn collect_file_top_level_syms(
                 discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, d.name, is_pub)?
             } else if dk == syntax.DeclKind.DkExtern.tag() {
                 var mi = 0
-                while mi < len(d.methods) {
+                while mi < d.methods.len() {
                     let mdid = d.methods[mi].raw()
-                    if mdid > 0 && mdid <= len(arena.decls) {
+                    if mdid > 0 && mdid <= arena.decls.len() {
                         let md = arena.decls[mdid - 1]
                         let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
                         discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, md.name, m_pub)?
@@ -218,7 +218,7 @@ pure fn collect_file_top_level_syms(
 pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
     var out List[Text] = []
     var di = 0
-    while di < len(arena.decls) {
+    while di < arena.decls.len() {
         let d = arena.decls[di]
         if d.kind.tag() != syntax.DeclKind.DkImport.tag()
             && d.kind.tag() != syntax.DeclKind.DkImpl.tag()
@@ -226,7 +226,7 @@ pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
             out.push(d.name)
         }
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pn = d.params[pi].name
             if !pn.is_empty() && !ws_text_list_has(out, pn) {
                 out.push(pn)
@@ -236,7 +236,7 @@ pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
         di = d_inc(di)
     }
     var si = 0
-    while si < len(arena.stmts) {
+    while si < arena.stmts.len() {
         let st = arena.stmts[si]
         let sk = st.kind.tag()
         if (sk == syntax.StmtKind.StLet.tag() || sk == syntax.StmtKind.StVar.tag()
@@ -248,7 +248,7 @@ pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
         si = d_inc(si)
     }
     var pai = 0
-    while pai < len(arena.pats) {
+    while pai < arena.pats.len() {
         let pt = arena.pats[pai]
         let pk = pt.kind.tag()
         if (pk == syntax.PatKind.PatIdent.tag() || pk == syntax.PatKind.PatBind.tag())
@@ -260,11 +260,11 @@ pure fn collect_file_bound_names(arena syntax.AstArena) List[Text] {
         pai = d_inc(pai)
     }
     var ei = 0
-    while ei < len(arena.exprs) {
+    while ei < arena.exprs.len() {
         let en = arena.exprs[ei]
         if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
             var ai = 0
-            while ai < len(en.arg_names) {
+            while ai < en.arg_names.len() {
                 let an = en.arg_names[ai]
                 if !an.is_empty() && !ws_text_list_has(out, an) {
                     out.push(an)
@@ -283,7 +283,7 @@ pure fn ws_is_trivia_tok(tok syntax.Token) Bool {
 
 pure fn ws_pos_in_edits(cuts List[WsByteEdit], pos Int) Bool {
     var i = 0
-    while i < len(cuts) {
+    while i < cuts.len() {
         if pos >= cuts[i].start && pos < cuts[i].end {
             return true
         }
@@ -295,7 +295,7 @@ pure fn ws_pos_in_edits(cuts List[WsByteEdit], pos Int) Bool {
 pure fn ws_apply_byte_cuts(src Text, cuts List[ByteCut]) Text {
     var edits List[WsByteEdit] = []
     var i = 0
-    while i < len(cuts) {
+    while i < cuts.len() {
         edits.push(WsByteEdit { start = cuts[i].start, end = cuts[i].end, repl = "" })
         i = d_inc(i)
     }
@@ -312,12 +312,12 @@ pub pure fn lower_local_file_attrs_source(fpath Text, src Text) Result[Text, Tex
     let edits = taut_verify_pure.FileAttrNormalizer.lower_file_attrs_for_bundle(
         fpath, src, parsed.arena, parsed.program
     )?
-    if len(edits) == 0 {
+    if edits.len() == 0 {
         return Ok(src)
     }
     var ws_edits List[WsByteEdit] = []
     var i = 0
-    while i < len(edits) {
+    while i < edits.len() {
         ws_edits.push(WsByteEdit { start = edits[i].start, end = edits[i].end, repl = edits[i].repl })
         i = d_inc(i)
     }
@@ -325,25 +325,25 @@ pub pure fn lower_local_file_attrs_source(fpath Text, src Text) Result[Text, Tex
 }
 
 pure fn ws_apply_byte_edits(src Text, cuts List[WsByteEdit]) Text {
-    if len(cuts) == 0 {
+    if cuts.len() == 0 {
         return src
     }
     // Insertion-sort edits by start offset
     var sorted List[WsByteEdit] = []
     var i = 0
-    while i < len(cuts) {
+    while i < cuts.len() {
         sorted.push(cuts[i])
         i = d_inc(i)
     }
     var j = 1
-    while j < len(sorted) {
+    while j < sorted.len() {
         let key = sorted[j]
         var k = j
-        while k > 0 && k < len(sorted) && key.start < sorted[k - 1].start {
+        while k > 0 && k < sorted.len() && key.start < sorted[k - 1].start {
             sorted[k] = sorted[k - 1]
             k = d_dec(k)
         }
-        if k >= 0 && k < len(sorted) {
+        if k >= 0 && k < sorted.len() {
             sorted[k] = key
         }
         j = d_inc(j)
@@ -352,7 +352,7 @@ pure fn ws_apply_byte_edits(src Text, cuts List[WsByteEdit]) Text {
     let b = text.TextBuilder.new()
     var cursor = 0
     var ci = 0
-    while ci < len(sorted) {
+    while ci < sorted.len() {
         let s = if sorted[ci].start < cursor { cursor } else if sorted[ci].start > n { n } else { sorted[ci].start }
         let e = if sorted[ci].end < s { s } else if sorted[ci].end > n { n } else { sorted[ci].end }
         if s > cursor {
@@ -447,7 +447,7 @@ pure fn extract_fstr_interpolation_spans(raw Text) List[Text] {
 /// Checks whether `sym_name` is a private (`!pub`) top-level symbol owned by another module.
 pure fn ws_find_foreign_private_mod(syms List[ModSymEntry], cur_mod Text, sym_name Text) Text {
     var i = 0
-    while i < len(syms) {
+    while i < syms.len() {
         if syms[i].sym_name == sym_name && syms[i].mod_key != cur_mod && !syms[i].is_pub {
             return syms[i].mod_key
         }
@@ -465,30 +465,30 @@ pure fn collect_decl_local_bindings(
 ) List[Text] {
     var out List[Text] = []
     var di = 0
-    while di < len(arena.decls) {
+    while di < arena.decls.len() {
         let d = arena.decls[di]
         let ds = d.span.start.raw()
         if ds >= decl_start && ds <= decl_end {
             var tpi = 0
-            while tpi < len(d.type_params) {
+            while tpi < d.type_params.len() {
                 let tn = d.type_params[tpi]
                 if !tn.is_empty() && !ws_text_list_has(out, tn) { out.push(tn) }
                 tpi = d_inc(tpi)
             }
             var pi = 0
-            while pi < len(d.params) {
+            while pi < d.params.len() {
                 let pn = d.params[pi].name
                 if !pn.is_empty() && !ws_text_list_has(out, pn) { out.push(pn) }
                 pi = d_inc(pi)
             }
             var fi = 0
-            while fi < len(d.fields) {
+            while fi < d.fields.len() {
                 let fnm = d.fields[fi].name
                 if !fnm.is_empty() && !ws_text_list_has(out, fnm) { out.push(fnm) }
                 fi = d_inc(fi)
             }
             var vi = 0
-            while vi < len(d.variants) {
+            while vi < d.variants.len() {
                 let vnm = d.variants[vi].name
                 if !vnm.is_empty() && !ws_text_list_has(out, vnm) { out.push(vnm) }
                 vi = d_inc(vi)
@@ -497,7 +497,7 @@ pure fn collect_decl_local_bindings(
         di = d_inc(di)
     }
     var si = 0
-    while si < len(arena.stmts) {
+    while si < arena.stmts.len() {
         let st = arena.stmts[si]
         let ss = st.span.start.raw()
         if ss >= decl_start && ss <= decl_end {
@@ -510,7 +510,7 @@ pure fn collect_decl_local_bindings(
         si = d_inc(si)
     }
     var pai = 0
-    while pai < len(arena.pats) {
+    while pai < arena.pats.len() {
         let pt = arena.pats[pai]
         let ps = pt.span.start.raw()
         if ps >= decl_start && ps <= decl_end {
@@ -523,12 +523,12 @@ pure fn collect_decl_local_bindings(
         pai = d_inc(pai)
     }
     var ei = 0
-    while ei < len(arena.exprs) {
+    while ei < arena.exprs.len() {
         let en = arena.exprs[ei]
         let es = en.span.start.raw()
         if es >= decl_start && es <= decl_end && en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
             var ai = 0
-            while ai < len(en.arg_names) {
+            while ai < en.arg_names.len() {
                 let an = en.arg_names[ai]
                 if !an.is_empty() && !ws_text_list_has(out, an) { out.push(an) }
                 ai = d_inc(ai)
@@ -542,9 +542,9 @@ pure fn collect_decl_local_bindings(
 /// Finds the enclosing top-level declaration span `(start, end)` containing byte offset `pos`.
 pure fn find_enclosing_decl_span(arena syntax.AstArena, prog syntax.ProgramNode, pos Int) (Int, Int) {
     var i = 0
-    while i < len(prog.decls) {
+    while i < prog.decls.len() {
         let did = prog.decls[i].raw()
-        if did > 0 && did <= len(arena.decls) {
+        if did > 0 && did <= arena.decls.len() {
             let d = arena.decls[did - 1]
             let s = d.span.start.raw()
             let e = d.span.end.raw()
@@ -580,7 +580,7 @@ pure fn check_fstr_interp_tokens_indexed(
     }
     var prev_dot = false
     var i = 0
-    while i < len(itoks) {
+    while i < itoks.len() {
         let t = itoks[i]
         if ws_is_trivia_tok(t) {
             i = d_inc(i)
@@ -590,8 +590,8 @@ pure fn check_fstr_interp_tokens_indexed(
             let target_mod = ws_find_qual_target(qts, t.text)
             if !target_mod.is_empty() {
                 var di = d_inc(i)
-                while di < len(itoks) && ws_is_trivia_tok(itoks[di]) { di = d_inc(di) }
-                if di < len(itoks) && itoks[di].is_kind(syntax.TokKind.Dot) {
+                while di < itoks.len() && ws_is_trivia_tok(itoks[di]) { di = d_inc(di) }
+                if di < itoks.len() && itoks[di].is_kind(syntax.TokKind.Dot) {
                     return Err(
                         "error[E0104]: f-string interpolation referencing inlined module qualifier `"
                         ++ t.text ++ ".` in `" ++ fpath ++ "` cannot be soundly flattened"
@@ -627,10 +627,10 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
     strip_main Bool
 ) Result[Text, Text] {
     // 1. Reject local/top-level shadowing of any inlined module qualifier in this file
-    if len(qts) > 0 {
+    if qts.len() > 0 {
         let bound_idx = collect_file_bound_names_index(lf.arena)
         var qi = 0
-        while qi < len(qts) {
+        while qi < qts.len() {
             if bound_idx.get(qts[qi].qual) >= 0 {
                 return Err(
                     "error[E0104]: inlined module qualifier `" ++ qts[qi].qual
@@ -650,9 +650,9 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
     var init_cuts List[WsByteEdit] = []
     var dropped_starts List[Int] = []
     var di = 0
-    while di < len(lf.program.decls) {
+    while di < lf.program.decls.len() {
         let did = lf.program.decls[di].raw()
-        if did > 0 && did <= len(lf.arena.decls) {
+        if did > 0 && did <= lf.arena.decls.len() {
             let d = lf.arena.decls[did - 1]
             let is_imp = d.kind.tag() == syntax.DeclKind.DkImport.tag()
             let is_drop_main = strip_main && d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main"
@@ -670,12 +670,12 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
         di = d_inc(di)
     }
     var faei = 0
-    while faei < len(file_attr_edits) {
+    while faei < file_attr_edits.len() {
         let fe = file_attr_edits[faei]
         var is_dropped = false
         if fe.start == fe.end {
             var dsi = 0
-            while dsi < len(dropped_starts) {
+            while dsi < dropped_starts.len() {
                 if dropped_starts[dsi] == fe.start { is_dropped = true }
                 dsi = d_inc(dsi)
             }
@@ -688,7 +688,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
 
     let has_foreign_private = sym_tbl.has_foreign_private_candidates(cur_mod)
     let has_cur_rename = sym_tbl.has_rename_for_mod(cur_mod)
-    if len(qts) == 0 && !has_foreign_private && !has_cur_rename {
+    if qts.len() == 0 && !has_foreign_private && !has_cur_rename {
         return Ok(ws_apply_byte_edits(lf.source, init_cuts))
     }
 
@@ -701,12 +701,12 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
     let sorted_init_cuts = ws_sort_byte_edits(init_cuts)
     var cuts = sorted_init_cuts
     var cut_cur = 0
-    let n_init_cuts = len(sorted_init_cuts)
+    let n_init_cuts = sorted_init_cuts.len()
     var qt_idx = taut_verify_pure.StrIndex.new()
-    if len(qts) > 0 {
-        qt_idx = taut_verify_pure.StrIndex.with_capacity(len(qts))
+    if qts.len() > 0 {
+        qt_idx = taut_verify_pure.StrIndex.with_capacity(qts.len())
         var qti = 0
-        while qti < len(qts) {
+        while qti < qts.len() {
             qt_idx.insert_if_absent(qts[qti].qual, qti)
             qti = d_inc(qti)
         }
@@ -717,7 +717,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
     var prev_at = false
     var prev_decl_intro = false
     var ti = 0
-    while ti < len(toks)
+    while ti < toks.len()
         invariant ti >= 0
     {
         let tok = toks[ti]
@@ -736,9 +736,9 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
         }
         if tok.is_kind(syntax.TokKind.FStrLit) {
             let interps = extract_fstr_interpolation_spans(tok.text)
-            if len(interps) > 0 {
+            if interps.len() > 0 {
                 var ii = 0
-                while ii < len(interps) {
+                while ii < interps.len() {
                     discard check_fstr_interp_tokens_indexed(
                         cur_mod, lf.path, interps[ii], qts, sym_tbl, dlocals, lf.arena, lf.program, tstart
                     )?
@@ -747,22 +747,22 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
             }
         }
         if !prev_non_trivia_dot && !prev_at && tok.is_kind(syntax.TokKind.Ident) {
-            let qslot = if len(qts) > 0 { qt_idx.get(tok.text) } else { -1 }
-            if qslot >= 0 && qslot < len(qts) {
+            let qslot = if qts.len() > 0 { qt_idx.get(tok.text) } else { -1 }
+            if qslot >= 0 && qslot < qts.len() {
                 let target_mod = qts[qslot].target_mod
                 var dot_i = d_inc(ti)
-                while dot_i < len(toks) && ws_is_trivia_tok(toks[dot_i]) {
+                while dot_i < toks.len() && ws_is_trivia_tok(toks[dot_i]) {
                     dot_i = d_inc(dot_i)
                 }
-                if dot_i < len(toks) && toks[dot_i].is_kind(syntax.TokKind.Dot) {
+                if dot_i < toks.len() && toks[dot_i].is_kind(syntax.TokKind.Dot) {
                     var mem_i = d_inc(dot_i)
-                    while mem_i < len(toks) && ws_is_trivia_tok(toks[mem_i]) {
+                    while mem_i < toks.len() && ws_is_trivia_tok(toks[mem_i]) {
                         mem_i = d_inc(mem_i)
                     }
-                    if mem_i < len(toks) && toks[mem_i].is_kind(syntax.TokKind.Ident) {
+                    if mem_i < toks.len() && toks[mem_i].is_kind(syntax.TokKind.Ident) {
                         let mem_name = toks[mem_i].text
                         let sym_idx = sym_tbl.find_sym_in_mod(target_mod, mem_name)
-                        if sym_idx < 0 || sym_idx >= len(sym_tbl.syms) {
+                        if sym_idx < 0 || sym_idx >= sym_tbl.syms.len() {
                             return Err(
                                 "error[E0104]: unresolved cross-package symbol `"
                                 ++ tok.text ++ "." ++ mem_name ++ "` in `" ++ target_mod
@@ -803,8 +803,8 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
                 let new_priv = sym_tbl.find_priv_rename(cur_mod, tok.text)
                 if !new_priv.is_empty() {
                     var nxt_r = d_inc(ti)
-                    while nxt_r < len(toks) && ws_is_trivia_tok(toks[nxt_r]) { nxt_r = d_inc(nxt_r) }
-                    let is_label = !prev_decl_intro && nxt_r < len(toks) && toks[nxt_r].is_kind(syntax.TokKind.Eq)
+                    while nxt_r < toks.len() && ws_is_trivia_tok(toks[nxt_r]) { nxt_r = d_inc(nxt_r) }
+                    let is_label = !prev_decl_intro && nxt_r < toks.len() && toks[nxt_r].is_kind(syntax.TokKind.Eq)
                     if !is_label {
                         let captured = !prev_decl_intro && dlocals.has_local_at(lf.arena, lf.program, tstart, tok.text)
                         if !captured {
@@ -823,10 +823,10 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
                 if !fpriv_mod.is_empty() {
                     // Skip struct-literal / named-arg labels (`name = ...`) and record field declarations
                     var nxt_i = d_inc(ti)
-                    while nxt_i < len(toks) && ws_is_trivia_tok(toks[nxt_i]) {
+                    while nxt_i < toks.len() && ws_is_trivia_tok(toks[nxt_i]) {
                         nxt_i = d_inc(nxt_i)
                     }
-                    let is_label_assign = nxt_i < len(toks) && toks[nxt_i].is_kind(syntax.TokKind.Eq)
+                    let is_label_assign = nxt_i < toks.len() && toks[nxt_i].is_kind(syntax.TokKind.Eq)
                     if !is_label_assign {
                         let is_own_sym = sym_tbl.find_sym_in_mod(cur_mod, tok.text) >= 0
                         if !is_own_sym && !dlocals.has_local_at(lf.arena, lf.program, tstart, tok.text) {
@@ -870,7 +870,7 @@ pub pure fn strip_module_qualifier_tokens(src Text, qual Text) Result[Text, Text
     var cuts List[ByteCut] = []
     var prev_dot = false
     var ti = 0
-    while ti < len(toks)
+    while ti < toks.len()
         invariant ti >= 0
     {
         let tok = toks[ti]
@@ -880,15 +880,15 @@ pub pure fn strip_module_qualifier_tokens(src Text, qual Text) Result[Text, Text
         }
         if !prev_dot && tok.is_kind(syntax.TokKind.Ident) && tok.text == qual {
             var dot_i = d_inc(ti)
-            while dot_i < len(toks) && ws_is_trivia_tok(toks[dot_i]) {
+            while dot_i < toks.len() && ws_is_trivia_tok(toks[dot_i]) {
                 dot_i = d_inc(dot_i)
             }
-            if dot_i < len(toks) && toks[dot_i].is_kind(syntax.TokKind.Dot) {
+            if dot_i < toks.len() && toks[dot_i].is_kind(syntax.TokKind.Dot) {
                 var mem_i = d_inc(dot_i)
-                while mem_i < len(toks) && ws_is_trivia_tok(toks[mem_i]) {
+                while mem_i < toks.len() && ws_is_trivia_tok(toks[mem_i]) {
                     mem_i = d_inc(mem_i)
                 }
-                if mem_i < len(toks) && toks[mem_i].is_kind(syntax.TokKind.Ident) {
+                if mem_i < toks.len() && toks[mem_i].is_kind(syntax.TokKind.Ident) {
                     cuts.push(ByteCut { start = tok.span.start.raw(), end = toks[dot_i].span.end.raw() })
                     prev_dot = false
                     ti = d_inc(dot_i)
@@ -970,7 +970,7 @@ impl CompilerPipeline {
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
             var ei = 0
-            while ei < len(proj.errors) {
+            while ei < proj.errors.len() {
                 if ei > 0 { eb.push("\n") }
                 eb.push(proj.errors[ei].display())
                 ei = d_inc(ei)
@@ -986,17 +986,17 @@ impl CompilerPipeline {
         var sym_tbl = WsSymTable.new()
         var all_embeds List[mir.MirEmbedBlob] = []
         var oi = 0
-        while oi < len(proj.topo_order) {
+        while oi < proj.topo_order.len() {
             let mid = proj.topo_order[oi].raw()
-            if mid >= 0 && mid < len(proj.modules) {
+            if mid >= 0 && mid < proj.modules.len() {
                 let lm = proj.modules[mid]
                 let is_non_std = lm.origin.tag() != loader.DepOrigin.OriginStd.tag()
                 if is_non_std || should_inline_std_module(lm.key) {
                     inlined_mod_keys.push(lm.key)
                     var fi = 0
-                    while fi < len(lm.file_ids) {
+                    while fi < lm.file_ids.len() {
                         let fid = lm.file_ids[fi].raw()
-                        if fid >= 0 && fid < len(proj.files) {
+                        if fid >= 0 && fid < proj.files.len() {
                             let lf = proj.files[fid]
                             let fembeds = EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program)?
                             discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
@@ -1010,7 +1010,7 @@ impl CompilerPipeline {
             }
             oi = d_inc(oi)
         }
-        if len(ordered_file_ids) == 0 {
+        if ordered_file_ids.len() == 0 {
             return Err("error[E0101]: no `.taut` source files found in package `" ++ pkg_dir ++ "`")
         }
 
@@ -1018,13 +1018,13 @@ impl CompilerPipeline {
         var seen_imports List[Text] = []
         var file_qual_targets List[List[QualTarget]] = []
         var fi = 0
-        while fi < len(ordered_file_ids) && fi < len(ordered_file_mods) {
+        while fi < ordered_file_ids.len() && fi < ordered_file_mods.len() {
             let fid = ordered_file_ids[fi]
             var qts List[QualTarget] = []
-            if fid >= 0 && fid < len(proj.files) {
+            if fid >= 0 && fid < proj.files.len() {
                 let lf = proj.files[fid]
                 var ii = 0
-                while ii < len(lf.imports) {
+                while ii < lf.imports.len() {
                     let imp = lf.imports[ii]
                     let mk = imp.module_key
                     let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
@@ -1077,19 +1077,19 @@ impl CompilerPipeline {
         // 3. Emit hoisted external imports followed by AST/token-rewritten bodies in topological order
         let b = text.TextBuilder.new()
         var si = 0
-        while si < len(seen_imports) {
+        while si < seen_imports.len() {
             b.push_line(seen_imports[si])
             si = d_inc(si)
         }
-        if len(seen_imports) > 0 {
+        if seen_imports.len() > 0 {
             b.push_line("")
         }
 
         let norm_entry_file = if entry_file.is_empty() { "" } else { loader.PathUtil.normalize(entry_file) }
         fi = 0
-        while fi < len(ordered_file_ids) && fi < len(ordered_file_mods) && fi < len(file_qual_targets) {
+        while fi < ordered_file_ids.len() && fi < ordered_file_mods.len() && fi < file_qual_targets.len() {
             let fid = ordered_file_ids[fi]
-            if fid >= 0 && fid < len(proj.files) {
+            if fid >= 0 && fid < proj.files.len() {
                 let lf = proj.files[fid]
                 let fmod = ordered_file_mods[fi]
                 let strip_main = fmod != entry_mod_key
@@ -1109,8 +1109,8 @@ impl CompilerPipeline {
 
         Ok(BundledPackage {
                 pkg_name = proj.manifest.name.replace_all("-", "_")
-                files_bundled = len(ordered_file_ids)
-                modules_loaded = len(proj.modules)
+                files_bundled = ordered_file_ids.len()
+                modules_loaded = proj.modules.len()
                 source = b.finish()
                 embeds = all_embeds
         })
@@ -1127,7 +1127,7 @@ impl CompilerPipeline {
             Ok(m) => m
             Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e.display()) }
         }
-        if len(man.members) > 0 {
+        if man.members.len() > 0 {
             let member_dirs = match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
                 Ok(ds) => ds
                 Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e.display()) }
@@ -1143,7 +1143,7 @@ impl CompilerPipeline {
             var all_ok = true
             var all_msgs List[Text] = []
             var mi = 0
-            while mi < len(member_dirs) {
+            while mi < member_dirs.len() {
                 let msum = CompilerPipeline.check_single_package_dir(member_dirs[mi], strict_overflow, std_override)
                 total_files = d_add(total_files, msum.files_checked)
                 total_mods = d_add(total_mods, msum.modules_loaded)
@@ -1156,7 +1156,7 @@ impl CompilerPipeline {
                 if !msum.ok {
                     all_ok = false
                     var di = 0
-                    while di < len(msum.messages) {
+                    while di < msum.messages.len() {
                         all_msgs.push(member_dirs[mi] ++ ": " ++ msum.messages[di])
                         di = d_inc(di)
                     }
@@ -1167,7 +1167,7 @@ impl CompilerPipeline {
             jb.push("{\"ok\":")
             jb.push(if all_ok { "true" } else { "false" })
             jb.push(",\"workspace_members\":")
-            jb.push_int(len(member_dirs))
+            jb.push_int(member_dirs.len())
             jb.push(",\"modules\":")
             jb.push_int(total_mods)
             jb.push(",\"files_checked\":")
@@ -1181,7 +1181,7 @@ impl CompilerPipeline {
             jb.push(",\"clauses_proved\":")
             jb.push_int(total_cp)
             jb.push(",\"diagnostics\":")
-            jb.push_int(len(all_msgs))
+            jb.push_int(all_msgs.len())
             jb.push("}")
             let c_l0 = if total_l0 < 0 { 0 } else { total_l0 }
             let c_fk = if total_fk < 0 { 0 } else { total_fk }
@@ -1190,7 +1190,7 @@ impl CompilerPipeline {
             let c_cr = if total_cr < 0 { 0 } else { total_cr }
             let c_cu = if total_cu < 0 { 0 } else { total_cu }
             return CheckSummary {
-                ok = all_ok && len(all_msgs) == 0 && c_cr == 0 && c_cu == 0
+                ok = all_ok && all_msgs.len() == 0 && c_cr == 0 && c_cu == 0
                 files_checked = total_files
                 modules_loaded = total_mods
                 l0_proofs = ProofTotal.from(c_l0)
@@ -1199,7 +1199,7 @@ impl CompilerPipeline {
                 clauses_proved = ProofTotal.from(c_cp)
                 clauses_refuted = DiagTotal.from(c_cr)
                 clauses_unsupported = DiagTotal.from(c_cu)
-                diag_count = DiagTotal.from(len(all_msgs))
+                diag_count = DiagTotal.from(all_msgs.len())
                 messages = all_msgs
                 json_body = jb.finish()
             }
@@ -1211,7 +1211,7 @@ impl CompilerPipeline {
         bp BundledPackage,
         strict_overflow Bool
     ) CheckSummary {
-        let base = if len(bp.embeds) > 0 {
+        let base = if bp.embeds.len() > 0 {
             match CompilerPipeline.expand_source_to_parsed("input.taut", bp.source) {
                 Ok((exp, parsed)) => {
                     let vopts = (if strict_overflow { taut_verify_pure.VerifyOptions.strict() } else { taut_verify_pure.VerifyOptions.default() }).with_embed_lens(EmbedAssetResolver.to_verify_lens(bp.embeds))

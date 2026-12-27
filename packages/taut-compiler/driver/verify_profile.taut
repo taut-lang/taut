@@ -70,15 +70,15 @@ impl VerifyProfileReport {
     pure fn sorted_entries_desc(self) List[FnProfileEntry] {
         var out List[FnProfileEntry] = []
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             out.push(self.entries[i])
             i = d_inc(i)
         }
         var j = 1
-        while j < len(out) {
+        while j < out.len() {
             let key = out[j]
             var k = j
-            while k > 0 && k < len(out) {
+            while k > 0 && k < out.len() {
                 let prev = out[k - 1]
                 let should_swap = key.total_us > prev.total_us
                     || (key.total_us == prev.total_us && key.fn_name < prev.fn_name)
@@ -88,7 +88,7 @@ impl VerifyProfileReport {
                 out[k] = prev
                 k = d_dec(k)
             }
-            if k >= 0 && k < len(out) {
+            if k >= 0 && k < out.len() {
                 out[k] = key
             }
             j = d_inc(j)
@@ -122,13 +122,13 @@ impl VerifyProfileReport {
 
     pure fn render_table_impl(self, top_n Int) Text {
         let sorted = self.sorted_entries_desc()
-        let limit = if top_n <= 0 { 20 } else if top_n < len(sorted) { top_n } else { len(sorted) }
-        let shown = if limit < len(sorted) { limit } else { len(sorted) }
+        let limit = if top_n <= 0 { 20 } else if top_n < sorted.len() { top_n } else { sorted.len() }
+        let shown = if limit < sorted.len() { limit } else { sorted.len() }
 
         var w_fn = 12
         var w_mod = 8
         var i = 0
-        while i < shown && i < len(sorted) {
+        while i < shown && i < sorted.len() {
             if sorted[i].fn_name.len() > w_fn { w_fn = sorted[i].fn_name.len() }
             if sorted[i].module.len() > w_mod { w_mod = sorted[i].module.len() }
             i = d_inc(i)
@@ -140,7 +140,7 @@ impl VerifyProfileReport {
         b.push("Verification Profile (top ")
         b.push_int(shown)
         b.push(" of ")
-        b.push_int(len(sorted))
+        b.push_int(sorted.len())
         b.push(" fns | total=")
         b.push(VerifyProfileReport.format_us_as_ms(self.total_us))
         b.push("ms | cache_hits=")
@@ -174,7 +174,7 @@ impl VerifyProfileReport {
         b.push_line("")
 
         i = 0
-        while i < shown && i < len(sorted) {
+        while i < shown && i < sorted.len() {
             let e = sorted[i]
             let disp_fn = if e.fn_name.len() > w_fn { e.fn_name[0..w_fn] } else { e.fn_name }
             let disp_mod = if e.module.len() > w_mod { e.module[0..w_mod] } else { e.module }
@@ -203,10 +203,10 @@ impl VerifyProfileReport {
 
     pure fn to_json_impl(self, top_n Int) Text {
         let sorted = self.sorted_entries_desc()
-        let limit = if top_n <= 0 { len(sorted) } else if top_n < len(sorted) { top_n } else { len(sorted) }
+        let limit = if top_n <= 0 { sorted.len() } else if top_n < sorted.len() { top_n } else { sorted.len() }
         var fn_arr List[json.JsonValue] = []
         var i = 0
-        while i < limit && i < len(sorted) {
+        while i < limit && i < sorted.len() {
             let e = sorted[i]
             fn_arr.push(
                 json.JsonValue.object()
@@ -229,7 +229,7 @@ impl VerifyProfileReport {
         .set("is_target_dependent", json.JBool(self.is_target_dependent))
         .set("total_us", json.JInt(self.total_us))
         .set("total_ms", json.JStr(VerifyProfileReport.format_us_as_ms(self.total_us)))
-        .set("total_fns", json.JInt(len(sorted)))
+        .set("total_fns", json.JInt(sorted.len()))
         .set("top_n", json.JInt(limit))
         .set("cache_hits", json.JInt(self.cache_hits))
         .set("cache_misses", json.JInt(self.cache_misses))
@@ -255,7 +255,7 @@ impl VerifyProfileReport {
             self.target_key = other.target_key
         }
         var i = 0
-        while i < len(other.entries) {
+        while i < other.entries.len() {
             self.entries.push(other.entries[i])
             i = d_inc(i)
         }
@@ -388,9 +388,9 @@ impl CompilerPipeline {
         }
         let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
         var taut_roots List[Text] = []
-        if no_runtime && len(ffi_renames) > 0 {
+        if no_runtime && ffi_renames.len() > 0 {
             var tri = 0
-            while tri < len(ffi_renames) {
+            while tri < ffi_renames.len() {
                 taut_roots.push(ffi_renames[tri].taut_name)
                 tri = d_inc(tri)
             }
@@ -398,11 +398,11 @@ impl CompilerPipeline {
         }
         var m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
         prof.mark("mir_lower")
-        if len(ffi_renames) > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
-        if no_runtime && len(ffi_renames) > 0 {
+        if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
+        if no_runtime && ffi_renames.len() > 0 {
             var roots List[Text] = []
             var ri = 0
-            while ri < len(ffi_renames) {
+            while ri < ffi_renames.len() {
                 roots.push(ffi_renames[ri].export_name)
                 ri = d_inc(ri)
             }
@@ -413,7 +413,7 @@ impl CompilerPipeline {
         prof.mark("mir_validate")
         let planner = mir.PerceusPlanner.new()
         let rc_plans = match planner.run_module(m) {
-            Ok(ps) => len(ps)
+            Ok(ps) => ps.len()
             Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
         }
         prof.mark("perceus_rc")

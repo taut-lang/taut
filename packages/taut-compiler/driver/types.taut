@@ -508,7 +508,7 @@ impl CheckSummary {
             }
             b.push(")")
             var i = 0
-            while i < len(self.messages) {
+            while i < self.messages.len() {
                 b.push("\n  ")
                 b.push(self.messages[i])
                 i = d_inc(i)

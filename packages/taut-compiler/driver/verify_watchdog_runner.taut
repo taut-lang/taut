@@ -5,8 +5,11 @@
 //   - Flushed stderr progress heartbeats during long verification runs
 //   - Driver `CompileOptions` -> `VerifyWatchdogConfig` mapping.
 
+import std.encoding.json
 import std.os.io
 import std.os.process
+import std.text
+import taut_compiler.loader
 import taut_compiler.syntax
 import taut_verify_pure as tv
 
@@ -27,18 +30,18 @@ impl VerifyWatchdogRunner {
     pure fn count_verifiable_fns(parsed syntax.ParseOutput) Int {
         var total = 0
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && len(d.body) > 0
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.body.len() > 0
                         && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test") {
                         total = d_inc(total)
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                 Some(md) => {
-                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && len(md.body) > 0
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.body.len() > 0
                                         && !md.is_ghost && !md.is_proof && !tv.attrs_has(md.attrs, "test") {
                                         total = d_inc(total)
                                     }
@@ -137,5 +140,106 @@ impl VerifyWatchdogRunner {
             wd.set_z3_version(VerifyWatchdogRunner.probe_z3_version())
         }
         wd.format_advisory_report(10)
+    }
+}
+
+impl VerifyFineCache {
+    /// Unified cached + profiled directory package or multi-member `[workspace]` check.
+    pub fn check_workspace_or_package_with_policy_and_profile(
+        dir Text,
+        opts CompileOptions
+    ) (CheckSummary, Text, VerifyFineCacheStats, VerifyProfileReport) {
+        let norm_dir = loader.PathUtil.normalize(dir)
+        var agg_stats = VerifyFineCacheStats.empty(false, "target=any")
+        var agg_prof = VerifyProfileReport.empty(norm_dir, "target=any", false)
+        let man = match loader.ManifestParser.load_dir(norm_dir) {
+            Ok(m) => m
+            Err(e) => {
+                return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "", agg_stats, agg_prof)
+            }
+        }
+        let target_dirs = if man.members.len() > 0 {
+            match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
+                Ok(ds) => ds
+                Err(e) => {
+                    return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "", agg_stats, agg_prof)
+                }
+            }
+        } else {
+            [norm_dir]
+        }
+        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
+        var total_files = 0
+        var total_mods = 0
+        var total_l0 = 0
+        var total_fk = 0
+        var total_bv = 0
+        var total_cp = 0
+        var total_cr = 0
+        var total_cu = 0
+        var all_ok = true
+        var all_msgs List[Text] = []
+        let wb = text.TextBuilder.new()
+        var has_warn = false
+        var first_stats = true
+        var mi = 0
+        while mi < target_dirs.len() {
+            let mdir = target_dirs[mi]
+            let (msum, _, mwarn, mstats, mprof) = VerifyFineCache.check_file_with_policy_and_profile(mdir, opts)
+            if first_stats {
+                agg_stats = mstats
+                agg_prof = mprof
+                first_stats = false
+            } else {
+                agg_stats.merge_into(mstats)
+                agg_prof.merge_into(mprof)
+            }
+            if !mwarn.is_empty() {
+                if has_warn { wb.push("\n") }
+                wb.push(mwarn)
+                has_warn = true
+            }
+            total_files = d_add(total_files, msum.files_checked)
+            total_mods = d_add(total_mods, msum.modules_loaded)
+            total_l0 = d_add(total_l0, msum.l0_proofs.raw())
+            total_fk = d_add(total_fk, msum.farkas_certified.raw())
+            total_bv = d_add(total_bv, msum.bv_certified.raw())
+            total_cp = d_add(total_cp, msum.clauses_proved.raw())
+            total_cr = d_add(total_cr, msum.clauses_refuted.raw())
+            total_cu = d_add(total_cu, msum.clauses_unsupported.raw())
+            if !msum.ok {
+                all_ok = false
+                var di = 0
+                while di < msum.messages.len() {
+                    all_msgs.push(msum.messages[di])
+                    di = d_inc(di)
+                }
+            }
+            mi = d_inc(mi)
+        }
+        let jb = json.JsonValue.object()
+        .set("ok", json.JBool(all_ok && all_msgs.len() == 0 && total_cr == 0 && total_cu == 0))
+        .set("coverage_mode", json.JStr(eff_policy.receipt_mode_label()))
+        .set("full_coverage_certified", json.JBool(all_ok && eff_policy == CoveragePolicy.FullRequired))
+        .set("files_checked", json.JInt(total_files))
+        .set("modules", json.JInt(total_mods))
+        .set("clauses_proved", json.JInt(total_cp))
+        .set("diagnostics", json.JInt(all_msgs.len()))
+        .stringify()
+        let out_sum = CheckSummary {
+            ok = all_ok && all_msgs.len() == 0 && total_cr == 0 && total_cu == 0
+            files_checked = total_files
+            modules_loaded = total_mods
+            l0_proofs = ProofTotal.from(if total_l0 < 0 { 0 } else { total_l0 })
+            farkas_certified = ProofTotal.from(if total_fk < 0 { 0 } else { total_fk })
+            bv_certified = ProofTotal.from(if total_bv < 0 { 0 } else { total_bv })
+            clauses_proved = ProofTotal.from(if total_cp < 0 { 0 } else { total_cp })
+            clauses_refuted = DiagTotal.from(if total_cr < 0 { 0 } else { total_cr })
+            clauses_unsupported = DiagTotal.from(if total_cu < 0 { 0 } else { total_cu })
+            diag_count = DiagTotal.from(all_msgs.len())
+            messages = all_msgs
+            json_body = jb
+        }
+        (out_sum, wb.finish(), agg_stats, agg_prof)
     }
 }

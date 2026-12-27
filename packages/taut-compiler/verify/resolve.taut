@@ -121,7 +121,7 @@ impl Resolver {
 
     pure fn find_const_init(self, name Text) syntax.ExprId {
         var i = 0
-        while i < len(self.const_inits) {
+        while i < self.const_inits.len() {
             if self.const_inits[i].name == name {
                 return self.const_inits[i].expr
             }
@@ -136,10 +136,10 @@ impl Resolver {
 
     /// Runs Pass 1 (declaration collection) and Pass 2 (expression/statement typechecking).
     pub pure fn resolve_program(inout self, arena syntax.AstArena, prog syntax.ProgramNode) VerifiedHir
-        ensures len(prog.decls) == 0 => len(result.expr_types) == 0 && len(result.resolved_calls) == 0
+        ensures prog.decls.len() == 0 => result.expr_types.len() == 0 && result.resolved_calls.len() == 0
     {
         self.has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
-        if len(prog.decls) == 0 {
+        if prog.decls.len() == 0 {
             self.types.index_arena(arena)
             let empty_hir = VerifiedHir.new(self.types)
             self.hir = empty_hir
@@ -147,7 +147,7 @@ impl Resolver {
         }
         // Pass 1a: declare all records, enums, and type aliases so forward references resolve
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[i]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
@@ -170,11 +170,11 @@ impl Resolver {
                                 is_ghost = d.is_ghost
                                 is_view = attrs_has(d.attrs, "mem.view")
                                 || attrs_has(d.attrs, "view")
-                                || ((d.name == "Span" || d.name == "MutSpan") && len(d.type_params) > 0)
+                                || ((d.name == "Span" || d.name == "MutSpan") && d.type_params.len() > 0)
                                 is_external = attrs_has(d.attrs, "external_pkg") || attrs_has(d.attrs, "foreign_pkg")
                                 where_exprs = d.clauses
                         })
-                        if len(d.generic_params) > 0 {
+                        if d.generic_params.len() > 0 {
                             self.types.register_generic_decl(d.name, TyKind.TyRecord, tid, prog.decls[i])
                             self.check_generic_decl_defaults(arena, d)
                         }
@@ -192,10 +192,10 @@ impl Resolver {
                         var d_lo = VERIFY_I64_MAX
                         var d_hi = VERIFY_I64_MIN
                         var vi = 0
-                        while vi < len(d.variants) {
+                        while vi < d.variants.len() {
                             let vn = d.variants[vi]
                             vs.push(vn.name)
-                            if len(vn.payload) > 0 || len(vn.fields) > 0 {
+                            if vn.payload.len() > 0 || vn.fields.len() > 0 {
                                 all_unit = false
                             } else if all_unit {
                                 var dv = next_d
@@ -220,7 +220,7 @@ impl Resolver {
                             }
                             vi = v_inc(vi)
                         }
-                        let has_db = all_unit && len(d.variants) > 0 && d_lo <= d_hi
+                        let has_db = all_unit && d.variants.len() > 0 && d_lo <= d_hi
                         self.types.enums.push(EnumInfo {
                                 name = d.name
                                 ty_id = tid
@@ -231,7 +231,7 @@ impl Resolver {
                                 discr_lo = if has_db { d_lo } else { 0 }
                                 discr_hi = if has_db { d_hi } else { 0 }
                         })
-                        if len(d.generic_params) > 0 && !attrs_has(d.attrs, "proof.inductive") {
+                        if d.generic_params.len() > 0 && !attrs_has(d.attrs, "proof.inductive") {
                             self.types.register_generic_decl(d.name, TyKind.TyEnum, tid, prog.decls[i])
                             self.check_generic_decl_defaults(arena, d)
                         }
@@ -242,7 +242,7 @@ impl Resolver {
                         var blo = VERIFY_I64_MIN
                         var bhi = VERIFY_I64_MAX
                         var wexpr = syntax.ExprId.none()
-                        if len(d.clauses) > 0 {
+                        if d.clauses.len() > 0 {
                             wexpr = d.clauses[0]
                             let iv = extract_self_refinement_bounds(arena, wexpr)
                             if !iv.is_top() && !iv.empty {
@@ -251,7 +251,7 @@ impl Resolver {
                                 bhi = iv.hi
                             }
                         }
-                        let tid = SemTypeId.from(len(self.types.types))
+                        let tid = SemTypeId.from(self.types.types.len())
                         let base_t = self.types.get(base_id)
                         self.types.types.push(Ty {
                                 id = tid
@@ -273,7 +273,7 @@ impl Resolver {
                                 bound_hi = bhi
                                 where_expr = wexpr
                         })
-                        if len(d.generic_params) > 0 {
+                        if d.generic_params.len() > 0 {
                             let gkind = if is_dist { TyKind.TyDistinct } else { base_t.kind }
                             self.types.register_generic_decl(d.name, gkind, tid, prog.decls[i])
                             self.check_generic_decl_defaults(arena, d)
@@ -301,13 +301,13 @@ impl Resolver {
                 "I64_MAX", "U64_MAX"
             ]
             var pci = 0
-            while pci < len(p3_consts) {
+            while pci < p3_consts.len() {
                 discard self.syms.insert(root_scope, SymKind.SymConst, p3_consts[pci], nat_t, false, true)
                 pci = v_inc(pci)
             }
         }
         var j = 0
-        while j < len(prog.decls) {
+        while j < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[j]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
@@ -318,7 +318,7 @@ impl Resolver {
                     } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
                         var fs List[SemFieldInfo] = []
                         var fi = 0
-                        while fi < len(d.fields) {
+                        while fi < d.fields.len() {
                             let f = d.fields[fi]
                             let fty = self.resolve_ast_type_in_resolver(arena, f.ty)
                             fs.push(SemFieldInfo {
@@ -339,13 +339,13 @@ impl Resolver {
                         discard self.syms.insert(root_scope, SymKind.SymConst, d.name, cty, false, false)
                         self.const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
                     } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                        if len(d.generic_params) > 0 {
+                        if d.generic_params.len() > 0 {
                             self.check_generic_decl_defaults(arena, d)
                         }
                         self.register_fn_sig(arena, d, prog.decls[j])
                     } else if d.kind.tag() == syntax.DeclKind.DkExtern.tag() {
                         var emi = 0
-                        while emi < len(d.methods) {
+                        while emi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[emi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -367,7 +367,7 @@ impl Resolver {
                             }
                         }
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -390,13 +390,13 @@ impl Resolver {
         self.hir = VerifiedHir.new(self.types)
         let tlaws = TraitLawRegistry.build(arena, prog, self.types)
         var tldi = 0
-        while tldi < len(tlaws.diagnostics) {
+        while tldi < tlaws.diagnostics.len() {
             self.diagnostics.push(tlaws.diagnostics[tldi])
             tldi = v_inc(tldi)
         }
         self.hir.trait_laws = tlaws
         var k = 0
-        while k < len(prog.decls) {
+        while k < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[k]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -414,10 +414,10 @@ impl Resolver {
                         if d.target_name == "Pod" || d.target_name.ends_with(".Pod") {
                             self.check_pod_impl_d80(d)
                         }
-                        let impl_mark = len(self.syms.entries)
+                        let impl_mark = self.syms.entries.len()
                         let impl_sc = self.syms.enter_scope()
                         var tpi = 0
-                        while tpi < len(d.type_params) {
+                        while tpi < d.type_params.len() {
                             let tp_nm = d.type_params[tpi]
                             if !tp_nm.is_empty() {
                                 discard self.syms.insert(
@@ -432,7 +432,7 @@ impl Resolver {
                             tpi = v_inc(tpi)
                         }
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -480,7 +480,7 @@ impl Resolver {
             match self.types.find_record(t.name) {
                 Some(rec) => {
                     var fi = 0
-                    while fi < len(rec.fields) {
+                    while fi < rec.fields.len() {
                         if self.is_non_pod_ty_d80(rec.fields[fi].ty, v_inc(depth)) {
                             return true
                         }
@@ -518,7 +518,7 @@ impl Resolver {
 
     pure fn update_record_fields(inout self, name Text, fs List[SemFieldInfo]) {
         var i = 0
-        while i < len(self.types.records) {
+        while i < self.types.records.len() {
             if self.types.records[i].name == name {
                 let r = self.types.records[i]
                 self.types.records[i] = RecordInfo {
@@ -542,7 +542,7 @@ impl Resolver {
         var ptys List[SemTypeId] = []
         var pinouts List[Bool] = []
         var i = 0
-        while i < len(d.params) {
+        while i < d.params.len() {
             let p = d.params[i]
             pnames.push(p.name)
             ptys.push(self.resolve_ast_type_in_resolver(arena, p.ty))
@@ -552,8 +552,8 @@ impl Resolver {
         let rty = if d.ret_ty.is_some() { self.resolve_ast_type_in_resolver(arena, d.ret_ty) } else { self.types.ty_unit() }
         var ok_tag = ""
         var ai = 0
-        while ai < len(d.attrs) {
-            if d.attrs[ai].path == "verify.gate" && len(d.attrs[ai].args) > 0 {
+        while ai < d.attrs.len() {
+            if d.attrs[ai].path == "verify.gate" && d.attrs[ai].args.len() > 0 {
                 match arena_get_expr(arena, d.attrs[ai].args[0]) {
                     Some(ae) => {
                         if ae.kind.tag() == syntax.ExprKind.ExBinary.tag() {
@@ -647,7 +647,7 @@ impl Resolver {
     }
 
     pure fn register_impl_method(inout self, arena syntax.AstArena, owner Text, md syntax.DeclNode, did syntax.DeclId) {
-        if len(md.generic_params) > 0 {
+        if md.generic_params.len() > 0 {
             self.check_generic_decl_defaults(arena, md)
         }
         var pnames List[Text] = []
@@ -655,7 +655,7 @@ impl Resolver {
         var has_self = false
         var is_inout_self = false
         var i = 0
-        while i < len(md.params) {
+        while i < md.params.len() {
             let p = md.params[i]
             if i == 0 && p.name == "self" {
                 has_self = true
@@ -772,10 +772,10 @@ impl Resolver {
     }
 
     pure fn check_fn_body(inout self, arena syntax.AstArena, owner Text, d syntax.DeclNode) {
-        let mark = len(self.syms.entries)
+        let mark = self.syms.entries.len()
         let sc = self.syms.enter_scope()
         var tpi = 0
-        while tpi < len(d.type_params) {
+        while tpi < d.type_params.len() {
             let tp_nm = d.type_params[tpi]
             if !tp_nm.is_empty() {
                 discard self.syms.insert(sc, SymKind.SymParam, tp_nm, self.types.ty_unknown(), false, false)
@@ -784,7 +784,7 @@ impl Resolver {
         }
         if self.has_std_proof {
             var gi = 0
-            while gi < len(d.generic_params) {
+            while gi < d.generic_params.len() {
                 let gp = d.generic_params[gi]
                 if !gp.name.is_empty() && gp.name != "__comptime_splice" {
                     let gty = if gp.bound_text.trim() == "Nat" {
@@ -798,7 +798,7 @@ impl Resolver {
             }
         }
         self.check_fn_param_defaults_scope(arena, owner, d, sc)
-        if len(d.body) == 0 {
+        if d.body.len() == 0 {
             self.syms.truncate_to(mark)
             return
         }
@@ -878,11 +878,11 @@ impl Resolver {
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }
-        let mark = len(self.syms.entries)
+        let mark = self.syms.entries.len()
         let sc = self.syms.enter_scope()
         var last_ty = self.types.ty_unit()
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag() {
@@ -906,7 +906,7 @@ impl Resolver {
                         } else {
                             init_ty
                         }
-                        if len(st.else_body) > 0 {
+                        if st.else_body.len() > 0 {
                             discard self.check_stmt_list(arena, owner, st.else_body, ret_ty, v_inc(depth))
                             if !self.stmt_list_diverges_resolved(arena, st.else_body, 0) {
                                 self.add_diag(
@@ -918,7 +918,7 @@ impl Resolver {
                             }
                         }
                         if st.pat.is_some() {
-                            if len(st.else_body) > 0 {
+                            if st.else_body.len() > 0 {
                                 self.check_let_else_pat(arena, sc, st.pat, final_ty, st.span)
                             } else {
                                 if !pat_is_irrefutable(arena, st.pat, 0) {
@@ -966,7 +966,7 @@ impl Resolver {
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         let prev_exp = self.expected_call_ty
-                        if v_inc(i) == len(stmts)
+                        if v_inc(i) == stmts.len()
                             && (self.alg_info_of(ret_ty).is_some() || self.types.get(ret_ty).name.contains("[")
                             || (self.has_std_proof && self.types.get(ret_ty).name == "Nat")) {
                             self.expected_call_ty = ret_ty
@@ -977,7 +977,7 @@ impl Resolver {
                         discard self.check_expr(arena, owner, st.expr, v_inc(depth))
                         last_ty = self.types.ty_unit()
                     } else if st.kind.tag() == syntax.StmtKind.StDefer.tag() {
-                        if len(st.body) > 0 {
+                        if st.body.len() > 0 {
                             discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
                         } else if st.expr.is_some() {
                             discard self.check_expr(arena, owner, st.expr, v_inc(depth))
@@ -1015,7 +1015,7 @@ impl Resolver {
                     } else if st.kind.tag() == syntax.StmtKind.StWhile.tag() {
                         let cond_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
                         if st.pat.is_some() {
-                            let wmark = len(self.syms.entries)
+                            let wmark = self.syms.entries.len()
                             let wsc = self.syms.enter_scope()
                             self.bind_pattern(arena, wsc, st.pat, cond_ty, 0)
                             discard self.check_stmt_list(arena, owner, st.body, ret_ty, v_inc(depth))
@@ -1038,7 +1038,7 @@ impl Resolver {
                         } else {
                             self.types.ty_int()
                         }
-                        let fmark = len(self.syms.entries)
+                        let fmark = self.syms.entries.len()
                         let fsc = self.syms.enter_scope()
                         if st.pat.is_some() {
                             self.bind_pattern(arena, fsc, st.pat, elem_ty, 0)
@@ -1098,7 +1098,7 @@ impl Resolver {
             let opt_int = self.types.intern_compound(TyKind.TyOption, "Option", int_t, unk_t)
             let nat_unary List[Text] = ["succ", "pred"]
             var ui = 0
-            while ui < len(nat_unary) {
+            while ui < nat_unary.len() {
                 self.types.methods.push(MethodInfo {
                         owner = "Nat", name = nat_unary[ui], has_self = false, is_inout_self = false, is_pure = true,
                         param_names = ["n"], param_tys = [nat_tid], ret_ty = nat_tid, decl_id = syntax.DeclId.none(),
@@ -1107,7 +1107,7 @@ impl Resolver {
             }
             let nat_bin List[Text] = ["add", "sub", "mul"]
             var bi = 0
-            while bi < len(nat_bin) {
+            while bi < nat_bin.len() {
                 self.types.methods.push(MethodInfo {
                         owner = "Nat", name = nat_bin[bi], has_self = false, is_inout_self = false, is_pure = true,
                         param_names = ["a", "b"], param_tys = [nat_tid, nat_tid], ret_ty = nat_tid, decl_id = syntax.DeclId.none(),
@@ -1173,7 +1173,7 @@ impl Resolver {
             Some(e) => e
             None => { return }
         }
-        if ce.kind.tag() != syntax.ExprKind.ExComptime.tag() || len(ce.stmts) == 0 { return }
+        if ce.kind.tag() != syntax.ExprKind.ExComptime.tag() || ce.stmts.len() == 0 { return }
         let fs = match arena_get_stmt(arena, ce.stmts[0]) {
             Some(s) => s
             None => { return }
@@ -1194,10 +1194,10 @@ impl Resolver {
         }
         if ln.kind.tag() != syntax.ExprKind.ExList.tag() { return }
         var i = 0
-        while i < len(ln.args) {
+        while i < ln.args.len() {
             match arena_get_expr(arena, ln.args[i]) {
                 Some(elem) => {
-                    if elem.kind.tag() == syntax.ExprKind.ExTuple.tag() && len(elem.args) > 0 {
+                    if elem.kind.tag() == syntax.ExprKind.ExTuple.tag() && elem.args.len() > 0 {
                         match arena_get_expr(arena, elem.args[0]) {
                             Some(t0) => if t0.kind.tag() == syntax.ExprKind.ExStr.tag() {
                                 covered.push(unquote_str_lit(t0.text))
@@ -1231,10 +1231,10 @@ pure fn attr_has_arg_ident(
     arg_name Text
 ) Bool {
     var i = 0
-    while i < len(attrs) {
+    while i < attrs.len() {
         if attrs[i].path == attr_path {
             var ai = 0
-            while ai < len(attrs[i].args) {
+            while ai < attrs[i].args.len() {
                 match arena_get_expr(arena, attrs[i].args[ai]) {
                     Some(ae) => {
                         if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() && ae.text == arg_name {

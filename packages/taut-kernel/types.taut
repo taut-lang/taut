@@ -319,12 +319,12 @@ impl I64Math {
 /// Safe OOP-compliant fixed-fill `List[Int]` builder (zero `list_filled` intrinsic).
 pub pure fn make_int_list(count Int, fill Int) List[Int]
     requires count >= 0
-    ensures len(result) == count
+    ensures result.len() == count
 {
     var out List[Int] = []
     var i = 0
     while i < count
-        invariant i >= 0 && i <= count && len(out) == i
+        invariant i >= 0 && i <= count && out.len() == i
     {
         out.push(fill)
         i = i + 1

@@ -103,7 +103,7 @@ pure fn walk_stmts_effects_fast(
     }
     var cur_shadow = clone_text_list(shadowed)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(st) => match st.kind {
                 syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
@@ -119,7 +119,7 @@ pure fn walk_stmts_effects_fast(
                         acc,
                         v_inc(depth)
                     )
-                    if len(st.else_body) > 0 {
+                    if st.else_body.len() > 0 {
                         walk_stmts_effects_fast(
                             arena, st.else_body, cur_shadow, loop_depth, in_wrapping, frames, non_inout, has_inout, acc, v_inc(depth)
                         )
@@ -290,7 +290,7 @@ pure fn walk_stmts_effects_fast(
                 }
                 syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => {
                     acc.has_unknown_node = true
-                    if len(st.body) > 0 {
+                    if st.body.len() > 0 {
                         walk_stmts_effects_fast(
                             arena, st.body, cur_shadow, loop_depth, in_wrapping, frames, non_inout, has_inout, acc, v_inc(depth)
                         )
@@ -417,7 +417,7 @@ pure fn walk_expr_effects_fast(
                 v_inc(depth)
             )
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 walk_expr_effects_fast(
                     arena,
                     en.args[ai],
@@ -525,7 +525,7 @@ pure fn walk_expr_effects_fast(
                 v_inc(depth)
             )
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 walk_expr_effects_fast(
                     arena,
                     en.args[ai],
@@ -648,7 +648,7 @@ pure fn walk_expr_effects_fast(
                 v_inc(depth)
             )
             var mi = 0
-            while mi < len(en.arms) {
+            while mi < en.arms.len() {
                 let arm = en.arms[mi]
                 var arm_shadow = clone_text_list(shadowed)
                 if arm.pat.is_some() {
@@ -695,7 +695,7 @@ pure fn walk_expr_effects_fast(
                 v_inc(depth)
             )
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 walk_expr_effects_fast(
                     arena,
                     en.args[ai],
@@ -723,10 +723,10 @@ pure fn walk_expr_effects_fast(
             if !is_pure_val_call_or_ctor(callee_nm, en.args.len(), has_inout) {
                 if !call_is_known_non_inout(callee_nm, non_inout, has_inout, frames, false) {
                     var fsum_opt Option[FnFrameSummary] = None
-                    if !callee_nm.is_empty() && len(frames.frames) > 0 {
+                    if !callee_nm.is_empty() && frames.frames.len() > 0 {
                         if frames.indexed {
                             let fh = frames.fn_idx.get(callee_nm)
-                            if fh >= 0 && fh < len(frames.frames) { fsum_opt = Some(frames.frames[fh]) }
+                            if fh >= 0 && fh < frames.frames.len() { fsum_opt = Some(frames.frames[fh]) }
                         } else {
                             fsum_opt = FrameAnalyzer.find_summary(frames.frames, callee_nm)
                         }
@@ -735,21 +735,21 @@ pure fn walk_expr_effects_fast(
                         Some(fsum) => {
                             var has_any_io = false
                             var pi = 0
-                            while pi < len(fsum.params) {
+                            while pi < fsum.params.len() {
                                 if fsum.params[pi].is_inout { has_any_io = true }
                                 pi = v_inc(pi)
                             }
                             if has_any_io {
                                 acc.has_call_effect = true
                                 var ci = 0
-                                while ci < len(en.args) {
-                                    let anm = if ci < len(en.arg_names) { en.arg_names[ci] } else { "" }
+                                while ci < en.args.len() {
+                                    let anm = if ci < en.arg_names.len() { en.arg_names[ci] } else { "" }
                                     var may_io = true
-                                    if anm.is_empty() && ci < len(fsum.params) {
+                                    if anm.is_empty() && ci < fsum.params.len() {
                                         may_io = fsum.params[ci].is_inout
                                     } else if !anm.is_empty() {
                                         var k = 0
-                                        while k < len(fsum.params) {
+                                        while k < fsum.params.len() {
                                             if fsum.params[k].param_name == anm {
                                                 may_io = fsum.params[k].is_inout
                                                 break
@@ -773,7 +773,7 @@ pure fn walk_expr_effects_fast(
                         None => {
                             acc.has_call_effect = true
                             var ci = 0
-                            while ci < len(en.args) {
+                            while ci < en.args.len() {
                                 let ar = scope_expr_root_ident(arena, en.args[ci], 0)
                                 if !ar.is_empty() && !list_has_text(shadowed, ar) {
                                     scope_push_unique(acc.call_arg_roots, ar)
@@ -802,7 +802,7 @@ pure fn walk_expr_effects_fast(
                 v_inc(depth)
             )
             var ai = 0
-            while ai < len(en.args) {
+            while ai < en.args.len() {
                 walk_expr_effects_fast(
                     arena,
                     en.args[ai],
@@ -845,7 +845,7 @@ pure fn walk_expr_effects_fast(
                 var matched_fidxs List[Int] = []
                 if frames.indexed {
                     let mb = frames.method_idx.get(en.text)
-                    if mb >= 0 && mb < len(frames.method_frames) && mb < len(frames.method_self_inout) {
+                    if mb >= 0 && mb < frames.method_frames.len() && mb < frames.method_self_inout.len() {
                         found_m = true
                         self_may_io = frames.method_self_inout[mb]
                         matched_fidxs = frames.method_frames[mb]
@@ -853,11 +853,11 @@ pure fn walk_expr_effects_fast(
                 } else {
                     let suffix = "." ++ en.text
                     var fi = 0
-                    while fi < len(frames.frames) {
+                    while fi < frames.frames.len() {
                         if frames.frames[fi].fn_name.ends_with(suffix) {
                             found_m = true
                             matched_fidxs.push(fi)
-                            if len(frames.frames[fi].params) > 0
+                            if frames.frames[fi].params.len() > 0
                                 && frames.frames[fi].params[0].param_name == "self"
                                 && frames.frames[fi].params[0].is_inout {
                                 self_may_io = true
@@ -873,36 +873,36 @@ pure fn walk_expr_effects_fast(
                     }
                 }
                 var ci = 0
-                while ci < len(en.args) {
+                while ci < en.args.len() {
                     var arg_may_io = !found_m
                     if found_m {
-                        let anm = if ci < len(en.arg_names) { en.arg_names[ci] } else { "" }
+                        let anm = if ci < en.arg_names.len() { en.arg_names[ci] } else { "" }
                         let want_self_qn = if r == "self" && !acc.owner_ty.is_empty() {
                             acc.owner_ty ++ "." ++ en.text
                         } else { "" }
                         var compat_cnt = 0
                         var mi = 0
-                        while mi < len(matched_fidxs) {
+                        while mi < matched_fidxs.len() {
                             let fj = matched_fidxs[mi]
-                            if fj >= 0 && fj < len(frames.frames) {
+                            if fj >= 0 && fj < frames.frames.len() {
                                 if !want_self_qn.is_empty() && frames.frames[fj].fn_name != want_self_qn {
                                     mi = v_inc(mi)
                                     continue
                                 }
                                 let fps = frames.frames[fj].params
-                                let param_off = if len(fps) > 0 && fps[0].param_name == "self" { 1 } else { 0 }
-                                let non_self_n = if param_off == 1 { len(fps) - 1 } else { len(fps) }
+                                let param_off = if fps.len() > 0 && fps[0].param_name == "self" { 1 } else { 0 }
+                                let non_self_n = if param_off == 1 { fps.len() - 1 } else { fps.len() }
                                 if anm.is_empty() {
-                                    if len(en.args) <= non_self_n {
+                                    if en.args.len() <= non_self_n {
                                         compat_cnt = v_inc(compat_cnt)
                                         let pidx = if param_off == 1 { v_inc(ci) } else { ci }
-                                        if pidx >= len(fps) || fps[pidx].is_inout { arg_may_io = true }
+                                        if pidx >= fps.len() || fps[pidx].is_inout { arg_may_io = true }
                                     }
                                 } else {
                                     compat_cnt = v_inc(compat_cnt)
                                     var matched_p = false
                                     var pk = 0
-                                    while pk < len(fps) {
+                                    while pk < fps.len() {
                                         if fps[pk].param_name == anm {
                                             matched_p = true
                                             if fps[pk].is_inout { arg_may_io = true }
@@ -966,7 +966,7 @@ pure fn walk_expr_effects_fast(
                 v_inc(depth)
             )
             var qa = 0
-            while qa < len(en.args) {
+            while qa < en.args.len() {
                 walk_expr_effects_fast(
                     arena,
                     en.args[qa],
@@ -1031,10 +1031,10 @@ pure fn summarize_defer_effects_indexed(
 ) AstEffectSummary {
     var acc = AstEffectSummary.new("")
     var i = 0
-    while i < len(defers) {
+    while i < defers.len() {
         match arena_get_stmt(arena, defers[i].stmt) {
             Some(dst) => {
-                if len(dst.body) > 0 { walk_stmts_effects_fast(arena, dst.body, [], 0, false, fidx, [], [], acc, 0) }
+                if dst.body.len() > 0 { walk_stmts_effects_fast(arena, dst.body, [], 0, false, fidx, [], [], acc, 0) }
                 if dst.expr.is_some() { walk_expr_effects_fast(arena, dst.expr, [], 0, false, fidx, [], [], acc, 0) }
             }
             None => { acc.has_unknown_node = true }
@@ -1132,14 +1132,14 @@ pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.StmtI
 }
 
 pure fn effect_format_type_app(head Text, args List[Text]) Text {
-    if len(args) == 0 {
+    if args.len() == 0 {
         return head
     }
     var b = text.TextBuilder.new()
     b.push(head)
     b.push("[")
     var i = 0
-    while i < len(args) {
+    while i < args.len() {
         if i > 0 { b.push(",") }
         b.push(args[i])
         i = v_inc(i)
@@ -1163,21 +1163,21 @@ pure fn effect_subst_type_str_rec(ty_str Text, tparams List[Text], targs List[Te
     let head = effect_type_str_head(ty_str)
     let args = effect_type_str_args(ty_str)
     var ti = 0
-    while ti < len(tparams) {
+    while ti < tparams.len() {
         if tparams[ti] == head {
-            if ti < len(targs) && !targs[ti].is_empty() {
+            if ti < targs.len() && !targs[ti].is_empty() {
                 return targs[ti]
             }
             return head
         }
         ti = v_inc(ti)
     }
-    if len(args) == 0 {
+    if args.len() == 0 {
         return ty_str
     }
     var sub_args List[Text] = []
     var ai = 0
-    while ai < len(args) {
+    while ai < args.len() {
         sub_args.push(effect_subst_type_str_rec(args[ai], tparams, targs, v_inc(depth)))
         ai = v_inc(ai)
     }
@@ -1202,7 +1202,7 @@ pure fn effect_expand_type_str(
         return effect_unknown_alias_sentinel()
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return ""
     }
     let tn = arena.types[idx]
@@ -1213,7 +1213,7 @@ pure fn effect_expand_type_str(
         syntax.TypeKind.TyNamed => {
             var exp_args List[Text] = []
             var ai = 0
-            while ai < len(tn.args) {
+            while ai < tn.args.len() {
                 exp_args.push(effect_expand_type_str(aliases, arena, tn.args[ai], bound_params, v_inc(depth)))
                 ai = v_inc(ai)
             }
@@ -1221,7 +1221,7 @@ pure fn effect_expand_type_str(
                 return effect_format_type_app(tn.name, exp_args)
             }
             var k = 0
-            while k < len(aliases) {
+            while k < aliases.len() {
                 if aliases[k].alias_name == tn.name {
                     if depth >= 32 {
                         return effect_unknown_alias_sentinel()
@@ -1236,7 +1236,7 @@ pure fn effect_expand_type_str(
                     if body == effect_unknown_alias_sentinel() {
                         return effect_unknown_alias_sentinel()
                     }
-                    if len(aliases[k].type_params) > 0 {
+                    if aliases[k].type_params.len() > 0 {
                         return effect_subst_type_str(body, aliases[k].type_params, exp_args)
                     }
                     return body
@@ -1315,10 +1315,10 @@ impl Parity {
 
 impl L0Env {
     pure fn clear_parity(inout self, name Text) {
-        if name.is_empty() || len(self.ext.mod_zero_facts) == 0 { return }
+        if name.is_empty() || self.ext.mod_zero_facts.len() == 0 { return }
         var kept List[ModZeroFact] = []
         var i = 0
-        while i < len(self.ext.mod_zero_facts) {
+        while i < self.ext.mod_zero_facts.len() {
             let mz = self.ext.mod_zero_facts[i]
             if !(mz.var_name == name && (mz.modulus == 2 || mz.modulus == -2)) {
                 kept.push(mz)
@@ -1335,7 +1335,7 @@ impl L0Env {
             Parity.Even => { self.add_mod_zero(name, 2) }
             Parity.Odd => {
                 var i = 0
-                while i < len(self.ext.mod_zero_facts) {
+                while i < self.ext.mod_zero_facts.len() {
                     if self.ext.mod_zero_facts[i].var_name == name && self.ext.mod_zero_facts[i].modulus == -2 {
                         return
                     }
@@ -1353,7 +1353,7 @@ impl L0Env {
         var has_even = false
         var has_odd = false
         var i = 0
-        while i < len(self.ext.mod_zero_facts) {
+        while i < self.ext.mod_zero_facts.len() {
             let mz = self.ext.mod_zero_facts[i]
             if mz.var_name == name {
                 if mz.modulus == 2 { has_even = true }
@@ -1376,7 +1376,7 @@ pure fn match_mod2_target(arena syntax.AstArena, eid syntax.ExprId, target Text)
     if rhs_c != 2 && rhs_c != -2 { return false }
     if expr_is_ident_named(arena, en.lhs, target) { return true }
     match arena_get_expr(arena, en.lhs) {
-        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && ln.text == "raw" && len(ln.args) == 0
+        Some(ln) => ln.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && ln.text == "raw" && ln.args.len() == 0
             && expr_is_ident_named(arena, ln.lhs, target)
         None => false
     }

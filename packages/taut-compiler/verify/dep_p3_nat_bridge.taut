@@ -65,7 +65,7 @@ impl DepP3NatBridge {
             return
         }
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if attrs_has(d.attrs, "proof.inductive") {
@@ -105,7 +105,7 @@ impl DepP3NatBridge {
     /// Returns true iff the file declares its own user `Nat` type (e.g., P1 custom ADT tests).
     pub pure fn program_declares_user_nat(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[i]) {
                 Some(d) => {
                     if d.name == "Nat" && (d.kind.tag() == syntax.DeclKind.DkEnum.tag()
@@ -252,7 +252,7 @@ impl DepP3NatBridge {
     pure fn has_range_evidence_for(var_txt Text, target_ty Text, facts List[NatBoundFact]) Bool {
         let max_val = DepP3NatBridge.machine_int_max_i64(target_ty)
         var i = 0
-        while i < len(facts) {
+        while i < facts.len() {
             let f = facts[i]
             if f.var_name == var_txt {
                 if f.upper >= 0 && f.upper <= max_val {
@@ -320,7 +320,7 @@ impl DepP3NatBridge {
         // `Nat.to_int(n)` / `n.to_int()` -> requires range evidence! (`Nat.to_int_checked(n)` is always safe!)
         if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
             let recv_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
-            if recv_txt == "Nat" && en.text == "to_int" && len(en.args) == 1 {
+            if recv_txt == "Nat" && en.text == "to_int" && en.args.len() == 1 {
                 let vtxt = syntax.SyntaxFmt.expr_to_text(arena, en.args[0])
                 if !DepP3NatBridge.has_range_evidence_for(vtxt, "Int", facts) {
                     diags.push(Diag.new(
@@ -330,7 +330,7 @@ impl DepP3NatBridge {
                             en.span
                     ))
                 }
-            } else if en.text == "to_int" && len(en.args) == 0
+            } else if en.text == "to_int" && en.args.len() == 0
                 && DepP3NatBridge.expr_is_nat_typed(arena, en.lhs, nat_vars, 0) {
                 if !DepP3NatBridge.has_range_evidence_for(recv_txt, "Int", facts) {
                     diags.push(Diag.new(
@@ -364,7 +364,7 @@ impl DepP3NatBridge {
             DepP3NatBridge.check_nat_expr_bridge(arena, en.cond, nat_vars, facts, diags, v_inc(depth))
         }
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             DepP3NatBridge.check_nat_expr_bridge(arena, en.args[ai], nat_vars, facts, diags, v_inc(depth))
             ai = v_inc(ai)
         }
@@ -372,7 +372,7 @@ impl DepP3NatBridge {
         var blk_facts = facts
         DepP3NatBridge.check_nat_stmts_bridge(arena, en.stmts, blk_vars, blk_facts, "", diags, v_inc(depth))
         var mi = 0
-        while mi < len(en.arms) {
+        while mi < en.arms.len() {
             if en.arms[mi].guard.is_some() {
                 DepP3NatBridge.check_nat_expr_bridge(arena, en.arms[mi].guard, nat_vars, facts, diags, v_inc(depth))
             }
@@ -391,7 +391,7 @@ impl DepP3NatBridge {
         depth Int
     ) {
         if depth > 40 { return }
-        let n = len(stmts)
+        let n = stmts.len()
         var i = 0
         while i < n {
             match arena_get_stmt(arena, stmts[i]) {
@@ -472,14 +472,14 @@ impl DepP3NatBridge {
             return
         }
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         var nat_vars List[Text] = []
                         var facts List[NatBoundFact] = []
                         var pi = 0
-                        while pi < len(d.params) {
+                        while pi < d.params.len() {
                             let pm = d.params[pi]
                             let pty = if pm.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, pm.ty) } else { "" }
                             if pty == "Nat" {
@@ -510,8 +510,8 @@ impl DepP3NatBridge {
                             pi = v_inc(pi)
                         }
                         var ci = 0
-                        while ci < len(d.clauses) {
-                            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+                        while ci < d.clauses.len() {
+                            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
                             if ck == "requires" || ck == "where" {
                                 DepP3NatBridge.extract_nat_bounds_from_expr(arena, d.clauses[ci], nat_vars, facts, 0)
                             }
@@ -554,7 +554,7 @@ impl DepP3NatBridge {
                 }
                 if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
                     && syntax.SyntaxFmt.expr_to_text(arena, en.lhs) == "Nat" && en.text == "sub"
-                    && len(en.args) == 2 {
+                    && en.args.len() == 2 {
                     let lt = syntax.SyntaxFmt.expr_to_text(arena, en.args[0])
                     if lt == vname {
                         match DepP3NatBridge.parse_nonneg_int_lit(syntax.SyntaxFmt.expr_to_text(arena, en.args[1])) {
@@ -593,12 +593,12 @@ impl DepP3NatBridge {
             if cal == fn_name {
                 saw_rec = true
                 var call_ok = false
-                if measure_idx >= 0 && measure_idx < len(en.args) {
+                if measure_idx >= 0 && measure_idx < en.args.len() {
                     let arg = en.args[measure_idx]
                     let arg_txt = syntax.SyntaxFmt.expr_to_text(arena, arg)
                     // 1. Structurally smaller subterm (`Nat.succ(k)` -> `k`, `VCons(..., tail)` -> `tail`)
                     var si = 0
-                    while si < len(smaller_pairs) {
+                    while si < smaller_pairs.len() {
                         if smaller_pairs[si].0 == measure_var && smaller_pairs[si].1 == arg_txt {
                             call_ok = true
                             break
@@ -623,10 +623,10 @@ impl DepP3NatBridge {
                 } else {
                     // Structural recursion check across ANY parameter
                     var pi = 0
-                    while pi < len(param_names) && pi < len(en.args) {
+                    while pi < param_names.len() && pi < en.args.len() {
                         let atxt = syntax.SyntaxFmt.expr_to_text(arena, en.args[pi])
                         var si = 0
-                        while si < len(smaller_pairs) {
+                        while si < smaller_pairs.len() {
                             if smaller_pairs[si].0 == param_names[pi] && smaller_pairs[si].1 == atxt {
                                 call_ok = true
                                 break
@@ -673,7 +673,7 @@ impl DepP3NatBridge {
         if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
             let scrut_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
             var ai = 0
-            while ai < len(en.arms) {
+            while ai < en.arms.len() {
                 let arm = en.arms[ai]
                 var arm_small = smaller_pairs
                 var arm_pos = pos_vars
@@ -681,7 +681,7 @@ impl DepP3NatBridge {
                     var bvs List[Text] = []
                     syntax.CursorContextExtractor.collect_pat_bound_vars(arena, arm.pat, bvs, 0)
                     var bi = 0
-                    while bi < len(bvs) {
+                    while bi < bvs.len() {
                         arm_small.push((scrut_txt, bvs[bi]))
                         bi = v_inc(bi)
                     }
@@ -711,7 +711,7 @@ impl DepP3NatBridge {
             )
         }
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             DepP3NatBridge.check_rec_calls_in_expr(
                 arena, en.args[ai], fn_name, measure_idx, measure_var, param_names,
                 pos_vars, smaller_pairs, saw_rec, all_valid, bad_reason, v_inc(depth)
@@ -740,7 +740,7 @@ impl DepP3NatBridge {
     ) {
         if depth > 40 { return }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if st.expr.is_some() {
@@ -774,26 +774,26 @@ impl DepP3NatBridge {
             return out
         }
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.is_proof
-                        && len(d.body) > 0 && !attrs_has(d.attrs, "proof.axiom") {
+                        && d.body.len() > 0 && !attrs_has(d.attrs, "proof.axiom") {
                         var pnames List[Text] = []
                         var pi = 0
-                        while pi < len(d.params) {
+                        while pi < d.params.len() {
                             pnames.push(d.params[pi].name)
                             pi = v_inc(pi)
                         }
                         var measure_var = ""
                         var measure_idx = -1
                         var ci = 0
-                        while ci < len(d.clauses) {
-                            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "" }
+                        while ci < d.clauses.len() {
+                            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
                             if ck == "decreases" {
                                 measure_var = syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci])
                                 var j = 0
-                                while j < len(pnames) {
+                                while j < pnames.len() {
                                     if pnames[j] == measure_var {
                                         measure_idx = j
                                         break
@@ -805,8 +805,8 @@ impl DepP3NatBridge {
                         }
                         var pos_vars List[Text] = []
                         var ri = 0
-                        while ri < len(d.clauses) {
-                            let ck = if ri < len(d.clause_kinds) { d.clause_kinds[ri] } else { "" }
+                        while ri < d.clauses.len() {
+                            let ck = if ri < d.clause_kinds.len() { d.clause_kinds[ri] } else { "" }
                             if ck == "requires" && !measure_var.is_empty()
                                 && DepP3NatBridge.cond_guards_pos_nat(arena, d.clauses[ri], measure_var) {
                                 pos_vars.push(measure_var)
@@ -862,13 +862,13 @@ impl DepP3NatBridge {
         if en.rhs.is_some() { DepP3NatBridge.collect_refs_in_expr(arena, en.rhs, known, refs, v_inc(depth)) }
         if en.cond.is_some() { DepP3NatBridge.collect_refs_in_expr(arena, en.cond, known, refs, v_inc(depth)) }
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             DepP3NatBridge.collect_refs_in_expr(arena, en.args[ai], known, refs, v_inc(depth))
             ai = v_inc(ai)
         }
         DepP3NatBridge.collect_refs_in_stmts(arena, en.stmts, known, refs, v_inc(depth))
         var mi = 0
-        while mi < len(en.arms) {
+        while mi < en.arms.len() {
             if en.arms[mi].guard.is_some() {
                 DepP3NatBridge.collect_refs_in_expr(arena, en.arms[mi].guard, known, refs, v_inc(depth))
             }
@@ -886,7 +886,7 @@ impl DepP3NatBridge {
     ) {
         if depth > 40 { return }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if st.lhs.is_some() {
@@ -912,7 +912,7 @@ impl DepP3NatBridge {
         var declared List[Text] = []
         var fn_names List[Text] = []
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if attrs_has(d.attrs, "proof.axiom") && !d.name.is_empty() {
@@ -928,26 +928,26 @@ impl DepP3NatBridge {
             }
             di = v_inc(di)
         }
-        if len(declared) == 0 {
+        if declared.len() == 0 {
             return ([], [], [])
         }
         // Build adjacency list: fn_idx -> referenced fn/axiom names
         var adj List[List[Text]] = []
         var known = fn_names
         var ki = 0
-        while ki < len(declared) {
+        while ki < declared.len() {
             if !list_has_text(known, declared[ki]) { known.push(declared[ki]) }
             ki = v_inc(ki)
         }
         var fi = 0
-        while fi < len(prog.decls) {
+        while fi < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[fi]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
                         var refs List[Text] = []
                         DepP3NatBridge.collect_refs_in_stmts(arena, d.body, known, refs, 0)
                         var ci = 0
-                        while ci < len(d.clauses) {
+                        while ci < d.clauses.len() {
                             DepP3NatBridge.collect_refs_in_expr(arena, d.clauses[ci], known, refs, 0)
                             ci = v_inc(ci)
                         }
@@ -962,29 +962,29 @@ impl DepP3NatBridge {
         var deps List[DepP3AxiomDep] = []
         var used_axioms List[Text] = []
         var si = 0
-        while si < len(fn_names) {
+        while si < fn_names.len() {
             let start_fn = fn_names[si]
             if !list_has_text(declared, start_fn) {
                 var visited List[Text] = [start_fn]
                 var queue List[Text] = [start_fn]
                 var parents List[Text] = [""]
                 var qh = 0
-                while qh < len(queue) {
+                while qh < queue.len() {
                     let cur = queue[qh]
                     // Find cur index in fn_names
                     var cidx = -1
                     var j = 0
-                    while j < len(fn_names) {
+                    while j < fn_names.len() {
                         if fn_names[j] == cur {
                             cidx = j
                             break
                         }
                         j = v_inc(j)
                     }
-                    if cidx >= 0 && cidx < len(adj) {
+                    if cidx >= 0 && cidx < adj.len() {
                         let nbrs = adj[cidx]
                         var ni = 0
-                        while ni < len(nbrs) {
+                        while ni < nbrs.len() {
                             let nb = nbrs[ni]
                             if list_has_text(declared, nb) {
                                 if !list_has_text(used_axioms, nb) { used_axioms.push(nb) }
@@ -1142,7 +1142,7 @@ impl DepP3NatBridge {
         ctx syntax.CursorContext
     ) List[Text] {
         var out List[Text] = []
-        if !ctx.found_decl || !ctx.decl_id.is_some() || len(ctx.branch_steps) == 0 {
+        if !ctx.found_decl || !ctx.decl_id.is_some() || ctx.branch_steps.len() == 0 {
             return out
         }
         let fn_d = match arena_get_decl(arena, ctx.decl_id) {
@@ -1150,13 +1150,13 @@ impl DepP3NatBridge {
             None => { return out }
         }
         var bsi = 0
-        while bsi < len(ctx.branch_steps) {
+        while bsi < ctx.branch_steps.len() {
             let step = ctx.branch_steps[bsi]
             if step.kind == "match_arm" {
                 // Find scrutinee type from enclosing function params
                 var scrut_ty = ""
                 var pi = 0
-                while pi < len(fn_d.params) {
+                while pi < fn_d.params.len() {
                     if fn_d.params[pi].name == step.scrut && fn_d.params[pi].ty.is_some() {
                         scrut_ty = syntax.SyntaxFmt.type_to_text(arena, fn_d.params[pi].ty)
                         break
@@ -1166,28 +1166,28 @@ impl DepP3NatBridge {
                 if !scrut_ty.is_empty() {
                     let (ty_head, ty_args) = DepP3NatBridge.split_ty_head_args(scrut_ty)
                     let (ctor_short, pat_args) = DepP3NatBridge.pat_ctor_and_args(step.pat_text)
-                    if ty_head == "Fin" && len(ty_args) == 1 && (ctor_short == "mk" || ctor_short == "Fin") {
-                        let v_nm = if len(pat_args) >= 1
+                    if ty_head == "Fin" && ty_args.len() == 1 && (ctor_short == "mk" || ctor_short == "Fin") {
+                        let v_nm = if pat_args.len() >= 1
                             && pat_args[0] != "_" { pat_args[0] } else { step.scrut ++ ".val" }
                         out.push(v_nm ++ " < " ++ ty_args[0])
                     } else {
                         // Look up `@proof.inductive` enum declaration
                         var di = 0
-                        while di < len(prog.decls) {
+                        while di < prog.decls.len() {
                             match arena_get_decl(arena, prog.decls[di]) {
                                 Some(ed) => {
                                     if ed.kind.tag() == syntax.DeclKind.DkEnum.tag() && ed.name == ty_head {
                                         var vi = 0
-                                        while vi < len(ed.variants) {
+                                        while vi < ed.variants.len() {
                                             let vn = ed.variants[vi]
                                             if vn.name == ctor_short && vn.ret_ty.is_some() {
                                                 let ret_str = syntax.SyntaxFmt.type_to_text(arena, vn.ret_ty)
                                                 let (_, ret_args) = DepP3NatBridge.split_ty_head_args(ret_str)
                                                 var ai = 0
-                                                while ai < len(ty_args) && ai < len(ret_args) {
+                                                while ai < ty_args.len() && ai < ret_args.len() {
                                                     var rhs = ret_args[ai]
                                                     var fi = 0
-                                                    while fi < len(vn.payload_names) && fi < len(pat_args) {
+                                                    while fi < vn.payload_names.len() && fi < pat_args.len() {
                                                         rhs = DepP3NatBridge.subst_ident_in_text(
                                                             rhs,
                                                             vn.payload_names[fi],

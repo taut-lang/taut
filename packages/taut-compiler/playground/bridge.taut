@@ -205,17 +205,17 @@ impl PlaygroundEngine {
     pure fn collect_ghost_records_json(arena syntax.AstArena, prog syntax.ProgramNode) json.JsonValue {
         var out = json.JsonValue.array()
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             let did = prog.decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
-                if idx >= 0 && idx < len(arena.decls) {
+                if idx >= 0 && idx < arena.decls.len() {
                     let d = arena.decls[idx]
                     if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
                         var gfields = json.JsonValue.array()
                         var gcount = 0
                         var fi = 0
-                        while fi < len(d.fields) {
+                        while fi < d.fields.len() {
                             if d.fields[fi].is_ghost {
                                 gfields.append(json.JStr(d.fields[fi].name))
                                 gcount = pg_inc(gcount)
@@ -223,7 +223,7 @@ impl PlaygroundEngine {
                             fi = pg_inc(fi)
                         }
                         if gcount > 0 {
-                            let total_f = len(d.fields)
+                            let total_f = d.fields.len()
                             let rt_f = if total_f >= gcount { total_f - gcount } else { 0 }
                             var rec = json.JsonValue.object()
                             rec.put("record", json.JStr(d.name))
@@ -253,7 +253,7 @@ impl PlaygroundEngine {
         var has_parse_err = false
         var parse_err_obj = json.JsonValue.null()
         var di = 0
-        while di < len(rep.diagnostics) {
+        while di < rep.diagnostics.len() {
             let d = rep.diagnostics[di]
             let is_def = PlaygroundEngine.is_deferred_smt_diag(d.code, d.message)
             if is_def {
@@ -295,7 +295,7 @@ impl PlaygroundEngine {
         var ovf_free = 0
         var nonzero_div = 0
         var pi = 0
-        while pi < len(rep.proofs) {
+        while pi < rep.proofs.len() {
             let p = rep.proofs[pi]
             let tier_s = p.tier.name()
             var pobj = json.JsonValue.object()
@@ -325,7 +325,7 @@ impl PlaygroundEngine {
             Err(_) => json.JsonValue.array()
         }
 
-        let diag_total = len(rep.diagnostics)
+        let diag_total = rep.diagnostics.len()
         let only_deferred = !rep.ok && diag_total > 0 && diag_total == deferred_count
         let banner = if rep.ok {
             BannerVerdict.VerdictOk

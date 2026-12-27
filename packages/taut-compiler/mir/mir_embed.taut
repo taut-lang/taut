@@ -86,21 +86,21 @@ pub pure fn mir_extract_embed_attr_path(
 ) Result[Option[Text], Text]
     ensures match result {
     Ok(_) => true
-    Err(_) => len(attrs) > 0
+    Err(_) => attrs.len() > 0
 }
 {
-    if len(attrs) == 0 {
+    if attrs.len() == 0 {
         return Ok(None)
     }
     var i = 0
-    while i < len(attrs) {
+    while i < attrs.len() {
         let a = attrs[i]
         if a.path.match("embed" | "embed_file") {
-            if len(a.args) != 1 || !a.args[0].is_some() {
+            if a.args.len() != 1 || !a.args[0].is_some() {
                 return Err("error[E0908]: `@" ++ a.path ++ "` requires exactly one string literal path")
             }
             let eidx = a.args[0].raw() - 1
-            if eidx < 0 || eidx >= len(arena.exprs) {
+            if eidx < 0 || eidx >= arena.exprs.len() {
                 return Err("error[E0908]: malformed `@" ++ a.path ++ "` argument")
             }
             let en = arena.exprs[eidx]
@@ -124,12 +124,12 @@ pub pure fn mir_extract_link_section_attr(arena syntax.AstArena, attrs List[synt
 
 pure fn mir_fmt_link_section_attr(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder) {
     var i = 0
-    while i < len(attrs) {
+    while i < attrs.len() {
         let a = attrs[i]
         if a.path.match("codegen.link_section" | "link_section" | "std.codegen.link_section")
-            && len(a.args) > 0 && a.args[0].is_some() {
+            && a.args.len() > 0 && a.args[0].is_some() {
             let eidx = a.args[0].raw() - 1
-            if eidx >= 0 && eidx < len(arena.exprs) {
+            if eidx >= 0 && eidx < arena.exprs.len() {
                 let en = arena.exprs[eidx]
                 if en.kind.tag() == syntax.ExprKind.ExStr.tag() && !en.text.is_empty() {
                     b.push(en.text)
@@ -144,11 +144,11 @@ pure fn mir_fmt_link_section_attr(arena syntax.AstArena, attrs List[syntax.AttrN
 /// Extracts integer scalar representation from `@ffi.repr(UInt8|UInt16|UInt32|UInt64|Int8|Int16|Int32|Int64)`.
 pure fn mir_extract_ffi_repr_int_name(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
     var i = 0
-    while i < len(attrs) {
+    while i < attrs.len() {
         let a = attrs[i]
-        if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && len(a.args) > 0 && a.args[0].is_some() {
+        if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && a.args.len() > 0 && a.args[0].is_some() {
             let eidx = a.args[0].raw() - 1
-            if eidx >= 0 && eidx < len(arena.exprs) {
+            if eidx >= 0 && eidx < arena.exprs.len() {
                 let tn = arena.exprs[eidx].text.trim()
                 if tn.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64") {
                     return tn
@@ -223,7 +223,7 @@ impl AstLowerer {
 
     /// Resolves generic `Ptr[T]` / `MutPtr[T]` / `Span[T]` / `MutSpan[T]` AST type nodes.
     pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode, depth Int) Option[MirType] {
-        if (tn.name == "Ptr" || tn.name == "MutPtr") && len(tn.args) > 0 {
+        if (tn.name == "Ptr" || tn.name == "MutPtr") && tn.args.len() > 0 {
             let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
             return Some(MirType {
                     kind = MirTypeKind.MtPtr
@@ -233,7 +233,7 @@ impl AstLowerer {
                     err_name = ""
             })
         }
-        if (tn.name == "Span" || tn.name == "MutSpan") && len(tn.args) > 0 {
+        if (tn.name == "Span" || tn.name == "MutSpan") && tn.args.len() > 0 {
             let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
             return Some(MirType {
                     kind = MirTypeKind.MtRecord
@@ -259,14 +259,14 @@ impl AstLowerer {
 
     pure fn find_embed_blob_for_const(self, const_name Text, rel_path Text) Option[MirEmbedBlob] {
         var i = 0
-        while i < len(self.embed_blobs) {
+        while i < self.embed_blobs.len() {
             if self.embed_blobs[i].const_name == const_name {
                 return Some(self.embed_blobs[i])
             }
             i = mir_inc(i)
         }
         i = 0
-        while i < len(self.embed_blobs) {
+        while i < self.embed_blobs.len() {
             if self.embed_blobs[i].rel_path == rel_path {
                 return Some(self.embed_blobs[i])
             }
@@ -298,7 +298,7 @@ impl AstLowerer {
         self.ensure_span_record_registered()
         self.consts.push(ConstBinding {
                 name = d.name
-                val = len(blob.bytes)
+                val = blob.bytes.len()
                 str_val = blob_sym
                 ty = MirType {
                     kind = MirTypeKind.MtRecord
@@ -344,7 +344,7 @@ impl AstLowerer {
             return None
         }
         let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.exprs) {
+        if idx < 0 || idx >= self.arena.exprs.len() {
             return None
         }
         let en = self.arena.exprs[idx]
@@ -356,7 +356,7 @@ impl AstLowerer {
             cname = en.text
         } else if en.kind.tag() == syntax.ExprKind.ExField.tag() && en.lhs.is_some() {
             let lidx = en.lhs.raw() - 1
-            if lidx >= 0 && lidx < len(self.arena.exprs) {
+            if lidx >= 0 && lidx < self.arena.exprs.len() {
                 let ln = self.arena.exprs[lidx]
                 if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.find_local(ln.text) < 0 {
                     cname = en.text
@@ -367,7 +367,7 @@ impl AstLowerer {
             return None
         }
         let cidx = self.find_const(cname)
-        if cidx >= 0 && cidx < len(self.consts) && self.consts[cidx].is_embed_blob {
+        if cidx >= 0 && cidx < self.consts.len() && self.consts[cidx].is_embed_blob {
             return Some(self.consts[cidx])
         }
         None
@@ -476,7 +476,7 @@ impl AstLowerer {
         arg_vals List[MirValId]
     ) Result[MirValId, Text] {
         let rty = self.val_type(recv)
-        if !rty.name.match("Span" | "MutSpan") || len(arg_vals) != 0 {
+        if !rty.name.match("Span" | "MutSpan") || arg_vals.len() != 0 {
             return Ok(MirValId.none())
         }
         if method_name == "as_ptr" {
@@ -521,7 +521,7 @@ impl AstLowerer {
         if existing >= 0 {
             return existing
         }
-        let fid = MirFuncId.from(len(self.module.funcs))
+        let fid = MirFuncId.from(self.module.funcs.len())
         let rty = if is_write { MirType.unit() } else { elem_ty }
         var f = MirFunc.new(fid, intr_name, rty, true)
         let p0 = f.alloc_val()
@@ -551,7 +551,7 @@ impl AstLowerer {
         }
         let is_read = method_name == "read" || method_name == "read_volatile"
         let is_write = method_name == "write" || method_name == "write_volatile"
-        if (!is_read && !is_write) || (is_read && len(arg_vals) != 0) || (is_write && len(arg_vals) != 1) {
+        if (!is_read && !is_write) || (is_read && arg_vals.len() != 0) || (is_write && arg_vals.len() != 1) {
             return Ok(MirValId.none())
         }
         let is_vol = method_name.ends_with("_volatile")
@@ -573,7 +573,7 @@ impl AstLowerer {
         let intr_name = pfx ++ kind_s ++ bits_s
         let fidx = self.ensure_freestanding_mmio_extern(intr_name, is_write, elem_ty)
         let zero_off = self.emit_const_int_typed(0, MirType.usize_ty(self.ptr_bits))
-        if is_write && len(arg_vals) >= 1 {
+        if is_write && arg_vals.len() >= 1 {
             let val_c = self.coerce_mir_int(arg_vals[0], elem_ty)
             var ins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
             ins.imm_str = intr_name
@@ -593,7 +593,7 @@ impl AstLowerer {
 
     pure fn find_bitfield_def(self, name Text) Int {
         var i = 0
-        while i < len(self.bitfields) {
+        while i < self.bitfields.len() {
             if self.bitfields[i].name == name {
                 return i
             }
@@ -611,7 +611,7 @@ impl AstLowerer {
         }
         var has_bit = false
         var fi = 0
-        while fi < len(d.fields) {
+        while fi < d.fields.len() {
             if d.fields[fi].bit_w > 0 {
                 has_bit = true
                 break
@@ -627,7 +627,7 @@ impl AstLowerer {
         var masks List[Int] = []
         var cur_shift = 0
         fi = 0
-        while fi < len(d.fields) {
+        while fi < d.fields.len() {
             let fld = d.fields[fi]
             let bw = if fld.bit_w > 0 { fld.bit_w } else { 1 }
             fnames.push(fld.name)
@@ -664,20 +664,20 @@ impl AstLowerer {
         depth Int
     ) Result[Option[MirValId], Text] {
         let bidx = self.find_bitfield_def(rname)
-        if bidx < 0 || bidx >= len(self.bitfields) {
+        if bidx < 0 || bidx >= self.bitfields.len() {
             return Ok(None)
         }
         let bf = self.bitfields[bidx]
         let rty = bf.repr_ty
         var acc = self.emit_const_int_typed(0, rty)
         var ai = 0
-        while ai < len(e.args) {
+        while ai < e.args.len() {
             let fv_raw = self.lower_expr(e.args[ai], mir_inc(depth))?
             var fi = ai
-            if ai < len(e.arg_names) && !e.arg_names[ai].is_empty() {
+            if ai < e.arg_names.len() && !e.arg_names[ai].is_empty() {
                 let target_nm = e.arg_names[ai]
                 var k = 0
-                while k < len(bf.field_names) {
+                while k < bf.field_names.len() {
                     if bf.field_names[k] == target_nm {
                         fi = k
                         break
@@ -685,7 +685,7 @@ impl AstLowerer {
                     k = mir_inc(k)
                 }
             }
-            if fi >= 0 && fi < len(bf.field_shifts) && fi < len(bf.field_masks) {
+            if fi >= 0 && fi < bf.field_shifts.len() && fi < bf.field_masks.len() {
                 let shift = bf.field_shifts[fi]
                 let mask = bf.field_masks[fi]
                 let fv = self.coerce_mir_int(fv_raw, rty)
@@ -738,12 +738,12 @@ impl AstLowerer {
     ) Option[MirValId] {
         let rty = self.val_type(base_v)
         let bidx = self.find_bitfield_def(rty.name)
-        if bidx < 0 || bidx >= len(self.bitfields) {
+        if bidx < 0 || bidx >= self.bitfields.len() {
             return None
         }
         let bf = self.bitfields[bidx]
         var fi = 0
-        while fi < len(bf.field_names) && fi < len(bf.field_shifts) && fi < len(bf.field_masks) {
+        while fi < bf.field_names.len() && fi < bf.field_shifts.len() && fi < bf.field_masks.len() {
             if bf.field_names[fi] == field_name {
                 let shift = bf.field_shifts[fi]
                 let mask = bf.field_masks[fi]
@@ -779,39 +779,39 @@ impl MirModule {
     /// builds starting at explicit exported roots (`@ffi.export` / `main`), ensuring zero dead-code
     /// or RamFS/hosted helper leakage into 32-bit MCU Flash!
     pub pure fn prune_unreachable_from_roots(inout self, root_names List[Text])
-        ensures len(self.records) == old(len(self.records))
-        ensures len(self.enums) == old(len(self.enums))
-        ensures len(self.distincts) == old(len(self.distincts))
+        ensures self.records.len() == old(self.records.len())
+        ensures self.enums.len() == old(self.enums.len())
+        ensures self.distincts.len() == old(self.distincts.len())
     {
-        let nf = len(self.funcs)
-        if nf == 0 || len(root_names) == 0 {
+        let nf = self.funcs.len()
+        if nf == 0 || root_names.len() == 0 {
             return
         }
         var live = List.filled(nf, false)
         var queue List[Int] = []
         var ri = 0
-        while ri < len(root_names) {
+        while ri < root_names.len() {
             let fidx = self.find_func(root_names[ri])
-            if fidx >= 0 && fidx < len(live) && !live[fidx] {
+            if fidx >= 0 && fidx < live.len() && !live[fidx] {
                 live[fidx] = true
                 queue.push(fidx)
             }
             ri = mir_inc(ri)
         }
-        if len(queue) == 0 {
+        if queue.len() == 0 {
             return
         }
         var qh = 0
-        while qh < len(queue) && qh < nf {
+        while qh < queue.len() && qh < nf {
             let cur = queue[qh]
             qh = mir_inc(qh)
-            if cur >= 0 && cur < len(self.funcs) {
+            if cur >= 0 && cur < self.funcs.len() {
                 let f = self.funcs[cur]
                 var bi = 0
-                while bi < len(f.blocks) {
+                while bi < f.blocks.len() {
                     let blk = f.blocks[bi]
                     var ii = 0
-                    while ii < len(blk.insts) {
+                    while ii < blk.insts.len() {
                         let ins = blk.insts[ii]
                         if (ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpFnAddr.tag()
                             || ins.op.tag() == MirOpKind.OpClosureNew.tag())
@@ -846,29 +846,29 @@ impl MirModule {
         var fn_remap = List.filled(nf, -1)
         var new_funcs List[MirFunc] = []
         var fi = 0
-        while fi < nf && fi < len(self.funcs) && fi < len(live) && fi < len(fn_remap)
-            invariant fi >= 0 && fi <= nf && len(new_funcs) <= fi
+        while fi < nf && fi < self.funcs.len() && fi < live.len() && fi < fn_remap.len()
+            invariant fi >= 0 && fi <= nf && new_funcs.len() <= fi
         {
             if live[fi] {
-                fn_remap[fi] = len(new_funcs)
+                fn_remap[fi] = new_funcs.len()
                 var f = self.funcs[fi]
-                f.id = MirFuncId.from(len(new_funcs))
+                f.id = MirFuncId.from(new_funcs.len())
                 new_funcs.push(f)
             }
             fi = fi + 1
         }
-        var used_str = List.filled(len(self.strings), false)
-        var used_blob = List.filled(len(self.data_blobs), false)
+        var used_str = List.filled(self.strings.len(), false)
+        var used_blob = List.filled(self.data_blobs.len(), false)
         fi = 0
-        while fi < len(new_funcs)
-            invariant fi >= 0 && len(new_funcs) <= nf
+        while fi < new_funcs.len()
+            invariant fi >= 0 && new_funcs.len() <= nf
         {
             var f = new_funcs[fi]
             var bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 var blk = f.blocks[bi]
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     var ins = blk.insts[ii]
                     if (ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpFnAddr.tag()
                         || ins.op.tag() == MirOpKind.OpClosureNew.tag())
@@ -879,7 +879,7 @@ impl MirModule {
                             let bn = mir_intrinsic_blob_name(self.funcs[old_c].name)
                             if !bn.is_empty() {
                                 match self.find_data_blob(bn) {
-                                    Some(bidx) => if bidx >= 0 && bidx < len(used_blob) { used_blob[bidx] = true }
+                                    Some(bidx) => if bidx >= 0 && bidx < used_blob.len() { used_blob[bidx] = true }
                                     None => {}
                                 }
                             }
@@ -897,10 +897,10 @@ impl MirModule {
                     } else if ins.op.tag() == MirOpKind.OpConstStr.tag() {
                         if ins.imm_int < 0 {
                             match self.find_data_blob(ins.imm_str) {
-                                Some(bidx) => if bidx >= 0 && bidx < len(used_blob) { used_blob[bidx] = true }
+                                Some(bidx) => if bidx >= 0 && bidx < used_blob.len() { used_blob[bidx] = true }
                                 None => {}
                             }
-                        } else if ins.imm_int >= 0 && ins.imm_int < len(used_str) {
+                        } else if ins.imm_int >= 0 && ins.imm_int < used_str.len() {
                             used_str[ins.imm_int] = true
                         }
                     }
@@ -913,29 +913,29 @@ impl MirModule {
             new_funcs[fi] = f
             fi = mir_inc(fi)
         }
-        var str_remap = List.filled(len(self.strings), -1)
+        var str_remap = List.filled(self.strings.len(), -1)
         var new_strings List[Text] = []
         var si = 0
-        while si < len(self.strings) && si < len(used_str) && si < len(str_remap) {
+        while si < self.strings.len() && si < used_str.len() && si < str_remap.len() {
             if used_str[si] {
-                str_remap[si] = len(new_strings)
+                str_remap[si] = new_strings.len()
                 new_strings.push(self.strings[si])
             }
             si = mir_inc(si)
         }
         fi = 0
-        while fi < len(new_funcs)
-            invariant fi >= 0 && len(new_funcs) <= nf
+        while fi < new_funcs.len()
+            invariant fi >= 0 && new_funcs.len() <= nf
         {
             var f = new_funcs[fi]
             var bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 var blk = f.blocks[bi]
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     var ins = blk.insts[ii]
                     if ins.op.tag() == MirOpKind.OpConstStr.tag()
-                        && ins.imm_int >= 0 && ins.imm_int < len(str_remap) {
+                        && ins.imm_int >= 0 && ins.imm_int < str_remap.len() {
                         ins.imm_int = str_remap[ins.imm_int]
                         blk.insts[ii] = ins
                     }
@@ -949,26 +949,26 @@ impl MirModule {
         }
         var new_blobs List[MirDataBlob] = []
         var di = 0
-        while di < len(self.data_blobs) && di < len(used_blob) {
+        while di < self.data_blobs.len() && di < used_blob.len() {
             if used_blob[di] {
                 new_blobs.push(self.data_blobs[di])
             }
             di = mir_inc(di)
         }
-        let nfn2 = len(new_funcs)
+        let nfn2 = new_funcs.len()
         var fidx2 = MirStrIndex.with_capacity(nfn2)
         var fi2 = 0
         while fi2 < nfn2 {
-            if fi2 < len(new_funcs) {
+            if fi2 < new_funcs.len() {
                 fidx2.insert_if_absent(new_funcs[fi2].name, fi2)
             }
             fi2 = mir_inc(fi2)
         }
-        let nstr2 = len(new_strings)
+        let nstr2 = new_strings.len()
         var sidx2 = MirStrIndex.with_capacity(nstr2)
         var si2 = 0
         while si2 < nstr2 {
-            if si2 < len(new_strings) {
+            if si2 < new_strings.len() {
                 sidx2.insert_if_absent(new_strings[si2], si2)
             }
             si2 = mir_inc(si2)
@@ -977,14 +977,14 @@ impl MirModule {
             return
         }
         var ki = 0
-        while ki < nfn2 && ki < len(self.funcs)
-            invariant ki >= 0 && len(self.funcs) == nf
+        while ki < nfn2 && ki < self.funcs.len()
+            invariant ki >= 0 && self.funcs.len() == nf
         {
             self.funcs[ki] = new_funcs[ki]
             ki = ki + 1
         }
-        while len(self.funcs) > nfn2
-            invariant len(self.funcs) <= nf
+        while self.funcs.len() > nfn2
+            invariant self.funcs.len() <= nf
         {
             discard self.funcs.pop()
         }
@@ -998,12 +998,12 @@ impl MirModule {
 impl AstLowerer {
     pure fn val_provably_u32_in_cur_bb(self, vid MirValId) Bool {
         let bi = self.cur_bb.raw()
-        if !vid.is_some() || bi < 0 || bi >= len(self.cur_fn.blocks) {
+        if !vid.is_some() || bi < 0 || bi >= self.cur_fn.blocks.len() {
             return false
         }
         let blk = self.cur_fn.blocks[bi]
         var i = 0
-        while i < len(blk.insts) {
+        while i < blk.insts.len() {
             let ins = blk.insts[i]
             if ins.dst.raw() == vid.raw() {
                 if ins.op.tag() == MirOpKind.OpConstInt.tag() {
@@ -1035,7 +1035,7 @@ impl AstLowerer {
 
 pure fn mir_text_list_has(xs List[Text], item Text) Bool {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == item {
             return true
         }
@@ -1054,7 +1054,7 @@ pure fn mir_ast_collect_type_refs(
         return
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return
     }
     let tn = arena.types[idx]
@@ -1063,7 +1063,7 @@ pure fn mir_ast_collect_type_refs(
     }
     let nd = mir_inc(depth)
     var ai = 0
-    while ai < len(tn.args) {
+    while ai < tn.args.len() {
         mir_ast_collect_type_refs(arena, tn.args[ai], queue, nd)
         ai = mir_inc(ai)
     }
@@ -1079,7 +1079,7 @@ pure fn mir_ast_collect_expr_refs(
         return
     }
     let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) {
+    if idx < 0 || idx >= arena.exprs.len() {
         return
     }
     let e = arena.exprs[idx]
@@ -1097,17 +1097,17 @@ pure fn mir_ast_collect_expr_refs(
     if e.rhs.is_some() { mir_ast_collect_expr_refs(arena, e.rhs, queue, nd) }
     if e.cond.is_some() { mir_ast_collect_expr_refs(arena, e.cond, queue, nd) }
     var ai = 0
-    while ai < len(e.args) {
+    while ai < e.args.len() {
         mir_ast_collect_expr_refs(arena, e.args[ai], queue, nd)
         ai = mir_inc(ai)
     }
     var si = 0
-    while si < len(e.stmts) {
+    while si < e.stmts.len() {
         mir_ast_collect_stmt_refs(arena, e.stmts[si], queue, nd)
         si = mir_inc(si)
     }
     var ami = 0
-    while ami < len(e.arms) {
+    while ami < e.arms.len() {
         if e.arms[ami].guard.is_some() { mir_ast_collect_expr_refs(arena, e.arms[ami].guard, queue, nd) }
         mir_ast_collect_expr_refs(arena, e.arms[ami].body, queue, nd)
         ami = mir_inc(ami)
@@ -1124,7 +1124,7 @@ pure fn mir_ast_collect_stmt_refs(
         return
     }
     let idx = sid.raw() - 1
-    if idx < 0 || idx >= len(arena.stmts) {
+    if idx < 0 || idx >= arena.stmts.len() {
         return
     }
     let s = arena.stmts[idx]
@@ -1133,12 +1133,12 @@ pure fn mir_ast_collect_stmt_refs(
     if s.lhs.is_some() { mir_ast_collect_expr_refs(arena, s.lhs, queue, nd) }
     if s.expr.is_some() { mir_ast_collect_expr_refs(arena, s.expr, queue, nd) }
     var bi = 0
-    while bi < len(s.body) {
+    while bi < s.body.len() {
         mir_ast_collect_stmt_refs(arena, s.body[bi], queue, nd)
         bi = mir_inc(bi)
     }
     var ei = 0
-    while ei < len(s.else_body) {
+    while ei < s.else_body.len() {
         mir_ast_collect_stmt_refs(arena, s.else_body[ei], queue, nd)
         ei = mir_inc(ei)
     }
@@ -1147,7 +1147,7 @@ pure fn mir_ast_collect_stmt_refs(
 pure fn mir_ast_collect_fn_sig_refs(arena syntax.AstArena, d syntax.DeclNode, inout queue List[Text]) {
     if d.ret_ty.is_some() { mir_ast_collect_type_refs(arena, d.ret_ty, queue, 0) }
     var pi = 0
-    while pi < len(d.params) {
+    while pi < d.params.len() {
         if d.params[pi].ty.is_some() { mir_ast_collect_type_refs(arena, d.params[pi].ty, queue, 0) }
         if d.params[pi].has_def { mir_ast_collect_expr_refs(arena, d.params[pi].def_expr, queue, 0) }
         pi = mir_inc(pi)
@@ -1164,7 +1164,7 @@ impl AstLowerer {
             return Ok(true)
         }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(self.arena.types) {
+        if idx < 0 || idx >= self.arena.types.len() {
             return Ok(true)
         }
         let tn = self.arena.types[idx]
@@ -1177,7 +1177,7 @@ impl AstLowerer {
     /// Prunes unreachable functions/blobs when `prune_roots` is active, then validates SSA invariants.
     pure fn finalize_module_ssa(inout self, prune_roots List[Text]) Result[MirModule, Text] {
         self.module.rebuild_indexes()
-        if len(prune_roots) > 0 {
+        if prune_roots.len() > 0 {
             self.module.prune_unreachable_from_roots(prune_roots)
         }
         match self.module.validate_ssa() {
@@ -1191,50 +1191,50 @@ impl AstLowerer {
     pure fn compute_reachable_decl_names(self, decls List[syntax.DeclId], roots List[Text]) List[Text] {
         var queue List[Text] = []
         var ri = 0
-        while ri < len(roots) {
+        while ri < roots.len() {
             if !roots[ri].is_empty() && !mir_text_list_has(queue, roots[ri]) {
                 queue.push(roots[ri])
             }
             ri = mir_inc(ri)
         }
-        var scanned_decl = List.filled(len(self.arena.decls), false)
-        let q_lim = if len(self.arena.decls) < 1000000 && len(roots) < 1000000 {
-            len(roots) + len(self.arena.decls) * 16 + 1024
+        var scanned_decl = List.filled(self.arena.decls.len(), false)
+        let q_lim = if self.arena.decls.len() < 1000000 && roots.len() < 1000000 {
+            roots.len() + self.arena.decls.len() * 16 + 1024
         } else {
             16777216
         }
         var qh = 0
-        while qh < len(queue) && qh < q_lim {
+        while qh < queue.len() && qh < q_lim {
             let nm = queue[qh]
             qh = mir_inc(qh)
             var i = 0
-            while i < len(decls) {
+            while i < decls.len() {
                 let did = decls[i]
                 if did.is_some() {
                     let idx = did.raw() - 1
-                    if idx >= 0 && idx < len(self.arena.decls) && idx < len(scanned_decl) {
+                    if idx >= 0 && idx < self.arena.decls.len() && idx < scanned_decl.len() {
                         let d = self.arena.decls[idx]
                         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == nm && !scanned_decl[idx] {
                             scanned_decl[idx] = true
                             mir_ast_collect_fn_sig_refs(self.arena, d, queue)
                             var bi = 0
-                            while bi < len(d.body) {
+                            while bi < d.body.len() {
                                 mir_ast_collect_stmt_refs(self.arena, d.body[bi], queue, 0)
                                 bi = mir_inc(bi)
                             }
                         } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == nm && !scanned_decl[idx] {
                             scanned_decl[idx] = true
                             var fi = 0
-                            while fi < len(d.fields) {
+                            while fi < d.fields.len() {
                                 mir_ast_collect_type_refs(self.arena, d.fields[fi].ty, queue, 0)
                                 fi = mir_inc(fi)
                             }
                         } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.name == nm && !scanned_decl[idx] {
                             scanned_decl[idx] = true
                             var vi = 0
-                            while vi < len(d.variants) {
+                            while vi < d.variants.len() {
                                 var pi = 0
-                                while pi < len(d.variants[vi].payload) {
+                                while pi < d.variants[vi].payload.len() {
                                     mir_ast_collect_type_refs(self.arena, d.variants[vi].payload[pi], queue, 0)
                                     pi = mir_inc(pi)
                                 }
@@ -1250,11 +1250,11 @@ impl AstLowerer {
                                 || d.name.match("Text" | "List" | "Bytes" | "Option" | "Result")
                             if owner_live {
                                 var mi = 0
-                                while mi < len(d.methods) {
+                                while mi < d.methods.len() {
                                     let mdid = d.methods[mi]
                                     if mdid.is_some() {
                                         let midx = mdid.raw() - 1
-                                        if midx >= 0 && midx < len(self.arena.decls) && midx < len(scanned_decl)
+                                        if midx >= 0 && midx < self.arena.decls.len() && midx < scanned_decl.len()
                                             && !scanned_decl[midx] {
                                             let md = self.arena.decls[midx]
                                             if md.kind.tag() == syntax.DeclKind.DkFn.tag()
@@ -1262,7 +1262,7 @@ impl AstLowerer {
                                                 scanned_decl[midx] = true
                                                 mir_ast_collect_fn_sig_refs(self.arena, md, queue)
                                                 var bi = 0
-                                                while bi < len(md.body) {
+                                                while bi < md.body.len() {
                                                     mir_ast_collect_stmt_refs(self.arena, md.body[bi], queue, 0)
                                                     bi = mir_inc(bi)
                                                 }
@@ -1279,165 +1279,5 @@ impl AstLowerer {
             }
         }
         queue
-    }
-
-    /// Lowers instance methods on `Bytes`/`Text` (`cmpeq_mask16`/`cmplt_mask16`/`cmpgt_mask16`/`store_v128`),
-    /// `Float32x4`/`Float64x2`/`Int32x4`/`Int64x2`/`UInt8x16`/`V128`, and integer bitops (`ctz`/`clz`/`popcnt`/`bswap`/`rotl`/`rotr`).
-    pure fn try_lower_simd_method(
-        inout self,
-        eid syntax.ExprId,
-        recv MirValId,
-        method_name Text,
-        arg_vals List[MirValId],
-        cow_guard MirCowGuard
-    ) Result[MirValId, Text] {
-        let rty = self.val_type(recv)
-        let na = len(arg_vals)
-        let bce = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
-        if (rty.kind.tag() == MirTypeKind.MtBytes.tag() || rty.kind.tag() == MirTypeKind.MtText.tag()) && na == 2 {
-            if method_name == "cmpeq_mask16" {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpeqMask16, MirType.int64(), [recv, arg_vals[0], arg_vals[1]], bce, MirCowGuard.CgNone))
-            }
-            if method_name == "cmplt_mask16" {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpltMask16, MirType.int64(), [recv, arg_vals[0], arg_vals[1]], bce, MirCowGuard.CgNone))
-            }
-            if method_name == "cmpgt_mask16" {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpgtMask16, MirType.int64(), [recv, arg_vals[0], arg_vals[1]], bce, MirCowGuard.CgNone))
-            }
-            if rty.kind.tag() == MirTypeKind.MtBytes.tag()
-                && (method_name == "store_v128" || method_name == "store_u8x16") {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16StoreBytes, MirType.unit(), [recv, arg_vals[0], arg_vals[1]], bce, cow_guard))
-            }
-        }
-        if rty.kind.is_int() {
-            if na == 0 && method_name.match("ctz" | "clz" | "popcnt") {
-                let k = if method_name == "ctz" { MirIntrinKind.MiBitCtz } else if method_name == "clz" { MirIntrinKind.MiBitClz } else { MirIntrinKind.MiBitPopcnt }
-                return Ok(self.emit_mir_intrin(k, MirType.int64(), [recv], false, MirCowGuard.CgNone))
-            }
-            if na == 0 && (method_name == "bitrev" || method_name == "bswap") {
-                let k = if method_name == "bitrev" { MirIntrinKind.MiBitRev } else { MirIntrinKind.MiBitBswap }
-                return Ok(self.emit_mir_intrin(k, rty, [recv], false, MirCowGuard.CgNone))
-            }
-            if na == 1 && (method_name == "rotl" || method_name == "rotr") {
-                let k = if method_name == "rotl" { MirIntrinKind.MiBitRotl } else { MirIntrinKind.MiBitRotr }
-                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            return Ok(MirValId.none())
-        }
-        if !rty.is_v128() {
-            return Ok(MirValId.none())
-        }
-        if na == 1 && method_name.match("and" | "or" | "xor") {
-            let k = if method_name == "and" { MirIntrinKind.MiV128And } else if method_name == "or" { MirIntrinKind.MiV128Or } else { MirIntrinKind.MiV128Xor }
-            return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-        }
-        if na == 1 && method_name == "lane_u64" {
-            return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128LaneU64, MirType.uint64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-        }
-        if na == 1 && method_name.match("aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last") {
-            let k = if method_name == "aes_enc" { MirIntrinKind.MiAesEnc }
-            else if method_name == "aes_enc_last" { MirIntrinKind.MiAesEncLast }
-            else if method_name == "aes_dec" { MirIntrinKind.MiAesDec }
-            else { MirIntrinKind.MiAesDecLast }
-            return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-        }
-        if na == 0 && method_name == "aes_imc" {
-            return Ok(self.emit_mir_intrin(MirIntrinKind.MiAesImc, rty, [recv], false, MirCowGuard.CgNone))
-        }
-        if rty.name == "Float32x4" {
-            if method_name == "lane" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Lane, MirType.float32(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "reduce_sum" && na == 0 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4ReduceSum, MirType.float32(), [recv], false, MirCowGuard.CgNone))
-            }
-            if method_name == "dot" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Dot, MirType.float32(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "fma" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Fma, rty, [recv, arg_vals[0], arg_vals[1]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "select" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Select, rty, [arg_vals[0], recv, arg_vals[1]], false, MirCowGuard.CgNone))
-            }
-            if na == 1 && method_name.match("add" | "sub" | "mul" | "div" | "min" | "max") {
-                let k = if method_name == "add" { MirIntrinKind.MiSimdF32x4Add }
-                else if method_name == "sub" { MirIntrinKind.MiSimdF32x4Sub }
-                else if method_name == "mul" { MirIntrinKind.MiSimdF32x4Mul }
-                else if method_name == "div" { MirIntrinKind.MiSimdF32x4Div }
-                else if method_name == "min" { MirIntrinKind.MiSimdF32x4Min }
-                else { MirIntrinKind.MiSimdF32x4Max }
-                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-        }
-        if rty.name == "Float64x2" {
-            if method_name == "lane" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Lane, MirType.float64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "reduce_sum" && na == 0 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2ReduceSum, MirType.float64(), [recv], false, MirCowGuard.CgNone))
-            }
-            if method_name == "dot" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Dot, MirType.float64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "fma" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Fma, rty, [recv, arg_vals[0], arg_vals[1]], false, MirCowGuard.CgNone))
-            }
-            if na == 1 && method_name.match("add" | "sub" | "mul" | "div" | "min" | "max") {
-                let k = if method_name == "add" { MirIntrinKind.MiSimdF64x2Add }
-                else if method_name == "sub" { MirIntrinKind.MiSimdF64x2Sub }
-                else if method_name == "mul" { MirIntrinKind.MiSimdF64x2Mul }
-                else if method_name == "div" { MirIntrinKind.MiSimdF64x2Div }
-                else if method_name == "min" { MirIntrinKind.MiSimdF64x2Min }
-                else { MirIntrinKind.MiSimdF64x2Max }
-                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-        }
-        if rty.name == "Int32x4" {
-            if method_name == "lane" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4Lane, MirType.int32(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "reduce_sum" && na == 0 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4ReduceSum, MirType.int32(), [recv], false, MirCowGuard.CgNone))
-            }
-            if na == 1 && method_name.match("add" | "sub" | "mul" | "min" | "max") {
-                let k = if method_name == "add" { MirIntrinKind.MiSimdI32x4Add }
-                else if method_name == "sub" { MirIntrinKind.MiSimdI32x4Sub }
-                else if method_name == "mul" { MirIntrinKind.MiSimdI32x4Mul }
-                else if method_name == "min" { MirIntrinKind.MiSimdI32x4Min }
-                else { MirIntrinKind.MiSimdI32x4Max }
-                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-        }
-        if rty.name == "Int64x2" {
-            if method_name == "lane" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Lane, MirType.int64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "reduce_sum" && na == 0 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2ReduceSum, MirType.int64(), [recv], false, MirCowGuard.CgNone))
-            }
-            if na == 1 && method_name.match("add" | "sub" | "mul") {
-                let k = if method_name == "add" { MirIntrinKind.MiSimdI64x2Add } else if method_name == "sub" { MirIntrinKind.MiSimdI64x2Sub } else { MirIntrinKind.MiSimdI64x2Mul }
-                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-        }
-        if rty.name == "UInt8x16" {
-            if method_name == "lane" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Lane, MirType.uint8(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "with_lane" && na == 2 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16SetLane, rty, [recv, arg_vals[0], arg_vals[1]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "cmpeq_mask" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpeqMask, MirType.int64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "cmplt_mask" && na == 1 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpltMask, MirType.int64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
-            }
-            if method_name == "reduce_sum" && na == 0 {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16ReduceSum, MirType.int64(), [recv], false, MirCowGuard.CgNone))
-            }
-        }
-        Ok(MirValId.none())
     }
 }

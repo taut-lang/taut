@@ -38,7 +38,7 @@ record BoundLinRow {
 pure fn join_lean_toks(toks List[LeanLexTok], lo Int, hi Int) Text {
     let b = text.TextBuilder.new()
     var i = if lo < 0 { 0 } else { lo }
-    while i < hi && i < len(toks) {
+    while i < hi && i < toks.len() {
         if i > lo {
             b.push(" ")
         }
@@ -51,7 +51,7 @@ pure fn join_lean_toks(toks List[LeanLexTok], lo Int, hi Int) Text {
 pure fn slice_lean_toks(toks List[LeanLexTok], lo Int, hi Int) List[LeanLexTok] {
     var out List[LeanLexTok] = []
     var i = if lo < 0 { 0 } else { lo }
-    while i < hi && i < len(toks) {
+    while i < hi && i < toks.len() {
         out.push(toks[i])
         i = d_inc(i)
     }
@@ -71,12 +71,12 @@ pure fn is_close_delim(t LeanLexTok) Bool {
 }
 
 pure fn find_matching_close(toks List[LeanLexTok], open_idx Int) Option[Int] {
-    if open_idx < 0 || open_idx >= len(toks) || !is_open_delim(toks[open_idx]) {
+    if open_idx < 0 || open_idx >= toks.len() || !is_open_delim(toks[open_idx]) {
         return None
     }
     var depth = 0
     var i = open_idx
-    while i < len(toks) {
+    while i < toks.len() {
         if is_open_delim(toks[i]) {
             depth = d_inc(depth)
         } else if is_close_delim(toks[i]) {
@@ -94,21 +94,21 @@ pure fn find_matching_close(toks List[LeanLexTok], open_idx Int) Option[Int] {
 pure fn extract_audited_lean_defs(toks List[LeanLexTok]) List[AuditedLeanDef] {
     var out List[AuditedLeanDef] = []
     var i = 0
-    while i < len(toks)
+    while i < toks.len()
         invariant i >= 0
     {
         let ni = d_inc(i)
-        if toks[i].is_ident && toks[i].text == "def" && ni < len(toks) && toks[ni].is_ident {
+        if toks[i].is_ident && toks[i].text == "def" && ni < toks.len() && toks[ni].is_ident {
             let dname = toks[ni].text
             var pnames List[Text] = []
             var j = d_add(i, 2)
-            while j < len(toks) && !toks[j].is_ident && toks[j].text == "("
+            while j < toks.len() && !toks[j].is_ident && toks[j].text == "("
                 invariant j >= 0
             {
                 match find_matching_close(toks, j) {
                     Some(cidx) => {
                         let nj = d_inc(j)
-                        if nj < cidx && nj < len(toks) && toks[nj].is_ident {
+                        if nj < cidx && nj < toks.len() && toks[nj].is_ident {
                             pnames.push(toks[nj].text)
                         }
                         j = d_inc(cidx)
@@ -117,19 +117,19 @@ pure fn extract_audited_lean_defs(toks List[LeanLexTok]) List[AuditedLeanDef] {
                 }
             }
             var ret_ty = ""
-            if j < len(toks) && !toks[j].is_ident && toks[j].text == ":" {
+            if j < toks.len() && !toks[j].is_ident && toks[j].text == ":" {
                 j = d_inc(j)
                 let rt_lo = j
-                while j < len(toks) && !(!toks[j].is_ident && toks[j].text == ":=") {
+                while j < toks.len() && !(!toks[j].is_ident && toks[j].text == ":=") {
                     j = d_inc(j)
                 }
                 ret_ty = taut_verify_pure.canon_lean_term_str(join_lean_toks(toks, rt_lo, j))
             }
-            if j < len(toks) && !toks[j].is_ident && toks[j].text == ":=" {
+            if j < toks.len() && !toks[j].is_ident && toks[j].text == ":=" {
                 let body_lo = d_inc(j)
                 var k = body_lo
                 var depth = 0
-                while k < len(toks) {
+                while k < toks.len() {
                     if is_open_delim(toks[k]) {
                         depth = d_inc(depth)
                     } else if is_close_delim(toks[k]) {
@@ -159,7 +159,7 @@ pure fn extract_audited_lean_defs(toks List[LeanLexTok]) List[AuditedLeanDef] {
 
 pure fn find_audited_def(defs List[AuditedLeanDef], name Text) Option[AuditedLeanDef] {
     var i = 0
-    while i < len(defs) {
+    while i < defs.len() {
         if defs[i].name == name {
             return Some(defs[i])
         }
@@ -169,9 +169,9 @@ pure fn find_audited_def(defs List[AuditedLeanDef], name Text) Option[AuditedLea
 }
 
 pure fn binder_ty_is_prop(ty_toks List[LeanLexTok]) Bool {
-    if len(ty_toks) == 0 { return false }
-    if len(ty_toks) == 1 && ty_toks[0].is_ident { return false }
-    if len(ty_toks) == 2 && ty_toks[0].is_ident && ty_toks[0].text == "List" && ty_toks[1].is_ident { return false }
+    if ty_toks.len() == 0 { return false }
+    if ty_toks.len() == 1 && ty_toks[0].is_ident { return false }
+    if ty_toks.len() == 2 && ty_toks[0].is_ident && ty_toks[0].text == "List" && ty_toks[1].is_ident { return false }
     true
 }
 
@@ -182,13 +182,13 @@ pure fn extract_audited_lean_thm(
     defs List[AuditedLeanDef]
 ) Result[AuditedLeanThm, Text] {
     var i = 0
-    while i < len(toks) {
+    while i < toks.len() {
         let ni = d_inc(i)
         if toks[i].is_ident && (toks[i].text == "theorem" || toks[i].text == "lemma")
-            && ni < len(toks) && toks[ni].is_ident && toks[ni].text == thm_name {
+            && ni < toks.len() && toks[ni].is_ident && toks[ni].text == thm_name {
             var req_hyps List[Text] = []
             var j = d_add(i, 2)
-            while j < len(toks) && !toks[j].is_ident && toks[j].text == "("
+            while j < toks.len() && !toks[j].is_ident && toks[j].text == "("
                 invariant j >= 0
             {
                 let cidx = match find_matching_close(toks, j) {
@@ -199,7 +199,7 @@ pure fn extract_audited_lean_thm(
                 var ci = d_inc(j)
                 var colon_pos = -1
                 var bdepth = 0
-                while ci < cidx && ci < len(toks) {
+                while ci < cidx && ci < toks.len() {
                     if is_open_delim(toks[ci]) { bdepth = d_inc(bdepth) }
                     else if is_close_delim(toks[ci]) { if bdepth > 0 { bdepth = d_dec(bdepth) } }
                     else if bdepth == 0 && !toks[ci].is_ident && toks[ci].text == ":" {
@@ -216,7 +216,7 @@ pure fn extract_audited_lean_thm(
                 }
                 j = d_inc(cidx)
             }
-            if j >= len(toks) || toks[j].is_ident || toks[j].text != ":" {
+            if j >= toks.len() || toks[j].is_ident || toks[j].text != ":" {
                 return Err("theorem `" ++ thm_name ++ "` missing `:` type separator")
             }
             let prop_lo = d_inc(j)
@@ -224,7 +224,7 @@ pure fn extract_audited_lean_thm(
             var depth = 0
             var pending_let = 0
             var saw_assign = false
-            while k < len(toks) {
+            while k < toks.len() {
                 if is_open_delim(toks[k]) {
                     depth = d_inc(depth)
                 } else if is_close_delim(toks[k]) {
@@ -248,7 +248,7 @@ pure fn extract_audited_lean_thm(
             var let_var = ""
             var let_rhs List[LeanLexTok] = []
             var goal_toks = ptoks
-            if len(ptoks) >= 4 && ptoks[0].is_ident && ptoks[0].text == "let"
+            if ptoks.len() >= 4 && ptoks[0].is_ident && ptoks[0].text == "let"
                 && ptoks[1].is_ident && !ptoks[2].is_ident && ptoks[2].text == ":=" {
                 let_var = ptoks[1].text
                 if !ptoks[3].is_ident && ptoks[3].text == "(" {
@@ -257,16 +257,16 @@ pure fn extract_audited_lean_thm(
                         None => { return Err("unclosed `let` RHS in theorem `" ++ thm_name ++ "`") }
                     }
                     let_rhs = slice_lean_toks(ptoks, 3, d_inc(cpos))
-                    goal_toks = slice_lean_toks(ptoks, d_inc(cpos), len(ptoks))
+                    goal_toks = slice_lean_toks(ptoks, d_inc(cpos), ptoks.len())
                 } else if ptoks[3].is_ident {
                     let fn_nm = ptoks[3].text
                     let arity = match find_audited_def(defs, fn_nm) {
-                        Some(fd) => len(fd.param_names)
+                        Some(fd) => fd.param_names.len()
                         None => { return Err("theorem `" ++ thm_name ++ "` `let` calls unknown def `" ++ fn_nm ++ "`") }
                     }
                     var pos = 4
                     var ac = 0
-                    while ac < arity && pos < len(ptoks) {
+                    while ac < arity && pos < ptoks.len() {
                         if !ptoks[pos].is_ident && ptoks[pos].text == "(" {
                             match find_matching_close(ptoks, pos) {
                                 Some(c) => { pos = d_inc(c) }
@@ -278,10 +278,10 @@ pure fn extract_audited_lean_thm(
                         ac = d_inc(ac)
                     }
                     let_rhs = slice_lean_toks(ptoks, 3, pos)
-                    goal_toks = slice_lean_toks(ptoks, pos, len(ptoks))
+                    goal_toks = slice_lean_toks(ptoks, pos, ptoks.len())
                 }
             }
-            let gstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(goal_toks, 0, len(goal_toks)))
+            let gstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(goal_toks, 0, goal_toks.len()))
             return Ok(AuditedLeanThm {
                     name = thm_name
                     req_hyps = req_hyps
@@ -302,8 +302,8 @@ pure fn resolve_matching_def_call(
     defs List[AuditedLeanDef]
 ) Option[AuditedLeanDef] {
     var lo = 0
-    var hi = len(rhs_toks)
-    if lo < len(rhs_toks) && hi - lo >= 2 && !rhs_toks[lo].is_ident && rhs_toks[lo].text == "(" {
+    var hi = rhs_toks.len()
+    if lo < rhs_toks.len() && hi - lo >= 2 && !rhs_toks[lo].is_ident && rhs_toks[lo].text == "(" {
         match find_matching_close(rhs_toks, lo) {
             Some(c) => {
                 if c == hi - 1 {
@@ -314,7 +314,7 @@ pure fn resolve_matching_def_call(
             None => {}
         }
     }
-    if lo < 0 || lo >= hi || lo >= len(rhs_toks) || !rhs_toks[lo].is_ident {
+    if lo < 0 || lo >= hi || lo >= rhs_toks.len() || !rhs_toks[lo].is_ident {
         return None
     }
     let fn_nm = rhs_toks[lo].text
@@ -323,13 +323,13 @@ pure fn resolve_matching_def_call(
         None => { return None }
     }
     let arg_cnt = hi - d_inc(lo)
-    if arg_cnt != len(fd.param_names) {
+    if arg_cnt != fd.param_names.len() {
         return None
     }
     var ai = 0
     while ai < arg_cnt {
         let tidx = d_add(d_inc(lo), ai)
-        if tidx < 0 || tidx >= len(rhs_toks) { return None }
+        if tidx < 0 || tidx >= rhs_toks.len() { return None }
         let at = rhs_toks[tidx]
         if !at.is_ident || at.text != fd.param_names[ai] {
             return None
@@ -351,7 +351,7 @@ pure fn record_update_field_equals_rhs(
     expected_rhs Text,
     depth Int
 ) Bool {
-    if depth > 8 || len(btoks) == 0 || field_path.is_empty() {
+    if depth > 8 || btoks.len() == 0 || field_path.is_empty() {
         return false
     }
     match resolve_matching_def_call(btoks, defs) {
@@ -363,7 +363,7 @@ pure fn record_update_field_equals_rhs(
         None => {}
     }
     let exp_clean = bound_strip_parens(expected_rhs)
-    let bstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, 0, len(btoks)))
+    let bstr = taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, 0, btoks.len()))
     if !base_prefix.is_empty() {
         if bstr == base_prefix {
             return exp_clean == base_prefix ++ "." ++ field_path
@@ -371,13 +371,13 @@ pure fn record_update_field_equals_rhs(
     } else if lean_text_list_contains(allowed_bases, bstr) {
         return exp_clean == bstr ++ "." ++ field_path
     }
-    if len(btoks) < 5 || btoks[0].is_ident || btoks[0].text != "{" || btoks[len(btoks) - 1].is_ident
-        || btoks[len(btoks) - 1].text != "}" {
+    if btoks.len() < 5 || btoks[0].is_ident || btoks[0].text != "{" || btoks[btoks.len() - 1].is_ident
+        || btoks[btoks.len() - 1].text != "}" {
         return false
     }
     var wi = 1
     var d = 0
-    let wi_lim = len(btoks) - 1
+    let wi_lim = btoks.len() - 1
     while wi < wi_lim {
         if is_open_delim(btoks[wi]) { d = d_inc(d) }
         else if is_close_delim(btoks[wi]) { if d > 0 { d = d_dec(d) } }
@@ -386,7 +386,7 @@ pure fn record_update_field_equals_rhs(
         }
         wi = d_inc(wi)
     }
-    if wi >= len(btoks) - 1 {
+    if wi >= btoks.len() - 1 {
         return false
     }
     let base_got = taut_verify_pure.canon_lean_term_str(join_lean_toks(btoks, 1, wi))
@@ -400,10 +400,10 @@ pure fn record_update_field_equals_rhs(
         None => (field_path, "")
     }
     var pos = d_inc(wi)
-    let end_p = len(btoks) - 1
-    while pos < end_p && pos < len(btoks) {
+    let end_p = btoks.len() - 1
+    while pos < end_p && pos < btoks.len() {
         let npos = d_inc(pos)
-        if !btoks[pos].is_ident || npos >= end_p || npos >= len(btoks) || btoks[npos].is_ident
+        if !btoks[pos].is_ident || npos >= end_p || npos >= btoks.len() || btoks[npos].is_ident
             || btoks[npos].text != ":=" {
             return false
         }
@@ -411,7 +411,7 @@ pure fn record_update_field_equals_rhs(
         let val_lo = d_add(pos, 2)
         var val_hi = val_lo
         var vd = 0
-        while val_hi < end_p && val_hi < len(btoks) {
+        while val_hi < end_p && val_hi < btoks.len() {
             if is_open_delim(btoks[val_hi]) { vd = d_inc(vd) }
             else if is_close_delim(btoks[val_hi]) { if vd > 0 { vd = d_dec(vd) } }
             else if vd == 0 && !btoks[val_hi].is_ident && btoks[val_hi].text == "," {
@@ -515,7 +515,7 @@ pure fn b_checked_mul(a Int, b Int) Option[Int] {
 pure fn bound_lin_add_term(inout ts List[BoundLinTerm], nm Text, c Int) Bool {
     if c == 0 { return true }
     var i = 0
-    while i < len(ts) {
+    while i < ts.len() {
         if ts[i].name == nm {
             let nc = match b_checked_add(ts[i].coeff, c) {
                 Some(v) => v
@@ -533,24 +533,24 @@ pure fn bound_lin_add_term(inout ts List[BoundLinTerm], nm Text, c Int) Bool {
 pure fn bound_lin_canonical_row(a BoundLinExpr, b BoundLinExpr, strict Bool) Option[BoundLinRow] {
     var ts List[BoundLinTerm] = []
     var i = 0
-    while i < len(a.terms) {
+    while i < a.terms.len() {
         if !bound_lin_add_term(ts, a.terms[i].name, a.terms[i].coeff) { return None }
         i = d_inc(i)
     }
     i = 0
-    while i < len(b.terms) {
+    while i < b.terms.len() {
         let neg_c = match b_checked_sub(0, b.terms[i].coeff) { Some(v) => v, None => { return None } }
         if !bound_lin_add_term(ts, b.terms[i].name, neg_c) { return None }
         i = d_inc(i)
     }
     var clean List[BoundLinTerm] = []
     i = 0
-    while i < len(ts) {
+    while i < ts.len() {
         if ts[i].coeff != 0 { clean.push(ts[i]) }
         i = d_inc(i)
     }
     var k = 1
-    while k < len(clean)
+    while k < clean.len()
         invariant k >= 1
     {
         let cur = clean[k]
@@ -674,7 +674,7 @@ pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
             let r = bound_parse_lin_expr(s[d_add(pos, 3)..s.len()], d_inc(depth)) ?? return None
             var ts = l.terms
             var i = 0
-            while i < len(r.terms) {
+            while i < r.terms.len() {
                 if !bound_lin_add_term(ts, r.terms[i].name, r.terms[i].coeff) { return None }
                 i = d_inc(i)
             }
@@ -690,7 +690,7 @@ pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
             let r = bound_parse_lin_expr(s[d_add(pos, 3)..s.len()], d_inc(depth)) ?? return None
             var ts = l.terms
             var i = 0
-            while i < len(r.terms) {
+            while i < r.terms.len() {
                 let nc = b_checked_sub(0, r.terms[i].coeff) ?? return None
                 if !bound_lin_add_term(ts, r.terms[i].name, nc) { return None }
                 i = d_inc(i)
@@ -705,10 +705,10 @@ pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
         Some(pos) => {
             let l = bound_parse_lin_expr(s[0..pos], d_inc(depth)) ?? return None
             let r = bound_parse_lin_expr(s[d_add(pos, 3)..s.len()], d_inc(depth)) ?? return None
-            if len(l.terms) == 0 {
+            if l.terms.len() == 0 {
                 var ts List[BoundLinTerm] = []
                 var i = 0
-                while i < len(r.terms) {
+                while i < r.terms.len() {
                     let nc = b_checked_mul(r.terms[i].coeff, l.const_val) ?? return None
                     if nc != 0 { ts.push(BoundLinTerm { name = r.terms[i].name, coeff = nc }) }
                     i = d_inc(i)
@@ -716,10 +716,10 @@ pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
                 let cv = b_checked_mul(r.const_val, l.const_val) ?? return None
                 return Some(BoundLinExpr { const_val = cv, terms = ts })
             }
-            if len(r.terms) == 0 {
+            if r.terms.len() == 0 {
                 var ts List[BoundLinTerm] = []
                 var i = 0
-                while i < len(l.terms) {
+                while i < l.terms.len() {
                     let nc = b_checked_mul(l.terms[i].coeff, r.const_val) ?? return None
                     if nc != 0 { ts.push(BoundLinTerm { name = l.terms[i].name, coeff = nc }) }
                     i = d_inc(i)
@@ -736,7 +736,7 @@ pure fn bound_parse_lin_expr(raw Text, depth Int) Option[BoundLinExpr] {
         let inner = bound_parse_lin_expr(s[1..s.len()], d_inc(depth)) ?? return None
         var ts List[BoundLinTerm] = []
         var i = 0
-        while i < len(inner.terms) {
+        while i < inner.terms.len() {
             let nc = b_checked_sub(0, inner.terms[i].coeff) ?? return None
             ts.push(BoundLinTerm { name = inner.terms[i].name, coeff = nc })
             i = d_inc(i)
@@ -795,7 +795,7 @@ pure fn bound_collect_lean_cmp_rows(raw Text, polarity Bool, inout out List[Boun
     var split_pos = -1
     var op_len = 0
     var oi = 0
-    while oi < len(ops) {
+    while oi < ops.len() {
         match bound_find_op_d0(s, ops[oi].0) {
             Some(p) => {
                 op_kind = ops[oi].1
@@ -842,11 +842,11 @@ pure fn bound_collect_lean_cmp_rows(raw Text, polarity Bool, inout out List[Boun
 }
 
 pure fn bound_rows_equal(a BoundLinRow, b BoundLinRow) Bool {
-    if a.rhs != b.rhs || len(a.terms) != len(b.terms) {
+    if a.rhs != b.rhs || a.terms.len() != b.terms.len() {
         return false
     }
     var i = 0
-    while i < len(a.terms) {
+    while i < a.terms.len() {
         if a.terms[i].name != b.terms[i].name || a.terms[i].coeff != b.terms[i].coeff {
             return false
         }
@@ -857,7 +857,7 @@ pure fn bound_rows_equal(a BoundLinRow, b BoundLinRow) Bool {
 
 pure fn bound_row_list_contains(rows List[BoundLinRow], target BoundLinRow) Bool {
     var i = 0
-    while i < len(rows) {
+    while i < rows.len() {
         if bound_rows_equal(rows[i], target) {
             return true
         }
@@ -873,7 +873,7 @@ pure fn parse_json_farkas_rows(step json.JsonValue) Option[List[BoundLinRow]] {
     }
     var out List[BoundLinRow] = []
     var i = 0
-    while i < len(cs) {
+    while i < cs.len() {
         let rhs = cs[i].get_int("rhs") ?? return None
         let t_arr = match cs[i].get("terms") {
             Some(json.JArr(xs)) => xs
@@ -884,12 +884,12 @@ pure fn parse_json_farkas_rows(step json.JsonValue) Option[List[BoundLinRow]] {
         }
         var ts List[BoundLinTerm] = []
         var j = 0
-        while j < len(t_arr) {
+        while j < t_arr.len() {
             let pair = match t_arr[j] {
                 json.JArr(p) => p
                 json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => { return None }
             }
-            if len(pair) != 2 { return None }
+            if pair.len() != 2 { return None }
             let nm = pair[0].as_str() ?? return None
             let cv = pair[1].as_int() ?? return None
             if cv != 0 {
@@ -899,12 +899,12 @@ pure fn parse_json_farkas_rows(step json.JsonValue) Option[List[BoundLinRow]] {
         }
         var clean List[BoundLinTerm] = []
         j = 0
-        while j < len(ts) {
+        while j < ts.len() {
             if ts[j].coeff != 0 { clean.push(ts[j]) }
             j = d_inc(j)
         }
         var k = 1
-        while k < len(clean)
+        while k < clean.len()
             invariant k >= 1
         {
             let cur = clean[k]
@@ -936,14 +936,14 @@ pure fn parse_json_int_matrix(v json.JsonValue) Option[List[List[Int]]] {
     }
     var out List[List[Int]] = []
     var i = 0
-    while i < len(rows) {
+    while i < rows.len() {
         let cl = match rows[i] {
             json.JArr(xs) => xs
             json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JObj(_) => { return None }
         }
         var r List[Int] = []
         var j = 0
-        while j < len(cl) {
+        while j < cl.len() {
             let n = cl[j].as_int() ?? return None
             r.push(n)
             j = d_inc(j)
@@ -955,12 +955,12 @@ pure fn parse_json_int_matrix(v json.JsonValue) Option[List[List[Int]]] {
 }
 
 pure fn int_matrices_equal(a List[List[Int]], b List[List[Int]]) Bool {
-    if len(a) != len(b) { return false }
+    if a.len() != b.len() { return false }
     var i = 0
-    while i < len(a) {
-        if len(a[i]) != len(b[i]) { return false }
+    while i < a.len() {
+        if a[i].len() != b[i].len() { return false }
         var j = 0
-        while j < len(a[i]) {
+        while j < a[i].len() {
             if a[i][j] != b[i][j] { return false }
             j = d_inc(j)
         }
@@ -1010,7 +1010,7 @@ pure fn verify_single_cert_semantic_steps(
     var has_farkas = false
     var has_rup = false
     var si = 0
-    while si < len(steps) {
+    while si < steps.len() {
         let r = steps[si].get_str("rule") ?? ""
         if r == "equal_subst" || r == "euf_unsat" {
             has_eq_euf = true
@@ -1028,13 +1028,13 @@ pure fn verify_single_cert_semantic_steps(
     if has_eq_euf && !has_farkas && !has_rup {
         var conjs List[Text] = []
         split_goal_conjuncts_str(thm.goal_str, conjs, 0)
-        if len(conjs) == 0 {
+        if conjs.len() == 0 {
             return Err("cert #" ++ text.from_int(idx) ++ " empty equality goal for `" ++ thm_name ++ "`")
         }
         var justified_l List[Text] = []
         var justified_r List[Text] = []
         var ci = 0
-        while ci < len(conjs) {
+        while ci < conjs.len() {
             let eq_pos = match bound_find_op_d0(conjs[ci], " = ") {
                 Some(p) => p
                 None => {
@@ -1072,13 +1072,13 @@ pure fn verify_single_cert_semantic_steps(
         // Require EVERY justified goal equality to have a matching `equal_subst` AND `euf_unsat` step,
         // and require NO `euf_unsat` step to inject any unjustified equality!
         ci = 0
-        while ci < len(justified_l) && ci < len(justified_r) {
+        while ci < justified_l.len() && ci < justified_r.len() {
             let gl = justified_l[ci]
             let gr = justified_r[ci]
             var found_sub = false
             var found_euf = false
             var k = 0
-            while k < len(steps) {
+            while k < steps.len() {
                 let r = steps[k].get_str("rule") ?? ""
                 if r == "equal_subst" {
                     if (steps[k].get_str("lhs") ?? "") == gl && (steps[k].get_str("rhs") ?? "") == gr {
@@ -1086,25 +1086,25 @@ pure fn verify_single_cert_semantic_steps(
                     }
                 } else if r == "euf_unsat" {
                     let dq_ok = match steps[k].get("diseq") {
-                        Some(json.JArr(dq)) => len(dq) == 2
+                        Some(json.JArr(dq)) => dq.len() == 2
                             && (dq[0].as_str() ?? "") == gl && (dq[1].as_str() ?? "") == gr
                         Some(_) | None => false
                     }
                     let eqs_ok = match steps[k].get("equalities") {
                         Some(json.JArr(es)) => {
-                            var all_j = len(es) > 0
+                            var all_j = es.len() > 0
                             var ei = 0
-                            while ei < len(es) && all_j {
+                            while ei < es.len() && all_j {
                                 match es[ei] {
                                     json.JArr(pair) => {
-                                        if len(pair) != 2 {
+                                        if pair.len() != 2 {
                                             all_j = false
                                         } else {
                                             let el = pair[0].as_str() ?? ""
                                             let er = pair[1].as_str() ?? ""
                                             var matched_j = false
                                             var ji = 0
-                                            while ji < len(justified_l) && ji < len(justified_r) {
+                                            while ji < justified_l.len() && ji < justified_r.len() {
                                                 if justified_l[ji] == el && justified_r[ji] == er {
                                                     matched_j = true
                                                     break
@@ -1156,7 +1156,7 @@ pure fn verify_single_cert_semantic_steps(
         }
         var base_rows List[BoundLinRow] = []
         var ri = 0
-        while ri < len(thm.req_hyps) {
+        while ri < thm.req_hyps.len() {
             discard bound_collect_lean_cmp_rows(thm.req_hyps[ri], true, base_rows, 0)
             ri = d_inc(ri)
         }
@@ -1208,12 +1208,12 @@ pure fn verify_single_cert_semantic_steps(
         // Derive required negated goal rows from `goal_s`
         var g_conjs List[Text] = []
         split_goal_conjuncts_str(goal_s, g_conjs, 0)
-        if len(g_conjs) == 0 {
+        if g_conjs.len() == 0 {
             return Err("cert #" ++ text.from_int(idx) ++ " empty Farkas goal")
         }
         var req_neg_goals List[BoundLinRow] = []
         var gi = 0
-        while gi < len(g_conjs) {
+        while gi < g_conjs.len() {
             let gc = g_conjs[gi]
             match bound_find_op_d0(gc, " = ") {
                 Some(ep) => {
@@ -1223,9 +1223,9 @@ pure fn verify_single_cert_semantic_steps(
                     match bound_lin_canonical_row(ll, rl, true) { Some(r2) => req_neg_goals.push(r2), None => { return Err("row overflow") } }
                 }
                 None => {
-                    let before = len(req_neg_goals)
+                    let before = req_neg_goals.len()
                     if !bound_collect_lean_cmp_rows(gc, false, req_neg_goals, 0)
-                        || len(req_neg_goals) != d_inc(before) {
+                        || req_neg_goals.len() != d_inc(before) {
                         return Err("cert #" ++ text.from_int(idx) ++ " failed to negate Farkas goal `" ++ gc ++ "`")
                     }
                 }
@@ -1235,7 +1235,7 @@ pure fn verify_single_cert_semantic_steps(
         // Extract all `farkas_unsat` steps' row lists
         var step_row_sets List[List[BoundLinRow]] = []
         var k = 0
-        while k < len(steps) {
+        while k < steps.len() {
             if (steps[k].get_str("rule") ?? "") == "farkas_unsat" {
                 match parse_json_farkas_rows(steps[k]) {
                     Some(rs) => { step_row_sets.push(rs) }
@@ -1246,12 +1246,12 @@ pure fn verify_single_cert_semantic_steps(
         }
         // Seed Lean `Int.natCast_nonneg` (`-1 * #len:xs <= 0`) for every `((xs).length : Int)` occurring in branches/goals
         var bbi = 0
-        while bbi < len(branches) {
+        while bbi < branches.len() {
             var len_seen List[Text] = []
             var bri = 0
-            while bri < len(branches[bbi]) {
+            while bri < branches[bbi].len() {
                 var ti = 0
-                while ti < len(branches[bbi][bri].terms) {
+                while ti < branches[bbi][bri].terms.len() {
                     let tn = branches[bbi][bri].terms[ti].name
                     if tn.starts_with("#len:") && !lean_text_list_contains(len_seen, tn) {
                         len_seen.push(tn)
@@ -1264,18 +1264,18 @@ pure fn verify_single_cert_semantic_steps(
             bbi = d_inc(bbi)
         }
         var bi = 0
-        while bi < len(branches) {
+        while bi < branches.len() {
             var ni = 0
-            while ni < len(req_neg_goals) {
+            while ni < req_neg_goals.len() {
                 var allowed = branches[bi]
                 allowed.push(req_neg_goals[ni])
                 var proved_pair = false
                 var sj = 0
-                while sj < len(step_row_sets) {
+                while sj < step_row_sets.len() {
                     let srows = step_row_sets[sj]
-                    var all_in = len(srows) > 0
+                    var all_in = srows.len() > 0
                     var rj = 0
-                    while rj < len(srows) && all_in {
+                    while rj < srows.len() && all_in {
                         if !bound_row_list_contains(allowed, srows[rj]) {
                             all_in = false
                         }
@@ -1315,7 +1315,7 @@ pure fn verify_single_cert_semantic_steps(
         let exp_cnf = taut_verify_pure.encode_lean_bool_obligation_cnf(thm.req_hyps, fd.body_str, thm.goal_str)?
         var matched_rup = false
         var k = 0
-        while k < len(steps) {
+        while k < steps.len() {
             if (steps[k].get_str("rule") ?? "") == "resolution_unsat" {
                 match steps[k].get("clauses") {
                     Some(cv) => match parse_json_int_matrix(cv) {
@@ -1367,15 +1367,15 @@ pub pure fn verify_kernel_certs_semantic_binding(
         Some(_) => { return Err("`certificates` in kernel_certs.json is not an array") }
         None => { return Err("missing `certificates` in kernel_certs.json") }
     }
-    if len(certs) != len(obl_thms) {
+    if certs.len() != obl_thms.len() {
         return Err(
             "kernel_certs.json certificate count mismatch: expected "
-            ++ text.from_int(len(obl_thms)) ++ ", got " ++ text.from_int(len(certs))
+            ++ text.from_int(obl_thms.len()) ++ ", got " ++ text.from_int(certs.len())
         )
     }
     var i = 0
-    while i < len(obl_ids) && i < len(obl_thms) && i < len(obl_files)
-        && i < len(obl_shas) && i < len(obl_prop_shas) && i < len(obl_toks) && i < len(certs) {
+    while i < obl_ids.len() && i < obl_thms.len() && i < obl_files.len()
+        && i < obl_shas.len() && i < obl_prop_shas.len() && i < obl_toks.len() && i < certs.len() {
         let c = certs[i]
         let ob = c.get_str("obligation") ?? ""
         if ob != obl_thms[i] {
@@ -1392,7 +1392,7 @@ pub pure fn verify_kernel_certs_semantic_binding(
         var has_real_math = false
         var bound = false
         var si = 0
-        while si < len(steps) {
+        while si < steps.len() {
             let st = steps[si]
             if is_real_math_kernel_rule(st) {
                 has_real_math = true

@@ -36,7 +36,7 @@ pure fn extract_kir_fn_body(kir Text, fn_name Text) Text {
     var in_fn = false
     let b = text.TextBuilder.new()
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         let ln = lines[i]
         if !in_fn {
             if ln.contains(needle) {
@@ -76,7 +76,7 @@ pure fn count_substr(haystack Text, needle Text) Int {
 pure fn collect_all_bounds_expr_ids(arena syntax.AstArena) List[mir.MirProvedSiteHint] {
     var out List[mir.MirProvedSiteHint] = []
     var ei = 0
-    while ei < len(arena.exprs) {
+    while ei < arena.exprs.len() {
         let en = arena.exprs[ei]
         let is_idx = en.kind.tag() == syntax.ExprKind.ExIndex.tag()
         let is_bytes_m = en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
@@ -426,7 +426,7 @@ pub fn main() Int {
     var cfg = mir.MirLowerConfig.default()
     cfg.has_hir = true
     cfg.proved_sites = collect_all_bounds_expr_ids(parsed.arena)
-    assert len(cfg.proved_sites) >= 6
+    assert cfg.proved_sites.len() >= 6
     var m = match mir.AstLowerer.lower_program_with_config("bce_inline_pos", parsed.arena, parsed.program, cfg) {
         Ok(mm) => mm
         Err(e) => {

@@ -73,14 +73,14 @@ impl ReverseDepGraph {
         let norm_dep = loader.PathUtil.normalize(dep_path)
         let norm_tgt = loader.PathUtil.normalize(test_target)
         let slot = self.idx.get(norm_dep)
-        if slot >= 0 && slot < len(self.nodes) {
+        if slot >= 0 && slot < self.nodes.len() {
             var node = self.nodes[slot]
             if !ws_text_list_has(node.dependents, norm_tgt) {
                 node.dependents.push(norm_tgt)
                 self.nodes[slot] = node
             }
         } else {
-            let ns = len(self.nodes)
+            let ns = self.nodes.len()
             self.idx.insert_if_absent(norm_dep, ns)
             self.nodes.push(ReverseDepNode { dep_path = norm_dep, dependents = [norm_tgt] })
         }
@@ -91,13 +91,13 @@ impl ReverseDepGraph {
         var out List[Text] = []
         var seen = tv.StrIndex.with_capacity(16)
         var ci = 0
-        while ci < len(changed_files) {
+        while ci < changed_files.len() {
             let norm_c = loader.PathUtil.normalize(changed_files[ci])
             let slot = self.idx.get(norm_c)
-            if slot >= 0 && slot < len(self.nodes) {
+            if slot >= 0 && slot < self.nodes.len() {
                 let deps = self.nodes[slot].dependents
                 var di = 0
-                while di < len(deps) {
+                while di < deps.len() {
                     if seen.get(deps[di]) < 0 {
                         seen.insert_if_absent(deps[di], 1)
                         out.push(deps[di])
@@ -114,11 +114,11 @@ impl ReverseDepGraph {
     pub fn build_for_targets(targets List[Text], opts CompileOptions) Result[ReverseDepGraph, Text] {
         var g = ReverseDepGraph.empty()
         var ti = 0
-        while ti < len(targets) {
+        while ti < targets.len() {
             let tgt = targets[ti]
             let (deps, _) = TestResultCache.collect_dependency_closure(tgt, opts)?
             var di = 0
-            while di < len(deps) {
+            while di < deps.len() {
                 g.add_edge(deps[di].path, tgt)
                 di = d_inc(di)
             }
@@ -175,7 +175,7 @@ impl TestResultCache {
         var matched List[Text] = []
         let lines = res.stdout.lines()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             if ln.starts_with("TAUT_TEST_") {
                 matched.push(ln)
@@ -186,7 +186,7 @@ impl TestResultCache {
         let b = text.TextBuilder.new()
         b.push("taut-test-env-v1")
         var si = 0
-        while si < len(sorted) {
+        while si < sorted.len() {
             b.push("\n")
             b.push(sorted[si])
             si = d_inc(si)
@@ -220,17 +220,17 @@ impl TestResultCache {
         b.push("|ld="); b.push(opts.linker)
         b.push("|sys="); b.push(opts.sysroot)
         var i = 0
-        while i < len(opts.c_srcs) {
+        while i < opts.c_srcs.len() {
             b.push("|c="); b.push(loader.PathUtil.normalize(opts.c_srcs[i]))
             i = d_inc(i)
         }
         i = 0
-        while i < len(opts.link_dirs) {
+        while i < opts.link_dirs.len() {
             b.push("|L="); b.push(opts.link_dirs[i])
             i = d_inc(i)
         }
         i = 0
-        while i < len(opts.link_libs) {
+        while i < opts.link_libs.len() {
             b.push("|l="); b.push(opts.link_libs[i])
             i = d_inc(i)
         }
@@ -254,7 +254,7 @@ impl TestResultCache {
         let b = text.TextBuilder.new()
         b.push("dir-list-v1")
         var i = 0
-        while i < len(ents) {
+        while i < ents.len() {
             let nm = ents[i]
             if nm.ends_with(".taut") || nm == "taut.toml" || nm.ends_with(".taut.sig") {
                 b.push("|")
@@ -277,13 +277,13 @@ impl TestResultCache {
         b.push("|out="); b.push(crypto.crypto_sha256_hex(rec.stdout))
         b.push("|err="); b.push(crypto.crypto_sha256_hex(rec.stderr))
         var i = 0
-        while i < len(rec.watched_dirs) {
+        while i < rec.watched_dirs.len() {
             b.push("\nW|"); b.push(rec.watched_dirs[i].dir_path)
             b.push("="); b.push(rec.watched_dirs[i].listing_sha256)
             i = d_inc(i)
         }
         i = 0
-        while i < len(rec.dep_files) {
+        while i < rec.dep_files.len() {
             b.push("\nD|"); b.push(rec.dep_files[i].path)
             b.push("="); b.push(rec.dep_files[i].sha256)
             i = d_inc(i)
@@ -295,7 +295,7 @@ impl TestResultCache {
         let seal = TestResultCache.receipt_seal(rec)
         var warr List[json.JsonValue] = []
         var i = 0
-        while i < len(rec.watched_dirs) {
+        while i < rec.watched_dirs.len() {
             warr.push(
                 json.JsonValue.object()
                 .set("dir", json.JStr(rec.watched_dirs[i].dir_path))
@@ -305,7 +305,7 @@ impl TestResultCache {
         }
         var darr List[json.JsonValue] = []
         i = 0
-        while i < len(rec.dep_files) {
+        while i < rec.dep_files.len() {
             darr.push(
                 json.JsonValue.object()
                 .set("path", json.JStr(rec.dep_files[i].path))
@@ -358,7 +358,7 @@ impl TestResultCache {
         match jv.get("watched_dirs") {
             Some(json.JArr(arr)) => {
                 var i = 0
-                while i < len(arr) {
+                while i < arr.len() {
                     let dp = arr[i].get_str("dir") ?? return None
                     let lsha = arr[i].get_str("listing_sha256") ?? return None
                     wdirs.push(WatchedDirEntry { dir_path = dp, listing_sha256 = lsha })
@@ -371,7 +371,7 @@ impl TestResultCache {
         match jv.get("dep_files") {
             Some(json.JArr(arr)) => {
                 var i = 0
-                while i < len(arr) {
+                while i < arr.len() {
                     let fp = arr[i].get_str("path") ?? return None
                     let sha = arr[i].get_str("sha256") ?? return None
                     if sha.len() != 64 { return None }
@@ -381,7 +381,7 @@ impl TestResultCache {
             }
             _ => { return None }
         }
-        if len(dfiles) == 0 {
+        if dfiles.len() == 0 {
             return None
         }
         let rec = TestReceiptData {
@@ -442,7 +442,7 @@ impl TestResultCache {
         }
         // Check watched directories for file additions/deletions
         var wi = 0
-        while wi < len(rec.watched_dirs) {
+        while wi < rec.watched_dirs.len() {
             let wd = rec.watched_dirs[wi]
             if TestResultCache.compute_dir_listing_digest(wd.dir_path) != wd.listing_sha256 {
                 return (None, 0)
@@ -451,7 +451,7 @@ impl TestResultCache {
         }
         // Check exact SHA-256 content hashes of every tracked dependency file!
         var di = 0
-        while di < len(rec.dep_files) {
+        while di < rec.dep_files.len() {
             let df = rec.dep_files[di]
             if !fs.is_file(df.path) {
                 return (None, 0)
@@ -472,7 +472,7 @@ impl TestResultCache {
                     test_count = rec.test_count
                     stdout = rec.stdout
                     stderr = rec.stderr
-                    dep_count = len(rec.dep_files)
+                    dep_count = rec.dep_files.len()
             }), 0)
     }
 
@@ -502,7 +502,7 @@ impl TestResultCache {
         var qseen = tv.StrIndex.with_capacity(16)
         qseen.insert_if_absent(queue[0], 1)
         var head = 0
-        while head < len(queue) && head < 512 {
+        while head < queue.len() && head < 512 {
             let cur = queue[head]
             head = d_inc(head)
             if !fs.is_file(cur) {
@@ -519,7 +519,7 @@ impl TestResultCache {
             let parsed = syntax.Parser.parse_source_with_recovery(raw)
             let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
             var ii = 0
-            while ii < len(imps) {
+            while ii < imps.len() {
                 let mk = imps[ii].module_key
                 if mk.starts_with("./") || mk.starts_with("../") || mk.ends_with(".taut") {
                     let dep_cand = loader.PathUtil.normalize(loader.PathUtil.join(cur_dir, mk))
@@ -527,7 +527,7 @@ impl TestResultCache {
                         TestResultCache.add_unique_path(wdirs, dseen, dep_cand)
                         let ents = loader.PathUtil.sort_texts(fs.read_dir(dep_cand))
                         var ei = 0
-                        while ei < len(ents) {
+                        while ei < ents.len() {
                             if ents[ei].ends_with(".taut") {
                                 let sub = loader.PathUtil.join(dep_cand, ents[ei])
                                 if qseen.get(sub) < 0 {
@@ -548,7 +548,7 @@ impl TestResultCache {
             match EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program) {
                 Ok(ebs) => {
                     var ebi = 0
-                    while ebi < len(ebs) {
+                    while ebi < ebs.len() {
                         let ep = loader.PathUtil.normalize(loader.PathUtil.join(cur_dir, ebs[ebi].rel_path))
                         if fs.is_file(ep) {
                             TestResultCache.add_unique_path(files, fseen, ep)
@@ -567,7 +567,7 @@ impl TestResultCache {
                 None => cur_dir
             }
             var di = 0
-            while di < len(parsed.program.decls) {
+            while di < parsed.program.decls.len() {
                 match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                     Some(d) => match cov_lean_pin(parsed.arena, d.attrs) {
                         Some(Ok((rel_pin, _))) => {
@@ -630,9 +630,9 @@ impl TestResultCache {
                         None => {}
                     }
                     var oi = 0
-                    while oi < len(proj.topo_order) {
+                    while oi < proj.topo_order.len() {
                         let mid = proj.topo_order[oi].raw()
-                        if mid >= 0 && mid < len(proj.modules) {
+                        if mid >= 0 && mid < proj.modules.len() {
                             let lm = proj.modules[mid]
                             if lm.origin.tag() != loader.DepOrigin.OriginStd.tag() {
                                 let mdir = TestResultCache.canonical_target_path(lm.dir_path)
@@ -642,9 +642,9 @@ impl TestResultCache {
                                     TestResultCache.add_unique_path(raw_files, fseen, mtoml)
                                 }
                                 var fi = 0
-                                while fi < len(lm.file_ids) {
+                                while fi < lm.file_ids.len() {
                                     let fid = lm.file_ids[fi].raw()
-                                    if fid >= 0 && fid < len(proj.files) {
+                                    if fid >= 0 && fid < proj.files.len() {
                                         let fp = TestResultCache.canonical_target_path(proj.files[fid].path)
                                         TestResultCache.collect_local_imports_and_extras(
                                             fp, raw_files, fseen, raw_dirs, dseen
@@ -665,12 +665,12 @@ impl TestResultCache {
 
         // Track sibling `.taut.sig` files in watched dirs, `--view-iface`, and `--c-src` files
         var di = 0
-        while di < len(raw_dirs) {
+        while di < raw_dirs.len() {
             let wd = raw_dirs[di]
             if fs.is_dir(wd) {
                 let ents = loader.PathUtil.sort_texts(fs.read_dir(wd))
                 var ei = 0
-                while ei < len(ents) {
+                while ei < ents.len() {
                     if ents[ei].ends_with(".taut.sig") {
                         TestResultCache.add_unique_path(raw_files, fseen, loader.PathUtil.join(wd, ents[ei]))
                     }
@@ -687,7 +687,7 @@ impl TestResultCache {
             )
         }
         var ci = 0
-        while ci < len(opts.c_srcs) {
+        while ci < opts.c_srcs.len() {
             if fs.is_file(opts.c_srcs[ci]) {
                 TestResultCache.add_unique_path(
                     raw_files,
@@ -701,7 +701,7 @@ impl TestResultCache {
         let sorted_files = loader.PathUtil.sort_texts(raw_files)
         var dep_entries List[TestDepEntry] = []
         var fi = 0
-        while fi < len(sorted_files) {
+        while fi < sorted_files.len() {
             let fp = sorted_files[fi]
             if fs.is_file(fp) {
                 match fs.read_bytes(fp) {
@@ -717,7 +717,7 @@ impl TestResultCache {
         let sorted_dirs = loader.PathUtil.sort_texts(raw_dirs)
         var dir_entries List[WatchedDirEntry] = []
         var wdi = 0
-        while wdi < len(sorted_dirs) {
+        while wdi < sorted_dirs.len() {
             let dp = sorted_dirs[wdi]
             dir_entries.push(WatchedDirEntry {
                     dir_path = dp
@@ -762,7 +762,7 @@ impl TestResultCache {
             // @allow(silent_err_swallow: skip writing test cache receipt if dep closure fails)
             Err(_) => { return }
         }
-        if len(deps) == 0 {
+        if deps.len() == 0 {
             return
         }
         if !fs.is_dir(cdir) && !fs.mkdir_all(cdir) {
@@ -874,12 +874,12 @@ impl TestResultCache {
         var expanded List[Text] = []
         var is_ws_member List[Bool] = []
         var pi = 0
-        while pi < len(paths) {
+        while pi < paths.len() {
             let p = paths[pi]
             if fs.is_dir(p) && fs.is_file(loader.PathUtil.join(p, "taut.toml")) {
                 match loader.ManifestParser.load_dir(loader.PathUtil.normalize(p)) {
                     Ok(man) => {
-                        if len(man.members) > 0 {
+                        if man.members.len() > 0 {
                             let mdirs = match loader.ProjectLoader.expand_workspace_member_dirs(
                                 loader.PathUtil.normalize(p), man.members
                             ) {
@@ -887,7 +887,7 @@ impl TestResultCache {
                                 Err(e) => { return Err(e.display()) }
                             }
                             var mi = 0
-                            while mi < len(mdirs) {
+                            while mi < mdirs.len() {
                                 expanded.push(mdirs[mi])
                                 is_ws_member.push(true)
                                 mi = d_inc(mi)
@@ -909,7 +909,7 @@ impl TestResultCache {
 
     /// CLI entry point for `tautc test [--affected] [--force] [--no-cache] <path...>`.
     pub fn run_workspace_or_multi(paths List[Text], opts CompileOptions) Int {
-        if len(paths) == 0 {
+        if paths.len() == 0 {
             io.eprintln("error: `test` requires <file|pkg>")
             return 2
         }
@@ -922,7 +922,7 @@ impl TestResultCache {
         }
         var final_rc = 0
         var ti = 0
-        while ti < len(targets) && ti < len(ws_flags) {
+        while ti < targets.len() && ti < ws_flags.len() {
             let tgt = targets[ti]
             let from_ws = ws_flags[ti]
             match TestResultCache.run_test_path(tgt, opts) {

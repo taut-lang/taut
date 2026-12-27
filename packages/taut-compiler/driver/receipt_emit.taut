@@ -137,11 +137,11 @@ impl ReceiptEmitter {
         var total_ensures_clauses = 0
 
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             let did = parsed.program.decls[di]
             if did.is_some() {
                 let idx = did.raw() - 1
-                if idx >= 0 && idx < len(parsed.arena.decls) {
+                if idx >= 0 && idx < parsed.arena.decls.len() {
                     let d = parsed.arena.decls[idx]
                     match d.kind {
                         syntax.DeclKind.DkFn => {
@@ -161,7 +161,7 @@ impl ReceiptEmitter {
                                 d.name
                             } else if d.ret_ty.is_some() {
                                 let tidx = d.ret_ty.raw() - 1
-                                if tidx >= 0 && tidx < len(parsed.arena.types) {
+                                if tidx >= 0 && tidx < parsed.arena.types.len() {
                                     parsed.arena.types[tidx].name
                                 } else {
                                     ""
@@ -173,11 +173,11 @@ impl ReceiptEmitter {
                             var expl_methods List[Text] = []
                             var expl_syms List[Text] = []
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 let mdid = d.methods[mi]
                                 if mdid.is_some() {
                                     let midx = mdid.raw() - 1
-                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                    if midx >= 0 && midx < parsed.arena.decls.len() {
                                         let md = parsed.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                             let qn = if !trait_nm.is_empty() && !owner.is_empty() {
@@ -215,11 +215,11 @@ impl ReceiptEmitter {
                         }
                         syntax.DeclKind.DkExtern => {
                             var emi = 0
-                            while emi < len(d.methods) {
+                            while emi < d.methods.len() {
                                 let mdid = d.methods[emi]
                                 if mdid.is_some() {
                                     let midx = mdid.raw() - 1
-                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                    if midx >= 0 && midx < parsed.arena.decls.len() {
                                         let md = parsed.arena.decls[midx]
                                         receipt_push_assump(
                                             direct_assumps,
@@ -233,7 +233,7 @@ impl ReceiptEmitter {
                                         )
                                         var erefs List[Text] = []
                                         var epi = 0
-                                        while epi < len(md.params) {
+                                        while epi < md.params.len() {
                                             if md.params[epi].has_def && md.params[epi].def_expr.is_some() {
                                                 receipt_collect_expr_refs(
                                                     parsed.arena,
@@ -316,7 +316,7 @@ impl ReceiptEmitter {
                             receipt_collect_type_refs(parsed.arena, d.ret_ty, trefs, 0)
                             var fi = 0
                             var t_unsafe = false
-                            while fi < len(d.fields) {
+                            while fi < d.fields.len() {
                                 tb.push("|f:")
                                 tb.push(d.fields[fi].name)
                                 tb.push(":")
@@ -341,7 +341,7 @@ impl ReceiptEmitter {
                                 fi = d_inc(fi)
                             }
                             var ci = 0
-                            while ci < len(d.clauses) {
+                            while ci < d.clauses.len() {
                                 tb.push("|w:")
                                 receipt_ser_expr(parsed.arena, d.clauses[ci], tb, 0)
                                 receipt_collect_expr_refs(parsed.arena, d.clauses[ci], trefs, 0)
@@ -377,11 +377,11 @@ impl ReceiptEmitter {
                             tr_b.push(d.name)
                             var tr_refs List[Text] = []
                             var tmi = 0
-                            while tmi < len(d.methods) {
+                            while tmi < d.methods.len() {
                                 let mdid = d.methods[tmi]
                                 if mdid.is_some() {
                                     let midx = mdid.raw() - 1
-                                    if midx >= 0 && midx < len(parsed.arena.decls) {
+                                    if midx >= 0 && midx < parsed.arena.decls.len() {
                                         let md = parsed.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                             let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
@@ -394,7 +394,7 @@ impl ReceiptEmitter {
                                             var m_unsafe_cl = false
                                             var m_has_pdef = false
                                             var mpi = 0
-                                            while mpi < len(md.params) {
+                                            while mpi < md.params.len() {
                                                 receipt_collect_type_refs(parsed.arena, md.params[mpi].ty, mrefs, 0)
                                                 if md.params[mpi].has_def && md.params[mpi].def_expr.is_some() {
                                                     m_has_pdef = true
@@ -417,7 +417,7 @@ impl ReceiptEmitter {
                                             })
                                             receipt_collect_type_refs(parsed.arena, md.ret_ty, mrefs, 0)
                                             var mci = 0
-                                            while mci < len(md.clauses) {
+                                            while mci < md.clauses.len() {
                                                 mb.push("|c:")
                                                 receipt_ser_expr(parsed.arena, md.clauses[mci], mb, 0)
                                                 receipt_collect_expr_refs(parsed.arena, md.clauses[mci], mrefs, 0)
@@ -426,7 +426,7 @@ impl ReceiptEmitter {
                                                 }
                                                 mci = d_inc(mci)
                                             }
-                                            if len(md.body) > 0 {
+                                            if md.body.len() > 0 {
                                                 mb.push("|b:")
                                                 receipt_ser_stmts(parsed.arena, md.body, mb, 0)
                                                 receipt_collect_stmts_refs(parsed.arena, md.body, mrefs, 0)
@@ -493,7 +493,7 @@ impl ReceiptEmitter {
         // Post-Pass-1: Wire `impl` methods & inherited trait default methods / trait param defaults
         // into implementing type `X` (and explicit trait impls into `Trait`) — declaration-order independent!
         var ili = 0
-        while ili < len(impl_links) {
+        while ili < impl_links.len() {
             let link = impl_links[ili]
             var oidx = receipt_find_sym_idx(syms, link.owner)
             if oidx < 0 {
@@ -505,13 +505,13 @@ impl ReceiptEmitter {
                         def_digest = crypto.crypto_sha256_hex("impl_owner:" ++ link.owner)
                         refs = []
                 })
-                oidx = len(syms) - 1
+                oidx = syms.len() - 1
             }
-            if oidx >= 0 && oidx < len(syms) {
+            if oidx >= 0 && oidx < syms.len() {
                 var ob = text.TextBuilder.new()
                 ob.push(syms[oidx].def_digest)
                 var esi = 0
-                while esi < len(link.explicit_syms) {
+                while esi < link.explicit_syms.len() {
                     let esym = link.explicit_syms[esi]
                     receipt_push_unique_ref(syms[oidx].refs, esym)
                     ob.push("|m:")
@@ -522,7 +522,7 @@ impl ReceiptEmitter {
                 }
                 if !link.trait_name.is_empty() {
                     var tmi2 = 0
-                    while tmi2 < len(trait_method_metas) {
+                    while tmi2 < trait_method_metas.len() {
                         let tm = trait_method_metas[tmi2]
                         if tm.trait_name == link.trait_name {
                             let is_inherited = !receipt_text_has(link.explicit_methods, tm.method_name)
@@ -538,11 +538,11 @@ impl ReceiptEmitter {
                         tmi2 = d_inc(tmi2)
                     }
                     let tr_idx = receipt_find_sym_idx(syms, link.trait_name)
-                    if tr_idx >= 0 && tr_idx < len(syms) {
+                    if tr_idx >= 0 && tr_idx < syms.len() {
                         var trb = text.TextBuilder.new()
                         trb.push(syms[tr_idx].def_digest)
                         var esi2 = 0
-                        while esi2 < len(link.explicit_syms) {
+                        while esi2 < link.explicit_syms.len() {
                             let esym = link.explicit_syms[esi2]
                             receipt_push_unique_ref(syms[tr_idx].refs, esym)
                             trb.push("|impl:")
@@ -563,14 +563,14 @@ impl ReceiptEmitter {
         // and propagate transitive `unsafe`/`extern "C"` assumptions across the call/ref graph!
         var all_assumps List[ReceiptAssumpRec] = []
         var dai = 0
-        while dai < len(direct_assumps) {
+        while dai < direct_assumps.len() {
             receipt_push_assump(all_assumps, direct_assumps[dai])
             dai = d_inc(dai)
         }
 
         var spec_entries List[json.JsonValue] = []
         var si = 0
-        while si < len(syms) {
+        while si < syms.len() {
             let sym = syms[si]
             if sym.is_fn {
                 let cone_deps = receipt_transitive_deps(syms, sym.name)
@@ -579,7 +579,7 @@ impl ReceiptEmitter {
                 cb.push(sym.spec_sha)
                 var deps_j List[json.JsonValue] = []
                 var cdi = 0
-                while cdi < len(cone_deps) {
+                while cdi < cone_deps.len() {
                     let dep_nm = cone_deps[cdi]
                     deps_j.push(json.JStr(dep_nm))
                     cb.push("|")
@@ -588,7 +588,7 @@ impl ReceiptEmitter {
                     cb.push(receipt_find_sym_digest(syms, dep_nm))
                     // Propagate any direct assumption on `dep_nm` as a transitive assumption on `sym.name`
                     var ai = 0
-                    while ai < len(direct_assumps) {
+                    while ai < direct_assumps.len() {
                         let da = direct_assumps[ai]
                         if da.symbol == dep_nm {
                             receipt_push_assump(
@@ -623,7 +623,7 @@ impl ReceiptEmitter {
 
         var assumptions List[json.JsonValue] = []
         var aai = 0
-        while aai < len(all_assumps) {
+        while aai < all_assumps.len() {
             let a = all_assumps[aai]
             assumptions.push(
                 ReceiptEmitter.mk_assumption_json(a.kind, a.symbol, a.target_symbol, a.transitive, a.detail)
@@ -641,7 +641,7 @@ impl ReceiptEmitter {
         let c_refuted = if rep.clauses_refuted < 0 { 0 } else { rep.clauses_refuted }
         let c_unsup = if rep.clauses_unsupported < 0 { 0 } else { rep.clauses_unsupported }
         let l0_cnt = if rep.l0_proofs < 0 { 0 } else { rep.l0_proofs }
-        let diag_cnt = len(rep.diagnostics)
+        let diag_cnt = rep.diagnostics.len()
 
         let total_clauses = d_add(c_proved, d_add(c_refuted, c_unsup))
         let extra_safety = if l0_cnt > c_proved { l0_cnt - c_proved } else { 0 }
@@ -689,7 +689,7 @@ impl ReceiptEmitter {
             skipped_count = taut_kernel.SkippedCount.from(0)
             unspec_pub_fns = unspec_pub_fns
             verdict = front_verdict
-            axiom_policy_status = if len(eff_axioms) > 0 { taut_kernel.AxiomPolicyStatus.DisallowedAxiom } else { taut_kernel.AxiomPolicyStatus.Compliant }
+            axiom_policy_status = if eff_axioms.len() > 0 { taut_kernel.AxiomPolicyStatus.DisallowedAxiom } else { taut_kernel.AxiomPolicyStatus.Compliant }
             transitive_axioms = eff_axioms
             approved_axiom_policy = []
             lean_replayed_roots = taut_kernel.ObligationCount.from(0)
@@ -717,7 +717,7 @@ impl ReceiptEmitter {
         if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.Uncovered.tag() {
             taint_reasons.push("incomplete_obligations")
         }
-        if !receipt_failed && strict_coverage && len(unspec_pub_fns) > 0 {
+        if !receipt_failed && strict_coverage && unspec_pub_fns.len() > 0 {
             taint_reasons.push("unspecified_public_functions")
         }
         match cov_stamp.opt_out_taint_reason() {
@@ -727,11 +727,11 @@ impl ReceiptEmitter {
 
         let verdict = if receipt_failed {
             taut_kernel.ReceiptVerdict.Failed
-        } else if len(taint_reasons) > 0 {
+        } else if taint_reasons.len() > 0 {
             taut_kernel.ReceiptVerdict.Tainted
-        } else if len(eff_axioms) > 0 {
+        } else if eff_axioms.len() > 0 {
             taut_kernel.ReceiptVerdict.ProvedWithAxioms
-        } else if len(assumptions) > 0 {
+        } else if assumptions.len() > 0 {
             taut_kernel.ReceiptVerdict.ProvedWithAssumptions
         } else {
             taut_kernel.ReceiptVerdict.ProvedClean
@@ -740,7 +740,7 @@ impl ReceiptEmitter {
         // Build canonical `layer_coverage` JSON entry matching `taut-kernel` schema
         var unspec_j List[json.JsonValue] = []
         var ui = 0
-        while ui < len(unspec_pub_fns) {
+        while ui < unspec_pub_fns.len() {
             unspec_j.push(json.JStr(unspec_pub_fns[ui]))
             ui = d_inc(ui)
         }
@@ -773,7 +773,7 @@ impl ReceiptEmitter {
 
         var taints_j List[json.JsonValue] = []
         var ti = 0
-        while ti < len(taint_reasons) {
+        while ti < taint_reasons.len() {
             taints_j.push(json.JStr(taint_reasons[ti]))
             ti = d_inc(ti)
         }
@@ -796,7 +796,7 @@ impl ReceiptEmitter {
             rep,
             mir_verified,
             false,
-            skip_verify || len(eff_axioms) > 0
+            skip_verify || eff_axioms.len() > 0
         )
 
         var raw_doc = json.JsonValue.object()
@@ -819,7 +819,7 @@ impl ReceiptEmitter {
         .set("functional_spec_verdict", json.JStr(ep_summary.functional_spec_verdict().label()))
         .set("unspec_pub_fns", json.JArr(unspec_j))
         .set("source_sha256", json.JStr(CompilerPipeline.sha256_hex_bytes(src.to_bytes())))
-        if len(prop_eps) > 0 {
+        if prop_eps.len() > 0 {
             raw_doc = raw_doc.set("property_endpoints", ReceiptPropertyBuilder.to_json_array(prop_eps))
         }
         raw_doc = cov_stamp.apply_to_doc(raw_doc)
@@ -836,7 +836,7 @@ impl ReceiptEmitter {
             && !front_verdict.blocks_strict_gate()
             && ep_summary.is_functional_spec_covered()
             && ep_summary.is_safety_lowering_covered()
-            && len(unspec_pub_fns) == 0
+            && unspec_pub_fns.len() == 0
             && (!cov_stamp.active || cov_stamp.full_coverage_certified)
             && auditor.audit_json_strict(sealed_json).status() == taut_kernel.AuditStatus.Verified
 
@@ -882,7 +882,7 @@ impl ReceiptEmitter {
         sig_b.push(":unsafe=")
         sig_b.push(if d.is_unsafe { "1" } else { "0" })
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             sig_b.push("|@")
             sig_b.push(d.attrs[ai].path)
             ai = d_inc(ai)
@@ -892,7 +892,7 @@ impl ReceiptEmitter {
         var refs List[Text] = []
         var has_unsafe_clause = false
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             receipt_collect_type_refs(arena, d.params[pi].ty, refs, 0)
             if d.params[pi].has_def && d.params[pi].def_expr.is_some() {
                 receipt_collect_expr_refs(arena, d.params[pi].def_expr, refs, 0)
@@ -905,7 +905,7 @@ impl ReceiptEmitter {
         receipt_collect_type_refs(arena, d.ret_ty, refs, 0)
 
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             let cid = d.clauses[ci]
             let ck = taut_verify_pure.classify_fn_clause(src, arena, cid)
             if ck.tag() == taut_verify_pure.FnClauseKind.FnEnsures.tag() {
@@ -945,7 +945,7 @@ impl ReceiptEmitter {
         if is_pub && !has_ensures && sym_name != "main" {
             var dup = false
             var ui = 0
-            while ui < len(unspec_pub_fns) {
+            while ui < unspec_pub_fns.len() {
                 if unspec_pub_fns[ui] == sym_name { dup = true }
                 ui = d_inc(ui)
             }
@@ -1009,7 +1009,7 @@ impl ReceiptEmitter {
 
 pure fn receipt_push_assump(inout dst List[ReceiptAssumpRec], rec ReceiptAssumpRec) {
     var i = 0
-    while i < len(dst) {
+    while i < dst.len() {
         let cur = dst[i]
         if cur.kind == rec.kind && cur.symbol == rec.symbol && cur.target_symbol == rec.target_symbol
             && cur.transitive == rec.transitive {
@@ -1022,7 +1022,7 @@ pure fn receipt_push_assump(inout dst List[ReceiptAssumpRec], rec ReceiptAssumpR
 
 pure fn receipt_text_has(xs List[Text], v Text) Bool {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == v { return true }
         i = d_inc(i)
     }
@@ -1037,7 +1037,7 @@ pure fn receipt_push_unique_ref(inout dst List[Text], name Text) {
 
 pure fn receipt_find_sym_idx(syms List[ReceiptSymInfo], name Text) Int {
     var i = 0
-    while i < len(syms) {
+    while i < syms.len() {
         if syms[i].name == name { return i }
         i = d_inc(i)
     }
@@ -1046,20 +1046,20 @@ pure fn receipt_find_sym_idx(syms List[ReceiptSymInfo], name Text) Int {
 
 pure fn receipt_find_sym_digest(syms List[ReceiptSymInfo], name Text) Text {
     let idx = receipt_find_sym_idx(syms, name)
-    if idx >= 0 && idx < len(syms) { syms[idx].def_digest } else { "" }
+    if idx >= 0 && idx < syms.len() { syms[idx].def_digest } else { "" }
 }
 
 pure fn receipt_sort_texts(xs List[Text]) List[Text] {
     var out List[Text] = []
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         out.push(xs[i])
         i = d_inc(i)
     }
     var a = 0
-    while a < len(out) {
+    while a < out.len() {
         var b = d_inc(a)
-        while b < len(out) {
+        while b < out.len() {
             if out[b] < out[a] {
                 let tmp = out[a]
                 out[a] = out[b]
@@ -1076,16 +1076,16 @@ pure fn receipt_transitive_deps(syms List[ReceiptSymInfo], root_name Text) List[
     var deps List[Text] = []
     var queue List[Text] = [root_name]
     var head = 0
-    while head < len(queue) && len(deps) < 128
-        invariant head >= 0 && len(deps) >= 0
+    while head < queue.len() && deps.len() < 128
+        invariant head >= 0 && deps.len() >= 0
     {
         let cur = queue[head]
         head = d_inc(head)
         let sidx = receipt_find_sym_idx(syms, cur)
-        if sidx >= 0 && sidx < len(syms) {
+        if sidx >= 0 && sidx < syms.len() {
             let refs = syms[sidx].refs
             var ri = 0
-            while ri < len(refs) {
+            while ri < refs.len() {
                 let r = refs[ri]
                 if r != root_name && receipt_find_sym_idx(syms, r) >= 0 && !receipt_text_has(deps, r) {
                     deps.push(r)
@@ -1100,7 +1100,7 @@ pure fn receipt_transitive_deps(syms List[ReceiptSymInfo], root_name Text) List[
 
 pure fn receipt_attrs_has(attrs List[syntax.AttrNode], name Text) Bool {
     var i = 0
-    while i < len(attrs) {
+    while i < attrs.len() {
         if attrs[i].path == name { return true }
         i = d_inc(i)
     }
@@ -1110,7 +1110,7 @@ pure fn receipt_attrs_has(attrs List[syntax.AttrNode], name Text) Bool {
 pure fn receipt_ser_fn_sig(arena syntax.AstArena, d syntax.DeclNode, inout b text.TextBuilder) {
     b.push("(")
     var pi = 0
-    while pi < len(d.params) {
+    while pi < d.params.len() {
         if pi > 0 { b.push(",") }
         if d.params[pi].is_inout { b.push("inout ") }
         b.push(d.params[pi].name)
@@ -1132,7 +1132,7 @@ pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.
         return
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         b.push("_")
         return
     }
@@ -1140,10 +1140,10 @@ pure fn receipt_ser_type(arena syntax.AstArena, tid syntax.TypeId, inout b text.
     b.push(tn.kind.name())
     b.push(":")
     b.push(tn.name)
-    if len(tn.args) > 0 {
+    if tn.args.len() > 0 {
         b.push("[")
         var i = 0
-        while i < len(tn.args) {
+        while i < tn.args.len() {
             if i > 0 { b.push(",") }
             receipt_ser_type(arena, tn.args[i], b, d_inc(depth))
             i = d_inc(i)
@@ -1161,17 +1161,17 @@ pure fn receipt_ser_pat(arena syntax.AstArena, pid syntax.PatId, inout b text.Te
         return
     }
     let idx = pid.raw() - 1
-    if idx < 0 || idx >= len(arena.pats) {
+    if idx < 0 || idx >= arena.pats.len() {
         return
     }
     let p = arena.pats[idx]
     b.push(p.kind.name())
     b.push(":")
     b.push(p.name)
-    if len(p.sub_pats) > 0 {
+    if p.sub_pats.len() > 0 {
         b.push("(")
         var i = 0
-        while i < len(p.sub_pats) {
+        while i < p.sub_pats.len() {
             if i > 0 { b.push(",") }
             receipt_ser_pat(arena, p.sub_pats[i], b, d_inc(depth))
             i = d_inc(i)
@@ -1186,11 +1186,11 @@ pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inou
     }
     b.push("{")
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let sid = stmts[i]
         if sid.is_some() {
             let idx = sid.raw() - 1
-            if idx >= 0 && idx < len(arena.stmts) {
+            if idx >= 0 && idx < arena.stmts.len() {
                 let st = arena.stmts[idx]
                 b.push(st.kind.name())
                 b.push(":")
@@ -1213,11 +1213,11 @@ pure fn receipt_ser_stmts(arena syntax.AstArena, stmts List[syntax.StmtId], inou
                     b.push(":E=")
                     receipt_ser_expr(arena, st.expr, b, d_inc(depth))
                 }
-                if len(st.body) > 0 {
+                if st.body.len() > 0 {
                     b.push(":B=")
                     receipt_ser_stmts(arena, st.body, b, d_inc(depth))
                 }
-                if len(st.else_body) > 0 {
+                if st.else_body.len() > 0 {
                     b.push(":EB=")
                     receipt_ser_stmts(arena, st.else_body, b, d_inc(depth))
                 }
@@ -1234,7 +1234,7 @@ pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.
         return
     }
     let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) {
+    if idx < 0 || idx >= arena.exprs.len() {
         return
     }
     let en = arena.exprs[idx]
@@ -1271,12 +1271,12 @@ pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.
         b.push(":R=")
         receipt_ser_expr(arena, en.rhs, b, nd)
     }
-    if len(en.args) > 0 {
+    if en.args.len() > 0 {
         b.push(":A=[")
         var ai = 0
-        while ai < len(en.args) {
+        while ai < en.args.len() {
             if ai > 0 { b.push(",") }
-            if ai < len(en.arg_names) && !en.arg_names[ai].is_empty() {
+            if ai < en.arg_names.len() && !en.arg_names[ai].is_empty() {
                 b.push(en.arg_names[ai])
                 b.push("=")
             }
@@ -1285,14 +1285,14 @@ pure fn receipt_ser_expr(arena syntax.AstArena, eid syntax.ExprId, inout b text.
         }
         b.push("]")
     }
-    if len(en.stmts) > 0 {
+    if en.stmts.len() > 0 {
         b.push(":S=")
         receipt_ser_stmts(arena, en.stmts, b, nd)
     }
-    if len(en.arms) > 0 {
+    if en.arms.len() > 0 {
         b.push(":M=[")
         var ami = 0
-        while ami < len(en.arms) {
+        while ami < en.arms.len() {
             if ami > 0 { b.push(",") }
             receipt_ser_pat(arena, en.arms[ami].pat, b, nd)
             if en.arms[ami].guard.is_some() {
@@ -1313,13 +1313,13 @@ pure fn receipt_collect_type_refs(arena syntax.AstArena, tid syntax.TypeId, inou
         return
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return
     }
     let tn = arena.types[idx]
     receipt_push_unique_ref(dst, tn.name)
     var i = 0
-    while i < len(tn.args) {
+    while i < tn.args.len() {
         receipt_collect_type_refs(arena, tn.args[i], dst, d_inc(depth))
         i = d_inc(i)
     }
@@ -1334,17 +1334,17 @@ pure fn receipt_collect_stmts_refs(arena syntax.AstArena, stmts List[syntax.Stmt
     }
     let nd = d_inc(depth)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let sid = stmts[i]
         if sid.is_some() {
             let idx = sid.raw() - 1
-            if idx >= 0 && idx < len(arena.stmts) {
+            if idx >= 0 && idx < arena.stmts.len() {
                 let st = arena.stmts[idx]
                 if st.ty.is_some() { receipt_collect_type_refs(arena, st.ty, dst, nd) }
                 if st.lhs.is_some() { receipt_collect_expr_refs(arena, st.lhs, dst, nd) }
                 if st.expr.is_some() { receipt_collect_expr_refs(arena, st.expr, dst, nd) }
-                if len(st.body) > 0 { receipt_collect_stmts_refs(arena, st.body, dst, nd) }
-                if len(st.else_body) > 0 { receipt_collect_stmts_refs(arena, st.else_body, dst, nd) }
+                if st.body.len() > 0 { receipt_collect_stmts_refs(arena, st.body, dst, nd) }
+                if st.else_body.len() > 0 { receipt_collect_stmts_refs(arena, st.else_body, dst, nd) }
             }
         }
         i = d_inc(i)
@@ -1356,7 +1356,7 @@ pure fn receipt_collect_expr_refs(arena syntax.AstArena, eid syntax.ExprId, inou
         return
     }
     let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) {
+    if idx < 0 || idx >= arena.exprs.len() {
         return
     }
     let en = arena.exprs[idx]
@@ -1369,76 +1369,15 @@ pure fn receipt_collect_expr_refs(arena syntax.AstArena, eid syntax.ExprId, inou
     if en.rhs.is_some() { receipt_collect_expr_refs(arena, en.rhs, dst, nd) }
     if en.cond.is_some() { receipt_collect_expr_refs(arena, en.cond, dst, nd) }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         receipt_collect_expr_refs(arena, en.args[ai], dst, nd)
         ai = d_inc(ai)
     }
-    if len(en.stmts) > 0 { receipt_collect_stmts_refs(arena, en.stmts, dst, nd) }
+    if en.stmts.len() > 0 { receipt_collect_stmts_refs(arena, en.stmts, dst, nd) }
     var ami = 0
-    while ami < len(en.arms) {
+    while ami < en.arms.len() {
         if en.arms[ami].guard.is_some() { receipt_collect_expr_refs(arena, en.arms[ami].guard, dst, nd) }
         if en.arms[ami].body.is_some() { receipt_collect_expr_refs(arena, en.arms[ami].body, dst, nd) }
         ami = d_inc(ami)
     }
-}
-
-pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
-    if len(stmts) == 0 {
-        return false
-    }
-    // Fail-closed: if AST nesting exceeds `RECEIPT_MAX_DEPTH`, conservatively assume `unsafe`!
-    if depth > RECEIPT_MAX_DEPTH {
-        return true
-    }
-    var i = 0
-    while i < len(stmts) {
-        let sid = stmts[i]
-        if sid.is_some() {
-            let idx = sid.raw() - 1
-            if idx >= 0 && idx < len(arena.stmts) {
-                let st = arena.stmts[idx]
-                if st.expr.is_some() && receipt_expr_has_unsafe(arena, st.expr, d_inc(depth)) { return true }
-                if st.lhs.is_some() && receipt_expr_has_unsafe(arena, st.lhs, d_inc(depth)) { return true }
-                if len(st.body) > 0 && receipt_stmts_have_unsafe(arena, st.body, d_inc(depth)) { return true }
-                if len(st.else_body) > 0 && receipt_stmts_have_unsafe(arena, st.else_body, d_inc(depth)) { return true }
-            }
-        }
-        i = d_inc(i)
-    }
-    false
-}
-
-pure fn receipt_expr_has_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
-    if !eid.is_some() {
-        return false
-    }
-    // Fail-closed: if AST nesting exceeds `RECEIPT_MAX_DEPTH`, conservatively assume `unsafe`!
-    if depth > RECEIPT_MAX_DEPTH {
-        return true
-    }
-    let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) {
-        return false
-    }
-    let en = arena.exprs[idx]
-    if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
-        return true
-    }
-    let nd = d_inc(depth)
-    if en.lhs.is_some() && receipt_expr_has_unsafe(arena, en.lhs, nd) { return true }
-    if en.rhs.is_some() && receipt_expr_has_unsafe(arena, en.rhs, nd) { return true }
-    if en.cond.is_some() && receipt_expr_has_unsafe(arena, en.cond, nd) { return true }
-    var ai = 0
-    while ai < len(en.args) {
-        if receipt_expr_has_unsafe(arena, en.args[ai], nd) { return true }
-        ai = d_inc(ai)
-    }
-    if len(en.stmts) > 0 && receipt_stmts_have_unsafe(arena, en.stmts, nd) { return true }
-    var ami = 0
-    while ami < len(en.arms) {
-        if en.arms[ami].guard.is_some() && receipt_expr_has_unsafe(arena, en.arms[ami].guard, nd) { return true }
-        if en.arms[ami].body.is_some() && receipt_expr_has_unsafe(arena, en.arms[ami].body, nd) { return true }
-        ami = d_inc(ami)
-    }
-    false
 }

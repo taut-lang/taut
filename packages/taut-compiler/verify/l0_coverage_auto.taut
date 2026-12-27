@@ -114,7 +114,7 @@ pure fn expr_struct_eq_pure_with_if(
     }
     match a.kind {
         syntax.ExprKind.ExIf => {
-            if len(a.stmts) != 1 || len(b.stmts) != 1 || !a.rhs.is_some() || !b.rhs.is_some() {
+            if a.stmts.len() != 1 || b.stmts.len() != 1 || !a.rhs.is_some() || !b.rhs.is_some() {
                 return false
             }
             if !expr_struct_eq_pure_with_if(arena, a.cond, b.cond, env, v_inc(depth)) {
@@ -157,8 +157,8 @@ impl L0Env {
     /// monotone interval division (`numer_iv / [d, d]`) AND linear lower bound (`numer_lin >= d => v >= 1`).
     pure fn tighten_div_facts_under_env(inout self) {
         var i = 0
-        let n_df = len(self.ext.div_facts)
-        while i < n_df && i < len(self.ext.div_facts) {
+        let n_df = self.ext.div_facts.len()
+        while i < n_df && i < self.ext.div_facts.len() {
             let df = self.ext.div_facts[i]
             if df.divisor > 0 {
                 let niv = df.numer_lin.eval_interval(self)
@@ -281,7 +281,7 @@ pure fn verify_div_fact_exact_eq(
         None => { return None }
     }
     var i = 0
-    while i < len(env.ext.div_facts) {
+    while i < env.ext.div_facts.len() {
         let df = env.ext.div_facts[i]
         if df.var_name == ret_var && df.divisor == d_req && lin_eq_exact(df.numer_lin, req_lin) {
             return Some(AtomicCheckRes.proved(
@@ -317,7 +317,7 @@ impl L0Verifier {
             None => { return }
         }
         var fi = 0
-        while fi < len(rec.fields) {
+        while fi < rec.fields.len() {
             let rf = rec.fields[fi]
             if !list_has_text(en.arg_names, rf.name) {
                 let fk = base_key ++ "." ++ rf.name
@@ -358,7 +358,7 @@ impl L0Verifier {
         // Mirror unmutated dotted-field intervals and relational bounds under `"$arg:old(<k>)"`
         // so they align with `expr_to_lin`'s canonical `old(<field>)` terms for updated fields.
         var bi = 0
-        while bi < len(env.bindings) {
+        while bi < env.bindings.len() {
             let bn = env.bindings[bi].name
             if bn.contains(".") && !env.is_path_mutated(key_root_ident(bn), bn) {
                 lit_env.set("$arg:old(" ++ bn ++ ")", env.bindings[bi].iv)
@@ -366,7 +366,7 @@ impl L0Verifier {
             bi = v_inc(bi)
         }
         var ri = 0
-        while ri < len(env.rel_le) {
+        while ri < env.rel_le.len() {
             let r = env.rel_le[ri]
             let nl = if r.lhs.contains(".") && !env.is_path_mutated(key_root_ident(r.lhs), r.lhs) {
                 "$arg:old(" ++ r.lhs ++ ")"
@@ -380,7 +380,7 @@ impl L0Verifier {
             ri = v_inc(ri)
         }
         var lri = 0
-        while lri < len(env.ext.local_rel_le) {
+        while lri < env.ext.local_rel_le.len() {
             let r = env.ext.local_rel_le[lri]
             let nl = if r.lhs.contains(".") && !env.is_path_mutated(key_root_ident(r.lhs), r.lhs) {
                 "$arg:old(" ++ r.lhs ++ ")"
@@ -423,11 +423,11 @@ impl L0Verifier {
         let ul = unwrap_single_stmt_block_expr(arena, en.lhs)
         let ur = unwrap_single_stmt_block_expr(arena, en.rhs)
         let l_is_if = match arena_get_expr(arena, ul) {
-            Some(n) => n.kind.tag() == syntax.ExprKind.ExIf.tag() && len(n.stmts) == 1 && n.rhs.is_some()
+            Some(n) => n.kind.tag() == syntax.ExprKind.ExIf.tag() && n.stmts.len() == 1 && n.rhs.is_some()
             None => false
         }
         let r_is_if = match arena_get_expr(arena, ur) {
-            Some(n) => n.kind.tag() == syntax.ExprKind.ExIf.tag() && len(n.stmts) == 1 && n.rhs.is_some()
+            Some(n) => n.kind.tag() == syntax.ExprKind.ExIf.tag() && n.stmts.len() == 1 && n.rhs.is_some()
             None => false
         }
         if !l_is_if && !r_is_if {
@@ -535,7 +535,7 @@ impl L0Verifier {
         let ul = unwrap_single_stmt_block_expr(arena, lhs_eid)
         let ur = unwrap_single_stmt_block_expr(arena, rhs_eid)
         match arena_get_expr(arena, ur) {
-            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIf.tag() && len(rn.stmts) == 1 && rn.rhs.is_some() {
+            Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIf.tag() && rn.stmts.len() == 1 && rn.rhs.is_some() {
                 let te = match arena_get_stmt(arena, rn.stmts[0]) {
                     Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() { st.expr } else { syntax.ExprId.none() }
                     None => syntax.ExprId.none()
@@ -553,7 +553,7 @@ impl L0Verifier {
             None => {}
         }
         match arena_get_expr(arena, ul) {
-            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIf.tag() && len(ln.stmts) == 1 && ln.rhs.is_some() {
+            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIf.tag() && ln.stmts.len() == 1 && ln.rhs.is_some() {
                 let te = match arena_get_stmt(arena, ln.stmts[0]) {
                     Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() { st.expr } else { syntax.ExprId.none() }
                     None => syntax.ExprId.none()
@@ -711,13 +711,13 @@ impl L0Verifier {
     /// Checks whether `stmts` is a pure loop-free straight-line sequence of `StLet` statements
     /// ending in a single `StExpr` (with zero local mutations/loops/early returns).
     pure fn is_pure_let_if_chain(a syntax.AstArena, stmts List[syntax.StmtId]) Bool {
-        let n = len(stmts)
+        let n = stmts.len()
         if n < 2 || n > 8 { return false }
         var i = 0
         while i < n - 1 {
             match arena_get_stmt(a, stmts[i]) {
                 Some(st) => if st.kind.tag() != syntax.StmtKind.StLet.tag() || st.name.is_empty()
-                    || len(st.else_body) > 0 { return false }
+                    || st.else_body.len() > 0 { return false }
                 None => { return false }
             }
             i = v_inc(i)
@@ -742,7 +742,7 @@ impl L0Verifier {
         }
         var clean_env = env.clone_env()
         var i = 0
-        while i < len(self.active_body) - 1 {
+        while i < self.active_body.len() - 1 {
             match arena_get_stmt(arena, self.active_body[i]) {
                 Some(st) => { clean_env.clear_facts_for_key(st.name, true, true, true) }
                 None => {}
@@ -766,20 +766,20 @@ impl L0Verifier {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable let-chain branch", false)
         }
-        if splits > 10 || stmt_idx < 0 || stmt_idx >= len(self.active_body) {
+        if splits > 10 || stmt_idx < 0 || stmt_idx >= self.active_body.len() {
             return AtomicCheckRes.unsupported("pure let-chain split budget exceeded")
         }
         let st = match arena_get_stmt(arena, self.active_body[stmt_idx]) {
             Some(v) => v
             None => { return AtomicCheckRes.unsupported("missing stmt in let-chain") }
         }
-        let is_last = stmt_idx == len(self.active_body) - 1
+        let is_last = stmt_idx == self.active_body.len() - 1
         if is_last {
             return self.sym_exec_tail_expr_cmp(arena, st.expr, ul, ur, op_tag, env, types, splits)
         }
         let ue = unwrap_single_stmt_block_expr(arena, st.expr)
         match arena_get_expr(arena, ue) {
-            Some(en) => if en.kind.tag() == syntax.ExprKind.ExIf.tag() && len(en.stmts) == 1 && en.rhs.is_some() {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.stmts.len() == 1 && en.rhs.is_some() {
                 let te = match arena_get_stmt(arena, en.stmts[0]) {
                     Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() { ts.expr } else { syntax.ExprId.none() }
                     None => syntax.ExprId.none()
@@ -887,7 +887,7 @@ impl L0Verifier {
         if splits > 10 { return AtomicCheckRes.unsupported("tail split limit") }
         let ue = unwrap_single_stmt_block_expr(arena, tail_eid)
         match arena_get_expr(arena, ue) {
-            Some(en) => if en.kind.tag() == syntax.ExprKind.ExIf.tag() && len(en.stmts) == 1 && en.rhs.is_some() {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.stmts.len() == 1 && en.rhs.is_some() {
                 let te = match arena_get_stmt(arena, en.stmts[0]) {
                     Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() { ts.expr } else { syntax.ExprId.none() }
                     None => syntax.ExprId.none()
@@ -1071,7 +1071,7 @@ pure fn expr_mut_len_rec_precise(
                 return true
             }
             var ai = 0
-            while ai < len(en.arms) {
+            while ai < en.arms.len() {
                 if (en.arms[ai].guard.is_some()
                     && expr_mut_len_rec_precise(a, en.arms[ai].guard, arr, rt, fs, nio, hio, nd))
                     || expr_mut_len_rec_precise(a, en.arms[ai].body, arr, rt, fs, nio, hio, nd) {
@@ -1114,7 +1114,7 @@ pure fn stmts_mut_len_rec_precise(
 ) Bool {
     if d > 48 { return true }
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let muts = match arena_get_stmt(a, stmts[i]) {
             Some(st) => match st.kind {
                 syntax.StmtKind.StLet | syntax.StmtKind.StVar => st.name == rt
@@ -1265,7 +1265,7 @@ pure fn match_strict_pos_inc_expr(
     if d > 4 || !eid.is_some() { return false }
     if match_verified_unit_inc_call(a, eid, ctr, av, uinc) { return true }
     var ai = 0
-    while ai < len(inc_aliases) {
+    while ai < inc_aliases.len() {
         if expr_is_ident_named(a, eid, inc_aliases[ai])
             || match_verified_unit_inc_call(a, eid, inc_aliases[ai], av, uinc) {
             return true
@@ -1281,7 +1281,7 @@ pure fn match_strict_pos_inc_expr(
             return match eval_const_int_expr(a, en.lhs, 0) { Some(c) => c >= 1, None => false }
         }
     }
-    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
         let fn_nm = match arena_get_expr(a, en.lhs) {
             Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
             None => ""
@@ -1313,7 +1313,7 @@ pure fn stmts_strict_inc_step_ctr(
     var step = prior
     var aliases = inc_aliases
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return (false, 0) } }
         match st.kind {
             syntax.StmtKind.StBreak | syntax.StmtKind.StReturn => { return (true, -1) }
@@ -1382,59 +1382,4 @@ pure fn stmts_strict_inc_step_ctr(
         i = v_inc(i)
     }
     (true, step)
-}
-
-pure fn expr_strict_inc_step(
-    a syntax.AstArena,
-    eid syntax.ExprId,
-    ctr Text,
-    step Int,
-    aliases List[Text],
-    av List[Text],
-    uinc List[Text],
-    fs L0FrameIndex,
-    nio List[Text],
-    hio List[Text],
-    d Int
-) (Bool, Int) {
-    if d > 32 { return (false, 0) }
-    if !eid.is_some() { return (true, step) }
-    let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return (false, 0) } }
-    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
-        return stmts_strict_inc_step_ctr(a, en.stmts, ctr, step, aliases, av, uinc, fs, nio, hio, v_inc(d))
-    }
-    if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
-        if expr_mut_or_cnt(a, en.cond, ctr, true, fs, nio, hio) { return (false, 0) }
-        let tr = stmts_strict_inc_step_ctr(a, en.stmts, ctr, step, aliases, av, uinc, fs, nio, hio, v_inc(d))
-        let er = if !en.rhs.is_some() { (true, step) } else {
-            expr_strict_inc_step(a, en.rhs, ctr, step, aliases, av, uinc, fs, nio, hio, v_inc(d))
-        }
-        if !tr.0 || !er.0 { return (false, 0) }
-        if tr.1 == -1 && er.1 == -1 { return (true, -1) }
-        if tr.1 == -1 { return (true, er.1) }
-        if er.1 == -1 { return (true, tr.1) }
-        return if tr.1 == 1 && er.1 == 1 { (true, 1) } else { (true, 0) }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
-        if len(en.arms) == 0 || expr_mut_or_cnt(a, en.lhs, ctr, true, fs, nio, hio) { return (false, 0) }
-        var any_fall = false
-        var all_stepped = true
-        var ai = 0
-        while ai < len(en.arms) {
-            let arm = en.arms[ai]
-            if arm.guard.is_some() && expr_mut_or_cnt(a, arm.guard, ctr, true, fs, nio, hio) {
-                return (false, 0)
-            }
-            let ar = expr_strict_inc_step(a, arm.body, ctr, step, aliases, av, uinc, fs, nio, hio, v_inc(d))
-            if !ar.0 { return (false, 0) }
-            if ar.1 != -1 {
-                any_fall = true
-                if ar.1 != 1 { all_stepped = false }
-            }
-            ai = v_inc(ai)
-        }
-        if !any_fall { return (true, -1) }
-        return if all_stepped { (true, 1) } else { (true, 0) }
-    }
-    (!expr_mut_or_cnt(a, eid, ctr, true, fs, nio, hio), step)
 }

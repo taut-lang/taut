@@ -159,7 +159,7 @@ impl MirDataBlob {
     /// Creates a NUL-terminated `.rodata` C string blob (`c"..."`) with optional custom section placement.
     pure fn cstr_rodata(name Text, s Text, align Int, section_name Text) MirDataBlob {
         let raw = s.to_bytes()
-        var out = Bytes.with_capacity(mir_inc(len(raw)))
+        var out = Bytes.with_capacity(mir_inc(raw.len()))
         out.append(raw)
         out.push(0u8)
         MirDataBlob.rodata_in_section(name, out, align, section_name)
@@ -197,30 +197,30 @@ impl MirDataBlob {
 impl MirModule {
     /// Registers a static data blob and returns its index in `self.data_blobs`.
     pub pure fn add_data_blob(inout self, blob MirDataBlob) Int
-        ensures len(self.data_blobs) == old(len(self.data_blobs)) + 1
-        ensures result == old(len(self.data_blobs))
+        ensures self.data_blobs.len() == old(self.data_blobs.len()) + 1
+        ensures result == old(self.data_blobs.len())
     {
-        let idx = len(self.data_blobs)
+        let idx = self.data_blobs.len()
         self.data_blobs.push(blob)
         idx
     }
 
     /// Convenience helper registering a `.rodata` (or custom-section `.rodata.*`) byte blob.
     pub pure fn add_rodata_blob(inout self, name Text, bytes Bytes, align Int, section_name Text) Int
-        ensures len(self.data_blobs) == old(len(self.data_blobs)) + 1
-        ensures result == old(len(self.data_blobs))
+        ensures self.data_blobs.len() == old(self.data_blobs.len()) + 1
+        ensures result == old(self.data_blobs.len())
     {
-        let idx = len(self.data_blobs)
+        let idx = self.data_blobs.len()
         self.data_blobs.push(MirDataBlob.rodata_in_section(name, bytes, align, section_name))
         idx
     }
 
     /// Convenience helper registering a NUL-terminated `.rodata` C string blob.
     pub pure fn add_cstr_blob(inout self, name Text, s Text, align Int, section_name Text) Int
-        ensures len(self.data_blobs) == old(len(self.data_blobs)) + 1
-        ensures result == old(len(self.data_blobs))
+        ensures self.data_blobs.len() == old(self.data_blobs.len()) + 1
+        ensures result == old(self.data_blobs.len())
     {
-        let idx = len(self.data_blobs)
+        let idx = self.data_blobs.len()
         self.data_blobs.push(MirDataBlob.cstr_rodata(name, s, align, section_name))
         idx
     }
@@ -228,7 +228,7 @@ impl MirModule {
     /// Looks up a registered `MirDataBlob` by symbol name.
     pure fn find_data_blob(self, name Text) Option[Int] {
         var i = 0
-        while i < len(self.data_blobs) {
+        while i < self.data_blobs.len() {
             if self.data_blobs[i].name == name {
                 return Some(i)
             }
@@ -239,12 +239,12 @@ impl MirModule {
 
     /// Assigns a custom code section name (e.g. `".text.boot"`) to function `fn_name`.
     pub pure fn set_fn_section(inout self, fn_name Text, section_name Text) Bool
-        ensures len(self.funcs) == old(len(self.funcs))
-        ensures result => len(self.funcs) > 0
+        ensures self.funcs.len() == old(self.funcs.len())
+        ensures result => self.funcs.len() > 0
     {
         var i = 0
-        while i < len(self.funcs)
-            invariant i >= 0 && len(self.funcs) == old(len(self.funcs))
+        while i < self.funcs.len()
+            invariant i >= 0 && self.funcs.len() == old(self.funcs.len())
         {
             if self.funcs[i].name == fn_name {
                 var f = self.funcs[i]
@@ -259,14 +259,14 @@ impl MirModule {
 
     /// Returns `true` iff any function or data blob specifies a custom section name (`KBC_FLAG_WAVE7_META`).
     pub pure fn has_custom_sections(self) Bool
-        ensures !result || (len(self.funcs) > 0 || len(self.data_blobs) > 0)
+        ensures !result || (self.funcs.len() > 0 || self.data_blobs.len() > 0)
     {
-        if len(self.funcs) == 0 && len(self.data_blobs) == 0 {
+        if self.funcs.len() == 0 && self.data_blobs.len() == 0 {
             false
         } else {
             var found = false
             var fi = 0
-            while fi < len(self.funcs) {
+            while fi < self.funcs.len() {
                 if !self.funcs[fi].section_name.is_empty() {
                     found = true
                     break
@@ -275,7 +275,7 @@ impl MirModule {
             }
             if !found {
                 var di = 0
-                while di < len(self.data_blobs) {
+                while di < self.data_blobs.len() {
                     if !self.data_blobs[di].section_name.is_empty() {
                         found = true
                         break
@@ -292,16 +292,16 @@ impl MirModule {
         var found = false
         var max_t = 0
         var fi = 0
-        while fi < len(self.funcs) {
+        while fi < self.funcs.len() {
             let f = self.funcs[fi]
             var bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 let blk = f.blocks[bi]
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
                     if ins.op.tag() == MirOpKind.OpEnumNew.tag()
-                        && len(ins.args) == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
+                        && ins.args.len() == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
                         if !found || ins.imm_int > max_t {
                             max_t = ins.imm_int
                         }
@@ -321,7 +321,7 @@ impl MirModule {
             return true
         }
         let didx = self.find_distinct(key)
-        didx >= 0 && didx < len(self.distincts) && self.distincts[didx].base_ty.fits_32bit_word()
+        didx >= 0 && didx < self.distincts.len() && self.distincts[didx].base_ty.fits_32bit_word()
     }
 
     /// Returns per-slot byte stride (`4` for 32-bit scalar-only PODs, `8` for 64-bit or pointer/i64-bearing PODs).
@@ -335,12 +335,12 @@ impl MirModule {
         match ty.kind {
             MirTypeKind.MtRecord => {
                 let ridx = self.find_record(ty.name)
-                if ridx < 0 || ridx >= len(self.records) {
+                if ridx < 0 || ridx >= self.records.len() {
                     return 8
                 }
                 let fts = self.records[ridx].field_tys
                 var fi = 0
-                while fi < len(fts) {
+                while fi < fts.len() {
                     if !fts[fi].fits_32bit_word() {
                         return 8
                     }
@@ -377,12 +377,12 @@ impl MirModule {
                     return if ok_ok && err_ok { 4 } else { 8 }
                 }
                 let eidx = self.find_enum(ty.name)
-                if eidx < 0 || eidx >= len(self.enums) {
+                if eidx < 0 || eidx >= self.enums.len() {
                     return 8
                 }
                 let ed = self.enums[eidx]
                 var vi = 0
-                while vi < len(ed.has_payload) && vi < len(ed.payload_tys) {
+                while vi < ed.has_payload.len() && vi < ed.payload_tys.len() {
                     if ed.has_payload[vi] {
                         let pty = ed.payload_tys[vi]
                         if pty.kind.tag() == MirTypeKind.MtTuple.tag() && pty.name == "__VariantMultiPayload" {
@@ -452,7 +452,7 @@ pure fn kbc_append_user_data_blob(inout kbc Bytes, db MirDataBlob) Result[Bool, 
             discard kbc_push_u32_le_checked(kbc, db.bss_size, "kbc bss blob size")?
         }
         MirDataKind.DkRodata | MirDataKind.DkData | MirDataKind.DkTls => {
-            discard kbc_push_u32_le_checked(kbc, len(db.bytes), "kbc data blob len")?
+            discard kbc_push_u32_le_checked(kbc, db.bytes.len(), "kbc data blob len")?
             kbc.append(db.bytes)
         }
     }
@@ -486,13 +486,13 @@ pure fn kbc_append_wave7_section_trailer(
     blob_sections List[Text]
 ) Result[Bool, Text] {
     var fi = 0
-    while fi < len(fn_sections) {
+    while fi < fn_sections.len() {
         discard kbc_push_lp_checked(kbc, fn_sections[fi], "kbc wave7 fn section")?
         discard kbc_push_u32_le_checked(kbc, 0, "kbc wave7 fn dbg_vars")?
         fi = mir_inc(fi)
     }
     var bi = 0
-    while bi < len(blob_sections) {
+    while bi < blob_sections.len() {
         discard kbc_push_lp_checked(kbc, blob_sections[bi], "kbc wave7 blob section")?
         bi = mir_inc(bi)
     }
@@ -507,25 +507,25 @@ pure fn kbc_append_hosted_blobs_and_trailers(
     has_os Bool,
     has_wave7 Bool
 ) Result[Bool, Text] {
-    let data_blob_end = len(m.strings) + len(m.data_blobs)
+    let data_blob_end = m.strings.len() + m.data_blobs.len()
     let base_blobs = data_blob_end + 2
     let total_blobs = if has_os { base_blobs + KBC_OS_DATA_BLOB_COUNT } else { base_blobs }
     discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc string count")?
     var blob_secs List[Text] = []
     var si = 0
-    while si < len(m.strings) {
+    while si < m.strings.len() {
         let sname = ".str." ++ text.from_int(si)
         discard kbc_push_lp_checked(kbc, sname, "kbc str sym")?
         discard kbc_push_u32_le_checked(kbc, 1, "kbc str align")?
         let sraw = m.strings[si].to_bytes()
-        discard kbc_push_u32_le_checked(kbc, mir_inc(len(sraw)), "kbc str len")?
+        discard kbc_push_u32_le_checked(kbc, mir_inc(sraw.len()), "kbc str len")?
         kbc.append(sraw)
         kbc.push(0u8)
         blob_secs.push("")
         si = mir_inc(si)
     }
     var dbi = 0
-    while dbi < len(m.data_blobs) {
+    while dbi < m.data_blobs.len() {
         discard kbc_append_user_data_blob(kbc, m.data_blobs[dbi])?
         blob_secs.push(m.data_blobs[dbi].section_name)
         dbi = mir_inc(dbi)
@@ -544,7 +544,7 @@ pure fn kbc_append_hosted_blobs_and_trailers(
     }
     discard kbc_append_ext_meta_trailer_with_relocs(kbc, m, total_nf, total_blobs)?
     if has_wave7 {
-        let user_nf = len(m.funcs)
+        let user_nf = m.funcs.len()
         var fn_secs List[Text] = []
         var fsi = 0
         while fsi < total_nf {
@@ -579,556 +579,10 @@ pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
         || name.starts_with("__taut_print_")
 }
 
-impl MirType {
-    /// Returns `true` iff `self` is a 128-bit hardware SIMD vector value (`K_TY_V128`, 16 bytes).
-    pub pure fn is_v128(self) Bool {
-        self.kind.tag() == MirTypeKind.MtPtr.tag()
-            && self.name.match("V128" | "Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
-    }
-
-    /// Returns `true` iff `self` is a concrete `List[Float32]` stored with contiguous 4-byte elements.
-    pub pure fn is_packed_f32_list(self) Bool {
-        self.kind.tag() == MirTypeKind.MtList.tag() && self.elem_name.match("Float32" | "Float16" | "BFloat16")
-    }
-
-    pub pure fn v128() MirType {
-        MirType { kind = MirTypeKind.MtPtr, name = "V128", word_len = 2, elem_name = "v128", err_name = "" }
-    }
-
-    pub pure fn f32x4() MirType {
-        MirType { kind = MirTypeKind.MtPtr, name = "Float32x4", word_len = 2, elem_name = "Float32", err_name = "" }
-    }
-
-    pub pure fn f64x2() MirType {
-        MirType { kind = MirTypeKind.MtPtr, name = "Float64x2", word_len = 2, elem_name = "Float", err_name = "" }
-    }
-
-    pub pure fn i32x4() MirType {
-        MirType { kind = MirTypeKind.MtPtr, name = "Int32x4", word_len = 2, elem_name = "Int32", err_name = "" }
-    }
-
-    pub pure fn i64x2() MirType {
-        MirType { kind = MirTypeKind.MtPtr, name = "Int64x2", word_len = 2, elem_name = "Int", err_name = "" }
-    }
-
-    pub pure fn u8x16() MirType {
-        MirType { kind = MirTypeKind.MtPtr, name = "UInt8x16", word_len = 2, elem_name = "UInt8", err_name = "" }
-    }
-
-    /// Returns `true` iff `self` is a machine-register scalar (`Unit`, integer, `Bool`, float, or raw `Ptr`; excludes 16B `V128`).
-    pure fn is_flat_scalar(self) Bool {
-        match self.kind {
-            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
-                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat => true
-            MirTypeKind.MtPtr => !self.is_v128()
-            MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
-        }
-    }
-}
-
-/// Explicit, typed intrinsic identifier carried on `MirOpKind.OpIntrin` (`ins.imm_int = kind.tag()`).
-/// Validated fail-closed (arity, operand types, result type, CoW guard) by `MirModule.validate_inst_intrin`.
-@ffi.repr(UInt8)
-@derive(EnumName)
-pub enum MirIntrinKind {
-    MiSimdBytesCmpeqMask16 = 1
-    MiSimdBytesCmpltMask16 = 2
-    MiSimdBytesCmpgtMask16 = 3
-    MiSimdF32x4New = 10
-    MiSimdF32x4Splat = 11
-    MiSimdF32x4Load = 12
-    MiSimdF32x4Lane = 13
-    MiSimdF32x4Add = 14
-    MiSimdF32x4Sub = 15
-    MiSimdF32x4Mul = 16
-    MiSimdF32x4Div = 17
-    MiSimdF32x4Min = 18
-    MiSimdF32x4Max = 19
-    MiSimdF32x4Fma = 20
-    MiSimdF32x4Select = 21
-    MiSimdF32x4ReduceSum = 22
-    MiSimdF32x4Dot = 23
-    MiSimdF64x2New = 30
-    MiSimdF64x2Splat = 31
-    MiSimdF64x2Load = 32
-    MiSimdF64x2Lane = 33
-    MiSimdF64x2Add = 34
-    MiSimdF64x2Sub = 35
-    MiSimdF64x2Mul = 36
-    MiSimdF64x2Div = 37
-    MiSimdF64x2Min = 38
-    MiSimdF64x2Max = 39
-    MiSimdF64x2Fma = 40
-    MiSimdF64x2ReduceSum = 41
-    MiSimdF64x2Dot = 42
-    MiSimdI32x4New = 50
-    MiSimdI32x4Splat = 51
-    MiSimdI32x4Lane = 52
-    MiSimdI32x4Add = 53
-    MiSimdI32x4Sub = 54
-    MiSimdI32x4Mul = 55
-    MiSimdI32x4Min = 56
-    MiSimdI32x4Max = 57
-    MiSimdI32x4ReduceSum = 58
-    MiSimdI64x2New = 60
-    MiSimdI64x2Splat = 61
-    MiSimdI64x2Lane = 62
-    MiSimdI64x2Add = 63
-    MiSimdI64x2Sub = 64
-    MiSimdI64x2Mul = 65
-    MiSimdI64x2ReduceSum = 66
-    MiSimdU8x16Splat = 70
-    MiSimdU8x16LoadBytes = 71
-    MiSimdU8x16StoreBytes = 72
-    MiSimdU8x16Lane = 73
-    MiSimdU8x16SetLane = 74
-    MiSimdU8x16CmpeqMask = 75
-    MiSimdU8x16CmpltMask = 76
-    MiSimdU8x16ReduceSum = 77
-    MiV128And = 78
-    MiV128Or = 79
-    MiV128Xor = 80
-    MiV128LoadPtr = 81
-    MiV128StorePtr = 82
-    MiV128FromU64x2 = 83
-    MiV128LaneU64 = 84
-    MiAesEnc = 90
-    MiAesEncLast = 91
-    MiAesDec = 92
-    MiAesDecLast = 93
-    MiAesImc = 94
-    MiClmulLo = 95
-    MiClmulHi = 96
-    MiBitClz = 100
-    MiBitCtz = 101
-    MiBitPopcnt = 102
-    MiBitRev = 103
-    MiBitBswap = 104
-    MiBitRotl = 105
-    MiBitRotr = 106
-}
-
-impl MirIntrinKind {
-    pub pure fn from_code(code Int) Option[MirIntrinKind] {
-        match code {
-            1 => Some(MirIntrinKind.MiSimdBytesCmpeqMask16)
-            2 => Some(MirIntrinKind.MiSimdBytesCmpltMask16)
-            3 => Some(MirIntrinKind.MiSimdBytesCmpgtMask16)
-            10 => Some(MirIntrinKind.MiSimdF32x4New)
-            11 => Some(MirIntrinKind.MiSimdF32x4Splat)
-            12 => Some(MirIntrinKind.MiSimdF32x4Load)
-            13 => Some(MirIntrinKind.MiSimdF32x4Lane)
-            14 => Some(MirIntrinKind.MiSimdF32x4Add)
-            15 => Some(MirIntrinKind.MiSimdF32x4Sub)
-            16 => Some(MirIntrinKind.MiSimdF32x4Mul)
-            17 => Some(MirIntrinKind.MiSimdF32x4Div)
-            18 => Some(MirIntrinKind.MiSimdF32x4Min)
-            19 => Some(MirIntrinKind.MiSimdF32x4Max)
-            20 => Some(MirIntrinKind.MiSimdF32x4Fma)
-            21 => Some(MirIntrinKind.MiSimdF32x4Select)
-            22 => Some(MirIntrinKind.MiSimdF32x4ReduceSum)
-            23 => Some(MirIntrinKind.MiSimdF32x4Dot)
-            30 => Some(MirIntrinKind.MiSimdF64x2New)
-            31 => Some(MirIntrinKind.MiSimdF64x2Splat)
-            32 => Some(MirIntrinKind.MiSimdF64x2Load)
-            33 => Some(MirIntrinKind.MiSimdF64x2Lane)
-            34 => Some(MirIntrinKind.MiSimdF64x2Add)
-            35 => Some(MirIntrinKind.MiSimdF64x2Sub)
-            36 => Some(MirIntrinKind.MiSimdF64x2Mul)
-            37 => Some(MirIntrinKind.MiSimdF64x2Div)
-            38 => Some(MirIntrinKind.MiSimdF64x2Min)
-            39 => Some(MirIntrinKind.MiSimdF64x2Max)
-            40 => Some(MirIntrinKind.MiSimdF64x2Fma)
-            41 => Some(MirIntrinKind.MiSimdF64x2ReduceSum)
-            42 => Some(MirIntrinKind.MiSimdF64x2Dot)
-            50 => Some(MirIntrinKind.MiSimdI32x4New)
-            51 => Some(MirIntrinKind.MiSimdI32x4Splat)
-            52 => Some(MirIntrinKind.MiSimdI32x4Lane)
-            53 => Some(MirIntrinKind.MiSimdI32x4Add)
-            54 => Some(MirIntrinKind.MiSimdI32x4Sub)
-            55 => Some(MirIntrinKind.MiSimdI32x4Mul)
-            56 => Some(MirIntrinKind.MiSimdI32x4Min)
-            57 => Some(MirIntrinKind.MiSimdI32x4Max)
-            58 => Some(MirIntrinKind.MiSimdI32x4ReduceSum)
-            60 => Some(MirIntrinKind.MiSimdI64x2New)
-            61 => Some(MirIntrinKind.MiSimdI64x2Splat)
-            62 => Some(MirIntrinKind.MiSimdI64x2Lane)
-            63 => Some(MirIntrinKind.MiSimdI64x2Add)
-            64 => Some(MirIntrinKind.MiSimdI64x2Sub)
-            65 => Some(MirIntrinKind.MiSimdI64x2Mul)
-            66 => Some(MirIntrinKind.MiSimdI64x2ReduceSum)
-            70 => Some(MirIntrinKind.MiSimdU8x16Splat)
-            71 => Some(MirIntrinKind.MiSimdU8x16LoadBytes)
-            72 => Some(MirIntrinKind.MiSimdU8x16StoreBytes)
-            73 => Some(MirIntrinKind.MiSimdU8x16Lane)
-            74 => Some(MirIntrinKind.MiSimdU8x16SetLane)
-            75 => Some(MirIntrinKind.MiSimdU8x16CmpeqMask)
-            76 => Some(MirIntrinKind.MiSimdU8x16CmpltMask)
-            77 => Some(MirIntrinKind.MiSimdU8x16ReduceSum)
-            78 => Some(MirIntrinKind.MiV128And)
-            79 => Some(MirIntrinKind.MiV128Or)
-            80 => Some(MirIntrinKind.MiV128Xor)
-            81 => Some(MirIntrinKind.MiV128LoadPtr)
-            82 => Some(MirIntrinKind.MiV128StorePtr)
-            83 => Some(MirIntrinKind.MiV128FromU64x2)
-            84 => Some(MirIntrinKind.MiV128LaneU64)
-            90 => Some(MirIntrinKind.MiAesEnc)
-            91 => Some(MirIntrinKind.MiAesEncLast)
-            92 => Some(MirIntrinKind.MiAesDec)
-            93 => Some(MirIntrinKind.MiAesDecLast)
-            94 => Some(MirIntrinKind.MiAesImc)
-            95 => Some(MirIntrinKind.MiClmulLo)
-            96 => Some(MirIntrinKind.MiClmulHi)
-            100 => Some(MirIntrinKind.MiBitClz)
-            101 => Some(MirIntrinKind.MiBitCtz)
-            102 => Some(MirIntrinKind.MiBitPopcnt)
-            103 => Some(MirIntrinKind.MiBitRev)
-            104 => Some(MirIntrinKind.MiBitBswap)
-            105 => Some(MirIntrinKind.MiBitRotl)
-            106 => Some(MirIntrinKind.MiBitRotr)
-            _ => None
-        }
-    }
-
-    pub pure fn expected_arity(self) Int
-        ensures result >= 1 && result <= 4
-    {
-        match self {
-            MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF64x2Splat
-                | MirIntrinKind.MiSimdF64x2ReduceSum | MirIntrinKind.MiSimdI32x4Splat
-                | MirIntrinKind.MiSimdI32x4ReduceSum | MirIntrinKind.MiSimdI64x2Splat
-                | MirIntrinKind.MiSimdI64x2ReduceSum | MirIntrinKind.MiSimdU8x16Splat
-                | MirIntrinKind.MiSimdU8x16ReduceSum | MirIntrinKind.MiV128LoadPtr | MirIntrinKind.MiAesImc
-                | MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt
-                | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap => 1
-            MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane | MirIntrinKind.MiSimdF32x4Add
-                | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul | MirIntrinKind.MiSimdF32x4Div
-                | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max | MirIntrinKind.MiSimdF32x4Dot
-                | MirIntrinKind.MiSimdF64x2New | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
-                | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
-                | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
-                | MirIntrinKind.MiSimdF64x2Dot | MirIntrinKind.MiSimdI32x4Lane | MirIntrinKind.MiSimdI32x4Add
-                | MirIntrinKind.MiSimdI32x4Sub | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4Min
-                | MirIntrinKind.MiSimdI32x4Max | MirIntrinKind.MiSimdI64x2New | MirIntrinKind.MiSimdI64x2Lane
-                | MirIntrinKind.MiSimdI64x2Add | MirIntrinKind.MiSimdI64x2Sub | MirIntrinKind.MiSimdI64x2Mul
-                | MirIntrinKind.MiSimdU8x16LoadBytes | MirIntrinKind.MiSimdU8x16Lane
-                | MirIntrinKind.MiSimdU8x16CmpeqMask | MirIntrinKind.MiSimdU8x16CmpltMask | MirIntrinKind.MiV128And
-                | MirIntrinKind.MiV128Or | MirIntrinKind.MiV128Xor | MirIntrinKind.MiV128StorePtr
-                | MirIntrinKind.MiV128FromU64x2 | MirIntrinKind.MiV128LaneU64 | MirIntrinKind.MiAesEnc
-                | MirIntrinKind.MiAesEncLast | MirIntrinKind.MiAesDec | MirIntrinKind.MiAesDecLast
-                | MirIntrinKind.MiClmulLo | MirIntrinKind.MiClmulHi | MirIntrinKind.MiBitRotl
-                | MirIntrinKind.MiBitRotr => 2
-            MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
-                | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Fma
-                | MirIntrinKind.MiSimdF32x4Select | MirIntrinKind.MiSimdF64x2Fma
-                | MirIntrinKind.MiSimdU8x16StoreBytes | MirIntrinKind.MiSimdU8x16SetLane => 3
-            MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdI32x4New => 4
-        }
-    }
-
-    pub pure fn is_void(self) Bool {
-        match self {
-            MirIntrinKind.MiV128StorePtr | MirIntrinKind.MiSimdU8x16StoreBytes => true
-            MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
-                | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4New
-                | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane
-                | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
-                | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
-                | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot | MirIntrinKind.MiSimdF64x2New
-                | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
-                | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
-                | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
-                | MirIntrinKind.MiSimdF64x2Fma | MirIntrinKind.MiSimdF64x2ReduceSum | MirIntrinKind.MiSimdF64x2Dot
-                | MirIntrinKind.MiSimdI32x4New | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Lane
-                | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub | MirIntrinKind.MiSimdI32x4Mul
-                | MirIntrinKind.MiSimdI32x4Min | MirIntrinKind.MiSimdI32x4Max | MirIntrinKind.MiSimdI32x4ReduceSum
-                | MirIntrinKind.MiSimdI64x2New | MirIntrinKind.MiSimdI64x2Splat | MirIntrinKind.MiSimdI64x2Lane
-                | MirIntrinKind.MiSimdI64x2Add | MirIntrinKind.MiSimdI64x2Sub | MirIntrinKind.MiSimdI64x2Mul
-                | MirIntrinKind.MiSimdI64x2ReduceSum | MirIntrinKind.MiSimdU8x16Splat
-                | MirIntrinKind.MiSimdU8x16LoadBytes | MirIntrinKind.MiSimdU8x16Lane
-                | MirIntrinKind.MiSimdU8x16SetLane | MirIntrinKind.MiSimdU8x16CmpeqMask
-                | MirIntrinKind.MiSimdU8x16CmpltMask | MirIntrinKind.MiSimdU8x16ReduceSum | MirIntrinKind.MiV128And
-                | MirIntrinKind.MiV128Or | MirIntrinKind.MiV128Xor | MirIntrinKind.MiV128LoadPtr
-                | MirIntrinKind.MiV128FromU64x2 | MirIntrinKind.MiV128LaneU64 | MirIntrinKind.MiAesEnc
-                | MirIntrinKind.MiAesEncLast | MirIntrinKind.MiAesDec | MirIntrinKind.MiAesDecLast
-                | MirIntrinKind.MiAesImc | MirIntrinKind.MiClmulLo | MirIntrinKind.MiClmulHi
-                | MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt
-                | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl
-                | MirIntrinKind.MiBitRotr => false
-        }
-    }
-
-    /// True iff this intrinsic never touches hosted `List`/`Bytes`/`Text` heap containers (`--no-runtime` safe).
-    pub pure fn is_freestanding_zero_heap(self) Bool {
-        match self {
-            MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
-                | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Load
-                | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdU8x16LoadBytes
-                | MirIntrinKind.MiSimdU8x16StoreBytes => false
-            MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Lane
-                | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
-                | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
-                | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot | MirIntrinKind.MiSimdF64x2New
-                | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Lane | MirIntrinKind.MiSimdF64x2Add
-                | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul | MirIntrinKind.MiSimdF64x2Div
-                | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max | MirIntrinKind.MiSimdF64x2Fma
-                | MirIntrinKind.MiSimdF64x2ReduceSum | MirIntrinKind.MiSimdF64x2Dot | MirIntrinKind.MiSimdI32x4New
-                | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Lane | MirIntrinKind.MiSimdI32x4Add
-                | MirIntrinKind.MiSimdI32x4Sub | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4Min
-                | MirIntrinKind.MiSimdI32x4Max | MirIntrinKind.MiSimdI32x4ReduceSum | MirIntrinKind.MiSimdI64x2New
-                | MirIntrinKind.MiSimdI64x2Splat | MirIntrinKind.MiSimdI64x2Lane | MirIntrinKind.MiSimdI64x2Add
-                | MirIntrinKind.MiSimdI64x2Sub | MirIntrinKind.MiSimdI64x2Mul | MirIntrinKind.MiSimdI64x2ReduceSum
-                | MirIntrinKind.MiSimdU8x16Splat | MirIntrinKind.MiSimdU8x16Lane
-                | MirIntrinKind.MiSimdU8x16SetLane | MirIntrinKind.MiSimdU8x16CmpeqMask
-                | MirIntrinKind.MiSimdU8x16CmpltMask | MirIntrinKind.MiSimdU8x16ReduceSum | MirIntrinKind.MiV128And
-                | MirIntrinKind.MiV128Or | MirIntrinKind.MiV128Xor | MirIntrinKind.MiV128LoadPtr
-                | MirIntrinKind.MiV128StorePtr | MirIntrinKind.MiV128FromU64x2 | MirIntrinKind.MiV128LaneU64
-                | MirIntrinKind.MiAesEnc | MirIntrinKind.MiAesEncLast | MirIntrinKind.MiAesDec
-                | MirIntrinKind.MiAesDecLast | MirIntrinKind.MiAesImc | MirIntrinKind.MiClmulLo
-                | MirIntrinKind.MiClmulHi | MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz
-                | MirIntrinKind.MiBitPopcnt | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap
-                | MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr => true
-        }
-    }
-
-    /// True iff this intrinsic requires 64-bit / SIMD128 / crypto hardware (rejected fail-closed on 32-bit MCUs).
-    pub pure fn requires_simd_or_crypto_hw(self) Bool {
-        match self {
-            MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt | MirIntrinKind.MiBitRev
-                | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr => false
-            MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
-                | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4New
-                | MirIntrinKind.MiSimdF32x4Splat | MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane
-                | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
-                | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
-                | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot | MirIntrinKind.MiSimdF64x2New
-                | MirIntrinKind.MiSimdF64x2Splat | MirIntrinKind.MiSimdF64x2Load | MirIntrinKind.MiSimdF64x2Lane
-                | MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
-                | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max
-                | MirIntrinKind.MiSimdF64x2Fma | MirIntrinKind.MiSimdF64x2ReduceSum | MirIntrinKind.MiSimdF64x2Dot
-                | MirIntrinKind.MiSimdI32x4New | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Lane
-                | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub | MirIntrinKind.MiSimdI32x4Mul
-                | MirIntrinKind.MiSimdI32x4Min | MirIntrinKind.MiSimdI32x4Max | MirIntrinKind.MiSimdI32x4ReduceSum
-                | MirIntrinKind.MiSimdI64x2New | MirIntrinKind.MiSimdI64x2Splat | MirIntrinKind.MiSimdI64x2Lane
-                | MirIntrinKind.MiSimdI64x2Add | MirIntrinKind.MiSimdI64x2Sub | MirIntrinKind.MiSimdI64x2Mul
-                | MirIntrinKind.MiSimdI64x2ReduceSum | MirIntrinKind.MiSimdU8x16Splat
-                | MirIntrinKind.MiSimdU8x16LoadBytes | MirIntrinKind.MiSimdU8x16StoreBytes
-                | MirIntrinKind.MiSimdU8x16Lane | MirIntrinKind.MiSimdU8x16SetLane
-                | MirIntrinKind.MiSimdU8x16CmpeqMask | MirIntrinKind.MiSimdU8x16CmpltMask
-                | MirIntrinKind.MiSimdU8x16ReduceSum | MirIntrinKind.MiV128And | MirIntrinKind.MiV128Or
-                | MirIntrinKind.MiV128Xor | MirIntrinKind.MiV128LoadPtr | MirIntrinKind.MiV128StorePtr
-                | MirIntrinKind.MiV128FromU64x2 | MirIntrinKind.MiV128LaneU64 | MirIntrinKind.MiAesEnc
-                | MirIntrinKind.MiAesEncLast | MirIntrinKind.MiAesDec | MirIntrinKind.MiAesDecLast
-                | MirIntrinKind.MiAesImc | MirIntrinKind.MiClmulLo | MirIntrinKind.MiClmulHi => true
-        }
-    }
-}
-
-pure fn mir_intrin_arg_ty(def_tys List[MirType], args List[MirValId], idx Int) MirType {
-    if idx >= 0 && idx < len(args) {
-        let vr = args[idx].raw()
-        if vr >= 0 && vr < len(def_tys) {
-            return def_tys[vr]
-        }
-    }
-    MirType.unit()
-}
-
-pure fn mir_intrin_is_i64(ty MirType) Bool {
-    ty.kind.tag() == MirTypeKind.MtInt.tag() || ty.kind.tag() == MirTypeKind.MtUInt64.tag()
-}
-
-pure fn mir_intrin_is_i32(ty MirType) Bool {
-    ty.kind.tag() == MirTypeKind.MtInt32.tag() || ty.kind.tag() == MirTypeKind.MtUInt32.tag()
-}
-
-pure fn mir_intrin_is_f64(ty MirType) Bool {
-    ty.is_float() && !ty.is_float32()
-}
-
-pure fn mir_intrin_is_raw_ptr(ty MirType) Bool {
-    ty.kind.tag() == MirTypeKind.MtPtr.tag() && !ty.is_v128()
-}
-
-pure fn mir_intrin_is_buf(ty MirType) Bool {
-    ty.kind.tag() == MirTypeKind.MtBytes.tag() || ty.kind.tag() == MirTypeKind.MtText.tag()
-}
-
-pure fn mir_intrin_v128_matches(ty MirType, expected Text) Bool {
-    ty.is_v128() && (ty.name == expected || ty.name == "V128")
-}
-
-impl MirModule {
-    /// Fail-closed SSA validator for `MirOpKind.OpIntrin` (arity, operand types, result type, CoW guard).
-    pure fn validate_inst_intrin(
-        fn_name Text,
-        ins MirInst,
-        def_tys List[MirType],
-        def_ops List[MirOpKind]
-    ) Result[Bool, Text] {
-        if ins.a0.is_some() || ins.a1.is_some() {
-            return Err("SSA error in `" ++ fn_name ++ "`: OpIntrin must carry all operands in args")
-        }
-        let Some(kind) = MirIntrinKind.from_code(ins.imm_int) else {
-            return Err("SSA error in `" ++ fn_name ++ "`: unknown OpIntrin id " ++ text.from_int(ins.imm_int))
-        }
-        let exp_ar = kind.expected_arity()
-        if len(ins.args) != exp_ar {
-            return Err(
-                "SSA error in `" ++ fn_name ++ "`: OpIntrin `" ++ kind.name() ++ "` expects "
-                ++ text.from_int(exp_ar) ++ " arg(s), got " ++ text.from_int(len(ins.args))
-            )
-        }
-        if kind.is_void() {
-            if ins.dst.is_some() || ins.ty.kind.tag() != MirTypeKind.MtUnit.tag() {
-                return Err("SSA error in `" ++ fn_name ++ "`: void OpIntrin `" ++ kind.name() ++ "` must have Unit result and no dst")
-            }
-        } else if !ins.dst.is_some() || ins.ty.kind.tag() == MirTypeKind.MtUnit.tag() {
-            return Err("SSA error in `" ++ fn_name ++ "`: value OpIntrin `" ++ kind.name() ++ "` requires non-Unit dst and result type")
-        }
-        let t0 = mir_intrin_arg_ty(def_tys, ins.args, 0)
-        let t1 = mir_intrin_arg_ty(def_tys, ins.args, 1)
-        let t2 = mir_intrin_arg_ty(def_tys, ins.args, 2)
-        let t3 = mir_intrin_arg_ty(def_tys, ins.args, 3)
-        let rty = ins.ty
-        let ok = match kind {
-            MirIntrinKind.MiSimdBytesCmpeqMask16 | MirIntrinKind.MiSimdBytesCmpltMask16
-                | MirIntrinKind.MiSimdBytesCmpgtMask16 => {
-                mir_intrin_is_buf(t0) && t1.kind.is_int() && t2.kind.is_int() && mir_intrin_is_i64(rty)
-            }
-            MirIntrinKind.MiSimdF32x4New => {
-                t0.is_float32() && t1.is_float32() && t2.is_float32() && t3.is_float32()
-                    && mir_intrin_v128_matches(rty, "Float32x4")
-            }
-            MirIntrinKind.MiSimdF32x4Splat => t0.is_float32() && mir_intrin_v128_matches(rty, "Float32x4")
-            MirIntrinKind.MiSimdF32x4Load => {
-                t0.kind.tag() == MirTypeKind.MtList.tag() && t1.kind.is_int()
-                    && mir_intrin_v128_matches(rty, "Float32x4")
-            }
-            MirIntrinKind.MiSimdF32x4Lane => mir_intrin_v128_matches(t0, "Float32x4") && t1.kind.is_int()
-                && rty.is_float32()
-            MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
-                | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max => {
-                mir_intrin_v128_matches(t0, "Float32x4") && mir_intrin_v128_matches(t1, "Float32x4")
-                    && mir_intrin_v128_matches(rty, "Float32x4")
-            }
-            MirIntrinKind.MiSimdF32x4Fma => {
-                mir_intrin_v128_matches(t0, "Float32x4") && mir_intrin_v128_matches(t1, "Float32x4")
-                    && mir_intrin_v128_matches(t2, "Float32x4") && mir_intrin_v128_matches(rty, "Float32x4")
-            }
-            MirIntrinKind.MiSimdF32x4Select => {
-                t0.kind.is_int() && mir_intrin_v128_matches(t1, "Float32x4")
-                    && mir_intrin_v128_matches(t2, "Float32x4") && mir_intrin_v128_matches(rty, "Float32x4")
-            }
-            MirIntrinKind.MiSimdF32x4ReduceSum => mir_intrin_v128_matches(t0, "Float32x4") && rty.is_float32()
-            MirIntrinKind.MiSimdF32x4Dot => {
-                mir_intrin_v128_matches(t0, "Float32x4") && mir_intrin_v128_matches(t1, "Float32x4") && rty.is_float32()
-            }
-            MirIntrinKind.MiSimdF64x2New => mir_intrin_is_f64(t0) && mir_intrin_is_f64(t1)
-                && mir_intrin_v128_matches(rty, "Float64x2")
-            MirIntrinKind.MiSimdF64x2Splat => mir_intrin_is_f64(t0) && mir_intrin_v128_matches(rty, "Float64x2")
-            MirIntrinKind.MiSimdF64x2Load => {
-                t0.kind.tag() == MirTypeKind.MtList.tag() && t1.kind.is_int()
-                    && mir_intrin_v128_matches(rty, "Float64x2")
-            }
-            MirIntrinKind.MiSimdF64x2Lane => mir_intrin_v128_matches(t0, "Float64x2") && t1.kind.is_int()
-                && mir_intrin_is_f64(rty)
-            MirIntrinKind.MiSimdF64x2Add | MirIntrinKind.MiSimdF64x2Sub | MirIntrinKind.MiSimdF64x2Mul
-                | MirIntrinKind.MiSimdF64x2Div | MirIntrinKind.MiSimdF64x2Min | MirIntrinKind.MiSimdF64x2Max => {
-                mir_intrin_v128_matches(t0, "Float64x2") && mir_intrin_v128_matches(t1, "Float64x2")
-                    && mir_intrin_v128_matches(rty, "Float64x2")
-            }
-            MirIntrinKind.MiSimdF64x2Fma => {
-                mir_intrin_v128_matches(t0, "Float64x2") && mir_intrin_v128_matches(t1, "Float64x2")
-                    && mir_intrin_v128_matches(t2, "Float64x2") && mir_intrin_v128_matches(rty, "Float64x2")
-            }
-            MirIntrinKind.MiSimdF64x2ReduceSum => mir_intrin_v128_matches(t0, "Float64x2") && mir_intrin_is_f64(rty)
-            MirIntrinKind.MiSimdF64x2Dot => {
-                mir_intrin_v128_matches(t0, "Float64x2") && mir_intrin_v128_matches(t1, "Float64x2")
-                    && mir_intrin_is_f64(rty)
-            }
-            MirIntrinKind.MiSimdI32x4New => {
-                t0.kind.is_int() && t1.kind.is_int() && t2.kind.is_int() && t3.kind.is_int()
-                    && mir_intrin_v128_matches(rty, "Int32x4")
-            }
-            MirIntrinKind.MiSimdI32x4Splat => t0.kind.is_int() && mir_intrin_v128_matches(rty, "Int32x4")
-            MirIntrinKind.MiSimdI32x4Lane => mir_intrin_v128_matches(t0, "Int32x4") && t1.kind.is_int()
-                && mir_intrin_is_i32(rty)
-            MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub | MirIntrinKind.MiSimdI32x4Mul
-                | MirIntrinKind.MiSimdI32x4Min | MirIntrinKind.MiSimdI32x4Max => {
-                mir_intrin_v128_matches(t0, "Int32x4") && mir_intrin_v128_matches(t1, "Int32x4")
-                    && mir_intrin_v128_matches(rty, "Int32x4")
-            }
-            MirIntrinKind.MiSimdI32x4ReduceSum => mir_intrin_v128_matches(t0, "Int32x4") && mir_intrin_is_i32(rty)
-            MirIntrinKind.MiSimdI64x2New => t0.kind.is_int() && t1.kind.is_int()
-                && mir_intrin_v128_matches(rty, "Int64x2")
-            MirIntrinKind.MiSimdI64x2Splat => t0.kind.is_int() && mir_intrin_v128_matches(rty, "Int64x2")
-            MirIntrinKind.MiSimdI64x2Lane => mir_intrin_v128_matches(t0, "Int64x2") && t1.kind.is_int()
-                && mir_intrin_is_i64(rty)
-            MirIntrinKind.MiSimdI64x2Add | MirIntrinKind.MiSimdI64x2Sub | MirIntrinKind.MiSimdI64x2Mul => {
-                mir_intrin_v128_matches(t0, "Int64x2") && mir_intrin_v128_matches(t1, "Int64x2")
-                    && mir_intrin_v128_matches(rty, "Int64x2")
-            }
-            MirIntrinKind.MiSimdI64x2ReduceSum => mir_intrin_v128_matches(t0, "Int64x2") && mir_intrin_is_i64(rty)
-            MirIntrinKind.MiSimdU8x16Splat => t0.kind.is_int() && mir_intrin_v128_matches(rty, "UInt8x16")
-            MirIntrinKind.MiSimdU8x16LoadBytes => mir_intrin_is_buf(t0) && t1.kind.is_int() && rty.is_v128()
-            MirIntrinKind.MiSimdU8x16StoreBytes => {
-                let b_ok = t0.kind.tag() == MirTypeKind.MtBytes.tag() && t1.kind.is_int() && t2.is_v128()
-                let a0_r = if len(ins.args) > 0 { ins.args[0].raw() } else { -1 }
-                let cow_ok = ins.cow_guard.match(MirCowGuard.CgGuarded | MirCowGuard.CgUnique)
-                    && a0_r >= 0 && a0_r < len(def_ops)
-                    && def_ops[a0_r].tag() == MirOpKind.OpCowEnsureUnique.tag()
-                if b_ok && !cow_ok {
-                    return Err("SSA error in `" ++ fn_name ++ "`: OpIntrin `MiSimdU8x16StoreBytes` requires OpCowEnsureUnique CoW guard")
-                }
-                b_ok && cow_ok
-            }
-            MirIntrinKind.MiSimdU8x16Lane => {
-                t0.is_v128() && t1.kind.is_int() && rty.kind.is_int()
-            }
-            MirIntrinKind.MiSimdU8x16SetLane => t0.is_v128() && t1.kind.is_int() && t2.kind.is_int() && rty.is_v128()
-            MirIntrinKind.MiSimdU8x16CmpeqMask | MirIntrinKind.MiSimdU8x16CmpltMask => {
-                t0.is_v128() && t1.kind.is_int() && mir_intrin_is_i64(rty)
-            }
-            MirIntrinKind.MiSimdU8x16ReduceSum => t0.is_v128() && mir_intrin_is_i64(rty)
-            MirIntrinKind.MiV128And | MirIntrinKind.MiV128Or | MirIntrinKind.MiV128Xor => {
-                t0.is_v128() && t1.is_v128() && rty.is_v128()
-            }
-            MirIntrinKind.MiV128LoadPtr => mir_intrin_is_raw_ptr(t0) && rty.is_v128()
-            MirIntrinKind.MiV128StorePtr => mir_intrin_is_raw_ptr(t0) && t1.is_v128()
-            MirIntrinKind.MiV128FromU64x2 => mir_intrin_is_i64(t0) && mir_intrin_is_i64(t1) && rty.is_v128()
-            MirIntrinKind.MiV128LaneU64 => t0.is_v128() && t1.kind.is_int() && mir_intrin_is_i64(rty)
-            MirIntrinKind.MiAesEnc | MirIntrinKind.MiAesEncLast | MirIntrinKind.MiAesDec
-                | MirIntrinKind.MiAesDecLast => t0.is_v128() && t1.is_v128() && rty.is_v128()
-            MirIntrinKind.MiAesImc => t0.is_v128() && rty.is_v128()
-            MirIntrinKind.MiClmulLo | MirIntrinKind.MiClmulHi => {
-                mir_intrin_is_i64(t0) && mir_intrin_is_i64(t1) && mir_intrin_is_i64(rty)
-            }
-            MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz | MirIntrinKind.MiBitPopcnt
-                | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap => t0.kind.is_int() && rty.kind.is_int()
-            MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr => {
-                t0.kind.is_int() && t1.kind.is_int() && rty.kind.is_int()
-            }
-        }
-        if !ok {
-            return Err(
-                "SSA error in `" ++ fn_name ++ "`: OpIntrin `" ++ kind.name()
-                ++ "` operand or result type mismatch (res=`" ++ rty.name ++ "`)"
-            )
-        }
-        Ok(true)
-    }
-}
-
 /// Returns `true` iff every variant in `ed` is unit-only with tag in `[0, 256)` (immortal `.rodata`).
 pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
-    let nv = len(ed.variant_tags)
-    if nv == 0 || nv != len(ed.has_payload) {
+    let nv = ed.variant_tags.len()
+    if nv == 0 || nv != ed.has_payload.len() {
         return false
     }
     var i = 0
@@ -1148,7 +602,7 @@ impl MirModule {
             return false
         }
         let eidx = self.find_enum(ty.name)
-        eidx >= 0 && eidx < len(self.enums) && mir_enum_def_is_unit_rodata(self.enums[eidx])
+        eidx >= 0 && eidx < self.enums.len() && mir_enum_def_is_unit_rodata(self.enums[eidx])
     }
 
     /// Returns `true` iff type key `key` names a flat scalar, flat nominal `type`, or unit-only `.rodata` enum.
@@ -1163,11 +617,11 @@ impl MirModule {
             return true
         }
         let didx = self.find_distinct(key)
-        if didx >= 0 && didx < len(self.distincts) {
+        if didx >= 0 && didx < self.distincts.len() {
             return self.distincts[didx].base_ty.is_flat_scalar()
         }
         let eidx = self.find_enum(key)
-        eidx >= 0 && eidx < len(self.enums) && mir_enum_def_is_unit_rodata(self.enums[eidx])
+        eidx >= 0 && eidx < self.enums.len() && mir_enum_def_is_unit_rodata(self.enums[eidx])
     }
 
     /// Verifies every `;`-delimited element type key in `elem_keys` is flat scalar and matches `expected_n`.
@@ -1218,15 +672,15 @@ impl MirModule {
             return 1
         }
         let eidx = self.find_enum(ty.name)
-        if eidx < 0 || eidx >= len(self.enums) {
+        if eidx < 0 || eidx >= self.enums.len() {
             return -1
         }
         let ed = self.enums[eidx]
         if mir_enum_def_is_unit_rodata(ed) {
             return 0
         }
-        let nv = len(ed.variant_tags)
-        if nv == 0 || nv != len(ed.has_payload) || nv != len(ed.payload_tys) {
+        let nv = ed.variant_tags.len()
+        if nv == 0 || nv != ed.has_payload.len() || nv != ed.payload_tys.len() {
             return -1
         }
         var max_p = 0
@@ -1262,11 +716,11 @@ impl MirModule {
         match ty.kind {
             MirTypeKind.MtRecord => {
                 let ridx = self.find_record(ty.name)
-                if ridx < 0 || ridx >= len(self.records) {
+                if ridx < 0 || ridx >= self.records.len() {
                     return 0
                 }
                 let fts = self.records[ridx].field_tys
-                let nf = len(fts)
+                let nf = fts.len()
                 if nf > 128 {
                     return 0
                 }

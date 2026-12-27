@@ -725,6 +725,7 @@ impl DepP3KernelExecutor {
         }
 
         // 4. Register `@proof.axiom` declarations
+        var declared_axioms List[Text] = []
         match root.get("axioms") {
             Some(av) => {
                 match json_as_array(av) {
@@ -736,6 +737,7 @@ impl DepP3KernelExecutor {
                             let sp_e = item.get_int("span_end") ?? 0
                             match DepP3KernelExecutor.exec_axiom(kernel, decls, ind_metas, item) {
                                 Ok(nm) => {
+                                    declared_axioms.push(nm)
                                     verified.push(DepP3VerifiedItem {
                                             kind = "axiom", fn_name = nm, cert_name = nm, clause_idx = 0,
                                             detail = "explicit proof axiom recorded in bundle",
@@ -848,8 +850,11 @@ impl DepP3KernelExecutor {
         }
 
         // 8. Seal bundle and replay OFFLINE on a brand-new `DepKernel`
+        //    (strict no-sorry always ON; allow only explicitly declared non-forbidden `@proof.axiom` names
+        //    which are simultaneously stamped into `rep.axioms` / `PROVED_WITH_AXIOMS` for downstream policy audit)
         let bundle = DepBundleCodec.build_sealed_bundle(decls)
-        let replay = DepBundleCodec.audit_bundle(bundle)
+        let replay_policy = DepAxiomPolicy.strict().with_allow_axioms(declared_axioms)
+        let replay = DepBundleCodec.audit_bundle_with_policy(bundle, replay_policy)
         if replay.status() != AuditStatus.Verified {
             errors.push(
                 DepP3ExecError.new(

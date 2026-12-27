@@ -27,13 +27,13 @@ pure fn seed_cross_pkg_span_fields(
     match types.find_record(head) {
         Some(rinfo) => {
             var rfi = 0
-            while rfi < len(rinfo.fields) {
+            while rfi < rinfo.fields.len() {
                 let f = rinfo.fields[rfi]
                 let ftn = strip_mod_qual_name(types.get(f.ty).name)
                 let ftid = record_direct_field_type_id_indexed(arena, types, head, f.name)
                 let f_ast_head = if ftid.is_some() {
                     let tidx = ftid.raw() - 1
-                    if tidx >= 0 && tidx < len(arena.types) {
+                    if tidx >= 0 && tidx < arena.types.len() {
                         strip_mod_qual_name(arena.types[tidx].name)
                     } else { "" }
                 } else { "" }
@@ -58,7 +58,7 @@ pure fn l0_seed_if_src_rel_copy(name Text, src_v Text, inout env L0Env) {
     var add_r List[Text] = []
     var add_rd List[Int] = []
     var i = 0
-    while i < len(env.rel_le) {
+    while i < env.rel_le.len() {
         let r = env.rel_le[i]
         if r.rhs == src_v && r.lhs != name {
             add_l.push(r.lhs)
@@ -71,12 +71,12 @@ pure fn l0_seed_if_src_rel_copy(name Text, src_v Text, inout env L0Env) {
         i = v_inc(i)
     }
     var a = 0
-    while a < len(add_l) && a < len(add_ld) {
+    while a < add_l.len() && a < add_ld.len() {
         env.add_rel_le(add_l[a], name, add_ld[a])
         a = v_inc(a)
     }
     var b = 0
-    while b < len(add_r) && b < len(add_rd) {
+    while b < add_r.len() && b < add_rd.len() {
         env.add_rel_le(name, add_r[b], add_rd[b])
         b = v_inc(b)
     }
@@ -87,7 +87,7 @@ pure fn l0_seed_if_src_rel_copy(name Text, src_v Text, inout env L0Env) {
 pure fn normalize_unmut_old_lin(raw LinExpr, env L0Env) LinExpr {
     var norm_terms List[LinTerm] = []
     var i = 0
-    while i < len(raw.terms) {
+    while i < raw.terms.len() {
         let t = raw.terms[i]
         let stripped = strip_old_wrapper(t.name)
         let eff_nm = if stripped != t.name && !env.is_path_mutated(key_root_ident(stripped), stripped) {
@@ -122,11 +122,11 @@ pure fn env_proves_slice_idx_lt_len_lin(
     // If `idx_lin + 1 <= F + #len:<arr_name>` (i.e. `idx_p1 - #len:<arr_name> - F <= 0` holds via `env`),
     // then `idx_lin + 1 <= #len:<arr_name>` follows soundly by adding `F <= 0`!
     var fi = 0
-    while fi < len(env.ext.lin_le_facts) {
+    while fi < env.ext.lin_le_facts.len() {
         let f = env.ext.lin_le_facts[fi].lin
         var has_neg_len = false
         var ti = 0
-        while ti < len(f.terms) {
+        while ti < f.terms.len() {
             if f.terms[ti].name == len_sym && f.terms[ti].coeff == -1 {
                 has_neg_len = true
                 break
@@ -256,7 +256,7 @@ pure fn apply_mutating_pop_len(arr_key Text, cur Interval, inout env L0Env) {
     let was_le_old = was_eq_old || env.has_le_len(old_k, arr_key)
     var eq_vars List[Text] = []
     var ei = 0
-    while ei < len(env.eq_len) {
+    while ei < env.eq_len.len() {
         if env.eq_len[ei].arr_var == arr_key && env.eq_len[ei].idx_var != old_k {
             eq_vars.push(env.eq_len[ei].idx_var)
         }
@@ -275,7 +275,7 @@ pure fn apply_mutating_pop_len(arr_key Text, cur Interval, inout env L0Env) {
             env.add_local_rel_le(old_k, "#len:" ++ arr_key, 1)
         }
         var vi = 0
-        while vi < len(eq_vars) {
+        while vi < eq_vars.len() {
             let v = eq_vars[vi]
             if was_eq_old {
                 env.add_local_rel_le(v, old_k, 0)
@@ -300,7 +300,7 @@ pure fn record_push_all_eq_vars_delta(arr_key Text, inout env L0Env) {
     let was_le_old = was_eq_old || env.has_le_len(old_k, arr_key)
     var eq_vars List[Text] = []
     var ei = 0
-    while ei < len(env.eq_len) {
+    while ei < env.eq_len.len() {
         if env.eq_len[ei].arr_var == arr_key && env.eq_len[ei].idx_var != old_k {
             eq_vars.push(env.eq_len[ei].idx_var)
         }
@@ -310,7 +310,7 @@ pure fn record_push_all_eq_vars_delta(arr_key Text, inout env L0Env) {
     shift_len_local_rel_le(pre_lrel, arr_key, 1, true, env)
     if was_le_old { env.add_le_len(old_k, arr_key) }
     var vi = 0
-    while vi < len(eq_vars) {
+    while vi < eq_vars.len() {
         let v = eq_vars[vi]
         if was_eq_old {
             env.add_local_rel_le(v, old_k, 0)
@@ -429,23 +429,23 @@ impl L0Verifier {
         inout env L0Env,
         sp syntax.Span
     ) Option[Interval] {
-        if cn_text.match("bytes_len" | "slice_len" | "str_len" | "list_len") && len(args) == 1 {
+        if cn_text.match("bytes_len" | "slice_len" | "str_len" | "list_len") && args.len() == 1 {
             match expr_arr_key_in_env(arena, args[0], env) {
                 Some(key) => { return Some(env.get_len(key)) }
                 None => { return Some(Interval.alloc_len()) }
             }
         }
-        if cn_text.match("bytes_get" | "byte_at" | "str_byte_at") && len(args) == 2 {
+        if cn_text.match("bytes_get" | "byte_at" | "str_byte_at") && args.len() == 2 {
             return Some(Interval.range(0, 255))
         }
         if cn_text.match("simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16" | "simd_bytes_cmpgt_mask16")
-            && len(args) == 3 {
+            && args.len() == 3 {
             return Some(Interval.range(0, 65535))
         }
-        if cn_text.match("ctz" | "clz" | "popcnt") && len(args) == 1 {
+        if cn_text.match("ctz" | "clz" | "popcnt") && args.len() == 1 {
             return Some(Interval.range(0, 64))
         }
-        if cn_text == "bytes_set" && len(args) == 3 && len(arg_ivs) >= 2 {
+        if cn_text == "bytes_set" && args.len() == 3 && arg_ivs.len() >= 2 {
             match expr_arr_key_in_env(arena, args[0], env) {
                 Some(b_key) => {
                     if bytes_set_is_provably_oob(arena, b_key, args[1], arg_ivs[1], env) {
@@ -481,7 +481,7 @@ impl L0Verifier {
         types TypeTable
     ) Option[Interval] {
         // 1. Generic `T.zero()` / `T.one()` on active bounded numeric type param `T`
-        if len(en.args) == 0 && en.text.match("zero" | "one") {
+        if en.args.len() == 0 && en.text.match("zero" | "one") {
             match arena_get_expr(arena, en.lhs) {
                 Some(ln) => {
                     if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
@@ -510,7 +510,7 @@ impl L0Verifier {
         // 2. Cross-package `Span`/`MutSpan` `.len()` -> `env.get(key ++ ".len")` & symbolic link to `key.len`!
         let short_owner = strip_mod_qual_name(owner_tn)
         let ast_span = is_ast_span_or_mutspan_expr(self, arena, en.lhs, short_owner, types)
-        if en.text == "len" && len(en.args) == 0 && ast_span
+        if en.text == "len" && en.args.len() == 0 && ast_span
             && types.find_method(owner_tn, "len").is_none()
             && types.find_method(short_owner, "len").is_none() {
             match expr_arr_key_in_env(arena, en.lhs, env) {
@@ -541,7 +541,7 @@ impl L0Verifier {
         }
         let sfx = "::" ++ owner_tn ++ "." ++ mname
         var i = 0
-        while i < len(self.frame_summaries) {
+        while i < self.frame_summaries.len() {
             if self.frame_summaries[i].fn_name.ends_with(sfx) {
                 return Some(self.frame_summaries[i])
             }
@@ -569,29 +569,29 @@ impl L0Verifier {
                 Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
                 None => ""
             }
-            if cname == "bytes_new" && len(in_e.args) == 1 {
+            if cname == "bytes_new" && in_e.args.len() == 1 {
                 env.set_len(name, Interval.point(0))
                 env.set_sym_len_lin(name, LinExpr.constant(0))
                 return
             }
-            if cname == "bytes_filled" && len(in_e.args) == 2 {
+            if cname == "bytes_filled" && in_e.args.len() == 2 {
                 seed_filled_list_len(arena, name, in_e.args[0], env)
                 return
             }
-            if cname.match("bytes_clear" | "list_clear") && len(in_e.args) == 1 {
+            if cname.match("bytes_clear" | "list_clear") && in_e.args.len() == 1 {
                 env.invalidate_arr_len_bounds(name)
                 env.set_len(name, Interval.point(0))
                 env.set_sym_len_lin(name, LinExpr.constant(0))
                 return
             }
-            if cname.match("bytes_push" | "push") && len(in_e.args) == 2 {
+            if cname.match("bytes_push" | "push") && in_e.args.len() == 2 {
                 match expr_arr_key_in_env(arena, in_e.args[0], env) {
                     Some(bk) => { seed_bytes_len_plus_k(name, bk, 1, env) }
                     None => {}
                 }
                 return
             }
-            if cname == "list_pop_shrink" && len(in_e.args) == 1 {
+            if cname == "list_pop_shrink" && in_e.args.len() == 1 {
                 match expr_arr_key_in_env(arena, in_e.args[0], env) {
                     Some(bk) => {
                         let cur = env.get_len(bk)
@@ -607,7 +607,7 @@ impl L0Verifier {
                 }
                 return
             }
-            if cname == "bytes_set" && len(in_e.args) == 3 {
+            if cname == "bytes_set" && in_e.args.len() == 3 {
                 match expr_arr_key_in_env(arena, in_e.args[0], env) {
                     Some(bk) => {
                         let idx_iv = match eval_const_int_in_env(arena, in_e.args[1], env, 0) {
@@ -625,7 +625,7 @@ impl L0Verifier {
                 }
                 return
             }
-            if cname.match("bytes_append" | "bytes_push_text") && len(in_e.args) == 2 {
+            if cname.match("bytes_append" | "bytes_push_text") && in_e.args.len() == 2 {
                 match expr_arr_key_in_env(arena, in_e.args[0], env) {
                     Some(ak) => match expr_arr_key_in_env(arena, in_e.args[1], env) {
                         Some(bk) => { seed_bytes_len_sum(name, ak, bk, env) }
@@ -640,7 +640,7 @@ impl L0Verifier {
                 }
                 return
             }
-            if cname.match("text_to_bytes" | "bytes_to_text") && len(in_e.args) == 1 {
+            if cname.match("text_to_bytes" | "bytes_to_text") && in_e.args.len() == 1 {
                 match expr_arr_key_in_env(arena, in_e.args[0], env) {
                     Some(sk) => { seed_bytes_len_same(name, sk, env) }
                     None => match arena_get_expr(arena, in_e.args[0]) {
@@ -657,7 +657,7 @@ impl L0Verifier {
             else if cname.match("bytes_push_u32_le" | "bytes_push_u32_be") { 4 }
             else if cname.match("bytes_push_u64_le" | "bytes_push_u64_be") { 8 }
             else { 0 }
-            if push_w > 0 && len(in_e.args) == 2 {
+            if push_w > 0 && in_e.args.len() == 2 {
                 match expr_arr_key_in_env(arena, in_e.args[0], env) {
                     Some(bk) => { seed_bytes_len_plus_k(name, bk, push_w, env) }
                     None => {}
@@ -681,16 +681,16 @@ impl L0Verifier {
             env.set_sym_len_lin(name, LinExpr.constant(0))
             return
         }
-        if recv_head == "Bytes" && in_e.text == "zeroed" && len(in_e.args) == 1 {
+        if recv_head == "Bytes" && in_e.text == "zeroed" && in_e.args.len() == 1 {
             seed_filled_list_len(arena, name, in_e.args[0], env)
             return
         }
-        if recv_head.match("Span" | "MutSpan") && in_e.text == "empty" && len(in_e.args) == 0 {
+        if recv_head.match("Span" | "MutSpan") && in_e.text == "empty" && in_e.args.len() == 0 {
             env.set(name ++ ".len", Interval.point(0))
             env.set_sym_lin(name ++ ".len", LinExpr.constant(0))
             return
         }
-        if recv_head.match("Span" | "MutSpan") && in_e.text == "from_bytes" && len(in_e.args) == 1 {
+        if recv_head.match("Span" | "MutSpan") && in_e.text == "from_bytes" && in_e.args.len() == 1 {
             match expr_arr_key_in_env(arena, in_e.args[0], env) {
                 Some(bk) => {
                     let lv = env.get_len(bk)
@@ -702,7 +702,7 @@ impl L0Verifier {
             }
             return
         }
-        if in_e.text == "subspan" && len(in_e.args) == 2 {
+        if in_e.text == "subspan" && in_e.args.len() == 2 {
             match expr_to_lin(arena, in_e.args[1], env, None, false, 0) {
                 Some(clin) => {
                     env.set_sym_lin(name ++ ".len", clin)
@@ -876,7 +876,7 @@ pure fn copy_prefixed_sym_len_lin(src L0Env, src_prefix Text, dst_prefix Text, i
     let dot_pref = src_prefix ++ "."
     let plen = src_prefix.len()
     var i = 0
-    while i < len(src.ext.sym_len_lin) {
+    while i < src.ext.sym_len_lin.len() {
         let sb = src.ext.sym_len_lin[i]
         if sb.name == src_prefix {
             dst.set_sym_len_lin(dst_prefix, sb.lin)
@@ -906,23 +906,23 @@ pure fn snapshot_std_unlock_ret_lengths(
             Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() { cn.text } else { "" }
             None => ""
         }
-        if cname == "bytes_new" && len(rn.args) == 1 {
+        if cname == "bytes_new" && rn.args.len() == 1 {
             dst_env.set_len(dst_key, Interval.point(0))
             dst_env.set_sym_len_lin(dst_key, LinExpr.constant(0))
             return
         }
-        if cname.match("bytes_filled" | "list_filled") && len(rn.args) == 2 {
+        if cname.match("bytes_filled" | "list_filled") && rn.args.len() == 2 {
             var tmp_e = src_env.clone_env()
             seed_filled_list_len(arena, dst_key, rn.args[0], tmp_e)
             L0Verifier.copy_prefixed_lengths(tmp_e, dst_key, dst_key, dst_env)
             return
         }
-        if cname.match("bytes_clear" | "list_clear") && len(rn.args) == 1 {
+        if cname.match("bytes_clear" | "list_clear") && rn.args.len() == 1 {
             dst_env.set_len(dst_key, Interval.point(0))
             dst_env.set_sym_len_lin(dst_key, LinExpr.constant(0))
             return
         }
-        if cname.match("text_to_bytes" | "bytes_to_text") && len(rn.args) == 1 {
+        if cname.match("text_to_bytes" | "bytes_to_text") && rn.args.len() == 1 {
             match expr_arr_key_in_env(arena, rn.args[0], src_env) {
                 Some(sk) => { seed_bytes_len_same_from(dst_key, sk, src_env, dst_env) }
                 None => {
@@ -932,14 +932,14 @@ pure fn snapshot_std_unlock_ret_lengths(
             }
             return
         }
-        if cname.match("bytes_push" | "push") && len(rn.args) == 2 {
+        if cname.match("bytes_push" | "push") && rn.args.len() == 2 {
             match expr_arr_key_in_env(arena, rn.args[0], src_env) {
                 Some(bk) => { seed_bytes_len_plus_k_from(dst_key, bk, 1, src_env, dst_env) }
                 None => {}
             }
             return
         }
-        if cname == "bytes_set" && len(rn.args) == 3 {
+        if cname == "bytes_set" && rn.args.len() == 3 {
             match expr_arr_key_in_env(arena, rn.args[0], src_env) {
                 Some(bk) => {
                     let idx_iv = match eval_const_int_in_env(arena, rn.args[1], src_env, 0) {
@@ -957,7 +957,7 @@ pure fn snapshot_std_unlock_ret_lengths(
             }
             return
         }
-        if cname.match("bytes_append" | "bytes_push_text") && len(rn.args) == 2 {
+        if cname.match("bytes_append" | "bytes_push_text") && rn.args.len() == 2 {
             match expr_arr_key_in_env(arena, rn.args[0], src_env) {
                 Some(ak) => match expr_arr_key_in_env(arena, rn.args[1], src_env) {
                     Some(bk) => { seed_bytes_len_sum_from(dst_key, ak, bk, src_env, dst_env) }
@@ -976,7 +976,7 @@ pure fn snapshot_std_unlock_ret_lengths(
     }
     if rn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
         let recv_head = expr_type_head_name(arena, rn.lhs)
-        if recv_head == "List" && rn.text == "filled" && len(rn.args) == 2 {
+        if recv_head == "List" && rn.text == "filled" && rn.args.len() == 2 {
             var tmp_e = src_env.clone_env()
             seed_filled_list_len(arena, dst_key, rn.args[0], tmp_e)
             L0Verifier.copy_prefixed_lengths(tmp_e, dst_key, dst_key, dst_env)
@@ -987,11 +987,11 @@ pure fn snapshot_std_unlock_ret_lengths(
             dst_env.set_len(dst_key, Interval.point(0))
             return
         }
-        if recv_head.match("Span" | "MutSpan") && rn.text == "empty" && len(rn.args) == 0 {
+        if recv_head.match("Span" | "MutSpan") && rn.text == "empty" && rn.args.len() == 0 {
             record_span_len_field(dst_key, Interval.point(0), Some(LinExpr.constant(0)), dst_env)
             return
         }
-        if recv_head.match("Span" | "MutSpan") && rn.text == "from_bytes" && len(rn.args) == 1 {
+        if recv_head.match("Span" | "MutSpan") && rn.text == "from_bytes" && rn.args.len() == 1 {
             match expr_arr_key_in_env(arena, rn.args[0], src_env) {
                 Some(bk) => {
                     record_span_len_field(
@@ -1006,7 +1006,7 @@ pure fn snapshot_std_unlock_ret_lengths(
             }
             return
         }
-        if rn.text == "subspan" && len(rn.args) == 2 {
+        if rn.text == "subspan" && rn.args.len() == 2 {
             match expr_to_lin(arena, rn.args[1], src_env, None, false, 0) {
                 Some(clin) => { record_span_len_field(dst_key, clin.eval_interval(src_env).intersect(Interval.alloc_len()), Some(clin), dst_env) }
                 None => { record_span_len_field(dst_key, Interval.alloc_len(), None, dst_env) }
@@ -1025,7 +1025,7 @@ pure fn extract_array_elem_key_ext(arena syntax.AstArena, eid syntax.ExprId, env
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text == ".as" && !en.flag {
         return extract_array_elem_key_ext(arena, en.lhs, env)
     }
-    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 2 {
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 2 {
         match arena_get_expr(arena, en.lhs) {
             Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
                 && cn.text.match("bytes_get" | "byte_at" | "str_byte_at") {
@@ -1057,7 +1057,7 @@ pure fn l0_try_self_mut_intrinsic_assign(
         Some(n) => n
         None => { return false }
     }
-    if re.kind.tag() != syntax.ExprKind.ExCall.tag() || len(re.args) == 0 {
+    if re.kind.tag() != syntax.ExprKind.ExCall.tag() || re.args.len() == 0 {
         return false
     }
     let cname = match arena_get_expr(arena, re.lhs) {
@@ -1068,11 +1068,11 @@ pure fn l0_try_self_mut_intrinsic_assign(
     if arg0_key != target_key {
         return false
     }
-    if cname.match("push" | "bytes_push") && len(re.args) == 2 {
+    if cname.match("push" | "bytes_push") && re.args.len() == 2 {
         let cur = pre_env.get_len(target_key)
         env.set_len(target_key, cur)
         var ei = 0
-        while ei < len(pre_env.eq_len) {
+        while ei < pre_env.eq_len.len() {
             if pre_env.eq_len[ei].arr_var == target_key {
                 env.add_eq_len(pre_env.eq_len[ei].idx_var, target_key)
             }
@@ -1082,11 +1082,11 @@ pure fn l0_try_self_mut_intrinsic_assign(
         shift_len_local_rel_le(pre_env.ext.local_rel_le, target_key, 1, true, env)
         return true
     }
-    if cname == "list_pop_shrink" && len(re.args) == 1 {
+    if cname == "list_pop_shrink" && re.args.len() == 1 {
         let cur = pre_env.get_len(target_key)
         env.set_len(target_key, cur)
         var ei = 0
-        while ei < len(pre_env.eq_len) {
+        while ei < pre_env.eq_len.len() {
             if pre_env.eq_len[ei].arr_var == target_key {
                 env.add_eq_len(pre_env.eq_len[ei].idx_var, target_key)
             }
@@ -1095,13 +1095,13 @@ pure fn l0_try_self_mut_intrinsic_assign(
         apply_pop_with_pre_lrel(target_key, cur, pre_env.ext.local_rel_le, env)
         return true
     }
-    if cname.match("bytes_clear" | "list_clear") && len(re.args) == 1 {
+    if cname.match("bytes_clear" | "list_clear") && re.args.len() == 1 {
         env.invalidate_arr_len_bounds(target_key)
         env.set_len(target_key, Interval.point(0))
         env.set_sym_len_lin(target_key, LinExpr.constant(0))
         return true
     }
-    if cname == "bytes_set" && len(re.args) == 3 {
+    if cname == "bytes_set" && re.args.len() == 3 {
         let idx_iv = match eval_const_int_in_env(arena, re.args[1], pre_env, 0) {
             Some(c) => Interval.point(c)
             None => match extract_ident_or_raw_in_env(arena, re.args[1], pre_env) {
@@ -1116,318 +1116,4 @@ pure fn l0_try_self_mut_intrinsic_assign(
         return false
     }
     false
-}
-
-/// Transfers `rel_le` / `local_rel_le` facts from an unmutated `rhs` ident onto `dst` after `dst = rhs`
-/// (e.g. `cur = nxt` with `nxt <= cap` -> `cur <= cap` in `local_rel_le`, scrubbed if `cur` is mutated again).
-pure fn copy_ident_assign_rel_le(
-    arena syntax.AstArena,
-    dst Text,
-    rhs_eid syntax.ExprId,
-    pre_env L0Env,
-    inout env L0Env
-) {
-    let rv = match arena_get_expr(arena, rhs_eid) {
-        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text != dst { en.text } else { "" }
-        None => ""
-    }
-    if rv.is_empty() { return }
-    var i = 0
-    while i < len(pre_env.rel_le) {
-        let r = pre_env.rel_le[i]
-        if r.lhs == rv && r.rhs != dst {
-            env.add_local_rel_le(dst, r.rhs, r.max_diff)
-        } else if r.rhs == rv && r.lhs != dst {
-            env.add_local_rel_le(r.lhs, dst, r.max_diff)
-        }
-        i = v_inc(i)
-    }
-    var j = 0
-    while j < len(pre_env.ext.local_rel_le) {
-        let r = pre_env.ext.local_rel_le[j]
-        if r.lhs == rv && r.rhs != dst {
-            env.add_local_rel_le(dst, r.rhs, r.max_diff)
-        } else if r.rhs == rv && r.lhs != dst {
-            env.add_local_rel_le(r.lhs, dst, r.max_diff)
-        }
-        j = v_inc(j)
-    }
-}
-
-/// Checks if `eid` refers to a cross-package `Span`/`MutSpan` (either via `short_owner` or via the AST
-/// field type of `rec.field`, e.g. `SpanCursor.data: Span[UInt8]`!).
-pure fn is_ast_span_or_mutspan_expr(
-    v L0Verifier,
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    short_owner Text,
-    types TypeTable
-) Bool {
-    if short_owner.match("Span" | "MutSpan") { return true }
-    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-        let base_tn = strip_mod_qual_name(v.infer_l0_ty_name(arena, en.lhs, types, 0))
-        if !base_tn.is_empty() {
-            let ftid = record_direct_field_type_id_indexed(arena, types, base_tn, en.text)
-            if ftid.is_some() {
-                let tidx = ftid.raw() - 1
-                if tidx >= 0 && tidx < len(arena.types) {
-                    return strip_mod_qual_name(arena.types[tidx].name).match("Span" | "MutSpan")
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Pure discrete-integer `StdIntrinsic` calls guaranteed to return a non-Float integer scalar.
-pure fn is_proven_int_std_call(arena syntax.AstArena, en syntax.ExprNode) Bool {
-    match arena_get_expr(arena, en.lhs) {
-        Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text.match(
-            "ctz" | "clz" | "popcnt" | "bytes_get" | "byte_at" | "str_byte_at"
-            | "simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16" | "simd_bytes_cmpgt_mask16"
-            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-            | "saturating_add" | "saturating_sub"
-        )
-        None => false
-    }
-}
-
-/// Instantiates an unsubstituted generic type parameter `scrut_ok_ty` (e.g. `V` from `Map[K, V].get`)
-/// using the concrete AST type arguments of a field receiver (`self.index: Map[K, Int]` -> `V := Int`).
-/// Fail-closed for `Float` / unknown generic parameters (never bypasses NaN gating!).
-pure fn resolve_generic_field_method_opt_elem_ty(
-    v L0Verifier,
-    arena syntax.AstArena,
-    scrut_eid syntax.ExprId,
-    scrut_ok_ty Ty,
-    types TypeTable
-) Ty {
-    if !scrut_ok_ty.name.is_empty() && scrut_ok_ty.name != "Any" && scrut_ok_ty.name != "?"
-        && scrut_ok_ty.kind.tag() != TyKind.TyUnknown.tag() {
-        return scrut_ok_ty
-    }
-    let sn = match arena_get_expr(arena, scrut_eid) { Some(n) => n, None => { return scrut_ok_ty } }
-    if sn.kind.tag() != syntax.ExprKind.ExMethodCall.tag() { return scrut_ok_ty }
-    let recv_n = match arena_get_expr(arena, sn.lhs) { Some(n) => n, None => { return scrut_ok_ty } }
-    if recv_n.kind.tag() != syntax.ExprKind.ExField.tag() { return scrut_ok_ty }
-    let base_tn = strip_mod_qual_name(v.infer_l0_ty_name(arena, recv_n.lhs, types, 0))
-    if base_tn.is_empty() { return scrut_ok_ty }
-    let ftid = record_direct_field_type_id_indexed(arena, types, base_tn, recv_n.text)
-    if !ftid.is_some() { return scrut_ok_ty }
-    let tidx = ftid.raw() - 1
-    if tidx < 0 || tidx >= len(arena.types) { return scrut_ok_ty }
-    let ftn = arena.types[tidx]
-    let fhead = strip_mod_qual_name(ftn.name)
-    if len(ftn.args) == 0 { return scrut_ok_ty }
-    var tp_name = if !scrut_ok_ty.name.is_empty() && scrut_ok_ty.name != "Any" && scrut_ok_ty.name != "?" {
-        scrut_ok_ty.name
-    } else { "" }
-    if tp_name.is_empty() {
-        match types.find_method(fhead, sn.text) {
-            Some(mi) => match arena_get_decl(arena, mi.decl_id) {
-                Some(md) => if md.ret_ty.is_some() {
-                    let ridx = md.ret_ty.raw() - 1
-                    if ridx >= 0 && ridx < len(arena.types) {
-                        let rtn = arena.types[ridx]
-                        if rtn.name.match("Option" | "Result") && len(rtn.args) >= 1 {
-                            let eidx = rtn.args[0].raw() - 1
-                            if eidx >= 0 && eidx < len(arena.types) {
-                                tp_name = strip_mod_qual_name(arena.types[eidx].name)
-                            }
-                        }
-                    }
-                }
-                None => {}
-            }
-            None => {}
-        }
-    }
-    var target_arg_idx = -1
-    if !tp_name.is_empty() {
-        var di = 0
-        while di < len(arena.decls) {
-            let d = arena.decls[di]
-            if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == fhead {
-                var pi = 0
-                while pi < len(d.type_params) {
-                    if d.type_params[pi] == tp_name {
-                        target_arg_idx = pi
-                        break
-                    }
-                    pi = v_inc(pi)
-                }
-                break
-            }
-            di = v_inc(di)
-        }
-    }
-    if target_arg_idx < 0 && fhead.match("Map" | "OrderedMap") && sn.text == "get" && len(ftn.args) == 2 {
-        target_arg_idx = 1
-    }
-    if target_arg_idx < 0 || target_arg_idx >= len(ftn.args) { return scrut_ok_ty }
-    let arg_tid = ftn.args[target_arg_idx]
-    let aidx = arg_tid.raw() - 1
-    if aidx < 0 || aidx >= len(arena.types) { return scrut_ok_ty }
-    let aname = strip_mod_qual_name(arena.types[aidx].name)
-    if aname.is_empty() || list_has_text(v.active_tparam_names, aname) { return scrut_ok_ty }
-    types.get(v.lookup_ty_id_by_name(aname, types))
-}
-
-/// Sound two's-complement bitmask theorem: for ANY 64-bit integer `a` and ANY `mask >= 0`,
-/// `0 <= (a & mask) <= mask` holds unconditionally!
-/// Records `0 <= dst` and `dst - mask_lin <= 0` (e.g. `next_head = (...) & (self.cap - 1)` => `next_head < self.cap`).
-pure fn seed_nonneg_bitand_upper_bound(
-    arena syntax.AstArena,
-    dst_key Text,
-    init_eid syntax.ExprId,
-    inout env L0Env
-) {
-    let en = match arena_get_expr(arena, init_eid) { Some(n) => n, None => { return } }
-    if en.kind.tag() != syntax.ExprKind.ExBinary.tag()
-        || en.bin_op.tag() != syntax.BinOpKind.BinBitAnd.tag() {
-        return
-    }
-    let rlin_opt = expr_to_lin(arena, en.rhs, env, None, false, 0)
-    match rlin_opt {
-        Some(raw_rlin) => {
-            let rlin = normalize_unmut_old_lin(raw_rlin, env)
-            let riv = rlin.eval_interval(env)
-            if !riv.empty && riv.lo >= 0 {
-                env.set(dst_key, env.get(dst_key).intersect(Interval.range(0, riv.hi)))
-                match LinExpr.var_term(dst_key).sub(rlin) {
-                    Some(diff) => {
-                        env.add_lin_le_fact(diff)
-                        match diff.as_diff_pair() {
-                            Some(dp) => {
-                                env.add_local_rel_le(dp.lhs, dp.rhs, 0 - dp.offset)
-                            }
-                            None => {}
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-        None => {}
-    }
-}
-
-/// Sound 3-term linear monotonicity lemma:
-///   1. `p - n1 - n2 + k <= 0` when `p <= n1 - k` and `n2 >= 0` (or swapped) (`Slice.subslice`, `view_sub`)
-///   2. `p1 + p2 - n0 + k <= 0` when `p2 <= d` and `sym_lin[d] + p1 == n0` (or swapped) (`bytes_view`)
-pure fn check_lin_le_3term_monotone(lin_env L0Env, diff LinExpr, op_tag UInt8) Option[AtomicCheckRes] {
-    if len(diff.terms) != 3 { return None }
-    let eff = if op_tag == syntax.BinOpKind.BinLe.tag() { diff }
-    else if op_tag == syntax.BinOpKind.BinLt.tag() { diff.add(LinExpr.constant(1)) ?? return None }
-    else if op_tag == syntax.BinOpKind.BinGe.tag() { diff.neg() ?? return None }
-    else if op_tag == syntax.BinOpKind.BinGt.tag() {
-        (diff.neg() ?? return None).add(LinExpr.constant(1)) ?? return None
-    }
-    else { return None }
-    let nd = normalize_unmut_old_lin(eff, lin_env)
-    if len(nd.terms) != 3 { return None }
-    var p1 = ""; var p2 = ""; var n1 = ""; var n2 = ""
-    var pc = 0; var nc = 0; var ti = 0
-    while ti < 3 {
-        let t = nd.terms[ti]
-        if t.coeff == 1 {
-            if pc == 0 { p1 = t.name } else { p2 = t.name }
-            pc = v_inc(pc)
-        }
-        else if t.coeff == -1 {
-            if nc == 0 { n1 = t.name } else { n2 = t.name }
-            nc = v_inc(nc)
-        }
-        ti = v_inc(ti)
-    }
-    if pc == 1 && nc == 2 {
-        if !lin_env.get(n2).empty && lin_env.get(n2).lo >= 0 {
-            match lin_env.best_rel_le_3hop(p1, n1) {
-                Some(v) => if (v_checked_add(v, nd.const_val) ?? 1) <= 0 {
-                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-term monotone p - n1 - n2 <= 0", false))
-                }
-                None => {}
-            }
-        }
-        if !lin_env.get(n1).empty && lin_env.get(n1).lo >= 0 {
-            match lin_env.best_rel_le_3hop(p1, n2) {
-                Some(v) => if (v_checked_add(v, nd.const_val) ?? 1) <= 0 {
-                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-term monotone p - n2 - n1 <= 0", false))
-                }
-                None => {}
-            }
-        }
-        return None
-    }
-    if pc == 2 && nc == 1 {
-        var si = 0
-        while si < len(lin_env.sym_lin) {
-            let sb = lin_env.sym_lin[si]
-            let sbn = normalize_unmut_old_lin(sb.lin, lin_env)
-            var try_k = 0
-            while try_k < 2 {
-                let pa = if try_k == 0 { p1 } else { p2 }
-                let pb = if try_k == 0 { p2 } else { p1 }
-                match lin_env.best_rel_le_3hop(pb, sb.name) {
-                    Some(d_le) => match (sbn.add(LinExpr.var_term(pa)) ?? LinExpr.constant(0)).sub(LinExpr.var_term(n1)) {
-                        Some(rem) => match v_checked_add(d_le, nd.const_val) {
-                            Some(s1) => {
-                                let ok = if rem.is_const() {
-                                    match v_checked_add(s1, rem.const_val) { Some(s2) => s2 <= 0, None => false }
-                                } else {
-                                    match rem.as_diff_pair() {
-                                        Some(rdp) => ((rdp.rhs.starts_with("#len:") && rdp.rhs.len() > 5
-                                                && lin_env.has_eq_len(rdp.lhs, rdp.rhs[5..rdp.rhs.len()]))
-                                            || lin_env.best_rel_le_3hop(rdp.lhs, rdp.rhs) == Some(0))
-                                            && match v_checked_add(s1, rdp.offset) { Some(s2) => s2 <= 0, None => false }
-                                        None => false
-                                    }
-                                }
-                                if ok && sbn.add(LinExpr.var_term(pa)).is_some() {
-                                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-term monotone a + b <= c via avail", false))
-                                }
-                            }
-                            None => {}
-                        }
-                        None => {}
-                    }
-                    None => {}
-                }
-                try_k = v_inc(try_k)
-            }
-            si = v_inc(si)
-        }
-    }
-    None
-}
-
-/// Extracts unqualified type head name from static receiver `T`, `mod.T`, or generic `mod.T[A]` (`ExIndex`).
-pure fn expr_type_head_name(arena syntax.AstArena, eid syntax.ExprId) Text {
-    match arena_get_expr(arena, eid) {
-        Some(rn) => if rn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
-            strip_mod_qual_name(rn.text)
-        } else if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            expr_type_head_name(arena, rn.lhs)
-        } else { "" }
-        None => ""
-    }
-}
-
-/// Snapshots pre-mutation `old(...)` / `local_rel_le` BEFORE `env.mark_mutated(arr_key)` scrubs `ext`.
-pure fn begin_mut_method_len(arr_key Text, inout env L0Env) List[RelDiffBound] {
-    snapshot_pre_mutation_old_facts(key_root_ident(arr_key), arr_key, env)
-    let pre_lrel = env.ext.local_rel_le
-    env.mark_mutated(arr_key)
-    pre_lrel
-}
-
-pure fn record_push_with_pre_lrel(arr_key Text, pre_lrel List[RelDiffBound], inout env L0Env) {
-    record_push_old_len_delta(arr_key, env)
-    shift_len_local_rel_le(pre_lrel, arr_key, 1, true, env)
-}
-
-pure fn apply_pop_with_pre_lrel(arr_key Text, cur Interval, pre_lrel List[RelDiffBound], inout env L0Env) {
-    apply_mutating_pop_len(arr_key, cur, env)
-    shift_len_local_rel_le(pre_lrel, arr_key, -1, !cur.empty && cur.lo >= 1, env)
 }

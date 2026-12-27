@@ -204,7 +204,7 @@ impl DepElabState {
 
     pure fn find_fn(self, name Text) Option[DepElabFnInfo] {
         var i = 0
-        while i < len(self.fns) {
+        while i < self.fns.len() {
             if self.fns[i].name == name {
                 return Some(self.fns[i])
             }
@@ -216,7 +216,7 @@ impl DepElabState {
     pure fn ctors_for_ind(self, ind_name Text) List[DepElabCtorInfo] {
         var out List[DepElabCtorInfo] = []
         var i = 0
-        while i < len(self.ctors) {
+        while i < self.ctors.len() {
             if self.ctors[i].ind_name == ind_name {
                 out.push(self.ctors[i])
             }
@@ -227,7 +227,7 @@ impl DepElabState {
 
     pure fn find_ctor(self, full_or_short Text) Option[DepElabCtorInfo] {
         var i = 0
-        while i < len(self.ctors) {
+        while i < self.ctors.len() {
             if self.ctors[i].ctor_name == full_or_short || self.ctors[i].short_name == full_or_short {
                 return Some(self.ctors[i])
             }
@@ -238,7 +238,7 @@ impl DepElabState {
 
     /// Elaborates a non-generic `enum E { V0(...); V1(...) }` AST decl into `DepIndInput` + `E.rec`.
     pure fn try_elab_enum(inout self, arena syntax.AstArena, d syntax.DeclNode) Bool {
-        if len(d.type_params) > 0 || len(d.variants) == 0 || self.has_ind(d.name) {
+        if d.type_params.len() > 0 || d.variants.len() == 0 || self.has_ind(d.name) {
             return false
         }
         let type0 = self.kernel.mk_type0()
@@ -246,13 +246,13 @@ impl DepElabState {
         var ctor_inputs List[tk.DepCtorInput] = []
         var ctor_infos List[DepElabCtorInfo] = []
         var vi = 0
-        while vi < len(d.variants) {
+        while vi < d.variants.len() {
             let v = d.variants[vi]
-            if len(v.fields) > 0 { return false }
+            if v.fields.len() > 0 { return false }
             var ftys List[Text] = []
             var rpos List[Int] = []
             var pi = 0
-            while pi < len(v.payload) {
+            while pi < v.payload.len() {
                 let ptn = dep_ast_type_name(arena, v.payload[pi])
                 if ptn.is_empty() || (ptn != d.name && !self.has_ind(ptn)) {
                     return false
@@ -264,7 +264,7 @@ impl DepElabState {
                 pi = v_inc(pi)
             }
             var cty = ind_c
-            var ri = len(ftys)
+            var ri = ftys.len()
             while ri > 0 {
                 ri = v_dec(ri)
                 let dom = self.kernel.terms.mk_c(ftys[ri])
@@ -286,7 +286,7 @@ impl DepElabState {
         match self.register_ind(tk.DepIndInput.new(d.name, empty_lp, 0, type0, ctor_inputs)) {
             Ok(_) => {
                 var ci = 0
-                while ci < len(ctor_infos) {
+                while ci < ctor_infos.len() {
                     self.ctors.push(ctor_infos[ci])
                     ci = v_inc(ci)
                 }
@@ -298,7 +298,7 @@ impl DepElabState {
     }
 
     pure fn lookup_local(locals List[DepLocalBind], name Text) Option[DepLocalBind] {
-        var i = len(locals)
+        var i = locals.len()
         while i > 0 {
             i = v_dec(i)
             if locals[i].name == name {
@@ -310,7 +310,7 @@ impl DepElabState {
 
     pure fn lookup_rec_ih(recs List[DepRecBind], field_name Text) Option[tk.FVarId] {
         var i = 0
-        while i < len(recs) {
+        while i < recs.len() {
             if recs[i].field_name == field_name {
                 return Some(recs[i].ih_fv)
             }
@@ -330,12 +330,12 @@ impl DepElabState {
         recs List[DepRecBind],
         depth Int
     ) Result[(tk.TermId, Text), Text] {
-        if len(args) != len(ci.field_tys) {
+        if args.len() != ci.field_tys.len() {
             return Err("constructor `" ++ ci.ctor_name ++ "` arity mismatch")
         }
         var arg_terms List[tk.TermId] = []
         var ai = 0
-        while ai < len(args) {
+        while ai < args.len() {
             let (at, aty) = self.elab_expr(
                 arena, args[ai], locals, rec_fn_name, rec_param_idx, recs, v_inc(depth)
             )?
@@ -373,7 +373,7 @@ impl DepElabState {
                 match DepElabState.lookup_local(locals, en.text) {
                     Some(b) => Ok((self.kernel.terms.mk_fvar(b.fv), b.ty))
                     None => match self.find_ctor(en.text) {
-                        Some(ci) => if len(ci.field_tys) == 0 {
+                        Some(ci) => if ci.field_tys.len() == 0 {
                             Ok((self.kernel.terms.mk_c(ci.ctor_name), ci.ind_name))
                         } else {
                             Err("constructor `" ++ ci.ctor_name ++ "` requires arguments")
@@ -394,7 +394,7 @@ impl DepElabState {
                 }
                 if !qual.is_empty() {
                     match self.find_ctor(qual) {
-                        Some(ci) => if len(ci.field_tys) == 0 {
+                        Some(ci) => if ci.field_tys.len() == 0 {
                             return Ok((self.kernel.terms.mk_c(ci.ctor_name), ci.ind_name))
                         } else {
                             return Err("constructor `" ++ qual ++ "` requires arguments")
@@ -434,7 +434,7 @@ impl DepElabState {
                 }
                 // 2. Structural recursive self-call inside `Ind.rec.{1}`: `iappend(t, ys)` -> `ih_t ys`
                 if !rec_fn_name.is_empty() && full_name == rec_fn_name
-                    && rec_param_idx >= 0 && rec_param_idx < len(en.args) {
+                    && rec_param_idx >= 0 && rec_param_idx < en.args.len() {
                     match arena_get_expr(arena, en.args[rec_param_idx]) {
                         Some(rec_arg) => {
                             if rec_arg.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -442,7 +442,7 @@ impl DepElabState {
                                     Some(ih_fv) => {
                                         var other_terms List[tk.TermId] = []
                                         var ai = 0
-                                        while ai < len(en.args) {
+                                        while ai < en.args.len() {
                                             if ai != rec_param_idx {
                                                 let (at, _) = self.elab_expr(
                                                     arena, en.args[ai], locals, rec_fn_name, rec_param_idx,
@@ -470,12 +470,12 @@ impl DepElabState {
                 // 3. Previously elaborated pure function call: `iappend(a, b)`
                 match self.find_fn(full_name) {
                     Some(fi) => {
-                        if fi.is_theorem || len(en.args) != len(fi.param_tys) {
+                        if fi.is_theorem || en.args.len() != fi.param_tys.len() {
                             return Err("function `" ++ full_name ++ "` arity/kind mismatch")
                         }
                         var arg_terms List[tk.TermId] = []
                         var ai = 0
-                        while ai < len(en.args) {
+                        while ai < en.args.len() {
                             let (at, aty) = self.elab_expr(
                                 arena, en.args[ai], locals, rec_fn_name, rec_param_idx, recs, v_inc(depth)
                             )?
@@ -511,7 +511,7 @@ impl DepElabState {
                 Err("unsupported method call `" ++ en.text ++ "`")
             }
             syntax.ExprKind.ExBlock => {
-                if len(en.stmts) == 1 {
+                if en.stmts.len() == 1 {
                     match arena_get_stmt(arena, en.stmts[0]) {
                         Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                             return self.elab_expr(
@@ -543,7 +543,7 @@ impl DepElabState {
     /// Elaborates a structural recursive `pure fn f(p0 T0, ...) RetTy { match p_k { ... } }`
     /// into an `Ind.rec.{1}` `DeclDef` and verifies it in `DepKernel`.
     pure fn try_elab_pure_rec_fn(inout self, arena syntax.AstArena, d syntax.DeclNode) Bool {
-        if !d.is_pure || len(d.type_params) > 0 || len(d.params) == 0 || !d.ret_ty.is_some() {
+        if !d.is_pure || d.type_params.len() > 0 || d.params.len() == 0 || !d.ret_ty.is_some() {
             return false
         }
         if self.find_fn(d.name).is_some() {
@@ -557,7 +557,7 @@ impl DepElabState {
         var pnames List[Text] = []
         var ptys List[Text] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let ptn = dep_ast_type_name(arena, d.params[pi].ty)
             if ptn.is_empty() || !self.has_ind(ptn) {
                 return false
@@ -576,19 +576,19 @@ impl DepElabState {
         }
         var rec_idx = -1
         pi = 0
-        while pi < len(pnames) {
+        while pi < pnames.len() {
             if pnames[pi] == scrut_name {
                 rec_idx = pi
                 break
             }
             pi = v_inc(pi)
         }
-        if rec_idx < 0 || rec_idx >= len(ptys) {
+        if rec_idx < 0 || rec_idx >= ptys.len() {
             return false
         }
         let ind_name = ptys[rec_idx]
         let ind_ctors = self.ctors_for_ind(ind_name)
-        if len(ind_ctors) == 0 {
+        if ind_ctors.len() == 0 {
             return false
         }
 
@@ -605,7 +605,7 @@ impl DepElabState {
         // Build `other_ret_ty = other_params -> RetTy` (motive codomain)
         let ret_c = self.kernel.terms.mk_c(ret_tn)
         var other_ret_ty = ret_c
-        var oi = len(ptys)
+        var oi = ptys.len()
         while oi > 0 {
             oi = v_dec(oi)
             if oi != rec_idx {
@@ -621,7 +621,7 @@ impl DepElabState {
         // Build each minor premise in constructor declaration order
         var minors List[tk.TermId] = []
         var ci = 0
-        while ci < len(ind_ctors) {
+        while ci < ind_ctors.len() {
             let ctor = ind_ctors[ci]
             let matched = match dep_match_arm_for_ctor(arena, me.arms, ctor) {
                 Some(m) => m
@@ -636,10 +636,10 @@ impl DepElabState {
             var field_fvs List[tk.FVarId] = []
             var locals List[DepLocalBind] = []
             var fi = 0
-            while fi < len(ctor.field_tys) {
+            while fi < ctor.field_tys.len() {
                 let ffv = self.kernel.fresh_fvar()
                 field_fvs.push(ffv)
-                let bnm = if fi < len(bnames) { bnames[fi] } else { "_" }
+                let bnm = if fi < bnames.len() { bnames[fi] } else { "_" }
                 if !bnm.is_empty() && bnm != "_" {
                     locals.push(DepLocalBind { name = bnm, fv = ffv, ty = ctor.field_tys[fi] })
                 }
@@ -648,11 +648,11 @@ impl DepElabState {
             var ih_fvs List[tk.FVarId] = []
             var recs List[DepRecBind] = []
             var rpi = 0
-            while rpi < len(ctor.rec_positions) {
+            while rpi < ctor.rec_positions.len() {
                 let fpos = ctor.rec_positions[rpi]
                 let ifv = self.kernel.fresh_fvar()
                 ih_fvs.push(ifv)
-                let bnm = if fpos >= 0 && fpos < len(bnames) { bnames[fpos] } else { "_" }
+                let bnm = if fpos >= 0 && fpos < bnames.len() { bnames[fpos] } else { "_" }
                 if !bnm.is_empty() && bnm != "_" {
                     recs.push(DepRecBind { field_name = bnm, ih_fv = ifv })
                 }
@@ -662,7 +662,7 @@ impl DepElabState {
             var other_names List[Text] = []
             var other_ty_names List[Text] = []
             var opi = 0
-            while opi < len(pnames) {
+            while opi < pnames.len() {
                 if opi != rec_idx {
                     let ofv = self.kernel.fresh_fvar()
                     other_fvs.push(ofv)
@@ -687,22 +687,22 @@ impl DepElabState {
 
             // Abstract other_params, then ih_fvs, then field_fvs
             var minor = body_term
-            var or_i = len(other_fvs)
+            var or_i = other_fvs.len()
             while or_i > 0 {
                 or_i = v_dec(or_i)
                 let dom = self.kernel.terms.mk_c(other_ty_names[or_i])
                 minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
             }
-            var ir_i = len(ih_fvs)
+            var ir_i = ih_fvs.len()
             while ir_i > 0 {
                 ir_i = v_dec(ir_i)
                 minor = self.mk_lam_fv(ih_fvs[ir_i], "ih", other_ret_ty, minor)
             }
-            var fr_i = len(field_fvs)
+            var fr_i = field_fvs.len()
             while fr_i > 0 {
                 fr_i = v_dec(fr_i)
                 let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
-                let fnm = if fr_i < len(bnames) { bnames[fr_i] } else { "f" }
+                let fnm = if fr_i < bnames.len() { bnames[fr_i] } else { "f" }
                 minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
             }
             minors.push(minor)
@@ -712,7 +712,7 @@ impl DepElabState {
         // Assemble `f_ty = p0 -> ... -> RetTy` and `f_val = λ p0 ... pn. Ind.rec.{1} motive minors... p_k other_params...`
         var param_fvs List[tk.FVarId] = []
         pi = 0
-        while pi < len(pnames) {
+        while pi < pnames.len() {
             param_fvs.push(self.kernel.fresh_fvar())
             pi = v_inc(pi)
         }
@@ -720,13 +720,13 @@ impl DepElabState {
         let rec_head = self.kernel.terms.mk_rec(ind_name ++ ".rec", [lv1])
         var rec_args List[tk.TermId] = [motive]
         var mi = 0
-        while mi < len(minors) {
+        while mi < minors.len() {
             rec_args.push(minors[mi])
             mi = v_inc(mi)
         }
         rec_args.push(self.kernel.terms.mk_fvar(param_fvs[rec_idx]))
         pi = 0
-        while pi < len(param_fvs) {
+        while pi < param_fvs.len() {
             if pi != rec_idx {
                 rec_args.push(self.kernel.terms.mk_fvar(param_fvs[pi]))
             }
@@ -734,7 +734,7 @@ impl DepElabState {
         }
         var f_val = self.kernel.terms.mk_apps(rec_head, rec_args)
         var f_ty = ret_c
-        var pr = len(param_fvs)
+        var pr = param_fvs.len()
         while pr > 0 {
             pr = v_dec(pr)
             let dom = self.kernel.terms.mk_c(ptys[pr])
@@ -752,120 +752,7 @@ impl DepElabState {
         }
     }
 
-    /// Extracts `(lhs_term, rhs_term, eq_ty_term)` from a term whose WHNF type is `Eq.{0} A l r`.
-    pure fn extract_eq_endpoints(
-        inout self,
-        ctx tk.LocalCtx,
-        ev tk.TermId,
-        fuel Int
-    ) Option[(tk.TermId, tk.TermId, tk.TermId)]
-        requires fuel >= 0
-    {
-        let ety = match self.kernel.infer_type(ctx, ev, fuel) {
-            Ok(t) => t
-            Err(_) => { return None }
-        }
-        let ety_w = match self.kernel.whnf(ctx, ety, fuel) {
-            Ok(t) => t
-            Err(_) => { return None }
-        }
-        let (hd, args) = self.kernel.terms.split_app(ety_w)
-        match self.kernel.terms.as_named_ref(hd) {
-            Some((nm, _)) => {
-                if nm == "Eq" && len(args) == 3 {
-                    return Some((args[1], args[2], args[0]))
-                }
-            }
-            None => {}
-        }
-        None
-    }
-
-    /// Tries to rewrite `cur` into a new term using a single equality evidence `ev : Eq A src dst`
-    /// either directly (`is_def_eq(cur, src)`) OR inside a WHNF application argument via `Eq.congrArg`!
-    pure fn try_apply_eq_step(
-        inout self,
-        ctx tk.LocalCtx,
-        cur tk.TermId,
-        eq_ty_t tk.TermId,
-        ev tk.TermId,
-        src_t tk.TermId,
-        dst_t tk.TermId,
-        ev_ty_t tk.TermId,
-        fuel Int,
-        depth Int
-    ) Option[(tk.TermId, tk.TermId)]
-        requires fuel >= 0
-    {
-        if depth > 6 {
-            return None
-        }
-        // 1. Direct match: `cur ≡ src_t`
-        match self.kernel.is_def_eq(ctx, cur, src_t, fuel) {
-            Ok(true) => { return Some((dst_t, ev)) }
-            _ => {}
-        }
-        // 2. Contextual match inside WHNF application arguments (`Eq.congrArg`)!
-        let cur_w = match self.kernel.whnf(ctx, cur, fuel) {
-            Ok(w) => w
-            Err(_) => { return None }
-        }
-        let (hd, args) = self.kernel.terms.split_app(cur_w)
-        if len(args) == 0 {
-            return None
-        }
-        var ai = 0
-        while ai < len(args) {
-            let sub_res = self.try_apply_eq_step(
-                ctx, args[ai], ev_ty_t, ev, src_t, dst_t, ev_ty_t, fuel, v_inc(depth)
-            )
-            match sub_res {
-                Some((new_arg, sub_pf)) => {
-                    // Build `ctx_lam = λ z : ev_ty_t. hd args[0] ... z ... args[n-1]`
-                    let z_fv = self.kernel.fresh_fvar()
-                    let z_t = self.kernel.terms.mk_fvar(z_fv)
-                    var lam_args List[tk.TermId] = []
-                    var next_args List[tk.TermId] = []
-                    var k = 0
-                    while k < len(args) {
-                        if k == ai {
-                            lam_args.push(z_t)
-                            next_args.push(new_arg)
-                        } else {
-                            lam_args.push(args[k])
-                            next_args.push(args[k])
-                        }
-                        k = v_inc(k)
-                    }
-                    let lam_body = self.kernel.terms.mk_apps(hd, lam_args)
-                    let ctx_lam = self.mk_lam_fv(z_fv, "z", ev_ty_t, lam_body)
-                    // Verify `ctx_lam` is well-typed in `DepKernel` before wrapping with `Eq.congrArg`!
-                    match self.kernel.infer_type(ctx, ctx_lam, fuel) {
-                        Ok(_) => {
-                            let cong_c = self.kernel.terms.mk_c("Eq.congrArg")
-                            let step_pf = self.kernel.terms.mk_apps(
-                                cong_c,
-                                [ev_ty_t, eq_ty_t, ctx_lam, args[ai], new_arg, sub_pf]
-                            )
-                            let next_term = self.kernel.terms.mk_apps(hd, next_args)
-                            match self.kernel.infer_type(ctx, step_pf, fuel) {
-                                Ok(_) => { return Some((next_term, step_pf)) }
-                                Err(_) => {}
-                            }
-                        }
-                        Err(_) => {}
-                    }
-                }
-                None => {}
-            }
-            ai = v_inc(ai)
-        }
-        None
-    }
-
-    /// Builds a kernel-checked equality proof `Eq eq_ty goal_lhs goal_rhs` STRICTLY using
-    /// `Eq.refl` + the exact user-provided `evidence` terms (recursive IH / lemma calls in the arm).
-    /// NEVER performs global lemma search: missing a required lemma call fails closed!
+    /// Builds a kernel-checked equality proof `Eq eq_ty goal_lhs goal_rhs` via `taut_kernel.DepEqRewriter`.
     pure fn prove_arm_from_evidence(
         inout self,
         ctx tk.LocalCtx,
@@ -877,73 +764,7 @@ impl DepElabState {
     ) Result[tk.TermId, Text]
         requires fuel >= 0
     {
-        let lv0 = self.kernel.levels.zero()
-        let eq_refl0 = self.kernel.terms.mk_const("Eq.refl", [lv0])
-        let eq_symm = self.kernel.terms.mk_c("Eq.symm")
-        let eq_trans = self.kernel.terms.mk_c("Eq.trans")
-
-        var cur = goal_lhs
-        var has_pf = false
-        var acc_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_t, goal_lhs])
-        var used = List.filled(len(evidence), false)
-
-        let max_steps = v_inc(len(evidence))
-        var step = 0
-        while step <= max_steps {
-            match self.kernel.is_def_eq(ctx, cur, goal_rhs, fuel) {
-                Ok(true) => { return Ok(acc_pf) }
-                _ => {}
-            }
-            var advanced = false
-            var ei = 0
-            while ei < len(evidence) {
-                if !used[ei] {
-                    match self.extract_eq_endpoints(ctx, evidence[ei], fuel) {
-                        Some((e_lhs, e_rhs, e_ty)) => {
-                            // Try forward orientation (`e_lhs -> e_rhs`)
-                            var applied = self.try_apply_eq_step(
-                                ctx, cur, eq_ty_t, evidence[ei], e_lhs, e_rhs, e_ty, fuel, 0
-                            )
-                            // Try reverse orientation (`Eq.symm`: `e_rhs -> e_lhs`)
-                            if applied.is_none() {
-                                let rev_ev = self.kernel.terms.mk_apps(eq_symm, [e_ty, e_lhs, e_rhs, evidence[ei]])
-                                applied = self.try_apply_eq_step(
-                                    ctx, cur, eq_ty_t, rev_ev, e_rhs, e_lhs, e_ty, fuel, 0
-                                )
-                            }
-                            match applied {
-                                Some((nxt, step_pf)) => {
-                                    if !has_pf {
-                                        acc_pf = step_pf
-                                        has_pf = true
-                                    } else {
-                                        acc_pf = self.kernel.terms.mk_apps(
-                                            eq_trans,
-                                            [eq_ty_t, goal_lhs, cur, nxt, acc_pf, step_pf]
-                                        )
-                                    }
-                                    cur = nxt
-                                    used[ei] = true
-                                    advanced = true
-                                    break
-                                }
-                                None => {}
-                            }
-                        }
-                        None => {}
-                    }
-                }
-                ei = v_inc(ei)
-            }
-            if !advanced {
-                break
-            }
-            step = v_inc(step)
-        }
-        match self.kernel.is_def_eq(ctx, cur, goal_rhs, fuel) {
-            Ok(true) => Ok(acc_pf)
-            _ => Err("arm goal not discharged by provided lemma/IH calls")
-        }
+        tk.DepEqRewriter.prove_arm_from_evidence(self.kernel, ctx, eq_ty_t, goal_lhs, goal_rhs, evidence, fuel)
     }
 
     pure fn collect_arm_evidence_calls(
@@ -962,7 +783,7 @@ impl DepElabState {
             Some(be) => {
                 if be.kind.tag() == syntax.ExprKind.ExBlock.tag() {
                     var si = 0
-                    while si < len(be.stmts) {
+                    while si < be.stmts.len() {
                         match arena_get_stmt(arena, be.stmts[si]) {
                             Some(st) => {
                                 if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
@@ -980,7 +801,7 @@ impl DepElabState {
             None => {}
         }
         var ci = 0
-        while ci < len(call_eids) {
+        while ci < call_eids.len() {
             let ceid = call_eids[ci]
             if syntax.CursorContextExtractor.expr_is_sorry_call(arena, ceid) {
                 return Err("unfinished branch contains `sorry()`")
@@ -992,7 +813,7 @@ impl DepElabState {
                             Some(hd) => if hd.kind.tag() == syntax.ExprKind.ExIdent.tag() { hd.text } else { "" }
                             None => ""
                         }
-                        if callee == thm_name && rec_idx >= 0 && rec_idx < len(cn.args) {
+                        if callee == thm_name && rec_idx >= 0 && rec_idx < cn.args.len() {
                             // Recursive inductive hypothesis call `thm(..., rec_field, ...)`
                             let rec_arg_nm = match arena_get_expr(arena, cn.args[rec_idx]) {
                                 Some(ra) => if ra.kind.tag() == syntax.ExprKind.ExIdent.tag() { ra.text } else { "" }
@@ -1004,7 +825,7 @@ impl DepElabState {
                             }
                             var other_args List[tk.TermId] = []
                             var ai = 0
-                            while ai < len(cn.args) {
+                            while ai < cn.args.len() {
                                 if ai != rec_idx {
                                     let (at, _) = self.elab_expr(arena, cn.args[ai], locals, "", -1, [], 0)?
                                     other_args.push(at)
@@ -1017,12 +838,12 @@ impl DepElabState {
                         } else if !callee.is_empty() {
                             match self.find_fn(callee) {
                                 Some(linfo) => {
-                                    if !linfo.is_theorem || len(cn.args) != len(linfo.param_tys) {
+                                    if !linfo.is_theorem || cn.args.len() != linfo.param_tys.len() {
                                         return Err("callee `" ++ callee ++ "` is not a matching verified lemma")
                                     }
                                     var largs List[tk.TermId] = []
                                     var ai = 0
-                                    while ai < len(cn.args) {
+                                    while ai < cn.args.len() {
                                         let (at, aty) = self.elab_expr(arena, cn.args[ai], locals, "", -1, [], 0)?
                                         if aty != linfo.param_tys[ai] {
                                             return Err("lemma `" ++ callee ++ "` argument type mismatch")
@@ -1060,7 +881,7 @@ impl DepElabState {
         d syntax.DeclNode,
         inout rep DepElabReport
     ) {
-        if len(d.type_params) > 0 || len(d.params) == 0 || len(d.clauses) == 0 {
+        if d.type_params.len() > 0 || d.params.len() == 0 || d.clauses.len() == 0 {
             return
         }
         if self.find_fn(d.name).is_some() {
@@ -1071,8 +892,8 @@ impl DepElabState {
         var ens_eid = syntax.ExprId.none()
         var ens_count = 0
         var ci = 0
-        while ci < len(d.clauses) {
-            if ci < len(d.clause_kinds) && d.clause_kinds[ci] == "ensures" {
+        while ci < d.clauses.len() {
+            if ci < d.clause_kinds.len() && d.clause_kinds[ci] == "ensures" {
                 ens_eid = d.clauses[ci]
                 ens_count = v_inc(ens_count)
             }
@@ -1099,7 +920,7 @@ impl DepElabState {
         var ptys List[Text] = []
         var rec_idx = -1
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let ptn = dep_ast_type_name(arena, d.params[pi].ty)
             if ptn.is_empty() || !self.has_ind(ptn) { return }
             pnames.push(d.params[pi].name)
@@ -1107,16 +928,16 @@ impl DepElabState {
             if d.params[pi].name == scrut_name { rec_idx = pi }
             pi = v_inc(pi)
         }
-        if rec_idx < 0 || rec_idx >= len(ptys) { return }
+        if rec_idx < 0 || rec_idx >= ptys.len() { return }
         let ind_name = ptys[rec_idx]
         let ind_ctors = self.ctors_for_ind(ind_name)
-        if len(ind_ctors) == 0 { return }
+        if ind_ctors.len() == 0 { return }
 
         // Elaborate theorem goal `∀ p0 ... pn, Eq.{0} EqTy lhs rhs`
         var param_fvs List[tk.FVarId] = []
         var goal_locals List[DepLocalBind] = []
         pi = 0
-        while pi < len(pnames) {
+        while pi < pnames.len() {
             let fv = self.kernel.fresh_fvar()
             param_fvs.push(fv)
             goal_locals.push(DepLocalBind { name = pnames[pi], fv = fv, ty = ptys[pi] })
@@ -1135,7 +956,7 @@ impl DepElabState {
 
         // Motive over `p_k`: `λ pk : Ind. ∀ other_params, Eq.{0} EqTy lhs rhs`
         var motive_inner = eq_goal_body
-        var oi = len(param_fvs)
+        var oi = param_fvs.len()
         while oi > 0 {
             oi = v_dec(oi)
             if oi != rec_idx {
@@ -1148,7 +969,7 @@ impl DepElabState {
 
         // Full theorem Pi type: `∀ p0 ... pn, Eq.{0} EqTy lhs rhs`
         var full_goal_ty = eq_goal_body
-        var pr = len(param_fvs)
+        var pr = param_fvs.len()
         while pr > 0 {
             pr = v_dec(pr)
             let dom = self.kernel.terms.mk_c(ptys[pr])
@@ -1161,7 +982,7 @@ impl DepElabState {
         var used_deps List[Text] = []
         var all_arms_ok = true
         var ci_k = 0
-        while ci_k < len(ind_ctors) {
+        while ci_k < ind_ctors.len() {
             let ctor = ind_ctors[ci_k]
             let matched = match dep_match_arm_for_ctor(arena, me.arms, ctor) {
                 Some(m) => m
@@ -1189,10 +1010,10 @@ impl DepElabState {
             var field_terms List[tk.TermId] = []
             var arm_locals List[DepLocalBind] = []
             var fi = 0
-            while fi < len(ctor.field_tys) {
+            while fi < ctor.field_tys.len() {
                 let ffv = self.kernel.fresh_fvar()
                 let fdom = self.kernel.terms.mk_c(ctor.field_tys[fi])
-                let bnm = if fi < len(bnames) { bnames[fi] } else { "_" }
+                let bnm = if fi < bnames.len() { bnames[fi] } else { "_" }
                 ctx.push_var(ffv, bnm, fdom)
                 field_fvs.push(ffv)
                 field_terms.push(self.kernel.terms.mk_fvar(ffv))
@@ -1207,7 +1028,7 @@ impl DepElabState {
             var ih_tys List[tk.TermId] = []
             var recs List[DepRecBind] = []
             var rpi = 0
-            while rpi < len(ctor.rec_positions) {
+            while rpi < ctor.rec_positions.len() {
                 let fpos = ctor.rec_positions[rpi]
                 let ifv = self.kernel.fresh_fvar()
                 let rf_t = field_terms[fpos]
@@ -1216,7 +1037,7 @@ impl DepElabState {
                 ctx.push_var(ifv, "ih", ih_ty)
                 ih_fvs.push(ifv)
                 ih_tys.push(ih_ty)
-                let bnm = if fpos >= 0 && fpos < len(bnames) { bnames[fpos] } else { "_" }
+                let bnm = if fpos >= 0 && fpos < bnames.len() { bnames[fpos] } else { "_" }
                 if !bnm.is_empty() && bnm != "_" {
                     recs.push(DepRecBind { field_name = bnm, ih_fv = ifv })
                 }
@@ -1228,7 +1049,7 @@ impl DepElabState {
             var other_names List[Text] = []
             var other_tys List[Text] = []
             var opi = 0
-            while opi < len(pnames) {
+            while opi < pnames.len() {
                 if opi != rec_idx {
                     let ofv = self.kernel.fresh_fvar()
                     let odom = self.kernel.terms.mk_c(ptys[opi])
@@ -1250,8 +1071,8 @@ impl DepElabState {
             arm_grhs = self.kernel.terms.subst(arm_grhs, 0, ctor_term, 0)
             var ok_i = 0
             var op_cursor = 0
-            while ok_i < len(param_fvs) {
-                if ok_i != rec_idx && op_cursor < len(other_fvs) {
+            while ok_i < param_fvs.len() {
+                if ok_i != rec_idx && op_cursor < other_fvs.len() {
                     let ofv_t = self.kernel.terms.mk_fvar(other_fvs[op_cursor])
                     arm_glhs = self.kernel.terms.abstract_fvar(arm_glhs, param_fvs[ok_i], 0, 0)
                     arm_glhs = self.kernel.terms.subst(arm_glhs, 0, ofv_t, 0)
@@ -1307,22 +1128,22 @@ impl DepElabState {
 
             // Abstract other_fvs, then ih_fvs, then field_fvs to form minor premise
             var minor = arm_pf
-            var or_i = len(other_fvs)
+            var or_i = other_fvs.len()
             while or_i > 0 {
                 or_i = v_dec(or_i)
                 let dom = self.kernel.terms.mk_c(other_tys[or_i])
                 minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
             }
-            var ir_i = len(ih_fvs)
+            var ir_i = ih_fvs.len()
             while ir_i > 0 {
                 ir_i = v_dec(ir_i)
                 minor = self.mk_lam_fv(ih_fvs[ir_i], "ih", ih_tys[ir_i], minor)
             }
-            var fr_i = len(field_fvs)
+            var fr_i = field_fvs.len()
             while fr_i > 0 {
                 fr_i = v_dec(fr_i)
                 let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
-                let fnm = if fr_i < len(bnames) { bnames[fr_i] } else { "f" }
+                let fnm = if fr_i < bnames.len() { bnames[fr_i] } else { "f" }
                 minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
             }
             minors.push(minor)
@@ -1332,7 +1153,7 @@ impl DepElabState {
         let goal_txt = syntax.SyntaxFmt.expr_to_text(arena, ens_eid)
         // `L0Verifier.check_ensures_clause` records `ClauseOutcome` and `E0411` at `d.span.line`
         let ens_line = d.span.line
-        if !all_arms_ok || len(minors) != len(ind_ctors) {
+        if !all_arms_ok || minors.len() != ind_ctors.len() {
             rep.certs.push(DepKernelCertRecord {
                     fn_name = d.name
                     goal_text = goal_txt
@@ -1351,20 +1172,20 @@ impl DepElabState {
         let rec_head = self.kernel.terms.mk_rec(ind_name ++ ".rec", [lv0])
         var rec_args List[tk.TermId] = [motive]
         var mi = 0
-        while mi < len(minors) {
+        while mi < minors.len() {
             rec_args.push(minors[mi])
             mi = v_inc(mi)
         }
         rec_args.push(self.kernel.terms.mk_fvar(param_fvs[rec_idx]))
         pi = 0
-        while pi < len(param_fvs) {
+        while pi < param_fvs.len() {
             if pi != rec_idx {
                 rec_args.push(self.kernel.terms.mk_fvar(param_fvs[pi]))
             }
             pi = v_inc(pi)
         }
         var thm_val = self.kernel.terms.mk_apps(rec_head, rec_args)
-        var pr2 = len(param_fvs)
+        var pr2 = param_fvs.len()
         while pr2 > 0 {
             pr2 = v_dec(pr2)
             let dom = self.kernel.terms.mk_c(ptys[pr2])
@@ -1404,7 +1225,7 @@ impl DepElabState {
                     used_deps = used_deps
                     bundle_json = bundle_str
                     bundle_sha256 = bundle_sha
-                    decl_count = len(self.decls_json)
+                    decl_count = self.decls_json.len()
                     replayed_ok = false
                     error_detail = "offline DepBundleCodec replay failed: " ++ audit_res.result.err_message()
             })
@@ -1426,7 +1247,7 @@ impl DepElabState {
                 used_deps = used_deps
                 bundle_json = bundle_str
                 bundle_sha256 = bundle_sha
-                decl_count = len(self.decls_json)
+                decl_count = self.decls_json.len()
                 replayed_ok = true
                 error_detail = ""
         })

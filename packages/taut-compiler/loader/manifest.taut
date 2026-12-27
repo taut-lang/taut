@@ -119,7 +119,7 @@ impl ManifestParser {
             None => Ok(None)
             Some(anc_dir) => {
                 let m = ManifestParser.load_dir(anc_dir)?
-                if len(m.members) > 0 {
+                if m.members.len() > 0 {
                     Ok(None)
                 } else {
                     Ok(Some(m))
@@ -314,7 +314,7 @@ impl DepResolver {
         let lines = raw.lines()
         var cur_name = ""
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let t = lines[i].trim()
             if t == "[[package]]" {
                 cur_name = ""
@@ -483,7 +483,7 @@ impl DepResolver {
                 slug_a ++ "-" ++ url_h ++ "-" ++ DepResolver.sanitize_slug(dep.git_ref())
             )
             var ri = 0
-            while ri < len(ref_cands) {
+            while ri < ref_cands.len() {
                 let rslug = DepResolver.sanitize_slug(ref_cands[ri])
                 let cand_a = PathUtil.join(cache_git, slug_a ++ "-" ++ url_h ++ "-" ++ rslug)
                 if fs.is_dir(cand_a) {
@@ -535,7 +535,7 @@ impl DepResolver {
             if fs.is_dir(cache_reg) {
                 let prefix = dep.name ++ "-"
                 let ents = PathUtil.sort_texts(fs.read_dir(cache_reg))
-                var ei = len(ents)
+                var ei = ents.len()
                 while ei > 0 {
                     ei = sat_dec(ei)
                     let nm = ents[ei]

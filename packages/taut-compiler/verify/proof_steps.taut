@@ -36,7 +36,7 @@ impl L0Verifier {
         var top_level_rw_only = true
 
         var si = 0
-        while si < len(stmts) {
+        while si < stmts.len() {
             let st = match arena_get_stmt(arena, stmts[si]) {
                 Some(s) => s
                 None => {
@@ -71,8 +71,8 @@ impl L0Verifier {
                                 bctx.eqs.push(ProofEqFact {
                                         name = ""
                                         lhs_eid = st.expr
-                                        rhs_eid = if len(st.body) > 0 {
-                                            match arena_get_stmt(arena, st.body[len(st.body) - 1]) {
+                                        rhs_eid = if st.body.len() > 0 {
+                                            match arena_get_stmt(arena, st.body[st.body.len() - 1]) {
                                                 Some(ls) => ls.expr
                                                 None => syntax.ExprId.none()
                                             }
@@ -141,7 +141,7 @@ impl L0Verifier {
                 syntax.StmtKind.StAssert => {
                     var step_ok = false
                     var step_rule = ""
-                    if st.name != "assert_block" && len(st.body) > 0 {
+                    if st.name != "assert_block" && st.body.len() > 0 {
                         match arena_get_stmt(arena, st.body[0]) {
                             Some(inner_by) => {
                                 let (sub_l, sub_r) = match arena_get_expr(arena, st.expr) {
@@ -160,7 +160,7 @@ impl L0Verifier {
                                         step_ok = true
                                         step_rule = "SubProof"
                                         var k = 0
-                                        while k < len(sub_ctx.steps) {
+                                        while k < sub_ctx.steps.len() {
                                             bctx.steps.push(sub_ctx.steps[k])
                                             k = v_inc(k)
                                         }
@@ -176,7 +176,7 @@ impl L0Verifier {
                             step_ok = true
                             step_rule = "FarkasUnsat"
                             var k = 0
-                            while k < len(om_steps) {
+                            while k < om_steps.len() {
                                 bctx.steps.push(om_steps[k])
                                 k = v_inc(k)
                             }
@@ -256,7 +256,7 @@ impl L0Verifier {
                             return Err(emsg)
                         }
                         CheckedTacticKind.TacReveal => {
-                            if len(cargs) != 1 {
+                            if cargs.len() != 1 {
                                 return Err("`reveal(...)` expects exactly 1 function identifier")
                             }
                             let fn_nm = match arena_get_expr(arena, cargs[0]) {
@@ -277,7 +277,7 @@ impl L0Verifier {
                             })
                         }
                         CheckedTacticKind.TacRfl => {
-                            if len(cargs) != 0 {
+                            if cargs.len() != 0 {
                                 return Err("`" ++ cname ++ "()` takes 0 arguments")
                             }
                             if !is_eq_goal {
@@ -311,7 +311,7 @@ impl L0Verifier {
                                 let ur = self.p2_unfold_euf(arena, eq_rhs_eid, bctx.revealed_fns, unf_eqs, 0)
                                 if ul == ur {
                                     var ui = 0
-                                    while ui < len(unf_eqs) {
+                                    while ui < unf_eqs.len() {
                                         bctx.push_euf_eq(unf_eqs[ui].0, unf_eqs[ui].1)
                                         ui = v_inc(ui)
                                     }
@@ -354,7 +354,7 @@ impl L0Verifier {
                             })
                         }
                         CheckedTacticKind.TacRw | CheckedTacticKind.TacRwRev => {
-                            if len(cargs) != 1 {
+                            if cargs.len() != 1 {
                                 return Err("`" ++ cname ++ "(...)` expects exactly 1 hypothesis or lemma argument")
                             }
                             if !is_eq_goal {
@@ -429,7 +429,7 @@ impl L0Verifier {
                             })
                         }
                         CheckedTacticKind.TacOmega => {
-                            if len(cargs) != 0 {
+                            if cargs.len() != 0 {
                                 return Err("`omega()` takes 0 arguments")
                             }
                             var om_steps List[KernelStepSpec] = []
@@ -445,7 +445,7 @@ impl L0Verifier {
                                 }
                                 Ok(_) => {
                                     var k = 0
-                                    while k < len(om_steps) {
+                                    while k < om_steps.len() {
                                         bctx.steps.push(om_steps[k])
                                         k = v_inc(k)
                                     }
@@ -462,7 +462,7 @@ impl L0Verifier {
                             }
                         }
                         CheckedTacticKind.TacBv => {
-                            if len(cargs) != 0 {
+                            if cargs.len() != 0 {
                                 return Err("`bv()` takes 0 arguments")
                             }
                             var bv_steps List[KernelStepSpec] = []
@@ -478,7 +478,7 @@ impl L0Verifier {
                                 }
                                 Ok(_) => {
                                     var k = 0
-                                    while k < len(bv_steps) {
+                                    while k < bv_steps.len() {
                                         bctx.steps.push(bv_steps[k])
                                         k = v_inc(k)
                                     }
@@ -607,7 +607,7 @@ impl L0Verifier {
         let init_eid = st.expr
         let init_txt = syntax.SyntaxFmt.expr_to_text(arena, init_eid)
         let init_euf = p2_expr_to_euf(arena, init_eid, 0)
-        if len(st.body) == 0 {
+        if st.body.len() == 0 {
             let emsg = "`calc` block requires at least one `== rhs : step` equality edge"
             return (false, outcomes, init_euf, init_euf, init_txt, init_txt, emsg)
         }
@@ -618,7 +618,7 @@ impl L0Verifier {
         var cur_last_euf = init_euf
         var cur_last_txt = init_txt
         var ei = 0
-        while ei < len(st.body) {
+        while ei < st.body.len() {
             let edge_num = v_inc(ei)
             let est = match arena_get_stmt(arena, st.body[ei]) {
                 Some(s) => s
@@ -641,7 +641,7 @@ impl L0Verifier {
 
             var just_txt = ""
             var just_stmts List[syntax.StmtId] = []
-            if len(est.body) > 0 {
+            if est.body.len() > 0 {
                 match arena_get_stmt(arena, est.body[0]) {
                     Some(jst) => {
                         if jst.kind.tag() == syntax.StmtKind.StProof.tag() {
@@ -703,12 +703,12 @@ impl L0Verifier {
             match edge_res {
                 Ok(rule_nm) => {
                     var k = 0
-                    while k < len(edge_ctx.steps) {
+                    while k < edge_ctx.steps.len() {
                         bctx.steps.push(edge_ctx.steps[k])
                         k = v_inc(k)
                     }
                     var di = 0
-                    while di < len(edge_ctx.used_deps) {
+                    while di < edge_ctx.used_deps.len() {
                         bctx.push_dep(edge_ctx.used_deps[di])
                         di = v_inc(di)
                     }
@@ -734,7 +734,7 @@ impl L0Verifier {
             ei = v_inc(ei)
         }
 
-        if all_ok && len(chain_eqs) > 0 {
+        if all_ok && chain_eqs.len() > 0 {
             bctx.steps.push(KernelStepSpec.euf(chain_eqs, init_euf, cur_last_euf))
         }
         (all_ok, outcomes, init_euf, cur_last_euf, init_txt, cur_last_txt, first_err)
@@ -750,17 +750,17 @@ impl L0Verifier {
         inout ectx P2ByContext,
         types TypeTable
     ) Result[Text, Text] {
-        if len(just_stmts) == 0 {
+        if just_stmts.len() == 0 {
             return Err("missing justification for `calc` edge")
         }
         // Special-case direct `omega()` on a `calc` edge since `lhs_eid == rhs_eid` has no combined `ExBinary` node!
-        if len(just_stmts) == 1 {
+        if just_stmts.len() == 1 {
             match arena_get_stmt(arena, just_stmts[0]) {
                 Some(jst) => {
                     if jst.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         match p2_extract_call_name_args(arena, jst.expr) {
                             Some((cname, cargs)) => {
-                                if cname == "omega" && len(cargs) == 0 {
+                                if cname == "omega" && cargs.len() == 0 {
                                     if self.is_float_expr(arena, lhs_eid, types, 0)
                                         || self.is_float_expr(arena, rhs_eid, types, 0) {
                                         return Err("`omega()` supports integer linear arithmetic only; float expressions rejected")
@@ -796,13 +796,13 @@ impl L0Verifier {
                                     ectx.steps.push(s1)
                                     ectx.steps.push(s2)
                                     return Ok("FarkasUnsat")
-                                } else if cname == "bv" && len(cargs) == 0 {
+                                } else if cname == "bv" && cargs.len() == 0 {
                                     var bv_steps List[KernelStepSpec] = []
                                     discard self.p2_try_bv_rel(
                                         arena, syntax.BinOpKind.BinEq.tag(), lhs_eid, rhs_eid, ectx, types, bv_steps
                                     )?
                                     var bi = 0
-                                    while bi < len(bv_steps) {
+                                    while bi < bv_steps.len() {
                                         ectx.steps.push(bv_steps[bi])
                                         bi = v_inc(bi)
                                     }
@@ -817,23 +817,23 @@ impl L0Verifier {
             }
         }
         // Check `by { reveal(...); omega() }` as well!
-        let last_is_omega = match arena_get_stmt(arena, just_stmts[len(just_stmts) - 1]) {
+        let last_is_omega = match arena_get_stmt(arena, just_stmts[just_stmts.len() - 1]) {
             Some(ls) => ls.kind.tag() == syntax.StmtKind.StExpr.tag()
                 && match p2_extract_call_name_args(arena, ls.expr) {
-                Some((cn, ca)) => cn == "omega" && len(ca) == 0
+                Some((cn, ca)) => cn == "omega" && ca.len() == 0
                 None => false
             }
             None => false
         }
-        if last_is_omega && len(just_stmts) > 1 {
+        if last_is_omega && just_stmts.len() > 1 {
             var pi = 0
-            let lim = len(just_stmts) - 1
+            let lim = just_stmts.len() - 1
             while pi < lim {
                 match arena_get_stmt(arena, just_stmts[pi]) {
                     Some(ps) => {
                         if ps.kind.tag() == syntax.StmtKind.StExpr.tag() {
                             match p2_extract_call_name_args(arena, ps.expr) {
-                                Some((cn, ca)) => if cn == "reveal" && len(ca) == 1 {
+                                Some((cn, ca)) => if cn == "reveal" && ca.len() == 1 {
                                     match arena_get_expr(arena, ca[0]) {
                                         Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                             ectx.revealed_fns.push(rn.text)
@@ -877,7 +877,7 @@ impl L0Verifier {
             arena, just_stmts, syntax.ExprId.none(), lhs_eid, rhs_eid, ectx, types
         )?
         let rules = p2_collect_rules(ectx.steps)
-        Ok(if len(rules) > 0 { rules[len(rules) - 1] } else { "EufUnsat" })
+        Ok(if rules.len() > 0 { rules[rules.len() - 1] } else { "EufUnsat" })
     }
 
     /// Statement-level entrypoint for checked `assert P by { ... }` in `L0Verifier.eval_stmt_list_inner`.
@@ -1006,9 +1006,9 @@ impl L0Verifier {
         let goal_txt = init_txt ++ " == " ++ last_txt
         let uses_adt = p2_expr_uses_adt_enum(arena, st.expr, types, 0)
         // Check if ANY edge has a hard non-ADT error (non-`==` op, type mismatch, IEEE-754 NaN, `sorry()`)
-        var has_hard_edge_err = bctx.has_sorry || len(edges) == 0
+        var has_hard_edge_err = bctx.has_sorry || edges.len() == 0
         var hi = 0
-        while hi < len(edges) {
+        while hi < edges.len() {
             if edges[hi].status == "failed" {
                 if edges[hi].op != "==" || edges[hi].reason.contains("IEEE-754")
                     || edges[hi].reason.contains("incompatible types")
@@ -1020,8 +1020,8 @@ impl L0Verifier {
         }
 
         if all_ok {
-            let last_eid = if len(st.body) > 0 {
-                match arena_get_stmt(arena, st.body[len(st.body) - 1]) {
+            let last_eid = if st.body.len() > 0 {
+                match arena_get_stmt(arena, st.body[st.body.len() - 1]) {
                     Some(ls) => ls.expr
                     None => syntax.ExprId.none()
                 }
@@ -1095,7 +1095,7 @@ impl L0Verifier {
                 step_snapshots = []
                 calc_edges = edges
         })
-        if len(edges) == 0 {
+        if edges.len() == 0 {
             self.add_diag(
                 DiagCode.E0751,
                 first_err,
@@ -1104,9 +1104,9 @@ impl L0Verifier {
             )
         } else {
             var ei = 0
-            while ei < len(edges) {
+            while ei < edges.len() {
                 if edges[ei].status == "failed" {
-                    let edge_sp = if ei < len(st.body) {
+                    let edge_sp = if ei < st.body.len() {
                         match arena_get_stmt(arena, st.body[ei]) {
                             Some(es) => es.span
                             None => st.span
