@@ -706,8 +706,13 @@ pure fn mir_rewrite_fn_as_flag_dispatcher(
     let bb0 = MirBlockId.entry()
     let bb_t0 = f.new_block("spec_t0")
     let bb_t1 = f.new_block("spec_t1")
-    var cond_v = pv
-    if !is_bool {
+    if is_bool {
+        if tag0 == 0 {
+            f.set_term(bb0, MirTerm.branch(pv, bb_t1, [], bb_t0, []))
+        } else {
+            f.set_term(bb0, MirTerm.branch(pv, bb_t0, [], bb_t1, []))
+        }
+    } else {
         let tv = f.alloc_val()
         var tins = MirInst.make(tv, MirOpKind.OpEnumTag, MirType.int64())
         tins.a0 = pv
@@ -721,9 +726,8 @@ pure fn mir_rewrite_fn_as_flag_dispatcher(
         eqins.a0 = tv
         eqins.a1 = cv
         f.push_inst(bb0, eqins)
-        cond_v = eqv
+        f.set_term(bb0, MirTerm.branch(eqv, bb_t0, [], bb_t1, []))
     }
-    f.set_term(bb0, MirTerm.branch(cond_v, bb_t0, [], bb_t1, []))
 
     var fwd_args0 List[MirValId] = []
     var fwd_args1 List[MirValId] = []

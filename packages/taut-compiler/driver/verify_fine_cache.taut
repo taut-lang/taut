@@ -18,8 +18,8 @@ import taut_compiler.mir
 import taut_compiler.syntax
 import taut_verify_pure as tv
 
-pub const VERIFY_FINE_CACHE_SCHEMA Text = "taut-fn-verify-cache-v2"
-pub const PKG_TAUTMETA_CACHE_SCHEMA Text = "taut-pkg-tautmeta-v3"
+pub const VERIFY_FINE_CACHE_SCHEMA Text = "taut-fn-verify-cache-v3"
+pub const PKG_TAUTMETA_CACHE_SCHEMA Text = "taut-pkg-tautmeta-v4"
 pub const VERIFY_CACHE_COMPILER_VER Text = "0.8.2"
 
 pub record FnModuleBinding {
@@ -377,6 +377,20 @@ impl VerifyFineCache {
             b.push_int(s.proved_clause_rel_lines[i])
             i = d_inc(i)
         }
+        b.push("|ps:")
+        i = 0
+        while i < s.proved_site_rel_pairs.len() {
+            if i > 0 { b.push(",") }
+            b.push_int(s.proved_site_rel_pairs[i])
+            i = d_inc(i)
+        }
+        b.push("|fs:")
+        i = 0
+        while i < s.float_site_rel_pairs.len() {
+            if i > 0 { b.push(",") }
+            b.push_int(s.float_site_rel_pairs[i])
+            i = d_inc(i)
+        }
         b.finish()
     }
 
@@ -447,6 +461,8 @@ impl VerifyFineCache {
         .set("auto_rec_proved", json.JBool(s.auto_rec_proved))
         .set("auto_loop_rel_lines", VerifyFineCache.ints_to_jarr(s.auto_loop_rel_lines))
         .set("proved_clause_rel_lines", VerifyFineCache.ints_to_jarr(s.proved_clause_rel_lines))
+        .set("proved_site_rel_pairs", VerifyFineCache.ints_to_jarr(s.proved_site_rel_pairs))
+        .set("float_site_rel_pairs", VerifyFineCache.ints_to_jarr(s.float_site_rel_pairs))
     }
 
     pure fn seed_from_json_obj(jv json.JsonValue) Option[tv.CachedFnProofSeed] {
@@ -463,7 +479,10 @@ impl VerifyFineCache {
         let auto_r = jv.get_bool("auto_rec_proved") ?? return None
         let loops = VerifyFineCache.jarr_to_ints(jv, "auto_loop_rel_lines") ?? return None
         let cls = VerifyFineCache.jarr_to_ints(jv, "proved_clause_rel_lines") ?? return None
-        if l0_p < 0 || fk_p < 0 || bv_p < 0 || cp_p < 0 || z3_q < 0 || best_t < 0 || best_t > 2 {
+        let ps = VerifyFineCache.jarr_to_ints(jv, "proved_site_rel_pairs") ?? return None
+        let fs_p = VerifyFineCache.jarr_to_ints(jv, "float_site_rel_pairs") ?? return None
+        if l0_p < 0 || fk_p < 0 || bv_p < 0 || cp_p < 0 || z3_q < 0 || best_t < 0 || best_t > 2
+            || (ps.len() % 2) != 0 || (fs_p.len() % 2) != 0 {
             return None
         }
         Some(tv.CachedFnProofSeed {
@@ -480,6 +499,8 @@ impl VerifyFineCache {
                 auto_loop_rel_lines = loops
                 auto_rec_proved = auto_r
                 proved_clause_rel_lines = cls
+                proved_site_rel_pairs = ps
+                float_site_rel_pairs = fs_p
         })
     }
 
@@ -578,7 +599,7 @@ impl VerifyFineCache {
                         && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test") {
                         match VerifyFineCache.find_seed_at_or_scan(tm_rec.fn_seeds, d.name, cursor) {
                             Some(sd) => {
-                                sess.l0.apply_cached_fn_seed(d, sd)
+                                sess.l0.apply_cached_fn_seed_with_arena(norm_p.arena, d, sd)
                                 stats.fn_cache_hits = d_inc(stats.fn_cache_hits)
                                 if want_profile {
                                     let mn = VerifyFineCache.lookup_module_for_fn(
@@ -609,7 +630,7 @@ impl VerifyFineCache {
                                         let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
                                         match VerifyFineCache.find_seed_at_or_scan(tm_rec.fn_seeds, qn, cursor) {
                                             Some(sd) => {
-                                                sess.l0.apply_cached_fn_seed(md, sd)
+                                                sess.l0.apply_cached_fn_seed_with_arena(norm_p.arena, md, sd)
                                                 if sd.auto_rec_proved && !d.name.is_empty() {
                                                     let oid = tv.ObligId.from(sess.l0.proofs.len())
                                                     sess.l0.proofs.push(tv.ProofEntry {
@@ -1046,7 +1067,7 @@ impl VerifyFineCache {
                         Some(seed) => {
                             CacheStore.touch_lru(fp)
                             let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
-                            sess.l0.apply_cached_fn_seed(d, seed)
+                            sess.l0.apply_cached_fn_seed_with_arena(arena, d, seed)
                             if seed.auto_rec_proved && !self_ty.is_empty() {
                                 let oid = tv.ObligId.from(sess.l0.proofs.len())
                                 sess.l0.proofs.push(tv.ProofEntry {

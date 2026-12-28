@@ -2631,3 +2631,86 @@ pub fn main() Int { bad_some_on_int(1) }
         }
     }
 }
+
+@test
+fn test_mir_bool_loop_flag_spec_dispatcher_polarity_and_o0_o2_parity() {
+    // Regression test for `mir_rewrite_fn_as_flag_dispatcher`: Bool loop-invariant parameter
+    // specialization (`tag0 = 0 = false`, `tag1 = 1 = true`) MUST route `pv == true` to `bb_t1`
+    // (`true` clone) and `pv == false` to `bb_t0` (`false` clone) — never inverted!
+    let src = """
+pub pure fn count_matching(xs List[Text], include_tests Bool) Int {
+    var n = 0
+    var i = 0
+    while i < xs.len() {
+        let name = xs[i]
+        if name.ends_with(".taut") {
+            if include_tests || !name.ends_with("_test.taut") {
+                n += 1
+            }
+        }
+        i += 1
+    }
+    n
+}
+
+pub pure fn run_dynamic(flag Bool) Int {
+    let xs = ["sync.taut", "sched.taut", "sched_fairness_test.taut"]
+    let n_false = count_matching(xs, flag && true)
+    let n_true = count_matching(xs, !flag || false)
+    n_false * 10 + n_true
+}
+
+pub fn main() Int {
+    run_dynamic(false)
+}
+"""
+    var m_o0 = match mir.AstLowerer.lower_source("bool_flag_spec_o0", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("bool_flag_spec O0 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o2 = match mir.AstLowerer.lower_source("bool_flag_spec_o2", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("bool_flag_spec O2 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    match m_o2.run_inline_and_spec_pass() {
+        Ok(stats) => {
+            assert stats.spec_clones >= 2
+        }
+        Err(e) => {
+            io.println("bool_flag_spec O2 opt err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m_o0.validate_ssa().is_ok()
+    assert m_o2.validate_ssa().is_ok()
+    let kbc_o0 = match mir.KbcEmitter.new().emit_module(m_o0) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("bool_flag_spec O0 emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_o2 = match mir.KbcEmitter.new().emit_module(m_o2) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("bool_flag_spec O2 emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_o0, _) = run_kbc_native_for_test("bool_flag_spec_o0", kbc_o0)
+    let (rc_o2, _) = run_kbc_native_for_test("bool_flag_spec_o2", kbc_o2)
+    // n_false = 2 (skips `_test.taut`), n_true = 3 (includes `_test.taut`) => 23
+    assert rc_o0 == 23
+    assert rc_o2 == 23
+}

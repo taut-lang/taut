@@ -29,6 +29,99 @@ pub record CachedFnProofSeed {
     pub auto_loop_rel_lines     List[Int]
     pub auto_rec_proved         Bool
     pub proved_clause_rel_lines List[Int]
+    pub proved_site_rel_pairs   List[Int]
+    pub float_site_rel_pairs    List[Int]
+}
+
+pure fn collect_decl_expr_id_bounds(arena syntax.AstArena, d syntax.DeclNode) (Int, Int) {
+    var s_stk List[syntax.StmtId] = []
+    var e_stk List[syntax.ExprId] = []
+    var bi = 0
+    while bi < d.body.len() {
+        s_stk.push(d.body[bi])
+        bi = v_inc(bi)
+    }
+    if d.expr.is_some() { e_stk.push(d.expr) }
+    var ci = 0
+    while ci < d.clauses.len() {
+        if d.clauses[ci].is_some() { e_stk.push(d.clauses[ci]) }
+        ci = v_inc(ci)
+    }
+    var pi = 0
+    while pi < d.params.len() {
+        if d.params[pi].def_expr.is_some() { e_stk.push(d.params[pi].def_expr) }
+        if d.params[pi].where_expr.is_some() { e_stk.push(d.params[pi].where_expr) }
+        pi = v_inc(pi)
+    }
+    var min_eid = 0
+    var max_eid = 0
+    var s_head = 0
+    var e_head = 0
+    var steps = 0
+    let max_e = arena.exprs.len()
+    while (s_head < s_stk.len() || e_head < e_stk.len()) && steps < 65536 {
+        steps = v_inc(steps)
+        if s_head < s_stk.len() {
+            let sid = s_stk[s_head]
+            s_head = v_inc(s_head)
+            match arena_get_stmt(arena, sid) {
+                Some(st) => {
+                    if st.lhs.is_some() { e_stk.push(st.lhs) }
+                    if st.expr.is_some() { e_stk.push(st.expr) }
+                    if st.decreases.is_some() { e_stk.push(st.decreases) }
+                    var ii = 0
+                    while ii < st.invariants.len() {
+                        if st.invariants[ii].is_some() { e_stk.push(st.invariants[ii]) }
+                        ii = v_inc(ii)
+                    }
+                    var j = 0
+                    while j < st.body.len() {
+                        s_stk.push(st.body[j])
+                        j = v_inc(j)
+                    }
+                    j = 0
+                    while j < st.else_body.len() {
+                        s_stk.push(st.else_body[j])
+                        j = v_inc(j)
+                    }
+                }
+                None => {}
+            }
+        } else if e_head < e_stk.len() {
+            let eid = e_stk[e_head]
+            e_head = v_inc(e_head)
+            let r = eid.raw()
+            if r > 0 && r <= max_e {
+                if min_eid == 0 || r < min_eid { min_eid = r }
+                if r > max_eid { max_eid = r }
+                match arena_get_expr(arena, eid) {
+                    Some(ex) => {
+                        if ex.lhs.is_some() { e_stk.push(ex.lhs) }
+                        if ex.rhs.is_some() { e_stk.push(ex.rhs) }
+                        if ex.cond.is_some() { e_stk.push(ex.cond) }
+                        var ai = 0
+                        while ai < ex.args.len() {
+                            if ex.args[ai].is_some() { e_stk.push(ex.args[ai]) }
+                            ai = v_inc(ai)
+                        }
+                        var si = 0
+                        while si < ex.stmts.len() {
+                            s_stk.push(ex.stmts[si])
+                            si = v_inc(si)
+                        }
+                        var mi = 0
+                        while mi < ex.arms.len() {
+                            if ex.arms[mi].guard.is_some() { e_stk.push(ex.arms[mi].guard) }
+                            if ex.arms[mi].body.is_some() { e_stk.push(ex.arms[mi].body) }
+                            mi = v_inc(mi)
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    (min_eid, max_eid)
 }
 
 impl CachedFnProofSeed {
@@ -262,6 +355,27 @@ impl L0Verifier {
             ci = v_inc(ci)
         }
         let ens_ok = has_ensures && self.has_verified_ensures(qn)
+        let (min_eid, max_eid) = collect_decl_expr_id_bounds(arena, d)
+        var ps_pairs List[Int] = []
+        var fs_pairs List[Int] = []
+        if min_eid > 0 && max_eid >= min_eid {
+            var r = min_eid
+            while r <= max_eid && r < self.proved_bits.len() && r < self.tainted_bits.len() {
+                let clean = self.proved_bits[r] & (~self.tainted_bits[r])
+                if clean > 0 && clean <= 127 {
+                    ps_pairs.push(r - min_eid)
+                    ps_pairs.push(clean)
+                }
+                if r < self.float_proved_bits.len() && r < self.float_tainted_bits.len() {
+                    let fclean = self.float_proved_bits[r] & (~self.float_tainted_bits[r])
+                    if fclean > 0 && fclean <= 7 {
+                        fs_pairs.push(r - min_eid)
+                        fs_pairs.push(fclean)
+                    }
+                }
+                r = v_inc(r)
+            }
+        }
         Some(CachedFnProofSeed {
                 fn_name = qn
                 l0_proved = fn_l0
@@ -276,7 +390,59 @@ impl L0Verifier {
                 auto_loop_rel_lines = loop_rels
                 auto_rec_proved = auto_rec
                 proved_clause_rel_lines = cl_rels
+                proved_site_rel_pairs = ps_pairs
+                float_site_rel_pairs = fs_pairs
         })
+    }
+
+    /// Replays a cached proof seed including its relative `proved_sites` / `float_sites` bitmasks
+    /// so Tier-2 per-function cache hits preserve bit-exact MIR/KBC overflow & bounds elimination.
+    pub pure fn apply_cached_fn_seed_with_arena(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        seed CachedFnProofSeed
+    )
+        ensures self.fn_metrics.len() > 0 && self.fn_may_trap.len() > 0 && self.fn_safety_summaries.len() > 0
+    {
+        self.apply_cached_fn_seed(d, seed)
+        if seed.proved_site_rel_pairs.len() == 0 && seed.float_site_rel_pairs.len() == 0 {
+            return
+        }
+        let (min_eid, max_eid) = collect_decl_expr_id_bounds(arena, d)
+        if min_eid <= 0 || max_eid < min_eid {
+            return
+        }
+        var pi = 0
+        while pi + 1 < seed.proved_site_rel_pairs.len() {
+            let rel = seed.proved_site_rel_pairs[pi]
+            let bits = seed.proved_site_rel_pairs[pi + 1]
+            if rel >= 0 && bits > 0 && bits <= 127 && rel <= max_eid - min_eid {
+                let r = min_eid + rel
+                if r > 0 && r < self.proved_bits.len() && r < self.tainted_bits.len() {
+                    let clean_bits = bits & (~self.tainted_bits[r])
+                    if clean_bits != 0 {
+                        self.proved_bits[r] = self.proved_bits[r] | clean_bits
+                    }
+                }
+            }
+            pi = pi + 2
+        }
+        var fi = 0
+        while fi + 1 < seed.float_site_rel_pairs.len() {
+            let rel = seed.float_site_rel_pairs[fi]
+            let bits = seed.float_site_rel_pairs[fi + 1]
+            if rel >= 0 && bits > 0 && bits <= 7 && rel <= max_eid - min_eid {
+                let r = min_eid + rel
+                if r > 0 && r < self.float_proved_bits.len() && r < self.float_tainted_bits.len() {
+                    let clean_bits = bits & (~self.float_tainted_bits[r])
+                    if clean_bits != 0 {
+                        self.float_proved_bits[r] = self.float_proved_bits[r] | clean_bits
+                    }
+                }
+            }
+            fi = fi + 2
+        }
     }
 
     /// Replays a cryptographically verified cached proof seed for `d` WITHOUT re-running `verify_fn_decl`.

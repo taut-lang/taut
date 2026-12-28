@@ -932,10 +932,12 @@ impl CompilerPipeline {
             return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
         }
         var hir = rep.hir
-        if vstats.pkg_tautmeta_hit || hir.expr_types.len() == 0 {
+        if hir.expr_types.len() == 0 {
             var res = tv.Resolver.new()
             var h_res = res.resolve_program(parsed.arena, parsed.program)
             h_res.frames = tv.FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+            h_res.effects = hir.effects
+            h_res.escape_summaries = hir.escape_summaries
             h_res.fn_safety = hir.fn_safety
             h_res.fn_metrics = hir.fn_metrics
             h_res.proved_sites = hir.proved_sites

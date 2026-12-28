@@ -260,7 +260,7 @@ pub pure fn softmax_cross_entropy_loss_and_grad(
 }
 
 pure fn _ai_ln_f64(x Float) Float {
-    if !is_finite(x) || x <= 0.0 { return 0.0 }
+    if !x.is_finite() || x <= 0.0 { return 0.0 }
     var v = x
     var k = 0
     var steps1 = 0

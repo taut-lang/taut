@@ -254,11 +254,11 @@ fn test_f2_ai_softmax_extreme_honesty_and_debug_modes() {
 fn test_ai_q8_bpe_gguf_and_ln_bugfix_regressions() {
     // 1. Overflow-safe `ai_q8_dot` with large integers (previously overflowed `a[i] * b[i]`)
     let q_big = ai_q8_dot([3000000000], [3000000000], 1.0, 1.0)
-    assert is_finite(q_big) && q_big > 0.0
+    assert q_big.is_finite() && q_big > 0.0
 
     // 2. Extreme logits through `softmax_cross_entropy_loss_and_grad` (exercises `_ai_ln_f64` boundary safety)
     let lg_ext = softmax_cross_entropy_loss_and_grad([-1000.0, 1000.0], 0)
-    assert is_finite(lg_ext.loss) && lg_ext.grad.len() == 2 && is_finite(lg_ext.grad[0])
+    assert lg_ext.loss.is_finite() && lg_ext.grad.len() == 2 && lg_ext.grad[0].is_finite()
 
     // 3. BPE byte->codepoint full 0..=255 bijection, overflowing JSON integer parsing, and empty/corrupt GGUF load
     var bb = 0

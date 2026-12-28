@@ -5,8 +5,34 @@
 // 151,944 individual `Text` allocations!), achieving O(1) lookup and instant Perceus free
 // on both native LLVM AOT and standalone Wasm32.
 
+import std.text as tb
 import std.verify
 import taut_nn as gguf
+
+pure fn _bpe_bytes_eq_range(a Bytes, a_off Int, b Bytes, b_off Int, n Int) Bool {
+    if n < 0 || a_off < 0 || b_off < 0 { return false }
+    if n > a.len() - a_off || n > b.len() - b_off { return false }
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if a.get(a_off + i) != b.get(b_off + i) { return false }
+        i += 1
+    }
+    true
+}
+
+pure fn _bpe_bytes_eq_text_range(a Bytes, a_off Int, n Int, s Text) Bool {
+    if n < 0 || n != s.len() || a_off < 0 || n > a.len() - a_off { return false }
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if (a.get(a_off + i).as(Int)) != s.byte_at(i) { return false }
+        i += 1
+    }
+    true
+}
 
 pub record BpeTokenizer {
     vocab_pool  Bytes       // Single contiguous byte arena for all vocab pieces
@@ -41,7 +67,7 @@ pub pure fn fnv1a_bytes(buf Bytes, off Int, n Int) Int
     while i < lim
         invariant 0 <= i && i <= lim && h >= 0
     {
-        let mixed = wrapping { (h ^ (bytes_get(buf, off + i).as(Int))) * 16777619 }
+        let mixed = wrapping { (h ^ (buf.get(off + i).as(Int))) * 16777619 }
         h = mixed & 2147483647
         if h < 0 { h = 0 }
         i += 1
@@ -70,14 +96,14 @@ pure fn fnv1a_bytes_concat(buf Bytes, a_off Int, a_len Int, b_off Int, b_len Int
     while i < alim
         invariant 0 <= i && i <= alim
     {
-        h = (wrapping { (h ^ (bytes_get(buf, a_off + i).as(Int))) * 16777619 }) & 2147483647
+        h = (wrapping { (h ^ (buf.get(a_off + i).as(Int))) * 16777619 }) & 2147483647
         i += 1
     }
     var j = 0
     while j < blim
         invariant 0 <= j && j <= blim
     {
-        h = (wrapping { (h ^ (bytes_get(buf, b_off + j).as(Int))) * 16777619 }) & 2147483647
+        h = (wrapping { (h ^ (buf.get(b_off + j).as(Int))) * 16777619 }) & 2147483647
         j += 1
     }
     h
@@ -92,7 +118,7 @@ pub pure fn fnv1a_text(s Text) Int
     while i < n
         invariant 0 <= i && i <= n && h >= 0
     {
-        h = (wrapping { (h ^ byte_at(s, i)) * 16777619 }) & 2147483647
+        h = (wrapping { (h ^ s.byte_at(i)) * 16777619 }) & 2147483647
         if h < 0 { h = 0 }
         i += 1
     }
@@ -122,7 +148,7 @@ pure fn tok_lookup_bytes(
         let tid = entry - 1
         if tid >= 0 && tid < lens.len() && tid < offs.len()
             && (lens[tid].as(Int)) == s_len
-            && bytes_eq_range(pool, offs[tid].as(Int), src, s_off, s_len)
+            && _bpe_bytes_eq_range(pool, offs[tid].as(Int), src, s_off, s_len)
         {
             return tid
         }
@@ -159,7 +185,8 @@ pure fn tok_lookup_concat_bytes(
         let tid = entry - 1
         if tid >= 0 && tid < lens.len() && tid < offs.len() && (lens[tid].as(Int)) == total {
             let voff = offs[tid].as(Int)
-            if bytes_eq_range(pool, voff, src, a_off, a_len) && bytes_eq_range(pool, voff + a_len, src, b_off, b_len) {
+            if _bpe_bytes_eq_range(pool, voff, src, a_off, a_len)
+                && _bpe_bytes_eq_range(pool, voff + a_len, src, b_off, b_len) {
                 return tid
             }
         }
@@ -191,7 +218,7 @@ pure fn tok_lookup_text(
         let tid = entry - 1
         if tid >= 0 && tid < lens.len() && tid < offs.len()
             && (lens[tid].as(Int)) == klen
-            && bytes_eq_text_range(pool, offs[tid].as(Int), klen, key)
+            && _bpe_bytes_eq_text_range(pool, offs[tid].as(Int), klen, key)
         {
             return tid
         }
@@ -265,21 +292,21 @@ pub pure fn gpt2_cp_to_byte(cp Int) Int
 pub pure fn gpt2_encode_bytes(s Text) Text {
     let n = s.len()
     if n == 0 { return "" }
-    let h = buf_new()
+    let h = tb.TextBuilder.new()
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
     {
-        let cp = gpt2_byte_to_cp(byte_at(s, i) & 255)
+        let cp = gpt2_byte_to_cp(s.byte_at(i) & 255)
         if cp < 128 {
-            discard buf_push_byte(h, cp)
+            h.push_byte(cp)
         } else {
-            discard buf_push_byte(h, 192 | ((cp >> 6) & 31))
-            discard buf_push_byte(h, 128 | (cp & 63))
+            h.push_byte(192 | ((cp >> 6) & 31))
+            h.push_byte(128 | (cp & 63))
         }
         i += 1
     }
-    buf_finish(h)
+    h.finish()
 }
 
 /// Decodes a GPT-2 byte-level BPE vocabulary piece back into raw UTF-8 text.
@@ -288,51 +315,51 @@ pub pure fn gpt2_encode_bytes(s Text) Text {
 pub pure fn gpt2_decode_piece(piece Text) Text {
     let n = piece.len()
     if n == 0 { return "" }
-    let h = buf_new()
+    let h = tb.TextBuilder.new()
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
     {
-        let b0 = byte_at(piece, i)
+        let b0 = piece.byte_at(i)
         if b0 < 128 {
             let mapped = gpt2_cp_to_byte(b0)
-            discard buf_push_byte(h, if mapped >= 0 { mapped } else { b0 })
+            h.push_byte(if mapped >= 0 { mapped } else { b0 })
             i += 1
         } else if (b0 & 224) == 192 && i + 1 < n {
-            let b1 = byte_at(piece, i + 1)
+            let b1 = piece.byte_at(i + 1)
             let cp = ((b0 & 31) << 6) | (b1 & 63)
             let mapped = gpt2_cp_to_byte(cp)
             if mapped >= 0 {
-                discard buf_push_byte(h, mapped)
+                h.push_byte(mapped)
             } else {
-                discard buf_push_byte(h, b0)
-                discard buf_push_byte(h, b1)
+                h.push_byte(b0)
+                h.push_byte(b1)
             }
             i += 2
         } else {
-            discard buf_push_byte(h, b0)
+            h.push_byte(b0)
             i += 1
         }
     }
-    buf_finish(h)
+    h.finish()
 }
 
 pure fn cp_to_utf8_text(cp Int) Text {
-    let h = buf_new()
+    let h = tb.TextBuilder.new()
     if cp < 128 {
-        discard buf_push_byte(h, cp)
+        h.push_byte(cp)
     } else {
-        discard buf_push_byte(h, 192 | ((cp >> 6) & 31))
-        discard buf_push_byte(h, 128 | (cp & 63))
+        h.push_byte(192 | ((cp >> 6) & 31))
+        h.push_byte(128 | (cp & 63))
     }
-    buf_finish(h)
+    h.finish()
 }
 
 /// Builds the canonical 324-entry GPT-2 Unicode codepoint (`0..324`) -> raw byte (`0..255` or `-1`) table.
 pub pure fn gpt2_unicode_to_byte_table() List[Int]
     ensures result.len() == 324
 {
-    var u2b List[Int] = list_filled(324, -1)
+    var u2b List[Int] = List.filled(324, -1)
     var cp = 0
     while cp < 324
         invariant 0 <= cp && cp <= 324 && u2b.len() == 324
@@ -347,7 +374,7 @@ pub pure fn gpt2_unicode_to_byte_table() List[Int]
 pub pure fn gpt2_byte_to_text_table() List[Text]
     ensures result.len() == 256
 {
-    var b2str List[Text] = list_filled(256, "")
+    var b2str List[Text] = List.filled(256, "")
     var b = 0
     while b < 256
         invariant 0 <= b && b <= 256 && b2str.len() == 256
@@ -367,7 +394,7 @@ pub pure fn json_bytes_skip_ws(buf Bytes, n Int, p Int) Int
     while i < lim && i < buf.len()
         invariant 0 <= i && i <= buf.len()
     {
-        let b = bytes_get(buf, i).as(Int)
+        let b = buf.get(i).as(Int)
         if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
             i += 1
         } else {
@@ -393,61 +420,61 @@ pure fn json_hex_val(c Int) Int {
 pub pure fn json_bytes_parse_str(buf Bytes, n Int, p Int) (Text, Int) {
     let lim = if n < 0 { 0 } else if n > buf.len() { buf.len() } else { n }
     var i = json_bytes_skip_ws(buf, lim, p)
-    if i >= lim || (bytes_get(buf, i).as(Int)) != b'"' {
+    if i >= lim || (buf.get(i).as(Int)) != b'"' {
         return ("", i)
     }
     i += 1
-    let h = buf_new()
+    let h = tb.TextBuilder.new()
     while i < lim
         invariant 0 <= i
     {
-        let b = bytes_get(buf, i).as(Int)
+        let b = buf.get(i).as(Int)
         if b == b'"' {
-            return (buf_finish(h), i + 1)
+            return (h.finish(), i + 1)
         }
         if b == b'\\' && i + 1 < lim {
-            let nb = bytes_get(buf, i + 1).as(Int)
+            let nb = buf.get(i + 1).as(Int)
             if nb == b'u' && i + 5 < lim {
-                let code = json_hex_val(bytes_get(buf, i + 2).as(Int)) * 4096 +
-                json_hex_val(bytes_get(buf, i + 3).as(Int)) * 256 +
-                json_hex_val(bytes_get(buf, i + 4).as(Int)) * 16 +
-                json_hex_val(bytes_get(buf, i + 5).as(Int))
+                let code = json_hex_val(buf.get(i + 2).as(Int)) * 4096 +
+                json_hex_val(buf.get(i + 3).as(Int)) * 256 +
+                json_hex_val(buf.get(i + 4).as(Int)) * 16 +
+                json_hex_val(buf.get(i + 5).as(Int))
                 if code < 128 {
-                    discard buf_push_byte(h, code)
+                    h.push_byte(code)
                 } else if code < 2048 {
-                    discard buf_push_byte(h, 192 | (code >> 6))
-                    discard buf_push_byte(h, 128 | (code & 63))
+                    h.push_byte(192 | (code >> 6))
+                    h.push_byte(128 | (code & 63))
                 } else {
-                    discard buf_push_byte(h, 224 | (code >> 12))
-                    discard buf_push_byte(h, 128 | ((code >> 6) & 63))
-                    discard buf_push_byte(h, 128 | (code & 63))
+                    h.push_byte(224 | (code >> 12))
+                    h.push_byte(128 | ((code >> 6) & 63))
+                    h.push_byte(128 | (code & 63))
                 }
                 i += 6
             } else if nb == b'n' {
-                discard buf_push_byte(h, 10)
+                h.push_byte(10)
                 i += 2
             } else if nb == b'r' {
-                discard buf_push_byte(h, 13)
+                h.push_byte(13)
                 i += 2
             } else if nb == b't' {
-                discard buf_push_byte(h, 9)
+                h.push_byte(9)
                 i += 2
             } else if nb == b'b' {
-                discard buf_push_byte(h, 8)
+                h.push_byte(8)
                 i += 2
             } else if nb == b'f' {
-                discard buf_push_byte(h, 12)
+                h.push_byte(12)
                 i += 2
             } else {
-                discard buf_push_byte(h, nb)
+                h.push_byte(nb)
                 i += 2
             }
         } else {
-            discard buf_push_byte(h, b)
+            h.push_byte(b)
             i += 1
         }
     }
-    (buf_finish(h), i)
+    (h.finish(), i)
 }
 
 /// Parses a signed base-10 integer directly from a streaming JSON `Bytes` buffer.
@@ -457,7 +484,7 @@ pub pure fn json_bytes_parse_int(buf Bytes, n Int, p Int) (Int, Int) {
     let lim = if n < 0 { 0 } else if n > buf.len() { buf.len() } else { n }
     var i = json_bytes_skip_ws(buf, lim, p)
     var neg = false
-    if i < lim && (bytes_get(buf, i).as(Int)) == b'-' {
+    if i < lim && (buf.get(i).as(Int)) == b'-' {
         neg = true
         i += 1
     }
@@ -465,7 +492,7 @@ pub pure fn json_bytes_parse_int(buf Bytes, n Int, p Int) (Int, Int) {
     while i < lim
         invariant 0 <= i && v >= 0
     {
-        let b = bytes_get(buf, i).as(Int)
+        let b = buf.get(i).as(Int)
         if b >= b'0' && b <= b'9' {
             if v <= 922337203685477580 {
                 let d = b - 48
@@ -513,7 +540,7 @@ impl BpeTokenizer {
     pub pure fn encode_i32(self, text Text) List[Int32] {
         let ids = encode_ids(self, text)
         let n = ids.len()
-        var out List[Int32] = list_filled(n, 0i32)
+        var out List[Int32] = List.filled(n, 0i32)
         var i = 0
         while i < n
             invariant 0 <= i && i <= n && out.len() == n
@@ -529,17 +556,17 @@ impl BpeTokenizer {
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_bpe_hash_probe_contract")
     pub pure fn encode_csv(self, text Text) Text {
         let ids = encode_ids(self, text)
-        let hb = buf_new()
+        let hb = tb.TextBuilder.new()
         let n = ids.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
         {
-            if i > 0 { discard buf_push_byte(hb, 44) }
-            discard buf_push_str(hb, f"{ids[i]}")
+            if i > 0 { hb.push_byte(44) }
+            hb.push(f"{ids[i]}")
             i += 1
         }
-        buf_finish(hb)
+        hb.finish()
     }
 
     /// Decodes one BPE token ID directly from `vocab_pool` to raw UTF-8 `Bytes` (zero intermediate `Text`).
@@ -553,7 +580,7 @@ impl BpeTokenizer {
     @codegen.used
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_bpe_hash_probe_contract")
     pub pure fn decode_text(self, tok_id Int) Text {
-        bytes_to_text(decode_token_bytes(self, tok_id))
+        decode_token_bytes(self, tok_id).to_text()
     }
 }
 
@@ -562,7 +589,7 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer
     ensures result.byte_to_tok.len() == 256 && result.cp_to_byte.len() == 324
 {
     let blen = hdr.len()
-    let n_kv = if blen >= 24 { bytes_read_u64_le(hdr, 16).as(Int) } else { 0 }
+    let n_kv = if blen >= 24 { hdr.read_u64_le(16).as(Int) } else { 0 }
 
     var tokens_off = -1
     var tokens_cnt = 0
@@ -577,16 +604,17 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer
         let (ks, kl, o1) = gguf.gguf_read_str_range(hdr, off)
         off = o1
         if off < 0 || off > blen - 4 { break }
-        let vt = bytes_read_u32_le(hdr, off).as(Int)
+        let vt = hdr.read_u32_le(off).as(Int)
         off += 4
 
-        if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.tokens") && vt == gguf.GGUF_TYPE_ARRAY && off <= blen - 12 {
-            tokens_cnt = bytes_read_u64_le(hdr, off + 4).as(Int)
+        if _bpe_bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.tokens") && vt == gguf.GGUF_TYPE_ARRAY
+            && off <= blen - 12 {
+            tokens_cnt = hdr.read_u64_le(off + 4).as(Int)
             tokens_off = off + 12
             off = gguf.gguf_skip_val(hdr, off, vt)
-        } else if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.merges") && vt == gguf.GGUF_TYPE_ARRAY
+        } else if _bpe_bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.merges") && vt == gguf.GGUF_TYPE_ARRAY
             && off <= blen - 12 {
-            merges_cnt = bytes_read_u64_le(hdr, off + 4).as(Int)
+            merges_cnt = hdr.read_u64_le(off + 4).as(Int)
             merges_off = off + 12
             off = gguf.gguf_skip_val(hdr, off, vt)
         } else {
@@ -614,16 +642,15 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer
     }
 
     // Pass 2: pack all vocabulary bytes into ONE contiguous `Bytes` pool + flat `Int32` tables.
-    var vocab_pool = bytes_filled(if total_vocab_bytes > 0 { total_vocab_bytes } else { 1 }, 0)
-    var vocab_offs = list_filled(vlen, 0i32)
-    var vocab_lens = list_filled(vlen, 0i32)
+    var vocab_pool = Bytes.new(if total_vocab_bytes > 0 { total_vocab_bytes } else { 1 })
+    var vocab_offs = List.filled(vlen, 0i32)
+    var vocab_lens = List.filled(vlen, 0i32)
     let tok_cap = if vlen > 65536 { 524288 } else { 131072 }
     let tok_mask = tok_cap - 1
-    var tok_buckets = list_filled(tok_cap, 0i32)
+    var tok_buckets = List.filled(tok_cap, 0i32)
 
     if tokens_off >= 0 && vlen > 0 {
         var toff = tokens_off
-        var pool_cursor = 0
         var vi = 0
         while vi < vlen
             invariant 0 <= vi && vi <= vlen && vocab_offs.len() == vlen && vocab_lens.len() == vlen
@@ -631,10 +658,11 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer
         {
             let (ss, sl, o2) = gguf.gguf_read_str_range(hdr, toff)
             toff = o2
+            let pool_cursor = vocab_pool.len()
             vocab_offs[vi] = pool_cursor.as!(Int32)
             vocab_lens[vi] = sl.as!(Int32)
-            if sl > 0 && pool_cursor >= 0 && pool_cursor <= vocab_pool.len() - sl {
-                vocab_pool = bytes_copy_range(vocab_pool, pool_cursor, hdr, ss, sl)
+            if sl > 0 && ss >= 0 && ss < blen {
+                vocab_pool.append_range(hdr, ss, sl)
             }
             var slot = fnv1a_bytes(vocab_pool, pool_cursor, sl) & tok_mask
             var probes = 0
@@ -650,18 +678,15 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer
                 slot = (slot + 1) & tok_mask
                 probes += 1
             }
-            if sl > 0 && pool_cursor <= 1073741824 - sl {
-                pool_cursor += sl
-            }
             vi += 1
         }
     }
 
     let merge_cap = if merges_cnt > 65536 { 524288 } else { 131072 }
     let merge_mask = merge_cap - 1
-    var merge_keys = list_filled(merge_cap, 0)
-    var merge_ranks = list_filled(merge_cap, 0i32)
-    var merge_outs = list_filled(merge_cap, -1i32)
+    var merge_keys = List.filled(merge_cap, 0)
+    var merge_ranks = List.filled(merge_cap, 0i32)
+    var merge_outs = List.filled(merge_cap, -1i32)
 
     if merges_off >= 0 {
         var moff = merges_off
@@ -678,7 +703,7 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer
             while j < mlen
                 invariant 0 <= j
             {
-                if (bytes_get(hdr, ms + j).as(Int)) == 32 {
+                if (hdr.get(ms + j).as(Int)) == 32 {
                     sp = j
                     break
                 }
@@ -778,7 +803,7 @@ pure fn bpe_encode_chunk_ids(tok BpeTokenizer, s Text, start Int, end Int, inout
     while i < hi
         invariant lo <= i && i <= hi
     {
-        let b = byte_at(s, i) & 255
+        let b = s.byte_at(i) & 255
         let tid = if b >= 0 && b < tok.byte_to_tok.len() { tok.byte_to_tok[b].as(Int) } else { 0 }
         syms.push(tid)
         i += 1
@@ -838,13 +863,13 @@ pure fn bpe_encode_segment_ids(tok BpeTokenizer, s Text, start Int, end Int, ino
     while i < hi
         invariant 0 <= i
     {
-        let c = byte_at(s, i)
+        let c = s.byte_at(i)
         if c == 10 || c == 13 || (c >= 48 && c <= 57) {
             bpe_encode_chunk_ids(tok, s, i, i + 1, out)
             i += 1
-        } else if c == 32 && i + 1 < hi && is_ascii_word(byte_at(s, i + 1)) {
+        } else if c == 32 && i + 1 < hi && is_ascii_word(s.byte_at(i + 1)) {
             var j = i + 2
-            while j < hi && is_ascii_word(byte_at(s, j)) && j - i < 32
+            while j < hi && is_ascii_word(s.byte_at(j)) && j - i < 32
                 invariant 0 <= j && j <= hi
             {
                 j += 1
@@ -853,7 +878,7 @@ pure fn bpe_encode_segment_ids(tok BpeTokenizer, s Text, start Int, end Int, ino
             i = j
         } else if is_ascii_word(c) {
             var j = i + 1
-            while j < hi && is_ascii_word(byte_at(s, j)) && j - i < 32
+            while j < hi && is_ascii_word(s.byte_at(j)) && j - i < 32
                 invariant 0 <= j && j <= hi
             {
                 j += 1
@@ -862,10 +887,10 @@ pure fn bpe_encode_segment_ids(tok BpeTokenizer, s Text, start Int, end Int, ino
             i = j
         } else if c >= 128 {
             var j = i
-            while j < hi && byte_at(s, j) >= 128 && j - i < 18
+            while j < hi && s.byte_at(j) >= 128 && j - i < 18
                 invariant 0 <= j && j <= hi
             {
-                let lead = byte_at(s, j)
+                let lead = s.byte_at(j)
                 let step = if lead >= 240 { 4 } else if lead >= 224 { 3 } else if lead >= 192 { 2 } else { 1 }
                 if j + step > hi { break }
                 j += step
@@ -876,7 +901,7 @@ pure fn bpe_encode_segment_ids(tok BpeTokenizer, s Text, start Int, end Int, ino
         } else {
             var j = i + 1
             if c == 32 {
-                while j < hi && byte_at(s, j) == 32 && j - i < 8
+                while j < hi && s.byte_at(j) == 32 && j - i < 8
                     invariant 0 <= j && j <= hi
                 { j += 1 }
             }
@@ -900,7 +925,7 @@ pure fn encode_ids(tok BpeTokenizer, text Text) List[Int] {
     while i < n
         invariant 0 <= i && 0 <= seg_start
     {
-        if byte_at(text, i) == 60 {
+        if text.byte_at(i) == 60 {
             var matched_id = -1
             var matched_len = 0
             if tok.im_start_id >= 0 && match_at(text, i, "<|im_start|>") {
@@ -928,37 +953,37 @@ pure fn encode_ids(tok BpeTokenizer, text Text) List[Int] {
 }
 
 pure fn decode_token_bytes(tok BpeTokenizer, tok_id Int) Bytes {
-    if tok_id < 0 || tok_id >= tok.vocab_offs.len() || tok_id >= tok.vocab_lens.len() { return bytes_new(0) }
+    if tok_id < 0 || tok_id >= tok.vocab_offs.len() || tok_id >= tok.vocab_lens.len() { return Bytes.new(0) }
     if tok_id == tok.im_start_id || tok_id == tok.im_end_id || tok_id == tok.eot_id {
-        return bytes_new(0)
+        return Bytes.new(0)
     }
     let voff = tok.vocab_offs[tok_id].as(Int)
     let raw_n = tok.vocab_lens[tok_id].as(Int)
     let plen = tok.vocab_pool.len()
-    if voff < 0 || raw_n <= 0 || voff >= plen { return bytes_new(0) }
+    if voff < 0 || raw_n <= 0 || voff >= plen { return Bytes.new(0) }
     let n = if raw_n > plen - voff { plen - voff } else { raw_n }
-    var out = bytes_new(n)
+    var out = Bytes.new(n)
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
     {
-        let b0 = bytes_get(tok.vocab_pool, voff + i).as(Int)
+        let b0 = tok.vocab_pool.get(voff + i).as(Int)
         if b0 < 128 {
             let mapped = if b0 >= 0 && b0 < tok.cp_to_byte.len() { tok.cp_to_byte[b0].as(Int) } else { -1 }
-            out = bytes_push(out, if mapped >= 0 { mapped } else { b0 })
+            out.push((if mapped >= 0 { mapped } else { b0 }).wrapping_as(UInt8))
             i += 1
         } else if (b0 & 224) == 192 && i + 1 < n {
-            let b1 = bytes_get(tok.vocab_pool, voff + i + 1).as(Int)
+            let b1 = tok.vocab_pool.get(voff + i + 1).as(Int)
             let cp = ((b0 & 31) << 6) | (b1 & 63)
             if cp >= 0 && cp < 324 && cp < tok.cp_to_byte.len() && (tok.cp_to_byte[cp].as(Int)) >= 0 {
-                out = bytes_push(out, tok.cp_to_byte[cp].as(Int))
+                out.push(tok.cp_to_byte[cp].as(Int).wrapping_as(UInt8))
             } else {
-                out = bytes_push(out, b0)
-                out = bytes_push(out, b1)
+                out.push(b0.wrapping_as(UInt8))
+                out.push(b1.wrapping_as(UInt8))
             }
             i += 2
         } else {
-            out = bytes_push(out, b0)
+            out.push(b0.wrapping_as(UInt8))
             i += 1
         }
     }
