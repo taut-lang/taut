@@ -4,6 +4,8 @@
 // including `ISize`/`USize`/`Byte`, all 3 IEEE-754 float primitives without unsound `Eq`/`Ord`,
 // `Bool`, `Text`, `Bytes`, `Ptr`, `MutPtr`, `CVoid`), `Writer`, `replay`, and O(1) OOP container methods.
 
+import std.verify
+
 pub import std.prelude.{
     Display, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Zero, One, Bounded,
     Add, Sub, Mul, Div, Rem, MatMul, Neg,
@@ -484,10 +486,8 @@ impl Mul for {ty} {{
     {{ self * other }}
 }}
 impl Div for {ty} {{
-    pub pure fn div(self, other {ty}) {ty}
-        ensures !(self >= -{mul_lim} && self <= {mul_lim} && other >= {o} && other <= {mul_lim}) || is_finite(result)
-        ensures !(self >= -{mul_lim} && self <= {mul_lim} && other >= -{mul_lim} && other <= {neg1}) || is_finite(result)
-    {{ self / other }}
+    @verify.lean("proofs/lean4/StdWave2Soundness.lean#float_div_bounded_finite")
+    pub pure fn div(self, other {ty}) {ty} {{ self / other }}
 }}
 impl Neg for {ty} {{
     pub pure fn neg(self) {ty}

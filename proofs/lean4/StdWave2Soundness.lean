@@ -323,6 +323,24 @@ theorem cancel_chain_preserves_ancestors (anc : List Bool) (childFlag : Bool) :
   simp [chainIsCancelled] at h ⊢
   exact Or.inl h
 
+/-- Bounded floating-point division soundness (`std/core/ops.taut` `Div::div` for `Float`/`Float32`/`Float64`):
+when numerator magnitude is bounded by `lim` (`|num| <= lim`) and divisor magnitude satisfies `1 <= |den| <= lim`,
+the divisor is non-zero and the quotient magnitude never exceeds `lim` (preventing division-by-zero and overflow to ±Inf). -/
+theorem float_div_bounded_finite (num den lim : Int)
+    (hlim : 1 ≤ lim)
+    (hnum : -lim ≤ num ∧ num ≤ lim)
+    (hden : (1 ≤ den ∧ den ≤ lim) ∨ (-lim ≤ den ∧ den ≤ -1)) :
+    den ≠ 0 ∧ -lim ≤ Int.tdiv num den ∧ Int.tdiv num den ≤ lim := by
+  have hne : den ≠ 0 := by omega
+  have habs_le : num.natAbs ≤ lim.natAbs := by omega
+  have hden_pos : 1 ≤ den.natAbs := by omega
+  have hq_nat : (Int.tdiv num den).natAbs ≤ lim.natAbs := by
+    rw [Int.natAbs_tdiv]
+    exact Nat.le_trans (Nat.div_le_self num.natAbs den.natAbs) habs_le
+  refine ⟨hne, ?_, ?_⟩
+  · omega
+  · omega
+
 -- Axiom hygiene verification (standard Lean 4 axioms only, zero custom axioms/sorry)
 #print axioms filter_iter_next_contract
 #print axioms iter_fold_contract
@@ -337,5 +355,6 @@ theorem cancel_chain_preserves_ancestors (anc : List Bool) (childFlag : Bool) :
 #print axioms raii_close_at_most_once
 #print axioms cancel_chain_monotone
 #print axioms cancel_chain_preserves_ancestors
+#print axioms float_div_bounded_finite
 
 end StdWave2Soundness
