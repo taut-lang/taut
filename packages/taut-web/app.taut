@@ -6,6 +6,9 @@
 
 import std.net.http
 import std.os.net as os_net
+import std.verify
+
+attr lean_model(pin Text)
 
 // First-class typed HTTP/WebSocket/SSE route attributes (`import taut_web as web` -> `@web.get(...)`).
 pub attr get(path Text)
@@ -30,6 +33,7 @@ pub record WebApp {
     openapi_json Text
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_infer_mime_type_contract")
 pub pure fn infer_mime_type(path Text) Text {
     if path.ends_with(".html") || path.ends_with(".htm") { "text/html; charset=utf-8" }
     else if path.ends_with(".js") || path.ends_with(".mjs") { "application/javascript; charset=utf-8" }
@@ -41,11 +45,17 @@ pub pure fn infer_mime_type(path Text) Text {
 }
 
 /// Validates that a relative static asset path cannot escape its root directory (blocks `..` & leading `/`).
-pub pure fn static_path_is_safe(rel_path Text) Bool {
-    len(rel_path) > 0 && !rel_path.contains("..") && rel_path.byte_at(0) != 47
+pub pure fn static_path_is_safe(rel_path Text) Bool
+    ensures rel_path.len() == 0 => !result
+{
+    if rel_path.len() == 0 {
+        return false
+    }
+    !rel_path.contains("..") && rel_path.byte_at(0) != 47
 }
 
 /// Path-traversal-safe static asset response builder using an injectable file loader (`loader(full_path)`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_serve_static_with_contract")
 pub pure fn serve_static_with(root_dir Text, rel_path Text, loader fn(Text) Option[Text]) http.HttpResponse {
     if !static_path_is_safe(rel_path) {
         return http.http_bad_request("invalid static file path")
@@ -67,9 +77,9 @@ impl WebApp {
     }
 
     pub pure fn route(self, method Text, path Text, handler Handler) WebApp {
-        let idx = len(self.routes)
+        let idx = self.routes.len()
         var rs = self.routes
-        rs = push(rs, RouteEntry { method, path, handler })
+        rs.push(RouteEntry { method, path, handler })
         let rx = self.radix.insert(method, path, idx)
         WebApp {
             routes = rs
@@ -96,6 +106,7 @@ impl WebApp {
     }
 
     /// Mounts a path-traversal-safe static handler at `prefix/*file` using an injectable loader.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_static_dir_with_contract")
     pub pure fn static_dir_with(self, prefix Text, root_dir Text, loader fn(Text) Option[Text]) WebApp {
         let dir = root_dir
         let pat = prefix ++ "/*file"
@@ -109,7 +120,7 @@ impl WebApp {
 
     pub pure fn use_mw(self, mw Middleware) WebApp {
         var mws = self.middlewares
-        mws = push(mws, mw)
+        mws.push(mw)
         WebApp {
             routes = self.routes
             radix = self.radix
@@ -123,12 +134,13 @@ impl WebApp {
     }
 
     /// O(depth) Radix Trie dispatch with OpenAPI auto-mount and RFC-compliant 405 Method Not Allowed.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dispatch_core_contract")
     pub pure fn dispatch_core(self, ctx Context) http.HttpResponse {
-        if len(self.openapi_json) > 0 && ctx.req.method == "GET" && ctx.req.path == "/openapi.json" {
+        if self.openapi_json.len() > 0 && ctx.req.method == "GET" && ctx.req.path == "/openapi.json" {
             return http.http_json(200, self.openapi_json)
         }
         let hit = self.radix.lookup(ctx.req.method, ctx.req.path)
-        if hit.route_idx >= 0 && hit.route_idx < len(self.routes) {
+        if hit.route_idx >= 0 && hit.route_idx < self.routes.len() {
             let rt = self.routes[hit.route_idx]
             let bound = Context { req = ctx.req, params = hit.params }
             let h = rt.handler
@@ -141,6 +153,7 @@ impl WebApp {
         }
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_into_handler_contract")
     pub pure fn into_handler(self) fn(http.HttpRequest) http.HttpResponse {
         let app = self
         let core Handler = |ctx| app.dispatch_core(ctx)
@@ -151,6 +164,7 @@ impl WebApp {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_web_serve_contract")
     pub fn serve(self, addr Text, workers Int, port_out AtomicInt, stop AtomicInt) Int {
         let h = self.into_handler()
         http.http_serve_reactor(addr, workers, port_out, stop, h)
@@ -158,6 +172,7 @@ impl WebApp {
 
     /// Serves this `WebApp` with cross-platform `SIGINT`/`SIGTERM` graceful shutdown,
     /// `SIGPIPE` suppression, and bounded in-flight request drain.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_serve_graceful_contract")
     pub fn serve_graceful(
         self,
         addr Text,
@@ -171,11 +186,13 @@ impl WebApp {
     }
 
     /// Opens a compile-time must-consume `@linear http.SseStreamWriter` on a validated `SocketFd`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_open_sse_contract")
     pub fn open_sse(fd os_net.SocketFd) Result[http.SseStreamWriter, Text] {
         http.SseStreamWriter.open(fd)
     }
 
     /// Opens a compile-time must-consume `@linear http.SseStreamWriter` with custom headers.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_open_sse_with_headers_contract")
     pub fn open_sse_with_headers(
         fd os_net.SocketFd,
         extra_headers List[http.HttpHeader]
@@ -185,6 +202,7 @@ impl WebApp {
 
     /// Accepts an HTTP/1.1 SSE connection on `fd`, parsing the request strictly and
     /// returning `(HttpRequest, @linear SseStreamWriter)` that owns & closes `fd`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_accept_sse_contract")
     pub fn accept_sse(fd os_net.SocketFd) Result[(http.HttpRequest, http.SseStreamWriter), Text] {
         http.SseStreamWriter.accept_conn(fd)
     }
@@ -214,14 +232,14 @@ pub comptime fn mount_annotated_routes() Text {
     buf_push_str(spec_buf, "{\\\"openapi\\\":\\\"3.1.0\\\",\\\"info\\\":{\\\"title\\\":\\\"Taut Web API\\\",\\\"version\\\":\\\"1.0.0\\\"},\\\"paths\\\":{")
     var emitted = 0
     var vi = 0
-    while vi < len(verb_attrs) {
+    while vi < verb_attrs.len() {
         let attr_name = verb_attrs[vi]
         let method = verb_methods[vi]
         let fns = fns_with_attr(attr_name)
         var i = 0
-        while i < len(fns) {
+        while i < fns.len() {
             let f = fns[i]
-            let path = if len(f.arg) > 0 { f.arg } else { "/" }
+            let path = if f.arg.len() > 0 { f.arg } else { "/" }
             buf_push_str(mount_buf, "    out = out.route(\"")
             buf_push_str(mount_buf, method)
             buf_push_str(mount_buf, "\", \"")

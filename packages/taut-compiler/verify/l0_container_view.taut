@@ -922,16 +922,27 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) AtomicCheckRes {
+        var case_a_eid = ant_eid
+        var case_a_pol = ant_pol
+        match arena_get_expr(arena, ant_eid) {
+            Some(un) => if un.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                && un.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                case_a_eid = un.lhs
+                case_a_pol = !ant_pol
+            }
+            None => {}
+        }
         // Case A: `result => Q` (or `!result => Q`) on a Bool-returning expression `ret_eid`:
         if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
-            && expr_is_ident_named(arena, ant_eid, "result")
+            && expr_is_ident_named(arena, case_a_eid, "result")
             && self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
             && !self.expr_mentions_mutated_param(arena, ret_eid, env)
             && !self.expr_has_any_mutated_var(arena, ret_eid, env) {
             var assumed_env = env.clone_env()
             refine_env_from_cond_subst(
-                arena, ret_eid, ant_pol, [], [], self.active_var_names, [], assumed_env, 0
+                arena, ret_eid, case_a_pol, [], [], self.active_var_names, [], assumed_env, 0
             )
+            self.apply_param_record_wheres(arena, types, assumed_env)
             if assumed_env.is_unreachable() {
                 return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication (antecedent false)", false)
             }
@@ -939,7 +950,7 @@ impl L0Verifier {
                 arena, cons_eid, true, assumed_env, ret_eid, ret_iv, true, types, v_inc(depth)
             )
             return self.finalize_implication_refutation(
-                arena, ares, ret_eid, ant_pol, env, syntax.ExprId.none(), Interval.top(), false, types, depth
+                arena, ares, ret_eid, case_a_pol, env, syntax.ExprId.none(), Interval.top(), false, types, depth
             )
         }
         // Case A2: Split disjunctive antecedent `(A || B) => C` into `(A => C) && (B => C)`.
@@ -986,6 +997,7 @@ impl L0Verifier {
             }
         }
         refine_env_from_cond_subst(arena, ant_eid, ant_pol, [], [], self.active_var_names, [], exit_assumed, 0)
+        self.apply_param_record_wheres(arena, types, exit_assumed)
         refine_nonneg_sum_eq_zero(arena, ant_eid, ant_pol, exit_assumed)
         if exit_assumed.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication on path", false)
@@ -1356,47 +1368,4 @@ pure fn relax_rel_edge(lhs Text, rhs Text, w Int, inout keys List[Text], inout d
 /// Copies `src_fk`'s length interval and `#len:` equality/linear relations onto record field `fkey`.
 pure fn seed_record_field_len_alias(fkey Text, src_fk Text, pre_env L0Env, inout env L0Env) {
     seed_record_field_len_lin_facts(fkey, src_fk, pre_env, env)
-}
-
-/// Structural equivalence of `pat_eid` under parameter->argument substitution against `target_eid`.
-pure fn expr_struct_eq_with_subst(
-    arena syntax.AstArena,
-    pat_eid syntax.ExprId,
-    target_eid syntax.ExprId,
-    pnames List[Text],
-    pexprs List[syntax.ExprId],
-    env L0Env,
-    depth Int
-) Bool {
-    if depth > 12 || !pat_eid.is_some() || !target_eid.is_some() { return false }
-    let pn = match arena_get_expr(arena, pat_eid) { Some(v) => v, None => { return false } }
-    if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-        var pi = 0
-        while pi < pnames.len() && pi < pexprs.len() {
-            if pnames[pi] == pn.text {
-                return expr_struct_eq_pure(arena, pexprs[pi], target_eid, env, 0)
-            }
-            pi = v_inc(pi)
-        }
-    }
-    let tn = match arena_get_expr(arena, target_eid) { Some(v) => v, None => { return false } }
-    if pn.kind.tag() != tn.kind.tag() || pn.text != tn.text || pn.bin_op.tag() != tn.bin_op.tag()
-        || pn.un_op.tag() != tn.un_op.tag() || pn.args.len() != tn.args.len() {
-        return false
-    }
-    let nd = v_inc(depth)
-    if pn.lhs.is_some() != tn.lhs.is_some()
-        || (pn.lhs.is_some() && !expr_struct_eq_with_subst(arena, pn.lhs, tn.lhs, pnames, pexprs, env, nd)) {
-        return false
-    }
-    if pn.rhs.is_some() != tn.rhs.is_some()
-        || (pn.rhs.is_some() && !expr_struct_eq_with_subst(arena, pn.rhs, tn.rhs, pnames, pexprs, env, nd)) {
-        return false
-    }
-    var ai = 0
-    while ai < pn.args.len() {
-        if !expr_struct_eq_with_subst(arena, pn.args[ai], tn.args[ai], pnames, pexprs, env, nd) { return false }
-        ai = v_inc(ai)
-    }
-    true
 }

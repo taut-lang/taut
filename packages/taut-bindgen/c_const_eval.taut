@@ -1,0 +1,324 @@
+// packages/taut-bindgen/c_const_eval.taut
+// Recursive-Descent C99/C11 Integer Constant Expression Evaluator.
+// Extracted from `c_lexer.taut` to enforce `--yellow-file-loc 1300` modularity (`S062`).
+
+import std.collections as map
+import std.verify
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_primary(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    if depth >= 64 {
+        return Err("C constant expression nesting limit exceeded")
+    }
+    if pos >= end {
+        return Err("expected constant expression operand")
+    }
+    let tok = toks[pos]
+    match tok.kind {
+        CTokenKind.TokInt => Ok(CConstEvalStep { val = tok.int_val, next_pos = pos + 1 })
+        CTokenKind.TokChar => Ok(CConstEvalStep { val = tok.int_val, next_pos = pos + 1 })
+        CTokenKind.TokIdent => {
+            match consts.get(tok.text) {
+                Some(v) => Ok(CConstEvalStep { val = v, next_pos = pos + 1 })
+                None => Err("unresolved constant identifier `" ++ tok.text ++ "`")
+            }
+        }
+        CTokenKind.TokLParen => {
+            let inner = c_const_bitor(toks, pos + 1, end, consts, depth + 1)?
+            if inner.next_pos >= end || !c_token_kind_eq(toks[inner.next_pos].kind, CTokenKind.TokRParen) {
+                return Err("missing closing `)` in C constant expression")
+            }
+            Ok(CConstEvalStep { val = inner.val, next_pos = inner.next_pos + 1 })
+        }
+        // @allow(wildcard_match: non-literal/ident/paren tokens fail closed in primary C const expr)
+        _ => Err("unexpected token `" ++ tok.text ++ "` in C constant expression")
+    }
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_unary(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    if depth >= 64 {
+        return Err("C constant expression nesting limit exceeded")
+    }
+    if pos >= end {
+        return Err("expected unary constant expression")
+    }
+    let tok = toks[pos]
+    match tok.kind {
+        CTokenKind.TokPlus => c_const_unary(toks, pos + 1, end, consts, depth + 1)
+        CTokenKind.TokMinus => {
+            let sub = c_const_unary(toks, pos + 1, end, consts, depth + 1)?
+            if sub.val == -9223372036854775807 - 1 {
+                return Err("signed overflow negating INT64_MIN in C constant expression")
+            }
+            Ok(CConstEvalStep { val = 0 - sub.val, next_pos = sub.next_pos })
+        }
+        CTokenKind.TokTilde => {
+            let sub = c_const_unary(toks, pos + 1, end, consts, depth + 1)?
+            if sub.val == -9223372036854775807 - 1 {
+                return Err("signed overflow in bitwise NOT of C constant expression")
+            }
+            Ok(CConstEvalStep { val = -1 - sub.val, next_pos = sub.next_pos })
+        }
+        // @allow(wildcard_match: non-unary tokens delegate to c_const_primary)
+        _ => c_const_primary(toks, pos, end, consts, depth)
+    }
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_mul(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    let first = c_const_unary(toks, pos, end, consts, depth)?
+    if first.next_pos > end {
+        return Err("constant expression cursor exceeded token bound")
+    }
+    var acc = first.val
+    var cur = first.next_pos
+    while cur < end
+        invariant 0 <= cur && cur <= end
+    {
+        let k = toks[cur].kind
+        let is_mul = c_token_kind_eq(k, CTokenKind.TokStar)
+        let is_div = c_token_kind_eq(k, CTokenKind.TokSlash)
+        let is_mod = c_token_kind_eq(k, CTokenKind.TokPercent)
+        if !is_mul && !is_div && !is_mod {
+            break
+        }
+        let rhs = c_const_unary(toks, cur + 1, end, consts, depth)?
+        if rhs.next_pos > end {
+            return Err("constant expression cursor exceeded token bound")
+        }
+        if is_mul {
+            acc = wrapping { acc * rhs.val }
+        } else if is_div {
+            acc = c_safe_div(acc, rhs.val)?
+        } else {
+            acc = c_safe_mod(acc, rhs.val)?
+        }
+        cur = rhs.next_pos
+    }
+    Ok(CConstEvalStep { val = acc, next_pos = cur })
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_add(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    let first = c_const_mul(toks, pos, end, consts, depth)?
+    if first.next_pos > end {
+        return Err("constant expression cursor exceeded token bound")
+    }
+    var acc = first.val
+    var cur = first.next_pos
+    while cur < end
+        invariant 0 <= cur && cur <= end
+    {
+        let k = toks[cur].kind
+        let is_add = c_token_kind_eq(k, CTokenKind.TokPlus)
+        let is_sub = c_token_kind_eq(k, CTokenKind.TokMinus)
+        if !is_add && !is_sub {
+            break
+        }
+        let rhs = c_const_mul(toks, cur + 1, end, consts, depth)?
+        if rhs.next_pos > end {
+            return Err("constant expression cursor exceeded token bound")
+        }
+        if is_add {
+            acc = wrapping { acc + rhs.val }
+        } else {
+            acc = wrapping { acc - rhs.val }
+        }
+        cur = rhs.next_pos
+    }
+    Ok(CConstEvalStep { val = acc, next_pos = cur })
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_shift(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    let first = c_const_add(toks, pos, end, consts, depth)?
+    if first.next_pos > end {
+        return Err("constant expression cursor exceeded token bound")
+    }
+    var acc = first.val
+    var cur = first.next_pos
+    while cur < end
+        invariant 0 <= cur && cur <= end
+    {
+        let k = toks[cur].kind
+        let is_shl = c_token_kind_eq(k, CTokenKind.TokShl)
+        let is_shr = c_token_kind_eq(k, CTokenKind.TokShr)
+        if !is_shl && !is_shr {
+            break
+        }
+        let rhs = c_const_add(toks, cur + 1, end, consts, depth)?
+        if rhs.next_pos > end {
+            return Err("constant expression cursor exceeded token bound")
+        }
+        if is_shl {
+            acc = c_safe_shl(acc, rhs.val)?
+        } else {
+            acc = c_safe_shr(acc, rhs.val)?
+        }
+        cur = rhs.next_pos
+    }
+    Ok(CConstEvalStep { val = acc, next_pos = cur })
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_bitand(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    let first = c_const_shift(toks, pos, end, consts, depth)?
+    if first.next_pos > end {
+        return Err("constant expression cursor exceeded token bound")
+    }
+    var acc = first.val
+    var cur = first.next_pos
+    while cur < end && c_token_kind_eq(toks[cur].kind, CTokenKind.TokAmp)
+        invariant 0 <= cur && cur <= end
+    {
+        let rhs = c_const_shift(toks, cur + 1, end, consts, depth)?
+        if rhs.next_pos > end {
+            return Err("constant expression cursor exceeded token bound")
+        }
+        acc = acc & rhs.val
+        cur = rhs.next_pos
+    }
+    Ok(CConstEvalStep { val = acc, next_pos = cur })
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_bitxor(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    let first = c_const_bitand(toks, pos, end, consts, depth)?
+    if first.next_pos > end {
+        return Err("constant expression cursor exceeded token bound")
+    }
+    var acc = first.val
+    var cur = first.next_pos
+    while cur < end && c_token_kind_eq(toks[cur].kind, CTokenKind.TokCaret)
+        invariant 0 <= cur && cur <= end
+    {
+        let rhs = c_const_bitand(toks, cur + 1, end, consts, depth)?
+        if rhs.next_pos > end {
+            return Err("constant expression cursor exceeded token bound")
+        }
+        acc = acc ^ rhs.val
+        cur = rhs.next_pos
+    }
+    Ok(CConstEvalStep { val = acc, next_pos = cur })
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c_const_eval_contract")
+pure fn c_const_bitor(
+    toks List[CToken],
+    pos Int,
+    end Int,
+    consts map.Map[Text, Int],
+    depth Int
+) Result[CConstEvalStep, Text]
+    requires 0 <= pos && pos <= end && end <= toks.len()
+    requires 0 <= depth && depth <= 64
+{
+    let first = c_const_bitxor(toks, pos, end, consts, depth)?
+    if first.next_pos > end {
+        return Err("constant expression cursor exceeded token bound")
+    }
+    var acc = first.val
+    var cur = first.next_pos
+    while cur < end && c_token_kind_eq(toks[cur].kind, CTokenKind.TokPipe)
+        invariant 0 <= cur && cur <= end
+    {
+        let rhs = c_const_bitxor(toks, cur + 1, end, consts, depth)?
+        if rhs.next_pos > end {
+            return Err("constant expression cursor exceeded token bound")
+        }
+        acc = acc | rhs.val
+        cur = rhs.next_pos
+    }
+    Ok(CConstEvalStep { val = acc, next_pos = cur })
+}
+
+/// Evaluates a C integer constant expression spanning `toks[start..end]`.
+pub pure fn eval_c_const_expr(
+    toks List[CToken],
+    start Int,
+    end Int,
+    consts map.Map[Text, Int]
+) Result[Int, Text]
+    requires 0 <= start && start <= end && end <= toks.len()
+    ensures match result { Ok(_) => start < end, Err(_) => true }
+{
+    if start >= end {
+        return Err("empty C constant expression")
+    }
+    // @allow(prefer_try_propagate: Stage-0 requires explicit match for ensures match result)
+    let step = match c_const_bitor(toks, start, end, consts, 0) {
+        Ok(s) => s
+        Err(e) => { return Err(e) }
+    }
+    if step.next_pos != end {
+        if step.next_pos < end {
+            return Err("unexpected trailing token `" ++ toks[step.next_pos].text ++ "` in C constant expression")
+        }
+        return Err("unexpected trailing tokens in C constant expression")
+    }
+    Ok(step.val)
+}

@@ -64,7 +64,9 @@ pure fn crz_zig_abi_type(ty AbiType) Text {
 
 impl AbiModule {
     /// Emits a C++17 RAII + Zero-Copy Tensor Bridge header (`.hpp`).
-    pub pure fn emit_cpp_header(self, ns Text) Text {
+    pub pure fn emit_cpp_header(self, ns Text) Text
+        ensures self.module_name.len() >= 1 => result.len() >= 1
+    {
         let b = text.TextBuilder.new()
         let safe_ns = if ns.trim().is_empty() {
             self.safe_module_ident()
@@ -272,11 +274,13 @@ impl AbiModule {
             b.push_line("")
         }
         b.push_line("} // namespace")
-        b.finish()
+        poly_nonempty(b.finish(), self.module_name)
     }
 
     /// Emits Safe Rust Zero-Copy FFI Bindings (`.rs`).
-    pub pure fn emit_rust_bindings(self, lib_name Text) Text {
+    pub pure fn emit_rust_bindings(self, lib_name Text) Text
+        ensures self.module_name.len() >= 1 => result.len() >= 1
+    {
         let b = text.TextBuilder.new()
         let link_lib = if lib_name.trim().is_empty() {
             self.safe_module_ident()
@@ -487,11 +491,13 @@ impl AbiModule {
             b.push_line("}")
             b.push_line("")
         }
-        b.finish()
+        poly_nonempty(b.finish(), self.module_name)
     }
 
     /// Emits Zig Native Zero-Copy FFI Bindings (`.zig`).
-    pub pure fn emit_zig_bindings(self) Text {
+    pub pure fn emit_zig_bindings(self) Text
+        ensures self.module_name.len() >= 1 => result.len() >= 1
+    {
         let b = text.TextBuilder.new()
         b.push_line("// Auto-generated Zig Native Zero-Copy FFI Bindings by Taut (`--export zig`)")
         b.push_line("const std = @import(\"std\");")
@@ -691,6 +697,6 @@ impl AbiModule {
             b.push_line("}")
             b.push_line("")
         }
-        b.finish()
+        poly_nonempty(b.finish(), self.module_name)
     }
 }

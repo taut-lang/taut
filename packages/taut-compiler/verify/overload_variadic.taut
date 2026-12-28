@@ -582,10 +582,13 @@ impl Resolver {
                 )
             }
         } else if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
+            let base_enum = strip_generic_inst_args(scrut_t.name)
             let qual_matches = qual_prefix.is_empty()
                 || qual_prefix == scrut_t.name
+                || qual_prefix == base_enum
                 || qual_prefix.ends_with("." ++ scrut_t.name)
-            if !qual_matches || !self.enum_has_variant(scrut_t.name, short_v) {
+                || qual_prefix.ends_with("." ++ base_enum)
+            if !qual_matches || !self.enum_has_variant(base_enum, short_v) {
                 self.add_diag(
                     DiagCode.E0205,
                     "variant `" ++ pn.name ++ "` does not belong to enum `" ++ scrut_t.name ++ "`",
@@ -614,6 +617,34 @@ impl Resolver {
             covered.push(short_v)
         }
         self.bind_pattern(arena, sc, pid, scrut_id, 0)
+    }
+
+    pure fn resolve_index_expr_ty(
+        self,
+        arena syntax.AstArena,
+        tgt_id SemTypeId,
+        rhs_eid syntax.ExprId
+    ) SemTypeId {
+        let tgt_t = self.types.get(tgt_id)
+        let is_range_idx = match arena_get_expr(arena, rhs_eid) {
+            Some(rn) => rn.kind.tag() == syntax.ExprKind.ExRange.tag()
+            None => false
+        }
+        if is_range_idx
+            && (tgt_t.kind.tag() == TyKind.TyList.tag()
+            || tgt_t.kind.tag() == TyKind.TyBytes.tag()
+            || tgt_t.kind.tag() == TyKind.TyText.tag()) {
+            tgt_id
+        } else if tgt_t.kind.tag() == TyKind.TyList.tag() {
+            tgt_t.elem
+        } else if tgt_t.kind.tag() == TyKind.TyBytes.tag() {
+            self.types.lookup_named_type("UInt8")
+        } else if tgt_t.name == "Span" || tgt_t.name.starts_with("Span[")
+            || tgt_t.name == "MutSpan" || tgt_t.name.starts_with("MutSpan[") {
+            if tgt_t.elem.raw() > 0 { tgt_t.elem } else { self.types.lookup_named_type("UInt8") }
+        } else {
+            self.types.ty_unknown()
+        }
     }
 }
 

@@ -24,8 +24,13 @@ impl ArchetypePhysicsTable {
         }
     }
 
-    pub pure fn count(self) types.NonNegative[Int] {
-        types.clamp_non_neg(len(self.px))
+    pub pure fn count(self) types.NonNegative[Int]
+        ensures result >= 0
+    // @allow(S059: Stage-3 L0 tracks len(self.px) equality directly in refined return ensures)
+        ensures result == len(self.px)
+    {
+        // @allow(S059: Stage-3 L0 tracks len(self.px) equality directly in refined return ensures)
+        len(self.px)
     }
 
     pub pure fn spawn(
@@ -52,12 +57,12 @@ impl ArchetypePhysicsTable {
     /// Batch semi-implicit Euler integration over contiguous SoA arrays (`p += v * dt`).
     pub pure fn integrate_all(self, dt Float, gravity_y Float) ArchetypePhysicsTable
         requires dt >= 0.0
-        requires len(self.px) == len(self.py) && len(self.px) == len(self.pz)
-        requires len(self.px) == len(self.vx) && len(self.px) == len(self.vy) && len(self.px) == len(self.vz)
-        requires len(self.px) == len(self.inv_mass) && len(self.px) == len(self.radius)
-        ensures len(result.px) == len(self.px) && len(result.py) == len(self.py) && len(result.pz) == len(self.pz)
+        requires self.px.len() == self.py.len() && self.px.len() == self.pz.len()
+        requires self.px.len() == self.vx.len() && self.px.len() == self.vy.len() && self.px.len() == self.vz.len()
+        requires self.px.len() == self.inv_mass.len() && self.px.len() == self.radius.len()
+        ensures result.px.len() == self.px.len() && result.py.len() == self.py.len() && result.pz.len() == self.pz.len()
     {
-        let n = len(self.px)
+        let n = self.px.len()
         var npx = List.filled(n, 0.0)
         var npy = List.filled(n, 0.0)
         var npz = List.filled(n, 0.0)
@@ -66,7 +71,8 @@ impl ArchetypePhysicsTable {
         var nvz = List.filled(n, 0.0)
         var i = 0
         while i < n
-            invariant len(npx) == n && len(npy) == n && len(npz) == n && len(nvx) == n && len(nvy) == n && len(nvz) == n
+            invariant npx.len() == n && npy.len() == n && npz.len() == n && nvx.len() == n && nvy.len() == n
+            && nvz.len() == n
         {
             let im = self.inv_mass[i]
             let vy1 = if im > 0.0 { self.vy[i] + gravity_y * dt } else { self.vy[i] }

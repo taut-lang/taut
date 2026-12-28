@@ -76,6 +76,7 @@ impl SqliteTx {
     /// Commits this transaction and consumes `self` (`@linear` E0821).
     /// If `COMMIT` fails (e.g., deferred constraint violation or lock error), unconditionally
     /// issues `ROLLBACK` so the connection is never left stuck inside an active transaction.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_tx_commit_contract")
     pub fn commit(self, db SqliteDb) Result[Int, Text]
         requires self.conn_id == db.conn_id
     {
@@ -94,7 +95,14 @@ impl SqliteTx {
         }
     }
 
+    /// Defense-in-depth package-private consumer for unreachable conn_id mismatch branch.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_tx_rollback_contract")
+    fn rollback_mismatched(self, db SqliteDb) {
+        discard db.exec("ROLLBACK")
+    }
+
     /// Rolls back this transaction and consumes `self` (`@linear` E0821).
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_tx_rollback_contract")
     pub fn rollback(self, db SqliteDb) Result[Int, Text]
         requires self.conn_id == db.conn_id
     {
@@ -111,7 +119,7 @@ impl SqliteTx {
 pure fn _sql_escape_single_quotes(s Text) Text {
     var b = builder.TextBuilder.new()
     var i = 0
-    let n = len(s)
+    let n = s.len()
     while i < n {
         if s.byte_at(i) == 39 {
             b.push("''")
@@ -133,6 +141,7 @@ impl SqliteDb {
         Ok(SqliteTx { conn_id = self.conn_id, conn_raw = self.raw })
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_apply_migration_contract")
     fn apply_migration_step(
         self,
         version types.Positive[Int],
@@ -144,34 +153,60 @@ impl SqliteDb {
         if cnt != 0 {
             return Ok(false)
         }
-        var tx = self.begin_immediate()?
-        match tx.exec(self, up_sql) {
-            Ok(_) => {
-                let safe_name = _sql_escape_single_quotes(name)
-                let hist_sql = "INSERT INTO _taut_migrations (version, name) VALUES ("
-                    ++ text.from_int(version) ++ ", '" ++ safe_name ++ "')"
-                match tx.exec(self, hist_sql) {
+        let db = self
+        match db.begin_immediate() {
+            Err(e) => Err(e)
+            Ok(tx_in) => {
+                var tx = tx_in
+                if tx.conn_id != db.conn_id {
+                    tx.rollback_mismatched(db)
+                    return Err("SqliteTx conn_id mismatch")
+                }
+                match tx.exec(db, up_sql) {
                     Ok(_) => {
-                        match tx.commit(self) {
-                            Ok(_) => Ok(true)
-                            Err(e) => Err(
-                                "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") commit failed: " ++ e
-                            )
+                        let safe_name = _sql_escape_single_quotes(name)
+                        let hist_sql = "INSERT INTO _taut_migrations (version, name) VALUES ("
+                            ++ text.from_int(version) ++ ", '" ++ safe_name ++ "')"
+                        if tx.conn_id != db.conn_id {
+                            tx.rollback_mismatched(db)
+                            return Err("SqliteTx conn_id mismatch")
+                        }
+                        match tx.exec(db, hist_sql) {
+                            Ok(_) => {
+                                if tx.conn_id != db.conn_id {
+                                    tx.rollback_mismatched(db)
+                                    return Err("SqliteTx conn_id mismatch")
+                                }
+                                match tx.commit(db) {
+                                    Ok(_) => Ok(true)
+                                    Err(e) => Err(
+                                        "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") commit failed: " ++ e
+                                    )
+                                }
+                            }
+                            Err(e) => {
+                                if tx.conn_id != db.conn_id {
+                                    tx.rollback_mismatched(db)
+                                } else {
+                                    discard tx.rollback(db)
+                                }
+                                Err(
+                                    "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") history insert failed: " ++ e
+                                )
+                            }
                         }
                     }
                     Err(e) => {
-                        discard tx.rollback(self)
+                        if tx.conn_id != db.conn_id {
+                            tx.rollback_mismatched(db)
+                        } else {
+                            discard tx.rollback(db)
+                        }
                         Err(
-                            "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") history insert failed: " ++ e
+                            "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") failed: " ++ e
                         )
                     }
                 }
-            }
-            Err(e) => {
-                discard tx.rollback(self)
-                Err(
-                    "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") failed: " ++ e
-                )
             }
         }
     }
@@ -180,17 +215,25 @@ impl SqliteDb {
     /// Each step executes inside a `@linear SqliteTx`: any failure in `st.up_sql`, the
     /// `_taut_migrations` history `INSERT`, or `COMMIT` unconditionally rolls back the entire step
     /// and leaves the connection outside any active transaction.
-    pub fn run_migrations(self, steps List[MigrationStep]) Result[Int, Text] {
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_run_migrations_contract")
+    pub fn run_migrations(self, steps List[MigrationStep]) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         discard self.exec(
             "CREATE TABLE IF NOT EXISTS _taut_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL)"
         )?
         var applied = 0
         var i = 0
-        while i < len(steps) {
+        let ns = steps.len()
+        while i < ns
+            invariant 0 <= i && i <= ns
+            invariant applied >= 0
+        {
             let ver = steps[i].version
             let nm = steps[i].name
             let sql = steps[i].up_sql
-            if self.apply_migration_step(ver, nm, sql)? {
+            let did_apply = self.apply_migration_step(ver, nm, sql)?
+            if did_apply && applied < 1000000000 {
                 applied += 1
             }
             i += 1

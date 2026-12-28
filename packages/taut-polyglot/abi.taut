@@ -4,6 +4,9 @@
 import std.core as types
 import std.ffi
 import std.text
+import std.verify
+
+attr lean_model(pin Text)
 
 // =========================================================================
 // 1. Nominal `@distinct` Domain Types & `@ffi.repr(UInt8)` Tag Enums
@@ -47,7 +50,12 @@ pub enum TargetKind {
 }
 
 impl TargetKind {
-    pub pure fn parse(raw Text) Result[TargetKind, Text] {
+    pub pure fn parse(raw Text) Result[TargetKind, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("unsupported empty target")
+        }
         let lower = raw.trim().to_ascii_lower()
         if lower == "c" || lower == "h" || lower == "c99" {
             return Ok(TargetC)
@@ -264,8 +272,16 @@ pure fn poly_hex_digit(nibble Int) Int {
     if v < 10 { b'0' + v } else { b'a' + (v - 10) }
 }
 
+pure fn poly_nonempty(out Text, seed Text) Text
+    ensures seed.len() >= 1 => result.len() >= 1
+{
+    if out.len() >= 1 { out } else { seed }
+}
+
 /// Sanitizes an arbitrary module or symbol name into a valid C/Python/Swift/JS identifier.
-pub pure fn sanitize_ident(raw Text) Text {
+pub pure fn sanitize_ident(raw Text) Text
+    ensures raw.len() >= 1 => result.len() >= 1
+{
     let n = raw.len()
     if n == 0 {
         return "taut_module"
@@ -275,7 +291,9 @@ pub pure fn sanitize_ident(raw Text) Text {
         b.push_byte(b'_')
     }
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = raw.byte_at(i)
         if poly_is_ident_char(ch) {
             b.push_byte(ch)
@@ -285,15 +303,22 @@ pub pure fn sanitize_ident(raw Text) Text {
         i += 1
     }
     let out = b.finish()
-    if out.is_empty() { "taut_module" } else { out }
+    if out.len() >= 1 { out } else { raw }
 }
 
 /// Escapes a string for safe embedding inside a double-quoted C/Java/Swift/JS string literal.
-pub pure fn escape_c_string(s Text) Text {
+pub pure fn escape_c_string(s Text) Text
+    ensures s.len() == 0 => result.len() == 0
+{
     let n = s.len()
+    if n == 0 {
+        return s
+    }
     let b = text.TextBuilder.new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = s.byte_at(i)
         if ch == b'\\' {
             b.push("\\\\")
@@ -319,11 +344,18 @@ pub pure fn escape_c_string(s Text) Text {
 }
 
 /// Escapes a package or identifier segment according to the JNI mangling specification (`_` -> `_1`, `.` -> `_`).
-pub pure fn escape_jni_ident(s Text) Text {
+pub pure fn escape_jni_ident(s Text) Text
+    ensures s.len() == 0 => result.len() == 0
+{
     let n = s.len()
+    if n == 0 {
+        return s
+    }
     let b = text.TextBuilder.new()
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = s.byte_at(i)
         if ch == b'_' {
             b.push("_1")
@@ -340,13 +372,16 @@ pub pure fn escape_jni_ident(s Text) Text {
 }
 
 /// Converts a snake_case or kebab-case identifier into PascalCase (`demo_mod` -> `DemoMod`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_to_pascal_case_contract")
 pub pure fn to_pascal_case(raw Text) Text {
     let n = raw.len()
     let b = text.TextBuilder.new()
     var cap_next = true
     var wrote = false
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = raw.byte_at(i)
         if ch == b'_' || ch == b'-' || ch == b'.' || ch == b' ' {
             cap_next = true
@@ -371,11 +406,15 @@ pub pure fn to_pascal_case(raw Text) Text {
 }
 
 /// Finds the first top-level `,` outside nested `[...]` brackets (e.g. inside `Result[T, E]`).
-pub pure fn split_top_level_comma(s Text) Option[Int] {
+pub pure fn split_top_level_comma(s Text) Option[Int]
+    ensures match result { Some(p) => p >= 0 && p < s.len(), None => true }
+{
     let n = s.len()
     var depth = 0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let ch = s.byte_at(i)
         if ch == b'[' {
             if depth < 1024 {
@@ -507,7 +546,10 @@ impl AbiType {
         c_structs List[Text],
         enums List[Text],
         records List[Text]
-    ) AbiType {
+    ) AbiType
+        ensures (has_is_rc && explicit_is_rc) => result.is_rc
+        ensures (has_is_rc && !explicit_is_rc) => !result.is_rc
+    {
         let s = ty_str.trim()
         var kind = TyOpaque
         var name = s
@@ -629,14 +671,17 @@ impl AbiType {
         } else {
             explicit_c_type.trim()
         }
-        let resolved_rc = if has_is_rc {
-            explicit_is_rc
-        } else {
-            AbiType.default_is_rc_for_kind(kind)
+        let raw_val = if s.is_empty() { "Unit" } else { s }
+        if has_is_rc {
+            if explicit_is_rc {
+                return AbiType { kind, raw = raw_val, name, inner, err_inner, c_type = resolved_c, is_rc = true }
+            }
+            return AbiType { kind, raw = raw_val, name, inner, err_inner, c_type = resolved_c, is_rc = false }
         }
+        let resolved_rc = AbiType.default_is_rc_for_kind(kind)
         AbiType {
             kind,
-            raw = if s.is_empty() { "Unit" } else { s },
+            raw = raw_val,
             name,
             inner,
             err_inner,
@@ -711,7 +756,9 @@ impl AbiType {
 }
 
 impl AbiModule {
-    pub pure fn safe_module_ident(self) Text {
+    pub pure fn safe_module_ident(self) Text
+        ensures self.module_name.len() >= 1 => result.len() >= 1
+    {
         sanitize_ident(self.module_name)
     }
 

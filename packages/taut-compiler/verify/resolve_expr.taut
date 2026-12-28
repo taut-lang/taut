@@ -365,17 +365,7 @@ impl Resolver {
                     en.span
                 )
             }
-            let tgt_t = self.types.get(tgt_id)
-            res = if tgt_t.kind.tag() == TyKind.TyList.tag() {
-                tgt_t.elem
-            } else if tgt_t.kind.tag() == TyKind.TyBytes.tag() {
-                self.types.lookup_named_type("UInt8")
-            } else if tgt_t.name == "Span" || tgt_t.name.starts_with("Span[")
-                || tgt_t.name == "MutSpan" || tgt_t.name.starts_with("MutSpan[") {
-                if tgt_t.elem.raw() > 0 { tgt_t.elem } else { self.types.lookup_named_type("UInt8") }
-            } else {
-                self.types.ty_unknown()
-            }
+            res = self.resolve_index_expr_ty(arena, tgt_id, en.rhs)
         } else if en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
             let (rec_base_name, inst_ty) = self.check_generic_record_lit_type(arena, en)
             match self.types.find_record(rec_base_name) {
@@ -753,11 +743,12 @@ impl Resolver {
                         Some(pt) => { return pt }
                         None => {}
                     }
-                    if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map" | "Set") {
+                    if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map" | "Set" | "AtomicInt" | "Mutex" |
+                        "Channel") {
                         return self.types.lookup_named_type(type_qual_name)
                     }
                     if type_qual_name == "Text"
-                        && en.text.match("from_int" | "from_float" | "from_bool" | "from_byte") {
+                        && en.text.match("from_int" | "from_float" | "from_f32" | "from_bool" | "from_byte") {
                         return self.types.ty_text()
                     }
                     match self.resolve_builtin_float_static_call(type_qual_name, en.text) {
@@ -846,7 +837,9 @@ impl Resolver {
         if en.text == "is_empty" {
             return self.types.ty_bool()
         }
-        if en.text == "to_text" {
+        if en.text == "to_text"
+            && (recv_t.name.is_empty()
+            || self.find_method_ov(arena, recv_t.name, en, true, arg_tys).is_none()) {
             return self.types.ty_text()
         }
         if en.text == "to_bytes" {

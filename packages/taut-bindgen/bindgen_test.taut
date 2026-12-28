@@ -99,7 +99,7 @@ fn test_abi_size_alignment_and_struct_layout() {
     let lay = m.compute_struct_layout(st)
     testing.assert_eq_int(lay.align, 8, "PaddedHeader align")
     testing.assert_eq_int(lay.size, 24, "PaddedHeader padded size")
-    testing.assert_eq_int(len(lay.fields), 3, "PaddedHeader field count")
+    testing.assert_eq_int(lay.fields.len(), 3, "PaddedHeader field count")
     testing.assert_eq_int(lay.fields[0].offset, 0, "flag offset")
     testing.assert_eq_int(lay.fields[1].offset, 8, "count offset")
     testing.assert_eq_int(lay.fields[2].offset, 16, "tag offset")
@@ -118,8 +118,8 @@ fn test_json_loader_and_all_seven_emitters() {
     testing.assert_eq_text(mod.name, "libkova_rt", "module name")
     testing.assert_eq_text(mod.library, "kova_rt", "library name")
     testing.assert_eq_text(mod.version, "1.2.0", "module version")
-    testing.assert_eq_int(len(mod.structs), 2, "struct count")
-    testing.assert_eq_int(len(mod.funcs), 3, "func count")
+    testing.assert_eq_int(mod.structs.len(), 2, "struct count")
+    testing.assert_eq_int(mod.funcs.len(), 3, "func count")
 
     // 1. C99 Header Emitter (`.h`)
     let c_hdr = mod.emit_c()
@@ -239,7 +239,7 @@ fn test_bindgen_cli_entrypoint_all_targets_and_errors() {
     let r_all = cli.run_args(["--lang", "all"], raw)
     testing.assert_true(r_all.ok, "CLI --lang all must succeed")
     testing.assert_eq_int(r_all.exit_code, 0, "CLI --lang all exit_code")
-    testing.assert_eq_int(len(r_all.artifacts), 7, "CLI --lang all must emit 7 artifacts")
+    testing.assert_eq_int(r_all.artifacts.len(), 7, "CLI --lang all must emit 7 artifacts")
     testing.assert_eq_text(r_all.artifacts[0].filename, "libkova_rt.h", "artifact 0 C99")
     testing.assert_eq_text(r_all.artifacts[1].filename, "libkova_rt.py", "artifact 1 Python")
     testing.assert_eq_text(r_all.artifacts[2].filename, "libkova_rt.rs", "artifact 2 Rust")
@@ -250,15 +250,15 @@ fn test_bindgen_cli_entrypoint_all_targets_and_errors() {
 
     // Single-target invocations (--lang=go, --lang swift, --lang kotlin)
     let r_go = cli.run_args(["--lang=go"], raw)
-    testing.assert_true(r_go.ok && len(r_go.artifacts) == 1, "CLI --lang=go single artifact")
+    testing.assert_true(r_go.ok && r_go.artifacts.len() == 1, "CLI --lang=go single artifact")
     testing.assert_eq_text(r_go.artifacts[0].lang, "go", "CLI go lang")
 
     let r_sw = cli.run_args(["--lang", "swift"], raw)
-    testing.assert_true(r_sw.ok && len(r_sw.artifacts) == 1, "CLI --lang swift single artifact")
+    testing.assert_true(r_sw.ok && r_sw.artifacts.len() == 1, "CLI --lang swift single artifact")
     testing.assert_eq_text(r_sw.artifacts[0].lang, "swift", "CLI swift lang")
 
     let r_kt = cli.run_args(["--lang", "kotlin"], raw)
-    testing.assert_true(r_kt.ok && len(r_kt.artifacts) == 1, "CLI --lang kotlin single artifact")
+    testing.assert_true(r_kt.ok && r_kt.artifacts.len() == 1, "CLI --lang kotlin single artifact")
     testing.assert_eq_text(r_kt.artifacts[0].lang, "kotlin", "CLI kotlin lang")
 
     // --help returns exit_code 0 with usage guide
@@ -485,7 +485,7 @@ fn test_import_c_pointer_width_32_vs_64_and_cli_integration() {
         hdr
     )
     testing.assert_true(r64.ok && r64.exit_code == 0, "import-c CLI 64-bit succeeds")
-    testing.assert_eq_int(len(r64.artifacts), 1, "import-c emits 1 .taut artifact")
+    testing.assert_eq_int(r64.artifacts.len(), 1, "import-c emits 1 .taut artifact")
     testing.assert_eq_text(r64.artifacts[0].lang, "taut", "artifact lang is taut")
     testing.assert_eq_text(r64.artifacts[0].filename, "span_ffi.taut", "artifact honors --out")
     testing.assert_contains_text(r64.artifacts[0].content, "name Ptr[UInt8]", "default const char* -> Ptr[UInt8]")
@@ -552,4 +552,36 @@ fn test_import_c_fail_closed_diagnostics_and_negative_controls() {
     let r8 = cli.run_args(["import-c", "a.h", "--ptr-bits", "16"], "int32_t ok(void);")
     testing.assert_false(r8.ok, "invalid --ptr-bits 16 must fail")
     testing.assert_eq_int(r8.exit_code, 2, "invalid --ptr-bits exit_code 2")
+}
+
+@test
+fn test_bindgen_c_const_overflow_and_depth_regressions() {
+    let i64_min = -9223372036854775807 - 1
+    // 1. c_safe_div / c_safe_mod must reject INT64_MIN / -1 instead of trapping
+    match c_safe_div(i64_min, -1) {
+        Ok(_) => testing.assert_true(false, "INT64_MIN / -1 must return Err")
+        Err(_) => testing.assert_true(true, "INT64_MIN / -1 rejected cleanly")
+    }
+    match c_safe_mod(i64_min, -1) {
+        Ok(_) => testing.assert_true(false, "INT64_MIN % -1 must return Err")
+        Err(_) => testing.assert_true(true, "INT64_MIN % -1 rejected cleanly")
+    }
+    // 2. parse_c_int_literal must reject Int64 overflow across hex, dec, bin, octal
+    match parse_c_int_literal("0xFFFFFFFFFFFFFFFF") {
+        Ok(_) => testing.assert_true(false, "hex Int64 overflow must return Err")
+        Err(_) => testing.assert_true(true, "hex Int64 overflow rejected")
+    }
+    match parse_c_int_literal("9223372036854775808") {
+        Ok(_) => testing.assert_true(false, "dec Int64 overflow must return Err")
+        Err(_) => testing.assert_true(true, "dec Int64 overflow rejected")
+    }
+    match parse_c_int_literal("9223372036854775807") {
+        Ok(v) => testing.assert_eq_int(v, 9223372036854775807, "exact INT64_MAX parses cleanly")
+        Err(_) => testing.assert_true(false, "exact INT64_MAX must succeed")
+    }
+    // 3. Deeply nested C constant expression must return Err rather than overflowing stack
+    let deep = "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))"
+    let cli = BindgenCli.new()
+    let r = cli.run_args(["import-c", "deep.h"], "#define DEEP " ++ deep ++ "\nint32_t ok(void);")
+    testing.assert_true(r.ok, "deeply nested #define fails closed as skipped non-integer macro without crashing")
 }

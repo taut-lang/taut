@@ -2,6 +2,7 @@
 import taut_ui.vdom
 import taut_ui.openui
 import taut_ui.tui
+import taut_ui.layout
 
 @test
 fn test_vdom_keyed_diff_and_json_patches() {
@@ -16,7 +17,7 @@ fn test_vdom_keyed_diff_and_json_patches() {
     ])
     let patches = vdom.diff_vdom(old_tree, new_tree)
     let json = vdom.patches_to_json(patches)
-    assert len(patches) >= 4
+    assert patches.len() >= 4
     assert json.contains("\"op\":\"set_prop\"")
     assert json.contains("\"op\":\"move_child\"")
     assert json.contains("\"op\":\"set_text\"")
@@ -31,7 +32,7 @@ fn test_openui_streaming_hoisting_state_cycle_and_prompt() {
     // 1. Partial streaming chunk (last line truncated mid-string) must parse completed lines cleanly!
     let chunk1 = "root = Card([hdr, kpis])\nhdr = Header(\"Revenue\", \"Live\")\nkpis = Row([m1])\nm1 = Metric(\"MRR\", \"$42k\", \"+18%\")\nm2 = Metric(\"Truncated"
     let doc1 = openui.openui_parse_stream(chunk1, false)
-    assert len(doc1.statements) == 4
+    assert doc1.statements.len() == 4
     assert doc1.root_id == "root"
 
     // 2. Full OpenUI stream with `$users` state binding & `@refresh` action + forward references
@@ -50,7 +51,7 @@ fn test_openui_streaming_hoisting_state_cycle_and_prompt() {
     let vtree2 = openui.openui_to_vdom(doc2, store2)
     let patches = vdom.diff_vdom(vtree1, vtree2)
     let pjson = vdom.patches_to_json(patches)
-    assert len(patches) >= 1 && len(patches) <= 4
+    assert patches.len() >= 1 && patches.len() <= 4
     assert pjson.contains("12,999")
 
     // 4. LLM cycle protection (`a -> b -> a` terminates safely without stack overflow)
@@ -84,9 +85,22 @@ fn test_tui_double_buffered_grid_and_ansi_diff() {
 
     // Diff between frame1 and frame2 must be tiny (only the changed digits `145k` -> `188k`)!
     let ansi_diff = tui.tui_diff_ansi(frame1, frame2)
-    assert len(ansi_diff) > 0 && len(ansi_diff) < 120
+    assert ansi_diff.len() > 0 && ansi_diff.len() < 120
     assert ansi_diff.contains("88")
     // Diff of identical frames must emit 0 bytes!
     let empty_diff = tui.tui_diff_ansi(frame2, frame2)
-    assert len(empty_diff) == 0
+    assert empty_diff.len() == 0
+}
+
+@test
+fn test_layout_clamp_nonneg_extreme_viewport_regression() {
+    let tree = vdom.vel("Card", [], [
+            vdom.vel("Row", [], [vdom.vtext("A"), vdom.vtext("B")]),
+    ])
+    // Extreme huge viewport (approaching Float max where arithmetic could overflow to +Inf)
+    // must clamp safely to finite NonNegFloat boxes without trapping.
+    let boxes = layout.layout_vdom(tree, 1.0e308, 1.0e308)
+    assert boxes.len() >= 1
+    let empty = layout.layout_vdom(tree, 10.0, 10.0)
+    assert empty.len() == 0
 }

@@ -11,6 +11,7 @@
 import std.collections
 import std.encoding.json
 import std.ffi
+import std.verify
 
 pub const WASM_MIR_SCHEMA_VERSION Int = 1
 
@@ -109,12 +110,12 @@ impl WasmMirFnEmitter {
         }
     }
 
-    pub pure fn alloc_local(inout self, vt WasmValType) WasmLocalIdx {
+    pub pure fn alloc_local(inout self, vt WasmValType) WasmLocalIdx
+        ensures self.next_local >= 0
+    {
         let cur = if self.next_local >= 0 { self.next_local } else { 0 }
         self.extra_locals.push(vt)
-        if self.next_local < 1073741824 {
-            self.next_local += 1
-        }
+        self.next_local = if cur < 1073741824 { cur + 1 } else { cur }
         WasmLocalIdx.from(cur)
     }
 
@@ -160,8 +161,10 @@ impl WasmMirFnEmitter {
         }
     }
 
-    pub pure fn emit_get_val(inout self, vid Int) Result[WasmValType, Text] {
-        if vid < 0 || vid >= self.val_local_idx.len() {
+    pub pure fn emit_get_val(inout self, vid Int) Result[WasmValType, Text]
+        ensures match result { Ok(_) => vid >= 0, Err(_) => true }
+    {
+        if vid < 0 || vid >= self.val_local_idx.len() || vid >= self.val_wty.len() {
             return Err("MIR value id %" ++ vid.to_text() ++ " out of bounds")
         }
         let lidx = self.val_local_idx[vid]
@@ -172,14 +175,18 @@ impl WasmMirFnEmitter {
         Ok(self.val_wty[vid])
     }
 
-    pub pure fn emit_get_val_as(inout self, vid Int, target WasmValType) Result[Int, Text] {
+    pub pure fn emit_get_val_as(inout self, vid Int, target WasmValType) Result[Int, Text]
+        ensures match result { Ok(v) => v == 0, Err(_) => true }
+    {
         let got = self.emit_get_val(vid)?
         self.emit_convert(got, target)
         Ok(0)
     }
 
-    pub pure fn emit_set_val(inout self, vid Int, src_ty WasmValType) Result[Int, Text] {
-        if vid < 0 || vid >= self.val_local_idx.len() {
+    pub pure fn emit_set_val(inout self, vid Int, src_ty WasmValType) Result[Int, Text]
+        ensures match result { Ok(v) => v == 0, Err(_) => true }
+    {
+        if vid < 0 || vid >= self.val_local_idx.len() || vid >= self.val_wty.len() {
             return Err("MIR dst id %" ++ vid.to_text() ++ " out of bounds")
         }
         let lidx = self.val_local_idx[vid]
@@ -251,7 +258,9 @@ impl WasmMirFnEmitter {
         }
     }
 
-    pub pure fn emit_raw_mem_load(inout self, wb Int, signed Bool, is_float Bool) Result[WasmValType, Text] {
+    pub pure fn emit_raw_mem_load(inout self, wb Int, signed Bool, is_float Bool) Result[WasmValType, Text]
+        ensures match result { Ok(_) => wb == 1 || wb == 2 || wb == 4 || wb == 8, Err(_) => true }
+    {
         let z = WasmMemOffset.from(0)
         if is_float {
             if wb == 4 {
@@ -295,7 +304,9 @@ impl WasmMirFnEmitter {
         Err("unsupported integer memory load width " ++ wb.to_text())
     }
 
-    pub pure fn emit_raw_mem_store(inout self, wb Int, is_float Bool) Result[Int, Text] {
+    pub pure fn emit_raw_mem_store(inout self, wb Int, is_float Bool) Result[Int, Text]
+        ensures match result { Ok(v) => v == 0 && (wb == 1 || wb == 2 || wb == 4 || wb == 8), Err(_) => true }
+    {
         let z = WasmMemOffset.from(0)
         if is_float {
             if wb == 4 {
@@ -327,7 +338,9 @@ impl WasmMirFnEmitter {
         Err("unsupported integer memory store width " ++ wb.to_text())
     }
 
-    pub pure fn emit_normalize_int_bits(inout self, bits Int, signed Bool) {
+    pub pure fn emit_normalize_int_bits(inout self, bits Int, signed Bool)
+        ensures self.next_local == old(self.next_local)
+    {
         if bits == 8 {
             if signed {
                 self.buf.emit_i64_const(56)
@@ -361,7 +374,12 @@ impl WasmMirFnEmitter {
         }
     }
 
-    pub pure fn emit_checked_i64_arith(inout self, bop Text, bits Int, signed Bool, no_ov Bool) {
+    pub pure fn emit_checked_i64_arith(inout self, bop Text, bits Int, signed Bool, no_ov Bool)
+        ensures self.next_local >= 0
+    {
+        if self.next_local < 0 {
+            self.next_local = 0
+        }
         let arith_op = if bop == "Add" {
             OpI64Add
         } else if bop == "Sub" {
@@ -374,6 +392,8 @@ impl WasmMirFnEmitter {
             if bits < 64 {
                 self.emit_normalize_int_bits(bits, signed)
             }
+            let nl0 = if self.next_local >= 0 { self.next_local } else { 0 }
+            self.next_local = nl0
             return
         }
         let r_tmp = self.alloc_local(ValI64)
@@ -534,13 +554,17 @@ impl WasmMirFnEmitter {
             self.buf.emit_local_get(res_tmp)
             self.emit_normalize_int_bits(bits, false)
         }
+        let nl1 = if self.next_local >= 0 { self.next_local } else { 0 }
+        self.next_local = nl1
     }
 
     pub pure fn emit_edge_copies(
         inout self,
         target_params List[Int],
         args_val Option[json.JsonValue]
-    ) Result[Int, Text] {
+    ) Result[Int, Text]
+        ensures match result { Ok(v) => v == 0, Err(_) => true }
+    {
         let arg_ids = match args_val {
             Some(json.JArr(xs)) => xs
             _ => []
@@ -550,7 +574,9 @@ impl WasmMirFnEmitter {
             return Err("MIR edge argument count mismatch")
         }
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             let pvid = target_params[i]
             let avid = match arg_ids[i] {
                 json.JInt(x) => x
@@ -565,7 +591,9 @@ impl WasmMirFnEmitter {
             i += 1
         }
         var rev = n
-        while rev > 0 {
+        while rev > 0
+            invariant 0 <= rev && rev <= n
+        {
             rev -= 1
             let pvid = target_params[rev]
             if pvid >= 0 && pvid < self.val_local_idx.len() {
@@ -588,7 +616,9 @@ impl WasmMirFnEmitter {
         dense_idx Int,
         num_blocks Int,
         block_params List[List[Int]]
-    ) Result[Int, Text] {
+    ) Result[Int, Text]
+        ensures match result { Ok(v) => v == 0, Err(_) => true }
+    {
         let op = term.get_str("op").unwrap_or("unreachable")
         let dispatch_depth = if num_blocks > 0 && dense_idx >= 0 && dense_idx < num_blocks {
             num_blocks - 1 - dense_idx
@@ -655,6 +685,7 @@ pub record WasmMirModule {
 
 impl WasmMirModule {
     /// Compiles a `mir_version = 1` JSON document directly into a validated standalone `.wasm`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_mir_compile_json_contract")
     pub pure fn compile_json(raw Text) Result[Bytes, Text] {
         let root = match json.parse(raw) {
             Ok(v) => v
@@ -763,7 +794,7 @@ impl WasmMirModule {
 
             // Register inout params first
             var pi = 0
-            while pi < param_names.len() {
+            while pi < param_names.len() && pi < param_is_io.len() && pi < param_val_wtys.len() {
                 if param_is_io[pi] {
                     em.slots.push(WasmMirSlot {
                             name = param_names[pi],
@@ -827,7 +858,7 @@ impl WasmMirModule {
                     for vobj in varr {
                         let vid = vobj.get_int("id").unwrap_or(-1)
                         let wty = mir_parse_wty(vobj.get_str("wty").unwrap_or("i64"))?
-                        if vid >= 0 && vid < em.val_local_idx.len() {
+                        if vid >= 0 && vid < em.val_local_idx.len() && vid < em.val_wty.len() {
                             let lidx = em.alloc_local(wty)
                             em.val_local_idx[vid] = lidx.raw()
                             em.val_wty[vid] = wty
@@ -849,7 +880,12 @@ impl WasmMirModule {
 
             // Entry prologue 2: copy non-inout parameters into their slots
             pi = 0
-            while pi < param_names.len() {
+            while pi < param_names.len()
+                && pi < param_is_io.len()
+                && pi < param_tys.len()
+                && pi < param_bits.len()
+                && pi < param_signed.len()
+            {
                 if !param_is_io[pi] {
                     match em.find_slot(param_names[pi]) {
                         Some(s) => {

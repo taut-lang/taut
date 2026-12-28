@@ -5,6 +5,7 @@ import std.core as types
 import std.math
 import std.ffi
 import std.mem
+import std.verify
 
 /// Comptime target simulation rate (60 Hz) and fixed timestep delta.
 pub const TARGET_FPS types.Positive[Int] = comptime { 60 }
@@ -69,11 +70,13 @@ comptime {
 /// statically verified by `E0701` to perform ZERO heap allocations per frame!
 
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dot2_scalar_contract")
 pub pure fn dot2_scalar(ax Float, ay Float, bx Float, by Float) Float {
     ax * bx + ay * by
 }
 
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dot3_scalar_contract")
 pub pure fn dot3_scalar(ax Float, ay Float, az Float, bx Float, by Float, bz Float) Float {
     ax * bx + ay * by + az * bz
 }
@@ -113,6 +116,7 @@ pub pure fn fixed_timestep_steps(accum_ms Int, frame_dt_ms Int, step_ms types.Po
 
 /// Deterministic 2D spatial hash grid cell index (allocation-free broad-phase collision key).
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_spatial_cell_index_contract")
 pub pure fn spatial_cell_index(
     cx types.NonNegative[Int],
     cy types.NonNegative[Int],
@@ -138,6 +142,7 @@ pub pure fn mat4_identity() Mat4f {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_translate_contract")
 pub pure fn mat4_translate(tx Float, ty Float, tz Float) Mat4f {
     let z = 0.0f32
     let o = 1.0f32
@@ -149,6 +154,7 @@ pub pure fn mat4_translate(tx Float, ty Float, tz Float) Mat4f {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_scale_contract")
 pub pure fn mat4_scale(sx Float, sy Float, sz Float) Mat4f {
     let z = 0.0f32
     let o = 1.0f32
@@ -161,6 +167,7 @@ pub pure fn mat4_scale(sx Float, sy Float, sz Float) Mat4f {
 }
 
 /// Column-major 4x4 matrix multiplication (`a * b`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_mul_contract")
 pub pure fn mat4_mul(a Mat4f, b Mat4f) Mat4f {
     let a00 = a.m00.as(Float)
     let a01 = a.m01.as(Float)
@@ -218,6 +225,7 @@ pub pure fn mat4_mul(a Mat4f, b Mat4f) Mat4f {
 
 /// Right-handed reverse-Z/0..1 perspective projection matrix (Metal/Vulkan/WebGPU clip space).
 /// Statically verifies `aspect > 0`, `near_z > 0`, `far_z > near_z`, and `focal_len > 0`!
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_perspective_focal_contract")
 pub pure fn mat4_perspective_focal(focal_len Float, aspect Float, near_z Float, far_z Float) Mat4f
     requires focal_len > 0.0 && aspect > 0.0 && near_z > 0.0 && far_z > near_z
 {
@@ -231,6 +239,7 @@ pub pure fn mat4_perspective_focal(focal_len Float, aspect Float, near_z Float, 
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_transform_vec4_contract")
 pub pure fn mat4_transform_vec4(m Mat4f, v Vec4f) Vec4f {
     let x = v.x.as(Float)
     let y = v.y.as(Float)
@@ -248,6 +257,7 @@ pub pure fn quat_identity() Quatf {
     Quatf { x = 0.0f32, y = 0.0f32, z = 0.0f32, w = 1.0f32 }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_quat_mul_contract")
 pub pure fn quat_mul(a Quatf, b Quatf) Quatf {
     let ax = a.x.as(Float)
     let ay = a.y.as(Float)
@@ -265,6 +275,7 @@ pub pure fn quat_mul(a Quatf, b Quatf) Quatf {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_quat_normalize_contract")
 pub pure fn quat_normalize(q Quatf) Quatf {
     let x = q.x.as(Float)
     let y = q.y.as(Float)
@@ -285,6 +296,7 @@ pub pure fn quat_normalize(q Quatf) Quatf {
 
 /// Strictly allocation-free (`@mem.no_heap`) 3D Ray vs AABB slab intersection test.
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ray_aabb3_intersect_contract")
 pub pure fn ray_aabb3_intersect(
     ox Float, oy Float, oz Float,
     inv_dx Float, inv_dy Float, inv_dz Float,

@@ -6,6 +6,7 @@ import std.core as types
 import std.encoding.json
 import std.ffi
 import std.mem
+import std.verify
 
 /// `@ffi.repr(C)` std140 PBR Metallic-Roughness Material Uniform Block (exact 32 bytes).
 @ffi.repr(C)
@@ -47,18 +48,26 @@ pub record RenderGraphNode {
 
 /// Validates that a declarative GPU Render Graph has no read-before-write undefined resource
 /// dependencies and no duplicate pass outputs (fail-closed static pass order check).
-pub pure fn validate_render_graph(passes List[RenderGraphNode]) Result[Int, Text] {
+pub pure fn validate_render_graph(passes List[RenderGraphNode]) Result[Int, Text]
+    ensures match result { Ok(n) => n >= 0, Err(_) => true }
+{
     var produced List[Text] = []
     var i = 0
-    while i < len(passes) {
+    while i < passes.len()
+        invariant 0 <= i && i <= passes.len()
+    {
         let p = passes[i]
         // Check every read resource was written by an earlier pass
         var r = 0
-        while r < len(p.reads) {
+        while r < p.reads.len()
+            invariant 0 <= r && r <= p.reads.len()
+        {
             let need = p.reads[r]
             var found = false
             var k = 0
-            while k < len(produced) {
+            while k < produced.len()
+                invariant 0 <= k && k <= produced.len()
+            {
                 if produced[k] == need { found = true }
                 k += 1
             }
@@ -69,23 +78,27 @@ pub pure fn validate_render_graph(passes List[RenderGraphNode]) Result[Int, Text
         }
         // Record produced outputs (reject duplicate write aliases)
         var w = 0
-        while w < len(p.writes) {
+        while w < p.writes.len()
+            invariant 0 <= w && w <= p.writes.len()
+        {
             let out_res = p.writes[w]
             var dup = false
             var k2 = 0
-            while k2 < len(produced) {
+            while k2 < produced.len()
+                invariant 0 <= k2 && k2 <= produced.len()
+            {
                 if produced[k2] == out_res { dup = true }
                 k2 += 1
             }
             if dup {
                 return Err("render graph duplicate write target `" ++ out_res ++ "` in pass `" ++ p.name ++ "`")
             }
-            produced = push(produced, out_res)
+            produced.push(out_res)
             w += 1
         }
         i += 1
     }
-    Ok(len(produced))
+    Ok(produced.len())
 }
 
 pub record GltfSummary {
@@ -96,7 +109,12 @@ pub record GltfSummary {
 }
 
 /// Parses a glTF 2.0 JSON asset header & structural scene inventory.
-pub pure fn parse_gltf_summary(src Text) Result[GltfSummary, Text] {
+pub pure fn parse_gltf_summary(src Text) Result[GltfSummary, Text]
+    ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+{
+    if src.len() == 0 {
+        return Err("empty gltf JSON")
+    }
     let root = match json.JsonValue.parse(src) {
         Ok(v) => v
         Err(e) => { return Err("gltf JSON parse error: " ++ e.message) }
@@ -109,15 +127,15 @@ pub pure fn parse_gltf_summary(src Text) Result[GltfSummary, Text] {
         None => { return Err("gltf missing asset object") }
     }
     let meshes = match root.get("meshes") {
-        Some(JArr(xs)) => types.clamp_non_neg(len(xs))
+        Some(JArr(xs)) => xs.len()
         _ => 0
     }
     let nodes = match root.get("nodes") {
-        Some(JArr(xs)) => types.clamp_non_neg(len(xs))
+        Some(JArr(xs)) => xs.len()
         _ => 0
     }
     let accessors = match root.get("accessors") {
-        Some(JArr(xs)) => types.clamp_non_neg(len(xs))
+        Some(JArr(xs)) => xs.len()
         _ => 0
     }
     Ok(GltfSummary {
@@ -130,9 +148,10 @@ pub pure fn parse_gltf_summary(src Text) Result[GltfSummary, Text] {
 
 /// `@mem.no_heap` stereo audio sample mixer with soft clipping to `[-1.0, 1.0]`.
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mix_audio_sample_contract")
 pub pure fn mix_audio_sample(a Float, gain_a Float, b Float, gain_b Float) Float {
     let s = a * gain_a + b * gain_b
-    if s > 1.0 { 1.0 } else if s < -1.0 { -1.0 } else { s }
+    if s > 1.0 { 1.0 } else if !(s >= -1.0) { -1.0 } else { s }
 }
 
 /// Zero-allocation per-frame keyboard/gamepad input snapshot (`@ffi.repr(C)` FFI-safe).
@@ -147,6 +166,11 @@ pub record InputFrame {
 }
 
 @mem.no_heap
-pub pure fn input_button_down(inp InputFrame, bit Int where self >= 0 && self < 32) Bool {
+pub pure fn input_button_down(inp InputFrame, bit Int where self >= 0 && self < 32) Bool
+    ensures inp.buttons == 0u32 => !result
+{
+    if inp.buttons == 0u32 {
+        return false
+    }
     (((inp.buttons.as(Int)) >> bit) & 1) != 0
 }

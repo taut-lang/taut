@@ -283,7 +283,9 @@ impl PkgResolver {
         self,
         manifests List[Manifest],
         ws_members List[Text]
-    ) Result[ResolveReport, Text] {
+    ) Result[ResolveReport, Text]
+        ensures match result { Ok(rep) => rep.ok, Err(_) => true }
+    {
         let n = manifests.len()
         // 1. Verify unique non-empty package names
         var i = 0
@@ -404,6 +406,7 @@ impl PkgResolver {
         })
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_collect_dir_manifests_contract")
     fn collect_dir_manifests(
         self,
         raw_dir Text,
@@ -444,6 +447,7 @@ impl PkgResolver {
 
     /// Loads a package or `[workspace]` directory from disk, validates all workspace members
     /// and local path dependencies, and resolves a deterministic topological build order.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_resolve_dir_contract")
     pub fn resolve_dir(self, raw_root_dir Text) Result[ResolveReport, Text] {
         let root_dir = pkg_normalize_path(raw_root_dir)
         let root_m = Manifest.load_from_dir(root_dir)?
@@ -471,13 +475,16 @@ impl PkgResolver {
     }
 
     /// Generates a deterministic `Lockfile` from disk for `root_dir`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_generate_lockfile_for_dir_contract")
     pub fn generate_lockfile_for_dir(self, root_dir Text) Result[Lockfile, Text] {
         let norm_root = pkg_normalize_path(root_dir)
         let rep = self.resolve_dir(root_dir)?
         var locked List[LockedPkg] = []
         let n = rep.nodes.len()
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             let nd = rep.nodes[i]
             let sha = hash_package_tree(nd.dir)?
             let src = if nd.dir == norm_root { "path:." } else { nd.source }
@@ -495,6 +502,7 @@ impl PkgResolver {
     }
 
     /// Verifies `<root_dir>/taut.lock` against live disk SHA-256 package trees fail-closed.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_verify_lockfile_dir_contract")
     pub fn verify_lockfile_dir(self, root_dir Text) Result[Int, Text] {
         let lock_path = path.Path.join(root_dir, "taut.lock")
         let raw = match fs.read(lock_path) {

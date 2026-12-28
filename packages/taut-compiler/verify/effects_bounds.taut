@@ -430,12 +430,16 @@ pure fn effect_is_json_method(m Text) Bool {
     m.match("object" | "array" | "null" | "parse" | "stringify" | "get" | "get_str" | "get_int"
         | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
         | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
-        | "is_arr" | "is_obj" | "set" | "push" | "len" | "keys" | "has")
+        | "is_arr" | "is_obj" | "set" | "put" | "push" | "append" | "len" | "keys" | "has")
 }
 pure fn effect_is_text_builder_ty(h Text) Bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
 pure fn effect_is_text_builder_method(m Text) Bool {
     m.match("new" | "with_capacity" | "push" | "push_line" | "push_int" | "push_byte"
         | "push_char" | "finish" | "len" | "is_empty")
+}
+pure fn effect_is_wire_serializer_ty(h Text) Bool { h == "WireSerializer" || h.ends_with(".WireSerializer") }
+pure fn effect_is_wire_serializer_method(m Text) Bool {
+    m == "new" || effect_is_known_pure_cross_pkg_trait_method("Serializer", m)
 }
 pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
     (mod_nm == "sha256" && fn_nm.match("sha256_hex" | "sha256_bytes" | "sha256_text" | "hash"))
@@ -1106,9 +1110,14 @@ impl Resolver {
         ) {
             return Some(self.types.ty_float())
         }
-        if type_qual_name == "Float" && method_name == "parse" {
+        if (type_qual_name == "Float" || type_qual_name == "Float64") && method_name == "parse" {
             return Some(self.types.intern_compound(
                     TyKind.TyResult, "Result", self.types.ty_float(), self.types.ty_text()
+            ))
+        }
+        if type_qual_name == "Float32" && method_name == "parse" {
+            return Some(self.types.intern_compound(
+                    TyKind.TyResult, "Result", self.types.lookup_named_type("Float32"), self.types.ty_text()
             ))
         }
         if type_qual_name == "Float32"
@@ -1165,4 +1174,27 @@ pure fn effect_is_unshadowed_io_mod(name Text, env EffectEnv, outer_decls List[T
         && !list_has_text(env.scope_vars, name)
         && !list_has_text(outer_decls, name)
         && env.lookup_var_ty(name).is_empty()
+}
+
+pure fn effect_is_builder_or_wire_static_call(recv Text, mname Text) Bool {
+    (recv == "TextBuilder" && effect_is_text_builder_method(mname))
+        || (recv == "WireSerializer" && effect_is_wire_serializer_method(mname))
+}
+
+pure fn effect_is_builder_or_wire_inst_call(recv_head Text, mname Text) Bool {
+    (effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname))
+        || (effect_is_wire_serializer_ty(recv_head) && effect_is_wire_serializer_method(mname))
+}
+
+pure fn effect_is_zero_heap_builtin_free_call(cname Text) Bool {
+    cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")
+        || effect_is_zero_heap_atomic_intrinsic(cname)
+        || effect_is_pure_std_zero_heap_intrinsic(cname)
+}
+
+pure fn effect_is_heap_builtin_free_call(cname Text) Bool {
+    cname.match(
+        "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
+        | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
+    ) || effect_is_pure_std_heap_intrinsic(cname)
 }

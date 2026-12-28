@@ -7,6 +7,7 @@ import std.encoding.json
 import std.os.fs
 import std.os.path
 import std.text
+import std.verify
 
 @derive(Eq, Ord, Hash, Display)
 pub type LockEntryIdx = Int where self >= 0
@@ -72,33 +73,20 @@ pure fn pkg_is_hex_sha256(s Text) Bool {
     true
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pkg_is_asset_file_contract")
 pure fn pkg_is_asset_file(fname Text) Bool {
-    if fname == "taut.toml" || fname == "README.md" || fname == "LICENSE" {
-        return true
-    }
-    match path.Path.extension(fname) {
-        None => false
-        Some(ext) => {
-            ext == "taut"
-                || ext == "c"
-                || ext == "h"
-                || ext == "cc"
-                || ext == "cpp"
-                || ext == "hpp"
-                || ext == "m"
-                || ext == "mm"
-                || ext == "metal"
-                || ext == "wgsl"
-                || ext == "cu"
-                || ext == "cuh"
-                || ext == "glsl"
-                || ext == "vert"
-                || ext == "frag"
-                || ext == "comp"
-                || ext == "py"
-                || ext == "pyi"
-                || ext == "ts"
-                || ext == "js"
+    if fname.len() == 0 {
+        false
+    } else if fname.match("taut.toml" | "README.md" | "LICENSE") {
+        true
+    } else {
+        match path.Path.extension(fname) {
+            None => false
+            Some(ext) => ext.match(
+                "taut" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm"
+                | "metal" | "wgsl" | "cu" | "cuh" | "glsl" | "vert" | "frag" | "comp"
+                | "py" | "pyi" | "ts" | "js"
+            )
         }
     }
 }
@@ -120,6 +108,7 @@ pure fn pkg_sort_text_list(xs List[Text]) List[Text] {
     out
 }
 
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pkg_collect_rel_assets_contract")
 fn pkg_collect_rel_assets(root Text, rel_prefix Text, depth Int, inout out List[Text]) Result[Bool, Text] {
     if depth > 32 {
         return Err("package directory nesting exceeds safety limit (32)")
@@ -147,23 +136,34 @@ fn pkg_collect_rel_assets(root Text, rel_prefix Text, depth Int, inout out List[
     Ok(true)
 }
 
-pure fn pkg_cmp_rel_path(a Text, b Text) Int {
+pure fn pkg_cmp_rel_path(a Text, b Text) Int
+    ensures result == -1 || result == 0 || result == 1
+{
     let al = a.len()
     let bl = b.len()
     var ai = 0
     var bi = 0
-    while ai < al && bi < bl {
+    while ai < al && bi < bl
+        invariant 0 <= ai && ai <= al && 0 <= bi && bi <= bl
+    {
         var ae = ai
-        while ae < al && a.byte_at(ae) != b'/' {
+        while ae < al && a.byte_at(ae) != b'/'
+            invariant ai <= ae && ae <= al
+        {
             ae += 1
         }
         var be = bi
-        while be < bl && b.byte_at(be) != b'/' {
+        while be < bl && b.byte_at(be) != b'/'
+            invariant bi <= be && be <= bl
+        {
             be += 1
         }
         let cmp = sv_cmp_text_lex(a[ai..ae], b[bi..be])
-        if cmp != 0 {
-            return cmp
+        if cmp < 0 {
+            return -1
+        }
+        if cmp > 0 {
+            return 1
         }
         ai = if ae < al { ae + 1 } else { al }
         bi = if be < bl { be + 1 } else { bl }
@@ -195,6 +195,7 @@ pure fn pkg_sort_rel_paths(xs List[Text]) List[Text] {
 }
 
 /// Computes the deterministic SHA-256 package-tree content digest matching `crates/taut-pkg::hash_package_dir`.
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_hash_package_tree_contract")
 pub fn hash_package_tree(pkg_dir Text) Result[Text, Text] {
     if !fs.is_dir(pkg_dir) {
         return Err("package directory not found: `" ++ pkg_dir ++ "`")
@@ -259,7 +260,12 @@ impl Lockfile {
     }
 
     /// Parses `taut.lock` fail-closed into a `Lockfile`.
-    pub pure fn parse(src Text) Result[Lockfile, Text] {
+    pub pure fn parse(src Text) Result[Lockfile, Text]
+        ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 {
+            return Err("empty `taut.lock`")
+        }
         let lines = src.lines()
         var version = 0
         var pkgs List[LockedPkg] = []
@@ -407,7 +413,9 @@ impl Lockfile {
     }
 
     /// Verifies every locked package entry against `actual` digests fail-closed.
-    pub pure fn verify_integrity(self, actual List[ActualPkgDigest]) Result[Int, Text] {
+    pub pure fn verify_integrity(self, actual List[ActualPkgDigest]) Result[Int, Text]
+        ensures match result { Ok(cnt) => cnt == self.packages.len(), Err(_) => true }
+    {
         var issues List[Text] = []
         for locked in self.packages {
             if locked.sha256 == "unsynced" || locked.sha256 == "missing" || !pkg_is_hex_sha256(locked.sha256) {

@@ -3,6 +3,7 @@
 
 import std.collections
 import std.text
+import std.verify
 
 pub record ApiCompatChecker {
     pub require_next Bool
@@ -13,7 +14,9 @@ impl ApiCompatChecker {
         ApiCompatChecker { require_next = require_next }
     }
 
-    pub pure fn check(self, baseline ApiBaseline, live ApiSpec) ApiCheckReport {
+    pub pure fn check(self, baseline ApiBaseline, live ApiSpec) ApiCheckReport
+        ensures result.baseline_symbols == baseline.effective.len() && result.live_symbols == live.entries.len()
+    {
         var live_idx collections.Map[Text, Int] = collections.Map.new()
         var live_by_name collections.Map[Text, Int] = collections.Map.new()
         let ln = live.entries.len()
@@ -167,6 +170,7 @@ impl ApiCompatChecker {
         }
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_compat_diff_contract")
     pub pure fn diff(self, baseline ApiBaseline, live ApiSpec) ApiDiffSummary {
         let rep = self.check(baseline, live)
         var live_idx collections.Map[Text, Int] = collections.Map.new()

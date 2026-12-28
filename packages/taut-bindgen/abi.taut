@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 
 /// Supported C-ABI scalar, pointer, string, and struct types.
 pub enum AbiType {
@@ -133,6 +134,7 @@ pub pure fn abi_size_of_code(code Int) Int
 }
 
 /// Alignment of an ABI type code (`0..=15`): always a power of two in `{1, 2, 4, 8}`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_align_of_code_contract")
 pub pure fn abi_align_of_code(code Int) Int
     requires 0 <= code && code <= 15
     ensures 1 <= result && result <= 8
@@ -151,6 +153,7 @@ pub pure fn abi_align_of_code(code Int) Int
 }
 
 /// Rounds `offset` upward to the next multiple of power-of-two `align`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_align_up_contract")
 pub pure fn abi_align_up(offset Int, align Int) Int
     requires 0 <= offset && offset <= 1073741824
     requires align >= 1 && (align == 1 || align == 2 || align == 4 || align == 8)
@@ -284,6 +287,7 @@ impl AbiType {
     }
 
     /// Returns the byte size of an `AbiType` (64-bit LP64/LLP64 C ABI; `Void => 0`, non-void `>= 1`).
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_type_size_contract")
     pub pure fn size(self) Int
         ensures 0 <= result && result <= 8
         ensures result == 0 || result == 1 || result == 2 || result == 4 || result == 8
@@ -297,6 +301,7 @@ impl AbiType {
     }
 
     /// Returns the required power-of-two byte alignment of an `AbiType` (`1`, `2`, `4`, or `8`, always `>= 1`).
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_type_align_contract")
     pub pure fn align(self) Int
         ensures 1 <= result && result <= 8
         ensures result == 1 || result == 2 || result == 4 || result == 8
@@ -309,7 +314,12 @@ impl AbiType {
         }
     }
 
-    pub pure fn parse(raw Text) Result[AbiType, Text] {
+    pub pure fn parse(raw Text) Result[AbiType, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty ABI type")
+        }
         let s = raw.trim()
         if s == "void" || s == "Unit" {
             return Ok(AbiType.Void)
@@ -359,7 +369,7 @@ impl AbiType {
         match s.strip_prefix("struct:") {
             Some(rest) => {
                 let sname = rest.trim()
-                if len(sname) == 0 {
+                if sname.len() == 0 {
                     return Err("empty struct name in ABI type `" ++ raw ++ "`")
                 }
                 return Ok(AbiType.Struct(sname))
@@ -401,9 +411,14 @@ impl AbiFunc {
 }
 
 /// Converts a module name into an uppercase C include-guard identifier (e.g. `kova-rt` -> `KOVA_RT`).
-pub pure fn upper_guard_ident(name Text) Text {
+pub pure fn upper_guard_ident(name Text) Text
+    ensures name.len() == 0 => result.len() == 0
+{
+    let n = name.len()
+    if n == 0 {
+        return name
+    }
     let b = text.TextBuilder.new()
-    let n = len(name)
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
@@ -422,9 +437,10 @@ pub pure fn upper_guard_ident(name Text) Text {
 }
 
 /// Converts a module name into a lowercase snake_case package identifier (e.g. `Kova-RT` -> `kova_rt`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_lower_pkg_ident_contract")
 pub pure fn lower_pkg_ident(name Text) Text {
     let b = text.TextBuilder.new()
-    let n = len(name)
+    let n = name.len()
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
@@ -440,13 +456,14 @@ pub pure fn lower_pkg_ident(name Text) Text {
         i += 1
     }
     let out = b.finish()
-    if len(out) == 0 { "taut_abi" } else { out }
+    if out.len() == 0 { "taut_abi" } else { out }
 }
 
 /// Converts a snake_case or hyphenated name into PascalCase (e.g. `kova_rt` -> `KovaRt`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_to_pascal_case_contract")
 pub pure fn to_pascal_case(name Text) Text {
     let b = text.TextBuilder.new()
-    let n = len(name)
+    let n = name.len()
     var cap_next = true
     var i = 0
     while i < n
@@ -466,7 +483,7 @@ pub pure fn to_pascal_case(name Text) Text {
         i += 1
     }
     let out = b.finish()
-    if len(out) == 0 {
+    if out.len() == 0 {
         "Abi"
     } else {
         out
@@ -474,9 +491,10 @@ pub pure fn to_pascal_case(name Text) Text {
 }
 
 /// Converts a snake_case or hyphenated name into lowerCamelCase (e.g. `compile_module` -> `compileModule`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_to_camel_case_contract")
 pub pure fn to_camel_case(name Text) Text {
     let b = text.TextBuilder.new()
-    let n = len(name)
+    let n = name.len()
     var first = true
     var cap_next = false
     var i = 0
@@ -506,7 +524,7 @@ pub pure fn to_camel_case(name Text) Text {
         i += 1
     }
     let out = b.finish()
-    if len(out) == 0 { "fnCall" } else { out }
+    if out.len() == 0 { "fnCall" } else { out }
 }
 
 pure fn parse_abi_field_json(v json.JsonValue) Result[AbiField, Text] {
@@ -514,7 +532,7 @@ pure fn parse_abi_field_json(v json.JsonValue) Result[AbiField, Text] {
         Some(s) => s.trim()
         None => { return Err("ABI struct field missing string `name`") }
     }
-    if len(fname) == 0 {
+    if fname.len() == 0 {
         return Err("ABI struct field has empty `name`")
     }
     let raw_ty = match v.get_str("type") {
@@ -536,7 +554,7 @@ pure fn parse_abi_struct_json(v json.JsonValue) Result[AbiStruct, Text] {
         Some(s) => s.trim()
         None => { return Err("ABI struct missing string `name`") }
     }
-    if len(sname) == 0 {
+    if sname.len() == 0 {
         return Err("ABI struct has empty `name`")
     }
     let doc = match v.get_str("doc") {
@@ -548,7 +566,7 @@ pure fn parse_abi_struct_json(v json.JsonValue) Result[AbiStruct, Text] {
         Some(arr) => {
             match arr {
                 json.JArr(items) => {
-                    let n = len(items)
+                    let n = items.len()
                     var i = 0
                     while i < n
                         invariant 0 <= i && i <= n
@@ -573,7 +591,7 @@ pure fn parse_abi_param_json(v json.JsonValue) Result[AbiParam, Text] {
         Some(s) => s.trim()
         None => { return Err("ABI param missing string `name`") }
     }
-    if len(pname) == 0 {
+    if pname.len() == 0 {
         return Err("ABI param has empty `name`")
     }
     let raw_ty = match v.get_str("type") {
@@ -595,13 +613,13 @@ pure fn parse_abi_func_json(v json.JsonValue) Result[AbiFunc, Text] {
         Some(s) => s.trim()
         None => { return Err("ABI function missing string `name`") }
     }
-    if len(fname) == 0 {
+    if fname.len() == 0 {
         return Err("ABI function has empty `name`")
     }
     let c_symbol = match v.get_str("c_symbol") {
         Some(s) => {
             let trimmed = s.trim()
-            if len(trimmed) == 0 { fname } else { trimmed }
+            if trimmed.len() == 0 { fname } else { trimmed }
         }
         None => fname
     }
@@ -614,7 +632,7 @@ pure fn parse_abi_func_json(v json.JsonValue) Result[AbiFunc, Text] {
         Some(arr) => {
             match arr {
                 json.JArr(items) => {
-                    let n = len(items)
+                    let n = items.len()
                     var i = 0
                     while i < n
                         invariant 0 <= i && i <= n
@@ -644,7 +662,7 @@ pure fn parse_abi_func_json(v json.JsonValue) Result[AbiFunc, Text] {
 }
 
 pure fn has_struct_named(structs List[AbiStruct], target Text) Bool {
-    let n = len(structs)
+    let n = structs.len()
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
@@ -671,7 +689,7 @@ pure fn validate_type_ref(structs List[AbiStruct], ty AbiType) Result[Bool, Text
 
 impl AbiModule {
     pub pure fn new(name Text, library Text, version Text) AbiModule
-        ensures len(result.structs) == 0 && len(result.funcs) == 0
+        ensures result.structs.len() == 0 && result.funcs.len() == 0
     {
         let empty_structs List[AbiStruct] = []
         let empty_funcs List[AbiFunc] = []
@@ -685,23 +703,33 @@ impl AbiModule {
     }
 
     pub pure fn with_struct(self, st AbiStruct) AbiModule
-        ensures len(result.structs) == len(self.structs) + 1
+        ensures result.structs.len() == self.structs.len() + 1
     {
-        var next = self.structs
-        next.push(st)
-        AbiModule { ..self, structs = next }
+        let next = push(self.structs, st)
+        AbiModule {
+            name = self.name,
+            library = self.library,
+            version = self.version,
+            structs = next,
+            funcs = self.funcs,
+        }
     }
 
     pub pure fn with_func(self, f AbiFunc) AbiModule
-        ensures len(result.funcs) == len(self.funcs) + 1
+        ensures result.funcs.len() == self.funcs.len() + 1
     {
-        var next = self.funcs
-        next.push(f)
-        AbiModule { ..self, funcs = next }
+        let next = push(self.funcs, f)
+        AbiModule {
+            name = self.name,
+            library = self.library,
+            version = self.version,
+            structs = self.structs,
+            funcs = next,
+        }
     }
 
     pub pure fn find_struct(self, target Text) Option[AbiStruct] {
-        let n = len(self.structs)
+        let n = self.structs.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -715,13 +743,14 @@ impl AbiModule {
     }
 
     /// Computes exact C-ABI layout (field offsets, alignment, and tail-padded size) for `st`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_abi_compute_struct_layout_contract")
     pub pure fn compute_struct_layout(self, st AbiStruct) StructLayout
         ensures result.size % result.align == 0
     {
         var layouts List[FieldLayout] = []
         var offset = 0
         var max_align = 1
-        let n = len(st.fields)
+        let n = st.fields.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -749,7 +778,12 @@ impl AbiModule {
     }
 
     /// Parses and validates an `AbiModule` from JSON using `std.encoding.json`.
-    pub pure fn from_json(raw Text) Result[AbiModule, Text] {
+    pub pure fn from_json(raw Text) Result[AbiModule, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty ABI JSON")
+        }
         let root = match json.JsonValue.parse(raw) {
             Ok(v) => v
             Err(e) => { return Err("JSON parse error: " ++ e.message) }
@@ -762,7 +796,7 @@ impl AbiModule {
             Some(s) => s.trim()
             None => { return Err("ABI module missing string `name`") }
         }
-        if len(mod_name) == 0 {
+        if mod_name.len() == 0 {
             return Err("ABI module has empty `name`")
         }
         let library = match root.get_str("library") {
@@ -779,7 +813,7 @@ impl AbiModule {
             Some(arr) => {
                 match arr {
                     json.JArr(items) => {
-                        let n = len(items)
+                        let n = items.len()
                         var i = 0
                         while i < n
                             invariant 0 <= i && i <= n
@@ -802,7 +836,7 @@ impl AbiModule {
             Some(arr) => {
                 match arr {
                     json.JArr(items) => {
-                        let n = len(items)
+                        let n = items.len()
                         var i = 0
                         while i < n
                             invariant 0 <= i && i <= n
@@ -820,13 +854,13 @@ impl AbiModule {
             None => {}
         }
 
-        let ns = len(structs)
+        let ns = structs.len()
         var si = 0
         while si < ns
             invariant 0 <= si && si <= ns
         {
             let sf = structs[si].fields
-            let nsf = len(sf)
+            let nsf = sf.len()
             var fi = 0
             while fi < nsf
                 invariant 0 <= fi && fi <= nsf
@@ -839,7 +873,7 @@ impl AbiModule {
             }
             si += 1
         }
-        let nf = len(funcs)
+        let nf = funcs.len()
         var ki = 0
         while ki < nf
             invariant 0 <= ki && ki <= nf
@@ -849,7 +883,7 @@ impl AbiModule {
                 Ok(_) => {}
                 Err(e) => { return Err(e) }
             }
-            let np = len(fn_item.params)
+            let np = fn_item.params.len()
             var pi = 0
             while pi < np
                 invariant 0 <= pi && pi <= np

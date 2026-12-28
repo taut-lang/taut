@@ -56,13 +56,13 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
     let (s3, resp3_json) = dispatch_webview_ipc(s2, json.to_json_string(req3))
     assert s3.active_view == "settings"
     match json.from_json_string[IpcResponse](resp3_json) {
-        Ok(r3) => { assert !r3.ok && len(r3.error) > 0 }
+        Ok(r3) => { assert !r3.ok && r3.error.len() > 0 }
         Err(_) => { assert false }
     }
 
     // 3. Compile-time registered `@desktop.ipc_cmd` command inventory (zero runtime reflection!)
     let cmds = registered_ipc_commands()
-    assert len(cmds) == 4 && cmds[0] == "increment" && cmds[3] == "reset"
+    assert cmds.len() == 4 && cmds[0] == "increment" && cmds[3] == "reset"
     let req4 = IpcRequest { id = 4, cmd = "reset", payload = "" }
     let (s4, resp4_json) = dispatch_webview_ipc(s3, json.to_json_string(req4))
     assert s4.counter == 0 && s4.active_view == "home"
@@ -103,16 +103,16 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
         radius = 0.0f32, border_w = 0.0f32, br = 0.0f32, bg = 0.0f32,
     }
     let clipped = scene.scene_clip_quads(scene.SceneGraph { width = 200, height = 200, quads = [q0] }, scene.ClipRect { x = 50.0, y = 50.0, w = 100.0, h = 100.0 })
-    assert len(clipped.quads) == 1 && (clipped.quads[0].w.as(Float)) == 50.0
+    assert clipped.quads.len() == 1 && (clipped.quads[0].w.as(Float)) == 50.0
 
     // 6. Verified Glyph Bitmap Rasterizer & Pixel Atlas Blitting (`std/ui/font_raster.taut`)
     let atlas0 = font_raster.glyph_atlas_buffer_new(64, 64)
     match font_raster.rasterize_text_run(atlas0, "HI HAT", 10.0, 20.0, 2.0) {
         Ok(run) => {
-            assert len(run.quads) == 6
+            assert run.quads.len() == 6
             // 'H' appears twice -> deduplicated into only 5 unique glyph rects in shelf packer!
-            assert len(run.atlas.packer.glyphs) == 5
-            assert len(run.atlas.pixels) == 64 * 64
+            assert run.atlas.packer.glyphs.len() == 5
+            assert run.atlas.pixels.len() == 64 * 64
             // Top-left pixel of 'H' at (0, 0) must be lit (255)!
             assert run.atlas.pixels[0] == 255
         }
@@ -128,5 +128,24 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
     let (sess1, _) = desktop_session_handle_ipc(sess0, json.to_json_string(IpcRequest { id = 10, cmd = "increment", payload = "" }))
     let (sess2, _) = desktop_session_handle_ipc(sess1, json.to_json_string(IpcRequest { id = 11, cmd = "switch_view", payload = "inspector" }))
     assert sess2.ipc_handled == 2 && sess2.state.counter == 1 && sess2.state.active_view == "inspector"
-    assert len(sess2.js_eval_log) == 2 && sess2.js_eval_log[0].contains("window.__tautOnReply(")
+    assert sess2.js_eval_log.len() == 2 && sess2.js_eval_log[0].contains("window.__tautOnReply(")
+}
+
+@test
+fn test_desktop_counter_and_session_overflow_regression() {
+    // Regression: Int64 counter overflow & ipc_handled saturation never trap on boundary inputs
+    let max_state = DesktopState { counter = 9223372036854775807, active_view = "home", theme_dark = false }
+    match max_state.step(Increment(1)) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.len() > 0 }
+    }
+    let min_state = DesktopState { counter = -9223372036854775807, active_view = "home", theme_dark = false }
+    match min_state.step(Increment(-1)) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.len() > 0 }
+    }
+    let sess0 = desktop_app_session_new("Sat")
+    let max_sess = DesktopAppSession { ..sess0, ipc_handled = 9223372036854775807 }
+    let (sat_sess, _sat_resp) = desktop_session_handle_ipc(max_sess, json.to_json_string(IpcRequest { id = 12, cmd = "reset", payload = "" }))
+    assert sat_sess.ipc_handled == 9223372036854775807
 }

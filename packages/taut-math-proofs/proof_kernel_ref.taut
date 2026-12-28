@@ -6,6 +6,8 @@
 // and RUP propositional unit propagation), plus bounds-eliminated multi-constraint
 // certificate checkers with zero runtime overhead.
 
+import std.verify
+
 // =========================================================================
 // 1. Farkas' Lemma UNSAT Soundness & Executable Checkers
 // =========================================================================
@@ -140,18 +142,19 @@ pub ghost pure fn lemma_farkas_2var_sound(
 }
 
 // Bounds-eliminated multi-constraint Farkas checker over arbitrary-length coefficient vectors.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_farkas_vec_unsat_contract")
 pub pure fn check_farkas_vec_unsat(
     coeffs List[Int],
     rhss List[Int],
     lams List[Int]
 ) Bool
-    requires len(coeffs) == len(rhss) && len(rhss) == len(lams) && len(lams) > 0
+    requires coeffs.len() == rhss.len() && rhss.len() == lams.len() && lams.len() > 0
 {
     var i = 0
     var coeff_sum = 0
     var rhs_sum = 0
     var any_pos = false
-    let n = len(lams)
+    let n = lams.len()
     while i < n
         invariant 0 <= i && i <= n
         decreases n - i
@@ -239,12 +242,16 @@ pub ghost pure fn lemma_rup_chain_unsat_sound(p Bool, q Bool, r Bool)
 
 // Executable 2-literal clause evaluator against an integer assignment vector
 // (`assign[var] == 1` => true, `-1` => false, `0` => unassigned).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_eval_lit_contract")
 pub pure fn eval_lit(lit Int, assign List[Int]) Int
     requires lit != 0 && lit >= -9223372036854775807
-    requires (lit > 0 => lit < len(assign)) && (lit < 0 => -lit < len(assign))
+    requires (lit > 0 => lit < assign.len()) && (lit < 0 => -lit < assign.len())
     ensures result == -1 || result == 0 || result == 1
 {
     if lit > 0 {
+        if lit >= assign.len() {
+            return 0
+        }
         let v = assign[lit]
         if v > 0 {
             1
@@ -254,7 +261,11 @@ pub pure fn eval_lit(lit Int, assign List[Int]) Int
             0
         }
     } else {
-        let v = assign[-lit]
+        let neg_lit = -lit
+        if neg_lit < 0 || neg_lit >= assign.len() {
+            return 0
+        }
+        let v = assign[neg_lit]
         if v > 0 {
             -1
         } else if v < 0 {
@@ -267,10 +278,11 @@ pub pure fn eval_lit(lit Int, assign List[Int]) Int
 
 // Executable unit-conflict checker on a single 2-literal clause `(l1 || l2)`:
 // returns `true` iff BOTH literals are falsified under `assign` (RUP conflict detected!).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_2clause_conflict_contract")
 pub pure fn check_2clause_conflict(l1 Int, l2 Int, assign List[Int]) Bool
     requires l1 != 0 && l1 >= -9223372036854775807 && l2 != 0 && l2 >= -9223372036854775807
-    requires (l1 > 0 => l1 < len(assign)) && (l1 < 0 => -l1 < len(assign))
-    requires (l2 > 0 => l2 < len(assign)) && (l2 < 0 => -l2 < len(assign))
+    requires (l1 > 0 => l1 < assign.len()) && (l1 < 0 => -l1 < assign.len())
+    requires (l2 > 0 => l2 < assign.len()) && (l2 < 0 => -l2 < assign.len())
 {
     eval_lit(l1, assign) == -1 && eval_lit(l2, assign) == -1
 }
@@ -279,6 +291,7 @@ pub pure fn check_2clause_conflict(l1 Int, l2 Int, assign List[Int]) Bool
 // 4. General Multi-Variable Farkas Matrix UNSAT Checker (Theory 1 Full)
 // =========================================================================
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_farkas_matrix_unsat_contract")
 pub pure fn check_farkas_matrix_unsat(
     n_vars Int,
     n_rows Int,
@@ -287,8 +300,8 @@ pub pure fn check_farkas_matrix_unsat(
     lams List[Int]
 ) Bool
     requires n_vars >= 0 && n_rows > 0
-    requires len(rhss) == n_rows && len(lams) == n_rows
-    requires len(flat_coeffs) == n_rows * n_vars
+    requires rhss.len() == n_rows && lams.len() == n_rows
+    requires flat_coeffs.len() == n_rows * n_vars
 {
     var r = 0
     var any_pos = false
@@ -321,7 +334,11 @@ pub pure fn check_farkas_matrix_unsat(
             invariant 0 <= row && row <= n_rows
             decreases n_rows - row
         {
-            col_sum += lams[row] * flat_coeffs[row * n_vars + v]
+            let flat_idx = row * n_vars + v
+            if flat_idx < 0 || flat_idx >= flat_coeffs.len() {
+                return false
+            }
+            col_sum += lams[row] * flat_coeffs[flat_idx]
             row += 1
         }
         if col_sum != 0 {
@@ -352,6 +369,7 @@ pub ghost pure fn lemma_bv_forbid_disjoint_sound(
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_bv_bounds_unsat_contract")
 pub pure fn check_bv_bounds_unsat(
     op_code Int,
     width_lo Int,
@@ -548,10 +566,10 @@ pub ghost pure fn lemma_euf_congruence_sound(
 }
 
 pub pure fn uf_find_root(parent List[Int], start Int) Int
-    requires len(parent) > 0 && 0 <= start && start < len(parent)
-    ensures 0 <= result && result < len(parent)
+    requires parent.len() > 0 && 0 <= start && start < parent.len()
+    ensures 0 <= result && result < parent.len()
 {
-    let n = len(parent)
+    let n = parent.len()
     var cur = start
     var steps = 0
     while steps < n
@@ -573,6 +591,7 @@ pub pure fn uf_find_root(parent List[Int], start Int) Int
 // - `func_ids[i] < 0` => atomic symbol; `func_ids[i] >= 0` => unary/binary application `f(arg1s[i], arg2s[i])`
 //   (unary uses `arg2s[i] == -1`).
 // - Returns `true` iff `eq_lhs[k] == eq_rhs[k]` + congruence closure entail `diseq_lhs == diseq_rhs`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_euf_congruence_unsat_contract")
 pub pure fn check_euf_congruence_unsat(
     n_nodes Int,
     func_ids List[Int],
@@ -583,24 +602,24 @@ pub pure fn check_euf_congruence_unsat(
     diseq_lhs Int,
     diseq_rhs Int
 ) Bool
-    requires n_nodes > 0 && len(func_ids) == n_nodes && len(arg1s) == n_nodes && len(arg2s) == n_nodes
-    requires len(eq_lhs) == len(eq_rhs)
+    requires n_nodes > 0 && func_ids.len() == n_nodes && arg1s.len() == n_nodes && arg2s.len() == n_nodes
+    requires eq_lhs.len() == eq_rhs.len()
     requires 0 <= diseq_lhs && diseq_lhs < n_nodes && 0 <= diseq_rhs && diseq_rhs < n_nodes
 {
     var parent = List.filled(n_nodes, 0)
     var init_i = 0
     while init_i < n_nodes
-        invariant 0 <= init_i && init_i <= n_nodes && len(parent) == n_nodes
+        invariant 0 <= init_i && init_i <= n_nodes && parent.len() == n_nodes
         decreases n_nodes - init_i
     {
         parent[init_i] = init_i
         init_i += 1
     }
 
-    let n_eq = len(eq_lhs)
+    let n_eq = eq_lhs.len()
     var ei = 0
     while ei < n_eq
-        invariant 0 <= ei && ei <= n_eq && len(parent) == n_nodes
+        invariant 0 <= ei && ei <= n_eq && parent.len() == n_nodes
         decreases n_eq - ei
     {
         let l = eq_lhs[ei]
@@ -620,13 +639,13 @@ pub pure fn check_euf_congruence_unsat(
     var round = 0
     var changed = true
     while round < n_nodes && changed
-        invariant 0 <= round && round <= n_nodes && len(parent) == n_nodes
+        invariant 0 <= round && round <= n_nodes && parent.len() == n_nodes
         decreases n_nodes - round
     {
         changed = false
         var i = 0
         while i < n_nodes
-            invariant 0 <= i && i <= n_nodes && len(parent) == n_nodes
+            invariant 0 <= i && i <= n_nodes && parent.len() == n_nodes
             decreases n_nodes - i
         {
             let fi = func_ids[i]
@@ -635,7 +654,7 @@ pub pure fn check_euf_congruence_unsat(
                 let a2 = arg2s[i]
                 var j = i + 1
                 while j < n_nodes
-                    invariant i + 1 <= j && j <= n_nodes && len(parent) == n_nodes
+                    invariant i + 1 <= j && j <= n_nodes && parent.len() == n_nodes
                     decreases n_nodes - j
                 {
                     if func_ids[j] == fi {
@@ -685,6 +704,7 @@ pub pure fn check_euf_congruence_unsat(
 // Verifies a complete RUP (Reverse Unit Propagation) proof over CSR-encoded clauses:
 // - Clauses `0..n_base` are the original CNF formula.
 // - Clauses `n_base..len(cl_offs)` are derived RUP lemmas; the final lemma MUST be empty (`len == 0`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_rup_refutation_contract")
 pub pure fn check_rup_refutation(
     n_vars Int,
     cl_data List[Int],
@@ -693,11 +713,11 @@ pub pure fn check_rup_refutation(
     n_base Int
 ) Bool
     requires n_vars > 0 && n_vars <= 1000000
-    requires len(cl_offs) == len(cl_lens) && len(cl_offs) > 0
-    requires 0 <= n_base && n_base < len(cl_offs)
+    requires cl_offs.len() == cl_lens.len() && cl_offs.len() > 0
+    requires 0 <= n_base && n_base < cl_offs.len()
 {
-    let n_total = len(cl_offs)
-    let data_len = len(cl_data)
+    let n_total = cl_offs.len()
+    let data_len = cl_data.len()
     // Validate clause slices up front so all inner indexing is strictly in bounds.
     var chk = 0
     while chk < n_total
@@ -731,7 +751,7 @@ pub pure fn check_rup_refutation(
         // Negate every literal in candidate RUP lemma `k`.
         var li = 0
         while li < llen && !conflict
-            invariant 0 <= li && li <= llen && len(assign) == n_vars + 1
+            invariant 0 <= li && li <= llen && assign.len() == n_vars + 1
             decreases llen - li
         {
             let lit = cl_data[loff + li]
@@ -742,6 +762,9 @@ pub pure fn check_rup_refutation(
                 lit
             } else {
                 -lit
+            }
+            if v < 1 || v > n_vars {
+                return false
             }
             let neg_val = if lit > 0 {
                 -1
@@ -762,13 +785,13 @@ pub pure fn check_rup_refutation(
         var iter = 0
         var prop = true
         while iter < max_iters && !conflict && prop
-            invariant 0 <= iter && iter <= max_iters && len(assign) == n_vars + 1
+            invariant 0 <= iter && iter <= max_iters && assign.len() == n_vars + 1
             decreases max_iters - iter
         {
             prop = false
             var ci = 0
             while ci < k && !conflict
-                invariant 0 <= ci && ci <= k && 0 <= iter && iter < max_iters && len(assign) == n_vars + 1
+                invariant 0 <= ci && ci <= k && 0 <= iter && iter < max_iters && assign.len() == n_vars + 1
                 decreases k - ci
             {
                 let coff = cl_offs[ci]
@@ -781,7 +804,7 @@ pub pure fn check_rup_refutation(
                 var unit_lit = 0
                 var j = 0
                 while j < clen && !sat
-                    invariant 0 <= j && j <= clen && len(assign) == n_vars + 1
+                    invariant 0 <= j && j <= clen && assign.len() == n_vars + 1
                     decreases clen - j
                 {
                     let lit = cl_data[coff + j]
@@ -840,6 +863,7 @@ pub pure fn check_dep_eq_refl(a Int, b Int) Bool
     a == b
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_dep_eq_sym_contract")
 pub pure fn check_dep_eq_sym(a Int, b Int, eq_ab Bool) Bool
     requires eq_ab => a == b
     ensures result => b == a
@@ -847,6 +871,7 @@ pub pure fn check_dep_eq_sym(a Int, b Int, eq_ab Bool) Bool
     eq_ab
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_dep_eq_trans_contract")
 pub pure fn check_dep_eq_trans(a Int, b Int, c Int, eq_ab Bool, eq_bc Bool) Bool
     requires eq_ab => a == b
     requires eq_bc => b == c
@@ -855,6 +880,7 @@ pub pure fn check_dep_eq_trans(a Int, b Int, c Int, eq_ab Bool, eq_bc Bool) Bool
     eq_ab && eq_bc
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_dep_congr_succ_contract")
 pub pure fn check_dep_congr_succ(a Int, b Int, eq_ab Bool) Bool
     requires eq_ab => a == b
     ensures result => a + 1 == b + 1

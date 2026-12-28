@@ -1,0 +1,326 @@
+// packages/taut-bindgen/import_c_types.taut
+// C99/C11 Base Type Specifier & Pointer-Star Declarator Parsers.
+// Extracted from `import_c.taut` to enforce `--yellow-file-loc 1300` modularity (`S062`).
+
+pure fn scalar_from_opts(kind CScalarKind, is_const Bool, opts CImportOptions) CType {
+    if opts.ptr_width_bits == 32 {
+        CType.from_scalar(kind, is_const, 32)
+    } else {
+        CType.from_scalar(kind, is_const, 64)
+    }
+}
+
+pure fn parse_c_base_type(st CParseState, start Int) Result[CBaseTypeOut, Text]
+    ensures match result { Ok(o) => o.next_pos >= 0 && o.next_pos <= st.toks.len(), Err(_) => true }
+{
+    let toks = st.toks
+    let n = st.toks.len()
+    var pos = clamp_pos(start, n)
+    var is_const = false
+    var is_extern = false
+    var is_static = false
+    var is_inline = false
+    var is_packed = false
+    var is_unsigned = false
+    var is_signed = false
+    var short_cnt = 0
+    var long_cnt = 0
+    var has_int = false
+    var has_char = false
+    var has_void = false
+    var has_bool = false
+    var has_float = false
+    var has_double = false
+    var has_named = false
+    var named_ty = scalar_from_opts(CScalarKind.CVoid, false, st.opts)
+    var consumed_any = false
+
+    while pos < n
+        invariant 0 <= pos && pos <= n
+    {
+        let attr_out = parse_c_attributes(toks, pos)
+        if attr_out.next_pos > pos && attr_out.next_pos <= n {
+            if attr_out.is_packed {
+                is_packed = true
+            }
+            pos = attr_out.next_pos
+            continue
+        }
+        let t = toks[pos]
+        if !c_token_kind_eq(t.kind, CTokenKind.TokIdent) {
+            break
+        }
+        let w = t.text
+        if w == "const" || w == "__const" {
+            is_const = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "extern" {
+            is_extern = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "static" {
+            is_static = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "inline" || w == "__inline" || w == "__inline__" {
+            is_inline = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if is_c_qualifier_kw(w) {
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if has_named {
+            break
+        }
+        let has_primitive = has_void || has_bool || has_float || has_double || has_char
+            || has_int || short_cnt > 0 || long_cnt > 0 || is_signed || is_unsigned
+
+        if w == "signed" {
+            if has_void || has_bool || has_float || has_double { break }
+            is_signed = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "unsigned" {
+            if has_void || has_bool || has_float || has_double { break }
+            is_unsigned = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "short" {
+            if has_void || has_bool || has_float || has_double || has_char { break }
+            short_cnt += 1
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "long" {
+            if has_void || has_bool || has_float || has_char { break }
+            long_cnt += 1
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "int" {
+            if has_void || has_bool || has_float || has_double || has_char { break }
+            has_int = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "char" {
+            if has_void || has_bool || has_float || has_double || has_int || short_cnt > 0 || long_cnt > 0 { break }
+            has_char = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "double" {
+            if has_void || has_bool || has_float || has_char || has_int || short_cnt > 0 || is_signed || is_unsigned {
+                break
+            }
+            has_double = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if has_primitive {
+            break
+        }
+
+        if is_unsupported_c_scalar(w) {
+            return Err("line " ++ safe_line(t.line).to_text() ++ ": unsupported C type `" ++ w ++ "`")
+        }
+        if w == "void" {
+            has_void = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "bool" || w == "_Bool" {
+            has_bool = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "float" {
+            has_float = true
+            consumed_any = true
+            pos += 1
+            continue
+        }
+        if w == "struct" || w == "union" || w == "enum" {
+            pos += 1
+            let tag_tok = tok_at(toks, pos)
+            if !c_token_kind_eq(tag_tok.kind, CTokenKind.TokIdent) {
+                return Err("line " ++ safe_line(t.line).to_text() ++ ": expected identifier after `" ++ w ++ "`")
+            }
+            let tag = tag_tok.text
+            if pos < n {
+                pos += 1
+            }
+            if w == "enum" {
+                named_ty = CType.named("Int32", "enum " ++ tag, false)
+            } else {
+                let resolved_name = match st.typedefs_map.get("struct:" ++ tag) {
+                    Some(rt) => rt.taut_type
+                    None => tag
+                }
+                named_ty = CType.named(resolved_name, w ++ " " ++ tag, false)
+            }
+            has_named = true
+            consumed_any = true
+            continue
+        }
+
+        match lookup_builtin_scalar(w) {
+            Some(sk) => {
+                named_ty = scalar_from_opts(sk, false, st.opts)
+                has_named = true
+                consumed_any = true
+                pos += 1
+                continue
+            }
+            None => {}
+        }
+        match st.typedefs_map.get(w) {
+            Some(td) => {
+                named_ty = td
+                has_named = true
+                consumed_any = true
+                pos += 1
+                continue
+            }
+            None => {}
+        }
+        match st.enum_names.get(w) {
+            Some(_) => {
+                named_ty = CType.named("Int32", w, false)
+                has_named = true
+                consumed_any = true
+                pos += 1
+                continue
+            }
+            None => {}
+        }
+        match st.struct_indices.get(w) {
+            Some(_) => {
+                named_ty = CType.named(w, w, false)
+                has_named = true
+                consumed_any = true
+                pos += 1
+                continue
+            }
+            None => {}
+        }
+        match st.union_indices.get(w) {
+            Some(_) => {
+                named_ty = CType.named(w, w, false)
+                has_named = true
+                consumed_any = true
+                pos += 1
+                continue
+            }
+            None => {}
+        }
+        return Err("line " ++ safe_line(t.line).to_text() ++ ": unknown C type `" ++ w ++ "`")
+    }
+
+    if !consumed_any {
+        let cur = tok_at(toks, pos)
+        return Err("line " ++ safe_line(cur.line).to_text() ++ ": expected C type specifier before `" ++ cur.text ++ "`")
+    }
+    if has_double && long_cnt > 0 {
+        return Err("line " ++ tok_line_at(toks, start).to_text() ++ ": unsupported C type `long double`")
+    }
+
+    var final_ty = named_ty
+    if has_named {
+        if is_const {
+            final_ty = named_ty.with_const()
+        }
+    } else if has_void {
+        final_ty = scalar_from_opts(CScalarKind.CVoid, is_const, st.opts)
+    } else if has_bool {
+        final_ty = scalar_from_opts(CScalarKind.CBool, is_const, st.opts)
+    } else if has_float {
+        final_ty = scalar_from_opts(CScalarKind.CF32, is_const, st.opts)
+    } else if has_double {
+        final_ty = scalar_from_opts(CScalarKind.CF64, is_const, st.opts)
+    } else if has_char {
+        if is_unsigned {
+            final_ty = scalar_from_opts(CScalarKind.CU8, is_const, st.opts)
+        } else if is_signed {
+            final_ty = scalar_from_opts(CScalarKind.CI8, is_const, st.opts)
+        } else {
+            final_ty = scalar_from_opts(CScalarKind.CChar, is_const, st.opts)
+        }
+    } else if short_cnt > 0 {
+        let sk = if is_unsigned { CScalarKind.CU16 } else { CScalarKind.CI16 }
+        final_ty = scalar_from_opts(sk, is_const, st.opts)
+    } else if long_cnt >= 2 {
+        let sk = if is_unsigned { CScalarKind.CU64 } else { CScalarKind.CI64 }
+        final_ty = scalar_from_opts(sk, is_const, st.opts)
+    } else if long_cnt == 1 {
+        let sk = if is_unsigned { CScalarKind.CUSize } else { CScalarKind.CISize }
+        final_ty = scalar_from_opts(sk, is_const, st.opts)
+    } else if is_unsigned {
+        final_ty = scalar_from_opts(CScalarKind.CU32, is_const, st.opts)
+    } else if has_int || is_signed {
+        final_ty = scalar_from_opts(CScalarKind.CI32, is_const, st.opts)
+    } else {
+        return Err("line " ++ tok_line_at(toks, start).to_text() ++ ": incomplete C type specifier")
+    }
+
+    let final_pos = clamp_pos(pos, st.toks.len())
+    Ok(CBaseTypeOut {
+            ty = final_ty,
+            is_extern,
+            is_static,
+            is_inline,
+            is_packed,
+            next_pos = final_pos,
+    })
+}
+
+/// Parses pointer prefixes (`* [const|volatile|restrict]`) onto `base`.
+pure fn parse_c_ptr_stars(toks List[CToken], start Int, base CType, use_cstr Bool) (CType, Int) {
+    let n = toks.len()
+    var pos = clamp_pos(start, n)
+    var cur = base
+    while pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokStar)
+        invariant 0 <= pos && pos <= n
+    {
+        pos += 1
+        var ptr_const = false
+        while pos < n
+            invariant 0 <= pos && pos <= n
+        {
+            if !c_token_kind_eq(toks[pos].kind, CTokenKind.TokIdent) {
+                break
+            }
+            let w = toks[pos].text
+            if w == "const" || w == "__const" {
+                ptr_const = true
+            } else if !is_c_qualifier_kw(w) {
+                break
+            }
+            pos += 1
+        }
+        cur = cur.wrap_ptr(ptr_const, use_cstr)
+    }
+    (cur, pos)
+}

@@ -302,7 +302,8 @@ impl ComposedAccountLens {
         ensures result.schema_tag == 1
         ensures result.id == s.id && result.balance_cents == s.balance_cents
     {
-        self.inner.get(self.outer.get(s))
+        let mid = self.outer.get(s)
+        self.inner.get(mid)
     }
 
     /// Composed injection `put(s, v) = outer.put(s, inner.put(outer.get(s), v))`.
@@ -326,7 +327,8 @@ impl ComposedAccountLens {
         ensures result.region_code == self.outer.default_region_code
         ensures result.audit_seq == self.outer.default_audit_seq
     {
-        self.outer.upgrade(self.inner.upgrade(v))
+        let mid = self.inner.upgrade(v)
+        self.outer.upgrade(mid)
     }
 }
 
@@ -520,7 +522,9 @@ impl Coord3 {
     pub pure fn put_x_composed(self, nx Int) Coord3
         ensures result.x == nx && result.y == self.y && result.z == self.z
     {
-        self.put_xy(self.get_xy().put_x(nx))
+        let xy = self.get_xy()
+        let xy2 = xy.put_x(nx)
+        self.put_xy(xy2)
     }
 
     /// Proves all three well-behaved lens laws (`GetPut`, `PutGet`, `PutPut`) for composed `Coord3 <-> Int`.

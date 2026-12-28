@@ -9606,4 +9606,139 @@ pub pure fn mk_or() BoundedOr {
 """
     let r_ow = PureVerifier.check_source(pos_or_where, false)
     testing.assert_true(r_ow.ok, "FTDD POS3: chained `||` record where clauses must verify cleanly with threaded depth")
+
+    // 4. FTDD regression: AtomicInt.new, Text.from_f32, Float32.parse, Bytes slice, generic enum pattern, user impl `.to_text()`
+    let pos_res = """
+pub enum Step[T] { Ready(T), WaitMore }
+pub record BoxObj { raw Int }
+impl BoxObj {
+    pub pure fn to_text(self) Result[Text, Text] { Ok("ok") }
+}
+pub fn check_tier2_resolve(b Bytes, s Step[Int], o BoxObj, f Float32) Result[Text, Text] {
+    let a = AtomicInt.new(0)
+    discard a
+    let _s1 = Text.from_f32(f)
+    let _sl Bytes = b[0..b.len()]
+    let _p = match Float32.parse("1.5") { Ok(v) => v, Err(_) => 0.0f32 }
+    let _k = match s { Step.Ready(x) => x, Step.WaitMore => 0 }
+    o.to_text()
+}
+"""
+    let r_res = PureVerifier.check_source(pos_res, false)
+    testing.assert_true(r_res.ok, "FTDD POS4: builtin sync static, Text.from_f32, Float32.parse, Bytes slice, generic enum pat, user to_text must resolve")
+
+    let neg_enum = """
+pub enum Step[T] { Ready(T), WaitMore }
+pub pure fn bad_pat(s Step[Int]) Int {
+    match s { Step.NonExistent => 0, _ => 1 }
+}
+"""
+    let r_ne = PureVerifier.check_source(neg_enum, false)
+    testing.assert_true(!r_ne.ok, "FTDD NEG4: unknown variant on generic enum MUST still fail closed with E0205")
+
+    // 5. FTDD regression: `wire.WireSerializer` & `JsonValue.put/append` pure stdlib builders MUST have has_io=false
+    let pos_wire = """
+import std.encoding.wire
+import std.encoding.json
+
+pub pure fn encode_f64(v Float) Bytes {
+    var ws = wire.WireSerializer.new()
+    ws.emit_float(v)
+    let raw = ws.finish()
+    if raw.len() >= 9 {
+        let _bits = raw.read_u64_le(1)
+        raw
+    } else {
+        raw
+    }
+}
+
+pub pure fn build_json_obj(k Text) json.JsonValue {
+    var obj = json.JsonValue.object()
+    var arr = json.JsonValue.array()
+    arr.append(json.JStr(k))
+    obj.put("items", arr)
+    obj
+}
+"""
+    let r_wire = PureVerifier.check_source(pos_wire, false)
+    let wire_io = match r_wire.hir.find_effect("encode_f64") {
+        Some(ef) => ef.total_effects.io
+        None => true
+    }
+    let json_io = match r_wire.hir.find_effect("build_json_obj") {
+        Some(ef) => ef.total_effects.io
+        None => true
+    }
+    testing.assert_true(r_wire.ok && !wire_io, "FTDD POS5a: WireSerializer.new/emit_float/finish+read_u64_le MUST have has_io=false")
+    testing.assert_true(r_wire.ok && !json_io, "FTDD POS5b: JsonValue.put/append MUST have has_io=false")
+
+    let neg_wire = """
+import std.encoding.wire
+import std.encoding.json
+
+pub fn bad_wire() Int {
+    let ws = wire.WireSerializer.new()
+    ws.evil_io()
+}
+
+pub fn bad_json() Int {
+    let obj = json.JsonValue.object()
+    obj.evil_io()
+}
+"""
+    let r_nwire = PureVerifier.check_source(neg_wire, false)
+    let nwire_io = match r_nwire.hir.find_effect("bad_wire") {
+        Some(ef) => ef.total_effects.io
+        None => false
+    }
+    let njson_io = match r_nwire.hir.find_effect("bad_json") {
+        Some(ef) => ef.total_effects.io
+        None => false
+    }
+    testing.assert_true(nwire_io && njson_io, "FTDD NEG5: unknown method on WireSerializer/JsonValue MUST still infer has_io=true")
+
+    let pos_rec_where_imp = """
+pub record CondRep {
+    ok    Bool
+    items List[Int]
+    where (!ok || len(items) == 0) && (ok || len(items) > 0)
+}
+impl CondRep {
+    pub pure fn is_ok(self) Bool
+        ensures result == self.ok
+        ensures result => len(self.items) == 0
+        ensures !result => len(self.items) > 0
+    {
+        self.ok
+    }
+
+    pub pure fn item_count(self) Int
+        ensures result == len(self.items)
+        ensures self.ok => result == 0
+        ensures !self.ok => result > 0
+    {
+        len(self.items)
+    }
+}
+"""
+    let r_pos6 = PureVerifier.check_source(pos_rec_where_imp, false)
+    testing.assert_true(r_pos6.ok, "FTDD POS6: conditional record `where` disjunction/implication MUST discharge `ensures` implications")
+
+    let neg_rec_where_imp = """
+pub record HalfRep {
+    ok    Bool
+    items List[Int]
+    where !ok || len(items) == 0
+}
+impl HalfRep {
+    pub pure fn is_ok(self) Bool
+        ensures !result => len(self.items) > 0
+    {
+        self.ok
+    }
+}
+"""
+    let r_neg6 = PureVerifier.check_source(neg_rec_where_imp, false)
+    testing.assert_true(!r_neg6.ok, "FTDD NEG6: missing converse in record `where` MUST fail-closed on `!result => len(items) > 0`")
 }

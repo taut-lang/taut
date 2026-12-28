@@ -66,6 +66,9 @@ pub record L0Verifier {
     pub active_where_recs     List[Text]
     pub active_where_prefixes List[Text]
     pub active_where_exprs    List[syntax.ExprId]
+    pub param_where_recs      List[Text]
+    pub param_where_prefixes  List[Text]
+    pub param_where_exprs     List[syntax.ExprId]
     pub active_in_test        Bool
     pub active_body         List[syntax.StmtId]
     pub active_ensures      List[syntax.ExprId]
@@ -168,6 +171,9 @@ impl L0Verifier {
             active_where_recs = []
             active_where_prefixes = []
             active_where_exprs = []
+            param_where_recs = []
+            param_where_prefixes = []
+            param_where_exprs = []
             active_in_test = false
             active_body = []
             active_ensures = []
@@ -612,6 +618,9 @@ impl L0Verifier {
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
+        self.param_where_recs = []
+        self.param_where_prefixes = []
+        self.param_where_exprs = []
         self.active_param_wheres = []
         self.proof_state.reset_for_fn(arena, d)
         var tpi = 0
@@ -819,6 +828,9 @@ impl L0Verifier {
                                 env,
                                 0
                             )
+                            self.param_where_recs.push(w_recs[wi])
+                            self.param_where_prefixes.push(w_pfxs[wi])
+                            self.param_where_exprs.push(w_exprs[wi])
                             if p.is_inout {
                                 self.active_where_recs.push(w_recs[wi])
                                 self.active_where_prefixes.push(w_pfxs[wi])
@@ -1072,61 +1084,11 @@ impl L0Verifier {
         self.active_where_recs = []
         self.active_where_prefixes = []
         self.active_where_exprs = []
+        self.param_where_recs = []
+        self.param_where_prefixes = []
+        self.param_where_exprs = []
         self.active_param_wheres = []
         self.proof_state.reset_for_fn(arena, d)
-    }
-
-    pure fn lookup_active_fn_inouts(self, name Text) Option[List[Bool]] {
-        var i = self.active_fn_inouts.len()
-        while i > 0 {
-            let idx = v_dec(i)
-            if self.active_fn_inouts[idx].name == name {
-                return Some(self.active_fn_inouts[idx].inouts)
-            }
-            i = idx
-        }
-        None
-    }
-
-    pure fn lookup_active_tparam_bounds(self, tp Text) Text {
-        var i = 0
-        while i < self.active_tparam_names.len() && i < self.active_tparam_bounds.len() {
-            if self.active_tparam_names[i] == tp {
-                return self.active_tparam_bounds[i]
-            }
-            i = v_inc(i)
-        }
-        ""
-    }
-
-    pure fn ast_type_head_name(self, arena syntax.AstArena, tid syntax.TypeId) Text {
-        if !tid.is_some() {
-            return ""
-        }
-        let idx = tid.raw() - 1
-        if idx < 0 || idx >= arena.types.len() {
-            return ""
-        }
-        let tn = arena.types[idx]
-        if tn.kind.match(syntax.TypeKind.TyNamed | syntax.TypeKind.TyDyn) {
-            return strip_mod_qual_name(tn.name)
-        }
-        ""
-    }
-
-    pure fn ast_type_first_arg_name(self, arena syntax.AstArena, tid syntax.TypeId) Text {
-        if !tid.is_some() {
-            return ""
-        }
-        let idx = tid.raw() - 1
-        if idx < 0 || idx >= arena.types.len() {
-            return ""
-        }
-        let tn = arena.types[idx]
-        if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && tn.args.len() >= 1 {
-            return self.ast_type_head_name(arena, tn.args[0])
-        }
-        ""
     }
 
     pure fn check_interval_contract(

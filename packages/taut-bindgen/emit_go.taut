@@ -4,9 +4,11 @@
 // safe `C.CString` / `defer C.free` marshaling, and `gofmt`-clean exported Go functions.
 
 import std.text
+import std.verify
 
 impl AbiType {
     /// Maps an `AbiType` to its idiomatic Go type via single-source `ABI_SCALAR_TABLE`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_go_type_name_contract")
     pub pure fn go_type_name(self) Text {
         match self {
             comptime for row in ABI_SCALAR_TABLE {
@@ -17,6 +19,7 @@ impl AbiType {
     }
 
     /// Maps an `AbiType` to its `cgo` `C.*` type via single-source `ABI_SCALAR_TABLE`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_go_cgo_type_name_contract")
     pub pure fn go_cgo_type_name(self) Text {
         match self {
             comptime for row in ABI_SCALAR_TABLE {
@@ -154,6 +157,7 @@ pure fn push_go_from_c_expr(b text.TextBuilder, ty AbiType, expr Text) {
 
 impl AbiModule {
     /// Emits a deterministic, `gofmt`-clean Go `cgo` binding source file (`.go`) for `self`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_emit_go_contract")
     pub pure fn emit_go(self) Text {
         let b = text.TextBuilder.new()
         let pkg = lower_pkg_ident(self.name)

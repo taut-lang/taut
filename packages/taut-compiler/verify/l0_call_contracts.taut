@@ -1032,6 +1032,7 @@ impl L0Verifier {
         match arena_get_expr(arena, eid) {
             Some(en) => match en.kind {
                 syntax.ExprKind.ExBool | syntax.ExprKind.ExIdent => true
+                syntax.ExprKind.ExField => extract_field_path_key(arena, eid).is_some()
                 syntax.ExprKind.ExUnary => en.un_op.tag() == syntax.UnOpKind.UnNot.tag()
                     && self.expr_is_pure_bool_checkable(arena, en.lhs, env, types, v_inc(depth))
                 syntax.ExprKind.ExBinary => {
@@ -1082,7 +1083,7 @@ impl L0Verifier {
                 syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
                     | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
                     | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
-                    | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                    | syntax.ExprKind.ExTupleIdx
                     | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
                     | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
                     | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
@@ -1376,53 +1377,5 @@ impl L0Verifier {
         }
         self.in_ghost = prev_ghost
         ok
-    }
-
-    pure fn check_assert_clause(
-        inout self,
-        arena syntax.AstArena,
-        expr_id syntax.ExprId,
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) Bool {
-        if self.suppress_diags {
-            return true
-        }
-        let fn_nm = self.active_fn_name
-        let res = self.verify_pred_expr(
-            arena,
-            expr_id,
-            true,
-            env,
-            syntax.ExprId.none(),
-            Interval.top(),
-            false,
-            types,
-            0
-        )
-        if res.status.tag() == ClauseStatus.Proved.tag() {
-            self.add_proof(res.tier, "`assert` in `" ++ fn_nm ++ "` (" ++ res.detail ++ ")", sp)
-            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Proved, res.detail, sp)
-            return true
-        }
-        if res.status.tag() == ClauseStatus.Refuted.tag() {
-            self.add_diag(
-                DiagCode.E0414,
-                "`assert` in `" ++ fn_nm ++ "` refuted: " ++ res.detail,
-                "assertion is statically violated",
-                sp
-            )
-            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Refuted, res.detail, sp)
-            return false
-        }
-        self.add_diag(
-            DiagCode.E0411,
-            "`assert` in `" ++ fn_nm ++ "` unproved/unsupported by Stage-3 L0 verifier (fail-closed): " ++ res.detail,
-            "establish assertion facts before `assert`",
-            sp
-        )
-        self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
-        false
     }
 }

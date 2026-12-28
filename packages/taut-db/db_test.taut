@@ -83,7 +83,7 @@ pure fn mock_extract_scram_client_first(pkt Bytes) (Text, Text) {
             // Strip GS2 header "n,," -> bare = "n=...,r=..."
             let bare = if full.starts_with("n,,") { full[3..] } else { full }
             // Find ",r="
-            let blen = len(bare)
+            let blen = bare.len()
             var i = 0
             while i + 3 <= blen {
                 if byte_at(bare, i) == b',' && byte_at(bare, i + 1) == b'r' && byte_at(bare, i + 2) == b'=' {
@@ -109,7 +109,7 @@ fn mock_pg_scram_handshake(cfd Int, password Text, sig_mode Int) Text {
     // 3. Read SASLInitialResponse and extract client's real CSPRNG nonce
     let sinit = net_read(cfd, 1024)
     let (cf_bare, cnonce) = mock_extract_scram_client_first(sinit)
-    if len(cnonce) == 0 { return "" }
+    if cnonce.len() == 0 { return "" }
     // 4. Send SASLContinue extending the client's real nonce
     let combined = cnonce ++ "_srv"
     let sf = "r=" ++ combined ++ ",s=c2FsdDEyMzQ=,i=2"
@@ -574,7 +574,7 @@ fn test_postgres_live_scram_csprng_and_server_signature_verification() {
             []
         }
     }
-    assert len(rows) == 1
+    assert rows.len() == 1
     let id_val = match rows[0].col_by_name("id") { Some(s) => if s == "42" { 42 } else { 0 } None => 0 }
     let px_val = match rows[0].col_by_name("price") { Some(s) => if s == "50000" { 50000 } else { 0 } None => 0 }
     assert match OrderRow.parse(id_val, px_val) { Ok(o) => o.id == 42 && o.price == 50000 Err(_) => false }
@@ -586,7 +586,7 @@ fn test_postgres_live_scram_csprng_and_server_signature_verification() {
             []
         }
     }
-    assert len(trows) == 1
+    assert trows.len() == 1
     assert match trows[0].by_name("ok") { Some(PgValue.PgBool(v)) => v _ => false }
     assert match trows[0].by_name("qty") { Some(PgValue.PgInt4(v)) => v == -77i32 _ => false }
     assert match trows[0].by_name("meta") { Some(PgValue.PgJsonb(s)) => s == "{\"v\":2}" _ => false }
@@ -620,7 +620,7 @@ fn test_postgres_live_scram_csprng_and_server_signature_verification() {
     let nonce1 = match nonce_ch.recv() { Some(s) => s None => "" }
     let nonce2 = match nonce_ch.recv() { Some(s) => s None => "" }
     nonce_ch.close()
-    assert len(nonce1) >= 24 && len(nonce2) >= 24
+    assert nonce1.len() >= 24 && nonce2.len() >= 24
     assert nonce1 != nonce2
     assert nonce1 != "taut_scram_nonce_2026"
 }
@@ -709,7 +709,7 @@ fn test_postgres_error_ready_recovery_linear_tx_and_deadline_timeout() {
     // Subsequent query on same stream succeeds cleanly!
     match cli.query_pg("SELECT 'recovered'") {
         Ok(rs) => {
-            assert len(rs) == 1
+            assert rs.len() == 1
             assert match rs[0][0] { Some(s) => s == "recovered" None => false }
         }
         Err(_) => { assert false }
@@ -729,7 +729,7 @@ fn test_postgres_error_ready_recovery_linear_tx_and_deadline_timeout() {
     }
     assert cli.tx_status() == PgTxStatus.InTx
     match tx1.query(cli, "SELECT 'in_tx_row'") {
-        Ok(rs) => { assert len(rs) == 1 }
+        Ok(rs) => { assert rs.len() == 1 }
         Err(_) => { assert false }
     }
     assert match tx1.commit(cli) { Ok(v) => v Err(_) => false }
@@ -1068,11 +1068,11 @@ fn test_db_pool_contention_timeout_health_eviction_and_linear_lease() {
                 discard completed.fetch_add(ok, sync.ORDER_SEQ_CST)
                 ok
         })
-        workers = push(workers, th)
+        workers.push(th)
         wi += 1
     }
     var ti = 0
-    while ti < len(workers) {
+    while ti < workers.len() {
         assert workers[ti].join() == 4
         ti += 1
     }
@@ -1381,4 +1381,30 @@ fn test_ddl_comptime_derive_sql_ddl_sqlite_and_postgres() {
     assert pg_sql.contains("\"qty\" BIGINT NOT NULL")
     assert pg_sql.contains("CHECK (")
     assert !pg_sql.contains("IS 1")
+}
+
+@test
+fn test_pg_decode_frame_negative_start_and_scram_iter_overflow_regressions() {
+    // 1. Negative `start` passed to `pg_decode_frame` must fail closed instead of trapping OOB
+    let frame = pg_encode_ready_for_query(73)
+    match pg_decode_frame(frame, -1) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    match pg_decode_frame(frame, frame.len() + 1) {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
+    match pg_decode_frame(frame, 0) {
+        Ok(f) => {
+            assert f.tag == 90
+            assert f.consumed == 6
+        }
+        Err(_) => { assert false }
+    }
+    // 2. Malicious huge SCRAM iteration count must fail closed (never Int64 overflow)
+    match pg_scram_client_final_checked("secret", "abc", "n=u,r=abc", "r=abcdef,s=YWJj,i=99999999999999999999") {
+        Ok(_) => { assert false }
+        Err(_) => { assert true }
+    }
 }

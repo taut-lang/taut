@@ -3,9 +3,11 @@
 // `#ifdef __cplusplus extern "C"`, `typedef struct`, and strict C99 function prototypes.
 
 import std.text
+import std.verify
 
 impl AbiType {
     /// Maps an `AbiType` to its canonical C99 type spelling via single-source `ABI_SCALAR_TABLE`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_c99_type_name_contract")
     pub pure fn c99_type_name(self) Text {
         match self {
             comptime for row in ABI_SCALAR_TABLE {
@@ -30,6 +32,7 @@ pure fn push_c99_decl(b text.TextBuilder, ty AbiType, ident Text) {
 
 impl AbiModule {
     /// Emits a deterministic, self-contained C99 header (`.h`) for `self`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_emit_c_contract")
     pub pure fn emit_c(self) Text {
         let b = text.TextBuilder.new()
         let guard = "TAUT_ABI_" ++ upper_guard_ident(self.name) ++ "_H"

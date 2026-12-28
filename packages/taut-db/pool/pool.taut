@@ -5,6 +5,8 @@ import std.core as ops
 import std.sync
 import std.time
 
+attr lean_model(pin Text)
+
 pub record ConnPool[T] {
     idle     Channel[T]
     in_use   AtomicInt
@@ -24,10 +26,12 @@ impl[T] PooledConn[T] {
         self.conn
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn is_checked_out(self) Bool {
         atomic_load(self.returned, 2) == 0
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn release(self) {
         if atomic_swap(self.returned, 1, 3) == 0 {
             self.pool.release(self.conn)
@@ -36,6 +40,7 @@ impl[T] PooledConn[T] {
 }
 
 impl[T] ops.Drop for PooledConn[T] {
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     fn drop(inout self) {
         if atomic_swap(self.returned, 1, 3) == 0 {
             self.pool.release(self.conn)
@@ -44,20 +49,25 @@ impl[T] ops.Drop for PooledConn[T] {
 }
 
 impl[T] ConnPool[T] {
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn new(initial List[T]) ConnPool[T] {
         let ch Channel[T] = chan_new()
+        let n = initial.len()
         var i = 0
-        while i < len(initial) {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             ch.send(initial[i])
             i += 1
         }
         ConnPool {
             idle = ch
             in_use = atomic_new(0)
-            max_size = len(initial)
+            max_size = n
         }
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn acquire(self) Option[T] {
         match self.idle.recv() {
             Some(conn) => {
@@ -69,6 +79,7 @@ impl[T] ConnPool[T] {
     }
 
     /// Acquires a RAII `PooledConn[T]` guard that automatically returns the connection on drop.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn acquire_guard(self) Option[PooledConn[T]] {
         match self.acquire() {
             Some(conn) => Some(PooledConn {
@@ -81,9 +92,12 @@ impl[T] ConnPool[T] {
     }
 
     /// Acquires a healthy RAII connection, discarding stale connections failing `is_healthy(conn)`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn acquire_healthy(self, is_healthy fn(T) Bool) Option[PooledConn[T]] {
         var attempts = 0
-        while attempts < self.max_size {
+        while attempts < self.max_size
+            invariant attempts >= 0
+        {
             match self.acquire() {
                 Some(conn) => {
                     if is_healthy(conn) {
@@ -105,15 +119,18 @@ impl[T] ConnPool[T] {
         None
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn release(self, conn T) {
         self.in_use.fetch_sub(1, sync.ORDER_SEQ_CST)
         self.idle.send(conn)
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn active_count(self) Int {
         self.in_use.load(sync.ORDER_SEQ_CST)
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn close(self) {
         self.idle.close()
     }
@@ -196,12 +213,14 @@ impl[T] PoolLease[T] {
     /// Returns the connection to `DbPool[T]` after health-checking it (`is_healthy`).
     /// Unhealthy or dirty connections (e.g., PostgreSQL `'T'`/`'E'` or closed sockets) are evicted automatically.
     /// Consumes `self` (`@linear` E0821).
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn release(self) {
         self.pool.return_lease(self.conn, true)
     }
 
     /// Unconditionally evicts and closes the leased connection, freeing its pool slot for waiting borrowers.
     /// Consumes `self` (`@linear` E0821).
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn discard(self) {
         self.pool.return_lease(self.conn, false)
     }
@@ -216,6 +235,7 @@ enum BorrowStep[T] {
 
 impl[T] DbPool[T] {
     /// Creates a bounded lazy `DbPool[T]` with explicit connection factory, health predicate, and close hook.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn new(
         cfg PoolConfig,
         create_conn fn() Result[T, Text],
@@ -243,6 +263,7 @@ impl[T] DbPool[T] {
     }
 
     /// Borrows a healthy connection wrapped in a `@linear PoolLease[T]`, waiting up to `acquire_timeout_ms`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn acquire(self) Result[PoolLease[T], PoolError] {
         self.acquire_with_timeout(self.acquire_timeout_ms)
     }
@@ -250,10 +271,13 @@ impl[T] DbPool[T] {
     /// Borrows a healthy connection wrapped in a `@linear PoolLease[T]`, bounded by explicit `timeout_ms`.
     /// Never invokes `is_healthy`, `create_conn`, or `on_close` while holding `self.lock`, and enforces
     /// `timeout_ms` across both waiting and factory creation.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn acquire_with_timeout(self, timeout_ms AcquireTimeoutMs) Result[PoolLease[T], PoolError] {
         let tms = timeout_ms.raw()
         let dl = time.monotonic_ms() + tms
-        while true {
+        while true
+            invariant tms >= 0
+        {
             self.lock.lock()
             var step BorrowStep[T] = BorrowStep.WaitMore
             if self.closed.load(sync.ORDER_ACQUIRE) != 0 {
@@ -292,7 +316,8 @@ impl[T] DbPool[T] {
                     self.lock.unlock()
                     return Err(PoolError.TimedOut)
                 }
-                let wait_ns = rem_ms * 1000000
+                let capped_ms = if rem_ms > 600000 { 600000 } else { rem_ms }
+                let wait_ns = capped_ms * 1000000
                 discard self.avail_cv.wait_timeout_ns(self.lock, wait_ns)
                 self.lock.unlock()
                 continue
@@ -420,6 +445,7 @@ impl[T] DbPool[T] {
         Err(PoolError.TimedOut)
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     fn return_lease(self, conn T, allow_reuse Bool) {
         var keep = false
         if allow_reuse {
@@ -450,6 +476,7 @@ impl[T] DbPool[T] {
     }
 
     /// Returns a synchronized point-in-time snapshot of pool metrics.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn stats(self) PoolStats {
         self.lock.lock()
         let snap = PoolStats {
@@ -466,22 +493,25 @@ impl[T] DbPool[T] {
     }
 
     /// Closes the pool, immediately evicting and closing all idle connections and waking blocked borrowers.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
     pub fn close(self) {
         self.lock.lock()
         self.closed.store(1, sync.ORDER_RELEASE)
         var to_close List[T] = []
         var draining = true
-        while draining {
+        while draining
+            invariant to_close.len() >= 0
+        {
             match self.idle.try_recv() {
                 Some(c) => {
-                    to_close = push(to_close, c)
+                    to_close.push(c)
                 }
                 None => {
                     draining = false
                 }
             }
         }
-        let closed_n = len(to_close)
+        let closed_n = to_close.len()
         let cur_open = self.total_open.load(sync.ORDER_ACQUIRE)
         if cur_open >= closed_n {
             discard self.total_open.fetch_sub(closed_n, sync.ORDER_SEQ_CST)
@@ -494,7 +524,9 @@ impl[T] DbPool[T] {
         self.avail_cv.notify_all()
         let closer = self.on_close
         var i = 0
-        while i < len(to_close) {
+        while i < closed_n && i < to_close.len()
+            invariant 0 <= i && i <= closed_n
+        {
             discard closer(to_close[i])
             i += 1
         }

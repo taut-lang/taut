@@ -26,7 +26,7 @@ pub fn objc_class(name Text) ObjcObj {
 }
 
 pub fn objc_nsstring(s Text) ObjcObj {
-    ObjcObj { handle = unsafe { tn_objc_nsstring(text_cstr_ptr(s), len(s)) } }
+    ObjcObj { handle = unsafe { tn_objc_nsstring(text_cstr_ptr(s), s.len()) } }
 }
 
 pub fn objc_subclass_with_method(base_cls Text, new_cls Text, sel Text, export_sym Text) ObjcObj {
@@ -43,6 +43,21 @@ pub fn objc_subclass_with_method(base_cls Text, new_cls Text, sel Text, export_s
 }
 
 impl ObjcObj {
+    pub pure fn is_null(self) Bool
+        ensures result == (self.handle == 0)
+    {
+        self.handle == 0
+    }
+    pub pure fn is_valid(self) Bool
+        ensures result == (self.handle != 0)
+    {
+        self.handle != 0
+    }
+    pub pure fn raw_handle(self) Int
+        ensures result == self.handle
+    {
+        self.handle
+    }
     pub fn to_text(self) Text { unsafe { tn_objc_to_text(self.handle) } }
     pub fn drop(self) { unsafe { tn_objc_release(self.handle) } }
     pub fn send0_obj(self, sel Text) ObjcObj {

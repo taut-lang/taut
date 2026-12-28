@@ -4,6 +4,8 @@ import std.core as ops
 import std.text as builder
 import std.ffi
 
+attr lean_model(pin Text)
+
 @ffi.link("sqlite3")
 extern "C" fn sqlite3_open(filename Ptr[UInt8], pp_db MutPtr[MutPtr[CVoid]]) CInt
 
@@ -60,7 +62,7 @@ pub pure fn sql_create_table_ddl(table Text, columns List[Text], check_constrain
     b.push(table)
     b.push(" (")
     var i = 0
-    while i < len(columns) {
+    while i < columns.len() {
         if i > 0 {
             b.push(", ")
         }
@@ -68,7 +70,7 @@ pub pure fn sql_create_table_ddl(table Text, columns List[Text], check_constrain
         i += 1
     }
     var j = 0
-    while j < len(check_constraints) {
+    while j < check_constraints.len() {
         b.push(", CHECK(")
         b.push(check_constraints[j])
         b.push(")")
@@ -79,7 +81,7 @@ pub pure fn sql_create_table_ddl(table Text, columns List[Text], check_constrain
 }
 
 pub fn sqlite_open(path Text) Result[SqliteDb, Text] {
-    if len(path) == 0 {
+    if path.len() == 0 {
         return Err("sqlite_open requires a non-empty path (or \":memory:\")")
     }
     unsafe {
@@ -103,7 +105,7 @@ impl SqliteDb {
         if !self.is_open() {
             return Err("sqlite3 database is closed")
         }
-        if len(sql) == 0 {
+        if sql.len() == 0 {
             return Err("sqlite3_exec requires non-empty SQL")
         }
         unsafe {
@@ -123,7 +125,7 @@ impl SqliteDb {
         if !self.is_open() {
             return Err("sqlite3 database is closed")
         }
-        if len(sql) == 0 {
+        if sql.len() == 0 {
             return Err("sqlite3 query_int requires non-empty SQL")
         }
         unsafe {
@@ -150,7 +152,7 @@ impl SqliteDb {
         if !self.is_open() {
             return Err("sqlite3 database is closed")
         }
-        if len(sql) == 0 {
+        if sql.len() == 0 {
             return Err("sqlite3 query_text requires non-empty SQL")
         }
         unsafe {
@@ -174,6 +176,7 @@ impl SqliteDb {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_sqlite_is_open_contract")
     pub fn is_open(self) Bool {
         atomic_load(self.open_state, 2) != 0
     }

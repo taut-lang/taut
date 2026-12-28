@@ -3,9 +3,11 @@
 // `@frozen` C-layout structs, `@_silgen_name` C symbol declarations, and safe `String` wrappers.
 
 import std.text
+import std.verify
 
 impl AbiType {
     /// Maps an `AbiType` to its raw C-ABI Swift type via single-source `ABI_SCALAR_TABLE`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_swift_raw_type_name_contract")
     pub pure fn swift_raw_type_name(self) Text {
         match self {
             comptime for row in ABI_SCALAR_TABLE {
@@ -16,6 +18,7 @@ impl AbiType {
     }
 
     /// Maps an `AbiType` to its ergonomic Swift wrapper type (`CStr` -> `String`).
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_swift_hi_type_name_contract")
     pub pure fn swift_hi_type_name(self) Text {
         if self.is_cstr() {
             "String"
@@ -27,6 +30,7 @@ impl AbiType {
 
 impl AbiModule {
     /// Emits a Clang/Swift `module.modulemap` exposing the generated C99 header to SwiftPM / Xcode.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_emit_swift_modulemap_contract")
     pub pure fn emit_swift_modulemap(self) Text {
         let b = text.TextBuilder.new()
         b.push("module ")
@@ -41,6 +45,7 @@ impl AbiModule {
     }
 
     /// Emits a deterministic, `swiftc`-valid Swift binding file (`.swift`) for `self`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_emit_swift_contract")
     pub pure fn emit_swift(self) Text {
         let b = text.TextBuilder.new()
 

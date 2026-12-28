@@ -2,6 +2,8 @@
 // Verified Number Theory: Euclidean Division, Divisibility Algebra, Modular Congruences,
 // Pythagorean `sqrt(2)` Parity Descent Step, and Terminating Euclidean GCD.
 
+import std.verify
+
 /// Euclidean division identity: `a == (a / b) * b + (a % b)` with non-negative remainder `< b`.
 pub ghost pure fn lemma_div_mod_euclid(a Int, b Int)
     requires a >= 0 && b > 0
@@ -108,6 +110,7 @@ pub pure fn gcd(a Int, b Int) Int
 }
 
 /// Verified LCM computed via division-first to prevent intermediate overflow.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_lcm_contract")
 pub pure fn lcm(a Int where self > 0 && self <= 1000000, b Int where self > 0 && self <= 1000000) Int
     ensures result > 0
 {

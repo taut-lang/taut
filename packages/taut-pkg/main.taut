@@ -11,6 +11,8 @@ import std.os.io
 import std.os.path
 import std.text
 
+attr lean_model(pin Text)
+
 @ffi.repr(UInt8)
 pub enum PkgCliCmd {
     CmdCheckManifest = 0
@@ -22,7 +24,12 @@ pub enum PkgCliCmd {
 }
 
 impl PkgCliCmd {
-    pub pure fn parse(raw Text) Result[PkgCliCmd, Text] {
+    pub pure fn parse(raw Text) Result[PkgCliCmd, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty subcommand (expected: check-manifest|resolve|verify-lock|lock|tree|help)")
+        }
         let s = raw.trim().to_ascii_lower()
         if s == "check-manifest" || s == "check_manifest" {
             return Ok(CmdCheckManifest)
@@ -93,7 +100,12 @@ impl PkgCli {
     }
 
     /// Parses CLI argument tokens (`argv[1..]`) purely with zero I/O.
-    pub pure fn parse_config(self, argv List[Text]) Result[PkgCliConfig, Text] {
+    pub pure fn parse_config(self, argv List[Text]) Result[PkgCliConfig, Text]
+        ensures match result { Ok(_) => argv.len() > 0, Err(_) => true }
+    {
+        if argv.len() == 0 {
+            return Err("missing subcommand (expected: check-manifest|resolve|verify-lock|lock|tree)")
+        }
         let parsed = args.parse_args(argv, ["dir", "d", "out", "o"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
             return Ok(PkgCliConfig {
@@ -127,6 +139,7 @@ impl PkgCli {
     }
 
     /// Executes the parsed subcommand against disk files and returns process exit code.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pkg_cli_execute_contract")
     pub fn execute(self, cfg PkgCliConfig) Int {
         let resolver = PkgResolver.new()
         match cfg.cmd {

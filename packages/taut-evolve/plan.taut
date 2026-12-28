@@ -195,7 +195,12 @@ pure fn field_type_sql(ft FieldType) Text {
     }
 }
 
-pure fn sql_table_ident(name Text) Text {
+pure fn sql_table_ident(name Text) Text
+    ensures name.len() == 0 => result.len() == 0
+{
+    if name.len() == 0 {
+        return name
+    }
     name.trim().to_ascii_lower()
 }
 
@@ -215,10 +220,90 @@ impl FieldDiff {
     }
 }
 
+pure fn diffs_to_json_list(diffs List[FieldDiff]) List[json.JsonValue]
+    ensures result.len() == diffs.len()
+{
+    var arr List[json.JsonValue] = []
+    let n = diffs.len()
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant arr.len() == i
+    {
+        arr.push(diffs[i].to_json())
+        i += 1
+    }
+    arr
+}
+
+pure fn violations_to_json_list(violations List[CompatViolation]) List[json.JsonValue]
+    ensures result.len() == violations.len()
+{
+    var arr List[json.JsonValue] = []
+    let n = violations.len()
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant arr.len() == i
+    {
+        arr.push(violations[i].to_json())
+        i += 1
+    }
+    arr
+}
+
+pure fn chain_steps_to_json_list(steps List[ChainStepReport]) List[json.JsonValue]
+    ensures result.len() == steps.len()
+{
+    var arr List[json.JsonValue] = []
+    let n = steps.len()
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant arr.len() == i
+    {
+        let st = steps[i]
+        var obj = json.JsonValue.object()
+        obj.put("from_version", json.JInt(st.from_version))
+        obj.put("to_version", json.JInt(st.to_version))
+        obj.put("report", st.report.to_json())
+        obj.put("diff", st.diff.to_json())
+        arr.push(obj)
+        i += 1
+    }
+    arr
+}
+
+pure fn ledger_entries_to_json_list(entries List[EvolutionLockEntry]) List[json.JsonValue]
+    ensures result.len() == entries.len()
+{
+    var arr List[json.JsonValue] = []
+    let n = entries.len()
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant arr.len() == i
+    {
+        let e = entries[i]
+        var obj = json.JsonValue.object()
+        obj.put("seq", json.JInt(e.seq))
+        obj.put("entity", json.JStr(e.entity_name))
+        obj.put("from_version", json.JInt(e.from_version))
+        obj.put("to_version", json.JInt(e.to_version))
+        obj.put("safe_to_release", json.JBool(e.safe_to_release))
+        obj.put("violation_count", json.JInt(e.violation_count))
+        obj.put("prev_entry_sha256", json.JStr(e.prev_entry_sha256))
+        obj.put("entry_sha256", json.JStr(e.entry_sha256))
+        arr.push(obj)
+        i += 1
+    }
+    arr
+}
+
 impl SchemaDiff {
     pub pure fn compute(prev SchemaVersion, next SchemaVersion) SchemaDiff {
         var out List[FieldDiff] = []
-        let n_old = len(prev.fields)
+        let n_old = prev.fields.len()
         var i = 0
         while i < n_old
             invariant 0 <= i && i <= n_old
@@ -276,7 +361,7 @@ impl SchemaDiff {
             i += 1
         }
 
-        let n_new = len(next.fields)
+        let n_new = next.fields.len()
         var k = 0
         while k < n_new
             invariant 0 <= k && k <= n_new
@@ -307,27 +392,20 @@ impl SchemaDiff {
     }
 
     pub pure fn change_count(self) Int
-        ensures result >= 0 && result == len(self.diffs)
+        ensures result >= 0 && result == self.diffs.len()
     {
-        len(self.diffs)
+        self.diffs.len()
     }
 
     pub pure fn to_json(self) json.JsonValue {
-        var arr List[json.JsonValue] = []
-        let n = len(self.diffs)
-        var i = 0
-        while i < n
-            invariant 0 <= i && i <= n
-        {
-            arr.push(self.diffs[i].to_json())
-            i += 1
-        }
-        json.JsonValue.object()
-        .set("entity", json.JStr(self.entity_name))
-        .set("from_version", json.JInt(self.from_version))
-        .set("to_version", json.JInt(self.to_version))
-        .set("change_count", json.JInt(len(self.diffs)))
-        .set("changes", json.JArr(arr))
+        let arr = diffs_to_json_list(self.diffs)
+        var obj = json.JsonValue.object()
+        obj.put("entity", json.JStr(self.entity_name))
+        obj.put("from_version", json.JInt(self.from_version))
+        obj.put("to_version", json.JInt(self.to_version))
+        obj.put("change_count", json.JInt(self.diffs.len()))
+        obj.put("changes", json.JArr(arr))
+        obj
     }
 
     pub pure fn to_json_string(self) Text {
@@ -347,22 +425,15 @@ impl CompatViolation {
 
 impl CompatReport {
     pub pure fn to_json(self) json.JsonValue {
-        var arr List[json.JsonValue] = []
-        let n = len(self.violations)
-        var i = 0
-        while i < n
-            invariant 0 <= i && i <= n
-        {
-            arr.push(self.violations[i].to_json())
-            i += 1
-        }
-        json.JsonValue.object()
-        .set("compatible", json.JBool(self.compatible))
-        .set("mode", json.JStr(self.mode.name()))
-        .set("from_version", json.JInt(self.from_version))
-        .set("to_version", json.JInt(self.to_version))
-        .set("violation_count", json.JInt(len(self.violations)))
-        .set("violations", json.JArr(arr))
+        let arr = violations_to_json_list(self.violations)
+        var obj = json.JsonValue.object()
+        obj.put("compatible", json.JBool(self.compatible))
+        obj.put("mode", json.JStr(self.mode.name()))
+        obj.put("from_version", json.JInt(self.from_version))
+        obj.put("to_version", json.JInt(self.to_version))
+        obj.put("violation_count", json.JInt(self.violations.len()))
+        obj.put("violations", json.JArr(arr))
+        obj
     }
 
     pub pure fn to_json_string(self) Text {
@@ -372,118 +443,110 @@ impl CompatReport {
 
 impl MigrationChain {
     pub pure fn new(entity_name Text, mode CompatMode) MigrationChain
-        ensures len(result.versions) == 0
+        ensures result.versions.len() == 0
     {
         let empty List[SchemaVersion] = []
         MigrationChain { entity_name, mode, versions = empty }
     }
 
     pub pure fn with_version(self, schema SchemaVersion) MigrationChain
-        ensures len(result.versions) == len(self.versions) + 1
+        ensures result.versions.len() == self.versions.len() + 1
     {
-        var next = self.versions
-        next.push(schema)
-        MigrationChain { ..self, versions = next }
+        let next = push(self.versions, schema)
+        MigrationChain { entity_name = self.entity_name, mode = self.mode, versions = next }
     }
 
     /// Audits every consecutive hop (`v_i -> v_{i+1}`) and end-to-end (`v_1 -> v_k`).
-    pub pure fn audit(self) ChainAuditReport {
-        let nv = len(self.versions)
+    pub pure fn audit(self) ChainAuditReport
+        ensures result.version_count == self.versions.len()
+        ensures result.hop_count >= 0 && result.total_violations >= 0
+        ensures (result.version_count < 2) => (result.hop_count == 0)
+        ensures (result.version_count < 2) => (!result.safe_to_release)
+        ensures (result.version_count >= 2) => (result.hop_count == result.version_count - 1)
+    {
+        let nv = self.versions.len()
         var steps List[ChainStepReport] = []
-        var total_viols = 0
-        var all_ok = nv >= 2
-
-        if nv >= 2 {
-            var i = 0
-            while i + 1 < nv
-                invariant 0 <= i && i < nv
-                invariant total_viols >= 0
-            {
-                let cur = self.versions[i]
-                let nxt = self.versions[i + 1]
-                let rep = cur.check_compat(nxt, self.mode)
-                let diff = SchemaDiff.compute(cur, nxt)
-                if !rep.is_compatible() {
-                    all_ok = false
-                }
-                let vc = len(rep.violations)
-                if vc <= 1000000000 && total_viols <= 1000000000 {
-                    total_viols += vc
-                }
-                steps.push(ChainStepReport {
-                        from_version = cur.version,
-                        to_version = nxt.version,
-                        report = rep,
-                        diff,
-                })
-                i += 1
-            }
-            let first = self.versions[0]
-            let last = self.versions[nv - 1]
-            let e2e = first.check_compat(last, self.mode)
-            if !e2e.is_compatible() {
-                all_ok = false
-            }
+        if nv < 2 {
+            let empty_v List[CompatViolation] = [
+                CompatViolation.new(
+                    VersionRegression,
+                    0,
+                    self.entity_name,
+                    "migration chain requires at least 2 schema versions"
+                )
+            ]
+            let empty_rep = CompatReport.from_violations(self.mode, 0, 0, empty_v)
             return ChainAuditReport {
                 entity_name = self.entity_name,
                 mode = self.mode,
                 version_count = nv,
-                hop_count = chain_hop_count(nv),
-                safe_to_release = all_ok,
-                total_violations = total_viols,
+                hop_count = 0,
+                safe_to_release = false,
+                total_violations = 1,
                 steps,
-                end_to_end = e2e,
+                end_to_end = empty_rep,
             }
         }
-
-        let empty_v List[CompatViolation] = [
-            CompatViolation.new(
-                VersionRegression,
-                0,
-                self.entity_name,
-                "migration chain requires at least 2 schema versions"
-            )
-        ]
-        let empty_rep = CompatReport.from_violations(self.mode, 0, 0, empty_v)
+        var total_viols = 0
+        var all_ok = true
+        var i = 0
+        while i + 1 < nv
+            invariant 0 <= i && i < nv && nv >= 2
+            invariant total_viols >= 0
+        {
+            let cur = self.versions[i]
+            let nxt = self.versions[i + 1]
+            let rep = cur.check_compat(nxt, self.mode)
+            let diff = SchemaDiff.compute(cur, nxt)
+            if !rep.is_compatible() {
+                all_ok = false
+            }
+            let vc = rep.violations.len()
+            if vc <= 1000000000 && total_viols <= 1000000000 {
+                total_viols += vc
+            }
+            steps.push(ChainStepReport {
+                    from_version = cur.version,
+                    to_version = nxt.version,
+                    report = rep,
+                    diff,
+            })
+            i += 1
+        }
+        let first = self.versions[0]
+        let last = self.versions[nv - 1]
+        let e2e = first.check_compat(last, self.mode)
+        if !e2e.is_compatible() {
+            all_ok = false
+        }
+        let hc = if nv >= 2 { nv - 1 } else { 0 }
+        let safe_out = if nv >= 2 { all_ok } else { false }
         ChainAuditReport {
             entity_name = self.entity_name,
             mode = self.mode,
             version_count = nv,
-            hop_count = 0,
-            safe_to_release = false,
-            total_violations = 1,
+            hop_count = hc,
+            safe_to_release = safe_out,
+            total_violations = total_viols,
             steps,
-            end_to_end = empty_rep,
+            end_to_end = e2e,
         }
     }
 }
 
 impl ChainAuditReport {
     pub pure fn to_json(self) json.JsonValue {
-        var step_arr List[json.JsonValue] = []
-        let n = len(self.steps)
-        var i = 0
-        while i < n
-            invariant 0 <= i && i <= n
-        {
-            let st = self.steps[i]
-            let obj = json.JsonValue.object()
-            .set("from_version", json.JInt(st.from_version))
-            .set("to_version", json.JInt(st.to_version))
-            .set("report", st.report.to_json())
-            .set("diff", st.diff.to_json())
-            step_arr.push(obj)
-            i += 1
-        }
-        json.JsonValue.object()
-        .set("entity", json.JStr(self.entity_name))
-        .set("mode", json.JStr(self.mode.name()))
-        .set("version_count", json.JInt(self.version_count))
-        .set("hop_count", json.JInt(self.hop_count))
-        .set("safe_to_release", json.JBool(self.safe_to_release))
-        .set("total_violations", json.JInt(self.total_violations))
-        .set("steps", json.JArr(step_arr))
-        .set("end_to_end", self.end_to_end.to_json())
+        let step_arr = chain_steps_to_json_list(self.steps)
+        var obj = json.JsonValue.object()
+        obj.put("entity", json.JStr(self.entity_name))
+        obj.put("mode", json.JStr(self.mode.name()))
+        obj.put("version_count", json.JInt(self.version_count))
+        obj.put("hop_count", json.JInt(self.hop_count))
+        obj.put("safe_to_release", json.JBool(self.safe_to_release))
+        obj.put("total_violations", json.JInt(self.total_violations))
+        obj.put("steps", json.JArr(step_arr))
+        obj.put("end_to_end", self.end_to_end.to_json())
+        obj
     }
 
     pub pure fn to_json_string(self) Text {
@@ -493,7 +556,10 @@ impl ChainAuditReport {
 
 impl MigrationPlan {
     /// Emits a verified 3-phase Expand-Backfill-Contract SQL script for `prev -> next`.
-    pub pure fn from_schemas(prev SchemaVersion, next SchemaVersion, mode CompatMode) MigrationPlan {
+    pub pure fn from_schemas(prev SchemaVersion, next SchemaVersion, mode CompatMode) MigrationPlan
+        ensures result.from_version == prev.version && result.to_version == next.version
+        ensures result.expand_ops >= 1 && result.backfill_ops >= 0 && result.contract_ops >= 0
+    {
         let rep = prev.check_compat(next, mode)
         let table = sql_table_ident(next.name)
         let b = text.TextBuilder.new()
@@ -517,7 +583,7 @@ impl MigrationPlan {
 
         // Phase 1: EXPAND (additive columns + sidecar rollback archive table)
         b.push_line("-- Phase 1 (EXPAND): additive dual-write columns and rollback archive")
-        let n_new = len(next.fields)
+        let n_new = next.fields.len()
         var i = 0
         while i < n_new
             invariant 0 <= i && i <= n_new
@@ -592,7 +658,7 @@ impl MigrationPlan {
 
         // Phase 3: CONTRACT (retire removed columns only after V2 epoch cutover commits)
         b.push_line("-- Phase 3 (CONTRACT): execute ONLY after all cluster nodes commit to V2 epoch")
-        let n_old = len(prev.fields)
+        let n_old = prev.fields.len()
         var r = 0
         while r < n_old
             invariant 0 <= r && r <= n_old
@@ -630,9 +696,12 @@ impl MigrationPlan {
     }
 
     /// Emits a unified multi-hop Expand-Backfill-Contract plan across a full `MigrationChain`.
-    pub pure fn from_chain(chain MigrationChain) MigrationPlan {
+    pub pure fn from_chain(chain MigrationChain) MigrationPlan
+        ensures chain.versions.len() < 2 => (!result.safe_to_release && result.expand_ops == 0 && result.backfill_ops == 0 && result.contract_ops == 0)
+        ensures result.expand_ops >= 0 && result.backfill_ops >= 0 && result.contract_ops >= 0
+    {
         let audit = chain.audit()
-        let nv = len(chain.versions)
+        let nv = chain.versions.len()
         if nv < 2 {
             return MigrationPlan {
                 entity_name = chain.entity_name,
@@ -731,16 +800,16 @@ pure fn compute_lock_entry_hash(
 
 impl EvolutionLedger {
     pub pure fn new() EvolutionLedger
-        ensures len(result.entries) == 0
+        ensures result.entries.len() == 0
     {
         let empty List[EvolutionLockEntry] = []
         EvolutionLedger { entries = empty }
     }
 
     pub pure fn append(self, entity_name Text, rep CompatReport) EvolutionLedger
-        ensures len(result.entries) == len(self.entries) + 1
+        ensures result.entries.len() == self.entries.len() + 1
     {
-        let n = len(self.entries)
+        let n = self.entries.len()
         let prev_hash = if n == 0 {
             "genesis"
         } else {
@@ -748,80 +817,67 @@ impl EvolutionLedger {
         }
         let seq = if n < 1000000000 { n + 1 } else { 1000000000 }
         let safe = rep.is_compatible()
-        let vc = rep.violation_count()
+        let vc = rep.violations.len()
         let h = compute_lock_entry_hash(seq, entity_name, rep.from_version, rep.to_version, safe, vc, prev_hash)
-        var next = self.entries
-        next.push(EvolutionLockEntry {
-                seq,
-                entity_name,
-                from_version = rep.from_version,
-                to_version = rep.to_version,
-                safe_to_release = safe,
-                violation_count = vc,
-                prev_entry_sha256 = prev_hash,
-                entry_sha256 = h,
-        })
+        let entry = EvolutionLockEntry {
+            seq,
+            entity_name,
+            from_version = rep.from_version,
+            to_version = rep.to_version,
+            safe_to_release = safe,
+            violation_count = vc,
+            prev_entry_sha256 = prev_hash,
+            entry_sha256 = h,
+        }
+        let next = push(self.entries, entry)
         EvolutionLedger { entries = next }
     }
 
     /// Re-verifies every SHA-256 hash chain link from genesis; fails closed on any tamper.
-    pub pure fn verify_integrity(self) Bool {
-        let n = len(self.entries)
+    pub pure fn verify_integrity(self) Bool
+        ensures self.entries.len() == 0 => result
+    {
+        let n = self.entries.len()
+        var ok = true
         var expected_prev = "genesis"
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
+            invariant ok || n > 0
         {
-            let e = self.entries[i]
-            if e.seq != i + 1 {
-                return false
+            if ok {
+                let e = self.entries[i]
+                if e.seq != i + 1 || e.prev_entry_sha256 != expected_prev {
+                    ok = false
+                } else {
+                    let recomputed = compute_lock_entry_hash(
+                        e.seq,
+                        e.entity_name,
+                        e.from_version,
+                        e.to_version,
+                        e.safe_to_release,
+                        e.violation_count,
+                        e.prev_entry_sha256
+                    )
+                    if e.entry_sha256 != recomputed {
+                        ok = false
+                    } else {
+                        expected_prev = e.entry_sha256
+                    }
+                }
             }
-            if e.prev_entry_sha256 != expected_prev {
-                return false
-            }
-            let recomputed = compute_lock_entry_hash(
-                e.seq,
-                e.entity_name,
-                e.from_version,
-                e.to_version,
-                e.safe_to_release,
-                e.violation_count,
-                e.prev_entry_sha256
-            )
-            if e.entry_sha256 != recomputed {
-                return false
-            }
-            expected_prev = e.entry_sha256
             i += 1
         }
-        true
+        ok
     }
 
     pub pure fn to_json(self) json.JsonValue {
-        var arr List[json.JsonValue] = []
-        let n = len(self.entries)
-        var i = 0
-        while i < n
-            invariant 0 <= i && i <= n
-        {
-            let e = self.entries[i]
-            arr.push(
-                json.JsonValue.object()
-                .set("seq", json.JInt(e.seq))
-                .set("entity", json.JStr(e.entity_name))
-                .set("from_version", json.JInt(e.from_version))
-                .set("to_version", json.JInt(e.to_version))
-                .set("safe_to_release", json.JBool(e.safe_to_release))
-                .set("violation_count", json.JInt(e.violation_count))
-                .set("prev_entry_sha256", json.JStr(e.prev_entry_sha256))
-                .set("entry_sha256", json.JStr(e.entry_sha256))
-            )
-            i += 1
-        }
-        json.JsonValue.object()
-        .set("entry_count", json.JInt(n))
-        .set("integrity_ok", json.JBool(self.verify_integrity()))
-        .set("entries", json.JArr(arr))
+        let arr = ledger_entries_to_json_list(self.entries)
+        var obj = json.JsonValue.object()
+        obj.put("entry_count", json.JInt(self.entries.len()))
+        obj.put("integrity_ok", json.JBool(self.verify_integrity()))
+        obj.put("entries", json.JArr(arr))
+        obj
     }
 
     pub pure fn to_json_string(self) Text {

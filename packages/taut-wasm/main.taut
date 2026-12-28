@@ -10,6 +10,8 @@ import std.os.args
 import std.os.fs
 import std.text
 
+attr lean_model(pin Text)
+
 pure fn wasm_cli_parse_nonneg(raw Text) Result[Int, Text] {
     let s = raw.trim()
     let bs = Bytes.from_text(s)
@@ -51,7 +53,9 @@ pub record WasmCliConfig {
 }
 
 impl WasmCliConfig {
-    pub pure fn parse_args(argv List[Text]) Result[WasmCliConfig, Text] {
+    pub pure fn parse_args(argv List[Text]) Result[WasmCliConfig, Text]
+        ensures match result { Ok(c) => c.coalesce_ms >= 0 && c.debounce_cards_ms >= 0, Err(_) => true }
+    {
         var mode = CliModeHelp
         var in_path = ""
         var out_path = ""
@@ -110,6 +114,10 @@ impl WasmCliConfig {
             } else {
                 return Err("unknown argument `" ++ a ++ "`")
             }
+        }
+
+        if coalesce_ms < 0 || debounce_cards_ms < 0 {
+            return Err("`--coalesce-ms` and `--debounce-ms` must be >= 0")
         }
 
         match mode {
@@ -190,6 +198,7 @@ impl WasmCli {
             ++ "  taut-wasm emit-client [--in <cfg.json>] [--coalesce-ms N] [--debounce-ms N] [--no-anti-join] --out <out.wasm>\n"
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_cli_run_contract")
     pub fn run(argv List[Text]) Int {
         let cfg = match WasmCliConfig.parse_args(argv) {
             Ok(c) => c

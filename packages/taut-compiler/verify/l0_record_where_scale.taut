@@ -1026,4 +1026,251 @@ impl L0Verifier {
             ti = v_inc(ti)
         }
     }
+
+    pure fn apply_param_record_wheres(self, arena syntax.AstArena, types TypeTable, inout env L0Env) {
+        var i = 0
+        let n = self.param_where_recs.len()
+        while i < n && i < self.param_where_recs.len()
+            && i < self.param_where_prefixes.len()
+            && i < self.param_where_exprs.len() {
+            let pfx = self.param_where_prefixes[i]
+            if !env.has_any_mutation_under(pfx) {
+                refine_env_from_record_where(
+                    arena,
+                    self.param_where_exprs[i],
+                    pfx,
+                    types.record_field_names(self.param_where_recs[i]),
+                    env,
+                    0
+                )
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn lookup_active_fn_inouts(self, name Text) Option[List[Bool]] {
+        var i = self.active_fn_inouts.len()
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.active_fn_inouts[idx].name == name {
+                return Some(self.active_fn_inouts[idx].inouts)
+            }
+            i = idx
+        }
+        None
+    }
+
+    pure fn lookup_active_tparam_bounds(self, tp Text) Text {
+        var i = 0
+        while i < self.active_tparam_names.len() && i < self.active_tparam_bounds.len() {
+            if self.active_tparam_names[i] == tp {
+                return self.active_tparam_bounds[i]
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+
+    pure fn ast_type_head_name(self, arena syntax.AstArena, tid syntax.TypeId) Text {
+        if !tid.is_some() {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return ""
+        }
+        let tn = arena.types[idx]
+        if tn.kind.match(syntax.TypeKind.TyNamed | syntax.TypeKind.TyDyn) {
+            return strip_mod_qual_name(tn.name)
+        }
+        ""
+    }
+
+    pure fn ast_type_first_arg_name(self, arena syntax.AstArena, tid syntax.TypeId) Text {
+        if !tid.is_some() {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return ""
+        }
+        let tn = arena.types[idx]
+        if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() && tn.args.len() >= 1 {
+            return self.ast_type_head_name(arena, tn.args[0])
+        }
+        ""
+    }
+
+    pure fn check_assert_clause(
+        inout self,
+        arena syntax.AstArena,
+        expr_id syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) Bool {
+        if self.suppress_diags {
+            return true
+        }
+        let fn_nm = self.active_fn_name
+        let res = self.verify_pred_expr(
+            arena,
+            expr_id,
+            true,
+            env,
+            syntax.ExprId.none(),
+            Interval.top(),
+            false,
+            types,
+            0
+        )
+        if res.status.tag() == ClauseStatus.Proved.tag() {
+            self.add_proof(res.tier, "`assert` in `" ++ fn_nm ++ "` (" ++ res.detail ++ ")", sp)
+            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Proved, res.detail, sp)
+            return true
+        }
+        if res.status.tag() == ClauseStatus.Refuted.tag() {
+            self.add_diag(
+                DiagCode.E0414,
+                "`assert` in `" ++ fn_nm ++ "` refuted: " ++ res.detail,
+                "assertion is statically violated",
+                sp
+            )
+            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Refuted, res.detail, sp)
+            return false
+        }
+        self.add_diag(
+            DiagCode.E0411,
+            "`assert` in `" ++ fn_nm ++ "` unproved/unsupported by Stage-3 L0 verifier (fail-closed): " ++ res.detail,
+            "establish assertion facts before `assert`",
+            sp
+        )
+        self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
+        false
+    }
+
+    pure fn apply_verified_callee_ensures(
+        self,
+        arena syntax.AstArena,
+        qname Text,
+        md syntax.DeclNode,
+        has_self Bool,
+        recv_eid syntax.ExprId,
+        args List[syntax.ExprId],
+        pre_env L0Env,
+        inout env L0Env
+    ) {
+        if !self.has_verified_ensures(qname) { return }
+        let (pre_n, pre_e, post_n, post_e) = match build_safe_post_call_subst(
+            arena, md, has_self, recv_eid, args, pre_env, true
+        ) {
+            Some(v) => v
+            None => { return }
+        }
+        if !helper_decl_requires_satisfied(arena, md, pre_n, pre_e, pre_env) { return }
+        var ci = 0
+        while ci < md.clauses.len() {
+            let is_ens = if ci < md.clause_kinds.len() {
+                md.clause_kinds[ci] == "ensures"
+            } else {
+                self.classify_clause(arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
+            }
+            if is_ens && clause_safe_for_post_subst(arena, md.clauses[ci], md, post_n) {
+                refine_env_from_cond_subst(arena, md.clauses[ci], true, post_n, post_e, [], [], env, 0)
+            }
+            ci = v_inc(ci)
+        }
+    }
+}
+
+pure fn record_where_bool_lit_matches(
+    arena syntax.AstArena,
+    lhs_eid syntax.ExprId,
+    want Bool,
+    prefix Text,
+    rec_fields List[Text],
+    env L0Env
+) Bool {
+    match arena_get_expr(arena, lhs_eid) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExUnary.tag()
+            && ln.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+            match resolve_where_field_key(arena, ln.lhs, prefix, rec_fields) {
+                Some(k) => env.get_bool_fact(k) == Some(!want)
+                None => false
+            }
+        } else {
+            match resolve_where_field_key(arena, lhs_eid, prefix, rec_fields) {
+                Some(k) => env.get_bool_fact(k) == Some(want)
+                None => false
+            }
+        }
+        None => false
+    }
+}
+
+pure fn refine_env_from_record_where_cond(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    prefix Text,
+    rec_fields List[Text],
+    inout env L0Env,
+    depth Int
+) Bool {
+    if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
+        if record_where_bool_lit_matches(arena, en.lhs, true, prefix, rec_fields, env) {
+            refine_env_from_record_where(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
+        }
+        return true
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+        && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+        if record_where_bool_lit_matches(arena, en.lhs, false, prefix, rec_fields, env) {
+            refine_env_from_record_where(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
+        }
+        return true
+    }
+    false
+}
+
+/// Structural equivalence of `pat_eid` under parameter->argument substitution against `target_eid`.
+pure fn expr_struct_eq_with_subst(
+    arena syntax.AstArena,
+    pat_eid syntax.ExprId,
+    target_eid syntax.ExprId,
+    pnames List[Text],
+    pexprs List[syntax.ExprId],
+    env L0Env,
+    depth Int
+) Bool {
+    if depth > 12 || !pat_eid.is_some() || !target_eid.is_some() { return false }
+    let pn = match arena_get_expr(arena, pat_eid) { Some(v) => v, None => { return false } }
+    if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        var pi = 0
+        while pi < pnames.len() && pi < pexprs.len() {
+            if pnames[pi] == pn.text {
+                return expr_struct_eq_pure(arena, pexprs[pi], target_eid, env, 0)
+            }
+            pi = v_inc(pi)
+        }
+    }
+    let tn = match arena_get_expr(arena, target_eid) { Some(v) => v, None => { return false } }
+    if pn.kind.tag() != tn.kind.tag() || pn.text != tn.text || pn.bin_op.tag() != tn.bin_op.tag()
+        || pn.un_op.tag() != tn.un_op.tag() || pn.args.len() != tn.args.len() {
+        return false
+    }
+    let nd = v_inc(depth)
+    if pn.lhs.is_some() != tn.lhs.is_some()
+        || (pn.lhs.is_some() && !expr_struct_eq_with_subst(arena, pn.lhs, tn.lhs, pnames, pexprs, env, nd)) {
+        return false
+    }
+    if pn.rhs.is_some() != tn.rhs.is_some()
+        || (pn.rhs.is_some() && !expr_struct_eq_with_subst(arena, pn.rhs, tn.rhs, pnames, pexprs, env, nd)) {
+        return false
+    }
+    var ai = 0
+    while ai < pn.args.len() {
+        if !expr_struct_eq_with_subst(arena, pn.args[ai], tn.args[ai], pnames, pexprs, env, nd) { return false }
+        ai = v_inc(ai)
+    }
+    true
 }

@@ -5,9 +5,11 @@
 import std.core as types
 import std.math
 import std.mem
+import std.verify
 
 /// `@mem.no_heap` 3D sphere-sphere overlap test (squared distance avoids sqrt).
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sphere_sphere_overlaps_contract")
 pub pure fn sphere_sphere_overlaps(
     ax Float, ay Float, az Float, ra Float,
     bx Float, by Float, bz Float, rb Float,
@@ -23,6 +25,7 @@ pub pure fn sphere_sphere_overlaps(
 
 /// `@mem.no_heap` 3D sphere-sphere penetration depth (`> 0` when overlapping, `0.0` when separated).
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sphere_sphere_penetration_contract")
 pub pure fn sphere_sphere_penetration(
     ax Float, ay Float, az Float, ra Float,
     bx Float, by Float, bz Float, rb Float,
@@ -37,12 +40,14 @@ pub pure fn sphere_sphere_penetration(
     if d2 >= rsum * rsum {
         0.0
     } else {
-        rsum - math.sqrt(types.clamp_non_neg(d2))
+        let safe_d2 = if d2 >= 0.0 && d2 <= 1.0e300 { d2 } else { 0.0 }
+        rsum - math.sqrt(safe_d2)
     }
 }
 
 /// `@mem.no_heap` 3D sphere vs AABB overlap test (closest-point projection).
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sphere_aabb3_overlaps_contract")
 pub pure fn sphere_aabb3_overlaps(
     cx Float, cy Float, cz Float, r Float,
     min_x Float, min_y Float, min_z Float,
@@ -61,6 +66,7 @@ pub pure fn sphere_aabb3_overlaps(
 
 /// `@mem.no_heap` 3D capsule (segment A->B with radius `rc`) vs sphere (center P, radius `rs`).
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_capsule_sphere_overlaps_contract")
 pub pure fn capsule_sphere_overlaps(
     ax Float, ay Float, az Float,
     bx Float, by Float, bz Float,
@@ -93,6 +99,7 @@ pub pure fn capsule_sphere_overlaps(
 /// `@mem.no_heap` Newtonian 1D contact impulse scalar `j >= 0` along unit normal from A to B.
 /// `rel_vn = (v_b - v_a) . n`: negative when bodies are approaching.
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_compute_contact_impulse_contract")
 pub pure fn compute_contact_impulse(
     rel_vn Float,
     restitution Float,

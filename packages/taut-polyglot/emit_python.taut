@@ -595,7 +595,9 @@ pure fn py_emit_record_type(b text.TextBuilder, mod_ident Text, rec AbiRecord) {
 
 impl AbiModule {
     /// Emits a full CPython 3 C-API native extension source (`<mod>_pyext.c`).
-    pub pure fn emit_python_c_ext(self) Text {
+    pub pure fn emit_python_c_ext(self) Text
+        ensures self.module_name.len() >= 1 => result.len() >= 1
+    {
         let mod_ident = self.safe_module_ident()
         let b = text.TextBuilder.new()
         py_emit_runtime_preamble(b, mod_ident)
@@ -794,6 +796,6 @@ impl AbiModule {
         }
         b.push_line("    return m;")
         b.push_line("}")
-        b.finish()
+        poly_nonempty(b.finish(), mod_ident)
     }
 }

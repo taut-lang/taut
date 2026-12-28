@@ -140,6 +140,7 @@ impl EffectAnalyzer {
                         Some(ln) => if ln.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
                             if ln.text == "BigInt" && en.text.match("zero" | "one" | "from") { "BigInt" }
                             else if ln.text == "TextBuilder" && en.text.match("new" | "with_capacity") { "TextBuilder" }
+                            else if ln.text == "WireSerializer" && en.text == "new" { "WireSerializer" }
                             else if ln.text == "JsonValue" && en.text.match("object" | "array" | "null") { "JsonValue" }
                             else if ln.text.match("Map" | "Set") && en.text.match("new" | "with_capacity") { ln.text }
                             else if ln.text.match("List" | "Bytes")
@@ -185,6 +186,7 @@ impl EffectAnalyzer {
                         if en.text == "to_int" { return "Option[Int]" }
                         if en.text.match("to_text" | "display") { return "Text" }
                     }
+                    if effect_is_wire_serializer_ty(rhead) && en.text == "finish" { return "Bytes" }
                     let rargs = effect_type_str_args(rty)
                     if !rhead.is_empty() && list_has_text(self.fn_tparams(fn_idx), rhead) {
                         return self.lookup_tparam_bound_ret_ty(fn_idx, rhead, en.text)
@@ -419,7 +421,7 @@ impl EffectAnalyzer {
                     if recv.text == "JsonValue" && effect_is_json_method(mname) {
                         res.mask.heap_alloc = true; res.mask.may_trap = true; return res
                     }
-                    if recv.text == "TextBuilder" && effect_is_text_builder_method(mname) {
+                    if effect_is_builder_or_wire_static_call(recv.text, mname) {
                         res.mask.heap_alloc = true; return res
                     }
                 }
@@ -431,7 +433,7 @@ impl EffectAnalyzer {
                     if recv.text == "JsonValue" && effect_is_json_method(mname) {
                         res.mask.heap_alloc = true; res.mask.may_trap = true; return res
                     }
-                    if recv.text == "TextBuilder" && effect_is_text_builder_method(mname) {
+                    if effect_is_builder_or_wire_static_call(recv.text, mname) {
                         res.mask.heap_alloc = true; return res
                     }
                     if effect_is_pure_crypto_mod_call(recv.text, mname)
@@ -858,7 +860,7 @@ impl EffectAnalyzer {
             if effect_is_json_ty(recv_head) && effect_is_json_method(mname) {
                 res.mask.heap_alloc = true; res.mask.may_trap = true; return res
             }
-            if effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname) {
+            if effect_is_builder_or_wire_inst_call(recv_head, mname) {
                 res.mask.heap_alloc = true; return res
             }
             let (is_simd_i, simd_i_trap) = effect_classify_simd_instance_call(short_head, mname)
@@ -1262,9 +1264,7 @@ impl EffectAnalyzer {
             self.apply_extern_call_effect(cname, res.mask)
             return res
         }
-        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")
-            || effect_is_zero_heap_atomic_intrinsic(cname)
-            || effect_is_pure_std_zero_heap_intrinsic(cname) {
+        if effect_is_zero_heap_builtin_free_call(cname) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             return res
         }
@@ -1277,10 +1277,7 @@ impl EffectAnalyzer {
             res.mask.io = true
             return res
         }
-        if cname.match(
-            "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
-            | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
-        ) || effect_is_pure_std_heap_intrinsic(cname) {
+        if effect_is_heap_builtin_free_call(cname) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             res.mask.heap_alloc = true
             return res

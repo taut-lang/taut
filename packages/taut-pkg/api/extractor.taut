@@ -4,8 +4,10 @@
 import std.collections
 import std.os.fs
 import std.text
+import std.verify
 import taut_compiler.syntax
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_extract_source_entries_contract")
 pub pure fn ext_extract_source_entries(
     pkg Text,
     src Text,
@@ -416,6 +418,7 @@ pure fn ext_is_prod_source(fname Text) Bool {
     }
 }
 
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_collect_pkg_dirs_contract")
 fn ext_collect_pkg_dirs(
     dir Text,
     rel_prefix Text,
@@ -428,7 +431,9 @@ fn ext_collect_pkg_dirs(
     var sub_names List[Text] = []
     var sub_paths List[Text] = []
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         let name = items[i]
         let full = dir ++ "/" ++ name
         if fs.is_dir(full) {
@@ -446,7 +451,9 @@ fn ext_collect_pkg_dirs(
         pkg_paths.push(dir)
     }
     var si = 0
-    while si < sub_names.len() && si < sub_paths.len() {
+    while si < sub_names.len() && si < sub_paths.len()
+        invariant si >= 0
+    {
         let next_rel = if rel_prefix.is_empty() {
             sub_names[si]
         } else {
@@ -457,21 +464,22 @@ fn ext_collect_pkg_dirs(
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_collect_pub_reexports_contract")
 pure fn ext_collect_pub_reexports(
     pkg Text,
-    src Text,
-    inout dst_pkgs List[Text],
-    inout src_pkgs List[Text],
-    inout sym_names List[Text]
-) {
+    src Text
+) (List[Text], List[Text], List[Text]) {
+    var dst_pkgs List[Text] = []
+    var src_pkgs List[Text] = []
+    var sym_names List[Text] = []
     let tokens = match syntax.Lexer.tokenize(src) {
         Ok(ts) => ts
-        Err(_) => { return }
+        Err(_) => { return (dst_pkgs, src_pkgs, sym_names) }
     }
     var parser = syntax.Parser.new(tokens, false)
     let prog = match parser.parse_program() {
         Ok(pr) => pr
-        Err(_) => { return }
+        Err(_) => { return (dst_pkgs, src_pkgs, sym_names) }
     }
     let arena = parser.arena
     let dn = prog.decls.len()
@@ -521,8 +529,10 @@ pure fn ext_collect_pub_reexports(
         }
         i = api_step_inc(i)
     }
+    (dst_pkgs, src_pkgs, sym_names)
 }
 
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_extract_std_contract")
 pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
     if !fs.is_dir(std_root) {
         return Err("standard library directory `" ++ std_root ++ "` does not exist")
@@ -538,13 +548,17 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
     var rx_sym List[Text] = []
 
     var pi = 0
-    while pi < pkg_names.len() && pi < pkg_paths.len() {
+    while pi < pkg_names.len() && pi < pkg_paths.len()
+        invariant pi >= 0
+    {
         let pkg_name = pkg_names[pi]
         let dir = pkg_paths[pi]
         let files = api_sort_texts(fs.read_dir(dir))
         let fn_cnt = files.len()
         var fi = 0
-        while fi < fn_cnt {
+        while fi < fn_cnt
+            invariant fi >= 0
+        {
             let fname = files[fi]
             let full = dir ++ "/" ++ fname
             if fs.is_file(full) && ext_is_prod_source(fname) {
@@ -552,11 +566,22 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
                     Ok(s) => s
                     Err(e) => { return Err("failed to read `" ++ full ++ "`: " ++ e.message()) }
                 }
-                ext_collect_pub_reexports(pkg_name, raw, rx_dst, rx_src, rx_sym)
+                let (d_list, s_list, y_list) = ext_collect_pub_reexports(pkg_name, raw)
+                var xi = 0
+                while xi < d_list.len() && xi < s_list.len() && xi < y_list.len()
+                    invariant xi >= 0
+                {
+                    rx_dst.push(d_list[xi])
+                    rx_src.push(s_list[xi])
+                    rx_sym.push(y_list[xi])
+                    xi = api_step_inc(xi)
+                }
                 let fentries = ext_extract_source_entries(pkg_name, raw, full)?
                 let en = fentries.len()
                 var ei = 0
-                while ei < en {
+                while ei < en
+                    invariant ei >= 0
+                {
                     let ent = fentries[ei]
                     if !all_seen.has(ent.canonical_line) {
                         all_seen.set(ent.canonical_line, true)
@@ -574,12 +599,16 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
     // re-exporting canonical symbols from `std.prelude`).
     let base_count = all_entries.len()
     var ri = 0
-    while ri < rx_dst.len() && ri < rx_src.len() && ri < rx_sym.len() {
+    while ri < rx_dst.len() && ri < rx_src.len() && ri < rx_sym.len()
+        invariant ri >= 0
+    {
         let dst = rx_dst[ri]
         let src = rx_src[ri]
         let sym = rx_sym[ri]
         var ei = 0
-        while ei < base_count && ei < all_entries.len() {
+        while ei < base_count && ei < all_entries.len()
+            invariant ei >= 0
+        {
             let orig = all_entries[ei]
             if orig.pkg == src && (sym == "*" || orig.name == sym) {
                 var cloned = orig
@@ -597,7 +626,9 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
 
     var collected List[ApiEntry] = []
     var ci = 0
-    while ci < all_entries.len() {
+    while ci < all_entries.len()
+        invariant ci >= 0
+    {
         let ent = all_entries[ci]
         if pkg_filter.is_empty() || ent.pkg == pkg_filter || ent.pkg.starts_with(pkg_filter ++ ".") {
             collected.push(ent)

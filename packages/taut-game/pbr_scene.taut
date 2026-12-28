@@ -5,9 +5,11 @@ import std.core as types
 import std.math
 import taut_nn.gpu
 import std.mem
+import std.verify
 
 /// `@mem.no_heap` GGX Trowbridge-Reitz Normal Distribution Function (NDF).
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pbr_ggx_ndf_contract")
 pub pure fn pbr_ggx_ndf(ndoth Float, roughness Float) Float {
     let r = if roughness < 0.05 { 0.05 } else if roughness > 1.0 { 1.0 } else { roughness }
     let a = r * r
@@ -19,6 +21,7 @@ pub pure fn pbr_ggx_ndf(ndoth Float, roughness Float) Float {
 
 /// `@mem.no_heap` Schlick Fresnel approximation `F0 + (1 - F0) * (1 - cos_theta)^5`.
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pbr_schlick_fresnel_contract")
 pub pure fn pbr_schlick_fresnel(cos_theta Float, f0 Float) Float {
     let ct = if cos_theta < 0.0 { 0.0 } else if cos_theta > 1.0 { 1.0 } else { cos_theta }
     let m = 1.0 - ct
@@ -29,24 +32,26 @@ pub pure fn pbr_schlick_fresnel(cos_theta Float, f0 Float) Float {
 
 /// `@mem.no_heap` ACES Filmic Tonemapping curve (maps HDR linear radiance -> `[0.0, 1.0]`).
 @mem.no_heap
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_aces_tonemap_channel_contract")
 pub pure fn aces_tonemap_channel(x Float) Float {
-    let v = if x < 0.0 { 0.0 } else { x }
+    let v = if !(x >= 0.0) { 0.0 } else { x }
     let num = v * (2.51 * v + 0.03)
     let den = v * (2.43 * v + 0.59) + 0.14
     let out = num / den
-    if out < 0.0 { 0.0 } else if out > 1.0 { 1.0 } else { out }
+    if !(out >= 0.0) { 0.0 } else if out > 1.0 { 1.0 } else { out }
 }
 
 /// Verified single-source `@gpu.kernel` GPU post-process ACES tonemap pass (MSL/WGSL/CUDA/SPIR-V ready).
 @gpu.kernel("elementwise")
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pbr_tonemap_kernel_bounds")
 pub fn pbr_tonemap_kernel(hdr List[Float32], inout ldr List[Float32], n UInt32) {
-    let i = gpu_global_id_x()
-    if i < (n.as(Int)) {
-        let v = hdr[i]
+    let idx Int = gpu_global_id_x()
+    if idx >= 0 && idx < hdr.len() && idx < ldr.len() && idx < (n.as(Int)) {
+        let v = hdr[idx]
         let pos = if v < 0.0f32 { 0.0f32 } else { v }
         let num = pos * (2.51f32 * pos + 0.03f32)
         let den = pos * (2.43f32 * pos + 0.59f32) + 0.14f32
-        ldr[i] = num / den
+        ldr[idx] = num / den
     }
 }
 
@@ -72,11 +77,15 @@ pub pure fn render_verified_pbr_frame(
     dt Float,
 ) Result[PbrFrameOutput, Text]
     requires dt > 0.0 &&
-len(physics.px) == len(physics.py) && len(physics.px) == len(physics.pz) &&
-len(physics.px) == len(physics.vx) && len(physics.px) == len(physics.vy) &&
-len(physics.px) == len(physics.vz) && len(physics.px) == len(physics.inv_mass) &&
-len(physics.px) == len(physics.radius)
+physics.px.len() == physics.py.len() && physics.px.len() == physics.pz.len() &&
+physics.px.len() == physics.vx.len() && physics.px.len() == physics.vy.len() &&
+physics.px.len() == physics.vz.len() && physics.px.len() == physics.inv_mass.len() &&
+physics.px.len() == physics.radius.len()
+ensures match result { Ok(out) => out.width == width && out.height == height, Err(_) => true }
 {
+    if width > 16384 || height > 16384 {
+        return Err("PBR framebuffer dimensions exceed 16K limit")
+    }
     let rg = [
         RenderGraphNode { name = "shadow_map", reads = [], writes = ["shadow_depth"] },
         RenderGraphNode { name = "pbr_forward", reads = ["shadow_depth"], writes = ["hdr_color"] },
@@ -85,14 +94,14 @@ len(physics.px) == len(physics.radius)
     var passes types.NonNegative[Int] = 0
     match validate_render_graph(rg) {
         Err(e) => { return Err(e) }
-        Ok(cnt) => { passes = types.clamp_non_neg(cnt) }
+        Ok(cnt) => { passes = if cnt >= 0 { cnt } else { 0 } }
     }
 
     let stepped = physics.integrate_all(dt, -9.81)
-    let sx = if len(stepped.px) > 0 { stepped.px[0] } else { 0.0 }
-    let sy = if len(stepped.py) > 0 { stepped.py[0] } else { 0.0 }
-    let sz = if len(stepped.pz) > 0 { stepped.pz[0] } else { 0.0 }
-    let sr = if len(stepped.radius) > 0 { stepped.radius[0] } else { 1.0 }
+    let sx = if stepped.px.len() > 0 { stepped.px[0] } else { 0.0 }
+    let sy = if stepped.py.len() > 0 { stepped.py[0] } else { 0.0 }
+    let sz = if stepped.pz.len() > 0 { stepped.pz[0] } else { 0.0 }
+    let sr = if stepped.radius.len() > 0 { stepped.radius[0] } else { 1.0 }
 
     let total = width * height * 3
     var fb = List.filled(total, 0.0)
@@ -114,10 +123,14 @@ len(physics.px) == len(physics.radius)
     let lint = sun.intensity.as(Float)
 
     var py = 0
-    while py < height invariant len(fb) == total {
+    while py < height
+        invariant 0 <= py && py <= height && fb.len() == total && lit >= 0
+    {
         let ndc_y = 1.0 - 2.0 * ((py.as(Float)) + 0.5) / hf
         var px = 0
-        while px < width invariant len(fb) == total {
+        while px < width
+            invariant 0 <= px && px <= width && fb.len() == total && lit >= 0
+        {
             let ndc_x = 2.0 * ((px.as(Float)) + 0.5) / wf - 1.0
             // Camera at (0, 0, -4) looking +Z onto sphere at (sx, sy, sz)
             let dx = ndc_x * 2.0 - sx
@@ -144,7 +157,7 @@ len(physics.px) == len(physics.radius)
                 let r_hdr = (ar * diff + spec) * lint + 0.03 * ar
                 let g_hdr = (ag * diff + spec) * lint + 0.03 * ag
                 let b_hdr = (ab * diff + spec) * lint + 0.03 * ab
-                if base + 2 < len(fb) {
+                if base + 2 < fb.len() {
                     fb[base] = aces_tonemap_channel(r_hdr)
                     fb[base + 1] = aces_tonemap_channel(g_hdr)
                     fb[base + 2] = aces_tonemap_channel(b_hdr)
@@ -153,7 +166,7 @@ len(physics.px) == len(physics.radius)
             } else {
                 // Procedural sky gradient background
                 let sky_t = 0.5 * (ndc_y + 1.0)
-                if base + 2 < len(fb) {
+                if base + 2 < fb.len() {
                     fb[base] = 0.06 + 0.04 * sky_t
                     fb[base + 1] = 0.08 + 0.08 * sky_t
                     fb[base + 2] = 0.14 + 0.16 * sky_t

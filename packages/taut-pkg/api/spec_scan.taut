@@ -2,6 +2,7 @@
 // Delimiter/keyword scanners & parameter/tail/field parsers for canonical `api/*.txt` specs.
 
 import std.text
+import std.verify
 
 pure fn sp_is_ws(b Int) Bool {
     b == b' ' || b == b'\t' || b == b'\r' || b == b'\n'
@@ -310,6 +311,7 @@ pure fn sp_parse_param_list(raw Text) List[ApiParam] {
     out
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sp_parse_callable_tail_contract")
 pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], List[Text], Bool) {
     var tail = raw_tail.trim()
     var has_default = false
@@ -324,7 +326,9 @@ pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], 
     var is_reqs List[Bool] = []
     let tlen = tail.len()
     var scan = 0
-    while scan < tlen {
+    while scan < tlen
+        invariant scan >= 0
+    {
         let nr = sp_find_top_level_kw(tail, "requires", scan)
         let ne = sp_find_top_level_kw(tail, "ensures", scan)
         if nr < 0 && ne < 0 {
@@ -345,7 +349,9 @@ pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], 
     var reqs List[Text] = []
     var enss List[Text] = []
     var ci = 0
-    while ci < starts.len() && ci < is_reqs.len() {
+    while ci < starts.len() && ci < is_reqs.len()
+        invariant ci >= 0
+    {
         let pos = starts[ci]
         let is_req = is_reqs[ci]
         let kw_w = if is_req { 8 } else { 7 }
@@ -367,7 +373,11 @@ pure fn sp_parse_callable_tail(raw_tail Text) (Text, ApiGuarantees, List[Text], 
     var header = if head_end <= tlen { api_slice(tail, 0, head_end).trim() } else { tail }
     var g = ApiGuarantees.empty()
     var progress = true
-    while progress {
+    var psteps = 0
+    while progress && psteps < 16
+        invariant psteps >= 0
+    {
+        psteps = api_step_inc(psteps)
         progress = false
         let h = header.trim()
         match h.strip_suffix(" @mem.no_cow") {

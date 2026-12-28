@@ -3,9 +3,11 @@
 // Typed FFI interfaces, pointer aliases, struct declarations, and loader signatures.
 
 import std.text
+import std.verify
 
 impl AbiType {
     /// Maps an `AbiType` to its canonical TypeScript declaration type via single-source `ABI_SCALAR_TABLE`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_ts_type_name_contract")
     pub pure fn ts_type_name(self) Text {
         match self {
             comptime for row in ABI_SCALAR_TABLE {
@@ -18,6 +20,7 @@ impl AbiType {
 
 impl AbiModule {
     /// Emits a deterministic TypeScript ambient declaration file (`.d.ts`) for `self`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_emit_typescript_contract")
     pub pure fn emit_typescript(self) Text {
         let b = text.TextBuilder.new()
         let iface_name = to_pascal_case(self.name) ++ "Abi"

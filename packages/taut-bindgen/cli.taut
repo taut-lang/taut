@@ -6,6 +6,9 @@
 import std.os.args
 import std.os.fs
 import std.text
+import std.verify
+
+attr lean_model(pin Text)
 
 /// Supported output language targets (matching & preparing retirement of Rust `crates/taut-polyglot`).
 pub enum TargetLang {
@@ -32,7 +35,7 @@ pub record BindgenCliResult {
     exit_code Int
     artifacts List[GeneratedArtifact]
     message   Text
-    where exit_code >= 0 && ok == (exit_code == 0)
+    where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
 }
 
 /// Pure OOP CLI controller for `packages/taut-bindgen`.
@@ -41,7 +44,12 @@ pub record BindgenCli {
 }
 
 impl TargetLang {
-    pub pure fn parse(raw Text) Result[TargetLang, Text] {
+    pub pure fn parse(raw Text) Result[TargetLang, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty --lang target (expected: c|python|rust|ts|go|swift|kotlin|all)")
+        }
         let s = raw.trim().to_ascii_lower()
         if s == "c" || s == "c99" || s == "h" {
             return Ok(TargetLang.LangC)
@@ -93,30 +101,46 @@ impl AbiModule {
     {
         let stem = lower_pkg_ident(self.name)
         let pascal = to_pascal_case(self.name)
+        var out List[GeneratedArtifact] = []
         match lang {
-            TargetLang.LangC => [GeneratedArtifact.new("c", stem ++ ".h", self.emit_c())]
-            TargetLang.LangPython => [GeneratedArtifact.new("python", stem ++ ".py", self.emit_python())]
-            TargetLang.LangRust => [GeneratedArtifact.new("rust", stem ++ ".rs", self.emit_rust())]
-            TargetLang.LangTypeScript => [GeneratedArtifact.new("ts", stem ++ ".d.ts", self.emit_typescript())]
-            TargetLang.LangGo => [GeneratedArtifact.new("go", stem ++ ".go", self.emit_go())]
-            TargetLang.LangSwift => [GeneratedArtifact.new("swift", pascal ++ ".swift", self.emit_swift())]
-            TargetLang.LangKotlin => [GeneratedArtifact.new("kotlin", pascal ++ ".kt", self.emit_kotlin())]
-            TargetLang.LangAll => [
-                GeneratedArtifact.new("c", stem ++ ".h", self.emit_c()),
-                GeneratedArtifact.new("python", stem ++ ".py", self.emit_python()),
-                GeneratedArtifact.new("rust", stem ++ ".rs", self.emit_rust()),
-                GeneratedArtifact.new("ts", stem ++ ".d.ts", self.emit_typescript()),
-                GeneratedArtifact.new("go", stem ++ ".go", self.emit_go()),
-                GeneratedArtifact.new("swift", pascal ++ ".swift", self.emit_swift()),
-                GeneratedArtifact.new("kotlin", pascal ++ ".kt", self.emit_kotlin()),
-            ]
+            TargetLang.LangC => {
+                out.push(GeneratedArtifact.new("c", stem ++ ".h", self.emit_c()))
+            }
+            TargetLang.LangPython => {
+                out.push(GeneratedArtifact.new("python", stem ++ ".py", self.emit_python()))
+            }
+            TargetLang.LangRust => {
+                out.push(GeneratedArtifact.new("rust", stem ++ ".rs", self.emit_rust()))
+            }
+            TargetLang.LangTypeScript => {
+                out.push(GeneratedArtifact.new("ts", stem ++ ".d.ts", self.emit_typescript()))
+            }
+            TargetLang.LangGo => {
+                out.push(GeneratedArtifact.new("go", stem ++ ".go", self.emit_go()))
+            }
+            TargetLang.LangSwift => {
+                out.push(GeneratedArtifact.new("swift", pascal ++ ".swift", self.emit_swift()))
+            }
+            TargetLang.LangKotlin => {
+                out.push(GeneratedArtifact.new("kotlin", pascal ++ ".kt", self.emit_kotlin()))
+            }
+            TargetLang.LangAll => {
+                out.push(GeneratedArtifact.new("c", stem ++ ".h", self.emit_c()))
+                out.push(GeneratedArtifact.new("python", stem ++ ".py", self.emit_python()))
+                out.push(GeneratedArtifact.new("rust", stem ++ ".rs", self.emit_rust()))
+                out.push(GeneratedArtifact.new("ts", stem ++ ".d.ts", self.emit_typescript()))
+                out.push(GeneratedArtifact.new("go", stem ++ ".go", self.emit_go()))
+                out.push(GeneratedArtifact.new("swift", pascal ++ ".swift", self.emit_swift()))
+                out.push(GeneratedArtifact.new("kotlin", pascal ++ ".kt", self.emit_kotlin()))
+            }
         }
+        out
     }
 }
 
 pure fn format_import_errors(diags List[CImportDiagnostic]) Text {
     let b = text.TextBuilder.new()
-    let n = len(diags)
+    let n = diags.len()
     var count = 0
     var i = 0
     while i < n
@@ -147,7 +171,9 @@ impl BindgenCli {
     }
 
     /// Executes `import-c <header.h> [--out <out.taut>] [--module <name>] ...` purely (zero I/O).
-    pub pure fn run_import_c(self, argv List[Text], header_src Text) BindgenCliResult {
+    pub pure fn run_import_c(self, argv List[Text], header_src Text) BindgenCliResult
+        ensures result.exit_code >= 0 && result.exit_code <= 2
+    {
         let parsed = args.parse_args(argv, ["out", "o", "module", "m", "lib", "c-src", "ptr-bits"])
         let empty List[GeneratedArtifact] = []
         if parsed.has_flag("help") || parsed.has_flag("h") {
@@ -161,9 +187,9 @@ impl BindgenCli {
         let pos = parsed.positionals()
         // Accept either `["import-c", "foo.h", ...]` or `["foo.h", ...]`
         var header_path = ""
-        if len(pos) >= 2 && pos[0] == "import-c" {
+        if pos.len() >= 2 && pos[0] == "import-c" {
             header_path = pos[1]
-        } else if len(pos) >= 1 && pos[0] != "import-c" {
+        } else if pos.len() >= 1 && pos[0] != "import-c" {
             header_path = pos[0]
         } else {
             return BindgenCliResult {
@@ -231,9 +257,9 @@ impl BindgenCli {
         let art = GeneratedArtifact.new("taut", out_filename, res.taut_source)
         let msg = "imported " ++ header_path ++ " -> " ++ out_filename
             ++ " (" ++ res.module.const_count().to_text() ++ " consts, "
-            ++ len(res.module.structs).to_text() ++ " structs, "
-            ++ len(res.module.unions).to_text() ++ " unions, "
-            ++ len(res.module.funcs).to_text() ++ " extern fns)"
+            ++ res.module.structs.len().to_text() ++ " structs, "
+            ++ res.module.unions.len().to_text() ++ " unions, "
+            ++ res.module.funcs.len().to_text() ++ " extern fns)"
         BindgenCliResult {
             ok = true,
             exit_code = 0,
@@ -243,6 +269,7 @@ impl BindgenCli {
     }
 
     /// Reads `<header_path>` from disk, parses & emits Taut FFI bindings, and writes `<out_path>`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_import_c_file_contract")
     pub fn import_c_file(
         self,
         header_path Text,
@@ -264,8 +291,10 @@ impl BindgenCli {
     }
 
     /// Executes CLI argument parsing + either `import-c` or JSON ABI export purely (zero I/O).
-    pub pure fn run_args(self, argv List[Text], input_src Text) BindgenCliResult {
-        if len(argv) > 0 && argv[0] == "import-c" {
+    pub pure fn run_args(self, argv List[Text], input_src Text) BindgenCliResult
+        ensures result.exit_code >= 0 && result.exit_code <= 2
+    {
+        if argv.len() > 0 && argv[0] == "import-c" {
             return self.run_import_c(argv, input_src)
         }
         let parsed = args.parse_args(argv, ["lang", "l", "out", "o"])
@@ -279,7 +308,7 @@ impl BindgenCli {
             }
         }
         let pos = parsed.positionals()
-        if len(pos) > 0 && pos[0] == "import-c" {
+        if pos.len() > 0 && pos[0] == "import-c" {
             return self.run_import_c(argv, input_src)
         }
         let raw_lang = match parsed.get_opt("lang") {

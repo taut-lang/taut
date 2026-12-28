@@ -78,7 +78,7 @@ fn test_game_math_no_heap_alloc_ecs_and_collisions() {
 
     // 5. Compile-time registered `@game.ecs_system` schedule (zero runtime reflection!)
     let syss = registered_ecs_systems()
-    assert len(syss) == 2 && syss[0] == "fixed_update:sys_integrate_physics"
+    assert syss.len() == 2 && syss[0] == "fixed_update:sys_integrate_physics"
         && syss[1] == "collision:sys_broadphase_aabb"
 
     // 6. Contiguous SoA Archetype ECS batch physics integration
@@ -86,9 +86,9 @@ fn test_game_math_no_heap_alloc_ecs_and_collisions() {
     .spawn(0.0, 10.0, 0.0, 2.0, 0.0, 0.0, 1.0, 0.5)
     .spawn(5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
     assert tbl0.count() == 2
-    if len(tbl0.px) == 2 && len(tbl0.py) == 2 && len(tbl0.pz) == 2 &&
-    len(tbl0.vx) == 2 && len(tbl0.vy) == 2 && len(tbl0.vz) == 2 &&
-    len(tbl0.inv_mass) == 2 && len(tbl0.radius) == 2 {
+    if tbl0.px.len() == 2 && tbl0.py.len() == 2 && tbl0.pz.len() == 2 &&
+    tbl0.vx.len() == 2 && tbl0.vy.len() == 2 && tbl0.vz.len() == 2 &&
+    tbl0.inv_mass.len() == 2 && tbl0.radius.len() == 2 {
         let tbl1 = tbl0.integrate_all(0.5, -10.0)
         // Dynamic entity 0: vy = -5.0, py = 10.0 + (-5.0)*0.5 = 7.5, px = 1.0; static entity 1 unchanged
         assert math.abs(tbl1.px[0] - 1.0) < 0.001 && math.abs(tbl1.py[0] - 7.5) < 0.001
@@ -149,13 +149,13 @@ fn test_game_math_no_heap_alloc_ecs_and_collisions() {
         color_r = 1.0f32, color_g = 0.98f32, color_b = 0.92f32, shadow_id = 0.as(Int32),
     }
     let scene_phys = ArchetypePhysicsTable.new().spawn(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.2)
-    if len(scene_phys.px) == 1 && len(scene_phys.py) == 1 && len(scene_phys.pz) == 1 &&
-    len(scene_phys.vx) == 1 && len(scene_phys.vy) == 1 && len(scene_phys.vz) == 1 &&
-    len(scene_phys.inv_mass) == 1 && len(scene_phys.radius) == 1 {
+    if scene_phys.px.len() == 1 && scene_phys.py.len() == 1 && scene_phys.pz.len() == 1 &&
+    scene_phys.vx.len() == 1 && scene_phys.vy.len() == 1 && scene_phys.vz.len() == 1 &&
+    scene_phys.inv_mass.len() == 1 && scene_phys.radius.len() == 1 {
         match render_verified_pbr_frame(16, 16, mat, sun, scene_phys, 0.016) {
             Ok(frame) => {
                 assert frame.width == 16 && frame.height == 16
-                assert len(frame.rgb_pixels) == 16 * 16 * 3
+                assert frame.rgb_pixels.len() == 16 * 16 * 3
                 assert frame.render_passes == 3 && frame.entities_step == 1
                 assert frame.lit_pixels > 40
                 // Center pixel (8, 8) lies on illuminated red-metallic sphere -> R > B and ACES bounded <= 1.0!
@@ -165,7 +165,19 @@ fn test_game_math_no_heap_alloc_ecs_and_collisions() {
             }
             Err(_) => { assert false }
         }
+        // Regression: 16K framebuffer dimension guard
+        match render_verified_pbr_frame(20000, 16, mat, sun, scene_phys, 0.016) {
+            Ok(_) => { assert false }
+            Err(e) => { assert e.len() > 0 }
+        }
     } else {
         assert false
     }
+
+    // Regression: NaN-safe ACES tonemap & audio mixer
+    let nan = 0.0 / 0.0
+    let tm_nan = aces_tonemap_channel(nan)
+    assert tm_nan >= 0.0 && tm_nan <= 1.0
+    let mix_nan = mix_audio_sample(nan, 1.0, 0.0, 1.0)
+    assert mix_nan >= -1.0 && mix_nan <= 1.0
 }

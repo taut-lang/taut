@@ -6,6 +6,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 
 pub record CounterexampleEntry {
     pub field Text
@@ -48,6 +49,7 @@ pub record EntityVerdictReport {
 }
 
 impl EntityVerdictReport {
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_entity_verdict_to_json_contract")
     pub pure fn to_json(self) json.JsonValue {
         var cx_obj = json.JsonValue.object()
         for cx in self.counterexamples {
@@ -709,6 +711,7 @@ pure fn ev_check_capabilities(v1 ProgramSchema, v2 ProgramSchema) List[Capabilit
 
 impl ProgramSchema {
     /// Checks multi-entity, enum, and capability rolling-upgrade compatibility (`v1 -> v2`).
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_program_check_evolution_contract")
     pub pure fn check_evolution(self, next ProgramSchema, mode CompatMode) ProgramEvolutionReport {
         let v1_hash = self.receipt_sha256()
         let v2_hash = next.receipt_sha256()
@@ -830,7 +833,9 @@ impl ProgramSchema {
 }
 
 impl ProgramEvolutionReport {
-    pub pure fn total_issue_count(self) Int {
+    pub pure fn total_issue_count(self) Int
+        ensures result >= 0
+    {
         var total = 0
         for e in self.entities {
             let k = e.issues.len()
@@ -850,7 +855,7 @@ impl ProgramEvolutionReport {
                 total += k
             }
         }
-        total
+        if total >= 0 { total } else { 0 }
     }
 
     pub pure fn to_json(self) json.JsonValue {
@@ -881,6 +886,7 @@ impl ProgramEvolutionReport {
         self.to_json().stringify()
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_program_format_summary_contract")
     pub pure fn format_summary(self, v1_label Text, v2_label Text) Text {
         let b = text.TextBuilder.new()
         b.push("Evolution Compatibility Check: ")
