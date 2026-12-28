@@ -31,7 +31,7 @@ impl StdShimNeeds {
 impl AstLowerer {
     /// Resolves `collections.Map[K, V]` / `Map[K, V]` retaining `V`'s `MirType` key in `elem_name`.
     pure fn resolve_map_type_node(self, tn syntax.TypeNode, depth Int) MirType {
-        let vty = if len(tn.args) >= 2 { self.resolve_type_id(tn.args[1], mir_inc(depth)) } else { MirType.int64() }
+        let vty = if tn.args.len() >= 2 { self.resolve_type_id(tn.args[1], mir_inc(depth)) } else { MirType.int64() }
         var mty = MirType.record_ty("Map", 3)
         mty.elem_name = AstLowerer.mir_type_key(vty)
         mty
@@ -60,7 +60,7 @@ impl AstLowerer {
             return
         }
         let idx = dst.raw()
-        if idx < 0 || idx >= len(self.val_tys) {
+        if idx < 0 || idx >= self.val_tys.len() {
             return
         }
         if callee == "Map__get_i" || callee == "Map__get_p" {
@@ -85,11 +85,11 @@ impl AstLowerer {
         var n_math = false
         var n_fft = false
         var i = 0
-        while i < len(decls) {
+        while i < decls.len() {
             let did = decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
-                if idx >= 0 && idx < len(self.arena.decls) {
+                if idx >= 0 && idx < self.arena.decls.len() {
                     let d = self.arena.decls[idx]
                     if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
                         if d.name == "std.os.io" { n_io = true }
@@ -554,6 +554,7 @@ pure fn std_shim_fs_src() Text {
         ++ "    fn __mir_os_is_file(path Text) Bool\n"
         ++ "    fn __mir_os_mkdir(path Text) Bool\n"
         ++ "    fn __mir_os_unlink(path Text) Bool\n"
+        ++ "    fn __mir_os_rename(src Text, dst Text) Bool\n"
         ++ "    fn __mir_os_read_file_bytes(path Text, inout ok Bool) Bytes\n"
         ++ "    fn __mir_os_write_file_text(path Text, content Text) Bool\n"
         ++ "    fn __mir_os_write_file_bytes(path Text, data Bytes) Bool\n"

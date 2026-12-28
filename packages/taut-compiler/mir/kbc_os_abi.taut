@@ -5,7 +5,7 @@
 
 import std.text
 
-pub const KBC_OS_HELPER_COUNT Int = 24
+pub const KBC_OS_HELPER_COUNT Int = 25
 pub const KBC_OS_DATA_BLOB_COUNT Int = 4
 
 pub record KbcOsSyms {
@@ -33,6 +33,7 @@ pub record KbcOsSyms {
     pub uexit_idx        Int
     pub gettimeofday_idx Int
     pub drain_fd_idx     Int
+    pub rename_idx       Int
     pub cli_args_blob    Int
     pub mode_rb_blob     Int
     pub mode_wb_blob     Int
@@ -81,6 +82,7 @@ impl KbcOsSyms {
         let i21 = mir_inc(i20)
         let i22 = mir_inc(i21)
         let i23 = mir_inc(i22)
+        let i24 = mir_inc(i23)
         let b0 = blob_base
         let b1 = mir_inc(b0)
         let b2 = mir_inc(b1)
@@ -113,6 +115,7 @@ impl KbcOsSyms {
             uexit_idx = i21
             gettimeofday_idx = i22
             drain_fd_idx = i23
+            rename_idx = i24
             cli_args_blob = cli_args_blob
             mode_rb_blob = b0
             mode_wb_blob = b1
@@ -174,6 +177,7 @@ impl KbcOsSyms {
         } else {
             fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx))
         }
+        fbs.push(KbcFnBuf.new_extern("rename", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
     }
 }
 
@@ -657,6 +661,7 @@ pure fn kbc_emit_os_helper_for_target(
     if name == "__mir_os_is_file" { return Ok(build_os_is_file(os_rt)) }
     if name == "__mir_os_mkdir" { return Ok(build_os_mkdir(os_rt.mkdir_idx)) }
     if name == "__mir_os_unlink" { return Ok(build_os_unlink(os_rt.unlink_idx)) }
+    if name == "__mir_os_rename" { return Ok(build_os_rename(os_rt.rename_idx)) }
     if name == "__mir_os_read_file_bytes" { return Ok(build_os_read_file_bytes(rt, os_rt)) }
     if name == "__mir_os_write_file_text" { return Ok(build_os_write_file_text(rt.strlen_idx, os_rt)) }
     if name == "__mir_os_write_file_bytes" { return Ok(build_os_write_file_bytes(os_rt)) }
@@ -912,6 +917,15 @@ pure fn build_os_mkdir(mkdir_idx Int) KbcFnBuf {
 pure fn build_os_unlink(unlink_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_unlink", [K_TY_PTR], [K_TY_I1])
     let rc = fb.emit_call(unlink_idx, K_TY_I32, [0])
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
+    fb.emit_ret([ok])
+    fb
+}
+
+pure fn build_os_rename(rename_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_rename", [K_TY_PTR, K_TY_PTR], [K_TY_I1])
+    let rc = fb.emit_call(rename_idx, K_TY_I32, [0, 1])
     let z32 = fb.const_int(K_TY_I32, 0)
     let ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
     fb.emit_ret([ok])

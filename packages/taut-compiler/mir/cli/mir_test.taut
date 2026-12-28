@@ -2714,3 +2714,48 @@ pub fn main() Int {
     assert rc_o0 == 23
     assert rc_o2 == 23
 }
+
+@test
+fn test_fs_rename_uses_native_rename_syscall_not_fork_mv() {
+    // Regression: `fs.rename` in Pure-Taut MIR stdlib shims MUST emit direct libc `rename(2)` via
+    // `__mir_os_rename` (NEVER fork+exec `"mv"` via `__mir_os_spawn_capture`, which caused 7,000+
+    // multi-GiB `fork()` calls during `tautc-s2` verification cache writes).
+    let src = """
+import std.os.fs
+
+pub fn main() Int {
+    let a = "/tmp/taut_mir_os_rename_src.txt"
+    let b = "/tmp/taut_mir_os_rename_dst.txt"
+    discard fs.remove_file(a)
+    discard fs.remove_file(b)
+    if fs.write(a, "rename-ok").is_err() { return 1 }
+    if !fs.rename(a, b) { return 2 }
+    if fs.is_file(a) { return 3 }
+    let got = match fs.read(b) { Ok(s) => s, Err(_) => "" }
+    discard fs.remove_file(b)
+    if got == "rename-ok" { 0 } else { 4 }
+}
+"""
+    let m = match mir.AstLowerer.lower_source("fs_rename_native", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("fs_rename_native lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let dump = m.dump()
+    assert dump.contains("__mir_os_rename")
+    assert !dump.contains("mv")
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("fs_rename_native emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, _) = run_kbc_native_for_test("fs_rename_native", kbc)
+    assert rc == 0
+}
