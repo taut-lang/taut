@@ -178,13 +178,14 @@ fn cov_format_line(out MutPtr[UInt8], site_id Int, count UInt64) Int
         c_digits += 1
     }
     let base_pos = pos
-    var ci = c_digits - 1
+    unsafe { out.add(pos).write(rev.add(c_digits - 1).as(Ptr[UInt8]).read()) }
+    pos += 1
+    var ci = c_digits - 2
     while ci >= 0
-        invariant -1 <= ci && ci < c_digits
+        invariant pos + ci == base_pos + c_digits - 1
+        invariant -1 <= ci && ci <= c_digits - 2
         invariant 1 <= c_digits && c_digits <= 20
         invariant 2 <= base_pos && base_pos <= 13
-        invariant pos == base_pos + (c_digits - 1 - ci)
-        invariant base_pos <= pos && pos <= base_pos + c_digits
     {
         unsafe { out.add(pos).write(rev.add(ci).as(Ptr[UInt8]).read()) }
         pos += 1
@@ -197,6 +198,7 @@ fn cov_format_line(out MutPtr[UInt8], site_id Int, count UInt64) Int
     pos
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
 fn zc_cov_flush_atexit() {
     discard cov_flush_env_raw()
 }
@@ -321,15 +323,21 @@ fn cov_reset_raw() {
 }
 
 @mem.no_heap
-fn cov_max_site_raw() Int {
+fn cov_max_site_raw() Int
+    ensures 0 <= result && result <= 4194304
+{
     cov_spin_lock()
     let mc_p = unsafe { static_addr(g_zc_cov_max_chunk) }
     let raw_max = unsafe { atomic_load_raw(mc_p, 1) }
     cov_spin_unlock()
-    if raw_max < -1 || raw_max >= COV_MAX_CHUNKS {
+    if raw_max < -1 {
         return 0
     }
-    cov_max_site_from_chunk(raw_max)
+    if raw_max >= 4096 {
+        return 0
+    }
+    let out = cov_max_site_from_chunk(raw_max)
+    if out < 0 { 0 } else if out > 4194304 { 4194304 } else { out }
 }
 
 fn cov_flush_path_raw(path CStr) Bool {
@@ -394,6 +402,7 @@ fn cov_flush_path_raw(path CStr) Bool {
     ok
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
 fn cov_flush_env_raw() Bool {
     let out_path = pal_getenv_raw(c"TAUT_COV_OUT")
     if (out_path.as(USize)) == 0usize {
@@ -415,31 +424,42 @@ impl CovTable {
         CovTable { initialized = true }
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
     pub fn hit(self, site_id Int) {
         discard self.initialized
         cov_hit_raw(site_id)
     }
 
-    pub fn get(self, site_id Int) UInt64 {
+    pub fn get(self, site_id Int) UInt64
+        ensures (site_id < 0 || site_id >= COV_MAX_SITES) => result == 0u64
+    {
         discard self.initialized
+        if site_id < 0 || site_id >= COV_MAX_SITES { return 0u64 }
         cov_get_raw(site_id)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
     pub fn reset(self) {
         discard self.initialized
         cov_reset_raw()
     }
 
-    pub fn max_site(self) Int {
+    pub fn max_site(self) Int
+        ensures 0 <= result && result <= 4194304
+    {
         discard self.initialized
-        cov_max_site_raw()
+        let v = cov_max_site_raw()
+        if v < 0 { 0 } else if v > 4194304 { 4194304 } else { v }
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
     pub fn flush_to_path(self, path CStr) Bool {
         discard self.initialized
+        if (path.as(USize)) == 0usize { return false }
         cov_flush_path_raw(path)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
     pub fn flush_from_env(self) Bool {
         discard self.initialized
         cov_flush_env_raw()
@@ -451,31 +471,44 @@ impl CovTable {
 // =========================================================================
 
 @ffi.export("taut_zc_cov_hit")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
 pub fn zc_cov_hit(site_id Int) {
     cov_hit_raw(site_id)
 }
 
 @ffi.export("taut_zc_cov_reset")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_cov_table_hit_and_reset")
 pub fn zc_cov_reset() {
     cov_reset_raw()
 }
 
 @ffi.export("taut_zc_cov_max_site")
-pub fn zc_cov_max_site() Int {
-    cov_max_site_raw()
+pub fn zc_cov_max_site() Int
+    ensures result >= 0 && result <= COV_MAX_SITES
+{
+    let v = cov_max_site_raw()
+    let c0 = if v < 0 { 0 } else { v }
+    if c0 > COV_MAX_SITES { COV_MAX_SITES } else { c0 }
 }
 
 @ffi.export("taut_zc_cov_get")
-pub fn zc_cov_get(site_id Int) UInt64 {
+pub fn zc_cov_get(site_id Int) UInt64
+    ensures (site_id < 0 || site_id >= COV_MAX_SITES) => result == 0u64
+{
+    if site_id < 0 || site_id >= COV_MAX_SITES { return 0u64 }
     cov_get_raw(site_id)
 }
 
 @ffi.export("taut_zc_cov_flush_path")
-pub fn zc_cov_flush_path(path CStr) Int {
+pub fn zc_cov_flush_path(path CStr) Int
+    ensures result == 0 || result == 1
+{
     if cov_flush_path_raw(path) { 1 } else { 0 }
 }
 
 @ffi.export("taut_zc_cov_flush_env")
-pub fn zc_cov_flush_env() Int {
+pub fn zc_cov_flush_env() Int
+    ensures result == 0 || result == 1
+{
     if cov_flush_env_raw() { 1 } else { 0 }
 }

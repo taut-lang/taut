@@ -16,8 +16,6 @@
 //   - Pure-Taut Sparse MoE with bounded GPU LRU cache + uncached SSD `pread` streaming
 
 import std.core as types
-import std.core as ops
-import std.os.io
 import std.text
 import std.text as builder
 import taut_ai.gguf
@@ -88,20 +86,27 @@ pub record LLM {
     pub max_ctx     Int
 }
 
+attr lean_model(pin Text)
+
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 pub fn now_ms() Float { hal.ai_now_ms() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 pub fn write_file_bytes(path Text, data Bytes) Bool { hal.ai_write_file_bytes(path, data) }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 fn failed_llm(msg Text) LLM {
     var m = LLM.default()
     m.err_msg = msg
     m
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 fn encode_quant_embed(p hal.LlmPipelines, wbuf Int, w_off Int, w_ty Int, tok_id Int, d Int, outbuf Int) {
     let pipe = if w_ty == 2 { p.embed_q4_0 } else if w_ty == 14 { p.embed_q6_k } else { p.embed_q8_0 }
-    hal.ai_dispatch(pipe, b0=wbuf, o0=w_off, b1=outbuf, p0=tok_id, p1=d, gx=hal.ai_ceil_div(d, 256), tx=256)
+    discard hal.ai_dispatch(pipe, b0=wbuf, o0=w_off, b1=outbuf, p0=tok_id, p1=d, gx=hal.ai_ceil_div(d, 256), tx=256)
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 fn encode_quant_gemv(
     p hal.LlmPipelines,
     wbuf Int,
@@ -115,7 +120,7 @@ fn encode_quant_gemv(
 ) {
     let pipe = if w_ty == 2 { p.q4_0_gemv } else if w_ty == 3 { p.q4_1_gemv } else if w_ty == 14 { p.q6_k_gemv } else { p.q8_0_gemv }
     let rows_per_tg = if w_ty == 14 { 4 } else { 8 }
-    hal.ai_dispatch(
+    discard hal.ai_dispatch(
         pipe,
         b0=wbuf, o0=w_off, b1=xbuf, b2=outbuf,
         p0=n_rows, p1=k_dim, p2=add_out,
@@ -123,6 +128,7 @@ fn encode_quant_gemv(
     )
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 fn encode_quant_mma_sk(
     p hal.LlmPipelines,
     wbuf Int,
@@ -145,7 +151,7 @@ fn encode_quant_mma_sk(
         } else {
             p.q8_0_gemm_small_b
         }
-        hal.ai_dispatch(
+        discard hal.ai_dispatch(
             sb_pipe,
             b0=wbuf, o0=w_off, b1=x_f16, b2=out_f32,
             p0=m_dim, p1=n_dim, p2=k_dim, p3=add_out,
@@ -168,7 +174,13 @@ fn encode_quant_mma_sk(
     let gn = if use_large_m { hal.ai_ceil_div(n_dim, 16) } else { hal.ai_ceil_div(n_dim, 64) }
     let base_tgs = gm * gn
     let want_sk = if base_tgs >= 64 { 1 } else if base_tgs >= 24 { 2 } else { 4 }
-    let use_sk = if want_sk > 1 && (k_dim % (32 * want_sk)) == 0 { want_sk } else { 1 }
+    let use_sk = if want_sk == 2 && (k_dim % 64) == 0 {
+        2
+    } else if want_sk == 4 && (k_dim % 128) == 0 {
+        4
+    } else {
+        1
+    }
     if use_sk > 1 {
         hal.ai_dispatch(
             pipe,
@@ -176,14 +188,14 @@ fn encode_quant_mma_sk(
             p0=m_dim, p1=n_dim, p2=k_dim, p3=0, p4=use_sk,
             gx=gn, gy=gm, gz=use_sk, tx=128,
         )
-        hal.ai_dispatch(
+        discard hal.ai_dispatch(
             p.splitk_reduce,
             b0=split_buf, b1=out_f32,
             p0=m_dim * n_dim, p1=use_sk, p2=add_out,
             gx=hal.ai_ceil_div(m_dim * n_dim, 256), tx=256,
         )
     } else {
-        hal.ai_dispatch(
+        discard hal.ai_dispatch(
             pipe,
             b0=wbuf, o0=w_off, b1=x_f16, b2=out_f32,
             p0=m_dim, p1=n_dim, p2=k_dim, p3=add_out, p4=1,
@@ -192,12 +204,13 @@ fn encode_quant_mma_sk(
     }
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 fn encode_step_internal(m LLM, tok_id Int, pos Int, compute_logits Bool) {
     let p = m.pipes
     let d = m.meta.d_model
     let dff = m.meta.d_ff
-    let nh = m.meta.n_heads
-    let nkv = m.meta.n_kv
+    let nh Int = m.meta.n_heads
+    let nkv Int = m.meta.n_kv
     let hd = if nh > 0 { d / nh } else { 64 }
     let kv_dim = nkv * hd
     let kv_layer_bytes = m.max_ctx * kv_dim * 2
@@ -212,7 +225,9 @@ fn encode_step_internal(m LLM, tok_id Int, pos Int, compute_logits Bool) {
     encode_quant_embed(p, m.mmap_buf, m.embd_off, m.embd_ty, tok_id, d, m.b_x)
 
     var l = 0
-    while l < len(m.layers) {
+    while l < m.layers.len()
+        invariant 0 <= l
+    {
         let lo = m.layers[l]
         let kv_off = l * kv_layer_bytes
 
@@ -313,12 +328,13 @@ fn encode_step_internal(m LLM, tok_id Int, pos Int, compute_logits Bool) {
     }
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 fn encode_prefill_mma(m LLM, n_prompt Int) {
     let p = m.pipes
     let d = m.meta.d_model
     let dff = m.meta.d_ff
-    let nh = m.meta.n_heads
-    let nkv = m.meta.n_kv
+    let nh Int = m.meta.n_heads
+    let nkv Int = m.meta.n_kv
     let hd = if nh > 0 { d / nh } else { 64 }
     let kv_dim = nkv * hd
     let kv_layer_bytes = m.max_ctx * kv_dim * 2
@@ -343,7 +359,9 @@ fn encode_prefill_mma(m LLM, n_prompt Int) {
     )
 
     var l = 0
-    while l < len(m.layers) {
+    while l < m.layers.len()
+        invariant 0 <= l
+    {
         let lo = m.layers[l]
         let kv_off = l * kv_layer_bytes
         hal.ai_dispatch(
@@ -401,10 +419,20 @@ fn encode_prefill_mma(m LLM, n_prompt Int) {
     }
 
     let last_off = (n_prompt - 1) * d * 4
-    hal.ai_dispatch(p.rmsnorm, b0=m.b_x, o0=last_off, b1=m.mmap_buf, o1=m.out_norm, b2=m.b_xn, p0=d, f0=eps, tx=256)
+    discard hal.ai_dispatch(
+        p.rmsnorm,
+        b0=m.b_x,
+        o0=last_off,
+        b1=m.mmap_buf,
+        o1=m.out_norm,
+        b2=m.b_xn,
+        p0=d,
+        f0=eps,
+        tx=256
+    )
     encode_quant_gemv(p, m.mmap_buf, m.lm_off, m.lm_ty, m.b_xn, m.b_logits, m.meta.vocab_size, d, 0)
-    hal.ai_dispatch(p.argmax_s1, b0=m.b_logits, b1=m.b_pv, b2=m.b_pi, p0=m.meta.vocab_size, gx=256, tx=256)
-    hal.ai_dispatch(p.argmax_s2, b0=m.b_pv, b1=m.b_pi, b2=m.b_tok, p0=256, tx=256)
+    discard hal.ai_dispatch(p.argmax_s1, b0=m.b_logits, b1=m.b_pv, b2=m.b_pi, p0=m.meta.vocab_size, gx=256, tx=256)
+    discard hal.ai_dispatch(p.argmax_s2, b0=m.b_pv, b1=m.b_pi, b2=m.b_tok, p0=256, tx=256)
 }
 
 pure fn sample_exp_approx(x Float) Float {
@@ -422,6 +450,7 @@ pure fn sample_exp_approx(x Float) Float {
 }
 
 impl LLM {
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn load(path Text, max_ctx types.Positive[Int] = 2048) Result[LLM, Text] {
         let pipes = hal.ai_compile_llm_pipelines()?
         let mmap_buf = hal.ai_mmap_file(path)
@@ -453,7 +482,9 @@ impl LLM {
         var all_mma = (embd_ty == 2 || embd_ty == 8 || embd_ty == 14)
         var layers List[LayerWeights] = []
         var l = 0
-        while l < meta.n_layers {
+        while l < meta.n_layers
+            invariant 0 <= l
+        {
             let pfx = "blk." ++ text.from_int(l) ++ "."
             let wq_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "attn_q.weight")
             let wk_ty = gguf.gguf_find_tensor_type(meta, pfx ++ "attn_k.weight")
@@ -490,7 +521,7 @@ impl LLM {
                 hal.ai_buf_free(mmap_buf)
                 return Err("Missing layer weight in GGUF at blk." ++ text.from_int(l))
             }
-            layers = push(layers, lo)
+            layers.push(lo)
             l += 1
         }
 
@@ -552,6 +583,7 @@ impl LLM {
         })
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn new(path Text, max_ctx types.Positive[Int] = 2048) LLM {
         match LLM.load(path, max_ctx=max_ctx) {
             Ok(m) => m
@@ -570,37 +602,47 @@ impl LLM {
     pub pure fn vocab_size(self) Int { self.meta.vocab_size }
     pub pure fn bos_id(self) Int { self.meta.bos_id }
     pub pure fn eos_id(self) Int { self.meta.eos_id }
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn device_name(self) Text { hal.ai_gpu_device_name() }
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn rss_mb(self) Int { hal.ai_rss_mb() }
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn vram_mb(self) Int { hal.ai_gpu_vram_mb() }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn tokenize(self, prompt Text, add_bos Bool = true) List[Int] {
         var toks List[Int] = []
         if add_bos && self.meta.bos_id >= 0 {
-            toks = push(toks, self.meta.bos_id)
+            toks.push(self.meta.bos_id)
         }
         let body = gguf.gguf_encode_segment(self.meta, prompt)
         var i = 0
-        while i < len(body) {
-            toks = push(toks, body[i])
+        while i < body.len()
+            invariant 0 <= i
+        {
+            toks.push(body[i])
             i += 1
         }
         toks
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn detokenize(self, tok_id Int) Text {
         gguf.gguf_decode_token(self.meta, tok_id)
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn prefill(self, tokens List[Int]) Int {
-        if !self.ready || len(tokens) == 0 { return -1 }
-        let n_p = len(tokens)
+        if !self.ready || tokens.len() == 0 { return -1 }
+        let n_p = tokens.len()
         if self.all_q8_0 && n_p >= 2
             && ((n_p <= 16 && self.pipes.q4_0_gemm_small_b > 0) || (self.pipes.q8_0_gemm_batch_mma > 0 && self.pipes.q4_0_gemm_batch_mma > 0)) {
             var p32 List[Int32] = []
             var i = 0
-            while i < n_p {
-                p32 = push(p32, tokens[i].as!(Int32))
+            while i < n_p
+                invariant 0 <= i && i <= n_p
+            {
+                p32.push(tokens[i].as!(Int32))
                 i += 1
             }
             hal.ai_buf_write_i32(self.b_pids, 0, p32)
@@ -608,28 +650,32 @@ impl LLM {
             encode_prefill_mma(self, n_p)
             hal.ai_cmd_commit_wait()
             let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-            return r[0].as(Int)
+            return if r.len() > 0 { r[0].as(Int) } else { -1 }
         }
         hal.ai_cmd_begin()
         var i = 0
-        while i < n_p {
+        while i < n_p
+            invariant 0 <= i && i <= n_p
+        {
             encode_step_internal(self, tokens[i], i, i == n_p - 1)
             i += 1
         }
         hal.ai_cmd_commit_wait()
         let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-        r[0].as(Int)
+        if r.len() > 0 { r[0].as(Int) } else { -1 }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn step(self, tok_id Int, pos Int) Int {
         if !self.ready { return -1 }
         hal.ai_cmd_begin()
         encode_step_internal(self, tok_id, pos, true)
         hal.ai_cmd_commit_wait()
         let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-        r[0].as(Int)
+        if r.len() > 0 { r[0].as(Int) } else { -1 }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn sample(
         self,
         temperature types.NonNegFloat = 0.0,
@@ -640,19 +686,24 @@ impl LLM {
         if !self.ready { return -1 }
         if temperature <= 0.0001 {
             let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-            return r[0].as(Int)
+            return if r.len() > 0 { r[0].as(Int) } else { -1 }
         }
         let v = self.meta.vocab_size
         let logits = hal.ai_buf_read_f32(self.b_logits, 0, v)
+        let lim = if v < logits.len() { v } else { logits.len() }
         let k = if top_k > 0 && top_k < 64 { top_k } else { 40 }
-        var top_ids List[Int] = list_filled(k, 0)
-        var top_vals List[Float] = list_filled(k, -1000000000.0)
+        var top_ids List[Int] = List.filled(k, 0)
+        var top_vals List[Float] = List.filled(k, -1000000000.0)
         var i = 0
-        while i < v {
+        while i < lim && i < logits.len()
+            invariant 0 <= i && top_ids.len() == k && top_vals.len() == k
+        {
             let lv = logits[i].as(Float)
             if lv > top_vals[k - 1] {
                 var pos = k - 1
-                while pos > 0 && lv > top_vals[pos - 1] {
+                while pos > 0 && lv > top_vals[pos - 1]
+                    invariant 0 <= pos && pos < k && top_ids.len() == k && top_vals.len() == k
+                {
                     top_vals[pos] = top_vals[pos - 1]
                     top_ids[pos] = top_ids[pos - 1]
                     pos -= 1
@@ -663,21 +714,25 @@ impl LLM {
             i += 1
         }
         let mx = top_vals[0]
-        var probs List[Float] = list_filled(k, 0.0)
+        var probs List[Float] = List.filled(k, 0.0)
         var psum = 0.0
         var j = 0
-        while j < k {
+        while j < k
+            invariant 0 <= j && j <= k && probs.len() == k && top_vals.len() == k
+        {
             let w = sample_exp_approx((top_vals[j] - mx) / temperature)
             probs[j] = w
             psum = psum + w
             j += 1
         }
         if psum <= 0.0 { return top_ids[0] }
-        let h = ((seed * 1103515245 + 12345) & 2147483647).as(Float)
+        let h = ((wrapping { seed * 1103515245 + 12345 }) & 2147483647).as(Float)
         let u = (h / 2147483647.0) * psum * (if top_p > 0.0 && top_p <= 1.0 { top_p } else { 1.0 })
         var cdf = 0.0
         var c = 0
-        while c < k {
+        while c < k
+            invariant 0 <= c && c <= k && probs.len() == k && top_ids.len() == k
+        {
             cdf = cdf + probs[c]
             if cdf >= u { return top_ids[c] }
             c += 1
@@ -685,6 +740,7 @@ impl LLM {
         top_ids[0]
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn generate(
         self,
         prompt Text,
@@ -699,7 +755,7 @@ impl LLM {
             }
         }
         let ptoks = self.tokenize(prompt, add_bos=true)
-        let n_p = len(ptoks)
+        let n_p = ptoks.len()
         let t0 = hal.ai_now_ms()
         var next_tok = self.prefill(ptoks)
         if temperature > 0.0001 {
@@ -711,15 +767,17 @@ impl LLM {
         var tb = builder.TextBuilder.new()
         var pos = n_p
         var g = 0
-        while g < max_tokens && pos < self.max_ctx {
-            out_toks = push(out_toks, next_tok)
+        while g < max_tokens && pos < self.max_ctx
+            invariant 0 <= g && g <= max_tokens
+        {
+            out_toks.push(next_tok)
             tb.push(self.detokenize(next_tok))
             if next_tok == self.meta.eos_id || next_tok == 128009 {
                 g = max_tokens
             } else {
                 let raw_tok = self.step(next_tok, pos)
                 next_tok = if temperature > 0.0001 {
-                    self.sample(temperature=temperature, top_k=top_k, top_p=top_p, seed=42 + g + 1)
+                    self.sample(temperature=temperature, top_k=top_k, top_p=top_p, seed=wrapping { 42 + g + 1 })
                 } else {
                     raw_tok
                 }
@@ -729,7 +787,7 @@ impl LLM {
         }
         let t2 = hal.ai_now_ms()
         let dec_ms = t2 - t1
-        let n_gen = len(out_toks)
+        let n_gen = out_toks.len()
         let tps = if dec_ms > 0.0 && n_gen > 1 { ((n_gen - 1).as(Float)) * 1000.0 / dec_ms } else { 0.0 }
         GenerateResult {
             text          = tb.finish(),
@@ -741,6 +799,7 @@ impl LLM {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn free(self) {
         if !self.ready { return }
         hal.ai_buf_free(self.b_x)
@@ -786,8 +845,9 @@ pub record MoECache {
 }
 
 impl MoECache {
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract")
     pub fn new(n_slots types.Positive[Int], expert_bytes types.Positive[Int], ssd_path Text) MoECache {
-        let stride = ((expert_bytes + 255) / 256) * 256
+        let stride = (((expert_bytes - 1) / 256) + 1) * 256
         MoECache {
             n_slots,
             slot_bytes     = stride,
@@ -804,25 +864,25 @@ impl MoECache {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract")
     pub fn acquire(inout self, eid types.NonNegative[Int]) types.NonNegative[Int]
         ensures result >= 0 && result < self.n_slots
     {
-        let next_clk = self.clock + 1
+        let n = self.n_slots
+        if self.slot_eids.len() < n || self.slot_stamp.len() < n {
+            return 0
+        }
+        let next_clk = if self.clock < 2147483647 { self.clock + 1 } else { self.clock }
         var i = 0
-        while i < self.n_slots
-            invariant i >= 0
+        while i < n
+            invariant 0 <= i && i <= n && self.slot_eids.len() >= n && self.slot_stamp.len() >= n && self.n_slots == n
         {
             if self.slot_eids[i] == eid {
                 self.slot_stamp[i] = next_clk
-                let next_hits = self.hits + 1
-                let cur_n = self.n_slots
+                let next_hits = if self.hits < 2147483647 { self.hits + 1 } else { self.hits }
                 self.clock = next_clk
                 self.hits = next_hits
-                self.n_slots = cur_n
-                if i < self.n_slots {
-                    return i
-                }
-                return 0
+                return i
             }
             i += 1
         }
@@ -830,7 +890,10 @@ impl MoECache {
         var min_s = self.slot_stamp[0]
         var found_empty = self.slot_eids[0] == -1
         var j = 1
-        while j < self.n_slots {
+        while j < n
+            invariant 1 <= j && j <= n && 0 <= victim && victim < n && self.slot_eids.len() >= n
+            && self.slot_stamp.len() >= n && self.n_slots == n
+        {
             if !found_empty && self.slot_eids[j] == -1 {
                 victim = j
                 min_s = -1
@@ -841,7 +904,7 @@ impl MoECache {
             }
             j += 1
         }
-        let safe_victim = if victim >= 0 && victim < self.n_slots { victim } else { 0 }
+        let safe_victim = if victim >= 0 && victim < n { victim } else { 0 }
         let evicted = if self.slot_eids[safe_victim] != -1 { 1 } else { 0 }
         let got = hal.ai_fd_pread_buf(
             self.ssd_fd,
@@ -853,18 +916,21 @@ impl MoECache {
         let add_bytes = if got > 0 { got } else { 0 }
         self.slot_eids[safe_victim] = eid
         self.slot_stamp[safe_victim] = next_clk
-        let next_ev = self.evictions + evicted
-        let next_bytes = self.ssd_bytes_read + add_bytes
-        let next_miss = self.misses + 1
-        let cur_n = self.n_slots
+        let next_ev = if self.evictions <= 2147483647 - evicted { self.evictions + evicted } else { self.evictions }
+        let next_bytes = if self.ssd_bytes_read <= 9223372036854775807 - add_bytes {
+            self.ssd_bytes_read + add_bytes
+        } else {
+            self.ssd_bytes_read
+        }
+        let next_miss = if self.misses < 2147483647 { self.misses + 1 } else { self.misses }
         self.clock = next_clk
         self.evictions = next_ev
         self.ssd_bytes_read = next_bytes
         self.misses = next_miss
-        self.n_slots = cur_n
-        if safe_victim < self.n_slots { safe_victim } else { 0 }
+        safe_victim
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract")
     pub fn free(self) {
         hal.ai_fd_close(self.ssd_fd)
         hal.ai_buf_free(self.gpu_slab)

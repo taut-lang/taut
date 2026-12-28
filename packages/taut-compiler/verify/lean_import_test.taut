@@ -1,0 +1,334 @@
+// packages/taut-compiler/verify/lean_import_test.taut
+// Layer-3 P5a Verifier Unit Tests: Offline Lean Library Reuse (`import lean.<Mod>`)
+// Positive controls + all 5 FTDD negative controls.
+
+import taut_kernel as tk
+import std.crypto
+import std.testing
+import std.text
+
+pure fn p5a_build_fixture_pkg(
+    tamper_bundle_sha Bool,
+    inject_sorry Bool,
+    inject_custom_axiom Bool
+) LeanPkgInput {
+    // Minimal real Lean 4 Export 3.1.0 NDJSON defining `Eq`, `Nat`, `Nat.add`, `MyArith.add_zero`
+    let base_ndjson = "{\"meta\":{\"format\":{\"version\":\"3.1.0\"}}}\n"
+        ++ "{\"il\":1,\"succ\":0}\n"
+        ++ "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"u\"}}\n"
+        ++ "{\"il\":2,\"param\":1}\n"
+        ++ "{\"ie\":0,\"sort\":0}\n"
+        ++ "{\"ie\":1,\"sort\":1}\n"
+        ++ "{\"ie\":2,\"sort\":2}\n"
+        ++ "{\"in\":2,\"str\":{\"pre\":0,\"str\":\"Eq\"}}\n"
+        ++ "{\"in\":3,\"str\":{\"pre\":2,\"str\":\"refl\"}}\n"
+        ++ "{\"in\":4,\"str\":{\"pre\":0,\"str\":\"a\"}}\n"
+        ++ "{\"in\":5,\"str\":{\"pre\":0,\"str\":\"x\"}}\n"
+        ++ "{\"in\":6,\"str\":{\"pre\":0,\"str\":\"y\"}}\n"
+        ++ "{\"ie\":3,\"bvar\":0}\n"
+        ++ "{\"ie\":4,\"bvar\":1}\n"
+        ++ "{\"ie\":5,\"forallE\":{\"name\":6,\"type\":4,\"body\":0,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":6,\"forallE\":{\"name\":5,\"type\":3,\"body\":5,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":7,\"forallE\":{\"name\":4,\"type\":2,\"body\":6,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":8,\"const\":{\"name\":2,\"us\":[2]}}\n"
+        ++ "{\"ie\":9,\"app\":{\"fn\":8,\"arg\":4}}\n"
+        ++ "{\"ie\":10,\"app\":{\"fn\":9,\"arg\":3}}\n"
+        ++ "{\"ie\":11,\"app\":{\"fn\":10,\"arg\":3}}\n"
+        ++ "{\"ie\":12,\"forallE\":{\"name\":5,\"type\":3,\"body\":11,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":13,\"forallE\":{\"name\":4,\"type\":2,\"body\":12,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"inductive\":{\"types\":[{\"name\":2,\"levelParams\":[1],\"type\":7,\"numParams\":2,\"numIndices\":1,\"isRec\":false,\"isReflexive\":false,\"isUnsafe\":false,\"ctors\":[3],\"all\":[2]}],\"ctors\":[{\"name\":3,\"levelParams\":[1],\"type\":13,\"induct\":2,\"cidx\":0,\"numParams\":2,\"numFields\":0,\"isUnsafe\":false}],\"recs\":[]}}\n"
+        ++ "{\"in\":7,\"str\":{\"pre\":0,\"str\":\"Nat\"}}\n"
+        ++ "{\"in\":8,\"str\":{\"pre\":7,\"str\":\"zero\"}}\n"
+        ++ "{\"in\":9,\"str\":{\"pre\":7,\"str\":\"succ\"}}\n"
+        ++ "{\"ie\":14,\"const\":{\"name\":7,\"us\":[]}}\n"
+        ++ "{\"ie\":15,\"const\":{\"name\":8,\"us\":[]}}\n"
+        ++ "{\"ie\":16,\"forallE\":{\"name\":5,\"type\":14,\"body\":14,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"inductive\":{\"types\":[{\"name\":7,\"levelParams\":[],\"type\":1,\"numParams\":0,\"numIndices\":0,\"isRec\":true,\"isReflexive\":false,\"isUnsafe\":false,\"ctors\":[8,9],\"all\":[7]}],\"ctors\":[{\"name\":8,\"levelParams\":[],\"type\":14,\"induct\":7,\"cidx\":0,\"numParams\":0,\"numFields\":0,\"isUnsafe\":false},{\"name\":9,\"levelParams\":[],\"type\":16,\"induct\":7,\"cidx\":1,\"numParams\":0,\"numFields\":1,\"isUnsafe\":false}],\"recs\":[]}}\n"
+        ++ "{\"in\":10,\"str\":{\"pre\":0,\"str\":\"MyArith\"}}\n"
+        ++ "{\"in\":11,\"str\":{\"pre\":10,\"str\":\"add_zero\"}}\n"
+        ++ "{\"ie\":17,\"const\":{\"name\":2,\"us\":[1]}}\n"
+        ++ "{\"ie\":18,\"const\":{\"name\":3,\"us\":[1]}}\n"
+        ++ "{\"ie\":19,\"app\":{\"fn\":17,\"arg\":14}}\n"
+        ++ "{\"ie\":20,\"app\":{\"fn\":19,\"arg\":3}}\n"
+        ++ "{\"ie\":21,\"app\":{\"fn\":20,\"arg\":3}}\n"
+        ++ "{\"ie\":22,\"forallE\":{\"name\":5,\"type\":14,\"body\":21,\"binderInfo\":\"default\"}}\n"
+        ++ "{\"ie\":23,\"app\":{\"fn\":18,\"arg\":14}}\n"
+        ++ "{\"ie\":24,\"app\":{\"fn\":23,\"arg\":3}}\n"
+        ++ "{\"ie\":25,\"lam\":{\"name\":5,\"type\":14,\"body\":24,\"binderInfo\":\"default\"}}\n"
+
+    let ndjson = if inject_sorry {
+        base_ndjson
+            ++ "{\"in\":12,\"str\":{\"pre\":0,\"str\":\"sorryAx\"}}\n"
+            ++ "{\"ie\":26,\"const\":{\"name\":12,\"us\":[]}}\n"
+            ++ "{\"axiom\":{\"name\":12,\"levelParams\":[],\"type\":22,\"isUnsafe\":false}}\n"
+            ++ "{\"thm\":{\"name\":11,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+            ++ "{\"in\":13,\"str\":{\"pre\":10,\"str\":\"opaque_id\"}}\n"
+            ++ "{\"thm\":{\"name\":13,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+    } else if inject_custom_axiom {
+        base_ndjson
+            ++ "{\"in\":12,\"str\":{\"pre\":0,\"str\":\"MyCustomUncheckedAxiom\"}}\n"
+            ++ "{\"ie\":26,\"const\":{\"name\":12,\"us\":[]}}\n"
+            ++ "{\"axiom\":{\"name\":12,\"levelParams\":[],\"type\":22,\"isUnsafe\":false}}\n"
+            ++ "{\"thm\":{\"name\":11,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+            ++ "{\"in\":13,\"str\":{\"pre\":10,\"str\":\"opaque_id\"}}\n"
+            ++ "{\"thm\":{\"name\":13,\"levelParams\":[],\"type\":22,\"value\":26}}\n"
+    } else {
+        base_ndjson
+            ++ "{\"thm\":{\"name\":11,\"levelParams\":[],\"type\":22,\"value\":25}}\n"
+            ++ "{\"in\":12,\"str\":{\"pre\":10,\"str\":\"opaque_id\"}}\n"
+            ++ "{\"thm\":{\"name\":12,\"levelParams\":[],\"type\":22,\"value\":25}}\n"
+    }
+
+    let exp_sha = crypto.crypto_sha256_hex(ndjson)
+    let stub_content = "import std.proof\n@verify.opaque\npub ghost pure fn add_zero(n Int)\n    requires n >= 0\n    ensures (n + 0) == n\n{}\n"
+    let stub_rel = "stubs/my_arith.taut"
+    let stubs_sha = tk.LeanStubEntry.compute_stubs_sha256([tk.LeanStubEntry { rel_path = stub_rel, content = stub_content }])
+    let type_sexp = "(forallE default n (const Nat []) (app (app (app (const Eq [1]) (const Nat [])) (bvar 0)) (bvar 0)))"
+    let taut_sig = "pub ghost pure fn add_zero(n Int) requires n >= 0 ensures (n + 0) == n"
+    let opq_sig = "pub ghost pure fn opaque_id(n Int) requires n >= 0 ensures secret_op(n) == n"
+    let decl_axs List[Text] = if inject_sorry {
+        ["sorryAx"]
+    } else if inject_custom_axiom {
+        ["MyCustomUncheckedAxiom"]
+    } else {
+        []
+    }
+    var thm = tk.LeanExportedThm {
+        lean_name = "MyArith.add_zero"
+        taut_name = "add_zero"
+        module_path = "my_arith"
+        kind = "theorem"
+        type_sexp = type_sexp
+        taut_sig = taut_sig
+        axioms = decl_axs
+        decl_sha256 = ""
+    }
+    let decl_sha = thm.compute_decl_sha256()
+    thm.decl_sha256 = decl_sha
+    var thm2 = tk.LeanExportedThm {
+        lean_name = "MyArith.opaque_id"
+        taut_name = "opaque_id"
+        module_path = "my_arith"
+        kind = "theorem"
+        type_sexp = type_sexp
+        taut_sig = opq_sig
+        axioms = decl_axs
+        decl_sha256 = ""
+    }
+    thm2.decl_sha256 = thm2.compute_decl_sha256()
+    let mf_rec = tk.LeanPkgManifestV1 {
+        schema_version = 1
+        pkg_name = "my_arith"
+        pkg_version = "0.1.0"
+        module_prefix = ""
+        export_format = "3.1.0"
+        export_file = "export.ndjson"
+        export_sha256 = exp_sha
+        strict_mode = true
+        allowed_axioms = ["Classical.choice", "Quot.sound", "propext"]
+        verified_decl_count = 3
+        exported_theorems = [thm, thm2]
+        stubs_sha256 = stubs_sha
+        bundle_sha256 = ""
+    }
+    let raw_bsha = mf_rec.compute_bundle_sha256()
+    let bsha = if tamper_bundle_sha {
+        "0000000000000000000000000000000000000000000000000000000000000000"
+    } else {
+        raw_bsha
+    }
+    let mf_json = "{\n"
+        ++ "  \"schema_version\": 1,\n"
+        ++ "  \"pkg_name\": \"my_arith\",\n"
+        ++ "  \"pkg_version\": \"0.1.0\",\n"
+        ++ "  \"module_prefix\": \"\",\n"
+        ++ "  \"export_format\": \"3.1.0\",\n"
+        ++ "  \"export_file\": \"export.ndjson\",\n"
+        ++ "  \"export_sha256\": \"" ++ exp_sha ++ "\",\n"
+        ++ "  \"strict_mode\": true,\n"
+        ++ "  \"allowed_axioms\": [\"Classical.choice\", \"Quot.sound\", \"propext\"],\n"
+        ++ "  \"verified_decl_count\": 3,\n"
+        ++ "  \"exported_theorems\": [\n"
+        ++ "    " ++ thm.to_canonical_json() ++ ",\n"
+        ++ "    " ++ thm2.to_canonical_json() ++ "\n"
+        ++ "  ],\n"
+        ++ "  \"stubs_sha256\": \"" ++ stubs_sha ++ "\",\n"
+        ++ "  \"bundle_sha256\": \"" ++ bsha ++ "\"\n"
+        ++ "}\n"
+
+    LeanPkgInput.new("my_arith", mf_json, ndjson, [LeanStubInput { rel_path = stub_rel, content = stub_content }])
+    .with_pins(raw_bsha, exp_sha, stubs_sha)
+}
+
+@test
+pub fn test_p5a_offline_lean_import_positive_and_all_five_negative_controls() {
+    let good_pkg = p5a_build_fixture_pkg(false, false, false)
+    let opts_ok = VerifyOptions.default().with_lean_pkgs([good_pkg])
+
+    // POSITIVE 1: Direct call inside `proof fn`, `assert P by { ... }`, `calc { ... }`,
+    // AND non-trivial `@verify.opaque` theorem that L0 CANNOT prove without the imported Lean lemma!
+    let pos_src = """
+import std.proof
+import lean.my_arith
+
+@verify.opaque
+pub pure fn secret_op(n Int) Int { n }
+
+proof fn thm_direct(n Int)
+    requires n >= 0
+    ensures (n + 0) == n
+{
+    my_arith.add_zero(n)
+}
+
+proof fn thm_opaque_direct(n Int)
+    requires n >= 0
+    ensures secret_op(n) == n
+{
+    my_arith.opaque_id(n)
+}
+
+proof fn thm_assert_by(k Int)
+    requires k >= 0
+    ensures (k + 0) == k
+{
+    assert (k + 0) == k by {
+        my_arith.add_zero(k)
+    }
+}
+
+proof fn thm_calc(m Int)
+    requires m >= 0
+    ensures (m + 0) == m
+{
+    calc {
+        m + 0
+        == m : my_arith.add_zero(m)
+    }
+}
+
+pub pure fn runtime_ok(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result == x + 1
+{
+    x + 1
+}
+"""
+    let r_pos = PureVerifier.check_source_with_options(pos_src, opts_ok)
+    testing.assert_true(r_pos.ok, "valid P5a imported Lean proofs must verify cleanly: " ++ PureVerifier.format_human(r_pos))
+    testing.assert_true(r_pos.lean_imports.ok && r_pos.lean_imports.active, "lean_imports must be active and ok")
+    testing.assert_eq(
+        r_pos.lean_imports.used_bindings.len(),
+        2,
+        "both MyArith.add_zero and MyArith.opaque_id usages must be recorded"
+    )
+    testing.assert_eq(
+        r_pos.lean_imports.used_bindings[0].lean_name,
+        "MyArith.add_zero",
+        "exact Lean theorem provenance"
+    )
+    testing.assert_eq(r_pos.lean_imports.used_bindings[0].used_by.len(), 3, "add_zero used by all 3 proof fns")
+    testing.assert_eq(r_pos.lean_imports.used_bindings[1].lean_name, "MyArith.opaque_id", "opaque_id provenance")
+    testing.assert_eq(r_pos.lean_imports.transitive_axioms.len(), 0, "axiom-free Lean theorem keeps axioms empty")
+
+    // NEGATIVE (control): `@verify.opaque` proof calling an unrelated Lean lemma (NOT `opaque_id`) MUST FAIL!
+    let no_call_opq = """
+import std.proof
+import lean.my_arith
+
+@verify.opaque
+pub pure fn secret_op(n Int) Int { n }
+
+proof fn thm_missing_lemma(n Int)
+    requires n >= 0
+    ensures secret_op(n) == n
+{
+    my_arith.add_zero(n)
+}
+"""
+    let r_no_call = PureVerifier.check_source_with_options(no_call_opq, opts_ok)
+    testing.assert_true(!r_no_call.ok, "opaque proof without calling matching imported Lean theorem MUST fail closed")
+
+    // NEGATIVE (a): Tampered bundle SHA-256 -> REJECTED fail-closed (`E0751`)!
+    let tamp_pkg = p5a_build_fixture_pkg(true, false, false)
+    let r_tamp = PureVerifier.check_source_with_options(pos_src, VerifyOptions.default().with_lean_pkgs([tamp_pkg]))
+    testing.assert_true(!r_tamp.ok && r_tamp.has_code(DiagCode.E0751), "tampered bundle SHA-256 must fail closed with E0751")
+    testing.assert_true(!r_tamp.lean_imports.ok, "tampered lean_imports.ok must be false")
+
+    // NEGATIVE (b1): Imported theorem tainted by `sorryAx` -> REJECTED fail-closed!
+    let sorry_pkg = p5a_build_fixture_pkg(false, true, false)
+    let r_sorry = PureVerifier.check_source_with_options(pos_src, VerifyOptions.default().with_lean_pkgs([sorry_pkg]))
+    testing.assert_true(!r_sorry.ok && r_sorry.has_code(DiagCode.E0751), "sorryAx-tainted Lean pkg must fail closed with E0751")
+
+    // NEGATIVE (b2): Imported theorem tainted by custom non-standard axiom -> REJECTED fail-closed!
+    let cax_pkg = p5a_build_fixture_pkg(false, false, true)
+    let r_cax = PureVerifier.check_source_with_options(pos_src, VerifyOptions.default().with_lean_pkgs([cax_pkg]))
+    testing.assert_true(!r_cax.ok && r_cax.has_code(DiagCode.E0751), "custom-axiom Lean pkg must fail closed with E0751")
+
+    // NEGATIVE (c): Missing `import std.proof` when using `import lean.<Mod>` -> `E0750`!
+    let no_std_proof = """
+import lean.my_arith
+
+pub pure fn f(n Int) Int { n }
+"""
+    let r_nosp = PureVerifier.check_source_with_options(no_std_proof, opts_ok)
+    testing.assert_true(!r_nosp.ok && r_nosp.has_code(DiagCode.E0750), "import lean.<Mod> without import std.proof must emit E0750")
+
+    // NEGATIVE (d1): Wrong argument type (`Text` instead of `Int`) -> REJECTED (`E0201`)!
+    let bad_arg_src = """
+import std.proof
+import lean.my_arith
+
+proof fn bad_ty(s Text)
+    ensures true
+{
+    my_arith.add_zero(s)
+}
+"""
+    let r_bad_ty = PureVerifier.check_source_with_options(bad_arg_src, opts_ok)
+    testing.assert_true(!r_bad_ty.ok && r_bad_ty.has_code(DiagCode.E0201), "wrong argument type to imported Lean theorem must fail with E0201")
+
+    // NEGATIVE (d2): Mismatched conclusion (`(n + 1) == n`) -> REJECTED!
+    let bad_conc_src = """
+import std.proof
+import lean.my_arith
+
+proof fn bad_conclusion(n Int)
+    requires n >= 0
+    ensures (n + 1) == n
+{
+    my_arith.add_zero(n)
+}
+"""
+    let r_bad_conc = PureVerifier.check_source_with_options(bad_conc_src, opts_ok)
+    testing.assert_true(!r_bad_conc.ok, "mismatched conclusion calling imported Lean theorem must fail closed")
+
+    // NEGATIVE (d3): Calling imported Lean theorem from runtime non-proof function -> `E0703`!
+    let bad_rt_src = """
+import std.proof
+import lean.my_arith
+
+pub pure fn runtime_leak(n Int) Int
+    requires n >= 0
+{
+    my_arith.add_zero(n)
+    n
+}
+"""
+    let r_bad_rt = PureVerifier.check_source_with_options(bad_rt_src, opts_ok)
+    testing.assert_true(!r_bad_rt.ok && r_bad_rt.has_code(DiagCode.E0703), "calling imported Lean theorem from runtime fn must emit E0703")
+
+    // NEGATIVE (e): Ordinary non-proof Taut code (no `import std.proof`) -> completely unaffected!
+    let ord_src = """
+pub pure fn clamp_nonneg(x Int) Int
+    requires x >= -100 && x <= 100
+    ensures result >= 0 && result <= 100
+{
+    if x < 0 { 0 } else { x }
+}
+"""
+    let r_ord_a = PureVerifier.check_source(ord_src, false)
+    let r_ord_b = PureVerifier.check_source_with_options(ord_src, opts_ok)
+    testing.assert_true(r_ord_a.ok && r_ord_b.ok, "ordinary non-proof Taut code must stay 100% unaffected")
+    testing.assert_true(!r_ord_b.lean_imports.active && r_ord_b.lean_imports.used_bindings.len() == 0, "ordinary code must not activate lean_imports")
+}

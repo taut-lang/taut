@@ -3,6 +3,7 @@
 // Target-Width Predicates, Section/Alignment Validators, Static `.rodata`/`.data`/`.bss`
 // Data Blob Helpers, POD Stride Layout, and KBC v1 Section Trailer Serialization.
 
+import std.ffi
 import std.text
 
 /// Returns target pointer width in bytes (`4` for 32-bit targets, `8` for 64-bit targets).
@@ -25,6 +26,11 @@ pure fn kbc_target_ptr_bytes(target_triple Text) Int
 /// Returns `true` iff `target_triple` names a 32-bit architecture (`ptr_bytes == 4`).
 pure fn kbc_target_is_32bit(target_triple Text) Bool {
     kbc_target_ptr_bytes(target_triple) == 4
+}
+
+/// Returns `true` iff `target_triple` targets WebAssembly with WASI Preview 1 (`wasm32-wasi*`).
+pub pure fn kbc_target_is_wasi(target_triple Text) Bool {
+    target_triple.contains("wasi")
 }
 
 /// Returns `true` iff `target_triple` names a bare-metal 32-bit MCU target (RV32/ARM32/Thumb/Cortex-M/Xtensa).
@@ -131,7 +137,7 @@ impl MirType {
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => true
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
         }
     }
 }
@@ -144,13 +150,21 @@ impl MirDataBlob {
 
     /// Creates a read-only static byte blob placed in a custom ELF section (e.g. `".rodata.romfs"`).
     pure fn rodata_in_section(name Text, bytes Bytes, align Int, section_name Text) MirDataBlob {
-        MirDataBlob { name = name, kind = MirDataKind.DkRodata, align = align, bytes = bytes, bss_size = 0, section_name = section_name }
+        MirDataBlob {
+            name = name
+            kind = MirDataKind.DkRodata
+            align = align
+            bytes = bytes
+            bss_size = 0
+            section_name = section_name
+            relocs = []
+        }
     }
 
     /// Creates a NUL-terminated `.rodata` C string blob (`c"..."`) with optional custom section placement.
     pure fn cstr_rodata(name Text, s Text, align Int, section_name Text) MirDataBlob {
         let raw = s.to_bytes()
-        var out = Bytes.with_capacity(mir_inc(len(raw)))
+        var out = Bytes.with_capacity(mir_inc(raw.len()))
         out.append(raw)
         out.push(0u8)
         MirDataBlob.rodata_in_section(name, out, align, section_name)
@@ -158,44 +172,60 @@ impl MirDataBlob {
 
     /// Creates an initialized writable `.data` static blob with optional custom section placement.
     pub pure fn mut_data(name Text, bytes Bytes, align Int, section_name Text) MirDataBlob {
-        MirDataBlob { name = name, kind = MirDataKind.DkData, align = align, bytes = bytes, bss_size = 0, section_name = section_name }
+        MirDataBlob {
+            name = name
+            kind = MirDataKind.DkData
+            align = align
+            bytes = bytes
+            bss_size = 0
+            section_name = section_name
+            relocs = []
+        }
     }
 
     /// Creates a zero-initialized `.bss` (`SHT_NOBITS`) static reservation with optional custom section placement.
     pub pure fn bss(name Text, bss_size Int, align Int, section_name Text) MirDataBlob
         ensures result.bss_size == bss_size && result.align == align
     {
-        MirDataBlob { name = name, kind = MirDataKind.DkBss, align = align, bytes = Bytes.with_capacity(0), bss_size = bss_size, section_name = section_name }
+        MirDataBlob {
+            name = name
+            kind = MirDataKind.DkBss
+            align = align
+            bytes = Bytes.with_capacity(0)
+            bss_size = bss_size
+            section_name = section_name
+            relocs = []
+        }
     }
 }
 
 impl MirModule {
     /// Registers a static data blob and returns its index in `self.data_blobs`.
     pub pure fn add_data_blob(inout self, blob MirDataBlob) Int
-        ensures len(self.data_blobs) == old(len(self.data_blobs)) + 1
-        ensures result == old(len(self.data_blobs))
+        ensures self.data_blobs.len() == old(self.data_blobs.len()) + 1
+        ensures result == old(self.data_blobs.len())
     {
-        let idx = len(self.data_blobs)
+        let idx = self.data_blobs.len()
         self.data_blobs.push(blob)
         idx
     }
 
     /// Convenience helper registering a `.rodata` (or custom-section `.rodata.*`) byte blob.
     pub pure fn add_rodata_blob(inout self, name Text, bytes Bytes, align Int, section_name Text) Int
-        ensures len(self.data_blobs) == old(len(self.data_blobs)) + 1
-        ensures result == old(len(self.data_blobs))
+        ensures self.data_blobs.len() == old(self.data_blobs.len()) + 1
+        ensures result == old(self.data_blobs.len())
     {
-        let idx = len(self.data_blobs)
+        let idx = self.data_blobs.len()
         self.data_blobs.push(MirDataBlob.rodata_in_section(name, bytes, align, section_name))
         idx
     }
 
     /// Convenience helper registering a NUL-terminated `.rodata` C string blob.
     pub pure fn add_cstr_blob(inout self, name Text, s Text, align Int, section_name Text) Int
-        ensures len(self.data_blobs) == old(len(self.data_blobs)) + 1
-        ensures result == old(len(self.data_blobs))
+        ensures self.data_blobs.len() == old(self.data_blobs.len()) + 1
+        ensures result == old(self.data_blobs.len())
     {
-        let idx = len(self.data_blobs)
+        let idx = self.data_blobs.len()
         self.data_blobs.push(MirDataBlob.cstr_rodata(name, s, align, section_name))
         idx
     }
@@ -203,7 +233,7 @@ impl MirModule {
     /// Looks up a registered `MirDataBlob` by symbol name.
     pure fn find_data_blob(self, name Text) Option[Int] {
         var i = 0
-        while i < len(self.data_blobs) {
+        while i < self.data_blobs.len() {
             if self.data_blobs[i].name == name {
                 return Some(i)
             }
@@ -214,12 +244,12 @@ impl MirModule {
 
     /// Assigns a custom code section name (e.g. `".text.boot"`) to function `fn_name`.
     pub pure fn set_fn_section(inout self, fn_name Text, section_name Text) Bool
-        ensures len(self.funcs) == old(len(self.funcs))
-        ensures result => len(self.funcs) > 0
+        ensures self.funcs.len() == old(self.funcs.len())
+        ensures result => self.funcs.len() > 0
     {
         var i = 0
-        while i < len(self.funcs)
-            invariant i >= 0 && len(self.funcs) == old(len(self.funcs))
+        while i < self.funcs.len()
+            invariant i >= 0 && self.funcs.len() == old(self.funcs.len())
         {
             if self.funcs[i].name == fn_name {
                 var f = self.funcs[i]
@@ -234,14 +264,14 @@ impl MirModule {
 
     /// Returns `true` iff any function or data blob specifies a custom section name (`KBC_FLAG_WAVE7_META`).
     pub pure fn has_custom_sections(self) Bool
-        ensures !result || (len(self.funcs) > 0 || len(self.data_blobs) > 0)
+        ensures !result || (self.funcs.len() > 0 || self.data_blobs.len() > 0)
     {
-        if len(self.funcs) == 0 && len(self.data_blobs) == 0 {
+        if self.funcs.len() == 0 && self.data_blobs.len() == 0 {
             false
         } else {
             var found = false
             var fi = 0
-            while fi < len(self.funcs) {
+            while fi < self.funcs.len() {
                 if !self.funcs[fi].section_name.is_empty() {
                     found = true
                     break
@@ -250,7 +280,7 @@ impl MirModule {
             }
             if !found {
                 var di = 0
-                while di < len(self.data_blobs) {
+                while di < self.data_blobs.len() {
                     if !self.data_blobs[di].section_name.is_empty() {
                         found = true
                         break
@@ -267,16 +297,16 @@ impl MirModule {
         var found = false
         var max_t = 0
         var fi = 0
-        while fi < len(self.funcs) {
+        while fi < self.funcs.len() {
             let f = self.funcs[fi]
             var bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 let blk = f.blocks[bi]
                 var ii = 0
-                while ii < len(blk.insts) {
+                while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
                     if ins.op.tag() == MirOpKind.OpEnumNew.tag()
-                        && len(ins.args) == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
+                        && ins.args.len() == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
                         if !found || ins.imm_int > max_t {
                             max_t = ins.imm_int
                         }
@@ -296,7 +326,7 @@ impl MirModule {
             return true
         }
         let didx = self.find_distinct(key)
-        didx >= 0 && didx < len(self.distincts) && self.distincts[didx].base_ty.fits_32bit_word()
+        didx >= 0 && didx < self.distincts.len() && self.distincts[didx].base_ty.fits_32bit_word()
     }
 
     /// Returns per-slot byte stride (`4` for 32-bit scalar-only PODs, `8` for 64-bit or pointer/i64-bearing PODs).
@@ -310,12 +340,12 @@ impl MirModule {
         match ty.kind {
             MirTypeKind.MtRecord => {
                 let ridx = self.find_record(ty.name)
-                if ridx < 0 || ridx >= len(self.records) {
+                if ridx < 0 || ridx >= self.records.len() {
                     return 8
                 }
                 let fts = self.records[ridx].field_tys
                 var fi = 0
-                while fi < len(fts) {
+                while fi < fts.len() {
                     if !fts[fi].fits_32bit_word() {
                         return 8
                     }
@@ -352,12 +382,12 @@ impl MirModule {
                     return if ok_ok && err_ok { 4 } else { 8 }
                 }
                 let eidx = self.find_enum(ty.name)
-                if eidx < 0 || eidx >= len(self.enums) {
+                if eidx < 0 || eidx >= self.enums.len() {
                     return 8
                 }
                 let ed = self.enums[eidx]
                 var vi = 0
-                while vi < len(ed.has_payload) && vi < len(ed.payload_tys) {
+                while vi < ed.has_payload.len() && vi < ed.payload_tys.len() {
                     if ed.has_payload[vi] {
                         let pty = ed.payload_tys[vi]
                         if pty.kind.tag() == MirTypeKind.MtTuple.tag() && pty.name == "__VariantMultiPayload" {
@@ -375,7 +405,7 @@ impl MirModule {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText
-                | MirTypeKind.MtList | MirTypeKind.MtBytes => 4
+                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 4
         }
     }
 
@@ -383,7 +413,8 @@ impl MirModule {
     pure fn pod_field_kty_32(self, ty MirType, slot_idx Int) Int {
         if ty.kind.tag() == MirTypeKind.MtRecord.tag() {
             let ridx = self.find_record(ty.name)
-            if ridx >= 0 && ridx < len(self.records) && slot_idx >= 0 && slot_idx < len(self.records[ridx].field_tys) {
+            if ridx >= 0 && ridx < self.records.len() && slot_idx >= 0
+                && slot_idx < self.records[ridx].field_tys.len() {
                 let kt = kbc_type_of_mir(self.records[ridx].field_tys[slot_idx])
                 if kt == K_TY_PTR || kt == K_TY_I64 {
                     return kt
@@ -426,7 +457,7 @@ pure fn kbc_append_user_data_blob(inout kbc Bytes, db MirDataBlob) Result[Bool, 
             discard kbc_push_u32_le_checked(kbc, db.bss_size, "kbc bss blob size")?
         }
         MirDataKind.DkRodata | MirDataKind.DkData | MirDataKind.DkTls => {
-            discard kbc_push_u32_le_checked(kbc, len(db.bytes), "kbc data blob len")?
+            discard kbc_push_u32_le_checked(kbc, db.bytes.len(), "kbc data blob len")?
             kbc.append(db.bytes)
         }
     }
@@ -460,13 +491,13 @@ pure fn kbc_append_wave7_section_trailer(
     blob_sections List[Text]
 ) Result[Bool, Text] {
     var fi = 0
-    while fi < len(fn_sections) {
+    while fi < fn_sections.len() {
         discard kbc_push_lp_checked(kbc, fn_sections[fi], "kbc wave7 fn section")?
         discard kbc_push_u32_le_checked(kbc, 0, "kbc wave7 fn dbg_vars")?
         fi = mir_inc(fi)
     }
     var bi = 0
-    while bi < len(blob_sections) {
+    while bi < blob_sections.len() {
         discard kbc_push_lp_checked(kbc, blob_sections[bi], "kbc wave7 blob section")?
         bi = mir_inc(bi)
     }
@@ -481,30 +512,32 @@ pure fn kbc_append_hosted_blobs_and_trailers(
     has_os Bool,
     has_wave7 Bool
 ) Result[Bool, Text] {
-    let data_blob_end = len(m.strings) + len(m.data_blobs)
-    let base_blobs = mir_inc(data_blob_end)
+    let data_blob_end = m.strings.len() + m.data_blobs.len()
+    let base_blobs = data_blob_end + 2
     let total_blobs = if has_os { base_blobs + KBC_OS_DATA_BLOB_COUNT } else { base_blobs }
     discard kbc_push_u32_le_checked(kbc, total_blobs, "kbc string count")?
     var blob_secs List[Text] = []
     var si = 0
-    while si < len(m.strings) {
+    while si < m.strings.len() {
         let sname = ".str." ++ text.from_int(si)
         discard kbc_push_lp_checked(kbc, sname, "kbc str sym")?
         discard kbc_push_u32_le_checked(kbc, 1, "kbc str align")?
         let sraw = m.strings[si].to_bytes()
-        discard kbc_push_u32_le_checked(kbc, mir_inc(len(sraw)), "kbc str len")?
+        discard kbc_push_u32_le_checked(kbc, mir_inc(sraw.len()), "kbc str len")?
         kbc.append(sraw)
         kbc.push(0u8)
         blob_secs.push("")
         si = mir_inc(si)
     }
     var dbi = 0
-    while dbi < len(m.data_blobs) {
+    while dbi < m.data_blobs.len() {
         discard kbc_append_user_data_blob(kbc, m.data_blobs[dbi])?
         blob_secs.push(m.data_blobs[dbi].section_name)
         dbi = mir_inc(dbi)
     }
     discard kbc_append_unit_enum_blob(kbc)?
+    blob_secs.push("")
+    discard kbc_append_cli_args_blob(kbc)?
     blob_secs.push("")
     if has_os {
         discard kbc_append_os_data_blobs(kbc)?
@@ -514,9 +547,9 @@ pure fn kbc_append_hosted_blobs_and_trailers(
             oi = mir_inc(oi)
         }
     }
-    discard kbc_append_ext_meta_trailer(kbc, total_nf, total_blobs)?
+    discard kbc_append_ext_meta_trailer_with_relocs(kbc, m, total_nf, total_blobs)?
     if has_wave7 {
-        let user_nf = len(m.funcs)
+        let user_nf = m.funcs.len()
         var fn_secs List[Text] = []
         var fsi = 0
         while fsi < total_nf {
@@ -526,4 +559,628 @@ pure fn kbc_append_hosted_blobs_and_trailers(
         discard kbc_append_wave7_section_trailer(kbc, fn_secs, blob_secs)?
     }
     Ok(true)
+}
+
+/// Returns `true` for libc heap/I/O/OS symbols and hosted runtime prefixes forbidden in `--no-runtime`.
+pure fn mir_is_forbidden_freestanding_sym(name Text) Bool {
+    if name.match(
+        "malloc" | "calloc" | "realloc" | "free" | "aligned_alloc" | "posix_memalign" | "printf" | "fprintf"
+        | "sprintf" | "snprintf" | "puts" | "putchar" | "strlen" | "strcmp" | "strtod" | "memcpy" | "memmove"
+        | "memset" | "fopen" | "fclose" | "fread" | "fwrite" | "fseek" | "ftell" | "read" | "write" | "open"
+        | "close" | "pipe" | "fork" | "dup2" | "execvp" | "waitpid" | "_exit" | "exit" | "abort" | "getenv"
+        | "getcwd" | "opendir" | "readdir" | "closedir" | "mkdir" | "unlink" | "gettimeofday"
+    ) {
+        return true
+    }
+    name.starts_with("taut_rt_")
+        || name.starts_with("kova_taut_")
+        || name.starts_with("__mir_os_")
+        || name.starts_with("__mir_list_")
+        || name.starts_with("__mir_bytes_")
+        || name.starts_with("__mir_text_")
+        || name.starts_with("__mir_tb_")
+        || name.starts_with("__mir_rc_")
+        || name.starts_with("__mir_rec_cow")
+        || name.starts_with("__taut_print_")
+}
+
+/// Returns `true` iff every variant in `ed` is unit-only with tag in `[0, 256)` (immortal `.rodata`).
+pure fn mir_enum_def_is_unit_rodata(ed MirEnumDef) Bool {
+    let nv = ed.variant_tags.len()
+    if nv == 0 || nv != ed.has_payload.len() {
+        return false
+    }
+    var i = 0
+    while i < nv {
+        if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 {
+            return false
+        }
+        i = mir_inc(i)
+    }
+    true
+}
+
+impl MirModule {
+    /// Returns `true` iff `ty` is a registered unit-only enum backed by immortal `.rodata`.
+    pure fn enum_is_unit_rodata(self, ty MirType) Bool {
+        if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
+            return false
+        }
+        let eidx = self.find_enum(ty.name)
+        eidx >= 0 && eidx < self.enums.len() && mir_enum_def_is_unit_rodata(self.enums[eidx])
+    }
+
+    /// Returns `true` iff type key `key` names a flat scalar, flat nominal `type`, or unit-only `.rodata` enum.
+    pure fn type_key_is_flat_scalar(self, key Text) Bool {
+        if key.is_empty() {
+            return false
+        }
+        if key.match(
+            "Unit" | "Int" | "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64" | "ISize"
+            | "USize" | "Bool" | "Float" | "Float32" | "Float64" | "Ptr"
+        ) {
+            return true
+        }
+        let didx = self.find_distinct(key)
+        if didx >= 0 && didx < self.distincts.len() {
+            return self.distincts[didx].base_ty.is_flat_scalar()
+        }
+        let eidx = self.find_enum(key)
+        eidx >= 0 && eidx < self.enums.len() && mir_enum_def_is_unit_rodata(self.enums[eidx])
+    }
+
+    /// Verifies every `;`-delimited element type key in `elem_keys` is flat scalar and matches `expected_n`.
+    pure fn tuple_keys_are_flat_scalar(self, elem_keys Text, expected_n Int) Bool {
+        if expected_n <= 0 || expected_n > 128 || elem_keys.is_empty() {
+            return false
+        }
+        let n = elem_keys.len()
+        var count = 0
+        var start = 0
+        var i = 0
+        while i <= n {
+            let at_end = i == n
+            let is_sep = !at_end && elem_keys.byte_at(i) == b';'
+            if at_end || is_sep {
+                if !self.type_key_is_flat_scalar(elem_keys[start..i]) {
+                    return false
+                }
+                count = mir_inc(count)
+                start = mir_inc(i)
+            }
+            i = mir_inc(i)
+        }
+        count == expected_n
+    }
+
+    /// Returns max payload word count (`0` for unit-only `.rodata`, `1..64` for flat scalar payload enum, `-1` if non-POD).
+    pure fn enum_max_payload_slots(self, ty MirType) Int {
+        if ty.kind.tag() != MirTypeKind.MtEnum.tag() {
+            return -1
+        }
+        if ty.name == "Option" {
+            if !ty.elem_name.is_empty() && self.type_key_is_flat_scalar(ty.elem_name) {
+                return 1
+            }
+            return -1
+        }
+        if ty.name == "Result" {
+            if ty.elem_name.is_empty() && ty.err_name.is_empty() {
+                return -1
+            }
+            if !ty.elem_name.is_empty() && !self.type_key_is_flat_scalar(ty.elem_name) {
+                return -1
+            }
+            if !ty.err_name.is_empty() && !self.type_key_is_flat_scalar(ty.err_name) {
+                return -1
+            }
+            return 1
+        }
+        let eidx = self.find_enum(ty.name)
+        if eidx < 0 || eidx >= self.enums.len() {
+            return -1
+        }
+        let ed = self.enums[eidx]
+        if mir_enum_def_is_unit_rodata(ed) {
+            return 0
+        }
+        let nv = ed.variant_tags.len()
+        if nv == 0 || nv != ed.has_payload.len() || nv != ed.payload_tys.len() {
+            return -1
+        }
+        var max_p = 0
+        var vi = 0
+        while vi < nv {
+            if ed.has_payload[vi] {
+                let pty = ed.payload_tys[vi]
+                if pty.kind.tag() == MirTypeKind.MtTuple.tag() && pty.name == "__VariantMultiPayload" {
+                    if !self.tuple_keys_are_flat_scalar(pty.elem_name, pty.word_len) {
+                        return -1
+                    }
+                    if pty.word_len > max_p {
+                        max_p = pty.word_len
+                    }
+                } else if pty.is_flat_scalar() || self.enum_is_unit_rodata(pty) {
+                    if max_p < 1 {
+                        max_p = 1
+                    }
+                } else {
+                    return -1
+                }
+            }
+            vi = mir_inc(vi)
+        }
+        if max_p > 64 {
+            return -1
+        }
+        if max_p == 0 { 1 } else { max_p }
+    }
+
+    /// Returns stack/SRET payload slot count (`>= 1`) for flat scalar POD composites, or `0` otherwise.
+    pure fn pod_slot_count(self, ty MirType) Int {
+        match ty.kind {
+            MirTypeKind.MtRecord => {
+                let ridx = self.find_record(ty.name)
+                if ridx < 0 || ridx >= self.records.len() {
+                    return 0
+                }
+                let fts = self.records[ridx].field_tys
+                let nf = fts.len()
+                if nf > 128 {
+                    return 0
+                }
+                var fi = 0
+                while fi < nf {
+                    if !fts[fi].is_flat_scalar() && !self.enum_is_unit_rodata(fts[fi]) {
+                        return 0
+                    }
+                    fi = mir_inc(fi)
+                }
+                if nf > 0 { nf } else { 1 }
+            }
+            MirTypeKind.MtTuple => {
+                if ty.word_len >= 1 && ty.word_len <= 128
+                    && self.tuple_keys_are_flat_scalar(ty.elem_name, ty.word_len) {
+                    ty.word_len
+                } else {
+                    0
+                }
+            }
+            MirTypeKind.MtEnum => {
+                let mp = self.enum_max_payload_slots(ty)
+                if mp > 0 { mp } else { 0 }
+            }
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText | MirTypeKind.MtList
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
+        }
+    }
+
+    /// Returns `true` iff `ty` is a flat scalar, flat scalar POD record/tuple, or flat scalar POD / unit enum.
+    pure fn type_is_flat_scalar_pod(self, ty MirType) Bool {
+        match ty.kind {
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+                | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
+            MirTypeKind.MtRecord | MirTypeKind.MtTuple => self.pod_slot_count(ty) > 0
+            MirTypeKind.MtEnum => self.enum_is_unit_rodata(ty) || self.enum_max_payload_slots(ty) > 0
+            MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn
+                | MirTypeKind.MtClosure => false
+        }
+    }
+
+    /// Returns hidden SRET slot count (`> 0`) for freestanding functions returning a flat scalar POD composite.
+    pure fn fn_pod_sret_slots(self, mf MirFunc, target_c_main Bool) Int {
+        if mf.is_extern || (target_c_main && mf.name == "main") {
+            return 0
+        }
+        self.pod_slot_count(mf.ret_ty)
+    }
+}
+
+// ============================================================================
+// Self-Contained WASI Preview 1 Linear-Memory Runtime & Environment Helpers
+// (ZERO `env::*` imports: backed strictly by `wasi_snapshot_preview1::*`)
+// ============================================================================
+
+/// Linear-memory 16B-aligned bump allocator (`malloc(n: i64) -> ptr`) stored in `heap_blob`,
+/// starting at `0x10000` (64 KiB, strictly above `.rodata` blobs and downward `$sp`).
+pure fn build_wasi_malloc(heap_blob Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("malloc", [K_TY_I64], [K_TY_PTR])
+    let bb_init = fb.alloc_bb()
+    let bb_alloc = fb.alloc_bb()
+    let v_cur = fb.add_bb_param(bb_alloc, K_TY_I64)
+
+    let p_cur = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, heap_blob, 0, 0, MK_RAW)
+    let cur0 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_cur, 0, MK_A0_VID)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let is_z = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, cur0, zero, MK_A0_A1_VID)
+    fb.emit_br(is_z, bb_init, [], bb_alloc, [cur0])
+
+    fb.switch_to(bb_init)
+    let base0 = fb.const_int(K_TY_I64, 65536)
+    fb.emit_jmp(bb_alloc, [base0])
+
+    fb.switch_to(bb_alloc)
+    let is_neg = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, 0, zero, MK_A0_A1_VID)
+    let req = fb.emit_select(K_TY_I64, is_neg, zero, 0)
+    let c15 = fb.const_int(K_TY_I64, 15)
+    let m16 = fb.const_int(K_TY_I64, -16)
+    let c16 = fb.const_int(K_TY_I64, 16)
+    let p15 = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, req, c15, MK_A0_A1_VID)
+    let asz = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, p15, m16, MK_A0_A1_VID)
+    let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, asz, c16, MK_A0_A1_VID)
+    let next_cur = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_cur, tot, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cur, next_cur, MK_A0_A1_VID)
+    let hdr_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, v_cur, 0, MK_A0_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, hdr_p, asz, MK_A0_A1_VID)
+    let ret_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, hdr_p, c16, MK_A0_A1_VID)
+    fb.emit_ret([ret_p])
+    fb
+}
+
+/// Linear-memory `realloc(p: ptr, n: i64) -> ptr` backed by `malloc` + `memcpy`.
+pure fn build_wasi_realloc(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("realloc", [K_TY_PTR, K_TY_I64], [K_TY_PTR])
+    let bb_copy = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+
+    let np = fb.emit_call(malloc_idx, K_TY_PTR, [1])
+    let p64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, p64, zero, MK_A0_A1_VID)
+    fb.emit_br(nz, bb_copy, [], bb_done, [])
+
+    fb.switch_to(bb_copy)
+    let m16 = fb.const_int(K_TY_I64, -16)
+    let hdr_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 0, m16, MK_A0_A1_VID)
+    let old_sz = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, hdr_p, 0, MK_A0_VID)
+    let lt = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, old_sz, 1, MK_A0_A1_VID)
+    let cp_n = fb.emit_select(K_TY_I64, lt, old_sz, 1)
+    discard fb.emit_call(memcpy_idx, K_TY_PTR, [np, 0, cp_n])
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([np])
+    fb
+}
+
+/// LIFO bump-rewind `free(p: ptr) -> void` (reclaims temporary buffers such as WASI `environ_get`).
+pure fn build_wasi_free(heap_blob Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("free", [K_TY_PTR], [])
+    let bb_chk = fb.alloc_bb()
+    let bb_rew = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+
+    let p64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, p64, zero, MK_A0_A1_VID)
+    fb.emit_br(nz, bb_chk, [], bb_done, [])
+
+    fb.switch_to(bb_chk)
+    let c16 = fb.const_int(K_TY_I64, 16)
+    let hdr_i = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, p64, c16, MK_A0_A1_VID)
+    let hdr_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, hdr_i, 0, MK_A0_VID)
+    let asz = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, hdr_p, 0, MK_A0_VID)
+    let end_i = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, p64, asz, MK_A0_A1_VID)
+    let p_cur = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, heap_blob, 0, 0, MK_RAW)
+    let cur = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_cur, 0, MK_A0_VID)
+    let at_top = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, end_i, cur, MK_A0_A1_VID)
+    fb.emit_br(at_top, bb_rew, [], bb_done, [])
+
+    fb.switch_to(bb_rew)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cur, hdr_i, MK_A0_A1_VID)
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([])
+    fb
+}
+
+pure fn build_wasi_memcpy() KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("memcpy", [K_TY_PTR, K_TY_PTR, K_TY_I64], [K_TY_PTR])
+    let bb_loop = fb.alloc_bb()
+    let bb_body = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_loop, K_TY_I64)
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    fb.emit_jmp(bb_loop, [zero])
+
+    fb.switch_to(bb_loop)
+    let more = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_i, 2, MK_A0_A1_VID)
+    fb.emit_br(more, bb_body, [], bb_done, [])
+
+    fb.switch_to(bb_body)
+    let sp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 1, v_i, MK_A0_A1_VID)
+    let dp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 0, v_i, MK_A0_A1_VID)
+    let b = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, sp, 0, MK_A0_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, dp, b, MK_A0_A1_VID)
+    let ni = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [ni])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([0])
+    fb
+}
+
+pure fn build_wasi_strlen() KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("strlen", [K_TY_PTR], [K_TY_I64])
+    let bb_loop = fb.alloc_bb()
+    let bb_step = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_loop, K_TY_I64)
+    let v_out = fb.add_bb_param(bb_done, K_TY_I64)
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let z8 = fb.const_int(K_TY_I8, 0)
+    let p64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
+    let is_nil = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p64, zero, MK_A0_A1_VID)
+    fb.emit_br(is_nil, bb_done, [zero], bb_loop, [zero])
+
+    fb.switch_to(bb_loop)
+    let cp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 0, v_i, MK_A0_A1_VID)
+    let b = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, cp, 0, MK_A0_VID)
+    let is_nul = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b, z8, MK_A0_A1_VID)
+    fb.emit_br(is_nul, bb_done, [v_i], bb_step, [])
+
+    fb.switch_to(bb_step)
+    let ni = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [ni])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([v_out])
+    fb
+}
+
+pure fn build_wasi_strcmp() KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("strcmp", [K_TY_PTR, K_TY_PTR], [K_TY_I32])
+    let bb_loop = fb.alloc_bb()
+    let bb_chk_end = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_loop, K_TY_I64)
+    let v_res = fb.add_bb_param(bb_done, K_TY_I32)
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let z32 = fb.const_int(K_TY_I32, 0)
+    fb.emit_jmp(bb_loop, [zero])
+
+    fb.switch_to(bb_loop)
+    let pa = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 0, v_i, MK_A0_A1_VID)
+    let pb = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 1, v_i, MK_A0_A1_VID)
+    let ba = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, pa, 0, MK_A0_VID)
+    let bb = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, pb, 0, MK_A0_VID)
+    let ia = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I32, 0, ba, 0, MK_A0_VID)
+    let ib = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I32, 0, bb, 0, MK_A0_VID)
+    let diff = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I32, 0, ia, ib, MK_A0_A1_VID)
+    let ne = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, diff, z32, MK_A0_A1_VID)
+    fb.emit_br(ne, bb_done, [diff], bb_chk_end, [])
+
+    fb.switch_to(bb_chk_end)
+    let is_end = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, ia, z32, MK_A0_A1_VID)
+    let ni = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_br(is_end, bb_done, [z32], bb_loop, [ni])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([v_res])
+    fb
+}
+
+/// Emits a WASI `fd_write(fd32, {buf, len}, 1, &nwritten)` call and returns `nwritten: i64`.
+pure fn emit_wasi_fd_write_slice(
+    inout fb KbcFnBuf,
+    fd_write_idx Int,
+    fd32 Int,
+    buf_ptr Int,
+    len64 Int
+) Int {
+    let iov = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 4, MK_RAW)
+    let c4 = fb.const_int(K_TY_I64, 4)
+    let c8 = fb.const_int(K_TY_I64, 8)
+    let p_len = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, iov, c4, MK_A0_A1_VID)
+    let p_nw = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, iov, c8, MK_A0_A1_VID)
+    let b32 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, buf_ptr, 0, MK_A0_VID)
+    let l32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, len64, 0, MK_A0_VID)
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let one32 = fb.const_int(K_TY_I32, 1)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, iov, b32, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p_len, l32, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p_nw, z32, MK_A0_A1_VID)
+    discard fb.emit_call(fd_write_idx, K_TY_I32, [fd32, iov, one32, p_nw])
+    let nw32 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, p_nw, 0, MK_A0_VID)
+    fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, nw32, 0, MK_A0_VID)
+}
+
+pure fn build_wasi_puts(strlen_idx Int, fd_write_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("puts", [K_TY_PTR], [K_TY_I32])
+    let fd1 = fb.const_int(K_TY_I32, 1)
+    let slen = fb.emit_call(strlen_idx, K_TY_I64, [0])
+    discard emit_wasi_fd_write_slice(fb, fd_write_idx, fd1, 0, slen)
+    let nl_slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 4, 1, MK_RAW)
+    let nl8 = fb.const_int(K_TY_I8, 10)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nl_slot, nl8, MK_A0_A1_VID)
+    let one64 = fb.const_int(K_TY_I64, 1)
+    discard emit_wasi_fd_write_slice(fb, fd_write_idx, fd1, nl_slot, one64)
+    let z32 = fb.const_int(K_TY_I32, 0)
+    fb.emit_ret([z32])
+    fb
+}
+
+pure fn build_wasi_putchar(fd_write_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("putchar", [K_TY_I32], [K_TY_I32])
+    let fd1 = fb.const_int(K_TY_I32, 1)
+    let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 4, 1, MK_RAW)
+    let ch8 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I8, 0, 0, 0, MK_A0_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, slot, ch8, MK_A0_A1_VID)
+    let one64 = fb.const_int(K_TY_I64, 1)
+    discard emit_wasi_fd_write_slice(fb, fd_write_idx, fd1, slot, one64)
+    fb.emit_ret([0])
+    fb
+}
+
+pure fn build_wasi_os_write_fd(strlen_idx Int, fd_write_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_write_fd", [K_TY_I64, K_TY_PTR], [K_TY_I64])
+    let fd32 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, 0, 0, MK_A0_VID)
+    let slen = fb.emit_call(strlen_idx, K_TY_I64, [1])
+    let nw = emit_wasi_fd_write_slice(fb, fd_write_idx, fd32, 1, slen)
+    fb.emit_ret([nw])
+    fb
+}
+
+/// WASI Preview 1 `getenv(key: ptr) -> ptr` via `environ_sizes_get` + `environ_get`.
+/// Handles missing keys, `count == 0`, `KEY=a=b` (splits on first `'='`), prefix traps (`FOO` vs `FOOBAR=1`),
+/// empty values (`KEY=`), and frees temporary `ptrs` & `buf` on every exit path.
+pure fn build_wasi_getenv(
+    malloc_idx Int,
+    memcpy_idx Int,
+    strlen_idx Int,
+    free_idx Int,
+    env_sizes_idx Int,
+    env_get_idx Int
+) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("getenv", [K_TY_PTR], [K_TY_PTR])
+    let bb_sizes = fb.alloc_bb()
+    let bb_alloc = fb.alloc_bb()
+    let bb_outer = fb.alloc_bb()
+    let bb_entry = fb.alloc_bb()
+    let bb_cmp = fb.alloc_bb()
+    let bb_cmp_b = fb.alloc_bb()
+    let bb_chk_eq = fb.alloc_bb()
+    let bb_hit = fb.alloc_bb()
+    let bb_next = fb.alloc_bb()
+    let bb_miss_free = fb.alloc_bb()
+    let bb_nil = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_outer, K_TY_I64)
+    let v_j = fb.add_bb_param(bb_cmp, K_TY_I64)
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let c4 = fb.const_int(K_TY_I64, 4)
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let klen = fb.emit_call(strlen_idx, K_TY_I64, [0])
+    let has_k = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, klen, zero, MK_A0_A1_VID)
+    fb.emit_br(has_k, bb_sizes, [], bb_nil, [])
+
+    fb.switch_to(bb_sizes)
+    let sz_slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 4, MK_RAW)
+    let p_bsz = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, sz_slot, c4, MK_A0_A1_VID)
+    let rc1 = fb.emit_call(env_sizes_idx, K_TY_I32, [sz_slot, p_bsz])
+    let ok1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc1, z32, MK_A0_A1_VID)
+    let cnt32 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, sz_slot, 0, MK_A0_VID)
+    let bsz32 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, p_bsz, 0, MK_A0_VID)
+    let cnt = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, cnt32, 0, MK_A0_VID)
+    let bsz = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, bsz32, 0, MK_A0_VID)
+    let pos_c = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, cnt, zero, MK_A0_A1_VID)
+    let pos_b = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, bsz, zero, MK_A0_A1_VID)
+    let ok_sz1 = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, ok1, pos_c, MK_A0_A1_VID)
+    let ok_sz = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, ok_sz1, pos_b, MK_A0_A1_VID)
+    fb.emit_br(ok_sz, bb_alloc, [], bb_nil, [])
+
+    fb.switch_to(bb_alloc)
+    let ptr_bytes = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cnt, c4, MK_A0_A1_VID)
+    let ptrs = fb.emit_call(malloc_idx, K_TY_PTR, [ptr_bytes])
+    let buf = fb.emit_call(malloc_idx, K_TY_PTR, [bsz])
+    let rc2 = fb.emit_call(env_get_idx, K_TY_I32, [ptrs, buf])
+    let ok2 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc2, z32, MK_A0_A1_VID)
+    fb.emit_br(ok2, bb_outer, [zero], bb_miss_free, [])
+
+    fb.switch_to(bb_outer)
+    let more_i = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_i, cnt, MK_A0_A1_VID)
+    fb.emit_br(more_i, bb_entry, [], bb_miss_free, [])
+
+    fb.switch_to(bb_entry)
+    let ioff = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, v_i, c4, MK_A0_A1_VID)
+    let ep_slot = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptrs, ioff, MK_A0_A1_VID)
+    let ep32 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, ep_slot, 0, MK_A0_VID)
+    let entry = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, ep32, 0, MK_A0_VID)
+    let nz_e = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, ep32, z32, MK_A0_A1_VID)
+    fb.emit_br(nz_e, bb_cmp, [zero], bb_next, [])
+
+    fb.switch_to(bb_cmp)
+    let more_j = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_j, klen, MK_A0_A1_VID)
+    fb.emit_br(more_j, bb_cmp_b, [], bb_chk_eq, [])
+
+    fb.switch_to(bb_cmp_b)
+    let e_bp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, entry, v_j, MK_A0_A1_VID)
+    let k_bp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 0, v_j, MK_A0_A1_VID)
+    let eb = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, e_bp, 0, MK_A0_VID)
+    let kb = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, k_bp, 0, MK_A0_VID)
+    let eq_b = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, eb, kb, MK_A0_A1_VID)
+    let nj = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_j, one, MK_A0_A1_VID)
+    fb.emit_br(eq_b, bb_cmp, [nj], bb_next, [])
+
+    fb.switch_to(bb_chk_eq)
+    let sep_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, entry, klen, MK_A0_A1_VID)
+    let sep_b = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, sep_p, 0, MK_A0_VID)
+    let eq_ch = fb.const_int(K_TY_I8, 61)
+    let is_eq = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, sep_b, eq_ch, MK_A0_A1_VID)
+    fb.emit_br(is_eq, bb_hit, [], bb_next, [])
+
+    fb.switch_to(bb_hit)
+    let voff = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, klen, one, MK_A0_A1_VID)
+    let val_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, entry, voff, MK_A0_A1_VID)
+    let vlen = fb.emit_call(strlen_idx, K_TY_I64, [val_p])
+    let vbytes = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, vlen, one, MK_A0_A1_VID)
+    let out = fb.emit_call(malloc_idx, K_TY_PTR, [vbytes])
+    discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, val_p, vbytes])
+    discard fb.emit_call(free_idx, K_TY_VOID, [buf])
+    discard fb.emit_call(free_idx, K_TY_VOID, [ptrs])
+    fb.emit_ret([out])
+
+    fb.switch_to(bb_next)
+    let ni = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_jmp(bb_outer, [ni])
+
+    fb.switch_to(bb_miss_free)
+    discard fb.emit_call(free_idx, K_TY_VOID, [buf])
+    discard fb.emit_call(free_idx, K_TY_VOID, [ptrs])
+    fb.emit_jmp(bb_nil, [])
+
+    fb.switch_to(bb_nil)
+    let nil_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, zero, 0, MK_A0_VID)
+    fb.emit_ret([nil_p])
+    fb
+}
+
+/// WASI Command entry point `_start() -> ()` invoking `main() -> i32` and calling `proc_exit` on non-zero status.
+pure fn build_wasi_start_wrapper(main_idx Int, proc_exit_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("_start", [], [])
+    let bb_exit = fb.alloc_bb()
+    let bb_ok = fb.alloc_bb()
+    let rc = fb.emit_call(main_idx, K_TY_I32, [])
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, rc, z32, MK_A0_A1_VID)
+    fb.emit_br(nz, bb_exit, [], bb_ok, [])
+
+    fb.switch_to(bb_exit)
+    discard fb.emit_call(proc_exit_idx, K_TY_VOID, [rc])
+    fb.emit_jmp(bb_ok, [])
+
+    fb.switch_to(bb_ok)
+    fb.emit_ret([])
+    fb
+}
+
+/// Direct WASI definition for `taut_sys_env(key: ptr) -> ptr` backed by WASI `getenv` (zero `env::taut_sys_env` import).
+pure fn build_wasi_sys_env_alias(getenv_idx Int, empty_blob Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("taut_sys_env", [K_TY_PTR], [K_TY_PTR])
+    let bb_ok = fb.alloc_bb()
+    let bb_nil = fb.alloc_bb()
+    let p = fb.emit_call(getenv_idx, K_TY_PTR, [0])
+    let p64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, p, 0, MK_A0_VID)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let nz = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, p64, zero, MK_A0_A1_VID)
+    fb.emit_br(nz, bb_ok, [], bb_nil, [])
+
+    fb.switch_to(bb_ok)
+    fb.emit_ret([p])
+
+    fb.switch_to(bb_nil)
+    let emp = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, empty_blob, 0, 0, MK_RAW)
+    fb.emit_ret([emp])
+    fb
 }

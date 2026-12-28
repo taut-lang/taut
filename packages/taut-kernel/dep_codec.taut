@@ -16,64 +16,70 @@ impl DepBundleCodec {
     }
 
     /// Independently verifies domain-separated SHA-256 and replays every declaration
-    /// in a `taut-dep-kernel-cert-v1` JSON object with zero Z3.
+    /// in a `taut-dep-kernel-cert-v1` or `taut-cic-fragment-v1` JSON object with zero Z3
+    /// under strict fail-closed `no-sorry` / empty-allowlist axiom policy (`K5`).
     pub pure fn audit_bundle(root json.JsonValue) AuditReport
         ensures result.total >= 0 && result.verified >= 0
     {
-        let decls_val = match root.get("decls") {
-            Some(v) => v
-            None => {
-                return AuditReport.fail(
-                    DEP_KERNEL_CERT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
-                )
-            }
+        DepBundleCodec.audit_bundle_with_policy(root, DepAxiomPolicy.strict())
+    }
+
+    /// Independently verifies domain-separated SHA-256 and replays every declaration
+    /// under an explicit `DepAxiomPolicy` (`K5`).
+    pub pure fn audit_bundle_with_policy(root json.JsonValue, policy DepAxiomPolicy) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
+        let fmt = root.get_str("format") ?? DEP_KERNEL_CERT_FORMAT
+        if fmt != DEP_KERNEL_CERT_FORMAT && fmt != CIC_FRAGMENT_FORMAT {
+            return AuditReport.fail(
+                fmt,
+                0,
+                0,
+                CheckResult.rejected(InvalidFormat, "unsupported dep-kernel bundle format `" ++ fmt ++ "`")
+            )
         }
-        let bundle_sha = match root.get_str("bundle_sha256") {
-            Some(s) => s
-            None => {
-                return AuditReport.fail(
-                    DEP_KERNEL_CERT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `bundle_sha256`")
-                )
-            }
+        if fmt == CIC_FRAGMENT_FORMAT {
+            return FragV1Checker.audit_fragment_root(root, policy)
         }
+        let decls_val = root.get("decls") ?? return AuditReport.fail(
+            fmt,
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+        )
+        let bundle_sha = root.get_str("bundle_sha256") ?? return AuditReport.fail(
+            fmt,
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `bundle_sha256`")
+        )
         if !is_lower_hex_digest(bundle_sha) {
             return AuditReport.fail(
-                DEP_KERNEL_CERT_FORMAT,
+                fmt,
                 0,
                 0,
                 CheckResult.tampered("dep-kernel `bundle_sha256` malformed")
             )
         }
-        let expected = ReceiptAuditor.compute_dep_bundle_sha256(decls_val)
+        let expected = ReceiptAuditor.compute_dep_bundle_sha256_for_format(fmt, decls_val)
         if !crypto.ct_eq(bundle_sha, expected) {
             return AuditReport.fail(
-                DEP_KERNEL_CERT_FORMAT,
+                fmt,
                 0,
                 0,
                 CheckResult.tampered("dep-kernel `bundle_sha256` mismatch (tampered)")
             )
         }
-        let decls = match json_as_array(decls_val) {
-            Some(a) => a
-            None => {
-                return AuditReport.fail(
-                    DEP_KERNEL_CERT_FORMAT,
-                    0,
-                    0,
-                    CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
-                )
-            }
-        }
+        let decls = json_as_array(decls_val) ?? return AuditReport.fail(
+            fmt,
+            0,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
+        )
         let n = decls.len()
         if n == 0 {
             return AuditReport.fail(
-                DEP_KERNEL_CERT_FORMAT,
+                fmt,
                 0,
                 0,
                 CheckResult.rejected(EmptyCertificate, "dep-kernel bundle has zero declarations")
@@ -84,11 +90,11 @@ impl DepBundleCodec {
         var verified = 0
         var i = 0
         while i < n {
-            match DepBundleCodec.replay_decl(kernel, decls[i]) {
+            match DepBundleCodec.replay_decl_with_policy(kernel, decls[i], policy) {
                 Err(e) => {
                     let v_nn = if verified >= 0 { verified } else { 0 }
                     return AuditReport.fail(
-                        DEP_KERNEL_CERT_FORMAT,
+                        fmt,
                         n,
                         v_nn,
                         CheckResult.rejected(e.code, e.detail)
@@ -101,7 +107,7 @@ impl DepBundleCodec {
             i = step_inc(i)
         }
         let v_fin = if verified >= 0 { verified } else { 0 }
-        AuditReport.ok(DEP_KERNEL_CERT_FORMAT, n, v_fin)
+        AuditReport.ok(fmt, n, v_fin)
     }
 
     pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, KernelErr]
@@ -310,80 +316,544 @@ impl DepBundleCodec {
         Err(_) => true
     }
     {
+        discard DepBundleCodec.replay_decl_with_policy(kernel, decl, DepAxiomPolicy.strict())?
+        if kernel.entries.len() == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "decl entry missing"))
+        }
+        Ok(true)
+    }
+
+    pub pure fn replay_decl_with_policy(
+        inout kernel DepKernel,
+        decl json.JsonValue,
+        policy DepAxiomPolicy
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => kernel.entries.len() >= 1
+        Err(_) => true
+    }
+    {
         if !json_is_object(decl) {
             return Err(KernelErr.new(InvalidFormat, "KernelDecl must be a JSON object"))
         }
         match decl.get("Inductive") {
             Some(ind) => {
-                let name = match ind.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing name")) } }
-                let lps = match DepBundleCodec.parse_str_list(ind, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
-                let num_params = match ind.get_int("num_params") { Some(n) => n None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing num_params")) } }
-                if num_params < 0 { return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params")) }
-                let ty_j = match ind.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing ty")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                let ctors_v = match ind.get("ctors") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Inductive missing ctors")) } }
-                let ctors_arr = match json_as_array(ctors_v) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Inductive ctors not array")) } }
+                let name = ind.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing name"))
+                let lps = DepBundleCodec.parse_str_list(ind, "level_params")?
+                let num_params = match ind.get_int("num_params") {
+                    Some(n) => {
+                        if n < 0 {
+                            return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params"))
+                        }
+                        n
+                    }
+                    None => {
+                        return Err(KernelErr.new(InvalidFormat, "Inductive missing num_params"))
+                    }
+                }
+                if num_params < 0 {
+                    return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params"))
+                }
+                let ty_j = ind.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing ty"))
+                let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
+                let ctors_v = ind.get("ctors") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing ctors"))
+                let ctors_arr = json_as_array(ctors_v) ?? return Err(KernelErr.new(InvalidFormat, "Inductive ctors not array"))
                 var ctors List[DepCtorInput] = []
                 var i = 0
                 while i < ctors_arr.len() {
                     let cj = ctors_arr[i]
-                    let cn = match cj.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Ctor missing name")) } }
-                    let cty_j = match cj.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Ctor missing ty")) } }
-                    let cty = match DepBundleCodec.parse_term(kernel, cty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
+                    let cn = cj.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Ctor missing name"))
+                    let cty_j = cj.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Ctor missing ty"))
+                    let cty = DepBundleCodec.parse_term(kernel, cty_j, 0)?
                     ctors.push(DepCtorInput.new(cn, cty))
                     i = step_inc(i)
                 }
-                match DepIndVerifier.add_inductive(kernel, DepIndInput.new(name, lps, num_params, ty, ctors)) {
-                    Ok(_) => {
-                        if kernel.entries.len() == 0 {
-                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive entry missing"))
-                        }
-                        return Ok(true)
-                    }
-                    Err(e) => { return Err(e) }
+                let ind_in = DepIndInput.new(name, lps, num_params, ty, ctors)
+                discard DepIndVerifier.add_inductive(kernel, ind_in)?
+                if kernel.entries.len() == 0 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive entry missing"))
                 }
+                return Ok(true)
             }
             None => {}
         }
         match decl.get("Def") {
             Some(def) => {
-                let name = match def.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Def missing name")) } }
-                let lps = match DepBundleCodec.parse_str_list(def, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
-                let ty_j = match def.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Def missing ty")) } }
-                let val_j = match def.get("val") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Def missing val")) } }
-                let is_thm = match def.get_bool("is_theorem") { Some(b) => b None => false }
-                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                let val = match DepBundleCodec.parse_term(kernel, val_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                match kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm)) {
-                    Ok(_) => {
-                        if kernel.entries.len() == 0 {
-                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "def entry missing"))
-                        }
-                        return Ok(true)
-                    }
-                    Err(e) => { return Err(e) }
+                let name = def.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Def missing name"))
+                let lps = DepBundleCodec.parse_str_list(def, "level_params")?
+                let ty_j = def.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Def missing ty"))
+                let val_j = def.get("val") ?? return Err(KernelErr.new(InvalidFormat, "Def missing val"))
+                let is_thm = def.get_bool("is_theorem") ?? false
+                let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
+                let val = DepBundleCodec.parse_term(kernel, val_j, 0)?
+                discard kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm))?
+                if kernel.entries.len() == 0 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "def entry missing"))
                 }
+                return Ok(true)
             }
             None => {}
         }
         match decl.get("Axiom") {
             Some(ax) => {
-                let name = match ax.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Axiom missing name")) } }
-                let lps = match DepBundleCodec.parse_str_list(ax, "level_params") { Err(e) => { return Err(e) } Ok(xs) => xs }
-                let ty_j = match ax.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Axiom missing ty")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, ty_j, 0) { Err(e) => { return Err(e) } Ok(id) => id }
-                match kernel.add_axiom(name, lps, ty) {
-                    Ok(_) => {
-                        if kernel.entries.len() == 0 {
-                            return Err(KernelErr.new(KernelErrCode.InvalidInput, "axiom entry missing"))
-                        }
-                        return Ok(true)
-                    }
-                    Err(e) => { return Err(e) }
+                let name = ax.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Axiom missing name"))
+                let lps = DepBundleCodec.parse_str_list(ax, "level_params")?
+                let ty_j = ax.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Axiom missing ty"))
+                let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
+                discard kernel.add_axiom_with_policy(name, lps, ty, policy)?
+                if kernel.entries.len() == 0 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "axiom entry missing"))
                 }
+                return Ok(true)
             }
             None => {}
         }
         Err(KernelErr.new(InvalidFormat, "unrecognized KernelDecl variant"))
+    }
+
+    // =========================================================================
+    // Canonical `taut-dep-kernel-cert-v1` Serializers & Offline Bundle Builders
+    // =========================================================================
+
+    pure fn encode_level(levels LevelArena, id LevelId, depth Int) json.JsonValue {
+        if depth > 64 {
+            return json.JStr("Zero")
+        }
+        let nd = levels.node(id)
+        match nd.tag {
+            Zero => json.JStr("Zero")
+            Param => json.JsonValue.object().set("Param", json.JStr(nd.name))
+            Succ => json.JsonValue.object().set("Succ", DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)))
+            Max => json.JsonValue.object().set(
+                "Max",
+                json.JArr([
+                        DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.b, step_inc(depth)),
+                ])
+            )
+            IMax => json.JsonValue.object().set(
+                "IMax",
+                json.JArr([
+                        DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.b, step_inc(depth)),
+                ])
+            )
+        }
+    }
+
+    pure fn encode_level_list(levels LevelArena, lvs List[LevelId]) json.JsonValue {
+        var out List[json.JsonValue] = []
+        let n = lvs.len()
+        var i = 0
+        while i < n {
+            out.push(DepBundleCodec.encode_level(levels, lvs[i], 0))
+            i = step_inc(i)
+        }
+        json.JArr(out)
+    }
+
+    pure fn encode_str_list(xs List[Text]) json.JsonValue {
+        var out List[json.JsonValue] = []
+        let n = xs.len()
+        var i = 0
+        while i < n {
+            out.push(json.JStr(xs[i]))
+            i = step_inc(i)
+        }
+        json.JArr(out)
+    }
+
+    pure fn encode_term(levels LevelArena, terms TermArena, id TermId, depth Int) json.JsonValue {
+        if depth > 128 {
+            return json.JsonValue.object().set("Sort", json.JStr("Zero"))
+        }
+        let nd = terms.node(id)
+        match nd.tag {
+            Sort => json.JsonValue.object().set("Sort", DepBundleCodec.encode_level(levels, nd.level, 0))
+            BVar => json.JsonValue.object().set("BVar", json.JInt(nd.idx))
+            FVar => json.JsonValue.object().set("FVar", json.JInt(nd.idx))
+            Const | Ind | Ctor | Rec => json.JsonValue.object().set(
+                "Const",
+                json.JArr([json.JStr(nd.name), DepBundleCodec.encode_level_list(levels, nd.levels)])
+            )
+            App => json.JsonValue.object().set(
+                "App",
+                json.JArr([
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                ])
+            )
+            Lam => json.JsonValue.object().set(
+                "Lam",
+                json.JArr([
+                        json.JStr(nd.name),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                ])
+            )
+            Pi => json.JsonValue.object().set(
+                "Pi",
+                json.JArr([
+                        json.JStr(nd.name),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                ])
+            )
+            Let => json.JsonValue.object().set(
+                "Let",
+                json.JArr([
+                        json.JStr(nd.name),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t2, step_inc(depth)),
+                ])
+            )
+            Fix => json.JsonValue.object().set(
+                "Fix",
+                json.JsonValue.object()
+                .set("name", json.JStr(nd.name))
+                .set("rec_arg", json.JInt(nd.idx))
+                .set("ty", DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)))
+                .set("body", DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)))
+            )
+        }
+    }
+
+    pure fn encode_ctors_list(levels LevelArena, terms TermArena, ctors List[DepCtorInput]) json.JsonValue {
+        var ctors_j List[json.JsonValue] = []
+        let n = ctors.len()
+        var i = 0
+        while i < n {
+            let c = ctors[i]
+            ctors_j.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(c.name))
+                .set("ty", DepBundleCodec.encode_term(levels, terms, c.ty, 0))
+            )
+            i = step_inc(i)
+        }
+        json.JArr(ctors_j)
+    }
+
+    pub pure fn encode_inductive(levels LevelArena, terms TermArena, decl DepIndInput) json.JsonValue {
+        let body = json.JsonValue.object()
+        .set("name", json.JStr(decl.name))
+        .set("level_params", DepBundleCodec.encode_str_list(decl.level_params))
+        .set("num_params", json.JInt(decl.num_params))
+        .set("ty", DepBundleCodec.encode_term(levels, terms, decl.ty, 0))
+        .set("ctors", DepBundleCodec.encode_ctors_list(levels, terms, decl.ctors))
+        json.JsonValue.object().set("Inductive", body)
+    }
+
+    pub pure fn encode_def(levels LevelArena, terms TermArena, decl DepDefInput) json.JsonValue {
+        let body = json.JsonValue.object()
+        .set("name", json.JStr(decl.name))
+        .set("level_params", DepBundleCodec.encode_str_list(decl.level_params))
+        .set("ty", DepBundleCodec.encode_term(levels, terms, decl.ty, 0))
+        .set("val", DepBundleCodec.encode_term(levels, terms, decl.val, 0))
+        .set("is_theorem", json.JBool(decl.is_theorem))
+        json.JsonValue.object().set("Def", body)
+    }
+
+    pub pure fn encode_axiom(
+        levels LevelArena,
+        terms TermArena,
+        name Text,
+        level_params List[Text],
+        ty TermId
+    ) json.JsonValue {
+        let body = json.JsonValue.object()
+        .set("name", json.JStr(name))
+        .set("level_params", DepBundleCodec.encode_str_list(level_params))
+        .set("ty", DepBundleCodec.encode_term(levels, terms, ty, 0))
+        json.JsonValue.object().set("Axiom", body)
+    }
+
+    /// Extracts all declared `Axiom` names from a serialized `taut-dep-kernel-cert-v1` bundle.
+    pub pure fn collect_bundle_axioms(bundle_json Text) Result[List[Text], KernelErr]
+        ensures match result {
+        Ok(_) => bundle_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if bundle_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "empty dep-kernel bundle JSON"))
+        }
+        let root = match json.JsonValue.parse(bundle_json) {
+            Ok(v) => v
+            Err(_) => { return Err(KernelErr.new(InvalidFormat, "invalid JSON in dep-kernel bundle")) }
+        }
+        let decls_val = match root.get("decls") {
+            Some(v) => v
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel bundle missing `decls`")) }
+        }
+        let arr = match json_as_array(decls_val) {
+            Some(a) => a
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel `decls` is not an array")) }
+        }
+        var out List[Text] = []
+        var i = 0
+        while i < arr.len() {
+            match arr[i].get("Axiom") {
+                Some(ax) => {
+                    let nm = ax.get_str("name") ?? ""
+                    if nm.len() > 0 && !text_list_contains(out, nm) {
+                        out.push(nm)
+                    }
+                }
+                None => {}
+            }
+            i = step_inc(i)
+        }
+        Ok(out)
+    }
+
+    /// Builds a canonically domain-separated SHA-256-sealed `taut-dep-kernel-cert-v1` JSON object.
+    pub pure fn build_sealed_bundle(decls List[json.JsonValue]) json.JsonValue {
+        let decls_arr = json.JArr(decls)
+        let sha = ReceiptAuditor.compute_dep_bundle_sha256(decls_arr)
+        json.JsonValue.object()
+        .set("format", json.JStr(DEP_KERNEL_CERT_FORMAT))
+        .set("decls", decls_arr)
+        .set("bundle_sha256", json.JStr(sha))
+    }
+
+    pure fn decl_json_name(decl json.JsonValue) Text {
+        match decl.get("Def") {
+            Some(d) => { return d.get_str("name") ?? "" }
+            None => {}
+        }
+        match decl.get("Inductive") {
+            Some(ind) => { return ind.get_str("name") ?? "" }
+            None => {}
+        }
+        match decl.get("Axiom") {
+            Some(ax) => { return ax.get_str("name") ?? "" }
+            None => {}
+        }
+        ""
+    }
+
+    /// Removes the named declaration from a `taut-dep-kernel-cert-v1` bundle and re-seals SHA-256
+    /// so offline replay tests can verify dependency removal invalidates replay of recorded certificates.
+    pub pure fn remove_decl_and_reseal(bundle_json Text, target_name Text) Result[Text, KernelErr]
+        ensures match result {
+        Ok(_) => target_name.len() > 0 && bundle_json.len() > 0
+        Err(_) => true
+    }
+    {
+        if target_name.len() == 0 || bundle_json.len() == 0 {
+            return Err(KernelErr.new(InvalidFormat, "empty bundle_json or target_name"))
+        }
+        let root = match json.JsonValue.parse(bundle_json) {
+            Ok(v) => v
+            Err(_) => { return Err(KernelErr.new(InvalidFormat, "invalid JSON in dep-kernel bundle")) }
+        }
+        let decls_val = match root.get("decls") {
+            Some(v) => v
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel bundle missing `decls`")) }
+        }
+        let arr = match json_as_array(decls_val) {
+            Some(a) => a
+            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel `decls` is not an array")) }
+        }
+        var kept List[json.JsonValue] = []
+        var removed = false
+        let n = arr.len()
+        var i = 0
+        while i < n {
+            if DepBundleCodec.decl_json_name(arr[i]) == target_name {
+                removed = true
+            } else {
+                kept.push(arr[i])
+            }
+            i = step_inc(i)
+        }
+        if !removed {
+            return Err(KernelErr.new(UnknownConst, "declaration `" ++ target_name ++ "` not found in bundle"))
+        }
+        Ok(DepBundleCodec.build_sealed_bundle(kept).stringify())
+    }
+
+    pure fn collect_term_const_refs(v json.JsonValue, inout out List[Text], depth Int) {
+        if depth > 128 {
+            return
+        }
+        match v.get("Const") {
+            Some(cv) => match json_as_array(cv) {
+                Some(arr) => if arr.len() >= 1 {
+                    match arr[0].as_str() {
+                        Some(nm) => if nm.len() > 0 && !text_list_contains(out, nm) {
+                            out.push(nm)
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("App") {
+            Some(av) => match json_as_array(av) {
+                Some(arr) => if arr.len() == 2 {
+                    DepBundleCodec.collect_term_const_refs(arr[0], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Lam") {
+            Some(lv) => match json_as_array(lv) {
+                Some(arr) => if arr.len() == 3 {
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Pi") {
+            Some(pv) => match json_as_array(pv) {
+                Some(arr) => if arr.len() == 3 {
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Let") {
+            Some(lv) => match json_as_array(lv) {
+                Some(arr) => if arr.len() == 4 {
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[3], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Fix") {
+            Some(fv) => {
+                match fv.get("ty") {
+                    Some(tj) => DepBundleCodec.collect_term_const_refs(tj, out, step_inc(depth))
+                    None => {}
+                }
+                match fv.get("body") {
+                    Some(bj) => DepBundleCodec.collect_term_const_refs(bj, out, step_inc(depth))
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Replays a sealed `taut-dep-kernel-cert-v1` bundle offline in a fresh `DepKernel` (zero Lean)
+    /// AND verifies strict declaration/dependency binding:
+    ///   1. `target_decl` exists in `decls` as a verified `Def` with `is_theorem == true`,
+    ///   2. Every `dep` in `expected_deps` is declared strictly BEFORE `target_decl`, AND
+    ///   3. Every `dep` in `expected_deps` is actually referenced as a `Const` in `target_decl`'s proof term!
+    pub pure fn audit_bundle_binding(
+        root json.JsonValue,
+        target_decl Text,
+        expected_deps List[Text]
+    ) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
+        let base = DepBundleCodec.audit_bundle(root)
+        if !base.result.is_verified() {
+            return base
+        }
+        if target_decl.len() == 0 {
+            return AuditReport.fail(
+                base.format,
+                base.total,
+                0,
+                CheckResult.rejected(InvalidFormat, "target declaration name cannot be empty")
+            )
+        }
+        let decls_val = root.get("decls") ?? return AuditReport.fail(
+            base.format,
+            base.total,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+        )
+        let decls = json_as_array(decls_val) ?? return AuditReport.fail(
+            base.format,
+            base.total,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
+        )
+        var prior_decls List[Text] = []
+        var found_target = false
+        var val_refs List[Text] = []
+        var i = 0
+        while i < decls.len() {
+            let dn = DepBundleCodec.decl_json_name(decls[i])
+            if dn == target_decl {
+                match decls[i].get("Def") {
+                    Some(df) => {
+                        let is_thm = df.get_bool("is_theorem") ?? false
+                        if !is_thm {
+                            return AuditReport.fail(
+                                base.format,
+                                base.total,
+                                0,
+                                CheckResult.rejected(InvalidFormat, "bound target `" ++ target_decl ++ "` is not a theorem Def")
+                            )
+                        }
+                        match df.get("val") {
+                            Some(vj) => DepBundleCodec.collect_term_const_refs(vj, val_refs, 0)
+                            None => {}
+                        }
+                        found_target = true
+                        break
+                    }
+                    None => {
+                        return AuditReport.fail(
+                            base.format,
+                            base.total,
+                            0,
+                            CheckResult.rejected(InvalidFormat, "bound target `" ++ target_decl ++ "` is not a Def")
+                        )
+                    }
+                }
+            }
+            if dn.len() > 0 && !text_list_contains(prior_decls, dn) {
+                prior_decls.push(dn)
+            }
+            i = step_inc(i)
+        }
+        if !found_target {
+            return AuditReport.fail(
+                base.format,
+                base.total,
+                0,
+                CheckResult.rejected(UnknownConst, "bound theorem `" ++ target_decl ++ "` missing from replayed bundle")
+            )
+        }
+        var di = 0
+        while di < expected_deps.len() {
+            let dep = expected_deps[di]
+            if !text_list_contains(prior_decls, dep) {
+                return AuditReport.fail(
+                    base.format,
+                    base.total,
+                    0,
+                    CheckResult.rejected(UnknownConst, "bound dependency `" ++ dep ++ "` not declared before `" ++ target_decl ++ "`")
+                )
+            }
+            if !text_list_contains(val_refs, dep) {
+                return AuditReport.fail(
+                    base.format,
+                    base.total,
+                    0,
+                    CheckResult.rejected(UnknownConst, "bound dependency `" ++ dep ++ "` not referenced by proof term of `" ++ target_decl ++ "`")
+                )
+            }
+            di = step_inc(di)
+        }
+        base
     }
 }

@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 
 pure fn gpu_is_ident_ch(ch Int) Bool {
     (ch >= b'a' && ch <= b'z')
@@ -13,6 +14,7 @@ pure fn gpu_is_ident_ch(ch Int) Bool {
 }
 
 /// Sanitizes any identifier into a safe shader symbol across MSL/CUDA/HIP/WGSL/GLSL.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
 pub pure fn gpu_sanitize_ident(raw Text) Text {
     let n = raw.len()
     if n == 0 {
@@ -422,10 +424,7 @@ pure fn gpu_parse_stmt_list_json(
                 Some(s) => GpuScalarKind.parse(s)?
                 None => ScalarF32
             }
-            let is_mut = match item.get_bool("mut") {
-                Some(b) => b
-                None => false
-            }
+            let is_mut = item.get_bool("mut") ?? false
             let vv = match item.get("val") {
                 Some(x) => x
                 None => { return Err("`let` statement missing `val`") }
@@ -605,6 +604,7 @@ pure fn gpu_parse_stmt_list_json(
 
 impl GpuModule {
     /// Parses a GPU kernel IR module fail-closed from JSON into flat typed arenas.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn from_json(raw Text) Result[GpuModule, Text] {
         let root = match json.parse(raw) {
             Ok(v) => v
@@ -613,10 +613,7 @@ impl GpuModule {
         if !gpu_is_json_obj(root) {
             return Err("GPU IR JSON root must be a JSON object")
         }
-        let ver = match root.get_int("ir_version") {
-            Some(n) => n
-            None => 1
-        }
+        let ver = root.get_int("ir_version") ?? 1
         if ver != GPU_IR_SCHEMA_VERSION {
             return Err("unsupported GPU `ir_version` " ++ ver.to_text() ++ " (expected 1)")
         }
@@ -657,18 +654,9 @@ impl GpuModule {
             if kname.is_empty() {
                 return Err("GPU kernel `name` must not be empty")
             }
-            let wg_x = match kobj.get_int("wg_x") {
-                Some(n) => n
-                None => 64
-            }
-            let wg_y = match kobj.get_int("wg_y") {
-                Some(n) => n
-                None => 1
-            }
-            let wg_z = match kobj.get_int("wg_z") {
-                Some(n) => n
-                None => 1
-            }
+            let wg_x = kobj.get_int("wg_x") ?? 64
+            let wg_y = kobj.get_int("wg_y") ?? 1
+            let wg_z = kobj.get_int("wg_z") ?? 1
             var params List[GpuBufferParam] = []
             match kobj.get("params") {
                 None => {}
@@ -685,23 +673,11 @@ impl GpuModule {
                                 Some(s) => s.trim()
                                 None => { return Err("kernel `" ++ kname ++ "` param missing `name`") }
                             }
-                            let binding = match pobj.get_int("binding") {
-                                Some(b) => b
-                                None => pi
-                            }
-                            let sc_str = match pobj.get_str("scalar") {
-                                Some(s) => s
-                                None => "Float32"
-                            }
+                            let binding = pobj.get_int("binding") ?? pi
+                            let sc_str = pobj.get_str("scalar") ?? "Float32"
                             let sc = GpuScalarKind.parse(sc_str)?
-                            let is_buf = match pobj.get_bool("is_buffer") {
-                                Some(b) => b
-                                None => true
-                            }
-                            let ro = match pobj.get_bool("read_only") {
-                                Some(b) => b
-                                None => !is_buf
-                            }
+                            let is_buf = pobj.get_bool("is_buffer") ?? true
+                            let ro = pobj.get_bool("read_only") ?? !is_buf
                             let as_str = match pobj.get_str("addr_space") {
                                 Some(s) => s
                                 None => if is_buf { "device" } else { "constant" }
@@ -736,15 +712,9 @@ impl GpuModule {
                                 Some(s) => s.trim()
                                 None => { return Err("kernel `" ++ kname ++ "` shared entry missing `name`") }
                             }
-                            let sc_str = match sobj.get_str("scalar") {
-                                Some(s) => s
-                                None => "Float32"
-                            }
+                            let sc_str = sobj.get_str("scalar") ?? "Float32"
                             let sc = GpuScalarKind.parse(sc_str)?
-                            let cnt = match sobj.get_int("elem_count") {
-                                Some(n) => n
-                                None => 0
-                            }
+                            let cnt = sobj.get_int("elem_count") ?? 0
                             shared.push(GpuSharedMem {
                                     idx = SharedIdx.from(si),
                                     name = sname,

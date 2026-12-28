@@ -5,8 +5,8 @@ import std.core as types
 import std.core as ops
 import std.text
 import std.collections as map
-import std.io as io
-import std.mem as mem
+import std.io
+import std.mem
 
 extern "C" fn taut_sys_fs_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
 extern "C" fn taut_sys_fs_write_ptr(fd Int, src Ptr[UInt8], count Int) Int

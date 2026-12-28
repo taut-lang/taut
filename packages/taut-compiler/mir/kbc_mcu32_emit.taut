@@ -67,6 +67,9 @@ impl KbcFnBuf {
         if from_ty == to_ty || to_ty == K_TY_VOID {
             return vid
         }
+        if from_ty == K_TY_F32 || from_ty == K_TY_F64 || to_ty == K_TY_F32 || to_ty == K_TY_F64 {
+            return KbcEmitter.coerce_val_mir(self, vid, from_ty, from_mty, to_ty)
+        }
         if to_ty == K_TY_I64 {
             return kbc_coerce_to_i64_mir(self, vid, from_ty, from_mty)
         }
@@ -97,11 +100,11 @@ impl KbcFnBuf {
     ) List[Int] {
         var out List[Int] = []
         var i = 0
-        while i < len(args) {
+        while i < args.len() {
             let v = kbc_map_v(m2k, args[i].raw())
             let vt = kbc_map_v(m2k_ty, args[i].raw())
             let vmt = kbc_map_mty(m2k_mty, args[i].raw())
-            if target_bb >= 0 && target_bb < len(mf.blocks) && i < len(mf.blocks[target_bb].params) {
+            if target_bb >= 0 && target_bb < mf.blocks.len() && i < mf.blocks[target_bb].params.len() {
                 let exp_ty = kbc_type_of_mir(mf.blocks[target_bb].params[i].ty)
                 let cv = self.coerce_val_mir_32(v, vt, vmt, exp_ty)
                 out.push(cv)
@@ -208,7 +211,7 @@ impl KbcFnBuf {
             let Some(bidx) = m.find_data_blob(bname) else {
                 return Err("freestanding --no-runtime fail-closed: unresolved data blob `" ++ bname ++ "`")
             }
-            return Ok(self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW))
+            return Ok(self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW))
         }
         let is_write = cname.match("__mir_mmio_write8" | "__mir_mmio_write32" | "__mir_ptr_write8" |
             "__mir_ptr_write32")
@@ -217,7 +220,7 @@ impl KbcFnBuf {
             return Err("freestanding --no-runtime fail-closed: unknown freestanding intrinsic `" ++ cname ++ "`")
         }
         let exp_argc = if is_write { 3 } else { 2 }
-        if len(args) != exp_argc {
+        if args.len() != exp_argc {
             return Err("freestanding --no-runtime fail-closed: invalid arg count for `" ++ cname ++ "`")
         }
         let flags = if cname.starts_with("__mir_mmio_") { K_FLAG_VOLATILE } else { K_FLAG_NONE }
@@ -241,7 +244,7 @@ impl KbcFnBuf {
         )
         let addr_p = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, off_v, MK_A0_A1_VID)
         if is_write {
-            if len(args) < 3 {
+            if args.len() < 3 {
                 return Err("freestanding MMIO/ptr write intrinsic requires 3 arguments")
             }
             let val_v = self.coerce_val_for_width(
@@ -396,18 +399,18 @@ impl KbcFnBuf {
             return Err("KBC32 emit fail-closed: TermSwitch unsupported scrutinee type `" ++ scrut_mty.name ++ "`")
         }
         let def_tgt = tm.target.raw()
-        if def_tgt < 0 || def_tgt >= len(mf.blocks) || len(mf.blocks[def_tgt].params) != 0 {
+        if def_tgt < 0 || def_tgt >= mf.blocks.len() || mf.blocks[def_tgt].params.len() != 0 {
             return Err("KBC32 emit fail-closed: TermSwitch invalid default target")
         }
         var ci = 0
-        while ci < len(tm.cases) {
+        while ci < tm.cases.len() {
             let ct = tm.cases[ci].target.raw()
-            if ct < 0 || ct >= len(mf.blocks) || len(mf.blocks[ct].params) != 0
+            if ct < 0 || ct >= mf.blocks.len() || mf.blocks[ct].params.len() != 0
                 || !MirModule.switch_key_in_range(scrut_mty, tm.cases[ci].tag) {
                 return Err("KBC32 emit fail-closed: TermSwitch invalid case target or key")
             }
             var pj = 0
-            while pj < ci && pj < len(tm.cases) {
+            while pj < ci && pj < tm.cases.len() {
                 if tm.cases[pj].tag == tm.cases[ci].tag {
                     return Err("KBC32 emit fail-closed: TermSwitch duplicate case key")
                 }
@@ -415,16 +418,16 @@ impl KbcFnBuf {
             }
             ci = mir_inc(ci)
         }
-        if len(tm.cases) == 0 {
+        if tm.cases.len() == 0 {
             self.emit_jmp(def_tgt, [])
             return Ok(true)
         }
         let scrut32 = self.coerce_to_i32_mir(raw_sv, raw_sty, scrut_mty)
         ci = 0
-        while ci < len(tm.cases) {
+        while ci < tm.cases.len() {
             let eq = self.icmp_imm_32(K_ICMP_EQ, scrut32, tm.cases[ci].tag)
             let ctgt = tm.cases[ci].target.raw()
-            if mir_inc(ci) == len(tm.cases) {
+            if mir_inc(ci) == tm.cases.len() {
                 self.emit_br(eq, ctgt, [], def_tgt, [])
             } else {
                 let nxt_bb = self.alloc_bb()
@@ -453,7 +456,12 @@ impl KbcFnBuf {
         fn_sret_slots List[Int],
         fn_to_kbc List[Int],
         rt KbcRtSyms
-    ) Result[(Int, Int), Text] {
+    ) Result[(Int, Int), Text]
+        ensures match result { Ok(_) => !mf.is_extern, Err(_) => true }
+    {
+        if mf.is_extern {
+            return Err("KBC32 emit fail-closed: cannot emit instruction for extern `" ++ mf.name ++ "`")
+        }
         let kty = kbc_type_of_mir(ins.ty)
         let a0 = kbc_map_v(m2k, ins.a0.raw())
         let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())
@@ -476,13 +484,17 @@ impl KbcFnBuf {
                     let Some(bidx) = m.find_data_blob(ins.imm_str) else {
                         return Err("KBC32 emit fail-closed: unresolved data blob `" ++ ins.imm_str ++ "`")
                     }
-                    Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, len(m.strings) + bidx, 0, 0, MK_RAW), K_TY_PTR))
+                    Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW), K_TY_PTR))
                 } else {
                     Ok((self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW), K_TY_PTR))
                 }
             }
             MirOpKind.OpConstUnit => Ok((0, K_TY_I32))
-            MirOpKind.OpCopy => Ok((a0, a0_ty))
+            MirOpKind.OpCopy => if ins.ty.is_float() || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 {
+                Ok((self.coerce_val_mir_32(a0, a0_ty, a0_mty, def_kty), def_kty))
+            } else {
+                Ok((a0, a0_ty))
+            }
             MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul => {
                 if ins.ty.kind.tag() == MirTypeKind.MtFloat.tag() || ins.int_meta.width.bits() > 32 {
                     return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
@@ -604,6 +616,10 @@ impl KbcFnBuf {
                 Ok((self.coerce_from_i32(raw, wty, false), wty))
             }
             MirOpKind.OpEq | MirOpKind.OpNe => {
+                if a0_mty.is_float() || a1_mty.is_float()
+                    || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 || a1_ty == K_TY_F32 || a1_ty == K_TY_F64 {
+                    return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, K_TY_I1))
+                }
                 let pred = if ins.op.tag() == MirOpKind.OpEq.tag() { K_ICMP_EQ } else { K_ICMP_NE }
                 if a0_ty == K_TY_PTR && a1_ty == K_TY_PTR {
                     return Ok((self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, pred, a0, a1, MK_A0_A1_VID), K_TY_I1))
@@ -621,7 +637,9 @@ impl KbcFnBuf {
                 if a0_mty.kind.tag() == MirTypeKind.MtText.tag() || a1_mty.kind.tag() == MirTypeKind.MtText.tag() {
                     return Err("freestanding --no-runtime forbids heap/runtime call: strcmp")
                 }
-                if a0_ty == K_TY_I64 || a1_ty == K_TY_I64 || ins.int_meta.width.bits() > 32 {
+                if a0_mty.is_float() || a1_mty.is_float()
+                    || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 || a1_ty == K_TY_F32 || a1_ty == K_TY_F64
+                    || a0_ty == K_TY_I64 || a1_ty == K_TY_I64 || ins.int_meta.width.bits() > 32 {
                     return Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, K_TY_I1))
                 }
                 discard kbc_width_ty(ins.int_meta.width, ins.op.name())?
@@ -679,22 +697,28 @@ impl KbcFnBuf {
                 if ld_ty == K_TY_I64 {
                     return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot, 0, MK_A0_VID), K_TY_I64))
                 }
+                if ld_ty == K_TY_F32 {
+                    return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, slot, 0, MK_A0_VID), K_TY_F32))
+                }
+                if ld_ty == K_TY_F64 {
+                    return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, slot, 0, MK_A0_VID), K_TY_F64))
+                }
                 let raw = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, slot, 0, MK_A0_VID)
                 Ok((self.coerce_from_i32(raw, ld_ty, ins.ty.kind.is_signed_int()), ld_ty))
             }
             MirOpKind.OpLocalStore => {
                 let lid = ins.local_id.raw()
                 let slot = kbc_map_v(loc_slots, lid)
-                let pbuf = if lid >= 0 && lid < len(loc_pod_bufs) { loc_pod_bufs[lid] } else { -1 }
-                let pslots = if lid >= 0 && lid < len(loc_pod_slots) { loc_pod_slots[lid] } else { 0 }
-                let lty = if lid >= 0 && lid < len(mf.locals) { mf.locals[lid].ty } else { ins.ty }
+                let pbuf = if lid >= 0 && lid < loc_pod_bufs.len() { loc_pod_bufs[lid] } else { -1 }
+                let pslots = if lid >= 0 && lid < loc_pod_slots.len() { loc_pod_slots[lid] } else { 0 }
+                let lty = if lid >= 0 && lid < mf.locals.len() { mf.locals[lid].ty } else { ins.ty }
                 let is_enum = lty.kind.tag() == MirTypeKind.MtEnum.tag()
                 let stride = m.pod_slot_stride(lty, 4)
                 if pbuf >= 0 && pslots > 0 {
                     let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
                     self.emit_copy_pod_words_32(m, lty, pbuf, src_p, pslots, stride, is_enum)
                     discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pbuf, MK_A0_A1_VID)
-                } else if lid >= 0 && lid < len(mf.locals) && mf.locals[lid].is_inout && pslots > 0 {
+                } else if lid >= 0 && lid < mf.locals.len() && mf.locals[lid].is_inout && pslots > 0 {
                     let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
                     let dst_p = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot, 0, MK_A0_VID)
                     self.emit_copy_pod_words_32(m, lty, dst_p, src_p, pslots, stride, is_enum)
@@ -706,6 +730,12 @@ impl KbcFnBuf {
                     } else if lkty == K_TY_I64 {
                         let v64 = kbc_coerce_to_i64_mir(self, a0, a0_ty, a0_mty)
                         discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, v64, MK_A0_A1_VID)
+                    } else if lkty == K_TY_F32 {
+                        let fv = kbc_coerce_to_float_kty(self, a0, a0_ty, a0_mty, K_TY_F32)
+                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, fv, MK_A0_A1_VID)
+                    } else if lkty == K_TY_F64 {
+                        let fv = kbc_coerce_to_float_kty(self, a0, a0_ty, a0_mty, K_TY_F64)
+                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, fv, MK_A0_A1_VID)
                     } else {
                         let v32 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
                         discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, v32, MK_A0_A1_VID)
@@ -714,7 +744,7 @@ impl KbcFnBuf {
                 Ok((0, K_TY_I32))
             }
             MirOpKind.OpAllocRecord => {
-                let nf = len(ins.args)
+                let nf = ins.args.len()
                 if nf > 128 || site_slot < 0 {
                     return Err("freestanding32 fail-closed: invalid OpAllocRecord stack slot in `" ++ mf.name ++ "`")
                 }
@@ -770,7 +800,7 @@ impl KbcFnBuf {
                 Ok((self.ptr_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4)), K_TY_PTR))
             }
             MirOpKind.OpEnumNew => {
-                let n_pay = len(ins.args)
+                let n_pay = ins.args.len()
                 if n_pay == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
                     if rt.unit_enum_blob < 0 {
                         return Err("freestanding32 fail-closed: missing unit-enum .rodata blob")
@@ -831,6 +861,10 @@ impl KbcFnBuf {
                 Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot_p, 0, MK_A0_VID), K_TY_PTR))
             }
             MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal => Ok((0, K_TY_I32))
+            MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew => {
+                Err("freestanding 32-bit MCU forbids dynamic dispatch / closure op: " ++ ins.op.name())
+            }
             MirOpKind.OpLocalAddr => Ok((kbc_map_v(loc_slots, ins.local_id.raw()), K_TY_PTR))
             MirOpKind.OpTrap => {
                 discard self.emit(K_OP_TRAP, K_FLAG_NONE, K_TY_VOID, 0, 0, 0, MK_RAW)
@@ -838,7 +872,7 @@ impl KbcFnBuf {
             }
             MirOpKind.OpCall => {
                 let cidx = ins.imm_int
-                if cidx < 0 || cidx >= len(m.funcs) {
+                if cidx < 0 || cidx >= m.funcs.len() {
                     return Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.imm_str)
                 }
                 let callee = m.funcs[cidx]
@@ -850,11 +884,11 @@ impl KbcFnBuf {
                 if mir_is_forbidden_freestanding_sym(callee.name) {
                     return Err("freestanding --no-runtime forbids heap/runtime call: " ++ callee.name)
                 }
-                let kbc_cidx = if cidx < len(fn_to_kbc) { fn_to_kbc[cidx] } else { -1 }
+                let kbc_cidx = if cidx < fn_to_kbc.len() { fn_to_kbc[cidx] } else { -1 }
                 if kbc_cidx < 0 {
                     return Err("freestanding32 fail-closed: unmapped callee `" ++ callee.name ++ "`")
                 }
-                let callee_sret = if cidx < len(fn_sret_slots) { fn_sret_slots[cidx] } else { 0 }
+                let callee_sret = if cidx < fn_sret_slots.len() { fn_sret_slots[cidx] } else { 0 }
                 var cargs List[Int] = []
                 if callee_sret > 0 {
                     if site_slot < 0 {
@@ -863,11 +897,11 @@ impl KbcFnBuf {
                     cargs.push(site_slot)
                 }
                 var ai = 0
-                while ai < len(ins.args) {
+                while ai < ins.args.len() {
                     let av = kbc_map_v(m2k, ins.args[ai].raw())
                     let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
                     let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
-                    if ai < len(callee.params) {
+                    if ai < callee.params.len() {
                         let exp_ty = if callee.params[ai].is_inout { K_TY_PTR } else { kbc_type_of_mir(callee.params[ai].ty) }
                         let ca = self.coerce_val_mir_32(av, at, amt, exp_ty)
                         cargs.push(ca)
@@ -884,6 +918,28 @@ impl KbcFnBuf {
                 let cv = self.emit_call(kbc_cidx, call_rty, cargs)
                 Ok((cv, if call_rty == K_TY_VOID { K_TY_I32 } else { call_rty }))
             }
+            MirOpKind.OpIntrin => {
+                let Some(ik) = MirIntrinKind.from_code(ins.imm_int) else {
+                    return Err("KBC32 emit fail-closed: unknown OpIntrin id")
+                }
+                if ik.requires_simd_or_crypto_hw() || !ik.is_freestanding_zero_heap() {
+                    return Err("KBC32 emit fail-closed: unsupported OpIntrin `" ++ ik.name() ++ "` on 32-bit MCU")
+                }
+                let kv = kbc_emit_mir_intrin(
+                    self,
+                    ins,
+                    m2k,
+                    m2k_ty,
+                    m2k_mty,
+                    [],
+                    [],
+                    [],
+                    KbcListAddrHints.empty(),
+                    rt,
+                    0
+                )?
+                Ok((kv, def_kty))
+            }
             MirOpKind.OpFloatFromInt | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits => {
                 Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
             }
@@ -898,4 +954,93 @@ impl KbcFnBuf {
             }
         }
     }
+}
+
+impl KbcEmitter {
+    /// Validates a `.kbc` v1 binary header fail-closed.
+    pub pure fn validate_header(buf Bytes) Result[KbcHeaderInfo, Text]
+        ensures match result {
+        Ok(h) => h.version == KBC_VERSION_VAL && h.fn_count >= 0 && h.fn_count <= 1048576
+        Err(_) => true
+    }
+    {
+        let n = buf.len()
+        if n < 20 { return Err("truncated .kbc buffer (< 20 bytes)") }
+        let magic = (buf[0].as(Int)) | ((buf[1].as(Int)) << 8) | ((buf[2].as(Int)) << 16) | ((buf[3].as(Int)) << 24)
+        if magic != KBC_MAGIC_VAL { return Err("invalid .kbc magic (expected KBC\\0)") }
+        let ver = (buf[4].as(Int)) | ((buf[5].as(Int)) << 8) | ((buf[6].as(Int)) << 16) | ((buf[7].as(Int)) << 24)
+        if ver != KBC_VERSION_VAL { return Err("unsupported .kbc version") }
+        let flags = (buf[8].as(Int)) | ((buf[9].as(Int)) << 8) | ((buf[10].as(Int)) << 16) | ((buf[11].as(Int)) << 24)
+        let fn_count = (buf[12].as(Int)) | ((buf[13].as(Int)) << 8) | ((buf[14].as(Int)) << 16) | ((buf[15].as(Int)) << 24)
+        if fn_count < 0 || fn_count > 1048576 || n < kbc_header_min_bytes(fn_count) {
+            return Err("invalid .kbc function count for module byte size")
+        }
+        Ok(KbcHeaderInfo { version = ver, flags = flags, fn_count = fn_count })
+    }
+}
+
+/// Returns `true` for compiler-intercepted hardware SIMD/AES/CLMUL/bitop/FP extern declarations
+/// (lowered directly to `MirOpKind.OpIntrin` so they never link against external symbols).
+pure fn mir_is_hw_intrin_extern(name Text) Bool {
+    name.match(
+        "__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last" | "__mir_aes_imc"
+        | "__mir_clmul_lo" | "__mir_clmul_hi" | "__mir_v128_load" | "__mir_v128_store"
+        | "__mir_v128_load_bytes" | "__mir_v128_store_bytes" | "__mir_v128_and" | "__mir_v128_or"
+        | "__mir_v128_xor" | "__mir_v128_from_u64x2" | "__mir_v128_lane_u64" | "__mir_clz" | "__mir_ctz"
+        | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
+        | "__mir_fsqrt" | "__mir_fsqrt_nonneg" | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil"
+        | "__mir_ftrunc" | "__mir_frint"
+    )
+}
+
+/// Scans `mf` for compile-time constant integer SSA values (through `OpCopy`) so `KbcEmitter`
+/// can lower constant-lane vector extraction & constant-byte `cmpeq_mask16` with 0 stack spills.
+pure fn mir_collect_const_ints(mf MirFunc) (List[Bool], List[Int]) {
+    let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+    var has_c = List.filled(cap, false)
+    var val_c = List.filled(cap, 0)
+    var bi = 0
+    while bi < mf.blocks.len() {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.dst.is_some() {
+                let dr = ins.dst.raw()
+                if dr >= 0 && dr < cap {
+                    if ins.op.tag() == MirOpKind.OpConstInt.tag() {
+                        has_c[dr] = true
+                        val_c[dr] = ins.imm_int
+                    } else if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some() {
+                        let sr = ins.a0.raw()
+                        if sr >= 0 && sr < cap && has_c[sr] {
+                            has_c[dr] = true
+                            val_c[dr] = val_c[sr]
+                        }
+                    }
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    (has_c, val_c)
+}
+
+/// Lowers `sqrt_nonnegative_float(x)` / `math.sqrt(x)` branchlessly to `select(x <= 0.0, 0.0, fsqrt(x))`
+/// (single `fsqrt + fcmp + fcsel` on AArch64, zero `bl` call, bit-exact IEEE-754 for `<= 0.0`, `-0.0`, `-Inf`, `NaN`).
+pure fn kbc_emit_fsqrt_nonneg_intrin(
+    inout fb KbcFnBuf,
+    is_f32 Bool,
+    v0 Int,
+    t0 Int,
+    mt0 MirType
+) Int {
+    let fty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
+    let xmty = if is_f32 { MirType.float32() } else { MirType.float64() }
+    let xv = kbc_coerce_to_float_kty(fb, v0, t0, mt0, fty)
+    let root = fb.emit_intrin(KbcIntrinId.Fsqrt, fty, [xv])
+    let zero = fb.const_float(fty, 0)
+    let le0 = kbc_emit_float_cmp(fb, is_f32, KbcFcmpPred.Ole, false, xv, fty, xmty, zero, fty, xmty)
+    fb.emit_select(fty, le0, zero, root)
 }

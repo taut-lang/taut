@@ -1,0 +1,719 @@
+// packages/taut-compiler/driver/goals_cmd.taut
+// Shared Verifier-Backed Cursor Proof Goals (`tautc goals`, `tautc check --show-goals`,
+// and `DriverLspSession` `taut/proofGoals`) + Layer-3 P1 Receipt Helpers (`dep_kernel_certs`,
+// transitive `sorry()` fail-closed receipt taint).
+
+import std.encoding.json
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.lsp
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+// ============================================================================
+// 1. CLI Proof-Goal Query Runner (`tautc goals` & `tautc check --show-goals`)
+// ============================================================================
+
+pub record GoalsCliRunner {}
+
+impl GoalsCliRunner {
+    /// Parses `<file>:<line>:<col>` from the right (preserving Windows drive prefixes like `C:\...`).
+    pub pure fn parse_loc_spec(spec_text Text) Result[(Text, Int, Int), Text]
+        ensures match result { Ok(_) => spec_text.len() >= 5, Err(_) => true }
+    {
+        let n = spec_text.len()
+        var last_colon = -1
+        var prev_colon = -1
+        var i = n
+        while i > 0
+            invariant i >= 0
+        {
+            i = d_dec(i)
+            if spec_text.byte_at(i) == b':' {
+                if last_colon < 0 {
+                    last_colon = i
+                } else {
+                    prev_colon = i
+                    break
+                }
+            }
+        }
+        if prev_colon <= 0 || last_colon <= prev_colon + 1 || last_colon + 1 >= n {
+            return Err("error: expected `<file>:<line>:<col>`, got `" ++ spec_text ++ "`")
+        }
+        let file_part = spec_text[0..prev_colon]
+        let line_str = spec_text[d_inc(prev_colon)..last_colon]
+        let col_str = spec_text[d_inc(last_colon)..n]
+        let line_n = match line_str.trim().parse_int() {
+            Ok(v) => if v >= 1 { v } else {
+                return Err("error: line must be >= 1 in `" ++ spec_text ++ "`")
+            }
+            Err(_) => { return Err("error: invalid line number `" ++ line_str ++ "` in `" ++ spec_text ++ "`") }
+        }
+        let col_n = match col_str.trim().parse_int() {
+            Ok(v) => if v >= 1 { v } else {
+                return Err("error: column must be >= 1 in `" ++ spec_text ++ "`")
+            }
+            Err(_) => { return Err("error: invalid column number `" ++ col_str ++ "` in `" ++ spec_text ++ "`") }
+        }
+        Ok((file_part, line_n, col_n))
+    }
+
+    /// Queries live verifier-backed cursor proof goals directly on an in-memory source string.
+    pub pure fn query_source_goals(
+        src Text,
+        line Int,
+        col Int,
+        strict_overflow Bool
+    ) Result[tv.CursorProofGoals, Text]
+        ensures match result { Ok(_) => src.len() <= 67108864, Err(_) => true }
+    {
+        if src.len() > 67108864 {
+            return Err("source exceeds maximum goal query size")
+        }
+        let s_arg = src
+        let parsed = syntax.Parser.parse_source_with_recovery(s_arg)
+        let rep = tv.PureVerifier.check_parsed(parsed, s_arg, strict_overflow)
+        Ok(tv.VerifierGoalEngine.query_at_line_col(parsed, s_arg, rep, line, col))
+    }
+
+    /// Verifies `raw_parsed` / `raw_src` using the exact same bundled multi-module pipeline
+    /// whenever `file_path` exists on disk with matching contents (sharing identical verifier state
+    /// across `tautc proof-goals`, `tautc goals`, `tautc check --show-goals`, and LSP `taut/proofGoals`).
+    pub fn verify_doc_for_goals(
+        file_path Text,
+        raw_parsed syntax.ParseOutput,
+        raw_src Text,
+        opts CompileOptions
+    ) tv.VerifyReport
+        ensures result.l0_proofs >= 0 && result.clauses_proved >= 0
+    {
+        var out_rep = tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
+        if !file_path.is_empty() && fs.is_file(file_path) {
+            let disk_matches = match fs.read(file_path) {
+                Ok(ds) => ds == raw_src
+                // @allow(silent_err_swallow: unreadable disk path falls back cleanly to in-memory buffer)
+                Err(_) => false
+            }
+            if disk_matches {
+                match CompilerPipeline.bundle_entry_path(file_path, opts.std_override, false) {
+                    Ok(bp) => match CompilerPipeline.expand_source_to_parsed_for_target(
+                        file_path, bp.source, opts.target_override
+                    ) {
+                        Ok((exp_src, exp_parsed)) => {
+                            let vo = LeanDepDiskLoader.attach_lean_pkgs(
+                                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
+                                file_path,
+                                exp_src
+                            )
+                            out_rep = tv.PureVerifier.check_parsed_with_options(exp_parsed, exp_src, vo)
+                        }
+                        Err(_) => {}
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        if out_rep.l0_proofs < 0 { out_rep.l0_proofs = 0 }
+        if out_rep.clauses_proved < 0 { out_rep.clauses_proved = 0 }
+        out_rep
+    }
+
+    /// Queries live verifier-backed cursor proof goals for `<file>` at 1-based `(line, col)`.
+    /// Resolves package/local imports for verification while keeping cursor coordinates exact in `<file>`.
+    pub fn query_file_goals(
+        file_path Text,
+        line Int,
+        col Int,
+        opts CompileOptions
+    ) Result[tv.CursorProofGoals, Text]
+        ensures match result { Ok(_) => file_path.len() > 0, Err(_) => true }
+    {
+        if file_path.len() == 0 {
+            return Err("error: empty file path for proof goals")
+        }
+        let raw_src = match fs.read(file_path) {
+            Ok(s) => s
+            Err(e) => { return Err("error: failed to read `" ++ file_path ++ "`: " ++ e.message()) }
+        }
+        let raw_parsed = syntax.Parser.parse_source_with_recovery(raw_src)
+        let rep = GoalsCliRunner.verify_doc_for_goals(file_path, raw_parsed, raw_src, opts)
+        Ok(tv.VerifierGoalEngine.query_at_line_col(raw_parsed, raw_src, rep, line, col))
+    }
+
+    /// Prints JSON or human-readable cursor proof goals for `<file>` at 1-based `(line, col)`.
+    pub fn run_file_line_col(file_path Text, line Int, col Int, opts CompileOptions) Int
+        ensures result >= 0 && result <= 1
+    {
+        match GoalsCliRunner.query_file_goals(file_path, line, col, opts) {
+            Ok(goals) => {
+                if opts.json_output {
+                    io.println(goals.to_json_text())
+                } else {
+                    io.println(goals.format_human())
+                }
+                0
+            }
+            Err(e) => {
+                io.eprintln(e)
+                1
+            }
+        }
+    }
+
+    /// Executes `--show-goals <file>:<line>:<col>` and prints JSON or human-readable output.
+    pub fn run_spec(spec_text Text, opts CompileOptions) Int
+        ensures result >= 0 && result <= 2
+    {
+        let (file_path, line, col) = match GoalsCliRunner.parse_loc_spec(spec_text) {
+            Ok(v) => v
+            Err(e) => {
+                io.eprintln(e)
+                return 2
+            }
+        }
+        let rc = GoalsCliRunner.run_file_line_col(file_path, line, col, opts)
+        rc
+    }
+
+    pure fn parse_pos_int_flag(flag_name Text, raw Text) Result[Int, Text] {
+        match raw.trim().parse_int() {
+            Ok(v) => if v >= 1 { Ok(v) } else {
+                Err("error: `" ++ flag_name ++ "` must be >= 1, got `" ++ raw ++ "`")
+            }
+            Err(_) => Err("error: invalid integer `" ++ raw ++ "` for `" ++ flag_name ++ "`")
+        }
+    }
+
+    /// CLI entrypoint for `tautc proof-goals <file> --line <L> --col <C> [--json] [--std <dir>]`
+    /// and `tautc goals [--json] [--std <dir>] <file>:<line>:<col>`.
+    pub fn run_argv(tail List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
+        var opts = CompileOptions.default()
+        var spec_text = ""
+        var line_opt = 0
+        var col_opt = 0
+        var has_line = false
+        var has_col = false
+        var i = 0
+        while i < tail.len()
+            invariant i >= 0
+        {
+            let a = tail[i]
+            if a == "--help" || a == "-h" {
+                io.println("usage: tautc proof-goals [--json] [--std <dir>] <file> --line <L> --col <C>")
+                io.println("       tautc goals [--json] [--std <dir>] <file>:<line>:<col>")
+                return 0
+            } else if a == "--json" {
+                opts.json_output = true
+            } else if a == "--std" {
+                let ni = d_inc(i)
+                if ni >= 0 && ni < tail.len() {
+                    i = ni
+                    opts.std_override = tail[ni]
+                }
+            } else if a == "--line" {
+                let ni = d_inc(i)
+                if ni >= 0 && ni < tail.len() {
+                    i = ni
+                    match GoalsCliRunner.parse_pos_int_flag("--line", tail[ni]) {
+                        Ok(v) => {
+                            line_opt = v
+                            has_line = true
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            return 2
+                        }
+                    }
+                }
+            } else if a.starts_with("--line=") {
+                match GoalsCliRunner.parse_pos_int_flag("--line", a[7..a.len()]) {
+                    Ok(v) => {
+                        line_opt = v
+                        has_line = true
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        return 2
+                    }
+                }
+            } else if a == "--col" {
+                let ni = d_inc(i)
+                if ni >= 0 && ni < tail.len() {
+                    i = ni
+                    match GoalsCliRunner.parse_pos_int_flag("--col", tail[ni]) {
+                        Ok(v) => {
+                            col_opt = v
+                            has_col = true
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            return 2
+                        }
+                    }
+                }
+            } else if a.starts_with("--col=") {
+                match GoalsCliRunner.parse_pos_int_flag("--col", a[6..a.len()]) {
+                    Ok(v) => {
+                        col_opt = v
+                        has_col = true
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        return 2
+                    }
+                }
+            } else if spec_text.is_empty() {
+                spec_text = a
+            } else {
+                io.eprintln("error: unexpected argument `" ++ a ++ "` to `tautc proof-goals`")
+                return 2
+            }
+            i = d_inc(i)
+        }
+        if spec_text.is_empty() {
+            io.eprintln("error: `tautc proof-goals` requires `<file> --line <L> --col <C>` or `<file>:<line>:<col>`")
+            return 2
+        }
+        if has_line || has_col {
+            if !has_line {
+                io.eprintln("error: `--col` requires `--line <L>`")
+                return 2
+            }
+            let eff_col = if has_col { col_opt } else { 1 }
+            let rc = GoalsCliRunner.run_file_line_col(spec_text, line_opt, eff_col, opts)
+            return rc
+        }
+        let rc = GoalsCliRunner.run_spec(spec_text, opts)
+        rc
+    }
+}
+
+// ============================================================================
+// 2. Verifier-Backed LSP Session (`DriverLspSession` -> shared `VerifierGoalEngine`)
+// ============================================================================
+
+pub record DriverLspSession {
+    pub inner           lsp.LspServer
+    pub strict_overflow Bool
+}
+
+impl DriverLspSession {
+    pub pure fn new() DriverLspSession {
+        DriverLspSession { inner = lsp.LspServer.new(), strict_overflow = false }
+    }
+
+    pub pure fn with_std(std_override Text) DriverLspSession {
+        DriverLspSession { inner = lsp.LspServer.with_std(std_override), strict_overflow = false }
+    }
+
+    pure fn build_rpc_ok(id_val json.JsonValue, result_json_text Text) Text
+        ensures result_json_text.len() >= 1 => result.len() >= 1
+    {
+        let res_val = lsp.DocAnalyzer.proof_goals_from_verifier_json(result_json_text)
+        var obj = json.JsonValue.object()
+        obj.put("jsonrpc", json.JStr("2.0"))
+        obj.put("id", id_val)
+        obj.put("result", res_val)
+        let s = obj.stringify()
+        if s.len() >= 1 || result_json_text.len() == 0 { s } else { result_json_text }
+    }
+
+    /// Handles a single JSON-RPC message. Intercepts `taut/proofGoals` to answer strictly from
+    /// the shared live `VerifierGoalEngine` (identical state to `tautc goals` / `--show-goals`).
+    pub fn handle_message(inout self, raw_json Text) List[Text]
+        ensures raw_json.len() == 0 => result.len() == 1
+    {
+        if raw_json.len() == 0 {
+            ["{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error: empty input\"}}"]
+        } else {
+            var handled = false
+            var out List[Text] = []
+            match json.JsonValue.parse(raw_json) {
+                Ok(root) => {
+                    let method = root.get_str("method") ?? ""
+                    if method == "taut/proofGoals" {
+                        let id_opt = root.get("id")
+                        let params = root.get("params") ?? json.JsonValue.object()
+                        let uri = match params.get("textDocument") {
+                            Some(td) => td.get_str("uri") ?? ""
+                            None => ""
+                        }
+                        let (line0, char0) = match params.get("position") {
+                            Some(po) => (po.get_int("line") ?? 0, po.get_int("character") ?? 0)
+                            None => (0, 0)
+                        }
+                        var doc_idx = -1
+                        var di = 0
+                        while di < self.inner.docs.len()
+                            invariant di >= 0
+                        {
+                            if self.inner.docs[di].uri == uri {
+                                doc_idx = di
+                                break
+                            }
+                            di = d_inc(di)
+                        }
+                        var goals_json_text = "{\"inProof\":false,\"goals\":[]}"
+                        if doc_idx >= 0 && doc_idx < self.inner.docs.len() {
+                            let doc = self.inner.docs[doc_idx]
+                            let off = doc.mapper.pos_to_offset(lsp.LspPos.new(line0, char0))
+                            var gopts = CompileOptions.default()
+                            gopts.strict_overflow = self.strict_overflow
+                            gopts.std_override = self.inner.std_override
+                            let rep = GoalsCliRunner.verify_doc_for_goals(doc.path, doc.parsed, doc.text, gopts)
+                            let goals = tv.VerifierGoalEngine.query_at_offset(
+                                doc.parsed,
+                                doc.text,
+                                rep,
+                                off.raw()
+                            )
+                            goals_json_text = goals.to_json_text()
+                        }
+                        handled = true
+                        match id_opt {
+                            Some(idv) => { out = [DriverLspSession.build_rpc_ok(idv, goals_json_text)] }
+                            None => { out = [] }
+                        }
+                    }
+                }
+                Err(_) => {}
+            }
+            if handled { out } else { self.inner.handle_message(raw_json) }
+        }
+    }
+
+    /// Runs the stdio JSON-RPC loop wired through `DriverLspSession.handle_message`.
+    pub fn run_stdio_loop(inout self) Int
+        ensures result >= 0 && result <= 1
+    {
+        var pending = Bytes.with_capacity(4096)
+        while !self.inner.exit_requested
+            invariant pending.len() >= 0
+        {
+            match lsp.JsonRpcCodec.read_stdio_frame(pending) {
+                Ok(Some(body)) => {
+                    let emitted = self.handle_message(body)
+                    var i = 0
+                    while i < emitted.len() {
+                        discard lsp.JsonRpcCodec.write_stdio_frame(emitted[i])
+                        i = d_inc(i)
+                    }
+                }
+                Ok(None) => { break }
+                Err(_) => { return 1 }
+            }
+        }
+        if self.inner.shutdown_requested { 0 } else { 1 }
+    }
+}
+
+// ============================================================================
+// 3. Layer-3 P1 Receipt Helpers (Live DepKernel Counts + Fail-Closed `sorry()` Taint)
+// ============================================================================
+
+pub record Layer3ReceiptHelper {}
+
+impl Layer3ReceiptHelper {
+    /// Computes effective `SorryTaintReport` (combining `VerifyReport.sorry_taint` with a direct AST
+    /// scan so even `--skip-verify` or synthetic reports NEVER conceal a `sorry()` hole).
+    pub pure fn effective_sorry_taint(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        rep tv.VerifyReport
+    ) tv.SorryTaintReport {
+        Layer3ReceiptHelper.effective_sorry_taint_impl(arena, prog, rep)
+    }
+
+    pure fn effective_sorry_taint_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        rep tv.VerifyReport
+    ) tv.SorryTaintReport {
+        if rep.sorry_taint.has_any_taint() {
+            return rep.sorry_taint
+        }
+        tv.SorryTaintAnalyzer.analyze_program(arena, prog)
+    }
+
+    /// Returns strictly live `(dep_kernel_certs, dep_kernel_theorems)` from actual kernel replay:
+    /// NEVER hardcoded, ALWAYS `(0, 0)` if `skip_verify` or any `sorry()` taint exists!
+    pub pure fn live_dep_kernel_counts(
+        rep tv.VerifyReport,
+        skip_verify Bool,
+        has_sorry Bool
+    ) (Int, Int) {
+        Layer3ReceiptHelper.live_dep_kernel_counts_impl(rep, skip_verify, has_sorry)
+    }
+
+    pure fn live_dep_kernel_counts_impl(
+        rep tv.VerifyReport,
+        skip_verify Bool,
+        has_sorry Bool
+    ) (Int, Int) {
+        if skip_verify || has_sorry {
+            return (0, 0)
+        }
+        let certs = if rep.dep_kernel_certs > 0 { rep.dep_kernel_certs } else { 0 }
+        let thms = if rep.dep_kernel_theorems > 0 { rep.dep_kernel_theorems } else { 0 }
+        (certs, thms)
+    }
+
+    /// Returns strictly live offline-replayed P2 proof-step & `calc` certificate count:
+    /// NEVER hardcoded, ALWAYS `0` if `skip_verify` or any `sorry()` taint exists!
+    pub pure fn live_proof_step_count(
+        rep tv.VerifyReport,
+        skip_verify Bool,
+        has_sorry Bool
+    ) Int
+        ensures result >= 0 && ((skip_verify || has_sorry) => result == 0)
+    {
+        if skip_verify || has_sorry {
+            0
+        } else if rep.proof_step_replayed > 0 {
+            rep.proof_step_replayed
+        } else {
+            0
+        }
+    }
+
+    /// Appends explicit `sorry()` hole / transitive taint assumptions into `assumps`.
+    pub pure fn append_sorry_assumptions(
+        taint tv.SorryTaintReport,
+        inout assumps List[json.JsonValue]
+    )
+        ensures assumps.len() >= old(assumps.len())
+    {
+        if !taint.has_any_taint() {
+            return
+        }
+        var ci = 0
+        while ci < taint.chains.len()
+            invariant ci >= 0 && assumps.len() >= old(assumps.len())
+        {
+            let ch = taint.chains[ci]
+            let is_trans = !taint.is_direct(ch.fn_name)
+            let detail = if is_trans {
+                "transitively depends on unfinished `sorry()` hole in `" ++ ch.root_sorry_fn
+                    ++ "` (" ++ tv.SorryTaintReport.format_chain(ch.chain) ++ ")"
+            } else {
+                "contains unfinished proof hole `sorry()`"
+            }
+            assumps.push(
+                ReceiptEmitter.mk_assumption_json("sorry_hole", ch.fn_name, ch.root_sorry_fn, is_trans, detail)
+            )
+            ci = d_inc(ci)
+        }
+    }
+
+    /// Erases all Layer-3 proof-only declarations (`proof fn`, `ghost`, `@proof.inductive`,
+    /// `@proof.axiom`, enum `: Prop`/`: Type[...]`, and `import std.proof`) prior to MIR lowering
+    /// so runtime KBC output is guaranteed bit-exact 0-byte / 0-symbol erased (`D-79` / P3).
+    pub pure fn erase_proof_decls_for_mir(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) syntax.ProgramNode {
+        Layer3ReceiptHelper.erase_proof_decls_for_mir_impl(arena, prog)
+    }
+
+    pure fn erase_proof_decls_for_mir_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) syntax.ProgramNode {
+        var kept List[syntax.DeclId] = []
+        var i = 0
+        while i < prog.decls.len() {
+            let did = prog.decls[i]
+            var erase = false
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < arena.decls.len() {
+                    let d = arena.decls[idx]
+                    if d.is_proof || d.is_ghost {
+                        erase = true
+                    } else if d.kind.tag() == syntax.DeclKind.DkImport.tag()
+                        && (d.name == "std.proof" || d.name.starts_with("std.proof.")
+                        || d.name == "lean" || d.name.starts_with("lean.")) {
+                        erase = true
+                    } else if receipt_attrs_has(d.attrs, "proof.inductive")
+                        || receipt_attrs_has(d.attrs, "proof.axiom") {
+                        erase = true
+                    } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.ret_ty.is_some() {
+                        let srt = syntax.SyntaxFmt.type_to_text(arena, d.ret_ty)
+                        if srt == "Prop" || srt == "Type" || srt.starts_with("Type[") || srt.starts_with("Sort[") {
+                            erase = true
+                        }
+                    }
+                }
+            }
+            if !erase {
+                kept.push(did)
+            }
+            i = d_inc(i)
+        }
+        syntax.ProgramNode { id = prog.id, decls = kept, span = prog.span }
+    }
+
+    /// Collects effective declared + transitive proof axioms for explicit receipt emission.
+    pub pure fn effective_axioms(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        rep tv.VerifyReport
+    ) (List[Text], List[tv.DepP3AxiomDep]) {
+        Layer3ReceiptHelper.effective_axioms_impl(arena, prog, rep)
+    }
+
+    pure fn effective_axioms_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        rep tv.VerifyReport
+    ) (List[Text], List[tv.DepP3AxiomDep]) {
+        var out = rep.p3.all_axioms()
+        var deps = rep.p3.axiom_deps
+        let (decl_ast, trans_ast, deps_ast) = tv.DepP3NatBridge.collect_transitive_axioms(arena, prog)
+        var i = 0
+        while i < decl_ast.len() {
+            if !receipt_text_has(out, decl_ast[i]) { out.push(decl_ast[i]) }
+            i = d_inc(i)
+        }
+        var j = 0
+        while j < trans_ast.len() {
+            if !receipt_text_has(out, trans_ast[j]) { out.push(trans_ast[j]) }
+            j = d_inc(j)
+        }
+        if rep.lean_imports.ok {
+            var li = 0
+            while li < rep.lean_imports.transitive_axioms.len() {
+                let lax = rep.lean_imports.transitive_axioms[li]
+                if !receipt_text_has(out, lax) { out.push(lax) }
+                li = d_inc(li)
+            }
+        }
+        if deps.len() == 0 { deps = deps_ast }
+        (out, deps)
+    }
+
+    /// Appends explicit `proof_axiom` assumption entries for every declared & transitive proof axiom.
+    pub pure fn append_axiom_assumptions(
+        ax_names List[Text],
+        ax_deps List[tv.DepP3AxiomDep],
+        inout assumps List[json.JsonValue]
+    )
+        ensures assumps.len() >= old(assumps.len())
+    {
+        var di = 0
+        while di < ax_deps.len()
+            invariant di >= 0 && assumps.len() >= old(assumps.len())
+        {
+            let d = ax_deps[di]
+            let detail = if d.transitive {
+                "transitively depends on proof axiom `" ++ d.axiom_name ++ "`"
+            } else {
+                "directly uses proof axiom `" ++ d.axiom_name ++ "`"
+            }
+            assumps.push(
+                ReceiptEmitter.mk_assumption_json("proof_axiom", d.fn_name, d.axiom_name, d.transitive, detail)
+            )
+            di = d_inc(di)
+        }
+        var ai = 0
+        while ai < ax_names.len()
+            invariant ai >= 0 && assumps.len() >= old(assumps.len())
+        {
+            let ax = ax_names[ai]
+            var covered = false
+            var j = 0
+            while j < ax_deps.len()
+                invariant j >= 0
+            {
+                if ax_deps[j].axiom_name == ax {
+                    covered = true
+                    break
+                }
+                j = d_inc(j)
+            }
+            if !covered {
+                assumps.push(
+                    ReceiptEmitter.mk_assumption_json(
+                        "proof_axiom",
+                        ax,
+                        ax,
+                        false,
+                        "declared `@proof.axiom` `" ++ ax ++ "`"
+                    )
+                )
+            }
+            ai = d_inc(ai)
+        }
+    }
+
+    pub pure fn axioms_json_array(ax_names List[Text]) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < ax_names.len() {
+            arr.push(json.JStr(ax_names[i]))
+            i = d_inc(i)
+        }
+        json.JArr(arr)
+    }
+
+    /// Returns the approved standard-Lean axiom allowlist for `layer_coverage` when EVERY axiom in
+    /// `ax_names` is a verified standard Lean axiom (`propext`/`Classical.choice`/`Quot.sound`)
+    /// sourced from verified `lean_imports` (otherwise `[]` fail-closed).
+    pub pure fn approved_lean_axioms(ax_names List[Text], rep tv.VerifyReport) List[Text] {
+        Layer3ReceiptHelper.approved_lean_axioms_impl(ax_names, rep)
+    }
+
+    pure fn approved_lean_axioms_impl(ax_names List[Text], rep tv.VerifyReport) List[Text] {
+        if ax_names.len() == 0 || !rep.lean_imports.ok || rep.lean_imports.transitive_axioms.len() == 0 {
+            return []
+        }
+        var i = 0
+        while i < ax_names.len() {
+            let ax = ax_names[i]
+            if !receipt_text_has(rep.lean_imports.transitive_axioms, ax)
+                || !ax.match("propext" | "Classical.choice" | "Quot.sound") {
+                return []
+            }
+            i = d_inc(i)
+        }
+        ax_names
+    }
+
+    /// Stamps `axiom_policy_status`, `transitive_axioms`, and `approved_axiom_policy` onto a layer JSON object.
+    pub pure fn stamp_layer_axioms(layer_j json.JsonValue, ax_names List[Text]) json.JsonValue {
+        Layer3ReceiptHelper.stamp_layer_axioms_with_policy_impl(layer_j, ax_names, [])
+    }
+
+    pub pure fn stamp_layer_axioms_with_policy(
+        layer_j json.JsonValue,
+        ax_names List[Text],
+        approved List[Text]
+    ) json.JsonValue {
+        Layer3ReceiptHelper.stamp_layer_axioms_with_policy_impl(layer_j, ax_names, approved)
+    }
+
+    pure fn stamp_layer_axioms_with_policy_impl(
+        layer_j json.JsonValue,
+        ax_names List[Text],
+        approved List[Text]
+    ) json.JsonValue {
+        var all_approved = true
+        var i = 0
+        while i < ax_names.len() {
+            if !receipt_text_has(approved, ax_names[i]) {
+                all_approved = false
+                break
+            }
+            i = d_inc(i)
+        }
+        let status = if ax_names.len() > 0 && !all_approved { "DISALLOWED_AXIOM" } else { "COMPLIANT" }
+        layer_j
+        .set("axiom_policy_status", json.JStr(status))
+        .set("transitive_axioms", Layer3ReceiptHelper.axioms_json_array(ax_names))
+        .set("approved_axiom_policy", Layer3ReceiptHelper.axioms_json_array(approved))
+    }
+}

@@ -1,0 +1,488 @@
+// packages/taut-compiler/mir/cli/mir_packed_f32_argv_test.taut
+// FTDD positive & negative-control test suite for 3 Pure-Taut MIR/KBC/RT deliverables:
+//   1. `A-08` hosted C `main(argc, argv)` calling `taut_rt_save_args_abi(argc, argv)` before user code
+//      (plus freestanding / Wasm32 / MCU32 / library-mode negative controls & KbcPkgMerger dedup)
+//   2. Contiguous 4-byte packed `List[Float32]` storage (`KBC_LIST_FLAG_PACKED_F32`, `shl #2`) across
+//      full lifecycle (`[]`, `filled`, `push`, `pop`, `get`, `set`, `clone`, `slice`, CoW, `inout`,
+//      records, `for`, `Float32x4.load` single `v128_load`, exact IEEE-754 binary32 bits, OOB trap,
+//      and ARM64 `-O3` disassembly confirming 4-byte unit-stride / AutoVec)
+//   3. `A-10` Pillar 2 KBC wire schema parity verifier (`KBC_WIRE_SCHEMA_ID` / `KBC_WIRE_SCHEMA_SHA256`).
+
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+
+fn run_kbc_native_with_args(tag Text, kbc Bytes, cli_args List[Text], opt Text) (Int, Text) {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = detect_kova_target_for_mir_test()
+    let base = "/tmp/taut_mir_p32_" ++ tag
+    let kbc_p = base ++ ".kbc"
+    let obj_p = base ++ ".o"
+    let bin_p = base ++ ".bin"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, opt])
+    if !kr.is_ok() {
+        io.println("kova failed (" ++ tag ++ "): " ++ kr.stderr ++ kr.stdout)
+    }
+    assert kr.is_ok()
+    let lr = process.Process.spawn_capture("cc", [obj_p, "-o", bin_p])
+    if !lr.is_ok() {
+        io.println("cc failed (" ++ tag ++ "): " ++ lr.stderr ++ lr.stdout)
+    }
+    assert lr.is_ok()
+    let rr = process.Process.spawn_capture(bin_p, cli_args)
+    discard fs.remove_file(kbc_p)
+    discard fs.remove_file(obj_p)
+    discard fs.remove_file(bin_p)
+    (rr.exit_code, rr.stdout)
+}
+
+fn lower_and_emit_kbc(mod_name Text, src Text, with_bce Bool, target Text) (mir.MirModule, Bytes) {
+    var m = if with_bce {
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(_) => {
+                assert false
+                return (mir.MirModule.new(mod_name), Bytes.with_capacity(0))
+            }
+        }
+        var cfg = mir.MirLowerConfig.default()
+        cfg.has_hir = true
+        cfg.proved_sites = collect_all_bounds_expr_ids(parsed.arena)
+        match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, parsed.program, cfg) {
+            Ok(mm) => mm
+            Err(e) => {
+                io.println("lower_bce err (" ++ mod_name ++ "): " ++ e)
+                assert false
+                mir.MirModule.new(mod_name)
+            }
+        }
+    } else {
+        match mir.AstLowerer.lower_source(mod_name, src) {
+            Ok(mm) => mm
+            Err(e) => {
+                io.println("lower err (" ++ mod_name ++ "): " ++ e)
+                assert false
+                mir.MirModule.new(mod_name)
+            }
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("perceus err (" ++ mod_name ++ "): " ++ e)
+            assert false
+        }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module_for_target(m, target) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err (" ++ mod_name ++ "): " ++ e)
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    (m, kbc)
+}
+
+@test
+fn test_a08_hosted_main_emits_save_args_abi_and_delivers_live_argv() {
+    // Minimal hosted program WITHOUT `std.os.args` MUST still emit `main(i32, ptr)` calling `taut_rt_save_args_abi`!
+    let min_src = "pub fn main() Int { 0 }\n"
+    let (_, min_kbc) = lower_and_emit_kbc("a08_min_hosted", min_src, false, "aarch64-linux")
+    let min_kir = decode_kbc_for_perf_test("a08_min_hosted", min_kbc)
+    let min_main = extract_kir_fn_body(min_kir, "main")
+    assert min_main.contains("fn @main(i32, ptr<as0>) -> (i32)")
+    assert min_main.contains("call.void @taut_rt_save_args_abi(") || min_main.contains("@taut_rt_save_args_abi(")
+
+    // Full hosted program checking BOTH `taut_rt_saved_argc_abi`/`taut_rt_saved_argv_abi` AND `Args`,
+    // plus negative runtime guards for `argc <= 0` and `argv == null`.
+    let src = """
+extern "C" fn taut_rt_save_args_abi(argc Int32, argv Ptr[UInt8])
+extern "C" fn taut_rt_saved_argc_abi() Int
+extern "C" fn taut_rt_saved_argv_abi() Ptr[UInt8]
+extern "C" fn __mir_os_argc() Int
+extern "C" fn __mir_os_argv_at(i Int) Text
+
+pub fn main() Int {
+    let ac = taut_rt_saved_argc_abi()
+    let av = taut_rt_saved_argv_abi()
+    let null_p = 0.as(Ptr[UInt8])
+    if ac != 4 { return 1 }
+    if av == null_p { return 2 }
+    if __mir_os_argc() != 4 { return 3 }
+    if __mir_os_argv_at(1) != "--alpha" { return 4 }
+    if __mir_os_argv_at(2) != "beta" { return 5 }
+    if __mir_os_argv_at(3) != "42" { return 6 }
+    // Negative controls: `argc == 0`, `argc < 0`, and `argv == null` MUST clear saved args to 0!
+    taut_rt_save_args_abi(0i32, av)
+    if taut_rt_saved_argc_abi() != 0 || taut_rt_saved_argv_abi() != null_p { return 7 }
+    taut_rt_save_args_abi(-3i32, av)
+    if taut_rt_saved_argc_abi() != 0 || taut_rt_saved_argv_abi() != null_p { return 8 }
+    taut_rt_save_args_abi(5i32, null_p)
+    if taut_rt_saved_argc_abi() != 0 || taut_rt_saved_argv_abi() != null_p { return 9 }
+    // Valid re-save restores exact argc/argv
+    taut_rt_save_args_abi(4i32, av)
+    if taut_rt_saved_argc_abi() != 4 || taut_rt_saved_argv_abi() != av { return 10 }
+    0
+}
+"""
+    let (_, kbc) = lower_and_emit_kbc("a08_live_argv", src, false, detect_kova_target_for_mir_test())
+    let kir = decode_kbc_for_perf_test("a08_live_argv", kbc)
+    let main_kir = extract_kir_fn_body(kir, "main")
+    assert main_kir.contains("fn @main(i32, ptr<as0>) -> (i32)")
+    assert main_kir.contains("@taut_rt_save_args_abi(")
+    let (rc, _) = run_kbc_native_with_args("a08_live_argv", kbc, ["--alpha", "beta", "42"], "-O2")
+    assert rc == 0
+}
+
+@test
+fn test_a08_negative_controls_freestanding_wasm32_mcu32_lib_and_pkg_merge() {
+    let src = "pub fn main() Int { 7 }\n"
+    // 1. Wasm32 target: NO `(i32, ptr)` params and NO `taut_rt_save_args_abi` call
+    let (_, wasm_kbc) = lower_and_emit_kbc("a08_wasm32", src, false, "wasm32-unknown-unknown")
+    let wasm_main = extract_kir_fn_body(decode_kbc_for_perf_test("a08_wasm32", wasm_kbc), "main")
+    assert wasm_main.contains("fn @main() -> (i32)")
+    assert !wasm_main.contains("taut_rt_save_args_abi")
+
+    // 2. Library mode (`target_c_main = false`): NO `(i32, ptr)` rewrite and NO `taut_rt_save_args_abi` call
+    var m_lib = match mir.AstLowerer.lower_source("a08_lib", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let lib_em = mir.KbcEmitter { target_c_main = false }
+    let lib_kbc = match lib_em.emit_module_for_target(m_lib, "aarch64-linux") {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let lib_main = extract_kir_fn_body(decode_kbc_for_perf_test("a08_lib", lib_kbc), "main")
+    assert !lib_main.contains("taut_rt_save_args_abi")
+
+    // 3. Freestanding `--no-runtime`: ZERO `taut_rt_*` symbols and 0-param `main`
+    let fs_em = mir.KbcEmitter.new()
+    let fs_kbc = match fs_em.emit_module_with_options(m_lib, mir.KbcEmitOptions.freestanding_default()) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let fs_kir = decode_kbc_for_perf_test("a08_fs", fs_kbc)
+    assert !fs_kir.contains("taut_rt_")
+
+    // 4. 32-bit MCU (`riscv32`): ZERO `taut_rt_*` symbols and 0-param `main`
+    let mcu_parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var mcu_cfg = mir.MirLowerConfig.default()
+    mcu_cfg.ptr_bits = 32
+    var m_mcu = match mir.AstLowerer.lower_program_with_config(
+        "a08_mcu32",
+        mcu_parsed.arena,
+        mcu_parsed.program,
+        mcu_cfg
+    ) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let mcu_kbc = match fs_em.emit_module_with_options(m_mcu, mir.KbcEmitOptions.for_freestanding("riscv32", true)) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let mcu_kir = decode_kbc_for_perf_test("a08_mcu32", mcu_kbc)
+    assert !mcu_kir.contains("taut_rt_")
+
+    // 5. Cross-package `KbcPkgMerger`: pkg A has `main` (no `has_os`), pkg B reads `taut_rt_saved_argc_abi`!
+    let pkg_a = """
+extern "C" fn pkg_b_argc() Int
+pub fn main() Int {
+    if pkg_b_argc() == 3 { 0 } else { 1 }
+}
+"""
+    let pkg_b = """
+extern "C" fn taut_rt_saved_argc_abi() Int
+pub fn pkg_b_argc() Int {
+    taut_rt_saved_argc_abi()
+}
+"""
+    let tgt = detect_kova_target_for_mir_test()
+    let (_, kbc_a) = lower_and_emit_kbc("a08_pkg_a", pkg_a, false, tgt)
+    let (_, kbc_b) = lower_and_emit_kbc("a08_pkg_b", pkg_b, false, tgt)
+    let merged = match mir.KbcPkgMerger.merge_units("a08_merged", [kbc_a, kbc_b]) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("merge err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, _) = run_kbc_native_with_args("a08_merged", merged, ["hello", "world"], "-O2")
+    assert rc == 0
+}
+
+@test
+fn test_packed_f32_list_full_lifecycle_ieee754_bits_cow_slice_and_oob_trap() {
+    let src = """
+pub record Layer {
+    pub weights List[Float32]
+    pub bias    Float32
+}
+
+pub fn sum_helper(xs List[Float32]) Float32 {
+    var s = 0.0f32
+    for x in xs {
+        s = s + x
+    }
+    s
+}
+
+pub fn bump_f32(inout x Float32) {
+    x = x + 1.0f32
+}
+
+pub fn grow_and_read_same_loop(seed List[Float32], extra Int) Float32 {
+    var out = seed
+    var i = 0
+    while i < extra {
+        let prev = out[i]
+        out.push(prev + 1.0f32)
+        i += 1
+    }
+    out[out.len() - 1]
+}
+
+pub fn main() Int {
+    // 1. Empty typed `List[Float32]` + push past initial cap 8 (triggers realloc at 4B stride!)
+    var a List[Float32] = []
+    if !a.is_empty() { return 1 }
+    var i = 0
+    while i < 20 {
+        a.push(i.as(Float32) + 0.5f32)
+        i += 1
+    }
+    if a.len() != 20 || a.is_empty() { return 2 }
+    if a[0] != 0.5f32 || a[19] != 19.5f32 { return 3 }
+
+    // 2. Pop preserves exact Float32 via Option[Float32] and shrinks len
+    let popped = match a.pop() {
+        Some(v) => v
+        None => -1.0f32
+    }
+    if popped != 19.5f32 || a.len() != 19 { return 4 }
+
+    // 3. `get`/`set`/index/compound assign + `clone` + CoW snapshot independence
+    var snap = a.clone()
+    a.set(0, 100.25f32)
+    a[1] += 2.0f32
+    if snap.get(0) != 0.5f32 || snap[1] != 1.5f32 { return 5 }
+    if a.get(0) != 100.25f32 || a[1] != 3.5f32 { return 6 }
+
+    // 4. `slice(lo, hi)` and `xs[lo..hi]` preserve packed 4B Float32 values & clamp safely
+    let sl1 = snap.slice(2, 6)
+    let sl2 = snap[2..6]
+    if sl1.len() != 4 || sl2.len() != 4 { return 7 }
+    if sl1[0] != 2.5f32 || sl1[3] != 5.5f32 || sl2[2] != 4.5f32 { return 8 }
+    let sl_clamped = snap.slice(-5, 999)
+    if sl_clamped.len() != 19 { return 9 }
+
+    // 5. `List.filled` + helper pass + record field storage + `inout xs[i]` (4B slot must not clobber neighbors!)
+    var filled = List.filled(16, 1.25f32)
+    if filled.len() != 16 || sum_helper(filled) != 20.0f32 { return 10 }
+    bump_f32(filled[5])
+    if filled[4] != 1.25f32 || filled[5] != 2.25f32 || filled[6] != 1.25f32 { return 11 }
+    var layer = Layer { weights = [1.0f32, 2.0f32, 3.0f32, 4.0f32], bias = 0.5f32 }
+    layer.weights[2] = 30.0f32
+    if sum_helper(layer.weights) + layer.bias != 37.5f32 { return 12 }
+
+    // 6. `Float32x4.load` direct 128-bit vector load from packed `List[Float32]`
+    let v0 = Float32x4.load(layer.weights, 0)
+    if v0.reduce_sum() != 37.0f32 { return 13 }
+
+    // 7. Exact IEEE-754 binary32 bit preservation (`-0.0`, +/-min subnormal, custom qNaN, +/-inf)
+    let neg_zero = Float32.from_bits(2147483648)
+    let pos_sub = Float32.from_bits(1)
+    let neg_sub = Float32.from_bits(2147483649)
+    let custom_nan = Float32.from_bits(2143294004)
+    let pos_inf = Float32.from_bits(2139095040)
+    let neg_inf = Float32.from_bits(4286578688)
+    var bits_l = [neg_zero, pos_sub, neg_sub, custom_nan, pos_inf, neg_inf]
+    let bits_sl = bits_l.slice(0, 6)
+    let bits_cl = bits_l.clone()
+    bits_l.push(custom_nan)
+    let pop_nan = match bits_l.pop() {
+        Some(v) => v
+        None => 0.0f32
+    }
+    if bits_sl[0].to_bits() != 2147483648 { return 14 }
+    if bits_sl[1].to_bits() != 1 { return 15 }
+    if bits_sl[2].to_bits() != 2147483649 { return 16 }
+    if bits_sl[3].to_bits() != 2143294004 { return 17 }
+    if bits_sl[4].to_bits() != 2139095040 { return 18 }
+    if bits_sl[5].to_bits() != 4286578688 { return 19 }
+    if bits_cl[3].to_bits() != 2143294004 || pop_nan.to_bits() != 2143294004 { return 20 }
+    let filled_sub = List.filled(4, neg_sub)
+    if filled_sub[3].to_bits() != 2147483649 { return 21 }
+
+    // 8. Negative control for `list_dat` preload: read + push (realloc past cap 8/16/32/64) in SAME loop!
+    let seed = [1.0f32]
+    let grown_last = grow_and_read_same_loop(seed, 100)
+    if grown_last != 101.0f32 || seed.len() != 1 || seed[0] != 1.0f32 { return 22 }
+    0
+}
+"""
+    let (_, kbc) = lower_and_emit_kbc("packed_f32_life", src, false, detect_kova_target_for_mir_test())
+    let kir = decode_kbc_for_perf_test("packed_f32_life", kbc)
+    let main_kir = extract_kir_fn_body(kir, "main")
+    // `Float32x4.load` on contiguous packed `List[Float32]` MUST emit a single `v128_load`!
+    assert main_kir.contains("v128_load")
+    let (rc, _) = run_kbc_native_with_args("packed_f32_life", kbc, [], "-O2")
+    assert rc == 0
+
+    // Negative control: unproved OOB read on packed `List[Float32]` MUST trap!
+    let oob_src = """
+pub fn main() Int {
+    let xs = [1.0f32, 2.0f32, 3.0f32]
+    let v = xs[9]
+    if v == 0.0f32 { 0 } else { 1 }
+}
+"""
+    let (_, oob_kbc) = lower_and_emit_kbc("packed_f32_oob", oob_src, false, detect_kova_target_for_mir_test())
+    let (oob_rc, _) = run_kbc_native_with_args("packed_f32_oob", oob_kbc, [], "-O2")
+    assert oob_rc != 0
+}
+
+@test
+fn test_packed_f32_unit_stride_kir_and_arm64_autovec_disasm() {
+    let src = """
+pub fn f32_dot(a List[Float32], b List[Float32], n Int) Float32 {
+    var acc = 0.0f32
+    var i = 0
+    while i < n {
+        acc = acc + a[i] * b[i]
+        i += 1
+    }
+    acc
+}
+
+pub fn saxpy_f32(alpha Float32, x List[Float32], n Int) List[Float32] {
+    var y = List.filled(n, 1.0f32)
+    var i = 0
+    while i < n {
+        y[i] = y[i] + alpha * x[i]
+        i += 1
+    }
+    y
+}
+
+pub fn matmul_f32(a List[Float32], b List[Float32], n Int) List[Float32] {
+    var c = List.filled(n * n, 0.0f32)
+    var i = 0
+    while i < n {
+        var k = 0
+        while k < n {
+            let aik = a[i * n + k]
+            let row_c = i * n
+            let row_b = k * n
+            var j = 0
+            while j < n {
+                c[row_c + j] = c[row_c + j] + aik * b[row_b + j]
+                j += 1
+            }
+            k += 1
+        }
+        i += 1
+    }
+    c
+}
+
+pub fn main() Int {
+    let x = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32]
+    let y = [8.0f32, 7.0f32, 6.0f32, 5.0f32, 4.0f32, 3.0f32, 2.0f32, 1.0f32]
+    if f32_dot(x, y, 8) != 120.0f32 { return 1 }
+    let s = saxpy_f32(2.0f32, x, 8)
+    if s[0] != 3.0f32 || s[7] != 17.0f32 { return 2 }
+    // 2x2 matmul: [[1, 2], [3, 4]] * [[5, 6], [7, 8]] = [[19, 22], [43, 50]]
+    let ma = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    let mb = [5.0f32, 6.0f32, 7.0f32, 8.0f32]
+    let mc = matmul_f32(ma, mb, 2)
+    if mc[0] != 19.0f32 || mc[1] != 22.0f32 || mc[2] != 43.0f32 || mc[3] != 50.0f32 { return 3 }
+    0
+}
+"""
+    let (_, kbc) = lower_and_emit_kbc("packed_f32_kernels", src, true, detect_kova_target_for_mir_test())
+    let kir = decode_kbc_for_perf_test("packed_f32_kernels", kbc)
+    let dot_kir = extract_kir_fn_body(kir, "f32_dot")
+    let saxpy_kir = extract_kir_fn_body(kir, "saxpy_f32")
+    let mm_kir = extract_kir_fn_body(kir, "matmul_f32")
+    // All 3 kernels MUST use 4-byte shift (`2`) with ZERO 8-byte shift (`3`) and ZERO bounds traps!
+    assert dot_kir.contains("const.i64 2\n")
+    assert dot_kir.contains("load.f32")
+    assert !dot_kir.contains("const.i64 3\n")
+    assert !dot_kir.contains("trap")
+    assert saxpy_kir.contains("const.i64 2\n")
+    assert saxpy_kir.contains("store")
+    assert !saxpy_kir.contains("const.i64 3\n")
+    assert mm_kir.contains("const.i64 2\n")
+    assert mm_kir.contains("store")
+    assert !mm_kir.contains("const.i64 3\n")
+
+    let (rc, _) = run_kbc_native_with_args("packed_f32_kernels", kbc, [], "-O3")
+    assert rc == 0
+
+    // Verify AArch64 `-O3` machine code uses 4-byte unit stride (`lsl #2` or NEON 4x f32) instead of `lsl #3`!
+    let dis = compile_kbc_and_disasm_arm64("packed_f32_kernels", kbc)
+    if !dis.is_empty() {
+        assert dis.contains("lsl #2") || dis.contains(".4s")
+    }
+}
+
+@test
+fn test_a10_kbc_wire_schema_parity_positive_and_negative_controls() {
+    match mir.kbc_verify_mir_wire_schema_parity(mir.KBC_WIRE_SCHEMA_ID, mir.KBC_WIRE_SCHEMA_SHA256) {
+        Ok(n) => { assert n >= 120 }
+        Err(e) => {
+            io.println("wire schema parity err: " ++ e)
+            assert false
+        }
+    }
+    // Negative control 1: drifted schema ID MUST fail closed
+    match mir.kbc_verify_mir_wire_schema_parity("kbc-v1-wire-schema-drifted", mir.KBC_WIRE_SCHEMA_SHA256) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("schema ID drift") }
+    }
+    // Negative control 2: drifted SHA-256 digest MUST fail closed
+    match mir.kbc_verify_mir_wire_schema_parity(mir.KBC_WIRE_SCHEMA_ID, "0000000000000000") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("digest drift") }
+    }
+    // Negative control 3: drifted individual opcode/intrinsic wire tag MUST fail closed
+    match mir.kbc_verify_wire_tag_entry("opcode", 99, 10, "ADD") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("schema drift") }
+    }
+}

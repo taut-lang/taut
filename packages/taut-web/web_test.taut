@@ -39,7 +39,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     // 2. Parameterized SQL builder prevents injection & preserves exact parameter arity
     let q = build_select_by_keys("users", ["id", "email"], ["tenant_id", "active"], ["acme", "1"])
     assert q.sql == "SELECT id, email FROM users WHERE tenant_id = $1 AND active = $2"
-    assert len(q.params) == 2
+    assert q.params.len() == 2
 
     // 3. Derived JSON + JsonSchema on refined ApiEnvelope
     let env = ApiEnvelope { status = 200, code = "OK", message = "ready" }
@@ -51,7 +51,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         Err(_) => { assert false }
     }
     let schema = ApiEnvelope.json_schema().stringify()
-    assert len(schema) > 20
+    assert schema.len() > 20
     assert ApiEnvelope.api_type_name() == "ApiEnvelope"
     assert ApiEnvelope.api_field_count() == 3
 
@@ -178,7 +178,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         _ => { assert false }
     }
     match resp_decode("*2\r\n$5\r\nhello\r\n:42\r\n") {
-        Ok(RespArray(xs)) => { assert len(xs) == 2 }
+        Ok(RespArray(xs)) => { assert xs.len() == 2 }
         _ => { assert false }
     }
     match resp_decode("$-1\r\n") {
@@ -211,7 +211,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     let he1 = http2.hpack_encode_headers(enc_tbl0, req_hdrs)
     match http2.hpack_decode_headers(dec_tbl0, he1.block) {
         Ok(hd1) => {
-            assert len(hd1.headers) == 3
+            assert hd1.headers.len() == 3
             assert hd1.headers[0].name == ":method" && hd1.headers[0].value == "POST"
             assert hd1.headers[1].value == "/v1/orders" && hd1.headers[2].value == "acme"
             assert hd1.table.current_bytes <= hd1.table.max_bytes
@@ -219,7 +219,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
             let he2 = http2.hpack_encode_headers(he1.table, req_hdrs)
             assert he2.block.len() < he1.block.len()
             match http2.hpack_decode_headers(hd1.table, he2.block) {
-                Ok(hd2) => { assert len(hd2.headers) == 3 && hd2.headers[2].value == "acme" }
+                Ok(hd2) => { assert hd2.headers.len() == 3 && hd2.headers[2].value == "acme" }
                 Err(_) => { assert false }
             }
         }
@@ -354,4 +354,38 @@ fn test_web_binary_bytes_and_graceful_serve() {
     stop_flag.store(1, sync.ORDER_SEQ_CST)
     let served = srv.join()
     assert served == 2
+}
+
+@test
+fn test_web_radix_resp_and_rate_limiter_safety_regressions() {
+    // 1. Empty RadixRouter lookup/insert never traps OOB
+    let empty_rx = RadixRouter { nodes = [] }
+    let miss = empty_rx.lookup("GET", "/a/b")
+    assert miss.route_idx == -1
+    let repaired = empty_rx.insert("GET", "/ok", 7)
+    assert repaired.lookup("GET", "/ok").route_idx == 7
+
+    // 2. RESP integer overflow & deeply nested array depth bound
+    match resp_decode(":99999999999999999999999999\r\n") {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.len() > 0 }
+    }
+    var deep = ""
+    var di = 0
+    while di < 80 {
+        deep = deep ++ "*1\r\n"
+        di += 1
+    }
+    deep = deep ++ "+ok\r\n"
+    match resp_decode(deep) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.len() > 0 }
+    }
+
+    // 3. RateLimiter.refill saturates without Int64 overflow on huge tick counts
+    let rl = RateLimiter.new(100, 10)
+    let (rl1, acquired) = rl.try_acquire(60)
+    assert acquired && rl1.tokens == 40
+    let rl2 = rl1.refill(9223372036854775800)
+    assert rl2.tokens == 100 && rl2.capacity == 100
 }

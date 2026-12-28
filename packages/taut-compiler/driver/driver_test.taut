@@ -16,7 +16,6 @@ import std.os.io
 import std.os.process
 import std.text
 import taut_compiler.loader
-import taut_compiler.lsp
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
@@ -234,7 +233,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
         Ok(res) => {
             assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
             assert res.4.ok && res.4.all_clauses_proved() && res.4.clauses_proved.raw() == 1
-            assert len(res.0) > 0
+            assert res.0.len() > 0
         }
     }
 
@@ -244,7 +243,7 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
         Ok(res) => {
             assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
             assert res.4.ok && res.4.all_clauses_proved() && res.4.clauses_proved.raw() == 2
-            assert len(res.0) > 0
+            assert res.0.len() > 0
         }
     }
 
@@ -530,7 +529,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
         taut_kernel.CanonicalLayer.MachineCodeLeafTv,
     ]
     var li = 0
-    while li < len(all_layers) {
+    while li < all_layers.len() {
         let lbl = ReceiptEmitter.canonical_layer_label(all_layers[li])
         assert taut_kernel.CanonicalLayer.parse(lbl).is_some()
         li = d_inc(li)
@@ -546,7 +545,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_cov.functional_spec_verdict == taut_kernel.CoverageVerdict.Covered
     assert r_cov.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
     assert r_cov.functional_spec_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
-    assert len(r_cov.unspec_pub_fns) == 0
+    assert r_cov.unspec_pub_fns.len() == 0
     assert r_cov.expected_obligations >= 1 && r_cov.verified_obligations == r_cov.expected_obligations
     assert r_cov.strict_gate_passed
     assert aud.audit_json(r_cov.receipt_json).status() == taut_kernel.AuditStatus.Verified
@@ -590,7 +589,7 @@ fn test_t3a_fail_closed_receipt_emission_and_kernel_roundtrip() {
     assert r_split.safety_lowering_verdict == taut_kernel.CoverageVerdict.Covered
     assert r_split.functional_spec_endpoint.is_none()
     assert r_split.functional_spec_verdict == taut_kernel.CoverageVerdict.Uncovered
-    assert len(r_split.unspec_pub_fns) == 1 && r_split.unspec_pub_fns[0] == "helper"
+    assert r_split.unspec_pub_fns.len() == 1 && r_split.unspec_pub_fns[0] == "helper"
     assert !r_split.strict_gate_passed
     assert aud.audit_json(r_split.receipt_json).status() == taut_kernel.AuditStatus.Verified
     assert aud.audit_json_strict(r_split.receipt_json).status() == taut_kernel.AuditStatus.Rejected
@@ -911,7 +910,7 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
             if os_res.stdout.trim() == "Darwin" {
                 match ZeroCRuntimeLinker.list_macos_dylibs(art.out_path) {
                     Ok(dylibs) => {
-                        assert len(dylibs) == 1
+                        assert dylibs.len() == 1
                         assert dylibs[0] == "/usr/lib/libSystem.B.dylib"
                     }
                     Err(_) => { assert false }
@@ -942,7 +941,7 @@ fn test_t3a_zero_c_kova_aot_compile_exec_and_otool_audit() {
 pure fn join_expanded_sources(mods List[ct.ExpandedModuleSource]) Text {
     let b = text.TextBuilder.new()
     var i = 0
-    while i < len(mods) {
+    while i < mods.len() {
         if i > 0 { b.push("\n") }
         b.push(mods[i].source)
         i = d_inc(i)
@@ -952,7 +951,7 @@ pure fn join_expanded_sources(mods List[ct.ExpandedModuleSource]) Text {
 
 pure fn messages_contain(msgs List[Text], needle Text) Bool {
     var i = 0
-    while i < len(msgs) {
+    while i < msgs.len() {
         if msgs[i].contains(needle) {
             return true
         }
@@ -1037,7 +1036,7 @@ pub pure fn probe_packet() Int {
     match CompilerPipeline.expand_path(pkg_dir, exp_opts) {
         Err(_) => { assert false }
         Ok(mods) => {
-            assert len(mods) >= 2
+            assert mods.len() >= 2
             let expanded = join_expanded_sources(mods)
             assert expanded.contains("// @expanded-from")
             assert expanded.contains("pub const BASE_MAGIC Int = 21")
@@ -1341,7 +1340,7 @@ fn test_stage1_expand_cli_spans_show_erased_and_verified_json_derive() {
     exp_opts.show_erased = true
     match CompilerPipeline.expand_path(tmp_path, exp_opts) {
         Ok(mods) => {
-            assert len(mods) == 1
+            assert mods.len() == 1
             let s = mods[0].source
             assert s.contains("// @expanded-from derive_impl Eq(Account)")
             assert s.contains("// @expanded-from derive_impl JsonCheck(Account)")
@@ -1629,7 +1628,7 @@ fn test_v07_lean4_prime_identifier_and_char_literal_fail_closed() {
         "theorem bad_neg : Prop := ¬'a\n",
     ]
     var bi = 0
-    while bi < len(bad_chars) {
+    while bi < bad_chars.len() {
         assert LeanStaticAuditor.tokenize(bad_chars[bi]).is_err()
         bi = d_inc(bi)
     }
@@ -1689,7 +1688,7 @@ fn test_v07_package_dir_proof_coverage_cohesive_and_vacuous_fail_closed() {
     var saw_sub = false
     var saw_ops = false
     var ei = 0
-    while ei < len(cov.entries) {
+    while ei < cov.entries.len() {
         let ef = cov.entries[ei].file
         assert !ef.ends_with("_test.taut")
         if ef == types_f { saw_types = true }
@@ -2061,7 +2060,8 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     var opts_fast = CompileOptions.default()
     opts_fast.coverage_policy = CoveragePolicy.PartialAllowed
     opts_fast.no_cache = true
-    let (s_fast, _, _, st_fast, _) = VerifyFineCache.check_file_with_policy_and_profile(fast_f, opts_fast)
+    let r_fast = VerifyFineCache.check_file_with_policy_and_profile(fast_f, opts_fast)
+    let s_fast = r_fast.summary; let st_fast = r_fast.stats
     assert s_fast.ok
     assert st_fast.watchdog_flagged_fns == 0
     assert !st_fast.watchdog_budget_exceeded
@@ -2078,7 +2078,8 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     opts_wd.coverage_policy = CoveragePolicy.PartialAllowed
     opts_wd.no_cache = true
     opts_wd.z3_rlimit = 200000
-    let (s_hard, _, warn_hard, st_hard, _) = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_wd)
+    let r_hard = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_wd)
+    let s_hard = r_hard.summary; let warn_hard = r_hard.warn; let st_hard = r_hard.stats
     assert !s_hard.ok
     assert st_hard.watchdog_flagged_fns >= 1
     assert st_hard.watchdog_advisory.contains("[verify-watchdog] ADVISORY:")
@@ -2091,11 +2092,604 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     // 4. Negative control: `--no-verify-watchdog` suppresses advisory cleanly!
     var opts_off = opts_wd
     opts_off.watchdog_enabled = false
-    let (s_off, _, warn_off, st_off, _) = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_off)
+    let r_off = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_off)
+    let s_off = r_off.summary; let warn_off = r_off.warn; let st_off = r_off.stats
     assert !s_off.ok
     assert st_off.watchdog_flagged_fns == 0
     assert st_off.watchdog_advisory.is_empty()
     assert warn_off.is_empty()
 
     remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
+    let tmp = match make_unique_temp_dir("tautc_d88_ergo") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. Multi-file scoping isolation (relative import): File A has `@file(mem.no_heap)`;
+    //    File B imports File A and allocates on heap -> MUST PASS (File A MUST NOT leak onto File B!).
+    let file_a = loader.PathUtil.join(tmp, "file_a.taut")
+    let file_b = loader.PathUtil.join(tmp, "file_b.taut")
+    assert fs.write(
+        file_a,
+        "@file(mem.no_heap)\npub pure fn a_ok(x Int) Int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
+    ).is_ok()
+    assert fs.write(
+        file_b,
+        "import \"./file_a.taut\"\npub fn b_alloc() List[Int] {\n    var xs List[Int] = []\n    xs.push(a_ok(1))\n    xs\n}\n"
+    ).is_ok()
+    var opts = CompileOptions.default()
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.no_cache = true
+    let r_iso = VerifyFineCache.check_file_with_policy_and_profile(file_b, opts)
+    let s_iso = r_iso.summary
+    assert s_iso.ok
+
+    // Verify bundled File B still keeps `a_ok` marked `is_no_heap` and `b_alloc` NOT marked `is_no_heap`!
+    let bundled_b = match CompilerPipeline.bundle_entry_path(file_b, "", false) {
+        Ok(bp) => bp.source
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let rep_b = taut_verify_pure.PureVerifier.check_source(bundled_b, false)
+    assert rep_b.ok
+    let a_no_heap = match rep_b.hir.find_effect("a_ok") { Some(ef) => ef.is_no_heap, None => false }
+    let b_no_heap = match rep_b.hir.find_effect("b_alloc") { Some(ef) => ef.is_no_heap, None => true }
+    assert a_no_heap && !b_no_heap
+
+    // 2. Negative control: File C has `@file(mem.no_heap)` and calls heap-allocating `b_helper` -> FAILS E0701!
+    let file_bh = loader.PathUtil.join(tmp, "b_helper.taut")
+    let file_c = loader.PathUtil.join(tmp, "file_c.taut")
+    assert fs.write(
+        file_bh,
+        "pub fn b_make() List[Int] {\n    var xs List[Int] = []\n    xs.push(1)\n    xs\n}\n"
+    ).is_ok()
+    assert fs.write(
+        file_c,
+        "@file(mem.no_heap)\nimport \"./b_helper.taut\"\npub fn c_calls_heap() List[Int] {\n    b_make()\n}\n"
+    ).is_ok()
+    let r_bad_c = VerifyFineCache.check_file_with_policy_and_profile(file_c, opts)
+    let s_bad_c = r_bad_c.summary
+    assert !s_bad_c.ok
+
+    // 3. Multi-file scoping isolation (same package directory): `pkg/a.taut` (`@file(mem.no_heap)`) + `pkg/b.taut` (heap alloc)
+    let pkg_dir = loader.PathUtil.join(tmp, "pkg_iso")
+    assert fs.mkdir_all(pkg_dir)
+    assert fs.write(
+        loader.PathUtil.join(pkg_dir, "a.taut"),
+        "@file(mem.no_heap)\npub pure fn pa_pure(x Int) Int\n    requires x >= 0 && x < 100\n{\n    x + 1\n}\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(pkg_dir, "b.taut"),
+        "pub fn pb_heap() List[Int] {\n    var xs List[Int] = []\n    xs.push(pa_pure(2))\n    xs\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_package_dir(pkg_dir, "", false) {
+        Ok(bp_pkg) => {
+            let r_pkg = taut_verify_pure.PureVerifier.check_source(bp_pkg.source, false)
+            assert r_pkg.ok
+            let pa_nh = match r_pkg.hir.find_effect("pa_pure") { Some(ef) => ef.is_no_heap, None => false }
+            let pb_nh = match r_pkg.hir.find_effect("pb_heap") { Some(ef) => ef.is_no_heap, None => true }
+            assert pa_nh && !pb_nh
+        }
+        Err(_) => { assert false }
+    }
+
+    // 4. Scheme A `xs.len()` Lean 4 Export + `tautc verify-proofs --solver kernel` semantic binding E2E!
+    let len_f = loader.PathUtil.join(tmp, "dot_len_lean.taut")
+    let exp_dir = loader.PathUtil.join(tmp, "dot_len_exp")
+    assert fs.write(
+        len_f,
+        "pub pure fn len_plus_one(xs List[Int]) Int\n    requires xs.len() <= 1000\n    ensures result == xs.len() + 1 && result >= 1\n{\n    xs.len() + 1\n}\n"
+    ).is_ok()
+    var eopts = CompileOptions.default()
+    eopts.export_lean4_dir = exp_dir
+    eopts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.check_and_export_lean4(len_f, eopts) {
+        Ok(_) => {
+            let vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
+            assert vp.ok
+        }
+        Err(_) => { assert false }
+    }
+
+    // 5. `SourceFormatter.format_source` (`tautc fmt`) semicolon statement splitting E2E + idempotence
+    let unfmt = "pub pure fn f(ok Bool, ev Int) Int {\n    var x = 0\n    if ok { x = 1; return x }\n    discard ev; x\n}\n"
+    match SourceFormatter.format_source(unfmt) {
+        Ok(fmted) => {
+            assert !fmted.contains("x = 1; return x")
+            assert !fmted.contains("discard ev; x")
+            assert fmted.contains("    if ok {\n        x = 1\n        return x\n    }\n")
+            assert fmted.contains("    discard ev\n    x\n")
+            assert syntax.Parser.parse_source(fmted).is_ok()
+            match SourceFormatter.format_source(fmted) {
+                Ok(fmted2) => { assert fmted2 == fmted }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_def288_windows_and_16kb_link_rsp_response_file() {
+    // 1. Target detection (Windows vs POSIX)
+    assert LinkRspHelper.is_windows_target("x86_64-pc-windows-msvc")
+    assert LinkRspHelper.is_windows_target("aarch64-windows")
+    assert LinkRspHelper.is_windows_target("windows-msvc")
+    assert LinkRspHelper.is_windows_target("windows")
+    assert LinkRspHelper.is_windows_target("x86_64-w64-mingw32")
+    assert !LinkRspHelper.is_windows_target("aarch64-apple-darwin")
+    assert !LinkRspHelper.is_windows_target("x86_64-unknown-linux-gnu")
+    assert !LinkRspHelper.is_windows_target("")
+
+    // 2. Windows path & quote escaping in `@link.rsp`
+    assert LinkRspHelper.escape_rsp_arg("-O2") == "-O2"
+    assert LinkRspHelper.escape_rsp_arg("") == "\"\""
+    assert LinkRspHelper.escape_rsp_arg("C:\\Program Files\\My App\\cgu_0.o")
+    == "\"C:\\\\Program Files\\\\My App\\\\cgu_0.o\""
+    assert LinkRspHelper.escape_rsp_arg("C:\\dir with space\\")
+    == "\"C:\\\\dir with space\\\\\""
+    assert LinkRspHelper.escape_rsp_arg("-DMSG=\"hi there\"")
+    == "\"-DMSG=\\\"hi there\\\"\""
+    assert LinkRspHelper.escape_rsp_arg("a'b") == "\"a'b\""
+    assert LinkRspHelper.escape_rsp_arg("@nested.rsp") == "\"@nested.rsp\""
+
+    // 3. Threshold & non-regression rules:
+    //    - Short POSIX invocation -> MUST NOT use `.rsp`!
+    let short_args List[Text] = ["-o", "out_bin", "main.o", "-lm"]
+    assert !LinkRspHelper.should_use_link_rsp("", short_args)
+    assert !LinkRspHelper.should_use_link_rsp("x86_64-unknown-linux-gnu", short_args)
+    //    - Windows target ALWAYS uses `.rsp`, even for short arg lists!
+    assert LinkRspHelper.should_use_link_rsp("x86_64-pc-windows-msvc", short_args)
+    //    - Large multi-CGU invocation exceeding 16 KiB (`> 16384` bytes) switches to `.rsp` on ANY OS!
+    var large_args List[Text] = []
+    var i = 0
+    while i < 420 {
+        large_args.push("/tmp/build/multi_cgu_object_chunk_00000000_" ++ text.from_int(i) ++ ".o")
+        i = d_inc(i)
+    }
+    assert LinkRspHelper.link_args_byte_len(large_args) > LINK_RSP_THRESHOLD_BYTES
+    assert LinkRspHelper.should_use_link_rsp("", large_args)
+    assert LinkRspHelper.should_use_link_rsp("aarch64-apple-darwin", large_args)
+    let formatted = LinkRspHelper.format_rsp_contents(large_args)
+    assert formatted.contains("multi_cgu_object_chunk_00000000_419.o\n")
+
+    // 4. Live invocation with `> 16 KiB` args: verifies `@tautc_link.rsp` is created, passed, and UNCONDITIONALLY deleted!
+    let tmp = match make_unique_temp_dir("tautc_def288_rsp") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let rsp_file = loader.PathUtil.join(tmp, "tautc_link.rsp")
+    let out = match LinkRspHelper.spawn_cc_link("/usr/bin/true", large_args, "", tmp) {
+        Ok(o) => o
+        Err(e) => {
+            io.println("spawn_cc_link failed: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert out.exit_code == 0
+    assert !fs.is_file(rsp_file)
+    // Cleanup MUST also run when the linker exits non-zero (`/usr/bin/false`)!
+    let fail_out = match LinkRspHelper.spawn_cc_link("/usr/bin/false", large_args, "", tmp) {
+        Ok(o) => o
+        Err(e) => {
+            io.println("spawn_cc_link failure test errored: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    assert fail_out.exit_code != 0
+    assert !fs.is_file(rsp_file)
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_def286_live_lean4_enum_decidable_eq_and_or_pattern_e2e() {
+    let tmp = match make_unique_temp_dir("tautc_def286_lean") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let src_f = loader.PathUtil.join(tmp, "enum_or.taut")
+    let exp_dir = loader.PathUtil.join(tmp, "lean_out")
+    let src = "pub enum Op {\n"
+        ++ "    Add\n"
+        ++ "    Sub\n"
+        ++ "    Mul\n"
+        ++ "    Div\n"
+        ++ "}\n"
+        ++ "impl Op {\n"
+        ++ "    pub pure fn is_additive(self) Bool\n"
+        ++ "        ensures result == (self.match(Op.Add | Op.Sub))\n"
+        ++ "    {\n"
+        ++ "        match self {\n"
+        ++ "            Op.Add | Op.Sub => true\n"
+        ++ "            Op.Mul | Op.Div => false\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn op_prec(op Op) Int\n"
+        ++ "    ensures result >= 1 && result <= 2\n"
+        ++ "{\n"
+        ++ "    match op {\n"
+        ++ "        Op.Add | Op.Sub => 1\n"
+        ++ "        Op.Mul | Op.Div => 2\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub pure fn op_decidable_or(op Op) Int\n"
+        ++ "    ensures result >= 1 && result <= 3\n"
+        ++ "{\n"
+        ++ "    if op == Op.Add || op == Op.Sub {\n"
+        ++ "        1\n"
+        ++ "    } else {\n"
+        ++ "        match op {\n"
+        ++ "            Op.Add | Op.Sub | Op.Mul => 2\n"
+        ++ "            Op.Div => 3\n"
+        ++ "        }\n"
+        ++ "    }\n"
+        ++ "}\n"
+    assert fs.write(src_f, src).is_ok()
+    var eopts = CompileOptions.default()
+    eopts.export_lean4_dir = exp_dir
+    eopts.coverage_policy = CoveragePolicy.PartialAllowed
+    match CompilerPipeline.check_and_export_lean4(src_f, eopts) {
+        Ok(_) => {
+            // 1. Live official Lean 4 (`lean`) MUST pass with `0 sorry` and `0` custom axioms!
+            let vp_l = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverLean4)
+            if !vp_l.ok {
+                io.println("DEF-286 live lean4 failed: " ++ vp_l.detail)
+            }
+            assert vp_l.ok
+            assert vp_l.axioms_clean
+            let defs = match fs.read(loader.PathUtil.join(exp_dir, "TautSpecDefs.lean")) { Ok(s) => s, Err(_) => "" }
+            assert defs.contains("deriving Repr, DecidableEq")
+            assert defs.contains("| Op.Add | Op.Sub =>")
+        }
+        Err(e) => {
+            io.println("DEF-286 check_and_export_lean4 failed: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_d84_full_pipeline_hir_escape_hints_dyn_and_closures_e2e() {
+    let src = "pub trait Scorer { fn score(self, x Int) Int }\n"
+        ++ "pub record Linear { pub m Int }\n"
+        ++ "impl Scorer for Linear { pub fn score(self, x Int) Int { wrapping { self.m * x } } }\n"
+        ++ "pub record Pair { pub a Int, pub b Int }\n"
+        ++ "pub fn sum_pair(p Pair) Int { wrapping { p.a + p.b } }\n"
+        ++ "pub fn make_offset(k Int) fn(Int) Int { |x Int| wrapping { x + k } }\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let p = Pair { a = 4, b = 6 }\n"
+        ++ "    let s1 = sum_pair(p)\n"
+        ++ "    let s2 = (Linear { m = 3 }.as(dyn Scorer)).score(5)\n"
+        ++ "    let f = make_offset(7)\n"
+        ++ "    let s3 = f(10)\n"
+        ++ "    wrapping { s1 + s2 + s3 }\n"
+        ++ "}\n"
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let rep = taut_verify_pure.PureVerifier.check_parsed(parsed, src, false)
+    assert rep.ok
+    // Verify escape hints flow from `VerifiedHir` -> `MirLowerConfig` -> `MirModule`!
+    let cfg = CompilerPipeline.build_mir_lower_config(rep.hir, 64)
+    assert cfg.fn_escape_hints.len() >= 2
+    let m = match CompilerPipeline.lower_parsed_with_hir("d84_full_e2e", parsed, rep.hir, 64) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("d84 full lower failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let main_i = m.find_func("main")
+    assert main_i >= 0
+    let promo_rep = m.analyze_escape_promotion_report(m.funcs[main_i])
+    // Pair `p` passed to non-escaping `sum_pair` and non-escaping `dyn Scorer` fat pointer MUST promote!
+    var promoted_cnt = 0
+    var pi = 0
+    while pi < promo_rep.len() {
+        if promo_rep[pi].promoted { promoted_cnt = d_inc(promoted_cnt) }
+        pi = d_inc(pi)
+    }
+    assert promoted_cnt >= 2
+}
+
+@test
+fn test_wasi_taut_sys_env_zero_env_imports_and_live_wasmtime() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let tmp = match make_unique_temp_dir("tautc_wasi_env") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let src_p = loader.PathUtil.join(tmp, "wasi_env_probe.taut")
+    let wasm_p = loader.PathUtil.join(tmp, "wasi_env_probe.wasm")
+    let src = "import std.os.env\n"
+        ++ "import std.os.io\n"
+        ++ "pub fn fmt_opt(o Option[Text]) Text {\n"
+        ++ "    match o {\n"
+        ++ "        Some(v) => v\n"
+        ++ "        None => \"MISSING\"\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let a = fmt_opt(env.Env.get(\"BENCH_QUICK\"))\n"
+        ++ "    let b = fmt_opt(env.Env.get(\"MULTI\"))\n"
+        ++ "    let c = fmt_opt(env.Env.get(\"FOO\"))\n"
+        ++ "    let d = fmt_opt(env.Env.get(\"EMPTY\"))\n"
+        ++ "    let e = fmt_opt(env.Env.get(\"NO_SUCH_KEY\"))\n"
+        ++ "    io.println(a ++ \"|\" ++ b ++ \"|\" ++ c ++ \"|\" ++ d ++ \"|\" ++ e)\n"
+        ++ "    0\n"
+        ++ "}\n"
+    match fs.write(src_p, src) {
+        Ok(_) => {}
+        Err(_) => {
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+    }
+    var opts = CompileOptions.default()
+    opts.target_override = "wasm32-wasi"
+    opts.out_path = wasm_p
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.no_cache = true
+    match CompilerPipeline.compile_file_to_native(src_p, opts) {
+        Err(e) => {
+            io.println("wasi_env compile err: " ++ e)
+            remove_temp_dir_best_effort(tmp)
+            assert false
+            return
+        }
+        Ok(art) => {
+            assert fs.is_file(art.out_path)
+            let wbytes = match fs.read_bytes(art.out_path) {
+                Ok(b) => b
+                Err(_) => Bytes.new(0)
+            }
+            // Valid Wasm magic header `\0asm`
+            assert wbytes.len() > 32
+            assert wbytes[0] == 0u8 && wbytes[1] == 97u8 && wbytes[2] == 115u8 && wbytes[3] == 109u8
+        }
+    }
+    // 1. Inspect Wasm imports via `wasm-objdump -x`: ZERO `env.` / `taut_sys_env` imports, HAS `wasi_snapshot_preview1`!
+    let objdump_chk = process.Process.spawn_capture("wasm-objdump", ["-x", wasm_p])
+    if objdump_chk.is_ok() {
+        assert !objdump_chk.stdout.contains("taut_sys_env")
+        assert !objdump_chk.stdout.contains("<env.")
+        assert objdump_chk.stdout.contains("wasi_snapshot_preview1.environ_sizes_get")
+        assert objdump_chk.stdout.contains("wasi_snapshot_preview1.environ_get")
+        assert objdump_chk.stdout.contains("wasi_snapshot_preview1.fd_write")
+    }
+    // 2. Validate spec conformance via `wasm-tools validate` if installed
+    let wt_chk = process.Process.spawn_capture("wasm-tools", ["validate", wasm_p])
+    if wt_chk.exit_code == 0 || !wt_chk.stderr.is_empty() {
+        if !wt_chk.is_ok() {
+            io.println("wasm-tools validate failed: " ++ wt_chk.stderr)
+        }
+        assert wt_chk.is_ok()
+    }
+    // 3. Execute live under `wasmtime` (both empty env AND populated edge-case env!)
+    let wt0 = process.Process.spawn_capture("wasmtime", [wasm_p])
+    if wt0.is_ok() {
+        assert wt0.stdout.trim() == "MISSING|MISSING|MISSING|MISSING|MISSING"
+        let wt1 = process.Process.spawn_capture(
+            "wasmtime",
+            [
+                "--env", "BENCH_QUICKER=9",
+                "--env", "FOOBAR=7",
+                "--env", "MULTI=a=b=c",
+                "--env", "EMPTY=",
+                "--env", "BENCH_QUICK=1",
+                wasm_p
+            ]
+        )
+        if !wt1.is_ok() {
+            io.println("wasmtime env run failed: " ++ wt1.stderr)
+        }
+        assert wt1.is_ok()
+        assert wt1.stdout.trim() == "1|a=b=c|MISSING||MISSING"
+    }
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_def304_shared_lib_link_flags_linux_nodelete_and_cross_os_parity() {
+    var opts = CompileOptions.default()
+    opts.lib_kind = BuildLibKind.LibShared
+    opts.shared_soname = "libkova.so.1"
+
+    // 1. Linux ELF (`x86_64-linux` & `aarch64-linux`): MUST include `-Wl,-z,nodelete` (`DF_1_NODELETE`, `DEF-304`)
+    let lx64 = LibArtifactLinker.build_shared_link_prefix_args("x86_64-linux", opts)
+    var has_shared_x64 = false
+    var has_fpic_x64 = false
+    var has_hidden_x64 = false
+    var has_nodelete_x64 = false
+    var has_soname_x64 = false
+    var i = 0
+    while i < lx64.len() {
+        if lx64[i] == "-shared" { has_shared_x64 = true }
+        if lx64[i] == "-fPIC" { has_fpic_x64 = true }
+        if lx64[i] == "-fvisibility=hidden" { has_hidden_x64 = true }
+        if lx64[i] == "-Wl,-z,nodelete" { has_nodelete_x64 = true }
+        if lx64[i] == "-Wl,-soname,libkova.so.1" { has_soname_x64 = true }
+        i = d_inc(i)
+    }
+    assert has_shared_x64 && has_fpic_x64 && has_hidden_x64 && has_nodelete_x64 && has_soname_x64
+
+    let la64 = LibArtifactLinker.build_shared_link_prefix_args("aarch64-linux", opts)
+    var has_nodelete_a64 = false
+    i = 0
+    while i < la64.len() {
+        if la64[i] == "-Wl,-z,nodelete" { has_nodelete_a64 = true }
+        i = d_inc(i)
+    }
+    assert has_nodelete_a64
+
+    // 2. Negative control (macOS Mach-O): Apple ld64 rejects `-z nodelete` (dyld pins TLS dylibs natively)
+    let mac_args = LibArtifactLinker.build_shared_link_prefix_args("aarch64-macos", opts)
+    var mac_has_dylib = false
+    var mac_has_install_name = false
+    var mac_has_nodelete = false
+    i = 0
+    while i < mac_args.len() {
+        if mac_args[i] == "-dynamiclib" { mac_has_dylib = true }
+        if mac_args[i] == "-Wl,-install_name,libkova.so.1" { mac_has_install_name = true }
+        if mac_args[i] == "-Wl,-z,nodelete" { mac_has_nodelete = true }
+        i = d_inc(i)
+    }
+    assert mac_has_dylib && mac_has_install_name && !mac_has_nodelete
+
+    // 3. Negative control (Windows PE/DLL): lld-link rejects `-z nodelete` (DEF-292 pins DLL via `GetModuleHandleExA`)
+    let win_args = LibArtifactLinker.build_shared_link_prefix_args("x86_64-windows", opts)
+    var win_has_shared = false
+    var win_has_nodelete = false
+    i = 0
+    while i < win_args.len() {
+        if win_args[i] == "-shared" { win_has_shared = true }
+        if win_args[i] == "-Wl,-z,nodelete" { win_has_nodelete = true }
+        i = d_inc(i)
+    }
+    assert win_has_shared && !win_has_nodelete
+}
+
+@test
+fn test_cov_strip_imports_hoists_pub_import_alias() {
+    let src = "pub import taut_gpu.common as hal\n\npub pure fn id_val(x Int) Int ensures result == x { x }\n"
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var imps List[Text] = []
+    let stripped = cov_strip_imports_preserve_lines(src, parsed, imps)
+    assert stripped.starts_with("// stripped")
+    assert imps.len() == 1 && imps[0] == "import taut_gpu.common as hal"
+}
+
+@test
+fn test_gpu_kernel_lean_model_discharges_e0410_only_fail_closed() {
+    let repo_root = env.Env.cwd()
+    let target_file = loader.PathUtil.join(repo_root, "packages/taut-ai/kernels/common.taut")
+    let hdr = "attr lean_model(pin Text)\n"
+    let pos_src = hdr
+        ++ "@gpu.kernel\n"
+        ++ "@lean_model(\"proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract\")\n"
+        ++ "pub fn k_ok(x List[Float32], inout out List[Float32], n Int) {\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < n invariant 0 <= i {\n"
+        ++ "        out[i] = x[i]\n"
+        ++ "        i += 1\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let neg_src = hdr
+        ++ "@gpu.kernel\n"
+        ++ "@lean_model(\"proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract\")\n"
+        ++ "pub fn k_bad_div(x List[Int], inout out List[Int], d Int) {\n"
+        ++ "    out[0] = x[0] / d\n"
+        ++ "}\n"
+    match ProofCoverageReporter.analyze_source(target_file, pos_src, repo_root, false) {
+        Ok(pos_rep) => {
+            assert pos_rep.total_fns == 1 && pos_rep.external_lean == 1 && pos_rep.needs_proof == 0
+        }
+        Err(_) => { assert false }
+    }
+    match ProofCoverageReporter.analyze_source(target_file, neg_src, repo_root, false) {
+        Ok(neg_rep) => {
+            assert neg_rep.total_fns == 1 && neg_rep.external_lean == 0 && neg_rep.needs_proof == 1
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_bare_fn_and_method_same_name_clause_isolation() {
+    let repo_root = env.Env.cwd()
+    let target_file = loader.PathUtil.join(repo_root, "packages/taut-nn/autograd.taut")
+    // 1. Positive control: unproved method `Other.same_op` MUST NOT poison proved top-level `same_op`
+    let pos_src =
+    "pub record Other { pub v Int }\n"
+        ++ "impl Other {\n"
+        ++ "    pub pure fn same_op(self, x Int) Int ensures result > x { x }\n"
+        ++ "}\n"
+        ++ "pub pure fn same_op(x Int) Int ensures result == x { x }\n"
+    match ProofCoverageReporter.analyze_source(target_file, pos_src, repo_root, false) {
+        Ok(rep) => {
+            assert rep.total_fns == 2 && rep.auto_proved == 1 && rep.needs_proof == 1
+            var top_ok = false
+            var meth_bad = false
+            var i = 0
+            while i < rep.entries.len() {
+                if rep.entries[i].fn_name == "same_op"
+                    && rep.entries[i].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag() {
+                    top_ok = true
+                }
+                if rep.entries[i].fn_name == "Other.same_op"
+                    && rep.entries[i].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                    meth_bad = true
+                }
+                i = d_inc(i)
+            }
+            assert top_ok && meth_bad
+        }
+        Err(_) => { assert false }
+    }
+    // 2. Negative control: proved method `Good.bad_op` MUST NOT mask unproved top-level `bad_op`
+    let neg_src =
+    "pub record Good { pub v Int }\n"
+        ++ "impl Good {\n"
+        ++ "    pub pure fn bad_op(self, x Int) Int ensures result == x { x }\n"
+        ++ "}\n"
+        ++ "pub pure fn bad_op(x Int) Int ensures result > x { x }\n"
+    match ProofCoverageReporter.analyze_source(target_file, neg_src, repo_root, false) {
+        Ok(rep) => {
+            assert rep.total_fns == 2 && rep.auto_proved == 1 && rep.needs_proof == 1
+            var top_bad = false
+            var i = 0
+            while i < rep.entries.len() {
+                if rep.entries[i].fn_name == "bad_op"
+                    && rep.entries[i].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                    top_bad = true
+                }
+                i = d_inc(i)
+            }
+            assert top_bad
+        }
+        Err(_) => { assert false }
+    }
 }

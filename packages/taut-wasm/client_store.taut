@@ -7,6 +7,7 @@
 
 import std.collections
 import std.encoding.json
+import std.verify
 
 // Linear memory i32-aligned state slots in page 0:
 pub const CLIENT_OFF_ACTIVE_BRANCH      Int = 0
@@ -49,7 +50,9 @@ impl WasmClientConfig {
         WasmClientConfig { coalesce_ms, anti_join, debounce_cards_ms }
     }
 
-    pub pure fn from_json(raw Text) Result[WasmClientConfig, Text] {
+    pub pure fn from_json(raw Text) Result[WasmClientConfig, Text]
+        ensures match result { Ok(c) => c.coalesce_ms >= 0 && c.debounce_cards_ms >= 0, Err(_) => true }
+    {
         let root = match json.parse(raw) {
             Ok(v) => v
             Err(e) => { return Err("invalid client-store JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
@@ -76,8 +79,16 @@ impl WasmClientConfig {
     }
 
     /// Compiles this reactive client-store configuration into a standalone `.wasm` binary.
-    pub pure fn compile_wasm_client_store(self) Result[Bytes, Text] {
-        WasmClientCompiler.compile(self)
+    pub pure fn compile_wasm_client_store(self) Result[Bytes, Text]
+        ensures match result { Ok(_) => self.coalesce_ms >= 0 && self.debounce_cards_ms >= 0, Err(_) => true }
+    {
+        if self.coalesce_ms < 0 || self.debounce_cards_ms < 0 {
+            return Err("coalesce_ms and debounce_cards_ms must be >= 0")
+        }
+        match WasmClientCompiler.compile(self) {
+            Ok(bs) => Ok(bs)
+            Err(e) => Err(e)
+        }
     }
 }
 
@@ -361,6 +372,7 @@ pub record WasmClientCompiler {
 
 impl WasmClientCompiler {
     /// Compiles `WasmClientConfig` into a validated Wasm 1.0 MVP binary module.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_client_compile_contract")
     pub pure fn compile(cfg WasmClientConfig) Result[Bytes, Text] {
         var m = WasmModule.new()
         let t_ret_i32 = m.add_type(WasmSig.new([], [ValI32]))

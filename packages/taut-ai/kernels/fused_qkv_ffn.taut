@@ -6,6 +6,7 @@ import taut_nn.gpu
 //        Writes contiguous `[Q(q_dim), K(kv_dim), V(kv_dim)]` into `qkv_out`.
 //        `p0 = q_dim`, `p1 = kv_dim`, `p2 = k_dim`
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_0_gemv_qkv(
     wq List[UInt16],
     wk List[UInt16],
@@ -40,7 +41,9 @@ pub fn k_q4_0_gemv_qkv(
             let base2 = if row0 + 2 < q_dim { base0 + row_u16 * 2 } else { base0 }
             let base3 = if row0 + 3 < q_dim { base0 + row_u16 * 3 } else { base0 }
             var b = lane >> 2
-            while b < nb {
+            while b < nb
+                invariant b >= (lane >> 2)
+            {
                 let xb = (b << 5) + qoff
                 let xl0 = x[xb].as!(Float16)
                 let xl1 = x[xb + 1].as!(Float16)
@@ -113,7 +116,9 @@ pub fn k_q4_0_gemv_qkv(
             let base2 = if lrow + 2 < kv_dim { base0 + row_u16 * 2 } else { base0 }
             let base3 = if lrow + 3 < kv_dim { base0 + row_u16 * 3 } else { base0 }
             var b = lane >> 2
-            while b < nb {
+            while b < nb
+                invariant b >= (lane >> 2)
+            {
                 let xb = (b << 5) + qoff
                 let xl0 = x[xb].as!(Float16)
                 let xl1 = x[xb + 1].as!(Float16)
@@ -186,7 +191,9 @@ pub fn k_q4_0_gemv_qkv(
             let base2 = if lrow + 2 < kv_dim { base0 + row_u16 * 2 } else { base0 }
             let base3 = if lrow + 3 < kv_dim { base0 + row_u16 * 3 } else { base0 }
             var b = lane >> 2
-            while b < nb {
+            while b < nb
+                invariant b >= (lane >> 2)
+            {
                 let xb = (b << 5) + qoff
                 let xl0 = x[xb].as!(Float16)
                 let xl1 = x[xb + 1].as!(Float16)
@@ -269,6 +276,7 @@ pub fn k_q4_0_gemv_qkv(
 // A2.5c. Fused Q || K || V Q8_0 GEMV (1 dispatch instead of 3, 8 rows/TG, 64 thr/TG)!
 //        `p0 = q_dim`, `p1 = kv_dim`, `p2 = k_dim`
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q8_0_gemv_qkv(
     wq List[UInt16],
     wk List[UInt16],
@@ -303,7 +311,9 @@ pub fn k_q8_0_gemv_qkv(
             let base2 = if row0 + 2 < q_dim { base0 + row_u16 * 2 } else { base0 }
             let base3 = if row0 + 3 < q_dim { base0 + row_u16 * 3 } else { base0 }
             var b = lane >> 2
-            while b < nb {
+            while b < nb
+                invariant b >= (lane >> 2)
+            {
                 let xb = (b << 5) + qoff
                 let x0 = (x[xb] * xscale).as!(Float16)
                 let x1 = (x[xb + 1] * xscale).as!(Float16)
@@ -371,7 +381,9 @@ pub fn k_q8_0_gemv_qkv(
             let base2 = if lrow + 2 < kv_dim { base0 + row_u16 * 2 } else { base0 }
             let base3 = if lrow + 3 < kv_dim { base0 + row_u16 * 3 } else { base0 }
             var b = lane >> 2
-            while b < nb {
+            while b < nb
+                invariant b >= (lane >> 2)
+            {
                 let xb = (b << 5) + qoff
                 let x0 = (x[xb] * xscale).as!(Float16)
                 let x1 = (x[xb + 1] * xscale).as!(Float16)
@@ -439,7 +451,9 @@ pub fn k_q8_0_gemv_qkv(
             let base2 = if lrow + 2 < kv_dim { base0 + row_u16 * 2 } else { base0 }
             let base3 = if lrow + 3 < kv_dim { base0 + row_u16 * 3 } else { base0 }
             var b = lane >> 2
-            while b < nb {
+            while b < nb
+                invariant b >= (lane >> 2)
+            {
                 let xb = (b << 5) + qoff
                 let x0 = (x[xb] * xscale).as!(Float16)
                 let x1 = (x[xb + 1] * xscale).as!(Float16)
@@ -518,6 +532,7 @@ pub fn k_q8_0_gemv_qkv(
 //        2 output rows/SG (4 dot products = g0, u0, g1, u1 sharing x), 2 SGs/TG = 4 rows/TG, 64 thr/TG.
 //        `p0 = d_ff`, `p1 = k_dim`
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_0_gate_up_swiglu(
     wg List[UInt16],
     wu List[UInt16],
@@ -545,7 +560,9 @@ pub fn k_q4_0_gate_up_swiglu(
         var ag1 Float32 = 0.0
         var au1 Float32 = 0.0
         var b = lane >> 2
-        while b < nb {
+        while b < nb
+            invariant b >= (lane >> 2)
+        {
             let xb = (b << 5) + qoff
             let xl0 = x[xb].as!(Float16)
             let xl1 = x[xb + 1].as!(Float16)
@@ -631,6 +648,7 @@ pub fn k_q4_0_gate_up_swiglu(
 // A2.5e. Fused Gate || Up + SiLU Q8_0 GEMV (1 dispatch instead of 3, 4 rows/TG, 64 thr/TG)!
 //        `p0 = d_ff`, `p1 = k_dim`
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q8_0_gate_up_swiglu(
     wg List[UInt16],
     wu List[UInt16],
@@ -658,7 +676,9 @@ pub fn k_q8_0_gate_up_swiglu(
         var ag1 Float32 = 0.0
         var au1 Float32 = 0.0
         var b = lane >> 2
-        while b < nb {
+        while b < nb
+            invariant b >= (lane >> 2)
+        {
             let xb = (b << 5) + qoff
             let x0 = (x[xb] * xscale).as!(Float16)
             let x1 = (x[xb + 1] * xscale).as!(Float16)

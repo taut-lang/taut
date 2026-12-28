@@ -6,6 +6,7 @@
 
 import std.collections as map
 import std.text
+import std.verify
 
 /// Internal mutable parser state threaded through recursive-descent routines.
 record CParseState {
@@ -23,6 +24,7 @@ record CParseState {
     unions         List[CUnionDecl]
     funcs          List[CFuncDecl]
     diagnostics    List[CImportDiagnostic]
+    where pos >= 0
 }
 
 record CBaseTypeOut {
@@ -52,325 +54,14 @@ record CParamListOut {
 }
 
 // =========================================================================
-// 1. Base Type & Declarator Parsers
+// 1. Declarator & Parameter List Parsers (base types live in `import_c_types.taut`)
 // =========================================================================
 
-pure fn parse_c_base_type(st CParseState, start Int) Result[CBaseTypeOut, Text] {
-    let toks = st.toks
-    let n = len(toks)
-    var pos = clamp_pos(start, n)
-    var is_const = false
-    var is_extern = false
-    var is_static = false
-    var is_inline = false
-    var is_packed = false
-    var is_unsigned = false
-    var is_signed = false
-    var short_cnt = 0
-    var long_cnt = 0
-    var has_int = false
-    var has_char = false
-    var has_void = false
-    var has_bool = false
-    var has_float = false
-    var has_double = false
-    var has_named = false
-    var named_ty = CType.from_scalar(CScalarKind.CVoid, false, st.opts.ptr_width_bits)
-    var consumed_any = false
-
-    while pos < n
-        invariant 0 <= pos && pos <= n
-    {
-        let attr_out = parse_c_attributes(toks, pos)
-        if attr_out.next_pos > pos && attr_out.next_pos <= n {
-            if attr_out.is_packed {
-                is_packed = true
-            }
-            pos = attr_out.next_pos
-            continue
-        }
-        let t = toks[pos]
-        if !c_token_kind_eq(t.kind, CTokenKind.TokIdent) {
-            break
-        }
-        let w = t.text
-        if w == "const" || w == "__const" {
-            is_const = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "extern" {
-            is_extern = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "static" {
-            is_static = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "inline" || w == "__inline" || w == "__inline__" {
-            is_inline = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if is_c_qualifier_kw(w) {
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if has_named {
-            break
-        }
-        let has_primitive = has_void || has_bool || has_float || has_double || has_char
-            || has_int || short_cnt > 0 || long_cnt > 0 || is_signed || is_unsigned
-
-        if w == "signed" {
-            if has_void || has_bool || has_float || has_double { break }
-            is_signed = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "unsigned" {
-            if has_void || has_bool || has_float || has_double { break }
-            is_unsigned = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "short" {
-            if has_void || has_bool || has_float || has_double || has_char { break }
-            short_cnt += 1
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "long" {
-            if has_void || has_bool || has_float || has_char { break }
-            long_cnt += 1
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "int" {
-            if has_void || has_bool || has_float || has_double || has_char { break }
-            has_int = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "char" {
-            if has_void || has_bool || has_float || has_double || has_int || short_cnt > 0 || long_cnt > 0 { break }
-            has_char = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "double" {
-            if has_void || has_bool || has_float || has_char || has_int || short_cnt > 0 || is_signed || is_unsigned {
-                break
-            }
-            has_double = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if has_primitive {
-            break
-        }
-
-        if is_unsupported_c_scalar(w) {
-            return Err("line " ++ safe_line(t.line).to_text() ++ ": unsupported C type `" ++ w ++ "`")
-        }
-        if w == "void" {
-            has_void = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "bool" || w == "_Bool" {
-            has_bool = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "float" {
-            has_float = true
-            consumed_any = true
-            pos += 1
-            continue
-        }
-        if w == "struct" || w == "union" || w == "enum" {
-            pos += 1
-            let tag_tok = tok_at(toks, pos)
-            if !c_token_kind_eq(tag_tok.kind, CTokenKind.TokIdent) {
-                return Err("line " ++ safe_line(t.line).to_text() ++ ": expected identifier after `" ++ w ++ "`")
-            }
-            let tag = tag_tok.text
-            if pos < n {
-                pos += 1
-            }
-            if w == "enum" {
-                named_ty = CType.named("Int32", "enum " ++ tag, false)
-            } else {
-                let resolved_name = match st.typedefs_map.get("struct:" ++ tag) {
-                    Some(rt) => rt.taut_type
-                    None => tag
-                }
-                named_ty = CType.named(resolved_name, w ++ " " ++ tag, false)
-            }
-            has_named = true
-            consumed_any = true
-            continue
-        }
-
-        match lookup_builtin_scalar(w) {
-            Some(sk) => {
-                named_ty = CType.from_scalar(sk, false, st.opts.ptr_width_bits)
-                has_named = true
-                consumed_any = true
-                pos += 1
-                continue
-            }
-            None => {}
-        }
-        match st.typedefs_map.get(w) {
-            Some(td) => {
-                named_ty = td
-                has_named = true
-                consumed_any = true
-                pos += 1
-                continue
-            }
-            None => {}
-        }
-        match st.enum_names.get(w) {
-            Some(_) => {
-                named_ty = CType.named("Int32", w, false)
-                has_named = true
-                consumed_any = true
-                pos += 1
-                continue
-            }
-            None => {}
-        }
-        match st.struct_indices.get(w) {
-            Some(_) => {
-                named_ty = CType.named(w, w, false)
-                has_named = true
-                consumed_any = true
-                pos += 1
-                continue
-            }
-            None => {}
-        }
-        match st.union_indices.get(w) {
-            Some(_) => {
-                named_ty = CType.named(w, w, false)
-                has_named = true
-                consumed_any = true
-                pos += 1
-                continue
-            }
-            None => {}
-        }
-        return Err("line " ++ safe_line(t.line).to_text() ++ ": unknown C type `" ++ w ++ "`")
-    }
-
-    if !consumed_any {
-        let cur = tok_at(toks, pos)
-        return Err("line " ++ safe_line(cur.line).to_text() ++ ": expected C type specifier before `" ++ cur.text ++ "`")
-    }
-    if has_double && long_cnt > 0 {
-        return Err("line " ++ tok_line_at(toks, start).to_text() ++ ": unsupported C type `long double`")
-    }
-
-    var final_ty = named_ty
-    if has_named {
-        if is_const {
-            final_ty = named_ty.with_const()
-        }
-    } else if has_void {
-        final_ty = CType.from_scalar(CScalarKind.CVoid, is_const, st.opts.ptr_width_bits)
-    } else if has_bool {
-        final_ty = CType.from_scalar(CScalarKind.CBool, is_const, st.opts.ptr_width_bits)
-    } else if has_float {
-        final_ty = CType.from_scalar(CScalarKind.CF32, is_const, st.opts.ptr_width_bits)
-    } else if has_double {
-        final_ty = CType.from_scalar(CScalarKind.CF64, is_const, st.opts.ptr_width_bits)
-    } else if has_char {
-        if is_unsigned {
-            final_ty = CType.from_scalar(CScalarKind.CU8, is_const, st.opts.ptr_width_bits)
-        } else if is_signed {
-            final_ty = CType.from_scalar(CScalarKind.CI8, is_const, st.opts.ptr_width_bits)
-        } else {
-            final_ty = CType.from_scalar(CScalarKind.CChar, is_const, st.opts.ptr_width_bits)
-        }
-    } else if short_cnt > 0 {
-        let sk = if is_unsigned { CScalarKind.CU16 } else { CScalarKind.CI16 }
-        final_ty = CType.from_scalar(sk, is_const, st.opts.ptr_width_bits)
-    } else if long_cnt >= 2 {
-        let sk = if is_unsigned { CScalarKind.CU64 } else { CScalarKind.CI64 }
-        final_ty = CType.from_scalar(sk, is_const, st.opts.ptr_width_bits)
-    } else if long_cnt == 1 {
-        let sk = if is_unsigned { CScalarKind.CUSize } else { CScalarKind.CISize }
-        final_ty = CType.from_scalar(sk, is_const, st.opts.ptr_width_bits)
-    } else if is_unsigned {
-        final_ty = CType.from_scalar(CScalarKind.CU32, is_const, st.opts.ptr_width_bits)
-    } else if has_int || is_signed {
-        final_ty = CType.from_scalar(CScalarKind.CI32, is_const, st.opts.ptr_width_bits)
-    } else {
-        return Err("line " ++ tok_line_at(toks, start).to_text() ++ ": incomplete C type specifier")
-    }
-
-    Ok(CBaseTypeOut {
-            ty = final_ty,
-            is_extern,
-            is_static,
-            is_inline,
-            is_packed,
-            next_pos = pos,
-    })
-}
-
-/// Parses pointer prefixes (`* [const|volatile|restrict]`) onto `base`.
-pure fn parse_c_ptr_stars(toks List[CToken], start Int, base CType, use_cstr Bool) (CType, Int) {
-    let n = len(toks)
-    var pos = clamp_pos(start, n)
-    var cur = base
-    while pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokStar)
-        invariant 0 <= pos && pos <= n
-    {
-        pos += 1
-        var ptr_const = false
-        while pos < n
-            invariant 0 <= pos && pos <= n
-        {
-            if !c_token_kind_eq(toks[pos].kind, CTokenKind.TokIdent) {
-                break
-            }
-            let w = toks[pos].text
-            if w == "const" || w == "__const" {
-                ptr_const = true
-            } else if !is_c_qualifier_kw(w) {
-                break
-            }
-            pos += 1
-        }
-        cur = cur.wrap_ptr(ptr_const, use_cstr)
-    }
-    (cur, pos)
-}
-
 /// Parses a C parameter list starting right AFTER `(` and consuming the closing `)`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_parse_c_param_list_contract")
 pure fn parse_c_param_list(st CParseState, start Int) Result[CParamListOut, Text] {
     let toks = st.toks
-    let n = len(toks)
+    let n = toks.len()
     var pos = clamp_pos(start, n)
     var params List[CParamDecl] = []
     var is_variadic = false
@@ -418,7 +109,7 @@ pure fn parse_c_param_list(st CParseState, start Int) Result[CParamListOut, Text
         }
         pos = clamp_pos(decl.next_pos, n)
 
-        if idx == 0 && decl.ty.is_void && decl.ty.ptr_depth == 0 && len(decl.name) == 0
+        if idx == 0 && decl.ty.is_void && decl.ty.ptr_depth == 0 && decl.name.len() == 0
             && pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokRParen)
         {
             pos += 1
@@ -440,7 +131,7 @@ pure fn parse_c_param_list(st CParseState, start Int) Result[CParamListOut, Text
         sig_b.push(decl.ty.c_repr)
 
         let clean_name = sanitize_c_param_name(decl.name, idx)
-        params = push(params, CParamDecl { name = clean_name, c_name = decl.name, ty = decl.ty })
+        params.push(CParamDecl { name = clean_name, c_name = decl.name, ty = decl.ty })
         idx += 1
 
         if pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokComma) {
@@ -464,6 +155,7 @@ pure fn parse_c_param_list(st CParseState, start Int) Result[CParamListOut, Text
 
 /// Parses a C declarator (pointers, function pointers `ret (*name)(args)`, name, arrays `[N]`,
 /// and optional `: width` bitfields when `allow_bitfield` is true).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_parse_c_declarator_contract")
 pure fn parse_c_declarator(
     st CParseState,
     start Int,
@@ -472,7 +164,7 @@ pure fn parse_c_declarator(
     allow_bitfield Bool
 ) Result[CDeclaratorOut, Text] {
     let toks = st.toks
-    let n = len(toks)
+    let n = toks.len()
     let ptr_res = parse_c_ptr_stars(toks, start, base, st.opts.use_cstr)
     var ty = ptr_res.0
     var pos = clamp_pos(ptr_res.1, n)
@@ -550,7 +242,7 @@ pure fn parse_c_declarator(
         if dim_val <= 0 {
             return Err("line " ++ tok_line_at(toks, pos).to_text() ++ ": array length must be positive, got " ++ dim_val.to_text())
         }
-        dims = push(dims, dim_val)
+        dims.push(dim_val)
         pos = dim_end + 1
     }
 
@@ -560,13 +252,13 @@ pure fn parse_c_declarator(
         } else {
             return Err("line " ++ tok_line_at(toks, start).to_text() ++ ": flexible array member `" ++ decl_name ++ "[]` is not representable in fixed `@ffi.repr(C)` layout")
         }
-    } else if len(dims) > 0 {
+    } else if dims.len() > 0 {
         if is_param {
             ty = ty.wrap_ptr(false, st.opts.use_cstr)
         } else {
-            var di = len(dims) - 1
+            var di = dims.len() - 1
             while di >= 0
-                invariant -1 <= di && di < len(dims)
+                invariant -1 <= di && di < dims.len()
             {
                 let dlen = dims[di]
                 if dlen >= 1 {
@@ -611,13 +303,13 @@ pure fn parse_c_declarator(
 // =========================================================================
 
 pure fn add_diag(inout st CParseState, severity Text, line Int, message Text) {
-    st.diagnostics = push(st.diagnostics, CImportDiagnostic { severity, line = safe_line(line), message })
+    st.diagnostics.push(CImportDiagnostic { severity, line = safe_line(line), message })
 }
 
 pure fn register_or_replace_struct(inout st CParseState, decl CStructDecl) {
     match st.struct_indices.get(decl.name) {
         Some(idx) => {
-            let ns = len(st.structs)
+            let ns = st.structs.len()
             if 0 <= idx && idx < ns {
                 var updated List[CStructDecl] = []
                 var i = 0
@@ -625,9 +317,9 @@ pure fn register_or_replace_struct(inout st CParseState, decl CStructDecl) {
                     invariant 0 <= i && i <= ns
                 {
                     if i == idx {
-                        updated = push(updated, decl)
+                        updated.push(decl)
                     } else {
-                        updated = push(updated, st.structs[i])
+                        updated.push(st.structs[i])
                     }
                     i += 1
                 }
@@ -635,8 +327,8 @@ pure fn register_or_replace_struct(inout st CParseState, decl CStructDecl) {
             }
         }
         None => {
-            let idx = len(st.structs)
-            st.structs = push(st.structs, decl)
+            let idx = st.structs.len()
+            st.structs.push(decl)
             st.struct_indices.set(decl.name, idx)
         }
     }
@@ -655,7 +347,7 @@ pure fn register_opaque_struct(inout st CParseState, tag Text, line Int) {
                         CFieldDecl {
                             name = "_opaque",
                             c_name = "_opaque",
-                            ty = CType.from_scalar(CScalarKind.CU8, false, st.opts.ptr_width_bits),
+                            ty = scalar_from_opts(CScalarKind.CU8, false, st.opts),
                             bit_width = 0,
                             line = dline,
                         },
@@ -669,7 +361,7 @@ pure fn register_opaque_struct(inout st CParseState, tag Text, line Int) {
 pure fn register_or_replace_union(inout st CParseState, decl CUnionDecl) {
     match st.union_indices.get(decl.name) {
         Some(idx) => {
-            let nu = len(st.unions)
+            let nu = st.unions.len()
             if 0 <= idx && idx < nu {
                 var updated List[CUnionDecl] = []
                 var i = 0
@@ -677,9 +369,9 @@ pure fn register_or_replace_union(inout st CParseState, decl CUnionDecl) {
                     invariant 0 <= i && i <= nu
                 {
                     if i == idx {
-                        updated = push(updated, decl)
+                        updated.push(decl)
                     } else {
-                        updated = push(updated, st.unions[i])
+                        updated.push(st.unions[i])
                     }
                     i += 1
                 }
@@ -687,8 +379,8 @@ pure fn register_or_replace_union(inout st CParseState, decl CUnionDecl) {
             }
         }
         None => {
-            let idx = len(st.unions)
-            st.unions = push(st.unions, decl)
+            let idx = st.unions.len()
+            st.unions.push(decl)
             st.union_indices.set(decl.name, idx)
         }
     }
@@ -698,7 +390,7 @@ pure fn register_or_replace_union(inout st CParseState, decl CUnionDecl) {
 pure fn parse_enum_body(inout st CParseState, enum_name Text, decl_line Int) Result[Unit, Text] {
     let dline = safe_line(decl_line)
     let toks = st.toks
-    let n = len(toks)
+    let n = toks.len()
     var pos = clamp_pos(st.pos, n)
     if pos >= n || !c_token_kind_eq(toks[pos].kind, CTokenKind.TokLBrace) {
         return Err("line " ++ dline.to_text() ++ ": expected `{` for enum body")
@@ -733,7 +425,7 @@ pure fn parse_enum_body(inout st CParseState, enum_name Text, decl_line Int) Res
             }
             pos = val_end
         }
-        values = push(values, CEnumConst { name = ename, value = cur_val, line = eline })
+        values.push(CEnumConst { name = ename, value = cur_val, line = eline })
         st.consts.set(ename, cur_val)
         next_val = cur_val + 1
         if pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokComma) {
@@ -747,18 +439,23 @@ pure fn parse_enum_body(inout st CParseState, enum_name Text, decl_line Int) Res
         return Err("line " ++ tok_line_at(toks, pos).to_text() ++ ": expected `,` or `}` in enum declaration")
     }
     st.pos = pos
-    st.enums = push(st.enums, CEnumDecl { name = enum_name, values, line = dline })
-    if len(enum_name) > 0 {
+    st.enums.push(CEnumDecl { name = enum_name, values, line = dline })
+    if enum_name.len() > 0 {
         st.enum_names.set(enum_name, 1)
     }
     Ok(())
 }
 
 /// Parses `{ field1; field2; ... }` starting on `{` for a `struct` or `union`.
-pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[CFieldDecl], Text] {
+pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[CFieldDecl], Text]
+    ensures match result { Ok(_) => st.toks.len() > 0, Err(_) => true }
+{
     let dline = safe_line(decl_line)
     let toks = st.toks
-    let n = len(toks)
+    let n = toks.len()
+    if n == 0 || st.toks.len() == 0 {
+        return Err("line " ++ dline.to_text() ++ ": empty token stream for struct/union body")
+    }
     var pos = clamp_pos(st.pos, n)
     if pos >= n || !c_token_kind_eq(toks[pos].kind, CTokenKind.TokLBrace) {
         return Err("line " ++ dline.to_text() ++ ": expected `{` for struct/union body")
@@ -767,7 +464,12 @@ pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[
     var fields List[CFieldDecl] = []
     while pos < n
         invariant 0 <= pos && pos <= n
+        invariant n == toks.len() && st.toks.len() > 0
+        invariant st.pos >= 0
     {
+        if pos < 0 || pos >= n {
+            break
+        }
         if c_token_kind_eq(toks[pos].kind, CTokenKind.TokRBrace) {
             st.pos = pos + 1
             return Ok(fields)
@@ -793,6 +495,8 @@ pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[
 
         while pos < n
             invariant 0 <= pos && pos <= n
+            invariant n == toks.len() && st.toks.len() > 0
+            invariant st.pos >= 0
         {
             let decl = match parse_c_declarator(st, pos, base_out.ty, false, true) {
                 Ok(d) => d
@@ -802,9 +506,9 @@ pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[
             if decl.ty.is_void && decl.ty.ptr_depth == 0 {
                 return Err("line " ++ fline.to_text() ++ ": struct/union field `" ++ decl.name ++ "` cannot have bare `void` type")
             }
-            let fidx = len(fields)
+            let fidx = fields.len()
             let clean = sanitize_c_field_name(decl.name, fidx)
-            fields = push(fields, CFieldDecl {
+            fields.push(CFieldDecl {
                     name = clean,
                     c_name = decl.name,
                     ty = decl.ty,
@@ -829,7 +533,7 @@ pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[
 pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool) Result[Unit, Text] {
     let dline = safe_line(decl_line)
     let toks = st.toks
-    let n = len(toks)
+    let n = toks.len()
     var is_packed = pre_packed
     let a0 = parse_c_attributes(toks, st.pos)
     if a0.is_packed {
@@ -885,7 +589,7 @@ pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool)
         if st.pos < n && c_token_kind_eq(toks[st.pos].kind, CTokenKind.TokLBrace) {
             let after_brace = skip_balanced_braces(toks, st.pos)
             let a_peek = parse_c_attributes(toks, after_brace)
-            if len(tag) > 0 && a_peek.next_pos < n
+            if tag.len() > 0 && a_peek.next_pos < n
                 && c_token_kind_eq(toks[a_peek.next_pos].kind, CTokenKind.TokIdent)
             {
                 let peek_alias = toks[a_peek.next_pos].text
@@ -912,7 +616,7 @@ pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool)
             if st.pos < n && c_token_kind_eq(toks[st.pos].kind, CTokenKind.TokSemi) {
                 st.pos += 1
             }
-            if len(tag) > 0 && tag != alias {
+            if tag.len() > 0 && tag != alias {
                 st.typedefs_map.set("struct:" ++ tag, CType.named(alias, "struct " ++ tag, false))
             }
             register_or_replace_struct(st, CStructDecl {
@@ -924,7 +628,7 @@ pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool)
             })
             return Ok(())
         }
-        if len(tag) > 0 {
+        if tag.len() > 0 {
             register_opaque_struct(st, tag, dline)
         }
         st.pos = saved
@@ -953,7 +657,7 @@ pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool)
             if st.pos < n && c_token_kind_eq(toks[st.pos].kind, CTokenKind.TokSemi) {
                 st.pos += 1
             }
-            if len(tag) > 0 && tag != alias {
+            if tag.len() > 0 && tag != alias {
                 st.typedefs_map.set("struct:" ++ tag, CType.named(alias, "union " ++ tag, false))
             }
             register_or_replace_union(st, CUnionDecl { name = alias, fields, line = dline })
@@ -977,12 +681,12 @@ pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool)
     } else {
         return Err("line " ++ tok_line_at(toks, st.pos).to_text() ++ ": expected `;` after typedef `" ++ decl.name ++ "`")
     }
-    if len(decl.name) == 0 {
+    if decl.name.len() == 0 {
         return Err("line " ++ dline.to_text() ++ ": typedef missing alias identifier")
     }
     st.typedefs_map.set(decl.name, decl.ty)
     if decl.name != decl.ty.taut_type {
-        st.typedefs = push(st.typedefs, CTypedefDecl { name = decl.name, target = decl.ty, line = dline })
+        st.typedefs.push(CTypedefDecl { name = decl.name, target = decl.ty, line = dline })
     }
     Ok(())
 }
@@ -990,7 +694,7 @@ pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool)
 /// Parses a single top-level declaration and advances `st.pos`.
 pure fn parse_top_level_item(inout st CParseState) {
     let toks = st.toks
-    let n = len(toks)
+    let n = toks.len()
     st.pos = clamp_pos(st.pos, n)
     if st.pos >= n {
         return
@@ -1063,7 +767,7 @@ pure fn parse_top_level_item(inout st CParseState) {
         if a2.is_packed { is_packed = true }
         st.pos = clamp_pos(a2.next_pos, n)
         if st.pos < n && c_token_kind_eq(toks[st.pos].kind, CTokenKind.TokLBrace) {
-            if len(tag) == 0 {
+            if tag.len() == 0 {
                 add_diag(
                     st,
                     "error",
@@ -1096,7 +800,7 @@ pure fn parse_top_level_item(inout st CParseState) {
             })
             return
         }
-        if len(tag) > 0 && st.pos < n && c_token_kind_eq(toks[st.pos].kind, CTokenKind.TokSemi) {
+        if tag.len() > 0 && st.pos < n && c_token_kind_eq(toks[st.pos].kind, CTokenKind.TokSemi) {
             st.pos += 1
             register_opaque_struct(st, tag, decl_line)
             return
@@ -1114,7 +818,7 @@ pure fn parse_top_level_item(inout st CParseState) {
             st.pos += 1
         }
         if st.pos < n && c_token_kind_eq(toks[st.pos].kind, CTokenKind.TokLBrace) {
-            if len(tag) == 0 {
+            if tag.len() == 0 {
                 add_diag(
                     st,
                     "error",
@@ -1239,7 +943,7 @@ pure fn parse_top_level_item(inout st CParseState) {
         )
     }
 
-    st.funcs = push(st.funcs, CFuncDecl {
+    st.funcs.push(CFuncDecl {
             name = fn_name,
             ret_ty,
             params = plist.params,
@@ -1250,19 +954,20 @@ pure fn parse_top_level_item(inout st CParseState) {
 
 impl CHeaderModule {
     /// Parses a C99/C11 `.h` header source into a structured `CHeaderModule`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_parse_header_contract")
     pub pure fn parse(src Text, opts CImportOptions) Result[CHeaderModule, Text] {
         let lex_out = match CLexer.new().lex(src) {
             Ok(lo) => lo
             Err(e) => { return Err(e) }
         }
         var init_diags List[CImportDiagnostic] = []
-        let nn = len(lex_out.notes)
+        let nn = lex_out.notes.len()
         var ni = 0
         while ni < nn
             invariant 0 <= ni && ni <= nn
         {
             let note = lex_out.notes[ni]
-            init_diags = push(init_diags, CImportDiagnostic {
+            init_diags.push(CImportDiagnostic {
                     severity = "note",
                     line = safe_line(note.line),
                     message = note.message,
@@ -1287,12 +992,16 @@ impl CHeaderModule {
             diagnostics = init_diags,
         }
 
-        let nt = len(st.toks)
-        while 0 <= st.pos && st.pos < nt && !c_token_kind_eq(st.toks[st.pos].kind, CTokenKind.TokEof) {
+        let nt = st.toks.len()
+        while 0 <= st.pos && st.pos < nt && !c_token_kind_eq(st.toks[st.pos].kind, CTokenKind.TokEof)
+            invariant 0 <= st.pos && st.pos <= nt
+        {
             let prev = st.pos
             parse_top_level_item(st)
             if st.pos <= prev {
-                st.pos = prev + 1
+                st.pos = clamp_pos(prev + 1, nt)
+            } else if st.pos > nt {
+                st.pos = nt
             }
         }
 

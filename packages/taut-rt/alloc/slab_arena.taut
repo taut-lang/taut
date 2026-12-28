@@ -9,6 +9,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 @derive(Eq, Ord, Hash)
 pub type ArenaId = Int
@@ -46,6 +47,7 @@ const MK_OFF_USED Int = 8
 const MK_STRIDE Int = 16
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_alloc_header_fits")
 fn slab_alloc_new(min_payload Int, prev_slab PagePtr) PagePtr
     requires 0 <= min_payload && min_payload <= 1006567424
 {
@@ -61,6 +63,7 @@ fn slab_alloc_new(min_payload Int, prev_slab PagePtr) PagePtr
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_free_size_valid")
 fn slab_free_one(slab PagePtr) {
     if slab == NULL_PAGE { return }
     let sp = VmRawPtr.from_raw(slab.raw())
@@ -75,6 +78,7 @@ pub record TautArena {
 }
 
 impl TautArena {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_init_invariants")
     pub fn new() TautArena {
         TautArena { id = arena_new() }
     }
@@ -86,24 +90,35 @@ impl TautArena {
     pub fn scope_enter(self) Int { arena_scope_enter(self.id) }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_scope_enter_exit_roundtrip")
     pub fn scope_exit(self) { arena_scope_exit(self.id) }
 
     @mem.no_heap
-    pub fn alloc_aligned64(self, req_bytes Int) PagePtr {
+    pub fn alloc_aligned64(self, req_bytes Int) PagePtr
+        ensures (self.id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912) => result == NULL_PAGE
+    {
+        if self.id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
         arena_alloc_aligned64(self.id, req_bytes)
     }
 
     @mem.no_heap
-    pub fn alloc_aligned(self, req_bytes Int, align Int) PagePtr {
+    pub fn alloc_aligned(self, req_bytes Int, align Int) PagePtr
+        ensures (self.id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912) => result == NULL_PAGE
+    {
+        if self.id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
         arena_alloc_aligned(self.id, req_bytes, align)
     }
 
     @mem.no_heap
-    pub fn alloc_cstruct_aligned(self, byte_size Int, align Int) PagePtr {
+    pub fn alloc_cstruct_aligned(self, byte_size Int, align Int) PagePtr
+        ensures (self.id == NULL_ARENA || byte_size < 0 || byte_size > 536870912) => result == NULL_PAGE
+    {
+        if self.id == NULL_ARENA || byte_size < 0 || byte_size > 536870912 { return NULL_PAGE }
         arena_alloc_cstruct_aligned(self.id, byte_size, align)
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_reset_preserves_base_slab")
     pub fn reset(self) { arena_reset(self.id) }
 
     @mem.no_heap
@@ -116,10 +131,12 @@ impl TautArena {
     pub fn total_bumped(self) Int { arena_total_bumped(self.id) }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_destroy_reclaims_slabs")
     pub fn destroy(self) { arena_destroy(self.id) }
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_init_invariants")
 pub fn arena_new() ArenaId {
     let st = os_aligned_alloc_zero(1088, 64)
     if st.is_null() { return NULL_ARENA }
@@ -136,32 +153,40 @@ pub fn arena_new() ArenaId {
 }
 
 @mem.no_heap
-pub fn arena_depth(id ArenaId) Int {
+pub fn arena_depth(id ArenaId) Int
+    ensures id == NULL_ARENA => result == 0
+{
+    if id == NULL_ARENA { return 0 }
     let st = VmRawPtr.from_raw(id.raw())
-    if st.is_null() { return 0 }
     vm_rd64(st.add(AR_OFF_DEPTH))
 }
 
 @mem.no_heap
-pub fn arena_slab_count(id ArenaId) Int {
+pub fn arena_slab_count(id ArenaId) Int
+    ensures id == NULL_ARENA => result == 0
+{
+    if id == NULL_ARENA { return 0 }
     let st = VmRawPtr.from_raw(id.raw())
-    if st.is_null() { return 0 }
     vm_rd64(st.add(AR_OFF_SLABS))
 }
 
 @mem.no_heap
-pub fn arena_total_bumped(id ArenaId) Int {
+pub fn arena_total_bumped(id ArenaId) Int
+    ensures id == NULL_ARENA => result == 0
+{
+    if id == NULL_ARENA { return 0 }
     let st = VmRawPtr.from_raw(id.raw())
-    if st.is_null() { return 0 }
     vm_rd64(st.add(AR_OFF_BUMPED))
 }
 
 @mem.no_heap
-pub fn arena_scope_enter(id ArenaId) Int {
+pub fn arena_scope_enter(id ArenaId) Int
+    ensures result == -1 || (result >= 1 && result <= ARENA_MAX_DEPTH)
+{
     let st = VmRawPtr.from_raw(id.raw())
-    if st.is_null() { return AllocStatus.Err.code() }
+    if st.is_null() { return -1 }
     let d = vm_rd64(st.add(AR_OFF_DEPTH))
-    if d < 0 || d >= ARENA_MAX_DEPTH { return AllocStatus.Err.code() }
+    if d < 0 || d >= ARENA_MAX_DEPTH { return -1 }
     let cur = VmRawPtr.from_raw(vm_rd64(st.add(AR_OFF_CUR)))
     let used = if !cur.is_null() { vm_rd64(cur.add(SL_OFF_USED)) } else { SLAB_HDR_BYTES }
     let mk = st.add(AR_OFF_MARKS + d * MK_STRIDE)
@@ -173,6 +198,7 @@ pub fn arena_scope_enter(id ArenaId) Int {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_scope_enter_exit_roundtrip")
 pub fn arena_scope_exit(id ArenaId) {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return }
@@ -208,11 +234,15 @@ pub fn arena_scope_exit(id ArenaId) {
 }
 
 @mem.no_heap
-pub fn arena_alloc_aligned(id ArenaId, req_bytes Int, req_align Int) PagePtr {
+pub fn arena_alloc_aligned(id ArenaId, req_bytes Int, req_align Int) PagePtr
+    ensures (id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912) => result == NULL_PAGE
+{
+    if id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
     let st = VmRawPtr.from_raw(id.raw())
-    if st.is_null() || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
+    if st.is_null() { return NULL_PAGE }
     let align = if req_align == 64 { 64 } else if req_align == 32 { 32 } else if req_align == 16 { 16 } else { 8 }
     let size = if req_bytes == 0 { align } else { vm_align_pow2(req_bytes, align) }
+    if size < 0 || size > 1006567424 { return NULL_PAGE }
 
     var cur = PagePtr.from(vm_rd64(st.add(AR_OFF_CUR)))
     if cur == NULL_PAGE {
@@ -261,15 +291,20 @@ pub fn arena_alloc_aligned(id ArenaId, req_bytes Int, req_align Int) PagePtr {
 }
 
 @mem.no_heap
-pub fn arena_alloc_aligned64(id ArenaId, req_bytes Int) PagePtr {
+pub fn arena_alloc_aligned64(id ArenaId, req_bytes Int) PagePtr
+    ensures (id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912) => result == NULL_PAGE
+{
+    if id == NULL_ARENA || req_bytes < 0 || req_bytes > 536870912 { return NULL_PAGE }
     arena_alloc_aligned(id, req_bytes, 64)
 }
 
 /// Allocates a `DEF-59` over-aligned C-struct buffer inside the arena with guaranteed
 /// `result % align == 0` for `align in {8, 16, 32, 64}` (returns payload pointer directly).
 @mem.no_heap
-pub fn arena_alloc_cstruct_aligned(id ArenaId, byte_size Int, req_align Int) PagePtr {
-    if byte_size < 0 || byte_size > 536870912 { return NULL_PAGE }
+pub fn arena_alloc_cstruct_aligned(id ArenaId, byte_size Int, req_align Int) PagePtr
+    ensures (id == NULL_ARENA || byte_size < 0 || byte_size > 536870912) => result == NULL_PAGE
+{
+    if id == NULL_ARENA || byte_size < 0 || byte_size > 536870912 { return NULL_PAGE }
     let align = if req_align == 64 { 64 } else if req_align == 32 { 32 } else if req_align == 16 { 16 } else { 8 }
     let words = vm_cstruct_aligned_words(byte_size, align)
     let total = if words <= 67108864 { words * 8 } else { 536870912 }
@@ -278,6 +313,7 @@ pub fn arena_alloc_cstruct_aligned(id ArenaId, byte_size Int, req_align Int) Pag
 
 /// Resets the arena to empty while keeping the oldest 64 KiB base slab hot (zero re-mmap churn).
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_reset_preserves_base_slab")
 pub fn arena_reset(id ArenaId) {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return }
@@ -303,6 +339,7 @@ pub fn arena_reset(id ArenaId) {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_destroy_reclaims_slabs")
 pub fn arena_destroy(id ArenaId) {
     let st = VmRawPtr.from_raw(id.raw())
     if st.is_null() { return }

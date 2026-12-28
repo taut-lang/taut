@@ -4,6 +4,7 @@
 
 import std.collections
 import std.text
+import std.verify
 import taut_compiler.syntax
 
 pure fn ext_canonicalize_type_name(name Text, aliases collections.Map[Text, Text]) Text {
@@ -65,7 +66,9 @@ pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int
     let n = tokens.len()
     var lo Int = 0
     var hi Int = n
-    while lo < hi && lo >= 0 && hi <= n {
+    while lo < hi && lo >= 0 && hi <= n
+        invariant lo >= 0
+    {
         let diff = hi - lo
         let half = diff / 2
         if half < 0 || half >= diff {
@@ -113,7 +116,9 @@ pure fn ext_escape_str_lit(s Text) Text {
 pure fn ext_strip_int_suffix(s Text) Text {
     let suffixes = ["i128", "u128", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8"]
     var i = 0
-    while i < suffixes.len() {
+    while i < suffixes.len()
+        invariant i >= 0
+    {
         match s.strip_suffix(suffixes[i]) {
             Some(r) => { return r }
             None => {}
@@ -264,6 +269,7 @@ pub pure fn ext_binop_sym(op syntax.BinOpKind) Text {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_format_type_contract")
 pure fn ext_format_type(
     arena syntax.AstArena,
     tokens List[syntax.Token],
@@ -378,6 +384,7 @@ pure fn ext_slice_tokens_for_range(tokens List[syntax.Token], start_idx Int, end
     out
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_generic_inst_suffix_between_contract")
 pure fn ext_generic_inst_suffix_between(
     tokens List[syntax.Token],
     after_byte Int,
@@ -386,13 +393,17 @@ pure fn ext_generic_inst_suffix_between(
 ) Text {
     let n = tokens.len()
     var ti = ext_tok_at_or_after(tokens, after_byte)
-    while ti >= 0 && ti < n && tokens[ti].span.start.raw() < before_byte {
+    while ti >= 0 && ti < n && tokens[ti].span.start.raw() < before_byte
+        invariant ti >= 0
+    {
         if tokens[ti].is_kind(syntax.TokKind.LBracket) {
             let open_ti = ti
             var depth = 0
             var k = ti
             var close_ti = -1
-            while k >= 0 && k < n && tokens[k].span.start.raw() < before_byte {
+            while k >= 0 && k < n && tokens[k].span.start.raw() < before_byte
+                invariant k >= 0
+            {
                 if tokens[k].is_kind(syntax.TokKind.LBracket) {
                     depth = api_step_inc(depth)
                 } else if tokens[k].is_kind(syntax.TokKind.RBracket) {
@@ -410,7 +421,11 @@ pure fn ext_generic_inst_suffix_between(
                 let b = text.TextBuilder.new()
                 b.push("[")
                 var first = true
-                while !p.at_eof() {
+                var step = 0
+                while !p.at_eof() && step < 256
+                    invariant step >= 0
+                {
+                    step = api_step_inc(step)
                     p.skip_newlines()
                     if p.at_eof() { break }
                     match p.parse_type_expr() {
@@ -434,6 +449,7 @@ pure fn ext_generic_inst_suffix_between(
     ""
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_format_quantifier_contract")
 pure fn ext_format_quantifier(
     arena syntax.AstArena,
     tokens List[syntax.Token],
@@ -494,6 +510,7 @@ pure fn ext_format_quantifier(
     kw ++ " " ++ var_name ++ ": " ++ body_s
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_format_expr_contract")
 pure fn ext_format_expr(
     arena syntax.AstArena,
     tokens List[syntax.Token],

@@ -6,66 +6,70 @@ import std.mem
 
 @mem.no_heap
 @ffi.export("taut_gpu_gid_x")
-pub pure fn rt_gpu_gid_x() Int { 0 }
+pub pure fn rt_gpu_gid_x() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_gid_y")
-pub pure fn rt_gpu_gid_y() Int { 0 }
+pub pure fn rt_gpu_gid_y() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_gid_z")
-pub pure fn rt_gpu_gid_z() Int { 0 }
+pub pure fn rt_gpu_gid_z() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_lid_x")
-pub pure fn rt_gpu_lid_x() Int { 0 }
+pub pure fn rt_gpu_lid_x() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_lid_y")
-pub pure fn rt_gpu_lid_y() Int { 0 }
+pub pure fn rt_gpu_lid_y() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_lid_z")
-pub pure fn rt_gpu_lid_z() Int { 0 }
+pub pure fn rt_gpu_lid_z() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_wgid_x")
-pub pure fn rt_gpu_wgid_x() Int { 0 }
+pub pure fn rt_gpu_wgid_x() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_wgid_y")
-pub pure fn rt_gpu_wgid_y() Int { 0 }
+pub pure fn rt_gpu_wgid_y() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_wgid_z")
-pub pure fn rt_gpu_wgid_z() Int { 0 }
+pub pure fn rt_gpu_wgid_z() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_lane_id")
-pub pure fn rt_gpu_lane_id() Int { 0 }
+pub pure fn rt_gpu_lane_id() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_sg_id")
-pub pure fn rt_gpu_sg_id() Int { 0 }
+pub pure fn rt_gpu_sg_id() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_simd_sum")
-pub pure fn rt_gpu_simd_sum(x Int) Int { x }
+pub pure fn rt_gpu_simd_sum(x Int) Int ensures result == x { x }
 
 @mem.no_heap
 @ffi.export("taut_gpu_simd_max")
-pub pure fn rt_gpu_simd_max(x Int) Int { x }
+pub pure fn rt_gpu_simd_max(x Int) Int ensures result == x { x }
 
 @mem.no_heap
 @ffi.export("taut_gpu_mma_zero")
-pub pure fn rt_gpu_mma_zero(s Int) Int {
+pub pure fn rt_gpu_mma_zero(s Int) Int
+    ensures result == 0
+{
     discard s
     0
 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_mma_load_a")
-pub pure fn rt_gpu_mma_load_a(r Int, b Int, o Int, st Int, tr Int) Int {
+pub pure fn rt_gpu_mma_load_a(r Int, b Int, o Int, st Int, tr Int) Int
+    ensures result == 0
+{
     discard r
     discard b
     discard o
@@ -76,7 +80,9 @@ pub pure fn rt_gpu_mma_load_a(r Int, b Int, o Int, st Int, tr Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_gpu_mma_load_b")
-pub pure fn rt_gpu_mma_load_b(r Int, b Int, o Int, st Int, tr Int) Int {
+pub pure fn rt_gpu_mma_load_b(r Int, b Int, o Int, st Int, tr Int) Int
+    ensures result == 0
+{
     discard r
     discard b
     discard o
@@ -87,7 +93,9 @@ pub pure fn rt_gpu_mma_load_b(r Int, b Int, o Int, st Int, tr Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_gpu_mma_load_c")
-pub pure fn rt_gpu_mma_load_c(c Int, b Int, o Int, st Int) Int {
+pub pure fn rt_gpu_mma_load_c(c Int, b Int, o Int, st Int) Int
+    ensures result == 0
+{
     discard c
     discard b
     discard o
@@ -97,7 +105,9 @@ pub pure fn rt_gpu_mma_load_c(c Int, b Int, o Int, st Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_gpu_mma_mad")
-pub pure fn rt_gpu_mma_mad(c Int, a Int, b Int) Int {
+pub pure fn rt_gpu_mma_mad(c Int, a Int, b Int) Int
+    ensures result == 0
+{
     discard c
     discard a
     discard b
@@ -106,7 +116,9 @@ pub pure fn rt_gpu_mma_mad(c Int, a Int, b Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_gpu_mma_store_sh")
-pub pure fn rt_gpu_mma_store_sh(c Int, b Int, o Int, st Int) Int {
+pub pure fn rt_gpu_mma_store_sh(c Int, b Int, o Int, st Int) Int
+    ensures result == 0
+{
     discard c
     discard b
     discard o
@@ -116,7 +128,7 @@ pub pure fn rt_gpu_mma_store_sh(c Int, b Int, o Int, st Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_gpu_simd_barrier")
-pub pure fn rt_gpu_simd_barrier() Int { 0 }
+pub pure fn rt_gpu_simd_barrier() Int ensures result == 0 { 0 }
 
 /// Exact O(1) branchless IEEE-754 binary16 -> binary32 bit decoder (zero loops, zero traps).
 @mem.no_heap
@@ -176,25 +188,29 @@ pub pure fn rt_gpu_u16_bits_to_f16(u Int) Int
 
 @mem.no_heap
 @ffi.export("taut_gpu_u8_to_i8_f32")
-pub pure fn rt_gpu_u8_to_i8_f32(b Int) Int {
+pub pure fn rt_gpu_u8_to_i8_f32(b Int) Int
+    ensures result >= 0 && result <= 4294967295
+{
     let u8_val = b & 255
     let s8 = if u8_val >= 128 { u8_val - 256 } else { u8_val }
     let f = s8.as(Float32)
-    f32_to_bits(f).as(Int)
+    f32_to_bits(f).as(Int) & 4294967295
 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_fma")
-pub pure fn rt_gpu_fma(a Int, b Int, c Int) Int {
+pub pure fn rt_gpu_fma(a Int, b Int, c Int) Int
+    ensures result >= 0 && result <= 4294967295
+{
     let fa = f32_from_bits(a.wrapping_as(UInt32))
     let fb = f32_from_bits(b.wrapping_as(UInt32))
     let fc = f32_from_bits(c.wrapping_as(UInt32))
-    f32_to_bits(fa * fb + fc).as(Int)
+    f32_to_bits(fa * fb + fc).as(Int) & 4294967295
 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_barrier")
-pub pure fn rt_gpu_barrier() Int { 0 }
+pub pure fn rt_gpu_barrier() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_shared_f32")
@@ -226,12 +242,12 @@ pub fn rt_gpu_shared_u32(n Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_gpu_target_has_subgroups")
-pub pure fn rt_gpu_target_has_subgroups() Int { 0 }
+pub pure fn rt_gpu_target_has_subgroups() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_target_has_f16")
-pub pure fn rt_gpu_target_has_f16() Int { 0 }
+pub pure fn rt_gpu_target_has_f16() Int ensures result == 0 { 0 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_target_is_wgsl")
-pub pure fn rt_gpu_target_is_wgsl() Int { 0 }
+pub pure fn rt_gpu_target_is_wgsl() Int ensures result == 0 { 0 }

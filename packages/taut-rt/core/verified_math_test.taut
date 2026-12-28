@@ -47,3 +47,38 @@ fn test_rt_checked_alloc_bytes_list_cap_def202() {
     testing.assert_eq_int(rt_checked_alloc_bytes(-1, 16, 8), -1, "negative hdr_bytes")
     testing.assert_eq_int(rt_checked_alloc_bytes(1025, 16, 8), -1, "hdr_bytes > 1024")
 }
+
+@test
+fn test_rt_core_100pct_proof_closure_regressions() {
+    // 1. `rt_cstruct_norm_align` & `rt_cstruct_aligned_words` boundary (align < 16 vs >= 16 fix)
+    testing.assert_eq_int(rt_cstruct_norm_align(0), 8, "norm_align(0) == 8")
+    testing.assert_eq_int(rt_cstruct_norm_align(8), 8, "norm_align(8) == 8")
+    testing.assert_eq_int(rt_cstruct_norm_align(12), 16, "norm_align(12) == 16")
+    testing.assert_eq_int(rt_cstruct_norm_align(16), 16, "norm_align(16) == 16")
+    testing.assert_eq_int(rt_cstruct_norm_align(64), 64, "norm_align(64) == 64")
+    testing.assert_true(rt_cstruct_aligned_words(32, 16) >= 2, "aligned_words(32, 16) >= 2")
+    testing.assert_true(rt_cstruct_aligned_words(64, 64) >= 2, "aligned_words(64, 64) >= 2")
+
+    // 2. `rt_digit_byte` bounded ASCII output across full 0..15 hex range and out-of-range clamp
+    testing.assert_eq_int(rt_digit_byte(0, 0).as(Int), 48, "digit 0 == '0'")
+    testing.assert_eq_int(rt_digit_byte(9, 0).as(Int), 57, "digit 9 == '9'")
+    testing.assert_eq_int(rt_digit_byte(10, 0).as(Int), 97, "digit 10 lower == 'a'")
+    testing.assert_eq_int(rt_digit_byte(15, 1).as(Int), 70, "digit 15 upper == 'F'")
+    testing.assert_eq_int(rt_digit_byte(-3, 0).as(Int), 48, "negative digit clamps to '0'")
+    testing.assert_eq_int(rt_digit_byte(99, 0).as(Int), 102, "overflow digit clamps to 'f'")
+
+    // 3. `rt_fmt_len_clamp` & `rt_clamp_start`/`rt_clamp_end` bounds
+    testing.assert_eq_int(rt_fmt_len_clamp(-5), 0, "fmt_len_clamp(-5) == 0")
+    testing.assert_eq_int(rt_fmt_len_clamp(32), 32, "fmt_len_clamp(32) == 32")
+    testing.assert_eq_int(rt_fmt_len_clamp(200), 63, "fmt_len_clamp(200) == 63")
+    testing.assert_eq_int(rt_clamp_start(10, -3), 0, "clamp_start negative")
+    testing.assert_eq_int(rt_clamp_start(10, 99), 10, "clamp_start overflow")
+    testing.assert_eq_int(rt_clamp_end(10, 4, 2), 4, "clamp_end < start")
+    testing.assert_eq_int(rt_clamp_end(10, 4, 99), 10, "clamp_end > len")
+
+    // 4. `rt_f16_bits_to_f32_exact` & `rt_bf16_bits_to_f32_exact` live IEEE-754 decoding
+    testing.assert_eq_int(rt_f16_bits_to_f32_exact(0), 0, "f16 +0.0 -> f32 +0.0")
+    testing.assert_eq_int(rt_f16_bits_to_f32_exact(15360), 1065353216, "f16 1.0 -> f32 1.0")
+    testing.assert_eq_int(rt_bf16_bits_to_f32_exact(0), 0, "bf16 +0.0 -> f32 +0.0")
+    testing.assert_eq_int(rt_bf16_bits_to_f32_exact(16256), 1065353216, "bf16 1.0 -> f32 1.0")
+}

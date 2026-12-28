@@ -1398,3 +1398,165 @@ pub fn bad_builtin_span(s Span[UInt8]) Int {
     let r_neg2 = PureVerifier.check_source(neg_builtin_span, false)
     testing.assert_true(!r_neg2.ok && r_neg2.has_code(DiagCode.E0701), "Wave 6 NEG 2: generic `Span[UInt8]` unknown method MUST fail closed with E0701")
 }
+
+@test
+fn test_std95_unlock_effects_positive_and_negative_controls() {
+    // POS 1: Pure trait static & instance methods + match-arm Option[T] payload typing -> io == false
+    let pos_trait = """
+pub trait MySer {
+    pure fn emit(self) Int
+}
+pub trait MyDec {
+    pure fn dec() Int
+}
+impl[T MySer] MySer for Option[T] {
+    pub pure fn emit(self) Int {
+        match self {
+            Some(v) => v.emit()
+            None => 0
+        }
+    }
+}
+pub pure fn decode_generic[T MyDec]() Int {
+    T.dec()
+}
+"""
+    let r_pt = PureVerifier.check_source(pos_trait, false)
+    testing.assert_true(r_pt.ok, "Std95 POS 1: pure trait match payload + static call must verify")
+    match r_pt.hir.find_effect("MySer::Option.emit") {
+        Some(ef) => { testing.assert_true(!ef.total_effects.io, "Std95 POS 1: MySer::Option.emit must have io=false") }
+        None => match r_pt.hir.find_effect("Option.emit") {
+            Some(ef) => { testing.assert_true(!ef.total_effects.io, "Std95 POS 1: Option.emit must have io=false") }
+            None => { testing.assert_true(false, "Std95 POS 1: missing effect summary for Option.emit") }
+        }
+    }
+    match r_pt.hir.find_effect("decode_generic") {
+        Some(ef) => { testing.assert_true(!ef.total_effects.io, "Std95 POS 1: decode_generic must have io=false") }
+        None => { testing.assert_true(false, "Std95 POS 1: missing effect summary for decode_generic") }
+    }
+
+    // NEG 1: Impure IO trait method MUST remain `has_io = true` (NEVER treated as pure!)
+    let neg_trait = """
+pub trait MyIoSink {
+    fn write_out(self, x Int)
+}
+pub record StdoutSink { pub fd Int }
+impl MyIoSink for StdoutSink {
+    pub fn write_out(self, x Int) {
+        println("out")
+    }
+}
+pub fn use_sink[S MyIoSink](s S, x Int) {
+    s.write_out(x)
+}
+"""
+    let r_nt = PureVerifier.check_source(neg_trait, false)
+    match r_nt.hir.find_effect("use_sink") {
+        Some(ef) => { testing.assert_true(ef.total_effects.io, "Std95 NEG 1: impure trait caller MUST have io=true") }
+        None => { testing.assert_true(false, "Std95 NEG 1: missing effect summary for use_sink") }
+    }
+
+    // POS 2: Builtin `impl Text` checkfree helper resolves to real impl summary (no false E0622)
+    let pos_text_impl = """
+impl Text {
+    @verify.checkfree
+    pure fn helper_len_chk(self) Int {
+        len(self)
+    }
+    @verify.checkfree
+    pub pure fn caller_chk(self) Int {
+        self.helper_len_chk()
+    }
+}
+"""
+    let r_ti = PureVerifier.check_source(pos_text_impl, false)
+    testing.assert_true(r_ti.ok, "Std95 POS 2: checkfree impl Text calling checkfree helper must pass")
+
+    // NEG 2: Builtin `impl Text` impure helper MUST propagate `io = true`
+    let neg_text_impl = """
+impl Text {
+    fn io_helper(self) {
+        println(self)
+    }
+    pub fn bad_caller(self) {
+        self.io_helper()
+    }
+}
+"""
+    let r_nti = PureVerifier.check_source(neg_text_impl, false)
+    match r_nti.hir.find_effect("Text.bad_caller") {
+        Some(ef) => { testing.assert_true(ef.total_effects.io, "Std95 NEG 2: Text.bad_caller calling io_helper MUST have io=true") }
+        None => { testing.assert_true(false, "Std95 NEG 2: missing effect summary for Text.bad_caller") }
+    }
+
+    // POS 3 + NEG 3: `ptr_read` is zero-heap (`@mem.no_heap` ok) but `may_trap = true` (`@verify.checkfree` MUST fail E0622!)
+    let ptr_no_heap = """
+@mem.no_heap
+pub fn raw_load_ok(p Int) Int {
+    ptr_read(ptr_add(p, 0))
+}
+"""
+    let r_pnh = PureVerifier.check_source(ptr_no_heap, false)
+    testing.assert_true(!r_pnh.has_code(DiagCode.E0701), "Std95 POS 3: ptr_read/ptr_add must be zero-heap")
+
+    let ptr_chk_bad = """
+@verify.checkfree
+pub fn raw_load_bad_chk(p Int) Int {
+    ptr_read(ptr_add(p, 0))
+}
+"""
+    let r_pcb = PureVerifier.check_source(ptr_chk_bad, false)
+    testing.assert_true(!r_pcb.ok && r_pcb.has_code(DiagCode.E0622), "Std95 NEG 3: ptr_read MUST still fail @verify.checkfree (E0622)")
+
+    // POS 4 + NEG 4: `@static_global var`, `MutPtr.of`, `static_addr`, and `@mem.no_heap extern "C"`
+    let rt_no_heap_ok = """
+@static_global var g_ctr Int = 0
+@mem.no_heap
+extern "C" fn c_no_heap_probe(x Int) Int
+@mem.no_heap
+pub fn rt_probe_ok(x Int) Int {
+    let p = unsafe { static_addr(g_ctr) }
+    var tmp Int = x
+    let mp = unsafe { MutPtr.of(tmp) }
+    discard mp
+    discard p
+    let bits = (x.as(Float)).to_bits()
+    discard bits
+    unsafe { c_no_heap_probe(x) }
+}
+"""
+    let r_rt_ok = PureVerifier.check_source(rt_no_heap_ok, false)
+    testing.assert_true(!r_rt_ok.has_code(DiagCode.E0201), "POS 4a: @static_global var and MutPtr.of must resolve cleanly")
+    testing.assert_true(!r_rt_ok.has_code(DiagCode.E0701), "POS 4b: @mem.no_heap extern C + static_addr + MutPtr.of + to_bits must pass @mem.no_heap")
+
+    let rt_extern_chk_bad = """
+@mem.no_heap
+extern "C" fn c_no_heap_probe(x Int) Int
+@verify.checkfree
+pub fn rt_probe_chk_bad(x Int) Int {
+    unsafe { c_no_heap_probe(x) }
+}
+"""
+    let r_rt_chk = PureVerifier.check_source(rt_extern_chk_bad, false)
+    testing.assert_true(!r_rt_chk.ok && r_rt_chk.has_code(DiagCode.E0622), "NEG 4: @mem.no_heap extern C MUST still fail @verify.checkfree (E0622)")
+
+    // POS 5: `Ptr.add`, `T.type.offset_of`, `ptr_read(ptr_add(Ptr[UInt8], i))`, and nominal `type Addr = USize`
+    let rt_ptr_meta_ok = """
+pub type Addr = USize
+pub record Header { pub a Int, pub b Int }
+@mem.no_heap
+pub fn probe_ptr_add_offset(p Ptr[UInt8], a Addr) Int32 {
+    let off = Header.type.offset_of(b)
+    var b_addr = a
+    b_addr = Addr.from(a.raw().wrapping_add(off.wrapping_as(USize)))
+    discard b_addr
+    let v1 = unsafe { p.add(1).read() }
+    discard v1
+    unsafe { ptr_read(ptr_add(p, 0)).as(Int32) }
+}
+"""
+    let r_pm = PureVerifier.check_source(rt_ptr_meta_ok, false)
+    testing.assert_true(!r_pm.has_code(DiagCode.E0701), "POS 5a: Ptr.add + T.type.offset_of must pass @mem.no_heap")
+    testing.assert_true(!r_pm.has_code(DiagCode.E0411), "POS 5b: nominal USize type must preserve non-negative interval")
+    testing.assert_true(!r_pm.has_code(DiagCode.E0413), "POS 5c: ptr_read(ptr_add(Ptr[UInt8], 0)).as(Int32) must prove cleanly")
+}

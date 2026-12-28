@@ -1,0 +1,1043 @@
+// packages/taut-compiler/verify/proof_steps.taut
+// Native Layer-3 P2 Checked Proof Steps (`assert P by { ... }`) & Equality `calc { ... }` Evaluator.
+// Uses `proof_steps_types.taut` and `proof_steps_solvers.taut` (100% pure & self-hostable).
+
+import std.text
+import taut_compiler.syntax
+
+impl L0Verifier {
+    /// Runs a structured proof block (`by { ... }` or single-step calc justification) against
+    /// goal `goal_eid` (with optional pre-parsed equality sides `eq_lhs_eid`, `eq_rhs_eid`),
+    /// recording step-by-step `ProofGoalStepSnapshot`s and replayable `KernelStepSpec`s.
+    pure fn p2_run_proof_stmts(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        goal_eid syntax.ExprId,
+        eq_lhs_eid syntax.ExprId,
+        eq_rhs_eid syntax.ExprId,
+        inout bctx P2ByContext,
+        types TypeTable
+    ) Result[Bool, Text] {
+        if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
+            return Err("proof block recursion depth limit exceeded")
+        }
+        let saved = self.eval_rec_depth
+        self.eval_rec_depth = v_inc(saved)
+        let res = self.p2_run_proof_stmts_inner(arena, stmts, goal_eid, eq_lhs_eid, eq_rhs_eid, bctx, types)
+        self.eval_rec_depth = saved
+        res
+    }
+
+    pure fn p2_run_proof_stmts_inner(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        goal_eid syntax.ExprId,
+        eq_lhs_eid syntax.ExprId,
+        eq_rhs_eid syntax.ExprId,
+        inout bctx P2ByContext,
+        types TypeTable
+    ) Result[Bool, Text] {
+        let is_eq_goal = eq_lhs_eid.is_some() && eq_rhs_eid.is_some()
+        let orig_lhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_lhs_eid, 0) } else { "" }
+        let orig_rhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_rhs_eid, 0) } else { "" }
+        var cur_lhs_euf = orig_lhs_euf
+        var cur_rhs_euf = orig_rhs_euf
+        var cur_lhs_txt = if is_eq_goal { syntax.SyntaxFmt.expr_to_text(arena, eq_lhs_eid) } else { "" }
+        var cur_rhs_txt = if is_eq_goal { syntax.SyntaxFmt.expr_to_text(arena, eq_rhs_eid) } else { "" }
+        var cur_goal_txt = if is_eq_goal {
+            cur_lhs_txt ++ " == " ++ cur_rhs_txt
+        } else {
+            syntax.SyntaxFmt.expr_to_text(arena, goal_eid)
+        }
+        var goal_closed = false
+        var saw_rw_or_lemma = false
+        var top_level_rw_only = true
+
+        var si = 0
+        while si < stmts.len() {
+            let st = match arena_get_stmt(arena, stmts[si]) {
+                Some(s) => s
+                None => {
+                    si = v_inc(si)
+                    continue
+                }
+            }
+            let before_goal = cur_goal_txt
+            let assumps_now = bctx.render_assumptions()
+
+            match st.kind {
+                syntax.StmtKind.StProof => {
+                    if st.label == "calc" {
+                        let c_res = self.p2_eval_calc_inner(arena, st, bctx, types)
+                        match c_res {
+                            Err(emsg) => {
+                                bctx.snapshots.push(ProofGoalStepSnapshot {
+                                        step_index = si
+                                        line = st.span.line
+                                        col = st.span.col
+                                        tactic = "calc"
+                                        assumptions = assumps_now
+                                        goal_before = before_goal
+                                        goal_after = before_goal
+                                        status = "failed"
+                                        kernel_rule = ""
+                                        detail = emsg
+                                })
+                                return Err(emsg)
+                            }
+                            Ok((c_lhs_euf, c_rhs_euf, c_lhs_txt, c_rhs_txt)) => {
+                                bctx.eqs.push(ProofEqFact {
+                                        name = ""
+                                        lhs_eid = st.expr
+                                        rhs_eid = if st.body.len() > 0 {
+                                            match arena_get_stmt(arena, st.body[st.body.len() - 1]) {
+                                                Some(ls) => ls.expr
+                                                None => syntax.ExprId.none()
+                                            }
+                                        } else { syntax.ExprId.none() }
+                                        lhs_text = c_lhs_txt
+                                        rhs_text = c_rhs_txt
+                                        lhs_euf = c_lhs_euf
+                                        rhs_euf = c_rhs_euf
+                                        dep_name = ""
+                                })
+                                bctx.push_euf_eq(c_lhs_euf, c_rhs_euf)
+                                if is_eq_goal && ((c_lhs_euf == cur_lhs_euf && c_rhs_euf == cur_rhs_euf)
+                                    || (c_lhs_euf == cur_rhs_euf && c_rhs_euf == cur_lhs_euf)) {
+                                    goal_closed = true
+                                    cur_goal_txt = "QED (0 goals)"
+                                }
+                                bctx.snapshots.push(ProofGoalStepSnapshot {
+                                        step_index = si
+                                        line = st.span.line
+                                        col = st.span.col
+                                        tactic = "calc"
+                                        assumptions = assumps_now
+                                        goal_before = before_goal
+                                        goal_after = cur_goal_txt
+                                        status = if goal_closed { "proved" } else { "applied" }
+                                        kernel_rule = "EufUnsat"
+                                        detail = c_lhs_txt ++ " == " ++ c_rhs_txt
+                                })
+                            }
+                        }
+                    }
+                }
+                syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                    let prev_sup = self.suppress_diags
+                    self.suppress_diags = true
+                    self.eval_stmt_let_var(arena, st, bctx.env, types, 1)
+                    self.suppress_diags = prev_sup
+                    if !st.name.is_empty() && st.expr.is_some() {
+                        let le = p2_sanitize_euf_sym(st.name)
+                        let re = p2_expr_to_euf(arena, st.expr, 0)
+                        bctx.eqs.push(ProofEqFact {
+                                name = st.name
+                                lhs_eid = syntax.ExprId.none()
+                                rhs_eid = st.expr
+                                lhs_text = st.name
+                                rhs_text = syntax.SyntaxFmt.expr_to_text(arena, st.expr)
+                                lhs_euf = le
+                                rhs_euf = re
+                                dep_name = ""
+                        })
+                        bctx.push_euf_eq(le, re)
+                    }
+                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                            step_index = si
+                            line = st.span.line
+                            col = st.span.col
+                            tactic = "let " ++ st.name
+                            assumptions = assumps_now
+                            goal_before = before_goal
+                            goal_after = cur_goal_txt
+                            status = "applied"
+                            kernel_rule = ""
+                            detail = "bound local proof fact"
+                    })
+                }
+                syntax.StmtKind.StAssert => {
+                    var step_ok = false
+                    var step_rule = ""
+                    if st.name != "assert_block" && st.body.len() > 0 {
+                        match arena_get_stmt(arena, st.body[0]) {
+                            Some(inner_by) => {
+                                let (sub_l, sub_r) = match arena_get_expr(arena, st.expr) {
+                                    Some(se) => if se.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                        && se.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                                        (se.lhs, se.rhs)
+                                    } else { (syntax.ExprId.none(), syntax.ExprId.none()) }
+                                    None => (syntax.ExprId.none(), syntax.ExprId.none())
+                                }
+                                var sub_ctx = P2ByContext.new(bctx.env, bctx.eqs)
+                                sub_ctx.revealed_fns = bctx.revealed_fns
+                                match self.p2_run_proof_stmts(
+                                    arena, inner_by.body, st.expr, sub_l, sub_r, sub_ctx, types
+                                ) {
+                                    Ok(_) => {
+                                        step_ok = true
+                                        step_rule = "SubProof"
+                                        var k = 0
+                                        while k < sub_ctx.steps.len() {
+                                            bctx.steps.push(sub_ctx.steps[k])
+                                            k = v_inc(k)
+                                        }
+                                    }
+                                    Err(se) => { return Err(se) }
+                                }
+                            }
+                            None => {}
+                        }
+                    } else {
+                        var om_steps List[KernelStepSpec] = []
+                        if self.p2_try_omega(arena, st.expr, bctx, types, om_steps, 0).is_ok() {
+                            step_ok = true
+                            step_rule = "FarkasUnsat"
+                            var k = 0
+                            while k < om_steps.len() {
+                                bctx.steps.push(om_steps[k])
+                                k = v_inc(k)
+                            }
+                        } else {
+                            let prev_sup = self.suppress_diags
+                            self.suppress_diags = true
+                            let ar = self.verify_pred_expr(
+                                arena, st.expr, true, bctx.env, syntax.ExprId.none(), Interval.top(), false, types, 0
+                            )
+                            self.suppress_diags = prev_sup
+                            if ar.status.tag() == ClauseStatus.Proved.tag() {
+                                step_ok = true
+                                step_rule = "L0"
+                            }
+                        }
+                    }
+                    if !step_ok {
+                        let emsg = "local `assert " ++ syntax.SyntaxFmt.expr_to_text(arena, st.expr) ++ "` failed inside `by { ... }`"
+                        bctx.snapshots.push(ProofGoalStepSnapshot {
+                                step_index = si, line = st.span.line, col = st.span.col,
+                                tactic = "assert", assumptions = assumps_now,
+                                goal_before = before_goal, goal_after = before_goal,
+                                status = "failed", kernel_rule = "", detail = emsg
+                        })
+                        return Err(emsg)
+                    }
+                    refine_env_from_cond(arena, st.expr, true, bctx.env, 0)
+                    refine_env_float_cond(arena, st.expr, true, [], [], bctx.env)
+                    match arena_get_expr(arena, st.expr) {
+                        Some(ae) => if ae.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && ae.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                            let le = p2_expr_to_euf(arena, ae.lhs, 0)
+                            let re = p2_expr_to_euf(arena, ae.rhs, 0)
+                            bctx.eqs.push(ProofEqFact {
+                                    name = "", lhs_eid = ae.lhs, rhs_eid = ae.rhs,
+                                    lhs_text = syntax.SyntaxFmt.expr_to_text(arena, ae.lhs),
+                                    rhs_text = syntax.SyntaxFmt.expr_to_text(arena, ae.rhs),
+                                    lhs_euf = le, rhs_euf = re, dep_name = ""
+                            })
+                            bctx.push_euf_eq(le, re)
+                        }
+                        None => {}
+                    }
+                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                            step_index = si, line = st.span.line, col = st.span.col,
+                            tactic = "assert " ++ syntax.SyntaxFmt.expr_to_text(arena, st.expr),
+                            assumptions = assumps_now, goal_before = before_goal, goal_after = cur_goal_txt,
+                            status = "applied", kernel_rule = step_rule, detail = "local fact proved"
+                    })
+                }
+                syntax.StmtKind.StExpr => {
+                    let call_txt = syntax.SyntaxFmt.expr_to_text(arena, st.expr)
+                    let (cname, cargs) = match p2_extract_call_name_args(arena, st.expr) {
+                        Some(p) => p
+                        None => {
+                            let emsg = "unsupported proof step `" ++ call_txt ++ "` inside proof block"
+                            bctx.snapshots.push(ProofGoalStepSnapshot {
+                                    step_index = si, line = st.span.line, col = st.span.col,
+                                    tactic = call_txt, assumptions = assumps_now,
+                                    goal_before = before_goal, goal_after = before_goal,
+                                    status = "failed", kernel_rule = "", detail = emsg
+                            })
+                            return Err(emsg)
+                        }
+                    }
+                    let tk = CheckedTacticKind.parse_name(cname)
+                    match tk {
+                        CheckedTacticKind.TacSorry => {
+                            bctx.has_sorry = true
+                            let emsg = "unfinished proof hole `sorry()` in proof block"
+                            bctx.snapshots.push(ProofGoalStepSnapshot {
+                                    step_index = si, line = st.span.line, col = st.span.col,
+                                    tactic = "sorry()", assumptions = assumps_now,
+                                    goal_before = before_goal, goal_after = before_goal,
+                                    status = "sorry", kernel_rule = "", detail = emsg
+                            })
+                            return Err(emsg)
+                        }
+                        CheckedTacticKind.TacReveal => {
+                            if cargs.len() != 1 {
+                                return Err("`reveal(...)` expects exactly 1 function identifier")
+                            }
+                            let fn_nm = match arena_get_expr(arena, cargs[0]) {
+                                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { "" }
+                                None => ""
+                            }
+                            if fn_nm.is_empty() || self.p2_find_fn_decl(arena, fn_nm).is_none() {
+                                return Err("`reveal(" ++ fn_nm ++ ")` references unknown function")
+                            }
+                            if !list_has_text(bctx.revealed_fns, fn_nm) {
+                                bctx.revealed_fns.push(fn_nm)
+                            }
+                            bctx.snapshots.push(ProofGoalStepSnapshot {
+                                    step_index = si, line = st.span.line, col = st.span.col,
+                                    tactic = "reveal(" ++ fn_nm ++ ")", assumptions = assumps_now,
+                                    goal_before = before_goal, goal_after = cur_goal_txt,
+                                    status = "applied", kernel_rule = "", detail = "scoped reveal active in this block only"
+                            })
+                        }
+                        CheckedTacticKind.TacRfl => {
+                            if cargs.len() != 0 {
+                                return Err("`" ++ cname ++ "()` takes 0 arguments")
+                            }
+                            if !is_eq_goal {
+                                return Err("`" ++ cname ++ "()` requires an equality goal `lhs == rhs`")
+                            }
+                            // CRITICAL D-80 IEEE-754 `NaN` Reflexivity Soundness Gate!
+                            // Transitivity over top-level equality hypotheses (`a == b`, `b == c`) is
+                            // sound for IEEE-754 floats (each `==` forbids NaN), whereas bare `rfl()` or
+                            // subterm rewrites on unconstrained floats MUST fail closed!
+                            let proved_by_top_trans = saw_rw_or_lemma && top_level_rw_only && cur_lhs_euf == cur_rhs_euf
+                            if !proved_by_top_trans {
+                                match self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types) {
+                                    Err(nan_err) => {
+                                        bctx.snapshots.push(ProofGoalStepSnapshot {
+                                                step_index = si, line = st.span.line, col = st.span.col,
+                                                tactic = cname ++ "()", assumptions = assumps_now,
+                                                goal_before = before_goal, goal_after = before_goal,
+                                                status = "failed", kernel_rule = "", detail = nan_err
+                                        })
+                                        return Err(nan_err)
+                                    }
+                                    Ok(_) => {}
+                                }
+                            }
+                            // Check direct equality after prior `rw(...)` OR definitional unfolding of
+                            // transparent / locally `revealed_fns` pure functions!
+                            var matched_rfl = cur_lhs_euf == cur_rhs_euf
+                            if !matched_rfl && !saw_rw_or_lemma {
+                                var unf_eqs List[(Text, Text)] = []
+                                let ul = self.p2_unfold_euf(arena, eq_lhs_eid, bctx.revealed_fns, unf_eqs, 0)
+                                let ur = self.p2_unfold_euf(arena, eq_rhs_eid, bctx.revealed_fns, unf_eqs, 0)
+                                if ul == ur {
+                                    var ui = 0
+                                    while ui < unf_eqs.len() {
+                                        bctx.push_euf_eq(unf_eqs[ui].0, unf_eqs[ui].1)
+                                        ui = v_inc(ui)
+                                    }
+                                    matched_rfl = true
+                                } else {
+                                    // Constant-int fold equality (e.g. `1 + 2 == 3`) when no opaque fns block it
+                                    match eval_const_int_in_env(arena, eq_lhs_eid, bctx.env, 0) {
+                                        Some(lv) => match eval_const_int_in_env(arena, eq_rhs_eid, bctx.env, 0) {
+                                            Some(rv) => if lv == rv {
+                                                let cv = if lv < 0 { "un_neg(" ++ text.from_int(wrapping { 0 - lv }) ++ ")" } else { text.from_int(lv) }
+                                                bctx.push_euf_eq(orig_lhs_euf, cv)
+                                                bctx.push_euf_eq(orig_rhs_euf, cv)
+                                                matched_rfl = true
+                                            }
+                                            None => {}
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            if !matched_rfl {
+                                let emsg = "`" ++ cname ++ "()` failed: `" ++ cur_lhs_txt ++ "` and `" ++ cur_rhs_txt ++ "` are not definitionally equal"
+                                bctx.snapshots.push(ProofGoalStepSnapshot {
+                                        step_index = si, line = st.span.line, col = st.span.col,
+                                        tactic = cname ++ "()", assumptions = assumps_now,
+                                        goal_before = before_goal, goal_after = before_goal,
+                                        status = "failed", kernel_rule = "", detail = emsg
+                                })
+                                return Err(emsg)
+                            }
+                            bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                            goal_closed = true
+                            cur_goal_txt = "QED (0 goals)"
+                            bctx.snapshots.push(ProofGoalStepSnapshot {
+                                    step_index = si, line = st.span.line, col = st.span.col,
+                                    tactic = cname ++ "()", assumptions = assumps_now,
+                                    goal_before = before_goal, goal_after = cur_goal_txt,
+                                    status = "proved", kernel_rule = "EufUnsat",
+                                    detail = "reflexivity certified by taut-kernel EufUnsat"
+                            })
+                        }
+                        CheckedTacticKind.TacRw | CheckedTacticKind.TacRwRev => {
+                            if cargs.len() != 1 {
+                                return Err("`" ++ cname ++ "(...)` expects exactly 1 hypothesis or lemma argument")
+                            }
+                            if !is_eq_goal {
+                                return Err("`" ++ cname ++ "(...)` requires an equality goal `lhs == rhs`")
+                            }
+                            let eq = match self.p2_resolve_rw_arg(arena, cargs[0], bctx, types) {
+                                Ok(v) => v
+                                Err(e) => {
+                                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                                            step_index = si, line = st.span.line, col = st.span.col,
+                                            tactic = call_txt, assumptions = assumps_now,
+                                            goal_before = before_goal, goal_after = before_goal,
+                                            status = "failed", kernel_rule = "", detail = e
+                                    })
+                                    return Err(e)
+                                }
+                            }
+                            let is_rev = tk.tag() == CheckedTacticKind.TacRwRev.tag()
+                            let src_euf = if is_rev { eq.rhs_euf } else { eq.lhs_euf }
+                            let dst_euf = if is_rev { eq.lhs_euf } else { eq.rhs_euf }
+                            let src_txt = if is_rev { eq.rhs_text } else { eq.lhs_text }
+                            let dst_txt = if is_rev { eq.lhs_text } else { eq.rhs_text }
+                            bctx.push_dep(eq.dep_name)
+                            if !eq.lhs_eid.is_some() {
+                                top_level_rw_only = false
+                            }
+                            var applied = false
+                            match p2_euf_try_replace(cur_lhs_euf, src_euf, dst_euf) {
+                                Some(next_l) => {
+                                    if cur_lhs_euf != src_euf {
+                                        top_level_rw_only = false
+                                    }
+                                    bctx.steps.push(KernelStepSpec.equal_subst(src_euf, dst_euf, cur_lhs_euf, next_l))
+                                    bctx.push_euf_eq(src_euf, dst_euf)
+                                    cur_lhs_euf = next_l
+                                    if !src_txt.is_empty() && cur_lhs_txt.contains(src_txt) {
+                                        cur_lhs_txt = cur_lhs_txt.replace_all(src_txt, dst_txt)
+                                    }
+                                    applied = true
+                                }
+                                None => match p2_euf_try_replace(cur_rhs_euf, src_euf, dst_euf) {
+                                    Some(next_r) => {
+                                        if cur_rhs_euf != src_euf {
+                                            top_level_rw_only = false
+                                        }
+                                        bctx.steps.push(KernelStepSpec.equal_subst(src_euf, dst_euf, cur_rhs_euf, next_r))
+                                        bctx.push_euf_eq(src_euf, dst_euf)
+                                        cur_rhs_euf = next_r
+                                        if !src_txt.is_empty() && cur_rhs_txt.contains(src_txt) {
+                                            cur_rhs_txt = cur_rhs_txt.replace_all(src_txt, dst_txt)
+                                        }
+                                        applied = true
+                                    }
+                                    None => {}
+                                }
+                            }
+                            if !applied {
+                                let emsg = "`" ++ call_txt ++ "` did not match subterm `" ++ src_txt ++ "` in goal `" ++ before_goal ++ "`"
+                                bctx.snapshots.push(ProofGoalStepSnapshot {
+                                        step_index = si, line = st.span.line, col = st.span.col,
+                                        tactic = call_txt, assumptions = assumps_now,
+                                        goal_before = before_goal, goal_after = before_goal,
+                                        status = "failed", kernel_rule = "", detail = emsg
+                                })
+                                return Err(emsg)
+                            }
+                            saw_rw_or_lemma = true
+                            cur_goal_txt = cur_lhs_txt ++ " == " ++ cur_rhs_txt
+                            bctx.snapshots.push(ProofGoalStepSnapshot {
+                                    step_index = si, line = st.span.line, col = st.span.col,
+                                    tactic = call_txt, assumptions = assumps_now,
+                                    goal_before = before_goal, goal_after = cur_goal_txt,
+                                    status = "applied", kernel_rule = "EqualSubst",
+                                    detail = "rewrote `" ++ src_txt ++ "` -> `" ++ dst_txt ++ "`"
+                            })
+                        }
+                        CheckedTacticKind.TacOmega => {
+                            if cargs.len() != 0 {
+                                return Err("`omega()` takes 0 arguments")
+                            }
+                            var om_steps List[KernelStepSpec] = []
+                            let om_res = if !goal_eid.is_some() && is_eq_goal {
+                                self.p2_try_omega_eq(arena, eq_lhs_eid, eq_rhs_eid, bctx, types, om_steps)
+                            } else {
+                                self.p2_try_omega(arena, goal_eid, bctx, types, om_steps, 0)
+                            }
+                            match om_res {
+                                Err(oe) => {
+                                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                                            step_index = si, line = st.span.line, col = st.span.col,
+                                            tactic = "omega()", assumptions = assumps_now,
+                                            goal_before = before_goal, goal_after = before_goal,
+                                            status = "failed", kernel_rule = "", detail = oe
+                                    })
+                                    return Err(oe)
+                                }
+                                Ok(_) => {
+                                    var k = 0
+                                    while k < om_steps.len() {
+                                        bctx.steps.push(om_steps[k])
+                                        k = v_inc(k)
+                                    }
+                                    goal_closed = true
+                                    cur_goal_txt = "QED (0 goals)"
+                                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                                            step_index = si, line = st.span.line, col = st.span.col,
+                                            tactic = "omega()", assumptions = assumps_now,
+                                            goal_before = before_goal, goal_after = cur_goal_txt,
+                                            status = "proved", kernel_rule = "FarkasUnsat",
+                                            detail = "linear arithmetic certified by taut-kernel FarkasUnsat"
+                                    })
+                                }
+                            }
+                        }
+                        CheckedTacticKind.TacBv => {
+                            if cargs.len() != 0 {
+                                return Err("`bv()` takes 0 arguments")
+                            }
+                            var bv_steps List[KernelStepSpec] = []
+                            let bv_res = if !goal_eid.is_some() && is_eq_goal {
+                                self.p2_try_bv_rel(
+                                    arena, syntax.BinOpKind.BinEq.tag(), eq_lhs_eid, eq_rhs_eid, bctx, types, bv_steps
+                                )
+                            } else {
+                                self.p2_try_bv(arena, goal_eid, bctx, types, bv_steps, 0)
+                            }
+                            match bv_res {
+                                Err(be) => {
+                                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                                            step_index = si, line = st.span.line, col = st.span.col,
+                                            tactic = "bv()", assumptions = assumps_now,
+                                            goal_before = before_goal, goal_after = before_goal,
+                                            status = "failed", kernel_rule = "", detail = be
+                                    })
+                                    return Err(be)
+                                }
+                                Ok(_) => {
+                                    var k = 0
+                                    while k < bv_steps.len() {
+                                        bctx.steps.push(bv_steps[k])
+                                        k = v_inc(k)
+                                    }
+                                    goal_closed = true
+                                    cur_goal_txt = "QED (0 goals)"
+                                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                                            step_index = si, line = st.span.line, col = st.span.col,
+                                            tactic = "bv()", assumptions = assumps_now,
+                                            goal_before = before_goal, goal_after = cur_goal_txt,
+                                            status = "proved", kernel_rule = "BvBoundsUnsat",
+                                            detail = "bitvector bounds certified by taut-kernel BvBoundsUnsat"
+                                    })
+                                }
+                            }
+                        }
+                        CheckedTacticKind.TacCalc | CheckedTacticKind.TacAssert | CheckedTacticKind.TacLemma
+                            | CheckedTacticKind.TacUnknown => {
+                            // Try resolving as a verified lemma call; any unverified/unknown tactic FAILS CLOSED!
+                            match self.p2_resolve_lemma_eq(arena, st.expr, bctx, types) {
+                                Err(le) => {
+                                    let emsg = "unknown tactic or unverified lemma `" ++ call_txt ++ "`: " ++ le
+                                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                                            step_index = si, line = st.span.line, col = st.span.col,
+                                            tactic = call_txt, assumptions = assumps_now,
+                                            goal_before = before_goal, goal_after = before_goal,
+                                            status = "failed", kernel_rule = "", detail = emsg
+                                    })
+                                    return Err(emsg)
+                                }
+                                Ok(eq) => {
+                                    bctx.push_dep(eq.dep_name)
+                                    bctx.eqs.push(eq)
+                                    bctx.push_euf_eq(eq.lhs_euf, eq.rhs_euf)
+                                    saw_rw_or_lemma = true
+                                    var step_rule = "EufUnsat"
+                                    if is_eq_goal {
+                                        // Direct match or single-step contextual substitution via `EqualSubst`
+                                        if (eq.lhs_euf == cur_lhs_euf && eq.rhs_euf == cur_rhs_euf)
+                                            || (eq.lhs_euf == cur_rhs_euf && eq.rhs_euf == cur_lhs_euf) {
+                                            bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                                            goal_closed = true
+                                            cur_goal_txt = "QED (0 goals)"
+                                        } else {
+                                            match p2_euf_try_replace(cur_lhs_euf, eq.lhs_euf, eq.rhs_euf) {
+                                                Some(nl) => {
+                                                    if cur_lhs_euf != eq.lhs_euf {
+                                                        top_level_rw_only = false
+                                                    }
+                                                    bctx.steps.push(KernelStepSpec.equal_subst(eq.lhs_euf, eq.rhs_euf, cur_lhs_euf, nl))
+                                                    cur_lhs_euf = nl
+                                                    if !eq.lhs_text.is_empty() && cur_lhs_txt.contains(eq.lhs_text) {
+                                                        cur_lhs_txt = cur_lhs_txt.replace_all(eq.lhs_text, eq.rhs_text)
+                                                    }
+                                                    cur_goal_txt = cur_lhs_txt ++ " == " ++ cur_rhs_txt
+                                                    step_rule = "EqualSubst"
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    bctx.snapshots.push(ProofGoalStepSnapshot {
+                                            step_index = si, line = st.span.line, col = st.span.col,
+                                            tactic = call_txt, assumptions = assumps_now,
+                                            goal_before = before_goal, goal_after = cur_goal_txt,
+                                            status = if goal_closed { "proved" } else { "applied" },
+                                            kernel_rule = step_rule,
+                                            detail = "applied verified lemma `" ++ eq.dep_name ++ "`"
+                                    })
+                                }
+                            }
+                        }
+                    }
+                }
+                syntax.StmtKind.StAssign | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
+                    | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                    | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard | syntax.StmtKind.StGhost
+                    | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                    return Err("unsupported statement kind inside proof block")
+                }
+            }
+            si = v_inc(si)
+        }
+
+        // If `rw(...)` / lemma steps reduced the equality goal to `X == X`, close ONLY if
+        // reflexivity is sound (or proved by top-level equality transitivity, D-80)!
+        if !goal_closed && is_eq_goal && cur_lhs_euf == cur_rhs_euf && saw_rw_or_lemma {
+            if !top_level_rw_only {
+                discard self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types)?
+            }
+            bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+            goal_closed = true
+        }
+        if !goal_closed {
+            return Err("proof block did not discharge goal; remaining goal: `" ++ cur_goal_txt ++ "`")
+        }
+        Ok(true)
+    }
+
+    /// Evaluates a `calc { ... }` equality chain inside an active `P2ByContext`,
+    /// checking EVERY adjacent edge and localizing any failing edge to its exact line/col!
+    pure fn p2_eval_calc_inner(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout bctx P2ByContext,
+        types TypeTable
+    ) Result[(Text, Text, Text, Text), Text] {
+        let edges_res = self.p2_check_calc_edges(arena, st, bctx, types)
+        let (all_ok, outcomes, init_euf, last_euf, init_txt, last_txt, first_err) = edges_res
+        bctx.calc_edges = outcomes
+        if !all_ok {
+            return Err(first_err)
+        }
+        Ok((init_euf, last_euf, init_txt, last_txt))
+    }
+
+    /// Checks all edges of `calc { ... }`, returning `(all_ok, edges, init_euf, last_euf, init_txt, last_txt, first_err)`.
+    pure fn p2_check_calc_edges(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout bctx P2ByContext,
+        types TypeTable
+    ) (Bool, List[CalcEdgeOutcome], Text, Text, Text, Text, Text) {
+        var outcomes List[CalcEdgeOutcome] = []
+        let init_eid = st.expr
+        let init_txt = syntax.SyntaxFmt.expr_to_text(arena, init_eid)
+        let init_euf = p2_expr_to_euf(arena, init_eid, 0)
+        if st.body.len() == 0 {
+            let emsg = "`calc` block requires at least one `== rhs : step` equality edge"
+            return (false, outcomes, init_euf, init_euf, init_txt, init_txt, emsg)
+        }
+
+        var all_ok = true
+        var first_err = ""
+        var chain_eqs List[(Text, Text)] = []
+        var cur_last_euf = init_euf
+        var cur_last_txt = init_txt
+        var ei = 0
+        while ei < st.body.len() {
+            let edge_num = v_inc(ei)
+            let est = match arena_get_stmt(arena, st.body[ei]) {
+                Some(s) => s
+                None => {
+                    all_ok = false
+                    if first_err.is_empty() { first_err = "missing `calc` edge #" ++ text.from_int(edge_num) }
+                    ei = v_inc(ei)
+                    continue
+                }
+            }
+            let op_txt = if est.name.is_empty() { "==" } else { est.name }
+            let lhs_eid = est.lhs
+            let rhs_eid = est.expr
+            let lhs_txt = syntax.SyntaxFmt.expr_to_text(arena, lhs_eid)
+            let rhs_txt = syntax.SyntaxFmt.expr_to_text(arena, rhs_eid)
+            let lhs_euf = p2_expr_to_euf(arena, lhs_eid, 0)
+            let rhs_euf = p2_expr_to_euf(arena, rhs_eid, 0)
+            cur_last_euf = rhs_euf
+            cur_last_txt = rhs_txt
+
+            var just_txt = ""
+            var just_stmts List[syntax.StmtId] = []
+            if est.body.len() > 0 {
+                match arena_get_stmt(arena, est.body[0]) {
+                    Some(jst) => {
+                        if jst.kind.tag() == syntax.StmtKind.StProof.tag() {
+                            just_txt = "by { ... }"
+                            just_stmts = jst.body
+                        } else {
+                            just_txt = syntax.SyntaxFmt.expr_to_text(arena, jst.expr)
+                            just_stmts = [est.body[0]]
+                        }
+                    }
+                    None => {}
+                }
+            }
+
+            // 1. Strict v1 equality-only relation check (`==` ONLY; reject `<`, `<=`, `>`, `>=`, `!=`!)
+            if op_txt != "==" {
+                let emsg = "`calc` edge #" ++ text.from_int(edge_num)
+                    ++ " (`" ++ lhs_txt ++ " " ++ op_txt ++ " " ++ rhs_txt
+                    ++ "`) rejected: v1 `calc` supports equality chains (`==`) only, found `" ++ op_txt ++ "`"
+                outcomes.push(CalcEdgeOutcome {
+                        edge_index = edge_num, line = est.span.line, col = est.span.col,
+                        op = op_txt, lhs_text = lhs_txt, rhs_text = rhs_txt,
+                        justification = just_txt, status = "failed", kernel_rule = "", reason = emsg
+                })
+                all_ok = false
+                if first_err.is_empty() { first_err = emsg }
+                ei = v_inc(ei)
+                continue
+            }
+
+            // 2. Operand type compatibility check
+            match self.p2_check_calc_edge_types(arena, lhs_eid, rhs_eid, types) {
+                Err(te) => {
+                    let emsg = "`calc` edge #" ++ text.from_int(edge_num) ++ " (`" ++ lhs_txt ++ " == " ++ rhs_txt ++ "`): " ++ te
+                    outcomes.push(CalcEdgeOutcome {
+                            edge_index = edge_num, line = est.span.line, col = est.span.col,
+                            op = op_txt, lhs_text = lhs_txt, rhs_text = rhs_txt,
+                            justification = just_txt, status = "failed", kernel_rule = "", reason = emsg
+                    })
+                    all_ok = false
+                    if first_err.is_empty() { first_err = emsg }
+                    ei = v_inc(ei)
+                    continue
+                }
+                Ok(_) => {}
+            }
+
+            // 3. Build temporary equality `ExprNode`-like goal via direct `lhs_eid`, `rhs_eid` in a SCOPED copy
+            //    so `reveal(...)` inside edge `k`'s `by { ... }` NEVER leaks to edge `k+1`!
+            var edge_ctx = P2ByContext.new(bctx.env, bctx.eqs)
+            edge_ctx.revealed_fns = bctx.revealed_fns
+            // Synthetic `Eq` ExprId is not needed when we pass `lhs_eid`/`rhs_eid` + `p2_try_omega_eq`!
+            let edge_res = self.p2_check_single_calc_edge(
+                arena, lhs_eid, rhs_eid, just_stmts, edge_ctx, types
+            )
+            if edge_ctx.has_sorry {
+                bctx.has_sorry = true
+            }
+            match edge_res {
+                Ok(rule_nm) => {
+                    var k = 0
+                    while k < edge_ctx.steps.len() {
+                        bctx.steps.push(edge_ctx.steps[k])
+                        k = v_inc(k)
+                    }
+                    var di = 0
+                    while di < edge_ctx.used_deps.len() {
+                        bctx.push_dep(edge_ctx.used_deps[di])
+                        di = v_inc(di)
+                    }
+                    chain_eqs.push((lhs_euf, rhs_euf))
+                    outcomes.push(CalcEdgeOutcome {
+                            edge_index = edge_num, line = est.span.line, col = est.span.col,
+                            op = op_txt, lhs_text = lhs_txt, rhs_text = rhs_txt,
+                            justification = just_txt, status = "proved", kernel_rule = rule_nm, reason = ""
+                    })
+                }
+                Err(ereason) => {
+                    let emsg = "`calc` edge #" ++ text.from_int(edge_num)
+                        ++ " (`" ++ lhs_txt ++ " == " ++ rhs_txt ++ "`) failed: " ++ ereason
+                    outcomes.push(CalcEdgeOutcome {
+                            edge_index = edge_num, line = est.span.line, col = est.span.col,
+                            op = op_txt, lhs_text = lhs_txt, rhs_text = rhs_txt,
+                            justification = just_txt, status = "failed", kernel_rule = "", reason = emsg
+                    })
+                    all_ok = false
+                    if first_err.is_empty() { first_err = emsg }
+                }
+            }
+            ei = v_inc(ei)
+        }
+
+        if all_ok && chain_eqs.len() > 0 {
+            bctx.steps.push(KernelStepSpec.euf(chain_eqs, init_euf, cur_last_euf))
+        }
+        (all_ok, outcomes, init_euf, cur_last_euf, init_txt, cur_last_txt, first_err)
+    }
+
+    /// Checks a single `calc` edge `lhs_eid == rhs_eid` against its justification statements.
+    pure fn p2_check_single_calc_edge(
+        inout self,
+        arena syntax.AstArena,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        just_stmts List[syntax.StmtId],
+        inout ectx P2ByContext,
+        types TypeTable
+    ) Result[Text, Text] {
+        if just_stmts.len() == 0 {
+            return Err("missing justification for `calc` edge")
+        }
+        discard self.p2_run_proof_stmts(
+            arena, just_stmts, syntax.ExprId.none(), lhs_eid, rhs_eid, ectx, types
+        )?
+        let rules = p2_collect_rules(ectx.steps)
+        Ok(if rules.len() > 0 { rules[rules.len() - 1] } else { "EufUnsat" })
+    }
+
+    /// Statement-level entrypoint for checked `assert P by { ... }` in `L0Verifier.eval_stmt_list_inner`.
+    pure fn eval_assert_by_stmt(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        by_blk syntax.StmtNode,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        if self.active_in_test || self.suppress_diags || env.is_unreachable() {
+            return
+        }
+        let goal_txt = syntax.SyntaxFmt.expr_to_text(arena, st.expr)
+        let (eq_l, eq_r) = match arena_get_expr(arena, st.expr) {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                (en.lhs, en.rhs)
+            } else { (syntax.ExprId.none(), syntax.ExprId.none()) }
+            None => (syntax.ExprId.none(), syntax.ExprId.none())
+        }
+        var bctx = P2ByContext.new(env, self.proof_state.active_eqs)
+        match self.p2_run_proof_stmts(arena, by_blk.body, st.expr, eq_l, eq_r, bctx, types) {
+            Ok(_) => {
+                // STRICT SCOPING: discard `bctx.revealed_fns` & local facts; ONLY enter proved `P`!
+                refine_env_from_cond(arena, st.expr, true, env, 0)
+                refine_env_float_cond(arena, st.expr, true, [], [], env)
+                if eq_l.is_some() && eq_r.is_some() {
+                    self.proof_state.add_proved_eq(
+                        "",
+                        eq_l,
+                        eq_r,
+                        syntax.SyntaxFmt.expr_to_text(arena, eq_l),
+                        syntax.SyntaxFmt.expr_to_text(arena, eq_r),
+                        p2_expr_to_euf(arena, eq_l, 0),
+                        p2_expr_to_euf(arena, eq_r, 0),
+                        ""
+                    )
+                }
+                let rules = p2_collect_rules(bctx.steps)
+                self.proof_state.certs.push(ProofStepCertRecord {
+                        fn_name = self.active_fn_name
+                        kind = "assert_by"
+                        goal_text = goal_txt
+                        line = st.span.line
+                        col = st.span.col
+                        used_deps = bctx.used_deps
+                        kernel_rules = rules
+                        spec_steps = bctx.steps
+                        bundle_json = ""
+                        bundle_sha256 = ""
+                        replayed_ok = false
+                        deferred_dep = false
+                        error_detail = ""
+                        step_snapshots = bctx.snapshots
+                        calc_edges = bctx.calc_edges
+                })
+                self.add_proof(
+                    ProofTier.TierKernelFarkas,
+                    "`assert " ++ goal_txt ++ " by { ... }` elaborated for offline taut-kernel replay",
+                    st.span
+                )
+                let fn_nm = self.active_fn_name
+                self.record_clause_outcome(
+                    fn_nm,
+                    ClauseKind.ClauseAssert,
+                    ClauseStatus.Proved,
+                    "assert by checked steps",
+                    st.span
+                )
+            }
+            Err(emsg) => {
+                self.proof_state.certs.push(ProofStepCertRecord {
+                        fn_name = self.active_fn_name
+                        kind = "assert_by"
+                        goal_text = goal_txt
+                        line = st.span.line
+                        col = st.span.col
+                        used_deps = bctx.used_deps
+                        kernel_rules = []
+                        spec_steps = []
+                        bundle_json = ""
+                        bundle_sha256 = ""
+                        replayed_ok = false
+                        deferred_dep = false
+                        error_detail = emsg
+                        step_snapshots = bctx.snapshots
+                        calc_edges = bctx.calc_edges
+                })
+                self.add_diag(
+                    DiagCode.E0751,
+                    "`assert " ++ goal_txt ++ " by { ... }` failed in `" ++ self.active_fn_name ++ "`: " ++ emsg,
+                    "fix the failing proof step or supply the missing lemma/hypothesis",
+                    st.span
+                )
+                let fn_nm = self.active_fn_name
+                self.record_clause_outcome(
+                    fn_nm,
+                    ClauseKind.ClauseAssert,
+                    ClauseStatus.Unsupported,
+                    emsg,
+                    st.span
+                )
+            }
+        }
+    }
+
+    /// Statement-level entrypoint for standalone `calc { ... }` equality chains in `L0Verifier.eval_stmt_list_inner`.
+    pure fn eval_calc_stmt(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        if self.active_in_test || self.suppress_diags || env.is_unreachable() {
+            return
+        }
+        if !self.proof_state.has_std_proof {
+            return
+        }
+        var bctx = P2ByContext.new(env, self.proof_state.active_eqs)
+        let (all_ok, edges, init_euf, last_euf, init_txt, last_txt, first_err) =
+        self.p2_check_calc_edges(arena, st, bctx, types)
+        let goal_txt = init_txt ++ " == " ++ last_txt
+        let uses_adt = p2_expr_uses_adt_enum(arena, st.expr, types, 0)
+        // Check if ANY edge has a hard non-ADT error (non-`==` op, type mismatch, IEEE-754 NaN, `sorry()`)
+        var has_hard_edge_err = bctx.has_sorry || edges.len() == 0
+        var hi = 0
+        while hi < edges.len() {
+            if edges[hi].status == "failed" {
+                if edges[hi].op != "==" || edges[hi].reason.contains("IEEE-754")
+                    || edges[hi].reason.contains("incompatible types")
+                    || edges[hi].reason.contains("mismatched") {
+                    has_hard_edge_err = true
+                }
+            }
+            hi = v_inc(hi)
+        }
+
+        if all_ok {
+            let last_eid = if st.body.len() > 0 {
+                match arena_get_stmt(arena, st.body[st.body.len() - 1]) {
+                    Some(ls) => ls.expr
+                    None => syntax.ExprId.none()
+                }
+            } else { syntax.ExprId.none() }
+            self.proof_state.add_proved_eq(
+                "", st.expr, last_eid, init_txt, last_txt, init_euf, last_euf, ""
+            )
+            let rules = p2_collect_rules(bctx.steps)
+            self.proof_state.certs.push(ProofStepCertRecord {
+                    fn_name = self.active_fn_name
+                    kind = "calc"
+                    goal_text = goal_txt
+                    line = st.span.line
+                    col = st.span.col
+                    used_deps = bctx.used_deps
+                    kernel_rules = rules
+                    spec_steps = bctx.steps
+                    bundle_json = ""
+                    bundle_sha256 = ""
+                    replayed_ok = false
+                    deferred_dep = false
+                    error_detail = ""
+                    step_snapshots = []
+                    calc_edges = edges
+            })
+            self.add_proof(
+                ProofTier.TierKernelFarkas,
+                "`calc` chain `" ++ goal_txt ++ "` elaborated for offline taut-kernel replay",
+                st.span
+            )
+            return
+        }
+
+        // ADT inductive `calc` chains defer to `DepKernelElabReplayer` (unless a hard op/type/NaN/sorry error occurred!)
+        if uses_adt && !has_hard_edge_err {
+            self.proof_state.certs.push(ProofStepCertRecord {
+                    fn_name = self.active_fn_name
+                    kind = "calc"
+                    goal_text = goal_txt
+                    line = st.span.line
+                    col = st.span.col
+                    used_deps = bctx.used_deps
+                    kernel_rules = []
+                    spec_steps = []
+                    bundle_json = ""
+                    bundle_sha256 = ""
+                    replayed_ok = false
+                    deferred_dep = true
+                    error_detail = first_err
+                    step_snapshots = []
+                    calc_edges = edges
+            })
+            return
+        }
+
+        // Emit EXACT failing-edge diagnostics pinpointing EVERY failing edge's exact line & column!
+        self.proof_state.certs.push(ProofStepCertRecord {
+                fn_name = self.active_fn_name
+                kind = "calc"
+                goal_text = goal_txt
+                line = st.span.line
+                col = st.span.col
+                used_deps = bctx.used_deps
+                kernel_rules = []
+                spec_steps = []
+                bundle_json = ""
+                bundle_sha256 = ""
+                replayed_ok = false
+                deferred_dep = false
+                error_detail = first_err
+                step_snapshots = []
+                calc_edges = edges
+        })
+        if edges.len() == 0 {
+            self.add_diag(
+                DiagCode.E0751,
+                first_err,
+                "add at least one `== rhs : step` equality edge inside `calc { ... }`",
+                st.span
+            )
+        } else {
+            var ei = 0
+            while ei < edges.len() {
+                if edges[ei].status == "failed" {
+                    let edge_sp = if ei < st.body.len() {
+                        match arena_get_stmt(arena, st.body[ei]) {
+                            Some(es) => es.span
+                            None => st.span
+                        }
+                    } else { st.span }
+                    self.add_diag(
+                        DiagCode.E0751,
+                        edges[ei].reason,
+                        "fix `calc` edge #" ++ text.from_int(edges[ei].edge_index)
+                        ++ " to prove `" ++ edges[ei].lhs_text ++ " == " ++ edges[ei].rhs_text ++ "`",
+                        edge_sp
+                    )
+                    break
+                }
+                ei = v_inc(ei)
+            }
+        }
+    }
+}

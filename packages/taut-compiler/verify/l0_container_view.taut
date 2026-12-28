@@ -85,7 +85,7 @@ pure fn key_hit_fast(k Text, tgt Text, own Bool, nested Bool) Bool {
 
 pure fn collect_keys(es List[ContainerViewEntry], inout ks List[Text], inout ims List[Bool]) {
     var i = 0
-    while i < len(es) {
+    while i < es.len() {
         if !list_has_text(ks, es[i].key) {
             ks.push(es[i].key)
             ims.push(es[i].is_map)
@@ -96,10 +96,10 @@ pure fn collect_keys(es List[ContainerViewEntry], inout ks List[Text], inout ims
 
 impl ContainerViewState {
     pub pure fn new() ContainerViewState { ContainerViewState { entries = [], ne = [], invalidated = [] } }
-    pub pure fn has_any(self) Bool { len(self.entries) > 0 || len(self.ne) > 0 || len(self.invalidated) > 0 }
+    pub pure fn has_any(self) Bool { self.entries.len() > 0 || self.ne.len() > 0 || self.invalidated.len() > 0 }
     pure fn is_inv(self, key Text) Bool {
         var i = 0
-        while i < len(self.invalidated) {
+        while i < self.invalidated.len() {
             if env_key_overlaps(self.invalidated[i], key) { return true }
             i = v_inc(i)
         }
@@ -110,7 +110,7 @@ impl ContainerViewState {
     }
     pure fn unmark_invalidated(inout self, key Text) {
         var kept List[Text] = []; var k = 0
-        while k < len(self.invalidated) {
+        while k < self.invalidated.len() {
             if self.invalidated[k] != key { kept.push(self.invalidated[k]) }
             k = v_inc(k)
         }
@@ -118,7 +118,7 @@ impl ContainerViewState {
     }
     pure fn get_e(self, key Text, is_map Bool) Option[ContainerViewEntry] {
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             if self.entries[i].key == key && self.entries[i].is_map == is_map { return Some(self.entries[i]) }
             i = v_inc(i)
         }
@@ -127,7 +127,7 @@ impl ContainerViewState {
     pure fn set_e(inout self, entry ContainerViewEntry) {
         self.unmark_invalidated(entry.key)
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             if self.entries[i].key == entry.key {
                 self.entries[i] = entry
                 return
@@ -138,20 +138,20 @@ impl ContainerViewState {
     }
     pure fn invalidate(inout self, key Text) {
         var kept List[ContainerViewEntry] = []; var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             if !env_key_overlaps(self.entries[i].key, key) { kept.push(self.entries[i]) }
             i = v_inc(i)
         }
         self.entries = kept; self.mark_inv(key)
     }
     pure fn add_ne(inout self, a Text, b Text) {
-        if a.is_empty() || b.is_empty() || a == b || len(self.ne) >= 32 || self.has_ne(a, b) { return }
+        if a.is_empty() || b.is_empty() || a == b || self.ne.len() >= 32 || self.has_ne(a, b) { return }
         self.ne.push(if a < b { ViewNePair { a, b } } else { ViewNePair { a = b, b = a } })
     }
     pure fn has_ne(self, a Text, b Text) Bool {
         if a.is_empty() || b.is_empty() || a == b { return false }
         let lo = if a < b { a } else { b }; let hi = if a < b { b } else { a }; var i = 0
-        while i < len(self.ne) {
+        while i < self.ne.len() {
             if self.ne[i].a == lo && self.ne[i].b == hi { return true }
             i = v_inc(i)
         }
@@ -160,20 +160,20 @@ impl ContainerViewState {
     pure fn clear_for_key(inout self, tgt Text, own Bool, own_len Bool, nested Bool) {
         discard own_len
         if own { self.mark_inv(tgt) }
-        if len(self.ne) == 0 && len(self.entries) == 0 { return }
-        if (own || nested) && len(self.ne) > 0 {
+        if self.ne.len() == 0 && self.entries.len() == 0 { return }
+        if (own || nested) && self.ne.len() > 0 {
             var kn List[ViewNePair] = []; var i = 0
-            while i < len(self.ne) {
+            while i < self.ne.len() {
                 let p = self.ne[i]
                 if !key_hit_fast(p.a, tgt, own, nested) && !key_hit_fast(p.b, tgt, own, nested) { kn.push(p) }
                 i = v_inc(i)
             }
             self.ne = kn
         }
-        if len(self.entries) > 0 {
+        if self.entries.len() > 0 {
             var ke List[ContainerViewEntry] = []; var i = 0
-            let n_e = len(self.entries)
-            while i < n_e && i < len(self.entries) {
+            let n_e = self.entries.len()
+            while i < n_e && i < self.entries.len() {
                 let e = self.entries[i]
                 if key_hit_fast(e.key, tgt, own, nested)
                     || (!e.is_map && own && e.cur_len_lin.mentions_overlapping(tgt)) {
@@ -186,13 +186,13 @@ impl ContainerViewState {
     }
     pure fn join(self, other ContainerViewState, mutated List[Text]) ContainerViewState {
         var inv = merge_text_list_fast(self.invalidated, other.invalidated)
-        if len(self.entries) == 0 && len(other.entries) == 0 && len(self.ne) == 0 {
+        if self.entries.len() == 0 && other.entries.len() == 0 && self.ne.len() == 0 {
             return ContainerViewState { entries = [], ne = [], invalidated = inv }
         }
         var ne List[ViewNePair] = []
-        if len(self.ne) > 0 && len(other.ne) > 0 {
+        if self.ne.len() > 0 && other.ne.len() > 0 {
             var i = 0
-            while i < len(self.ne) {
+            while i < self.ne.len() {
                 let p = self.ne[i]
                 if !text_list_hits_key(mutated, p.a) && !text_list_hits_key(mutated, p.b) && other.has_ne(p.a, p.b) {
                     ne.push(p)
@@ -200,13 +200,13 @@ impl ContainerViewState {
                 i = v_inc(i)
             }
         }
-        if len(self.entries) == 0 && len(other.entries) == 0 {
+        if self.entries.len() == 0 && other.entries.len() == 0 {
             return ContainerViewState { entries = [], ne, invalidated = inv }
         }
         var ks List[Text] = []; var ims List[Bool] = []
         collect_keys(self.entries, ks, ims); collect_keys(other.entries, ks, ims)
         var out List[ContainerViewEntry] = []; var i = 0
-        while i < len(ks) && i < len(ims) {
+        while i < ks.len() && i < ims.len() {
             let k = ks[i]; let im = ims[i]
             if !text_list_hits_key(inv, k) {
                 let dl = if im { LinExpr.constant(0) } else { LinExpr.var_term(old_len_sym(k)) }
@@ -223,19 +223,19 @@ impl ContainerViewState {
     pure fn commit_from_block(inout self, child ContainerViewState, locals List[Text], outer_muts List[Text]) {
         if !child.has_any() { return }
         var i = 0
-        while i < len(child.invalidated) {
+        while i < child.invalidated.len() {
             if !list_has_text(locals, key_root_ident(child.invalidated[i])) { self.invalidate(child.invalidated[i]) }
             i = v_inc(i)
         }
         i = 0
-        while i < len(child.entries) {
+        while i < child.entries.len() {
             let e = child.entries[i]
             if !list_has_text(locals, key_root_ident(e.key)) && !child.is_inv(e.key)
                 && (e.is_map || !e.cur_len_lin.mentions_any_root(locals)) { self.set_e(scrub_entry(e, locals)) }
             i = v_inc(i)
         }
         i = 0
-        while i < len(child.ne) {
+        while i < child.ne.len() {
             let p = child.ne[i]
             if !list_has_text(locals, key_root_ident(p.a)) && !list_has_text(locals, key_root_ident(p.b))
                 && !text_list_hits_key(outer_muts, p.a) && !text_list_hits_key(outer_muts, p.b) { self.add_ne(p.a, p.b) }
@@ -246,7 +246,7 @@ impl ContainerViewState {
 
 pure fn vv_hits_any(v ViewVal, targets List[Text]) Bool {
     var i = 0
-    while i < len(targets) {
+    while i < targets.len() {
         if v.hits(targets[i]) { return true }
         i = v_inc(i)
     }
@@ -254,7 +254,7 @@ pure fn vv_hits_any(v ViewVal, targets List[Text]) Bool {
 }
 pure fn scrub_entry(e ContainerViewEntry, targets List[Text]) ContainerViewEntry {
     var ops List[ViewOp] = []; var i = 0
-    while i < len(e.ops) {
+    while i < e.ops.len() {
         let op = e.ops[i]
         let n = if vv_hits_any(op.key, targets) { ViewOp { kind = ViewOpKind.VoUnknown, key = ViewVal.unk(), val = ViewVal.unk() } }
         else if vv_hits_any(op.val, targets) { ViewOp { kind = op.kind, key = op.key, val = ViewVal.unk() } } else { op }
@@ -265,9 +265,9 @@ pure fn scrub_entry(e ContainerViewEntry, targets List[Text]) ContainerViewEntry
 pure fn join_entry(a ContainerViewEntry, b ContainerViewEntry) Option[ContainerViewEntry] {
     if a.is_map != b.is_map || a.origin != b.origin || a.fresh != b.fresh { return None }
     if !a.is_map && !lin_eq_exact(a.cur_len_lin, b.cur_len_lin) { return None }
-    if len(a.ops) == len(b.ops) {
+    if a.ops.len() == b.ops.len() {
         var ops List[ViewOp] = []; var ok = true; var i = 0
-        while i < len(a.ops) {
+        while i < a.ops.len() {
             let oa = a.ops[i]; let ob = b.ops[i]
             if oa.kind.tag() != ob.kind.tag() {
                 ok = false
@@ -289,7 +289,7 @@ pure fn join_entry(a ContainerViewEntry, b ContainerViewEntry) Option[ContainerV
             }
             i = v_inc(i)
         }
-        if ok && len(ops) <= MAX_CONTAINER_VIEW_OPS { return Some(a.with_ops(a.cur_len_lin, ops)) }
+        if ok && ops.len() <= MAX_CONTAINER_VIEW_OPS { return Some(a.with_ops(a.cur_len_lin, ops)) }
     }
     if !a.is_map {
         return Some(a.with_ops(a.cur_len_lin, [ViewOp { kind = ViewOpKind.VoUnknown, key = ViewVal.unk(), val = ViewVal.unk() }]))
@@ -300,7 +300,7 @@ pure fn join_entry(a ContainerViewEntry, b ContainerViewEntry) Option[ContainerV
 impl L0Env {
     pure fn with_old_len_nonneg(self, lin LinExpr) L0Env {
         var out = self.clone_env(); var i = 0
-        while i < len(lin.terms) {
+        while i < lin.terms.len() {
             let nm = lin.terms[i].name
             if nm.starts_with("old(len(") && out.get(nm).is_top() { out.set(nm, Interval.alloc_len()) }
             i = v_inc(i)
@@ -345,7 +345,7 @@ impl LinExpr {
         if !iv.empty && iv.lo >= min_c { return true }
         if self.const_val < min_c { return false }
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             let t = self.terms[i]; let tiv = e.get(t.name)
             if tiv.empty || (t.coeff > 0 && tiv.lo < 0) || (t.coeff < 0 && tiv.hi > 0) { return false }
             i = v_inc(i)
@@ -413,23 +413,23 @@ pure fn step_view(
     e L0Env,
     d Int
 ) Option[ContainerViewEntry] {
-    if d > 12 || len(b.ops) >= MAX_CONTAINER_VIEW_OPS { return None }
+    if d > 12 || b.ops.len() >= MAX_CONTAINER_VIEW_OPS { return None }
     var ops = b.ops
-    if op == "set" && len(args) == 2 || (b.is_map && op == "insert" && len(args) == 2) {
+    if op == "set" && args.len() == 2 || (b.is_map && op == "insert" && args.len() == 2) {
         ops.push(ViewOp { kind = ViewOpKind.VoSet, key = snap_vv(a, args[0], e, v_inc(d)), val = snap_vv(a, args[1], e, v_inc(d)) }); return Some(b.with_ops(b.cur_len_lin, ops))
     }
     if b.is_map {
-        if op.match("remove" | "delete") && len(args) == 1 {
+        if op.match("remove" | "delete") && args.len() == 1 {
             ops.push(ViewOp { kind = ViewOpKind.VoRemove, key = snap_vv(a, args[0], e, v_inc(d)), val = ViewVal.unk() })
             return Some(b.with_ops(b.cur_len_lin, ops))
         }
         return None
     }
-    if op == "push" && len(args) == 1 {
+    if op == "push" && args.len() == 1 {
         let nl = b.cur_len_lin.add(LinExpr.constant(1)) ?? return None
         ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = snap_vv(a, args[0], e, v_inc(d)) }); return Some(b.with_ops(nl, ops))
     }
-    if op == "pop" && len(args) == 0 && (plo >= 1 || b.cur_len_lin.math_ge(1, e)) {
+    if op == "pop" && args.len() == 0 && (plo >= 1 || b.cur_len_lin.math_ge(1, e)) {
         let nl = b.cur_len_lin.sub(LinExpr.constant(1)) ?? return None
         ops.push(ViewOp { kind = ViewOpKind.VoPop, key = ViewVal.unk(), val = ViewVal.unk() }); return Some(b.with_ops(nl, ops))
     }
@@ -437,7 +437,7 @@ pure fn step_view(
 }
 
 pure fn is_ctor_new(a syntax.AstArena, en syntax.ExprNode, cls Text) Bool {
-    en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "new" && len(en.args) == 0
+    en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "new" && en.args.len() == 0
         && expr_is_ident_named(a, en.lhs, cls)
 }
 
@@ -450,10 +450,10 @@ pure fn resolve_view_expr(
 ) Option[ContainerViewEntry] {
     if d > 12 || !eid.is_some() { return None }
     let en = arena_get_expr(a, eid) ?? return None; let k = en.kind.tag()
-    if k == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+    if k == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
         return resolve_view_expr(a, en.args[0], env.old_state_env(), im, v_inc(d))
     }
-    if !im && k == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 && expr_is_ident_named(a, en.lhs, "list_view") {
+    if !im && k == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 && expr_is_ident_named(a, en.lhs, "list_view") {
         return resolve_view_expr(a, en.args[0], env, false, v_inc(d))
     }
     if k == syntax.ExprKind.ExMethodCall.tag() {
@@ -464,13 +464,13 @@ pure fn resolve_view_expr(
         return step_view(base, en.text, en.args, env.get_len(base.key).lo, a, env, v_inc(d))
     }
     if !im && k == syntax.ExprKind.ExList.tag() {
-        if len(en.args) > MAX_CONTAINER_VIEW_OPS { return None }
+        if en.args.len() > MAX_CONTAINER_VIEW_OPS { return None }
         var ops List[ViewOp] = []; var i = 0
-        while i < len(en.args) {
+        while i < en.args.len() {
             ops.push(ViewOp { kind = ViewOpKind.VoPush, key = ViewVal.unk(), val = snap_vv(a, en.args[i], env, v_inc(d)) })
             i = v_inc(i)
         }
-        return Some(ContainerViewEntry.mk("#lit", false, true, LinExpr.constant(len(en.args)), ops))
+        return Some(ContainerViewEntry.mk("#lit", false, true, LinExpr.constant(en.args.len()), ops))
     }
     let key = expr_arr_key_env_d(a, eid, env, v_inc(d)) ?? return None
     if env.ext.views.is_inv(key) { return None }
@@ -490,25 +490,26 @@ pure fn resolve_view_expr(
 pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d Int, bare Bool) Option[LinExpr] {
     if d > 16 || !eid.is_some() { return None }
     let en = arena_get_expr(a, eid) ?? return None
-    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
         return container_len_to_lin(a, en.args[0], env.old_state_env(), v_inc(d), true)
     }
-    let tgt = if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+    let tgt = if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1
         && expr_is_ident_named(a, en.lhs, "len") { en.args[0] }
     else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len"
-        && len(en.args) == 0 { en.lhs } else { return None }
+        && en.args.len() == 0 && env_allows_builtin_len(a, en.lhs, env) { en.lhs } else { return None }
     if !bare {
         let tn = arena_get_expr(a, tgt) ?? return None
         let tk = expr_arr_key_env_d(a, tgt, env, v_inc(d)) ?? return None
         if tn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExIndex)
-            && env.ext.views.get_e(tk, false).is_none() {
+            && env.ext.views.get_e(tk, false).is_none()
+            && env.get_sym_len_lin(tk).is_none() {
             return None
         }
     }
     match expr_arr_key_env_d(a, tgt, env, v_inc(d)) {
         Some(k) => {
             var ei0 = 0
-            while ei0 < len(env.eq_len) {
+            while ei0 < env.eq_len.len() {
                 if env.eq_len[ei0].arr_var == k && env.eq_len[ei0].idx_var.starts_with("#eqlen:") {
                     return Some(LinExpr.var_term(env.eq_len[ei0].idx_var))
                 }
@@ -525,7 +526,7 @@ pure fn container_len_to_lin(a syntax.AstArena, eid syntax.ExprId, env L0Env, d 
                 None => {
                     var best_eq = ""
                     var ei = 0
-                    while ei < len(env.eq_len) {
+                    while ei < env.eq_len.len() {
                         if env.eq_len[ei].arr_var == k {
                             let ivn = env.eq_len[ei].idx_var
                             if best_eq.is_empty() && !ivn.starts_with("#") && !env.is_mutated(ivn) {
@@ -569,7 +570,7 @@ pure fn eval_entry_lookup(e ContainerViewEntry, q ViewVal, env L0Env) LookupRes 
     let u = lk(LookupKind.LkUnk, ViewVal.unk())
     if e.is_map { if q.is_unk() { return u } } else if q.kind != ViewValKind.VvLin
         || !q.lin.math_ge(0, env) { return u }
-    var cl = e.cur_len_lin; var i = len(e.ops)
+    var cl = e.cur_len_lin; var i = e.ops.len()
     while i > 0 {
         let idx = v_dec(i); let op = e.ops[idx]
         match op.kind {
@@ -605,17 +606,17 @@ pure fn eval_entry_lookup(e ContainerViewEntry, q ViewVal, env L0Env) LookupRes 
 pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0Env, im Bool, d Int) LookupRes {
     if d > 16 || !eid.is_some() { return lk(LookupKind.LkUnk, ViewVal.unk()) }
     let u = lk(LookupKind.LkUnk, ViewVal.unk()); let en = arena_get_expr(a, eid) ?? return u
-    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 {
+    if en.kind.tag() == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
         return eval_lookup_expr(a, en.args[0], se.old_state_env(), pe, im, v_inc(d))
     }
     if im {
         if (en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "None")
             || (en.kind.tag() == syntax.ExprKind.ExField.tag() && en.text == "None" && expr_is_ident_named(a, en.lhs, "Option")) { return lk(LookupKind.LkNone, ViewVal.unk()) }
-        if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1
             && expr_is_ident_named(a, en.lhs, "Some") {
             return lk(LookupKind.LkVal, snap_vv(a, en.args[0], se, 0))
         }
-        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1 {
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && en.args.len() == 1 {
             let mv = resolve_view_expr(a, en.lhs, se, true, 0) ?? return u
             return eval_entry_lookup(mv, snap_vv(a, en.args[0], se, 0), pe)
         }
@@ -623,7 +624,7 @@ pure fn eval_lookup_expr(a syntax.AstArena, eid syntax.ExprId, se L0Env, pe L0En
     }
     let ie syntax.ExprId = if en.kind.tag() == syntax.ExprKind.ExIndex.tag() { en.rhs }
     else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get"
-        && len(en.args) == 1 { en.args[0] } else { syntax.ExprId.none() }
+        && en.args.len() == 1 { en.args[0] } else { syntax.ExprId.none() }
     if ie.is_some() {
         match resolve_view_expr(a, en.lhs, se, false, 0) {
             Some(sv) => { return eval_entry_lookup(sv, ViewVal.of_lin(expr_to_lin(a, ie, se, None, false, 0) ?? container_len_to_lin(a, ie, se, 0, true) ?? return u), pe) }
@@ -637,8 +638,8 @@ pure fn expr_has_seq_elem(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
     if d > 16 || !eid.is_some() { return false }
     let en = arena_get_expr(a, eid) ?? return false
     en.kind.tag() == syntax.ExprKind.ExIndex.tag()
-        || (en.kind.tag() == syntax.ExprKind.ExOld.tag() && len(en.args) == 1 && expr_has_seq_elem(a, en.args[0], v_inc(d)))
-        || (en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && len(en.args) == 1)
+        || (en.kind.tag() == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 && expr_has_seq_elem(a, en.args[0], v_inc(d)))
+        || (en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "get" && en.args.len() == 1)
 }
 
 pure fn cmp_lookup(a LookupRes, b LookupRes, env L0Env, eq Bool, lbl Text) Option[AtomicCheckRes] {
@@ -665,7 +666,7 @@ impl L0Verifier {
     pure fn seed_container_view_binding(self, a syntax.AstArena, nm Text, eid syntax.ExprId, inout env L0Env) {
         self.seed_span_snapshot_binding(a, nm, eid, env)
         let en = arena_get_expr(a, eid) ?? return
-        if en.kind.tag() == syntax.ExprKind.ExList.tag() && len(en.args) > MAX_CONTAINER_VIEW_OPS {
+        if en.kind.tag() == syntax.ExprKind.ExList.tag() && en.args.len() > MAX_CONTAINER_VIEW_OPS {
             env.ext.views.invalidate(nm)
             return
         }
@@ -696,7 +697,7 @@ impl L0Verifier {
         let en = arena_get_expr(a, eid) ?? return
         if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() { return }
         let key = expr_arr_key_in_env(a, en.lhs, env) ?? return; let im = own == "Map" || pre.get_e(key, true).is_some()
-        if en.text == "clear" && len(en.args) == 0 {
+        if en.text == "clear" && en.args.len() == 0 {
             env.ext.views.set_e(ContainerViewEntry.mk(key, im, true, LinExpr.constant(0), [])); if !im { env.set_sym_len_lin(key, LinExpr.constant(0)) }; return
         }
         if pre.is_inv(key) {
@@ -799,7 +800,7 @@ impl L0Verifier {
         }
         var matched_val = syntax.ExprId.none()
         var fi = 0
-        while fi < len(fields) {
+        while fi < fields.len() {
             if fields[fi].mask > 0 && fields[fi].lo == slice.shift && fields[fi].mask == slice.mask {
                 matched_val = fields[fi].val_eid
                 break
@@ -866,7 +867,7 @@ impl L0Verifier {
             None => { return None }
         }
         // `if C { P } else { Q }` in contract position == `(C => P) && (!C => Q)`!
-        if en.kind.tag() == syntax.ExprKind.ExIf.tag() && polarity && len(en.stmts) == 1 && en.rhs.is_some() {
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() && polarity && en.stmts.len() == 1 && en.rhs.is_some() {
             match arena_get_stmt(arena, en.stmts[0]) {
                 Some(tst) => {
                     if tst.kind.tag() == syntax.StmtKind.StExpr.tag() && tst.expr.is_some() {
@@ -897,7 +898,7 @@ impl L0Verifier {
         }
         // `match result { Ok(v) => P, Err(_) => Q }` / `match result { Some(v) => P, None => Q }`
         if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && allow_result && ret_eid.is_some()
-            && len(en.arms) > 0 && expr_is_ident_named(arena, en.lhs, "result") {
+            && en.arms.len() > 0 && expr_is_ident_named(arena, en.lhs, "result") {
             match self.verify_option_result_match_pred(
                 arena, en, "result", polarity, env, ret_eid, ret_iv, allow_result, types, depth
             ) {
@@ -921,16 +922,27 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) AtomicCheckRes {
+        var case_a_eid = ant_eid
+        var case_a_pol = ant_pol
+        match arena_get_expr(arena, ant_eid) {
+            Some(un) => if un.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                && un.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                case_a_eid = un.lhs
+                case_a_pol = !ant_pol
+            }
+            None => {}
+        }
         // Case A: `result => Q` (or `!result => Q`) on a Bool-returning expression `ret_eid`:
         if allow_result && self.active_ret_ty_name == "Bool" && ret_eid.is_some()
-            && expr_is_ident_named(arena, ant_eid, "result")
+            && expr_is_ident_named(arena, case_a_eid, "result")
             && self.expr_is_pure_bool_checkable(arena, ret_eid, env, types, 0)
             && !self.expr_mentions_mutated_param(arena, ret_eid, env)
             && !self.expr_has_any_mutated_var(arena, ret_eid, env) {
             var assumed_env = env.clone_env()
             refine_env_from_cond_subst(
-                arena, ret_eid, ant_pol, [], [], self.active_var_names, [], assumed_env, 0
+                arena, ret_eid, case_a_pol, [], [], self.active_var_names, [], assumed_env, 0
             )
+            self.apply_param_record_wheres(arena, types, assumed_env)
             if assumed_env.is_unreachable() {
                 return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication (antecedent false)", false)
             }
@@ -938,7 +950,7 @@ impl L0Verifier {
                 arena, cons_eid, true, assumed_env, ret_eid, ret_iv, true, types, v_inc(depth)
             )
             return self.finalize_implication_refutation(
-                arena, ares, ret_eid, ant_pol, env, syntax.ExprId.none(), Interval.top(), false, types, depth
+                arena, ares, ret_eid, case_a_pol, env, syntax.ExprId.none(), Interval.top(), false, types, depth
             )
         }
         // Case A2: Split disjunctive antecedent `(A || B) => C` into `(A => C) && (B => C)`.
@@ -985,6 +997,7 @@ impl L0Verifier {
             }
         }
         refine_env_from_cond_subst(arena, ant_eid, ant_pol, [], [], self.active_var_names, [], exit_assumed, 0)
+        self.apply_param_record_wheres(arena, types, exit_assumed)
         refine_nonneg_sum_eq_zero(arena, ant_eid, ant_pol, exit_assumed)
         if exit_assumed.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "vacuous implication on path", false)
@@ -1042,7 +1055,7 @@ impl L0Verifier {
         // Case C: Deduction Theorem — ONLY when `ant_eid` mentions immutable, unmutated, non-`inout`
         // entry parameters (so entry-state == post-state strictly!), re-evaluate `active_body` from
         // `active_entry_env + ant_eid` and verify EVERY reachable `return` AND tail exit!
-        if allow_result && depth < 6 && len(self.active_body) > 0
+        if allow_result && depth < 6 && self.active_body.len() > 0
             && !expr_mentions_result_or_old(arena, ant_eid, 0)
             && self.expr_only_mentions_immutable_entry_params(arena, ant_eid, env) {
             var entry_assumed = self.active_entry_env.clone_env()
@@ -1153,34 +1166,6 @@ impl L0Verifier {
         }
     }
 
-    /// Seeds `result.0`, `result.1`, ... element intervals/tags when returning a tuple literal `(e0, e1, ...)`.
-    pure fn seed_ret_tuple_elems(
-        inout self,
-        arena syntax.AstArena,
-        var_name Text,
-        rn syntax.ExprNode,
-        pre_env L0Env,
-        inout env L0Env,
-        types TypeTable,
-        depth Int
-    ) {
-        var ti = 0
-        while ti < len(rn.args) {
-            let ek = var_name ++ "." ++ text.from_int(ti)
-            let eiv = self.eval_expr_silent(arena, rn.args[ti], pre_env, types)
-            if !eiv.empty { env.set(ek, eiv) }
-            let is_int = expr_is_proven_int_in_env(arena, rn.args[ti], pre_env, 0)
-            let is_i64 = expr_is_proven_i64_in_env(arena, rn.args[ti], pre_env, 0)
-            if is_int || is_i64 { env.record_var_type_tags(ek, is_int, is_i64, false, false) }
-            match extract_ident_or_raw_in_env(arena, rn.args[ti], pre_env) {
-                Some(sk) => if list_has_text(pre_env.nominal_raw_vars, sk) { env.add_nominal_raw_var(ek) }
-                None => {}
-            }
-            self.seed_ret_record_fields(arena, ek, rn.args[ti], pre_env, env, types, v_inc(depth))
-            ti = v_inc(ti)
-        }
-    }
-
     /// Instantiates verified conditional `ensures A => B` clauses on a returned method/fn call
     /// inside an implication's `exit_assumed` environment iff substituted `A` is provably true.
     pure fn apply_ret_call_conditional_ensures(
@@ -1238,9 +1223,9 @@ impl L0Verifier {
         }
         if !helper_decl_requires_satisfied(arena, md, pre_n, pre_e, env) { return }
         var ci = 0
-        while ci < len(md.clauses) {
+        while ci < md.clauses.len() {
             let cid = md.clauses[ci]
-            let is_ens = if ci < len(md.clause_kinds) { md.clause_kinds[ci] == "ensures" }
+            let is_ens = if ci < md.clause_kinds.len() { md.clause_kinds[ci] == "ensures" }
             else { self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() }
             if is_ens && clause_safe_for_post_subst(arena, cid, md, post_n) {
                 match arena_get_expr(arena, cid) {
@@ -1270,8 +1255,8 @@ pure fn propagate_len_const_to_eq_vars(aname Text, op_tag UInt8, c Int, inout en
         env.add_ne_const(lsym, c)
     }
     var eqi = 0
-    let n_eq = len(env.eq_len)
-    while eqi < n_eq && eqi < len(env.eq_len) {
+    let n_eq = env.eq_len.len()
+    while eqi < n_eq && eqi < env.eq_len.len() {
         if env.eq_len[eqi].arr_var == aname && !env.eq_len[eqi].idx_var.starts_with("#") {
             let ivn = env.eq_len[eqi].idx_var
             let cur = env.get(ivn)
@@ -1317,23 +1302,20 @@ impl L0Env {
     /// via bounded Bellman-Ford relaxation (handles `#len:result <= #len:out <= i <= #len:sorted <= #len:items`).
     pure fn best_rel_le_3hop(self, a Text, b Text) Option[Int] {
         if a == b { return Some(0) }
-        match self.best_local_or_rel_le(a, b) {
-            Some(d) => { return Some(d) }
-            None => {}
-        }
+        var best = self.best_local_or_rel_le(a, b)
         var keys List[Text] = [a]
         var dists List[Int] = [0]
         var pass = 0
         while pass < 4 {
             var changed = false
             var ei = 0
-            while ei < len(self.ext.local_rel_le) {
+            while ei < self.ext.local_rel_le.len() {
                 let r = self.ext.local_rel_le[ei]
                 if relax_rel_edge(r.lhs, r.rhs, r.max_diff, keys, dists) { changed = true }
                 ei = v_inc(ei)
             }
             var ri = 0
-            while ri < len(self.rel_le) {
+            while ri < self.rel_le.len() {
                 let r = self.rel_le[ri]
                 if relax_rel_edge(r.lhs, r.rhs, r.max_diff, keys, dists) { changed = true }
                 ri = v_inc(ri)
@@ -1342,11 +1324,17 @@ impl L0Env {
             pass = v_inc(pass)
         }
         var ki = 0
-        while ki < len(keys) && ki < len(dists) {
-            if keys[ki] == b { return Some(dists[ki]) }
+        while ki < keys.len() && ki < dists.len() {
+            if keys[ki] == b {
+                let d = dists[ki]
+                best = match best {
+                    Some(prev) => Some(if d < prev { d } else { prev })
+                    None => Some(d)
+                }
+            }
             ki = v_inc(ki)
         }
-        None
+        best
     }
 }
 
@@ -1354,22 +1342,22 @@ pure fn relax_rel_edge(lhs Text, rhs Text, w Int, inout keys List[Text], inout d
     var li = -1
     var ri = -1
     var i = 0
-    while i < len(keys) {
+    while i < keys.len() {
         if keys[i] == lhs { li = i }
         if keys[i] == rhs { ri = i }
         i = v_inc(i)
     }
-    if li < 0 || li >= len(dists) { return false }
+    if li < 0 || li >= dists.len() { return false }
     let nd = match v_checked_add(dists[li], w) { Some(v) => v, None => { return false } }
     if ri < 0 {
-        if len(keys) < 32 {
+        if keys.len() < 64 {
             keys.push(rhs)
             dists.push(nd)
             return true
         }
         return false
     }
-    if ri >= len(dists) { return false }
+    if ri >= dists.len() { return false }
     if nd < dists[ri] {
         dists[ri] = nd
         return true
@@ -1377,54 +1365,7 @@ pure fn relax_rel_edge(lhs Text, rhs Text, w Int, inout keys List[Text], inout d
     false
 }
 
-/// Copies `src_fk`'s length interval and `#len:` equality relation onto record field `fkey`.
+/// Copies `src_fk`'s length interval and `#len:` equality/linear relations onto record field `fkey`.
 pure fn seed_record_field_len_alias(fkey Text, src_fk Text, pre_env L0Env, inout env L0Env) {
-    env.set_len(fkey, pre_env.get_len(src_fk))
-    if src_fk != "result" && !src_fk.starts_with("result.") && !pre_env.is_shadowed_inout(key_root_ident(src_fk)) {
-        env.add_local_rel_le("#len:" ++ fkey, "#len:" ++ src_fk, 0)
-        env.add_local_rel_le("#len:" ++ src_fk, "#len:" ++ fkey, 0)
-    }
-}
-
-/// Structural equivalence of `pat_eid` under parameter->argument substitution against `target_eid`.
-pure fn expr_struct_eq_with_subst(
-    arena syntax.AstArena,
-    pat_eid syntax.ExprId,
-    target_eid syntax.ExprId,
-    pnames List[Text],
-    pexprs List[syntax.ExprId],
-    env L0Env,
-    depth Int
-) Bool {
-    if depth > 12 || !pat_eid.is_some() || !target_eid.is_some() { return false }
-    let pn = match arena_get_expr(arena, pat_eid) { Some(v) => v, None => { return false } }
-    if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-        var pi = 0
-        while pi < len(pnames) && pi < len(pexprs) {
-            if pnames[pi] == pn.text {
-                return expr_struct_eq_pure(arena, pexprs[pi], target_eid, env, 0)
-            }
-            pi = v_inc(pi)
-        }
-    }
-    let tn = match arena_get_expr(arena, target_eid) { Some(v) => v, None => { return false } }
-    if pn.kind.tag() != tn.kind.tag() || pn.text != tn.text || pn.bin_op.tag() != tn.bin_op.tag()
-        || pn.un_op.tag() != tn.un_op.tag() || len(pn.args) != len(tn.args) {
-        return false
-    }
-    let nd = v_inc(depth)
-    if pn.lhs.is_some() != tn.lhs.is_some()
-        || (pn.lhs.is_some() && !expr_struct_eq_with_subst(arena, pn.lhs, tn.lhs, pnames, pexprs, env, nd)) {
-        return false
-    }
-    if pn.rhs.is_some() != tn.rhs.is_some()
-        || (pn.rhs.is_some() && !expr_struct_eq_with_subst(arena, pn.rhs, tn.rhs, pnames, pexprs, env, nd)) {
-        return false
-    }
-    var ai = 0
-    while ai < len(pn.args) {
-        if !expr_struct_eq_with_subst(arena, pn.args[ai], tn.args[ai], pnames, pexprs, env, nd) { return false }
-        ai = v_inc(ai)
-    }
-    true
+    seed_record_field_len_lin_facts(fkey, src_fk, pre_env, env)
 }

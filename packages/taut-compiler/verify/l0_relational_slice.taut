@@ -1,0 +1,496 @@
+// packages/taut-compiler/verify/l0_relational_slice.taut
+// General L0 Relational Slice Bounds, Scaled Linear & Bilinear Arithmetic,
+// `AssignSub` Unit-Dec Preservation, `ExIf` Clamp Bounds, and Mutated-Var `let` Linear Tracking.
+// Zero `taut_kernel` / `BigInt` dependency so `compiler_selfhost_main.taut` imports directly.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Canonical Bilinear Product Term Helpers (`#mul:<a>*<b>`)
+// ============================================================================
+
+/// Builds a canonicalized symbolic product key `#mul:<a>*<b>` (`a <= b` lexicographically)
+/// so commutativity (`a * b == b * a`) holds automatically across all linear facts.
+pub pure fn make_mul_sym_key(a Text, b Text) Text {
+    if a <= b {
+        "#mul:" ++ a ++ "*" ++ b
+    } else {
+        "#mul:" ++ b ++ "*" ++ a
+    }
+}
+
+/// Splits a `#mul:<a>*<b>` symbolic term into `(true, a, b)`; returns `(false, "", "")` otherwise.
+pure fn split_mul_sym_key(k Text) (Bool, Text, Text) {
+    if !k.starts_with("#mul:") || k.len() <= 7 {
+        return (false, "", "")
+    }
+    let rest = k[5..k.len()]
+    var i = 0
+    while i < rest.len() {
+        if rest.byte_at(i) == b'*' {
+            if i > 0 && v_inc(i) < rest.len() {
+                return (true, rest[0..i], rest[v_inc(i)..rest.len()])
+            }
+            return (false, "", "")
+        }
+        i = v_inc(i)
+    }
+    (false, "", "")
+}
+
+/// Evaluates the interval of `#mul:<a>*<b>` under `env` fail-closed (overflow -> `Interval.top()`).
+pure fn eval_mul_sym_interval(k Text, env L0Env) Interval {
+    eval_mul_sym_interval_d(k, env, 0)
+}
+
+pure fn eval_mul_sym_interval_d(k Text, env L0Env, depth Int) Interval {
+    if depth > 16 { return Interval.top() }
+    let (ok, a, b) = split_mul_sym_key(k)
+    if !ok {
+        return Interval.top()
+    }
+    let a_iv = LinExpr.eval_term_interval_d(a, env, v_inc(depth))
+    let b_iv = LinExpr.eval_term_interval_d(b, env, v_inc(depth))
+    let pr = a_iv.mul(b_iv)
+    if pr.overflow_ok { pr.iv } else { Interval.top() }
+}
+
+/// Extracts a pure integer expression into a `LinExpr` admitting constant-scaled terms (`c * e`,
+/// `e * c`), `#len:<arr>`, AND canonicalized bilinear products (`a * b` -> `#mul:<a>*<b>`).
+/// Strictly fails closed (`None`) on `wrapping`, floats (`non_int_vars`), or coefficient overflow.
+pure fn expr_to_rel_slice_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    expand_sym Bool,
+    depth Int
+) Option[LinExpr] {
+    if depth > 18 || !eid.is_some() {
+        return None
+    }
+    match extract_len_target_name_in_env(arena, eid, env) {
+        Some(ak) => {
+            if expand_sym {
+                match env.get_sym_len_lin(ak) {
+                    Some(sl) => { return Some(sl) }
+                    None => {}
+                }
+            }
+            return Some(LinExpr.var_term("#len:" ++ ak))
+        }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    let nd = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+            Some(v) => Some(LinExpr.constant(v))
+            None => None
+        }
+        syntax.ExprKind.ExIdent => {
+            if list_has_text(env.ext.non_int_vars, en.text) {
+                return None
+            }
+            let iv = env.get(en.text)
+            if !iv.empty && iv.is_point() {
+                return Some(LinExpr.constant(iv.lo))
+            }
+            if expand_sym {
+                match env.get_sym_lin(en.text) {
+                    Some(sl) => { return Some(sl) }
+                    None => {}
+                }
+                match env.get_local_sym_lin(en.text) {
+                    Some(lsl) => { return Some(lsl) }
+                    None => {}
+                }
+            }
+            Some(LinExpr.var_term(en.text))
+        }
+        syntax.ExprKind.ExField => match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if env.field_is_non_int(fp.key, fp.root) {
+                    return None
+                }
+                let fiv = env.get(fp.key)
+                if !fiv.empty && fiv.is_point() {
+                    return Some(LinExpr.constant(fiv.lo))
+                }
+                if expand_sym && !env.is_path_mutated(fp.root, fp.key) {
+                    match env.get_sym_lin(fp.key) {
+                        Some(sl) => { return Some(sl) }
+                        None => {}
+                    }
+                }
+                Some(LinExpr.var_term(fp.key))
+            }
+            None => None
+        }
+        syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match expr_to_rel_slice_lin(arena, en.lhs, env, expand_sym, nd) {
+                Some(inner) => inner.neg()
+                None => None
+            }
+        } else {
+            None
+        }
+        syntax.ExprKind.ExMethodCall => {
+            if (en.text == "raw" && en.args.len() == 0 && env.allows_raw_identity(arena, en.lhs))
+                || (en.text == "tag" && en.args.len() == 0) {
+                expr_to_rel_slice_lin(arena, en.lhs, env, expand_sym, nd)
+            } else {
+                None
+            }
+        }
+        syntax.ExprKind.ExBinary => {
+            let la = match expr_to_rel_slice_lin(arena, en.lhs, env, expand_sym, nd) {
+                Some(v) => v
+                None => { return None }
+            }
+            let rb = match expr_to_rel_slice_lin(arena, en.rhs, env, expand_sym, nd) {
+                Some(v) => v
+                None => { return None }
+            }
+            if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                return la.add(rb)
+            }
+            if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                return la.sub(rb)
+            }
+            if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                return la.lin_mul_with_bilinear(rb, env)
+            }
+            None
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+            | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExCall | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+impl LinExpr {
+    /// Multiplies two `LinExpr` values:
+    ///   - Constant * linear -> exact scaled `LinExpr`
+    ///   - `(c1*v + k1) * (c2*w + k2)` (small bilinear product of non-`#mul:` variables) ->
+    ///     expands into exact linear + `#mul:<v>*<w>` terms (overflow-checked, fail-closed on cubic).
+    pure fn lin_mul_with_bilinear(self, b LinExpr, env L0Env) Option[LinExpr] {
+        let a = self
+        if a.is_const() {
+            return b.scale(a.const_val)
+        }
+        if b.is_const() {
+            return a.scale(b.const_val)
+        }
+        let aiv = a.eval_interval(env)
+        if !aiv.empty && aiv.is_point() {
+            return b.scale(aiv.lo)
+        }
+        let biv = b.eval_interval(env)
+        if !biv.empty && biv.is_point() {
+            return a.scale(biv.lo)
+        }
+        if a.terms.len() > 2 || b.terms.len() > 2 {
+            return None
+        }
+        let cc = match v_checked_mul(a.const_val, b.const_val) {
+            Some(v) => v
+            None => { return None }
+        }
+        var acc = LinExpr.constant(cc)
+        if b.const_val != 0 {
+            let mut_a = LinExpr { const_val = 0, terms = a.terms }
+            match mut_a.scale(b.const_val) {
+                Some(sa) => match acc.add(sa) {
+                    Some(na) => { acc = na }
+                    None => { return None }
+                }
+                None => { return None }
+            }
+        }
+        if a.const_val != 0 {
+            let mut_b = LinExpr { const_val = 0, terms = b.terms }
+            match mut_b.scale(a.const_val) {
+                Some(sb) => match acc.add(sb) {
+                    Some(na) => { acc = na }
+                    None => { return None }
+                }
+                None => { return None }
+            }
+        }
+        var i = 0
+        while i < a.terms.len() {
+            let ta = a.terms[i]
+            if ta.name.starts_with("#mul:") {
+                return None
+            }
+            var j = 0
+            while j < b.terms.len() {
+                let tb = b.terms[j]
+                if tb.name.starts_with("#mul:") {
+                    return None
+                }
+                let pc = match v_checked_mul(ta.coeff, tb.coeff) {
+                    Some(v) => v
+                    None => { return None }
+                }
+                let mk = make_mul_sym_key(ta.name, tb.name)
+                match acc.add(LinExpr { const_val = 0, terms = [LinTerm { name = mk, coeff = pc }] }) {
+                    Some(na) => { acc = na }
+                    None => { return None }
+                }
+                j = v_inc(j)
+            }
+            i = v_inc(i)
+        }
+        Some(acc)
+    }
+}
+
+// ============================================================================
+// 2. General `len(arr) op scaled/bilinear expr` Condition Refinement
+// ============================================================================
+
+/// Refines `env` from comparisons involving `len(arr)` and affine/scaled/bilinear expressions
+/// (e.g. `len(lm_head) == n_strips * 64`, `off + K <= len(xs)`, `w_off + nout * nin <= len(w)`).
+/// Fails closed if either side contains `wrapping { ... }`.
+pure fn refine_len_scaled_lin_cond(
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    op_tag UInt8,
+    inout env L0Env
+) {
+    let is_eq = op_tag == syntax.BinOpKind.BinEq.tag()
+    let is_le = op_tag == syntax.BinOpKind.BinLe.tag()
+    let is_lt = op_tag == syntax.BinOpKind.BinLt.tag()
+    let is_ge = op_tag == syntax.BinOpKind.BinGe.tag()
+    let is_gt = op_tag == syntax.BinOpKind.BinGt.tag()
+    if !is_eq && !is_le && !is_lt && !is_ge && !is_gt {
+        return
+    }
+    if expr_contains_wrapping_node(arena, lhs, 0) || expr_contains_wrapping_node(arena, rhs, 0) {
+        return
+    }
+    let l_arr_opt = extract_len_target_name_in_env(arena, lhs, env)
+    let r_arr_opt = extract_len_target_name_in_env(arena, rhs, env)
+    let ll = match expr_to_rel_slice_lin(arena, lhs, env, false, 0) { Some(v) => v, None => { return } }
+    let rl = match expr_to_rel_slice_lin(arena, rhs, env, false, 0) { Some(v) => v, None => { return } }
+    ll.record_lin_cmp_facts(rl, op_tag, env)
+    if l_arr_opt.is_none() && r_arr_opt.is_none() {
+        return
+    }
+    match l_arr_opt {
+        Some(aname) => {
+            let cur = env.get_len(aname)
+            let riv = rl.eval_interval(env)
+            if !riv.empty {
+                if is_eq {
+                    env.set_len(aname, cur.intersect(riv))
+                    if !rl.mentions("#len:" ++ aname) { env.set_sym_len_lin(aname, rl) }
+                } else if is_ge {
+                    env.set_len(aname, cur.refine_ge(riv.lo))
+                } else if is_gt && riv.lo < VERIFY_I64_MAX {
+                    env.set_len(aname, cur.refine_ge(wrapping { riv.lo + 1 }))
+                } else if is_le {
+                    env.set_len(aname, cur.refine_le(riv.hi))
+                } else if is_lt && riv.hi > VERIFY_I64_MIN {
+                    env.set_len(aname, cur.refine_le(wrapping { riv.hi - 1 }))
+                }
+            } else if is_eq && !rl.mentions("#len:" ++ aname) {
+                env.set_sym_len_lin(aname, rl)
+            }
+            // Sound upper bound on non-negative additive terms when `len(arr) >= rl` or `== rl`
+            if is_eq || is_ge || is_gt {
+                let lim = if is_gt && cur.hi > VERIFY_I64_MIN { wrapping { cur.hi - 1 } } else { cur.hi }
+                tighten_nonneg_lin_terms_ub(rl, lim, env)
+            }
+        }
+        None => {}
+    }
+    match r_arr_opt {
+        Some(aname) => {
+            let cur = env.get_len(aname)
+            let liv = ll.eval_interval(env)
+            if !liv.empty {
+                if is_eq {
+                    env.set_len(aname, cur.intersect(liv))
+                    if !ll.mentions("#len:" ++ aname) { env.set_sym_len_lin(aname, ll) }
+                } else if is_le {
+                    env.set_len(aname, cur.refine_ge(liv.lo))
+                } else if is_lt && liv.lo < VERIFY_I64_MAX {
+                    env.set_len(aname, cur.refine_ge(wrapping { liv.lo + 1 }))
+                } else if is_ge {
+                    env.set_len(aname, cur.refine_le(liv.hi))
+                } else if is_gt && liv.hi > VERIFY_I64_MIN {
+                    env.set_len(aname, cur.refine_le(wrapping { liv.hi - 1 }))
+                }
+            } else if is_eq && !ll.mentions("#len:" ++ aname) {
+                env.set_sym_len_lin(aname, ll)
+            }
+            // Sound upper bound on non-negative additive terms when `ll <= len(arr)` or `== len(arr)`
+            if is_eq || is_le || is_lt {
+                let lim = if is_lt && cur.hi > VERIFY_I64_MIN { wrapping { cur.hi - 1 } } else { cur.hi }
+                tighten_nonneg_lin_terms_ub(ll, lim, env)
+            }
+        }
+        None => {}
+    }
+}
+
+/// Soundly tightens each positive-coefficient variable `v` in `sum_lin <= hi_limit` when EVERY
+/// term in `sum_lin` is proven non-negative (`coeff > 0 && term_iv.lo >= 0`) and `const_val >= 0`.
+/// Fails closed if ANY term could be negative (preventing overflow bypass via negative cancelers!).
+pure fn tighten_nonneg_lin_terms_ub(sum_lin LinExpr, hi_limit Int, inout env L0Env) {
+    if sum_lin.terms.len() == 0 || sum_lin.const_val < 0 || hi_limit >= VERIFY_I64_MAX || hi_limit < 0 {
+        return
+    }
+    var min_total = sum_lin.const_val
+    var i = 0
+    while i < sum_lin.terms.len() {
+        let t = sum_lin.terms[i]
+        if t.coeff <= 0 {
+            return
+        }
+        let tiv = LinExpr.eval_term_interval(t.name, env)
+        if tiv.empty || tiv.lo < 0 {
+            return
+        }
+        let contrib = match v_checked_mul(t.coeff, tiv.lo) {
+            Some(v) => v
+            None => { return }
+        }
+        min_total = match v_checked_add(min_total, contrib) {
+            Some(v) => v
+            None => { return }
+        }
+        i = v_inc(i)
+    }
+    i = 0
+    while i < sum_lin.terms.len() {
+        let t = sum_lin.terms[i]
+        if !t.name.starts_with("#") {
+            let tiv = LinExpr.eval_term_interval(t.name, env)
+            match v_checked_mul(t.coeff, tiv.lo) {
+                Some(own_min) => match v_checked_sub(min_total, own_min) {
+                    Some(other_min) => match v_checked_sub(hi_limit, other_min) {
+                        Some(rem) => if rem >= 0 && t.coeff > 0 {
+                            let ub = rem / t.coeff
+                            env.set(t.name, env.get(t.name).refine_le(ub))
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+}
+
+impl LinExpr {
+    pure fn record_lin_cmp_facts(self, rl LinExpr, op_tag UInt8, inout env L0Env) {
+        let ll = self
+        if op_tag == syntax.BinOpKind.BinEq.tag() {
+            match ll.sub(rl) {
+                Some(d1) => {
+                    env.add_lin_le_fact(d1)
+                    match d1.as_diff_pair() {
+                        Some(dp) => {
+                            match v_checked_sub(0, dp.offset) {
+                                Some(md) => { env.add_local_rel_le(dp.lhs, dp.rhs, md) }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            match rl.sub(ll) {
+                Some(d2) => {
+                    env.add_lin_le_fact(d2)
+                    match d2.as_diff_pair() {
+                        Some(dp) => {
+                            match v_checked_sub(0, dp.offset) {
+                                Some(md) => { env.add_local_rel_le(dp.lhs, dp.rhs, md) }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            return
+        }
+        let is_le = op_tag == syntax.BinOpKind.BinLe.tag()
+        let is_lt = op_tag == syntax.BinOpKind.BinLt.tag()
+        let is_ge = op_tag == syntax.BinOpKind.BinGe.tag()
+        let is_gt = op_tag == syntax.BinOpKind.BinGt.tag()
+        if !is_le && !is_lt && !is_ge && !is_gt {
+            return
+        }
+        let d_opt = if is_le || is_lt { ll.sub(rl) } else { rl.sub(ll) }
+        match d_opt {
+            Some(d) => {
+                let eff = if is_lt || is_gt {
+                    match d.add(LinExpr.constant(1)) { Some(ds) => ds, None => { return } }
+                } else {
+                    d
+                }
+                env.add_lin_le_fact(eff)
+                match eff.as_diff_pair() {
+                    Some(dp) => match v_checked_sub(0, dp.offset) {
+                        Some(md) => { env.add_local_rel_le(dp.lhs, dp.rhs, md) }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// Fail-closed check: returns `true` iff `eid` contains any `ExWrapping` sub-expression.
+pure fn expr_contains_wrapping_node(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 18 || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
+        return true
+    }
+    let nd = v_inc(depth)
+    if expr_contains_wrapping_node(arena, en.lhs, nd)
+        || expr_contains_wrapping_node(arena, en.rhs, nd)
+        || expr_contains_wrapping_node(arena, en.cond, nd) {
+        return true
+    }
+    var i = 0
+    while i < en.args.len() {
+        if expr_contains_wrapping_node(arena, en.args[i], nd) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}

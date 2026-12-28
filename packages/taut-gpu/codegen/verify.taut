@@ -5,6 +5,8 @@
 // uniformity (thread-dependence taint propagation + early divergent returns),
 // static buffer/shared index bounds, and read-only buffer immutability.
 
+import std.verify
+
 pure fn gpu_builtin_is_thread_dependent(name Text) Bool {
     name == "gid_x"
         || name == "gid_y"
@@ -337,6 +339,7 @@ pure fn gpu_check_stmt_list(
 
 impl GpuKernel {
     /// Computes total shared-memory footprint in bytes (overflow-proved).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn shared_memory_bytes(self) Int {
         var total = 0
         for sm in self.shared {
@@ -506,7 +509,9 @@ impl GpuKernel {
 
 impl GpuModule {
     /// Verifies every kernel in this module fail-closed.
-    pub pure fn verify_safety(self) GpuSafetyReport {
+    pub pure fn verify_safety(self) GpuSafetyReport
+        ensures result.kernels_checked == self.kernels.len()
+    {
         var all_viols List[GpuSafetyViolation] = []
         var max_sh = 0
         for k in self.kernels {

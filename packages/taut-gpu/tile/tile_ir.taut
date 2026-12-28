@@ -49,6 +49,7 @@ pub enum TileDType {
 }
 
 impl TileDType {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn parse(raw Text) Result[TileDType, Text] {
         let s = raw.trim().to_ascii_lower()
         if s == "f32" || s == "float32" || s == "float" {
@@ -570,7 +571,9 @@ impl TileKernelSpec {
         n Int,
         k Int,
         use_mma Bool
-    ) TileKernelSpec {
+    ) TileKernelSpec
+        ensures result.dim_m == m && result.dim_n == n && result.dim_k == k
+    {
         let sched = if use_mma {
             TileSchedule.simdgroup_mma(32, 32, 16)
         } else {
@@ -638,7 +641,9 @@ impl TileKernelSpec {
         }
     }
 
-    pub pure fn new_rmsnorm(id TileOpId, name Text, dtype TileDType, rows Int, cols Int) TileKernelSpec {
+    pub pure fn new_rmsnorm(id TileOpId, name Text, dtype TileDType, rows Int, cols Int) TileKernelSpec
+        ensures result.dim_m == rows && result.dim_n == cols
+    {
         let tx = if cols % 4 == 0 { 128 } else { 64 }
         TileKernelSpec {
             id,
@@ -785,6 +790,7 @@ impl TileModule {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
 pub pure fn tile_sanitize_ident(raw Text) Text {
     let n = raw.len()
     if n == 0 {

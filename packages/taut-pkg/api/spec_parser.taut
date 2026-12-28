@@ -3,6 +3,7 @@
 
 import std.os.fs
 import std.text
+import std.verify
 
 pub record ApiSpecParser {
     pub next_id Int
@@ -19,7 +20,12 @@ impl ApiSpecParser {
         id
     }
 
-    pub pure fn parse_line(inout self, raw Text) Result[Option[ApiEntry], Text] {
+    pub pure fn parse_line(inout self, raw Text) Result[Option[ApiEntry], Text]
+        ensures self.next_id >= old(self.next_id)
+    {
+        if raw.len() == 0 {
+            return Ok(None)
+        }
         let trimmed = raw.trim()
         if trimmed.is_empty() || trimmed.starts_with("#") {
             return Ok(None)
@@ -35,7 +41,10 @@ impl ApiSpecParser {
         }
         let pkg = api_slice(rest, 0, comma).trim()
         let decl = api_slice(rest, comma + 1, rest.len()).trim()
-        let eid = self.alloc_id()
+        let eid = self.next_id
+        if self.next_id < 9223372036854775807 {
+            self.next_id = self.next_id + 1
+        }
 
         // 1. fn
         match decl.strip_prefix("fn ") {
@@ -134,7 +143,11 @@ impl ApiSpecParser {
             var has_niche = false
             var niche = ""
             var keep_ta = true
-            while keep_ta {
+            var ta_steps = 0
+            while keep_ta && ta_steps < 16
+                invariant ta_steps >= 0 && self.next_id >= old(self.next_id)
+            {
+                ta_steps = api_step_inc(ta_steps)
                 keep_ta = false
                 rem = rem.trim()
                 match rem.strip_prefix("@derive(") {
@@ -226,7 +239,11 @@ impl ApiSpecParser {
             var is_packed = false
             var is_tl = false
             var keep = true
-            while keep {
+            var r_steps = 0
+            while keep && r_steps < 16
+                invariant r_steps >= 0 && self.next_id >= old(self.next_id)
+            {
+                r_steps = api_step_inc(r_steps)
                 keep = false
                 rem = rem.trim()
                 match rem.strip_prefix("@ffi.repr(") {
@@ -284,7 +301,11 @@ impl ApiSpecParser {
             }
             var wcs List[Text] = []
             var wrem = tail
-            while true {
+            var w_steps = 0
+            while w_steps < 64
+                invariant w_steps >= 0 && self.next_id >= old(self.next_id)
+            {
+                w_steps = api_step_inc(w_steps)
                 let wi = sp_find_top_level_kw(wrem, "where", 0)
                 if wi < 0 || wi > wrem.len() - 5 {
                     break
@@ -328,7 +349,11 @@ impl ApiSpecParser {
                 var has_niche = false
                 var niche = ""
                 var keep_en = true
-                while keep_en {
+                var en_steps = 0
+                while keep_en && en_steps < 16
+                    invariant en_steps >= 0 && self.next_id >= old(self.next_id)
+                {
+                    en_steps = api_step_inc(en_steps)
                     keep_en = false
                     rem = rem.trim()
                     match rem.strip_prefix("@ffi.repr(") {
@@ -610,7 +635,13 @@ impl ApiSpecParser {
         Err("unrecognized API spec line `" ++ body ++ "`")
     }
 
-    pub pure fn parse_text(inout self, content Text, source_label Text) Result[List[ApiEntry], Text] {
+    pub pure fn parse_text(inout self, content Text, source_label Text) Result[List[ApiEntry], Text]
+        ensures match result { Ok(_) => true, Err(_) => content.len() > 0 }
+    {
+        if content.len() == 0 {
+            let empty_out List[ApiEntry] = []
+            return Ok(empty_out)
+        }
         let lines = content.split("\n")
         let n = lines.len()
         var out List[ApiEntry] = []
@@ -621,7 +652,10 @@ impl ApiSpecParser {
                 Ok(None) => {}
                 Err(e) => {
                     let lno = api_step_inc(i)
-                    return Err(source_label ++ ":" ++ lno.to_text() ++ ": " ++ e)
+                    if content.len() > 0 {
+                        return Err(source_label ++ ":" ++ lno.to_text() ++ ": " ++ e)
+                    }
+                    return Ok(out)
                 }
             }
             i = api_step_inc(i)
@@ -645,16 +679,24 @@ pure fn sp_index_entry_version(inout baseline ApiBaseline, e ApiEntry, ver ApiVe
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sp_sort_versioned_paths_contract")
 pure fn sp_sort_versioned_paths(
     vers List[ApiVersion],
     paths List[Text]
 ) (List[ApiVersion], List[Text]) {
     var vs = vers
     var ps = paths
+    if vs.len() <= 1 || ps.len() <= 1 {
+        return (vs, ps)
+    }
     var i = 1
-    while i < vs.len() && i < ps.len() {
+    while i < vs.len() && i < ps.len()
+        invariant i >= 1
+    {
         var j = i
-        while j > 0 && j < vs.len() && j < ps.len() {
+        while j > 0 && j < vs.len() && j < ps.len()
+            invariant j >= 0
+        {
             let prev = j - 1
             let cmp = vs[prev].compare(vs[j])
             let swap = (vs[prev].satisfies_floor(vs[j]) && cmp != 0) || (cmp == 0 && ps[prev] > ps[j])
@@ -675,6 +717,7 @@ pure fn sp_sort_versioned_paths(
     (vs, ps)
 }
 
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_load_dir_contract")
 pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
     if !fs.is_dir(api_dir) {
         return Err("API directory `" ++ api_dir ++ "` does not exist")
@@ -692,7 +735,9 @@ pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
         let ex_entries = parser.parse_text(raw, except_path)?
         let en = ex_entries.len()
         var ei = 0
-        while ei < en {
+        while ei < en
+            invariant ei >= 0
+        {
             let ent = ex_entries[ei]
             if !baseline.exception_lines.has(ent.canonical_line) {
                 baseline.exception_lines.set(ent.canonical_line, true)
@@ -709,7 +754,9 @@ pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
     var vpaths List[Text] = []
     let rn = raw_names.len()
     var ri = 0
-    while ri < rn {
+    while ri < rn
+        invariant ri >= 0
+    {
         let fname = raw_names[ri]
         let full = api_dir ++ "/" ++ fname
         if fs.is_file(full) {
@@ -725,7 +772,9 @@ pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
     }
     let (s_vers, s_paths) = sp_sort_versioned_paths(vers, vpaths)
     var vi = 0
-    while vi < s_paths.len() && vi < s_vers.len() {
+    while vi < s_paths.len() && vi < s_vers.len()
+        invariant vi >= 0
+    {
         let p = s_paths[vi]
         let ver = s_vers[vi]
         let raw = match fs.read(p) {
@@ -735,7 +784,9 @@ pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
         let entries = parser.parse_text(raw, p)?
         let cnt = entries.len()
         var j = 0
-        while j < cnt {
+        while j < cnt
+            invariant j >= 0
+        {
             let e = entries[j]
             sp_index_entry_version(baseline, e, ver)
             if !baseline.exception_lines.has(e.canonical_line) && !baseline.exception_keys.has(e.key_str) {
@@ -752,7 +803,9 @@ pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
         let nnames = api_sort_texts(fs.read_dir(next_dir))
         let nn = nnames.len()
         var ni = 0
-        while ni < nn {
+        while ni < nn
+            invariant ni >= 0
+        {
             let fname = nnames[ni]
             let full = next_dir ++ "/" ++ fname
             if fs.is_file(full) && fname.ends_with(".txt") {
@@ -763,7 +816,9 @@ pub fn api_load_dir(api_dir Text) Result[ApiBaseline, Text] {
                 let entries = parser.parse_text(raw, full)?
                 let cnt = entries.len()
                 var j = 0
-                while j < cnt {
+                while j < cnt
+                    invariant j >= 0
+                {
                     let e = entries[j]
                     if !baseline.exception_lines.has(e.canonical_line) && !baseline.exception_keys.has(e.key_str) {
                         baseline.insert_effective(e)

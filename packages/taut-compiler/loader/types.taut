@@ -248,6 +248,7 @@ pub enum LoaderErrKind {
     ErrParse = 2
     ErrUnresolvedImport = 3
     ErrImportCycle = 4
+    ErrPolicy = 5
 }
 
 // ============================================================================
@@ -274,12 +275,12 @@ impl LoaderError {
     }
 
     pub pure fn cycle_error(path Text, chain List[Text]) LoaderError
-        ensures result.kind.tag() == LoaderErrKind.ErrImportCycle.tag() && len(result.cycle) == len(chain)
+        ensures result.kind.tag() == LoaderErrKind.ErrImportCycle.tag() && result.cycle.len() == chain.len()
     {
         let b = text.TextBuilder.new()
         b.push("import cycle detected: ")
         var i = 0
-        while i < len(chain) {
+        while i < chain.len() {
             if i > 0 {
                 b.push(" -> ")
             }
@@ -377,13 +378,152 @@ impl DepSpec {
     }
 }
 
+pub record PolicyRule {
+    pub rule_index Int
+    pub paths      List[Text]
+    pub enforce    List[Text]
+}
+
+impl PolicyRule {
+    pub pure fn new(rule_index Int, paths List[Text], enforce List[Text]) PolicyRule {
+        PolicyRule {
+            rule_index = rule_index
+            paths = paths
+            enforce = enforce
+        }
+    }
+
+    pub pure fn format_paths(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("[")
+        var i = 0
+        while i < self.paths.len() {
+            if i > 0 { b.push(", ") }
+            b.push("\"")
+            b.push(self.paths[i])
+            b.push("\"")
+            i = sat_inc(i)
+        }
+        b.push("]")
+        b.finish()
+    }
+}
+
+pub record LeanDepSpec {
+    pub name                Text
+    pub path                Text
+    pub version             Text
+    pub manifest            Text
+    pub stubs_dir           Text
+    pub export_format       Text
+    pub export_sha256       Text
+    pub stubs_sha256        Text
+    pub bundle_sha256       Text
+    pub strict_mode         Bool
+    pub verified_decl_count Int
+    pub exported_theorems   Int
+    pub modules             List[Text]
+    pub axioms              List[Text]
+}
+
+impl LeanDepSpec {
+    pub pure fn empty(name Text) LeanDepSpec {
+        LeanDepSpec {
+            name = name
+            path = ""
+            version = ""
+            manifest = "lean-pkg.json"
+            stubs_dir = "stubs"
+            export_format = ""
+            export_sha256 = ""
+            stubs_sha256 = ""
+            bundle_sha256 = ""
+            strict_mode = true
+            verified_decl_count = 0
+            exported_theorems = 0
+            modules = []
+            axioms = []
+        }
+    }
+
+    pub pure fn is_lower_hex_64(s Text) Bool
+        ensures result => s.len() == 64
+    {
+        if s.len() != 64 {
+            return false
+        }
+        var i = 0
+        while i < 64 {
+            let b = s.byte_at(i)
+            let ok = (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')
+            if !ok {
+                return false
+            }
+            i = sat_inc(i)
+        }
+        true
+    }
+
+    pub pure fn ascii_lower(s Text) Text
+        ensures s.len() == 0 => result.len() == 0
+    {
+        if s.len() == 0 {
+            return s
+        }
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < s.len() {
+            let c = s.byte_at(i)
+            b.push_byte(if c >= b'A' && c <= b'Z' { wrapping { c + 32 } } else { c })
+            i = sat_inc(i)
+        }
+        let out = b.finish()
+        if s.len() == 0 { s } else { out }
+    }
+
+    pub pure fn matches_module(self, mod_name Text) Bool
+        ensures mod_name.len() == 0 => !result
+    {
+        if mod_name.len() == 0 {
+            false
+        } else {
+            let mn_arg = mod_name
+            let target = match mn_arg.strip_prefix("lean.") {
+                Some(rest) => LeanDepSpec.ascii_lower(rest)
+                None => LeanDepSpec.ascii_lower(mn_arg)
+            }
+            let target_us = target.replace_all("-", "_")
+            var matched = LeanDepSpec.ascii_lower(self.name).replace_all("-", "_") == target_us
+            var i = 0
+            while !matched && i < self.modules.len() {
+                let m = LeanDepSpec.ascii_lower(self.modules[i]).replace_all("-", "_")
+                if m == target_us || ("lean." ++ m) == target_us {
+                    matched = true
+                }
+                i = sat_inc(i)
+            }
+            matched
+        }
+    }
+}
+
+pub record LockedLeanDepPin {
+    pub name          Text
+    pub path          Text
+    pub bundle_sha256 Text
+    pub export_sha256 Text
+    pub stubs_sha256  Text
+}
+
 pub record PackageManifest {
-    pub name     Text
-    pub version  Text
-    pub edition  Text
-    pub root_dir Text
-    pub deps     List[DepSpec]
-    pub members  List[Text]
+    pub name      Text
+    pub version   Text
+    pub edition   Text
+    pub root_dir  Text
+    pub deps      List[DepSpec]
+    pub lean_deps List[LeanDepSpec]
+    pub members   List[Text]
+    pub policies  List[PolicyRule]
 }
 
 impl PackageManifest {
@@ -394,23 +534,64 @@ impl PackageManifest {
             edition = "2026"
             root_dir = root_dir
             deps = []
+            lean_deps = []
             members = []
+            policies = []
         }
     }
 
     pub pure fn find_dep(self, dep_name Text) Option[DepSpec]
         ensures match result {
-        Some(_) => len(self.deps) > 0
+        Some(_) => self.deps.len() > 0
         None => true
     }
     {
-        if len(self.deps) == 0 {
+        if self.deps.len() == 0 {
             return None
         }
         var i = 0
-        while i < len(self.deps) {
+        while i < self.deps.len() {
             if self.deps[i].name == dep_name {
                 return Some(self.deps[i])
+            }
+            i = sat_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_lean_dep(self, dep_name Text) Option[LeanDepSpec]
+        ensures match result {
+        Some(_) => self.lean_deps.len() > 0
+        None => true
+    }
+    {
+        if self.lean_deps.len() == 0 {
+            return None
+        }
+        let target = dep_name.replace_all("-", "_")
+        var i = 0
+        while i < self.lean_deps.len() {
+            if self.lean_deps[i].name == dep_name || self.lean_deps[i].name.replace_all("-", "_") == target {
+                return Some(self.lean_deps[i])
+            }
+            i = sat_inc(i)
+        }
+        None
+    }
+
+    pub pure fn find_lean_dep_for_module(self, mod_name Text) Option[LeanDepSpec]
+        ensures match result {
+        Some(_) => self.lean_deps.len() > 0
+        None => true
+    }
+    {
+        if self.lean_deps.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.lean_deps.len() {
+            if self.lean_deps[i].matches_module(mod_name) {
+                return Some(self.lean_deps[i])
             }
             i = sat_inc(i)
         }
@@ -450,11 +631,11 @@ pub record LoadedFile {
 
 impl LoadedFile {
     pub pure fn is_ok(self) Bool {
-        len(self.parse_errors) == 0
+        self.parse_errors.len() == 0
     }
 
     pub pure fn decl_count(self) Int {
-        len(self.program.decls)
+        self.program.decls.len()
     }
 }
 
@@ -495,7 +676,7 @@ pub record LoadedProject {
 
 impl LoadedProject {
     pub pure fn is_ok(self) Bool {
-        len(self.errors) == 0
+        self.errors.len() == 0
     }
 
     pub pure fn total_decls(self) Int
@@ -503,10 +684,10 @@ impl LoadedProject {
     {
         var total = 0
         var i = 0
-        while i < len(self.files)
+        while i < self.files.len()
             invariant i >= 0 && total >= 0
         {
-            total = sat_add(total, len(self.files[i].program.decls))
+            total = sat_add(total, self.files[i].program.decls.len())
             i = sat_inc(i)
         }
         total
@@ -517,7 +698,7 @@ impl LoadedProject {
     {
         var total = 0
         var i = 0
-        while i < len(self.files)
+        while i < self.files.len()
             invariant i >= 0 && total >= 0
         {
             total = sat_add(total, self.files[i].arena.node_count())
@@ -527,15 +708,15 @@ impl LoadedProject {
     }
 
     pub pure fn has_cycle_error(self) Bool
-        ensures len(self.errors) == 0 => !result
+        ensures self.errors.len() == 0 => !result
     {
-        if len(self.errors) == 0 {
+        if self.errors.len() == 0 {
             return false
         }
         var found = false
         var i = 0
-        while i < len(self.errors)
-            invariant i >= 0 && (len(self.errors) == 0 => !found)
+        while i < self.errors.len()
+            invariant i >= 0 && (self.errors.len() == 0 => !found)
         {
             if self.errors[i].code == "E0102" {
                 found = true

@@ -5,7 +5,7 @@
 import std.sync
 import std.net.reactor
 import std.os.net as os_net
-import std.os.process as process
+import std.os.process
 
 /// Bounded socket write loop so a stalled/backpressured peer can never hang a worker
 /// or single-threaded reactor event loop indefinitely on repeated `EAGAIN`/`EWOULDBLOCK`.

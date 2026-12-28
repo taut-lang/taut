@@ -12,37 +12,6 @@ import taut_compiler.syntax
 // 5. Fail-Closed Contract Clause Verification on `L0Verifier`
 // ============================================================================
 
-pure fn combine_conj_status(a AtomicCheckRes, b AtomicCheckRes) AtomicCheckRes {
-    if a.status.tag() == ClauseStatus.Proved.tag() && b.status.tag() == ClauseStatus.Proved.tag() {
-        let use_f = a.used_farkas || b.used_farkas
-        let tier = if use_f { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
-        return AtomicCheckRes.proved(tier, a.detail, use_f)
-    }
-    if a.status.tag() == ClauseStatus.Refuted.tag() {
-        return a
-    }
-    if b.status.tag() == ClauseStatus.Refuted.tag() {
-        return b
-    }
-    if a.status.tag() == ClauseStatus.Unsupported.tag() {
-        return a
-    }
-    b
-}
-
-pure fn combine_disj_status(a AtomicCheckRes, b AtomicCheckRes) AtomicCheckRes {
-    if a.status.tag() == ClauseStatus.Proved.tag() {
-        return a
-    }
-    if b.status.tag() == ClauseStatus.Proved.tag() {
-        return b
-    }
-    if a.status.tag() == ClauseStatus.Refuted.tag() && b.status.tag() == ClauseStatus.Refuted.tag() {
-        return AtomicCheckRes.refuted(a.detail)
-    }
-    AtomicCheckRes.unsupported("disjunction unproved by L0 domain")
-}
-
 pure fn flip_cmp_op(op_tag UInt8) UInt8 {
     if op_tag == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGe.tag() }
     else if op_tag == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGt.tag() }
@@ -284,7 +253,7 @@ pure fn is_definitely_reflexive_param_type(
         return false
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return false
     }
     let tn = arena.types[idx]
@@ -295,7 +264,7 @@ pure fn is_definitely_reflexive_param_type(
     if list_has_text(type_params, tn.name) {
         return false
     }
-    if tn.name.match("NonNegative" | "Positive" | "NonZero") && len(tn.args) >= 1 {
+    if tn.name.match("NonNegative" | "Positive" | "NonZero") && tn.args.len() >= 1 {
         return is_definitely_reflexive_param_type(arena, tn.args[0], type_params, types, v_inc(depth))
     }
     if tn.name == "Finite" {
@@ -316,7 +285,7 @@ pure fn is_definitely_reflexive_param_type(
                         | TyKind.TyText | TyKind.TyBytes => true
                     TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyUnknown | TyKind.TyList | TyKind.TyOption
                         | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn
-                        | TyKind.TyTuple | TyKind.TyError => false
+                        | TyKind.TyTuple | TyKind.TyError | TyKind.TyDyn => false
                 }
             }
             None => false
@@ -330,7 +299,7 @@ pure fn is_definitely_reflexive_param_type(
         }
         TyKind.TyEnum => st.is_repr_unit_enum(types)
         TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
-            | TyKind.TyRecord | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => false
+            | TyKind.TyRecord | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError | TyKind.TyDyn => false
     }
 }
 
@@ -371,7 +340,7 @@ impl L0Verifier {
         } else {
             var ok = true
             var i = 0
-            while i < len(self.clause_outcomes) {
+            while i < self.clause_outcomes.len() {
                 if self.clause_outcomes[i].status.tag() != ClauseStatus.Proved.tag() {
                     ok = false
                     break
@@ -433,7 +402,7 @@ impl L0Verifier {
 
     pure fn requires_mentions_place(self, arena syntax.AstArena, place Text) Bool {
         var i = 0
-        while i < len(self.active_requires) {
+        while i < self.active_requires.len() {
             if expr_mentions_place_or_root(arena, self.active_requires[i], place, 0) {
                 return true
             }
@@ -524,7 +493,7 @@ impl L0Verifier {
         // Pure 1-arg predicate function call on `result` (`ensures mask16_in_range(result)`):
         // unfold non-opaque, precondition-verified, non-recursive single-expression pure helper body
         // with strictly isolated callee parameter type / non-reflexivity context (ZERO caller type leak!).
-        if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+        if allow_result && en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
             let arg_is_result = match arena_get_expr(arena, en.args[0]) {
                 Some(a0) => a0.kind.tag() == syntax.ExprKind.ExIdent.tag() && a0.text == "result"
                 None => false
@@ -534,17 +503,17 @@ impl L0Verifier {
                     Some(cn) => {
                         if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                             let matched_idx = self.find_unique_fn_decl_idx(arena, cn.text)
-                            if matched_idx >= 0 && matched_idx < len(arena.decls) {
+                            if matched_idx >= 0 && matched_idx < arena.decls.len() {
                                 let pd = arena.decls[matched_idx]
                                 if pd.is_pure && !attrs_has(pd.attrs, "verify.opaque")
-                                    && len(pd.params) == 1 && len(pd.body) == 1 {
+                                    && pd.params.len() == 1 && pd.body.len() == 1 {
                                     match arena_get_stmt(arena, pd.body[0]) {
                                         Some(bs) => {
                                             if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
                                                 let p0 = pd.params[0].name
                                                 let p0_ty_nm = if pd.params[0].ty.is_some() {
                                                     let tidx = pd.params[0].ty.raw() - 1
-                                                    if tidx >= 0 && tidx < len(arena.types) {
+                                                    if tidx >= 0 && tidx < arena.types.len() {
                                                         arena.types[tidx].name
                                                     } else {
                                                         ""
@@ -574,7 +543,7 @@ impl L0Verifier {
                                                 self.active_non_refl = if p0_non_refl { [p0] } else { [] }
                                                 var reqs_ok = true
                                                 var rqi = 0
-                                                while rqi < len(pd.clauses) && rqi < len(pd.clause_kinds) {
+                                                while rqi < pd.clauses.len() && rqi < pd.clause_kinds.len() {
                                                     if pd.clause_kinds[rqi] == "requires" {
                                                         let rres = self.verify_pred_expr(
                                                             arena,
@@ -653,7 +622,7 @@ impl L0Verifier {
         var ens_eval_env = env.clone_env()
         if allow_result {
             var pi = 0
-            while pi < len(self.active_all_params) {
+            while pi < self.active_all_params.len() {
                 let pname = self.active_all_params[pi]
                 if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     ens_eval_env.set(pname, self.active_entry_env.get(pname))
@@ -666,7 +635,7 @@ impl L0Verifier {
                 pi = v_inc(pi)
             }
             var ipi = 0
-            while ipi < len(self.active_inout_params) {
+            while ipi < self.active_inout_params.len() {
                 let ip = self.active_inout_params[ipi]
                 if ip != "result" && env.is_shadowed_inout(ip) {
                     ens_eval_env.invalidate_var(ip)
@@ -682,6 +651,9 @@ impl L0Verifier {
             self.seed_ret_record_fields(arena, "result", ret_eid, env, ens_eval_env, types, 0)
             if self.active_ret_ty_name.match("Float" | "Float32" | "Float64") {
                 ens_eval_env.record_var_type_tags("result", false, false, false, true)
+            }
+            if type_has_custom_len(self.active_ret_ty_name, types) {
+                ens_eval_env.record_custom_len_tags("result", true, false)
             }
         }
 
@@ -766,6 +738,8 @@ impl L0Verifier {
             None => {}
         }
         match self.verify_record_proj_callee_or_len_rel(arena, en, op_tag, ens_eval_env, env, ret_eid, allow_result, types) { Some(rp_res) => { return rp_res }, None => {} }
+        match check_idx_ne_len_pred(arena, en, op_tag, ens_eval_env) { Some(ne_res) => { return ne_res }, None => {} }
+        match check_len_pair_ne_pred(arena, en, op_tag, ens_eval_env) { Some(lp_res) => { return lp_res }, None => {} }
 
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
         //    (and unfolded pure predicate parameter `p0 op const` when `!allow_result`)
@@ -865,21 +839,20 @@ impl L0Verifier {
         let ret_lin_opt = if lin_int_ok && allow_result && ret_eid.is_some() {
             match expr_to_lin(arena, ret_eid, env, None, false, 0) {
                 Some(rl) => Some(rl)
-                None => env.get_sym_lin("$result")
+                None => match env.get_sym_lin("$result") {
+                    Some(rl0) => Some(rl0)
+                    None => expr_to_lin_ret_with_len(arena, ret_eid, env, 0)
+                }
             }
         } else {
             None
         }
         let l_lin_opt = if lin_int_ok {
-            expr_to_lin(arena, en.lhs, lin_env, ret_lin_opt, allow_result, 0)
-        } else {
-            None
-        }
+            expr_to_lin_for_contract(arena, en.lhs, lin_env, ret_lin_opt, allow_result)
+        } else { None }
         let r_lin_opt = if lin_int_ok {
-            expr_to_lin(arena, en.rhs, lin_env, ret_lin_opt, allow_result, 0)
-        } else {
-            None
-        }
+            expr_to_lin_for_contract(arena, en.rhs, lin_env, ret_lin_opt, allow_result)
+        } else { None }
         match l_lin_opt {
             Some(ll) => match r_lin_opt {
                 Some(rl) => match ll.sub(rl) {
@@ -890,13 +863,13 @@ impl L0Verifier {
                         var env_with_res = lin_env.clone_env()
                         if allow_result {
                             var mi = 0
-                            while mi < len(lin_env.mutated_vars) {
+                            while mi < lin_env.mutated_vars.len() {
                                 let mv = lin_env.mutated_vars[mi]
                                 env_with_res.set(mv, self.active_entry_env.get(mv))
                                 mi = v_inc(mi)
                             }
                             var bi = 0
-                            while bi < len(env_with_res.bindings) {
+                            while bi < env_with_res.bindings.len() {
                                 let bn = env_with_res.bindings[bi].name
                                 if lin_env.is_mutated(bn) || lin_env.is_mutated(key_root_ident(bn)) {
                                     env_with_res.bindings[bi] = EnvBinding {
@@ -906,34 +879,34 @@ impl L0Verifier {
                                 }
                                 bi = v_inc(bi)
                             }
-                            var ebi = 0
-                            while ebi < len(self.active_entry_env.bindings) {
-                                let eb = self.active_entry_env.bindings[ebi]
-                                env_with_res.set("old(" ++ eb.name ++ ")", eb.iv)
-                                ebi = v_inc(ebi)
-                            }
-                            var eli = 0
-                            while eli < len(self.active_entry_env.len_map) {
-                                let el = self.active_entry_env.len_map[eli]
-                                env_with_res.set(old_len_sym(el.name), el.iv)
-                                eli = v_inc(eli)
-                            }
+                            merge_old_env_refinements(self.active_entry_env, lin_env, env_with_res)
                             var cli = 0
-                            while cli < len(lin_env.len_map) {
+                            while cli < lin_env.len_map.len() {
                                 let cl = lin_env.len_map[cli]
                                 env_with_res.set("#len:" ++ cl.name, lin_env.get_len(cl.name))
                                 cli = v_inc(cli)
                             }
                             env_with_res.set("$result", ret_iv)
+                        } else {
+                            var cli2 = 0
+                            while cli2 < lin_env.len_map.len() {
+                                let cl2 = lin_env.len_map[cli2]
+                                env_with_res.set("#len:" ++ cl2.name, lin_env.get_len(cl2.name))
+                                cli2 = v_inc(cli2)
+                            }
                         }
                         match diff.as_diff_pair() {
                             Some(dp) => {
                                 let dp_mut_param = (lin_env.is_mutated(dp.lhs) && self.is_active_param(key_root_ident(dp.lhs)))
                                     || (lin_env.is_mutated(dp.rhs) && self.is_active_param(key_root_ident(dp.rhs)))
-                                let rel_env = if allow_result && (dp.lhs == "$result" || dp.rhs == "$result") {
+                                let rel_env = if allow_result && dp_mut_param {
+                                    if dp.lhs == "$result" || dp.rhs == "$result" {
+                                        var e_res = self.active_entry_env.clone_env()
+                                        e_res.set("$result", ret_iv)
+                                        e_res
+                                    } else { self.active_entry_env }
+                                } else if allow_result && (dp.lhs == "$result" || dp.rhs == "$result") {
                                     env_with_res
-                                } else if allow_result && dp_mut_param {
-                                    self.active_entry_env
                                 } else {
                                     lin_env
                                 }
@@ -941,6 +914,7 @@ impl L0Verifier {
                                     Some(res) => { return res }
                                     None => {}
                                 }
+                                match check_diff_pair_old_len_and_3hop(rel_env, dp, op_tag) { Some(res) => { return res }, None => {} }
                                 let sl = strip_old_wrapper(dp.lhs)
                                 let sr = strip_old_wrapper(dp.rhs)
                                 if (sl != dp.lhs || sr != dp.rhs)
@@ -995,19 +969,28 @@ impl L0Verifier {
                                 }
                                 if dp.lhs.starts_with("old(len(") && dp.lhs.ends_with("))") && dp.lhs.len() > 10 {
                                     let arr = dp.lhs[8..(dp.lhs.len() - 2)]
-                                    if !lin_env.is_path_mutated(key_root_ident(arr), arr) {
-                                        if lin_env.has_eq_len(dp.rhs, arr) {
-                                            return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
-                                        }
+                                    if !lin_env.is_path_mutated(key_root_ident(arr), arr)
+                                        && lin_env.has_eq_len(dp.rhs, arr) {
+                                        return eval_diff_against_zero(Interval.point(dp.offset), op_tag)
                                     }
                                 }
                             }
                             None => {}
                         }
-                        match diff.verify_le_sum_or_fact(op_tag, lin_env) {
+                        let fact_env = if allow_result
+                            && diff.mentions_mutated_byval_param(
+                            lin_env,
+                            self.active_all_params,
+                            self.active_inout_params
+                        ) {
+                            self.active_entry_env
+                        } else { lin_env }
+                        match diff.verify_le_sum_or_fact(op_tag, fact_env) {
                             Some(lr) => { return lr }
                             None => {}
                         }
+                        match check_lin_fact_cmp(arena, ret_eid, allow_result, fact_env, diff, op_tag) { Some(fr) => { return fr }, None => {} }
+                        match check_lin_le_3term_monotone(fact_env, diff, op_tag) { Some(mr) => { return mr }, None => {} }
                         let d_iv = diff.eval_interval(env_with_res)
                         let iv_res = eval_diff_against_zero(d_iv, op_tag)
                         if iv_res.status.tag() != ClauseStatus.Unsupported.tag() {
@@ -1046,7 +1029,7 @@ impl L0Verifier {
                             match diff.single_term() {
                                 Some(st) => {
                                     if st.coeff != 0 && st.name != "$result"
-                                        && !st.name.starts_with("old(len(")
+                                        && !st.name.starts_with("old(len(") && !st.name.starts_with("#len:")
                                         && !stmt_list_has_control_guard(arena, self.active_body, 0) {
                                         let place = strip_old_wrapper(st.name)
                                         if !self.requires_mentions_place(arena, place) {
@@ -1071,17 +1054,25 @@ impl L0Verifier {
             None => {}
         }
 
-        // 3b. Direct flow-sensitive `local_rel_le` fallback for mutated loop variables (`p >= pos`)
+        // 3b. Direct flow-sensitive `local_rel_le`, scaled/bilinear relational slice proofs & pure let-chain fallback
         if lin_int_ok {
+            match prove_relational_contract_cmp(arena, en.lhs, en.rhs, op_tag, lin_env) {
+                Some(rs_res) => { return rs_res }
+                None => {}
+            }
             match self.check_direct_local_rel_pred(arena, en.lhs, en.rhs, op_tag, lin_env, ret_eid, allow_result) {
                 Some(lr_res) => { return lr_res }
+                None => {}
+            }
+            match self.try_check_result_let_chain(arena, en, op_tag, allow_result, types) {
+                Some(cr) => { return cr }
                 None => {}
             }
         }
 
         // 4. Symbolic length comparison (`idx < len(arr)` / `idx <= len(arr)` / `result < len(arr)`)
         match extract_ident_or_raw_in_env(arena, en.lhs, env) {
-            Some(lname) => match extract_len_target_name(arena, en.rhs) {
+            Some(lname) => match extract_len_target_name_in_env(arena, en.rhs, env) {
                 Some(aname) => {
                     let aroot = key_root_ident(aname)
                     let lroot = key_root_ident(lname)
@@ -1163,7 +1154,7 @@ impl L0Verifier {
         var eval_env = env.clone_env()
         if allow_result {
             var pi = 0
-            while pi < len(self.active_all_params) {
+            while pi < self.active_all_params.len() {
                 let pname = self.active_all_params[pi]
                 if pname != "result" && env.is_mutated(pname) && !list_has_text(self.active_inout_params, pname) {
                     eval_env.set(pname, self.active_entry_env.get(pname))
@@ -1172,7 +1163,7 @@ impl L0Verifier {
                 pi = v_inc(pi)
             }
             var ipi = 0
-            while ipi < len(self.active_inout_params) {
+            while ipi < self.active_inout_params.len() {
                 let ip = self.active_inout_params[ipi]
                 if ip != "result" && env.is_shadowed_inout(ip) {
                     eval_env.invalidate_var(ip)
@@ -1190,6 +1181,10 @@ impl L0Verifier {
                 Some(r) => { return r }
                 None => {}
             }
+        }
+        if op_tag == syntax.BinOpKind.BinEq.tag() && self.proof_state.has_std_proof
+            && self.proof_state.has_proved_eq_euf(p2_expr_to_euf(arena, en.lhs, 0), p2_expr_to_euf(arena, en.rhs, 0)) {
+            return AtomicCheckRes.proved(ProofTier.TierKernelFarkas, "discharged by checked proof steps / calc", true)
         }
         AtomicCheckRes.unsupported("relational/compound contract clause unproved by Stage-3 L0 verifier (fail-closed)")
     }
@@ -1266,11 +1261,11 @@ impl L0Verifier {
             Some(br) => { return br }
             None => {}
         }
-        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(en.arms) > 0 {
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && en.arms.len() > 0 {
             var rem_env = cur_env.clone_env()
             var comb = AtomicCheckRes.proved(ProofTier.TierL0Interval, "match predicate vacuous", false)
             var ai = 0
-            while ai < len(en.arms) {
+            while ai < en.arms.len() {
                 let arm = en.arms[ai]
                 var arm_env = rem_env.clone_env()
                 narrow_match_repr_enum_arm(arena, en.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
@@ -1386,34 +1381,5 @@ impl L0Verifier {
             }
         }
         atom
-    }
-
-    pure fn check_field_assign_ag(
-        inout self,
-        arena syntax.AstArena,
-        lhs_obj syntax.ExprId,
-        fname Text,
-        assign_op syntax.AssignOpKind,
-        rhs_eid syntax.ExprId,
-        post_fiv Interval,
-        pre_env L0Env,
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) {
-        let owner = self.infer_l0_ty_name(arena, lhs_obj, types, 0)
-        if owner.is_empty() {
-            return
-        }
-        let ftid = record_direct_field_type_id_indexed(arena, types, owner, fname)
-        let val_e = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { rhs_eid } else { syntax.ExprId.none() }
-        self.check_record_field_float_ag(arena, owner, fname, ftid, val_e, pre_env, types, sp)
-        let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
-        if !oblig.has_any() {
-            return
-        }
-        let lbl = "field assignment `" ++ owner ++ "." ++ fname ++ "` (`" ++ oblig.display_name ++ "`)"
-        let chk_env = if assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() { pre_env } else { env }
-        discard self.check_ag_value_against_oblig(arena, fname, val_e, post_fiv, oblig, chk_env, types, lbl, sp)
     }
 }

@@ -1,0 +1,271 @@
+// packages/taut-compiler/driver/p1_dep_cert.taut
+// Layer-3 P1 Receipt Binding & Offline `taut-dep-kernel-cert-v1` CLI Exporter:
+//   - Attaches cryptographically sealed `dep_kernel_bindings` (declaration, goal formula,
+//     exact used dependencies, `bundle_sha256`, `decl_count`) ONLY from live kernel replays.
+//   - Stamps explicit `has_sorry` / `tainted_by_sorry` fields on `sorry()`-tainted receipts.
+//   - Exports self-contained offline-replayable `taut-dep-kernel-cert-v1` bundles (`--dep-cert-out`).
+//   - Routes `check_file_with_receipt` through `VerifyFineCache` so warm verification caches
+//     are exercised AND strictly invalidated on cross-module `sorry()` holes!
+
+import std.encoding.json
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_verify_pure as tv
+
+pub record DepCertCliHelper {}
+
+impl DepCertCliHelper {
+    pure fn texts_to_json_arr(xs List[Text]) json.JsonValue {
+        var out List[json.JsonValue] = []
+        var i = 0
+        while i < xs.len() {
+            out.push(json.JStr(xs[i]))
+            i = d_inc(i)
+        }
+        json.JArr(out)
+    }
+
+    /// Applies Layer-3 P1 fields (`has_sorry`, `tainted_by_sorry`, and live `dep_kernel_bindings`)
+    /// onto an unsealed `taut-receipt-v1` JSON object before `ReceiptSealVerifier.seal_verification_receipt`.
+    pure fn apply_p1_receipt_fields(
+        raw_doc json.JsonValue,
+        rep tv.VerifyReport,
+        skip_verify Bool,
+        has_sorry Bool
+    ) json.JsonValue {
+        var doc = raw_doc
+        if has_sorry {
+            doc = doc
+            .set("has_sorry", json.JBool(true))
+            .set("tainted_by_sorry", json.JBool(true))
+            return doc
+        }
+        if skip_verify {
+            return doc
+        }
+        var bindings List[json.JsonValue] = []
+        var i = 0
+        while i < rep.dep_certs.len() {
+            let c = rep.dep_certs[i]
+            if c.replayed_ok && !c.fn_name.is_empty() && !c.goal_text.is_empty()
+                && c.bundle_sha256.len() == 64 && c.decl_count > 0 {
+                bindings.push(
+                    json.JsonValue.object()
+                    .set("declaration", json.JStr(c.fn_name))
+                    .set("goal", json.JStr(c.goal_text))
+                    .set("used_deps", DepCertCliHelper.texts_to_json_arr(c.used_deps))
+                    .set("bundle_sha256", json.JStr(c.bundle_sha256))
+                    .set("decl_count", json.JInt(c.decl_count))
+                )
+            }
+            i = d_inc(i)
+        }
+        if !skip_verify && rep.p3.ok && rep.p3.bundle_sha256.len() == 64 && rep.p3.decl_count > 0 {
+            let p3_goal = "p3_dep_kernel(inductives=" ++ text.from_int(rep.p3.inductives.len())
+                ++ ",nat=" ++ text.from_int(rep.p3.nat_certs.len())
+                ++ ",omitted=" ++ text.from_int(rep.p3.omitted_witnesses.len())
+                ++ ",wf=" ++ text.from_int(rep.p3.wf_certs.len()) ++ ")"
+            bindings.push(
+                json.JsonValue.object()
+                .set("declaration", json.JStr("__p3_dep_kernel__"))
+                .set("goal", json.JStr(p3_goal))
+                .set("used_deps", DepCertCliHelper.texts_to_json_arr(rep.p3.all_axioms()))
+                .set("bundle_sha256", json.JStr(rep.p3.bundle_sha256))
+                .set("decl_count", json.JInt(rep.p3.decl_count))
+            )
+        }
+        if bindings.len() > 0 {
+            doc = doc.set("dep_kernel_bindings", json.JArr(bindings))
+        }
+        if rep.lean_imports.ok && rep.lean_imports.used_bindings.len() > 0 {
+            var lp_arr List[json.JsonValue] = []
+            var li = 0
+            while li < rep.lean_imports.used_bindings.len() {
+                let b = rep.lean_imports.used_bindings[li]
+                lp_arr.push(
+                    json.JsonValue.object()
+                    .set("pkg_name", json.JStr(b.pkg_name))
+                    .set("module_path", json.JStr(b.module_path))
+                    .set("lean_name", json.JStr(b.lean_name))
+                    .set("taut_name", json.JStr(b.taut_name))
+                    .set("taut_sig", json.JStr(b.taut_sig))
+                    .set("axioms", DepCertCliHelper.texts_to_json_arr(b.axioms))
+                    .set("decl_sha256", json.JStr(b.decl_sha256))
+                    .set("bundle_sha256", json.JStr(b.bundle_sha256))
+                    .set("export_sha256", json.JStr(b.export_sha256))
+                    .set("stubs_sha256", json.JStr(b.stubs_sha256))
+                    .set("used_by", DepCertCliHelper.texts_to_json_arr(b.used_by))
+                )
+                li = d_inc(li)
+            }
+            doc = doc.set("lean_pkg_bindings", json.JArr(lp_arr))
+        }
+        doc
+    }
+
+    /// Writes offline-replayable `taut-dep-kernel-cert-v1` (P1/P3) or `taut-kernel-proof-cert-v1` (P2)
+    /// JSON certificate(s) to `out_path`.
+    /// Strictly fail-closed: refuses to emit on failed verification, `sorry()` taint, or 0 replayed certs!
+    pub fn write_dep_cert_out(
+        out_path Text,
+        rep tv.VerifyReport,
+        has_sorry Bool
+    ) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 1 && !has_sorry && rep.ok, Err(_) => true }
+    {
+        if has_sorry || rep.sorry_taint.has_any_taint() {
+            return Err("FAIL-CLOSED `--dep-cert-out`: refusing to emit certificate for `sorry()`-tainted program")
+        }
+        if !rep.ok {
+            return Err("FAIL-CLOSED `--dep-cert-out`: verification failed; no certificate emitted")
+        }
+        var names List[Text] = []
+        var bundles List[Text] = []
+        var i = 0
+        while i < rep.dep_certs.len() {
+            if rep.dep_certs[i].replayed_ok && !rep.dep_certs[i].bundle_json.is_empty() {
+                names.push(rep.dep_certs[i].fn_name ++ ".dep_cert.json")
+                bundles.push(rep.dep_certs[i].bundle_json)
+            }
+            i = d_inc(i)
+        }
+        if rep.p3.ok && !rep.p3.bundle_json.is_empty() {
+            names.push("p3_dep_kernel.dep_cert.json")
+            bundles.push(rep.p3.bundle_json)
+        }
+        var pi = 0
+        while pi < rep.proof_step_certs.len() {
+            let pc = rep.proof_step_certs[pi]
+            if pc.replayed_ok && !pc.deferred_dep && !pc.bundle_json.is_empty() {
+                names.push(pc.fn_name ++ "_step" ++ text.from_int(pi) ++ ".proof_step.json")
+                bundles.push(pc.bundle_json)
+            }
+            pi = d_inc(pi)
+        }
+        if bundles.len() == 0 {
+            return Err("FAIL-CLOSED `--dep-cert-out`: 0 offline-replayed `taut-kernel` certificates available")
+        }
+        if out_path.ends_with("/") || fs.is_dir(out_path) {
+            discard fs.mkdir_all(out_path)
+            var wi = 0
+            while wi < bundles.len() && wi < names.len() {
+                let fp = loader.PathUtil.join(out_path, names[wi])
+                match fs.write(fp, bundles[wi]) {
+                    Ok(_) => {}
+                    Err(e) => { return Err("failed to write kernel cert `" ++ fp ++ "`: " ++ e.message()) }
+                }
+                wi = d_inc(wi)
+            }
+            return Ok(bundles.len())
+        }
+        let last_bundle = bundles[bundles.len() - 1]
+        match fs.write(out_path, last_bundle) {
+            Ok(_) => Ok(bundles.len())
+            Err(e) => Err("failed to write kernel cert `" ++ out_path ++ "`: " ++ e.message())
+        }
+    }
+
+    /// Unified cache-aware `check_file_with_receipt` implementation supporting `--receipt-out`,
+    /// `--dep-cert-out`, `--strict-coverage`, and warm-cache cross-module `sorry()` invalidation!
+    pub fn check_file_with_receipt_impl(
+        path Text,
+        opts CompileOptions
+    ) Result[(CheckSummary, DriverReceiptResult), Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty path for receipt check")
+        }
+        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
+        let raw_src = bp.source
+        let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, raw_src, opts.target_override)?
+        let vres = VerifyFineCache.check_parsed_cached_and_profiled(
+            path, bp.pkg_name, raw_src, src, parsed, bp.embeds, [], opts
+        )
+        let rep_raw = vres.report
+        let vstats = vres.stats
+        if !vstats.watchdog_advisory.is_empty() { io.eprintln(vstats.watchdog_advisory) }
+        var rep = rep_raw
+        if vstats.pkg_tautmeta_hit
+            && (opts.strict_coverage || src.contains("@verify.lean") || src.contains("@proof.axiom")) {
+            let vo = LeanDepDiskLoader.attach_lean_pkgs(
+                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
+                path,
+                src
+            )
+            rep = tv.PureVerifier.check_parsed_with_options(parsed, src, vo)
+        } else if rep.hir.frames.len() == 0 && parsed.program.decls.len() > 0 {
+            rep.hir.frames = tv.FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        }
+        var summary = CompilerPipeline.summary_from_report(rep)
+        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
+        var cov_opt Option[ProofCoverageReport] = None
+        var cov_stamp = ReceiptCoverageStamp.unproved()
+        var cov_warn = ""
+        if eff_policy == CoveragePolicy.UnprovedOptOut {
+            cov_warn = ProofCoverageReporter.format_unproved_warning(path)
+        } else {
+            let cov = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
+            cov_stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
+            if eff_policy == CoveragePolicy.PartialAllowed { cov_warn = cov.format_partial_warning() }
+            cov_opt = Some(cov)
+        }
+        let rec = ReceiptEmitter.emit_parsed_receipt_stamped(
+            path, src, parsed, rep, false, opts.strict_coverage, opts.skip_verify, cov_stamp
+        )
+        if !opts.receipt_out_path.is_empty() {
+            match fs.write(opts.receipt_out_path, rec.receipt_json) {
+                Ok(_) => {}
+                Err(e) => { return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message()) }
+            }
+        }
+        if !opts.dep_cert_out_path.is_empty() {
+            let eff_sorry = Layer3ReceiptHelper.effective_sorry_taint(parsed.arena, parsed.program, rep).has_any_taint()
+            discard DepCertCliHelper.write_dep_cert_out(opts.dep_cert_out_path, rep, eff_sorry)?
+        }
+        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
+        if opts.strict_coverage && !rec.strict_gate_passed {
+            let strict_msg = "strict-coverage gate rejected `" ++ path
+                ++ "`: safety=" ++ rec.safety_lowering_verdict.label()
+                ++ ", functional=" ++ rec.functional_spec_verdict.label()
+                ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len())
+            summary.ok = false
+            summary.messages.push(strict_msg)
+            summary.diag_count = DiagTotal.from(summary.messages.len())
+            var diag_arr List[json.JsonValue] = []
+            var mi = 0
+            while mi < summary.messages.len() {
+                let code_str = if mi + 1 == summary.messages.len() { "E0790" } else { "E0414" }
+                diag_arr.push(
+                    json.JsonValue.object()
+                    .set("code", json.JStr(code_str))
+                    .set("message", json.JStr(summary.messages[mi]))
+                )
+                mi = d_inc(mi)
+            }
+            summary.json_body = json.JsonValue.object()
+            .set("ok", json.JBool(false))
+            .set("strict_coverage_failed", json.JBool(true))
+            .set("safety_lowering_verdict", json.JStr(rec.safety_lowering_verdict.label()))
+            .set("functional_spec_verdict", json.JStr(rec.functional_spec_verdict.label()))
+            .set("l0_proofs", json.JInt(summary.l0_proofs.raw()))
+            .set("farkas_certified", json.JInt(summary.farkas_certified.raw()))
+            .set("bv_certified", json.JInt(summary.bv_certified.raw()))
+            .set("clauses_proved", json.JInt(summary.clauses_proved.raw()))
+            .set("clauses_refuted", json.JInt(summary.clauses_refuted.raw()))
+            .set("clauses_unsupported", json.JInt(summary.clauses_unsupported.raw()))
+            .set("diagnostics", json.JArr(diag_arr))
+            .stringify()
+        } else if eff_policy == CoveragePolicy.FullRequired && !cov_stamp.full_coverage_certified {
+            match cov_opt {
+                Some(cov) => { summary = ReceiptCoverageStamp.fail_summary_for_coverage(summary, path, cov, cov_stamp) }
+                None => {}
+            }
+        } else {
+            summary = ReceiptCoverageStamp.attach_to_summary(summary, cov_stamp)
+        }
+        Ok((summary, rec))
+    }
+}

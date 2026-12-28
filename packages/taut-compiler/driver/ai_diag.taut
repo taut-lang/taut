@@ -65,10 +65,10 @@ impl AiDiagItem {
         .set("fn", json.JStr(self.fn_name))
         .set("kind", json.JStr(self.kind))
         .set("obligation", json.JStr(self.obligation))
-        if len(self.cex_pairs) > 0 {
+        if self.cex_pairs.len() > 0 {
             var cex_obj = json.JsonValue.object()
             var i = 0
-            while i < len(self.cex_pairs) {
+            while i < self.cex_pairs.len() {
                 let (k, v) = self.cex_pairs[i]
                 cex_obj = cex_obj.set(AiDiagEmitter.strip_ansi(k), json.JStr(AiDiagEmitter.strip_ansi(v)))
                 i = d_inc(i)
@@ -142,7 +142,7 @@ impl AiDiagEmitter {
     pub pure fn render(ok Bool, diags List[AiDiagItem]) Text {
         var arr List[json.JsonValue] = []
         var i = 0
-        while i < len(diags) {
+        while i < diags.len() {
             arr.push(diags[i].to_json_value())
             i = d_inc(i)
         }
@@ -185,6 +185,8 @@ impl AiDiagEmitter {
             tv.DiagCode.E0622 => ("checkfree", "discharge runtime check statically")
             tv.DiagCode.E0701 => ("invariant", "strengthen loop invariant")
             tv.DiagCode.E0703 => ("ghost", "remove ghost value from runtime path")
+            tv.DiagCode.E0751 => ("unfinished_proof", "replace sorry() with a completed proof or lemma")
+            tv.DiagCode.E0750 => ("proof_import_required", "add `import std.proof` at top of file")
             tv.DiagCode.E0763 => ("gate", "call @verify.gate before gated callee")
             tv.DiagCode.E0821 => ("linear", "consume @linear value exactly once")
             tv.DiagCode.E0823 => ("capability", "validate capability gate before mint")
@@ -211,7 +213,7 @@ impl AiDiagEmitter {
         var best_name = ""
         var best_line = 0
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match tv.arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -222,7 +224,7 @@ impl AiDiagEmitter {
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         let owner = d.name
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.span.line <= line && md.span.line >= best_line {
@@ -249,12 +251,12 @@ impl AiDiagEmitter {
         parsed syntax.ParseOutput,
         rep tv.VerifyReport
     ) Text {
-        if rep.ok && rep.all_clauses_proved() && len(rep.diagnostics) == 0 {
+        if rep.ok && rep.all_clauses_proved() && rep.diagnostics.len() == 0 {
             return AiDiagEmitter.render_pass()
         }
         var items List[AiDiagItem] = []
         var i = 0
-        while i < len(rep.diagnostics) {
+        while i < rep.diagnostics.len() {
             let d = rep.diagnostics[i]
             let (kind, def_hint) = AiDiagEmitter.classify_verify_code(d.code)
             let fn_nm = AiDiagEmitter.find_enclosing_fn_at_line(parsed.arena, parsed.program, d.line)
@@ -263,7 +265,7 @@ impl AiDiagEmitter {
             i = d_inc(i)
         }
         var ci = 0
-        while ci < len(rep.clause_outcomes) {
+        while ci < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[ci]
             if co.status.tag() != tv.ClauseStatus.Proved.tag() {
                 let code_s = if co.status.tag() == tv.ClauseStatus.Refuted.tag() { "E0414" } else { "E0701" }
@@ -288,7 +290,7 @@ impl AiDiagEmitter {
         }
         var items List[AiDiagItem] = []
         var i = 0
-        while i < len(summary.messages) {
+        while i < summary.messages.len() {
             let m = summary.messages[i]
             let code_s = CompilerPipeline.extract_diag_code(m, "E0414")
             let kind_s = if code_s == "E0791" {
@@ -362,10 +364,10 @@ impl AiDiagEmitter {
     pure fn from_mutation_reports(file Text, reports List[MutationAuditReport]) Text {
         var items List[AiDiagItem] = []
         var i = 0
-        while i < len(reports) {
+        while i < reports.len() {
             let r = reports[i]
             var ei = 0
-            while ei < len(r.entries) {
+            while ei < r.entries.len() {
                 let e = r.entries[ei]
                 if e.verdict.tag() == MutVerdict.MutSurvivedWeakSpec.tag() {
                     let hint_s = if e.id.starts_with("elem_overwrite") {
@@ -384,6 +386,6 @@ impl AiDiagEmitter {
             }
             i = d_inc(i)
         }
-        AiDiagEmitter.render(len(items) == 0, items)
+        AiDiagEmitter.render(items.len() == 0, items)
     }
 }

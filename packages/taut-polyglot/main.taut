@@ -40,7 +40,9 @@ impl AbiModule {
         target TargetKind,
         java_pkg Text,
         java_class Text
-    ) List[GeneratedFile] {
+    ) List[GeneratedFile]
+        ensures result.len() >= 1
+    {
         var opts = PolyglotEmitOpts.defaults()
         opts.java_pkg = java_pkg
         opts.java_class = java_class
@@ -52,7 +54,9 @@ impl AbiModule {
         self,
         target TargetKind,
         opts PolyglotEmitOpts
-    ) List[GeneratedFile] {
+    ) List[GeneratedFile]
+        ensures result.len() >= 1
+    {
         let mod_id = self.safe_module_ident()
         let cls = if opts.java_class.trim().is_empty() {
             to_pascal_case(self.module_name)
@@ -207,7 +211,12 @@ impl PolyglotCli {
     }
 
     /// Parses CLI argument tokens (`argv[1..]`) purely with zero I/O.
-    pub pure fn parse_config(self, argv List[Text]) Result[PolyglotCliConfig, Text] {
+    pub pure fn parse_config(self, argv List[Text]) Result[PolyglotCliConfig, Text]
+        ensures match result { Ok(_) => argv.len() >= 1, Err(_) => true }
+    {
+        if argv.len() == 0 {
+            return Err("missing required `--abi <abi.json>` option")
+        }
         let parsed = args.parse_args(
             argv,
             [
@@ -243,7 +252,7 @@ impl PolyglotCli {
             Some(p) => p.trim()
             None => { return Err("missing required `--abi <abi.json>` option") }
         }
-        if abi_path.is_empty() {
+        if abi_path.len() == 0 {
             return Err("`--abi` path must not be empty")
         }
         let raw_target = parsed.get_opt_or("target", "all")
@@ -255,7 +264,7 @@ impl PolyglotCli {
                 None => { return Err("missing required `--out <dir>` option") }
             }
         }
-        if out_dir.is_empty() {
+        if out_dir.len() == 0 {
             return Err("`--out` directory must not be empty")
         }
         let java_pkg = parsed.get_opt_or("java-pkg", "")
@@ -281,7 +290,11 @@ impl PolyglotCli {
     }
 
     /// Executes full disk I/O generation flow for a parsed `PolyglotCliConfig`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_polyglot_cli_execute_contract")
     pub fn execute(self, cfg PolyglotCliConfig) Result[List[Text], Text] {
+        if cfg.abi_path.len() == 0 {
+            return Err("empty `--abi` path")
+        }
         let raw_json = match fs.read(cfg.abi_path) {
             Ok(s) => s
             Err(e) => { return Err("failed to read ABI JSON `" ++ cfg.abi_path ++ "`: " ++ e.message()) }

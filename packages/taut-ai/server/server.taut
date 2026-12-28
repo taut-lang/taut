@@ -14,7 +14,6 @@
 //   taut build --opt O2 std/ai/server.taut -o /tmp/taut_llm_server
 //   TAUT_MODEL=/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf TAUT_ADDR=127.0.0.1:8080 /tmp/taut_llm_server
 
-import std.core as types
 import std.os.io
 import std.text
 import std.encoding.serde
@@ -103,10 +102,15 @@ record ServerErrDto {
     error Text
 }
 
+attr lean_model(pin Text)
+
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 fn write_all(fd Int, s Text) Bool {
-    let total = len(s)
+    let total = s.len()
     var off = 0
-    while off < total {
+    while off < total
+        invariant 0 <= off
+    {
         let slice = if off == 0 { s } else { s[off..total] }
         let n = net_write_text(fd, slice)
         if n <= 0 { return false }
@@ -115,24 +119,28 @@ fn write_all(fd Int, s Text) Bool {
     true
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 fn send_http(fd Int, status Int, reason Text, ctype Text, body Text) {
     let hdr = "HTTP/1.1 " ++ text.from_int(status) ++ " " ++ reason ++
     "\r\nContent-Type: " ++ ctype ++
     "\r\nAccess-Control-Allow-Origin: *" ++
     "\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS" ++
     "\r\nAccess-Control-Allow-Headers: Content-Type, Authorization" ++
-    "\r\nContent-Length: " ++ text.from_int(len(body)) ++
+    "\r\nContent-Length: " ++ text.from_int(body.len()) ++
     "\r\nConnection: close\r\n\r\n"
     write_all(fd, hdr)
-    if len(body) > 0 {
+    if body.len() > 0 {
         write_all(fd, body)
     }
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 fn read_http_req(fd Int) Option[http.HttpRequest] {
     var rbuf = bytes_new(8192)
     var guard = 0
-    while guard < 128 {
+    while guard < 128
+        invariant 0 <= guard && guard <= 128
+    {
         if http.http_message_ready(rbuf) {
             match http.parse_http_request(bytes_to_text(rbuf)) {
                 Some((req, _)) => { return Some(req) }
@@ -140,7 +148,7 @@ fn read_http_req(fd Int) Option[http.HttpRequest] {
             }
         }
         let chunk = net_read_text(fd, 8192)
-        if len(chunk) == 0 { return None }
+        if chunk.len() == 0 { return None }
         rbuf = bytes_push_text(rbuf, chunk)
         guard += 1
     }
@@ -186,8 +194,8 @@ pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
                 Some(mval) => {
                     match mval {
                         json.JsonValue.JArr(arr) => {
-                            if len(arr) > 0 {
-                                let last = arr[len(arr) - 1]
+                            if arr.len() > 0 {
+                                let last = arr[arr.len() - 1]
                                 match last.get("content") {
                                     Some(cv) => {
                                         match cv {
@@ -210,15 +218,16 @@ pure fn extract_prompt_and_opts(body Text) (Text, Int, Bool) {
     (prompt, max_toks, stream)
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 pub fn serve_main() Int {
     let model_env = sys_env("TAUT_MODEL")
-    let model_path = if len(model_env) > 0 {
+    let model_path = if model_env.len() > 0 {
         model_env
     } else {
         "/tmp/models/v6/Llama-3.2-1B-Instruct-Q4_0.gguf"
     }
     let addr_env = sys_env("TAUT_ADDR")
-    let addr = if len(addr_env) > 0 { addr_env } else { "127.0.0.1:8080" }
+    let addr = if addr_env.len() > 0 { addr_env } else { "127.0.0.1:8080" }
 
     let model = ai.LLM(model_path, max_ctx=2048)
     if !model.is_ready() {
@@ -241,7 +250,9 @@ pub fn serve_main() Int {
     var total_toks = 0
     var last_tps = 0.0
 
-    while true {
+    while true
+        invariant req_count >= 0 && total_toks >= 0
+    {
         let cfd = net_tcp_accept(lfd)
         if cfd < 0 { continue }
         net_set_nodelay(cfd, true)
@@ -281,14 +292,16 @@ pub fn serve_main() Int {
                     let cid = f"chatcmpl-{req_count}"
                     if stream {
                         let sse_hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
-                        write_all(cfd, sse_hdr)
+                        discard write_all(cfd, sse_hdr)
                         let ptoks = model.tokenize(prompt, add_bos=true)
                         let t0 = ai.now_ms()
                         var tok = model.prefill(ptoks)
                         let t1 = ai.now_ms()
-                        var pos = len(ptoks)
+                        var pos = ptoks.len()
                         var g = 0
-                        while g < max_toks && pos < model.max_ctx {
+                        while g < max_toks && pos < model.max_ctx
+                            invariant 0 <= g && total_toks >= 0
+                        {
                             if tok == model.eos_id() || tok == 128009 {
                                 g = max_toks
                             } else {
@@ -315,11 +328,11 @@ pub fn serve_main() Int {
                         if dec_ms > 0.0 && g > 1 {
                             last_tps = ((g - 1).as(Float)) * 1000.0 / dec_ms
                         }
-                        write_all(cfd, "data: [DONE]\n\n")
-                        t0
+                        discard write_all(cfd, "data: [DONE]\n\n")
+                        discard t0
                     } else {
-                        let out = model.generate(prompt, max_tokens=max_toks, temperature=0.0)
-                        total_toks += len(out.tokens)
+                        let out = model.generate(prompt, max_tokens=max_toks, temperature=0.0, top_k=40, top_p=0.9)
+                        total_toks += out.tokens.len()
                         last_tps = out.tok_per_sec
                         let resp = json.to_json_string(ServerChatRespDto {
                                 id = cid,
@@ -331,7 +344,7 @@ pub fn serve_main() Int {
                                 }],
                                 usage = ServerChatUsageDto {
                                     prompt_tokens = out.prompt_tokens,
-                                    completion_tokens = len(out.tokens),
+                                    completion_tokens = out.tokens.len(),
                                 },
                                 taut_metrics = ServerTautMetricsDto {
                                     ttft_ms = out.ttft_ms,

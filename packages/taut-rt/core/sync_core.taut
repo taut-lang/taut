@@ -5,6 +5,7 @@
 import std.ffi
 import std.mem
 
+@mem.no_heap
 extern "C" fn taut_rc_alloc_raw_abi(tag Int, len ISize, cap_words Int) ObjPtr
 
 const TAG_ATOMIC Int = 13

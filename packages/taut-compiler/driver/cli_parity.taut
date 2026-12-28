@@ -25,9 +25,14 @@ pub record CompanionBuildHelper {}
 
 impl CompanionBuildHelper {
     /// Fail-closed pre-flight validation that every `--c-src` file exists on disk.
-    pub fn validate_c_srcs_exist(c_srcs List[Text]) Result[Bool, Text] {
+    pub fn validate_c_srcs_exist(c_srcs List[Text]) Result[Bool, Text]
+        ensures match result { Ok(_) => true, Err(_) => c_srcs.len() > 0 }
+    {
+        if c_srcs.len() == 0 {
+            return Ok(true)
+        }
         var i = 0
-        while i < len(c_srcs) {
+        while i < c_srcs.len() {
             let p = c_srcs[i]
             if p.is_empty() || !fs.is_file(p) {
                 return Err("error: `--c-src` file not found: `" ++ p ++ "`")
@@ -38,9 +43,11 @@ impl CompanionBuildHelper {
     }
 
     /// Resolves host C compiler (`CC` env var if non-empty, else `cc`).
-    pub fn find_cc_bin() Text {
+    pub fn find_cc_bin(default_bin Text = "cc") Text
+        ensures default_bin.len() >= 1 => result.len() >= 1
+    {
         let cc_env = (env.Env.get("CC") ?? "").trim()
-        if !cc_env.is_empty() { cc_env } else { "cc" }
+        if cc_env.len() >= 1 { cc_env } else { default_bin }
     }
 
     /// Compiles all `--c-src` companion C/ObjC sources into `.o` objects inside `work_dir`.
@@ -49,8 +56,10 @@ impl CompanionBuildHelper {
         target Text,
         opts CompileOptions,
         work_dir Text
-    ) Result[List[Text], Text] {
-        if len(opts.c_srcs) == 0 {
+    ) Result[List[Text], Text]
+        ensures match result { Ok(_) => true, Err(_) => opts.c_srcs.len() > 0 }
+    {
+        if opts.c_srcs.len() == 0 {
             return Ok([])
         }
         discard CompanionBuildHelper.validate_c_srcs_exist(opts.c_srcs)?
@@ -64,10 +73,17 @@ impl CompanionBuildHelper {
         }
         var out_objs List[Text] = []
         var i = 0
-        while i < len(opts.c_srcs) {
+        while i < opts.c_srcs.len() {
             let c_path = opts.c_srcs[i]
             let c_obj = loader.PathUtil.join(work_dir, "c_companion_" ++ text.from_int(i) ++ ".o")
             var cc_args List[Text] = ["-c", opts.opt_level.cc_flag()]
+            if opts.debug_info {
+                cc_args.push("-g")
+            }
+            if opts.opt_level.is_size_opt() && !is_mac && !is_win {
+                cc_args.push("-ffunction-sections")
+                cc_args.push("-fdata-sections")
+            }
             if target == "x86_64-macos" {
                 cc_args.push("-arch")
                 cc_args.push("x86_64")
@@ -125,22 +141,60 @@ impl CompanionBuildHelper {
         }
     }
 
+    /// Appends size-optimization dead-stripping & optional link-time stripping flags (`--opt Os`/`Oz`)
+    /// without stripping debug symbols when `--debug` (`-g`) is requested.
+    pure fn append_size_link_flags(
+        inout cc_args List[Text],
+        target Text,
+        opts CompileOptions
+    ) {
+        let is_mac = target.ends_with("-macos")
+        let is_win = target.ends_with("-windows")
+        if opts.debug_info && !is_win {
+            cc_args.push("-g")
+        }
+        if !opts.opt_level.is_size_opt() {
+            return
+        }
+        if is_mac {
+            cc_args.push("-Wl,-dead_strip")
+            if !opts.debug_info {
+                cc_args.push("-Wl,-S")
+            }
+        } else if is_win {
+            cc_args.push("-Xlinker")
+            cc_args.push("/OPT:REF")
+            cc_args.push("-Xlinker")
+            cc_args.push("/OPT:ICF")
+        } else {
+            cc_args.push("-Wl,--gc-sections")
+            if !opts.debug_info && opts.lib_kind == BuildLibKind.LibExe {
+                cc_args.push("-Wl,--strip-all")
+            }
+        }
+    }
+
     /// Appends post-object linker search paths (`-L<dir>`) and libraries (`-l<lib>`).
     pure fn append_post_obj_link_flags(inout cc_args List[Text], opts CompileOptions) {
         var di = 0
-        while di < len(opts.link_dirs) {
+        while di < opts.link_dirs.len() {
             cc_args.push("-L" ++ opts.link_dirs[di])
             di = d_inc(di)
         }
         var li = 0
-        while li < len(opts.link_libs) {
+        while li < opts.link_libs.len() {
             cc_args.push("-l" ++ opts.link_libs[li])
             li = d_inc(li)
         }
     }
 
     /// Strips symbols from a built executable or shared library when `--strip` is requested.
-    pub fn strip_artifact(out_path Text, kind BuildLibKind, target Text) Result[Bool, Text] {
+    pub fn strip_artifact(out_path Text, kind BuildLibKind, target Text) Result[Bool, Text]
+        ensures match result { Ok(_) => out_path.len() > 0, Err(_) => true }
+    {
+        if out_path.len() == 0 {
+            return Err("`strip`: empty artifact path")
+        }
         if target.ends_with("-windows") {
             return Ok(true)
         }
@@ -164,7 +218,12 @@ impl CompanionBuildHelper {
     }
 
     /// Decodes `.kbc` bytes via `kova decode` and writes canonical `.kir` to `kir_out_path`.
-    pub fn emit_kir_file(kova_bin Text, kbc_path Text, kir_out_path Text) Result[Bool, Text] {
+    pub fn emit_kir_file(kova_bin Text, kbc_path Text, kir_out_path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => kbc_path.len() > 0 && kir_out_path.len() > 0, Err(_) => true }
+    {
+        if kbc_path.len() == 0 || kir_out_path.len() == 0 {
+            return Err("`--emit-kir`: empty input/output path")
+        }
         let dec = process.Process.spawn_capture(kova_bin, ["decode", kbc_path])
         if !dec.is_ok() {
             return Err("`--emit-kir` failed (`kova decode`): " ++ dec.stderr ++ dec.stdout)
@@ -176,7 +235,12 @@ impl CompanionBuildHelper {
     }
 
     /// Disassembles compiled `.o` via `objdump -d` (fallback `llvm-objdump -d`) into `asm_out_path`.
-    pub fn emit_asm_file(obj_path Text, asm_out_path Text) Result[Bool, Text] {
+    pub fn emit_asm_file(obj_path Text, asm_out_path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => obj_path.len() > 0 && asm_out_path.len() > 0, Err(_) => true }
+    {
+        if obj_path.len() == 0 || asm_out_path.len() == 0 {
+            return Err("`--emit-asm`: empty input/output path")
+        }
         var dis = process.Process.spawn_capture("objdump", ["-d", obj_path])
         if !dis.is_ok() {
             dis = process.Process.spawn_capture("llvm-objdump", ["-d", obj_path])
@@ -269,18 +333,18 @@ impl PinManifestAuditor {
         fn_name Text
     ) Option[Text] {
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             let did = prog.decls[di].raw()
-            if did > 0 && did <= len(arena.decls) {
+            if did > 0 && did <= arena.decls.len() {
                 let d = arena.decls[did - 1]
                 if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
                     return PinManifestAuditor.extract_verify_lean_str(arena, d.attrs)
                 }
                 if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                     var mi = 0
-                    while mi < len(d.methods) {
+                    while mi < d.methods.len() {
                         let mdid = d.methods[mi].raw()
-                        if mdid > 0 && mdid <= len(arena.decls) {
+                        if mdid > 0 && mdid <= arena.decls.len() {
                             let md = arena.decls[mdid - 1]
                             let qn_dot = if !d.name.is_empty() { d.name ++ "." ++ md.name } else { md.name }
                             let qn_col = if !d.name.is_empty() { d.name ++ "::" ++ md.name } else { md.name }
@@ -299,10 +363,10 @@ impl PinManifestAuditor {
 
     pure fn extract_verify_lean_str(arena syntax.AstArena, attrs List[syntax.AttrNode]) Option[Text] {
         var ai = 0
-        while ai < len(attrs) {
-            if attrs[ai].path == "verify.lean" && len(attrs[ai].args) >= 1 {
+        while ai < attrs.len() {
+            if attrs[ai].path == "verify.lean" && attrs[ai].args.len() >= 1 {
                 let eid = attrs[ai].args[0].raw()
-                if eid > 0 && eid <= len(arena.exprs) {
+                if eid > 0 && eid <= arena.exprs.len() {
                     let en = arena.exprs[eid - 1]
                     if en.kind.tag() == syntax.ExprKind.ExStr.tag() {
                         return Some(en.text)
@@ -322,23 +386,29 @@ impl PinManifestAuditor {
         pins_path Text,
         root_override Text,
         scan_override Text
-    ) Result[(Int, Text), (Int, Text)] {
-        if pins_path.is_empty() || !fs.is_file(pins_path) {
-            return Err((2, "error: `--pins` file not found: `" ++ pins_path ++ "`"))
+    ) Result[(Int, Text), (Int, Text)]
+        ensures match result { Ok(_) => pins_path.len() > 0, Err(_) => true }
+    {
+        if pins_path.len() == 0 {
+            return Err((2, "error: `--pins` file path is empty"))
         }
-        let raw = match fs.read(pins_path) {
+        let pp = pins_path
+        if !fs.is_file(pp) {
+            return Err((2, "error: `--pins` file not found: `" ++ pp ++ "`"))
+        }
+        let raw = match fs.read(pp) {
             Ok(s) => s
-            Err(e) => { return Err((1, "error: failed to read `--pins` `" ++ pins_path ++ "`: " ++ e.message())) }
+            Err(e) => { return Err((1, "error: failed to read `--pins` `" ++ pp ++ "`: " ++ e.message())) }
         }
-        let root = PinManifestAuditor.resolve_pin_root(pins_path, root_override)
+        let root = PinManifestAuditor.resolve_pin_root(pp, root_override)
         var entries List[ParsedPinEntry] = []
         let lines = raw.lines()
         var li = 0
-        while li < len(lines) {
+        while li < lines.len() {
             let tr = lines[li].trim()
             if !tr.is_empty() && !tr.starts_with("#") {
                 let cols = PinManifestAuditor.split_ws_fields(tr)
-                if len(cols) != 3 {
+                if cols.len() != 3 {
                     return Err((
                             1,
                             "FAIL-CLOSED `--pins` malformed line " ++ text.from_int(d_inc(li))
@@ -373,7 +443,7 @@ impl PinManifestAuditor {
             }
             li = d_inc(li)
         }
-        if len(entries) == 0 {
+        if entries.len() == 0 {
             return Err((1, "FAIL-CLOSED `--pins`: vacuous 0-entry pin manifest `" ++ pins_path ++ "`"))
         }
 
@@ -381,7 +451,7 @@ impl PinManifestAuditor {
         var checked_lean_paths List[Text] = []
         var checked_lean_toks List[List[LeanLexTok]] = []
         var ei = 0
-        while ei < len(entries) {
+        while ei < entries.len() {
             let ent = entries[ei]
             let src_full = loader.PathUtil.join(root, ent.rel_file)
             if !fs.is_file(src_full) {
@@ -416,7 +486,7 @@ impl PinManifestAuditor {
             let lean_full = loader.PathUtil.join(root, ent.lean_file)
             var found_idx = -1
             var ci = 0
-            while ci < len(checked_lean_paths) {
+            while ci < checked_lean_paths.len() {
                 if checked_lean_paths[ci] == lean_full {
                     found_idx = ci
                     break
@@ -424,7 +494,7 @@ impl PinManifestAuditor {
                 ci = d_inc(ci)
             }
             var ltoks List[LeanLexTok] = []
-            if found_idx >= 0 && found_idx < len(checked_lean_toks) {
+            if found_idx >= 0 && found_idx < checked_lean_toks.len() {
                 ltoks = checked_lean_toks[found_idx]
             } else {
                 if !fs.is_file(lean_full) {
@@ -472,9 +542,9 @@ impl PinManifestAuditor {
             }
         }
 
-        let msg = "VERIFY-PINS PASS (" ++ text.from_int(len(entries)) ++ "/" ++ text.from_int(len(entries))
-            ++ " pins verified, " ++ text.from_int(len(checked_lean_paths)) ++ " Lean 4 file(s) clean)"
-        Ok((len(entries), msg))
+        let msg = "VERIFY-PINS PASS (" ++ text.from_int(entries.len()) ++ "/" ++ text.from_int(entries.len())
+            ++ " pins verified, " ++ text.from_int(checked_lean_paths.len()) ++ " Lean 4 file(s) clean)"
+        Ok((entries.len(), msg))
     }
 }
 
@@ -493,7 +563,7 @@ pub record RedundantCheckAuditor {}
 impl RedundantCheckAuditor {
     pure fn expr_is_zero(arena syntax.AstArena, eid syntax.ExprId) Bool {
         let id = eid.raw()
-        if id <= 0 || id > len(arena.exprs) {
+        if id <= 0 || id > arena.exprs.len() {
             return false
         }
         let en = arena.exprs[id - 1]
@@ -501,16 +571,23 @@ impl RedundantCheckAuditor {
     }
 
     pure fn expr_ident_name(arena syntax.AstArena, eid syntax.ExprId) Text {
-        let id = eid.raw()
-        if id <= 0 || id > len(arena.exprs) {
-            return ""
-        }
-        let en = arena.exprs[id - 1]
-        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            return en.text
-        }
-        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
-            return RedundantCheckAuditor.expr_ident_name(arena, en.lhs)
+        var cur = eid
+        var depth = 0
+        while depth < 8 {
+            let id = cur.raw()
+            if id <= 0 || id > arena.exprs.len() {
+                return ""
+            }
+            let en = arena.exprs[id - 1]
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                return en.text
+            }
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0 {
+                cur = en.lhs
+                depth = d_inc(depth)
+            } else {
+                return ""
+            }
         }
         ""
     }
@@ -526,7 +603,7 @@ impl RedundantCheckAuditor {
             return
         }
         let id = eid.raw()
-        if id <= 0 || id > len(arena.exprs) {
+        if id <= 0 || id > arena.exprs.len() {
             return
         }
         let en = arena.exprs[id - 1]
@@ -551,12 +628,12 @@ impl RedundantCheckAuditor {
 
     pure fn has_allow_redundant(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             if attrs[i].path == "allow" {
                 var ai = 0
-                while ai < len(attrs[i].args) {
+                while ai < attrs[i].args.len() {
                     let eid = attrs[i].args[ai].raw()
-                    if eid > 0 && eid <= len(arena.exprs) && arena.exprs[eid - 1].text == "redundant_check" {
+                    if eid > 0 && eid <= arena.exprs.len() && arena.exprs[eid - 1].text == "redundant_check" {
                         return true
                     }
                     ai = d_inc(ai)
@@ -569,7 +646,7 @@ impl RedundantCheckAuditor {
 
     pure fn find_refined_bound(bounds List[RefinedBoundInfo], ty_name Text) Option[RefinedBoundInfo] {
         var i = 0
-        while i < len(bounds) {
+        while i < bounds.len() {
             if bounds[i].ty_name == ty_name {
                 return Some(bounds[i])
             }
@@ -580,19 +657,21 @@ impl RedundantCheckAuditor {
 
     /// Scans a parsed program for `if` checks redundantly implied/contradicted by nominal
     /// `type ... where` / `alias ... where` parameter invariants, printing non-fatal `W0451`.
-    pub fn scan_and_warn(file Text, parsed syntax.ParseOutput) Int {
+    pub fn scan_and_warn(file Text, parsed syntax.ParseOutput) Int
+        ensures result >= 0
+    {
         let arena = parsed.arena
         var bounds List[RefinedBoundInfo] = []
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             let did = parsed.program.decls[di].raw()
-            if did > 0 && did <= len(arena.decls) {
+            if did > 0 && did <= arena.decls.len() {
                 let d = arena.decls[did - 1]
-                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && len(d.clauses) > 0 {
+                if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.clauses.len() > 0 {
                     var ge0 = false
                     var gt0 = false
                     var ci = 0
-                    while ci < len(d.clauses) {
+                    while ci < d.clauses.len() {
                         RedundantCheckAuditor.analyze_where_pred(arena, d.clauses[ci], ge0, gt0, 0)
                         ci = d_inc(ci)
                     }
@@ -603,18 +682,20 @@ impl RedundantCheckAuditor {
             }
             di = d_inc(di)
         }
-        if len(bounds) == 0 {
+        if bounds.len() == 0 {
             return 0
         }
         var warnings = 0
         di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len()
+            invariant warnings >= 0 && di >= 0
+        {
             let did = parsed.program.decls[di].raw()
-            if did > 0 && did <= len(arena.decls) {
+            if did > 0 && did <= arena.decls.len() {
                 let d = arena.decls[did - 1]
                 if d.kind.tag() == syntax.DeclKind.DkFn.tag()
                     && !d.is_unsafe && !d.is_ghost && !d.is_proof && !d.is_comptime
-                    && len(d.type_params) == 0
+                    && d.type_params.len() == 0
                     && !taut_verify_pure.attrs_has(d.attrs, "test")
                     && !taut_verify_pure.attrs_has(d.attrs, "ffi.export")
                     && !taut_verify_pure.attrs_has(d.attrs, "verify.model_check")
@@ -622,9 +703,9 @@ impl RedundantCheckAuditor {
                     var pnames List[Text] = []
                     var pbounds List[RefinedBoundInfo] = []
                     var pi = 0
-                    while pi < len(d.params) {
+                    while pi < d.params.len() {
                         let tid = d.params[pi].ty.raw()
-                        if tid > 0 && tid <= len(arena.types) {
+                        if tid > 0 && tid <= arena.types.len() {
                             let tname = arena.types[tid - 1].name
                             match RedundantCheckAuditor.find_refined_bound(bounds, tname) {
                                 Some(rb) => {
@@ -636,22 +717,26 @@ impl RedundantCheckAuditor {
                         }
                         pi = d_inc(pi)
                     }
-                    if len(pnames) > 0 {
+                    if pnames.len() > 0 {
                         let ds = d.span.start.raw()
                         let de = d.span.end.raw()
                         var ei = 0
-                        while ei < len(arena.exprs) {
+                        while ei < arena.exprs.len()
+                            invariant warnings >= 0 && ei >= 0
+                        {
                             let en = arena.exprs[ei]
                             let es = en.span.start.raw()
                             if en.kind.tag() == syntax.ExprKind.ExIf.tag() && es >= ds && es <= de {
                                 let cid = en.cond.raw()
-                                if cid > 0 && cid <= len(arena.exprs) {
+                                if cid > 0 && cid <= arena.exprs.len() {
                                     let cen = arena.exprs[cid - 1]
                                     if cen.kind.tag() == syntax.ExprKind.ExBinary.tag()
                                         && RedundantCheckAuditor.expr_is_zero(arena, cen.rhs) {
                                         let vnm = RedundantCheckAuditor.expr_ident_name(arena, cen.lhs)
                                         var ki = 0
-                                        while ki < len(pnames) && ki < len(pbounds) {
+                                        while ki < pnames.len() && ki < pbounds.len()
+                                            invariant warnings >= 0 && ki >= 0
+                                        {
                                             if pnames[ki] == vnm {
                                                 let rb = pbounds[ki]
                                                 let op = cen.bin_op.tag()
@@ -685,14 +770,19 @@ impl RedundantCheckAuditor {
         warnings
     }
 
-    pub fn warn_path(path Text, opts CompileOptions) Int {
+    pub fn warn_path(path Text, opts CompileOptions) Int
+        ensures result >= 0
+    {
         discard opts
         if fs.is_dir(path) {
             let files = cov_discover_dir_taut_files(path)
             var tot = 0
             var i = 0
-            while i < len(files) {
-                tot = d_add(tot, RedundantCheckAuditor.warn_path(files[i], opts))
+            while i < files.len()
+                invariant tot >= 0 && i >= 0
+            {
+                let sub = RedundantCheckAuditor.warn_path(files[i], opts)
+                tot = d_add(tot, sub)
                 i = d_inc(i)
             }
             return tot
@@ -706,7 +796,10 @@ impl RedundantCheckAuditor {
             Err(_) => { return 0 }
         }
         match syntax.Parser.parse_source(src) {
-            Ok(p) => RedundantCheckAuditor.scan_and_warn(path, p)
+            Ok(p) => {
+                let w = RedundantCheckAuditor.scan_and_warn(path, p)
+                w
+            }
             // @allow(silent_err_swallow: advisory W0451 scan; primary check reports parse errors fail-closed)
             Err(_) => 0
         }
@@ -726,31 +819,44 @@ impl CliMultiPathRunner {
             || name.match("target" | "build" | "dist" | "node_modules")
     }
 
-    fn discover_fmt_files_rec(cur_dir Text, depth Int, inout out List[Text]) {
-        if depth > 16 || len(out) >= 2048 {
-            return
+    fn discover_fmt_files_rec(cur_dir Text, depth Int, inout out List[Text]) Int
+        ensures result >= 0
+    {
+        if depth > 16 || out.len() >= 2048 {
+            return 0
         }
         let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var added = 0
         var i = 0
-        while i < len(ents) && len(out) < 2048 {
+        while i < ents.len() && out.len() < 2048
+            invariant added >= 0 && i >= 0
+        {
             let nm = ents[i]
             let full = loader.PathUtil.join(cur_dir, nm)
             if fs.is_dir(full) {
                 if !CliMultiPathRunner.is_skip_fmt_dir(nm) {
-                    CliMultiPathRunner.discover_fmt_files_rec(full, d_inc(depth), out)
+                    let sub = CliMultiPathRunner.discover_fmt_files_rec(full, d_inc(depth), out)
+                    added = d_add(added, sub)
                 }
             } else if nm.ends_with(".taut") && fs.is_file(full) {
                 out.push(full)
+                added = d_inc(added)
             }
             i = d_inc(i)
         }
+        added
     }
 
     /// Expands one or more file/directory arguments into a deduplicated list of `.taut` files.
-    pub fn discover_fmt_targets(paths List[Text]) Result[List[Text], Text] {
+    pub fn discover_fmt_targets(paths List[Text]) Result[List[Text], Text]
+        ensures match result { Ok(_) => true, Err(_) => paths.len() > 0 }
+    {
+        if paths.len() == 0 {
+            return Ok([])
+        }
         var out List[Text] = []
         var pi = 0
-        while pi < len(paths) {
+        while pi < paths.len() {
             let p = paths[pi]
             if fs.is_file(p) {
                 if !ws_text_list_has(out, p) {
@@ -758,12 +864,12 @@ impl CliMultiPathRunner {
                 }
             } else if fs.is_dir(p) {
                 var found List[Text] = []
-                CliMultiPathRunner.discover_fmt_files_rec(loader.PathUtil.normalize(p), 0, found)
-                if len(found) == 0 {
+                discard CliMultiPathRunner.discover_fmt_files_rec(loader.PathUtil.normalize(p), 0, found)
+                if found.len() == 0 {
                     return Err("error: no `.taut` files found in directory `" ++ p ++ "`")
                 }
                 var fi = 0
-                while fi < len(found) {
+                while fi < found.len() {
                     if !ws_text_list_has(out, found[fi]) {
                         out.push(found[fi])
                     }
@@ -778,8 +884,10 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc fmt [--check] <path1> [path2 ...]` across files and directories.
-    pub fn run_fmt(paths List[Text], check_only Bool) Int {
-        if len(paths) == 0 {
+    pub fn run_fmt(paths List[Text], check_only Bool) Int
+        ensures result >= 0 && result <= 2
+    {
+        if paths.len() == 0 {
             io.eprintln("error: `fmt` requires <file-or-dir>...")
             return 2
         }
@@ -793,7 +901,7 @@ impl CliMultiPathRunner {
         var diff_count = 0
         var err_count = 0
         var fi = 0
-        while fi < len(files) {
+        while fi < files.len() {
             let fp = files[fi]
             match CompilerPipeline.format_file(fp, check_only) {
                 Ok(res) => {
@@ -819,23 +927,23 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc check [flags] <path1> <path2> ...` across multiple files/directories.
-    pub fn run_check_multi(paths List[Text], opts CompileOptions) Int {
+    pub fn run_check_multi(paths List[Text], opts CompileOptions) Int
+        ensures result >= 0 && result <= 1
+    {
         var all_ok = true
         var agg_prof = VerifyProfileReport.empty("multi", "target=any", false)
         var has_prof = false
         var pi = 0
-        while pi < len(paths) {
+        while pi < paths.len() {
             let p = paths[pi]
             if opts.warn_redundant_checks {
                 discard RedundantCheckAuditor.warn_path(p, opts)
             }
             if fs.is_dir(p) {
-                let (
-                    summary,
-                    warn,
-                    _,
-                    prof
-                ) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(p, opts)
+                let wp_res = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(p, opts)
+                let summary = wp_res.summary
+                let warn = wp_res.warn
+                let prof = wp_res.profile
                 if !has_prof {
                     agg_prof = prof
                     has_prof = true
@@ -852,7 +960,11 @@ impl CliMultiPathRunner {
                 }
                 if !summary.ok { all_ok = false }
             } else {
-                let (summary, cov_opt, warn, _, prof) = VerifyFineCache.check_file_with_policy_and_profile(p, opts)
+                let fp_res = VerifyFineCache.check_file_with_policy_and_profile(p, opts)
+                let summary = fp_res.summary
+                let cov_opt = fp_res.cov
+                let warn = fp_res.warn
+                let prof = fp_res.profile
                 if !has_prof {
                     agg_prof = prof
                     has_prof = true
@@ -896,7 +1008,7 @@ impl CliMultiPathRunner {
         }
         var out List[Text] = []
         var i = 0
-        while i < len(all_tests) {
+        while i < all_tests.len() {
             let tn = all_tests[i]
             let matched = if exact { tn == filter_pat } else { tn.contains(filter_pat) }
             if matched {
@@ -914,7 +1026,7 @@ impl CliMultiPathRunner {
         hb.push_line("")
         hb.push_line("pub fn main() Int {")
         var ti = 0
-        while ti < len(tests) {
+        while ti < tests.len() {
             let tn = tests[ti]
             hb.push("    ")
             hb.push(tn)
@@ -925,7 +1037,7 @@ impl CliMultiPathRunner {
             ti = d_inc(ti)
         }
         hb.push("    println(\"test result: ok. ")
-        hb.push_int(len(tests))
+        hb.push_int(tests.len())
         hb.push(" passed; 0 failed")
         if filtered_out > 0 {
             hb.push("; ")
@@ -938,37 +1050,18 @@ impl CliMultiPathRunner {
         hb.finish()
     }
 
-    /// Executes `tautc test [flags] <path1> [path2 ...]` cleanly.
-    pub fn run_test_multi(paths List[Text], opts CompileOptions) Int {
-        if len(paths) == 0 {
-            io.eprintln("error: `test` requires <file|pkg>")
-            return 2
-        }
-        var final_rc = 0
-        var pi = 0
-        while pi < len(paths) {
-            match CompilerPipeline.test_path(paths[pi], opts) {
-                Ok(res) => {
-                    if !res.2.is_empty() { io.print(res.2) }
-                    if !res.3.is_empty() { io.eprint(res.3) }
-                    if res.0 != 0 && final_rc == 0 {
-                        final_rc = res.0
-                    }
-                }
-                Err(e) => {
-                    io.eprintln(e)
-                    if final_rc == 0 {
-                        final_rc = 1
-                    }
-                }
-            }
-            pi = d_inc(pi)
-        }
-        final_rc
+    /// Executes `tautc test [flags] <path1> [path2 ...]` cleanly via selective `TestResultCache`.
+    pub fn run_test_multi(paths List[Text], opts CompileOptions) Int
+        ensures result >= 0
+    {
+        let rc = TestResultCache.run_workspace_or_multi(paths, opts)
+        rc
     }
 
     /// Executes `tautc verify-proofs [<dir>] [--pins <file>] [--solver ...] [--json]`.
-    pub fn run_verify_proofs(target Text, opts CompileOptions) Int {
+    pub fn run_verify_proofs(target Text, opts CompileOptions) Int
+        ensures result >= 0 && result <= 2
+    {
         if !opts.pins_path.is_empty() {
             match PinManifestAuditor.audit_pins_file(opts.pins_path, opts.pins_root, opts.pins_scan) {
                 Err((rc, msg)) => {
@@ -983,7 +1076,8 @@ impl CliMultiPathRunner {
                     } else {
                         io.eprintln(msg)
                     }
-                    return rc
+                    let safe_rc = if rc == 2 { 2 } else { 1 }
+                    return safe_rc
                 }
                 Ok((cnt, msg)) => {
                     if opts.json_output && target.is_empty() {
@@ -1007,6 +1101,15 @@ impl CliMultiPathRunner {
         if target.is_empty() {
             io.eprintln("error: `verify-proofs` requires <dir> or `--pins <file>`")
             return 2
+        }
+        if opts.verify_parity {
+            let prep = ProofParityRunner.verify_proofs_parity(target)
+            if opts.json_output {
+                io.println(prep.to_json())
+            } else {
+                io.println(prep.format_human())
+            }
+            return if prep.ok && prep.parity_ok { 0 } else { 1 }
         }
         let rep = CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
         if opts.json_output {

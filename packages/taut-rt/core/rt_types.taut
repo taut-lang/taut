@@ -12,6 +12,9 @@
 import std.ffi
 import std.mem
 
+/// Audits non-pure runtime procedures against 0-sorry Lean 4 state-transition theorems.
+attr lean_model(pin Text)
+
 /// Opaque ISO C `FILE*` stream pointer (used by `fflush`).
 @derive(Eq)
 pub type FileStreamPtr = MutPtr[CVoid]
@@ -165,60 +168,60 @@ impl ObjPtr {
     @inline
     @mem.no_heap
     pub pure fn slot_addr(self, idx Int) RawAddr {
-        RawAddr.from(self.raw() + OFF_FIELDS + idx * 8)
+        RawAddr.from(wrapping { self.raw() + wrapping { OFF_FIELDS + wrapping { idx * 8 } } })
     }
 
     @inline
     @mem.no_heap
-    pub fn read_rc(self) RefCount {
+    fn read_rc(self) RefCount {
         RefCount.from(self.addr().rd_i64())
     }
 
     @inline
     @mem.no_heap
-    pub fn read_tag(self) Int {
+    fn read_tag(self) Int {
         self.header_addr(OFF_TAG).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_tag(self, tag Int) {
+    fn write_tag(self, tag Int) {
         self.header_addr(OFF_TAG).wr_i64(tag)
     }
 
     @inline
     @mem.no_heap
-    pub fn read_len(self) Int {
+    fn read_len(self) Int {
         self.header_addr(OFF_LEN).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_len(self, n Int) {
+    fn write_len(self, n Int) {
         self.header_addr(OFF_LEN).wr_i64(n)
     }
 
     @inline
     @mem.no_heap
-    pub fn read_cap(self) Int {
+    fn read_cap(self) Int {
         self.header_addr(OFF_CAP).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_cap(self, cap_words Int) {
+    fn write_cap(self, cap_words Int) {
         self.header_addr(OFF_CAP).wr_i64(cap_words)
     }
 
     @inline
     @mem.no_heap
-    pub fn read_mask(self) Int {
+    fn read_mask(self) Int {
         self.header_addr(OFF_MASK).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_mask(self, mask Int) {
+    fn write_mask(self, mask Int) {
         self.header_addr(OFF_MASK).wr_i64(mask)
     }
 }
@@ -308,37 +311,37 @@ impl BufHandle {
 
     @inline
     @mem.no_heap
-    pub fn read_data(self) RawAddr {
+    fn read_data(self) RawAddr {
         RawAddr.from(self.field_addr(BUF_OFF_DATA).rd_i64())
     }
 
     @inline
     @mem.no_heap
-    pub fn write_data(self, p RawAddr) {
+    fn write_data(self, p RawAddr) {
         self.field_addr(BUF_OFF_DATA).wr_i64(p.raw())
     }
 
     @inline
     @mem.no_heap
-    pub fn read_len(self) Int {
+    fn read_len(self) Int {
         self.field_addr(BUF_OFF_LEN).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_len(self, n Int) {
+    fn write_len(self, n Int) {
         self.field_addr(BUF_OFF_LEN).wr_i64(n)
     }
 
     @inline
     @mem.no_heap
-    pub fn read_cap(self) Int {
+    fn read_cap(self) Int {
         self.field_addr(BUF_OFF_CAP).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_cap(self, c Int) {
+    fn write_cap(self, c Int) {
         self.field_addr(BUF_OFF_CAP).wr_i64(c)
     }
 }
@@ -358,49 +361,49 @@ impl WeakCbPtr {
 
     @inline
     @mem.no_heap
-    pub fn target(self) ObjPtr {
+    fn target(self) ObjPtr {
         ObjPtr.from(self.field_addr(WCB_OFF_TARGET).rd_i64())
     }
 
     @inline
     @mem.no_heap
-    pub fn set_target(self, t ObjPtr) {
+    fn set_target(self, t ObjPtr) {
         self.field_addr(WCB_OFF_TARGET).wr_i64(t.raw())
     }
 
     @inline
     @mem.no_heap
-    pub fn alive(self) Int {
+    fn alive(self) Int {
         self.field_addr(WCB_OFF_ALIVE).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn set_alive(self, v Int) {
+    fn set_alive(self, v Int) {
         self.field_addr(WCB_OFF_ALIVE).wr_i64(v)
     }
 
     @inline
     @mem.no_heap
-    pub fn count(self) Int {
+    fn count(self) Int {
         self.field_addr(WCB_OFF_COUNT).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn set_count(self, c Int) {
+    fn set_count(self, c Int) {
         self.field_addr(WCB_OFF_COUNT).wr_i64(c)
     }
 
     @inline
     @mem.no_heap
-    pub fn next(self) WeakCbPtr {
+    fn next(self) WeakCbPtr {
         WeakCbPtr.from(self.field_addr(WCB_OFF_NEXT).rd_i64())
     }
 
     @inline
     @mem.no_heap
-    pub fn set_next(self, nxt WeakCbPtr) {
+    fn set_next(self, nxt WeakCbPtr) {
         self.field_addr(WCB_OFF_NEXT).wr_i64(nxt.raw())
     }
 }
@@ -428,43 +431,43 @@ impl ArenaStatePtr {
 
     @inline
     @mem.no_heap
-    pub fn read_slab(self) SlabPtr {
+    fn read_slab(self) SlabPtr {
         SlabPtr.from(self.field_addr(0).rd_i64())
     }
 
     @inline
     @mem.no_heap
-    pub fn write_slab(self, s SlabPtr) {
+    fn write_slab(self, s SlabPtr) {
         self.field_addr(0).wr_i64(s.raw())
     }
 
     @inline
     @mem.no_heap
-    pub fn read_depth(self) Int {
+    fn read_depth(self) Int {
         self.field_addr(8).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_depth(self, d Int) {
+    fn write_depth(self, d Int) {
         self.field_addr(8).wr_i64(d)
     }
 
     @inline
     @mem.no_heap
     pub pure fn mark_addr(self, idx Int) RawAddr {
-        RawAddr.from(self.raw() + 16 + idx * 16)
+        RawAddr.from(wrapping { self.raw() + wrapping { 16 + wrapping { idx * 16 } } })
     }
 
     @inline
     @mem.no_heap
-    pub fn read_paused_depth(self) Int {
+    fn read_paused_depth(self) Int {
         self.field_addr(1040).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn write_paused_depth(self, d Int) {
+    fn write_paused_depth(self, d Int) {
         self.field_addr(1040).wr_i64(d)
     }
 }
@@ -484,37 +487,37 @@ impl SlabPtr {
 
     @inline
     @mem.no_heap
-    pub fn prev(self) SlabPtr {
+    fn prev(self) SlabPtr {
         SlabPtr.from(self.field_addr(0).rd_i64())
     }
 
     @inline
     @mem.no_heap
-    pub fn set_prev(self, p SlabPtr) {
+    fn set_prev(self, p SlabPtr) {
         self.field_addr(0).wr_i64(p.raw())
     }
 
     @inline
     @mem.no_heap
-    pub fn used(self) Int {
+    fn used(self) Int {
         self.field_addr(8).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn set_used(self, u Int) {
+    fn set_used(self, u Int) {
         self.field_addr(8).wr_i64(u)
     }
 
     @inline
     @mem.no_heap
-    pub fn cap(self) Int {
+    fn cap(self) Int {
         self.field_addr(16).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn set_cap(self, c Int) {
+    fn set_cap(self, c Int) {
         self.field_addr(16).wr_i64(c)
     }
 }
@@ -548,49 +551,49 @@ impl DropNodePtr {
 
     @inline
     @mem.no_heap
-    pub fn tag(self) Int {
+    fn tag(self) Int {
         self.field_addr(0).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn set_tag(self, t Int) {
+    fn set_tag(self, t Int) {
         self.field_addr(0).wr_i64(t)
     }
 
     @inline
     @mem.no_heap
-    pub fn fn_ptr(self) Int {
+    fn fn_ptr(self) Int {
         self.field_addr(8).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn set_fn_ptr(self, f Int) {
+    fn set_fn_ptr(self, f Int) {
         self.field_addr(8).wr_i64(f)
     }
 
     @inline
     @mem.no_heap
-    pub fn is_inout(self) Int {
+    fn is_inout(self) Int {
         self.field_addr(16).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    pub fn set_is_inout(self, io Int) {
+    fn set_is_inout(self, io Int) {
         self.field_addr(16).wr_i64(io)
     }
 
     @inline
     @mem.no_heap
-    pub fn next(self) DropNodePtr {
+    fn next(self) DropNodePtr {
         DropNodePtr.from(self.field_addr(24).rd_i64())
     }
 
     @inline
     @mem.no_heap
-    pub fn set_next(self, nxt DropNodePtr) {
+    fn set_next(self, nxt DropNodePtr) {
         self.field_addr(24).wr_i64(nxt.raw())
     }
 }

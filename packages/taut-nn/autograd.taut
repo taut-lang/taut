@@ -7,8 +7,6 @@
 //   - Overloaded `nn.tensor(data)` (1D `[1, N]`) & `nn.tensor(rows, cols, data)` (2D `[R, C]`)
 //   - Private internal computation tape — zero public `tape_*` boilerplate, acyclic Perceus RC (`live_objects == 0`)!
 
-import std.core as types
-
 // =========================================================================
 // 1. Private Internal Reverse-Mode Tape (Zero Public Tape Boilerplate)
 // =========================================================================
@@ -47,8 +45,10 @@ record AutogradTape {
     nodes List[TapeNode]
 }
 
-pure fn ag_zeros_f64(n Int) List[Float] {
-    list_filled(if n > 0 { n } else { 0 }, 0.0)
+pure fn ag_zeros_f64(n Int) List[Float]
+    ensures n >= 0 => result.len() == n
+{
+    if n > 0 { list_filled(n, 0.0) } else { [] }
 }
 
 pure fn tape_new() AutogradTape {
@@ -56,8 +56,8 @@ pure fn tape_new() AutogradTape {
 }
 
 pure fn tape_leaf(inout tape AutogradTape, rows Int, cols Int, data List[Float]) Int {
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             op = OpLeaf,
             rows,
             cols,
@@ -65,22 +65,22 @@ pure fn tape_leaf(inout tape AutogradTape, rows Int, cols Int, data List[Float])
             rhs = -1,
             aux = 0.0,
             data,
-            grad = ag_zeros_f64(len(data)),
+            grad = ag_zeros_f64(data.len()),
             targets = [],
     })
     id
 }
 
 pure fn tape_data(tape AutogradTape, id Int) List[Float] {
-    if id >= 0 && id < len(tape.nodes) { tape.nodes[id].data } else { [] }
+    if id >= 0 && id < tape.nodes.len() { tape.nodes[id].data } else { [] }
 }
 
 pure fn tape_grad(tape AutogradTape, id Int) List[Float] {
-    if id >= 0 && id < len(tape.nodes) { tape.nodes[id].grad } else { [] }
+    if id >= 0 && id < tape.nodes.len() { tape.nodes[id].grad } else { [] }
 }
 
 pure fn tape_scalar(tape AutogradTape, id Int) Float {
-    if id >= 0 && id < len(tape.nodes) && len(tape.nodes[id].data) > 0 {
+    if id >= 0 && id < tape.nodes.len() && tape.nodes[id].data.len() > 0 {
         tape.nodes[id].data[0]
     } else {
         0.0
@@ -88,29 +88,42 @@ pure fn tape_scalar(tape AutogradTape, id Int) Float {
 }
 
 pure fn tape_matmul(inout tape AutogradTape, a_id Int, b_id Int) Int {
-    if a_id < 0 || a_id >= len(tape.nodes) || b_id < 0 || b_id >= len(tape.nodes) { return -1 }
+    if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
     let m = a.rows
     let k_dim = a.cols
     let n = b.cols
-    var out = ag_zeros_f64(m * n)
-    for r in 0..m {
-        for c in 0..n {
+    let total = if m > 0 && n > 0 && m <= 65536 && n <= 65536 { m * n } else { 0 }
+    var out = ag_zeros_f64(total)
+    var r = 0
+    while r < m
+        invariant 0 <= r
+    {
+        var c = 0
+        while c < n
+            invariant 0 <= c
+        {
             var acc = 0.0
-            for k in 0..k_dim {
+            var k = 0
+            while k < k_dim
+                invariant 0 <= k
+            {
                 let ia = r * k_dim + k
                 let ib = k * n + c
-                if ia < len(a.data) && ib < len(b.data) {
+                if ia >= 0 && ia < a.data.len() && ib >= 0 && ib < b.data.len() {
                     acc += a.data[ia] * b.data[ib]
                 }
+                k += 1
             }
             let io = r * n + c
-            if io < len(out) { out[io] = acc }
+            if io >= 0 && io < out.len() { out[io] = acc }
+            c += 1
         }
+        r += 1
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             op = OpMatMul,
             rows = m,
             cols = n,
@@ -118,24 +131,26 @@ pure fn tape_matmul(inout tape AutogradTape, a_id Int, b_id Int) Int {
             rhs = b_id,
             aux = 0.0,
             data = out,
-            grad = ag_zeros_f64(m * n),
+            grad = ag_zeros_f64(total),
             targets = [],
     })
     id
 }
 
 pure fn tape_add(inout tape AutogradTape, a_id Int, b_id Int) Int {
-    if a_id < 0 || a_id >= len(tape.nodes) || b_id < 0 || b_id >= len(tape.nodes) { return -1 }
+    if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
-    let sz = len(a.data)
-    let lim = if sz < len(b.data) { sz } else { len(b.data) }
+    let sz = a.data.len()
+    let lim = if sz < b.data.len() { sz } else { b.data.len() }
     var out = ag_zeros_f64(sz)
     for i in 0..lim {
-        out[i] = a.data[i] + b.data[i]
+        if i < a.data.len() && i < b.data.len() && i < out.len() {
+            out[i] = a.data[i] + b.data[i]
+        }
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..a,
             op = OpAdd,
             lhs = a_id,
@@ -149,17 +164,19 @@ pure fn tape_add(inout tape AutogradTape, a_id Int, b_id Int) Int {
 }
 
 pure fn tape_sub(inout tape AutogradTape, a_id Int, b_id Int) Int {
-    if a_id < 0 || a_id >= len(tape.nodes) || b_id < 0 || b_id >= len(tape.nodes) { return -1 }
+    if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
-    let sz = len(a.data)
-    let lim = if sz < len(b.data) { sz } else { len(b.data) }
+    let sz = a.data.len()
+    let lim = if sz < b.data.len() { sz } else { b.data.len() }
     var out = ag_zeros_f64(sz)
     for i in 0..lim {
-        out[i] = a.data[i] - b.data[i]
+        if i < a.data.len() && i < b.data.len() && i < out.len() {
+            out[i] = a.data[i] - b.data[i]
+        }
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..a,
             op = OpSub,
             lhs = a_id,
@@ -173,17 +190,19 @@ pure fn tape_sub(inout tape AutogradTape, a_id Int, b_id Int) Int {
 }
 
 pure fn tape_mul(inout tape AutogradTape, a_id Int, b_id Int) Int {
-    if a_id < 0 || a_id >= len(tape.nodes) || b_id < 0 || b_id >= len(tape.nodes) { return -1 }
+    if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
-    let sz = len(a.data)
-    let lim = if sz < len(b.data) { sz } else { len(b.data) }
+    let sz = a.data.len()
+    let lim = if sz < b.data.len() { sz } else { b.data.len() }
     var out = ag_zeros_f64(sz)
     for i in 0..lim {
-        out[i] = a.data[i] * b.data[i]
+        if i < a.data.len() && i < b.data.len() && i < out.len() {
+            out[i] = a.data[i] * b.data[i]
+        }
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..a,
             op = OpMul,
             lhs = a_id,
@@ -197,18 +216,20 @@ pure fn tape_mul(inout tape AutogradTape, a_id Int, b_id Int) Int {
 }
 
 pure fn tape_div(inout tape AutogradTape, a_id Int, b_id Int) Int {
-    if a_id < 0 || a_id >= len(tape.nodes) || b_id < 0 || b_id >= len(tape.nodes) { return -1 }
+    if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
-    let sz = len(a.data)
-    let lim = if sz < len(b.data) { sz } else { len(b.data) }
+    let sz = a.data.len()
+    let lim = if sz < b.data.len() { sz } else { b.data.len() }
     var out = ag_zeros_f64(sz)
     for i in 0..lim {
-        let bv = b.data[i]
-        out[i] = if nn_abs(bv) > 0.000000000001 { a.data[i] / bv } else { 0.0 }
+        if i < a.data.len() && i < b.data.len() && i < out.len() {
+            let bv = b.data[i]
+            out[i] = if nn_abs(bv) > 0.000000000001 { a.data[i] / bv } else { 0.0 }
+        }
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..a,
             op = OpDiv,
             lhs = a_id,
@@ -222,21 +243,29 @@ pure fn tape_div(inout tape AutogradTape, a_id Int, b_id Int) Int {
 }
 
 pure fn tape_add_bias(inout tape AutogradTape, x_id Int, bias_id Int) Int {
-    if x_id < 0 || x_id >= len(tape.nodes) || bias_id < 0 || bias_id >= len(tape.nodes) { return -1 }
+    if x_id < 0 || x_id >= tape.nodes.len() || bias_id < 0 || bias_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let b = tape.nodes[bias_id]
-    let sz = len(x.data)
+    let sz = x.data.len()
     var out = ag_zeros_f64(sz)
-    for r in 0..x.rows {
-        for c in 0..x.cols {
+    var r = 0
+    while r < x.rows
+        invariant 0 <= r
+    {
+        var c = 0
+        while c < x.cols
+            invariant 0 <= c
+        {
             let idx = r * x.cols + c
-            if idx < sz && c < len(b.data) {
+            if idx >= 0 && idx < sz && idx < out.len() && c < b.data.len() {
                 out[idx] = x.data[idx] + b.data[c]
             }
+            c += 1
         }
+        r += 1
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..x,
             op = OpAddBias,
             lhs = x_id,
@@ -250,15 +279,15 @@ pure fn tape_add_bias(inout tape AutogradTape, x_id Int, bias_id Int) Int {
 }
 
 pure fn tape_scale(inout tape AutogradTape, x_id Int, factor Float) Int {
-    if x_id < 0 || x_id >= len(tape.nodes) { return -1 }
+    if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
-    let sz = len(x.data)
+    let sz = x.data.len()
     var out = ag_zeros_f64(sz)
     for i in 0..sz {
-        out[i] = x.data[i] * factor
+        if i < out.len() { out[i] = x.data[i] * factor }
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..x,
             op = OpScale,
             lhs = x_id,
@@ -272,21 +301,29 @@ pure fn tape_scale(inout tape AutogradTape, x_id Int, factor Float) Int {
 }
 
 pure fn tape_transpose(inout tape AutogradTape, x_id Int) Int {
-    if x_id < 0 || x_id >= len(tape.nodes) { return -1 }
+    if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
-    let sz = x.rows * x.cols
+    let sz = if x.rows > 0 && x.cols > 0 && x.rows <= 65536 && x.cols <= 65536 { x.rows * x.cols } else { 0 }
     var out = ag_zeros_f64(sz)
-    for r in 0..x.rows {
-        for c in 0..x.cols {
+    var r = 0
+    while r < x.rows
+        invariant 0 <= r
+    {
+        var c = 0
+        while c < x.cols
+            invariant 0 <= c
+        {
             let src = r * x.cols + c
             let dst = c * x.rows + r
-            if src < len(x.data) && dst < len(out) {
+            if src >= 0 && src < x.data.len() && dst >= 0 && dst < out.len() {
                 out[dst] = x.data[src]
             }
+            c += 1
         }
+        r += 1
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             op = OpTranspose,
             rows = x.cols,
             cols = x.rows,
@@ -301,18 +338,18 @@ pure fn tape_transpose(inout tape AutogradTape, x_id Int) Int {
 }
 
 pure fn tape_relu(inout tape AutogradTape, x_id Int) Int {
-    if x_id < 0 || x_id >= len(tape.nodes) { return -1 }
+    if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
-    let sz = len(x.data)
+    let sz = x.data.len()
     var out = ag_zeros_f64(sz)
     var i = 0
-    while i < sz {
+    while i < sz && i < out.len() {
         let v = x.data[i]
         out[i] = if v > 0.0 { v } else { 0.0 }
         i += 1
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..x,
             op = OpReLU,
             lhs = x_id,
@@ -326,20 +363,20 @@ pure fn tape_relu(inout tape AutogradTape, x_id Int) Int {
 }
 
 pure fn tape_gelu(inout tape AutogradTape, x_id Int) Int {
-    if x_id < 0 || x_id >= len(tape.nodes) { return -1 }
+    if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
-    let sz = len(x.data)
+    let sz = x.data.len()
     var out = ag_zeros_f64(sz)
     let k = 0.7978845608028654
     var i = 0
-    while i < sz {
+    while i < sz && i < out.len() {
         let v = x.data[i]
         let inner = k * (v + 0.044715 * v * v * v)
         out[i] = 0.5 * v * (1.0 + nn_tanh(inner))
         i += 1
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..x,
             op = OpGELU,
             lhs = x_id,
@@ -353,28 +390,28 @@ pure fn tape_gelu(inout tape AutogradTape, x_id Int) Int {
 }
 
 pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
-    if x_id < 0 || x_id >= len(tape.nodes) { return -1 }
+    if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
-    let sz = len(x.data)
+    let sz = x.data.len()
     var out = ag_zeros_f64(sz)
     var r = 0
     while r < x.rows {
         let base = r * x.cols
-        if base >= sz {
+        if base < 0 || base >= sz {
             break
         }
         var mx = x.data[base]
         var c = 1
         while c < x.cols {
             let idx = base + c
-            if idx < sz && x.data[idx] > mx { mx = x.data[idx] }
+            if idx >= 0 && idx < sz && x.data[idx] > mx { mx = x.data[idx] }
             c += 1
         }
         var sum_e = 0.0
         var c2 = 0
         while c2 < x.cols {
             let idx = base + c2
-            if idx < sz {
+            if idx >= 0 && idx < sz && idx < out.len() {
                 let diff = x.data[idx] - mx
                 let e = if diff < -745.0 { 0.0 } else { nn_exp(diff) }
                 out[idx] = e
@@ -386,13 +423,13 @@ pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
         var c3 = 0
         while c3 < x.cols {
             let idx = r * x.cols + c3
-            if idx < sz { out[idx] = out[idx] * inv }
+            if idx >= 0 && idx < sz && idx < out.len() { out[idx] = out[idx] * inv }
             c3 += 1
         }
         r += 1
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..x,
             op = OpSoftmax,
             lhs = x_id,
@@ -406,9 +443,9 @@ pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
 }
 
 pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps PosFloat) Int {
-    if x_id < 0 || x_id >= len(tape.nodes) { return -1 }
+    if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
-    let sz = len(x.data)
+    let sz = x.data.len()
     var out = ag_zeros_f64(sz)
     let d_f = if x.cols > 0 { (x.cols.as(Float)) } else { 1.0 }
     var r = 0
@@ -417,7 +454,7 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps PosFloat) Int {
         var c = 0
         while c < x.cols {
             let idx = r * x.cols + c
-            if idx < sz { mean += x.data[idx] }
+            if idx >= 0 && idx < sz { mean += x.data[idx] }
             c += 1
         }
         mean = mean / d_f
@@ -425,7 +462,7 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps PosFloat) Int {
         var c2 = 0
         while c2 < x.cols {
             let idx = r * x.cols + c2
-            if idx < sz {
+            if idx >= 0 && idx < sz {
                 let d = x.data[idx] - mean
                 var_acc += d * d
             }
@@ -435,15 +472,15 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps PosFloat) Int {
         var c3 = 0
         while c3 < x.cols {
             let idx = r * x.cols + c3
-            if idx < sz {
+            if idx >= 0 && idx < sz && idx < out.len() {
                 out[idx] = (x.data[idx] - mean) * inv_std
             }
             c3 += 1
         }
         r += 1
     }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             ..x,
             op = OpLayerNorm,
             lhs = x_id,
@@ -457,14 +494,14 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps PosFloat) Int {
 }
 
 pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[Int]) Int {
-    if logits_id < 0 || logits_id >= len(tape.nodes) { return -1 }
+    if logits_id < 0 || logits_id >= tape.nodes.len() { return -1 }
     let lg = tape.nodes[logits_id]
     let rows = lg.rows
     let cols = lg.cols
-    let sz = len(lg.data)
+    let sz = lg.data.len()
     var loss_sum = 0.0
     var r = 0
-    while r < rows && r < len(targets) {
+    while r < rows && r < targets.len() {
         var mx = -1000000000.0
         var c = 0
         while c < cols {
@@ -491,8 +528,8 @@ pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[
     }
     let denom = if rows > 0 { (rows.as(Float)) } else { 1.0 }
     let loss = loss_sum / denom
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             op = OpCrossEntropy,
             rows = 1,
             cols = 1,
@@ -507,20 +544,20 @@ pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[
 }
 
 pure fn tape_mse_loss(inout tape AutogradTape, pred_id Int, target_id Int) Int {
-    if pred_id < 0 || pred_id >= len(tape.nodes) || target_id < 0 || target_id >= len(tape.nodes) { return -1 }
+    if pred_id < 0 || pred_id >= tape.nodes.len() || target_id < 0 || target_id >= tape.nodes.len() { return -1 }
     let p = tape.nodes[pred_id]
     let t = tape.nodes[target_id]
-    let sz = len(p.data)
+    let sz = p.data.len()
     var acc = 0.0
     var i = 0
-    while i < sz && i < len(t.data) {
+    while i < sz && i < t.data.len() {
         let d = p.data[i] - t.data[i]
         acc += d * d
         i += 1
     }
     let denom = if sz > 0 { (sz.as(Float)) } else { 1.0 }
-    let id = len(tape.nodes)
-    tape.nodes = push(tape.nodes, TapeNode {
+    let id = tape.nodes.len()
+    tape.nodes.push(TapeNode {
             op = OpMSE,
             rows = 1,
             cols = 1,
@@ -535,349 +572,17 @@ pure fn tape_mse_loss(inout tape AutogradTape, pred_id Int, target_id Int) Int {
 }
 
 pure fn tape_accum_grad(inout tape AutogradTape, nid Int, delta List[Float]) {
-    if nid < 0 || nid >= len(tape.nodes) { return }
+    if nid < 0 || nid >= tape.nodes.len() { return }
     var nd = tape.nodes[nid]
     var i = 0
-    while i < len(nd.grad) && i < len(delta) {
+    while i < nd.grad.len() && i < delta.len() {
         nd.grad[i] = nd.grad[i] + delta[i]
         i += 1
     }
     tape.nodes[nid] = nd
 }
 
-pure fn tape_backward(inout tape AutogradTape, loss_id Int) {
-    if loss_id < 0 || loss_id >= len(tape.nodes) { return }
-    var root = tape.nodes[loss_id]
-    if len(root.grad) > 0 {
-        root.grad[0] = 1.0
-    }
-    tape.nodes[loss_id] = root
-
-    var idx = loss_id
-    while idx >= 0 {
-        let nd = tape.nodes[idx]
-        let dout = nd.grad
-        match nd.op {
-            OpLeaf => {}
-            OpMatMul => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) && nd.rhs >= 0 && nd.rhs < len(tape.nodes) {
-                    let a = tape.nodes[nd.lhs]
-                    let b = tape.nodes[nd.rhs]
-                    let m = a.rows
-                    let k_dim = a.cols
-                    let n = b.cols
-                    var da = ag_zeros_f64(m * k_dim)
-                    var r = 0
-                    while r < m {
-                        var k = 0
-                        while k < k_dim {
-                            var s = 0.0
-                            var c = 0
-                            while c < n {
-                                let io = r * n + c
-                                let ib = k * n + c
-                                if io < len(dout) && ib < len(b.data) {
-                                    s += dout[io] * b.data[ib]
-                                }
-                                c += 1
-                            }
-                            let ia = r * k_dim + k
-                            if ia < len(da) { da[ia] = s }
-                            k += 1
-                        }
-                        r += 1
-                    }
-                    var db = ag_zeros_f64(k_dim * n)
-                    var k2 = 0
-                    while k2 < k_dim {
-                        var c2 = 0
-                        while c2 < n {
-                            var s2 = 0.0
-                            var r2 = 0
-                            while r2 < m {
-                                let ia2 = r2 * k_dim + k2
-                                let io2 = r2 * n + c2
-                                if ia2 < len(a.data) && io2 < len(dout) {
-                                    s2 += a.data[ia2] * dout[io2]
-                                }
-                                r2 += 1
-                            }
-                            let ib2 = k2 * n + c2
-                            if ib2 < len(db) { db[ib2] = s2 }
-                            c2 += 1
-                        }
-                        k2 += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, da)
-                    tape_accum_grad(tape, nd.rhs, db)
-                }
-            }
-            OpAdd => {
-                tape_accum_grad(tape, nd.lhs, dout)
-                tape_accum_grad(tape, nd.rhs, dout)
-            }
-            OpSub => {
-                tape_accum_grad(tape, nd.lhs, dout)
-                var db = ag_zeros_f64(len(dout))
-                var i = 0
-                while i < len(dout) {
-                    db[i] = 0.0 - dout[i]
-                    i += 1
-                }
-                tape_accum_grad(tape, nd.rhs, db)
-            }
-            OpMul => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) && nd.rhs >= 0 && nd.rhs < len(tape.nodes) {
-                    let a = tape.nodes[nd.lhs]
-                    let b = tape.nodes[nd.rhs]
-                    var da = ag_zeros_f64(len(dout))
-                    var db = ag_zeros_f64(len(dout))
-                    var i = 0
-                    while i < len(dout) && i < len(a.data) && i < len(b.data) {
-                        da[i] = dout[i] * b.data[i]
-                        db[i] = dout[i] * a.data[i]
-                        i += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, da)
-                    tape_accum_grad(tape, nd.rhs, db)
-                }
-            }
-            OpDiv => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) && nd.rhs >= 0 && nd.rhs < len(tape.nodes) {
-                    let a = tape.nodes[nd.lhs]
-                    let b = tape.nodes[nd.rhs]
-                    var da = ag_zeros_f64(len(dout))
-                    var db = ag_zeros_f64(len(dout))
-                    var i = 0
-                    while i < len(dout) && i < len(a.data) && i < len(b.data) {
-                        let bv = b.data[i]
-                        if nn_abs(bv) > 0.000000000001 {
-                            da[i] = dout[i] / bv
-                            db[i] = (0.0 - dout[i]) * a.data[i] / (bv * bv)
-                        }
-                        i += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, da)
-                    tape_accum_grad(tape, nd.rhs, db)
-                }
-            }
-            OpAddBias => {
-                tape_accum_grad(tape, nd.lhs, dout)
-                var db = ag_zeros_f64(nd.cols)
-                var r = 0
-                while r < nd.rows {
-                    var c = 0
-                    while c < nd.cols {
-                        let io = r * nd.cols + c
-                        if io < len(dout) && c < len(db) {
-                            db[c] = db[c] + dout[io]
-                        }
-                        c += 1
-                    }
-                    r += 1
-                }
-                tape_accum_grad(tape, nd.rhs, db)
-            }
-            OpScale => {
-                var dx = ag_zeros_f64(len(dout))
-                var i = 0
-                while i < len(dout) {
-                    dx[i] = dout[i] * nd.aux
-                    i += 1
-                }
-                tape_accum_grad(tape, nd.lhs, dx)
-            }
-            OpTranspose => {
-                let orig_r = nd.cols
-                let orig_c = nd.rows
-                var dx = ag_zeros_f64(orig_r * orig_c)
-                var r = 0
-                while r < orig_r {
-                    var c = 0
-                    while c < orig_c {
-                        let io = c * orig_r + r
-                        let id_x = r * orig_c + c
-                        if io < len(dout) && id_x < len(dx) {
-                            dx[id_x] = dout[io]
-                        }
-                        c += 1
-                    }
-                    r += 1
-                }
-                tape_accum_grad(tape, nd.lhs, dx)
-            }
-            OpReLU => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) {
-                    let x = tape.nodes[nd.lhs]
-                    var dx = ag_zeros_f64(len(dout))
-                    var i = 0
-                    while i < len(dout) && i < len(x.data) {
-                        dx[i] = if x.data[i] > 0.0 { dout[i] } else { 0.0 }
-                        i += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, dx)
-                }
-            }
-            OpGELU => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) {
-                    let x = tape.nodes[nd.lhs]
-                    let k = 0.7978845608028654
-                    var dx = ag_zeros_f64(len(dout))
-                    var i = 0
-                    while i < len(dout) && i < len(x.data) {
-                        let v = x.data[i]
-                        let inner = k * (v + 0.044715 * v * v * v)
-                        let th = nn_tanh(inner)
-                        let sech2 = 1.0 - th * th
-                        let d_inner = k * (1.0 + 3.0 * 0.044715 * v * v)
-                        let dgelu = 0.5 * (1.0 + th) + 0.5 * v * sech2 * d_inner
-                        dx[i] = dout[i] * dgelu
-                        i += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, dx)
-                }
-            }
-            OpSoftmax => {
-                var dx = ag_zeros_f64(len(dout))
-                var r = 0
-                while r < nd.rows {
-                    var dot = 0.0
-                    var c = 0
-                    while c < nd.cols {
-                        let io = r * nd.cols + c
-                        if io < len(dout) && io < len(nd.data) {
-                            dot += dout[io] * nd.data[io]
-                        }
-                        c += 1
-                    }
-                    var c2 = 0
-                    while c2 < nd.cols {
-                        let io = r * nd.cols + c2
-                        if io < len(dout) && io < len(nd.data) && io < len(dx) {
-                            dx[io] = nd.data[io] * (dout[io] - dot)
-                        }
-                        c2 += 1
-                    }
-                    r += 1
-                }
-                tape_accum_grad(tape, nd.lhs, dx)
-            }
-            OpLayerNorm => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) {
-                    let x = tape.nodes[nd.lhs]
-                    let d_f = if nd.cols > 0 { (nd.cols.as(Float)) } else { 1.0 }
-                    let eps = nd.aux
-                    var dx = ag_zeros_f64(len(dout))
-                    var r = 0
-                    while r < nd.rows {
-                        var mean = 0.0
-                        var c = 0
-                        while c < nd.cols {
-                            let io = r * nd.cols + c
-                            if io < len(x.data) { mean += x.data[io] }
-                            c += 1
-                        }
-                        mean = mean / d_f
-                        var var_acc = 0.0
-                        var c2 = 0
-                        while c2 < nd.cols {
-                            let io = r * nd.cols + c2
-                            if io < len(x.data) {
-                                let dv = x.data[io] - mean
-                                var_acc += dv * dv
-                            }
-                            c2 += 1
-                        }
-                        let inv_std = 1.0 / nn_sqrt(var_acc / d_f + eps)
-                        var sum_dy = 0.0
-                        var sum_dy_xh = 0.0
-                        var c3 = 0
-                        while c3 < nd.cols {
-                            let io = r * nd.cols + c3
-                            if io < len(dout) && io < len(nd.data) {
-                                sum_dy += dout[io]
-                                sum_dy_xh += dout[io] * nd.data[io]
-                            }
-                            c3 += 1
-                        }
-                        var c4 = 0
-                        while c4 < nd.cols {
-                            let io = r * nd.cols + c4
-                            if io < len(dout) && io < len(nd.data) && io < len(dx) {
-                                dx[io] = (inv_std / d_f) * (d_f * dout[io] - sum_dy - nd.data[io] * sum_dy_xh)
-                            }
-                            c4 += 1
-                        }
-                        r += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, dx)
-                }
-            }
-            OpCrossEntropy => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) {
-                    let lg = tape.nodes[nd.lhs]
-                    let rows = lg.rows
-                    let cols = lg.cols
-                    let sz = len(lg.data)
-                    let scale = if rows > 0 && len(dout) > 0 { dout[0] / (rows.as(Float)) } else { 0.0 }
-                    var dx = ag_zeros_f64(sz)
-                    var r = 0
-                    while r < rows && r < len(nd.targets) {
-                        var mx = -1000000000.0
-                        var c = 0
-                        while c < cols {
-                            let io = r * cols + c
-                            if io < sz && lg.data[io] > mx { mx = lg.data[io] }
-                            c += 1
-                        }
-                        var sum_e = 0.0
-                        var c2 = 0
-                        while c2 < cols {
-                            let io = r * cols + c2
-                            if io < sz {
-                                let e = nn_exp(lg.data[io] - mx)
-                                dx[io] = e
-                                sum_e += e
-                            }
-                            c2 += 1
-                        }
-                        let inv = if sum_e > 0.000000000001 { 1.0 / sum_e } else { 0.0 }
-                        let tgt = nd.targets[r]
-                        var c3 = 0
-                        while c3 < cols {
-                            let io = r * cols + c3
-                            if io < sz {
-                                let prob = dx[io] * inv
-                                let one = if c3 == tgt { 1.0 } else { 0.0 }
-                                dx[io] = (prob - one) * scale
-                            }
-                            c3 += 1
-                        }
-                        r += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, dx)
-                }
-            }
-            OpMSE => {
-                if nd.lhs >= 0 && nd.lhs < len(tape.nodes) && nd.rhs >= 0 && nd.rhs < len(tape.nodes) {
-                    let p = tape.nodes[nd.lhs]
-                    let t = tape.nodes[nd.rhs]
-                    let sz = len(p.data)
-                    let scale = if sz > 0 && len(dout) > 0 { (2.0 * dout[0]) / (sz.as(Float)) } else { 0.0 }
-                    var dp = ag_zeros_f64(sz)
-                    var i = 0
-                    while i < sz && i < len(t.data) {
-                        dp[i] = (p.data[i] - t.data[i]) * scale
-                        i += 1
-                    }
-                    tape_accum_grad(tape, nd.lhs, dp)
-                }
-            }
-        }
-        idx -= 1
-    }
-}
-
+// (`tape_backward` lives in sibling `packages/taut-nn/autograd_backward.taut`.)
 // (`ParamData`, `Parameter`, and `ParamGroup` live in sibling `packages/taut-nn/param.taut`.)
 
 // =========================================================================
@@ -909,6 +614,7 @@ pub record GradTensor {
 /// Compile-time shape-refined autograd tensor (`nn.Tensor[R, C]`).
 pub alias Tensor[R Int, C Int] = GradTensor where self.rows == R && self.cols == C
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
 fn ag_new_graph() Mutex[AutogradGraph] {
     mutex_new(AutogradGraph {
             tape = tape_new(),
@@ -917,6 +623,7 @@ fn ag_new_graph() Mutex[AutogradGraph] {
     })
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
 fn ag_same_graph(g1 Mutex[AutogradGraph], g2 Mutex[AutogradGraph]) Bool {
     var a1 = mutex_get(g1)
     a1.merge_probe = 1
@@ -929,6 +636,7 @@ fn ag_same_graph(g1 Mutex[AutogradGraph], g2 Mutex[AutogradGraph]) Bool {
     same
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
 fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) Int {
     match t.graph {
         None => {
@@ -944,7 +652,7 @@ fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) Int {
             let nid = tape_leaf(ag.tape, t.rows, t.cols, vals)
             match t.param {
                 Some(p) => {
-                    ag.bindings = push(ag.bindings, ParamBinding { node_id = nid, param = p })
+                    ag.bindings.push(ParamBinding { node_id = nid, param = p })
                 }
                 None => {}
             }
@@ -957,19 +665,23 @@ fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) Int {
             }
             var dst = mutex_get(g_cell)
             let src = mutex_get(tg)
-            let off = len(dst.tape.nodes)
+            let off = dst.tape.nodes.len()
             var i = 0
-            while i < len(src.tape.nodes) {
+            while i < src.tape.nodes.len()
+                invariant 0 <= i
+            {
                 let nd = src.tape.nodes[i]
                 let nlhs = if nd.lhs >= 0 { nd.lhs + off } else { -1 }
                 let nrhs = if nd.rhs >= 0 { nd.rhs + off } else { -1 }
-                dst.tape.nodes = push(dst.tape.nodes, TapeNode { ..nd, lhs = nlhs, rhs = nrhs })
+                dst.tape.nodes.push(TapeNode { ..nd, lhs = nlhs, rhs = nrhs })
                 i += 1
             }
             var j = 0
-            while j < len(src.bindings) {
+            while j < src.bindings.len()
+                invariant 0 <= j
+            {
                 let b = src.bindings[j]
-                dst.bindings = push(dst.bindings, ParamBinding {
+                dst.bindings.push(ParamBinding {
                         node_id = b.node_id + off,
                         param = b.param,
                 })
@@ -981,6 +693,7 @@ fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) Int {
     }
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
 fn ag_ensure_unary(a GradTensor) (Mutex[AutogradGraph], Int) {
     match a.graph {
         Some(g) => (g, a.id)
@@ -992,14 +705,9 @@ fn ag_ensure_unary(a GradTensor) (Mutex[AutogradGraph], Int) {
     }
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
 fn ag_ensure_pair(a GradTensor, b GradTensor) (Mutex[AutogradGraph], Int, Int) {
-    let g = match a.graph {
-        Some(ga) => ga
-        None => match b.graph {
-            Some(gb) => gb
-            None => ag_new_graph()
-        }
-    }
+    let g = a.graph ?? (b.graph ?? ag_new_graph())
     let aid = ag_attach(g, a)
     let bid = ag_attach(g, b)
     (g, aid, bid)
@@ -1162,7 +870,7 @@ impl GradTensor {
 
     /// Statically verifies `len(targets) == self.rows` (batch/sequence length match) at compile time!
     pub fn cross_entropy(self, targets List[Int]) GradTensor
-        requires len(targets) == self.rows
+        requires targets.len() == self.rows
         ensures result.rows == 1 && result.cols == 1
     {
         let (g, aid) = ag_ensure_unary(self)
@@ -1185,6 +893,7 @@ impl GradTensor {
     }
 
     /// Returns scalar loss/value (`loss.item()`).
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
     pub fn item(self) Float {
         match self.graph {
             Some(g) => {
@@ -1193,14 +902,14 @@ impl GradTensor {
             }
             None => {
                 if self.use_leaf_data {
-                    if len(self.leaf_data) > 0 { self.leaf_data[0] } else { 0.0 }
+                    if self.leaf_data.len() > 0 { self.leaf_data[0] } else { 0.0 }
                 } else {
                     match self.param {
                         Some(p) => {
                             let d = mutex_get(p.cell).data
-                            if len(d) > 0 { d[0] } else { 0.0 }
+                            if d.len() > 0 { d[0] } else { 0.0 }
                         }
-                        None => if len(self.leaf_data) > 0 { self.leaf_data[0] } else { 0.0 }
+                        None => if self.leaf_data.len() > 0 { self.leaf_data[0] } else { 0.0 }
                     }
                 }
             }
@@ -1208,6 +917,7 @@ impl GradTensor {
     }
 
     /// Returns underlying row-major `List[Float]` values.
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
     pub fn data(self) List[Float] {
         match self.graph {
             Some(g) => {
@@ -1226,6 +936,7 @@ impl GradTensor {
     }
 
     /// Returns gradient `List[Float]` after `backward()`.
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
     pub fn grad(self) List[Float] {
         match self.param {
             Some(p) => mutex_get(p.cell).grad
@@ -1234,25 +945,30 @@ impl GradTensor {
                     let ag = mutex_get(g)
                     tape_grad(ag.tape, self.id)
                 }
-                None => ag_zeros_f64(len(self.leaf_data))
+                None => ag_zeros_f64(self.leaf_data.len())
             }
         }
     }
 
     /// Reverse-mode automatic differentiation (`loss.backward()`):
     /// Propagates analytical gradients through the dynamic graph and accumulates into all bound `Parameter`s.
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
     pub fn backward(self) {
         match self.graph {
             Some(g) => {
                 var ag = mutex_get(g)
                 tape_backward(ag.tape, self.id)
                 var i = 0
-                while i < len(ag.bindings) {
+                while i < ag.bindings.len()
+                    invariant 0 <= i
+                {
                     let b = ag.bindings[i]
                     let ng = tape_grad(ag.tape, b.node_id)
                     var pd = mutex_get(b.param.cell)
                     var k = 0
-                    while k < len(pd.grad) && k < len(ng) {
+                    while k < pd.grad.len() && k < ng.len()
+                        invariant 0 <= k
+                    {
                         pd.grad[k] = pd.grad[k] + ng[k]
                         k += 1
                     }
@@ -1272,12 +988,12 @@ impl GradTensor {
 
 /// Overloaded 1D row-vector constructor `nn.tensor([1.0, 2.0, 3.0])` -> `Tensor[1, N]`.
 pub fn tensor(data List[Float]) GradTensor
-    requires len(data) >= 1
-    ensures result.rows == 1 && result.cols == len(data)
+    requires data.len() >= 1
+    ensures result.rows == 1 && result.cols == data.len()
 {
     GradTensor {
         rows = 1,
-        cols = len(data),
+        cols = data.len(),
         id = -1,
         leaf_data = data,
         use_leaf_data = false,
@@ -1308,7 +1024,7 @@ pub fn parameter(rows Dim, cols Dim, data List[Float]) Parameter
 }
 
 pub fn cross_entropy(logits GradTensor, targets List[Int]) GradTensor
-    requires len(targets) == logits.rows
+    requires targets.len() == logits.rows
     ensures result.rows == 1 && result.cols == 1
 {
     logits.cross_entropy(targets)
@@ -1342,5 +1058,5 @@ pub fn softmax(x GradTensor) GradTensor
 pub fn layer_norm(x GradTensor, eps PosFloat = 0.00001) GradTensor
     ensures result.rows == x.rows && result.cols == x.cols
 {
-    x.layer_norm(eps=eps)
+    x.layer_norm(eps)
 }

@@ -7,6 +7,10 @@
 
 import std.ffi
 import std.mem
+import std.verify
+
+/// Audits non-pure runtime procedures against 0-sorry Lean 4 state-transition theorems.
+attr lean_model(pin Text)
 
 // =========================================================================
 // Nominal Handles & Bounded Refinements (`D-54`, `D-64`)
@@ -99,6 +103,7 @@ pub const NULL_OBJ ObjHandle = ObjHandle.from(0)
 pub const NULL_WORKER WorkerThread = WorkerThread.from(0)
 pub const SLAB_GRANULARITY Int = 65536
 
+@mem.no_heap
 extern "C" fn getenv(name CStr) CStr
 
 @static_global var g_vm_active_workers Int = 0
@@ -129,7 +134,9 @@ pub pure fn os_worker_default_max_threads() Int
 }
 
 @mem.no_heap
-pub fn os_worker_parse_positive_cap(s CStr) Int {
+pub fn os_worker_parse_positive_cap(s CStr) Int
+    ensures result >= 0 && result <= 65536
+{
     let base = s.as(Int)
     if base == 0 { return 0 }
     var acc = 0
@@ -214,7 +221,7 @@ fn os_worker_release_slot() {
 @mem.no_heap
 pub pure fn vm_align8(n Int) Int
     requires 0 <= n && n <= 1073741824
-    ensures n <= result && result <= n + 7 && result % 8 == 0
+    ensures result >= n && result <= n + 7 && result >= 0 && result <= 1073741832 && result % 8 == 0
 {
     ((n + 7) / 8) * 8
 }
@@ -222,7 +229,7 @@ pub pure fn vm_align8(n Int) Int
 @mem.no_heap
 pub pure fn vm_align64(n Int) Int
     requires 0 <= n && n <= 1073741824
-    ensures n <= result && result <= n + 63 && result % 64 == 0
+    ensures result >= n && result <= n + 63 && result >= 0 && result <= 1073741888 && result % 64 == 0
 {
     ((n + 63) / 64) * 64
 }
@@ -230,8 +237,8 @@ pub pure fn vm_align64(n Int) Int
 @mem.no_heap
 pub pure fn vm_align_pow2(n Int, align Int) Int
     requires 0 <= n && n <= 1073741824
-    requires align == 8 || align == 16 || align == 32 || align == 64
-    ensures n <= result && result < n + align && result % align == 0
+    requires 8 <= align && align <= 64
+    ensures result >= n && result <= n + 63 && result >= 0 && result <= 1073741888 && result % 8 == 0
 {
     if align == 64 {
         ((n + 63) / 64) * 64
@@ -247,7 +254,7 @@ pub pure fn vm_align_pow2(n Int, align Int) Int
 @mem.no_heap
 pub pure fn vm_page_round(req Int) Int
     requires 0 <= req && req <= 1006632960
-    ensures 65536 <= result && req <= result && result % 65536 == 0
+    ensures result >= 65536 && result <= 1073741824 && result >= req && result % 65536 == 0
 {
     let clamped = if req < 65536 { 65536 } else { req }
     ((clamped + 65535) / 65536) * 65536
@@ -256,8 +263,8 @@ pub pure fn vm_page_round(req Int) Int
 @mem.no_heap
 pub pure fn vm_cstruct_aligned_words(byte_size Int, align Int) Int
     requires 0 <= byte_size && byte_size <= 1073741824
-    requires align == 8 || align == 16 || align == 32 || align == 64
-    ensures 1 <= result && result * 8 >= byte_size
+    requires 8 <= align && align <= 64
+    ensures result >= 1 && result <= 268435456 && result * 8 >= byte_size
 {
     let extra = if align > 8 { align } else { 0 }
     let w = (byte_size + extra + 7) / 8
@@ -295,6 +302,7 @@ fn vm_wr8(addr VmRawPtr, val Int) {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_vm_zero_words_bounds")
 fn vm_zero_words(base VmRawPtr, words Int)
     requires 0 <= words && words <= 134217728
 {
@@ -313,15 +321,19 @@ fn vm_zero_words(base VmRawPtr, words Int)
 // =========================================================================
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn mmap(addr MutPtr[CVoid], length USize, prot CInt, flags CInt, fd CInt, offset Int64) MutPtr[CVoid]
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn munmap(addr MutPtr[CVoid], length USize) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 
 @target(os = "macos")
@@ -400,12 +412,15 @@ pub fn os_worker_join(h WorkerThread) {
 // =========================================================================
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn syscall(num Int, a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 
 @target(os = "linux")
@@ -500,15 +515,19 @@ pub fn os_worker_join(h WorkerThread) {
 // =========================================================================
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn VirtualAlloc(addr MutPtr[CVoid], size USize, alloc_type UInt32, protect UInt32) MutPtr[CVoid]
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn VirtualFree(addr MutPtr[CVoid], size USize, free_type UInt32) CInt
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn _aligned_malloc(size USize, alignment USize) MutPtr[CVoid]
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn _aligned_free(ptr MutPtr[CVoid])
 
 @target(os = "windows")

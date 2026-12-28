@@ -392,4 +392,13 @@ fn test_wasm_mir_decoder_fail_closed_controls() {
         Ok(_) => testing.assert_true(false, "missing val/lo/hi in const_int must fail closed")
         Err(msg) => testing.assert_contains_text(msg, "missing required `lo`/`hi` or `val`", "missing const_int payload diagnostic")
     }
+
+    // 4. Regression: negative IEEE-754 float64 bit-cast preserves sign bit (`0xBFF0000000000000`) & client_store entry point
+    let neg_one_bits = wasm_f64_to_u64(-1.0)
+    testing.assert_true(neg_one_bits != 0u64, "wasm_f64_to_u64(-1.0) non-zero sign bit")
+    let cfg = WasmClientConfig.new(33, true, 100)
+    match cfg.compile_wasm_client_store() {
+        Ok(bs) => testing.assert_true(bs.len() >= 8, "compile_wasm_client_store emits valid wasm")
+        Err(msg) => testing.assert_true(false, "compile_wasm_client_store failed: " ++ msg)
+    }
 }

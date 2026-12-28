@@ -29,7 +29,7 @@ pure fn effect_is_pure_std_zero_heap_intrinsic(cname Text) Bool {
         | "is_space_byte" | "is_digit_byte" | "is_upper_byte" | "is_lower_byte"
         | "is_alpha_byte" | "is_alnum_byte" | "is_hex_byte" | "signum_int" | "parse_hex_digit_raw"
         | "popcnt" | "clz" | "ctz"
-    ) || cname.starts_with("math_") || cname.starts_with("simd_")
+    ) || cname.starts_with("math_") || cname.starts_with("simd_") || effect_is_pure_std_extra_zero_heap(cname)
 }
 
 /// Pure bounds-checked byte-read intrinsics inside `std/` (`!io`, `!heap_alloc`, `may_trap`).
@@ -38,7 +38,7 @@ pure fn effect_is_pure_std_trap_intrinsic(cname Text) Bool {
         "bytes_get" | "bytes_read_u16_be" | "bytes_read_u16_le"
         | "bytes_read_u32_be" | "bytes_read_u32_le" | "bytes_read_u64_be" | "bytes_read_u64_le"
         | "str_byte_at"
-    )
+    ) || effect_is_pure_std_extra_trap(cname)
 }
 
 /// Pure heap-allocating value/buffer intrinsics inside `std/` (`!io`, `heap_alloc`).
@@ -53,7 +53,7 @@ pure fn effect_is_pure_std_heap_intrinsic(cname Text) Bool {
         | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex"
         | "str_slice" | "int_to_text" | "float_to_text" | "f32_to_text"
         | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char"
-    )
+    ) || effect_is_pure_std_extra_heap(cname)
 }
 
 /// Zero-heap raw hardware atomic intrinsics & memory barriers (`DEF-240`).
@@ -74,7 +74,7 @@ pure fn effect_is_zero_heap_atomic_intrinsic(cname Text) Bool {
 pure fn effect_collect_decl_tbounds(d syntax.DeclNode) List[Text] {
     var out List[Text] = []
     var i = 0
-    while i < len(d.type_params) {
+    while i < d.type_params.len() {
         out.push(extract_decl_tparam_bound(d, d.type_params[i]))
         i = v_inc(i)
     }
@@ -91,9 +91,9 @@ pure fn effect_merge_tparams_bounds(
     inout all_tb List[Text]
 ) {
     var i = 0
-    while i < len(enclosing_tp) {
+    while i < enclosing_tp.len() {
         let tp = enclosing_tp[i]
-        let tb = if i < len(enclosing_tb) { enclosing_tb[i] } else { "" }
+        let tb = if i < enclosing_tb.len() { enclosing_tb[i] } else { "" }
         if !list_has_text(all_tp, tp) {
             all_tp.push(tp)
             all_tb.push(tb)
@@ -101,12 +101,12 @@ pure fn effect_merge_tparams_bounds(
         i = v_inc(i)
     }
     var j = 0
-    while j < len(d.type_params) {
+    while j < d.type_params.len() {
         let tp = d.type_params[j]
         let tb = extract_decl_tparam_bound(d, tp)
         var existing = -1
         var k = 0
-        while k < len(all_tp) {
+        while k < all_tp.len() {
             if all_tp[k] == tp {
                 existing = k
                 break
@@ -116,7 +116,7 @@ pure fn effect_merge_tparams_bounds(
         if existing < 0 {
             all_tp.push(tp)
             all_tb.push(tb)
-        } else if !tb.is_empty() && existing < len(all_tb) {
+        } else if !tb.is_empty() && existing < all_tb.len() {
             all_tb[existing] = if all_tb[existing].is_empty() { tb } else { all_tb[existing] ++ " + " ++ tb }
         }
         j = v_inc(j)
@@ -166,13 +166,22 @@ pure fn effect_short_trait_name(name Text) Text {
 }
 
 impl EffectAnalyzer {
+    pure fn apply_extern_call_effect(self, cname Text, inout mask EffectMask) {
+        if list_has_text(self.extern_no_heap, cname) {
+            mask.io = true
+            mask.may_trap = true
+        } else {
+            discard mask.union_with(EffectMask.all())
+        }
+    }
+
     pure fn fn_tparam_bound_for(self, fn_idx Int, tp Text) Text {
-        if fn_idx < 0 || fn_idx >= len(self.summaries) || tp.is_empty() {
+        if fn_idx < 0 || fn_idx >= self.summaries.len() || tp.is_empty() {
             return ""
         }
         let s = self.summaries[fn_idx]
         var i = 0
-        while i < len(s.fn_type_params) && i < len(s.fn_type_param_bounds) {
+        while i < s.fn_type_params.len() && i < s.fn_type_param_bounds.len() {
             if s.fn_type_params[i] == tp {
                 return s.fn_type_param_bounds[i]
             }
@@ -188,12 +197,12 @@ impl EffectAnalyzer {
         while step < 8 {
             var added = false
             var ti = 0
-            let cur_n = len(traits)
-            while ti < cur_n && ti < len(traits) {
+            let cur_n = traits.len()
+            while ti < cur_n && ti < traits.len() {
                 let cur = traits[ti]
                 let cur_short = effect_short_trait_name(cur)
                 var si = 0
-                while si < len(self.trait_supers) {
+                while si < self.trait_supers.len() {
                     let ts = self.trait_supers[si]
                     if ts.trait_name == cur || ts.trait_name == cur_short {
                         let sup_head = effect_type_str_head(ts.super_name).trim()
@@ -236,7 +245,7 @@ impl EffectAnalyzer {
         }
         let traits = self.expand_bound_traits(raw_b)
         var i = 0
-        while i < len(traits) {
+        while i < traits.len() {
             match self.find_trait_method_by_name(traits[i], mname) {
                 Some(tm) => {
                     if !tm.ret_type_name.is_empty() {
@@ -275,7 +284,7 @@ impl EffectAnalyzer {
         var res = ExprEffectRes.empty()
         var matched = false
         var ti = 0
-        while ti < len(traits) {
+        while ti < traits.len() {
             match self.find_trait_method_by_name(traits[ti], mname) {
                 Some(tm) => {
                     matched = true
@@ -283,9 +292,9 @@ impl EffectAnalyzer {
                     if !tm.is_checkfree { res.mask.may_trap = true }
                     if !tm.is_pure { res.mask.io = true }
                     var ii = 0
-                    while ii < len(tm.inout_param_idxs) {
+                    while ii < tm.inout_param_idxs.len() {
                         let ipidx = tm.inout_param_idxs[ii]
-                        let has_self = len(tm.all_param_names) > 0 && tm.all_param_names[0] == "self"
+                        let has_self = tm.all_param_names.len() > 0 && tm.all_param_names[0] == "self"
                         match effect_resolve_call_arg(en.args, en.arg_names, tm.all_param_names, ipidx, has_self) {
                             Some(aeid) => {
                                 match arena_get_expr(arena, aeid) {
@@ -312,18 +321,25 @@ impl EffectAnalyzer {
                     }
                     // Also union effects of any known `impl Trait for Type` / default method (mirrors `dyn Trait`)
                     var tii = 0
-                    while tii < len(self.trait_impls) {
+                    while tii < self.trait_impls.len() {
                         let ti_rec = self.trait_impls[tii]
                         if ti_rec.trait_name == tm.trait_name && ti_rec.method_name == mname {
                             let iidx = self.find_idx(ti_rec.impl_fn_name)
-                            if iidx >= 0 && iidx < len(self.summaries) {
+                            if iidx >= 0 && iidx < self.summaries.len() {
                                 discard res.mask.union_with(self.summaries[iidx].total_effects)
                             }
                         }
                         tii = v_inc(tii)
                     }
                 }
-                None => {}
+                None => {
+                    let short_tr = effect_short_trait_name(traits[ti])
+                    if effect_is_known_pure_cross_pkg_trait_method(short_tr, mname) {
+                        matched = true
+                        res.mask.heap_alloc = true
+                        res.mask.may_trap = true
+                    }
+                }
             }
             ti = v_inc(ti)
         }
@@ -341,6 +357,7 @@ impl EffectAnalyzer {
 
 pure fn effect_is_builtin_container_ty(ty Text) Bool {
     ty.match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Slice"
+        | "map.Map" | "set.Set" | "builder.TextBuilder"
         | "collections.Map" | "collections.Set" | "std.collections.Map" | "std.collections.Set"
         | "text.TextBuilder" | "std.text.TextBuilder" | "bytes.Bytes" | "std.bytes.Bytes"
         | "mem.Span" | "mem.MutSpan" | "std.mem.Span" | "std.mem.MutSpan"
@@ -413,12 +430,16 @@ pure fn effect_is_json_method(m Text) Bool {
     m.match("object" | "array" | "null" | "parse" | "stringify" | "get" | "get_str" | "get_int"
         | "get_bool" | "get_float" | "get_arr" | "get_obj" | "as_str" | "as_int" | "as_bool"
         | "as_float" | "as_arr" | "as_obj" | "is_null" | "is_str" | "is_int" | "is_bool"
-        | "is_arr" | "is_obj" | "set" | "push" | "len" | "keys" | "has")
+        | "is_arr" | "is_obj" | "set" | "put" | "push" | "append" | "len" | "keys" | "has")
 }
 pure fn effect_is_text_builder_ty(h Text) Bool { h == "TextBuilder" || h.ends_with(".TextBuilder") }
 pure fn effect_is_text_builder_method(m Text) Bool {
     m.match("new" | "with_capacity" | "push" | "push_line" | "push_int" | "push_byte"
         | "push_char" | "finish" | "len" | "is_empty")
+}
+pure fn effect_is_wire_serializer_ty(h Text) Bool { h == "WireSerializer" || h.ends_with(".WireSerializer") }
+pure fn effect_is_wire_serializer_method(m Text) Bool {
+    m == "new" || effect_is_known_pure_cross_pkg_trait_method("Serializer", m)
 }
 pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
     (mod_nm == "sha256" && fn_nm.match("sha256_hex" | "sha256_bytes" | "sha256_text" | "hash"))
@@ -430,8 +451,10 @@ pure fn effect_is_pure_crypto_mod_call(mod_nm Text, fn_nm Text) Bool {
 
 pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) Bool {
     mod_nm == "math" && fn_nm.match(
-        "abs" | "min" | "max" | "clamp" | "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
-        | "floor" | "ceil" | "round" | "trunc" | "pow" | "exp" | "log" | "log2" | "log10" | "is_nan" | "is_finite"
+        "abs" | "fabs" | "min" | "max" | "clamp" | "sqrt" | "sqrt_nonnegative_float" | "math_sqrt"
+        | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
+        | "floor" | "ceil" | "round" | "trunc" | "rint" | "pow" | "exp" | "log" | "log2" | "log10"
+        | "is_nan" | "is_finite"
     )
 }
 
@@ -468,6 +491,54 @@ pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) Bool {
         && mname.match("parse" | "parse_lossy" | "from_bits" | "to_bits" | "from_int")
 }
 
+pure fn effect_is_simd_vec_ty(ty_nm Text) Bool {
+    ty_nm.match(
+        "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4"
+        | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
+    )
+}
+
+/// Pure zero-heap static constructors on built-in SIMD vector types (returns `(matched, may_trap)`).
+pure fn effect_classify_simd_static_call(ty_nm Text, mname Text) (Bool, Bool) {
+    if !effect_is_simd_vec_ty(ty_nm) { return (false, false) }
+    if mname.match("new" | "splat" | "from_halves" | "from_u64x2") { return (true, false) }
+    if mname.match("load" | "load_bytes" | "load_text" | "store") { return (true, true) }
+    (false, false)
+}
+
+/// Pure zero-heap instance ops on built-in SIMD vector types (returns `(matched, may_trap)`).
+pure fn effect_classify_simd_instance_call(ty_nm Text, mname Text) (Bool, Bool) {
+    if !effect_is_simd_vec_ty(ty_nm) { return (false, false) }
+    if mname.match(
+        "add" | "sub" | "mul" | "div" | "min" | "max" | "fma" | "select" | "reduce_sum" | "dot"
+        | "and" | "or" | "xor" | "shuffle" | "cmpeq_mask" | "cmpeq_vec_mask" | "cmplt_mask"
+        | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
+    ) {
+        return (true, false)
+    }
+    if mname.match("lane" | "lane_u64" | "set_lane" | "with_lane") { return (true, true) }
+    (false, false)
+}
+
+pure fn effect_simd_instance_ret_ty(rhead Text, mname Text) Text {
+    if mname.match(
+        "add" | "sub" | "mul" | "div" | "min" | "max" | "fma" | "select" | "and" | "or" | "xor"
+        | "shuffle" | "with_lane" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last" | "aes_imc"
+    ) {
+        return rhead
+    }
+    if mname.match("lane" | "reduce_sum" | "dot") {
+        if rhead.match("Float32x4" | "Float32x8") { return "Float32" }
+        if rhead.match("Float64x2" | "Float64x4") { return "Float" }
+        if rhead == "Int32x4" { return "Int32" }
+        if rhead.match("Int64x2" | "Int64x4") { return "Int" }
+        if rhead == "UInt8x16" { return if mname == "lane" { "UInt8" } else { "Int" } }
+    }
+    if mname == "lane_u64" { return "UInt64" }
+    if mname.match("cmpeq_mask" | "cmpeq_vec_mask" | "cmplt_mask") { return "Int" }
+    ""
+}
+
 pure fn effect_is_pure_syntax_parser_call(mod_nm Text, ty_nm Text, mname Text) Bool {
     mod_nm.match("syntax" | "sx") && ty_nm == "Parser"
         && mname.match("parse_source" | "parse_source_with_recovery" | "parse_expr_source"
@@ -481,7 +552,7 @@ impl EffectAnalyzer {
         match cb.kind {
             AliasKind.AliasFn => {
                 let arg_fn_idx = self.find_idx(cb.target_fn)
-                if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
+                if arg_fn_idx >= 0 && arg_fn_idx < self.summaries.len() {
                     discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
                 } else {
                     discard res.mask.union_with(EffectMask.all())
@@ -493,7 +564,7 @@ impl EffectAnalyzer {
             AliasKind.AliasLambda => {
                 discard res.mask.union_with(cb.lambda_effects)
                 var ui = 0
-                while ui < len(cb.lambda_used_params) {
+                while ui < cb.lambda_used_params.len() {
                     res.add_param(cb.lambda_used_params[ui])
                     ui = v_inc(ui)
                 }
@@ -501,14 +572,14 @@ impl EffectAnalyzer {
             AliasKind.AliasChoice => {
                 discard res.mask.union_with(cb.lambda_effects)
                 var ui = 0
-                while ui < len(cb.lambda_used_params) {
+                while ui < cb.lambda_used_params.len() {
                     res.add_param(cb.lambda_used_params[ui])
                     ui = v_inc(ui)
                 }
                 var fi = 0
-                while fi < len(cb.target_fns) {
+                while fi < cb.target_fns.len() {
                     let arg_fn_idx = self.find_idx(cb.target_fns[fi])
-                    if arg_fn_idx >= 0 && arg_fn_idx < len(self.summaries) {
+                    if arg_fn_idx >= 0 && arg_fn_idx < self.summaries.len() {
                         discard res.mask.union_with(self.summaries[arg_fn_idx].total_effects)
                     } else {
                         discard res.mask.union_with(EffectMask.all())
@@ -538,7 +609,7 @@ impl EffectAnalyzer {
         depth Int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
-        if callee_idx < 0 || callee_idx >= len(self.summaries) {
+        if callee_idx < 0 || callee_idx >= self.summaries.len() {
             self.propagate_arg_closure_mutations(arena, call_args, caller_fn_idx, has_l0, in_wrapping, env, res, depth)
             discard res.mask.union_with(EffectMask.all())
             return res
@@ -546,7 +617,7 @@ impl EffectAnalyzer {
         let callee = self.summaries[callee_idx]
         discard res.mask.union_with(callee.direct_effects)
         var ani = 0
-        while ani < len(call_arg_names) {
+        while ani < call_arg_names.len() {
             let an = call_arg_names[ani]
             if !an.is_empty() && !list_has_text(callee.all_param_names, an) {
                 self.propagate_arg_closure_mutations(
@@ -567,7 +638,7 @@ impl EffectAnalyzer {
         // Only invalidate captured closure mutations for callback parameters that `callee` actually
         // invokes (`invoked_param_idxs`) or escapes (`escaped_param_idxs`) — zero false positives!
         var ci = 0
-        while ci < len(callee.invoked_param_idxs) {
+        while ci < callee.invoked_param_idxs.len() {
             let pidx = callee.invoked_param_idxs[ci]
             match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, pidx, has_self) {
                 Some(arg_eid) => {
@@ -581,7 +652,7 @@ impl EffectAnalyzer {
                         v_inc(depth)
                     )
                     res.merge_with(self.apply_callback_alias(cb))
-                    if len(cb.lambda_mutated) > 0 {
+                    if cb.lambda_mutated.len() > 0 {
                         effect_invalidate_captured_vars(cb.lambda_mutated, env)
                     }
                 }
@@ -590,7 +661,7 @@ impl EffectAnalyzer {
             ci = v_inc(ci)
         }
         var ei = 0
-        while ei < len(callee.escaped_param_idxs) {
+        while ei < callee.escaped_param_idxs.len() {
             let epidx = callee.escaped_param_idxs[ei]
             if !effect_int_list_has(callee.invoked_param_idxs, epidx) {
                 match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, epidx, has_self) {
@@ -605,7 +676,7 @@ impl EffectAnalyzer {
                             v_inc(depth)
                         )
                         self.mark_alias_escaped(cb, res)
-                        if len(cb.lambda_mutated) > 0 {
+                        if cb.lambda_mutated.len() > 0 {
                             effect_invalidate_captured_vars(cb.lambda_mutated, env)
                         }
                     }
@@ -615,7 +686,7 @@ impl EffectAnalyzer {
             ei = v_inc(ei)
         }
         var ii = 0
-        while ii < len(callee.inout_param_idxs) {
+        while ii < callee.inout_param_idxs.len() {
             let ipidx = callee.inout_param_idxs[ii]
             match effect_resolve_call_arg(call_args, call_arg_names, callee.all_param_names, ipidx, has_self) {
                 Some(aeid) => {
@@ -643,4 +714,487 @@ impl EffectAnalyzer {
         }
         res
     }
+
+    /// Shadows a `match` arm pattern and infers payload variable types from `Option[T]`, `Result[T, E]`,
+    /// or `JsonValue.JArr(items)` so `match self { Some(v) => v.serialize(s) }` resolves `v: T` cleanly.
+    pure fn effect_shadow_match_arm_pat(
+        self,
+        arena syntax.AstArena,
+        scrut_eid syntax.ExprId,
+        pat_id syntax.PatId,
+        fn_idx Int,
+        outer_env EffectEnv,
+        inout arm_env EffectEnv,
+        inout arm_decls List[Text]
+    ) {
+        effect_shadow_pat(arena, pat_id, arm_env, arm_decls, 0)
+        if !pat_id.is_some() || !scrut_eid.is_some() {
+            return
+        }
+        let scrut_ty = self.infer_expr_ty(arena, scrut_eid, fn_idx, outer_env, 0)
+        if scrut_ty.is_empty() {
+            return
+        }
+        let pn = match arena_get_pat(arena, pat_id) {
+            Some(p) => p
+            None => { return }
+        }
+        if pn.kind.tag() != syntax.PatKind.PatVariant.tag() || pn.sub_pats.len() != 1 {
+            return
+        }
+        let short_v = effect_short_trait_name(pn.name)
+        let sh = effect_type_str_head(scrut_ty)
+        let sargs = effect_type_str_args(scrut_ty)
+        let elem_ty = if sh == "Option" && short_v == "Some" && sargs.len() == 1 {
+            sargs[0]
+        } else if sh == "Result" && short_v == "Ok" && sargs.len() >= 1 {
+            sargs[0]
+        } else if sh == "Result" && short_v == "Err" && sargs.len() >= 2 {
+            sargs[1]
+        } else if effect_is_json_ty(sh) && short_v == "JArr" {
+            "List[JsonValue]"
+        } else {
+            ""
+        }
+        if elem_ty.is_empty() {
+            return
+        }
+        match arena_get_pat(arena, pn.sub_pats[0]) {
+            Some(sp) => {
+                if sp.kind.tag() == syntax.PatKind.PatIdent.tag()
+                    && !sp.name.is_empty() && sp.name != "_" {
+                    arm_env.set_var_ty(sp.name, elem_ty)
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// Strictly curated pure cross-package stdlib core/encoding trait methods (`!io`).
+/// NEVER includes `Reader`, `Writer`, `FileSystem`, `Console`, `Stream`, or arbitrary user traits!
+/// Local trait declarations ALWAYS take precedence via `find_trait_method_by_name`.
+pure fn effect_is_known_pure_cross_pkg_trait_method(short_trait Text, mname Text) Bool {
+    if short_trait == "Serialize" { return mname == "serialize" }
+    if short_trait == "Deserialize" { return mname == "deserialize" }
+    if short_trait == "Serializer" {
+        return mname.match(
+            "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
+            | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
+            | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
+            | "emit_text" | "emit_bytes" | "emit_null"
+            | "begin_seq" | "seq_elem" | "end_seq"
+            | "begin_record" | "record_field" | "end_record"
+            | "begin_map" | "map_key" | "map_val" | "end_map"
+            | "begin_variant" | "end_variant" | "finish"
+        )
+    }
+    if short_trait == "Deserializer" {
+        return mname.match(
+            "expect_int" | "expect_i8" | "expect_i16" | "expect_i32" | "expect_i64"
+            | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
+            | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
+            | "expect_text" | "expect_bytes" | "is_next_null"
+            | "begin_seq" | "next_seq_elem" | "end_seq"
+            | "begin_record" | "next_record_field" | "end_record"
+            | "begin_map" | "next_map_key" | "end_map"
+            | "begin_variant" | "end_variant"
+        )
+    }
+    if short_trait == "ToJson" { return mname == "to_json" }
+    if short_trait == "FromJson" { return mname == "from_json" }
+    if short_trait == "JsonSchema" { return mname == "json_schema" }
+    if short_trait.match("PartialEq" | "Eq") { return mname.match("eq" | "ne") }
+    if short_trait.match("PartialOrd" | "Ord") { return mname.match("cmp" | "lt" | "le" | "gt" | "ge") }
+    if short_trait == "Hash" { return mname == "hash" }
+    if short_trait == "Display" { return mname.match("display" | "format" | "to_text") }
+    if short_trait == "Default" { return mname == "default" }
+    if short_trait == "Zero" { return mname.match("zero" | "is_zero") }
+    if short_trait == "One" { return mname == "one" }
+    if short_trait == "Bounded" { return mname.match("min_value" | "max_value") }
+    if short_trait == "FromIntLit" { return mname == "from_int_lit" }
+    if short_trait == "Add" { return mname == "add" }
+    if short_trait == "Sub" { return mname == "sub" }
+    if short_trait == "Mul" { return mname == "mul" }
+    if short_trait == "Div" { return mname == "div" }
+    if short_trait == "Rem" { return mname == "rem" }
+    if short_trait == "Neg" { return mname == "neg" }
+    if short_trait == "Index" { return mname == "index" }
+    if short_trait == "ListKey" { return mname.match("to_index" | "from_index") }
+    if short_trait == "Iterator" { return mname == "next" }
+    if short_trait == "StateMachine" { return mname == "step" }
+    if short_trait == "Bitwise" {
+        return mname.match(
+            "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
+            | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
+        )
+    }
+    if short_trait.match("Numeric" | "Signed" | "Integer" | "SignedInt" | "UnsignedInt" | "Floating") {
+        return mname.match(
+            "zero" | "one" | "min_value" | "max_value" | "from_int_lit"
+            | "add" | "sub" | "mul" | "div" | "rem" | "neg"
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "saturating_add" | "saturating_sub" | "saturating_mul"
+            | "abs" | "signum" | "eq" | "ne" | "cmp"
+            | "bit_and" | "bit_or" | "bit_xor" | "bit_not" | "shl" | "shr"
+            | "rotl" | "rotr" | "rotate_left" | "rotate_right" | "shift_mask"
+        )
+    }
+    false
+}
+
+/// Pure cross-package stdlib module calls (`!io`, conservative `heap_alloc = true`).
+/// NEVER whitelists `io`, `fs`, `net`, `os`, `process`, `env`, `sys_*`, or `http_stream_*`.
+pure fn effect_is_pure_cross_pkg_mod_call(mod_nm Text, fn_nm Text) Bool {
+    (mod_nm == "serde" && fn_nm == "serde_err")
+        || (mod_nm == "text" && fn_nm.match("from_int" | "from_float" | "from_f32" | "from_byte" | "join_text"))
+        || (mod_nm == "base64" && fn_nm.match("encode" | "decode" | "base64_encode" | "base64_decode"))
+        || (mod_nm == "sha1" && fn_nm.match("sha1_digest" | "sha1_hex"))
+        || (mod_nm == "crypto" && fn_nm.match(
+            "crypto_sha1_bytes" | "crypto_sha256_bytes" | "crypto_sha256_hex"
+            | "sha1_bytes" | "sha256_bytes" | "sha256_hex"
+    ))
+        || (mod_nm == "iter" && fn_nm.match(
+            "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
+    ))
+        || (mod_nm == "types" && fn_nm.match("clamp_non_neg" | "signum_int" | "parse_hex_digit_raw"))
+        || (mod_nm == "time" && fn_nm.match("unix_secs_to_datetime" | "format_rfc3339"))
+        || (mod_nm == "json" && fn_nm == "escape_string")
+}
+
+/// Pure zero-heap stdlib intrinsics (`!io`, `!heap_alloc`).
+pure fn effect_is_pure_std_extra_zero_heap(cname Text) Bool {
+    cname.match(
+        "slice_len" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_ptr"
+        | "weak_is_alive" | "is_utf8_cont" | "frozen_is_immortal"
+        | "rc_freeze_immortal" | "rc_is_immortal"
+        | "static_addr" | "mut_ptr_of" | "c_fn_ptr" | "text_cstr_ptr"
+    )
+}
+
+/// Pure zero-heap potentially-trapping intrinsics (`!io`, `!heap_alloc`, `may_trap = true`).
+pure fn effect_is_pure_std_extra_trap(cname Text) Bool {
+    cname.match("slice_get" | "ptr_add" | "ptr_read" | "ptr_write")
+}
+
+/// Pure heap-allocating stdlib intrinsics (`!io`, `heap_alloc = true`).
+pure fn effect_is_pure_std_extra_heap(cname Text) Bool {
+    cname.match(
+        "byte_to_text" | "bytes_slice_to_text" | "list_clear" | "list_pop_shrink" | "list_extend"
+        | "weak_upgrade" | "base64_encode" | "base64_decode" | "sha1_digest" | "sha256_bytes" | "sha256_hex"
+        | "frozen_new"
+    )
+}
+
+/// True iff `analyze_builtin_method` handles `(recv_head, mname)` without hitting its fail-closed `EffectMask.all()`.
+pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) Bool {
+    if effect_is_allocating_method(mname)
+        || mname.match("unwrap" | "expect")
+        || effect_is_combinator_method(mname)
+        || effect_is_pure_builtin_method(mname)
+        || (!recv_head.is_empty() && effect_is_pure_known_builtin_method(mname))
+        || (!recv_head.is_empty() && effect_is_alloc_known_builtin_method(mname))
+        || effect_is_bigint_method(mname)
+        || effect_is_json_method(mname)
+        || effect_is_text_builder_method(mname) {
+        return true
+    }
+    if mname.match(
+        "find" | "rfind" | "has" | "contains_key" | "get_or" | "parse_int" | "parse_float" | "as_span" | "subspan"
+        | "trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
+        | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
+        | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range"
+        | "push_line" | "weekday"
+    ) {
+        return true
+    }
+    mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
+        && recv_head.match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
+    )
+}
+
+impl EffectAnalyzer {
+    pure fn register_extern_decl(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        let outer_nh = attrs_has(d.attrs, "mem.no_heap")
+        var emi = 0
+        while emi < d.methods.len() {
+            match arena_get_decl(arena, d.methods[emi]) {
+                Some(md) => {
+                    if !md.name.is_empty() {
+                        if !list_has_text(self.extern_fns, md.name) {
+                            self.extern_fns.push(md.name)
+                        }
+                        if (outer_nh || attrs_has(md.attrs, "mem.no_heap"))
+                            && !list_has_text(self.extern_no_heap, md.name) {
+                            self.extern_no_heap.push(md.name)
+                        }
+                    }
+                }
+                None => {}
+            }
+            emi = v_inc(emi)
+        }
+    }
+
+    pure fn apply_alias_call(
+        self,
+        arena syntax.AstArena,
+        al LocalFnAlias,
+        call_args List[syntax.ExprId],
+        call_arg_names List[Text],
+        fn_idx Int,
+        has_l0 Bool,
+        in_wrapping Bool,
+        inout env EffectEnv,
+        outer_decls List[Text],
+        depth Int
+    ) ExprEffectRes {
+        var res = ExprEffectRes.empty()
+        match al.kind {
+            AliasKind.AliasFn => {
+                let cidx = self.find_idx(al.target_fn)
+                if cidx >= 0 && cidx < self.summaries.len() {
+                    return self.apply_call_effects(
+                        arena,
+                        cidx,
+                        call_args,
+                        call_arg_names,
+                        false,
+                        fn_idx,
+                        has_l0,
+                        in_wrapping,
+                        env,
+                        outer_decls,
+                        depth
+                    )
+                }
+                self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
+                discard res.mask.union_with(EffectMask.all())
+                res
+            }
+            AliasKind.AliasParam => {
+                res.add_param(al.param_idx)
+                self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
+                effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
+                res
+            }
+            AliasKind.AliasLambda => {
+                discard res.mask.union_with(al.lambda_effects)
+                var ui = 0
+                while ui < al.lambda_used_params.len() {
+                    res.add_param(al.lambda_used_params[ui])
+                    ui = v_inc(ui)
+                }
+                effect_invalidate_captured_vars(al.lambda_mutated, env)
+                if !al.lambda_effects.is_empty() || al.has_inout_param || al.lambda_used_params.len() > 0 {
+                    self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
+                }
+                if al.has_inout_param || al.lambda_used_params.len() > 0 {
+                    effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
+                }
+                res
+            }
+            AliasKind.AliasChoice => {
+                discard res.mask.union_with(al.lambda_effects)
+                var ui = 0
+                while ui < al.lambda_used_params.len() {
+                    res.add_param(al.lambda_used_params[ui])
+                    ui = v_inc(ui)
+                }
+                effect_invalidate_captured_vars(al.lambda_mutated, env)
+                var fi = 0
+                while fi < al.target_fns.len() {
+                    let cidx = self.find_idx(al.target_fns[fi])
+                    if cidx >= 0 && cidx < self.summaries.len() {
+                        res.merge_with(
+                            self.apply_call_effects(
+                                arena,
+                                cidx,
+                                call_args,
+                                call_arg_names,
+                                false,
+                                fn_idx,
+                                has_l0,
+                                in_wrapping,
+                                env,
+                                outer_decls,
+                                depth
+                            )
+                        )
+                    } else {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            call_args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
+                        discard res.mask.union_with(EffectMask.all())
+                    }
+                    fi = v_inc(fi)
+                }
+                if !al.lambda_effects.is_empty() || al.has_inout_param || al.lambda_used_params.len() > 0 {
+                    self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
+                }
+                if al.has_inout_param || al.lambda_used_params.len() > 0 {
+                    effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
+                }
+                res
+            }
+            AliasKind.AliasUnknown => {
+                self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
+                effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
+                discard res.mask.union_with(EffectMask.all())
+                res
+            }
+        }
+    }
+}
+
+pure fn effect_is_pure_builtin_method(mname Text) Bool {
+    mname.match("len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "tag" | "raw" | "byte_at" |
+        "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |
+        "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "total_cmp" |
+        "get" | "get_or" | "pop" | "abs" | "min" | "max" | "clear" | "trim" | "as" | "as?" | "match" | "is_valid" | "is_dummy" |
+        "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq" | "to_int" | "to_text" | "to_bits" | "name" | "read" |
+        "read_volatile" | "write" | "write_volatile" | "as_ptr" | "add" | "offset_of")
+}
+
+pure fn effect_is_upper_ascii(b Int) Bool {
+    b >= 65 && b <= 90
+}
+
+pure fn effect_is_ident_start(b Int) Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == b'_'
+}
+
+pure fn effect_is_ident_cont(b Int) Bool {
+    effect_is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+impl Resolver {
+    pure fn resolve_builtin_math_mod_call(
+        self,
+        mod_name Text,
+        fn_name Text,
+        arg_tys List[SemTypeId]
+    ) Option[SemTypeId] {
+        if mod_name == "math" && arg_tys.len() == 1 {
+            let a0t = self.types.get(arg_tys[0])
+            if fn_name.match("sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "fabs" | "trunc" | "rint") {
+                return Some(if a0t.name == "Float32" { arg_tys[0] } else { self.types.ty_float() })
+            }
+            if fn_name.match("abs" | "floor" | "ceil") {
+                return Some(
+                    if a0t.kind.is_float_scalar() || a0t.is_int_scalar() { arg_tys[0] } else { self.types.ty_float() }
+                )
+            }
+        }
+        None
+    }
+
+    pure fn resolve_builtin_float_static_call(
+        inout self,
+        type_qual_name Text,
+        method_name Text
+    ) Option[SemTypeId] {
+        if type_qual_name == "Float"
+            && method_name.match(
+            "parse_lossy" | "from_bits" | "sqrt" | "sqrt_nonnegative_float"
+            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+        ) {
+            return Some(self.types.ty_float())
+        }
+        if (type_qual_name == "Float" || type_qual_name == "Float64") && method_name == "parse" {
+            return Some(self.types.intern_compound(
+                    TyKind.TyResult, "Result", self.types.ty_float(), self.types.ty_text()
+            ))
+        }
+        if type_qual_name == "Float32" && method_name == "parse" {
+            return Some(self.types.intern_compound(
+                    TyKind.TyResult, "Result", self.types.lookup_named_type("Float32"), self.types.ty_text()
+            ))
+        }
+        if type_qual_name == "Float32"
+            && method_name.match(
+            "from_bits" | "parse_lossy" | "sqrt" | "sqrt_nonnegative_float"
+            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+        ) {
+            return Some(self.types.lookup_named_type("Float32"))
+        }
+        None
+    }
+
+    pure fn resolve_builtin_ptr_or_int_static_call(
+        inout self,
+        type_qual_name Text,
+        method_name Text,
+        arg_tys List[SemTypeId]
+    ) Option[SemTypeId] {
+        if type_qual_name.match("Ptr" | "MutPtr") && method_name.match("of" | "null") {
+            let elem_ty = if arg_tys.len() > 0 { arg_tys[0] } else { self.types.ty_unknown() }
+            return Some(self.types.intern_compound(
+                    TyKind.TyUnknown, type_qual_name, elem_ty, self.types.ty_unknown()
+            ))
+        }
+        if type_qual_name == "Int" && (method_name == "parse" || method_name == "from_text") {
+            return Some(self.types.intern_compound(
+                    TyKind.TyOption, "Option", self.types.ty_int(), self.types.ty_unknown()
+            ))
+        }
+        None
+    }
+
+    pure fn find_variant_owner_enum(self, vname Text) Option[EnumInfo] {
+        var i = 0
+        while i < self.types.enums.len() {
+            let e = self.types.enums[i]
+            var vi = 0
+            while vi < e.variants.len() {
+                if e.variants[vi] == vname {
+                    return Some(e)
+                }
+                vi = v_inc(vi)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+/// Returns `true` iff `name` refers to a built-in IO stdlib module (`io`/`fs`/`net`/`os`/`process`)
+/// and is NOT shadowed by a local variable, outer declaration, or typed binding in scope.
+pure fn effect_is_unshadowed_io_mod(name Text, env EffectEnv, outer_decls List[Text]) Bool {
+    name.match("io" | "fs" | "net" | "os" | "process")
+        && !list_has_text(env.scope_vars, name)
+        && !list_has_text(outer_decls, name)
+        && env.lookup_var_ty(name).is_empty()
+}
+
+pure fn effect_is_builder_or_wire_static_call(recv Text, mname Text) Bool {
+    (recv == "TextBuilder" && effect_is_text_builder_method(mname))
+        || (recv == "WireSerializer" && effect_is_wire_serializer_method(mname))
+}
+
+pure fn effect_is_builder_or_wire_inst_call(recv_head Text, mname Text) Bool {
+    (effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname))
+        || (effect_is_wire_serializer_ty(recv_head) && effect_is_wire_serializer_method(mname))
+}
+
+pure fn effect_is_zero_heap_builtin_free_call(cname Text) Bool {
+    cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")
+        || effect_is_zero_heap_atomic_intrinsic(cname)
+        || effect_is_pure_std_zero_heap_intrinsic(cname)
+}
+
+pure fn effect_is_heap_builtin_free_call(cname Text) Bool {
+    cname.match(
+        "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
+        | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
+    ) || effect_is_pure_std_heap_intrinsic(cname)
 }

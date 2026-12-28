@@ -6,7 +6,7 @@
 import std.text
 
 pub const KBC_OS_HELPER_COUNT Int = 24
-pub const KBC_OS_DATA_BLOB_COUNT Int = 5
+pub const KBC_OS_DATA_BLOB_COUNT Int = 4
 
 pub record KbcOsSyms {
     pub write_idx        Int
@@ -45,7 +45,7 @@ pub record KbcOsSyms {
 impl MirModule {
     pure fn uses_os_abi(self) Bool {
         var i = 0
-        while i < len(self.funcs) {
+        while i < self.funcs.len() {
             if self.funcs[i].is_extern && self.funcs[i].name.starts_with("__mir_os_") {
                 return true
             }
@@ -56,7 +56,7 @@ impl MirModule {
 }
 
 impl KbcOsSyms {
-    pure fn allocate(base_idx Int, blob_base Int, target_triple Text) KbcOsSyms {
+    pure fn allocate(base_idx Int, blob_base Int, target_triple Text, cli_args_blob Int) KbcOsSyms {
         let i0 = base_idx
         let i1 = mir_inc(i0)
         let i2 = mir_inc(i1)
@@ -85,7 +85,6 @@ impl KbcOsSyms {
         let b1 = mir_inc(b0)
         let b2 = mir_inc(b1)
         let b3 = mir_inc(b2)
-        let b4 = mir_inc(b3)
         let is_linux = target_triple.contains("linux")
         let is_x86_darwin = target_triple.contains("x86_64")
             && (target_triple.contains("darwin") || target_triple.contains("apple"))
@@ -114,20 +113,32 @@ impl KbcOsSyms {
             uexit_idx = i21
             gettimeofday_idx = i22
             drain_fd_idx = i23
-            cli_args_blob = b0
-            mode_rb_blob = b1
-            mode_wb_blob = b2
-            urandom_blob = b3
-            empty_str_blob = b4
+            cli_args_blob = cli_args_blob
+            mode_rb_blob = b0
+            mode_wb_blob = b1
+            urandom_blob = b2
+            empty_str_blob = b3
             dirent_name_off = if is_linux { 19 } else { 21 }
             readdir_sym = if is_x86_darwin { "readdir$INODE64" } else { "readdir" }
         }
     }
 
     pure fn append_helpers(self, rt KbcRtSyms, inout fbs List[KbcFnBuf]) {
-        fbs.push(KbcFnBuf.new_extern("write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
-        fbs.push(KbcFnBuf.new_extern("fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]))
+        self.append_helpers_for_target(rt, fbs, false)
+    }
+
+    pure fn append_helpers_for_target(self, rt KbcRtSyms, inout fbs List[KbcFnBuf], is_wasi Bool) {
+        if is_wasi {
+            // WASI Preview 1 ABI: `fd_write` (slot 0), `environ_sizes_get` (slot 1), `environ_get` (slot 2),
+            // defined `getenv` (slot 13), `proc_exit` (slot 21). All unreferenced slots are pruned pre-Kova.
+            fbs.push(KbcFnBuf.new_extern("fd_write", [K_TY_I32, K_TY_PTR, K_TY_I32, K_TY_PTR], [K_TY_I32]))
+            fbs.push(KbcFnBuf.new_extern("environ_sizes_get", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+            fbs.push(KbcFnBuf.new_extern("environ_get", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
+            fbs.push(KbcFnBuf.new_extern("read", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]))
+            fbs.push(KbcFnBuf.new_extern("fopen", [K_TY_PTR, K_TY_PTR], [K_TY_PTR]))
+        }
         fbs.push(KbcFnBuf.new_extern("fclose", [K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("fread", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
         fbs.push(KbcFnBuf.new_extern("fwrite", [K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_PTR], [K_TY_I64]))
@@ -138,7 +149,13 @@ impl KbcOsSyms {
         fbs.push(KbcFnBuf.new_extern("closedir", [K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("mkdir", [K_TY_PTR, K_TY_I32], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("unlink", [K_TY_PTR], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("getenv", [K_TY_PTR], [K_TY_PTR]))
+        if is_wasi {
+            fbs.push(build_wasi_getenv(
+                    rt.malloc_idx, rt.memcpy_idx, rt.strlen_idx, rt.free_idx, self.read_idx, self.fopen_idx
+            ))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("getenv", [K_TY_PTR], [K_TY_PTR]))
+        }
         fbs.push(KbcFnBuf.new_extern("getcwd", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
         fbs.push(KbcFnBuf.new_extern("pipe", [K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("fork", [], [K_TY_I32]))
@@ -146,9 +163,17 @@ impl KbcOsSyms {
         fbs.push(KbcFnBuf.new_extern("close", [K_TY_I32], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("execvp", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
         fbs.push(KbcFnBuf.new_extern("waitpid", [K_TY_I32, K_TY_PTR, K_TY_I32], [K_TY_I32]))
-        fbs.push(KbcFnBuf.new_extern("_exit", [K_TY_I32], []))
+        if is_wasi {
+            fbs.push(KbcFnBuf.new_extern("proc_exit", [K_TY_I32], []))
+        } else {
+            fbs.push(KbcFnBuf.new_extern("_exit", [K_TY_I32], []))
+        }
         fbs.push(KbcFnBuf.new_extern("gettimeofday", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
-        fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx))
+        if is_wasi {
+            fbs.push(KbcFnBuf.new_extern("__mir_os_drain_fd_stub", [K_TY_I32], [K_TY_PTR]))
+        } else {
+            fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx))
+        }
     }
 }
 
@@ -282,9 +307,9 @@ pure fn kbc_build_tb_push_str_fast(strlen_idx Int, realloc_idx Int, memcpy_idx I
     fb
 }
 
-/// Appends the 5 OS data blobs (`@__mir_cli_args` in mutable `.data` + 4 tiny `.rodata` strings).
-pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
-    // Blob 0: mutable `.data` (`DataKind.Data = 1`, align 8 -> `(1 << 16) | 8 = 65544`), 16 zero bytes
+/// Appends mutable `.data` `@__mir_cli_args` (`{ argc: i64, argv: ptr }`, 16 bytes, align 8).
+pure fn kbc_append_cli_args_blob(inout kbc Bytes) Result[Bool, Text] {
+    // Mutable `.data` (`DataKind.Data = 1`, align 8 -> `(1 << 16) | 8 = 65544`), 16 zero bytes
     discard kbc_push_lp_checked(kbc, "__mir_cli_args", "kbc os cli_args sym")?
     discard kbc_push_u32_le_checked(kbc, 65544, "kbc os cli_args kind_align")?
     discard kbc_push_u32_le_checked(kbc, 16, "kbc os cli_args len")?
@@ -293,15 +318,19 @@ pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
         kbc.push(0u8)
         zi = mir_inc(zi)
     }
-    // Blob 1..4: `.rodata` NUL-terminated strings
+    Ok(true)
+}
+
+/// Appends the 4 `.rodata` OS string blobs (`rb`, `wb`, `/dev/urandom`, `""`).
+pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
     let names = ["__mir_os_rb", "__mir_os_wb", "__mir_os_urandom", "__mir_os_empty"]
     let vals = ["rb", "wb", "/dev/urandom", ""]
     var i = 0
-    while i < len(names) && i < len(vals) {
+    while i < names.len() && i < vals.len() {
         discard kbc_push_lp_checked(kbc, names[i], "kbc os str sym")?
         discard kbc_push_u32_le_checked(kbc, 1, "kbc os str align")?
         let raw = vals[i].to_bytes()
-        discard kbc_push_u32_le_checked(kbc, mir_inc(len(raw)), "kbc os str len")?
+        discard kbc_push_u32_le_checked(kbc, mir_inc(raw.len()), "kbc os str len")?
         kbc.append(raw)
         kbc.push(0u8)
         i = mir_inc(i)
@@ -309,22 +338,315 @@ pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
     Ok(true)
 }
 
-impl KbcFnBuf {
-    /// Emits the entry-block store of C `main(argc: i32, argv: ptr)` into `@__mir_cli_args`.
-    pure fn emit_main_cli_args_store(inout self, os_rt KbcOsSyms) {
-        let p_cli = self.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.cli_args_blob, 0, 0, MK_RAW)
-        let argc64 = self.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
-        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cli, argc64, MK_A0_A1_VID)
-        let off8 = self.const_int(K_TY_I64, 8)
-        let p_argv = self.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, p_cli, off8, MK_A0_A1_VID)
-        let argv64 = self.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, 1, 0, MK_A0_VID)
-        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_argv, argv64, MK_A0_A1_VID)
+/// Returns `true` iff `target_triple` is a hosted native OS target whose C `main` receives `(argc, argv)`
+/// (excludes Wasm32 and 32-bit bare-metal MCU targets).
+pub pure fn kbc_is_hosted_cli_target(target_triple Text) Bool
+    ensures target_triple.len() == 0 => result
+{
+    if target_triple.len() == 0 {
+        true
+    } else {
+        let tt = target_triple
+        !tt.contains("wasm") && !kbc_target_is_mcu32(tt)
     }
 }
 
-/// Dispatches any `__mir_os_*` extern function to its self-contained POSIX `.kbc` implementation.
-pure fn kbc_emit_os_helper(name Text, rt KbcRtSyms, os_rt KbcOsSyms) Result[KbcFnBuf, Text] {
-    if name == "__mir_os_write_fd" { return Ok(build_os_write_fd(rt.strlen_idx, os_rt.write_idx)) }
+/// Saves host C `main(argc: i32, argv: ptr)` into `@__mir_cli_args` when `argc > 0 && argv != null`
+/// (otherwise clears both slots to `0`, preventing null-pointer dereference or negative-count UB).
+pure fn build_rt_save_args_abi(cli_args_blob Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("taut_rt_save_args_abi", [K_TY_I32, K_TY_PTR], [])
+    let bb_save = fb.alloc_bb()
+    let bb_clear = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let p_cli = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let p_argv = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, p_cli, off8, MK_A0_A1_VID)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let argc64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
+    let argv64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, 1, 0, MK_A0_VID)
+    let pos_c = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, argc64, zero, MK_A0_A1_VID)
+    let nz_v = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, argv64, zero, MK_A0_A1_VID)
+    let ok = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, pos_c, nz_v, MK_A0_A1_VID)
+    fb.emit_br(ok, bb_save, [], bb_clear, [])
+
+    fb.switch_to(bb_save)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cli, argc64, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_argv, argv64, MK_A0_A1_VID)
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_clear)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cli, zero, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_argv, zero, MK_A0_A1_VID)
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_done)
+    fb.emit_ret([])
+    fb
+}
+
+/// Returns the saved host CLI `argc` stored by `taut_rt_save_args_abi`.
+pure fn build_rt_saved_argc_abi(cli_args_blob Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("taut_rt_saved_argc_abi", [], [K_TY_I64])
+    let p_cli = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
+    let argc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_cli, 0, MK_A0_VID)
+    fb.emit_ret([argc])
+    fb
+}
+
+/// Returns the saved host CLI `argv` pointer stored by `taut_rt_save_args_abi`.
+pure fn build_rt_saved_argv_abi(cli_args_blob Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("taut_rt_saved_argv_abi", [], [K_TY_PTR])
+    let p_cli = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, cli_args_blob, 0, 0, MK_RAW)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let p_argv = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, p_cli, off8, MK_A0_A1_VID)
+    let argv = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_argv, 0, MK_A0_VID)
+    fb.emit_ret([argv])
+    fb
+}
+
+/// Initializes an immortal (`rc = -1`, `DEF-291`-safe) 40-byte stack-promoted `List[Float32]` or
+/// `List[Float]` header inside `slot` with 16-byte-aligned inline data at `slot + 48`, returning `data_ptr`.
+pure fn kbc_emit_stack_list_hdr(inout fb KbcFnBuf, slot Int, is_f32 Bool, k Int) Int {
+    let imm_rc = fb.const_int(K_TY_I64, -1)
+    let meta_v = fb.const_int(
+        K_TY_I64,
+        KBC_OBJ_META_LIST | (if is_f32 { KBC_LIST_FLAG_PACKED_F32 } else { 0 })
+    )
+    let k_v = fb.const_int(K_TY_I64, k)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let off16 = fb.const_int(K_TY_I64, 16)
+    let off24 = fb.const_int(K_TY_I64, 24)
+    let off32 = fb.const_int(K_TY_I64, 32)
+    let off48 = fb.const_int(K_TY_I64, 48)
+    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, off8, MK_A0_A1_VID)
+    let p_len = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, off16, MK_A0_A1_VID)
+    let p_cap = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, off24, MK_A0_A1_VID)
+    let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, off32, MK_A0_A1_VID)
+    let dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot, off48, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, imm_rc, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_meta, meta_v, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_len, k_v, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cap, k_v, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_dat, dat, MK_A0_A1_VID)
+    dat
+}
+
+pure fn kbc_emit_stack_list_fill(inout fb KbcFnBuf, dat Int, is_f32 Bool, k Int, val_k Int) {
+    let stride = if is_f32 { 4 } else { 8 }
+    if k <= 16 {
+        var ei = 0
+        while ei < k {
+            let eoff = fb.const_int(K_TY_I64, ei * stride)
+            let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, eoff, MK_A0_A1_VID)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, stride, ep, val_k, MK_A0_A1_VID)
+            ei = mir_inc(ei)
+        }
+        return
+    }
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let kv = fb.const_int(K_TY_I64, k)
+    let sh = fb.const_int(K_TY_I64, if is_f32 { 2 } else { 3 })
+    let bb_hdr = fb.alloc_bb()
+    let bb_body = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_hdr, K_TY_I64)
+    fb.emit_jmp(bb_hdr, [zero])
+    fb.switch_to(bb_hdr)
+    let cond = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, v_i, kv, MK_A0_A1_VID)
+    fb.emit_br(cond, bb_body, [], bb_done, [])
+    fb.switch_to(bb_body)
+    let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, v_i, sh, MK_A0_A1_VID)
+    let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, stride, ep, val_k, MK_A0_A1_VID)
+    let ni = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_jmp(bb_hdr, [ni])
+    fb.switch_to(bb_done)
+}
+
+impl KbcEmitter {
+    /// Emits `OpListNew`, `OpListPush`, `OpListGet`, `OpListSet`, `OpListFilled`, `OpListPop`, and
+    /// `OpListElemAddr`, lowering concrete `List[Float32]` to contiguous 4-byte (`shl #2`) storage
+    /// and stack-promoting non-escaping fixed-capacity `List[Float32]`/`List[Float]` (`rc = -1`).
+    pure fn emit_list_inst(
+        inout fb KbcFnBuf,
+        m MirModule,
+        ins MirInst,
+        m2k List[Int],
+        m2k_ty List[Int],
+        m2k_mty List[MirType],
+        list_dat_v List[Int],
+        addr_hints KbcListAddrHints,
+        promo_slot Int,
+        promo_len Int,
+        rt KbcRtSyms
+    ) Result[Int, Text] {
+        let kty = kbc_type_of_mir(ins.ty)
+        let a0 = kbc_map_v(m2k, ins.a0.raw())
+        let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())
+        let a0_mty = kbc_map_mty(m2k_mty, ins.a0.raw())
+        let a1 = kbc_map_v(m2k, ins.a1.raw())
+        let a1_ty = kbc_map_v(m2k_ty, ins.a1.raw())
+        let a1_mty = kbc_map_mty(m2k_mty, ins.a1.raw())
+        if ins.op.tag() == MirOpKind.OpListNew.tag() {
+            let is_f32 = ins.ty.is_packed_f32_list()
+                || (ins.args.len() > 0 && kbc_map_mty(m2k_mty, ins.args[0].raw()).is_float32())
+            if promo_slot >= 0 && promo_len == ins.args.len() && promo_len >= 1 {
+                let dat = kbc_emit_stack_list_hdr(fb, promo_slot, is_f32, promo_len)
+                let stride = if is_f32 { 4 } else { 8 }
+                let fkty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
+                var ei = 0
+                while ei < ins.args.len() {
+                    let raw_v = kbc_map_v(m2k, ins.args[ei].raw())
+                    let raw_t = kbc_map_v(m2k_ty, ins.args[ei].raw())
+                    let raw_mt = kbc_map_mty(m2k_mty, ins.args[ei].raw())
+                    let fv = kbc_coerce_to_float_kty(fb, raw_v, raw_t, raw_mt, fkty)
+                    let eoff = fb.const_int(K_TY_I64, ei * stride)
+                    let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, eoff, MK_A0_A1_VID)
+                    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, stride, ep, fv, MK_A0_A1_VID)
+                    ei = mir_inc(ei)
+                }
+                return Ok(promo_slot)
+            }
+            var elem_rc = if !is_f32 && KbcEmitter.mir_type_name_is_rc(m, ins.ty.elem_name) { 1 } else { 0 }
+            if !is_f32 && elem_rc == 0 && ins.args.len() > 0
+                && kbc_map_mty(m2k_mty, ins.args[0].raw()).is_rc_managed() {
+                elem_rc = 1
+            }
+            let init_flags = if is_f32 { KBC_LIST_FLAG_PACKED_F32 } else { elem_rc }
+            let fl_v = fb.const_int(K_TY_I64, init_flags)
+            let lst = fb.emit_call(rt.list_new_idx, K_TY_PTR, [fl_v])
+            var ei = 0
+            while ei < ins.args.len() {
+                let raw_v = kbc_map_v(m2k, ins.args[ei].raw())
+                let raw_t = kbc_map_v(m2k_ty, ins.args[ei].raw())
+                let raw_mt = kbc_map_mty(m2k_mty, ins.args[ei].raw())
+                let v64 = if is_f32 {
+                    let fv = kbc_coerce_to_float_kty(fb, raw_v, raw_t, raw_mt, K_TY_F32)
+                    KbcEmitter.coerce_to_i64_mir(fb, fv, K_TY_F32, MirType.float32())
+                } else {
+                    KbcEmitter.coerce_to_i64_mir(fb, raw_v, raw_t, raw_mt)
+                }
+                let e_fl = fb.const_int(
+                    K_TY_I64,
+                    if is_f32 { KBC_LIST_FLAG_PACKED_F32 } else if elem_rc != 0
+                    || raw_mt.is_rc_managed() { 1 } else { 0 }
+                )
+                discard fb.emit_call(rt.list_push_idx, K_TY_VOID, [lst, v64, e_fl])
+                ei = mir_inc(ei)
+            }
+            return Ok(lst)
+        }
+        if ins.op.tag() == MirOpKind.OpListPush.tag() {
+            discard kbc_require_cow_guard(ins.cow_guard, "OpListPush")?
+            let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            let is_f32 = a0_mty.is_packed_f32_list() || a1_mty.is_float32()
+            let v64 = if is_f32 {
+                let fv = kbc_coerce_to_float_kty(fb, a1, a1_ty, a1_mty, K_TY_F32)
+                KbcEmitter.coerce_to_i64_mir(fb, fv, K_TY_F32, MirType.float32())
+            } else {
+                KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+            }
+            let e_fl = fb.const_int(
+                K_TY_I64,
+                if is_f32 {
+                    KBC_LIST_FLAG_PACKED_F32
+                } else if a1_mty.is_rc_managed() || KbcEmitter.mir_type_name_is_rc(m, a0_mty.elem_name) {
+                    1
+                } else {
+                    0
+                }
+            )
+            discard fb.emit_call(rt.list_push_idx, K_TY_VOID, [lp, v64, e_fl])
+            return Ok(0)
+        }
+        if ins.op.tag() == MirOpKind.OpListGet.tag() {
+            let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+            let cdat = kbc_map_dat(list_dat_v, ins.a0.raw())
+            return Ok(
+                kbc_emit_list_get_hinted(
+                    fb, lp, ins.a1.raw(), idx64, kty, a0_mty.is_packed_f32_list(), ins.proved_safe, cdat, addr_hints, m2k
+                )
+            )
+        }
+        if ins.op.tag() == MirOpKind.OpListSet.tag() {
+            discard kbc_require_cow_guard(ins.cow_guard, "OpListSet")?
+            let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+            let raw_v = if ins.args.len() > 0 { kbc_map_v(m2k, ins.args[0].raw()) } else { fb.const_int(K_TY_I64, 0) }
+            let raw_t = if ins.args.len() > 0 { kbc_map_v(m2k_ty, ins.args[0].raw()) } else { K_TY_I64 }
+            let raw_mt = if ins.args.len() > 0 { kbc_map_mty(m2k_mty, ins.args[0].raw()) } else { MirType.int64() }
+            let is_f32 = a0_mty.is_packed_f32_list() || raw_mt.is_float32() || raw_t == K_TY_F32
+            let elem_is_rc = !is_f32 && (raw_mt.is_rc_managed() || KbcEmitter.mir_type_name_is_rc(m, a0_mty.elem_name))
+            if !elem_is_rc {
+                let cdat = kbc_map_dat(list_dat_v, ins.a0.raw())
+                kbc_emit_list_set_hinted(
+                    fb, lp, ins.a1.raw(), idx64, raw_v, raw_t, raw_mt, is_f32, ins.proved_safe, cdat, addr_hints, m2k
+                )
+            } else {
+                if !ins.proved_safe { fb.emit_buf_bounds_check(lp, idx64) }
+                let v64 = KbcEmitter.coerce_to_i64_mir(fb, raw_v, raw_t, raw_mt)
+                let e_rc = fb.const_int(K_TY_I64, 1)
+                discard fb.emit_call(rt.list_set_idx, K_TY_VOID, [lp, idx64, v64, e_rc])
+            }
+            return Ok(0)
+        }
+        if ins.op.tag() == MirOpKind.OpListFilled.tag() {
+            let is_f32 = ins.ty.is_packed_f32_list() || a1_mty.is_float32()
+            if promo_slot >= 0 && promo_len >= 1 {
+                let dat = kbc_emit_stack_list_hdr(fb, promo_slot, is_f32, promo_len)
+                let fkty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
+                let fv = kbc_coerce_to_float_kty(fb, a1, a1_ty, a1_mty, fkty)
+                kbc_emit_stack_list_fill(fb, dat, is_f32, promo_len, fv)
+                return Ok(promo_slot)
+            }
+            let cnt64 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
+            let fill64 = if is_f32 {
+                let fv = kbc_coerce_to_float_kty(fb, a1, a1_ty, a1_mty, K_TY_F32)
+                KbcEmitter.coerce_to_i64_mir(fb, fv, K_TY_F32, MirType.float32())
+            } else {
+                KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+            }
+            let e_fl = fb.const_int(
+                K_TY_I64,
+                if is_f32 {
+                    KBC_LIST_FLAG_PACKED_F32
+                } else if a1_mty.is_rc_managed() || KbcEmitter.mir_type_name_is_rc(m, ins.ty.elem_name) {
+                    1
+                } else {
+                    0
+                }
+            )
+            return Ok(fb.emit_call(rt.list_filled_idx, K_TY_PTR, [cnt64, fill64, e_fl]))
+        }
+        if ins.op.tag() == MirOpKind.OpListPop.tag() {
+            discard kbc_require_cow_guard(ins.cow_guard, "OpListPop")?
+            let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            let raw = fb.emit_call(rt.list_pop_idx, K_TY_I64, [lp])
+            return Ok(KbcEmitter.coerce_from_i64(fb, raw, kty))
+        }
+        let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+        let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+        let cdat = kbc_map_dat(list_dat_v, ins.a0.raw())
+        Ok(fb.emit_list_elem_addr_cached(lp, idx64, if a0_mty.is_packed_f32_list() { 2 } else { 3 }, cdat))
+    }
+}
+
+/// Dispatches any `__mir_os_*` extern function to its self-contained POSIX or WASI `.kbc` implementation.
+pure fn kbc_emit_os_helper_for_target(
+    name Text,
+    rt KbcRtSyms,
+    os_rt KbcOsSyms,
+    is_wasi Bool
+) Result[KbcFnBuf, Text] {
+    if name == "__mir_os_write_fd" {
+        return Ok(if is_wasi {
+                build_wasi_os_write_fd(rt.strlen_idx, os_rt.write_idx)
+            } else {
+                build_os_write_fd(rt.strlen_idx, os_rt.write_idx)
+        })
+    }
     if name == "__mir_os_read_fd" { return Ok(build_os_read_fd(rt.malloc_idx, os_rt.read_idx)) }
     if name == "__mir_os_argc" { return Ok(build_os_argc(os_rt.cli_args_blob)) }
     if name == "__mir_os_argv_at" { return Ok(build_os_argv_at(os_rt.cli_args_blob, os_rt.empty_str_blob)) }
@@ -952,144 +1274,5 @@ pure fn build_os_spawn_capture(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     discard fb.emit_call(os_rt.close_idx, K_TY_I32, [err_w])
     let neg1_c = fb.const_int(K_TY_I64, -1)
     fb.emit_ret([neg1_c])
-    fb
-}
-
-/// Reads `n` cryptographic bytes from `/dev/urandom` into a 40-byte RC-managed `Bytes` header.
-pure fn build_os_random_bytes(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_random_bytes", [K_TY_I64], [K_TY_PTR])
-    let bb_alloc = fb.alloc_bb()
-    let bb_open = fb.alloc_bb()
-    let bb_read = fb.alloc_bb()
-    let bb_fin = fb.alloc_bb()
-    let v_n = fb.add_bb_param(bb_alloc, K_TY_I64)
-    let v_got = fb.add_bb_param(bb_fin, K_TY_I64)
-
-    let zero = fb.const_int(K_TY_I64, 0)
-    let one = fb.const_int(K_TY_I64, 1)
-    let neg = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, 0, zero, MK_A0_A1_VID)
-    fb.emit_br(neg, bb_alloc, [zero], bb_alloc, [0])
-
-    fb.switch_to(bb_alloc)
-    let sz_hdr = fb.const_int(K_TY_I64, 40)
-    let hdr = fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_hdr])
-    let cap = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_n, one, MK_A0_A1_VID)
-    let dat = fb.emit_call(rt.malloc_idx, K_TY_PTR, [cap])
-    let need_read = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, v_n, zero, MK_A0_A1_VID)
-    fb.emit_br(need_read, bb_open, [], bb_fin, [zero])
-
-    fb.switch_to(bb_open)
-    let ur = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.urandom_blob, 0, 0, MK_RAW)
-    let rb = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.mode_rb_blob, 0, 0, MK_RAW)
-    let fp = fb.emit_call(os_rt.fopen_idx, K_TY_PTR, [ur, rb])
-    let fp64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fp, 0, MK_A0_VID)
-    let ok_fp = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, fp64, zero, MK_A0_A1_VID)
-    fb.emit_br(ok_fp, bb_read, [], bb_fin, [zero])
-
-    fb.switch_to(bb_read)
-    let got = fb.emit_call(os_rt.fread_idx, K_TY_I64, [dat, one, v_n, fp])
-    discard fb.emit_call(os_rt.fclose_idx, K_TY_I32, [fp])
-    fb.emit_jmp(bb_fin, [got])
-
-    fb.switch_to(bb_fin)
-    let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, v_got, MK_A0_A1_VID)
-    let nul8 = fb.const_int(K_TY_I8, 0)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)
-    let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_BYTES)
-    let off8 = fb.const_int(K_TY_I64, 8)
-    let off16 = fb.const_int(K_TY_I64, 16)
-    let off24 = fb.const_int(K_TY_I64, 24)
-    let off32 = fb.const_int(K_TY_I64, 32)
-    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, hdr, off8, MK_A0_A1_VID)
-    let p_len = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, hdr, off16, MK_A0_A1_VID)
-    let p_cap = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, hdr, off24, MK_A0_A1_VID)
-    let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, hdr, off32, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, hdr, one, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_meta, meta, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_len, v_got, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cap, cap, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_dat, dat, MK_A0_A1_VID)
-    fb.emit_ret([hdr])
-    fb
-}
-
-/// Returns wall-clock milliseconds via POSIX `gettimeofday(tv, NULL)`.
-pure fn build_os_now_ms(gettimeofday_idx Int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_now_ms", [], [K_TY_I64])
-    let tv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
-    let zero = fb.const_int(K_TY_I64, 0)
-    let nil_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, zero, 0, MK_A0_VID)
-    discard fb.emit_call(gettimeofday_idx, K_TY_I32, [tv, nil_p])
-    let sec = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, tv, 0, MK_A0_VID)
-    let off8 = fb.const_int(K_TY_I64, 8)
-    let p_usec = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, tv, off8, MK_A0_A1_VID)
-    let usec32 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, p_usec, 0, MK_A0_VID)
-    let usec64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, usec32, 0, MK_A0_VID)
-    let k1000 = fb.const_int(K_TY_I64, 1000)
-    let sec_ms = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, sec, k1000, MK_A0_A1_VID)
-    let usec_ms = fb.emit(K_OP_SDIV, K_FLAG_NONE, K_TY_I64, 0, usec64, k1000, MK_A0_A1_VID)
-    let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, sec_ms, usec_ms, MK_A0_A1_VID)
-    fb.emit_ret([tot])
-    fb
-}
-
-/// Returns wall-clock nanoseconds (microsecond precision) via POSIX `gettimeofday(tv, NULL)`.
-pure fn build_os_now_ns(gettimeofday_idx Int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_now_ns", [], [K_TY_I64])
-    let tv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
-    let zero = fb.const_int(K_TY_I64, 0)
-    let nil_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, zero, 0, MK_A0_VID)
-    discard fb.emit_call(gettimeofday_idx, K_TY_I32, [tv, nil_p])
-    let sec = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, tv, 0, MK_A0_VID)
-    let off8 = fb.const_int(K_TY_I64, 8)
-    let p_usec = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, tv, off8, MK_A0_A1_VID)
-    let usec32 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, p_usec, 0, MK_A0_VID)
-    let usec64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, usec32, 0, MK_A0_VID)
-    let k1e9 = fb.const_int(K_TY_I64, 1000000000)
-    let k1000 = fb.const_int(K_TY_I64, 1000)
-    let sec_ns = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, sec, k1e9, MK_A0_A1_VID)
-    let usec_ns = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, usec64, k1000, MK_A0_A1_VID)
-    let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, sec_ns, usec_ns, MK_A0_A1_VID)
-    fb.emit_ret([tot])
-    fb
-}
-
-/// Zero-spill leaf fast path for `__mir_rc_dec(p)`: handles `null`, immortal `rc <= 0`, and `rc > 1` inline,
-/// tail-calling `__mir_rc_dec_cold(p)` ONLY on the rare `rc == 1` recursive drop/free path.
-pure fn kbc_build_rc_dec_fast(rc_dec_cold_idx Int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_rc_dec", [K_TY_PTR], [])
-    let v_p = 0
-    let bb_chk = fb.alloc_bb()
-    let bb_chk_gt1 = fb.alloc_bb()
-    let bb_sub = fb.alloc_bb()
-    let bb_cold = fb.alloc_bb()
-    let bb_ret = fb.alloc_bb()
-
-    let zero = fb.const_int(K_TY_I64, 0)
-    let one = fb.const_int(K_TY_I64, 1)
-    let p_i64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, v_p, 0, MK_A0_VID)
-    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p_i64, zero, MK_A0_A1_VID)
-    fb.emit_br(is_null, bb_ret, [], bb_chk, [])
-
-    fb.switch_to(bb_chk)
-    let rc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, v_p, 0, MK_A0_VID)
-    let is_imm = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLE, rc, zero, MK_A0_A1_VID)
-    fb.emit_br(is_imm, bb_ret, [], bb_chk_gt1, [])
-
-    fb.switch_to(bb_chk_gt1)
-    let gt1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, rc, one, MK_A0_A1_VID)
-    fb.emit_br(gt1, bb_sub, [], bb_cold, [])
-
-    fb.switch_to(bb_sub)
-    let nxt_rc = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, rc, one, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, v_p, nxt_rc, MK_A0_A1_VID)
-    fb.emit_ret([])
-
-    fb.switch_to(bb_cold)
-    discard fb.emit_call(rc_dec_cold_idx, K_TY_VOID, [v_p])
-    fb.emit_ret([])
-
-    fb.switch_to(bb_ret)
-    fb.emit_ret([])
     fb
 }

@@ -1,0 +1,1109 @@
+// packages/taut-compiler/verify/l0_len_parity.taut
+// Scheme A `xs.len()` Full Verification Parity & Soundness Helpers:
+//   - Custom user-record `len(self)` receiver guard (prevents falsely assuming `b.len() >= 0`
+//     or eliding bounds checks when a user record defines a custom `len(self)` method!)
+//   - Env-aware `extract_len_target_name_in_env` & `expr_to_lin_with_len` unifying `len(xs)` and `xs.len()`
+//   - Record `where` relational & linear container-length refinement (`off + count <= data.len()`)
+//   - Record `where` length-fact projection (`lt_len`/`le_len`/`eq_len`/`local_rel_le`/`lin_le_facts`)
+//   - Lean 4 export `len(xs)` == `xs.len()` parity helpers (`((xs).length : Int)`).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Returns `true` iff `tn` names a builtin container whose `.len()` is guaranteed to be
+/// the non-negative builtin container length (`>= 0`).
+pure fn is_builtin_len_container_name(tn Text) Bool {
+    tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan" | "Deque" | "Ring" | "Str")
+        || tn.starts_with("List[") || tn.starts_with("Map[") || tn.starts_with("Set[")
+        || tn.starts_with("Span[") || tn.starts_with("MutSpan[") || tn.starts_with("Deque[")
+}
+
+/// Returns `true` iff `owner_tn` is a user-defined non-container type that defines a custom
+/// `len(self)` method (e.g. `record BadLen { ... } impl BadLen { pub pure fn len(self) Int { -1 } }`).
+pure fn type_has_custom_len(owner_tn Text, types TypeTable) Bool {
+    !owner_tn.is_empty()
+        && !is_builtin_len_container_name(owner_tn)
+        && types.find_method(owner_tn, "len").is_some()
+}
+
+/// Sound guard: returns `true` ONLY when `recv.len()` refers to a builtin container length
+/// and NOT a user-defined custom `len(self)` method on a record/enum in `env`.
+pub pure fn env_allows_builtin_len(arena syntax.AstArena, recv syntax.ExprId, env L0Env) Bool {
+    env_allows_builtin_len_d(arena, recv, env, 0)
+}
+
+pure fn env_allows_builtin_len_d(arena syntax.AstArena, recv syntax.ExprId, env L0Env, depth Int) Bool {
+    if depth > 8 || !recv.is_some() {
+        return false
+    }
+    let rn = match arena_get_expr(arena, recv) {
+        Some(n) => n
+        None => { return false }
+    }
+    if rn.kind.tag() == syntax.ExprKind.ExRecordLit.tag() {
+        return false
+    }
+    if env.ext.custom_len_vars.len() == 0 && env.ext.custom_len_elem_vars.len() == 0 {
+        return true
+    }
+    match expr_arr_key_env_d(arena, recv, env, v_inc(depth)) {
+        Some(k) => if list_has_text(env.ext.custom_len_vars, k) {
+            return false
+        }
+        None => {}
+    }
+    match expr_arr_key(arena, recv) {
+        Some(k2) => if list_has_text(env.ext.custom_len_vars, k2) {
+            return false
+        }
+        None => {}
+    }
+    if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() && env.ext.custom_len_elem_vars.len() > 0 {
+        match expr_arr_key_env_d(arena, rn.lhs, env, v_inc(depth)) {
+            Some(bk) => if list_has_text(env.ext.custom_len_elem_vars, bk) {
+                return false
+            }
+            None => {}
+        }
+        match expr_arr_key(arena, rn.lhs) {
+            Some(bk2) => if list_has_text(env.ext.custom_len_elem_vars, bk2) {
+                return false
+            }
+            None => {}
+        }
+    }
+    true
+}
+
+/// Env-aware canonical container-length target extractor (`len(arr)` AND builtin `arr.len()`).
+/// Rejects `.len()` on any receiver tracked in `env.ext.custom_len_vars` / `custom_len_elem_vars`.
+pure fn extract_len_target_name_in_env(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env
+) Option[Text] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0 {
+        if !env_allows_builtin_len(arena, en.lhs, env) {
+            return None
+        }
+        match expr_arr_key(arena, en.lhs) {
+            Some(bk) => {
+                if env.has_binding(bk ++ ".len") { return None }
+                return Some(bk)
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cal) => {
+                if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && cal.text.match("len" | "bytes_len" | "slice_len" | "str_len" | "list_len") {
+                    return expr_arr_key(arena, en.args[0])
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Extracts an affine `LinExpr` treating BOTH `len(arr)` and builtin `arr.len()` uniformly as
+/// `#len:<arr>` (used by `requires`, `if` guards, `record ... where`, and Lean Farkas export).
+pure fn expr_to_lin_with_len(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[LinExpr] {
+    expr_to_lin_with_len_ex(arena, eid, env, false, depth)
+}
+
+pure fn expr_to_lin_with_len_ex(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    allow_result Bool,
+    depth Int
+) Option[LinExpr] {
+    if depth > 16 || !eid.is_some() {
+        return None
+    }
+    match extract_len_target_name_in_env(arena, eid, env) {
+        Some(ak) => {
+            match env.get_sym_len_lin(ak) {
+                Some(sl) => { return Some(sl) }
+                None => {}
+            }
+            if env.is_mutated(key_root_ident(ak)) {
+                return container_len_to_lin(arena, eid, env, v_inc(depth), true)
+            }
+            return Some(LinExpr.var_term("#len:" ++ ak))
+        }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    match en.kind {
+        syntax.ExprKind.ExBinary => {
+            let la = expr_to_lin_with_len_ex(arena, en.lhs, env, allow_result, v_inc(depth))
+            let rb = expr_to_lin_with_len_ex(arena, en.rhs, env, allow_result, v_inc(depth))
+            match la {
+                Some(a) => match rb {
+                    Some(b) => {
+                        if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return a.add(b) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return a.sub(b) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return a.mul_in_env(b, env) }
+                        return None
+                    }
+                    None => { return None }
+                }
+                None => { return None }
+            }
+        }
+        syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match expr_to_lin_with_len_ex(arena, en.lhs, env, allow_result, v_inc(depth)) {
+                Some(inner) => inner.neg()
+                None => None
+            }
+        } else { None }
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExIdent | syntax.ExprKind.ExField
+            | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExCall | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExWrapping => {
+            expr_to_lin(arena, eid, env, None, allow_result, v_inc(depth))
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+            | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+            | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Extracts an affine `LinExpr` for a function return expression (`ret_eid`) using the exact same
+/// `container_len_to_lin(..., bare = true)` convention as `ensures` (while disallowing `result`).
+pure fn expr_to_lin_ret_with_len(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[LinExpr] {
+    if depth > 16 || !eid.is_some() { return None }
+    match extract_len_target_name_in_env(arena, eid, env) {
+        Some(ak) => {
+            if env.is_mutated(key_root_ident(ak))
+                && env.get_sym_len_lin(ak).is_none()
+                && env.ext.views.get_e(ak, false).is_none() {
+                return None
+            }
+            return container_len_to_lin(arena, eid, env, v_inc(depth), true)
+        }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let la = expr_to_lin_ret_with_len(arena, en.lhs, env, v_inc(depth)) ?? return None
+        let rb = expr_to_lin_ret_with_len(arena, en.rhs, env, v_inc(depth)) ?? return None
+        if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return la.add(rb) }
+        if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return la.sub(rb) }
+        if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return la.mul_in_env(rb, env) }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        let inner = expr_to_lin_ret_with_len(arena, en.lhs, env, v_inc(depth)) ?? return None
+        return inner.neg()
+    }
+    expr_to_lin(arena, eid, env, None, false, v_inc(depth))
+}
+
+/// Checks whether a substituted `.len()` receiver refers to a builtin container in `env`
+/// (rejects custom user-record `len(self)` receivers during callee-contract substitution).
+pure fn subst_allows_builtin_len(
+    arena syntax.AstArena,
+    recv syntax.ExprId,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
+    is_callee_expr Bool,
+    env L0Env
+) Bool {
+    match arena_get_expr(arena, recv) {
+        Some(rn) => {
+            if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                var i = 0
+                while i < snames.len() && i < sexprs.len() {
+                    if snames[i] == rn.text {
+                        return env_allows_builtin_len(arena, sexprs[i], env)
+                    }
+                    i = v_inc(i)
+                }
+            }
+        }
+        None => { return false }
+    }
+    if !is_callee_expr && snames.len() == 0 {
+        return env_allows_builtin_len(arena, recv, env)
+    }
+    true
+}
+
+/// Maps a raw record-`where` container target (`data`, `self.data`) to `<prefix>.data`
+/// while refusing custom-`len` fields tracked in `env`.
+pure fn map_record_where_arr_key(
+    raw_arr Text,
+    prefix Text,
+    rec_fields List[Text],
+    env L0Env
+) Option[Text] {
+    let mapped = if raw_arr == "self" {
+        prefix
+    } else if raw_arr.starts_with("self.") {
+        prefix ++ text_tail_from(raw_arr, 4)
+    } else if list_has_text(rec_fields, key_root_ident(raw_arr)) {
+        prefix ++ "." ++ raw_arr
+    } else {
+        ""
+    }
+    if mapped.is_empty() || list_has_text(env.ext.custom_len_vars, mapped) {
+        return None
+    }
+    Some(mapped)
+}
+
+/// Extracts an affine `LinExpr` from a `record R { ... } where P` expression, rewriting bare
+/// field names `f` / `self.f` to `<prefix>.f` and `data.len()` / `len(data)` to `#len:<prefix>.data`.
+pure fn record_where_expr_to_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    rec_fields List[Text],
+    env L0Env,
+    depth Int
+) Option[LinExpr] {
+    if depth > 12 || !eid.is_some() {
+        return None
+    }
+    match extract_len_target_name(arena, eid) {
+        Some(raw_arr) => {
+            match map_record_where_arr_key(raw_arr, prefix, rec_fields, env) {
+                Some(mapped) => { return Some(LinExpr.var_term("#len:" ++ mapped)) }
+                None => { return None }
+            }
+        }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+            Some(c) => Some(LinExpr.constant(c))
+            None => None
+        }
+        syntax.ExprKind.ExIdent | syntax.ExprKind.ExField => match resolve_where_field_key(arena, eid, prefix, rec_fields) {
+            Some(fk) => {
+                let sym = if fk.contains(".") && !fk.starts_with("result.") {
+                    "old(" ++ fk ++ ")"
+                } else {
+                    fk
+                }
+                Some(LinExpr.var_term(sym))
+            }
+            None => match eval_const_int_in_env(arena, eid, env, 0) {
+                Some(c) => Some(LinExpr.constant(c))
+                None => None
+            }
+        }
+        syntax.ExprKind.ExUnary => if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            match record_where_expr_to_lin(arena, en.lhs, prefix, rec_fields, env, v_inc(depth)) {
+                Some(inner) => inner.neg()
+                None => None
+            }
+        } else { None }
+        syntax.ExprKind.ExBinary => {
+            let la = record_where_expr_to_lin(arena, en.lhs, prefix, rec_fields, env, v_inc(depth))
+            let rb = record_where_expr_to_lin(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
+            match la {
+                Some(a) => match rb {
+                    Some(b) => {
+                        if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return a.add(b) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return a.sub(b) }
+                        if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                            if a.is_const() { return b.scale(a.const_val) }
+                            if b.is_const() { return a.scale(b.const_val) }
+                        }
+                        return None
+                    }
+                    None => { return None }
+                }
+                None => { return None }
+            }
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+            | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+            | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Refines `env` from `record ... where` container-length & multi-field linear invariants such as:
+///   `off < data.len()`, `off <= data.len()`, `off + count <= data.len()`, `off + count <= len(data)`.
+pure fn refine_record_where_len_cmp(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    op_tag UInt8,
+    prefix Text,
+    rec_fields List[Text],
+    inout env L0Env
+) {
+    // Direct field vs container length (`off < data.len()`, `off <= data.len()`, `off == data.len()`)
+    match resolve_where_field_key(arena, en.lhs, prefix, rec_fields) {
+        Some(fkey) => match extract_len_target_name(arena, en.rhs) {
+            Some(raw_arr) => match map_record_where_arr_key(raw_arr, prefix, rec_fields, env) {
+                Some(aname) => {
+                    refine_idx_len_local_rel(aname, fkey, op_tag, env)
+                    if op_tag == syntax.BinOpKind.BinLt.tag() { env.add_lt_len(fkey, aname) }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { env.add_le_len(fkey, aname) }
+                    else if op_tag == syntax.BinOpKind.BinEq.tag() { env.add_eq_len(fkey, aname) }
+                    return
+                }
+                None => {}
+            }
+            None => {}
+        }
+        None => {}
+    }
+    match extract_len_target_name(arena, en.lhs) {
+        Some(raw_arr) => match resolve_where_field_key(arena, en.rhs, prefix, rec_fields) {
+            Some(fkey) => match map_record_where_arr_key(raw_arr, prefix, rec_fields, env) {
+                Some(aname) => {
+                    let fop = flip_cmp_op(op_tag)
+                    refine_idx_len_local_rel(aname, fkey, fop, env)
+                    if fop == syntax.BinOpKind.BinLt.tag() { env.add_lt_len(fkey, aname) }
+                    else if fop == syntax.BinOpKind.BinLe.tag() { env.add_le_len(fkey, aname) }
+                    else if fop == syntax.BinOpKind.BinEq.tag() { env.add_eq_len(fkey, aname) }
+                    return
+                }
+                None => {}
+            }
+            None => {}
+        }
+        None => {}
+    }
+    // General affine comparison (`off + count <= data.len()`, `off + count < len(data)`, etc.)
+    match record_where_expr_to_lin(arena, en.lhs, prefix, rec_fields, env, 0) {
+        Some(ll) => match record_where_expr_to_lin(arena, en.rhs, prefix, rec_fields, env, 0) {
+            Some(rl) => match ll.sub(rl) {
+                Some(diff) => {
+                    if diff.terms.len() >= 2 {
+                        diff.refine_general_cmp(op_tag, env)
+                    }
+                    // Derive direct component `le_len` & upper interval bound when `a + b <= data.len()` with `a >= 0, b >= 0`
+                    if (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag())
+                        && ll.terms.len() == 2 && ll.const_val >= 0
+                        && ll.terms[0].coeff == 1 && ll.terms[1].coeff == 1 {
+                        match extract_len_target_name(arena, en.rhs) {
+                            Some(raw_arr) => match map_record_where_arr_key(raw_arr, prefix, rec_fields, env) {
+                                Some(aname) => {
+                                    let a0 = ll.terms[0].name
+                                    let b0 = ll.terms[1].name
+                                    let a = if a0.starts_with("old(") && a0.ends_with(")") && a0.len() > 5 {
+                                        a0[4..(a0.len() - 1)]
+                                    } else { a0 }
+                                    let b = if b0.starts_with("old(") && b0.ends_with(")") && b0.len() > 5 {
+                                        b0[4..(b0.len() - 1)]
+                                    } else { b0 }
+                                    let aiv = env.get(a)
+                                    let biv = env.get(b)
+                                    let liv = env.get_len(aname)
+                                    if !biv.empty && biv.lo >= 0 {
+                                        if op_tag == syntax.BinOpKind.BinLt.tag() || biv.lo >= 1 {
+                                            env.add_lt_len(a, aname)
+                                            if !liv.empty { env.set(a, aiv.refine_lt(liv.hi)) }
+                                        } else {
+                                            env.add_le_len(a, aname)
+                                            if !liv.empty { env.set(a, aiv.refine_le(liv.hi)) }
+                                        }
+                                    }
+                                    if !aiv.empty && aiv.lo >= 0 {
+                                        if op_tag == syntax.BinOpKind.BinLt.tag() || aiv.lo >= 1 {
+                                            env.add_lt_len(b, aname)
+                                            if !liv.empty { env.set(b, biv.refine_lt(liv.hi)) }
+                                        } else {
+                                            env.add_le_len(b, aname)
+                                            if !liv.empty { env.set(b, biv.refine_le(liv.hi)) }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        None => {}
+    }
+}
+
+pure fn rewrite_where_sym_name(
+    nm Text,
+    prefix Text,
+    dot_pfx Text,
+    pfx_len Int,
+    rec_fields List[Text],
+    to_bare Bool
+) Text {
+    let is_len = nm.starts_with("#len:")
+    let is_old = !is_len && nm.starts_with("old(") && nm.ends_with(")") && nm.len() > 5
+    let body = if is_len {
+        text_tail_from(nm, 5)
+    } else if is_old {
+        nm[4..(nm.len() - 1)]
+    } else {
+        nm
+    }
+    let mapped = if body == prefix {
+        if to_bare { body } else { "self" }
+    } else if body.starts_with(dot_pfx) {
+        let tail = text_tail_from(body, pfx_len)
+        if to_bare && tail.len() > 1 {
+            let bare = text_tail_from(tail, 1)
+            if list_has_text(rec_fields, key_root_ident(bare)) { bare } else { body }
+        } else if !to_bare {
+            "self" ++ tail
+        } else {
+            body
+        }
+    } else {
+        body
+    }
+    if is_len {
+        "#len:" ++ mapped
+    } else if is_old {
+        "old(" ++ mapped ++ ")"
+    } else {
+        mapped
+    }
+}
+
+pure fn rewrite_where_lin(
+    lin LinExpr,
+    prefix Text,
+    dot_pfx Text,
+    pfx_len Int,
+    rec_fields List[Text],
+    to_bare Bool
+) (LinExpr, Bool) {
+    var terms List[LinTerm] = []
+    var changed = false
+    var i = 0
+    while i < lin.terms.len() {
+        let t = lin.terms[i]
+        let nt = rewrite_where_sym_name(t.name, prefix, dot_pfx, pfx_len, rec_fields, to_bare)
+        if nt != t.name { changed = true }
+        terms.push(LinTerm { name = nt, coeff = t.coeff })
+        i = v_inc(i)
+    }
+    (LinExpr { const_val = lin.const_val, terms = terms }, changed)
+}
+
+/// Projects `lt_len`, `le_len`, `eq_len`, `local_rel_le`, `lin_le_facts`, and `custom_len_vars`
+/// under `prefix` onto BOTH `self.<f>` and bare `<f>` for `record ... where` preservation checks.
+pure fn project_record_where_len_facts(
+    src L0Env,
+    prefix Text,
+    rec_fields List[Text],
+    inout out L0Env
+) {
+    let dot_pfx = prefix ++ "."
+    let pfx_len = prefix.len()
+    out.ext.custom_len_vars = src.ext.custom_len_vars
+    out.ext.custom_len_elem_vars = src.ext.custom_len_elem_vars
+    var li = 0
+    while li < src.ext.lin_le_facts.len() {
+        let f = src.ext.lin_le_facts[li]
+        out.add_lin_le_fact(f.lin)
+        let (sl, sch) = rewrite_where_lin(f.lin, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if sch { out.add_lin_le_fact(sl) }
+        let (bl, bch) = rewrite_where_lin(f.lin, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if bch { out.add_lin_le_fact(bl) }
+        li = v_inc(li)
+    }
+    var lri = 0
+    while lri < src.ext.local_rel_le.len() {
+        let r = src.ext.local_rel_le[lri]
+        out.add_local_rel_le(r.lhs, r.rhs, r.max_diff)
+        let sl = rewrite_where_sym_name(r.lhs, prefix, dot_pfx, pfx_len, rec_fields, false)
+        let sr = rewrite_where_sym_name(r.rhs, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if sl != sr && (sl != r.lhs || sr != r.rhs) { out.add_local_rel_le(sl, sr, r.max_diff) }
+        let bl = rewrite_where_sym_name(r.lhs, prefix, dot_pfx, pfx_len, rec_fields, true)
+        let br = rewrite_where_sym_name(r.rhs, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if bl != br && (bl != r.lhs || br != r.rhs) { out.add_local_rel_le(bl, br, r.max_diff) }
+        lri = v_inc(lri)
+    }
+    var ti = 0
+    while ti < src.lt_len.len() {
+        let r = src.lt_len[ti]
+        let si = rewrite_where_sym_name(r.idx_var, prefix, dot_pfx, pfx_len, rec_fields, false)
+        let sa = rewrite_where_sym_name(r.arr_var, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if si != r.idx_var || sa != r.arr_var { out.add_lt_len(si, sa) }
+        let bi = rewrite_where_sym_name(r.idx_var, prefix, dot_pfx, pfx_len, rec_fields, true)
+        let ba = rewrite_where_sym_name(r.arr_var, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if bi != r.idx_var || ba != r.arr_var { out.add_lt_len(bi, ba) }
+        ti = v_inc(ti)
+    }
+    var ei = 0
+    while ei < src.le_len.len() {
+        let r = src.le_len[ei]
+        let si = rewrite_where_sym_name(r.idx_var, prefix, dot_pfx, pfx_len, rec_fields, false)
+        let sa = rewrite_where_sym_name(r.arr_var, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if si != r.idx_var || sa != r.arr_var { out.add_le_len(si, sa) }
+        let bi = rewrite_where_sym_name(r.idx_var, prefix, dot_pfx, pfx_len, rec_fields, true)
+        let ba = rewrite_where_sym_name(r.arr_var, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if bi != r.idx_var || ba != r.arr_var { out.add_le_len(bi, ba) }
+        ei = v_inc(ei)
+    }
+    project_record_where_extra_len_facts(src, prefix, rec_fields, out)
+}
+
+/// Supported parameter types for direct Lean 4 pure-function export (`Int`, `Bool`, plus builtin
+/// containers `List[Int]`, `List[Bool]`, `Bytes`, `Text` for `xs.len()` == `len(xs)` parity).
+pure fn lean_param_type_with_containers_opt(arena syntax.AstArena, tid syntax.TypeId) Option[(Text, Bool)] {
+    if !tid.is_some() {
+        return None
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return None
+    }
+    let t = arena.types[idx]
+    if t.name == "Int" || t.name == "Int64" { return Some(("Int", false)) }
+    if t.name == "Bool" { return Some(("Bool", false)) }
+    if t.name == "Bytes" { return Some(("List UInt8", true)) }
+    if t.name == "Text" { return Some(("String", true)) }
+    if t.name == "List" && t.args.len() == 1 {
+        match lean_scalar_type_opt(arena, t.args[0]) {
+            Some(et) => { return Some(("List " ++ et, true)) }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Translates `len(xs)` AND `xs.len()` identically to `(Int.ofNat (xs).length)` / `((xs).length : Int)`
+/// in Lean 4 export (only when `xs` is a known container identifier, never a user record!).
+pure fn lean_emit_builtin_len_opt(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    container_params List[Text]
+) Option[Text] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    let target_eid = if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1
+        && expr_is_ident_named(arena, en.lhs, "len") {
+        en.args[0]
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0 {
+        en.lhs
+    } else {
+        return None
+    }
+    let tn = match arena_get_expr(arena, target_eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if tn.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+        return None
+    }
+    if !list_has_text(container_params, tn.text) {
+        return None
+    }
+    Some("((" ++ lean_sanitize_ident(tn.text) ++ ").length : Int)")
+}
+
+/// Parses a Lean 4 typed container-length cast `((xs).length : Int)` / `(xs).length : Int` into
+/// canonical Farkas variable `#len:xs` (shared by `lean_cert_synth` and `lean_cert_bind`).
+pub pure fn parse_lean_len_var_name(raw Text) Option[Text]
+    ensures match result { Some(_) => raw.len() > 0, None => true }
+{
+    if raw.len() == 0 {
+        return None
+    }
+    let s = strip_outer_parens_lean(raw)
+    if !s.ends_with(" : Int") {
+        return None
+    }
+    let body = s[0..(s.len() - 6)].trim()
+    if !body.ends_with(".length") || body.len() <= 7 {
+        return None
+    }
+    let recv = strip_outer_parens_lean(body[0..(body.len() - 7)])
+    if !is_lean_simple_ident(recv) {
+        return None
+    }
+    Some("#len:" ++ recv)
+}
+
+/// Extends `refine_record_where_linear_len` for `BinEq` (`where len(buf) == cap`,
+/// `where len(keys) == len(vals)`) and `BinOr` (`where cap == 0 || head < cap`).
+pure fn refine_record_where_eq_and_or(
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    op_tag UInt8,
+    prefix Text,
+    rec_fields List[Text],
+    inout env L0Env,
+    depth Int
+) {
+    if op_tag == syntax.BinOpKind.BinEq.tag() {
+        match extract_len_target_name(arena, lhs) {
+            Some(raw_a) => {
+                let ma = map_where_len_target(raw_a, prefix, rec_fields)
+                if !ma.is_empty() {
+                    match extract_len_target_name(arena, rhs) {
+                        Some(raw_b) => {
+                            let mb = map_where_len_target(raw_b, prefix, rec_fields)
+                            if !mb.is_empty() {
+                                discard refine_len_eq_ne_pair(ma, mb, syntax.BinOpKind.BinEq.tag(), env)
+                                env.add_local_rel_le("#old_len:" ++ ma, "#old_len:" ++ mb, 0)
+                                env.add_local_rel_le("#old_len:" ++ mb, "#old_len:" ++ ma, 0)
+                            }
+                        }
+                        None => match resolve_where_field_key(arena, rhs, prefix, rec_fields) {
+                            Some(fk) => {
+                                env.add_eq_len(fk, ma)
+                                env.add_le_len(fk, ma)
+                                env.add_local_rel_le(fk, "#len:" ++ ma, 0)
+                                env.add_local_rel_le("#len:" ++ ma, fk, 0)
+                                env.add_local_rel_le("old(" ++ fk ++ ")", "#old_len:" ++ ma, 0)
+                                env.add_local_rel_le("#old_len:" ++ ma, "old(" ++ fk ++ ")", 0)
+                                let both = env.get(fk).intersect(env.get_len(ma))
+                                env.set(fk, both)
+                                env.set_len(ma, both)
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            None => match resolve_where_field_key(arena, lhs, prefix, rec_fields) {
+                Some(fk) => match extract_len_target_name(arena, rhs) {
+                    Some(raw_b) => {
+                        let mb = map_where_len_target(raw_b, prefix, rec_fields)
+                        if !mb.is_empty() {
+                            env.add_eq_len(fk, mb)
+                            env.add_le_len(fk, mb)
+                            env.add_local_rel_le(fk, "#len:" ++ mb, 0)
+                            env.add_local_rel_le("#len:" ++ mb, fk, 0)
+                            env.add_local_rel_le("old(" ++ fk ++ ")", "#old_len:" ++ mb, 0)
+                            env.add_local_rel_le("#old_len:" ++ mb, "old(" ++ fk ++ ")", 0)
+                            let both = env.get(fk).intersect(env.get_len(mb))
+                            env.set(fk, both)
+                            env.set_len(mb, both)
+                        }
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        match where_expr_to_prefixed_lin(arena, lhs, prefix, rec_fields, 0) {
+            Some(ll) => match where_expr_to_prefixed_lin(arena, rhs, prefix, rec_fields, 0) {
+                Some(rl) => {
+                    match ll.sub(rl) {
+                        Some(d1) => { env.add_lin_le_fact(d1) }
+                        None => {}
+                    }
+                    match rl.sub(ll) {
+                        Some(d2) => { env.add_lin_le_fact(d2) }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        return
+    }
+    if op_tag == syntax.BinOpKind.BinOr.tag() {
+        var check_l = env.clone_env()
+        refine_env_from_record_where(arena, lhs, prefix, rec_fields, check_l, v_inc(depth))
+        if check_l.is_unreachable() {
+            refine_env_from_record_where(arena, rhs, prefix, rec_fields, env, v_inc(depth))
+        }
+    }
+}
+
+/// Projects `eq_len`, `len_map`, and `sym_len_lin` onto BOTH `self.<f>` and bare `<f>`,
+/// and bridges simultaneous `+1`/`-1` deltas across `push`/`pop` + scalar counter updates.
+pure fn project_record_where_extra_len_facts(
+    src L0Env,
+    prefix Text,
+    rec_fields List[Text],
+    inout out L0Env
+) {
+    let dot_pfx = prefix ++ "."
+    let pfx_len = prefix.len()
+    var li = 0
+    while li < src.len_map.len() {
+        let lb = src.len_map[li]
+        let sn = rewrite_where_sym_name(lb.name, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if sn != lb.name { out.set_len(sn, lb.iv) }
+        let bn = rewrite_where_sym_name(lb.name, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if bn != lb.name { out.set_len(bn, lb.iv) }
+        li = v_inc(li)
+    }
+    var ei = 0
+    while ei < src.eq_len.len() {
+        let r = src.eq_len[ei]
+        let si = rewrite_where_sym_name(r.idx_var, prefix, dot_pfx, pfx_len, rec_fields, false)
+        let sa = rewrite_where_sym_name(r.arr_var, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if si != r.idx_var || sa != r.arr_var {
+            out.add_eq_len(si, sa)
+            if !si.starts_with("#") {
+                out.add_local_rel_le(si, "#len:" ++ sa, 0)
+                out.add_local_rel_le("#len:" ++ sa, si, 0)
+            }
+        }
+        let bi = rewrite_where_sym_name(r.idx_var, prefix, dot_pfx, pfx_len, rec_fields, true)
+        let ba = rewrite_where_sym_name(r.arr_var, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if bi != r.idx_var || ba != r.arr_var {
+            out.add_eq_len(bi, ba)
+            if !bi.starts_with("#") {
+                out.add_local_rel_le(bi, "#len:" ++ ba, 0)
+                out.add_local_rel_le("#len:" ++ ba, bi, 0)
+            }
+        }
+        ei = v_inc(ei)
+    }
+    var fi = 0
+    while fi < rec_fields.len() {
+        let a_full = dot_pfx ++ rec_fields[fi]
+        let a_old = "#old_len:" ++ a_full
+        var fj = v_inc(fi)
+        while fj < rec_fields.len() {
+            let b_full = dot_pfx ++ rec_fields[fj]
+            let b_old = "#old_len:" ++ b_full
+            var same_arr = src.proves_arrs_eq_len(a_full, b_full)
+                || (src.best_rel_le_3hop("#len:" ++ a_full, "#len:" ++ b_full) == Some(0)
+                && src.best_rel_le_3hop("#len:" ++ b_full, "#len:" ++ a_full) == Some(0))
+            if !same_arr
+                && src.best_rel_le_3hop(a_old, b_old) == Some(0)
+                && src.best_rel_le_3hop(b_old, a_old) == Some(0) {
+                let da_fwd = src.best_local_or_rel_le("#len:" ++ a_full, a_old)
+                let da_rev = src.best_local_or_rel_le(a_old, "#len:" ++ a_full)
+                let db_fwd = src.best_local_or_rel_le("#len:" ++ b_full, b_old)
+                let db_rev = src.best_local_or_rel_le(b_old, "#len:" ++ b_full)
+                if da_fwd.is_some() && da_fwd == db_fwd && da_rev.is_some() && da_rev == db_rev {
+                    same_arr = true
+                }
+            }
+            if same_arr {
+                let fa = rec_fields[fi]
+                let fb = rec_fields[fj]
+                discard refine_len_eq_ne_pair(fa, fb, syntax.BinOpKind.BinEq.tag(), out)
+                discard refine_len_eq_ne_pair("self." ++ fa, "self." ++ fb, syntax.BinOpKind.BinEq.tag(), out)
+            }
+            fj = v_inc(fj)
+        }
+        fi = v_inc(fi)
+    }
+    var si2 = 0
+    while si2 < src.ext.sym_len_lin.len() {
+        let sb = src.ext.sym_len_lin[si2]
+        let s_arr = rewrite_where_sym_name(sb.name, prefix, dot_pfx, pfx_len, rec_fields, false)
+        let (sl, _) = rewrite_where_lin(sb.lin, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if s_arr != sb.name { out.set_sym_len_lin(s_arr, sl) }
+        let b_arr = rewrite_where_sym_name(sb.name, prefix, dot_pfx, pfx_len, rec_fields, true)
+        let (bl, _) = rewrite_where_lin(sb.lin, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if b_arr != sb.name { out.set_sym_len_lin(b_arr, bl) }
+        si2 = v_inc(si2)
+    }
+    var ai = 0
+    while ai < rec_fields.len() {
+        let fa = rec_fields[ai]
+        let a_full = dot_pfx ++ fa
+        let a_len_sym = "#len:" ++ a_full
+        var ci = 0
+        while ci < rec_fields.len() {
+            if ci != ai {
+                let fc = rec_fields[ci]
+                let c_full = dot_pfx ++ fc
+                let mut_eq = src.best_rel_le_3hop(a_len_sym, c_full) == Some(0)
+                    && src.best_rel_le_3hop(c_full, a_len_sym) == Some(0)
+                var delta_eq = mut_eq
+                if !delta_eq {
+                    match src.get_sym_lin(c_full) {
+                        Some(clin) => {
+                            if clin.terms.len() == 1 && clin.terms[0].coeff == 1 {
+                                let raw_t = clin.terms[0].name
+                                let base_t = strip_old_wrapper(raw_t)
+                                let k = clin.const_val
+                                let d_fwd = src.best_local_or_rel_le(a_len_sym, base_t)
+                                let d_rev = src.best_local_or_rel_le(base_t, a_len_sym)
+                                match v_checked_sub(0, k) {
+                                    Some(neg_k) => {
+                                        if d_fwd == Some(k) && d_rev == Some(neg_k) {
+                                            delta_eq = true
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                if !delta_eq {
+                                    let old_a = "#old_len:" ++ a_full
+                                    match v_checked_sub(0, k) {
+                                        Some(neg_k) => {
+                                            let a_moved_k = src.best_local_or_rel_le(a_len_sym, old_a) == Some(k)
+                                                && src.best_local_or_rel_le(old_a, a_len_sym) == Some(neg_k)
+                                            let old_matched = (src.best_local_or_rel_le(raw_t, old_a) == Some(0)
+                                                && src.best_local_or_rel_le(old_a, raw_t) == Some(0))
+                                                || (src.best_local_or_rel_le(base_t, old_a) == Some(0)
+                                                && src.best_local_or_rel_le(old_a, base_t) == Some(0))
+                                            if a_moved_k && old_matched {
+                                                delta_eq = true
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if delta_eq {
+                    out.add_eq_len(fc, fa)
+                    out.add_local_rel_le(fc, "#len:" ++ fa, 0)
+                    out.add_local_rel_le("#len:" ++ fa, fc, 0)
+                    out.add_eq_len("self." ++ fc, "self." ++ fa)
+                    out.add_local_rel_le("self." ++ fc, "#len:self." ++ fa, 0)
+                    out.add_local_rel_le("#len:self." ++ fa, "self." ++ fc, 0)
+                }
+            }
+            ci = v_inc(ci)
+        }
+        ai = v_inc(ai)
+    }
+    var lri = 0
+    while lri < src.ext.local_rel_le.len() {
+        let r = src.ext.local_rel_le[lri]
+        let sl = rewrite_where_sym_name(r.lhs, prefix, dot_pfx, pfx_len, rec_fields, false)
+        let sr = rewrite_where_sym_name(r.rhs, prefix, dot_pfx, pfx_len, rec_fields, false)
+        if sl.starts_with("self.") && sr.starts_with("self.") && sl != sr {
+            out.add_local_rel_le(sl, sr, r.max_diff)
+            out.add_rel_le(sl, sr, r.max_diff)
+        }
+        let bl = rewrite_where_sym_name(r.lhs, prefix, dot_pfx, pfx_len, rec_fields, true)
+        let br = rewrite_where_sym_name(r.rhs, prefix, dot_pfx, pfx_len, rec_fields, true)
+        if bl != r.lhs && br != r.rhs && bl != br {
+            out.add_local_rel_le(bl, br, r.max_diff)
+            out.add_rel_le(bl, br, r.max_diff)
+        } else if bl == r.lhs && br != r.rhs && !src.is_mutated(r.lhs) && !list_has_text(rec_fields, r.lhs)
+            && r.lhs != br {
+            out.add_local_rel_le(r.lhs, br, r.max_diff)
+            out.add_rel_le(r.lhs, br, r.max_diff)
+            if !src.is_path_mutated(key_root_ident(r.rhs), r.rhs) {
+                out.add_rel_le(r.lhs, "old(" ++ r.rhs ++ ")", r.max_diff)
+            }
+        } else if bl != r.lhs && br == r.rhs && !src.is_mutated(r.rhs) && !list_has_text(rec_fields, r.rhs)
+            && bl != r.rhs {
+            out.add_local_rel_le(bl, r.rhs, r.max_diff)
+            out.add_rel_le(bl, r.rhs, r.max_diff)
+            if !src.is_path_mutated(key_root_ident(r.lhs), r.lhs) {
+                out.add_rel_le("old(" ++ r.lhs ++ ")", r.rhs, r.max_diff)
+            }
+        }
+        lri = v_inc(lri)
+    }
+    var ti = 0
+    while ti < rec_fields.len() {
+        let fnm = rec_fields[ti]
+        let fk = dot_pfx ++ fnm
+        let f_int = list_has_text(src.ext.int_scalar_vars, fk)
+        let f_i64 = list_has_text(src.ext.i64_vars, fk)
+        let f_non = list_has_text(src.ext.non_int_vars, fk)
+        if f_int || f_i64 || f_non {
+            out.record_var_type_tags(fnm, f_int, f_i64, false, f_non)
+            out.record_var_type_tags("self." ++ fnm, f_int, f_i64, false, f_non)
+        }
+        ti = v_inc(ti)
+    }
+}
+
+/// Copies prefixed scalar field bindings (`src_prefix.<f>`) and symbolic linear bindings (`sym_lin`)
+/// from `src` to `dst` under `dst_prefix.<f>` (e.g. `$result.count == 0`, `$result.len == ...`).
+pure fn copy_prefixed_field_bindings_and_lin(
+    src L0Env,
+    src_prefix Text,
+    dst_prefix Text,
+    inout dst L0Env
+) {
+    let dot_pref = src_prefix ++ "."
+    let plen = src_prefix.len()
+    var bi = 0
+    while bi < src.bindings.len() {
+        let b = src.bindings[bi]
+        if b.name.starts_with(dot_pref) && b.name.len() > plen {
+            let suffix = b.name[plen..b.name.len()]
+            src.copy_field_binding_with_tags(b.name, dst_prefix ++ suffix, b.iv, dst)
+        }
+        bi = v_inc(bi)
+    }
+    var si = 0
+    while si < src.sym_lin.len() {
+        let sb = src.sym_lin[si]
+        if sb.name.starts_with(dot_pref) && sb.name.len() > plen {
+            let suffix = sb.name[plen..sb.name.len()]
+            dst.set_sym_lin(dst_prefix ++ suffix, sb.lin)
+        }
+        si = v_inc(si)
+    }
+    var ei = 0
+    while ei < src.eq_len.len() {
+        let eq = src.eq_len[ei]
+        if eq.idx_var.starts_with(dot_pref) && eq.idx_var.len() > plen {
+            let suffix = eq.idx_var[plen..eq.idx_var.len()]
+            dst.add_eq_len(dst_prefix ++ suffix, eq.arr_var)
+        }
+        ei = v_inc(ei)
+    }
+}
+
+/// Copies `eq_len`, `le_len`, and `lt_len` relations from `env` into a record-literal check env
+/// under `"$arg:"` prefix so `n == len(xs)` / `en <= n` proves `Slice` / `BytesView` / `Deque` `where`!
+pure fn copy_record_lit_len_rels(env L0Env, inout lit_env L0Env) {
+    var i = 0
+    while i < env.eq_len.len() {
+        let r = env.eq_len[i]
+        let al = "$arg:" ++ r.idx_var
+        let ar = "$arg:#len:" ++ r.arr_var
+        lit_env.add_rel_le(al, ar, 0)
+        lit_env.add_rel_le(ar, al, 0)
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < env.le_len.len() {
+        let r = env.le_len[j]
+        lit_env.add_rel_le("$arg:" ++ r.idx_var, "$arg:#len:" ++ r.arr_var, 0)
+        j = v_inc(j)
+    }
+    var k = 0
+    while k < env.lt_len.len() {
+        let r = env.lt_len[k]
+        lit_env.add_rel_le("$arg:" ++ r.idx_var, "$arg:#len:" ++ r.arr_var, -1)
+        k = v_inc(k)
+    }
+}
+
+/// Sound unmutated-conjunct record `where` frame theorem:
+/// Returns `true` ONLY when `prefix` itself was NOT wholesale reassigned, `eid` is a pure
+/// comparison/boolean/affine expression over fields of `prefix` (and constants), AND every
+/// referenced field `prefix.<f>` (and its length if `len(f)` appears) is completely unmutated
+/// since function entry! Fail-closed (`false`) on any mutated field or unknown construct.
+pure fn record_where_conjunct_all_fields_unmutated(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    prefix Text,
+    rec_fields List[Text],
+    post_env L0Env,
+    depth Int
+) Bool {
+    if depth > 16 || !eid.is_some() || prefix.is_empty() {
+        return false
+    }
+    if post_env.is_mutated(prefix) {
+        return false
+    }
+    match extract_len_target_name(arena, eid) {
+        Some(raw_a) => {
+            let fk = map_where_len_target(raw_a, prefix, rec_fields)
+            if fk.is_empty() || post_env.is_path_mutated(prefix, fk) || post_env.is_mutated(fk) {
+                return false
+            }
+            return post_env.has_eq_len("#old_len:" ++ fk, fk)
+                || (post_env.best_local_or_rel_le("#len:" ++ fk, "#old_len:" ++ fk) == Some(0)
+                && post_env.best_local_or_rel_le("#old_len:" ++ fk, "#len:" ++ fk) == Some(0))
+        }
+        None => {}
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExBool => true
+        syntax.ExprKind.ExIdent => {
+            if list_has_text(rec_fields, en.text) {
+                let fk = prefix ++ "." ++ en.text
+                return !post_env.is_path_mutated(prefix, fk) && !post_env.is_mutated(fk)
+            }
+            post_env.has_const_name(en.text)
+        }
+        syntax.ExprKind.ExField => match resolve_where_field_key(arena, eid, prefix, rec_fields) {
+            Some(fk) => !post_env.is_path_mutated(prefix, fk) && !post_env.is_mutated(fk)
+            None => false
+        }
+        syntax.ExprKind.ExUnary => en.un_op.match(syntax.UnOpKind.UnNot | syntax.UnOpKind.UnNeg)
+            && record_where_conjunct_all_fields_unmutated(arena, en.lhs, prefix, rec_fields, post_env, v_inc(depth))
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies => {
+            record_where_conjunct_all_fields_unmutated(arena, en.lhs, prefix, rec_fields, post_env, v_inc(depth))
+                && record_where_conjunct_all_fields_unmutated(arena, en.rhs, prefix, rec_fields, post_env, v_inc(depth))
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExFStr
+            | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+            | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+            | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda
+            | syntax.ExprKind.ExComptime | syntax.ExprKind.ExOld | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExUnquote => false
+    }
+}
+
+/// Swaps comparison operands (`a < b` <=> `b > a`, `a <= b` <=> `b >= a`), distinct from negation `flip_cmp_op`.
+pure fn swap_cmp_op(op_tag UInt8) UInt8 {
+    if op_tag == syntax.BinOpKind.BinLt.tag() { return syntax.BinOpKind.BinGt.tag() }
+    if op_tag == syntax.BinOpKind.BinLe.tag() { return syntax.BinOpKind.BinGe.tag() }
+    if op_tag == syntax.BinOpKind.BinGt.tag() { return syntax.BinOpKind.BinLt.tag() }
+    if op_tag == syntax.BinOpKind.BinGe.tag() { return syntax.BinOpKind.BinLe.tag() }
+    op_tag
+}
+
+/// Tries `expr_to_lin` first and falls back to `expr_to_lin_with_len` (for `count = len(xs)`).
+pure fn expr_to_lin_or_with_len(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Option[LinExpr] {
+    match expr_to_lin(arena, eid, env, None, false, 0) {
+        Some(v) => Some(v)
+        None => expr_to_lin_with_len(arena, eid, env, 0)
+    }
+}

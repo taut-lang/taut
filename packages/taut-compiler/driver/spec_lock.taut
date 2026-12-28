@@ -92,7 +92,7 @@ impl SpecLockEntry {
     pure fn push_list(b text.TextBuilder, pfx Text, xs List[Text]) {
         b.push(pfx)
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             if i > 0 { b.push(";") }
             b.push(xs[i])
             i = d_inc(i)
@@ -106,7 +106,7 @@ impl SpecLockEntry {
     pure fn text_list_to_json(xs List[Text]) json.JsonValue {
         var out List[json.JsonValue] = []
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             out.push(json.JStr(xs[i]))
             i = d_inc(i)
         }
@@ -119,7 +119,7 @@ impl SpecLockEntry {
             Some(val) => match val {
                 json.JArr(items) => {
                     var i = 0
-                    while i < len(items) {
+                    while i < items.len() {
                         match items[i] {
                             json.JStr(s) => out.push(s)
                             _ => {}
@@ -154,7 +154,9 @@ impl SpecLockEntry {
         .set("spec_sha256", json.JStr(self.spec_sha256))
     }
 
-    pub pure fn from_json_value(v json.JsonValue) Option[SpecLockEntry] {
+    pub pure fn from_json_value(v json.JsonValue) Option[SpecLockEntry]
+        ensures match result { Some(e) => e.line == 1, None => true }
+    {
         let name = v.get_str("name") ?? return None
         let kind = v.get_str("kind") ?? "fn"
         let vis = v.get_str("vis") ?? ""
@@ -214,10 +216,10 @@ impl SpecLockCheckResult {
         b.push("SPEC-LOCK FAIL: ")
         b.push(target)
         b.push(" (")
-        b.push_int(len(self.violations))
+        b.push_int(self.violations.len())
         b.push(" violation(s))")
         var i = 0
-        while i < len(self.violations) {
+        while i < self.violations.len() {
             let v = self.violations[i]
             b.push("\n  ")
             b.push(target)
@@ -244,7 +246,7 @@ impl SpecLockCheckResult {
     pub pure fn to_json(self, target Text) Text {
         var vs List[json.JsonValue] = []
         var i = 0
-        while i < len(self.violations) {
+        while i < self.violations.len() {
             let v = self.violations[i]
             vs.push(
                 json.JsonValue.object()
@@ -276,7 +278,7 @@ impl SpecLockCheckResult {
         }
         var items List[AiDiagItem] = []
         var i = 0
-        while i < len(self.violations) {
+        while i < self.violations.len() {
             let v = self.violations[i]
             items.push(
                 AiDiagItem.new(
@@ -324,19 +326,19 @@ impl SpecLockFile {
     pure fn sort_entries(entries List[SpecLockEntry]) List[SpecLockEntry] {
         var out List[SpecLockEntry] = []
         var i = 0
-        while i < len(entries) {
+        while i < entries.len() {
             out.push(entries[i])
             i = d_inc(i)
         }
         var j = 1
-        while j < len(out) {
+        while j < out.len() {
             let key = out[j]
             var k = j
-            while k > 0 && k < len(out) && SpecLockFile.text_lt(key.name, out[k - 1].name) {
+            while k > 0 && k < out.len() && SpecLockFile.text_lt(key.name, out[k - 1].name) {
                 out[k] = out[k - 1]
                 k = d_dec(k)
             }
-            if k >= 0 && k < len(out) {
+            if k >= 0 && k < out.len() {
                 out[k] = key
             }
             j = d_inc(j)
@@ -348,7 +350,7 @@ impl SpecLockFile {
         let b = text.TextBuilder.new()
         b.push("taut-spec-lock-v1:")
         var i = 0
-        while i < len(entries) {
+        while i < entries.len() {
             b.push(entries[i].kind)
             b.push(":")
             b.push(entries[i].name)
@@ -377,12 +379,12 @@ impl SpecLockFile {
         let b = text.TextBuilder.new()
         b.push("@")
         b.push(a.path)
-        if len(a.args) > 0 {
+        if a.args.len() > 0 {
             b.push("(")
             var i = 0
-            while i < len(a.args) {
+            while i < a.args.len() {
                 if i > 0 { b.push(",") }
-                if i < len(a.arg_names) && !a.arg_names[i].is_empty() {
+                if i < a.arg_names.len() && !a.arg_names[i].is_empty() {
                     b.push(a.arg_names[i]); b.push("=")
                 }
                 b.push(SpecLockFile.fmt_norm_expr(arena, a.args[i]))
@@ -431,7 +433,7 @@ impl SpecLockFile {
                 }
                 SpecLockFile.scan_expr_escapes(arena, en.lhs, assume_c, unsafe_c, invs, nd)
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     SpecLockFile.scan_expr_escapes(arena, en.args[ai], assume_c, unsafe_c, invs, nd)
                     ai = d_inc(ai)
                 }
@@ -442,7 +444,7 @@ impl SpecLockFile {
                 }
                 SpecLockFile.scan_expr_escapes(arena, en.lhs, assume_c, unsafe_c, invs, nd)
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     SpecLockFile.scan_expr_escapes(arena, en.args[ai], assume_c, unsafe_c, invs, nd)
                     ai = d_inc(ai)
                 }
@@ -458,7 +460,7 @@ impl SpecLockFile {
             syntax.ExprKind.ExMatch => {
                 SpecLockFile.scan_expr_escapes(arena, en.cond, assume_c, unsafe_c, invs, nd)
                 var ai = 0
-                while ai < len(en.arms) {
+                while ai < en.arms.len() {
                     SpecLockFile.scan_expr_escapes(arena, en.arms[ai].guard, assume_c, unsafe_c, invs, nd)
                     SpecLockFile.scan_expr_escapes(arena, en.arms[ai].body, assume_c, unsafe_c, invs, nd)
                     ai = d_inc(ai)
@@ -469,7 +471,7 @@ impl SpecLockFile {
                 SpecLockFile.scan_expr_escapes(arena, en.rhs, assume_c, unsafe_c, invs, nd)
                 SpecLockFile.scan_expr_escapes(arena, en.cond, assume_c, unsafe_c, invs, nd)
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     SpecLockFile.scan_expr_escapes(arena, en.args[ai], assume_c, unsafe_c, invs, nd)
                     ai = d_inc(ai)
                 }
@@ -488,12 +490,12 @@ impl SpecLockFile {
         if depth > 40 { return }
         let nd = d_inc(depth)
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match tv.arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     if st.kind.match(syntax.StmtKind.StWhile | syntax.StmtKind.StFor) {
                         var ii = 0
-                        while ii < len(st.invariants) {
+                        while ii < st.invariants.len() {
                             invs.push(SpecLockFile.fmt_norm_expr(arena, st.invariants[ii]))
                             ii = d_inc(ii)
                         }
@@ -527,7 +529,7 @@ impl SpecLockFile {
         let pb = text.TextBuilder.new()
         pb.push("(")
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             if pi > 0 { pb.push(",") }
             let pm = d.params[pi]
             if pm.is_inout { pb.push("inout ") }
@@ -541,7 +543,7 @@ impl SpecLockFile {
         var attrs List[Text] = []
         var allow_c = 0
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             let at = d.attrs[ai]
             if at.path == "allow" || at.path.starts_with("allow.") {
                 allow_c = d_inc(allow_c)
@@ -555,10 +557,10 @@ impl SpecLockFile {
         var decs List[Text] = []
         var whrs List[Text] = []
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             let cid = d.clauses[ci]
             let txt = SpecLockFile.fmt_norm_expr(arena, cid)
-            let ck = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+            let ck = if ci < d.clause_kinds.len() && !d.clause_kinds[ci].is_empty() {
                 d.clause_kinds[ci]
             } else {
                 match tv.classify_fn_clause(src, arena, cid) {
@@ -609,10 +611,12 @@ impl SpecLockFile {
     }
 
     /// Extracts canonical spec lock entries from parsed Taut source (strictly independent of fn bodies!).
-    pub pure fn from_parsed(target Text, src Text, parsed syntax.ParseOutput) SpecLockFile {
+    pub pure fn from_parsed(target Text, src Text, parsed syntax.ParseOutput) SpecLockFile
+        ensures result.target == target
+    {
         var raw List[SpecLockEntry] = []
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     match d.kind {
@@ -623,7 +627,7 @@ impl SpecLockFile {
                             let owner = d.name
                             let tr = d.target_name
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                     Some(md) => {
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -643,10 +647,10 @@ impl SpecLockFile {
                             }
                         }
                         syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkRecord => {
-                            if len(d.clauses) > 0 {
+                            if d.clauses.len() > 0 {
                                 var whrs List[Text] = []
                                 var ci = 0
-                                while ci < len(d.clauses) {
+                                while ci < d.clauses.len() {
                                     whrs.push(SpecLockFile.fmt_norm_expr(parsed.arena, d.clauses[ci]))
                                     ci = d_inc(ci)
                                 }
@@ -689,7 +693,12 @@ impl SpecLockFile {
         }
     }
 
-    pub pure fn from_source(target Text, src Text) Result[SpecLockFile, Text] {
+    pub pure fn from_source(target Text, src Text) Result[SpecLockFile, Text]
+        ensures match result { Ok(_) => target.len() > 0, Err(_) => true }
+    {
+        if target.len() == 0 {
+            return Err("error[E0795]: empty spec-lock target")
+        }
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
         Ok(SpecLockFile.from_parsed(target, expanded, parsed))
     }
@@ -697,7 +706,7 @@ impl SpecLockFile {
     pub pure fn to_json(self) Text {
         var arr List[json.JsonValue] = []
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             arr.push(self.entries[i].to_json_value())
             i = d_inc(i)
         }
@@ -726,7 +735,7 @@ impl SpecLockFile {
             Some(ev) => match ev {
                 json.JArr(items) => {
                     var i = 0
-                    while i < len(items) && parse_err.is_empty() {
+                    while i < items.len() && parse_err.is_empty() {
                         match SpecLockEntry.from_json_value(items[i]) {
                             Some(e) => {
                                 if e.compute_sha256() != e.spec_sha256 {
@@ -759,7 +768,7 @@ impl SpecLockFile {
 
     pure fn find_entry(self, kind Text, name Text) Option[SpecLockEntry] {
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             if self.entries[i].kind == kind && self.entries[i].name == name {
                 return Some(self.entries[i])
             }
@@ -772,7 +781,7 @@ impl SpecLockFile {
     pure fn verify_against(self, current SpecLockFile) SpecLockCheckResult {
         var viols List[SpecLockViolation] = []
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             let exp = self.entries[i]
             match current.find_entry(exp.kind, exp.name) {
                 None => {
@@ -833,9 +842,9 @@ impl SpecLockFile {
             i = d_inc(i)
         }
         SpecLockCheckResult {
-            ok = len(viols) == 0
-            locked_count = len(self.entries)
-            checked_count = len(current.entries)
+            ok = viols.len() == 0
+            locked_count = self.entries.len()
+            checked_count = current.entries.len()
             violations = viols
         }
     }
@@ -844,15 +853,25 @@ impl SpecLockFile {
 pub record SpecLockEngine {}
 
 impl SpecLockEngine {
-    fn load_target_source(path Text, opts CompileOptions) Result[Text, Text] {
+    fn load_target_source(path Text, opts CompileOptions) Result[Text, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty spec lock target path")
+        }
         if fs.is_dir(path) {
             let bp = CompilerPipeline.bundle_package_dir(path, opts.std_override, false)?
             return Ok(bp.source)
         }
-        CompilerPipeline.bundle_source_with_local_imports(path)
+        match CompilerPipeline.bundle_source_with_local_imports(path) {
+            Ok(s) => Ok(s)
+            Err(e) => Err(e)
+        }
     }
 
-    pub fn write_lock(path Text, lock_path Text, opts CompileOptions) PccCliResult {
+    pub fn write_lock(path Text, lock_path Text, opts CompileOptions) PccCliResult
+        ensures result.exit_code >= 0 && result.exit_code <= 1
+    {
         let src = match SpecLockEngine.load_target_source(path, opts) {
             Ok(s) => s
             Err(e) => {
@@ -875,12 +894,14 @@ impl SpecLockEngine {
                 return PccCliResult.fail(msg, AiDiagEmitter.render_single_error(lock_path, 1, 1, SPEC_LOCK_ERR_CODE, "", "io", msg, [], "check output path"))
             }
         }
-        let human = "SPEC-LOCK WRITTEN: " ++ lock_path ++ " (entries=" ++ text.from_int(len(lf.entries))
+        let human = "SPEC-LOCK WRITTEN: " ++ lock_path ++ " (entries=" ++ text.from_int(lf.entries.len())
             ++ ", lock_sha256=" ++ lf.lock_sha256 ++ ")"
         PccCliResult.pass(human, jtxt)
     }
 
-    pub fn verify_lock(path Text, lock_path Text, opts CompileOptions) PccCliResult {
+    pub fn verify_lock(path Text, lock_path Text, opts CompileOptions) PccCliResult
+        ensures result.exit_code >= 0 && result.exit_code <= 1
+    {
         let raw_lock = match fs.read(lock_path) {
             Ok(s) => s
             Err(e) => {

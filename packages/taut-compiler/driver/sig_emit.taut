@@ -65,14 +65,14 @@ pub record SigCompatReport {
 
 impl SigCompatReport {
     pure fn has_sev(self, want UInt8) Bool
-        ensures len(self.issues) == 0 => !result
+        ensures self.issues.len() == 0 => !result
     {
-        if len(self.issues) == 0 {
+        if self.issues.len() == 0 {
             false
         } else {
             var found = false
             var i = 0
-            while i < len(self.issues) {
+            while i < self.issues.len() {
                 if self.issues[i].severity.tag() == want {
                     found = true
                     break
@@ -84,14 +84,14 @@ impl SigCompatReport {
     }
 
     pub pure fn has_kind(self, kind SigCompatKind) Bool
-        ensures len(self.issues) == 0 => !result
+        ensures self.issues.len() == 0 => !result
     {
-        if len(self.issues) == 0 {
+        if self.issues.len() == 0 {
             false
         } else {
             var found = false
             var i = 0
-            while i < len(self.issues) {
+            while i < self.issues.len() {
                 if self.issues[i].kind.tag() == kind.tag() {
                     found = true
                     break
@@ -103,15 +103,15 @@ impl SigCompatReport {
     }
 
     pub pure fn has_breaking(self) Bool
-        ensures len(self.issues) == 0 => !result
+        ensures self.issues.len() == 0 => !result
     {
-        if len(self.issues) == 0 { false } else { self.has_sev(SigCompatSeverity.SevBreaking.tag()) }
+        if self.issues.len() == 0 { false } else { self.has_sev(SigCompatSeverity.SevBreaking.tag()) }
     }
 
     pub pure fn has_behavioral_change(self) Bool
-        ensures len(self.issues) == 0 => !result
+        ensures self.issues.len() == 0 => !result
     {
-        if len(self.issues) == 0 { false } else { self.has_sev(SigCompatSeverity.SevBehavioralChange.tag()) }
+        if self.issues.len() == 0 { false } else { self.has_sev(SigCompatSeverity.SevBehavioralChange.tag()) }
     }
 
     pub pure fn is_source_compatible(self) Bool { !self.has_breaking() }
@@ -184,7 +184,7 @@ impl SigEmitter {
 
     pure fn has_test_attr(attrs List[syntax.AttrNode]) Bool {
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             if attrs[i].path == "test" {
                 return true
             }
@@ -203,18 +203,18 @@ impl SigEmitter {
 
     pure fn push_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int) {
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             let a = attrs[i]
             if a.path != "test" {
                 SigEmitter.push_indent(b, indent)
                 b.push("@")
                 b.push(a.path)
-                if len(a.args) > 0 {
+                if a.args.len() > 0 {
                     b.push("(")
                     var ai = 0
-                    while ai < len(a.args) {
+                    while ai < a.args.len() {
                         if ai > 0 { b.push(", ") }
-                        if ai < len(a.arg_names) && !a.arg_names[ai].is_empty() {
+                        if ai < a.arg_names.len() && !a.arg_names[ai].is_empty() {
                             b.push(a.arg_names[ai])
                             b.push(" = ")
                         }
@@ -230,13 +230,13 @@ impl SigEmitter {
     }
 
     pure fn push_type_params(arena syntax.AstArena, d syntax.DeclNode, b text.TextBuilder) {
-        if len(d.generic_params) > 0 {
+        if d.generic_params.len() > 0 {
             b.push("[")
             var wrote = false
             var saw_variadic = false
             var emitted_star = false
             var gi = 0
-            while gi < len(d.generic_params) {
+            while gi < d.generic_params.len() {
                 let gp = d.generic_params[gi]
                 if gp.named_only && !saw_variadic && !emitted_star {
                     if wrote { b.push(", ") }
@@ -299,16 +299,16 @@ impl SigEmitter {
             b.push("]")
             return
         }
-        if len(d.type_params) == 0 && len(d.effect_params) == 0 {
+        if d.type_params.len() == 0 && d.effect_params.len() == 0 {
             return
         }
         b.push("[")
         var wrote = false
         var i = 0
-        while i < len(d.type_params) {
+        while i < d.type_params.len() {
             if wrote { b.push(", ") }
             b.push(d.type_params[i])
-            if i < len(d.type_param_bounds) && !d.type_param_bounds[i].is_empty() {
+            if i < d.type_param_bounds.len() && !d.type_param_bounds[i].is_empty() {
                 b.push(": ")
                 b.push(d.type_param_bounds[i])
             }
@@ -316,7 +316,7 @@ impl SigEmitter {
             i = d_inc(i)
         }
         var ei = 0
-        while ei < len(d.effect_params) {
+        while ei < d.effect_params.len() {
             if wrote { b.push(", ") }
             b.push("effect ")
             b.push(d.effect_params[ei])
@@ -335,12 +335,12 @@ impl SigEmitter {
         var r_cnt = 0
         var w_cnt = 0
         var i = 0
-        while i < len(fr.params) {
+        while i < fr.params.len() {
             let p = fr.params[i]
             if p.has_reads() {
                 if r_cnt > 0 { rb.push(", ") }
                 rb.push(p.param_name)
-                if !p.reads.is_all && len(p.reads.paths) <= 3 {
+                if !p.reads.is_all && p.reads.paths.len() <= 3 {
                     rb.push(".")
                     rb.push(p.reads.format())
                 }
@@ -349,7 +349,7 @@ impl SigEmitter {
             if p.has_writes() {
                 if w_cnt > 0 { wb.push(", ") }
                 wb.push(p.param_name)
-                if !p.writes.is_all && len(p.writes.paths) <= 3 {
+                if !p.writes.is_all && p.writes.paths.len() <= 3 {
                     wb.push(".")
                     wb.push(p.writes.format())
                 }
@@ -447,7 +447,7 @@ impl SigEmitter {
         var saw_variadic = false
         var emitted_star = false
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pm = d.params[pi]
             if pm.named_only && !saw_variadic && !emitted_star {
                 if pi > 0 { b.push(", ") }
@@ -481,21 +481,21 @@ impl SigEmitter {
             b.push(" ")
             b.push(syntax.SyntaxFmt.type_to_text(arena, d.ret_ty))
         }
-        if len(d.effects) > 0 {
+        if d.effects.len() > 0 {
             b.push(" / ")
             var efi = 0
-            while efi < len(d.effects) {
+            while efi < d.effects.len() {
                 if efi > 0 { b.push(" + ") }
                 b.push(d.effects[efi])
                 efi = d_inc(efi)
             }
         }
-        if len(d.clauses) > 0 {
+        if d.clauses.len() > 0 {
             b.push_line("")
             var ci = 0
-            while ci < len(d.clauses) {
+            while ci < d.clauses.len() {
                 let cid = d.clauses[ci]
-                let kw = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+                let kw = if ci < d.clause_kinds.len() && !d.clause_kinds[ci].is_empty() {
                     d.clause_kinds[ci]
                 } else {
                     match tv.classify_fn_clause(src, arena, cid) {
@@ -527,7 +527,7 @@ impl SigEmitter {
 
     pure fn is_private_type_decl(arena syntax.AstArena, type_name Text) Bool {
         var i = 0
-        while i < len(arena.decls) {
+        while i < arena.decls.len() {
             let d = arena.decls[i]
             if d.name == type_name && d.kind.match(
                 syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
@@ -541,7 +541,7 @@ impl SigEmitter {
     }
 
     pure fn emit_law_body(arena syntax.AstArena, md syntax.DeclNode, b text.TextBuilder, indent Int) {
-        if len(md.body) == 1 {
+        if md.body.len() == 1 {
             match tv.arena_get_stmt(arena, md.body[0]) {
                 Some(st) => {
                     if st.kind.match(syntax.StmtKind.StExpr | syntax.StmtKind.StReturn) && st.expr.is_some() {
@@ -610,7 +610,7 @@ impl SigEmitter {
                 b.push(" = ")
                 b.push(syntax.SyntaxFmt.type_to_text(arena, d.ret_ty))
                 var ci = 0
-                while ci < len(d.clauses) {
+                while ci < d.clauses.len() {
                     b.push(" where ")
                     b.push(syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci]))
                     ci = d_inc(ci)
@@ -628,19 +628,19 @@ impl SigEmitter {
                 SigEmitter.push_type_params(arena, d, b)
                 var pub_fields List[syntax.FieldNode] = []
                 var fi = 0
-                while fi < len(d.fields) {
+                while fi < d.fields.len() {
                     if d.fields[fi].vis.tag() == syntax.VisKind.VisPub.tag() {
                         pub_fields.push(d.fields[fi])
                     }
                     fi = d_inc(fi)
                 }
-                if len(pub_fields) == 0 && len(d.clauses) == 0 {
+                if pub_fields.len() == 0 && d.clauses.len() == 0 {
                     b.push_line(" {}")
                     return true
                 }
                 b.push_line(" {")
                 var pfi = 0
-                while pfi < len(pub_fields) {
+                while pfi < pub_fields.len() {
                     let f = pub_fields[pfi]
                     b.push("    pub ")
                     if f.is_ghost { b.push("ghost ") }
@@ -657,7 +657,7 @@ impl SigEmitter {
                     pfi = d_inc(pfi)
                 }
                 var ci = 0
-                while ci < len(d.clauses) {
+                while ci < d.clauses.len() {
                     b.push("    where ")
                     b.push(syntax.SyntaxFmt.expr_to_text(arena, d.clauses[ci]))
                     b.push_line("")
@@ -674,14 +674,14 @@ impl SigEmitter {
                 SigEmitter.push_type_params(arena, d, b)
                 b.push_line(" {")
                 var vi = 0
-                while vi < len(d.variants) {
+                while vi < d.variants.len() {
                     let v = d.variants[vi]
                     b.push("    ")
                     b.push(v.name)
-                    if len(v.payload) > 0 {
+                    if v.payload.len() > 0 {
                         b.push("(")
                         var pti = 0
-                        while pti < len(v.payload) {
+                        while pti < v.payload.len() {
                             if pti > 0 { b.push(", ") }
                             b.push(syntax.SyntaxFmt.type_to_text(arena, v.payload[pti]))
                             pti = d_inc(pti)
@@ -705,7 +705,7 @@ impl SigEmitter {
                 b.push(d.name)
                 b.push_line(" {")
                 var fi = 0
-                while fi < len(d.fields) {
+                while fi < d.fields.len() {
                     let f = d.fields[fi]
                     if f.vis.tag() == syntax.VisKind.VisPub.tag() {
                         b.push("    pub ")
@@ -727,37 +727,37 @@ impl SigEmitter {
                 b.push("pub trait ")
                 b.push(d.name)
                 SigEmitter.push_type_params(arena, d, b)
-                if len(d.supertraits) > 0 {
+                if d.supertraits.len() > 0 {
                     b.push(": ")
                     var si = 0
-                    while si < len(d.supertraits) {
+                    while si < d.supertraits.len() {
                         if si > 0 { b.push(" + ") }
                         b.push(d.supertraits[si])
                         si = d_inc(si)
                     }
                 }
-                if len(d.methods) == 0 {
+                if d.methods.len() == 0 {
                     b.push_line(" {}")
                     return true
                 }
                 b.push_line(" {")
                 var mi = 0
-                while mi < len(d.methods) {
+                while mi < d.methods.len() {
                     match tv.arena_get_decl(arena, d.methods[mi]) {
                         Some(md) => {
                             if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                 let is_law = tv.attrs_has(md.attrs, "verify.law")
                                 SigEmitter.emit_fn_sig(arena, src, md, d.name ++ "." ++ md.name, frames, b, 1, false)
-                                if is_law && len(md.body) > 0 {
+                                if is_law && md.body.len() > 0 {
                                     SigEmitter.emit_law_body(arena, md, b, 1)
                                 }
                             } else if md.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
                                 b.push("    type ")
                                 b.push(md.name)
-                                if len(md.supertraits) > 0 {
+                                if md.supertraits.len() > 0 {
                                     b.push(": ")
                                     var bsi = 0
-                                    while bsi < len(md.supertraits) {
+                                    while bsi < md.supertraits.len() {
                                         if bsi > 0 { b.push(" + ") }
                                         b.push(md.supertraits[bsi])
                                         bsi = d_inc(bsi)
@@ -788,7 +788,7 @@ impl SigEmitter {
                 }
                 var pub_methods List[syntax.DeclNode] = []
                 var mi = 0
-                while mi < len(d.methods) {
+                while mi < d.methods.len() {
                     match tv.arena_get_decl(arena, d.methods[mi]) {
                         Some(md) => {
                             if md.kind.tag() == syntax.DeclKind.DkFn.tag()
@@ -801,7 +801,7 @@ impl SigEmitter {
                     }
                     mi = d_inc(mi)
                 }
-                if !is_trait_impl && len(pub_methods) == 0 {
+                if !is_trait_impl && pub_methods.len() == 0 {
                     return false
                 }
                 b.push("impl")
@@ -819,13 +819,13 @@ impl SigEmitter {
                 } else {
                     b.push(owner)
                 }
-                if len(pub_methods) == 0 {
+                if pub_methods.len() == 0 {
                     b.push_line(" {}")
                     return true
                 }
                 b.push_line(" {")
                 var pmi = 0
-                while pmi < len(pub_methods) {
+                while pmi < pub_methods.len() {
                     let md = pub_methods[pmi]
                     let fkey = if !owner.is_empty() { owner ++ "." ++ md.name } else { md.name }
                     SigEmitter.emit_fn_sig(arena, src, md, fkey, frames, b, 1, true)
@@ -837,7 +837,7 @@ impl SigEmitter {
             syntax.DeclKind.DkExtern => {
                 var emitted = false
                 var mi = 0
-                while mi < len(d.methods) {
+                while mi < d.methods.len() {
                     match tv.arena_get_decl(arena, d.methods[mi]) {
                         Some(md) => {
                             if md.vis.tag() == syntax.VisKind.VisPub.tag() {
@@ -845,7 +845,7 @@ impl SigEmitter {
                                 b.push(md.name)
                                 b.push("(")
                                 var pi = 0
-                                while pi < len(md.params) {
+                                while pi < md.params.len() {
                                     if pi > 0 { b.push(", ") }
                                     b.push(md.params[pi].name)
                                     if md.params[pi].ty.is_some() {
@@ -880,7 +880,7 @@ impl SigEmitter {
         let lines = sig_text.lines()
         let b = text.TextBuilder.new()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             if ln.ends_with("{ ... }") && ln.len() >= 7 {
                 b.push(ln[0..ln.len() - 7])
@@ -914,7 +914,7 @@ impl SigEmitter {
         var claimed_sha = ""
         let payload_b = text.TextBuilder.new()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             if ln.starts_with("// taut.sig.witness.sha256: ") && ln.len() > 28 {
                 claimed_sha = ln[28..ln.len()].trim()
@@ -936,7 +936,7 @@ impl SigEmitter {
         var out List[tv.SigImplWitnessKey] = []
         let entries = witness_line.split(",")
         var ei = 0
-        while ei < len(entries) {
+        while ei < entries.len() {
             let item = entries[ei].trim()
             match item.find(":") {
                 Some(cpos) => {
@@ -963,7 +963,7 @@ impl SigEmitter {
         var claimed_sha = ""
         let payload_b = text.TextBuilder.new()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             if ln.starts_with("// taut.sig.witness.sha256: ") && ln.len() > 28 {
                 claimed_sha = ln[28..ln.len()].trim()
@@ -984,7 +984,7 @@ impl SigEmitter {
         var out List[Text] = []
         let entries = witness_line.split(",")
         var ei = 0
-        while ei < len(entries) {
+        while ei < entries.len() {
             let item = entries[ei].trim()
             if !item.is_empty() {
                 out.push(item)
@@ -995,7 +995,8 @@ impl SigEmitter {
     }
 
     /// Verifies a separately compiled caller against ONLY an emitted `.taut.sig` (zero bodies!).
-    pub pure fn check_caller_against_sig(sig_text Text, caller_src Text) tv.VerifyReport {
+    pub pure fn check_caller_against_sig(sig_text Text, caller_src Text) tv.VerifyReport ensures !result.ok
+        || result.diagnostics.len() == 0 {
         let verified_impls = SigEmitter.extract_verified_sig_impls(sig_text)
         let verified_fns = SigEmitter.extract_verified_sig_fns(sig_text)
         let combined = SigEmitter.sig_to_parseable_source(sig_text) ++ "\n" ++ caller_src
@@ -1006,7 +1007,7 @@ impl SigEmitter {
         let fb = text.TextBuilder.new()
         var fcnt = 0
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match tv.arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag()
@@ -1019,7 +1020,7 @@ impl SigEmitter {
                         && !SigEmitter.is_private_type_decl(arena, d.name) {
                         let is_tr = !d.target_name.is_empty()
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag()
@@ -1047,7 +1048,7 @@ impl SigEmitter {
 
     /// Verifies `src` with `PureVerifier` FIRST (fail-closed!) and emits a SHA-256-sealed `.taut.sig`
     /// carrying verified trait/supertrait/`@verify.law`/method-contract/`impl` & `@mem.borrows` witnesses.
-    pub pure fn emit_verified_source(target Text, src Text) Result[SigEmitReport, Text] {
+    pub pure fn emit_verified_source(target Text, src Text) Result[SigEmitReport, Text] ensures match result { Ok(r) => r.files_processed == 1, Err(_) => true } {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(pe) => { return Err(target ++ ": error[E0100]: parse error: " ++ pe.message) }
@@ -1060,7 +1061,7 @@ impl SigEmitter {
         let wb = text.TextBuilder.new()
         var wcnt = 0
         var wi = 0
-        while wi < len(vrep.hir.trait_laws.impl_witnesses) {
+        while wi < vrep.hir.trait_laws.impl_witnesses.len() {
             let w = vrep.hir.trait_laws.impl_witnesses[wi]
             if w.verified {
                 if wcnt > 0 { wb.push(",") }
@@ -1132,9 +1133,9 @@ impl SigEmitter {
         inout issues List[SigCompatIssue]
     ) {
         var i = 0
-        while i < len(old_gps) {
+        while i < old_gps.len() {
             let op = old_gps[i]
-            if i >= len(new_gps) {
+            if i >= new_gps.len() {
                 issues.push(SigCompatIssue.breaking(SigCompatKind.ScArityChanged, sym_name, op.name, "generic parameter `" ++ op.name ++ "` removed on `" ++ sym_name ++ "`"))
                 i = d_inc(i)
                 continue
@@ -1160,8 +1161,8 @@ impl SigEmitter {
             }
             i = d_inc(i)
         }
-        var j = len(old_gps)
-        while j >= 0 && j < len(new_gps) {
+        var j = old_gps.len()
+        while j >= 0 && j < new_gps.len() {
             let np = new_gps[j]
             if !np.has_def && !np.is_variadic {
                 issues.push(SigCompatIssue.breaking(SigCompatKind.ScGenericParamChanged, sym_name, np.name, "new required generic parameter `" ++ np.name ++ "` added to `" ++ sym_name ++ "`"))
@@ -1179,9 +1180,9 @@ impl SigEmitter {
         inout issues List[SigCompatIssue]
     ) {
         var i = 0
-        while i < len(old_ps) {
+        while i < old_ps.len() {
             let op = old_ps[i]
-            if i >= len(new_ps) {
+            if i >= new_ps.len() {
                 issues.push(SigCompatIssue.breaking(SigCompatKind.ScArityChanged, sym_name, op.name, "parameter `" ++ op.name ++ "` removed on `" ++ sym_name ++ "`"))
                 i = d_inc(i)
                 continue
@@ -1207,8 +1208,8 @@ impl SigEmitter {
             }
             i = d_inc(i)
         }
-        var j = len(old_ps)
-        while j >= 0 && j < len(new_ps) {
+        var j = old_ps.len()
+        while j >= 0 && j < new_ps.len() {
             let np = new_ps[j]
             if !np.has_def && !np.is_var {
                 issues.push(SigCompatIssue.breaking(SigCompatKind.ScArityChanged, sym_name, np.name, "new required parameter `" ++ np.name ++ "` added to `" ++ sym_name ++ "`"))
@@ -1224,7 +1225,7 @@ impl SigEmitter {
         owner Text
     ) Option[syntax.DeclNode] {
         var i = 0
-        while i < len(parsed.program.decls) {
+        while i < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[i]) {
                 Some(d) => {
                     if owner.is_empty() {
@@ -1235,7 +1236,7 @@ impl SigEmitter {
                         let impl_owner = d.name
                         if impl_owner == owner {
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                     Some(md) => {
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == name {
@@ -1259,12 +1260,13 @@ impl SigEmitter {
     /// Detects breaking parameter/generic ABI & source-compatibility changes between two `.taut.sig`
     /// interfaces (Rule 5: parameter rename, positional -> `, *,` keyword-only, default removal/change,
     /// variadic change, removed symbol, or new required parameter).
-    pub pure fn check_compat(old_sig Text, new_sig Text) Result[SigCompatReport, Text] {
+    pub pure fn check_compat(old_sig Text, new_sig Text) Result[SigCompatReport, Text] ensures match result { Ok(r) => (old_sig.len() == 0 && new_sig.len() == 0) => r.compatible, Err(_) => old_sig.len() > 0 || new_sig.len() > 0 } {
+        if old_sig.len() == 0 && new_sig.len() == 0 { return Ok(SigCompatReport { compatible = true, issues = [] }) }
         let old_p = SigEmitter.parse_sig(old_sig)?
         let new_p = SigEmitter.parse_sig(new_sig)?
         var issues List[SigCompatIssue] = []
         var i = 0
-        while i < len(old_p.program.decls) {
+        while i < old_p.program.decls.len() {
             match tv.arena_get_decl(old_p.arena, old_p.program.decls[i]) {
                 Some(od) => {
                     if od.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -1297,7 +1299,7 @@ impl SigEmitter {
                     } else if od.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         let owner = od.name
                         var mi = 0
-                        while mi < len(od.methods) {
+                        while mi < od.methods.len() {
                             match tv.arena_get_decl(old_p.arena, od.methods[mi]) {
                                 Some(omd) => {
                                     if omd.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -1332,11 +1334,11 @@ impl SigEmitter {
             }
             i = d_inc(i)
         }
-        Ok(SigCompatReport { compatible = len(issues) == 0, issues = issues })
+        Ok(SigCompatReport { compatible = issues.len() == 0, issues = issues })
     }
 
     /// Generates a contract-only `.taut.sig` interface summary from a single Taut source string.
-    pub pure fn emit_source(target Text, src Text) Result[SigEmitReport, Text] {
+    pub pure fn emit_source(target Text, src Text) Result[SigEmitReport, Text] ensures match result { Ok(r) => r.files_processed == 1, Err(_) => true } {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(pe) => { return Err(target ++ ": error[E0100]: parse error: " ++ pe.message) }
@@ -1347,7 +1349,7 @@ impl SigEmitter {
         b.push_line(target)
         var emitted_imports = false
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
@@ -1363,7 +1365,7 @@ impl SigEmitter {
             b.push_line("")
         }
         di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() != syntax.DeclKind.DkImport.tag() {
@@ -1395,13 +1397,15 @@ impl SigEmitter {
     }
 
     /// Generates a contract-only `.taut.sig` interface summary for a single file OR a directory package.
-    pub fn emit_path(path Text) Result[SigEmitReport, Text] {
+    pub fn emit_path(path Text) Result[SigEmitReport, Text] ensures match result { Ok(r) => r.files_processed >= 1, Err(_) => true } {
         if !fs.is_dir(path) {
             let src = match fs.read(path) {
                 Ok(s) => s
                 Err(e) => { return Err("error[E0101]: failed to read `" ++ path ++ "`: " ++ e.message()) }
             }
-            return SigEmitter.emit_source(path, src)
+            let sr = SigEmitter.emit_source(path, src)?
+            if sr.files_processed < 1 { return Err("error[E0101]: empty signature report") }
+            return Ok(sr)
         }
         let entries = loader.PathUtil.sort_texts(fs.read_dir(path))
         let out_b = text.TextBuilder.new()
@@ -1409,7 +1413,9 @@ impl SigEmitter {
         var total_src_b = 0
         var total_src_t = 0
         var i = 0
-        while i < len(entries) {
+        while i < entries.len()
+            invariant total_files >= 0
+        {
             let nm = entries[i]
             if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
                 let fp = loader.PathUtil.join(path, nm)
@@ -1428,22 +1434,10 @@ impl SigEmitter {
             }
             i = d_inc(i)
         }
-        if total_files == 0 {
-            return Err("error[E0101]: no non-test `.taut` files found in `" ++ path ++ "`")
-        }
+        if total_files <= 0 { return Err("error[E0101]: no non-test `.taut` files found in `" ++ path ++ "`") }
         let sig_txt = out_b.finish()
         let sig_b = sig_txt.len()
         let sig_t = SigEmitter.approx_tokens(sig_txt)
-        Ok(SigEmitReport {
-                target = path
-                files_processed = total_files
-                source_bytes = total_src_b
-                sig_bytes = sig_b
-                approx_src_tokens = total_src_t
-                approx_sig_tokens = sig_t
-                byte_ratio_x100 = SigEmitter.ratio_x100(total_src_b, sig_b)
-                token_ratio_x100 = SigEmitter.ratio_x100(total_src_t, sig_t)
-                sig_text = sig_txt
-        })
+        Ok(SigEmitReport { target = path, files_processed = total_files, source_bytes = total_src_b, sig_bytes = sig_b, approx_src_tokens = total_src_t, approx_sig_tokens = sig_t, byte_ratio_x100 = SigEmitter.ratio_x100(total_src_b, sig_b), token_ratio_x100 = SigEmitter.ratio_x100(total_src_t, sig_t), sig_text = sig_txt })
     }
 }

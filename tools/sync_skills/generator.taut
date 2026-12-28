@@ -141,7 +141,12 @@ impl SkillGenerator {
     }
 
     pure fn emit_parse_and_valid(b text.TextBuilder) {
-        b.push_line("    pub pure fn parse(raw Text) SkillTopic {")
+        b.push_line("    pub pure fn parse(raw Text) SkillTopic")
+        b.push_line("        ensures raw.len() == 0 => result == SkillTopic.TopicUnknown")
+        b.push_line("    {")
+        b.push_line("        if raw.len() == 0 {")
+        b.push_line("            return SkillTopic.TopicUnknown")
+        b.push_line("        }")
         b.push_line("        let k = raw.trim().to_ascii_lower()")
         b.push_line("        if k.match(\"overview\" | \"all\" | \"index\") {")
         b.push_line("            SkillTopic.TopicOverview")

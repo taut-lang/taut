@@ -1,0 +1,590 @@
+// packages/taut-compiler/driver/build_store_model.taut
+// Pure, zero-OS, self-hostable architectural model for Taut's Forge-class build velocity stack (#465 §5):
+//   1. Path- & DFS-order-independent Global CoW Store canonical keys (`StoreKeyBuilder`)
+//   2. Domain-isolated cache partitioning (`CacheDomain`: `verify-meta` vs `codegen-obj` vs `test-results`)
+//   3. 30ms-class No-Op Build Seal mode & canonical manifest helpers (`NoopMode`)
+//   4. Cross-process CPU Jobserver token protocol & lockfile codec (`JobKind`, `ParsedJobLock`)
+//   5. CoW copy mode & cache doctor health classifications (`CowCopyMode`, `DoctorHealth`).
+
+import std.ffi
+import std.text
+import taut_compiler_driver.spec
+
+pub const COW_STORE_OBJ_SCHEMA Text = "taut-obj-cow-v1"
+pub const NOOP_SEAL_SCHEMA Text = "taut-noop-seal-v1"
+pub const CACHE_DU_SCHEMA Text = "taut-cache-du-v1"
+pub const CACHE_DOCTOR_SCHEMA Text = "taut-cache-doctor-v1"
+
+pure fn bs_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 {
+        0
+    } else if i < spec.MAX_DRIVER_INT {
+        i + 1
+    } else {
+        i
+    }
+}
+
+pure fn bs_dec(i Int) Int
+    ensures result >= 0
+{
+    if i <= 0 { 0 } else { i - 1 }
+}
+
+// ============================================================================
+// Closed Domain, No-Op, CoW, Jobserver & Doctor Enums (`@ffi.repr(UInt8)`)
+// ============================================================================
+
+/// Strictly partitioned cache artifact domains preventing cross-eviction across
+/// `check`, `build`, and `test`:
+///   - `DomainVerifyMeta`: depends ONLY on source, deps, target word-size/cfg, and verify flags
+///     (shared 100% across `check`, `build`, and `test`).
+///   - `DomainCodegenObj`: depends on `verify-meta` + `opt_level` + `backend` + `--tests` mode
+///     (isolated so `test` NEVER overwrites `build` objects).
+///   - `DomainTestResult`: depends on test closure + `TAUT_TEST_*` env + flags.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum CacheDomain {
+    DomainVerifyMeta = 0
+    DomainCodegenObj = 1
+    DomainTestResult = 2
+}
+
+impl CacheDomain {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            CacheDomain.DomainVerifyMeta => "verify-meta"
+            CacheDomain.DomainCodegenObj => "codegen-obj"
+            CacheDomain.DomainTestResult => "test-results"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn seal_tag(self) Text {
+        match self {
+            CacheDomain.DomainVerifyMeta => "check"
+            CacheDomain.DomainCodegenObj => "build"
+            CacheDomain.DomainTestResult => "test"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn depends_on_opt_level(self) Bool {
+        match self {
+            CacheDomain.DomainVerifyMeta => false
+            CacheDomain.DomainCodegenObj | CacheDomain.DomainTestResult => true
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn depends_on_backend(self) Bool {
+        match self {
+            CacheDomain.DomainVerifyMeta => false
+            CacheDomain.DomainCodegenObj | CacheDomain.DomainTestResult => true
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn depends_on_tests_flag(self) Bool {
+        match self {
+            CacheDomain.DomainVerifyMeta => false
+            CacheDomain.DomainCodegenObj | CacheDomain.DomainTestResult => true
+        }
+    }
+}
+
+/// Execution mode for the 30ms-class No-Op Build Seal (`TAUT_FAST_NOOP=1|shadow|0`).
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum NoopMode {
+    NoopOff    = 0
+    NoopFast   = 1
+    NoopShadow = 2
+}
+
+impl NoopMode {
+    /// Parses `TAUT_FAST_NOOP` / `--fast-noop` fail-closed (empty defaults to `NoopOff`).
+    pub pure fn parse_env(raw Text) Result[NoopMode, Text]
+        ensures match result { Ok(_) => true, Err(_) => raw.len() > 0 }
+    {
+        if raw.len() == 0 {
+            return Ok(NoopMode.NoopOff)
+        }
+        let low = raw.trim().to_ascii_lower()
+        if low.is_empty() || low.match("0" | "false" | "off" | "no") {
+            Ok(NoopMode.NoopOff)
+        } else if low.match("1" | "true" | "on" | "yes" | "fast") {
+            Ok(NoopMode.NoopFast)
+        } else if low.match("shadow" | "diff" | "verify") {
+            Ok(NoopMode.NoopShadow)
+        } else {
+            Err("error: invalid `TAUT_FAST_NOOP=" ++ raw ++ "` (expected `1`, `shadow`, or `0`)")
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_enabled(self) Bool {
+        match self {
+            NoopMode.NoopOff => false
+            NoopMode.NoopFast | NoopMode.NoopShadow => true
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_shadow(self) Bool {
+        match self {
+            NoopMode.NoopShadow => true
+            NoopMode.NoopOff | NoopMode.NoopFast => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            NoopMode.NoopOff => "0"
+            NoopMode.NoopFast => "1"
+            NoopMode.NoopShadow => "shadow"
+        }
+    }
+}
+
+/// Underlying OS copy mechanism used by `CowStore.cow_copy_atomic`.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum CowCopyMode {
+    CowApfsClone  = 0
+    CowReflink    = 1
+    CowAtomicCopy = 2
+}
+
+impl CowCopyMode {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            CowCopyMode.CowApfsClone => "apfs-clonefile"
+            CowCopyMode.CowReflink => "linux-reflink"
+            CowCopyMode.CowAtomicCopy => "atomic-copy"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_zero_copy(self) Bool {
+        match self {
+            CowCopyMode.CowApfsClone | CowCopyMode.CowReflink => true
+            CowCopyMode.CowAtomicCopy => false
+        }
+    }
+}
+
+/// Classification tag recorded inside cross-process CPU Jobserver slot lockfiles.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum JobKind {
+    JobVerify = 0
+    JobZ3     = 1
+    JobBuild  = 2
+    JobKova   = 3
+    JobTest   = 4
+}
+
+impl JobKind {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            JobKind.JobVerify => "verify"
+            JobKind.JobZ3 => "z3"
+            JobKind.JobBuild => "build"
+            JobKind.JobKova => "kova"
+            JobKind.JobTest => "test"
+        }
+    }
+}
+
+/// Overall health verdict emitted by `tautc cache doctor`.
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum DoctorHealth {
+    HealthOk      = 0
+    HealthWarn    = 1
+    HealthCorrupt = 2
+}
+
+impl DoctorHealth {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            DoctorHealth.HealthOk => "OK"
+            DoctorHealth.HealthWarn => "WARN"
+            DoctorHealth.HealthCorrupt => "CORRUPT"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_healthy(self) Bool {
+        match self {
+            DoctorHealth.HealthOk => true
+            DoctorHealth.HealthWarn | DoctorHealth.HealthCorrupt => false
+        }
+    }
+}
+
+/// Decoded cross-process Jobserver / Z3 slot lockfile metadata.
+pub record ParsedJobLock {
+    pub pid        Int
+    pub created_ms Int
+    pub slot       Int
+    pub kind       Text
+    pub token      Text
+    pub valid      Bool
+}
+
+// ============================================================================
+// Pure Path-Normalized, DFS-Order-Independent, Domain-Isolated Key Builders
+// ============================================================================
+
+pub record StoreKeyBuilder {}
+
+impl StoreKeyBuilder {
+    /// Normalizes path separators (`\` -> `/`), collapses duplicate slashes, and trims trailing `/`.
+    pub pure fn normalize_slashes(raw Text) Text
+        ensures raw.len() == 0 => result.len() == 0
+    {
+        if raw.len() == 0 {
+            return raw
+        }
+        let s = raw.trim().replace_all("\\", "/")
+        if s.is_empty() {
+            return ""
+        }
+        let b = text.TextBuilder.new()
+        var prev_slash = false
+        var i = 0
+        while i < s.len() {
+            let c = s.byte_at(i)
+            if c == b'/' {
+                if !prev_slash {
+                    b.push_byte(b'/')
+                    prev_slash = true
+                }
+            } else {
+                b.push_byte(c)
+                prev_slash = false
+            }
+            i = bs_inc(i)
+        }
+        let out = b.finish()
+        if out.len() > 1 && out.ends_with("/") {
+            out[0..out.len() - 1]
+        } else {
+            out
+        }
+    }
+
+    /// Rewrites `path` relative to workspace/package `root` as `<ws>/rel/path` so two distinct
+    /// git worktrees (`wt-a` and `wt-b`) produce identical path-independent cache inputs!
+    pub pure fn normalize_rel_path(path Text, root Text) Text
+        ensures path.len() == 0 => result.len() == 0
+    {
+        if path.len() == 0 {
+            return path
+        }
+        let p = StoreKeyBuilder.normalize_slashes(path)
+        let r = StoreKeyBuilder.normalize_slashes(root)
+        if p.is_empty() || r.is_empty() {
+            return p
+        }
+        if p == r {
+            return "<ws>"
+        }
+        let pfx = if r == "/" { "/" } else { r ++ "/" }
+        if p.starts_with(pfx) && p.len() > pfx.len() {
+            return "<ws>/" ++ p[pfx.len()..p.len()]
+        }
+        p
+    }
+
+    pure fn sort_dep_pairs_impl(keys List[Text], shas List[Text]) (List[Text], List[Text]) {
+        var sk List[Text] = []
+        var sv List[Text] = []
+        var i = 0
+        while i < keys.len() && i < shas.len() {
+            let k = keys[i]
+            let v = shas[i]
+            var dup = false
+            var di = 0
+            while di < sk.len() && di < sv.len() {
+                if sk[di] == k {
+                    sv[di] = v
+                    dup = true
+                    break
+                }
+                di = bs_inc(di)
+            }
+            if !dup {
+                sk.push(k)
+                sv.push(v)
+            }
+            i = bs_inc(i)
+        }
+        var j = 1
+        while j < sk.len() && j < sv.len() {
+            let kk = sk[j]
+            let kv = sv[j]
+            var pos = j
+            while pos > 0 && pos < sk.len() && pos < sv.len() && kk < sk[pos - 1] {
+                sk[pos] = sk[pos - 1]
+                sv[pos] = sv[pos - 1]
+                pos = bs_dec(pos)
+            }
+            if pos >= 0 && pos < sk.len() && pos < sv.len() {
+                sk[pos] = kk
+                sv[pos] = kv
+            }
+            j = bs_inc(j)
+        }
+        (sk, sv)
+    }
+
+    /// Deterministically sorts & deduplicates `(key, sha)` dependency pairs by ascending key
+    /// so DFS / `pkg_id` traversal order NEVER affects cache keys.
+    pub pure fn sort_dep_pairs(keys List[Text], shas List[Text]) (List[Text], List[Text]) {
+        StoreKeyBuilder.sort_dep_pairs_impl(keys, shas)
+    }
+
+    pure fn canonical_dep_digest_input_impl(dep_keys List[Text], dep_shas List[Text]) Text {
+        let (sk, sv) = StoreKeyBuilder.sort_dep_pairs_impl(dep_keys, dep_shas)
+        let b = text.TextBuilder.new()
+        b.push("deps-sorted-v2")
+        var i = 0
+        while i < sk.len() && i < sv.len() {
+            b.push("|")
+            b.push(sk[i])
+            b.push("=")
+            b.push(sv[i])
+            i = bs_inc(i)
+        }
+        b.finish()
+    }
+
+    /// Formats a DFS-order-independent canonical dependency digest string from `(dep_keys, dep_shas)`.
+    pub pure fn canonical_dep_digest_input(dep_keys List[Text], dep_shas List[Text]) Text {
+        StoreKeyBuilder.canonical_dep_digest_input_impl(dep_keys, dep_shas)
+    }
+
+    /// Canonical `verify-meta` domain cache key payload (package `.tautmeta` level).
+    /// Strictly excludes `opt_level`, `backend`, `--tests`, workspace root path, and DFS order
+    /// so `check`, `build`, and `test` across worktrees share the exact same verification entries!
+    pub pure fn verify_meta_payload(
+        schema Text,
+        compiler_ver Text,
+        target_key Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        ext_dep_sha Text,
+        embed_sha Text,
+        exp_src_sha Text
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push(schema)
+        b.push("|domain="); b.push(CacheDomain.DomainVerifyMeta.label())
+        b.push("|ver="); b.push(compiler_ver)
+        b.push("|tkey="); b.push(target_key)
+        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
+        b.push("|mz3="); b.push_int(max_z3_per_fn)
+        b.push("|ext="); b.push(ext_dep_sha)
+        b.push("|emb="); b.push(embed_sha)
+        b.push("|src="); b.push(exp_src_sha)
+        b.finish()
+    }
+
+    /// Canonical `verify-meta` domain per-function cache key payload.
+    pub pure fn verify_fn_payload(
+        schema Text,
+        compiler_ver Text,
+        target_key Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        ext_dep_sha Text,
+        embed_sha Text,
+        fn_name Text,
+        fn_body_sha Text,
+        dep_cone_sha Text
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push(schema)
+        b.push("|domain="); b.push(CacheDomain.DomainVerifyMeta.label())
+        b.push("|ver="); b.push(compiler_ver)
+        b.push("|tkey="); b.push(target_key)
+        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
+        b.push("|mz3="); b.push_int(max_z3_per_fn)
+        b.push("|ext="); b.push(ext_dep_sha)
+        b.push("|emb="); b.push(embed_sha)
+        b.push("|fn="); b.push(fn_name)
+        b.push("|body="); b.push(fn_body_sha)
+        b.push("|cone="); b.push(dep_cone_sha)
+        b.finish()
+    }
+
+    /// Canonical `codegen-obj` domain cache key payload (`.kbc` units and `.o` native objects).
+    /// Strictly partitioned by `verify_meta_key` + `opt_level` + `backend` + `--tests` flag +
+    /// `target` + `ptr_bits` + `lib` + `entry` + `debug` + `no_runtime` + `artifact_kind`,
+    /// guaranteeing `test` NEVER evicts or overwrites `build` artifacts!
+    pub pure fn codegen_obj_payload(
+        schema Text,
+        compiler_ver Text,
+        verify_meta_key Text,
+        canonical_pkg_id Text,
+        target Text,
+        ptr_bits Int,
+        opt_level spec.OptLevel,
+        backend_label Text,
+        is_lib_mode Bool,
+        is_entry Bool,
+        is_test_mode Bool,
+        debug_info Bool,
+        no_runtime Bool,
+        artifact_kind Text,
+        dep_ifaces_sha Text,
+        embed_sha Text
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push(schema)
+        b.push("|domain="); b.push(CacheDomain.DomainCodegenObj.label())
+        b.push("|kind="); b.push(artifact_kind)
+        b.push("|ver="); b.push(compiler_ver)
+        b.push("|vmeta="); b.push(verify_meta_key)
+        b.push("|pkg="); b.push(canonical_pkg_id)
+        b.push("|tgt="); b.push(target)
+        b.push("|pb="); b.push_int(ptr_bits)
+        b.push("|opt="); b.push(opt_level.cli_name())
+        b.push("|bk="); b.push(backend_label)
+        b.push("|lib="); b.push(if is_lib_mode { "1" } else { "0" })
+        b.push("|ent="); b.push(if is_entry { "1" } else { "0" })
+        b.push("|tests="); b.push(if is_test_mode { "1" } else { "0" })
+        b.push("|dbg="); b.push(if debug_info { "1" } else { "0" })
+        b.push("|nrt="); b.push(if no_runtime { "1" } else { "0" })
+        b.push("|dep="); b.push(dep_ifaces_sha)
+        b.push("|emb="); b.push(embed_sha)
+        b.finish()
+    }
+
+    /// Canonical seal filename inside the build directory (`.taut_seal_<domain>.json`).
+    pub pure fn seal_filename(domain Text) Text
+        ensures domain.len() >= 1 => result.len() >= 1
+    {
+        let cleaned = domain.trim().to_ascii_lower().replace_all("/", "_").replace_all(" ", "_")
+        let tag = if cleaned.is_empty() { "build" } else { cleaned }
+        let out = ".taut_seal_" ++ tag ++ ".json"
+        if out.len() >= 1 || domain.len() == 0 { out } else { domain }
+    }
+
+    /// Formats a cross-process Jobserver lockfile payload cleanly.
+    pub pure fn format_jobserver_lock(
+        pid Int,
+        created_ms Int,
+        slot Int,
+        kind JobKind,
+        token Text
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push("pid="); b.push_int(pid); b.push_line("")
+        b.push("created_ms="); b.push_int(created_ms); b.push_line("")
+        b.push("slot="); b.push_int(slot); b.push_line("")
+        b.push("kind="); b.push_line(kind.label())
+        b.push("token="); b.push_line(token)
+        b.finish()
+    }
+
+    /// Parses a cross-process Jobserver / Z3 slot lockfile payload fail-closed.
+    pub pure fn parse_jobserver_lock(raw Text) ParsedJobLock
+        ensures raw.len() == 0 => !result.valid
+    {
+        if raw.len() == 0 {
+            return ParsedJobLock { pid = 0, created_ms = 0, slot = 0, kind = "z3", token = "", valid = false }
+        }
+        var pid = 0
+        var created_ms = 0
+        var slot = 0
+        var kind = "z3"
+        var token = ""
+        let lines = raw.lines()
+        var i = 0
+        while i < lines.len() {
+            let tr = lines[i].trim()
+            if tr.starts_with("pid=") && tr.len() > 4 {
+                match tr[4..tr.len()].trim().parse_int() {
+                    Ok(v) => { pid = v }
+                    // @allow(silent_err_swallow: invalid field leaves pid=0 for stale/corrupt recovery)
+                    Err(_) => {}
+                }
+            } else if tr.starts_with("created_ms=") && tr.len() > 11 {
+                match tr[11..tr.len()].trim().parse_int() {
+                    Ok(v) => { created_ms = v }
+                    // @allow(silent_err_swallow: invalid field leaves created_ms=0 for mtime fallback)
+                    Err(_) => {}
+                }
+            } else if tr.starts_with("slot=") && tr.len() > 5 {
+                match tr[5..tr.len()].trim().parse_int() {
+                    Ok(v) => { slot = v }
+                    // @allow(silent_err_swallow: invalid slot field defaults to 0)
+                    Err(_) => {}
+                }
+            } else if tr.starts_with("kind=") && tr.len() > 5 {
+                kind = tr[5..tr.len()].trim()
+            } else if tr.starts_with("token=") && tr.len() > 6 {
+                token = tr[6..tr.len()].trim()
+            }
+            i = bs_inc(i)
+        }
+        ParsedJobLock {
+            pid = pid
+            created_ms = created_ms
+            slot = slot
+            kind = kind
+            token = token
+            valid = !token.is_empty() && created_ms > 0
+        }
+    }
+
+    /// Pure self-hostable invariant verifier exercised live inside `compiler_selfhost_main.taut`.
+    pub pure fn check_domain_isolation_selfhost(force_false Bool = false) Bool
+        ensures force_false => !result
+    {
+        var ok = false
+        if !force_false {
+            let p_a = StoreKeyBuilder.normalize_rel_path("worktrees/wt_a/pkg_dep/dep.taut", "worktrees/wt_a")
+            let p_b = StoreKeyBuilder.normalize_rel_path("worktrees/wt_b/pkg_dep/dep.taut", "worktrees/wt_b")
+            let d1 = StoreKeyBuilder.canonical_dep_digest_input(["pkg_b", "pkg_a"], ["h2", "h1"])
+            let d2 = StoreKeyBuilder.canonical_dep_digest_input(["pkg_a", "pkg_b"], ["h1", "h2"])
+            let vm = StoreKeyBuilder.verify_meta_payload("s", "0.9", "target=any", false, 0, "e", "m", "src")
+            let cg_build = StoreKeyBuilder.codegen_obj_payload(
+                "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO2, "kova",
+                false, true, false, false, false, "obj", d1, "m"
+            )
+            let cg_test = StoreKeyBuilder.codegen_obj_payload(
+                "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO2, "kova",
+                false, true, true, false, false, "obj", d1, "m"
+            )
+            let cg_o0 = StoreKeyBuilder.codegen_obj_payload(
+                "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO0, "kova",
+                false, true, false, false, false, "obj", d1, "m"
+            )
+            let m_ok = match NoopMode.parse_env("shadow") {
+                Ok(m) => m.is_shadow() && m.is_enabled()
+                // @allow(silent_err_swallow: selfhost boolean invariant returns false on parse error)
+                Err(_) => false
+            }
+            let m_bad = NoopMode.parse_env("bogus_mode").is_err()
+            let lraw = StoreKeyBuilder.format_jobserver_lock(4242, 1700000000000, 1, JobKind.JobKova, "tok_abc")
+            let lp = StoreKeyBuilder.parse_jobserver_lock(lraw)
+            ok = p_a == "<ws>/pkg_dep/dep.taut" && p_a == p_b && d1 == d2
+                && cg_build != cg_test && cg_build != cg_o0 && cg_test != cg_o0
+                && m_ok && m_bad && lp.valid && lp.pid == 4242 && lp.slot == 1 && lp.kind == "kova"
+                && lp.token == "tok_abc" && StoreKeyBuilder.seal_filename("build") == ".taut_seal_build.json"
+        }
+        if force_false { false } else { ok }
+    }
+}

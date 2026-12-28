@@ -4,9 +4,10 @@
 // via `std/gpu/metal_shim.m` and enforces leak-free VRAM/Pipeline lifecycles at compile time
 // using Taut's `@linear` typestate verifier (`inout self` borrow vs by-value `self` consume)!
 
-import std.core as types
 import std.ffi
 pub import taut_gpu.attr as gpu
+
+attr lean_model(pin Text)
 
 @ffi.c_src("metal_shim.m")
 @ffi.link(framework = "Metal")
@@ -160,27 +161,27 @@ pub fn gpu_device_name() Text {
 
 impl GpuBuffer {
     pub fn from_f32_list(xs List[Float32]) GpuBuffer {
-        let nbytes = len(xs) * 4
+        let nbytes = xs.len() * 4
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }
 
     /// Uploads a flat unboxed 2-byte `List[Float16]` directly to GPU VRAM (half memory bandwidth!).
     pub fn from_f16_list(xs List[Float16]) GpuBuffer {
-        let nbytes = len(xs) * 2
+        let nbytes = xs.len() * 2
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }
 
     /// Uploads a flat unboxed 2-byte `List[BFloat16]` directly to GPU VRAM (half memory bandwidth!).
     pub fn from_bf16_list(xs List[BFloat16]) GpuBuffer {
-        let nbytes = len(xs) * 2
+        let nbytes = xs.len() * 2
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }
 
     pub fn from_u32_list(xs List[UInt32]) GpuBuffer {
-        let nbytes = len(xs) * 4
+        let nbytes = xs.len() * 4
         let h = unsafe { tn_metal_buf_create(list_data_ptr(xs), nbytes) }
         GpuBuffer { handle = h, byte_len = nbytes }
     }
@@ -198,13 +199,13 @@ impl GpuBuffer {
 
     /// Borrows `self` (`inout self`) and reads GPU compute results back into `out`.
     pub fn read_into_f32(inout self, inout out List[Float32]) Int {
-        let nbytes = len(out) * 4
+        let nbytes = out.len() * 4
         unsafe { tn_metal_buf_read(self.handle, list_data_ptr(out), nbytes) }
     }
 
     /// Borrows `self` (`inout self`) and reads 2-byte `Float16` GPU results back into `out`.
     pub fn read_into_f16(inout self, inout out List[Float16]) Int {
-        let nbytes = len(out) * 2
+        let nbytes = out.len() * 2
         unsafe { tn_metal_buf_read(self.handle, list_data_ptr(out), nbytes) }
     }
 
@@ -267,25 +268,28 @@ impl GpuQuadPass {
     }
 
     /// Borrows `self` (`inout self`) and appends one SDF rounded-quad instance (12 Float32s = 48B).
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_quad_pass_contract")
     pub fn push_quad(
         inout self,
         x Float32, y Float32, w Float32, h Float32,
         r Float32, g Float32, b Float32, a Float32,
         radius Float32, border_w Float32, br Float32, bg Float32,
     ) {
-        self.floats = push(self.floats, x)
-        self.floats = push(self.floats, y)
-        self.floats = push(self.floats, w)
-        self.floats = push(self.floats, h)
-        self.floats = push(self.floats, r)
-        self.floats = push(self.floats, g)
-        self.floats = push(self.floats, b)
-        self.floats = push(self.floats, a)
-        self.floats = push(self.floats, radius)
-        self.floats = push(self.floats, border_w)
-        self.floats = push(self.floats, br)
-        self.floats = push(self.floats, bg)
-        self.quad_count = self.quad_count + 1
+        self.floats.push(x)
+        self.floats.push(y)
+        self.floats.push(w)
+        self.floats.push(h)
+        self.floats.push(r)
+        self.floats.push(g)
+        self.floats.push(b)
+        self.floats.push(a)
+        self.floats.push(radius)
+        self.floats.push(border_w)
+        self.floats.push(br)
+        self.floats.push(bg)
+        if self.quad_count < 2147483647 {
+            self.quad_count = self.quad_count + 1
+        }
     }
 
     /// Consumes `self` and submits the entire batched quad pass in ONE instanced Metal GPU draw call,

@@ -194,7 +194,7 @@ pub fn main() Int {
     if len(b) != 3 || b[0] != 1 || b[1] != 2 || b[2] != 3 { return 1 }
     if len(a) != 4 || a[0] != 99 || a[1] != 52 || a[3] != 4 { return 2 }
     let c = a
-    let popped = a.pop()
+    let popped = match a.pop() { Some(v) => v, None => -1 }
     if popped != 4 || len(a) != 3 || len(c) != 4 || c[3] != 4 { return 3 }
 
     // 2. List[Record] element field mutation & shared element push

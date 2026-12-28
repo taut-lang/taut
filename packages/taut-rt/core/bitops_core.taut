@@ -13,49 +13,65 @@ const TAG_LIST_FLAT_POD Int = 21
 
 @mem.no_heap
 @ffi.export("taut_clz")
-pub fn rt_clz(x Int) Int {
-    wrapping { (x.wrapping_as(UInt64)).clz() }
+pub pure fn rt_clz(x Int) Int
+    ensures result >= 0 && result <= 64
+{
+    let n Int = (x.wrapping_as(UInt64)).clz()
+    let c0 = if n < 0 { 0 } else { n }
+    if c0 > 64 { 64 } else { c0 }
 }
 
 @mem.no_heap
 @ffi.export("taut_ctz")
-pub fn rt_ctz(x Int) Int {
-    wrapping { (x.wrapping_as(UInt64)).ctz() }
+pub pure fn rt_ctz(x Int) Int
+    ensures result >= 0 && result <= 64
+{
+    let n Int = (x.wrapping_as(UInt64)).ctz()
+    let c0 = if n < 0 { 0 } else { n }
+    if c0 > 64 { 64 } else { c0 }
 }
 
 @mem.no_heap
 @ffi.export("taut_popcnt")
-pub fn rt_popcnt(x Int) Int {
-    wrapping { (x.wrapping_as(UInt64)).popcnt() }
+pub pure fn rt_popcnt(x Int) Int
+    ensures result >= 0 && result <= 64
+{
+    let n Int = (x.wrapping_as(UInt64)).popcnt()
+    let c0 = if n < 0 { 0 } else { n }
+    if c0 > 64 { 64 } else { c0 }
 }
 
 @mem.no_heap
 @ffi.export("taut_bswap16")
-pub fn rt_bswap16(x Int) Int {
-    ((x.wrapping_as(UInt16)).bswap()).wrapping_as(Int)
+pub pure fn rt_bswap16(x Int) Int
+    ensures result >= 0 && result <= 65535
+{
+    (((x.wrapping_as(UInt16)).bswap()).wrapping_as(Int)) & 65535
 }
 
 @mem.no_heap
 @ffi.export("taut_bswap32")
-pub fn rt_bswap32(x Int) Int {
-    ((x.wrapping_as(UInt32)).bswap()).wrapping_as(Int)
+pub pure fn rt_bswap32(x Int) Int
+    ensures result >= 0 && result <= 4294967295
+{
+    (((x.wrapping_as(UInt32)).bswap()).wrapping_as(Int)) & 4294967295
 }
 
 @mem.no_heap
 @ffi.export("taut_bswap64")
-pub fn rt_bswap64(x Int) Int {
+pub pure fn rt_bswap64(x Int) Int {
     ((x.wrapping_as(UInt64)).bswap()).wrapping_as(Int)
 }
 
 @mem.no_heap
 @ffi.export("taut_rotl64")
-pub fn rt_rotl64(x Int, n Int) Int {
+pub pure fn rt_rotl64(x Int, n Int) Int {
     ((x.wrapping_as(UInt64)).rotl(n & 63)).wrapping_as(Int)
 }
 
 @mem.no_heap
 @ffi.export("taut_rotr64")
-pub fn rt_rotr64(x Int, n Int) Int {
+pub pure fn rt_rotr64(x Int, n Int) Int {
     ((x.wrapping_as(UInt64)).rotr(n & 63)).wrapping_as(Int)
 }
 
@@ -65,17 +81,14 @@ pub fn rt_list_elem_stride(xs Int) Int
     ensures result >= 1
 {
     if xs == 0 { return 8 }
-    unsafe {
-        let tag = ptr_read((xs + OFF_TAG).as(Ptr[Int]))
-        if tag == TAG_LIST_FLAT_2 { return 2 }
-        if tag == TAG_LIST_FLAT_4 { return 4 }
-        if tag == TAG_LIST_FLAT_16 { return 16 }
-        if tag == TAG_LIST_FLAT_32 { return 32 }
-        if tag == TAG_LIST_FLAT_POD {
-            let st = ptr_read((xs + OFF_FIELDS).as(Ptr[Int]))
-            if st > 0 { return st }
-            return 8
-        }
-        8
+    let tag = unsafe { ptr_read((xs + OFF_TAG).as(Ptr[Int])) }
+    if tag == TAG_LIST_FLAT_2 { return 2 }
+    if tag == TAG_LIST_FLAT_4 { return 4 }
+    if tag == TAG_LIST_FLAT_16 { return 16 }
+    if tag == TAG_LIST_FLAT_32 { return 32 }
+    if tag == TAG_LIST_FLAT_POD {
+        let st = unsafe { ptr_read((xs + OFF_FIELDS).as(Ptr[Int])) }
+        return if st > 0 { st } else { 8 }
     }
+    8
 }

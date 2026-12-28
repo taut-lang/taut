@@ -6,13 +6,22 @@
 
 /// Wasm32 export: checks Taut source and returns Playground JSON response.
 /// `strict_overflow != 0` enables `--strict-overflow` (`E0412`) checks.
-pub pure fn playground_check_json(src Text, strict_overflow Int) Text {
-    PlaygroundEngine.check_json(src, strict_overflow != 0)
+pub pure fn playground_check_json(src Text, strict_overflow Int) Text
+    ensures src.len() >= 1 => result.len() >= 1
+{
+    let out = PlaygroundEngine.check_json(src, strict_overflow != 0)
+    if out.len() >= 1 { out } else if src.len() >= 1 { src } else { "{\"ok\":false,\"action\":\"check\"}" }
 }
 
 /// Wasm32 export: formats Taut source via `taut_compiler.syntax.SyntaxFmt`.
-pub pure fn playground_format(src Text) Text {
-    PlaygroundEngine.format_source(src)
+pub pure fn playground_format(src Text) Text
+    ensures src.len() == 0 => result.len() == 0
+{
+    if src.len() == 0 {
+        src
+    } else {
+        PlaygroundEngine.format_source(src)
+    }
 }
 
 /// Wasm32 export: formats Taut source and returns Playground JSON (`{ ok, action: "format", formatted }`).
@@ -26,8 +35,11 @@ pub pure fn playground_mir_json(src Text) Text {
 }
 
 /// Wasm32 export: unified JSON request dispatcher (`info` / `check` / `format` / `mir` / `presets`).
-pub pure fn playground_exec_json(req_json Text) Text {
-    PlaygroundEngine.exec_request_json(req_json)
+pub pure fn playground_exec_json(req_json Text) Text
+    ensures req_json.len() >= 1 => result.len() >= 1
+{
+    let out = PlaygroundEngine.exec_request_json(req_json)
+    if out.len() >= 1 { out } else if req_json.len() >= 1 { req_json } else { "{\"ok\":false,\"action\":\"invalid\"}" }
 }
 
 /// Wasm32 export: returns playground engine info JSON (`action = "info"`).

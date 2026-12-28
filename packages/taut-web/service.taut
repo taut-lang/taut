@@ -9,6 +9,7 @@ import std.text as builder
 import taut_db.ddl as db
 import std.math
 import std.text
+import std.verify
 
 pub attr api_endpoint(spec Text)
 
@@ -27,12 +28,16 @@ pub record AccountEntity {
 }
 
 @api_endpoint("GET /health")
-pub pure fn endpoint_health() ApiEnvelope {
+pub pure fn endpoint_health() ApiEnvelope
+    ensures result.status == 200
+{
     ApiEnvelope { status = 200, code = "OK", message = "healthy" }
 }
 
 @api_endpoint("POST /v1/orders")
-pub pure fn endpoint_create_order() ApiEnvelope {
+pub pure fn endpoint_create_order() ApiEnvelope
+    ensures result.status == 201
+{
     ApiEnvelope { status = 201, code = "CREATED", message = "order accepted" }
 }
 
@@ -72,7 +77,7 @@ pub comptime fn build_openapi_31_catalog() {
     let b = builder.TextBuilder.new()
     b.push("{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"taut-web\",\"version\":\"0.1.0\"},\"paths\":{")
     var i = 0
-    while i < len(eps) {
+    while i < eps.len() {
         let ep = eps[i]
         if i > 0 {
             b.push(",")
@@ -100,10 +105,18 @@ pub comptime fn build_openapi_31_catalog() {
 pub comptime fn build_static_endpoint_dispatcher() {
     let eps = fns_with_attr(attr_id(api_endpoint))
     quote items {
-        pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope] {
+        pub pure fn dispatch_api_endpoint(method_path Text) Option[ApiEnvelope]
+            ensures match result { Some(env) => env.status >= 100 && env.status <= 599, None => true }
+        {
+            if method_path.len() == 0 {
+                return None
+            }
             comptime for ep in eps {
                 if method_path == unquote(ep.arg) {
-                    return Some(unquote_ident(ep.name)())
+                    let env = unquote_ident(ep.name)()
+                    if env.status >= 100 && env.status <= 599 {
+                        return Some(env)
+                    }
                 }
             }
             None
@@ -121,13 +134,15 @@ build_static_endpoint_dispatcher!()
 pub comptime fn derive_api_meta(info TypeInfo) {
     let Target = type_of(info.name)
     let type_name = info.name
-    let field_count = len(info.fields)
+    let field_count = info.fields.len()
     quote items {
         impl Target {
             pub pure fn api_type_name() Text {
                 unquote(type_name)
             }
-            pub pure fn api_field_count() Int {
+            pub pure fn api_field_count() Int
+                ensures result == unquote(field_count)
+            {
                 unquote(field_count)
             }
         }
@@ -154,13 +169,23 @@ impl RateLimiter {
         RateLimiter { capacity, tokens = capacity, refill_per }
     }
 
-    pub pure fn refill(self, ticks types.NonNegative[Int]) RateLimiter {
+    pub pure fn refill(self, ticks types.NonNegative[Int]) RateLimiter
+        ensures result.capacity == self.capacity && result.tokens >= 0 && result.tokens <= result.capacity
+    {
         let cap = self.capacity
-        let added = self.tokens + ticks * self.refill_per
-        let next = math.clamp(added, 0, cap)
+        let room = cap - self.tokens
+        let raw_next = if ticks == 0 {
+            self.tokens
+        } else if ticks > room / self.refill_per {
+            cap
+        } else {
+            self.tokens + ticks * self.refill_per
+        }
+        let next = if raw_next < 0 { 0 } else if raw_next > cap { cap } else { raw_next }
         RateLimiter { capacity = cap, tokens = next, refill_per = self.refill_per }
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_rate_limiter_try_acquire_contract")
     pub pure fn try_acquire(self, cost types.Positive[Int]) (RateLimiter, Bool) {
         if self.tokens >= cost {
             let rem = self.tokens - cost
@@ -184,23 +209,23 @@ pub pure fn build_select_by_keys(
     keys List[Text],
     values List[Text]
 ) SafeSqlQuery
-    requires len(columns) > 0 && len(keys) == len(values)
-    ensures len(result.params) == len(keys)
+    requires columns.len() > 0 && keys.len() == values.len()
+    ensures result.params.len() == keys.len()
 {
     var b = builder.TextBuilder.new()
     b.push("SELECT ")
     var i = 0
-    while i < len(columns) {
+    while i < columns.len() {
         if i > 0 { b.push(", ") }
         b.push(columns[i])
         i += 1
     }
     b.push(" FROM ")
     b.push(table)
-    if len(keys) > 0 {
+    if keys.len() > 0 {
         b.push(" WHERE ")
         var j = 0
-        while j < len(keys) {
+        while j < keys.len() {
             if j > 0 { b.push(" AND ") }
             b.push(keys[j])
             b.push(" = $")

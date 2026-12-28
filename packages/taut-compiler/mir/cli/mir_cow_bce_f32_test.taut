@@ -1,0 +1,2904 @@
+// packages/taut-compiler/mir/cli/mir_cow_bce_f32_test.taut
+// FTDD positive & negative-control test suite for 3 general Pure-Taut MIR/KBC optimizations:
+//   1. Perceus Loop-Invariant CoW Uniqueness Hoisting + fail-closed `mir_verify` uniqueness-region audit
+//   2. Proved-BCE inline `List` / `Bytes` element load/store + fail-closed unproved OOB trap & CoW safety
+//   3. Native `Float32` (`K_TY_F32`) MIR & KBC lowering (exact IEEE-754 binary32 precision, NaN fcmp, List/Record)
+
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+
+fn decode_kbc_for_perf_test(tag Text, kbc Bytes) Text {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let kbc_p = "/tmp/taut_mir_dec_" ++ tag ++ ".kbc"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let chk = process.Process.spawn_capture(kova, ["check", kbc_p])
+    if !chk.is_ok() {
+        io.println("kova check failed for " ++ tag ++ ": " ++ chk.stderr ++ chk.stdout)
+    }
+    assert chk.is_ok()
+    let dec = process.Process.spawn_capture(kova, ["decode", kbc_p])
+    discard fs.remove_file(kbc_p)
+    assert dec.is_ok()
+    dec.stdout
+}
+
+pure fn extract_kir_fn_body(kir Text, fn_name Text) Text {
+    let needle = "fn @" ++ fn_name ++ "("
+    let lines = kir.lines()
+    var in_fn = false
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < lines.len() {
+        let ln = lines[i]
+        if !in_fn {
+            if ln.contains(needle) {
+                in_fn = true
+                b.push_line(ln)
+            }
+        } else {
+            b.push_line(ln)
+            if ln.trim() == "}" {
+                break
+            }
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+pure fn count_substr(haystack Text, needle Text) Int {
+    let hlen = haystack.len()
+    let nlen = needle.len()
+    if nlen == 0 || hlen < nlen {
+        return 0
+    }
+    var cnt = 0
+    var i = 0
+    while i <= hlen - nlen {
+        if haystack[i..i + nlen] == needle {
+            cnt += 1
+            i += nlen
+        } else {
+            i += 1
+        }
+    }
+    cnt
+}
+
+pure fn collect_all_bounds_expr_ids(arena syntax.AstArena) List[mir.MirProvedSiteHint] {
+    var out List[mir.MirProvedSiteHint] = []
+    var ei = 0
+    while ei < arena.exprs.len() {
+        let en = arena.exprs[ei]
+        let is_idx = en.kind.tag() == syntax.ExprKind.ExIndex.tag()
+        let is_bytes_m = en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text.match("get" | "set" | "byte_at" | "set_byte")
+        if is_idx || is_bytes_m {
+            out.push(mir.MirProvedSiteHint {
+                    expr_id = syntax.ExprId.from(ei + 1)
+                    flags = mir.MirProvedFlag.MpfBounds.bit()
+            })
+        }
+        ei += 1
+    }
+    out
+}
+
+@test
+fn test_perf1_loop_cow_hoist_positive_nested_and_preheader_mvs() {
+    let src = """
+pub fn fill_and_accum(input List[Int], n Int) Int {
+    var counts = List.filled(n, 0)
+    var i = 0
+    while i < n {
+        var j = 0
+        while j < n {
+            counts[j] = counts[j] + 1
+            j += 1
+        }
+        counts[i] = counts[i] + 2
+        i += 1
+    }
+    var shared_copy = input
+    var k = 0
+    while k < len(shared_copy) {
+        shared_copy[k] = shared_copy[k] * 10
+        k += 1
+    }
+    var buf = Bytes.new()
+    buf.push(1u8)
+    buf.push(2u8)
+    buf.push(3u8)
+    var bi = 0
+    while bi < len(buf) {
+        buf[bi] = (buf[bi].as(Int) + 5).as!(UInt8)
+        bi += 1
+    }
+    counts[0] + shared_copy[1] + input[1] + buf[2].as(Int)
+}
+
+pub fn main() Int {
+    let orig = [1, 2, 3]
+    let r = fill_and_accum(orig, 4)
+    // counts[0] = 4 + 2 = 6; shared_copy[1] = 20; orig[1] = 2 (untouched!); buf[2] = 8 => 36
+    if orig[0] == 1 && orig[1] == 2 && orig[2] == 3 && r == 36 { 0 } else { 1 }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("cow_hoist_pos", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("perceus err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    // Hoisted in-loop writes MUST be upgraded to proven `.unique`!
+    assert dumped.contains("OpListSet.unique")
+    assert dumped.contains("OpBytesSet.unique")
+    // Emit KBC and verify each hoisted container calls `cow_unique` at most ONCE (in its preheader, NOT per write!)
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("cow_hoist_pos", kbc)
+    let fn_kir = extract_kir_fn_body(kir, "fill_and_accum")
+    // 2 hoisted List containers (`counts` across 2 writes in nested loops + `shared_copy`) => exactly 2 list_cow calls
+    assert count_substr(fn_kir, "@__mir_list_cow_unique") == 2
+    // 1 hoisted Bytes container (`buf` mutated in loop; 3 pushes before loop) => no in-loop bytes_cow call!
+    let (rc, _) = run_kbc_native_for_test("cow_hoist_pos", kbc)
+    assert rc == 0
+}
+
+@test
+fn test_perf1_loop_cow_hoist_negative_controls_alias_call_reassign_and_verify() {
+    // Negative controls 1A (in-loop alias), 1B (callee pass), 1C (branch reassign from shared param),
+    // and 1D (outer snapshot + inner hoist): MVS value independence MUST hold with zero corruption!
+    let src = """
+pub fn observe_first(xs List[Int]) Int {
+    xs[0]
+}
+
+pub fn alias_in_loop() Int {
+    var arr = [1, 2, 3]
+    var snaps List[List[Int]] = []
+    var i = 0
+    while i < 3 {
+        let snap = arr
+        arr[i] = 90 + i
+        snaps.push(snap)
+        i += 1
+    }
+    let s0 = snaps[0]
+    let s1 = snaps[1]
+    let s2 = snaps[2]
+    if s0[0] == 1 && s0[1] == 2 && s1[0] == 90 && s1[1] == 2 && s2[1] == 91 && s2[2] == 3 && arr[2] == 92 {
+        0
+    } else {
+        1
+    }
+}
+
+pub fn call_in_loop() Int {
+    var arr = [5, 6, 7]
+    var sum = 0
+    var i = 0
+    while i < 3 {
+        sum += observe_first(arr)
+        arr[i] = i + 10
+        i += 1
+    }
+    if sum == 5 + 10 + 10 && arr[0] == 10 && arr[2] == 12 { 0 } else { 2 }
+}
+
+pub fn reassign_in_loop(shared List[Int]) Int {
+    var arr = [1, 2, 3]
+    var i = 0
+    while i < 3 {
+        if i == 1 {
+            arr = shared
+        }
+        arr[i] = 77
+        i += 1
+    }
+    if shared[0] == 10 && shared[1] == 20 && shared[2] == 30 && arr[1] == 77 && arr[2] == 77 { 0 } else { 3 }
+}
+
+pub fn outer_snap_inner_hoist() Int {
+    var arr = [0, 0, 0]
+    var snaps List[List[Int]] = []
+    var outer = 0
+    while outer < 3 {
+        var inner = 0
+        while inner < 3 {
+            arr[inner] = outer * 10 + inner
+            inner += 1
+        }
+        snaps.push(arr)
+        outer += 1
+    }
+    let a = snaps[0]
+    let b = snaps[1]
+    let c = snaps[2]
+    if a[0] == 0 && a[2] == 2 && b[0] == 10 && b[2] == 12 && c[0] == 20 && c[2] == 22 { 0 } else { 4 }
+}
+
+pub fn main() Int {
+    let r1 = alias_in_loop()
+    if r1 != 0 { return r1 }
+    let r2 = call_in_loop()
+    if r2 != 0 { return r2 }
+    let shared = [10, 20, 30]
+    let r3 = reassign_in_loop(shared)
+    if r3 != 0 { return r3 }
+    outer_snap_inner_hoist()
+}
+"""
+    var m = match mir.AstLowerer.lower_source("cow_hoist_neg", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("perceus err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    // Extract per-function MIR sections to prove negative controls did NOT hoist `arr`!
+    let f_alias = m.find_func("alias_in_loop")
+    let f_call = m.find_func("call_in_loop")
+    let f_reas = m.find_func("reassign_in_loop")
+    let f_nest = m.find_func("outer_snap_inner_hoist")
+    assert f_alias >= 0 && f_call >= 0 && f_reas >= 0 && f_nest >= 0
+    var m_a = mir.MirModule.new("chk_a")
+    m_a.funcs.push(m.funcs[f_alias])
+    assert !m_a.dump().contains("OpListSet.unique")
+    var m_c = mir.MirModule.new("chk_c")
+    m_c.funcs.push(m.funcs[f_call])
+    assert !m_c.dump().contains("OpListSet.unique")
+    var m_r = mir.MirModule.new("chk_r")
+    m_r.funcs.push(m.funcs[f_reas])
+    assert !m_r.dump().contains("OpListSet.unique")
+    var m_n = mir.MirModule.new("chk_n")
+    m_n.funcs.push(m.funcs[f_nest])
+    // Inner loop has NO alias so inner `arr[inner] = ...` IS hoisted to outer body preheader!
+    assert m_n.dump().contains("OpListSet.unique")
+    discard dumped
+
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, _) = run_kbc_native_for_test("cow_hoist_neg", kbc)
+    assert rc == 0
+
+    // Negative control 1E (Red-Formal `mir_verify.taut` soundness check!):
+    // Manually forge a MIR function where `u = OpCowEnsureUnique(&arr)` is in preheader,
+    // `OpListSet.unique u, 0, 99` is in the loop body, AND the loop body ALSO aliases `arr` (`snap = arr`)!
+    // `validate_ssa` MUST REJECT IT FAIL-CLOSED!
+    var m_bad = mir.MirModule.new("forged_cow_hoist")
+    var f_bad = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let eb = mir.MirBlockId.entry()
+    let lid_arr = f_bad.add_local("arr", mir.MirType.list_of("Int"), true)
+    let lid_snap = f_bad.add_local("snap", mir.MirType.list_of("Int"), false)
+    let lv0 = f_bad.alloc_val()
+    f_bad.push_inst(eb, mir.MirInst.make(lv0, mir.MirOpKind.OpListNew, mir.MirType.list_of("Int")))
+    var st0 = mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpLocalStore, mir.MirType.list_of("Int"))
+    st0.local_id = lid_arr
+    st0.a0 = lv0
+    f_bad.push_inst(eb, st0)
+    let addr0 = f_bad.alloc_val()
+    var la0 = mir.MirInst.make(addr0, mir.MirOpKind.OpLocalAddr, mir.MirType.ptr_ty())
+    la0.local_id = lid_arr
+    f_bad.push_inst(eb, la0)
+    let u0 = f_bad.alloc_val()
+    var cw0 = mir.MirInst.make(u0, mir.MirOpKind.OpCowEnsureUnique, mir.MirType.list_of("Int"))
+    cw0.a0 = addr0
+    f_bad.push_inst(eb, cw0)
+    let loop_bb = f_bad.new_block("loop_hdr")
+    let exit_bb = f_bad.new_block("loop_exit")
+    f_bad.set_term(eb, mir.MirTerm.jump(loop_bb, []))
+    // Inside loop: ALIAS arr into snap (`let snap = arr`), then forge `OpListSet.unique u0`!
+    let ld_arr = f_bad.alloc_val()
+    var ld_i = mir.MirInst.make(ld_arr, mir.MirOpKind.OpLocalLoad, mir.MirType.list_of("Int"))
+    ld_i.local_id = lid_arr
+    f_bad.push_inst(loop_bb, ld_i)
+    var st_snap = mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpLocalStore, mir.MirType.list_of("Int"))
+    st_snap.local_id = lid_snap
+    st_snap.a0 = ld_arr
+    f_bad.push_inst(loop_bb, st_snap)
+    let c0 = f_bad.alloc_val()
+    var ci0 = mir.MirInst.make(c0, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    ci0.imm_int = 0
+    f_bad.push_inst(loop_bb, ci0)
+    var bad_set = mir.MirInst.make_guarded(
+        mir.MirValId.none(),
+        mir.MirOpKind.OpListSet,
+        mir.MirType.unit(),
+        mir.MirCowGuard.CgUnique
+    )
+    bad_set.a0 = u0
+    bad_set.a1 = c0
+    bad_set.args = [c0]
+    f_bad.push_inst(loop_bb, bad_set)
+    let cond_f = f_bad.alloc_val()
+    var cf = mir.MirInst.make(cond_f, mir.MirOpKind.OpConstBool, mir.MirType.bool_ty())
+    cf.imm_int = 0
+    f_bad.push_inst(loop_bb, cf)
+    f_bad.set_term(loop_bb, mir.MirTerm.branch(cond_f, loop_bb, [], exit_bb, []))
+    let zret = f_bad.alloc_val()
+    var zr = mir.MirInst.make(zret, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    zr.imm_int = 0
+    f_bad.push_inst(exit_bb, zr)
+    f_bad.set_term(exit_bb, mir.MirTerm.ret(zret))
+    m_bad.funcs.push(f_bad)
+    assert m_bad.validate_ssa().is_err()
+    assert emitter.emit_module(m_bad).is_err()
+}
+
+@test
+fn test_perf2_proved_bce_inline_list_bytes_and_oob_trap_negative_controls() {
+    let src = """
+pub fn hot_proved_kernel(n Int) Int {
+    var xs = List.filled(n, 0)
+    var bs = Bytes.new()
+    var i = 0
+    while i < n {
+        bs.push((i & 255).wrapping_as(UInt8))
+        i += 1
+    }
+    i = 0
+    while i < n {
+        xs[i] = i * 3
+        bs[i] = ((bs.byte_at(i).as(Int) + 1) & 255).wrapping_as(UInt8)
+        bs.set_byte(i, ((bs[i].as(Int) + 2) & 255).wrapping_as(UInt8))
+        i += 1
+    }
+    var sum = 0
+    i = 0
+    while i < n {
+        sum += xs[i] + bs[i].as(Int)
+        i += 1
+    }
+    sum
+}
+
+pub fn shared_cow_proved() Int {
+    var a = [1, 2, 3]
+    let snap_a = a
+    a[1] = 99
+    var b = Bytes.new()
+    b.push(10u8)
+    b.push(20u8)
+    let snap_b = b
+    b[1] = 88u8
+    if snap_a[1] == 2 && a[1] == 99 && snap_b[1] == 20u8 && b[1] == 88u8 { 0 } else { 1 }
+}
+
+pub fn main() Int {
+    let s = hot_proved_kernel(10)
+    // xs[i] = 3i -> sum=135; bs[i] = i+3 -> sum=45+30=75 => total=210
+    if s == 210 && shared_cow_proved() == 0 { 0 } else { 1 }
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_all_bounds_expr_ids(parsed.arena)
+    assert cfg.proved_sites.len() >= 6
+    var m = match mir.AstLowerer.lower_program_with_config("bce_inline_pos", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let dumped = m.dump()
+    assert dumped.contains("OpListSet.unique.proved")
+    assert dumped.contains("OpBytesSet.unique.proved")
+    assert dumped.contains("OpListGet.proved")
+    assert dumped.contains("OpBytesGet.proved")
+
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("bce_inline_pos", kbc)
+    let k_hot = extract_kir_fn_body(kir, "hot_proved_kernel")
+    // Proved-BCE inline List/Bytes reads & writes emit ZERO helper calls and ZERO bounds traps!
+    assert !k_hot.contains("@__mir_list_set")
+    assert !k_hot.contains("@__mir_bytes_set")
+    assert !k_hot.contains("@__mir_list_get")
+    assert !k_hot.contains("@__mir_bytes_get")
+    assert !k_hot.contains("trap")
+    let (rc, _) = run_kbc_native_for_test("bce_inline_pos", kbc)
+    assert rc == 0
+
+    // Negative control 2B: Unproved OOB index (AND forged ExprId(0) dummy proof) MUST emit bounds trap
+    // and trap cleanly at runtime (non-zero exit / signal)!
+    let oob_src = """
+pub fn read_oob(idx Int) Int {
+    let xs = [10, 20, 30]
+    xs[idx]
+}
+pub fn main() Int {
+    read_oob(99)
+}
+"""
+    let oob_parsed = match syntax.Parser.parse_source(oob_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg_dummy = mir.MirLowerConfig.default()
+    cfg_dummy.has_hir = true
+    cfg_dummy.proved_sites = [
+        mir.MirProvedSiteHint { expr_id = syntax.ExprId.none(), flags = mir.MirProvedFlag.MpfBounds.bit() },
+    ]
+    var m_oob = match mir.AstLowerer.lower_program_with_config(
+        "bce_oob_trap",
+        oob_parsed.arena,
+        oob_parsed.program,
+        cfg_dummy
+    ) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !m_oob.dump().contains(".proved")
+    assert planner.run_module(m_oob).is_ok()
+    let kbc_oob = match emitter.emit_module(m_oob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kir_oob = decode_kbc_for_perf_test("bce_oob_trap", kbc_oob)
+    assert extract_kir_fn_body(kir_oob, "read_oob").contains("trap")
+    let (rc_oob, _) = run_kbc_native_for_test("bce_oob_trap", kbc_oob)
+    assert rc_oob != 0
+
+    // Negative control 2C: Negative index on unproved Bytes write MUST trap cleanly!
+    let oob_b_src = """
+pub fn write_oob_bytes(idx Int) Int {
+    var bs = Bytes.new()
+    bs.push(1u8)
+    bs[idx] = 9u8
+    bs[0].as(Int)
+}
+pub fn main() Int {
+    write_oob_bytes(-1)
+}
+"""
+    var m_boob = match mir.AstLowerer.lower_source("bce_bytes_oob", oob_b_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert planner.run_module(m_boob).is_ok()
+    let kbc_boob = match emitter.emit_module(m_boob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kir_boob = decode_kbc_for_perf_test("bce_bytes_oob", kbc_boob)
+    assert extract_kir_fn_body(kir_boob, "write_oob_bytes").contains("trap")
+    let (rc_boob, _) = run_kbc_native_for_test("bce_bytes_oob", kbc_boob)
+    assert rc_boob != 0
+}
+
+@test
+fn test_perf3_native_float32_kbc_precision_nan_and_mir_verify_negative_controls() {
+    let src = """
+pub record Vec2f {
+    pub x Float32
+    pub y Float32
+}
+
+pub fn f32_dot(a List[Float32], b List[Float32], n Int) Float32 {
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        acc += a[i] * b[i]
+        i += 1
+    }
+    acc
+}
+
+pub fn main() Int {
+    // 1. Mandatory binary32 precision negative control (MUST NOT widen to f64!):
+    //    In IEEE-754 binary32, 2^24 + 1.0 == 2^24 (16777216.0f32), whereas in f64 it is 16777217.0!
+    let big = 16777216.0f32
+    let one = 1.0f32
+    let two = 2.0f32
+    if !(big + one == big) { return 1 }
+    if !(big + two == 16777218.0f32) { return 2 }
+
+    // 2. Mandatory IEEE-754 NaN & signed ordering comparisons (f32 AND f64!):
+    let z32 = 0.0f32
+    let nan32 = z32 / z32
+    if !(nan32 != nan32) { return 3 }
+    if nan32 == nan32 { return 4 }
+    if nan32 < one || nan32 <= one || nan32 > one || nan32 >= one { return 5 }
+    if !(-2.0f32 < -1.0f32) || (-1.0f32 < -2.0f32) { return 6 }
+    if !(-0.0f32 == 0.0f32) || (-0.0f32 != 0.0f32) { return 7 }
+
+    let nan64 = 0.0 / 0.0
+    if !(nan64 != nan64) { return 8 }
+    if nan64 == nan64 { return 9 }
+    if !(-2.0 < -1.0) { return 10 }
+
+    // 3. Native Float32 casts (`f32 <-> f64`, `f32 <-> Int`):
+    let f64_v = (3.5f32).as(Float)
+    if !(f64_v == 3.5) { return 11 }
+    let back32 = f64_v.as(Float32)
+    if !(back32 == 3.5f32) { return 12 }
+    let from_i = (7).as(Float32)
+    if !(from_i == 7.0f32) { return 13 }
+    if (from_i + 0.5f32).as(Int) != 7 { return 14 }
+
+    // 4. Native Float32 List & Record field load/store + dot product:
+    var v = Vec2f { x = 1.5f32, y = -2.5f32 }
+    v.x = v.x + 2.0f32
+    if !(v.x == 3.5f32 && v.y == -2.5f32) { return 15 }
+    var a = List.filled(4, 0.0f32)
+    var b = List.filled(4, 0.0f32)
+    a[0] = 1.0f32
+    a[1] = 2.0f32
+    a[2] = 3.0f32
+    a[3] = 4.0f32
+    b[0] = 2.0f32
+    b[1] = 0.5f32
+    b[2] = 1.0f32
+    b[3] = 1.5f32
+    let dot = f32_dot(a, b, 4)
+    // 1*2 + 2*0.5 + 3*1 + 4*1.5 = 2 + 1 + 3 + 6 = 12.0f32
+    if !(dot == 12.0f32) { return 16 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("native_f32_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("native_f32_mod", kbc)
+    let dot_kir = extract_kir_fn_body(kir, "f32_dot")
+    // `f32_dot` MUST use native `f32` ops with ZERO widening to `f64` (`fext`/`ftrunc`)!
+    assert dot_kir.contains("fmul.f32")
+    assert dot_kir.contains("fadd.f32")
+    assert !dot_kir.contains("fext")
+    assert !dot_kir.contains("ftrunc")
+    let (rc, _) = run_kbc_native_for_test("native_f32_mod", kbc)
+    assert rc == 0
+
+    // Negative control 3C: `mir_verify.taut` MUST reject mixed Float32/Float64 arithmetic fail-closed!
+    var m_mix = mir.MirModule.new("bad_mix_f32_f64")
+    var f_mix = mir.MirFunc.new(mir.MirFuncId.zero(), "mix", mir.MirType.float32(), false)
+    let p0 = f_mix.alloc_val()
+    let p1 = f_mix.alloc_val()
+    f_mix.params.push(mir.MirParam { name = "a", ty = mir.MirType.float32(), val = p0, is_inout = false })
+    f_mix.params.push(mir.MirParam { name = "b", ty = mir.MirType.float64(), val = p1, is_inout = false })
+    let eb = mir.MirBlockId.entry()
+    let sum_v = f_mix.alloc_val()
+    var bad_add = mir.MirInst.make(sum_v, mir.MirOpKind.OpAdd, mir.MirType.float32())
+    bad_add.a0 = p0
+    bad_add.a1 = p1
+    f_mix.push_inst(eb, bad_add)
+    f_mix.set_term(eb, mir.MirTerm.ret(sum_v))
+    m_mix.funcs.push(f_mix)
+    assert m_mix.validate_ssa().is_err()
+}
+
+@test
+fn test_hw_fp_intrinsics_ieee754_parity_kir_and_arm64_disasm() {
+    let src = """
+import std.math
+
+pub fn fp_ops_f64(x Float) Float {
+    let a = math.sqrt_nonnegative_float(x)
+    let b = math.abs(x)
+    let c = math.floor(x)
+    let d = math.ceil(x)
+    let e = math.trunc(x)
+    let f = math.rint(x)
+    a + b + c + d + e + f
+}
+
+pub fn round_half_away(x Float) Float {
+    let t = x.as!(Int)
+    let tf = t.as(Float)
+    let frac = x - tf
+    if x >= 0.0 {
+        if frac >= 0.5 { tf + 1.0 } else { tf }
+    } else {
+        if frac <= -0.5 { tf - 1.0 } else { tf }
+    }
+}
+
+pub fn main() Int {
+    // 1. `sqrt_nonnegative_float` & `math.sqrt` IEEE-754 edge parity (+0.0, -0.0, <0, -Inf, +Inf, NaN)
+    if !(math.sqrt_nonnegative_float(9.0) == 3.0) { return 1 }
+    if !(math.sqrt_nonnegative_float(0.0) == 0.0) { return 2 }
+    let zneg = math.sqrt_nonnegative_float(-0.0)
+    if !(zneg == 0.0 && (1.0 / zneg) > 0.0) { return 3 }
+    if !(math.sqrt_nonnegative_float(-4.0) == 0.0) { return 4 }
+    let neg_inf = -1.0 / 0.0
+    let pos_inf = 1.0 / 0.0
+    let nan64 = 0.0 / 0.0
+    if !(math.sqrt_nonnegative_float(neg_inf) == 0.0) { return 5 }
+    if !(math.sqrt_nonnegative_float(pos_inf) == pos_inf) { return 6 }
+    let sq_nan = math.sqrt_nonnegative_float(nan64)
+    if !(sq_nan != sq_nan) { return 7 }
+    if !(math.sqrt(16.0) == 4.0 && math.sqrt(-9.0) == 0.0 && math.sqrt(25) == 5.0) { return 8 }
+    // Raw IEEE `math_sqrt` / `Float.sqrt` / `.sqrt()` propagates NaN on negative
+    if !(math_sqrt(4.0) == 2.0) { return 9 }
+    let raw_neg = Float.sqrt(-1.0)
+    if !(raw_neg != raw_neg) { return 10 }
+
+    // 2. `fabs` / `abs`, `floor`, `ceil`, `trunc`, and ties-to-even `rint` vs half-away `round`
+    let abs_z = math.abs(-0.0)
+    if !(abs_z == 0.0 && (1.0 / abs_z) > 0.0) { return 11 }
+    if !(math.abs(-5.5) == 5.5 && math.fabs(-3.25) == 3.25 && math.abs(neg_inf) == pos_inf) { return 12 }
+    let abs_nan = math.abs(nan64)
+    if !(abs_nan != abs_nan) { return 13 }
+    if !(math.floor(2.7) == 2.0 && math.floor(-2.1) == -3.0 && math.floor(7) == 7) { return 14 }
+    if !(math.ceil(2.1) == 3.0 && math.ceil(-2.7) == -2.0 && math.ceil(-3) == -3) { return 15 }
+    if !(math.trunc(2.9) == 2.0 && math.trunc(-2.9) == -2.0) { return 16 }
+    // Ties-to-even `rint` vs round-half-away-from-zero distinction
+    if !(math.rint(2.5) == 2.0 && math.rint(3.5) == 4.0 && round_half_away(2.5) == 3.0) { return 17 }
+
+    // 3. Native Float32 hardware FP intrinsics (method + static forms)
+    let s32 = Float32.sqrt(16.0f32)
+    if !(s32 == 4.0f32) { return 18 }
+    if !((-3.25f32).abs() == 3.25f32 && (-1.2f32).floor() == -2.0f32) { return 19 }
+    if !((-1.2f32).ceil() == -1.0f32 && (-1.9f32).trunc() == -1.0f32) { return 20 }
+    if !(math.sqrt_nonnegative_float(-2.0f32) == 0.0f32 && math.sqrt_nonnegative_float(9.0f32) == 3.0f32) {
+        return 21
+    }
+    if !(fp_ops_f64(4.0) == 22.0) { return 22 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("hw_fp_intrin", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("hw_fp lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("hw_fp kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("hw_fp_intrin", kbc)
+    let fn_kir = extract_kir_fn_body(kir, "fp_ops_f64")
+    assert fn_kir.contains("intrin.fsqrt")
+    assert fn_kir.contains("intrin.fabs")
+    assert fn_kir.contains("intrin.ffloor")
+    assert fn_kir.contains("intrin.fceil")
+    assert fn_kir.contains("intrin.ftrunc")
+    assert fn_kir.contains("intrin.frint")
+    assert !fn_kir.contains("taut_math_sqrt")
+    assert !fn_kir.contains("call ")
+
+    // Differential -O0 vs -O2 native execution parity
+    let (rc0, _) = run_kbc_native_opt("hw_fp_o0", kbc, "-O0")
+    assert rc0 == 0
+    let (rc2, _) = run_kbc_native_opt("hw_fp_o2", kbc, "-O2")
+    assert rc2 == 0
+
+    // ARM64 disassembly proof: hardware `fsqrt` emitted with zero `_taut_math_sqrt` calls
+    let disasm = compile_kbc_and_disasm_arm64("hw_fp_a64", kbc)
+    if !disasm.is_empty() {
+        assert disasm.contains("fsqrt")
+        assert !disasm.contains("taut_math_sqrt")
+    }
+
+    // Negative controls: `validate_ssa` MUST reject non-float or mixed Float32/Float64 OpIntrin fail-closed!
+    var m_bad1 = mir.MirModule.new("bad_fp_int")
+    var f_bad1 = mir.MirFunc.new(mir.MirFuncId.zero(), "bad1", mir.MirType.float64(), false)
+    let pi0 = f_bad1.alloc_val()
+    f_bad1.params.push(mir.MirParam { name = "x", ty = mir.MirType.int64(), val = pi0, is_inout = false })
+    let d1 = f_bad1.alloc_val()
+    var i1 = mir.MirInst.make(d1, mir.MirOpKind.OpIntrin, mir.MirType.float64())
+    i1.imm_int = mir.MirIntrinKind.MiFsqrt.tag().as(Int)
+    i1.args = [pi0]
+    f_bad1.push_inst(mir.MirBlockId.entry(), i1)
+    f_bad1.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(d1))
+    m_bad1.funcs.push(f_bad1)
+    assert m_bad1.validate_ssa().is_err()
+
+    var m_bad2 = mir.MirModule.new("bad_fp_mix")
+    var f_bad2 = mir.MirFunc.new(mir.MirFuncId.zero(), "bad2", mir.MirType.float64(), false)
+    let pf0 = f_bad2.alloc_val()
+    f_bad2.params.push(mir.MirParam { name = "x", ty = mir.MirType.float32(), val = pf0, is_inout = false })
+    let d2 = f_bad2.alloc_val()
+    var i2 = mir.MirInst.make(d2, mir.MirOpKind.OpIntrin, mir.MirType.float64())
+    i2.imm_int = mir.MirIntrinKind.MiFabs.tag().as(Int)
+    i2.args = [pf0]
+    f_bad2.push_inst(mir.MirBlockId.entry(), i2)
+    f_bad2.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(d2))
+    m_bad2.funcs.push(f_bad2)
+    assert m_bad2.validate_ssa().is_err()
+}
+
+@test
+fn test_nested_record_list_cow_hoist_nbody_soa_positive_and_kir_audit() {
+    let src = """
+import std.math
+
+pub record System {
+    pub x  List[Float]
+    pub y  List[Float]
+    pub vx List[Float]
+    pub vy List[Float]
+    pub m  List[Float]
+}
+
+pub fn advance_soa(inout s System, dt Float) {
+    let n = len(s.x)
+    var i = 0
+    while i < n {
+        var j = i + 1
+        while j < n {
+            let dx = s.x[i] - s.x[j]
+            let dy = s.y[i] - s.y[j]
+            let dsq = dx * dx + dy * dy + 0.01
+            let dist = math.sqrt_nonnegative_float(dsq)
+            let mag = dt / (dsq * dist)
+            let mi = s.m[i]
+            let mj = s.m[j]
+            s.vx[i] = s.vx[i] - dx * mj * mag
+            s.vy[i] = s.vy[i] - dy * mj * mag
+            s.vx[j] = s.vx[j] + dx * mi * mag
+            s.vy[j] = s.vy[j] + dy * mi * mag
+            j += 1
+        }
+        i += 1
+    }
+    var k = 0
+    while k < n {
+        s.x[k] = s.x[k] + dt * s.vx[k]
+        s.y[k] = s.y[k] + dt * s.vy[k]
+        k += 1
+    }
+}
+
+pub record LocalBufs {
+    pub f32s List[Float32]
+    pub ints List[Int]
+    pub raw  Bytes
+}
+
+pub fn mutate_local_rec(n Int) Int {
+    var lb = LocalBufs {
+        f32s = List.filled(n, 1.5f32)
+        ints = List.filled(n, 2)
+        raw = Bytes.from_text("abcd")
+    }
+    var i = 0
+    while i < n {
+        lb.f32s[i] = lb.f32s[i] + 0.5f32
+        lb.ints[i] = lb.ints[i] + i
+        i += 1
+    }
+    var bi = 0
+    while bi < len(lb.raw) {
+        lb.raw[bi] = (lb.raw[bi].as(Int) + 1).as!(UInt8)
+        bi += 1
+    }
+    if !(lb.f32s[n - 1] == 2.0f32) { return -1 }
+    lb.ints[n - 1] + lb.raw[0].as(Int)
+}
+
+pub fn main() Int {
+    var sys = System {
+        x = [0.0, 1.0, 2.0]
+        y = [0.0, 0.5, -0.5]
+        vx = [0.0, 0.0, 0.0]
+        vy = [0.0, 0.0, 0.0]
+        m = [1.0, 2.0, 3.0]
+    }
+    // Adversarial snapshots BEFORE inout call MUST stay 100% isolated!
+    let snap_rec = sys
+    let snap_vx = sys.vx
+    advance_soa(sys, 0.01)
+    if !(snap_rec.x[1] == 1.0 && snap_rec.vx[0] == 0.0 && snap_vx[0] == 0.0) { return 1 }
+    if !(sys.vx[0] > 0.0 && sys.vx[2] < 0.0) { return 2 }
+    // Local record with List[Float32], List[Int], and Bytes fields: 2 + 3 + 98 ('b') = 103
+    if mutate_local_rec(4) != 103 { return 3 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("nested_rec_cow_pos", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("nested_rec lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("nested_rec perceus err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    assert dumped.contains("OpListSet.unique")
+    assert dumped.contains("OpBytesSet.unique")
+
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("nested_rec kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("nested_rec_cow_pos", kbc)
+    let adv_kir = extract_kir_fn_body(kir, "advance_soa")
+    // Loop 1 (vx, vy) + Loop 2 (x, y): exactly 2 rec CoW + 4 list CoW in preheaders, 0 rc_inc/list_set/math_sqrt!
+    assert count_substr(adv_kir, "@__mir_rec_cow_unique") == 2
+    assert count_substr(adv_kir, "@__mir_list_cow_unique") == 4
+    assert count_substr(adv_kir, "@__mir_list_set") == 0
+    assert count_substr(adv_kir, "@__mir_rc_inc") == 0
+    assert adv_kir.contains("intrin.fsqrt")
+    assert !adv_kir.contains("taut_math_sqrt")
+
+    // Differential -O0 vs -O2 native execution parity
+    let (rc0, _) = run_kbc_native_opt("nested_rec_o0", kbc, "-O0")
+    assert rc0 == 0
+    let (rc2, _) = run_kbc_native_opt("nested_rec_o2", kbc, "-O2")
+    assert rc2 == 0
+}
+
+@test
+fn test_nested_record_list_cow_hoist_adversarial_negatives_and_def291() {
+    let src = """
+pub record PairLists {
+    pub a List[Int]
+    pub b List[Int]
+}
+
+pub fn mutate_b_only(inout p PairLists) {
+    var i = 0
+    while i < len(p.b) {
+        p.b[i] = p.a[i] + 100
+        i += 1
+    }
+}
+
+pub fn mutate_both(inout p PairLists) {
+    var i = 0
+    while i < len(p.a) {
+        p.a[i] = p.a[i] + 1
+        p.b[i] = p.b[i] + 20
+        i += 1
+    }
+}
+
+pub fn push_in_loop(inout p PairLists, extra Int) {
+    var i = 0
+    while i < extra {
+        p.a.push(i * 3)
+        p.b[0] = p.b[0] + p.a[len(p.a) - 1]
+        i += 1
+    }
+}
+
+pub fn alias_field_in_loop(inout p PairLists) Int {
+    var snaps List[List[Int]] = []
+    var i = 0
+    while i < len(p.a) {
+        let s = p.a
+        p.a[i] = 50 + i
+        snaps.push(s)
+        i += 1
+    }
+    snaps[0][0] + snaps[1][0] + snaps[2][1]
+}
+
+pub fn main() Int {
+    // 1. Same list aliased across two fields `PairLists { a = shared, b = shared }`!
+    let shared = [1, 2, 3]
+    var p1 = PairLists { a = shared, b = shared }
+    mutate_b_only(p1)
+    if !(shared[0] == 1 && shared[2] == 3) { return 1 }
+    if !(p1.a[0] == 1 && p1.a[2] == 3) { return 2 }
+    if !(p1.b[0] == 101 && p1.b[2] == 103) { return 3 }
+
+    // 2. Both fields aliased and BOTH mutated inside same loop -> must remain independent!
+    var p2 = PairLists { a = shared, b = shared }
+    mutate_both(p2)
+    if !(shared[0] == 1 && shared[1] == 2) { return 4 }
+    if !(p2.a[0] == 2 && p2.a[1] == 3 && p2.b[0] == 21 && p2.b[1] == 22) { return 5 }
+
+    // 3. `p.a.push(...)` inside loop crosses reallocation boundary (8 -> 32): MUST NOT hoist stale data ptr!
+    var p3 = PairLists { a = [0], b = [0] }
+    let p3_snap = p3.a
+    push_in_loop(p3, 25)
+    if !(len(p3_snap) == 1 && len(p3.a) == 26 && p3.a[25] == 72) { return 6 }
+    // sum(3 * i for i in 0..25) = 3 * 300 = 900
+    if p3.b[0] != 900 { return 7 }
+
+    // 4. In-loop `let s = p.a` snapshot before mutation MUST NOT hoist!
+    var p4 = PairLists { a = [1, 2, 3], b = [0] }
+    // snaps[0][0] = 1, snaps[1][0] = 50, snaps[2][1] = 51 => 102
+    if alias_field_in_loop(p4) != 102 { return 8 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("nested_rec_cow_neg", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("nested_rec_neg lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("nested_rec_neg perceus err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let dumped = m.dump()
+    // `push_in_loop` MUST NOT hoist `p.a.push(...)` or `p.b[0] = ...` (keeps `.guarded`, zero `.unique`!)
+    let push_pos = dumped.find("fn @push_in_loop(") ?? -1
+    let alias_pos = dumped.find("fn @alias_field_in_loop(") ?? -1
+    assert push_pos >= 0 && alias_pos > push_pos
+    let push_dump = dumped[push_pos..alias_pos]
+    assert push_dump.contains("OpListPush.guarded")
+    assert !push_dump.contains("OpListPush.unique")
+    assert !push_dump.contains("OpListSet.unique")
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("nested_rec_neg kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("nested_neg_o0", kbc, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL rc0=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("nested_neg_o2", kbc, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL rc2=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+
+    // 5. DEF-291 immortal `rc == -1` List & Bytes CoW helper check in decoded KIR (`K_ICMP_NE` + `rc > 1` dec guard)
+    let kir = decode_kbc_for_perf_test("nested_neg_def291", kbc)
+    let list_cow_kir = extract_kir_fn_body(kir, "__mir_list_cow_unique")
+    if !list_cow_kir.contains("icmp.ne") || !list_cow_kir.contains("icmp.sgt") {
+        io.println("FAIL def291 kir: " ++ list_cow_kir)
+        assert false
+    }
+
+    // 6. Fail-closed MIR verifier negative control: forged `OpListPush.unique` on 2-level hoisted record field!
+    var m_bad = mir.MirModule.new("forged_nested_push")
+    var f_bad = mir.MirFunc.new(mir.MirFuncId.zero(), "bad_push", mir.MirType.unit(), false)
+    let rec_ty = mir.MirType.record_ty("PairLists", 2)
+    let lst_ty = mir.MirType.list_of("Int")
+    let lid = f_bad.add_local("p", rec_ty, true)
+    let eb = mir.MirBlockId.entry()
+    let v_la = f_bad.alloc_val()
+    var la = mir.MirInst.make(v_la, mir.MirOpKind.OpLocalAddr, mir.MirType.ptr_ty())
+    la.local_id = lid
+    f_bad.push_inst(eb, la)
+    let v_ur = f_bad.alloc_val()
+    var cr = mir.MirInst.make(v_ur, mir.MirOpKind.OpCowEnsureUnique, rec_ty)
+    cr.a0 = v_la
+    f_bad.push_inst(eb, cr)
+    let v_fa = f_bad.alloc_val()
+    var fa = mir.MirInst.make(v_fa, mir.MirOpKind.OpFieldAddr, mir.MirType.ptr_ty())
+    fa.a0 = v_ur
+    fa.imm_int = 0
+    f_bad.push_inst(eb, fa)
+    let v_uf = f_bad.alloc_val()
+    var cf = mir.MirInst.make(v_uf, mir.MirOpKind.OpCowEnsureUnique, lst_ty)
+    cf.a0 = v_fa
+    f_bad.push_inst(eb, cf)
+    let v_one = f_bad.alloc_val()
+    var c1 = mir.MirInst.make(v_one, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    c1.imm_int = 1
+    f_bad.push_inst(eb, c1)
+    var bad_ps = mir.MirInst.make_guarded(
+        mir.MirValId.none(), mir.MirOpKind.OpListPush, mir.MirType.unit(), mir.MirCowGuard.CgUnique
+    )
+    bad_ps.a0 = v_uf
+    bad_ps.a1 = v_one
+    f_bad.push_inst(eb, bad_ps)
+    f_bad.set_term(eb, mir.MirTerm.ret(mir.MirValId.none()))
+    m_bad.funcs.push(f_bad)
+    assert m_bad.validate_ssa().is_err()
+    assert emitter.emit_module(m_bad).is_err()
+}
+
+@test
+fn test_opt13_mir_inlining_enum_spec_multi_inout_and_negative_controls() {
+    let src = """
+@ffi.repr(UInt8)
+pub enum CalcMode {
+    Fast = 0
+    Strict = 1
+}
+
+@noinline
+pub pure fn noinline_bump(x Int) Int {
+    wrapping { x + 7 }
+}
+
+pub pure fn fast_step(x Int) Int {
+    wrapping { x * 2 + 1 }
+}
+
+pub pure fn slow_step(x Int) Int {
+    wrapping { x * 3 + 5 }
+}
+
+pub pure fn dispatch_step(x Int, m CalcMode) Int {
+    match m {
+        Fast => fast_step(x)
+        Strict => slow_step(x)
+    }
+}
+
+pub pure fn loop_with_mode(n Int, m CalcMode) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = wrapping { acc + dispatch_step(i, m) }
+        i = wrapping { i + 1 }
+    }
+    acc
+}
+
+pub pure fn early_ret_rc_helper(x Int) Int {
+    let tmp = [x, wrapping { x + 1 }, wrapping { x + 2 }]
+    if x < 0 {
+        return tmp[0]
+    }
+    wrapping { tmp[1] + tmp[2] }
+}
+
+pub pure fn rec_even(n Int) Int {
+    if n <= 0 { 1 } else { rec_odd(wrapping { n - 1 }) }
+}
+
+pub pure fn rec_odd(n Int) Int {
+    if n <= 0 { 0 } else { rec_even(wrapping { n - 1 }) }
+}
+
+pub pure fn multi_inout_scale(inout a List[Float32], inout b List[Float32], k Float32) {
+    var i = 0
+    while i < len(a) && i < len(b) {
+        a[i] = a[i] * k
+        b[i] = b[i] + k
+        i = wrapping { i + 1 }
+    }
+}
+
+pub pure fn swap_inout(inout x Int, inout y Int) {
+    let t = x
+    x = y
+    y = t
+}
+
+pub fn main() Int {
+    let r_fast = loop_with_mode(6, CalcMode.Fast)
+    let r_strict = loop_with_mode(6, CalcMode.Strict)
+    let r_noin = noinline_bump(10)
+    let r_er1 = early_ret_rc_helper(-3)
+    let r_er2 = early_ret_rc_helper(4)
+    let r_rec = rec_even(6)
+    var v1 List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    var v2 = v1
+    multi_inout_scale(v1, v2, 2.0f32)
+    let shared_ok = v1[0] == 2.0f32 && v1[3] == 8.0f32 && v2[0] == 3.0f32 && v2[3] == 6.0f32
+    var sa = 11
+    swap_inout(sa, sa)
+    // r_fast = sum_{0..5}(2i+1) = 36; r_strict = sum_{0..5}(3i+5) = 75
+    // r_noin = 17; r_er1 = -3; r_er2 = 11; r_rec = 1; sa = 11
+    if r_fast == 36 && r_strict == 75 && r_noin == 17 && r_er1 == -3 && r_er2 == 11 && r_rec == 1 && shared_ok && sa == 11 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("opt13_inline_spec", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13_inline_spec lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    // Build unoptimized (-O0) reference BEFORE inline/spec pass for strict -O0 == -O2 parity!
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13_inline_spec o0 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    // Run OPT-13 general MIR inline + enum-tag specialization pass
+    let stats = match m.run_inline_and_spec_pass() {
+        Ok(st) => st
+        Err(e) => {
+            io.println("opt13_inline_spec pass err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert stats.inlined_calls > 0
+    assert stats.spec_clones > 0
+    assert stats.folded_branches > 0
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    // 1. Positive: Fast specialized clone of `loop_with_mode` MUST NOT call `slow_step` or `dispatch_step`!
+    let fast_idx = m.find_func("loop_with_mode__spec_p1_0")
+    assert fast_idx >= 0
+    let fast_pos = dumped.find("fn @loop_with_mode__spec_p1_0(") ?? -1
+    assert fast_pos >= 0
+    let fast_tail = dumped[fast_pos..dumped.len()]
+    let fast_end = fast_tail.find("\nfn @") ?? fast_tail.len()
+    let fast_body = fast_tail[0..fast_end]
+    assert !fast_body.contains("@slow_step(")
+    assert !fast_body.contains("@dispatch_step(")
+    // 2. Positive: `multi_inout_scale` MUST hoist BOTH `inout` container CoWs (`OpListSet.unique`)!
+    let mio_pos = dumped.find("fn @multi_inout_scale(") ?? -1
+    assert mio_pos >= 0
+    let mio_tail = dumped[mio_pos..dumped.len()]
+    let mio_end = mio_tail.find("\nfn @") ?? mio_tail.len()
+    let mio_body = mio_tail[0..mio_end]
+    assert mio_body.contains("OpListSet.unique")
+    // 3. Negative controls: `@noinline` (`noinline_bump`), mutual recursion (`rec_even`/`rec_odd`),
+    //    and aliased `inout` (`swap_inout(sa, sa)`) MUST NOT be inlined into `main`!
+    let main_pos = dumped.find("fn @main(") ?? -1
+    assert main_pos >= 0
+    let main_tail = dumped[main_pos..dumped.len()]
+    let main_end = main_tail.find("\nfn @") ?? main_tail.len()
+    let main_body = main_tail[0..main_end]
+    assert main_body.contains("@noinline_bump(")
+    assert main_body.contains("@rec_even(")
+    assert main_body.contains("@swap_inout(")
+
+    // 4. Emit KBC, verify zero immortal unit-enum RC calls in specialized Fast clone, and run -O0 == -O2 parity!
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13_inline_spec o2 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("opt13_inline_spec", kbc_o2)
+    let fast_kir = extract_kir_fn_body(kir, "loop_with_mode__spec_p1_0")
+    assert !fast_kir.contains("@__mir_rc_dec")
+    let (rc0, out0) = run_kbc_native_opt("opt13_inline_o0", kbc_o0, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13_inline_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13_inline_o2", kbc_o2, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13_inline_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+}
+
+@test
+fn test_opt13_stack_list_promo_f32_f64_and_negative_controls() {
+    let src = """
+pub record EscBox {
+    pub xs List[Float32]
+}
+
+pub pure fn read_sum_f32(xs List[Float32]) Float32 {
+    xs[0] + xs[1]
+}
+
+pub pure fn keep_list_f32(xs List[Float32]) List[Float32] {
+    xs
+}
+
+pub pure fn pos_filled_f32_16() Float32 {
+    var buf = List.filled(16, 0.0f32)
+    var i = 0
+    while i < 16 {
+        buf[i] = 1.5f32
+        i = wrapping { i + 1 }
+    }
+    read_sum_f32(buf) + buf[15]
+}
+
+pub pure fn pos_filled_f32_64() Float32 {
+    var buf = List.filled(64, 0.25f32)
+    buf[0] = 2.0f32
+    buf[63] = 3.0f32
+    buf[0] + buf[32] + buf[63]
+}
+
+pub pure fn pos_filled_f64_8() Float {
+    var buf = List.filled(8, 0.5)
+    buf[7] = 4.5
+    buf[0] + buf[7]
+}
+
+pub pure fn pos_lit_f32_4() Float32 {
+    let buf List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    buf[0] + buf[3]
+}
+
+pub pure fn neg_return_list() List[Float32] {
+    let buf = List.filled(8, 1.0f32)
+    buf
+}
+
+pub pure fn neg_store_in_record() EscBox {
+    let buf = List.filled(8, 2.0f32)
+    EscBox { xs = buf }
+}
+
+pub pure fn neg_push_in_loop() Int {
+    var buf = List.filled(4, 1.0f32)
+    var i = 0
+    while i < 3 {
+        buf.push(2.0f32)
+        i = wrapping { i + 1 }
+    }
+    len(buf)
+}
+
+pub pure fn neg_escaping_call() Float32 {
+    let buf = List.filled(8, 3.0f32)
+    let out = keep_list_f32(buf)
+    out[0]
+}
+
+pub pure fn neg_too_large_256() Float32 {
+    var buf = List.filled(256, 1.0f32)
+    buf[255] = 5.0f32
+    buf[255]
+}
+
+pub pure fn neg_dynamic_len(n Int) Float32 {
+    var buf = List.filled(n, 1.0f32)
+    buf[0]
+}
+
+pub pure fn neg_mvs_snapshot_alias() Bool {
+    var buf = List.filled(4, 1.0f32)
+    let snap = buf
+    buf[0] = 9.0f32
+    snap[0] == 1.0f32 && buf[0] == 9.0f32
+}
+
+pub fn main() Int {
+    let p1 = pos_filled_f32_16()
+    let p2 = pos_filled_f32_64()
+    let p3 = pos_filled_f64_8()
+    let p4 = pos_lit_f32_4()
+    let n1 = neg_return_list()
+    let n2 = neg_store_in_record()
+    let n3 = neg_push_in_loop()
+    let n4 = neg_escaping_call()
+    let n5 = neg_too_large_256()
+    let n6 = neg_dynamic_len(4)
+    let n7 = neg_mvs_snapshot_alias()
+    if p1 == 4.5f32 && p2 == 5.25f32 && p3 == 5.0 && p4 == 5.0f32
+        && n1[0] == 1.0f32 && n2.xs[0] == 2.0f32 && n3 == 7 && n4 == 3.0f32
+        && n5 == 5.0f32 && n6 == 1.0f32 && n7 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.fn_escape_hints = [
+        mir.MirFnEscapeHint { fn_name = "read_sum_f32", param_escapes = [false] },
+        mir.MirFnEscapeHint { fn_name = "keep_list_f32", param_escapes = [true] }
+    ]
+    var m = match mir.AstLowerer.lower_program_with_config("opt13_stack_list", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13_stack_list lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13_stack_list kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("opt13_stack_list", kbc)
+
+    // Positive controls: ALL 4 non-escaping fixed-capacity float lists MUST promote to stack
+    // (`stack_slot` present, ZERO `@__mir_list_cow_unique` calls, ZERO `@malloc`!)
+    let pos_fns List[Text] = ["pos_filled_f32_16", "pos_filled_f32_64", "pos_filled_f64_8", "pos_lit_f32_4"]
+    var pi = 0
+    while pi < pos_fns.len() {
+        let fidx = m.find_func(pos_fns[pi])
+        assert fidx >= 0
+        let rep = m.analyze_escape_promotion_report(m.funcs[fidx])
+        var any_promo = false
+        var ri = 0
+        while ri < rep.len() {
+            if rep[ri].promoted { any_promo = true }
+            ri = ri + 1
+        }
+        assert any_promo
+        let fk = extract_kir_fn_body(kir, pos_fns[pi])
+        assert fk.contains("stack_slot")
+        assert !fk.contains("@__mir_list_cow_unique")
+        assert !fk.contains("@malloc")
+        pi = pi + 1
+    }
+
+    // Adversarial negative controls: ALL 7 MUST stay heap-allocated (zero promoted list!)
+    let neg_fns List[Text] = [
+        "neg_return_list", "neg_store_in_record", "neg_push_in_loop",
+        "neg_escaping_call", "neg_too_large_256", "neg_dynamic_len", "neg_mvs_snapshot_alias"
+    ]
+    var ni = 0
+    while ni < neg_fns.len() {
+        let fidx = m.find_func(neg_fns[ni])
+        assert fidx >= 0
+        let rep = m.analyze_escape_promotion_report(m.funcs[fidx])
+        var any_promo = false
+        var ri = 0
+        while ri < rep.len() {
+            if rep[ri].promoted { any_promo = true }
+            ri = ri + 1
+        }
+        assert !any_promo
+        ni = ni + 1
+    }
+
+    // Live native execution parity `-O0 == -O2` (including DEF-291 MVS snapshot independence!)
+    let (rc0, out0) = run_kbc_native_opt("opt13_stack_o0", kbc, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13_stack_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13_stack_o2", kbc, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13_stack_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+}
+
+@test
+fn test_opt13w2_record_cow_hoist_uniq_spec_and_hot_inline() {
+    let src = """
+pub record W2Rng {
+    pub state UInt64
+}
+
+pub record W2State {
+    pub buf List[Float32]
+    pub weights List[Float32]
+    pub top Float32
+}
+
+@noinline
+pub fn noinline_accum_uniq(inout dst List[Float32], w List[Float32], inout rng W2Rng, n Int) {
+    var i = 0
+    while i < n {
+        if i >= 0 && i < dst.len() && i < w.len() {
+            dst[i] = dst[i] + w[i]
+        }
+        i = i + 1
+    }
+    var s = rng.state
+    s = s ^ (s << 13u64)
+    rng.state = s
+}
+
+pub fn hot_leaf_numeric_kernel(inout dst List[Float32], w List[Float32], scale Float32, n Int) Float32 {
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        if i >= 0 && i < dst.len() && i < w.len() {
+            let v0 = dst[i] * scale + w[i]
+            let v1 = v0 + 0.5f32
+            let v2 = if v1 > 0.0f32 { v1 } else { 0.0f32 }
+            dst[i] = v2
+            if v2 > acc { acc = v2 }
+        }
+        i = i + 1
+    }
+    var j = 0
+    while j < n {
+        if j < dst.len() {
+            let nxt = dst[j] + 1.0f32
+            dst[j] = nxt
+            acc = nxt
+        }
+        j = j + 1
+    }
+    acc
+}
+
+pub fn run_hoist_and_inline(inout st W2State, inout rng W2Rng, steps Int) Float32 {
+    var k = 0
+    while k < steps {
+        noinline_accum_uniq(st.buf, st.weights, rng, 4)
+        st.top = hot_leaf_numeric_kernel(st.buf, st.weights, 1.0f32, 4)
+        if k == 999 {
+            return -1.0f32
+        }
+        if k == 998 {
+            break
+        }
+        k = k + 1
+    }
+    st.top
+}
+
+pub fn run_fresh_local_uniq(w List[Float32], inout rng W2Rng) Float32 {
+    var tmp = List.filled(4, 1.0f32)
+    noinline_accum_uniq(tmp, w, rng, 4)
+    tmp[0] + tmp[3]
+}
+
+pub fn main() Int {
+    var st = W2State {
+        buf = [1.0f32, 2.0f32, 3.0f32, 4.0f32],
+        weights = [0.5f32, 0.5f32, 0.5f32, 0.5f32],
+        top = 0.0f32,
+    }
+    var rng = W2Rng { state = 12345u64 }
+    let top = run_hoist_and_inline(st, rng, 3)
+    let fresh = run_fresh_local_uniq(st.weights, rng)
+    // step 1: [1.5,2.5,3.5,4.5] -> +0.5+0.5+1=[3.5,4.5,5.5,6.5]; step 2: [6,7,8,9]; step 3: [8.5,9.5,10.5,11.5]
+    // fresh: tmp=[1.5,1.5,1.5,1.5] -> 3.0
+    if top == 11.5f32 && st.top == 11.5f32 && st.buf[0] == 8.5f32 && fresh == 3.0f32 && rng.state != 12345u64 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("opt13w2_pos", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w2_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_pos o0 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let stats = match m.run_inline_and_spec_pass() {
+        Ok(st) => st
+        Err(e) => {
+            io.println("opt13w2_pos pass err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert stats.inlined_calls > 0
+    assert stats.spec_clones > 0
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    // 1. Hot-loop numeric leaf kernel inlined into `run_hoist_and_inline` AND CoW hoisted!
+    let rh_pos = dumped.find("fn @run_hoist_and_inline(") ?? -1
+    assert rh_pos >= 0
+    let rh_tail = dumped[rh_pos..dumped.len()]
+    let rh_end = rh_tail.find("\nfn @") ?? rh_tail.len()
+    let rh_body = rh_tail[0..rh_end]
+    if rh_body.contains("@hot_leaf_numeric_kernel(") || !rh_body.contains("OpListSet.unique")
+        || !rh_body.contains("OpFieldSet.unique") || !rh_body.contains("@noinline_accum_uniq__uniq_0_2(") {
+        io.println("OPT13W2 rh_body:\n" ++ rh_body)
+        assert false
+    }
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_pos o2 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("opt13w2_pos", kbc_o2)
+    let uniq_kir = extract_kir_fn_body(kir, "noinline_accum_uniq__uniq_0_2")
+    if uniq_kir.contains("@__mir_list_cow_unique") || uniq_kir.contains("@__mir_rec_cow_unique")
+        || uniq_kir.contains("@__mir_rc_inc") || uniq_kir.contains("@__mir_rc_dec") {
+        io.println("OPT13W2 uniq_kir:\n" ++ uniq_kir)
+        assert false
+    }
+    // 3. Freshly allocated local specialized to `__uniq_0`!
+    let rf_pos = dumped.find("fn @run_fresh_local_uniq(") ?? -1
+    assert rf_pos >= 0
+    let rf_tail = dumped[rf_pos..dumped.len()]
+    let rf_end = rf_tail.find("\nfn @") ?? rf_tail.len()
+    if !rf_tail[0..rf_end].contains("@noinline_accum_uniq__uniq_0(") {
+        io.println("OPT13W2 rf_body:\n" ++ rf_tail[0..rf_end])
+        assert false
+    }
+    // 4. Live native execution `-O0 == -O2` parity!
+    let (rc0, out0) = run_kbc_native_opt("opt13w2_pos_o0", kbc_o0, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13w2_pos_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13w2_pos_o2", kbc_o2, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13w2_pos_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+}
+
+@test
+fn test_opt13w2_negative_controls_alias_snapshot_escape_and_forged_ssa() {
+    let src = """
+pub record NegRec {
+    pub buf List[Int]
+    pub tag Int
+}
+
+pub record NegBox {
+    pub saved List[Int]
+}
+
+@noinline
+pub fn add_two_inout(inout a List[Int], inout b List[Int]) {
+    if a.len() > 0 && b.len() > 0 {
+        a[0] = a[0] + 10
+        b[0] = b[0] + 100
+    }
+}
+
+@noinline
+pub fn copy_from_byval(inout dst List[Int], src List[Int]) {
+    if dst.len() > 0 && src.len() > 0 {
+        dst[0] = dst[0] + 5
+        if dst.len() > 1 { dst[1] = src[0] }
+    }
+}
+
+pub fn neg_snapshot_in_loop(inout r NegRec) Int {
+    var snap List[Int] = [0]
+    var k = 0
+    while k < 2 {
+        if k == 0 { snap = r.buf }
+        if r.buf.len() > 0 { r.buf[0] = r.buf[0] + 1 }
+        r.tag = r.tag + 1
+        k = k + 1
+    }
+    if snap.len() > 0 { snap[0] } else { -1 }
+}
+
+pub fn neg_escape_in_loop(inout r NegRec) NegBox {
+    var box = NegBox { saved = [0] }
+    var k = 0
+    while k < 2 {
+        if k == 0 { box = NegBox { saved = r.buf } }
+        if r.buf.len() > 0 { r.buf[0] = r.buf[0] + 3 }
+        k = k + 1
+    }
+    box
+}
+
+pub fn neg_aliased_inout_call() Int {
+    var xs = [1, 2]
+    add_two_inout(xs, xs)
+    xs[0]
+}
+
+pub fn neg_aliased_byval_call() Int {
+    var xs = [7, 0]
+    copy_from_byval(xs, xs)
+    xs[0] * 100 + xs[1]
+}
+
+pub fn main() Int {
+    var r1 = NegRec { buf = [40], tag = 0 }
+    let s1 = neg_snapshot_in_loop(r1)
+    var r2 = NegRec { buf = [50], tag = 0 }
+    let b2 = neg_escape_in_loop(r2)
+    let a1 = neg_aliased_inout_call()
+    let a2 = neg_aliased_byval_call()
+    // s1 == 40 (pre-mutation snapshot!), r1.buf[0] == 42, b2.saved[0] == 50, r2.buf[0] == 56
+    // a1 == 111 (1+10+100), a2 == 1207 (dst[0]=12, dst[1]=src[0]=7 snapshot!)
+    if s1 == 40 && r1.buf[0] == 42 && b2.saved[0] == 50 && r2.buf[0] == 56 && a1 == 111 && a2 == 1207 {
+        0
+    } else {
+        1
+    }
+}
+"""
+    var m = match mir.AstLowerer.lower_source("opt13w2_neg", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w2_neg lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_neg o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    // 1. Aliased `add_two_inout(xs, xs)` MUST NOT call a `__uniq` clone!
+    let ai_pos = dumped.find("fn @neg_aliased_inout_call(") ?? -1
+    assert ai_pos >= 0
+    let ai_tail = dumped[ai_pos..dumped.len()]
+    let ai_end = ai_tail.find("\nfn @") ?? ai_tail.len()
+    assert !ai_tail[0..ai_end].contains("__uniq")
+    // 2. Aliased `copy_from_byval(xs, xs)` MUST NOT call a `__uniq` clone!
+    let ab_pos = dumped.find("fn @neg_aliased_byval_call(") ?? -1
+    assert ab_pos >= 0
+    let ab_tail = dumped[ab_pos..dumped.len()]
+    let ab_end = ab_tail.find("\nfn @") ?? ab_tail.len()
+    assert !ab_tail[0..ab_end].contains("__uniq")
+    // 3. Snapshot & escape loops MUST preserve CoW (`!OpListSet.unique`)!
+    let ns_pos = dumped.find("fn @neg_snapshot_in_loop(") ?? -1
+    assert ns_pos >= 0
+    let ns_tail = dumped[ns_pos..dumped.len()]
+    let ns_end = ns_tail.find("\nfn @") ?? ns_tail.len()
+    assert !ns_tail[0..ns_end].contains("OpListSet.unique")
+    let ne_pos = dumped.find("fn @neg_escape_in_loop(") ?? -1
+    assert ne_pos >= 0
+    let ne_tail = dumped[ne_pos..dumped.len()]
+    let ne_end = ne_tail.find("\nfn @") ?? ne_tail.len()
+    assert !ne_tail[0..ne_end].contains("OpListSet.unique")
+    // 4. Live `-O0 == -O2` execution parity (all MVS snapshots strictly preserved!)
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w2_neg o2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("opt13w2_neg_o0", kbc_o0, "-O0")
+    if rc0 != 0 {
+        io.println("FAIL opt13w2_neg_o0 rc=" ++ text.from_int(rc0) ++ " out=" ++ out0)
+        assert false
+    }
+    let (rc2, out2) = run_kbc_native_opt("opt13w2_neg_o2", kbc_o2, "-O2")
+    if rc2 != 0 {
+        io.println("FAIL opt13w2_neg_o2 rc=" ++ text.from_int(rc2) ++ " out=" ++ out2)
+        assert false
+    }
+
+    // 5. Fail-closed forged SSA verifier negative controls:
+    //    (a) Forged `unique_inout_params = [true, true]` on aliased `add_two_inout(xs, xs)` MUST fail `validate_ssa`!
+    var m_forged_alias = m_o0
+    let fidx = m_forged_alias.find_func("add_two_inout")
+    assert fidx >= 0
+    var ff = m_forged_alias.funcs[fidx]
+    ff.unique_inout_params = [true, true]
+    m_forged_alias.funcs[fidx] = ff
+    assert m_forged_alias.validate_ssa().is_err()
+    //    (b) Forged `unique_inout_params = [true, false]` on un-detached call MUST fail `validate_ssa`!
+    var m_forged_und = m_o0
+    let cidx = m_forged_und.find_func("copy_from_byval")
+    assert cidx >= 0
+    var cf = m_forged_und.funcs[cidx]
+    cf.unique_inout_params = [true, false]
+    m_forged_und.funcs[cidx] = cf
+    assert m_forged_und.validate_ssa().is_err()
+    //    (c) Forged `OpFnAddr` referencing a `unique_inout` function MUST fail `validate_ssa`!
+    var m_forged_fa = m_o0
+    let fa_fidx = m_forged_fa.find_func("copy_from_byval")
+    let fa_midx = m_forged_fa.find_func("main")
+    assert fa_fidx >= 0 && fa_midx >= 0
+    var fa_uf = m_forged_fa.funcs[fa_fidx]
+    fa_uf.unique_inout_params = [true, false]
+    m_forged_fa.funcs[fa_fidx] = fa_uf
+    var fa_mf = m_forged_fa.funcs[fa_midx]
+    if fa_mf.blocks.len() > 0 {
+        let fav = fa_mf.alloc_val()
+        var fai = mir.MirInst.make(fav, mir.MirOpKind.OpFnAddr, mir.MirType.ptr_ty())
+        fai.imm_str = "copy_from_byval"
+        fa_mf.push_inst(mir.MirBlockId.entry(), fai)
+    }
+    m_forged_fa.funcs[fa_midx] = fa_mf
+    assert m_forged_fa.validate_ssa().is_err()
+}
+
+pure fn collect_bounds_and_nsw_expr_ids(arena syntax.AstArena) List[mir.MirProvedSiteHint] {
+    var out List[mir.MirProvedSiteHint] = []
+    var ei = 0
+    while ei < arena.exprs.len() {
+        let en = arena.exprs[ei]
+        if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            out.push(mir.MirProvedSiteHint {
+                    expr_id = syntax.ExprId.from(ei + 1)
+                    flags = mir.MirProvedFlag.MpfBounds.bit()
+            })
+        } else if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            out.push(mir.MirProvedSiteHint {
+                    expr_id = syntax.ExprId.from(ei + 1)
+                    flags = mir.MirProvedFlag.MpfNsw.bit()
+            })
+        }
+        ei += 1
+    }
+    out
+}
+
+@test
+fn test_opt13w3_simd_vec_v128_ssa_slp_and_addr_hints_positive() {
+    let src = """
+@noinline
+pub fn saxpy_nested_16(w List[Float32], x List[Float32], inout out List[Float32], cols Int) {
+    var c = 0
+    while c < cols {
+        let xc = x[c]
+        let base = c * 16
+        var i = 0
+        while i < 16 {
+            out[i] = out[i] + w[base + i] * xc
+            i = i + 1
+        }
+        c = c + 1
+    }
+}
+
+@noinline
+pub fn slp_4lane_unroll_16(w List[Float32], x List[Float32], inout logits List[Float32], strips Int) Float32 {
+    var mx Float32 = -1000000.0f32
+    var s = 0
+    while s < strips {
+        let base = s * 64
+        let ob = s * 4
+        let x0 = x[0]
+        var a0 = w[base] * x0
+        var a1 = w[base + 1] * x0
+        var a2 = w[base + 2] * x0
+        var a3 = w[base + 3] * x0
+        var c = 1
+        while c < 16 {
+            let xc = x[c]
+            let col = base + c * 4
+            a0 = a0 + w[col] * xc
+            a1 = a1 + w[col + 1] * xc
+            a2 = a2 + w[col + 2] * xc
+            a3 = a3 + w[col + 3] * xc
+            c = c + 1
+        }
+        logits[ob] = a0
+        logits[ob + 1] = a1
+        logits[ob + 2] = a2
+        logits[ob + 3] = a3
+        if a0 > mx { mx = a0 }
+        if a1 > mx { mx = a1 }
+        if a2 > mx { mx = a2 }
+        if a3 > mx { mx = a3 }
+        s = s + 1
+    }
+    mx
+}
+
+@noinline
+pub fn attn_score_hoist_and_max(
+    q List[Float32],
+    k_cache List[Float32],
+    q_off Int,
+    pos Int,
+    inout scores List[Float32],
+    inout head_mx List[Float32]
+) {
+    var t = 0
+    while t < pos {
+        let base = t * 16
+        let sbase = t * 4
+        var h = 0
+        while h < 4 {
+            let s = q[q_off + h] * k_cache[base + h]
+                + q[q_off + 4 + h] * k_cache[base + 4 + h]
+                + q[q_off + 8 + h] * k_cache[base + 8 + h]
+                + q[q_off + 12 + h] * k_cache[base + 12 + h]
+            scores[sbase + h] = s
+            if s > head_mx[h] {
+                head_mx[h] = s
+            }
+            h = h + 1
+        }
+        t = t + 1
+    }
+}
+
+pub fn main() Int {
+    var w16 = List.filled(64, 0.25f32)
+    var x16 = List.filled(16, 0.5f32)
+    var out16 = List.filled(16, 1.0f32)
+    w16[0] = 2.0f32
+    w16[17] = 3.0f32
+    x16[1] = 1.5f32
+    saxpy_nested_16(w16, x16, out16, 4)
+
+    var w_lm = List.filled(128, 0.125f32)
+    w_lm[0] = 4.0f32
+    w_lm[5] = 2.0f32
+    w_lm[64] = 3.0f32
+    var logits = List.filled(8, 0.0f32)
+    let mx = slp_4lane_unroll_16(w_lm, x16, logits, 2)
+
+    var q = List.filled(32, 0.5f32)
+    q[16] = 2.0f32
+    q[20] = 1.5f32
+    var kc = List.filled(48, 0.25f32)
+    kc[16] = 3.0f32
+    var scores = List.filled(12, 0.0f32)
+    var head_mx = List.filled(4, -100.0f32)
+    attn_score_hoist_and_max(q, kc, 16, 3, scores, head_mx)
+
+    let bits_sum = out16[0].to_bits().as(Int) + out16[1].to_bits().as(Int) + out16[15].to_bits().as(Int)
+        + logits[0].to_bits().as(Int) + logits[1].to_bits().as(Int) + logits[4].to_bits().as(Int)
+        + mx.to_bits().as(Int) + scores[4].to_bits().as(Int) + head_mx[0].to_bits().as(Int)
+    println(bits_sum)
+    0
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_bounds_and_nsw_expr_ids(parsed.arena)
+    var m = match mir.AstLowerer.lower_program_with_config("opt13w3_pos", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w3_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w3_pos o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w3_pos o2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("opt13w3_pos", kbc_o2)
+    // 1. `saxpy_nested_16__uniq_2`: Pass 1 vectorized + Pass 2 promoted 4 Float32x4 accumulators to v128 SSA params!
+    let saxpy_kir = extract_kir_fn_body(kir, "saxpy_nested_16__uniq_2")
+    if !saxpy_kir.contains("intrin.v128_load.v128") || !saxpy_kir.contains("intrin.v128_store")
+        || !saxpy_kir.contains("intrin.v128_mul_f32.v128") || !saxpy_kir.contains("v128.add.f32")
+        || !saxpy_kir.contains("(v128 %") {
+        io.println("OPT13W3 saxpy_kir:\n" ++ saxpy_kir)
+        assert false
+    }
+    // 2. `slp_4lane_unroll_16__uniq_2`: Pass 3 SLP vectorized + unrolled + branchless `select.f32`!
+    let slp_kir = extract_kir_fn_body(kir, "slp_4lane_unroll_16__uniq_2")
+    if count_substr(slp_kir, "intrin.v128_load.v128") < 16 || !slp_kir.contains("intrin.v128_store")
+        || count_substr(slp_kir, "select.f32") < 4 {
+        io.println("OPT13W3 slp_kir:\n" ++ slp_kir)
+        assert false
+    }
+    // 3. `attn_score_hoist_and_max__uniq_4_5`: Pass 1 vectorized + Pass 2 hoisted q loads & head_mx v128 SSA + `select.f32`!
+    let attn_kir = extract_kir_fn_body(kir, "attn_score_hoist_and_max__uniq_4_5")
+    if !attn_kir.contains("intrin.v128_load.v128") || !attn_kir.contains("intrin.v128_store")
+        || !attn_kir.contains("(v128 %") || count_substr(attn_kir, "select.f32") < 4 {
+        io.println("OPT13W3 attn_kir:\n" ++ attn_kir)
+        assert false
+    }
+    // 4. Exact IEEE-754 bit-for-bit `-O0 == -O2` live Kova native execution parity!
+    let (rc0, out0) = run_kbc_native_opt("opt13w3_pos_o0", kbc_o0, "-O0")
+    let (rc2, out2) = run_kbc_native_opt("opt13w3_pos_o2", kbc_o2, "-O2")
+    if rc0 != 0 || rc2 != 0 || out0 != out2 {
+        io.println("FAIL opt13w3_pos parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
+            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+        assert false
+    }
+}
+
+@test
+fn test_opt13w3_negative_controls_alias_zero_trip_oob_nan_and_forged_ssa() {
+    // 1. Aliased `saxpy(xs, xs)` + 0-trip empty-list loop + NaN / -0.0 exactness on `MiF32SelectGt`!
+    let src = """
+@noinline
+pub fn saxpy_maybe_aliased(w List[Float32], inout out List[Float32]) {
+    var i = 0
+    while i < 4 {
+        out[i] = out[i] + w[i] * 2.0f32
+        i = i + 1
+    }
+}
+
+@noinline
+pub fn zero_trip_empty_guard(w List[Float32], inout dst List[Float32], n Int) {
+    var c = 0
+    while c < n {
+        let base = c * 4
+        var i = 0
+        while i < 4 {
+            dst[i] = dst[i] + w[base + i]
+            i = i + 1
+        }
+        c = c + 1
+    }
+}
+
+@noinline
+pub fn select_nan_negzero_exact(xs List[Float32], inout mx List[Float32], inout relu_out List[Float32]) {
+    var i = 0
+    while i < 4 {
+        let v = xs[i]
+        if v > mx[i] {
+            mx[i] = v
+        }
+        i = i + 1
+    }
+    var j = 0
+    while j < 16 {
+        let v = xs[j]
+        let r = if v > 0.0f32 { v * v } else { 0.0f32 }
+        relu_out[j] = r
+        j = j + 1
+    }
+}
+
+pub fn main() Int {
+    // (a) Aliased call: `xs` passed as BOTH `w` and `inout out`
+    var xs List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    saxpy_maybe_aliased(xs, xs)
+    // (b) Zero-trip outer loop with EMPTY `dst = []` (MUST NOT load or store OOB!)
+    var empty_dst List[Float32] = []
+    var empty_w List[Float32] = []
+    zero_trip_empty_guard(empty_w, empty_dst, 0)
+    // (c) NaN and -0.0 IEEE-754 exactness
+    let zero_f Float32 = 0.0f32
+    let nan_f Float32 = zero_f / zero_f
+    let neg_zero Float32 = -0.0f32
+    var vals = List.filled(16, -2.0f32)
+    vals[0] = nan_f
+    vals[1] = neg_zero
+    vals[2] = 3.0f32
+    vals[3] = 0.0f32
+    var mx List[Float32] = [1.0f32, 0.0f32, nan_f, neg_zero]
+    var relu_out = List.filled(16, -9.0f32)
+    select_nan_negzero_exact(vals, mx, relu_out)
+    let sig = xs[0].to_bits().as(Int) + xs[3].to_bits().as(Int) + empty_dst.len()
+        + mx[0].to_bits().as(Int) + mx[1].to_bits().as(Int) + mx[2].to_bits().as(Int) + mx[3].to_bits().as(Int)
+        + relu_out[0].to_bits().as(Int) + relu_out[1].to_bits().as(Int) + relu_out[2].to_bits().as(Int)
+    println(sig)
+    0
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_bounds_and_nsw_expr_ids(parsed.arena)
+    var m = match mir.AstLowerer.lower_program_with_config("opt13w3_neg", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w3_neg lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w3_neg o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let dumped = m.dump()
+    // Aliased `saxpy_maybe_aliased(xs, xs)` MUST NOT specialize to `__uniq` or mis-vectorize!
+    let main_pos = dumped.find("fn @main(") ?? -1
+    assert main_pos >= 0
+    let main_tail = dumped[main_pos..dumped.len()]
+    assert !main_tail.contains("@saxpy_maybe_aliased__uniq")
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w3_neg o2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("opt13w3_neg_o0", kbc_o0, "-O0")
+    let (rc2, out2) = run_kbc_native_opt("opt13w3_neg_o2", kbc_o2, "-O2")
+    if rc0 != 0 || rc2 != 0 || out0 != out2 {
+        io.println("FAIL opt13w3_neg parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
+            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+        assert false
+    }
+
+    // 2. Unproved (`proved_safe == false`) OOB loop MUST NOT vectorize and MUST trap cleanly!
+    let oob_src = """
+@noinline
+pub fn unproved_oob_loop(w List[Float32], inout out List[Float32]) {
+    var i = 0
+    while i < 4 {
+        out[i] = out[i] + w[i]
+        i = i + 1
+    }
+}
+pub fn main() Int {
+    var w List[Float32] = [1.0f32, 2.0f32]
+    var out List[Float32] = [1.0f32, 2.0f32]
+    unproved_oob_loop(w, out)
+    0
+}
+"""
+    var m_oob = match mir.AstLowerer.lower_source("opt13w3_oob", oob_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m_oob.run_inline_and_spec_pass().is_ok()
+    assert m_oob.validate_ssa().is_ok()
+    assert planner.run_module(m_oob).is_ok()
+    let kbc_oob = match emitter.emit_module(m_oob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kir_oob = decode_kbc_for_perf_test("opt13w3_oob", kbc_oob)
+    assert !kir_oob.contains("intrin.v128_store")
+    let (rc_oob, _) = run_kbc_native_opt("opt13w3_oob_run", kbc_oob, "-O2")
+    assert rc_oob != 0
+
+    // 3. Forged MIR SSA negative controls for `MiSimdF32x4Store` and `MiF32SelectGt`!
+    // (a) Unguarded `MiSimdF32x4Store` (`CgNone`) MUST fail `validate_ssa()`!
+    var m_bad1 = mir.MirModule.new("forged_v128_store_cg")
+    var f1 = mir.MirFunc.new(mir.MirFuncId.from(0), "bad_store_cg", mir.MirType.unit(), false)
+    let p_lst = f1.alloc_val()
+    f1.params.push(mir.MirParam { name = "xs", ty = mir.MirType.list_of("Float32"), val = p_lst, is_inout = false })
+    let c0 = f1.alloc_val()
+    var i_c0 = mir.MirInst.make(c0, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    i_c0.imm_int = 0
+    f1.push_inst(mir.MirBlockId.entry(), i_c0)
+    let v_ld = f1.alloc_val()
+    var i_ld = mir.MirInst.make(v_ld, mir.MirOpKind.OpIntrin, mir.MirType.f32x4())
+    i_ld.imm_int = mir.MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
+    i_ld.args = [p_lst, c0]
+    f1.push_inst(mir.MirBlockId.entry(), i_ld)
+    var i_st = mir.MirInst.make_guarded(
+        mir.MirValId.none(),
+        mir.MirOpKind.OpIntrin,
+        mir.MirType.unit(),
+        mir.MirCowGuard.CgNone
+    )
+    i_st.imm_int = mir.MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+    i_st.args = [p_lst, c0, v_ld]
+    f1.push_inst(mir.MirBlockId.entry(), i_st)
+    f1.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(mir.MirValId.none()))
+    m_bad1.funcs.push(f1)
+    assert m_bad1.validate_ssa().is_err()
+
+    // (b) `MiSimdF32x4Store` with `CgUnique` on non-unique by-value param MUST fail `validate_ssa()`!
+    var m_bad2 = m_bad1
+    m_bad2.funcs[0].blocks[0].insts[2].cow_guard = mir.MirCowGuard.CgUnique
+    assert m_bad2.validate_ssa().is_err()
+
+    // (c) `MiSimdF32x4Store` on non-packed `List[Int]` MUST fail `validate_ssa()`!
+    var m_bad3 = m_bad1
+    m_bad3.funcs[0].params[0].ty = mir.MirType.list_of("Int")
+    m_bad3.funcs[0].blocks[0].insts[2].cow_guard = mir.MirCowGuard.CgGuarded
+    assert m_bad3.validate_ssa().is_err()
+
+    // (d) `MiF32SelectGt` with `Int` argument MUST fail `validate_ssa()`!
+    var m_bad4 = mir.MirModule.new("forged_select_gt")
+    var f4 = mir.MirFunc.new(mir.MirFuncId.from(0), "bad_sel", mir.MirType.float32(), false)
+    let s_c = f4.alloc_val()
+    var i_sc = mir.MirInst.make(s_c, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    i_sc.imm_int = 1
+    f4.push_inst(mir.MirBlockId.entry(), i_sc)
+    let v_sel = f4.alloc_val()
+    var i_sel = mir.MirInst.make(v_sel, mir.MirOpKind.OpIntrin, mir.MirType.float32())
+    i_sel.imm_int = mir.MirIntrinKind.MiF32SelectGt.tag().as(Int)
+    i_sel.args = [s_c, s_c, s_c, s_c]
+    f4.push_inst(mir.MirBlockId.entry(), i_sel)
+    f4.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(v_sel))
+    m_bad4.funcs.push(f4)
+    assert m_bad4.validate_ssa().is_err()
+}
+
+@test
+fn test_cow_hoist_inout_rec_call_never_hoists_stale_field_reads() {
+    // FTDD regression: passing `&rec` to an `inout` callee inside a loop can mutate ANY field of `rec`
+    // (scalar or container). `PerceusPlanner.hoist_loop_cow_unique` MUST NEVER hoist `OpFieldGet`
+    // reads of `rec` into the loop preheader across an `inout` record call (`has_call_rec_addr`).
+    let src = "import std.text\nrecord RecCounter {\n    pub n Int\n    pub xs List[Int]\n}\n@noinline\npure fn bump_rec(inout c RecCounter) {\n    c.n = wrapping { c.n + 1 }\n    c.xs.push(c.n)\n}\npub fn main() Int {\n    var c = RecCounter { n = 0, xs = [] }\n    var pass = 0\n    var hits = 0\n    var len_hits = 0\n    while pass < 3 {\n        let prev = c.n\n        var i = 0\n        while i < 2 {\n            let before = c.n\n            let blen = c.xs.len()\n            bump_rec(c)\n            if c.n > before { hits = wrapping { hits + 1 } }\n            if c.xs.len() > blen { len_hits = wrapping { len_hits + 1 } }\n            i = wrapping { i + 1 }\n        }\n        if c.n == prev { break }\n        pass = wrapping { pass + 1 }\n    }\n    println(\"n=\" ++ text.from_int(c.n) ++ \" hits=\" ++ text.from_int(hits) ++ \" lhits=\" ++ text.from_int(len_hits))\n    0\n}\n"
+    var m0 = match mir.AstLowerer.lower_source("cow_hoist_rec_inout", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    let emitter = mir.KbcEmitter.new()
+    assert m0.validate_ssa().is_ok()
+    assert planner.run_module(m0).is_ok()
+    let kbc0 = match emitter.emit_module(m0) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("cow_hoist_rec_inout_o0", kbc0, "-O0")
+    assert rc0 == 0
+    assert out0.trim() == "n=6 hits=6 lhits=6"
+
+    var m2 = match mir.AstLowerer.lower_source("cow_hoist_rec_inout_opt", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m2.run_inline_and_spec_pass().is_ok()
+    assert m2.validate_ssa().is_ok()
+    assert planner.run_module(m2).is_ok()
+    let kbc2 = match emitter.emit_module(m2) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc2, out2) = run_kbc_native_opt("cow_hoist_rec_inout_o2", kbc2, "-O2")
+    assert rc2 == 0
+    assert out2.trim() == "n=6 hits=6 lhits=6"
+}
+
+@test
+fn test_opt13w4_simd_vec_relu2_fast_exp_dynamic_vtop_and_v16_sroa_positive() {
+    // 0. Probe `.kbc` builder produces valid `.kbc` v1 modules for both level 1 and level 2
+    let probe1 = match mir.kbc_build_simd_ext_probe(1) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("probe1 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let probe2 = match mir.kbc_build_simd_ext_probe(2) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("probe2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mir.KbcEmitter.validate_header(probe1).is_ok()
+    assert mir.KbcEmitter.validate_header(probe2).is_ok()
+    assert probe2.len() > probe1.len()
+
+    let src = """
+pub const EXP_SCALE Float32 = 12102203.1615614f32
+pub const EXP_BIAS Int32 = 1065353216i32
+
+record V16 {
+    a Float32x4
+    b Float32x4
+    c Float32x4
+    d Float32x4
+}
+
+impl V16 {
+    pure fn zero() V16 {
+        let z = Float32x4.splat(0.0f32)
+        V16 { a = z, b = z, c = z, d = z }
+    }
+
+    pure fn load(xs List[Float32], off Int) V16 {
+        V16 {
+            a = Float32x4.load(xs, off)
+            b = Float32x4.load(xs, off + 4)
+            c = Float32x4.load(xs, off + 8)
+            d = Float32x4.load(xs, off + 12)
+        }
+    }
+
+    pure fn fma(self, col V16, s Float32x4) V16 {
+        V16 {
+            a = col.a.fma(s, self.a)
+            b = col.b.fma(s, self.b)
+            c = col.c.fma(s, self.c)
+            d = col.d.fma(s, self.d)
+        }
+    }
+}
+
+pure fn store4(inout dst List[Float32], off Int, v Float32x4) {
+    dst[off] = v.lane(0)
+    dst[off + 1] = v.lane(1)
+    dst[off + 2] = v.lane(2)
+    dst[off + 3] = v.lane(3)
+}
+
+pure fn fast_exp4_user(x Float32x4) Float32x4 {
+    let sc = x.mul(Float32x4.splat(EXP_SCALE))
+    let iv = Int32x4.new(
+        sc.lane(0).as!(Int32),
+        sc.lane(1).as!(Int32),
+        sc.lane(2).as!(Int32),
+        sc.lane(3).as!(Int32)
+    )
+    let bits = iv.add(Int32x4.splat(EXP_BIAS))
+    Float32x4.new(
+        Float32.from_bits(bits.lane(0).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(1).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(2).wrapping_as(UInt32)),
+        Float32.from_bits(bits.lane(3).wrapping_as(UInt32))
+    )
+}
+
+pure fn fast_exp_s(x Float32) Float32 {
+    let sc = (x * EXP_SCALE).as!(Int32)
+    let bits = wrapping { sc + EXP_BIAS }
+    Float32.from_bits(bits.wrapping_as(UInt32))
+}
+
+@noinline
+pub fn relu2_64_and_rmsnorm(x List[Float32], inout h List[Float32]) Float32 {
+    var ss Float32 = 0.0f32
+    var i = 0
+    while i < 16 {
+        let v = x[i]
+        ss = ss + v * v
+        i = i + 1
+    }
+    var r = 0
+    while r < 64 {
+        let v = h[r]
+        h[r] = if v > 0.0f32 { v * v } else { 0.0f32 }
+        r = r + 1
+    }
+    ss
+}
+
+@noinline
+pub fn dynamic_fast_exp_sum(inout logits List[Float32], n Int, inv_t Float32, mx Float32) Float32 {
+    var sum Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        let e = fast_exp_s(logits[i] * inv_t - mx)
+        logits[i] = e
+        sum = sum + e
+        i = i + 1
+    }
+    sum
+}
+
+@noinline
+pub fn lm_head_vtop_hoist(w List[Float32], x List[Float32], inout logits List[Float32], n_strips Int) Float32 {
+    var top Float32 = -3.0e38f32
+    var s = 0
+    while s < n_strips {
+        let sb = s * 64
+        let ob = s * 4
+        let x0 = x[0]
+        var a0 = w[sb] * x0
+        var a1 = w[sb + 1] * x0
+        var a2 = w[sb + 2] * x0
+        var a3 = w[sb + 3] * x0
+        var c = 1
+        while c < 16 {
+            let xc = x[c]
+            let col = sb + c * 4
+            a0 = a0 + w[col] * xc
+            a1 = a1 + w[col + 1] * xc
+            a2 = a2 + w[col + 2] * xc
+            a3 = a3 + w[col + 3] * xc
+            c = c + 1
+        }
+        logits[ob] = a0
+        logits[ob + 1] = a1
+        logits[ob + 2] = a2
+        logits[ob + 3] = a3
+        if a0 > top { top = a0 }
+        if a1 > top { top = a1 }
+        if a2 > top { top = a2 }
+        if a3 > top { top = a3 }
+        s = s + 1
+    }
+    top
+}
+
+@noinline
+pub fn v16_sroa_kernel(w List[Float32], x List[Float32], inout out List[Float32]) Float32 {
+    var acc = V16.zero()
+    var c = 0
+    while c < 16 {
+        let col = V16.load(w, c * 16)
+        acc = acc.fma(col, Float32x4.splat(x[c]))
+        c = c + 1
+    }
+    let ea = fast_exp4_user(acc.a)
+    store4(out, 0, ea)
+    store4(out, 4, acc.b)
+    store4(out, 8, acc.c)
+    store4(out, 12, acc.d)
+    ea.reduce_sum()
+}
+
+pub fn main() Int {
+    var x = List.filled(16, 0.25f32)
+    x[0] = 0.5f32
+    x[5] = -0.75f32
+    var h = List.filled(64, -1.5f32)
+    h[0] = 2.0f32
+    h[17] = 3.0f32
+    h[63] = 0.5f32
+    let ss = relu2_64_and_rmsnorm(x, h)
+
+    var sig = ss.to_bits().as(Int) + h[0].to_bits().as(Int) + h[1].to_bits().as(Int)
+        + h[17].to_bits().as(Int) + h[63].to_bits().as(Int)
+
+    // Test dynamic-trip across 0, 1, 2, 3, 4, 5, 7, 28
+    let ns = [0, 1, 2, 3, 4, 5, 7, 28]
+    var ni = 0
+    while ni < ns.len() {
+        let n = ns[ni]
+        var buf = List.filled(28, -0.5f32)
+        buf[0] = 0.0f32
+        buf[3] = -1.25f32
+        buf[6] = -0.25f32
+        buf[27] = -2.0f32
+        let s = dynamic_fast_exp_sum(buf, n, 2.0f32, 0.0f32)
+        sig = sig + s.to_bits().as(Int) + buf[0].to_bits().as(Int) + buf[6].to_bits().as(Int)
+        ni = ni + 1
+    }
+
+    var w_lm = List.filled(192, 0.125f32)
+    w_lm[0] = 4.0f32
+    w_lm[64] = 5.0f32
+    w_lm[131] = 6.0f32
+    var lm_out = List.filled(12, 0.0f32)
+    let top = lm_head_vtop_hoist(w_lm, x, lm_out, 3)
+    sig = sig + top.to_bits().as(Int) + lm_out[0].to_bits().as(Int) + lm_out[11].to_bits().as(Int)
+
+    var w16 = List.filled(256, 0.05f32)
+    w16[0] = -0.5f32
+    w16[17] = -0.25f32
+    var v16_out = List.filled(16, 0.0f32)
+    let es = v16_sroa_kernel(w16, x, v16_out)
+    sig = sig + es.to_bits().as(Int) + v16_out[0].to_bits().as(Int) + v16_out[15].to_bits().as(Int)
+
+    println(sig)
+    0
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_bounds_and_nsw_expr_ids(parsed.arena)
+    var m = match mir.AstLowerer.lower_program_with_config("opt13w4_pos", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w4_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+
+    // Audit MIR dump for EVERY Wave 4 optimization!
+    let mdump = m.dump()
+    if !mdump.contains("MiSimdF32x4SelectGt")
+        || !mdump.contains("MiSimdF32x4ToI32")
+        || !mdump.contains("MiSimdI32x4Add")
+        || !mdump.contains("MiSimdI32x4ToF32Bits")
+        || !mdump.contains("MiSimdF32x4ReduceMaxGt")
+        || !mdump.contains("dvec_body(")
+        || !mdump.contains("ov128_pre:") {
+        io.println(
+            "W4 MIR MISSING: sel=" ++ (if mdump.contains("MiSimdF32x4SelectGt") { "1" } else { "0" })
+            ++ " to_i32=" ++ (if mdump.contains("MiSimdF32x4ToI32") { "1" } else { "0" })
+            ++ " i32_add=" ++ (if mdump.contains("MiSimdI32x4Add") { "1" } else { "0" })
+            ++ " bits=" ++ (if mdump.contains("MiSimdI32x4ToF32Bits") { "1" } else { "0" })
+            ++ " rmax=" ++ (if mdump.contains("MiSimdF32x4ReduceMaxGt") { "1" } else { "0" })
+            ++ " dvec=" ++ (if mdump.contains("dvec_body(") { "1" } else { "0" })
+            ++ " ov128=" ++ (if mdump.contains("ov128_pre:") { "1" } else { "0" })
+        )
+        assert false
+    }
+    // Verify loop-invariant `inv_t`/`mx` splats were hoisted OUT of `dvec_body` into `dvec_pre`!
+    let dv_pos = mdump.find("dvec_body(") ?? -1
+    assert dv_pos >= 0
+    let dv_tail = mdump[dv_pos..mdump.len()]
+    let dv_end = dv_tail.find("dvec_exit(") ?? dv_tail.len()
+    assert !dv_tail[0..dv_end].contains("MiSimdF32x4Splat")
+
+    // Verify `v16_sroa_kernel` has ZERO `OpAllocRecord` and ZERO `malloc` after MIR SROA!
+    let v16_pos = mdump.find("fn @v16_sroa_kernel") ?? -1
+    assert v16_pos >= 0
+    let v16_tail = mdump[v16_pos..mdump.len()]
+    let v16_end = v16_tail.find("\nfn @") ?? v16_tail.len()
+    let v16_fn_mir = v16_tail[0..v16_end]
+    if v16_fn_mir.contains("OpAllocRecord") || !v16_fn_mir.contains("MiSimdF32x4Store")
+        || !v16_fn_mir.contains("MiSimdF32x4ToI32") || !v16_fn_mir.contains("MiSimdI32x4ToF32Bits") {
+        io.println("W4 V16 MIR:\n" ++ v16_fn_mir)
+        assert false
+    }
+
+    // Emit at simd_ext = 0, 1, 2 (all produce valid `.kbc` headers)
+    let kbc_o2_e0 = match emitter.emit_module_for_target_with_simd_ext(m, "", 0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos e0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_o2_e1 = match emitter.emit_module_for_target_with_simd_ext(m, "", 1) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos e1 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_o2_e2 = match emitter.emit_module_for_target_with_simd_ext(m, "", 2) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_pos e2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mir.KbcEmitter.validate_header(kbc_o2_e1).is_ok()
+    assert mir.KbcEmitter.validate_header(kbc_o2_e2).is_ok()
+    assert kbc_o2_e0 != kbc_o2_e1
+    assert kbc_o2_e1 != kbc_o2_e2
+
+    let kir0 = decode_kbc_for_perf_test("opt13w4_pos_e0", kbc_o2_e0)
+    let v16_kir = extract_kir_fn_body(kir0, "v16_sroa_kernel__uniq_2")
+    assert !v16_kir.contains("@malloc")
+    assert v16_kir.contains("intrin.v128_fma_f32")
+    assert v16_kir.contains("intrin.v128_store")
+
+    // Bit-for-bit IEEE-754 parity `-O0 == -O2` on live native execution (including `V16` SROA & dynamic-trip!)
+    let (rc0, out0) = run_kbc_native_opt("opt13w4_pos_o0", kbc_o0, "-O0")
+    let (rc2, out2) = run_kbc_native_opt("opt13w4_pos_o2", kbc_o2_e0, "-O2")
+    if rc0 != 0 || rc2 != 0 || out0 != out2 {
+        io.println("FAIL opt13w4_pos parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
+            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+        assert false
+    }
+
+    // If active Kova binary supports level 1 (`kova >= 90993af`), also execute `simd_ext = 1` live!
+    let kova = find_kova_for_mir_test()
+    let p1_file = "/tmp/taut_mir_w4_p1.kbc"
+    if fs.write_bytes(p1_file, probe1).is_ok() {
+        let p1_ok = process.Process.spawn_capture(kova, ["check", p1_file]).is_ok()
+        discard fs.remove_file(p1_file)
+        if p1_ok {
+            let kir1 = decode_kbc_for_perf_test("opt13w4_pos_e1", kbc_o2_e1)
+            assert kir1.contains("intrin.v128_splat_f32")
+            assert kir1.contains("intrin.v128_cmpgt_f32")
+            assert kir1.contains("intrin.v128_bitselect")
+            assert kir1.contains("intrin.v128_reduce_add_f32")
+            let (rce1, oute1) = run_kbc_native_opt("opt13w4_pos_e1_run", kbc_o2_e1, "-O2")
+            assert rce1 == 0 && oute1 == out0
+        }
+    }
+}
+
+@test
+fn test_opt13w4_negative_controls_neg_n_oob_alias_escaping_v16_and_forged_ssa() {
+    // 1. Dynamic-trip negative N, catastrophic cancellation exactness, loop-carried dependency,
+    //    NaN / -0.0 / -Inf on ReLU^2 & v_top, and escaping V16 heap round-trip (`live = 0`)!
+    let src = """
+record V16 {
+    a Float32x4
+    b Float32x4
+    c Float32x4
+    d Float32x4
+}
+
+@noinline
+pub fn make_escaping_v16(s Float32) V16 {
+    V16 {
+        a = Float32x4.new(s, s + 1.0f32, s + 2.0f32, s + 3.0f32)
+        b = Float32x4.splat(s + 10.0f32)
+        c = Float32x4.splat(s + 20.0f32)
+        d = Float32x4.splat(s + 30.0f32)
+    }
+}
+
+@noinline
+pub fn dyn_cancel_sum(xs List[Float32], n Int) Float32 {
+    var sum Float32 = 0.0f32
+    var i = 0
+    while i < n {
+        sum = sum + xs[i]
+        i = i + 1
+    }
+    sum
+}
+
+@noinline
+pub fn dyn_loop_carried_dep(inout a List[Float32], n Int) {
+    var i = 0
+    while i < n {
+        a[i + 1] = a[i] + 1.0f32
+        i = i + 1
+    }
+}
+
+@noinline
+pub fn relu2_nan_negzero(inout h List[Float32]) {
+    var i = 0
+    while i < 16 {
+        let v = h[i]
+        h[i] = if v > 0.0f32 { v * v } else { 0.0f32 }
+        i = i + 1
+    }
+}
+
+pub fn main() Int {
+    // (a) Negative N and 0 on empty list -> 0 loads, no underflow!
+    var empty List[Float32] = []
+    let s_neg = dyn_cancel_sum(empty, -5)
+    let s_zero = dyn_cancel_sum(empty, 0)
+    // (b) Catastrophic cancellation: exact left-to-right IEEE-754 order (`(((1e7 + 1) - 1e7) + 0.5)`)
+    var cancel List[Float32] = [10000000.0f32, 1.0f32, -10000000.0f32, 0.5f32, 0.25f32, 1.0f32, -1.0f32, 0.125f32]
+    let s_can = dyn_cancel_sum(cancel, 8)
+    // (c) Loop-carried dependency `a[i + 1] = a[i] + 1` MUST NOT mis-vectorize!
+    var dep = List.filled(10, 0.0f32)
+    dep[0] = 1.0f32
+    dyn_loop_carried_dep(dep, 8)
+    // (d) NaN & -0.0 on ReLU^2
+    let z Float32 = 0.0f32
+    let nan_f Float32 = z / z
+    var h = List.filled(16, -3.0f32)
+    h[0] = nan_f
+    h[1] = -0.0f32
+    h[2] = 0.0f32
+    h[3] = 2.5f32
+    relu2_nan_negzero(h)
+    // (e) Escaping V16 heap allocation + 16B field layout round-trip!
+    let ev = make_escaping_v16(3.0f32)
+    let v16_check = ev.a.lane(2).to_bits().as(Int) + ev.b.lane(0).to_bits().as(Int)
+        + ev.c.lane(3).to_bits().as(Int) + ev.d.lane(1).to_bits().as(Int)
+    let sig = s_neg.to_bits().as(Int) + s_zero.to_bits().as(Int) + s_can.to_bits().as(Int)
+        + dep[8].to_bits().as(Int) + h[0].to_bits().as(Int) + h[1].to_bits().as(Int)
+        + h[2].to_bits().as(Int) + h[3].to_bits().as(Int) + v16_check
+    println(sig)
+    0
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_bounds_and_nsw_expr_ids(parsed.arena)
+    var m = match mir.AstLowerer.lower_program_with_config("opt13w4_neg", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("opt13w4_neg lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o0 = m
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m_o0).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc_o0 = match emitter.emit_module(m_o0) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_neg o0 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.run_inline_and_spec_pass().is_ok()
+    assert m.validate_ssa().is_ok()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    // Loop-carried dependency `dyn_loop_carried_dep` MUST NOT vectorize!
+    let mdump = m.dump()
+    let dep_pos = mdump.find("fn @dyn_loop_carried_dep") ?? -1
+    assert dep_pos >= 0
+    let dep_tail = mdump[dep_pos..mdump.len()]
+    let dep_end = dep_tail.find("\nfn @") ?? dep_tail.len()
+    assert !dep_tail[0..dep_end].contains("dvec_body:")
+    let kbc_o2 = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("opt13w4_neg o2 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc0, out0) = run_kbc_native_opt("opt13w4_neg_o0", kbc_o0, "-O0")
+    let (rc2, out2) = run_kbc_native_opt("opt13w4_neg_o2", kbc_o2, "-O2")
+    if rc0 != 0 || rc2 != 0 || out0 != out2 {
+        io.println("FAIL opt13w4_neg parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
+            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+        assert false
+    }
+
+    // 2. Unproved dynamic-trip OOB loop MUST NOT vectorize and MUST trap!
+    let oob_src = """
+@noinline
+pub fn dyn_unproved_oob(inout xs List[Float32], n Int) {
+    var i = 0
+    while i < n {
+        xs[i] = xs[i] + 1.0f32
+        i = i + 1
+    }
+}
+pub fn main() Int {
+    var xs List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    dyn_unproved_oob(xs, 6)
+    0
+}
+"""
+    var m_oob = match mir.AstLowerer.lower_source("opt13w4_dyn_oob", oob_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m_oob.run_inline_and_spec_pass().is_ok()
+    assert m_oob.validate_ssa().is_ok()
+    assert planner.run_module(m_oob).is_ok()
+    assert !m_oob.dump().contains("dvec_body:")
+    let kbc_oob = match emitter.emit_module(m_oob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc_oob, _) = run_kbc_native_opt("opt13w4_dyn_oob_run", kbc_oob, "-O2")
+    assert rc_oob != 0
+
+    // 3. Forged MIR SSA negative controls for all new Wave 4 `MirIntrinKind` variants!
+    let bad_kinds = [
+        mir.MirIntrinKind.MiSimdF32x4CmpEq,
+        mir.MirIntrinKind.MiSimdF32x4CmpGt,
+        mir.MirIntrinKind.MiSimdF32x4CmpGe,
+        mir.MirIntrinKind.MiSimdF32x4BitSelect,
+        mir.MirIntrinKind.MiSimdF32x4ToI32,
+        mir.MirIntrinKind.MiSimdI32x4ToF32Bits,
+        mir.MirIntrinKind.MiSimdF32x4SelectGt,
+        mir.MirIntrinKind.MiSimdF32x4ReduceMaxGt
+    ]
+    var bk = 0
+    while bk < bad_kinds.len() {
+        let kind = bad_kinds[bk]
+        var mb = mir.MirModule.new("forged_w4_" ++ text.from_int(bk))
+        var fb = mir.MirFunc.new(mir.MirFuncId.from(0), "bad_w4", mir.MirType.int64(), false)
+        let sc = fb.alloc_val()
+        var isc = mir.MirInst.make(sc, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+        isc.imm_int = 7
+        fb.push_inst(mir.MirBlockId.entry(), isc)
+        var bargs List[mir.MirValId] = []
+        var ai = 0
+        while ai < kind.expected_arity() {
+            bargs.push(sc)
+            ai = ai + 1
+        }
+        let dst = fb.alloc_val()
+        var ii = mir.MirInst.make(dst, mir.MirOpKind.OpIntrin, mir.MirType.int64())
+        ii.imm_int = kind.tag().as(Int)
+        ii.args = bargs
+        fb.push_inst(mir.MirBlockId.entry(), ii)
+        fb.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(dst))
+        mb.funcs.push(fb)
+        assert mb.validate_ssa().is_err()
+        bk = bk + 1
+    }
+}

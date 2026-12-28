@@ -85,7 +85,7 @@ impl HighMirPccExporter {
     ) Result[HighMirPccBundle, PccExportError]
         ensures match result {
         Ok(_) => true
-        Err(_) => len(m.funcs) > 0
+        Err(_) => m.funcs.len() > 0
     }
     {
         var exp = HighMirPccExporter {
@@ -99,7 +99,7 @@ impl HighMirPccExporter {
             has_narrow = false
             has_list_ret = false
         }
-        if len(m.funcs) == 0 {
+        if m.funcs.len() == 0 {
             let b = text.TextBuilder.new()
             exp.emit_preamble_lean(b)
             let eb = text.TextBuilder.new()
@@ -120,7 +120,7 @@ impl HighMirPccExporter {
 
     pure fn find_exported(self, mir_name Text) Option[PccFnExport] {
         var i = 0
-        while i < len(self.exported_fns) {
+        while i < self.exported_fns.len() {
             if self.exported_fns[i].fn_name == mir_name {
                 return Some(self.exported_fns[i])
             }
@@ -131,9 +131,9 @@ impl HighMirPccExporter {
 
     pure fn record_field_name(self, rec_name Text, foff Int) Text {
         let ridx = self.module.find_record(rec_name)
-        if ridx >= 0 && ridx < len(self.module.records) {
+        if ridx >= 0 && ridx < self.module.records.len() {
             let rec = self.module.records[ridx]
-            if foff >= 0 && foff < len(rec.field_names) {
+            if foff >= 0 && foff < rec.field_names.len() {
                 return pcc_sanitize_ident(rec.field_names[foff])
             }
         }
@@ -142,13 +142,13 @@ impl HighMirPccExporter {
 
     pure fn emit_records_lean(self, b text.TextBuilder) {
         var ri = 0
-        while ri < len(self.module.records) {
+        while ri < self.module.records.len() {
             let rec = self.module.records[ri]
             b.push("structure ")
             b.push(pcc_sanitize_ident(rec.name))
             b.push_line(" where")
             var fi = 0
-            while fi < len(rec.field_names) && fi < len(rec.field_tys) {
+            while fi < rec.field_names.len() && fi < rec.field_tys.len() {
                 let fty = pcc_mir_type_to_lean(rec.field_tys[fi]) ?? "Int"
                 b.push("  ")
                 b.push(pcc_sanitize_ident(rec.field_names[fi]))
@@ -226,7 +226,7 @@ impl HighMirPccExporter {
         inout tdivs List[PccTdivSite]
     ) Result[Bool, PccExportError] {
         let bi = bb_id.raw()
-        if bi < 0 || bi >= len(f.blocks) {
+        if bi < 0 || bi >= f.blocks.len() {
             return Err(PccExportError {
                     fn_name = f.name
                     vc = VcOrigin.make(
@@ -242,7 +242,7 @@ impl HighMirPccExporter {
         }
         let blk = f.blocks[bi]
         var ii = 0
-        while ii < len(blk.insts) {
+        while ii < blk.insts.len() {
             let ins = blk.insts[ii]
             let orig_sp = match f.prov.find_inst_origin(ins.dst) {
                 Some(o) => o.span
@@ -281,14 +281,14 @@ impl HighMirPccExporter {
                 MirOpKind.OpCopy => {
                     let s = env.get_val(ins.a0)
                     let idx0 = ins.a0.raw()
-                    let has_p = idx0 >= 0 && idx0 < len(env.val_has_prop) && env.val_has_prop[idx0]
+                    let has_p = idx0 >= 0 && idx0 < env.val_has_prop.len() && env.val_has_prop[idx0]
                     let p_s = if has_p { env.get_prop(ins.a0) } else { "" }
                     env.set_val(ins.dst, s, p_s, has_p)
                 }
                 MirOpKind.OpLocalAlloc => {}
                 MirOpKind.OpLocalLoad => {
                     let li = ins.local_id.raw()
-                    if li >= 0 && li < len(env.locals) {
+                    if li >= 0 && li < env.locals.len() {
                         let lv = env.locals[li]
                         env.set_val(ins.dst, lv, "", false)
                     } else {
@@ -308,7 +308,7 @@ impl HighMirPccExporter {
                 }
                 MirOpKind.OpLocalStore => {
                     let li = ins.local_id.raw()
-                    if li >= 0 && li < len(env.locals) {
+                    if li >= 0 && li < env.locals.len() {
                         env.locals[li] = env.get_val(ins.a0)
                     }
                 }
@@ -317,8 +317,8 @@ impl HighMirPccExporter {
                 }
                 MirOpKind.OpCowEnsureUnique => {
                     let a0i = ins.a0.raw()
-                    let lid = if a0i >= 0 && a0i < len(env.local_ptr_of) { env.local_ptr_of[a0i] } else { -1 }
-                    if lid >= 0 && lid < len(env.locals) {
+                    let lid = if a0i >= 0 && a0i < env.local_ptr_of.len() { env.local_ptr_of[a0i] } else { -1 }
+                    if lid >= 0 && lid < env.locals.len() {
                         let lv = env.locals[lid]
                         env.set_val(ins.dst, lv, "", false)
                         env.set_cow_local(ins.dst, lid)
@@ -339,7 +339,7 @@ impl HighMirPccExporter {
                 }
                 MirOpKind.OpAllocRecord => {
                     let ridx = self.module.find_record(ins.imm_str)
-                    if ridx < 0 || ridx >= len(self.module.records) {
+                    if ridx < 0 || ridx >= self.module.records.len() {
                         return Err(PccExportError {
                                 fn_name = f.name
                                 vc = VcOrigin.make(
@@ -357,7 +357,7 @@ impl HighMirPccExporter {
                     let rb = text.TextBuilder.new()
                     rb.push("{ ")
                     var fi = 0
-                    while fi < len(rec.field_names) && fi < len(ins.args) {
+                    while fi < rec.field_names.len() && fi < ins.args.len() {
                         if fi > 0 { rb.push(", ") }
                         rb.push(pcc_sanitize_ident(rec.field_names[fi]))
                         rb.push(" := ")
@@ -375,16 +375,16 @@ impl HighMirPccExporter {
                         pcc_sanitize_ident(ins.imm_str)
                     } else {
                         let a0i = ins.a0.raw()
-                        let lid = if a0i >= 0 && a0i < len(env.cow_local_of) { env.cow_local_of[a0i] } else { -1 }
-                        let rname = if lid >= 0 && lid < len(f.locals) { f.locals[lid].ty.name } else { "" }
+                        let lid = if a0i >= 0 && a0i < env.cow_local_of.len() { env.cow_local_of[a0i] } else { -1 }
+                        let rname = if lid >= 0 && lid < f.locals.len() { f.locals[lid].ty.name } else { "" }
                         self.record_field_name(rname, ins.imm_int)
                     }
                     env.set_val(ins.dst, "(" ++ base_s ++ ")." ++ fname, "", false)
                 }
                 MirOpKind.OpFieldSet => {
                     let a0i = ins.a0.raw()
-                    let lid = if a0i >= 0 && a0i < len(env.cow_local_of) { env.cow_local_of[a0i] } else { -1 }
-                    if lid < 0 || lid >= len(env.locals) || lid >= len(f.locals) {
+                    let lid = if a0i >= 0 && a0i < env.cow_local_of.len() { env.cow_local_of[a0i] } else { -1 }
+                    if lid < 0 || lid >= env.locals.len() || lid >= f.locals.len() {
                         return Err(PccExportError {
                                 fn_name = f.name
                                 vc = VcOrigin.make(
@@ -543,7 +543,9 @@ impl HighMirPccExporter {
                             | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
                             | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
                             | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
-                            | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => " = "
+                            | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
+                            | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack
+                            | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => " = "
                     }
                     let ps = "(" ++ a ++ prop_op ++ b ++ ")"
                     env.set_val(ins.dst, "(decide " ++ ps ++ ")", ps, true)
@@ -555,12 +557,12 @@ impl HighMirPccExporter {
                 MirOpKind.OpListNew => {
                     self.has_list_ret = true
                     let lb = text.TextBuilder.new()
-                    let e0 = if len(ins.args) > 0 { env.get_val(ins.args[0]) } else { "(0 : Int)" }
-                    let e1 = if len(ins.args) > 1 { env.get_val(ins.args[1]) } else { "(0 : Int)" }
-                    let e2 = if len(ins.args) > 2 { env.get_val(ins.args[2]) } else { "(0 : Int)" }
-                    let e3 = if len(ins.args) > 3 { env.get_val(ins.args[3]) } else { "(0 : Int)" }
+                    let e0 = if ins.args.len() > 0 { env.get_val(ins.args[0]) } else { "(0 : Int)" }
+                    let e1 = if ins.args.len() > 1 { env.get_val(ins.args[1]) } else { "(0 : Int)" }
+                    let e2 = if ins.args.len() > 2 { env.get_val(ins.args[2]) } else { "(0 : Int)" }
+                    let e3 = if ins.args.len() > 3 { env.get_val(ins.args[3]) } else { "(0 : Int)" }
                     lb.push("({ len := (")
-                    lb.push_int(len(ins.args))
+                    lb.push_int(ins.args.len())
                     lb.push(" : Int), e0 := (")
                     lb.push(e0)
                     lb.push("), e1 := (")
@@ -571,7 +573,7 @@ impl HighMirPccExporter {
                     lb.push(e3)
                     lb.push("), at_fn := fun _i => ")
                     var ai = 0
-                    while ai < len(ins.args) {
+                    while ai < ins.args.len() {
                         lb.push("if _i = (")
                         lb.push_int(ai)
                         lb.push(" : Int) then (")
@@ -626,13 +628,13 @@ impl HighMirPccExporter {
                             cb.push(callee.lean_fn_name)
                             var io_lid = -1
                             var ai = 0
-                            while ai < len(ins.args) {
+                            while ai < ins.args.len() {
                                 cb.push(" ")
                                 if callee.is_inout && ai == callee.inout_idx {
                                     let a_raw = ins.args[ai].raw()
                                     let lid = if a_raw >= 0
-                                        && a_raw < len(env.local_ptr_of) { env.local_ptr_of[a_raw] } else { -1 }
-                                    if lid < 0 || lid >= len(env.locals) {
+                                        && a_raw < env.local_ptr_of.len() { env.local_ptr_of[a_raw] } else { -1 }
+                                    if lid < 0 || lid >= env.locals.len() {
                                         return Err(PccExportError {
                                                 fn_name = f.name
                                                 vc = VcOrigin.make(
@@ -650,7 +652,7 @@ impl HighMirPccExporter {
                                     cb.push("(")
                                     cb.push(env.locals[lid])
                                     cb.push(")")
-                                } else if ai < len(callee.param_tys)
+                                } else if ai < callee.param_tys.len()
                                     && callee.param_tys[ai].kind.tag() == MirTypeKind.MtList.tag() {
                                     let ln = env.get_val(ins.args[ai])
                                     cb.push(ln ++ "_len ")
@@ -664,7 +666,7 @@ impl HighMirPccExporter {
                             }
                             cb.push(")")
                             let call_e = cb.finish()
-                            if callee.is_inout && io_lid >= 0 && io_lid < len(env.locals) {
+                            if callee.is_inout && io_lid >= 0 && io_lid < env.locals.len() {
                                 if callee.returns_unit {
                                     env.locals[io_lid] = call_e
                                     env.set_val(ins.dst, "()", "", false)
@@ -702,7 +704,9 @@ impl HighMirPccExporter {
                     | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTextSlice
                     | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
                     | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
-                    | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr => {
+                    | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpFnAddr
+                    | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                    | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => {
                     return Err(PccExportError {
                             fn_name = f.name
                             vc = VcOrigin.make(
@@ -753,7 +757,7 @@ impl HighMirPccExporter {
         var env = env_in.clone_env()
         discard self.sym_exec_block_insts(f, bb_id, env, path_cond, branch_trace, vcs, tdivs)?
         let bi = bb_id.raw()
-        if bi < 0 || bi >= len(f.blocks) {
+        if bi < 0 || bi >= f.blocks.len() {
             return Err(PccExportError {
                     fn_name = f.name
                     vc = VcOrigin.make(
@@ -770,7 +774,7 @@ impl HighMirPccExporter {
         let tm = f.blocks[bi].term
         match tm.kind {
             MirTermKind.TermReturn => {
-                if inout_local >= 0 && inout_local < len(env.locals) {
+                if inout_local >= 0 && inout_local < env.locals.len() {
                     if returns_unit {
                         Ok(env.locals[inout_local])
                     } else {
@@ -783,7 +787,7 @@ impl HighMirPccExporter {
                     if f.ret_ty.kind.tag() == MirTypeKind.MtList.tag() && !rv_e.starts_with("({ len :=") {
                         var is_lp = false
                         var lpi = 0
-                        while lpi < len(f.params) {
+                        while lpi < f.params.len() {
                             if f.params[lpi].ty.kind.tag() == MirTypeKind.MtList.tag()
                                 && pcc_sanitize_ident(f.params[lpi].name) == rv_e {
                                 is_lp = true
@@ -804,14 +808,14 @@ impl HighMirPccExporter {
             }
             MirTermKind.TermJump => {
                 let dst_bi = tm.target.raw()
-                if dst_bi >= 0 && dst_bi < len(f.blocks) {
+                if dst_bi >= 0 && dst_bi < f.blocks.len() {
                     let dst_blk = f.blocks[dst_bi]
                     var pi = 0
-                    while pi < len(dst_blk.params) && pi < len(tm.args) {
+                    while pi < dst_blk.params.len() && pi < tm.args.len() {
                         let pv = dst_blk.params[pi].val
                         let av = tm.args[pi]
                         let a_idx = av.raw()
-                        let has_p = a_idx >= 0 && a_idx < len(env.val_has_prop) && env.val_has_prop[a_idx]
+                        let has_p = a_idx >= 0 && a_idx < env.val_has_prop.len() && env.val_has_prop[a_idx]
                         let ps = if has_p { env.get_prop(av) } else { "" }
                         env.set_val(pv, env.get_val(av), ps, has_p)
                         pi = mir_inc(pi)
@@ -825,10 +829,10 @@ impl HighMirPccExporter {
                 let c_prop = env.get_prop(tm.cond)
                 var then_env = env.clone_env()
                 let t_bi = tm.target.raw()
-                if t_bi >= 0 && t_bi < len(f.blocks) {
+                if t_bi >= 0 && t_bi < f.blocks.len() {
                     let tblk = f.blocks[t_bi]
                     var pi = 0
-                    while pi < len(tblk.params) && pi < len(tm.args) {
+                    while pi < tblk.params.len() && pi < tm.args.len() {
                         then_env.set_val(tblk.params[pi].val, env.get_val(tm.args[pi]), "", false)
                         pi = mir_inc(pi)
                     }
@@ -845,10 +849,10 @@ impl HighMirPccExporter {
 
                 var else_env = env.clone_env()
                 let e_bi = tm.else_target.raw()
-                if e_bi >= 0 && e_bi < len(f.blocks) {
+                if e_bi >= 0 && e_bi < f.blocks.len() {
                     let eblk = f.blocks[e_bi]
                     var pi = 0
-                    while pi < len(eblk.params) && pi < len(tm.else_args) {
+                    while pi < eblk.params.len() && pi < tm.else_args.len() {
                         else_env.set_val(eblk.params[pi].val, env.get_val(tm.else_args[pi]), "", false)
                         pi = mir_inc(pi)
                     }
@@ -913,7 +917,7 @@ impl HighMirPccExporter {
         var env = env_in.clone_env()
         discard self.sym_exec_block_insts(f, bb_id, env, path_cond, branch_trace, vcs, tdivs)?
         let bi = bb_id.raw()
-        if bi < 0 || bi >= len(f.blocks) {
+        if bi < 0 || bi >= f.blocks.len() {
             return Err(PccExportError {
                     fn_name = f.name
                     vc = VcOrigin.make(
@@ -961,10 +965,10 @@ impl HighMirPccExporter {
                     return Ok(true)
                 }
                 let dst_bi = tm.target.raw()
-                if dst_bi >= 0 && dst_bi < len(f.blocks) {
+                if dst_bi >= 0 && dst_bi < f.blocks.len() {
                     let dst_blk = f.blocks[dst_bi]
                     var pi = 0
-                    while pi < len(dst_blk.params) && pi < len(tm.args) {
+                    while pi < dst_blk.params.len() && pi < tm.args.len() {
                         env.set_val(dst_blk.params[pi].val, env.get_val(tm.args[pi]), "", false)
                         pi = mir_inc(pi)
                     }

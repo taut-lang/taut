@@ -71,7 +71,7 @@ impl ThreeSurfaceOptions {
     }
 
     pub pure fn with_requirements(self, reqs List[ExpectedRequirement]) ThreeSurfaceOptions
-        ensures len(result.requirements) == len(reqs)
+        ensures result.requirements.len() == reqs.len()
     {
         var o = self
         o.requirements = reqs
@@ -142,7 +142,7 @@ pub record ThreeSurfaceReceiptResult {
 impl ThreeSurfaceReceiptResult {
     pub pure fn find_target(self, sym Text) Option[TargetSurfaceC] {
         var i = 0
-        while i < len(self.surface_c_targets) {
+        while i < self.surface_c_targets.len() {
             if self.surface_c_targets[i].program_symbol == sym {
                 return Some(self.surface_c_targets[i])
             }
@@ -161,20 +161,20 @@ impl ThreeSurfaceReceiptResult {
         b.push(" accepted="); b.push_int(self.surface_a_accepted); b.push("/"); b.push_int(self.surface_a_expected)
         b.push(" failed="); b.push_int(self.surface_a_failed); b.push_line("")
         b.push("  [Surface B] Obligation Binding: all_bound="); b.push(if self.surface_b_all_bound { "true" } else { "false" })
-        b.push(" obligations="); b.push_int(len(self.surface_b_obligations))
+        b.push(" obligations="); b.push_int(self.surface_b_obligations.len())
         b.push(" spec_unchanged_since_lock="); b.push(if self.surface_b_spec_unchanged_since_lock { "true" } else { "false" })
         b.push(" spec_adequacy_audited="); b.push_line(if self.surface_b_spec_adequacy_audited { "true" } else { "false" })
         b.push("  [Surface C] Spec Adequacy: audited="); b.push(if self.surface_c_adequacy_audited { "true" } else { "false" })
         b.push(" verdict="); b.push_line(self.surface_c_verdict.label())
         var ti = 0
-        while ti < len(self.surface_c_targets) {
+        while ti < self.surface_c_targets.len() {
             let t = self.surface_c_targets[ti]
             b.push("    target `"); b.push(t.program_symbol); b.push("`: "); b.push(t.adequacy_verdict.label())
             b.push(" (mutants killed="); b.push_int(t.killed_mutants); b.push("/"); b.push_int(t.total_mutants)
-            b.push(", survived="); b.push_int(t.survived_mutants); b.push(", bypass_cex="); b.push_int(len(t.negative_witnesses))
+            b.push(", survived="); b.push_int(t.survived_mutants); b.push(", bypass_cex="); b.push_int(t.negative_witnesses.len())
             b.push_line(")")
             var ri = 0
-            while ri < len(t.independent_requirements) {
+            while ri < t.independent_requirements.len() {
                 let r = t.independent_requirements[ri]
                 b.push("      - ["); b.push(r.status.label()); b.push("] "); b.push(r.name)
                 if !r.witness.is_empty() {
@@ -185,14 +185,14 @@ impl ThreeSurfaceReceiptResult {
                 ri = d_inc(ri)
             }
             var gi = 0
-            while gi < len(t.unknown_gaps) {
+            while gi < t.unknown_gaps.len() {
                 b.push("      ? unknown_gap: "); b.push_line(t.unknown_gaps[gi])
                 gi = d_inc(gi)
             }
-            if len(t.missing_properties) > 0 {
+            if t.missing_properties.len() > 0 {
                 b.push("      ! missing_properties: [")
                 var mpi = 0
-                while mpi < len(t.missing_properties) {
+                while mpi < t.missing_properties.len() {
                     if mpi > 0 { b.push(", ") }
                     b.push(t.missing_properties[mpi])
                     mpi = d_inc(mpi)
@@ -223,7 +223,7 @@ impl ThreeSurfaceReceiptEmitter {
         match doc.get("spec_surface") {
             Some(json.JArr(items)) => {
                 var i = 0
-                while i < len(items) {
+                while i < items.len() {
                     let e = items[i]
                     let sym = e.get_str("symbol") ?? ""
                     let ssha = e.get_str("spec_sha256") ?? ""
@@ -241,7 +241,7 @@ impl ThreeSurfaceReceiptEmitter {
 
     pure fn lookup_spec_digests(pairs List[SpecDigestPair], sym Text) Option[(Text, Text)] {
         var i = 0
-        while i < len(pairs) {
+        while i < pairs.len() {
             if pairs[i].symbol == sym {
                 return Some((pairs[i].spec_sha, pairs[i].cone_sha))
             }
@@ -252,7 +252,7 @@ impl ThreeSurfaceReceiptEmitter {
 
     pure fn push_unique_obligation(inout dst List[ObligationBindingRecord], rec ObligationBindingRecord) {
         var i = 0
-        while i < len(dst) {
+        while i < dst.len() {
             if dst[i].obligation_id == rec.obligation_id { return }
             i = d_inc(i)
         }
@@ -278,7 +278,7 @@ impl ThreeSurfaceReceiptEmitter {
         let d = SpecAstSlicer.find_fn_decl_parsed(parsed, fn_name) ?? return (reqs, enss, whrs, invs, false)
         is_law = receipt_attrs_has(d.attrs, "verify.law")
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             let cid = d.clauses[ci]
             let txt = ThreeSurfaceReceiptEmitter.fmt_ast_expr(parsed.arena, cid)
             match tv.classify_fn_clause(src, parsed.arena, cid) {
@@ -290,12 +290,12 @@ impl ThreeSurfaceReceiptEmitter {
             ci = d_inc(ci)
         }
         var si = 0
-        while si < len(d.body) {
+        while si < d.body.len() {
             match tv.arena_get_stmt(parsed.arena, d.body[si]) {
                 Some(st) => {
                     if st.kind.match(syntax.StmtKind.StWhile | syntax.StmtKind.StFor) {
                         var ii = 0
-                        while ii < len(st.invariants) {
+                        while ii < st.invariants.len() {
                             invs.push(ThreeSurfaceReceiptEmitter.fmt_ast_expr(parsed.arena, st.invariants[ii]))
                             ii = d_inc(ii)
                         }
@@ -311,7 +311,7 @@ impl ThreeSurfaceReceiptEmitter {
     pure fn push_unique_str(inout xs List[Text], s Text) {
         if s.is_empty() { return }
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             if xs[i] == s { return }
             i = d_inc(i)
         }
@@ -325,7 +325,12 @@ impl ThreeSurfaceReceiptEmitter {
         target Text,
         src Text,
         opts ThreeSurfaceOptions
-    ) Result[ThreeSurfaceReceiptResult, Text] {
+    ) Result[ThreeSurfaceReceiptResult, Text]
+        ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 {
+            return Err("empty source for three-surface receipt")
+        }
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
         let rep = tv.PureVerifier.check_parsed(parsed, expanded, false)
 
@@ -352,11 +357,11 @@ impl ThreeSurfaceReceiptEmitter {
         if opts.run_pcc_lean && no_non_vc_errs {
             match mir.HighMirPccExporter.export_source(target, expanded) {
                 Ok(bundle) => {
-                    if len(bundle.theorems) > 0 {
+                    if bundle.theorems.len() > 0 {
                         let pv = PccKernelGate.verify_bundle_taut_lean(bundle, false)
                         if pv.ok {
                             pcc_ok = true
-                            pcc_theorems = len(bundle.theorems)
+                            pcc_theorems = bundle.theorems.len()
                             pcc_bundle_opt = Some(bundle)
                             let lm = json.JsonValue.object()
                             .set("source_tactic_auto_proved", json.JInt(pcc_theorems))
@@ -392,7 +397,7 @@ impl ThreeSurfaceReceiptEmitter {
                             } else {
                                 // `taut_lean_replay` discharged all functional obligations that L0 left unsupported!
                                 let has_assumps = match raw_doc.get("assumptions") {
-                                    Some(json.JArr(xs)) => len(xs) > 0
+                                    Some(json.JArr(xs)) => xs.len() > 0
                                     _ => false
                                 }
                                 let pcc_verdict = if has_assumps {
@@ -400,12 +405,13 @@ impl ThreeSurfaceReceiptEmitter {
                                 } else {
                                     taut_kernel.ReceiptVerdict.ProvedClean
                                 }
+                                let (dk_certs, dk_thms) = Layer3ReceiptHelper.live_dep_kernel_counts(rep, false, rep.sorry_taint.has_any_taint())
                                 let pcc_ps = json.JsonValue.object()
                                 .set("l0_fast", json.JInt(receipt_clamp_nonneg(rep.l0_proofs)))
                                 .set("l1_smt", json.JInt(0))
                                 .set("lean4_certified", json.JInt(pcc_theorems))
-                                .set("dep_kernel_certs", json.JInt(0))
-                                .set("dep_kernel_theorems", json.JInt(0))
+                                .set("dep_kernel_certs", json.JInt(dk_certs))
+                                .set("dep_kernel_theorems", json.JInt(dk_thms))
                                 .set("total_proofs", json.JInt(pcc_theorems))
                                 .set("diagnostics_count", json.JInt(0))
                                 .set("disk_cache_hit", json.JBool(false))
@@ -423,7 +429,7 @@ impl ThreeSurfaceReceiptEmitter {
                                 // Update property endpoints to reflect `taut_lean` discharge
                                 var pcc_pe_arr List[json.JsonValue] = []
                                 var pei = 0
-                                while pei < len(bundle.theorems) {
+                                while pei < bundle.theorems.len() {
                                     let thm = bundle.theorems[pei]
                                     match taut_kernel.PropertyEndpoint.try_new(
                                         "lean::" ++ thm.thm_name,
@@ -437,7 +443,7 @@ impl ThreeSurfaceReceiptEmitter {
                                     }
                                     pei = d_inc(pei)
                                 }
-                                if len(pcc_pe_arr) > 0 {
+                                if pcc_pe_arr.len() > 0 {
                                     raw_doc = raw_doc.set("property_endpoints", json.JArr(pcc_pe_arr))
                                 }
                             }
@@ -448,7 +454,7 @@ impl ThreeSurfaceReceiptEmitter {
             }
         }
         let eff_base_verdict = if !l0_green && pcc_ok {
-            let has_a = match raw_doc.get("assumptions") { Some(json.JArr(xs)) => len(xs) > 0, _ => false }
+            let has_a = match raw_doc.get("assumptions") { Some(json.JArr(xs)) => xs.len() > 0, _ => false }
             if has_a { taut_kernel.ReceiptVerdict.ProvedWithAssumptions } else { taut_kernel.ReceiptVerdict.ProvedClean }
         } else {
             base_res.verdict
@@ -485,7 +491,7 @@ impl ThreeSurfaceReceiptEmitter {
             ThreeSurfaceReceiptEmitter.push_unique_str(backends_exec, "TautKernel")
         }
         let sa_axioms List[Text] = []
-        let sa_zero_sorry = true
+        let sa_zero_sorry = !rep.sorry_taint.has_any_taint() && !base_res.receipt_json.contains("\"has_sorry\":true")
         let sa_expected = if pcc_ok && !l0_green {
             pcc_theorems
         } else {
@@ -500,12 +506,12 @@ impl ThreeSurfaceReceiptEmitter {
         let sa_unproved = receipt_clamp_nonneg(if sa_expected > d_add(sa_accepted, sa_failed) {
                 sa_expected - d_add(sa_accepted, sa_failed)
             } else { 0 })
-        let sa_verdict = if sa_failed > 0 {
+        let sa_verdict = if sa_failed > 0 || !sa_zero_sorry {
             taut_kernel.CoverageVerdict.Failed
         } else {
             taut_kernel.classify_coverage_verdict(sa_expected, sa_accepted, sa_unproved)
         }
-        let sa_all_green = sa_verdict == taut_kernel.CoverageVerdict.Covered
+        let sa_all_green = sa_zero_sorry && sa_verdict == taut_kernel.CoverageVerdict.Covered
             && sa_expected > 0 && sa_accepted >= sa_expected && sa_failed == 0 && sa_unproved == 0
 
         // --- Surface B: Explicit Per-Obligation Spec Bindings ---
@@ -513,7 +519,7 @@ impl ThreeSurfaceReceiptEmitter {
         var ord_fns List[Text] = []
         var ord_cnts List[Int] = []
         var ci = 0
-        while ci < len(rep.clause_outcomes) {
+        while ci < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[ci]
             let (_, fn_enss, _, _, fn_is_law) = ThreeSurfaceReceiptEmitter.collect_fn_clause_texts(
                 expanded, parsed, co.fn_name
@@ -529,13 +535,13 @@ impl ThreeSurfaceReceiptEmitter {
             }
             let ord = next_ord(ord_fns, ord_cnts, co.fn_name ++ "::" ++ kslug)
             let oid = co.fn_name ++ "::" ++ kslug ++ "::" ++ text.from_int(ord)
-            let stxt = if co.kind.tag() == tv.ClauseKind.ClauseEnsures.tag() && ord >= 0 && ord < len(fn_enss) {
+            let stxt = if co.kind.tag() == tv.ClauseKind.ClauseEnsures.tag() && ord >= 0 && ord < fn_enss.len() {
                 fn_enss[ord]
             } else {
                 co.detail
             }
             let l0_acc = co.status.tag() == tv.ClauseStatus.Proved.tag()
-            let accepted = l0_acc || pcc_ok
+            let accepted = (l0_acc || pcc_ok) && !rep.sorry_taint.is_tainted(co.fn_name)
             let clayer = if l0_acc {
                 if co.detail.contains("Farkas") || co.detail.contains("farkas") {
                     taut_kernel.CheckerLayerKind.KernelFarkas
@@ -570,12 +576,14 @@ impl ThreeSurfaceReceiptEmitter {
             ci = d_inc(ci)
         }
         var si = 0
-        while si < len(rep.hir.fn_safety) {
+        while si < rep.hir.fn_safety.len() {
             let fs = rep.hir.fn_safety[si]
             if fs.has_safety_proof || fs.has_safety_diag {
-                let accepted = !fs.has_safety_diag
+                let accepted = !fs.has_safety_diag && !rep.sorry_taint.is_tainted(fs.fn_name)
                 let clayer = if !accepted {
                     taut_kernel.CheckerLayerKind.Unproved
+                } else if fs.best_tier.tag() == tv.ProofTier.TierDepKernel.tag() {
+                    taut_kernel.CheckerLayerKind.TautLeanReplay
                 } else if fs.best_tier.tag() == tv.ProofTier.TierKernelFarkas.tag() {
                     taut_kernel.CheckerLayerKind.KernelFarkas
                 } else if fs.best_tier.tag() == tv.ProofTier.TierKernelBvBounds.tag() {
@@ -609,13 +617,13 @@ impl ThreeSurfaceReceiptEmitter {
         match pcc_bundle_opt {
             Some(pb) => {
                 var ti = 0
-                while ti < len(pb.theorems) {
+                while ti < pb.theorems.len() {
                     let thm = pb.theorems[ti]
                     let (_, thm_enss, _, _, _) = ThreeSurfaceReceiptEmitter.collect_fn_clause_texts(
                         expanded, parsed, thm.fn_name
                     )
                     let thm_txt = if thm.vc.kind.tag() == mir.VcOriginKind.VcEnsures.tag()
-                        && thm.vc.index >= 0 && thm.vc.index < len(thm_enss) {
+                        && thm.vc.index >= 0 && thm.vc.index < thm_enss.len() {
                         thm_enss[thm.vc.index]
                     } else {
                         thm.vc.label
@@ -654,13 +662,13 @@ impl ThreeSurfaceReceiptEmitter {
             taut_kernel.CheckerLayerKind.Unproved
         }
         var sdi = 0
-        while sdi < len(spec_digests) {
+        while sdi < spec_digests.len() {
             let sd = spec_digests[sdi]
             let (reqs_t, enss_t, whrs_t, invs_t, is_law_fn) = ThreeSurfaceReceiptEmitter.collect_fn_clause_texts(
                 expanded, parsed, sd.symbol
             )
             var rqi = 0
-            while rqi < len(reqs_t) {
+            while rqi < reqs_t.len() {
                 ThreeSurfaceReceiptEmitter.push_unique_obligation(
                     obls,
                     ObligationBindingRecord {
@@ -679,7 +687,7 @@ impl ThreeSurfaceReceiptEmitter {
                 rqi = d_inc(rqi)
             }
             var ivi = 0
-            while ivi < len(invs_t) {
+            while ivi < invs_t.len() {
                 ThreeSurfaceReceiptEmitter.push_unique_obligation(
                     obls,
                     ObligationBindingRecord {
@@ -698,7 +706,7 @@ impl ThreeSurfaceReceiptEmitter {
                 ivi = d_inc(ivi)
             }
             var whi = 0
-            while whi < len(whrs_t) {
+            while whi < whrs_t.len() {
                 ThreeSurfaceReceiptEmitter.push_unique_obligation(
                     obls,
                     ObligationBindingRecord {
@@ -716,7 +724,7 @@ impl ThreeSurfaceReceiptEmitter {
                 )
                 whi = d_inc(whi)
             }
-            if is_law_fn && len(enss_t) == 0 {
+            if is_law_fn && enss_t.len() == 0 {
                 ThreeSurfaceReceiptEmitter.push_unique_obligation(
                     obls,
                     ObligationBindingRecord {
@@ -735,12 +743,12 @@ impl ThreeSurfaceReceiptEmitter {
             }
             sdi = d_inc(sdi)
         }
-        let sb_all_bound = len(obls) > 0 || sa_expected == 0
+        let sb_all_bound = obls.len() > 0 || sa_expected == 0
 
         // --- Surface C: Informal Requirement & Specification Adequacy ---
         var target_syms List[Text] = []
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag()
@@ -763,11 +771,11 @@ impl ThreeSurfaceReceiptEmitter {
         var agg_gaps = 0
         var agg_proven = 0
         var agg_pos = 0
-        var all_taut = len(target_syms) > 0
-        var all_na = len(target_syms) > 0
+        var all_taut = target_syms.len() > 0
+        var all_na = target_syms.len() > 0
 
         var tsi = 0
-        while tsi < len(target_syms)
+        while tsi < target_syms.len()
             invariant tsi >= 0 && agg_missing_cex >= 0 && agg_unknown_reqs >= 0 && agg_survived >= 0 && agg_bypass >= 0
             && agg_gaps >= 0 && agg_proven >= 0 && agg_pos >= 0
         {
@@ -778,7 +786,7 @@ impl ThreeSurfaceReceiptEmitter {
             let tc_na = tc.adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.NonApplicable
             if !tc_na { all_na = false }
             var rj = 0
-            while rj < len(tc.independent_requirements)
+            while rj < tc.independent_requirements.len()
                 invariant rj >= 0 && agg_proven >= 0 && agg_missing_cex >= 0 && agg_unknown_reqs >= 0
             {
                 let st = tc.independent_requirements[rj].status
@@ -792,9 +800,9 @@ impl ThreeSurfaceReceiptEmitter {
                 rj = d_inc(rj)
             }
             agg_survived = d_add(agg_survived, tc.survived_mutants)
-            agg_bypass = d_add(agg_bypass, len(tc.negative_witnesses))
-            agg_gaps = d_add(agg_gaps, len(tc.unknown_gaps))
-            agg_pos = d_add(agg_pos, len(tc.positive_witnesses))
+            agg_bypass = d_add(agg_bypass, tc.negative_witnesses.len())
+            agg_gaps = d_add(agg_gaps, tc.unknown_gaps.len())
+            agg_pos = d_add(agg_pos, tc.positive_witnesses.len())
             sc_targets.push(tc)
             tsi = d_inc(tsi)
         }
@@ -818,13 +826,13 @@ impl ThreeSurfaceReceiptEmitter {
 
         var layers_j List[json.JsonValue] = []
         var li = 0
-        while li < len(layers_exec) {
+        while li < layers_exec.len() {
             layers_j.push(json.JStr(layers_exec[li]))
             li = d_inc(li)
         }
         var backends_j List[json.JsonValue] = []
         var bki = 0
-        while bki < len(backends_exec) {
+        while bki < backends_exec.len() {
             backends_j.push(json.JStr(backends_exec[bki]))
             bki = d_inc(bki)
         }
@@ -843,7 +851,7 @@ impl ThreeSurfaceReceiptEmitter {
 
         var obls_j List[json.JsonValue] = []
         var oi = 0
-        while oi < len(obls) {
+        while oi < obls.len() {
             obls_j.push(obls[oi].to_json_value())
             oi = d_inc(oi)
         }
@@ -856,7 +864,7 @@ impl ThreeSurfaceReceiptEmitter {
 
         var tgts_j List[json.JsonValue] = []
         var tji = 0
-        while tji < len(sc_targets) {
+        while tji < sc_targets.len() {
             tgts_j.push(sc_targets[tji].to_json_value())
             tji = d_inc(tji)
         }
@@ -910,7 +918,17 @@ impl ThreeSurfaceReceiptEmitter {
     }
 
     /// Fail-closed verification of any Three-Surface receipt via `taut_kernel.ReceiptAuditor`.
-    pub pure fn verify_receipt(receipt_json Text, strict Bool) taut_kernel.AuditReport {
+    pub pure fn verify_receipt(receipt_json Text, strict Bool) taut_kernel.AuditReport
+        ensures receipt_json.len() == 0 => result.total == 0
+    {
+        if receipt_json.len() == 0 {
+            return taut_kernel.AuditReport.fail(
+                "taut-receipt-v1",
+                0,
+                0,
+                taut_kernel.CheckResult.rejected(taut_kernel.KernelErrCode.InvalidInput, "empty receipt JSON")
+            )
+        }
         let aud = taut_kernel.ReceiptAuditor.new()
         if strict {
             aud.audit_json_strict(receipt_json)
@@ -920,7 +938,9 @@ impl ThreeSurfaceReceiptEmitter {
     }
 
     /// CLI helper for `tautc check --three-surface-receipt [--lock-specs <lock>] [--receipt-out <out>] <file>`.
-    pub fn run_cli(path Text, opts CompileOptions) PccCliResult {
+    pub fn run_cli(path Text, opts CompileOptions) PccCliResult
+        ensures result.exit_code >= 0 && result.exit_code <= 1
+    {
         let src = match CompilerPipeline.bundle_source_with_local_imports(path) {
             Ok(s) => s
             Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json(taut_kernel.THREE_SURFACE_SCHEMA, path, "error", e)) }

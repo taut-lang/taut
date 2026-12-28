@@ -200,7 +200,7 @@ impl L0Verifier {
                 }
                 var res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
                 if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && !self.in_wrapping && !res_iv.empty
-                    && b.is_point() && b.lo > 0 && len(env.ext.lin_le_facts) > 0 {
+                    && b.is_point() && b.lo > 0 && env.ext.lin_le_facts.len() > 0 {
                     match expr_to_lin(arena, en.lhs, env, None, false, 0) {
                         Some(llin) => match LinExpr.constant(b.lo).sub(llin) {
                             Some(req) => if env.proves_lin_le_via_facts(req) {
@@ -215,6 +215,7 @@ impl L0Verifier {
                     if !a.empty && a.lo >= 0 && sub_is_same_var_pos_rem(arena, en.lhs, en.rhs, env) {
                         res_iv = res_iv.refine_ge(0)
                     }
+                    res_iv = tighten_sub_interval_rel(arena, en.lhs, en.rhs, res_iv, env)
                     match extract_ident_or_raw_in_env(arena, en.lhs, env) {
                         Some(lk) => match extract_ident_or_raw_in_env(arena, en.rhs, env) {
                             Some(rk) => {
@@ -293,7 +294,7 @@ impl L0Verifier {
                     match types.find_record(owner_tn) {
                         Some(ri) => {
                             var fi = 0
-                            while fi < len(ri.fields) {
+                            while fi < ri.fields.len() {
                                 if ri.fields[fi].name == en.text {
                                     let fty = types.get(ri.fields[fi].ty)
                                     iv = iv.intersect(self.initial_interval_for_ty(fty, types))
@@ -348,7 +349,7 @@ impl L0Verifier {
                         match arena_get_expr(arena, en.lhs) {
                             Some(arr_n) => {
                                 if arr_n.kind.tag() == syntax.ExprKind.ExList.tag() {
-                                    len_iv = Interval.point(len(arr_n.args))
+                                    len_iv = Interval.point(arr_n.args.len())
                                 }
                             }
                             None => {}
@@ -375,7 +376,7 @@ impl L0Verifier {
                                     match eval_const_int_in_env(arena, rn.rhs, env, 0) {
                                         Some(k) => {
                                             if k >= 1 {
-                                                match extract_len_target_name(arena, rn.lhs) {
+                                                match extract_len_target_name_in_env(arena, rn.lhs, env) {
                                                     Some(aname) => {
                                                         if aname == arr_name {
                                                             sym_lt_ok = true
@@ -403,7 +404,8 @@ impl L0Verifier {
                     }
                     if !sym_lt_ok && (self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env)
                         || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)
-                        || (!self.in_wrapping && env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env))) {
+                        || (!self.in_wrapping && (env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env)
+                                || prove_relational_slice_index(arena, en.rhs, arr_name, env)))) {
                         sym_lt_ok = true
                     }
                 }
@@ -487,7 +489,7 @@ impl L0Verifier {
                 target_iv
             }
             ExUnquote => {
-                if len(en.args) == 1 {
+                if en.args.len() == 1 {
                     self.eval_expr(arena, en.args[0], env, types, v_inc(depth))
                 } else {
                     Interval.top()
@@ -495,7 +497,7 @@ impl L0Verifier {
             }
             ExPackBits => {
                 var ai = 1
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     discard self.eval_expr(arena, en.args[ai], env, types, v_inc(depth))
                     ai = v_inc(v_inc(ai))
                 }
@@ -567,7 +569,7 @@ impl L0Verifier {
                 let recv_iv = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
                 var arg_ivs List[Interval] = []
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                     ai = v_inc(ai)
                 }
@@ -585,6 +587,10 @@ impl L0Verifier {
                     return Interval.top()
                 }
                 let owner_tn = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+                match self.eval_span_or_generic_static_method(arena, eid, en, owner_tn, env, types) {
+                    Some(siv) => { return siv }
+                    None => {}
+                }
                 if !owner_tn.is_empty() && types.find_method(owner_tn, en.text).is_none() {
                     match self.check_generic_trait_method_call(
                         arena, eid, en, owner_tn, recv_iv, arg_ivs, env, types
@@ -601,14 +607,15 @@ impl L0Verifier {
                 let has_user_method = !owner_tn.is_empty()
                     && (self.find_frame_summary(owner_tn ++ "." ++ en.text).is_some()
                     || types.find_method(owner_tn, en.text).is_some())
-                if en.text == "len" && len(en.args) == 0 && !has_user_method {
+                if en.text == "len" && en.args.len() == 0 && !has_user_method
+                    && env_allows_builtin_len(arena, en.lhs, env) {
                     match expr_arr_key_in_env(arena, en.lhs, env) {
                         Some(key) => { return env.get_len(key) }
                         None => {}
                     }
                     return Interval.alloc_len()
                 }
-                if en.text == "raw" && len(en.args) == 0 && !has_user_method {
+                if en.text == "raw" && en.args.len() == 0 && !has_user_method {
                     let bf_repr = bitfield_record_repr_name_indexed(arena, types, owner_tn)
                     if !bf_repr.is_empty() {
                         return self.initial_interval_for_ty(types.get(types.lookup_named_type(bf_repr)), types)
@@ -621,7 +628,7 @@ impl L0Verifier {
                         return recv_iv
                     }
                 }
-                if en.text == "tag" && len(en.args) == 0 {
+                if en.text == "tag" && en.args.len() == 0 {
                     match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
                         Some((_, dv)) => { return Interval.point(dv) }
                         None => {}
@@ -635,15 +642,15 @@ impl L0Verifier {
                         }
                     }
                 }
-                if en.text == "abs" && len(en.args) == 0 && self.is_float_expr(arena, en.lhs, types, 0) {
+                if en.text == "abs" && en.args.len() == 0 && self.is_float_expr(arena, en.lhs, types, 0) {
                     self.record_or_taint_float_site(arena, eid, env, types)
                 }
-                if !has_user_method && en.text == "byte_at" && len(en.args) == 1 && owner_tn.match("Text" | "Bytes") {
+                if !has_user_method && en.text == "byte_at" && en.args.len() == 1 && owner_tn.match("Text" | "Bytes") {
                     return Interval.range(0, 255)
                 }
-                if !has_user_method && en.text.match("read" | "read_volatile") && len(en.args) == 0 {
+                if !has_user_method && en.text.match("read" | "read_volatile") && en.args.len() == 0 {
                     let er = eid.raw()
-                    if er > 0 && er < len(self.hir_expr_tys) {
+                    if er > 0 && er < self.hir_expr_tys.len() {
                         let ht = types.get(self.hir_expr_tys[er])
                         if ht.is_int_scalar() { return self.initial_interval_for_ty(ht, types) }
                     }
@@ -660,11 +667,16 @@ impl L0Verifier {
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
                     | "saturating_add" | "saturating_sub" | "saturating_mul"
                 ) {
+                    let er = eid.raw()
+                    if er > 0 && er < self.hir_expr_tys.len() {
+                        let hiv = self.initial_interval_for_ty(types.get(self.hir_expr_tys[er]), types)
+                        if !hiv.is_top() { return hiv }
+                    }
                     let rtid = self.infer_l0_ty_id(arena, en.lhs, types, 0)
                     return self.initial_interval_for_ty(types.get(rtid), types)
                 }
                 if !has_user_method {
-                    if en.text == "push" && len(en.args) == 1 && len(arg_ivs) == 1 {
+                    if en.text == "push" && en.args.len() == 1 && arg_ivs.len() == 1 {
                         self.check_list_elem_ag(
                             arena,
                             en.lhs,
@@ -692,7 +704,7 @@ impl L0Verifier {
                     }
                     self.apply_container_view_method(arena, eid, owner_tn, pre_len_lo, pre_views, env)
                 }
-                if en.text == "from" && len(en.args) == 1 && len(arg_ivs) == 1 {
+                if en.text == "from" && en.args.len() == 1 && arg_ivs.len() == 1 {
                     let from_tname = match arena_get_expr(arena, en.lhs) {
                         Some(tn) => if tn.kind.tag() == syntax.ExprKind.ExIdent.tag()
                             && !self.is_shadowed_callee(tn.text, env) {
@@ -731,17 +743,17 @@ impl L0Verifier {
                 }
                 var applied_method_frame = false
                 if !owner_tn.is_empty() {
-                    match self.find_frame_summary(owner_tn ++ "." ++ en.text) {
+                    match self.find_method_or_trait_impl_frame(owner_tn, en.text) {
                         Some(fsum) => {
                             applied_method_frame = true
-                            if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
+                            if fsum.params.len() > 0 && fsum.params[0].param_name == "self" {
                                 discard self.check_frame_call_inout_aliasing(
                                     arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                 )
                                 let saved_sc_snap = self.save_span_cursor_snap_before_mut(
                                     arena, owner_tn, en.text, en.lhs, fsum.params[0], env
                                 )
-                                self.apply_method_self_frame_with_ensured_lens(
+                                self.apply_method_self_frame_with_inc(
                                     arena, eid, owner_tn, en.text, en.lhs, fsum.params[0], fsum.is_public, types, env
                                 )
                                 self.restore_span_cursor_snap_after_mut(owner_tn, en.text, saved_sc_snap, env)
@@ -797,24 +809,22 @@ impl L0Verifier {
                             if owner_tn.match(
                                 "Text" | "Int" | "Bool" | "Float" | "Float32" | "Float64" | "UInt8" | "UInt16"
                                 | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64" | "USize" | "ISize"
-                            ) {
+                            ) || (effect_is_simd_vec_ty(owner_tn) && !en.text.match("set_lane" | "store"))
+                                || (owner_tn.match("List" | "Bytes" | "Map" | "Set")
+                                && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
+                                applied_method_frame = true
+                            } else if is_ast_span_or_mutspan_expr(self, arena, en.lhs, strip_mod_qual_name(owner_tn), types)
+                                && en.text.match("get_byte" | "get" | "set_byte" | "set" | "subspan" | "as_span" | "addr" |
+                                "as_ptr" | "is_empty" | "len") {
                                 applied_method_frame = true
                             } else if types.find_record(owner_tn).is_some()
                                 && !frame_is_readonly_method(en.text)
                                 && !frame_is_mutating_container_method(en.text) {
                                 match expr_arr_key(arena, en.lhs) {
-                                    Some(key) => {
-                                        if key == key_root_ident(key) {
-                                            env.invalidate_whole_var(key)
-                                        } else {
-                                            env.invalidate_field_path(key)
-                                        }
-                                    }
+                                    Some(key) => if key == key_root_ident(key) { env.invalidate_whole_var(key) } else { env.invalidate_field_path(key) }
                                     None => {
                                         let root = scope_expr_root_ident(arena, en.lhs, 0)
-                                        if !root.is_empty() {
-                                            env.invalidate_whole_var(root)
-                                        }
+                                        if !root.is_empty() { env.invalidate_whole_var(root) }
                                     }
                                 }
                             }
@@ -834,9 +844,9 @@ impl L0Verifier {
                     var matched_any_sum = false
                     let cand_fs = self.frame_index.matching_method_or_free(en.text)
                     var ci = 0
-                    while ci < len(cand_fs) {
+                    while ci < cand_fs.len() {
                         let fsi = cand_fs[ci]
-                        if fsi >= 0 && fsi < len(self.frame_summaries) {
+                        if fsi >= 0 && fsi < self.frame_summaries.len() {
                             let fsum = self.frame_summaries[fsi]
                             matched_any_sum = true
                             let fn_len = fsum.fn_name.len()
@@ -846,8 +856,9 @@ impl L0Verifier {
                             } else { "" }
                             let matches_tparam = !tp_bounds.is_empty() && !owner_pfx.is_empty()
                                 && text_contains_word(tp_bounds, owner_pfx)
-                            if len(fsum.params) > 0 && fsum.params[0].param_name == "self" {
-                                if matches_tparam || (owner_tn.is_empty() && len(fsum.params) == v_inc(len(en.args))) {
+                            if fsum.params.len() > 0 && fsum.params[0].param_name == "self" {
+                                if matches_tparam
+                                    || (owner_tn.is_empty() && fsum.params.len() == v_inc(en.args.len())) {
                                     discard self.check_frame_call_inout_aliasing(
                                         arena, en.args, en.arg_names, 1, fsum, en.lhs, fsum.params[0].is_inout, fsum.fn_name, en.span, env
                                     )
@@ -862,7 +873,7 @@ impl L0Verifier {
                                 self.restore_span_cursor_snap_after_mut(eff_sc_owner, en.text, saved_sc_snap, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
                             } else {
-                                if matches_tparam || (owner_tn.is_empty() && len(fsum.params) == len(en.args)) {
+                                if matches_tparam || (owner_tn.is_empty() && fsum.params.len() == en.args.len()) {
                                     discard self.check_frame_call_inout_aliasing(
                                         arena, en.args, en.arg_names, 0, fsum, syntax.ExprId.none(), false, fsum.fn_name, en.span, env
                                     )
@@ -915,12 +926,20 @@ impl L0Verifier {
                     }
                     None => {}
                 }
+                let er_mc = eid.raw()
+                if er_mc > 0 && er_mc < self.hir_expr_tys.len() {
+                    return self.initial_interval_for_ty(types.get(self.hir_expr_tys[er_mc]), types)
+                }
                 Interval.top()
             }
             ExCall => {
+                if self.proof_state.has_std_proof && syntax.CursorContextExtractor.expr_is_sorry_call(arena, eid) {
+                    self.active_may_trap = true
+                    return Interval.top()
+                }
                 var arg_ivs List[Interval] = []
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     arg_ivs.push(self.eval_expr(arena, en.args[ai], env, types, v_inc(depth)))
                     ai = v_inc(ai)
                 }
@@ -962,21 +981,86 @@ impl L0Verifier {
                             self.invalidate_all_call_args(arena, en.args, env)
                             return Interval.top()
                         }
-                        if cn.text == "len" && len(en.args) == 1 {
+                        if cn.text == "len" && en.args.len() == 1 {
                             match expr_arr_key_in_env(arena, en.args[0], env) {
                                 Some(key) => { return env.get_len(key) }
                                 None => {}
                             }
                             return Interval.alloc_len()
                         }
-                        if cn.text == "unquote" && len(arg_ivs) == 1 {
+                        match self.eval_std_bytes_list_intrinsic_call(
+                            arena, cn.text, en.args, arg_ivs, env, en.span
+                        ) {
+                            Some(biv) => { return biv }
+                            None => {}
+                        }
+                        if cn.text == "ptr_read" && en.args.len() == 1 {
+                            let er_pr = eid.raw()
+                            if er_pr > 0 && er_pr < self.hir_expr_tys.len() {
+                                let ht = types.get(self.hir_expr_tys[er_pr])
+                                if ht.is_int_scalar() { return self.initial_interval_for_ty(ht, types) }
+                            }
+                            let pr_arg = match arena_get_expr(arena, en.args[0]) {
+                                Some(pa) => if pa.kind.tag() == syntax.ExprKind.ExCall.tag() && pa.args.len() == 2 {
+                                    match arena_get_expr(arena, pa.lhs) {
+                                        Some(pfn) => if pfn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                            && pfn.text == "ptr_add" { pa.args[0] } else { en.args[0] }
+                                        None => en.args[0]
+                                    }
+                                } else { en.args[0] }
+                                None => en.args[0]
+                            }
+                            let r_p = types.get(self.infer_l0_ty_id(arena, pr_arg, types, 0))
+                            if r_p.name.match("Ptr" | "MutPtr") || r_p.name.starts_with("Ptr[")
+                                || r_p.name.starts_with("MutPtr[") {
+                                if r_p.elem.raw() > 0 {
+                                    return self.initial_interval_for_ty(types.get(r_p.elem), types)
+                                }
+                                if r_p.name.contains("[UInt8]") || r_p.name.contains("[Byte]") {
+                                    return Interval.range(0, 255)
+                                }
+                                if r_p.name.contains("[UInt16]") { return Interval.range(0, 65535) }
+                                if r_p.name.contains("[UInt32]") { return Interval.range(0, 4294967295) }
+                                if r_p.name.contains("[Int32]") { return Interval.range(-2147483648, 2147483647) }
+                            }
+                            match arena_get_expr(arena, pr_arg) {
+                                Some(pn) => {
+                                    if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        let raw_tn = self.lookup_active_var_ty(pn.text)
+                                        let el_tn = self.lookup_active_var_elem(pn.text)
+                                        if raw_tn.contains("[UInt8]") || raw_tn.contains("[Byte]")
+                                            || el_tn.match("UInt8" | "Byte") { return Interval.range(0, 255) }
+                                        if raw_tn.contains("[UInt16]") || el_tn == "UInt16" {
+                                            return Interval.range(0, 65535)
+                                        }
+                                        if raw_tn.contains("[UInt32]") || el_tn == "UInt32" {
+                                            return Interval.range(0, 4294967295)
+                                        }
+                                        if raw_tn.contains("[Int32]") || el_tn == "Int32" {
+                                            return Interval.range(-2147483648, 2147483647)
+                                        }
+                                    } else if pn.kind.tag() == syntax.ExprKind.ExCast.tag() && pn.ty.is_some() {
+                                        let tidx = pn.ty.raw() - 1
+                                        if tidx >= 0 && tidx < arena.types.len() {
+                                            let tn = arena.types[tidx]
+                                            if tn.name.match("Ptr" | "MutPtr") && tn.args.len() == 1 {
+                                                let et = types.get(self.resolve_param_ty(arena, tn.args[0], types))
+                                                if et.is_int_scalar() { return self.initial_interval_for_ty(et, types) }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        if cn.text == "unquote" && arg_ivs.len() == 1 {
                             return arg_ivs[0]
                         }
-                        if cn.text.match("Some" | "Ok" | "Err") && len(en.args) == 1
+                        if cn.text.match("Some" | "Ok" | "Err") && en.args.len() == 1
                             && types.find_fn(cn.text).is_none() {
                             return Interval.top()
                         }
-                        match types.find_fn(cn.text) {
+                        match resolve_l0_fn_overload(arena, types, cn.text, en.args.len(), en.arg_names) {
                             Some(fs) => {
                                 // Validate and canonicalize named/positional/defaulted arguments via shared CallParamBinder!
                                 var ord_args List[syntax.ExprId] = en.args
@@ -1059,7 +1143,7 @@ impl L0Verifier {
                                         None => {
                                             self.active_bool_implies = []
                                             var ioi = 0
-                                            while ioi < len(ord_args) && ioi < len(fs.param_inout) {
+                                            while ioi < ord_args.len() && ioi < fs.param_inout.len() {
                                                 if fs.param_inout[ioi] && ord_args[ioi].is_some() {
                                                     let root = scope_expr_root_ident(arena, ord_args[ioi], 0)
                                                     if !root.is_empty() {
@@ -1075,8 +1159,8 @@ impl L0Verifier {
                                             Some(fd) => {
                                                 if fd.kind.tag() == syntax.DeclKind.DkFn.tag() && !fd.is_unsafe {
                                                     var wpi = 0
-                                                    while wpi < len(ord_args) && wpi < len(fs.param_inout)
-                                                        && wpi < len(fs.param_tys) {
+                                                    while wpi < ord_args.len() && wpi < fs.param_inout.len()
+                                                        && wpi < fs.param_tys.len() {
                                                         if fs.param_inout[wpi] && ord_args[wpi].is_some() {
                                                             let p_rec = unwrap_underlying_int_head_name(
                                                                 arena, types, types.get(fs.param_tys[wpi]).name, 0
@@ -1157,7 +1241,7 @@ impl L0Verifier {
                     discard self.eval_expr(arena, en.cond, env, types, v_inc(depth))
                 }
                 var ci = 0
-                while ci < len(en.args) {
+                while ci < en.args.len() {
                     discard self.eval_expr(arena, en.args[ci], env, types, v_inc(depth))
                     ci = v_inc(ci)
                 }
@@ -1166,210 +1250,30 @@ impl L0Verifier {
         }
     }
 
-    pure fn eval_and_check_record_lit(
-        inout self,
-        arena syntax.AstArena,
-        en syntax.ExprNode,
-        inout env L0Env,
-        types TypeTable,
-        depth Int
-    ) Interval {
-        var field_ivs List[Interval] = []
-        var ci = 0
-        while ci < len(en.args) {
-            field_ivs.push(self.eval_expr(arena, en.args[ci], env, types, depth))
-            ci = v_inc(ci)
-        }
-        if self.suppress_diags || self.defer_helper_ovf || env.is_unreachable() {
-            return Interval.top()
-        }
-        let rec = match types.find_record(en.text) {
-            Some(r) => r
-            None => { return Interval.top() }
-        }
-        var fi = 0
-        while fi < len(en.args) && fi < len(en.arg_names) && fi < len(field_ivs) {
-            let fnm = en.arg_names[fi]
-            let feid = en.args[fi]
-            if !fnm.is_empty() {
-                let ftid = record_direct_field_type_id_indexed(arena, types, rec.name, fnm)
-                self.check_record_field_float_ag(arena, rec.name, fnm, ftid, feid, env, types, en.span)
-                let oblig = ag_oblig_for_ast_type(arena, ftid, types, self.ptr_width_bits, 0)
-                if oblig.has_any() {
-                    let lbl = "record field `" ++ rec.name ++ "." ++ fnm ++ "` (`" ++ oblig.display_name ++ "`)"
-                    discard self.check_ag_value_against_oblig(
-                        arena,
-                        fnm,
-                        feid,
-                        field_ivs[fi],
-                        oblig,
-                        env,
-                        types,
-                        lbl,
-                        en.span
-                    )
-                }
-                self.check_escaped_record_wheres(arena, feid, env, types, en.span)
-            }
-            fi = v_inc(fi)
-        }
-        if len(rec.where_exprs) == 0 {
-            return Interval.top()
-        }
-        var lit_env = env.empty_preserving_raw_flags()
-        var cni = 0
-        while cni < len(env.const_names) {
-            let cn = env.const_names[cni]
-            lit_env.add_const_name(cn)
-            lit_env.set(cn, env.get(cn))
-            lit_env.record_var_type_tags(cn, true, true, false, false)
-            cni = v_inc(cni)
-        }
-        var bi = 0
-        while bi < len(env.bindings) {
-            let bn = env.bindings[bi].name
-            let abn = "$arg:" ++ bn
-            lit_env.set(abn, env.bindings[bi].iv)
-            lit_env.record_var_type_tags(
-                abn,
-                list_has_text(env.ext.int_scalar_vars, bn),
-                list_has_text(env.ext.i64_vars, bn),
-                list_has_text(env.ext.int_elem_arrs, bn),
-                list_has_text(env.ext.non_int_vars, bn)
-            )
-            bi = v_inc(bi)
-        }
-        var bfi = 0
-        while bfi < len(env.ext.bool_facts) {
-            lit_env.set_bool_fact("$arg:" ++ env.ext.bool_facts[bfi].name, env.ext.bool_facts[bfi].val)
-            bfi = v_inc(bfi)
-        }
-        var lfi = 0
-        while lfi < len(env.ext.lin_le_facts) {
-            lit_env.ext.lin_le_facts.push(LinLeFact { lin = env.ext.lin_le_facts[lfi].lin.with_prefixed_terms("$arg:") })
-            lfi = v_inc(lfi)
-        }
-        var ri = 0
-        while ri < len(env.rel_le) {
-            lit_env.add_rel_le("$arg:" ++ env.rel_le[ri].lhs, "$arg:" ++ env.rel_le[ri].rhs, env.rel_le[ri].max_diff)
-            ri = v_inc(ri)
-        }
-        var lri = 0
-        while lri < len(env.ext.local_rel_le) {
-            let rl = env.ext.local_rel_le[lri]
-            lit_env.add_rel_le("$arg:" ++ rl.lhs, "$arg:" ++ rl.rhs, rl.max_diff)
-            lri = v_inc(lri)
-        }
-        self.seed_record_update_base_fields(arena, rec, en, env, lit_env, types, depth)
-        fi = 0
-        while fi < len(en.args) && fi < len(en.arg_names) && fi < len(field_ivs) {
-            let fnm = en.arg_names[fi]
-            let feid = en.args[fi]
-            let fiv = field_ivs[fi]
-            if !fnm.is_empty() {
-                let sfn = "self." ++ fnm
-                lit_env.set(fnm, fiv)
-                lit_env.set(sfn, fiv)
-                let f_int = expr_is_proven_int_in_env(arena, feid, env, 0)
-                let f_i64 = expr_is_proven_i64_in_env(arena, feid, env, 0)
-                let f_flt = self.is_float_expr(arena, feid, types, 0)
-                lit_env.record_var_type_tags(fnm, f_int, f_i64, false, f_flt)
-                lit_env.record_var_type_tags(sfn, f_int, f_i64, false, f_flt)
-                if f_flt { self.seed_record_lit_where_float_field(arena, fnm, feid, env, lit_env, types) }
-                match arena_get_expr(arena, feid) {
-                    Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExBool.tag() {
-                        let bv = fe.text == "true"
-                        lit_env.set_bool_fact(fnm, bv)
-                        lit_env.set_bool_fact(sfn, bv)
-                        lit_env.set(fnm, Interval.point(if bv { 1 } else { 0 }))
-                        lit_env.set(sfn, Interval.point(if bv { 1 } else { 0 }))
-                    } else if fe.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                        match env.get_bool_fact(fe.text) {
-                            Some(bv) => {
-                                lit_env.set_bool_fact(fnm, bv)
-                                lit_env.set_bool_fact(sfn, bv)
-                            }
-                            None => {}
+    /// Non-recursive scalar/repr-enum interval table (exhaustive over all 25 `TyKind` variants, 0 `_ =>`).
+    pure fn scalar_interval_for_ty(self, t Ty, types TypeTable) Interval {
+        match t.kind {
+            TyBool => Interval.range(0, 1)
+            TyInt8 => Interval.range(-128, 127)
+            TyInt16 => Interval.range(-32768, 32767)
+            TyInt32 => Interval.range(-2147483648, 2147483647)
+            TyUInt8 => Interval.range(0, 255)
+            TyUInt16 => Interval.range(0, 65535)
+            TyUInt32 => Interval.range(0, 4294967295)
+            TyUInt64 => Interval.non_neg()
+            TyEnum => {
+                match types.find_enum(t.name) {
+                    Some(ei) => {
+                        if ei.is_repr && ei.has_discr_bounds {
+                            return Interval.range(ei.discr_lo, ei.discr_hi)
                         }
                     }
                     None => {}
                 }
-                match expr_arr_key_in_env(arena, feid, env) {
-                    Some(ak) => {
-                        let lv = env.get_len(ak)
-                        lit_env.set_len(fnm, lv)
-                        lit_env.set_len(sfn, lv)
-                        let ak_len_lin = LinExpr.var_term("$arg:#len:" ++ ak)
-                        lit_env.set_sym_lin("#len:" ++ fnm, ak_len_lin)
-                        lit_env.set_sym_lin("#len:" ++ sfn, ak_len_lin)
-                        var ni = 0
-                        while ni < len(env.ne_consts) {
-                            if env.ne_consts[ni].name == ak {
-                                lit_env.add_ne_const(fnm, env.ne_consts[ni].val)
-                                lit_env.add_ne_const(sfn, env.ne_consts[ni].val)
-                            }
-                            ni = v_inc(ni)
-                        }
-                    }
-                    None => match arena_get_expr(arena, feid) {
-                        Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExList.tag() {
-                            lit_env.set_len(fnm, Interval.point(len(fe.args)))
-                            lit_env.set_len(sfn, Interval.point(len(fe.args)))
-                            lit_env.set_sym_lin("#len:" ++ fnm, LinExpr.constant(len(fe.args)))
-                            lit_env.set_sym_lin("#len:" ++ sfn, LinExpr.constant(len(fe.args)))
-                        } else if fe.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
-                            lit_env.set_len(fnm, Interval.point(fe.text.len()))
-                            lit_env.set_len(sfn, Interval.point(fe.text.len()))
-                            lit_env.set_sym_lin("#len:" ++ fnm, LinExpr.constant(fe.text.len()))
-                            lit_env.set_sym_lin("#len:" ++ sfn, LinExpr.constant(fe.text.len()))
-                        }
-                        None => {}
-                    }
-                }
-                match expr_to_lin(arena, feid, env, None, false, 0) {
-                    Some(flin) => {
-                        let plin = flin.with_prefixed_terms("$arg:")
-                        lit_env.set_sym_lin(fnm, plin)
-                        lit_env.set_sym_lin(sfn, plin)
-                    }
-                    None => match arena_get_expr(arena, feid) {
-                        Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                            let plin = LinExpr.var_term("$arg:" ++ fe.text)
-                            lit_env.set_sym_lin(fnm, plin)
-                            lit_env.set_sym_lin(sfn, plin)
-                        }
-                        None => {}
-                    }
-                }
+                Interval.top()
             }
-            fi = v_inc(fi)
+            TyUnknown | TyUnit | TyInt | TyInt64 | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption
+                | TyResult | TyRecord | TyDistinct | TyFn | TyTuple | TyError | TyDyn => Interval.top()
         }
-        var wi = 0
-        while wi < len(rec.where_exprs) {
-            let wres = self.verify_pred_expr(
-                arena,
-                rec.where_exprs[wi],
-                true,
-                lit_env,
-                syntax.ExprId.none(),
-                Interval.top(),
-                false,
-                types,
-                0
-            )
-            if wres.status.tag() == ClauseStatus.Proved.tag() {
-                self.add_proof(wres.tier, "record `" ++ rec.name ++ "` literal `where` proved", en.span)
-            } else {
-                let code = if wres.status.tag() == ClauseStatus.Refuted.tag() { DiagCode.E0414 } else { DiagCode.E0411 }
-                self.add_diag(
-                    code,
-                    "record `" ++ rec.name ++ "` literal fails `where` invariant: " ++ wres.detail,
-                    "ensure all field initializers satisfy `" ++ rec.name ++ "`'s `where` invariant",
-                    en.span
-                )
-            }
-            wi = v_inc(wi)
-        }
-        Interval.top()
     }
 }

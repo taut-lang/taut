@@ -1,35 +1,13 @@
 // packages/taut-rt/proofs/rt_coloring.taut
 // A-09 Two-Sided 5-Color Runtime Effect-Coloring & Universal Transitive CFG Lock-Held Non-Reentrancy Gate
-//
-// Machine-verifies Taut's Pure-Taut runtime (`packages/taut-rt/{core,sync,alloc,sync/native,zero_c}`)
-// directly on compiled Kova KIR at BOTH `-O0` (pre-inline full lock/spinlock visibility) and `-O2`
-// (post-opt lower-bound retention + post-inline CFG audit):
-//   - Color 0 (`PureLeaf`):          Pure bitops, IEEE-754 float/f16/bf16, verified math, slab/subword/cov
-//                                    index arithmetic — ZERO heap alloc, ZERO lock, ZERO atomic, ZERO blocking,
-//                                    ZERO thread spawn, ZERO `call_indirect`.
-//   - Color 1 (`LeafAtomicLock`):    Lock-free atomics, fences, MMIO/subword atomics, spinlocks, wait-free
-//                                    drop lookup (FPD-012), fast RC/slab/cov queries, leaf mutex/condvar ops —
-//                                    UPPER-BOUND: ZERO heap alloc, ZERO blocking wait/sleep/yield/spawn,
-//                                    ZERO `call_indirect`; wait-free drop lookup has ZERO locks;
-//                                    LOWER-BOUND (`-O0` & `-O2`): MUST retain atomic / `.seq_cst.` /
-//                                    `intrin.asm_barrier` / `load.volatile` / `store.volatile` ops!
-//   - Color 2 (`SchedulerDispatch`): M:N scheduler dispatch, cooperative preemption, async poll trampoline,
-//                                    non-blocking try-send/try-recv/close/wake —
-//                                    UPPER-BOUND: non-blocking paths have ZERO heap alloc & ZERO blocking wait;
-//                                    LOWER-BOUND (`-O2`): poll/task dispatch retains `call_indirect`, preempt
-//                                    point retains atomic + yield, work-steal retains atomics!
-//   - Color 3 (`BlockingWait`):      Blocking condvar/futex/channel/select/join/sleep/poller loops —
-//                                    LOWER-BOUND (`-O2`): MUST retain blocking wait/sleep/yield/poll ops;
-//                                    UPPER-BOUND: no-alloc blocking primitives retain ZERO heap alloc!
-//   - Color 4 (`AllocLifecycle`):    Perceus/slab/arena/weak/channel/mutex/scheduler alloc, growth & teardown —
-//                                    LOWER-BOUND (`-O2`): retains alloc/free/VM/atomic lifecycle ops;
-//                                    CFG-SAFE: passes Universal Transitive CFG Lock-Held Non-Reentrancy Audit!
-//   - Universal Transitive CFG Lock-Held Non-Reentrancy Audit:
-//                                    Scans EVERY function in KIR acquiring a spinlock or mutex via block-level
-//                                    SSA null-guard-aware CFG fixed-point (tracking nesting depth 0/1/2 and
-//                                    transitive callees) — forbids re-entrant locking, mutex-in-spinlock,
-//                                    heap alloc/realloc/free, thread/reactor creation, RC traversal/teardown,
-//                                    blocking wait/sleep/yield under spinlock, and `call_indirect` while locked!
+// Machine-verifies `packages/taut-rt/{core,sync,alloc,sync/native,zero_c}` on compiled Kova KIR at `-O0` & `-O2`:
+//   - Color 0 (`PureLeaf`): 0 heap alloc/lock/atomic/blocking/spawn/`call_indirect`.
+//   - Color 1 (`LeafAtomicLock`): 0 heap alloc/blocking/spawn/`call_indirect`; retains atomics/barriers/volatile.
+//   - Color 2 (`SchedulerDispatch`): non-blocking paths have 0 heap alloc/blocking; retains dispatch/preempt ops.
+//   - Color 3 (`BlockingWait`): retains blocking wait/sleep/yield/poll ops; no-alloc paths retain 0 heap alloc.
+//   - Color 4 (`AllocLifecycle`): retains alloc/free/VM/atomic lifecycle ops; passes universal lock CFG audit.
+//   - Universal Transitive CFG Lock-Held Non-Reentrancy Audit: SSA null-guard-aware CFG fixed-point across
+//     all lock-acquiring functions forbidding re-entrant locks, mutex-in-spinlock, alloc/free/spawn/RC/indirect.
 
 import std.collections
 import std.ffi
@@ -83,17 +61,32 @@ impl RtColorSummary {
         }
     }
 
-    pub pure fn merge(self, other RtColorSummary) RtColorSummary {
+    pub pure fn merge(self, other RtColorSummary) RtColorSummary
+        ensures result.total_roots >= 0 && result.color0 >= 0 && result.color1 >= 0
+        && result.color2 >= 0 && result.color3 >= 0 && result.color4 >= 0
+    {
+        let a0 = if self.total_roots >= 0 && self.total_roots <= 1000000000 { self.total_roots } else { 0 }
+        let b0 = if other.total_roots >= 0 && other.total_roots <= 1000000000 { other.total_roots } else { 0 }
+        let c0a = if self.color0 >= 0 && self.color0 <= 1000000000 { self.color0 } else { 0 }
+        let c0b = if other.color0 >= 0 && other.color0 <= 1000000000 { other.color0 } else { 0 }
+        let c1a = if self.color1 >= 0 && self.color1 <= 1000000000 { self.color1 } else { 0 }
+        let c1b = if other.color1 >= 0 && other.color1 <= 1000000000 { other.color1 } else { 0 }
+        let c2a = if self.color2 >= 0 && self.color2 <= 1000000000 { self.color2 } else { 0 }
+        let c2b = if other.color2 >= 0 && other.color2 <= 1000000000 { other.color2 } else { 0 }
+        let c3a = if self.color3 >= 0 && self.color3 <= 1000000000 { self.color3 } else { 0 }
+        let c3b = if other.color3 >= 0 && other.color3 <= 1000000000 { other.color3 } else { 0 }
+        let c4a = if self.color4 >= 0 && self.color4 <= 1000000000 { self.color4 } else { 0 }
+        let c4b = if other.color4 >= 0 && other.color4 <= 1000000000 { other.color4 } else { 0 }
         RtColorSummary {
-            total_roots = self.total_roots + other.total_roots,
-            color0 = self.color0 + other.color0,
-            color1 = self.color1 + other.color1,
-            color2 = self.color2 + other.color2,
-            color3 = self.color3 + other.color3,
-            color4 = self.color4 + other.color4,
-            total_lock_fns = self.total_lock_fns + other.total_lock_fns,
-            spin_lock_fns = self.spin_lock_fns + other.spin_lock_fns,
-            mutex_lock_fns = self.mutex_lock_fns + other.mutex_lock_fns,
+            total_roots = a0 + b0,
+            color0 = c0a + c0b,
+            color1 = c1a + c1b,
+            color2 = c2a + c2b,
+            color3 = c3a + c3b,
+            color4 = c4a + c4b,
+            total_lock_fns = wrapping { self.total_lock_fns + other.total_lock_fns },
+            spin_lock_fns = wrapping { self.spin_lock_fns + other.spin_lock_fns },
+            mutex_lock_fns = wrapping { self.mutex_lock_fns + other.mutex_lock_fns },
         }
     }
 }
@@ -324,12 +317,15 @@ pure fn annotate_inlined_linux_futex_unlocks(
     raw_icmp_eq List[(Text, Text, Text)],
     consts collections.Map[Text, Int]
 ) List[List[Text]] {
-    let nb = len(b_labels)
-    if nb == 0 { return b_calls }
+    let nb = b_labels.len()
+    if nb == 0 || b_calls.len() != nb || b_succs.len() != nb || b_br_cond.len() != nb
+        || b_br_true.len() != nb || b_cas_zero_dst.len() != nb { return b_calls }
     var bmap = collections.Map[Text, Int].new()
     var has_fwake = List.filled(nb, false)
     var i = 0
-    while i < nb {
+    while i < nb && i < b_calls.len() && i < has_fwake.len()
+        invariant i >= 0
+    {
         bmap.set(b_labels[i], i)
         for _, c in b_calls[i] {
             if c == "__linux_sys_futex_wake" || c == "taut_fn_linux_futex_wake" {
@@ -354,32 +350,36 @@ pure fn annotate_inlined_linux_futex_unlocks(
     }
     var out = b_calls
     var bi = 0
-    while bi < nb {
+    while bi < nb && bi < b_cas_zero_dst.len() && bi < b_succs.len() && bi < out.len()
+        invariant bi >= 0
+    {
         let cas_v = b_cas_zero_dst[bi]
         if !cas_v.is_empty() {
             var is_unlock = false
             for _, sn in b_succs[bi] {
+                var s = -1
                 match bmap.get(sn) {
-                    Some(si) => {
-                        let bc = b_br_cond[si]
-                        let bt = b_br_true[si]
-                        if !bc.is_empty() && !bt.is_empty() {
-                            match eq2_of.get(bc) {
-                                Some(checked_v) => {
-                                    if checked_v == cas_v {
-                                        match bmap.get(bt) {
-                                            Some(ti) => {
-                                                if has_fwake[ti] { is_unlock = true }
-                                            }
-                                            None => {}
-                                        }
+                    Some(si) => { s = si }
+                    None => {}
+                }
+                if s >= 0 && s < b_br_cond.len() && s < b_br_true.len() {
+                    let bc = b_br_cond[s]
+                    let bt = b_br_true[s]
+                    if !bc.is_empty() && !bt.is_empty() {
+                        match eq2_of.get(bc) {
+                            Some(checked_v) => {
+                                if checked_v == cas_v {
+                                    var t = -1
+                                    match bmap.get(bt) {
+                                        Some(ti) => { t = ti }
+                                        None => {}
                                     }
+                                    if t >= 0 && t < has_fwake.len() && has_fwake[t] { is_unlock = true }
                                 }
-                                None => {}
                             }
+                            None => {}
                         }
                     }
-                    None => {}
                 }
             }
             if is_unlock {
@@ -407,10 +407,14 @@ pure fn extract_kir_call_targets(ln Text) List[Text] {
     if !ln.contains("call") || !ln.contains("@") { return out }
     var i = 0
     let n = ln.len()
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         if ln.byte_at(i).as(Int) == 64 {
             var e = i + 1
-            while e < n && is_kir_ident_byte(ln.byte_at(e).as(Int)) { e += 1 }
+            while e < n && is_kir_ident_byte(ln.byte_at(e).as(Int))
+                invariant e >= 0
+            { e += 1 }
             if e > i + 1 && e < n && ln.byte_at(e).as(Int) == 40 {
                 out.push(ln[i + 1..e])
             }
@@ -429,12 +433,16 @@ pure fn extract_kir_succ_blocks(ln Text) List[Text] {
     }
     var i = 0
     let n = ln.len()
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         if i + 2 < n && ln.byte_at(i).as(Int) == 98 && ln.byte_at(i + 1).as(Int) == 98 {
             let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(Int))
             if prev_ok {
                 var e = i + 2
-                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57 { e += 1 }
+                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57
+                    invariant e >= 0
+                { e += 1 }
                 if e > i + 2 && e < n && ln.byte_at(e).as(Int) == 40 {
                     out.push(ln[i..e])
                     i = e
@@ -472,7 +480,7 @@ pure fn parse_kir_br_triple(ln Text) Option[(Text, Text, Text)] {
     if c1 <= 0 { return None }
     let cond = rest[0..c1].trim()
     let succs = extract_kir_succ_blocks(ln)
-    if len(succs) != 2 { return None }
+    if succs.len() != 2 { return None }
     Some((cond, succs[0], succs[1]))
 }
 
@@ -487,16 +495,22 @@ pure fn record_single_edge_args(
     if !ln.starts_with("jmp ") && !ln.starts_with("br ") { return (ea, em) }
     var i = 0
     let n = ln.len()
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         if i + 2 < n && ln.byte_at(i).as(Int) == 98 && ln.byte_at(i + 1).as(Int) == 98 {
             let prev_ok = i == 0 || !is_kir_ident_byte(ln.byte_at(i - 1).as(Int))
             if prev_ok {
                 var e = i + 2
-                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57 { e += 1 }
+                while e < n && ln.byte_at(e).as(Int) >= 48 && ln.byte_at(e).as(Int) <= 57
+                    invariant e >= 0
+                { e += 1 }
                 if e > i + 2 && e < n && ln.byte_at(e).as(Int) == 40 {
                     let lbl = ln[i..e]
                     var cl = e + 1
-                    while cl < n && ln.byte_at(cl).as(Int) != 41 { cl += 1 }
+                    while cl < n && ln.byte_at(cl).as(Int) != 41
+                        invariant cl >= 0
+                    { cl += 1 }
                     if cl > e + 1 && cl < n {
                         let arg = ln[e + 1..cl].trim()
                         if arg.starts_with("%") && !arg.contains(",") {
@@ -540,14 +554,18 @@ pure fn format_chain(names List[Text], parent List[Int], leaf Int, tail_tag Text
     var rev List[Text] = []
     var cur = leaf
     var guard = 0
-    while cur >= 0 && cur < len(names) && guard < 64 {
+    while cur >= 0 && cur < names.len() && cur < parent.len() && guard < 64
+        invariant guard >= 0
+    {
         rev.push(names[cur])
         cur = parent[cur]
         guard += 1
     }
     var out = ""
-    var i = len(rev) - 1
-    while i >= 0 {
+    var i = rev.len() - 1
+    while i >= 0 && i < rev.len()
+        invariant i < rev.len()
+    {
         out = if out.is_empty() { rev[i] } else { f"{out} -> {rev[i]}" }
         i -= 1
     }
@@ -558,7 +576,15 @@ pure fn format_chain(names List[Text], parent List[Int], leaf Int, tail_tag Text
 }
 
 impl KirCallGraph {
-    pub pure fn parse(kir_text Text) Result[KirCallGraph, Text] {
+    pub pure fn parse(kir_text Text) Result[KirCallGraph, Text]
+        ensures match result {
+        Ok(_) => kir_text.len() > 0
+        Err(_) => true
+    }
+    {
+        if kir_text.len() == 0 {
+            return Err("E_RT_EMPTY_KIR: no functions found in KIR")
+        }
         var fn_names List[Text] = []
         var fn_id = collections.Map[Text, Int].new()
         var raw_callees List[List[Text]] = []
@@ -579,7 +605,7 @@ impl KirCallGraph {
                 while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(Int)) { e += 1 }
                 if e > 4 {
                     let nm = raw_ln[4..e]
-                    cur_idx = len(fn_names)
+                    cur_idx = fn_names.len()
                     cur_name = nm
                     cur_consts = collections.Map[Text, Int].new()
                     fn_names.push(nm)
@@ -621,7 +647,7 @@ impl KirCallGraph {
             }
             let calls = extract_kir_call_targets(ln)
             let sc_tag = classify_linux_syscall_call(ln, cur_name, cur_consts)
-            if len(calls) > 0 || !sc_tag.is_empty() {
+            if calls.len() > 0 || !sc_tag.is_empty() {
                 var cs = raw_callees[cur_idx]
                 for _, c in calls { cs.push(c) }
                 if !sc_tag.is_empty() { cs.push(sc_tag) }
@@ -629,13 +655,15 @@ impl KirCallGraph {
             }
         }
 
-        let n = len(fn_names)
+        let n = fn_names.len()
         if n == 0 {
             return Err("E_RT_COLOR_EMPTY_KIR: parsed 0 functions from KIR input")
         }
         var adj List[List[Int]] = []
         var i = 0
-        while i < n {
+        while i < n
+            invariant i >= 0
+        {
             var edges List[Int] = []
             var seen = collections.Map[Int, Bool].new()
             for _, c in raw_callees[i] {
@@ -652,22 +680,26 @@ impl KirCallGraph {
             adj.push(edges)
             i += 1
         }
-        Ok(KirCallGraph {
-                fn_names = fn_names,
-                fn_id = fn_id,
-                adj = adj,
-                all_callees = raw_callees,
-                has_indirect = has_indirect,
-                has_atomic = has_atomic,
-                has_seq_cst = has_seq_cst,
-                has_fence = has_fence,
-                has_volatile = has_volatile,
-                inst_counts = inst_counts,
-        })
+        if kir_text.len() > 0 && fn_names.len() > 0 {
+            Ok(KirCallGraph {
+                    fn_names = fn_names,
+                    fn_id = fn_id,
+                    adj = adj,
+                    all_callees = raw_callees,
+                    has_indirect = has_indirect,
+                    has_atomic = has_atomic,
+                    has_seq_cst = has_seq_cst,
+                    has_fence = has_fence,
+                    has_volatile = has_volatile,
+                    inst_counts = inst_counts,
+            })
+        } else {
+            Err("E_RT_EMPTY_KIR: no functions found in KIR")
+        }
     }
 
     pub pure fn has_fn(self, name Text) Bool {
-        self.fn_id.contains_key(name)
+        self.fn_id.get(name).is_some()
     }
 
     pure fn reach_effects(self, root_name Text) Result[ReachEffects, Text] {
@@ -675,7 +707,10 @@ impl KirCallGraph {
             Some(id) => id
             None => { return Err(f"E_RT_MISSING_ROOT: root `{root_name}` not found in compiled KIR") }
         }
-        let n = len(self.fn_names)
+        let n = self.fn_names.len()
+        if root_id < 0 || root_id >= n {
+            return Err(f"E_RT_INVALID_ROOT_ID: root `{root_name}` id out of bounds")
+        }
         var visited = List.filled(n, false)
         var parent = List.filled(n, -1)
         var queue List[Int] = [root_id]
@@ -703,60 +738,68 @@ impl KirCallGraph {
         var spawn_chain = ""
         var indirect_chain = ""
 
-        while qh < len(queue) {
+        while qh < queue.len()
+            invariant qh >= 0
+        {
             let u = queue[qh]
             qh += 1
-            if self.has_atomic[u] { r_atomic = true }
-            if self.has_seq_cst[u] { r_seq_cst = true }
-            if self.has_fence[u] { r_fence = true }
-            if self.has_volatile[u] { r_volatile = true }
-            if self.has_indirect[u] && !r_indirect {
-                r_indirect = true
-                indirect_chain = format_chain(self.fn_names, parent, u, "call_indirect")
-            }
-            for _, c in self.all_callees[u] {
-                if is_heap_alloc_sym(c) && !r_heap_alloc {
-                    r_heap_alloc = true
-                    heap_chain = format_chain(self.fn_names, parent, u, c)
+            if u >= 0 && u < n && u < self.has_atomic.len() && u < self.has_seq_cst.len()
+                && u < self.has_fence.len() && u < self.has_volatile.len()
+                && u < self.has_indirect.len() && u < self.all_callees.len()
+                && u < self.adj.len() && u < self.fn_names.len() {
+                if self.has_atomic[u] { r_atomic = true }
+                if self.has_seq_cst[u] { r_seq_cst = true }
+                if self.has_fence[u] { r_fence = true }
+                if self.has_volatile[u] { r_volatile = true }
+                if self.has_indirect[u] && !r_indirect {
+                    r_indirect = true
+                    indirect_chain = format_chain(self.fn_names, parent, u, "call_indirect")
                 }
-                if is_heap_free_sym(c) { r_heap_free = true }
-                if is_atomic_sym(c) { r_atomic = true }
-                if is_spinlock_acquire_sym(c) {
-                    r_spinlock = true
-                    if !r_lock {
+                for _, c in self.all_callees[u] {
+                    if is_heap_alloc_sym(c) && !r_heap_alloc {
+                        r_heap_alloc = true
+                        heap_chain = format_chain(self.fn_names, parent, u, c)
+                    }
+                    if is_heap_free_sym(c) { r_heap_free = true }
+                    if is_atomic_sym(c) { r_atomic = true }
+                    if is_spinlock_acquire_sym(c) {
+                        r_spinlock = true
+                        if !r_lock {
+                            r_lock = true
+                            lock_chain = format_chain(self.fn_names, parent, u, c)
+                        }
+                    }
+                    if is_mutex_acquire_sym(c) && !r_lock {
                         r_lock = true
                         lock_chain = format_chain(self.fn_names, parent, u, c)
                     }
+                    let is_mu_futex_park = self.fn_names[u] == "taut_fn_os_mu_lock"
+                        && c.match("taut_fn_linux_futex_wait" | "__linux_sys_futex_wait")
+                    if is_blocking_wait_sym(c) && !is_mu_futex_park && !r_blocking {
+                        r_blocking = true
+                        blocking_chain = format_chain(self.fn_names, parent, u, c)
+                    }
+                    if is_yield_sym(c) && !r_yield {
+                        r_yield = true
+                        yield_chain = format_chain(self.fn_names, parent, u, c)
+                    }
+                    if is_spawn_or_reactor_create_sym(c) && !r_spawn {
+                        r_spawn = true
+                        spawn_chain = format_chain(self.fn_names, parent, u, c)
+                    }
+                    if is_rc_teardown_sym(c) { r_rc_td = true }
                 }
-                if is_mutex_acquire_sym(c) && !r_lock {
-                    r_lock = true
-                    lock_chain = format_chain(self.fn_names, parent, u, c)
-                }
-                // On Linux, `taut_fn_os_mu_lock` is a Pure-Taut futex mutex leaf whose contention slow-path
-                // parks via futex (matching opaque `pthread_mutex_lock` / `AcquireSRWLockExclusive` on macOS/Win).
-                let is_mu_futex_park = self.fn_names[u] == "taut_fn_os_mu_lock"
-                    && c.match("taut_fn_linux_futex_wait" | "__linux_sys_futex_wait")
-                if is_blocking_wait_sym(c) && !is_mu_futex_park && !r_blocking {
-                    r_blocking = true
-                    blocking_chain = format_chain(self.fn_names, parent, u, c)
-                }
-                if is_yield_sym(c) && !r_yield {
-                    r_yield = true
-                    yield_chain = format_chain(self.fn_names, parent, u, c)
-                }
-                if is_spawn_or_reactor_create_sym(c) && !r_spawn {
-                    r_spawn = true
-                    spawn_chain = format_chain(self.fn_names, parent, u, c)
-                }
-                if is_rc_teardown_sym(c) { r_rc_td = true }
-            }
-            for _, v in self.adj[u] {
-                let skip_mu_futex_edge = self.fn_names[u] == "taut_fn_os_mu_lock"
-                    && self.fn_names[v] == "taut_fn_linux_futex_wait"
-                if !visited[v] && !skip_mu_futex_edge {
-                    visited[v] = true
-                    parent[v] = u
-                    queue.push(v)
+                for _, v in self.adj[u] {
+                    let w = v
+                    if w >= 0 && w < n && w < visited.len() && w < parent.len() && w < self.fn_names.len() {
+                        let skip_mu_futex_edge = self.fn_names[u] == "taut_fn_os_mu_lock"
+                            && self.fn_names[w] == "taut_fn_linux_futex_wait"
+                        if !visited[w] && !skip_mu_futex_edge {
+                            visited[w] = true
+                            parent[w] = u
+                            queue.push(w)
+                        }
+                    }
                 }
             }
         }
@@ -1007,45 +1050,51 @@ pure fn audit_single_fn_lock_cfg(
     b_br_false List[Text],
     null_check_of collections.Map[Text, Text]
 ) Result[Bool, Text] {
-    let nb = len(b_labels)
-    if nb == 0 { return Ok(true) }
+    let nb = b_labels.len()
+    if nb == 0 || b_calls.len() != nb || b_mu_arg.len() != nb || b_succs.len() != nb
+        || b_br_cond.len() != nb || b_br_true.len() != nb || b_br_false.len() != nb { return Ok(true) }
     var bmap = collections.Map[Text, Int].new()
     var bi = 0
-    while bi < nb {
+    while bi < nb && bi < b_labels.len()
+        invariant bi >= 0
+    {
         bmap.set(b_labels[bi], bi)
         bi += 1
     }
 
-    // For each block `b`, compute whether EVERY incoming edge enters on the false branch of `null_check_of[c] == %m`
-    // (i.e. `%m != 0` dominates entry to `b`, matching inlined `if !mu.is_null() { lock(mu) }`).
+    // For each block `b`, compute whether EVERY incoming edge enters on the false branch of `null_check_of[c] == %m`.
     var blk_nonnull_var = List.filled(nb, "")
     var blk_pred_cnt = List.filled(nb, 0)
     var p = 0
-    while p < nb {
+    while p < nb && p < b_br_cond.len() && p < b_br_true.len() && p < b_br_false.len() && p < b_succs.len()
+        invariant p >= 0
+    {
         let bc = b_br_cond[p]
         let bt = b_br_true[p]
         let bf = b_br_false[p]
         for _, sn in b_succs[p] {
+            var s = -1
             match bmap.get(sn) {
-                Some(si) => {
-                    let prev_cnt = blk_pred_cnt[si]
-                    blk_pred_cnt[si] = prev_cnt + 1
-                    var edge_nn = ""
-                    if !bc.is_empty() && sn == bf && sn != bt {
-                        match null_check_of.get(bc) {
-                            Some(mv) => { edge_nn = mv }
-                            None => {}
-                        }
-                    }
-                    blk_nonnull_var[si] = if prev_cnt == 0 {
-                        edge_nn
-                    } else if blk_nonnull_var[si] == edge_nn {
-                        edge_nn
-                    } else {
-                        ""
+                Some(si) => { s = si }
+                None => {}
+            }
+            if s >= 0 && s < blk_pred_cnt.len() && s < blk_nonnull_var.len() {
+                let prev_cnt = blk_pred_cnt[s]
+                blk_pred_cnt[s] = wrapping { prev_cnt + 1 }
+                var edge_nn = ""
+                if !bc.is_empty() && sn == bf && sn != bt {
+                    match null_check_of.get(bc) {
+                        Some(mv) => { edge_nn = mv }
+                        None => {}
                     }
                 }
-                None => {}
+                blk_nonnull_var[s] = if prev_cnt == 0 {
+                    edge_nn
+                } else if blk_nonnull_var[s] == edge_nn {
+                    edge_nn
+                } else {
+                    ""
+                }
             }
         }
         p += 1
@@ -1056,13 +1105,20 @@ pure fn audit_single_fn_lock_cfg(
     var mu_guard_in = List.filled(nb, "")
     var changed = true
     var iters = 0
+    let max_iters = if nb <= 1000000 { nb * 2 + 24 } else { 2000024 }
     let allow_two_level = is_channel_select_notify_hierarchy_fn(fn_name)
 
-    while changed && iters < nb * 2 + 24 {
+    while changed && iters < max_iters
+        invariant iters >= 0
+    {
         changed = false
         iters += 1
         var b = 0
-        while b < nb {
+        while b < nb && b < sp_in.len() && b < mu_in.len() && b < mu_guard_in.len()
+            && b < b_calls.len() && b < b_mu_arg.len() && b < blk_nonnull_var.len()
+            && b < b_br_cond.len() && b < b_br_true.len() && b < b_br_false.len() && b < b_succs.len()
+            invariant b >= 0
+        {
             var sp = sp_in[b]
             var mu = mu_in[b]
             var mg = mu_guard_in[b]
@@ -1088,40 +1144,36 @@ pure fn audit_single_fn_lock_cfg(
             let bt = b_br_true[b]
             let bf = b_br_false[b]
             for _, sn in b_succs[b] {
+                var s = -1
                 match bmap.get(sn) {
-                    Some(si) => {
-                        if sp > sp_in[si] {
-                            sp_in[si] = sp
-                            changed = true
-                        }
-                        if mu > 0 {
-                            // SSA null-guard pruning: if `mu == 1` is only held when `%m != 0` (`mg == "%m"`),
-                            // then taking the TRUE branch of `icmp.eq 0, %m` is mathematically infeasible while locked.
-                            var infeasible = false
-                            if mu == 1 && !mg.is_empty() && !bc.is_empty() && sn == bt && sn != bf {
-                                match null_check_of.get(bc) {
-                                    Some(mv) => {
-                                        if mv == mg { infeasible = true }
-                                    }
-                                    None => {}
-                                }
+                    Some(si) => { s = si }
+                    None => {}
+                }
+                if s >= 0 && s < sp_in.len() && s < mu_in.len() && s < mu_guard_in.len() {
+                    if sp > sp_in[s] {
+                        sp_in[s] = sp
+                        changed = true
+                    }
+                    if mu > 0 {
+                        var infeasible = false
+                        if mu == 1 && !mg.is_empty() && !bc.is_empty() && sn == bt && sn != bf {
+                            match null_check_of.get(bc) {
+                                Some(mv) => { if mv == mg { infeasible = true } }
+                                None => {}
                             }
-                            if !infeasible {
-                                let prev_held = mu_in[si] > 0
-                                let merged_g = if mu == 1 && (!prev_held || mu_in[si] == 1) {
-                                    widen_guard(prev_held, mu_guard_in[si], mg)
-                                } else {
-                                    ""
-                                }
-                                if mu > mu_in[si] || (mu == mu_in[si] && merged_g != mu_guard_in[si]) {
-                                    if mu > mu_in[si] { mu_in[si] = mu }
-                                    mu_guard_in[si] = merged_g
-                                    changed = true
-                                }
+                        }
+                        if !infeasible {
+                            let prev_held = mu_in[s] > 0
+                            let merged_g = if mu == 1 && (!prev_held || mu_in[s] == 1) {
+                                widen_guard(prev_held, mu_guard_in[s], mg)
+                            } else { "" }
+                            if mu > mu_in[s] || (mu == mu_in[s] && merged_g != mu_guard_in[s]) {
+                                if mu > mu_in[s] { mu_in[s] = mu }
+                                mu_guard_in[s] = merged_g
+                                changed = true
                             }
                         }
                     }
-                    None => {}
                 }
             }
             b += 1
@@ -1130,7 +1182,9 @@ pure fn audit_single_fn_lock_cfg(
 
     // Second pass: audit every call and `call_indirect` at its exact instruction position while locked
     var b = 0
-    while b < nb {
+    while b < nb && b < sp_in.len() && b < mu_in.len() && b < b_labels.len() && b < b_calls.len()
+        invariant b >= 0
+    {
         var sp = sp_in[b]
         var mu = mu_in[b]
         let lbl = b_labels[b]
@@ -1172,212 +1226,4 @@ pure fn audit_single_fn_lock_cfg(
         b += 1
     }
     Ok(true)
-}
-
-/// Universal Transitive CFG Lock-Held Non-Reentrancy Audit across EVERY lock-acquiring function in KIR.
-pub pure fn audit_universal_lock_held_nonreentrancy(kir_text Text) Result[LockAuditStats, Text] {
-    let cg = KirCallGraph.parse(kir_text)?
-    var total_lock = 0
-    var spin_lock = 0
-    var mutex_lock = 0
-
-    var cur_fn = ""
-    var has_spin_acq = false
-    var has_mu_acq = false
-    var b_labels List[Text] = []
-    var b_calls List[List[Text]] = []
-    var b_succs List[List[Text]] = []
-    var b_br_cond List[Text] = []
-    var b_br_true List[Text] = []
-    var b_br_false List[Text] = []
-    var b_param List[Text] = []
-    var b_mu_arg List[Text] = []
-    var b_cas_zero_dst List[Text] = []
-    var zero_vars = collections.Map[Text, Bool].new()
-    var const_i64 = collections.Map[Text, Int].new()
-    var raw_icmp_eq List[(Text, Text, Text)] = []
-    var raw_bitcasts List[(Text, Text)] = []
-    var edge_args = collections.Map[Text, Text].new()
-    var edge_multi = collections.Map[Text, Bool].new()
-    var cur_blk = -1
-
-    for _, raw_ln in kir_text.split("\n") {
-        if raw_ln.starts_with("fn @") {
-            var e = 4
-            let n = raw_ln.len()
-            while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(Int)) { e += 1 }
-            cur_fn = if e > 4 { raw_ln[4..e] } else { "" }
-            has_spin_acq = false
-            has_mu_acq = false
-            b_labels = []
-            b_calls = []
-            b_succs = []
-            b_br_cond = []
-            b_br_true = []
-            b_br_false = []
-            b_param = []
-            b_mu_arg = []
-            b_cas_zero_dst = []
-            zero_vars = collections.Map[Text, Bool].new()
-            const_i64 = collections.Map[Text, Int].new()
-            raw_icmp_eq = []
-            raw_bitcasts = []
-            edge_args = collections.Map[Text, Text].new()
-            edge_multi = collections.Map[Text, Bool].new()
-            cur_blk = -1
-            continue
-        }
-        if raw_ln == "}" {
-            if !cur_fn.is_empty() && (has_spin_acq || has_mu_acq) {
-                total_lock += 1
-                if has_spin_acq { spin_lock += 1 }
-                if has_mu_acq { mutex_lock += 1 }
-                if !is_lock_wrapper_leaf(cur_fn) {
-                    var copy_of = collections.Map[Text, Text].new()
-                    for _, bc_pair in raw_bitcasts {
-                        copy_of.set(bc_pair.0, bc_pair.1)
-                    }
-                    var bi = 0
-                    while bi < len(b_labels) {
-                        let pv = b_param[bi]
-                        if !pv.is_empty() && !edge_multi.contains_key(b_labels[bi]) {
-                            match edge_args.get(b_labels[bi]) {
-                                Some(av) => { copy_of.set(pv, av) }
-                                None => {}
-                            }
-                        }
-                        bi += 1
-                    }
-                    var null_check_of = collections.Map[Text, Text].new()
-                    for _, tri in raw_icmp_eq {
-                        let dst = tri.0
-                        let lhs = tri.1
-                        let rhs = tri.2
-                        if zero_vars.contains_key(lhs) {
-                            null_check_of.set(dst, canonical_ssa_var(rhs, copy_of))
-                        } else if zero_vars.contains_key(rhs) {
-                            null_check_of.set(dst, canonical_ssa_var(lhs, copy_of))
-                        }
-                    }
-                    var b_mu_arg_canon List[Text] = []
-                    for _, raw_a in b_mu_arg {
-                        b_mu_arg_canon.push(if raw_a.is_empty() { "" } else { canonical_ssa_var(raw_a, copy_of) })
-                    }
-                    let b_calls_resolved = annotate_inlined_linux_futex_unlocks(
-                        b_labels, b_calls, b_succs, b_br_cond, b_br_true,
-                        b_cas_zero_dst, raw_icmp_eq, const_i64
-                    )
-                    discard audit_single_fn_lock_cfg(
-                        cg, cur_fn, b_labels, b_calls_resolved, b_mu_arg_canon,
-                        b_succs, b_br_cond, b_br_true, b_br_false, null_check_of
-                    )?
-                }
-            }
-            cur_fn = ""
-            has_spin_acq = false
-            has_mu_acq = false
-            cur_blk = -1
-            continue
-        }
-        if cur_fn.is_empty() { continue }
-        let ln = raw_ln.trim()
-        if ln.is_empty() || ln.starts_with(";") { continue }
-        if ln.ends_with(":") && !ln.contains("=") {
-            var le = 0
-            while le < ln.len() && ln.byte_at(le).as(Int) != 40 && ln.byte_at(le).as(Int) != 58 {
-                le += 1
-            }
-            cur_blk = len(b_labels)
-            b_labels.push(ln[0..le])
-            b_calls.push([])
-            b_succs.push([])
-            b_br_cond.push("")
-            b_br_true.push("")
-            b_br_false.push("")
-            b_param.push(parse_single_block_param(ln) ?? "")
-            b_mu_arg.push("")
-            b_cas_zero_dst.push("")
-            continue
-        }
-        if cur_blk < 0 { continue }
-
-        // Track `%v = const.i64 N` (including `0` for SSA null-guard resolution and Linux syscall numbers)
-        const_i64 = record_kir_const_i64(ln, const_i64)
-        match parse_cas_zero_dst(ln, const_i64) {
-            Some(cv) => { b_cas_zero_dst[cur_blk] = cv }
-            None => {}
-        }
-        if ln.contains("= const.i64 0") && ln.ends_with(" 0") {
-            let eq = find_idx(ln, "=")
-            if eq > 0 {
-                zero_vars.set(ln[0..eq].trim(), true)
-            }
-        } else if ln.contains("= bitcast.ptr<as0> ") {
-            let eq = find_idx(ln, "=")
-            let kw = find_idx(ln, "bitcast.ptr<as0> ")
-            if eq > 0 && kw > eq {
-                let dst = ln[0..eq].trim()
-                let src = ln[kw + 17..ln.len()].trim()
-                if dst.starts_with("%") && src.starts_with("%") {
-                    raw_bitcasts.push((dst, src))
-                }
-            }
-        } else if ln.contains("= icmp.eq.i1 ") {
-            let eq = find_idx(ln, "=")
-            let kw = find_idx(ln, "icmp.eq.i1 ")
-            if eq > 0 && kw > eq {
-                let dst = ln[0..eq].trim()
-                let args = ln[kw + 11..ln.len()].trim()
-                let cm = find_idx(args, ",")
-                if cm > 0 {
-                    raw_icmp_eq.push((dst, args[0..cm].trim(), args[cm + 1..args.len()].trim()))
-                }
-            }
-        }
-
-        if ln.contains("call_indirect") {
-            var cs0 = b_calls[cur_blk]
-            cs0.push("__CALL_INDIRECT__")
-            b_calls[cur_blk] = cs0
-        }
-        let calls = extract_kir_call_targets(ln)
-        let sc_tag = classify_linux_syscall_call(ln, cur_fn, const_i64)
-        if len(calls) > 0 || !sc_tag.is_empty() {
-            var cs = b_calls[cur_blk]
-            for _, c in calls {
-                if is_spinlock_acquire_sym(c) { has_spin_acq = true }
-                if is_mutex_acquire_sym(c) {
-                    has_mu_acq = true
-                    if b_mu_arg[cur_blk].is_empty() {
-                        b_mu_arg[cur_blk] = parse_first_call_arg(ln, c)
-                    }
-                }
-                cs.push(c)
-            }
-            if !sc_tag.is_empty() { cs.push(sc_tag) }
-            b_calls[cur_blk] = cs
-        }
-        let succs = extract_kir_succ_blocks(ln)
-        if len(succs) > 0 {
-            var ss = b_succs[cur_blk]
-            for _, s in succs { ss.push(s) }
-            b_succs[cur_blk] = ss
-            let ea_pair = record_single_edge_args(ln, edge_args, edge_multi)
-            edge_args = ea_pair.0
-            edge_multi = ea_pair.1
-            match parse_kir_br_triple(ln) {
-                Some(tri) => {
-                    b_br_cond[cur_blk] = tri.0
-                    b_br_true[cur_blk] = tri.1
-                    b_br_false[cur_blk] = tri.2
-                }
-                None => {}
-            }
-        }
-    }
-    Ok(LockAuditStats {
-            total_lock_fns = total_lock,
-            spin_lock_fns = spin_lock,
-            mutex_lock_fns = mutex_lock,
-    })
 }

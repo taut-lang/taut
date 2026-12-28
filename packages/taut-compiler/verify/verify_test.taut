@@ -4,7 +4,6 @@
 // E0703, E0763, E0821, E0823), DEF-123/130/131/137, `taut_kernel` Farkas & BvBounds
 // certificate checks, all 19 pinned safety/interval kernels, and real `.taut` self-check.
 
-import taut_kernel as tk
 import std.testing
 import taut_compiler.syntax
 
@@ -562,11 +561,11 @@ pub fn test_soundness_60_bounded_arithmetic_differential_gate() {
         ("inv_37_rel_conj_sneaky_fail", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    x + 1\n}\n"),
         ("inv_38_nested_early_ret_fall_bad", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x < y {\n        if x == 0 {\n            return y\n        }\n    }\n    x - 1\n}\n"),
     ]
-    testing.assert_eq(len(invalid_cases), 38, "must have exactly 38 invalid cases")
+    testing.assert_eq(invalid_cases.len(), 38, "must have exactly 38 invalid cases")
 
     var wrong_true = 0
     var i = 0
-    while i < len(invalid_cases) {
+    while i < invalid_cases.len() {
         let pair = invalid_cases[i]
         let rep = PureVerifier.check_source(pair.1, false)
         if rep.ok || rep.all_clauses_proved() {
@@ -602,11 +601,11 @@ pub fn test_soundness_60_bounded_arithmetic_differential_gate() {
         ("val_21_early_ret_both_arms", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x && result >= y\n{\n    if x >= y {\n        return x\n    } else {\n        return y\n    }\n}\n"),
         ("val_22_nested_clamp_const", "pub pure fn f(x Int) Int\n    requires x >= -50 && x <= 150\n    ensures result >= 0 && result <= 100\n{\n    if x < 0 {\n        0\n    } else if x > 100 {\n        100\n    } else {\n        x\n    }\n}\n"),
     ]
-    testing.assert_eq(len(valid_cases), 22, "must have exactly 22 valid cases")
+    testing.assert_eq(valid_cases.len(), 22, "must have exactly 22 valid cases")
 
     var valid_proved = 0
     var j = 0
-    while j < len(valid_cases) {
+    while j < valid_cases.len() {
         let pair = valid_cases[j]
         let rep = PureVerifier.check_source(pair.1, false)
         // A valid case must NEVER be spuriously refuted (E0414)!
@@ -658,7 +657,7 @@ pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
     ]
 
     var m_i = 0
-    while m_i < len(mutant_cases) {
+    while m_i < mutant_cases.len() {
         let mp = mutant_cases[m_i]
         let mr = PureVerifier.check_source(mp.1, false)
         testing.assert_true(!mr.ok && !mr.all_clauses_proved(), "Stage-3 WrongTrue on mutant: " ++ mp.0)
@@ -668,7 +667,7 @@ pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
     var v_ok = 0
     var failed_names = ""
     var v_i = 0
-    while v_i < len(valid_cases) {
+    while v_i < valid_cases.len() {
         let vp = valid_cases[v_i]
         let vr = PureVerifier.check_source(vp.1, false)
         testing.assert_eq(vr.clauses_refuted, 0, "Stage-3 spurious E0414 on valid case: " ++ vp.0)
@@ -679,7 +678,7 @@ pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
         }
         v_i = v_inc(v_i)
     }
-    testing.assert_eq(v_ok, len(valid_cases), "Stage-3 valid refactoring cases failed:" ++ failed_names)
+    testing.assert_eq(v_ok, valid_cases.len(), "Stage-3 valid refactoring cases failed:" ++ failed_names)
 }
 
 @test
@@ -902,7 +901,7 @@ pub fn reset_all(inout acc Account) {
         }
     }
     testing.assert_true(f_rid.is_readonly && !f_rid.is_readnone, "read_id reads memory so readonly && !readnone")
-    testing.assert_true(len(f_rid.params) == 1 && f_rid.params[0].reads.format() == "[id]" && f_rid.params[0].writes.is_empty(), "read_id must read only [id] and write nothing")
+    testing.assert_true(f_rid.params.len() == 1 && f_rid.params[0].reads.format() == "[id]" && f_rid.params[0].writes.is_empty(), "read_id must read only [id] and write nothing")
 
     // 3. set_balance: plain `=` reads [], writes ["balance"]
     let f_set = match rep.hir.find_frame("set_balance") {
@@ -2306,7 +2305,7 @@ fn test_codex_r1_11_soundness_regressions() {
         overflow8,
     ]
     var bi = 0
-    while bi < len(bad_lean_srcs) {
+    while bi < bad_lean_srcs.len() {
         let bsrc = bad_lean_srcs[bi]
         match syntax.Parser.parse_source(bsrc) {
             Ok(bp) => {
@@ -2411,7 +2410,7 @@ pub fn test_codex_r2_6_soundness_regressions() {
         "pub record R { x Int }\nfn h(inout s R, a Int) { s.x = a }\npub fn f(inout s R, a Int, b Int)\n    requires a >= 0 && b >= 0\n    ensures s.x == a - b\n{ h(s, a - b) }\n",
     ]
     var li = 0
-    while li < len(lean_ok_srcs) {
+    while li < lean_ok_srcs.len() {
         let lsrc = lean_ok_srcs[li]
         match syntax.Parser.parse_source(lsrc) {
             Ok(lp) => {
@@ -4117,7 +4116,7 @@ pub pure fn bad_wrap_enclosing_dec(a List[Int]) Int
 pure fn count_proved_sites_of_kind(sites List[ProvedSiteEntry], kind ProvedSiteKind) Int {
     var n = 0
     var i = 0
-    while i < len(sites) {
+    while i < sites.len() {
         if sites[i].kind.tag() == kind.tag() {
             n = v_inc(n)
         }
@@ -4128,7 +4127,7 @@ pure fn count_proved_sites_of_kind(sites List[ProvedSiteEntry], kind ProvedSiteK
 
 pure fn has_resolved_call_target(calls List[ResolvedCallEntry], kind ResolvedCallKind, target Text) Bool {
     var i = 0
-    while i < len(calls) {
+    while i < calls.len() {
         if calls[i].kind.tag() == kind.tag() && calls[i].target == target {
             return true
         }
@@ -4193,9 +4192,9 @@ pub pure fn safe_all(
 
     // 2. IR-1D Fail-closed ExprId(0) (`DUMMY`) guard
     var hir_mut = r_p.hir
-    let prev_cnt = len(hir_mut.proved_sites)
+    let prev_cnt = hir_mut.proved_sites.len()
     hir_mut.record_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsNoSignedWrap)
-    testing.assert_true(len(hir_mut.proved_sites) == prev_cnt, "ExprId(0) MUST NOT be recorded in VerifiedHir.proved_sites")
+    testing.assert_true(hir_mut.proved_sites.len() == prev_cnt, "ExprId(0) MUST NOT be recorded in VerifiedHir.proved_sites")
     testing.assert_true(!hir_mut.has_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsNoSignedWrap), "ExprId(0) MUST ALWAYS fail closed")
 
     // 3. IR-1D Negative controls: unconstrained add, MIN/-1 possible div, loop-widening taint revocation, & USize width
@@ -4392,7 +4391,7 @@ pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
         "pub fn f(inout m Map[Int, Int], k Int, v Int) ensures m.get(k) == Some(v) { m.remove(k) }",
     ]
     var ni = 0
-    while ni < len(neg_e0414) {
+    while ni < neg_e0414.len() {
         let rn = PureVerifier.check_source(neg_e0414[ni], false)
         testing.assert_true(!rn.ok && rn.has_code(DiagCode.E0414), "D-82 S2 negative must refute with E0414"); ni = v_inc(ni)
     }
@@ -4402,7 +4401,7 @@ pub fn test_d82_slice2_container_view_list_bytes_map_and_lean4_export() {
         "pub fn f(inout m Map[Int, Int], k Int, v Int, k2 Int) ensures m.get(k2) == old(m.get(k2)) { m.set(k, v) }",
     ]
     ni = 0
-    while ni < len(neg_fc) {
+    while ni < neg_fc.len() {
         let rn = PureVerifier.check_source(neg_fc[ni], false)
         testing.assert_true(!rn.ok && rn.clauses_proved == 0, "D-82 S2 unguarded negative must fail closed"); ni = v_inc(ni)
     }
@@ -4465,7 +4464,7 @@ pub pure fn scan_for_range_and_elems(xs List[Int]) Int {
     testing.assert_true(r_pos.ok && r_pos.clauses_proved == 2, "§8 POS: plain while/for counted loops + len(xs)+1 verify with 0 errors under strict overflow")
     var auto_loop_proofs = 0
     var pi = 0
-    while pi < len(r_pos.proofs) {
+    while pi < r_pos.proofs.len() {
         if r_pos.proofs[pi].detail.starts_with("auto-counted loop ") { auto_loop_proofs = v_inc(auto_loop_proofs) }
         pi = v_inc(pi)
     }
@@ -4510,7 +4509,7 @@ pub fn bad_grow_loop(inout xs List[Int]) Int {
     let r_ng = PureVerifier.check_source(neg_grow, true)
     var grow_auto = 0
     var gi = 0
-    while gi < len(r_ng.proofs) {
+    while gi < r_ng.proofs.len() {
         if r_ng.proofs[gi].detail.starts_with("auto-counted loop ") { grow_auto = v_inc(grow_auto) }
         gi = v_inc(gi)
     }
@@ -4687,7 +4686,7 @@ fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
     let r_wdc = PureVerifier.check_source(wrong_dir_cd, false)
     var has_auto_bad = false
     var wi = 0
-    while wi < len(r_wdc.proofs) {
+    while wi < r_wdc.proofs.len() {
         if r_wdc.proofs[wi].detail.starts_with("auto-counted loop ") { has_auto_bad = true }
         wi = v_inc(wi)
     }
@@ -4724,7 +4723,7 @@ fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
     let r_rp = PureVerifier.check_source(rec_pos, true)
     var has_rec_ok = false
     var ri = 0
-    while ri < len(r_rp.proofs) {
+    while ri < r_rp.proofs.len() {
         if r_rp.proofs[ri].detail.starts_with("auto-bounded recursion `scan_rec_ok`") { has_rec_ok = true }
         ri = v_inc(ri)
     }
@@ -4734,7 +4733,7 @@ fn test_kernel_dogfood_verifier_upgrades_and_negative_controls() {
     let r_rn = PureVerifier.check_source(rec_neg, true)
     var has_rec_bad = false
     var rni = 0
-    while rni < len(r_rn.proofs) {
+    while rni < r_rn.proofs.len() {
         if r_rn.proofs[rni].detail.starts_with("auto-bounded recursion `scan_rec_bad`") { has_rec_bad = true }
         rni = v_inc(rni)
     }
@@ -5238,7 +5237,7 @@ pub pure fn hard_fn(a Int, b Int) Int {
 """
     match syntax.Parser.parse_source(ast_src) {
         Ok(p) => {
-            testing.assert_true(len(p.program.decls) == 2, "2 parsed decls")
+            testing.assert_true(p.program.decls.len() == 2, "2 parsed decls")
             match arena_get_decl(p.arena, p.program.decls[0]) {
                 Some(d0) => {
                     let m0 = WatchdogAstMetrics.inspect_fn_decl(p.arena, d0)
@@ -5285,7 +5284,7 @@ pub pure fn hard_fn(a Int, b Int) Int {
     testing.assert_true(d_slow.is_flagged && d_slow.has_cause(WatchdogCauseKind.CauseSlowExecution), "cause: pure slow execution")
 
     let top = wd_full.slowest_entries(2)
-    testing.assert_true(len(top) == 2 && top[0].fn_name == "heavy_crypto" && top[1].fn_name == "pure_slow", "descending slowest sort")
+    testing.assert_true(top.len() == 2 && top[0].fn_name == "heavy_crypto" && top[1].fn_name == "pure_slow", "descending slowest sort")
 
     let adv_rep = wd_full.format_advisory_report(5)
     testing.assert_true(adv_rep.contains("[verify-watchdog] ADVISORY:") && adv_rep.contains("heavy_crypto"), "advisory header & fn")
@@ -5406,7 +5405,7 @@ pub pure fn bump_ok(c Counter) Counter
 }
 """
     let r_ru_ok = PureVerifier.check_source(rec_upd_ok, true)
-    let ru_msg = if len(r_ru_ok.diagnostics) > 0 { r_ru_ok.diagnostics[0].code.name() ++ ": " ++ r_ru_ok.diagnostics[0].message } else { "ok" }
+    let ru_msg = if r_ru_ok.diagnostics.len() > 0 { r_ru_ok.diagnostics[0].code.name() ++ ": " ++ r_ru_ok.diagnostics[0].message } else { "ok" }
     testing.assert_true(r_ru_ok.ok, "RecordUpdate pos failed: " ++ ru_msg)
 
     let rec_upd_neg = """
@@ -5463,7 +5462,7 @@ pure fn scc_b(x Int, depth Int) Int {
     var got_a = false
     var got_b = false
     var pi = 0
-    while pi < len(r_scc_ok.proofs) {
+    while pi < r_scc_ok.proofs.len() {
         if r_scc_ok.proofs[pi].detail.starts_with("auto-bounded recursion `scc_a`") { got_a = true }
         if r_scc_ok.proofs[pi].detail.starts_with("auto-bounded recursion `scc_b`") { got_b = true }
         pi = v_inc(pi)
@@ -5483,7 +5482,7 @@ pure fn bad_b(x Int, depth Int) Int {
     let r_scc_neg = PureVerifier.check_source(scc_neg, false)
     var got_bad = false
     pi = 0
-    while pi < len(r_scc_neg.proofs) {
+    while pi < r_scc_neg.proofs.len() {
         if r_scc_neg.proofs[pi].detail.starts_with("auto-bounded recursion `bad_") { got_bad = true }
         pi = v_inc(pi)
     }
@@ -5502,7 +5501,7 @@ pure fn ung_b(x Int, depth Int) Int {
     let r_scc_ung = PureVerifier.check_source(scc_neg_ung, false)
     var got_ung = false
     pi = 0
-    while pi < len(r_scc_ung.proofs) {
+    while pi < r_scc_ung.proofs.len() {
         if r_scc_ung.proofs[pi].detail.starts_with("auto-bounded recursion `ung_") { got_ung = true }
         pi = v_inc(pi)
     }
@@ -5526,7 +5525,7 @@ pure fn scan_step2_and_elem_mut(inout xs List[Int], flag Bool) Int {
     let r_loop_ok = PureVerifier.check_source(loop_ok, false)
     var got_loop_ok = false
     pi = 0
-    while pi < len(r_loop_ok.proofs) {
+    while pi < r_loop_ok.proofs.len() {
         if r_loop_ok.proofs[pi].detail.starts_with("auto-counted loop ") { got_loop_ok = true }
         pi = v_inc(pi)
     }
@@ -5544,7 +5543,7 @@ pure fn scan_zero_step_neg(xs List[Int], flag Bool) Int {
     let r_loop_neg1 = PureVerifier.check_source(loop_neg_zero_step, false)
     var got_neg1 = false
     pi = 0
-    while pi < len(r_loop_neg1.proofs) {
+    while pi < r_loop_neg1.proofs.len() {
         if r_loop_neg1.proofs[pi].detail.starts_with("auto-counted loop ") { got_neg1 = true }
         pi = v_inc(pi)
     }
@@ -5566,7 +5565,7 @@ pure fn scan_push_in_match_neg(inout xs List[Int], flag Bool) Int {
     let r_loop_neg2 = PureVerifier.check_source(loop_neg_push_in_match, false)
     var got_neg2 = false
     pi = 0
-    while pi < len(r_loop_neg2.proofs) {
+    while pi < r_loop_neg2.proofs.len() {
         if r_loop_neg2.proofs[pi].detail.starts_with("auto-counted loop ") { got_neg2 = true }
         pi = v_inc(pi)
     }
@@ -5606,7 +5605,7 @@ pub pure fn cap_ok(cur_cap Int, min_needed Int) Int
     let r_rt_pos = PureVerifier.check_source(rtcore_pos, false)
     var rt_msg = ""
     var rdi = 0
-    while rdi < len(r_rt_pos.diagnostics) {
+    while rdi < r_rt_pos.diagnostics.len() {
         rt_msg = rt_msg ++ " | " ++ r_rt_pos.diagnostics[rdi].message
         rdi = v_inc(rdi)
     }
@@ -5750,7 +5749,7 @@ pure fn rev_scan_ge0_ok(xs List[Int]) Int {
     var cc_rec = false
     var cc_loops = 0
     pi = 0
-    while pi < len(r_cc_pos.proofs) {
+    while pi < r_cc_pos.proofs.len() {
         if r_cc_pos.proofs[pi].detail.starts_with("auto-bounded recursion `rec_const_ok`") { cc_rec = true }
         if r_cc_pos.proofs[pi].detail.starts_with("auto-counted loop ") { cc_loops = v_inc(cc_loops) }
         pi = v_inc(pi)
@@ -5758,7 +5757,7 @@ pure fn rev_scan_ge0_ok(xs List[Int]) Int {
     let loops_s = if cc_loops == 2 { "2" } else if cc_loops == 1 { "1" } else { "0" }
     var cc_msg = "ok=" ++ (if r_cc_pos.ok { "1" } else { "0" }) ++ " rec=" ++ (if cc_rec { "1" } else { "0" }) ++ " loops=" ++ loops_s
     var cdi = 0
-    while cdi < len(r_cc_pos.diagnostics) {
+    while cdi < r_cc_pos.diagnostics.len() {
         cc_msg = cc_msg ++ " | " ++ r_cc_pos.diagnostics[cdi].message
         cdi = v_inc(cdi)
     }
@@ -5779,7 +5778,7 @@ pure fn rev_scan_ge0_infinite_neg(n Int) Int
     let r_cc_neg = PureVerifier.check_source(countdown_ge0_sat_neg, false)
     var cc_neg_loop = false
     pi = 0
-    while pi < len(r_cc_neg.proofs) {
+    while pi < r_cc_neg.proofs.len() {
         if r_cc_neg.proofs[pi].detail.starts_with("auto-counted loop ") { cc_neg_loop = true }
         pi = v_inc(pi)
     }
@@ -5806,7 +5805,7 @@ pure fn check_b(x Int, depth Int, max_depth Int) Int {
     var ps_a = false
     var ps_b = false
     var pi = 0
-    while pi < len(r_ps.proofs) {
+    while pi < r_ps.proofs.len() {
         if r_ps.proofs[pi].detail.starts_with("auto-bounded recursion `check_a`") { ps_a = true }
         if r_ps.proofs[pi].detail.starts_with("auto-bounded recursion `check_b`") { ps_b = true }
         pi = v_inc(pi)
@@ -5823,7 +5822,7 @@ pure fn bump_bound_neg(x Int, depth Int, max_depth Int) Int {
     let r_pn = PureVerifier.check_source(param_scc_neg, false)
     var pn_hit = false
     pi = 0
-    while pi < len(r_pn.proofs) {
+    while pi < r_pn.proofs.len() {
         if r_pn.proofs[pi].detail.starts_with("auto-bounded recursion `bump_bound_neg`") { pn_hit = true }
         pi = v_inc(pi)
     }
@@ -5902,7 +5901,7 @@ pub pure fn pure_find_and_map(s Text) Bool {
     let r_ep = PureVerifier.check_source(eff_pos, false)
     var ep_io = false
     var si = 0
-    while si < len(r_ep.hir.effects) {
+    while si < r_ep.hir.effects.len() {
         if r_ep.hir.effects[si].fn_name == "pure_find_and_map" {
             ep_io = r_ep.hir.effects[si].total_effects.io
         }
@@ -6180,7 +6179,7 @@ pure fn deep_if_chain_loop(n Int) Int requires n >= 0 ensures result >= 0 {
     let r_w5_pos = PureVerifier.check_source(w5_pos, false)
     var w5_auto = 0
     var w5i = 0
-    while w5i < len(r_w5_pos.proofs) {
+    while w5i < r_w5_pos.proofs.len() {
         if r_w5_pos.proofs[w5i].detail.starts_with("auto-counted loop ") { w5_auto = v_inc(w5_auto) }
         w5i = v_inc(w5i)
     }
@@ -6200,7 +6199,7 @@ pure fn unbounded_le_loop(limit Int) Int {
     let r_w5_neg = PureVerifier.check_source(w5_neg, false)
     var w5_neg_auto = false
     var w5ni = 0
-    while w5ni < len(r_w5_neg.proofs) {
+    while w5ni < r_w5_neg.proofs.len() {
         if r_w5_neg.proofs[w5ni].detail.starts_with("auto-counted loop ") { w5_neg_auto = true }
         w5ni = v_inc(w5ni)
     }
@@ -6295,7 +6294,7 @@ pub pure fn fmt_node(d Node, depth Int) Int {
     let r_w5d = PureVerifier.check_source(w5d_pos, false)
     var w5d_rec = false
     var w5di = 0
-    while w5di < len(r_w5d.proofs) {
+    while w5di < r_w5d.proofs.len() {
         if r_w5d.proofs[w5di].detail.starts_with("auto-bounded recursion `fmt_node`") { w5d_rec = true }
         w5di = v_inc(w5di)
     }
@@ -6327,7 +6326,7 @@ pure fn scan_opts(xs List[Option[Int]]) Int {
     let r_mp = PureVerifier.check_source(exmatch_pos, false)
     var mp_ok = false
     var mpi = 0
-    while mpi < len(r_mp.proofs) {
+    while mpi < r_mp.proofs.len() {
         if r_mp.proofs[mpi].detail.contains("auto-counted loop") { mp_ok = true }
         mpi = v_inc(mpi)
     }
@@ -6353,7 +6352,7 @@ pure fn bad_scan_opts(xs List[Option[Int]]) Int {
     let r_mn = PureVerifier.check_source(exmatch_neg_nostep, false)
     var mn_auto = false
     var mni = 0
-    while mni < len(r_mn.proofs) {
+    while mni < r_mn.proofs.len() {
         if r_mn.proofs[mni].detail.contains("auto-counted loop") { mn_auto = true }
         mni = v_inc(mni)
     }
@@ -6370,7 +6369,7 @@ pure fn grow_to(inout buf List[Int], idx Int) {
     let r_pp = PureVerifier.check_source(push_pos, false)
     var pp_auto = false
     var ppi = 0
-    while ppi < len(r_pp.proofs) {
+    while ppi < r_pp.proofs.len() {
         if r_pp.proofs[ppi].detail.contains("auto-counted loop") { pp_auto = true }
         ppi = v_inc(ppi)
     }
@@ -6387,7 +6386,7 @@ pure fn bad_grow_cond(inout buf List[Int], idx Int, flag Bool) {
     let r_pn1 = PureVerifier.check_source(push_neg_cond, false)
     var pn1_auto = false
     var pn1i = 0
-    while pn1i < len(r_pn1.proofs) {
+    while pn1i < r_pn1.proofs.len() {
         if r_pn1.proofs[pn1i].detail.contains("auto-counted loop") { pn1_auto = true }
         pn1i = v_inc(pn1i)
     }
@@ -6405,7 +6404,7 @@ pure fn bad_grow_cancel(inout buf List[Int], idx Int) {
     let r_pn2 = PureVerifier.check_source(push_neg_cancel, false)
     var pn2_auto = false
     var pn2i = 0
-    while pn2i < len(r_pn2.proofs) {
+    while pn2i < r_pn2.proofs.len() {
         if r_pn2.proofs[pn2i].detail.contains("auto-counted loop") { pn2_auto = true }
         pn2i = v_inc(pn2i)
     }
@@ -6424,7 +6423,7 @@ pure fn shrink_to(inout buf List[Int], mark Int)
     let r_pop_p = PureVerifier.check_source(pop_pos, false)
     var pop_p_auto = false
     var pop_pi = 0
-    while pop_pi < len(r_pop_p.proofs) {
+    while pop_pi < r_pop_p.proofs.len() {
         if r_pop_p.proofs[pop_pi].detail.contains("auto-counted loop") { pop_p_auto = true }
         pop_pi = v_inc(pop_pi)
     }
@@ -6441,7 +6440,7 @@ pure fn bad_shrink_neg(inout buf List[Int], mark Int) {
     let r_pop_n = PureVerifier.check_source(pop_neg_unbounded, false)
     var pop_n_auto = false
     var pop_ni = 0
-    while pop_ni < len(r_pop_n.proofs) {
+    while pop_ni < r_pop_n.proofs.len() {
         if r_pop_n.proofs[pop_ni].detail.contains("auto-counted loop") { pop_n_auto = true }
         pop_ni = v_inc(pop_ni)
     }
@@ -6476,7 +6475,7 @@ impl EvalState {
     let r_pos = PureVerifier.check_source(pos_src, false)
     var pos_hits = 0
     var pi = 0
-    while pi < len(r_pos.proofs) {
+    while pi < r_pos.proofs.len() {
         if r_pos.proofs[pi].detail.contains("auto-bounded recursion")
             && r_pos.proofs[pi].detail.contains("self.rec_depth") {
             pos_hits = v_inc(pos_hits)
@@ -6503,7 +6502,7 @@ impl EvalState {
     let r_n1 = PureVerifier.check_source(neg1, false)
     var n1_hit = false
     var i1 = 0
-    while i1 < len(r_n1.proofs) {
+    while i1 < r_n1.proofs.len() {
         if r_n1.proofs[i1].detail.contains("auto-bounded recursion") { n1_hit = true }
         i1 = v_inc(i1)
     }
@@ -6530,7 +6529,7 @@ impl EvalState {
     let r_n2 = PureVerifier.check_source(neg2, false)
     var n2_hit = false
     var i2 = 0
-    while i2 < len(r_n2.proofs) {
+    while i2 < r_n2.proofs.len() {
         if r_n2.proofs[i2].detail.contains("auto-bounded recursion") { n2_hit = true }
         i2 = v_inc(i2)
     }
@@ -6558,7 +6557,7 @@ impl EvalState {
     let r_n3 = PureVerifier.check_source(neg3, false)
     var n3_hit = false
     var i3 = 0
-    while i3 < len(r_n3.proofs) {
+    while i3 < r_n3.proofs.len() {
         if r_n3.proofs[i3].detail.contains("auto-bounded recursion") { n3_hit = true }
         i3 = v_inc(i3)
     }
@@ -6586,7 +6585,7 @@ impl EvalState {
     let r_n4 = PureVerifier.check_source(neg4, false)
     var n4_hit = false
     var i4 = 0
-    while i4 < len(r_n4.proofs) {
+    while i4 < r_n4.proofs.len() {
         if r_n4.proofs[i4].detail.contains("auto-bounded recursion") { n4_hit = true }
         i4 = v_inc(i4)
     }
@@ -6613,7 +6612,7 @@ impl EvalState {
     let r_n5 = PureVerifier.check_source(neg5, false)
     var n5_hit = false
     var i5 = 0
-    while i5 < len(r_n5.proofs) {
+    while i5 < r_n5.proofs.len() {
         if r_n5.proofs[i5].detail.contains("auto-bounded recursion") { n5_hit = true }
         i5 = v_inc(i5)
     }
@@ -6642,7 +6641,7 @@ pure fn leaf_rep(n Int) Rep
 }
 """
     let r_dp = PureVerifier.check_source(dag_pos, false)
-    testing.assert_true(r_dp.ok && len(r_dp.diagnostics) == 0, "Wave 8 POS1: forward DAG callers must prove cleanly")
+    testing.assert_true(r_dp.ok && r_dp.diagnostics.len() == 0, "Wave 8 POS1: forward DAG callers must prove cleanly")
 
     // 2. NEG1: Circular mutual ensures cycle MUST fail closed (never self-bootstraps!)
     let dag_neg = """
@@ -6828,7 +6827,7 @@ impl EvB {
     var has_a_rec = false
     var has_b_rec = false
     var cpi = 0
-    while cpi < len(r_cp.proofs) {
+    while cpi < r_cp.proofs.len() {
         if r_cp.proofs[cpi].detail.starts_with("auto-bounded recursion `EvA.eval_expr`") { has_a_rec = true }
         if r_cp.proofs[cpi].detail.starts_with("auto-bounded recursion `EvB.eval_expr`") { has_b_rec = true }
         cpi = v_inc(cpi)
@@ -6850,7 +6849,7 @@ impl EvC {
     let r_cn = PureVerifier.check_source(cross_neg, false)
     var has_c_rec = false
     var cni = 0
-    while cni < len(r_cn.proofs) {
+    while cni < r_cn.proofs.len() {
         if r_cn.proofs[cni].detail.starts_with("auto-bounded recursion `EvC.eval_expr`") { has_c_rec = true }
         cni = v_inc(cni)
     }
@@ -6947,4 +6946,2799 @@ pure fn bad_match_alias(inout b BoxM) Result[Int, Text]
 """
     let r_min = PureVerifier.check_source(match_inout_neg, false)
     testing.assert_true(!r_min.ok, "A-08 NEG3: aliased inout arg in compositional Result match ensures MUST fail closed")
+}
+
+@test
+fn test_d88_file_attrs_and_impl_propagation_pos_and_neg() {
+    // 1. Positive: `@file(mem.no_heap, mem.no_cow, verify.checkfree)` + `mem.max_stack(4096)`
+    //    applies cleanly to pure stack fns & `impl` methods, isolates `ghost`/`proof`, and publishes `is_no_heap` summary!
+    let pos_src = """
+@file(mem.no_heap, mem.no_cow, verify.checkfree)
+@file(mem.max_stack(4096))
+
+pub record Counter {
+    pub val Int
+}
+
+impl Counter {
+    @mem.max_stack(1024)
+    pub pure fn inc(inout self)
+        requires self.val >= 0 && self.val < 100
+    {
+        self.val = self.val + 1
+    }
+}
+
+pub pure fn safe_inc(x Int) Int
+    requires x >= 0 && x < 100
+    ensures result == x + 1
+{
+    x + 1
+}
+
+pub ghost fn ghost_ok(xs List[Int]) Int {
+    xs.len()
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok && r_pos.all_clauses_proved(), "D-88 POS1: clean @file(mem.no_heap, mem.no_cow, verify.checkfree) must pass")
+    let eff_ok = match r_pos.hir.find_effect("safe_inc") {
+        Some(ef) => ef.is_no_heap && !ef.total_effects.heap_alloc
+        None => false
+    }
+    testing.assert_true(eff_ok, "D-88 POS1b: caller effect summary sees is_no_heap on safe_inc")
+
+    // 2. Positive: `@file(deny(wildcard_match))` on exhaustive enum match + `@file(allow(legacy_wrapping_block))` suppresses W0460
+    let pos_deny = """
+@file(deny(wildcard_match))
+@file(allow(legacy_wrapping_block))
+
+pub enum Color { Red, Green, Blue }
+
+pub pure fn color_code(c Color) Int {
+    let base = match c {
+        Color.Red => 1
+        Color.Green => 2
+        Color.Blue => 3
+    }
+    wrapping { base + 1 }
+}
+"""
+    let r_pd = PureVerifier.check_source(pos_deny, false)
+    testing.assert_true(r_pd.ok, "D-88 POS2: exhaustive match with @file(deny(wildcard_match)) must pass")
+    let parsed_pd = match syntax.Parser.parse_source(pos_deny) { Ok(p) => p, Err(_) => { testing.assert_true(false, "parse"); return } }
+    let (norm_pd, nd_pd) = FileAttrNormalizer.normalize_parsed(parsed_pd)
+    testing.assert_true(nd_pd.len() == 0, "D-88 POS2a: normalize_parsed produces 0 diags")
+    let w_pd = collect_legacy_wrapping_warnings(norm_pd.arena, norm_pd.program)
+    testing.assert_true(w_pd.len() == 0, "D-88 POS2b: @file(allow(legacy_wrapping_block)) suppresses W0460 warnings")
+
+    // 3. Positive: `impl`-level `@mem.no_heap` and `@mem.no_cow` propagate cleanly to methods
+    let pos_impl = """
+pub record Acc { pub n Int }
+@mem.no_heap
+@mem.no_cow
+impl Acc {
+    pub pure fn add(inout self, d Int)
+        requires self.n >= 0 && self.n < 100 && d >= 0 && d < 100
+    {
+        self.n = self.n + d
+    }
+}
+"""
+    testing.assert_true(PureVerifier.check_source(pos_impl, false).ok, "D-88 POS3: clean impl-level @mem.no_heap/@mem.no_cow must pass")
+
+    // 4. NEG-1: `@file(mem.no_heap)` on heap-allocating fn (`List.push` / string concat) MUST fail closed E0701!
+    let neg_heap_fn = """
+@file(mem.no_heap)
+pub fn bad_push() List[Int] {
+    var xs List[Int] = []
+    xs.push(1)
+    xs
+}
+"""
+    let r_nh1 = PureVerifier.check_source(neg_heap_fn, false)
+    testing.assert_true(!r_nh1.ok && r_nh1.has_code(DiagCode.E0701), "D-88 NEG1a: @file(mem.no_heap) MUST reject List.push with E0701")
+
+    let neg_heap_cat = """
+@file(mem.no_heap)
+pub pure fn bad_concat(a Text, b Text) Text {
+    a ++ b
+}
+"""
+    let r_nh2 = PureVerifier.check_source(neg_heap_cat, false)
+    testing.assert_true(!r_nh2.ok && r_nh2.has_code(DiagCode.E0701), "D-88 NEG1b: @file(mem.no_heap) MUST reject Text concat with E0701")
+
+    // 5. NEG-2: `@file(mem.no_heap)` applies to `impl` methods AND `@test` functions (zero exemption!)
+    let neg_heap_impl = """
+@file(mem.no_heap)
+pub record Bag { pub n Int }
+impl Bag {
+    pub fn alloc_it(self) List[Int] {
+        var xs List[Int] = []
+        xs.push(self.n)
+        xs
+    }
+}
+"""
+    let r_nhi = PureVerifier.check_source(neg_heap_impl, false)
+    testing.assert_true(!r_nhi.ok && r_nhi.has_code(DiagCode.E0701), "D-88 NEG2a: @file(mem.no_heap) MUST reject heap-allocating impl method")
+
+    let neg_heap_test = """
+@file(mem.no_heap)
+@test
+fn test_alloc_not_exempt() {
+    var xs List[Int] = []
+    xs.push(1)
+    assert xs.len() == 1
+}
+"""
+    let r_nht = PureVerifier.check_source(neg_heap_test, false)
+    testing.assert_true(!r_nht.ok && r_nht.has_code(DiagCode.E0701), "D-88 NEG2b: @test inside @file(mem.no_heap) MUST NOT be exempted")
+
+    // 6. NEG-3: `@file(mem.no_cow)` on shared-alias CoW mutation (fn AND impl method) MUST fail E0860!
+    let neg_cow = """
+@file(mem.no_cow)
+pub fn bad_cow() Int {
+    var a List[Int] = [1, 2]
+    let b = a
+    a[0] = 99
+    b[0]
+}
+"""
+    let r_nc = PureVerifier.check_source(neg_cow, false)
+    testing.assert_true(!r_nc.ok && r_nc.has_code(DiagCode.E0860), "D-88 NEG3a: @file(mem.no_cow) MUST reject aliased CoW mutation with E0860")
+
+    let neg_impl_cow = """
+pub record Holder { pub id Int }
+@mem.no_cow
+impl Holder {
+    pub fn bad_m(self) Int {
+        var a List[Int] = [1, 2]
+        let b = a
+        a[0] = 7
+        b[0]
+    }
+}
+"""
+    let r_nic = PureVerifier.check_source(neg_impl_cow, false)
+    testing.assert_true(!r_nic.ok && r_nic.has_code(DiagCode.E0860), "D-88 NEG3b: impl-level @mem.no_cow MUST reject aliased CoW mutation with E0860")
+
+    // 7. NEG-4: `@file(verify.checkfree)` on unproved overflow MUST fail E0622!
+    let neg_cf = """
+@file(verify.checkfree)
+pub pure fn bad_add(a Int, b Int) Int {
+    a + b
+}
+"""
+    let r_ncf = PureVerifier.check_source(neg_cf, false)
+    testing.assert_true(!r_ncf.ok && r_ncf.has_code(DiagCode.E0622), "D-88 NEG4: @file(verify.checkfree) MUST reject unproved overflow with E0622")
+
+    // 8. NEG-5: Monotonicity (`M > N` max_stack loosening & inner `@allow(heap_alloc)` opt-out) MUST fail E0701!
+    let neg_stack_loosen = """
+@file(mem.max_stack(4096))
+@mem.max_stack(8192)
+pub pure fn looser(x Int) Int { x }
+"""
+    let r_nsl = PureVerifier.check_source(neg_stack_loosen, false)
+    testing.assert_true(!r_nsl.ok && r_nsl.has_code(DiagCode.E0701), "D-88 NEG5a: inner @mem.max_stack(8192) > file 4096 MUST fail closed E0701")
+
+    let neg_opt_out = """
+@file(mem.no_heap)
+@allow(heap_alloc)
+pub fn try_opt_out() List[Int] {
+    var xs List[Int] = []
+    xs.push(1)
+    xs
+}
+"""
+    let r_noo = PureVerifier.check_source(neg_opt_out, false)
+    testing.assert_true(!r_noo.ok && r_noo.has_code(DiagCode.E0701), "D-88 NEG5b: inner @allow(heap_alloc) under @file(mem.no_heap) MUST fail closed E0701")
+
+    // 9. NEG-6: `@file(deny(wildcard_match))` on enum match with `_ =>` MUST fail E0301!
+    let neg_wc = """
+@file(deny(wildcard_match))
+pub enum Color { Red, Green, Blue }
+pub pure fn bad_wc(c Color) Int {
+    match c {
+        Color.Red => 1
+        _ => 2
+    }
+}
+"""
+    let r_nwc = PureVerifier.check_source(neg_wc, false)
+    testing.assert_true(!r_nwc.ok && r_nwc.has_code(DiagCode.E0301), "D-88 NEG6: @file(deny(wildcard_match)) MUST reject enum wildcard arm with E0301")
+
+    // 10. NEG-7: Forbidden / unknown `@file(...)` attributes MUST ALL fail closed with E0701!
+    let forbidden_cases = [
+        "@file(unsafe)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.trusted)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.assume)\npub pure fn f() Int { 0 }\n",
+        "@file(ffi.export)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.lean(\"t\"))\npub pure fn f() Int { 0 }\n",
+        "@file(mem.fip)\npub pure fn f() Int { 0 }\n",
+        "@file(test)\npub pure fn f() Int { 0 }\n",
+        "@file(allow(heap_alloc))\npub pure fn f() Int { 0 }\n",
+        "@file(bogus.unknown)\npub pure fn f() Int { 0 }\n",
+    ]
+    var fi = 0
+    while fi < forbidden_cases.len() {
+        let rf = PureVerifier.check_source(forbidden_cases[fi], false)
+        testing.assert_true(!rf.ok && rf.has_code(DiagCode.E0701), "D-88 NEG7 forbidden @file MUST fail E0701: " ++ forbidden_cases[fi])
+        fi = v_inc(fi)
+    }
+}
+
+@test
+fn test_scheme_a_dot_len_full_verification_and_lean4_parity() {
+    // 1. Positive parity: `while i < xs.len()` BCE (`@verify.checkfree`), `requires idx < xs.len()`,
+    //    `ensures result.len() == xs.len()`, and `ensures xs.len() == old(xs.len()) + 1` after `xs.push(v)`.
+    let pos_dot_len = """
+@verify.checkfree
+pub pure fn scan_dot(xs List[Int]) Int {
+    var i = 0
+    while i < xs.len() {
+        let v = xs[i]
+        discard v
+        i += 1
+    }
+    i
+}
+
+@verify.checkfree
+pub pure fn scan_proc(xs List[Int]) Int {
+    var i = 0
+    while i < len(xs) {
+        let v = xs[i]
+        discard v
+        i += 1
+    }
+    i
+}
+
+@verify.checkfree
+pub pure fn get_in_bounds(xs List[Int], bs Bytes, idx Int) Int
+    requires idx >= 0 && idx < xs.len() && idx < bs.len()
+{
+    let a = xs[idx]
+    let b = bs[idx]
+    discard b
+    a
+}
+
+pub pure fn id_copy_dot(xs List[Int]) List[Int]
+    ensures result.len() == xs.len()
+{
+    var out List[Int] = []
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0 && i <= xs.len()
+    {
+        out.push(xs[i])
+        i = i + 1
+    }
+    out
+}
+
+pub pure fn push_one_dot(inout xs List[Int], v Int)
+    ensures xs.len() == old(xs.len()) + 1
+{
+    xs.push(v)
+}
+"""
+    let r_p1 = PureVerifier.check_source(pos_dot_len, false)
+    var p1_all = ""
+    var p1i = 0
+    while p1i < r_p1.diagnostics.len() {
+        p1_all = p1_all ++ " | " ++ r_p1.diagnostics[p1i].message
+        p1i = v_inc(p1i)
+    }
+    testing.assert_true(r_p1.ok && r_p1.all_clauses_proved(), "Scheme A POS1 failed:" ++ p1_all)
+
+    // 2. Positive & negative parity on `record Slice ... where off >= 0 && count >= 0 && off + count <= data.len()`
+    let slice_dot = """
+pub record Slice {
+    pub data  Bytes
+    pub off   Int
+    pub count Int
+} where off >= 0 && count >= 0 && off + count <= data.len()
+
+pub pure fn make_slice(bs Bytes, o Int, c Int) Slice
+    requires o >= 0 && c >= 0 && o + c <= bs.len()
+{
+    Slice { data = bs, off = o, count = c }
+}
+
+@verify.checkfree
+pub pure fn slice_at(s Slice, i Int) UInt8
+    requires i >= 0 && i < s.count
+{
+    s.data[s.off + i]
+}
+"""
+    let r_sd = PureVerifier.check_source(slice_dot, false)
+    var sd_all = ""
+    var sdi = 0
+    while sdi < r_sd.diagnostics.len() {
+        sd_all = sd_all ++ " | " ++ r_sd.diagnostics[sdi].message
+        sdi = v_inc(sdi)
+    }
+    testing.assert_true(r_sd.ok && r_sd.all_clauses_proved(), "Scheme A POS2 failed:" ++ sd_all)
+
+    let slice_oob = """
+pub record Slice {
+    pub data  Bytes
+    pub off   Int
+    pub count Int
+} where off >= 0 && count >= 0 && off + count <= data.len()
+
+pub pure fn slice_oob_read(s Slice) UInt8 {
+    s.data[s.off + s.count]
+}
+"""
+    let r_soob = PureVerifier.check_source(slice_oob, false)
+    testing.assert_true(!r_soob.ok && r_soob.has_code(DiagCode.E0410), "Scheme A NEG-Slice1: s.data[s.off + s.count] MUST fail closed E0410")
+
+    let slice_bad_ctor = """
+pub record Slice {
+    pub data  Bytes
+    pub off   Int
+    pub count Int
+} where off >= 0 && count >= 0 && off + count <= data.len()
+
+pub pure fn bad_slice(bs Bytes, o Int, c Int) Slice
+    requires o >= 0 && c >= 0 && o + c <= bs.len()
+{
+    Slice { data = bs, off = o, count = c + 1 }
+}
+"""
+    let r_sbc = PureVerifier.check_source(slice_bad_ctor, false)
+    testing.assert_true(!r_sbc.ok, "Scheme A NEG-Slice2: violating off + count <= data.len() on construction MUST fail closed")
+
+    // 3. Lean 4 Export Parity: `xs.len()` and `len(xs)` MUST produce character-for-character IDENTICAL Lean 4 & Farkas certs!
+    let lean_dot = """
+pub pure fn len_plus_one(xs List[Int]) Int
+    requires xs.len() <= 1000
+    ensures result == xs.len() + 1 && result >= 1
+{
+    xs.len() + 1
+}
+"""
+    let lean_proc = """
+pub pure fn len_plus_one(xs List[Int]) Int
+    requires len(xs) <= 1000
+    ensures result == len(xs) + 1 && result >= 1
+{
+    len(xs) + 1
+}
+"""
+    let r_ld = PureVerifier.check_source(lean_dot, false)
+    let r_lp = PureVerifier.check_source(lean_proc, false)
+    let ld_msg = if r_ld.diagnostics.len() > 0 { r_ld.diagnostics[0].message } else { "ok" }
+    let lp_msg = if r_lp.diagnostics.len() > 0 { r_lp.diagnostics[0].message } else { "ok" }
+    testing.assert_true(r_ld.ok && r_lp.ok, "Scheme A Lean4 inputs verify cleanly: ld=" ++ ld_msg ++ " | lp=" ++ lp_msg)
+    match LeanExporter.export_lean4_bundle(lean_dot, r_ld) {
+        Ok(bd) => match LeanExporter.export_lean4_bundle(lean_proc, r_lp) {
+            Ok(bp) => {
+                testing.assert_true(bd.spec_lean == bp.spec_lean, "Scheme A Lean4 parity: xs.len() and len(xs) MUST emit byte-identical spec_lean")
+                testing.assert_true(bd.spec_lean.contains("((xs).length : Int)"), "Scheme A Lean4 emits ((xs).length : Int)")
+                testing.assert_true(bd.obligations.len() == 1 && bd.obligations[0].kernel_steps_json.contains("\"farkas_unsat\""), "Scheme A Lean4 synthesizes real Farkas cert")
+                testing.assert_true(bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json, "Scheme A Lean4 Farkas cert identical for xs.len() vs len(xs)")
+            }
+            Err(e) => { testing.assert_true(false, "len(xs) Lean export failed: " ++ e) }
+        }
+        Err(e) => { testing.assert_true(false, "xs.len() Lean export failed: " ++ e) }
+    }
+
+    let cv_dot = "pub pure fn push_inc(inout xs List[Int], v Int)\n    ensures xs.len() == old(xs.len()) + 1\n{\n    xs.push(v)\n}\n"
+    let cv_proc = "pub pure fn push_inc(inout xs List[Int], v Int)\n    ensures len(xs) == old(len(xs)) + 1\n{\n    xs.push(v)\n}\n"
+    match LeanExporter.emit_container_view_lean_checked(cv_dot, PureVerifier.check_source(cv_dot, false)) {
+        Ok(ld) => match LeanExporter.emit_container_view_lean_checked(cv_proc, PureVerifier.check_source(cv_proc, false)) {
+            Ok(lp) => { testing.assert_true(ld == lp && ld.contains(".length"), "Scheme A ContainerView Lean4 emits identical Lean for xs.len() vs len(xs)") }
+            Err(e) => { testing.assert_true(false, "cv proc failed: " ++ e) }
+        }
+        Err(e) => { testing.assert_true(false, "cv dot failed: " ++ e) }
+    }
+
+    // 4. NEGATIVE CONTROL A: User record with custom `pub pure fn len(self) Int { -1 }`
+    //    MUST NOT falsely assume `b.len() >= 0`, make `b.len() < 0` vacuous, or elide bounds!
+    let custom_hdr = "pub record BadLen { pub x Int }\nimpl BadLen { pub pure fn len(self) Int { -1 } }\n"
+    let bad_c1 = custom_hdr ++ "pub pure fn c1(b BadLen) Int ensures result >= 0 { b.len() }\n"
+    let bad_c2 = custom_hdr ++ "pub pure fn c2(b BadLen) Int ensures result >= 0 { let n = b.len(); n }\n"
+    let bad_c3 = custom_hdr ++ "pub pure fn c3(b BadLen) Int ensures b.len() >= 0 { 0 }\n"
+    let bad_c4 = custom_hdr ++ "pub pure fn c4(b BadLen) Int requires b.len() < 0 ensures false { 0 }\n"
+    let bad_c5 = custom_hdr ++ "pub pure fn c5(xs List[BadLen]) Int requires xs.len() > 0 ensures result >= 0 { xs[0].len() }\n"
+    testing.assert_true(!PureVerifier.check_source(bad_c1, false).ok, "Scheme A NEG-Custom1: custom BadLen.len() returning -1 MUST NOT prove result >= 0")
+    testing.assert_true(!PureVerifier.check_source(bad_c2, false).ok, "Scheme A NEG-Custom2: let n = b.len() MUST NOT prove n >= 0")
+    testing.assert_true(!PureVerifier.check_source(bad_c3, false).ok, "Scheme A NEG-Custom3: ensures b.len() >= 0 MUST NOT pass for custom len()")
+    testing.assert_true(!PureVerifier.check_source(bad_c4, false).ok, "Scheme A NEG-Custom4: requires b.len() < 0 MUST NOT be falsely vacuous")
+    testing.assert_true(!PureVerifier.check_source(bad_c5, false).ok, "Scheme A NEG-Custom5: xs[0].len() on List[BadLen] MUST NOT prove >= 0")
+
+    // 5. NEGATIVE CONTROL B: Off-by-one OOB loop `while i <= xs.len()` MUST still fail closed!
+    let bad_oob_loop = """
+@verify.checkfree
+pub pure fn oob_loop(xs List[Int]) Int {
+    var i = 0
+    while i <= xs.len() {
+        let v = xs[i]
+        discard v
+        i = i + 1
+    }
+    i
+}
+"""
+    let r_oob = PureVerifier.check_source(bad_oob_loop, false)
+    testing.assert_true(!r_oob.ok && (r_oob.has_code(DiagCode.E0410) || r_oob.has_code(DiagCode.E0622)), "Scheme A NEG-OOB: off-by-one `while i <= xs.len()` MUST fail closed")
+}
+
+@test
+fn test_layer3_p2_checked_proof_steps_calc_nan_soundness_and_offline_replay() {
+    // 1. Strict `import std.proof` isolation (`E0750`) + `calc`-as-identifier zero-regression!
+    let no_imp_calc = "pub pure fn bad_no_imp(x Int) Bool {\n    calc {\n        x\n        == x : rfl()\n    }\n    true\n}\n"
+    let r_nic = PureVerifier.check_source(no_imp_calc, false)
+    testing.assert_true(!r_nic.ok && r_nic.has_code(DiagCode.E0750), "P2 NEG-E0750: `calc` without `import std.proof` MUST fail E0750")
+
+    let no_imp_by = "pub pure fn bad_no_imp_by(x Int) Bool {\n    assert x == x by {\n        rfl()\n    }\n    true\n}\n"
+    let r_nib = PureVerifier.check_source(no_imp_by, false)
+    testing.assert_true(!r_nib.ok && r_nib.has_code(DiagCode.E0750), "P2 NEG-E0750: `assert ... by { rfl() }` without `import std.proof` MUST fail E0750")
+
+    let ord_calc_ident = "pub pure fn calc(calc Int) Int\n    requires calc >= 0 && calc <= 100\n    ensures result >= 1\n{\n    let v = calc + 1\n    v\n}\n"
+    let r_oci = PureVerifier.check_source(ord_calc_ident, true)
+    testing.assert_true(r_oci.ok && r_oci.all_clauses_proved(), "P2 POS-Ident: ordinary fn/param named `calc` without `import std.proof` MUST pass cleanly")
+
+    // 2. CRITICAL D-80 IEEE-754 `NaN` Reflexivity Soundness RED -> GREEN Controls!
+    let nan_f64_by = "import std.proof\npub pure fn bad_f64_rfl(x Float) Bool {\n    assert x == x by {\n        rfl()\n    }\n    true\n}\n"
+    let r_nf64 = PureVerifier.check_source(nan_f64_by, false)
+    testing.assert_true(!r_nf64.ok && r_nf64.has_code(DiagCode.E0751), "P2 NEG-NaN-f64-by: unconstrained Float `rfl()` MUST fail E0751")
+    testing.assert_true(r_nf64.diagnostics.len() > 0 && r_nf64.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f64-by diagnostic must explain IEEE-754 NaN")
+
+    let nan_f32_calc = "import std.proof\npub pure fn bad_f32_calc(x Float32) Bool {\n    calc {\n        x\n        == x : refl()\n    }\n    true\n}\n"
+    let r_nf32 = PureVerifier.check_source(nan_f32_calc, false)
+    testing.assert_true(!r_nf32.ok && r_nf32.has_code(DiagCode.E0751), "P2 NEG-NaN-f32-calc: unconstrained Float32 `calc`/`refl()` MUST fail E0751")
+    testing.assert_true(r_nf32.diagnostics.len() > 0 && r_nf32.diagnostics[0].message.contains("NaN"), "P2 NEG-NaN-f32-calc diagnostic must explain IEEE-754 NaN")
+
+    let nan_subterm_rw = "import std.proof\npub pure fn mix_f(a Int, x Float) Float { x }\npub pure fn bad_subterm_f(a Int, b Int, x Float) Bool\n    requires a == b as h\n{\n    assert mix_f(a, x) == mix_f(b, x) by {\n        rw(h)\n    }\n    true\n}\n"
+    let r_nsub = PureVerifier.check_source(nan_subterm_rw, false)
+    testing.assert_true(!r_nsub.ok && r_nsub.has_code(DiagCode.E0751), "P2 NEG-NaN-subterm: subterm rewrite on unconstrained Float MUST fail E0751")
+
+    // GREEN: Int, List[Int], Float with `requires !x.is_nan()`, `Finite[Float]`, and IEEE Float transitivity!
+    let green_refl = "import std.proof\n"
+        ++ "pub pure fn ok_int_list_float(\n"
+        ++ "    n Int,\n"
+        ++ "    xs List[Int],\n"
+        ++ "    y Float,\n"
+        ++ "    z Finite[Float],\n"
+        ++ "    a Float,\n"
+        ++ "    b Float,\n"
+        ++ "    c Float\n"
+        ++ ") Bool\n"
+        ++ "    requires !y.is_nan()\n"
+        ++ "    requires a == b as h1\n"
+        ++ "    requires b == c as h2\n"
+        ++ "{\n"
+        ++ "    assert n == n by { rfl() }\n"
+        ++ "    assert xs == xs by { refl() }\n"
+        ++ "    calc {\n"
+        ++ "        y\n"
+        ++ "        == y : rfl()\n"
+        ++ "    }\n"
+        ++ "    calc {\n"
+        ++ "        z\n"
+        ++ "        == z : refl()\n"
+        ++ "    }\n"
+        ++ "    assert a == c by {\n"
+        ++ "        rw(h1)\n"
+        ++ "        rewrite(h2)\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_gr = PureVerifier.check_source(green_refl, false)
+    let gr_d0 = if r_gr.diagnostics.len() > 0 { r_gr.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_gr.ok && r_gr.proof_step_replayed == 5, "P2 POS-Refl-NaN-Green failed: d0=" ++ gr_d0)
+    var gci = 0
+    while gci < r_gr.proof_step_certs.len() {
+        let cert = r_gr.proof_step_certs[gci]
+        testing.assert_true(cert.replayed_ok && cert.bundle_sha256.len() == 64, "P2 POS cert not sealed/replayed")
+        testing.assert_true(PureVerifier.replay_proof_step_bundle_offline(cert.bundle_json).is_ok(), "P2 POS offline kernel replay failed")
+        gci = v_inc(gci)
+    }
+
+    // 3. Mixed non-equality operators (`<`, `<=`, `!=`) in v1 `calc` -> REJECTED cleanly with exact edge line!
+    let bad_rel_calc = "import std.proof\n"
+        ++ "pub pure fn bad_rel(a Int, b Int) Bool\n"
+        ++ "    requires a <= b\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a\n"
+        ++ "        <= b : omega()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_brc = PureVerifier.check_source(bad_rel_calc, false)
+    testing.assert_true(!r_brc.ok && r_brc.has_code(DiagCode.E0751), "P2 NEG-CalcOp: `<=` in v1 calc MUST fail E0751")
+    testing.assert_true(r_brc.diagnostics.len() > 0 && r_brc.diagnostics[0].line == 7 && r_brc.diagnostics[0].message.contains("equality chains (`==`) only"), "P2 NEG-CalcOp must report exact edge line 7")
+
+    // 4. Exact failing-edge localization in a 3-edge `calc`: edge #1 ok, edge #2 FAILS (line 11), edge #3 ok!
+    let fail_edge2 = "import std.proof\n"
+        ++ "pub pure fn bad_edge2(a Int, b Int, c Int, d Int) Bool\n"
+        ++ "    requires a == b as h1\n"
+        ++ "    requires c == d as h3\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        a\n"
+        ++ "        == b : rw(h1)\n"
+        ++ "        == c : rfl()\n"
+        ++ "        == d : rw(h3)\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_fe2 = PureVerifier.check_source(fail_edge2, false)
+    testing.assert_true(!r_fe2.ok && r_fe2.has_code(DiagCode.E0751), "P2 NEG-Edge2: broken edge #2 MUST fail E0751")
+    testing.assert_true(r_fe2.diagnostics.len() == 1, "P2 NEG-Edge2 should report exact failing edge diagnostic")
+    testing.assert_true(r_fe2.diagnostics[0].line == 9, "P2 NEG-Edge2 MUST pinpoint line 9 (edge #2), got " ++ r_fe2.diagnostics[0].format())
+    testing.assert_true(r_fe2.diagnostics[0].message.contains("edge #2") && r_fe2.diagnostics[0].message.contains("b == c"), "P2 NEG-Edge2 must quote edge #2 and `b == c`")
+
+    // 5. Strict scoped `reveal(fn)` & `@verify.opaque` isolation (no leakage out of `by { ... }`!)
+    let opaque_ok = "import std.proof\n"
+        ++ "@verify.opaque\n"
+        ++ "pub pure fn secret_inc(x Int) Int { x + 1 }\n"
+        ++ "pub pure fn use_reveal_ok(x Int) Bool {\n"
+        ++ "    assert secret_inc(x) == x + 1 by {\n"
+        ++ "        reveal(secret_inc)\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_op_ok = PureVerifier.check_source(opaque_ok, false)
+    testing.assert_true(r_op_ok.ok && r_op_ok.proof_step_replayed == 1, "P2 POS-Reveal: scoped reveal(secret_inc) MUST pass & replay")
+
+    let opaque_leak = "import std.proof\n"
+        ++ "@verify.opaque\n"
+        ++ "pub pure fn secret_inc(x Int) Int { x + 1 }\n"
+        ++ "pub pure fn leak_bad(x Int, y Int) Bool {\n"
+        ++ "    assert secret_inc(x) == x + 1 by {\n"
+        ++ "        reveal(secret_inc)\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    assert secret_inc(y) == y + 1 by {\n"
+        ++ "        rfl()\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_op_lk = PureVerifier.check_source(opaque_leak, false)
+    testing.assert_true(!r_op_lk.ok && r_op_lk.has_code(DiagCode.E0751), "P2 NEG-RevealLeak: reveal(secret_inc) MUST NOT leak to subsequent `by` block!")
+
+    // 6. Structured `omega()` (`FarkasUnsat`), `bv()` (`BvBoundsUnsat`), `rw_rev(h)`, lemma calls,
+    //    tampered certificate rejection, unknown tactic rejection, and `sorry()` transitive taint!
+    let full_tactics = "import std.proof\n"
+        ++ "pub pure fn lemma_add_zero(n Int) Bool\n"
+        ++ "    ensures n + 0 == n\n"
+        ++ "{ true }\n"
+        ++ "pub pure fn multi_tactic_thm(a Int, b Int, x Int) Bool\n"
+        ++ "    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n"
+        ++ "    requires a == b as h\n"
+        ++ "    requires x >= 0 && x <= 1000\n"
+        ++ "{\n"
+        ++ "    assert a + b <= 200 by {\n"
+        ++ "        omega()\n"
+        ++ "    }\n"
+        ++ "    assert (x & 15) <= 15 by {\n"
+        ++ "        bv()\n"
+        ++ "    }\n"
+        ++ "    assert ((x & 15) & 240) == 0 by {\n"
+        ++ "        bv()\n"
+        ++ "    }\n"
+        ++ "    calc {\n"
+        ++ "        b + 0\n"
+        ++ "        == b : lemma_add_zero(b)\n"
+        ++ "        == a : rw_rev(h)\n"
+        ++ "    }\n"
+        ++ "    true\n"
+        ++ "}\n"
+    let r_ft = PureVerifier.check_source(full_tactics, false)
+    let ft_d0 = if r_ft.diagnostics.len() > 0 { r_ft.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_ft.ok && r_ft.proof_step_replayed == 4, "P2 POS-MultiTactic failed: d0=" ++ ft_d0)
+    // Tampering with a sealed Farkas/BV/EUF proof certificate MUST be rejected offline by `taut-kernel`!
+    let good_bundle = r_ft.proof_step_certs[0].bundle_json
+    testing.assert_true(PureVerifier.replay_proof_step_bundle_offline(good_bundle).is_ok(), "P2 POS good Farkas bundle must replay")
+    let tampered_bundle = good_bundle.replace_all("-201", "-199")
+    testing.assert_true(tampered_bundle != good_bundle, "P2 tamper replacement must change bundle: " ++ good_bundle)
+    testing.assert_true(PureVerifier.replay_proof_step_bundle_offline(tampered_bundle).is_err(), "P2 NEG-Tamper: mutated certificate MUST be rejected offline by taut-kernel")
+    // Removing a required hypothesis (`h` from `calc { b + 0; == b : lemma_add_zero(b); == a : rfl() }`) MUST fail!
+    let missing_hyp = full_tactics.replace_all("== a : rw_rev(h)", "== a : rfl()")
+    let r_mh = PureVerifier.check_source(missing_hyp, false)
+    testing.assert_true(!r_mh.ok && r_mh.has_code(DiagCode.E0751), "P2 NEG-MissingHyp: removing rw_rev(h) MUST fail E0751")
+
+    // Unknown / unexposed fake tactic MUST fail closed (`E0751`) and NEVER appear in `exposed_tactic_names()`!
+    let exposed = CheckedTacticKind.exposed_tactic_names()
+    testing.assert_true(list_has_text(exposed, "rfl") && list_has_text(exposed, "refl") && list_has_text(exposed, "rw") && list_has_text(exposed, "rewrite") && list_has_text(exposed, "omega") && list_has_text(exposed, "bv"), "P2 exposed_tactic_names missing live tactics")
+    testing.assert_true(!list_has_text(exposed, "ring") && !list_has_text(exposed, "simp") && !list_has_text(exposed, "magic"), "P2 exposed_tactic_names MUST NOT expose unimplemented tactics")
+    let fake_tac = "import std.proof\npub pure fn bad_tac(x Int) Bool {\n    assert x == x by {\n        magic()\n    }\n    true\n}\n"
+    let r_fake = PureVerifier.check_source(fake_tac, false)
+    testing.assert_true(!r_fake.ok && r_fake.has_code(DiagCode.E0751), "P2 NEG-FakeTactic: unknown tactic `magic()` MUST fail E0751")
+
+    // `sorry()` inside `by { ... }` or `calc { ... }` poisons decl + transitive caller & blocks certs + proved_sites!
+    let sorry_calc = "import std.proof\n"
+        ++ "pub pure fn helper_hole(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 10\n"
+        ++ "{\n"
+        ++ "    calc {\n"
+        ++ "        x\n"
+        ++ "        == x + 1 : sorry()\n"
+        ++ "    }\n"
+        ++ "    x + 1\n"
+        ++ "}\n"
+        ++ "pub pure fn caller_of_hole(x Int) Int\n"
+        ++ "    requires x >= 0 && x <= 10\n"
+        ++ "{\n"
+        ++ "    helper_hole(x)\n"
+        ++ "}\n"
+    let r_sh = PureVerifier.check_source(sorry_calc, false)
+    testing.assert_true(!r_sh.ok && r_sh.sorry_taint.is_direct("helper_hole") && r_sh.sorry_taint.is_tainted("caller_of_hole"), "P2 NEG-SorryCalc: sorry() in calc MUST taint helper_hole and transitively caller_of_hole")
+    testing.assert_true(r_sh.proof_step_replayed == 0 && r_sh.hir.proved_sites.len() == 0, "P2 NEG-SorryCalc: sorry-tainted program MUST emit 0 replayed certs and 0 proved_sites")
+}
+
+@test
+fn test_std95_unlock_l0_positive_and_negative_controls() {
+    // 1. POS: Record `where len(buf) == count` injection + `inout self` preservation across push/pop
+    let rec_where_pos = """
+pub record MiniVec {
+    buf   List[Int]
+    count Int
+    where count >= 0
+    where len(buf) == count
+}
+impl MiniVec {
+    pub pure fn get_inbounds(self, i Int) Int
+        requires 0 <= i && i < self.count
+    {
+        self.buf[i]
+    }
+    pub pure fn push_one(inout self, v Int)
+        requires self.count < 1000000
+        ensures self.count == old(self.count) + 1
+    {
+        self.buf.push(v)
+        self.count += 1
+    }
+    pub pure fn pop_one(inout self)
+        ensures self.count <= old(self.count)
+    {
+        if self.count <= 0 {
+            return
+        }
+        discard self.buf.pop()
+        self.count = self.count - 1
+    }
+}
+"""
+    let r_rwp = PureVerifier.check_source(rec_where_pos, false)
+    let rwp_d0 = if r_rwp.diagnostics.len() > 0 { r_rwp.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_rwp.ok, "Std95 L0 POS 1 (record where len==count) failed: " ++ rwp_d0)
+
+    // 1. NEG: `inout self` violating `record where len(buf) == count` MUST fail closed (`E0411`)!
+    let rec_where_neg1 = """
+pub record MiniVec {
+    buf   List[Int]
+    count Int
+    where count >= 0
+    where len(buf) == count
+}
+impl MiniVec {
+    pub pure fn bad_push_no_inc(inout self, v Int) {
+        self.buf.push(v)
+    }
+}
+"""
+    let r_rwn1 = PureVerifier.check_source(rec_where_neg1, false)
+    testing.assert_true(!r_rwn1.ok && r_rwn1.has_code(DiagCode.E0411), "Std95 L0 NEG 1a: pushing buf without incrementing count MUST fail E0411")
+
+    let rec_where_neg2 = """
+pub record MiniVec {
+    buf   List[Int]
+    count Int
+    where count >= 0
+    where len(buf) == count
+}
+impl MiniVec {
+    pub pure fn bad_inc_no_push(inout self)
+        requires self.count < 1000
+    {
+        self.count += 1
+    }
+}
+"""
+    let r_rwn2 = PureVerifier.check_source(rec_where_neg2, false)
+    testing.assert_true(
+        !r_rwn2.ok && (r_rwn2.has_code(DiagCode.E0411) || r_rwn2.has_code(DiagCode.E0414)),
+        "Std95 L0 NEG 1b: incrementing count without pushing buf MUST fail E0411/E0414"
+    )
+
+    // 2. POS: Sound `Bytes` `StdIntrinsic` length transfer
+    let bytes_pos = """
+pub pure fn b_new_zero(cap Int) Bytes
+    ensures len(result) == 0
+{
+    bytes_new(cap)
+}
+pub pure fn b_filled_exact(n Int) Bytes
+    requires n >= 0 && n <= 1024
+    ensures len(result) == n
+{
+    bytes_filled(n, 0)
+}
+pub pure fn b_push_inc(b Bytes) Bytes
+    requires len(b) < 1024
+    ensures len(result) == len(b) + 1
+{
+    bytes_push(b, 42)
+}
+pub pure fn b_set_keep(b Bytes, i Int) Bytes
+    requires 0 <= i && i < len(b)
+    ensures len(result) == len(b)
+{
+    bytes_set(b, i, 7)
+}
+pub pure fn b_clear_zero(b Bytes) Bytes
+    ensures len(result) == 0
+{
+    bytes_clear(b)
+}
+pub pure fn b_append_sum(a Bytes, b Bytes) Bytes
+    requires len(a) <= 1024 && len(b) <= 1024
+    ensures len(result) == len(a) + len(b)
+{
+    bytes_append(a, b)
+}
+pub pure fn b_push_text_sum(b Bytes, s Text) Bytes
+    requires len(b) <= 1024 && len(s) <= 1024
+    ensures len(result) == len(b) + len(s)
+{
+    bytes_push_text(b, s)
+}
+pub pure fn b_roundtrip_text(s Text) Text
+    ensures len(result) == len(s)
+{
+    bytes_to_text(text_to_bytes(s))
+}
+"""
+    let r_bp = PureVerifier.check_source(bytes_pos, false)
+    let bp_d0 = if r_bp.diagnostics.len() > 0 { r_bp.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_bp.ok, "Std95 L0 POS 2 (Bytes StdIntrinsic length transfer) failed: " ++ bp_d0)
+
+    // 2. NEG: Wrong `Bytes` length postconditions & provably OOB `bytes_set` MUST fail closed!
+    let bytes_neg_new = "pub pure fn bad_new(n Int) Bytes requires n == 10 ensures len(result) == 10 { bytes_new(n) }\n"
+    testing.assert_true(!PureVerifier.check_source(bytes_neg_new, false).ok, "Std95 L0 NEG 2a: bytes_new(10) MUST NOT prove len == 10")
+
+    let bytes_neg_push = "pub pure fn bad_push(b Bytes) Bytes requires len(b) < 100 ensures len(result) == len(b) { bytes_push(b, 1) }\n"
+    testing.assert_true(!PureVerifier.check_source(bytes_neg_push, false).ok, "Std95 L0 NEG 2b: bytes_push MUST NOT prove len unchanged")
+
+    let bytes_neg_oob = "pub pure fn bad_set_oob(b Bytes) Bytes ensures len(result) == len(b) { bytes_set(b, len(b), 1) }\n"
+    let r_boob = PureVerifier.check_source(bytes_neg_oob, false)
+    testing.assert_true(!r_boob.ok && r_boob.has_code(DiagCode.E0410), "Std95 L0 NEG 2c: bytes_set(b, len(b), 1) MUST fail closed with E0410")
+
+    // 3. POS: `BinNe` vs `len`, `field >= len(arg)`, 3-var linear, local push +1, and `forall` element bounds
+    let edge_pos = """
+pub pure fn char_bnd(s Text, idx Int) Bool
+    ensures idx != len(s) || result
+{
+    if idx < 0 || idx > len(s) { return false }
+    if idx == len(s) { return true }
+    false
+}
+pub record Req { pub path_len Int }
+impl Req {
+    pub pure fn has_prefix(self, pfx Text) Bool
+        ensures !result || self.path_len >= len(pfx)
+    {
+        if self.path_len < len(pfx) { return false }
+        true
+    }
+}
+pub pure fn alloc_off(inout cur Int, cap Int, sz Int) Int
+    requires cur >= 0 && cap >= 0 && sz >= 0 && cur <= cap
+    ensures cur <= cap && (result == -1 || (result >= 0 && result + sz <= cap))
+{
+    let start = cur
+    if sz > cap || start < 0 || start > cap - sz { return -1 }
+    let nxt = start + sz
+    if nxt >= 0 && nxt <= cap && start >= 0 && start + sz <= cap {
+        cur = nxt
+        return start
+    }
+    -1
+}
+pub pure fn copy_plus_one(xs List[Int]) List[Int]
+    ensures len(result) == len(xs) + 1
+{
+    let n = len(xs)
+    var out List[Int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(xs) && len(out) == i
+    {
+        out.push(xs[i])
+        i += 1
+    }
+    out.push(0)
+    out
+}
+"""
+    let r_ep = PureVerifier.check_source(edge_pos, false)
+    let ep_d0 = if r_ep.diagnostics.len() > 0 { r_ep.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_ep.ok, "Std95 L0 POS 3 (BinNe/field>=len/3-var/local-push) failed: " ++ ep_d0)
+
+    // 3. NEG: Missing `start + sz <= cap` guard MUST fail closed!
+    let edge_neg = """
+pub pure fn bad_alloc_off(inout cur Int, cap Int, sz Int) Int
+    requires cur >= 0 && cap >= 0 && sz >= 0 && cur <= cap
+    ensures result == -1 || (result >= 0 && result + sz <= cap)
+{
+    cur
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(edge_neg, false).ok, "Std95 L0 NEG 3: unguarded 3-var start + sz <= cap MUST fail closed")
+
+    // 4. Round 2 POS: Slice literal/indexing, generic Map[K, Int].get, unmutated record where + bitmask,
+    //    Tok.child, Bytes.is_empty, List.filled if-contract, and utf8_is_char_boundary via `let n = len(s)`
+    let r2_pos = """
+pub record MiniSlice[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl[T] MiniSlice[T] {
+    pub pure fn all(xs List[T]) MiniSlice[T]
+        ensures result.start == 0 && result.count == len(xs)
+    {
+        MiniSlice { owner = xs, start = 0, count = len(xs) }
+    }
+    pub pure fn first(self) Option[T]
+        ensures match result { Some(_) => self.count > 0, None => self.count == 0 }
+    {
+        if self.count == 0 { return None }
+        Some(self.owner[self.start])
+    }
+}
+pub record FakeMap[K, V] { dummy Int }
+impl[K, V] FakeMap[K, V] { pub pure fn get(self, k K) Option[V] { None } }
+pub record MiniLru[K, V] {
+    index FakeMap[K, Int]
+    vals List[V]
+}
+impl[K, V] MiniLru[K, V] {
+    pub pure fn peek(self, key K) Option[V] {
+        match self.index.get(key) {
+            None => { return None }
+            Some(slot) => {
+                if slot < 0 || slot >= len(self.vals) { return None }
+                return Some(self.vals[slot])
+            }
+        }
+        None
+    }
+}
+pub record MiniDeque {
+    buf List[Int]
+    head Int
+    count Int
+    cap Int
+    where head >= 0 && count >= 0 && cap >= 0 && len(buf) == cap && count <= cap
+    where cap == 0 || head < cap
+}
+impl MiniDeque {
+    pub pure fn pop_back_keep_head(inout self)
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.cap <= 0 { return }
+        self.count = self.count - 1
+    }
+    pub pure fn step_head_mask(inout self)
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.cap <= 0 { return }
+        let nh = wrapping_add(self.head, 1) & (self.cap - 1)
+        self.head = nh
+        self.count = self.count - 1
+    }
+}
+pub record Tok { parents List[Int] }
+impl Tok {
+    pub pure fn child(self) Tok
+        ensures len(result.parents) == len(self.parents) + 1
+    {
+        let ps = push(self.parents, 1)
+        Tok { parents = ps }
+    }
+}
+pub pure fn b_is_empty(b Bytes) Bool
+    ensures result == (bytes_len(b) == 0)
+{
+    bytes_len(b) == 0
+}
+pub pure fn char_bnd_alias(s Text, idx Int) Bool
+    ensures idx != len(s) || result
+{
+    let n = len(s)
+    if idx < 0 || idx > n { return false }
+    if idx == n { return true }
+    false
+}
+"""
+    let r_r2p = PureVerifier.check_source(r2_pos, false)
+    let r2p_d0 = if r_r2p.diagnostics.len() > 0 { r_r2p.diagnostics[0].format() } else { "none" }
+    testing.assert_true(r_r2p.ok, "Std95 L0 Round 2 POS failed: " ++ r2p_d0)
+
+    // 4. Round 2 NEG: Mutating `self.head = self.cap` MUST fail `where cap == 0 || head < cap`!
+    let r2_neg_deq = """
+pub record MiniDeque {
+    head Int
+    cap Int
+    where head >= 0 && cap >= 0
+    where cap == 0 || head < cap
+}
+impl MiniDeque {
+    pub pure fn bad_head(inout self) {
+        if self.cap > 0 {
+            self.head = self.cap
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r2_neg_deq, false).ok, "Std95 L0 NEG 4a: mutating self.head = self.cap MUST violate where cap == 0 || head < cap")
+
+    // 4. Round 2 NEG: Out-of-bounds `Slice` literal MUST fail `where start + count <= len(owner)`!
+    let r2_neg_slice = """
+pub record MiniSlice[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+pub pure fn bad_slice(xs List[Int]) MiniSlice[Int] {
+    MiniSlice { owner = xs, start = 1, count = len(xs) }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r2_neg_slice, false).ok, "Std95 L0 NEG 4b: Slice { start = 1, count = len(xs) } MUST fail where invariant")
+
+    // 4. Round 2 NEG: Generic `FakeMap[K, Float].get` MUST preserve NaN guard (`!(x < 0.0)` does NOT imply `x >= 0.0`)!
+    let r2_neg_float_map = """
+pub record FakeMap[K, V] { dummy Int }
+impl[K, V] FakeMap[K, V] { pub pure fn get(self, k K) Option[V] { None } }
+pub record FloatCache[K] { index FakeMap[K, Float] }
+impl[K] FloatCache[K] {
+    pub pure fn bad_nan(self, key K) Float
+        ensures result == result
+    {
+        match self.index.get(key) {
+            None => 0.0
+            Some(v) => {
+                if v < 0.0 { return 0.0 }
+                v
+            }
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r2_neg_float_map, false).ok, "Std95 L0 NEG 4c: FakeMap[K, Float].get MUST keep NaN guard fail-closed")
+}
+
+@test
+fn test_std95_unlock_round5_soundness_and_negatives() {
+    // 1. Round 5 POS: 2-fact Farkas (`Slice.subrange`), `rel_le -> sym_lin` (`BytesView`),
+    //    `len <= old(len)` across `if nd > 0` (`TomlDeserializer.end_variant`), `FixedVec.try_push`/`pop`,
+    //    `DequeIter.next`, `List.pop`/`slice`, `SpanCursor.seek`, and sum-bound `@verify.checkfree` `+=`!
+    let r5_pos = """
+pub record BV {
+    data Bytes
+    off Int
+    len Int
+    where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
+}
+pub pure fn make_bv(buf Bytes, off Int, length Int) BV
+    ensures result.off >= 0 && result.len >= 0 && result.off + result.len <= len(buf)
+{
+    let blen = len(buf)
+    let st = if off < 0 { 0 } else if off > blen { blen } else { off }
+    let avail = blen - st
+    let n = if length < 0 { 0 } else if length > avail { avail } else { length }
+    BV { data = buf, off = st, len = n }
+}
+pub record Sl[T] {
+    owner List[T]
+    start Int
+    count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl[T] Sl[T] {
+    pub pure fn subrange(self, start Int, count Int) Sl[T]
+        requires start >= 0 && count >= 0 && start + count <= self.count
+        ensures result.start == self.start + start && result.count == count
+    {
+        Sl { owner = self.owner, start = self.start + start, count = count }
+    }
+}
+pub record TD { frames List[Int], cur Int }
+impl TD {
+    pub pure fn end_v(inout self) Bool
+        ensures len(self.frames) <= old(len(self.frames))
+    {
+        if len(self.frames) > 0 { discard self.frames.pop() }
+        true
+    }
+}
+pub record DI { offset Int, where offset >= 0 }
+impl DI {
+    pub pure fn next(inout self, b Bool) Int
+        ensures self.offset >= old(self.offset)
+    {
+        if b {
+            if self.offset < 9223372036854775807 { self.offset = self.offset + 1 }
+            return 1
+        }
+        0
+    }
+}
+pub pure fn my_pop[T](inout xs List[T]) Option[T]
+    ensures match result {
+        Some(_) => old(len(xs)) > 0
+        None => old(len(xs)) == 0 && len(xs) == 0
+    }
+{
+    if len(xs) == 0 { return None }
+    let n = len(xs)
+    let item = xs[n - 1]
+    discard xs.pop()
+    Some(item)
+}
+pub record FV[T] {
+    buf List[T]
+    count Int
+    max_cap Int
+    reserved Bool
+    where count >= 0 && max_cap >= 0 && count <= max_cap && len(buf) == count
+}
+pure fn fv_clear[T](b List[T]) List[T] ensures len(result) == 0 {
+    let c = list_clear(b)
+    if len(c) == 0 { c } else { let e List[T] = []; e }
+}
+impl[T] FV[T] {
+    pub fn try_push(inout self, v T) Bool
+        ensures self.max_cap == old(self.max_cap)
+        ensures if result { self.count == old(self.count) + 1 } else { self.count == old(self.count) }
+    {
+        if self.count >= self.max_cap { return false }
+        if !self.reserved && self.count == 0 {
+            let pre = list_filled(self.max_cap, v)
+            var cleared = fv_clear(pre)
+            cleared.push(v)
+            self.buf = cleared
+            self.count = 1
+            self.reserved = true
+            return true
+        }
+        self.buf.push(v)
+        self.count = self.count + 1
+        true
+    }
+}
+@verify.checkfree
+pure fn checkfree_sum_loop(n Int, chunk Int) Int {
+    if n < 0 || n > 1000 { return 0 }
+    var total = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant total >= 0 && total <= 1073741824
+        decreases n - i
+    {
+        if chunk < 0 || chunk > 67108864 || total > 1073741824 - chunk { return total }
+        total += chunk
+        i += 1
+    }
+    total
+}
+"""
+    let r_r5p = PureVerifier.check_source(r5_pos, false)
+    var r5p_all = ""
+    var r5di = 0
+    while r5di < r_r5p.diagnostics.len() {
+        r5p_all = r5p_all ++ "\n  " ++ r_r5p.diagnostics[r5di].format()
+        r5di = v_inc(r5di)
+    }
+    testing.assert_true(r_r5p.ok, "Std95 L0 Round 5 POS failed:" ++ r5p_all)
+
+    // 2. Round 5 POS & NEG: Structural nested-inductive ADT recursion (`JsonMini`)
+    let r5_adt_pos = """
+pub enum JsonMini { JNull, JArr(List[JsonMini]) }
+pure fn walk_ok(v JsonMini) Int {
+    match v {
+        JNull => 0
+        JArr(items) => {
+            var i = 0
+            while i < len(items) invariant 0 <= i && i <= len(items) {
+                discard walk_ok(items[i])
+                i += 1
+            }
+            len(items)
+        }
+    }
+}
+pure fn walk_bad(v JsonMini) Int {
+    match v {
+        JNull => 0
+        JArr(_) => walk_bad(v)
+    }
+}
+"""
+    let r_adt = PureVerifier.check_source(r5_adt_pos, false)
+    var ok_walk_cert = false
+    var bad_walk_cert = false
+    var pi = 0
+    while pi < r_adt.proofs.len() {
+        if r_adt.proofs[pi].detail.starts_with("auto-bounded recursion `walk_ok`") { ok_walk_cert = true }
+        if r_adt.proofs[pi].detail.starts_with("auto-bounded recursion `walk_bad`") { bad_walk_cert = true }
+        pi = v_inc(pi)
+    }
+    testing.assert_true(ok_walk_cert, "Std95 L0 Round 5 POS: structural ADT recursion walk_ok MUST certify")
+    testing.assert_true(!bad_walk_cert, "Std95 L0 Round 5 NEG 5a: non-decreasing walk_bad(v) MUST NOT certify")
+
+    // 3. Round 5 NEG 5b: `BytesView` with off-by-one `avail = blen - st + 1` MUST fail closed!
+    let r5_neg_bv = """
+pub record BV {
+    data Bytes
+    off Int
+    len Int
+    where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
+}
+pub pure fn bad_bv(buf Bytes, off Int, length Int) BV {
+    let blen = len(buf)
+    let st = if off < 0 { 0 } else if off > blen { blen } else { off }
+    let avail = blen - st + 1
+    let n = if length < 0 { 0 } else if length > avail { avail } else { length }
+    BV { data = buf, off = st, len = n }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_bv, false).ok, "Std95 L0 NEG 5b: off-by-one BytesView MUST fail where invariant")
+
+    // 4. Round 5 NEG 5c: `TD.bad_end` pushing instead of popping MUST fail `len(self.frames) <= old(len(self.frames))`!
+    let r5_neg_td = """
+pub record TD { frames List[Int] }
+impl TD {
+    pub pure fn bad_end(inout self)
+        ensures len(self.frames) <= old(len(self.frames))
+    {
+        self.frames.push(1)
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_td, false).ok, "Std95 L0 NEG 5c: pushing MUST fail ensures len <= old(len)")
+
+    // 5. Round 5 NEG 5d: `FV.bad_pop` popping `self.buf` without decrementing `self.count` MUST fail `where len(buf) == count`!
+    let r5_neg_fv = """
+pub record FV[T] {
+    buf List[T]
+    count Int
+    max_cap Int
+    where count >= 0 && max_cap >= 0 && count <= max_cap && len(buf) == count
+}
+impl[T] FV[T] {
+    pub fn bad_pop(inout self) Option[T] {
+        if self.count <= 0 { return None }
+        self.buf.pop()
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_fv, false).ok, "Std95 L0 NEG 5d: pop without count-- MUST fail where len(buf) == count")
+
+    // 6. Round 5 NEG 5e: Double `total += chunk` after single guard MUST invalidate `lin_le_facts`
+    //    (failing BOTH `ensures result <= 1073741824` AND unbounded `@verify.checkfree`!)
+    let r5_neg_sum = """
+pure fn bad_double_sum(n Int, chunk Int) Int
+    ensures result <= 1073741824
+{
+    if n < 0 || n > 1000 { return 0 }
+    var total = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant total >= 0 && total <= 1073741824
+        decreases n - i
+    {
+        if chunk < 0 || chunk > 67108864 || total > 1073741824 - chunk { return total }
+        total += chunk
+        total += chunk
+        i += 1
+    }
+    total
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_sum, false).ok, "Std95 L0 NEG 5e1: double total += chunk MUST fail ensures <= 1073741824")
+    let r5_neg_ovf = """
+@verify.checkfree
+pure fn bad_unbounded_sum(n Int, chunk Int) Int {
+    if n < 0 { return 0 }
+    var total = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant total >= 0
+        decreases n - i
+    {
+        if chunk < 0 { return total }
+        total += chunk
+        i += 1
+    }
+    total
+}
+"""
+    let r_n5o = PureVerifier.check_source(r5_neg_ovf, false)
+    testing.assert_true(!r_n5o.ok && r_n5o.has_code(DiagCode.E0622), "Std95 L0 NEG 5e2: unguarded total += chunk MUST fail @verify.checkfree E0622")
+
+    // 7. Round 5 NEG 5f: `MiniSC.bad_seek` missing `pos > self.data.len()` guard MUST fail `ensures`!
+    let r5_neg_sc = """
+pub record MiniSpan { pub ptr Int, pub len Int, where len >= 0 }
+impl MiniSpan { pub pure fn len(self) Int ensures result == self.len && result >= 0 { self.len } }
+pub record MiniSC { pub data MiniSpan, pub pos Int, where pos >= 0 }
+impl MiniSC {
+    pub fn bad_seek(inout self, pos Int) Result[Int, Int]
+        ensures match result {
+            Ok(p) => p >= 0 && p <= self.data.len
+            Err(_) => true
+        }
+    {
+        if pos < 0 { return Err(1) }
+        self.pos = pos
+        Ok(pos)
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_sc, false).ok, "Std95 L0 NEG 5f: missing pos > self.data.len() guard MUST fail ensures")
+
+    // 8. Round 5 NEG 5g: `old(x) == result` MUST NOT read post-mutation `x` via 3-hop `local_rel_le` alias!
+    let r5_neg_old = """
+pub fn bad_old_alias(inout x Int) Int ensures old(x) == result {
+    x = 0
+    let z = x
+    z
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(r5_neg_old, false).ok, "Std95 L0 NEG 5g: old(x) == result via post-mutation alias MUST fail closed")
+}
+
+@test
+fn test_std98_widen_and_variadic_controls() {
+    // 1. Sound `widen_local_rel_le` / `L0EnvExt.widen_ext`:
+    //    NEG 1a: Nested unbounded loop MUST widen growing `j - base` to Top and refute trailing `assert false` (E0414)!
+    let s98_widen_neg = """
+pub pure fn nested_unbounded() {
+    var i = 63
+    while i >= 32 {
+        let base = 0
+        let limit = i - 12
+        var j = base
+        while j < limit { j += 1 }
+        i -= 1
+    }
+    assert false
+}
+"""
+    let r_wn1 = PureVerifier.check_source(s98_widen_neg, false)
+    testing.assert_true(!r_wn1.ok && r_wn1.has_code(DiagCode.E0414), "Std98 NEG 1a: nested unbounded loop MUST widen local_rel_le and refute assert false (E0414)")
+
+    //    NEG 1b: Finite unroll bound `j <= base + 3` MUST NOT survive unbounded loop widening!
+    let s98_widen_neg2 = """
+pub pure fn bad_finite_unroll(n Int) Int
+    requires n >= 0
+    ensures result <= 3
+{
+    let base = 0
+    var j = base
+    while j < n { j += 1 }
+    ghost { assert j <= base + 3 }
+    j
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_widen_neg2, false).ok, "Std98 NEG 1b: j <= base + 3 MUST NOT survive unbounded loop widening")
+
+    // 2. Variadic `...rest T` & overload resolution (`overload_variadic.taut`):
+    //    POS 2: Variadic calls with 0, 1, 3 args + overloaded arity dispatch pass!
+    let s98_var_pos = """
+pub pure fn sum_variadic(first Int, ...rest Int) Int {
+    var acc = first
+    var i = 0
+    while i < len(rest) { acc = wrapping { acc + rest[i] }; i += 1 }
+    acc
+}
+pub pure fn ov_fn(a Int) Int { a }
+pub pure fn ov_fn(a Int, b Int) Int { wrapping { a + b } }
+pub pure fn test_var_ok() Int {
+    let a = sum_variadic(1)
+    let b = sum_variadic(1, 2, 3, 4)
+    let c = ov_fn(a)
+    let d = ov_fn(b, c)
+    d
+}
+"""
+    let r_vp = PureVerifier.check_source(s98_var_pos, false)
+    testing.assert_true(r_vp.ok, "Std98 POS 2: variadic + overload resolution MUST pass: " ++ PureVerifier.format_human(r_vp))
+
+    //    NEG 2: Wrong variadic element type MUST fail with E0205!
+    let s98_var_neg = """
+pub pure fn sum_variadic(first Int, ...rest Int) Int { first }
+pub pure fn test_var_bad() Int { sum_variadic(1, "oops") }
+"""
+    let r_vn = PureVerifier.check_source(s98_var_neg, false)
+    testing.assert_true(!r_vn.ok && r_vn.has_code(DiagCode.E0205), "Std98 NEG 2: mismatched variadic element type MUST fail with E0205")
+}
+
+@test
+fn test_std98_forall_induction_controls() {
+    // 3. Bounded `forall` induction & `ExForall` free-var dep tracking (`l0_quantifier_proof.taut`):
+    //    POS 3: `list_all_in_range`, `list_clamp_all`, `list_is_nondecreasing`, `_bytes_eq_verified`!
+    let s98_fa_pos = """
+pub pure fn my_all_in_range(xs List[Int], lo Int, hi Int) Bool
+    ensures result => (forall k in 0..len(xs) { lo <= xs[k] && xs[k] <= hi })
+{
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant forall k in 0..i { lo <= xs[k] && xs[k] <= hi }
+    {
+        if xs[i] < lo || xs[i] > hi { return false }
+        i += 1
+    }
+    true
+}
+pub pure fn my_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
+    requires lo <= hi
+    ensures len(result) == len(xs)
+    ensures forall k in 0..len(result) { lo <= result[k] && result[k] <= hi }
+{
+    let n = len(xs)
+    var out = List.filled(n, lo)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(out) == n
+        invariant forall k in 0..n { lo <= out[k] && out[k] <= hi }
+    {
+        let v = xs[i]
+        let clamped = if v < lo { lo } else if v > hi { hi } else { v }
+        out[i] = clamped
+        i += 1
+    }
+    out
+}
+pub pure fn my_nondec(xs List[Int]) Bool
+    ensures result => (forall k in 0..len(xs) - 1 { xs[k] <= xs[k + 1] })
+{
+    let n = len(xs)
+    if n <= 1 { return true }
+    var i = 0
+    while i < n - 1
+        invariant 0 <= i && i <= n - 1
+        invariant forall k in 0..i { xs[k] <= xs[k + 1] }
+    {
+        if xs[i] > xs[i + 1] { return false }
+        i += 1
+    }
+    true
+}
+pub pure fn my_bytes_eq(a Bytes, b Bytes) Bool
+    ensures result == (len(a) == len(b) && forall k in 0..len(a) { bytes_get(a, k) == bytes_get(b, k) })
+{
+    let n = len(a)
+    if n != len(b) { return false }
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(a) && n == len(b)
+        invariant forall k in 0..i { bytes_get(a, k) == bytes_get(b, k) }
+    {
+        if bytes_get(a, i) != bytes_get(b, i) { return false }
+        i += 1
+    }
+    true
+}
+"""
+    let r_fap = PureVerifier.check_source(s98_fa_pos, false)
+    testing.assert_true(r_fap.ok, "Std98 POS 3: bounded forall inductions MUST pass: " ++ PureVerifier.format_human(r_fap))
+
+    //    NEG 3a: Missing upper-bound guard in `all_in_range` MUST fail!
+    let s98_fa_neg1 = """
+pub pure fn bad_all_in_range(xs List[Int], lo Int, hi Int) Bool
+    ensures result => (forall k in 0..len(xs) { lo <= xs[k] && xs[k] <= hi })
+{
+    let n = len(xs)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant forall k in 0..i { lo <= xs[k] && xs[k] <= hi }
+    {
+        if xs[i] < lo { return false }
+        i += 1
+    }
+    true
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_fa_neg1, false).ok, "Std98 NEG 3a: missing xs[i] > hi guard MUST fail forall ensures")
+
+    //    NEG 3b: `clamp_all` missing `requires lo <= hi` MUST fail!
+    let s98_fa_neg2 = """
+pub pure fn bad_clamp_all(xs List[Int], lo Int, hi Int) List[Int]
+    ensures len(result) == len(xs)
+    ensures forall k in 0..len(result) { lo <= result[k] && result[k] <= hi }
+{
+    let n = len(xs)
+    var out = List.filled(n, lo)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+        invariant len(out) == n
+        invariant forall k in 0..n { lo <= out[k] && out[k] <= hi }
+    {
+        let v = xs[i]
+        let clamped = if v < lo { lo } else if v > hi { hi } else { v }
+        out[i] = clamped
+        i += 1
+    }
+    out
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_fa_neg2, false).ok, "Std98 NEG 3b: clamp_all without requires lo <= hi MUST fail closed")
+
+    //    NEG 3c: `nondec` off-by-one `while i < n` accessing `xs[i + 1]` MUST fail bounds E0410!
+    let s98_fa_neg3 = """
+pub pure fn bad_nondec(xs List[Int]) Bool {
+    let n = len(xs)
+    var i = 0
+    while i < n {
+        if xs[i] > xs[i + 1] { return false }
+        i += 1
+    }
+    true
+}
+"""
+    let r_fn3 = PureVerifier.check_source(s98_fa_neg3, false)
+    testing.assert_true(!r_fn3.ok && r_fn3.has_code(DiagCode.E0410), "Std98 NEG 3c: off-by-one xs[i + 1] under i < n MUST fail E0410")
+}
+
+@test
+fn test_std98_loop_invariants_and_3hop_controls() {
+    // 4. Simultaneous Hoare-logic loop invariants, `eval_while_step_once` subst refinement,
+    //    3-hop `local_rel_le` + `eq_len`, affine shifts, & `seed_loop_exit_negated_cmp_lin_facts`:
+    //    POS 4: `list_slice`, `dedup`, `parse_args` (`i += 2` + record field len), `Slice.to_list`!
+    let s98_loop_pos = """
+pub pure fn my_list_slice(xs List[Int], lo Int, hi Int) List[Int]
+    requires 0 <= lo && lo <= hi && hi <= len(xs)
+    ensures len(result) == hi - lo
+{
+    var out List[Int] = []
+    var i = lo
+    while i < hi
+        invariant lo <= i && i <= hi && 0 <= lo && hi <= len(xs)
+        invariant len(out) == i - lo
+    {
+        out.push(xs[i])
+        i += 1
+    }
+    out
+}
+pub pure fn my_dedup(xs List[Int]) List[Int]
+    ensures len(result) <= len(xs)
+    ensures len(xs) == 0 || len(result) >= 1
+{
+    let n = len(xs)
+    var out List[Int] = []
+    if n == 0 { return out }
+    var prev = xs[0]
+    out.push(prev)
+    var kept = 1
+    var i = 1
+    while i < n
+        invariant 1 <= i && i <= n && n == len(xs)
+        invariant 1 <= kept && kept <= i && kept <= len(xs)
+        invariant len(out) == kept && len(out) >= 1 && len(out) <= len(xs)
+    {
+        let cur = xs[i]
+        if !(cur == prev) {
+            out.push(cur)
+            prev = cur
+            kept += 1
+        }
+        i += 1
+    }
+    out
+}
+pub record MiniParsed { pub items List[Int] }
+pub pure fn my_parse_step2(argv List[Int]) MiniParsed
+    ensures len(result.items) <= len(argv)
+{
+    var items List[Int] = []
+    let n = len(argv)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(argv) && len(items) <= i
+    {
+        let tok = argv[i]
+        if tok == 1 && i + 1 < n {
+            discard argv[i + 1]
+            i += 2
+            continue
+        }
+        items.push(tok)
+        i += 1
+    }
+    MiniParsed { items = items }
+}
+pub record MiniSlice {
+    pub owner List[Int]
+    pub start Int
+    pub count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl MiniSlice {
+    pub pure fn to_list(self) List[Int]
+        ensures len(result) == self.count
+    {
+        var out List[Int] = []
+        var i = 0
+        while i < self.count
+            invariant 0 <= i && i <= self.count && len(out) == i
+        {
+            out.push(self.owner[self.start + i])
+            i += 1
+        }
+        out
+    }
+}
+"""
+    let r_lp = PureVerifier.check_source(s98_loop_pos, false)
+    testing.assert_true(r_lp.ok, "Std98 POS 4: simultaneous loop invariants + 3-hop + Slice.to_list MUST pass: " ++ PureVerifier.format_human(r_lp))
+
+    //    NEG 4a: `list_slice` off-by-one `ensures len(result) == hi - lo + 1` MUST fail!
+    let s98_loop_neg1 = """
+pub pure fn bad_list_slice(xs List[Int], lo Int, hi Int) List[Int]
+    requires 0 <= lo && lo <= hi && hi <= len(xs)
+    ensures len(result) == hi - lo + 1
+{
+    var out List[Int] = []
+    var i = lo
+    while i < hi
+        invariant lo <= i && i <= hi && 0 <= lo && hi <= len(xs)
+        invariant len(out) == i - lo
+    {
+        out.push(xs[i])
+        i += 1
+    }
+    out
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_loop_neg1, false).ok, "Std98 NEG 4a: off-by-one list_slice ensures MUST fail closed")
+
+    //    NEG 4b: `parse_step2` doing `i += 2` WITHOUT `i + 1 < n` guard MUST fail!
+    let s98_loop_neg2 = """
+pub pure fn bad_step2(argv List[Int]) List[Int]
+    ensures len(result) <= len(argv)
+{
+    var items List[Int] = []
+    let n = len(argv)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && n == len(argv) && len(items) <= i
+    {
+        if argv[i] == 1 {
+            discard argv[i + 1]
+            i += 2
+            continue
+        }
+        items.push(argv[i])
+        i += 1
+    }
+    items
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_loop_neg2, false).ok, "Std98 NEG 4b: unguarded i += 2 + argv[i + 1] MUST fail closed")
+
+    //    NEG 4c: `MiniSlice` mutating `self.start += 1` inside loop MUST fail bounds E0410!
+    let s98_loop_neg3 = """
+pub record MiniSlice {
+    pub owner List[Int]
+    pub start Int
+    pub count Int
+    where start >= 0 && count >= 0 && start + count <= len(owner)
+}
+impl MiniSlice {
+    pub pure fn bad_mut_start(inout self) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        while i < self.count
+            invariant 0 <= i && i <= self.count
+        {
+            self.start += 1
+            out.push(self.owner[self.start + i])
+            i += 1
+        }
+        out
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_loop_neg3, false).ok, "Std98 NEG 4c: mutating self.start in loop MUST fail closed")
+}
+
+@test
+fn test_std98_record_where_and_span_field_controls() {
+    // 5. Record `where` preservation (`FixedVec.pop`, `Store.remove` monotone assignment):
+    //    POS 5: Both preserve their record `where` invariants!
+    let s98_rec_pos = """
+pub record MiniFixedVec {
+    pub data List[Int]
+    pub count Int
+    where count >= 0 && count <= len(data)
+}
+impl MiniFixedVec {
+    pub pure fn pop(inout self) Option[Int]
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 { return None }
+        let last_idx = self.count - 1
+        let v = self.data[last_idx]
+        self.count = last_idx
+        Some(v)
+    }
+}
+pub record MiniGenStore {
+    pub cur_gen Int
+    pub max_gen Int
+    where cur_gen >= 0 && cur_gen <= max_gen
+}
+impl MiniGenStore {
+    pub pure fn bump(inout self, g Int)
+        requires g >= self.cur_gen
+        ensures self.max_gen >= old(self.max_gen)
+    {
+        if g > self.max_gen {
+            self.max_gen = g
+        }
+    }
+}
+"""
+    let r_rp = PureVerifier.check_source(s98_rec_pos, false)
+    testing.assert_true(r_rp.ok, "Std98 POS 5: FixedVec.pop & monotone max_gen where preservation MUST pass: " ++ PureVerifier.format_human(r_rp))
+
+    //    NEG 5a: `MiniFixedVec.bad_pop` missing `self.count == 0` guard MUST fail!
+    let s98_rec_neg1 = """
+pub record MiniFixedVec {
+    pub data List[Int]
+    pub count Int
+    where count >= 0 && count <= len(data)
+}
+impl MiniFixedVec {
+    pub pure fn bad_pop(inout self) Int {
+        let last_idx = self.count - 1
+        let v = self.data[last_idx]
+        self.count = last_idx
+        v
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_rec_neg1, false).ok, "Std98 NEG 5a: pop without count == 0 guard MUST fail bounds/where")
+
+    //    NEG 5b: `MiniGenStore.bad_bump` decreasing `max_gen` MUST fail!
+    let s98_rec_neg2 = """
+pub record MiniGenStore {
+    pub cur_gen Int
+    pub max_gen Int
+    where cur_gen >= 0 && cur_gen <= max_gen
+}
+impl MiniGenStore {
+    pub pure fn bad_bump(inout self, g Int)
+        ensures self.max_gen >= old(self.max_gen)
+    {
+        self.max_gen = g
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_rec_neg2, false).ok, "Std98 NEG 5b: non-monotone max_gen assign MUST fail where/ensures")
+
+    // 6. `Span` `.len` `Int` scalar tags, `copy_field_binding_with_tags`, `ExField` `int_scalar_vars`
+    //    exemption, & 3-hop `check_local_rel_le_contradiction` (`Cursor.as_span` pattern + Float NaN NEG!):
+    //    POS 6: `MiniCursor.as_span` proves both conditional `result.len == ...` and `result.len >= 0`!
+    let s98_span_pos = """
+pub record Span[T] { pub len Int, where len >= 0 }
+impl[T] Span[T] {
+    pub pure fn empty() Span[T] ensures result.len == 0 { Span { len = 0 } }
+    @mem.borrows(b)
+    pub pure fn from_bytes(b Bytes) Span[UInt8] ensures result.len == bytes_len(b) && result.len >= 0 {
+        Span { len = bytes_len(b) }
+    }
+    pub pure fn len(self) Int ensures result == self.len && result >= 0 { self.len }
+    @mem.borrows(self)
+    pub pure fn subspan(self, start Int, count Int) Span[T]
+        requires start >= 0 && count >= 0
+        ensures result.len == count
+    {
+        Span { len = count }
+    }
+}
+pub record MiniCursor { pub data Bytes, pub pos Int, where pos >= 0 }
+impl MiniCursor {
+    @mem.borrows(self)
+    pub fn as_span(self) Span[UInt8]
+        ensures result.len == (if self.pos >= bytes_len(self.data) { 0 } else { bytes_len(self.data) - self.pos })
+        ensures result.len >= 0
+    {
+        let full = Span[UInt8].from_bytes(self.data)
+        let total = full.len()
+        if self.pos >= total {
+            Span[UInt8].empty()
+        } else {
+            full.subspan(self.pos, total - self.pos)
+        }
+    }
+}
+"""
+    let r_sp = PureVerifier.check_source(s98_span_pos, false)
+    testing.assert_true(r_sp.ok, "Std98 POS 6: MiniCursor.as_span MUST prove conditional result.len ensures: " ++ PureVerifier.format_human(r_sp))
+
+    //    NEG 6a: Off-by-one subspan length `total - self.pos - 1` MUST fail `ensures`!
+    let s98_span_neg1 = """
+pub record Span[T] { pub len Int, where len >= 0 }
+impl[T] Span[T] {
+    pub pure fn empty() Span[T] ensures result.len == 0 { Span { len = 0 } }
+    @mem.borrows(b)
+    pub pure fn from_bytes(b Bytes) Span[UInt8] ensures result.len == bytes_len(b) && result.len >= 0 {
+        Span { len = bytes_len(b) }
+    }
+    pub pure fn len(self) Int ensures result == self.len && result >= 0 { self.len }
+    @mem.borrows(self)
+    pub pure fn subspan(self, start Int, count Int) Span[T]
+        requires start >= 0 && count >= 0
+        ensures result.len == count
+    {
+        Span { len = count }
+    }
+}
+pub record MiniCursor { pub data Bytes, pub pos Int, where pos >= 0 }
+impl MiniCursor {
+    @mem.borrows(self)
+    pub fn bad_as_span(self) Span[UInt8]
+        ensures result.len == (if self.pos >= bytes_len(self.data) { 0 } else { bytes_len(self.data) - self.pos })
+    {
+        let full = Span[UInt8].from_bytes(self.data)
+        let total = full.len()
+        if self.pos >= total {
+            Span[UInt8].empty()
+        } else {
+            full.subspan(self.pos, total - self.pos - 1)
+        }
+    }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_span_neg1, false).ok, "Std98 NEG 6a: off-by-one subspan length MUST fail ensures")
+
+    //    NEG 6b: Float field `p.x` on a record MUST NEVER be treated as integer scalar (NaN soundness)!
+    let s98_span_neg2 = """
+pub record FloatRec { pub x Float, pub len Int }
+pub pure fn bad_float_field(r FloatRec) Bool
+    ensures result == true
+{
+    if r.x < 1.0 { return true }
+    r.x >= 1.0
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(s98_span_neg2, false).ok, "Std98 NEG 6b: Float field r.x trichotomy MUST fail closed for NaN")
+}
+
+@test
+pub fn test_d84_dyn_trait_object_safety_vtable_and_negatives() {
+    // 1. Positive: object-safe trait, complete impls, explicit & implicit coercion, and dispatch
+    let pos_src = """
+pub trait Measurable {
+    fn area(self) Int
+    fn scaled(self, k Int) Int
+}
+pub record Rect { pub w Int, pub h Int }
+pub record Square { pub side Int }
+impl Measurable for Rect {
+    pub fn area(self) Int { wrapping { self.w * self.h } }
+    pub fn scaled(self, k Int) Int { wrapping { self.w * self.h * k } }
+}
+impl Measurable for Square {
+    pub fn area(self) Int { wrapping { self.side * self.side } }
+    pub fn scaled(self, k Int) Int { wrapping { self.side * self.side * k } }
+}
+pub fn eval_shape(s dyn Measurable, k Int) Int {
+    wrapping { s.area() + s.scaled(k) }
+}
+pub fn use_dyn() Int {
+    let r = Rect { w = 3, h = 4 }
+    let d = r.as(dyn Measurable)
+    let sq = Square { side = 5 }
+    let d2 dyn Measurable = sq
+    wrapping { eval_shape(d, 2) + d2.area() }
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "D-84 dyn POS must verify cleanly: " ++ PureVerifier.format_human(r_pos))
+    testing.assert_true(r_pos.hir.dyn_summary.find_trait("Measurable").is_some(), "Measurable trait recorded")
+    testing.assert_true(r_pos.hir.dyn_summary.find_vtable("Measurable", "Rect").is_some(), "Rect vtable recorded")
+    testing.assert_true(r_pos.hir.dyn_summary.find_vtable("Measurable", "Square").is_some(), "Square vtable recorded")
+    testing.assert_true(r_pos.hir.dyn_summary.coercions.len() >= 2, "explicit and implicit coercions recorded")
+
+    // 2. Negative 1: unknown trait in `dyn NoSuchTrait` -> E0501
+    let neg_unk = "pub fn f(x dyn NoSuchTrait) Int { 0 }\n"
+    let r_n1 = PureVerifier.check_source(neg_unk, false)
+    testing.assert_true(!r_n1.ok && r_n1.has_code(DiagCode.E0501), "D-84 dyn NEG1: unknown trait -> E0501")
+
+    // 3. Negative 2: generic trait -> E0501
+    let neg_gen_t = "pub trait Boxed[T] { fn get(self) T }\npub fn f(x dyn Boxed) Int { 0 }\n"
+    let r_n2 = PureVerifier.check_source(neg_gen_t, false)
+    testing.assert_true(!r_n2.ok && r_n2.has_code(DiagCode.E0501), "D-84 dyn NEG2: generic trait -> E0501")
+
+    // 4. Negative 3: generic method on trait -> E0501
+    let neg_gen_m = "pub trait Mapper { fn map[T](self, x T) T }\npub fn f(x dyn Mapper) Int { 0 }\n"
+    let r_n3 = PureVerifier.check_source(neg_gen_m, false)
+    testing.assert_true(!r_n3.ok && r_n3.has_code(DiagCode.E0501), "D-84 dyn NEG3: generic method -> E0501")
+
+    // 5. Negative 4: associated static method without `self` -> E0501
+    let neg_static = "pub trait Factory { fn make() Int }\npub fn f(x dyn Factory) Int { 0 }\n"
+    let r_n4 = PureVerifier.check_source(neg_static, false)
+    testing.assert_true(!r_n4.ok && r_n4.has_code(DiagCode.E0501), "D-84 dyn NEG4: static method without self -> E0501")
+
+    // 6. Negative 5: by-value `Self` return -> E0501
+    let neg_ret_self = "pub trait Clonable { fn dup(self) Self }\npub fn f(x dyn Clonable) Int { 0 }\n"
+    let r_n5 = PureVerifier.check_source(neg_ret_self, false)
+    testing.assert_true(!r_n5.ok && r_n5.has_code(DiagCode.E0501), "D-84 dyn NEG5: by-value Self return -> E0501")
+
+    // 7. Negative 6: by-value `Self` parameter -> E0501
+    let neg_param_self = "pub trait Mergeable { fn merge(self, other Self) Int }\npub fn f(x dyn Mergeable) Int { 0 }\n"
+    let r_n6 = PureVerifier.check_source(neg_param_self, false)
+    testing.assert_true(!r_n6.ok && r_n6.has_code(DiagCode.E0501), "D-84 dyn NEG6: by-value Self param -> E0501")
+
+    // 8. Negative 7: concrete type without `impl Trait for T` coerced to `dyn Trait` -> E0501
+    let neg_no_impl = """
+pub trait Measurable { fn area(self) Int }
+pub record Circle { pub r Int }
+pub fn bad_coerce(c Circle) dyn Measurable { c.as(dyn Measurable) }
+"""
+    let r_n7 = PureVerifier.check_source(neg_no_impl, false)
+    testing.assert_true(!r_n7.ok && r_n7.has_code(DiagCode.E0501), "D-84 dyn NEG7: missing impl Trait for T -> E0501")
+
+    // 9. Negative 8: unknown method & wrong arg count on `dyn Trait` -> E0206 / E0202
+    let neg_bad_call = """
+pub trait Measurable { fn area(self) Int }
+pub fn bad_m(d dyn Measurable) Int { d.perimeter() }
+"""
+    let r_n8 = PureVerifier.check_source(neg_bad_call, false)
+    testing.assert_true(!r_n8.ok && r_n8.has_code(DiagCode.E0206), "D-84 dyn NEG8: unknown dyn method -> E0206")
+
+    let neg_arity = """
+pub trait Measurable { fn area(self) Int }
+pub fn bad_a(d dyn Measurable) Int { d.area(1, 2) }
+"""
+    let r_n9 = PureVerifier.check_source(neg_arity, false)
+    testing.assert_true(!r_n9.ok && r_n9.has_code(DiagCode.E0202), "D-84 dyn NEG9: dyn method arity mismatch -> E0202")
+}
+
+@test
+pub fn test_d84_escape_summaries_and_closure_capability_tiers() {
+    // 1. Positive + Adversarial Escape Scenarios in one program for exact per-fn summary inspection
+    let esc_src = """
+extern "C" { fn ext_sink(x Int) Int }
+pub record Pt { pub x Int, pub y Int }
+pub fn read_pt(p Pt) Int { wrapping { p.x + p.y } }
+pub fn keep_pt(p Pt) Pt { p }
+pub fn pos_local_only() Int {
+    let p = Pt { x = 3, y = 4 }
+    wrapping { p.x + p.y }
+}
+pub fn pos_non_escaping_call() Int {
+    let p = Pt { x = 5, y = 6 }
+    read_pt(p)
+}
+pub fn neg_direct_return() Pt {
+    let p = Pt { x = 1, y = 2 }
+    p
+}
+pub fn neg_branch_return(flag Bool) Pt {
+    let p = Pt { x = 1, y = 2 }
+    if flag { return p }
+    Pt { x = 0, y = 0 }
+}
+pub fn neg_heap_store() Int {
+    var xs List[Pt] = []
+    let p = Pt { x = 7, y = 8 }
+    xs.push(p)
+    len(xs)
+}
+pub fn neg_inout_store(inout dst Pt) {
+    let p = Pt { x = 9, y = 10 }
+    dst = p
+}
+pub fn neg_opaque_or_escaping_call() Int {
+    let p = Pt { x = 11, y = 12 }
+    let q = keep_pt(p)
+    q.x
+}
+pub fn neg_loop_carried(n Int) Int {
+    var last = Pt { x = 0, y = 0 }
+    var i = 0
+    while i < n {
+        let cur = Pt { x = i, y = i }
+        last = cur
+        i = wrapping { i + 1 }
+    }
+    last.x
+}
+pub fn mut_pt(p Pt) Int {
+    var x = p
+    x.x = 42
+    x.x
+}
+pub fn neg_cow_mutated_param() Int {
+    let p = Pt { x = 7, y = 8 }
+    mut_pt(p)
+}
+"""
+    let r_esc = PureVerifier.check_source(esc_src, false)
+    testing.assert_true(r_esc.ok, "D-84 escape test program must verify: " ++ PureVerifier.format_human(r_esc))
+
+    // Interprocedural param escape summaries
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "read_pt") {
+        Some(s) => testing.assert_true(s.param_escapes.len() == 1 && !s.param_escapes[0], "read_pt param 0 non-escaping")
+        None => testing.assert_true(false, "read_pt summary missing")
+    }
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "keep_pt") {
+        Some(s) => testing.assert_true(s.param_escapes.len() == 1 && s.param_escapes[0], "keep_pt param 0 MUST escape")
+        None => testing.assert_true(false, "keep_pt summary missing")
+    }
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "mut_pt") {
+        Some(s) => testing.assert_true(s.param_escapes.len() == 1 && s.param_escapes[0], "mut_pt CoW-mutated param 0 MUST escape")
+        None => testing.assert_true(false, "mut_pt summary missing")
+    }
+    // Positive controls: stack_promotable == true
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "pos_local_only") {
+        Some(s) => testing.assert_true(s.alloc_sites.len() == 1 && s.alloc_sites[0].stack_promotable, "pos_local_only MUST promote")
+        None => testing.assert_true(false, "pos_local_only missing")
+    }
+    match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, "pos_non_escaping_call") {
+        Some(s) => testing.assert_true(s.alloc_sites.len() == 1 && s.alloc_sites[0].stack_promotable, "pos_non_escaping_call MUST promote")
+        None => testing.assert_true(false, "pos_non_escaping_call missing")
+    }
+    // Adversarial negative controls: NEVER stack-promoted!
+    let neg_fns List[Text] = [
+        "neg_direct_return", "neg_branch_return", "neg_heap_store",
+        "neg_inout_store", "neg_opaque_or_escaping_call", "neg_loop_carried", "neg_cow_mutated_param"
+    ]
+    var ni = 0
+    while ni < neg_fns.len() {
+        let fnm = neg_fns[ni]
+        match EscapeAnalyzer.find_summary(r_esc.hir.escape_summaries, fnm) {
+            Some(s) => {
+                var any_esc = false
+                var ai = 0
+                while ai < s.alloc_sites.len() {
+                    if !s.alloc_sites[ai].stack_promotable { any_esc = true }
+                    ai = v_inc(ai)
+                }
+                testing.assert_true(any_esc, "D-84 escape NEG `" ++ fnm ++ "` MUST NOT stack-promote escaping alloc")
+            }
+            None => testing.assert_true(false, "missing summary for " ++ fnm)
+        }
+        ni = v_inc(ni)
+    }
+
+    // 2. Closure 3-Tier Classification (Positive + 2 Fail-Closed E0880 Negative Controls)
+    let clos_pos = """
+pub fn tier_demos(base Int) fn(Int) Int {
+    let f0 = |x Int| wrapping { x * 2 }
+    let _a = f0(5)
+    let f1 = |x Int| wrapping { x + base }
+    let _b = f1(3)
+    |x Int| wrapping { x + base + 1 }
+}
+"""
+    let r_cp = PureVerifier.check_source(clos_pos, false)
+    testing.assert_true(r_cp.ok, "D-84 closure 3 tiers POS must pass: " ++ PureVerifier.format_human(r_cp))
+    var has_t0 = false
+    var has_t1 = false
+    var has_t2 = false
+    var ci = 0
+    while ci < r_cp.hir.closure_tiers.len() {
+        let ct = r_cp.hir.closure_tiers[ci]
+        if ct.tier.tag() == ClosureTier.TierCaptureless.tag() && ct.is_pure { has_t0 = true }
+        if ct.tier.tag() == ClosureTier.TierStackScoped.tag() && !ct.escapes { has_t1 = true }
+        if ct.tier.tag() == ClosureTier.TierHeapOwning.tag() && ct.escapes { has_t2 = true }
+        ci = v_inc(ci)
+    }
+    testing.assert_true(has_t0 && has_t1 && has_t2, "D-84 closure tiers must classify Tier0, Tier1, and Tier2")
+
+    // NEG A: Escaping closure capturing `inout` param -> fail-closed E0880!
+    let clos_neg_inout = """
+pub fn bad_escape_inout(inout x Int) fn(Int) Int {
+    |y Int| wrapping { x + y }
+}
+"""
+    let r_cni = PureVerifier.check_source(clos_neg_inout, false)
+    testing.assert_true(!r_cni.ok && r_cni.has_code(DiagCode.E0880), "D-84 closure NEG: escaping inout capture -> E0880")
+
+    // NEG B: Escaping closure mutating outer `var` -> fail-closed E0880!
+    let clos_neg_mut = """
+pub fn bad_escape_mut() fn(Int) Int {
+    var acc = 0
+    |y Int| {
+        acc = wrapping { acc + y }
+        acc
+    }
+}
+"""
+    let r_cnm = PureVerifier.check_source(clos_neg_mut, false)
+    testing.assert_true(!r_cnm.ok && r_cnm.has_code(DiagCode.E0880), "D-84 closure NEG: escaping outer var mutation -> E0880")
+}
+
+@test
+pub fn test_def286_lean4_decidable_eq_and_multi_ctor_enum_or_patterns() {
+    // Multi-constructor unit enum + `|` or-patterns (`match` + `.match(...)` + `impl Op` method)
+    let pos_src = """
+pub enum Op {
+    Add
+    Sub
+    Mul
+    Div
+}
+impl Op {
+    pub pure fn is_additive(self) Bool
+        ensures result == (self.match(Op.Add | Op.Sub))
+    {
+        match self {
+            Op.Add | Op.Sub => true
+            Op.Mul | Op.Div => false
+        }
+    }
+}
+pub pure fn op_prec(op Op) Int
+    ensures result >= 1 && result <= 2
+{
+    match op {
+        Op.Add | Op.Sub => 1
+        Op.Mul | Op.Div => 2
+    }
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, true)
+    testing.assert_true(r_pos.ok, "DEF-286 POS: multi-ctor enum or-patterns must verify cleanly: " ++ PureVerifier.format_human(r_pos))
+
+    // Export Lean 4 bundle and verify BOTH `deriving Repr, DecidableEq` AND native `| Op.Add | Op.Sub =>` arms!
+    match LeanExporter.export_lean4_bundle(pos_src, r_pos) {
+        Ok(bundle) => {
+            testing.assert_true(bundle.spec_lean.contains("inductive Op where"), "spec_lean must define inductive Op")
+            testing.assert_true(bundle.spec_lean.contains("deriving Repr, DecidableEq"), "spec_lean must emit deriving Repr, DecidableEq")
+            testing.assert_true(bundle.spec_lean.contains("| Op.Add | Op.Sub =>"), "spec_lean must emit native Lean 4 multi-pattern arm `| Op.Add | Op.Sub =>`")
+            testing.assert_true(bundle.obligations.len() >= 2, "DEF-286 must export obligations for both Op.is_additive and op_prec")
+        }
+        Err(e) => testing.assert_true(false, "DEF-286 Lean 4 export must succeed: " ++ e)
+    }
+
+    // Negative control: wrong contract on multi-ctor enum or-pattern MUST fail closed (refuted)!
+    let neg_src = """
+pub enum Op {
+    Add
+    Sub
+    Mul
+    Div
+}
+pub pure fn bad_op_prec(op Op) Int
+    ensures result == 1
+{
+    match op {
+        Op.Add | Op.Sub => 1
+        Op.Mul | Op.Div => 2
+    }
+}
+"""
+    let r_neg = PureVerifier.check_source(neg_src, true)
+    testing.assert_true(!r_neg.ok && r_neg.clauses_refuted >= 1, "DEF-286 NEG: false contract on enum or-pattern MUST be refuted")
+}
+
+@test
+pub fn test_layer3_p1_sorry_raw_tactic_trait_const_and_named_premise_binding() {
+    // 1. Raw-tactic `proof { intro x; sorry() }` MUST be caught by `SorryTaintAnalyzer`,
+    //    emit `E0751`, clear `proved_sites`, AND block `nounwind`!
+    let raw_tac_src = """
+import std.proof
+
+pub pure fn raw_tac_sorry(x Int) Int
+    requires x >= 1 && x <= 100
+    ensures result >= 1
+{
+    proof {
+        intro x
+        sorry()
+    }
+    100 / x
+}
+"""
+    let r_rt = PureVerifier.check_source(raw_tac_src, true)
+    testing.assert_true(!r_rt.ok && r_rt.has_code(DiagCode.E0751), "raw-tactic proof sorry() MUST fail closed with E0751")
+    testing.assert_true(r_rt.sorry_taint.is_direct("raw_tac_sorry"), "raw_tac_sorry MUST be marked direct sorry")
+    testing.assert_true(r_rt.hir.has_sorry_taint && r_rt.hir.proved_sites.len() == 0, "sorry taint MUST clear proved_sites")
+    testing.assert_true(!EffectAnalyzer.fn_is_nounwind(r_rt.hir.effects, "raw_tac_sorry"), "sorry-tainted fn MUST NOT be nounwind")
+
+    // 2. `sorry()` inside a trait default method MUST be caught by `SorryTaintAnalyzer`!
+    let trait_sorry_src = """
+import std.proof
+
+pub trait Checkable {
+    pure fn check_law(self) Bool {
+        sorry()
+        true
+    }
+}
+"""
+    let r_tr = PureVerifier.check_source(trait_sorry_src, false)
+    testing.assert_true(!r_tr.ok && r_tr.has_code(DiagCode.E0751), "trait default method sorry() MUST fail with E0751")
+    testing.assert_true(r_tr.sorry_taint.has_any_taint(), "trait sorry() MUST set sorry_taint")
+
+    // 3. `requires a > 0 && b > 0 as h` populates `ProofStepState.named_premises` AND rejects runtime leak (`E0703`)!
+    let ok_req_src = """
+import std.proof
+
+pub pure fn bounded_add(a Int, b Int) Int
+    requires a > 0 && b > 0 as h
+    requires a <= 100 && b <= 100
+    ensures result >= 2
+{
+    a + b
+}
+"""
+    match syntax.Parser.parse_source(ok_req_src) {
+        Err(_) => testing.assert_true(false, "bounded_add must parse")
+        Ok(p) => {
+            var ps = ProofStepState.new()
+            let fn_d = p.arena.decls[p.program.decls[1].raw() - 1]
+            ps.reset_for_fn(p.arena, fn_d)
+            testing.assert_true(ps.find_named_premise("h") == Some("((a > 0) && (b > 0))"), "ProofStepState must bind h to full conjunction")
+        }
+    }
+    let leak_src = "import std.proof\npub pure fn bad_h(a Int, b Int) Bool\n    requires a > 0 && b > 0 as h\n{\n    h\n}\n"
+    let r_lk = PureVerifier.check_source(leak_src, false)
+    testing.assert_true(!r_lk.ok && r_lk.has_code(DiagCode.E0703), "runtime use of requires binder h MUST emit E0703")
+
+    // 4. Runtime assignment `h = true` MUST also emit `E0703`, while local `let h = 1; h` shadows cleanly!
+    let assign_leak = "import std.proof\npub pure fn bad_h_assign(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n{\n    h = false\n    a\n}\n"
+    let r_alk = PureVerifier.check_source(assign_leak, false)
+    testing.assert_true(!r_alk.ok && r_alk.has_code(DiagCode.E0703), "assigning to requires binder h MUST emit E0703")
+
+    let shadow_ok = "import std.proof\npub pure fn shadow_h(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n    ensures result == 1\n{\n    let h = 1\n    h\n}\n"
+    let r_sh_ok = PureVerifier.check_source(shadow_ok, false)
+    testing.assert_true(r_sh_ok.ok, "local let h shadowing requires binder MUST pass cleanly")
+
+    // 5. Bare `sorry()` WITHOUT `import std.proof` MUST fail closed with `E0750` (opt-in Layer-3 gate),
+    //    while ordinary packages defining their own `fn sorry()` remain unaffected!
+    let bare_sorry_no_import = "pub pure fn sneak(x Int) Int\n    requires x >= 1\n{\n    sorry()\n    x\n}\n"
+    let r_no_imp = PureVerifier.check_source(bare_sorry_no_import, false)
+    testing.assert_true(!r_no_imp.ok && r_no_imp.has_code(DiagCode.E0750), "sorry() without import std.proof MUST fail closed with E0750")
+
+    let user_sorry_ok = "pub pure fn sorry() Int\n    ensures result == 1\n{\n    1\n}\npub pure fn use_local() Int\n    ensures result == 1\n{\n    sorry()\n}\n"
+    let r_usr_s = PureVerifier.check_source(user_sorry_ok, false)
+    testing.assert_true(r_usr_s.ok, "ordinary package with local fn sorry() MUST remain unaffected: " ++ PureVerifier.format_human(r_usr_s))
+    testing.assert_true(!r_usr_s.sorry_taint.has_any_taint(), "local fn sorry() without import std.proof MUST NOT produce sorry taint")
+    testing.assert_true(EffectAnalyzer.fn_is_nounwind(r_usr_s.hir.effects, "use_local"), "local fn sorry() without import std.proof MUST remain nounwind")
+
+    // 6. Editor/checker continues analyzing subsequent declarations AFTER a `sorry()` hole AND
+    //    raw-tactic `proof { apply lemma_hole }` propagates transitive taint & revokes `fn_safety`!
+    let cont_src = """
+import std.proof
+
+pub pure fn hole_first(x Int) Int
+    requires x >= 1 && x <= 100
+    ensures result >= 1
+{
+    sorry()
+}
+
+pub pure fn uses_hole_in_raw_proof(x Int) Int
+    requires x >= 1 && x <= 100
+    ensures result >= 1
+{
+    proof {
+        apply hole_first
+    }
+    100 / x
+}
+
+pub pure fn buggy_after_hole(x Int) Int
+    requires x >= 0 && x <= 10
+    ensures result >= 100
+{
+    x + 1
+}
+"""
+    let r_cont = PureVerifier.check_source(cont_src, true)
+    testing.assert_true(!r_cont.ok && r_cont.has_code(DiagCode.E0751), "cont_src MUST report E0751")
+    testing.assert_true(r_cont.has_code(DiagCode.E0414) || r_cont.has_code(DiagCode.E0411), "checker MUST continue analyzing buggy_after_hole after sorry()")
+    testing.assert_true(r_cont.sorry_taint.is_direct("hole_first"), "hole_first must be direct sorry")
+    testing.assert_true(r_cont.sorry_taint.is_tainted("uses_hole_in_raw_proof"), "raw proof reference to hole_first MUST transitively taint uses_hole_in_raw_proof")
+    testing.assert_true(!EffectAnalyzer.fn_is_nounwind(r_cont.hir.effects, "uses_hole_in_raw_proof"), "transitively tainted fn MUST NOT be nounwind")
+    var sf_revoked = false
+    var sfi = 0
+    while sfi < r_cont.hir.fn_safety.len() {
+        if r_cont.hir.fn_safety[sfi].fn_name == "uses_hole_in_raw_proof" {
+            sf_revoked = !r_cont.hir.fn_safety[sfi].has_safety_proof
+        }
+        sfi = sfi + 1
+    }
+    testing.assert_true(sf_revoked, "fn_safety_summaries MUST revoke has_safety_proof on tainted fn")
+}
+
+@test
+pub fn test_opt13_relational_slice_bounds_record_where_and_negative_controls() {
+    // 1. Positive: relational slice `off >= 0 && off + 16 <= xs.len()`, strided 2D indexing,
+    //    chained record `where` field invariants across inner loops, and `Float32` `v * v` checkfree.
+    let pos_src = """
+pub record GridLayout {
+    pub rows   Positive[Int]
+    pub stride Positive[Int]
+    pub offset NonNegative[Int]
+    pub total  Positive[Int]
+    where rows <= 64 && stride == 16 && offset == rows * 16 && total == offset + 256
+}
+
+pub record Workspace {
+    pub lay  GridLayout
+    pub buf  List[Float32]
+    pub aux  List[Float32]
+    where len(buf) == 64
+}
+
+pub pure fn slice_dot_f32(xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && off <= 1048576
+    requires k >= 1 && k <= 64
+    requires off + k <= len(xs)
+{
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < k
+        invariant i >= 0 && i <= k
+    {
+        let v = xs[off + i]
+        acc = acc + v * v
+        i += 1
+    }
+    acc
+}
+
+pub pure fn strided_sum_f32(w List[Float32], base Int, nout Int, nin Int) Float32
+    requires base >= 0 && base <= 1048576
+    requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
+    requires base + nout * nin <= len(w)
+{
+    var acc Float32 = 0.0f32
+    var r = 0
+    while r < nout
+        invariant r >= 0 && r <= nout
+    {
+        var c = 0
+        while c < nin
+            invariant c >= 0 && c <= nin
+        {
+            acc = acc + w[base + r * nin + c]
+            c += 1
+        }
+        r += 1
+    }
+    acc
+}
+
+pub pure fn workspace_where_and_inner_loop(inout ws Workspace, grads_in List[Float32], tok Int) Float32
+    requires len(grads_in) == ws.lay.total && len(ws.aux) == ws.lay.rows
+    requires tok >= 0 && tok < ws.lay.rows
+{
+    var grads = grads_in
+    var i = 0
+    while i < ws.lay.rows
+        invariant i >= 0 && i <= ws.lay.rows && len(ws.aux) == ws.lay.rows
+    {
+        ws.aux[i] = 1.0f32
+        i += 1
+    }
+    let b0 = ws.buf[63]
+    b0 + slice_dot_f32(grads, tok * 16, 16)
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "OPT-13 POS: relational slice, strided 2D, record where + inner loop, and f32 v*v must verify cleanly: " ++ PureVerifier.format_human(r_pos))
+    testing.assert_true(
+        count_proved_sites_of_kind(r_pos.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) >= 4,
+        "OPT-13 POS: all 4 slice/strided/where index sites MUST record PsBoundsSafe"
+    )
+    // Verify EVERY proved site uses a non-zero NodeId (`NodeId(0)` must never appear)
+    var psi = 0
+    while psi < r_pos.hir.proved_sites.len() {
+        testing.assert_true(r_pos.hir.proved_sites[psi].expr_id.raw() > 0, "OPT-13 POS: proved_sites must strictly use non-zero NodeId")
+        psi = v_inc(psi)
+    }
+
+    // 2. Negative control A: Off-by-1 (`off + k <= len(xs)` indexing `xs[off + k]`) MUST fail closed & 0 PsBoundsSafe!
+    let neg_oob = """
+pub pure fn bad_off_by_one(xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && off <= 1024 && k >= 1 && k <= 16 && off + k <= len(xs)
+{
+    xs[off + k]
+}
+"""
+    let r_oob = PureVerifier.check_source(neg_oob, false)
+    testing.assert_true(!r_oob.ok, "OPT-13 NEG-A: off-by-1 xs[off + k] MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_oob.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-A: off-by-1 MUST NOT record PsBoundsSafe")
+
+    // 3. Negative control B: Missing `off >= 0` MUST fail closed & 0 PsBoundsSafe!
+    let neg_sign = """
+pub pure fn bad_missing_nonneg(xs List[Float32], off Int, k Int) Float32
+    requires off <= 1024 && k >= 1 && k <= 16 && off + k <= len(xs)
+{
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < k
+        invariant i >= 0 && i <= k
+    {
+        acc = acc + xs[off + i]
+        i += 1
+    }
+    acc
+}
+"""
+    let r_sign = PureVerifier.check_source(neg_sign, false)
+    testing.assert_true(!r_sign.ok, "OPT-13 NEG-B: missing off >= 0 MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_sign.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-B: missing off >= 0 MUST NOT record PsBoundsSafe")
+
+    // 4. Negative control C: Mutated list length (`xs.pop()` inside loop invalidating `len(xs)`) MUST fail closed!
+    let neg_mut = """
+pub pure fn bad_mutated_len(inout xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && off <= 1024 && k >= 1 && k <= 16 && off + k <= len(xs)
+{
+    var acc Float32 = 0.0f32
+    var i = 0
+    while i < k
+        invariant i >= 0 && i <= k
+    {
+        discard xs.pop()
+        acc = acc + xs[off + i]
+        i += 1
+    }
+    acc
+}
+"""
+    let r_mut = PureVerifier.check_source(neg_mut, false)
+    testing.assert_true(!r_mut.ok, "OPT-13 NEG-C: xs.pop() invalidating len(xs) inside loop MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_mut.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-C: mutated len(xs) MUST NOT record PsBoundsSafe")
+
+    // 5. Negative control D: Potential signed integer overflow on `off + k` MUST fail closed!
+    let neg_ovf = """
+pub pure fn bad_signed_ovf(xs List[Float32], off Int, k Int) Float32
+    requires off >= 0 && k >= 1 && k <= 16
+{
+    xs[off + k]
+}
+"""
+    let r_ovf = PureVerifier.check_source(neg_ovf, false)
+    testing.assert_true(!r_ovf.ok, "OPT-13 NEG-D: unbounded off + k overflow MUST fail closed")
+    testing.assert_true(count_proved_sites_of_kind(r_ovf.hir.proved_sites, ProvedSiteKind.PsBoundsSafe) == 0, "OPT-13 NEG-D: unbounded off + k MUST NOT record PsBoundsSafe")
+
+    // 6. Negative control E: `NodeId(0)` (`ExprId.none()`) MUST fail closed!
+    var hir_z = r_pos.hir
+    let before_z = hir_z.proved_sites.len()
+    hir_z.record_proved_site(syntax.ExprId.none(), ProvedSiteKind.PsBoundsSafe)
+    testing.assert_true(hir_z.proved_sites.len() == before_z, "OPT-13 NEG-E: NodeId(0) MUST fail closed in VerifiedHir.proved_sites")
+}
+
+@test
+pub fn test_def306_non_enum_match_pattern_fail_closed_and_qualified_consts() {
+    // 1. Positive: module-qualified & unqualified const patterns + Option/Result + qualified enum variants
+    let pos_src = """
+import m
+import syntax
+
+pub const REAL_CONST Int = 1
+pub const OTHER_REAL_CONST Int = 2
+pub const STR_CONST Text = "ok"
+
+pub enum Color {
+    Red
+    Blue
+}
+
+pub pure fn check_const(op Int) Bool {
+    op.match(m.REAL_CONST | m.OTHER_REAL_CONST)
+}
+
+pub pure fn check_match_const(op Int) Int {
+    match op {
+        m.REAL_CONST => 10
+        OTHER_REAL_CONST => 20
+        _ => 0
+    }
+}
+
+pub pure fn check_text_const(s Text) Bool {
+    s.match(m.STR_CONST)
+}
+
+pub pure fn check_enum_and_opt(c Color, o Option[Int], r Result[Int, Text]) Int {
+    let a = if c.match(syntax.Color.Red | Color.Blue) { 1 } else { 0 }
+    let b = match o {
+        Some(v) => v
+        None => 0
+    }
+    let d = match r {
+        Ok(v) => v
+        Err(_) => 0
+    }
+    a + b + d
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "DEF-306 POS: qualified const patterns + enum/Option/Result must pass: " ++ PureVerifier.format_human(r_pos))
+
+    // 2. Negative A: `op.match(m.NONEXISTENT_CONST)` on `Int` MUST fail closed with `E0205`!
+    let neg_missing = """
+import m
+pub const REAL_CONST Int = 1
+pub pure fn bad(op Int) Bool {
+    op.match(m.NONEXISTENT_CONST)
+}
+"""
+    let r_miss = PureVerifier.check_source(neg_missing, false)
+    testing.assert_true(!r_miss.ok && r_miss.has_code(DiagCode.E0205), "DEF-306 NEG-A: op.match(m.NONEXISTENT_CONST) MUST fail closed with E0205")
+
+    // 3. Negative B: mixed valid + nonexistent qualified const in `|` MUST fail closed!
+    let neg_mixed = """
+import m
+pub const REAL_CONST Int = 1
+pub pure fn bad(op Int) Bool {
+    op.match(m.REAL_CONST | m.NONEXISTENT_CONST)
+}
+"""
+    let r_mix = PureVerifier.check_source(neg_mixed, false)
+    testing.assert_true(!r_mix.ok && r_mix.has_code(DiagCode.E0205), "DEF-306 NEG-B: mixed valid|nonexistent const MUST fail closed with E0205")
+
+    // 4. Negative C: enum variant pattern on `Int` scrutinee MUST fail closed!
+    let neg_enum_on_int = """
+import m
+pub enum Op {
+    M_INTRIN_VOID = 1
+}
+pub pure fn bad(op Int) Bool {
+    op.match(Op.M_INTRIN_VOID)
+}
+"""
+    let r_eoi = PureVerifier.check_source(neg_enum_on_int, false)
+    testing.assert_true(!r_eoi.ok && r_eoi.has_code(DiagCode.E0205), "DEF-306 NEG-C: enum variant pattern on Int MUST fail closed with E0205")
+
+    // 5. Negative D: const pattern with incompatible type (`Text` const on `Int` scrutinee) MUST fail closed!
+    let neg_type = """
+import m
+pub const STR_CONST Text = "bad"
+pub pure fn bad(op Int) Bool {
+    op.match(m.STR_CONST)
+}
+"""
+    let r_ty = PureVerifier.check_source(neg_type, false)
+    testing.assert_true(!r_ty.ok && r_ty.has_code(DiagCode.E0205), "DEF-306 NEG-D: Text const matched against Int MUST fail closed with E0205")
+
+    // 6. Negative E: const pattern with payload sub-pattern MUST fail closed!
+    let neg_sub = """
+import m
+pub const REAL_CONST Int = 1
+pub pure fn bad(op Int) Int {
+    match op {
+        m.REAL_CONST(x) => x
+        _ => 0
+    }
+}
+"""
+    let r_sub = PureVerifier.check_source(neg_sub, false)
+    testing.assert_true(!r_sub.ok && r_sub.has_code(DiagCode.E0205), "DEF-306 NEG-E: const pattern with sub-patterns MUST fail closed with E0205")
+
+    // 7. Negative F: unknown variant on real enum MUST fail closed!
+    let neg_bad_var = """
+pub enum Color {
+    Red
+    Blue
+}
+pub pure fn bad(c Color) Bool {
+    c.match(Color.Green)
+}
+"""
+    let r_bv = PureVerifier.check_source(neg_bad_var, false)
+    testing.assert_true(!r_bv.ok && r_bv.has_code(DiagCode.E0205), "DEF-306 NEG-F: unknown variant Color.Green MUST fail closed with E0205")
+}
+
+@test
+pub fn test_stage3_simd_static_ctors_instance_methods_and_no_heap() {
+    // 1. Positive: `Float32x4.splat`/`new`/`load`, `Int32x4.new`/`splat`, `Float64x2`, `.fma`/`.reduce_sum`/`.lane`,
+    //    `record V16` holding `Float32x4`, `@mem.no_heap` pure SIMD helper, and L0 loop bounds preservation.
+    let pos_src = """
+import std.mem
+import std.simd
+
+pub record V16 {
+    pub a Float32x4
+    pub b Float32x4
+    pub c Float32x4
+    pub d Float32x4
+}
+
+@mem.no_heap
+pub pure fn simd_fma_kernel(a Float32, b Float32) Float32 {
+    let v0 = Float32x4.splat(a)
+    let v1 = Float32x4.new(a, b, a, b)
+    let v2 = v0.fma(v1, v0)
+    let iv0 = Int32x4.new(1i32, 2i32, 3i32, 4i32)
+    let iv1 = Int32x4.splat(5i32)
+    let iv2 = iv0.add(iv1)
+    let d0 = Float64x2.new(1.0, 2.0)
+    let d1 = Float64x2.splat(3.0)
+    discard d0.fma(d1, d0).reduce_sum()
+    discard iv2.lane(0)
+    v2.reduce_sum()
+}
+
+pub pure fn simd_load_loop_preserves_len(xs List[Float32]) Float32
+    requires xs.len() >= 16
+{
+    var acc = Float32x4.splat(0.0f32)
+    var i = 0
+    while i < 4
+        invariant i >= 0 && i <= 4 && xs.len() >= 16
+    {
+        let v = Float32x4.load(xs, i * 4)
+        acc = acc.fma(v, v)
+        discard xs[i]
+        i += 1
+    }
+    let tile = V16 { a = acc, b = acc, c = acc, d = acc }
+    tile.a.add(tile.b).reduce_sum()
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(r_pos.ok, "SIMD POS: Float32x4/Int32x4/Float64x2 static ctors + .fma + @mem.no_heap must pass: " ++ PureVerifier.format_human(r_pos))
+
+    // 2. Negative A: unknown static method on `Float32x4` MUST still fail closed with `E0207`!
+    let neg_unknown = """
+import std.simd
+pub pure fn bad(a Float32) Float32x4 {
+    Float32x4.nonexistent(a)
+}
+"""
+    let r_unk = PureVerifier.check_source(neg_unknown, false)
+    testing.assert_true(!r_unk.ok && r_unk.has_code(DiagCode.E0207), "SIMD NEG-A: Float32x4.nonexistent MUST fail closed with E0207")
+
+    // 3. Negative B: wrong arity on `Float32x4.new` MUST fail closed with `E0207`!
+    let neg_arity = """
+import std.simd
+pub pure fn bad(a Float32) Float32x4 {
+    Float32x4.new(a)
+}
+"""
+    let r_ar = PureVerifier.check_source(neg_arity, false)
+    testing.assert_true(!r_ar.ok && r_ar.has_code(DiagCode.E0207), "SIMD NEG-B: Float32x4.new(a) wrong arity MUST fail closed with E0207")
+}
+
+@test
+pub fn test_verify_100pct_ftdd_regressions() {
+    // 1. Spurious `fs` local-variable IO effect shadowing fix (`effects_calls.taut`) + negative control
+    let pos_fs = """
+pub pure fn collect_fields(n Int) List[Int]
+    requires n >= 0 && n <= 16
+    ensures result.len() == n
+{
+    var fs List[Int] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && fs.len() == i
+    {
+        fs.push(i)
+        i = i + 1
+    }
+    fs
+}
+"""
+    let r_pos_fs = PureVerifier.check_source(pos_fs, false)
+    let fs_has_io = match r_pos_fs.hir.find_effect("collect_fields") {
+        Some(ef) => ef.total_effects.io
+        None => true
+    }
+    testing.assert_true(r_pos_fs.ok && !fs_has_io, "FTDD POS1: local `var fs List[Int]` calling `fs.push` MUST have has_io=false")
+
+    let neg_fs = """
+import std.os.fs
+pub fn real_io(p Text) Result[Text, fs.FsError] {
+    fs.read(p)
+}
+"""
+    let r_neg_fs = PureVerifier.check_source(neg_fs, false)
+    let real_has_io = match r_neg_fs.hir.find_effect("real_io") {
+        Some(ef) => ef.total_effects.io
+        None => false
+    }
+    testing.assert_true(real_has_io, "FTDD NEG1: unshadowed `fs.read` MUST still infer has_io=true")
+
+    // 2. Tuple return bool & container-length `ensures` (`seed_ret_tuple_elems` + `ExTupleIdx`) + negative control
+    let pos_tup = """
+pub pure fn parse_pair(xs List[Int]) (Bool, List[Int])
+    ensures xs.len() == 0 => !result.0 && result.1.len() == 0
+{
+    if xs.len() == 0 {
+        return (false, [])
+    }
+    (true, xs)
+}
+"""
+    let r_pt = PureVerifier.check_source(pos_tup, false)
+    testing.assert_true(r_pt.ok && r_pt.all_clauses_proved(), "FTDD POS2: tuple return bool + len ensures must prove cleanly")
+
+    let neg_tup = """
+pub pure fn bad_pair(xs List[Int]) (Bool, List[Int])
+    ensures xs.len() == 0 => !result.0 && result.1.len() == 0
+{
+    if xs.len() == 0 {
+        return (true, [1])
+    }
+    (true, xs)
+}
+"""
+    let r_nt = PureVerifier.check_source(neg_tup, false)
+    testing.assert_true(!r_nt.ok, "FTDD NEG2: false tuple return bool/len ensures MUST fail closed")
+
+    // 3. Depth-bounded record `where` `||` disjunction + nested `.len()` index lookup (no stack overflow)
+    let pos_or_where = """
+pub record BoundedOr {
+    pub cap Int
+    pub head Int
+    where cap == 0 || cap == 1 || cap == 2 || head < cap
+}
+pub pure fn mk_or() BoundedOr {
+    BoundedOr { cap = 0, head = 0 }
+}
+"""
+    let r_ow = PureVerifier.check_source(pos_or_where, false)
+    testing.assert_true(r_ow.ok, "FTDD POS3: chained `||` record where clauses must verify cleanly with threaded depth")
+
+    // 4. FTDD regression: AtomicInt.new, Text.from_f32, Float32.parse, Bytes slice, generic enum pattern, user impl `.to_text()`
+    let pos_res = """
+pub enum Step[T] { Ready(T), WaitMore }
+pub record BoxObj { raw Int }
+impl BoxObj {
+    pub pure fn to_text(self) Result[Text, Text] { Ok("ok") }
+}
+pub fn check_tier2_resolve(b Bytes, s Step[Int], o BoxObj, f Float32) Result[Text, Text] {
+    let a = AtomicInt.new(0)
+    discard a
+    let _s1 = Text.from_f32(f)
+    let _sl Bytes = b[0..b.len()]
+    let _p = match Float32.parse("1.5") { Ok(v) => v, Err(_) => 0.0f32 }
+    let _k = match s { Step.Ready(x) => x, Step.WaitMore => 0 }
+    o.to_text()
+}
+"""
+    let r_res = PureVerifier.check_source(pos_res, false)
+    testing.assert_true(r_res.ok, "FTDD POS4: builtin sync static, Text.from_f32, Float32.parse, Bytes slice, generic enum pat, user to_text must resolve")
+
+    let neg_enum = """
+pub enum Step[T] { Ready(T), WaitMore }
+pub pure fn bad_pat(s Step[Int]) Int {
+    match s { Step.NonExistent => 0, _ => 1 }
+}
+"""
+    let r_ne = PureVerifier.check_source(neg_enum, false)
+    testing.assert_true(!r_ne.ok, "FTDD NEG4: unknown variant on generic enum MUST still fail closed with E0205")
+
+    // 5. FTDD regression: `wire.WireSerializer` & `JsonValue.put/append` pure stdlib builders MUST have has_io=false
+    let pos_wire = """
+import std.encoding.wire
+import std.encoding.json
+
+pub pure fn encode_f64(v Float) Bytes {
+    var ws = wire.WireSerializer.new()
+    ws.emit_float(v)
+    let raw = ws.finish()
+    if raw.len() >= 9 {
+        let _bits = raw.read_u64_le(1)
+        raw
+    } else {
+        raw
+    }
+}
+
+pub pure fn build_json_obj(k Text) json.JsonValue {
+    var obj = json.JsonValue.object()
+    var arr = json.JsonValue.array()
+    arr.append(json.JStr(k))
+    obj.put("items", arr)
+    obj
+}
+"""
+    let r_wire = PureVerifier.check_source(pos_wire, false)
+    let wire_io = match r_wire.hir.find_effect("encode_f64") {
+        Some(ef) => ef.total_effects.io
+        None => true
+    }
+    let json_io = match r_wire.hir.find_effect("build_json_obj") {
+        Some(ef) => ef.total_effects.io
+        None => true
+    }
+    testing.assert_true(r_wire.ok && !wire_io, "FTDD POS5a: WireSerializer.new/emit_float/finish+read_u64_le MUST have has_io=false")
+    testing.assert_true(r_wire.ok && !json_io, "FTDD POS5b: JsonValue.put/append MUST have has_io=false")
+
+    let neg_wire = """
+import std.encoding.wire
+import std.encoding.json
+
+pub fn bad_wire() Int {
+    let ws = wire.WireSerializer.new()
+    ws.evil_io()
+}
+
+pub fn bad_json() Int {
+    let obj = json.JsonValue.object()
+    obj.evil_io()
+}
+"""
+    let r_nwire = PureVerifier.check_source(neg_wire, false)
+    let nwire_io = match r_nwire.hir.find_effect("bad_wire") {
+        Some(ef) => ef.total_effects.io
+        None => false
+    }
+    let njson_io = match r_nwire.hir.find_effect("bad_json") {
+        Some(ef) => ef.total_effects.io
+        None => false
+    }
+    testing.assert_true(nwire_io && njson_io, "FTDD NEG5: unknown method on WireSerializer/JsonValue MUST still infer has_io=true")
+
+    let pos_rec_where_imp = """
+pub record CondRep {
+    ok    Bool
+    items List[Int]
+    where (!ok || len(items) == 0) && (ok || len(items) > 0)
+}
+impl CondRep {
+    pub pure fn is_ok(self) Bool
+        ensures result == self.ok
+        ensures result => len(self.items) == 0
+        ensures !result => len(self.items) > 0
+    {
+        self.ok
+    }
+
+    pub pure fn item_count(self) Int
+        ensures result == len(self.items)
+        ensures self.ok => result == 0
+        ensures !self.ok => result > 0
+    {
+        len(self.items)
+    }
+}
+"""
+    let r_pos6 = PureVerifier.check_source(pos_rec_where_imp, false)
+    testing.assert_true(r_pos6.ok, "FTDD POS6: conditional record `where` disjunction/implication MUST discharge `ensures` implications")
+
+    let neg_rec_where_imp = """
+pub record HalfRep {
+    ok    Bool
+    items List[Int]
+    where !ok || len(items) == 0
+}
+impl HalfRep {
+    pub pure fn is_ok(self) Bool
+        ensures !result => len(self.items) > 0
+    {
+        self.ok
+    }
+}
+"""
+    let r_neg6 = PureVerifier.check_source(neg_rec_where_imp, false)
+    testing.assert_true(!r_neg6.ok, "FTDD NEG6: missing converse in record `where` MUST fail-closed on `!result => len(items) > 0`")
 }

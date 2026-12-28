@@ -924,3 +924,70 @@ pure fn collapse_if_cond_in_expr(
     }
     arena.alloc_expr(cp)
 }
+
+impl L0Verifier {
+    pure fn collect_body_callees_hit(
+        arena syntax.AstArena,
+        body List[syntax.StmtId],
+        target_method Text,
+        visited List[Text],
+        inout next List[Text]
+    ) Bool {
+        var calls List[Text] = []
+        ag_stmts_collect_callees(arena, body, calls, 0)
+        var ci = 0
+        while ci < calls.len() {
+            if calls[ci] == target_method { return true }
+            if !list_has_text(visited, calls[ci]) && !list_has_text(next, calls[ci]) {
+                next.push(calls[ci])
+            }
+            ci = v_inc(ci)
+        }
+        false
+    }
+
+    pure fn collect_method_callees_step(
+        self,
+        arena syntax.AstArena,
+        cur Text,
+        target_method Text,
+        visited List[Text],
+        inout next List[Text]
+    ) Bool {
+        if self.method_decl_idx.indexed {
+            let idxs = self.method_decl_idx.decl_indices_for_name(cur)
+            var ii = 0
+            while ii < idxs.len() {
+                let di = idxs[ii]
+                if di >= 0 && di < arena.decls.len()
+                    && L0Verifier.collect_body_callees_hit(arena, arena.decls[di].body, target_method, visited, next) {
+                    return true
+                }
+                ii = v_inc(ii)
+            }
+            return false
+        }
+        var di = 0
+        while di < arena.decls.len() {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                var mi = 0
+                while mi < d.methods.len() {
+                    match arena_get_decl(arena, d.methods[mi]) {
+                        Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.name == cur
+                            && L0Verifier.collect_body_callees_hit(arena, md.body, target_method, visited, next) {
+                            return true
+                        }
+                        None => {}
+                    }
+                    mi = v_inc(mi)
+                }
+            } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == cur
+                && L0Verifier.collect_body_callees_hit(arena, d.body, target_method, visited, next) {
+                return true
+            }
+            di = v_inc(di)
+        }
+        false
+    }
+}

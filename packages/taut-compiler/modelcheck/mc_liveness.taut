@@ -4,9 +4,8 @@
 // Strong Fairness (`SF`), parameterized `each(Action)` fairness, TLA+ `<STUTTER>` detection,
 // iterative SF sub-SCC node pruning, and exact stem + fair lasso cycle witness extraction.
 
-import std.collections as collections
+import std.collections
 import std.ffi
-import taut_compiler.syntax
 
 @ffi.repr(UInt8)
 @derive(EnumName)

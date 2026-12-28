@@ -3,6 +3,7 @@
 // (Apple Metal MSL, NVIDIA CUDA, WebGPU WGSL, Vulkan GLSL 460 — `D-75` Stage 1 Wave 1C).
 
 import std.text
+import std.verify
 import taut_gpu.tile
 
 pure fn gg_stage_to_tile_kernel(idx Int, st FusedStage) tile.TileKernelSpec
@@ -250,6 +251,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified Apple Metal MSL kernel bodies (`start_row_arg=true` for non-tile `--emit-msl`).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_msl_body_ex(self, start_row_arg Bool) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtMsl)
@@ -279,6 +281,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified Apple Metal MSL (`xcrun metal -Wall -c` zero-warning clean).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_msl(self) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtMsl)
@@ -308,6 +311,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified NVIDIA CUDA or AMD HIP kernel bodies without headers.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_cuda_body_ex(self, target tile.TileTarget, start_row_arg Bool) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, target)
@@ -318,6 +322,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified NVIDIA CUDA source.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_cuda(self) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtCuda)
@@ -328,6 +333,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified WebGPU WGSL kernel bodies without headers.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_wgsl_body(self) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtWgsl)
@@ -338,6 +344,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified WebGPU WGSL source.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_wgsl(self) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtWgsl)
@@ -348,6 +355,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified Vulkan SPIR-V GLSL 460 kernel bodies without `#version 460`.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_glsl_body(self) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtGlsl)
@@ -358,6 +366,7 @@ impl CompiledGraph {
     }
 
     /// Emits verified Vulkan SPIR-V GLSL 460 compute shader source.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_glsl(self) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtGlsl)
@@ -371,6 +380,7 @@ impl CompiledGraph {
 /// Builds a rich reference `TileModule` showcasing Tiled GEMM, `simdgroup_mma`,
 /// FlashAttention (+ RoPE), vectorized `float4` RMSNorm, packed BF16 widen,
 /// pointwise sub-mul, and structured `match`/guard/short-circuit CFG lowering.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
 pub pure fn preset_tile_suite() tile.TileModule {
     let branches = [
         tile.TileCfgBranch.new(0, 0, 100, 2, 1, true),

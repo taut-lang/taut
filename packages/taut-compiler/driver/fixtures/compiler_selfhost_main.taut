@@ -16,7 +16,11 @@ import "../../syntax/parser_item_types.taut"
 import "../../syntax/parser_stmt.taut"
 import "../../syntax/parser_expr.taut"
 import "../../syntax/parser_primary.taut"
+import "../../syntax/calc_parse.taut"
 import "../../syntax/fmt.taut"
+import "../../syntax/source_fmt.taut"
+import "../../syntax/cursor_context.taut"
+import "../../syntax/file_attrs.taut"
 import "../../comptime/meta.taut"
 import "../../comptime/target.taut"
 import "../../comptime/value.taut"
@@ -39,12 +43,21 @@ import "../../comptime/expand.taut"
 import "../../comptime/expand_fmt_atoms.taut"
 import "../../comptime/expand_fmt.taut"
 import "../../mir/mir_ir.taut"
+import "../../mir/mir_intrin.taut"
 import "../../mir/high_mir_meta.taut"
 import "../../mir/high_mir_pcc_types.taut"
 import "../../mir/high_mir_pcc_sym.taut"
 import "../../mir/high_mir_pcc.taut"
 import "../../mir/mir_verify.taut"
 import "../../mir/borrow_edge.taut"
+import "../../mir/cow_hoist.taut"
+import "../../mir/mir_flag_spec.taut"
+import "../../mir/mir_vec_addr.taut"
+import "../../mir/mir_vec_opt.taut"
+import "../../mir/mir_vec_slp.taut"
+import "../../mir/mir_vec_wave4.taut"
+import "../../mir/mir_sroa_v128.taut"
+import "../../mir/mir_inline.taut"
 import "../../mir/perceus_rc.taut"
 import "../../mir/coro_lower.taut"
 import "../../mir/kbc_buf.taut"
@@ -54,6 +67,7 @@ import "../../mir/kbc_freestanding.taut"
 import "../../mir/kbc_rt_abi.taut"
 import "../../mir/kbc_os_abi.taut"
 import "../../mir/kbc_emit.taut"
+import "../../mir/kbc_simd_emit.taut"
 import "../../mir/kbc_pkg_merge.taut"
 import "../../mir/lower.taut"
 import "../../mir/mir_embed.taut"
@@ -61,16 +75,30 @@ import "../../mir/lower_call_bind.taut"
 import "../../mir/lower_containers.taut"
 import "../../mir/lower_std_shims.taut"
 import "../../mir/lower_expr.taut"
+import "../../mir/lower_fstr.taut"
 import "../../mir/lower_algebraic.taut"
 import "../../mir/lower_match.taut"
 import "../../mir/lower_stmt.taut"
+import "../../mir/lower_intrin.taut"
+import "../../mir/d84_dyn_closure.taut"
+import "../../mir/d84_escape_promo.taut"
+import "../../mir/d84_stack_list_promo.taut"
 import "../../verify/types.taut"
+import "../../verify/file_attrs.taut"
+import "../../verify/dep_elab_types.taut"
+import "../../verify/sorry_taint.taut"
+import "../../verify/proof_steps_types.taut"
+import "../../verify/proof_steps_solvers.taut"
+import "../../verify/proof_steps.taut"
+import "../../verify/proof_goals.taut"
 import "../../verify/trait_laws.taut"
 import "../../verify/param_bind.taut"
 import "../../verify/generic_bind.taut"
+import "../../verify/overload_variadic.taut"
 import "../../verify/frame_types.taut"
 import "../../verify/frame.taut"
 import "../../verify/lean_export.taut"
+import "../../verify/lean_enum_export.taut"
 import "../../verify/lean_cert_synth.taut"
 import "../../verify/lean_compositional.taut"
 import "../../verify/lean_container_view.taut"
@@ -89,6 +117,13 @@ import "../../verify/l0_ast_effects.taut"
 import "../../verify/l0_loops.taut"
 import "../../verify/l0_loop_narrow.taut"
 import "../../verify/l0_loop_invs.taut"
+import "../../verify/l0_loop_lin_exit.taut"
+import "../../verify/l0_cur_state_lin.taut"
+import "../../verify/l0_relational_slice.taut"
+import "../../verify/l0_relational_prover.taut"
+import "../../verify/l0_record_where_scale.taut"
+import "../../verify/l0_call_rel_proj.taut"
+import "../../verify/l0_quantifier_proof.taut"
 import "../../verify/l0_linear.taut"
 import "../../verify/l0_counterexample.taut"
 import "../../verify/l0_container_view.taut"
@@ -101,6 +136,8 @@ import "../../verify/l0_callee_ensures.taut"
 import "../../verify/l0_env_ext.taut"
 import "../../verify/l0_env.taut"
 import "../../verify/l0_env_refine.taut"
+import "../../verify/l0_len_parity.taut"
+import "../../verify/l0_std_unlock.taut"
 import "../../verify/l0_bitvec.taut"
 import "../../verify/l0_pred_ext.taut"
 import "../../verify/l0_div_forall.taut"
@@ -121,6 +158,9 @@ import "../../verify/trait_law_lex.taut"
 import "../../verify/l0_ergonomics.taut"
 import "../../verify/l0_eval_stmt.taut"
 import "../../verify/l0_eval_expr.taut"
+import "../../verify/l0_env_narrow.taut"
+import "../../verify/l0_eval_record.taut"
+import "../../verify/l0_std_rules.taut"
 import "../../verify/resolve.taut"
 import "../../verify/resolve_expr.taut"
 import "../../verify/matmul_bind.taut"
@@ -133,10 +173,19 @@ import "../../verify/borrow_view_core.taut"
 import "../../verify/borrow_view_snapshot.taut"
 import "../../verify/borrow_view.taut"
 import "../../verify/borrow_view_flow.taut"
+import "../../verify/dep_p3_types.taut"
+import "../../verify/dep_p3_nat_bridge.taut"
+import "../../verify/dep_p3_elab.taut"
+import "../../verify/lean_import.taut"
+import "../../verify/d84_dyn_trait.taut"
+import "../../verify/d84_escape.taut"
+import "../../verify/d84_closures.taut"
 import "../../loader/types.taut"
 import "../../loader/toml.taut"
 import "../../loader/topo.taut"
+import "../../loader/policy.taut"
 import "../spec/ddc_spec.taut"
+import "../build_store_model.taut"
 import "../types.taut"
 
 /// Self-hosted 64-bit Farkas + BV bounds certification bridge for standalone Stage-2 execution
@@ -225,7 +274,7 @@ impl KernelProofBridge {
 pure fn fnv1a_kbc_checksum(bs Bytes) Int {
     var h = 1469598103934665603
     var i = 0
-    while i < len(bs) {
+    while i < bs.len() {
         h = wrapping { (h ^ bs[i]) * 1099511628211 }
         i = mir_inc(i)
     }
@@ -237,7 +286,8 @@ pub fn main() Int {
     let wd_z3 = Z3VersionInfo.parse("Z3 version 4.8.12 - 64 bit")
     let wd_ok = VerifyWatchdog.default()
     if !wd_z3.is_legacy() || wd_ok.has_advisories()
-        || !VerifyWatchdogConfig.default().with_soft_budget_ms(1000).budget_exceeded(1000) {
+        || !VerifyWatchdogConfig.default().with_soft_budget_ms(1000).budget_exceeded(1000)
+        || !StoreKeyBuilder.check_domain_isolation_selfhost() {
         println("SELFHOST_COMPILER_FAIL: verify_watchdog")
         return 16
     }
@@ -276,7 +326,7 @@ pub fn main() Int {
             TopoNode.new("mir", ["syntax"]),
             TopoNode.new("syntax", []),
     ])
-    if !topo.ok || len(topo.order) != 3 {
+    if !topo.ok || topo.order.len() != 3 {
         println("SELFHOST_COMPILER_FAIL: topo_sort")
         return 12
     }
@@ -305,7 +355,7 @@ pub fn main() Int {
     // 2b. Exercise Stage-2 Pure-Taut Verifier (`Resolver` + `FrameAnalyzer` + `L0Verifier` + `SafetyChecker` + `EffectAnalyzer`) LIVE!
     var resolver = Resolver.new()
     var hir = resolver.resolve_program(parsed.arena, parsed.program)
-    if len(resolver.diagnostics) != 0 {
+    if resolver.diagnostics.len() != 0 {
         println("SELFHOST_COMPILER_FAIL: resolve")
         return 9
     }
@@ -314,11 +364,11 @@ pub fn main() Int {
     var l0 = L0Verifier.with_source(false, sample)
     l0.with_frames(frames)
     l0.with_trait_laws(hir.trait_laws)
-    l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+    l0.with_hir_expr_types(hir.expr_types, parsed.arena.exprs.len())
     l0.verify_program(parsed.arena, parsed.program, hir.types)
     hir.private_summaries = l0.private_summaries
     hir.proved_sites = l0.clean_proved_sites()
-    if len(l0.diagnostics) != 0 {
+    if l0.diagnostics.len() != 0 {
         println("SELFHOST_COMPILER_FAIL: l0")
         return 11
     }
@@ -327,7 +377,7 @@ pub fn main() Int {
     var eff = EffectAnalyzer.new()
     eff.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
     hir.effects = eff.summaries
-    if len(safety.diagnostics) != 0 || len(eff.diagnostics) != 0 || len(frames) < 2 {
+    if safety.diagnostics.len() != 0 || eff.diagnostics.len() != 0 || frames.len() < 2 {
         println("SELFHOST_COMPILER_FAIL: safety_frame_or_effects")
         return 10
     }
@@ -350,7 +400,7 @@ pub fn main() Int {
             sl0.with_private_summaries(ssums)
             sl0.verify_program(sp.arena, sp.program, shir.types)
             let slean = LeanExporter.emit_compositional_lean(sp.arena, sp.program, sframes, ssums, stock_src)
-            if len(sl0.diagnostics) != 0 || sl0.clauses_proved != 2 || !slean.contains("theorem reserve_contract") {
+            if sl0.diagnostics.len() != 0 || sl0.clauses_proved != 2 || !slean.contains("theorem reserve_contract") {
                 println("SELFHOST_COMPILER_FAIL: slice4bc_stock")
                 return 14
             }
@@ -363,7 +413,7 @@ pub fn main() Int {
     // 2d. Build full `IR-1D` `VerifiedHir` -> `MirLowerConfig` handoff (identical to `CompilerPipeline.build_mir_lower_config`)!
     var m_hints List[MirExprTypeHint] = []
     var hi = 0
-    while hi < len(hir.expr_types) {
+    while hi < hir.expr_types.len() {
         let he = hir.expr_types[hi]
         if he.expr_id.is_some() {
             let st = hir.types.get(he.ty_id)
@@ -381,6 +431,7 @@ pub fn main() Int {
                 TyKind.TyFloat32 => MirType.float32()
                 TyKind.TyText => MirType.text_ty()
                 TyKind.TyBytes => MirType.bytes_ty()
+                TyKind.TyDyn => MirType.dyn_ty(st.name)
                 TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
                     | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
                     | TyKind.TyError => MirType.unit()
@@ -393,7 +444,7 @@ pub fn main() Int {
     }
     var m_psites List[MirProvedSiteHint] = []
     var psi = 0
-    while psi < len(hir.proved_sites) {
+    while psi < hir.proved_sites.len() {
         let ps = hir.proved_sites[psi]
         let bit = match ps.kind {
             ProvedSiteKind.PsNoSignedWrap => MirProvedFlag.MpfNsw.bit()
@@ -412,7 +463,7 @@ pub fn main() Int {
     }
     var m_rcalls List[MirResolvedCallHint] = []
     var rci = 0
-    while rci < len(hir.resolved_calls) {
+    while rci < hir.resolved_calls.len() {
         let rc = hir.resolved_calls[rci]
         let kt = match rc.kind {
             ResolvedCallKind.RcDirectFn => MirCallHintKind.MchDirect.code()
@@ -434,7 +485,7 @@ pub fn main() Int {
     }
     var m_cbinds List[MirCallBindingHint] = []
     var cbi = 0
-    while cbi < len(hir.call_bindings) {
+    while cbi < hir.call_bindings.len() {
         let cb = hir.call_bindings[cbi]
         if cb.expr_id.is_some() {
             m_cbinds.push(MirCallBindingHint {
@@ -449,6 +500,13 @@ pub fn main() Int {
         }
         cbi = mir_inc(cbi)
     }
+    let esc_sums = EscapeAnalyzer.analyze_program(parsed.arena, parsed.program)
+    var m_escs List[MirFnEscapeHint] = []
+    var esi = 0
+    while esi < esc_sums.len() {
+        m_escs.push(MirFnEscapeHint { fn_name = esc_sums[esi].fn_name, param_escapes = esc_sums[esi].param_escapes })
+        esi = mir_inc(esi)
+    }
     let m_cfg = MirLowerConfig {
         ptr_bits = 64
         has_hir = true
@@ -459,6 +517,7 @@ pub fn main() Int {
         embed_blobs = []
         prune_roots = []
         extern_fn_names = []
+        fn_escape_hints = m_escs
     }
     var m = match AstLowerer.lower_program_with_config("stage2_demo", parsed.arena, parsed.program, m_cfg) {
         Ok(mm) => mm
@@ -468,7 +527,7 @@ pub fn main() Int {
         }
     }
     var fi = 0
-    while fi < len(frames) {
+    while fi < frames.len() {
         let f = frames[fi]
         let nw = EffectAnalyzer.fn_is_nounwind(hir.effects, f.fn_name)
         discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nw, f.digest)
@@ -479,6 +538,13 @@ pub fn main() Int {
         Err(e) => {
             println("SELFHOST_COMPILER_FAIL: ssa: " ++ e)
             return 5
+        }
+    }
+    match m.run_inline_and_spec_pass() {
+        Ok(_) => {}
+        Err(e) => {
+            println("SELFHOST_COMPILER_FAIL: inline_spec: " ++ e)
+            return 17
         }
     }
     let planner = PerceusPlanner.new()
@@ -510,9 +576,9 @@ pub fn main() Int {
     out.push("SELFHOST_COMPILER_OK fns=")
     out.push_int(hdr.fn_count)
     out.push(" rc_plans=")
-    out.push_int(len(plans))
+    out.push_int(plans.len())
     out.push(" kbc_bytes=")
-    out.push_int(len(kbc))
+    out.push_int(kbc.len())
     out.push(" fnv64=")
     out.push_int(chk)
     println(out.finish())

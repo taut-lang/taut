@@ -470,29 +470,79 @@ impl DepKernel {
                                                         let fpos = rule.rec_field_positions[rp]
                                                         if fpos >= 0 && fpos < field_args.len() {
                                                             let rfield = field_args[fpos]
-                                                            var ih_term = rec_base
-                                                            if entry.num_indices > 0 {
-                                                                match self.infer_type(ctx, rfield, rem) {
-                                                                    Ok(rf_ty) => {
-                                                                        match self.whnf(ctx, rf_ty, rem) {
-                                                                            Ok(rf_ty_w) => {
-                                                                                let (_, rf_ty_args) = self.terms.split_app(rf_ty_w)
-                                                                                if rf_ty_args.len() >= entry.num_params {
-                                                                                    let rf_indices = slice_term_ids(
-                                                                                        rf_ty_args,
-                                                                                        entry.num_params,
-                                                                                        rf_ty_args.len()
+                                                            var ho_fvs List[FVarId] = []
+                                                            var ho_names List[Text] = []
+                                                            var ho_tys List[TermId] = []
+                                                            var rf_indices List[TermId] = []
+                                                            match self.infer_type(ctx, rfield, rem) {
+                                                                Ok(rf_ty) => {
+                                                                    var rctx = ctx
+                                                                    var cur_rty = rf_ty
+                                                                    var hog = 0
+                                                                    while hog < 32 {
+                                                                        match self.whnf(rctx, cur_rty, rem) {
+                                                                            Ok(cur_w) => {
+                                                                                let cnd = self.terms.node(cur_w)
+                                                                                if cnd.tag == Pi {
+                                                                                    let hfv = self.fresh_fvar()
+                                                                                    rctx.push_var(hfv, cnd.name, cnd.t0)
+                                                                                    ho_fvs.push(hfv)
+                                                                                    ho_names.push(cnd.name)
+                                                                                    ho_tys.push(cnd.t0)
+                                                                                    let hfv_t = self.terms.mk_fvar(hfv)
+                                                                                    cur_rty = self.terms.subst(
+                                                                                        cnd.t1,
+                                                                                        0,
+                                                                                        hfv_t,
+                                                                                        0
                                                                                     )
-                                                                                    ih_term = self.terms.mk_apps(ih_term, rf_indices)
+                                                                                    hog = step_inc(hog)
+                                                                                    continue
                                                                                 }
+                                                                                if entry.num_indices > 0 {
+                                                                                    let (_, rf_ty_args) = self.terms.split_app(cur_w)
+                                                                                    if rf_ty_args.len() >= entry.num_params {
+                                                                                        rf_indices = slice_term_ids(
+                                                                                            rf_ty_args,
+                                                                                            entry.num_params,
+                                                                                            rf_ty_args.len()
+                                                                                        )
+                                                                                    }
+                                                                                }
+                                                                                break
                                                                             }
-                                                                            Err(_) => {}
+                                                                            Err(_) => { break }
                                                                         }
                                                                     }
-                                                                    Err(_) => {}
+                                                                }
+                                                                Err(_) => {}
+                                                            }
+                                                            var ih_term = self.terms.mk_apps(rec_base, rf_indices)
+                                                            var rfield_app = rfield
+                                                            var hfi = 0
+                                                            while hfi < ho_fvs.len() {
+                                                                let hf_t = self.terms.mk_fvar(ho_fvs[hfi])
+                                                                rfield_app = self.terms.mk_app(rfield_app, hf_t)
+                                                                hfi = step_inc(hfi)
+                                                            }
+                                                            ih_term = self.terms.mk_app(ih_term, rfield_app)
+                                                            var hfr = ho_fvs.len()
+                                                            while hfr > 0 {
+                                                                hfr = step_dec(hfr)
+                                                                if hfr < ho_names.len() && hfr < ho_tys.len() {
+                                                                    let abs_ih = self.terms.abstract_fvar(
+                                                                        ih_term,
+                                                                        ho_fvs[hfr],
+                                                                        0,
+                                                                        0
+                                                                    )
+                                                                    ih_term = self.terms.mk_lam(
+                                                                        ho_names[hfr],
+                                                                        ho_tys[hfr],
+                                                                        abs_ih
+                                                                    )
                                                                 }
                                                             }
-                                                            ih_term = self.terms.mk_app(ih_term, rfield)
                                                             call_args.push(ih_term)
                                                         }
                                                         rp = step_inc(rp)
@@ -985,15 +1035,22 @@ impl DepKernel {
         Err(_) => true
     }
     {
+        if name.len() == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty axiom declaration name"))
+        }
+        if is_forbidden_dep_axiom(name) {
+            return Err(KernelErr.new(ForbiddenAxiom, "forbidden proof-escape axiom `" ++ name ++ "` rejected fail-closed"))
+        }
         if self.has_entry(name) {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate declaration `" ++ name ++ "`"))
         }
+        discard LevelArena.check_params_unique(level_params)?
+        if !self.terms.all_level_params_defined(self.levels, ty, level_params, 0) {
+            return Err(KernelErr.new(UniverseMismatch, "axiom `" ++ name ++ "` references undeclared universe level parameter"))
+        }
         let ctx = LocalCtx.new()
         let fuel = if self.max_fuel > 0 { self.max_fuel } else { DEP_DEFAULT_FUEL }
-        match self.infer_sort(ctx, ty, fuel) {
-            Err(e) => { return Err(e) }
-            Ok(_) => {}
-        }
+        discard self.infer_sort(ctx, ty, fuel)?
         let empty_rules List[DepRecRule] = []
         self.entries.push(DepEnvEntry {
                 name,
@@ -1014,25 +1071,62 @@ impl DepKernel {
         Ok(true)
     }
 
+    /// Registers an axiom only if permitted by `policy` (`K5`: default strict rejects all axioms,
+    /// and `strict_no_sorry` unconditionally rejects `sorryAx` even if allowlisted).
+    pub pure fn add_axiom_with_policy(
+        inout self,
+        name Text,
+        level_params List[Text],
+        ty TermId,
+        policy DepAxiomPolicy
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => self.entries.len() >= 1
+        Err(_) => true
+    }
+    {
+        if !policy.is_permitted(name) {
+            return Err(KernelErr.new(
+                    ForbiddenAxiom,
+                    "axiom `" ++ name ++ "` rejected by strict no-sorry / axiom allowlist policy"
+            ))
+        }
+        discard self.add_axiom(name, level_params, ty)?
+        if self.entries.len() == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "axiom entry missing"))
+        }
+        Ok(true)
+    }
+
     pub pure fn add_def(inout self, decl DepDefInput) Result[Bool, KernelErr]
         ensures match result {
         Ok(_) => self.entries.len() >= 1
         Err(_) => true
     }
     {
+        if decl.name.len() == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty definition declaration name"))
+        }
         if self.has_entry(decl.name) {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate declaration `" ++ decl.name ++ "`"))
         }
+        discard LevelArena.check_params_unique(decl.level_params)?
+        if !self.terms.all_level_params_defined(self.levels, decl.ty, decl.level_params, 0) {
+            return Err(KernelErr.new(UniverseMismatch, "definition `" ++ decl.name ++ "` type references undeclared universe level parameter"))
+        }
+        if !self.terms.all_level_params_defined(self.levels, decl.val, decl.level_params, 0) {
+            return Err(KernelErr.new(UniverseMismatch, "definition `" ++ decl.name ++ "` value references undeclared universe level parameter"))
+        }
         let ctx = LocalCtx.new()
         let fuel = if self.max_fuel > 0 { self.max_fuel } else { DEP_DEFAULT_FUEL }
-        match self.infer_sort(ctx, decl.ty, fuel) {
-            Err(e) => { return Err(e) }
-            Ok(_) => {}
+        let ty_sort = self.infer_sort(ctx, decl.ty, fuel)?
+        if decl.is_theorem && !self.levels.is_definitely_zero(ty_sort, 0) {
+            return Err(KernelErr.new(
+                    NonPropTheorem,
+                    "theorem `" ++ decl.name ++ "` type must live in Prop (Sort 0)"
+            ))
         }
-        match self.check_type(ctx, decl.val, decl.ty, fuel) {
-            Err(e) => { return Err(e) }
-            Ok(_) => {}
-        }
+        discard self.check_type(ctx, decl.val, decl.ty, fuel)?
         let empty_rules List[DepRecRule] = []
         self.entries.push(DepEnvEntry {
                 name = decl.name,
@@ -1051,5 +1145,56 @@ impl DepKernel {
                 rules = empty_rules,
         })
         Ok(true)
+    }
+}
+
+/// Fail-closed Boolean policy law for `K5` (strict no-sorry + explicit allowlist).
+pub pure fn dep_axiom_policy_permits(
+    strict_no_sorry Bool,
+    is_forbidden Bool,
+    in_allowlist Bool
+) Bool
+    ensures (strict_no_sorry && is_forbidden) => !result
+    ensures !in_allowlist => !result
+    ensures result == (!(strict_no_sorry && is_forbidden) && in_allowlist)
+{
+    !(strict_no_sorry && is_forbidden) && in_allowlist
+}
+
+/// Fail-closed predicate matching proof-escape / sorry axioms (`K5`).
+pub pure fn is_forbidden_dep_axiom(name Text) Bool {
+    name.match(
+        "sorry" | "sorryAx" | "admit" | "Lean.ofReduceBool" | "Lean.trustCompiler"
+        | "Taut.CertifiedOmega" | "unsafe" | "implemented_by" | "native_decide"
+    )
+}
+
+/// Explicit fail-closed axiom verification policy for `DepKernel` / `DepBundleCodec` (`K5`).
+pub record DepAxiomPolicy {
+    pub strict_no_sorry Bool
+    pub allow_axioms    List[Text]
+}
+
+impl DepAxiomPolicy {
+    pub pure fn strict() DepAxiomPolicy {
+        let empty List[Text] = []
+        DepAxiomPolicy { strict_no_sorry = true, allow_axioms = empty }
+    }
+
+    pub pure fn with_allow_axioms(self, allow_axioms List[Text]) DepAxiomPolicy {
+        DepAxiomPolicy { strict_no_sorry = self.strict_no_sorry, allow_axioms }
+    }
+
+    pub pure fn is_permitted(self, name Text) Bool
+        ensures self.allow_axioms.len() == 0 => !result
+    {
+        if self.allow_axioms.len() == 0 {
+            return false
+        }
+        dep_axiom_policy_permits(
+            self.strict_no_sorry,
+            is_forbidden_dep_axiom(name),
+            level_param_list_contains(self.allow_axioms, name)
+        )
     }
 }

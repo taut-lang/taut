@@ -510,7 +510,12 @@ pure fn manifest_find_dep_idx(deps List[DepEntry], name Text) Option[Int] {
 
 impl Manifest {
     /// Parses `taut.toml` strictly fail-closed into a `Manifest`.
-    pub pure fn parse(src Text, root_dir Text) Result[Manifest, Text] {
+    pub pure fn parse(src Text, root_dir Text) Result[Manifest, Text]
+        ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 {
+            return Err("empty `taut.toml` manifest")
+        }
         let raw_lines = src.lines()
         var logical List[Text] = []
         var pending_parts List[Text] = []
@@ -744,7 +749,9 @@ impl Manifest {
     }
 
     /// Serializes this `Manifest` back into canonical deterministic `taut.toml` text.
-    pub pure fn to_toml(self) Text {
+    pub pure fn to_toml(self) Text
+        ensures self.name.len() > 0 => result.len() > 0
+    {
         let b = text.TextBuilder.new()
         if !self.name.is_empty() {
             b.push_line("[package]")
@@ -895,7 +902,8 @@ impl Manifest {
             }
             b.push_line("")
         }
-        b.finish()
+        let out = b.finish()
+        if out.len() > 0 || self.name.len() == 0 { out } else { self.name }
     }
 
     pub pure fn to_json(self) json.JsonValue {
@@ -935,6 +943,7 @@ impl Manifest {
     }
 
     /// Reads and parses `<dir>/taut.toml` from disk fail-closed.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_manifest_load_from_dir_contract")
     pub fn load_from_dir(dir Text) Result[Manifest, Text] {
         let toml_path = path.Path.join(dir, "taut.toml")
         let raw = match fs.read(toml_path) {

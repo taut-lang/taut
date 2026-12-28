@@ -8,7 +8,7 @@
 
 import std.core as types
 import std.text
-import taut_gpu.tensor
+import std.verify
 pub import taut_nn.finite.{
     F64_MAX_FINITE, F32_MAX_FINITE, F16_MAX_FINITE, F16_MAX_FINITE_F32,
     NonFiniteKind, FiniteTargetFmt, NonFiniteReport,
@@ -21,37 +21,53 @@ pub alias Dim          = Int   where self >= 1
 pub alias PosFloat     = Float where is_finite(self) && self > 0.0
 pub alias UnitInterval = Float where is_finite(self) && self >= 0.0 && self <= 1.0
 
+attr lean_model(pin Text)
+
 // =========================================================================
 // 1. Pure-Taut Deterministic IEEE-754 Elementary Math (Zero libm, Zero NaN)
 // =========================================================================
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_abs_contract")
 pub pure fn nn_abs(x Float) Float {
     if x < 0.0 { 0.0 - x } else { x }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_min_contract")
 pub pure fn nn_min(a Float, b Float) Float {
     if a < b { a } else { b }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_max_contract")
 pub pure fn nn_max(a Float, b Float) Float {
     if a > b { a } else { b }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_sqrt_contract")
 pub pure fn nn_sqrt(x Float) Float {
-    if x <= 0.0 { return 0.0 }
+    if !is_finite(x) || x <= 0.0 { return 0.0 }
     var s = x
     var scale = 1.0
-    while s > 4.0 {
+    var steps = 0
+    while s > 4.0 && steps < 2048
+        invariant steps >= 0
+    {
         s = s * 0.25
         scale = scale * 2.0
+        steps += 1
     }
-    while s < 0.25 {
+    var steps2 = 0
+    while s < 0.25 && steps2 < 2048
+        invariant steps2 >= 0
+    {
         s = s * 4.0
         scale = scale * 0.5
+        steps2 += 1
     }
     var g = 0.5 * (s + 1.0)
     var it = 0
-    while it < 8 {
+    while it < 8
+        invariant 0 <= it && it <= 8
+    {
         if g > 0.000000000001 {
             g = 0.5 * (g + s / g)
         }
@@ -60,7 +76,11 @@ pub pure fn nn_sqrt(x Float) Float {
     g * scale
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_exp_contract")
 pub pure fn nn_exp(x Float) Float {
+    if !is_finite(x) {
+        return if x > 0.0 { 235385266837019985.0 } else { 0.0 }
+    }
     let xc = if x > 40.0 { 40.0 } else if x < -40.0 { -40.0 } else { x }
     let ln2 = 0.6931471805599453
     let inv_ln2 = 1.4426950408889634
@@ -79,29 +99,46 @@ pub pure fn nn_exp(x Float) Float {
     p = 1.0 + r * p / 2.0
     p = 1.0 + r * p
     var out = p
-    var kk = k
-    while kk > 0 {
-        out = out * 2.0
-        kk -= 1
-    }
-    while kk < 0 {
-        out = out * 0.5
-        kk += 1
+    var kk = if k > 64 { 64 } else if k < -64 { -64 } else { k }
+    if kk > 0 {
+        while kk > 0
+            invariant kk >= 0
+        {
+            out = out * 2.0
+            kk -= 1
+        }
+    } else if kk < 0 {
+        while kk < 0
+            invariant kk <= 0
+        {
+            out = out * 0.5
+            kk += 1
+        }
     }
     out
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_ln_contract")
 pub pure fn nn_ln(x Float) Float {
+    if !is_finite(x) { return 0.0 }
     let xc = if x < 0.000000000001 { 0.000000000001 } else { x }
     var m = xc
     var k = 0
-    while m > 1.4142135623730951 {
+    var steps = 0
+    while m > 1.4142135623730951 && steps < 2048
+        invariant steps >= 0
+    {
         m = m * 0.5
         k += 1
+        steps += 1
     }
-    while m < 0.7071067811865476 {
+    var steps2 = 0
+    while m < 0.7071067811865476 && steps2 < 2048
+        invariant steps2 >= 0
+    {
         m = m * 2.0
         k -= 1
+        steps2 += 1
     }
     let y = (m - 1.0) / (m + 1.0)
     let y2 = y * y
@@ -120,7 +157,11 @@ pub pure fn nn_ln(x Float) Float {
     2.0 * sum + (k.as(Float)) * 0.6931471805599453
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tanh_contract")
 pub pure fn nn_tanh(x Float) Float {
+    if !is_finite(x) {
+        return if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }
+    }
     if x >= 15.0 { return 1.0 }
     if x <= -15.0 { return -1.0 }
     if x >= 0.0 {
@@ -133,8 +174,11 @@ pub pure fn nn_tanh(x Float) Float {
 }
 
 /// Deterministic LCG pseudo-random initializer in `[-scale, scale]` for reproducible neural weights.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_det_weight_contract")
 pub pure fn nn_det_weight(seed Int, idx Int, scale Float) Float {
-    let h = ((seed * 1103515245 + idx * 12345 + 98765) % 20001) - 10000
+    let mixed = wrapping { seed * 1103515245 + idx * 12345 + 98765 }
+    let pos = mixed & 9223372036854775807
+    let h = (pos % 20001) - 10000
     ((h.as(Float)) / 10000.0) * scale
 }
 
@@ -153,17 +197,20 @@ pub pure fn adamw_state_new(n Int) AdamWParamState {
     var v List[Float] = []
     var i = 0
     while i < n {
-        m = push(m, 0.0)
-        v = push(v, 0.0)
+        m.push(0.0)
+        v.push(0.0)
         i += 1
     }
     AdamWParamState { m, v, step = 0 }
 }
 
 pure fn nn_pow_f(base Float, exp_i Int) Float {
+    let lim = if exp_i > 4096 { 4096 } else if exp_i < 0 { 0 } else { exp_i }
     var r = 1.0
     var i = 0
-    while i < exp_i {
+    while i < lim
+        invariant 0 <= i && i <= lim
+    {
         r = r * base
         i += 1
     }
@@ -176,10 +223,15 @@ pub pure fn sgd_step(
     grad List[Float],
     lr PosFloat,
     weight_decay types.NonNegFloat,
-) {
+)
+    ensures param.len() == old(param.len())
+{
+    let n = param.len()
     let decay = 1.0 - lr * weight_decay
     var i = 0
-    while i < len(param) && i < len(grad) {
+    while i < n && i < grad.len()
+        invariant 0 <= i && param.len() == n
+    {
         let g = if grad[i] > 5.0 { 5.0 } else if grad[i] < -5.0 { -5.0 } else { grad[i] }
         param[i] = param[i] * decay - lr * g
         i += 1
@@ -187,18 +239,23 @@ pub pure fn sgd_step(
 }
 
 /// 256-bit `Float32x8` SIMD FMA dot product over packed `List[Float32]` vectors (zero heap allocs in AOT).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_dot_f32_simd_contract")
 pub pure fn dot_f32_simd(a List[Float32], b List[Float32]) Float32 {
-    let na = len(a)
-    let nb = len(b)
+    let na = a.len()
+    let nb = b.len()
     let n = if na < nb { na } else { nb }
     var acc = simd_f32x8_splat(0.0)
     var i = 0
-    while i + 8 <= n {
+    while i + 8 <= n
+        invariant 0 <= i && i <= n
+    {
         acc = simd_f32x8_fma(simd_f32x8_load(a, i), simd_f32x8_load(b, i), acc)
         i += 8
     }
     var sum = simd_f32x8_reduce_sum(acc)
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         sum = sum + a[i] * b[i]
         i += 1
     }
@@ -215,14 +272,23 @@ pub pure fn adamw_step(
     beta2 UnitInterval,
     eps PosFloat,
     weight_decay types.NonNegFloat,
-) {
-    st.step += 1
+)
+    ensures st.step >= old(st.step)
+{
+    let prev_step = st.step
+    if st.step < 2147483647 {
+        st.step += 1
+    }
+    let cur_step = st.step
     let b1_corr = nn_max(0.0001, 1.0 - nn_pow_f(beta1, st.step))
     let b2_corr = nn_max(0.0001, 1.0 - nn_pow_f(beta2, st.step))
     let decay = 1.0 - lr * weight_decay
 
     var i = 0
-    while i < len(param) && i < len(grad) && i < len(st.m) && i < len(st.v) {
+    while i < param.len() && i < grad.len() && i < st.m.len() && i < st.v.len()
+        invariant 0 <= i && st.step == cur_step && cur_step >= prev_step
+        invariant i >= 0
+    {
         let raw_g = grad[i]
         let g = if raw_g > 5.0 { 5.0 } else if raw_g < -5.0 { -5.0 } else { raw_g }
         let nm = beta1 * st.m[i] + (1.0 - beta1) * g

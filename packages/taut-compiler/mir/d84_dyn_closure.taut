@@ -1,0 +1,1130 @@
+// packages/taut-compiler/mir/d84_dyn_closure.taut
+// D-84 Language Surface MIR/KBC Lowering & Codegen:
+//   1. `dyn Trait` Fat-Pointer `(data_ptr, vtable_ptr)` Representation, Deterministic `.rodata`
+//      Vtables (`Abs64` relocations), Thunk Synthesis & `OpVtableLoad` + `OpCallIndirect` Dispatch
+//   2. 3-Tier Closure Lowering:
+//        - Tier 0 (Captureless): 40B immortal `.rodata` blob (`rc = -1`, `0` heap, `0` stack)
+//        - Tier 1 (Non-Escaping Scalar Captures): `K_OP_STACK_SLOT` (`rc = -1`, `0` heap)
+//        - Tier 2 (Escaping / RC Captures): Heap RC-managed env with exact `mask_lo`/`mask_hi` (`live = 0`)
+//   3. Interprocedural Escape Hints (`MirFnEscapeHint`) & Stack-Promotion Audit Report API
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Symbolic pointer relocation inside a `.rodata`/`.data` `MirDataBlob` (`Abs64`).
+pub record MirDataReloc {
+    pub offset     Int
+    pub target_sym Text
+    pub addend     Int
+}
+
+/// Registered object-safe trait descriptor in `MirModule` for deterministic vtable slot lookup.
+pub record MirTraitDef {
+    pub name             Text
+    pub method_names     List[Text]
+    pub method_ret_tys   List[MirType]
+    pub method_param_tys List[List[MirType]]
+}
+
+/// Deterministic `(trait, concrete_type)` vtable entry linking to `.rodata` blob & thunks.
+pub record MirVtableDef {
+    pub trait_name    Text
+    pub concrete_type Text
+    pub blob_name     Text
+    pub thunk_names   List[Text]
+}
+
+/// Interprocedural per-parameter escape summary propagated from `VerifiedHir` into `MirModule`.
+pub record MirFnEscapeHint {
+    pub fn_name       Text
+    pub param_escapes List[Bool]
+}
+
+/// Per-allocation inspection entry returned by `MirModule.analyze_escape_promotion_report`.
+pub record MirEscapePromoEntry {
+    pub val_id   MirValId
+    pub op_name  Text
+    pub promoted Bool
+}
+
+impl MirType {
+    /// Fat-pointer `dyn Trait` value type (`48B` Perceus header + `[data_ptr, vtable_ptr]`).
+    pub pure fn dyn_ty(trait_name Text) MirType {
+        MirType {
+            kind = MirTypeKind.MtDyn
+            name = trait_name
+            word_len = 2
+            elem_name = ""
+            err_name = ""
+        }
+    }
+
+    /// Unified closure object type (`40B + 8*N` Perceus header + `[fn_ptr, cap0, ...]`).
+    pub pure fn closure_ty(ret_key Text) MirType {
+        MirType {
+            kind = MirTypeKind.MtClosure
+            name = "Fn"
+            word_len = 1
+            elem_name = ret_key
+            err_name = ""
+        }
+    }
+}
+
+impl MirModule {
+    /// Finds a registered trait descriptor by name, returning its index or `-1`.
+    pub pure fn find_trait(self, name Text) Int
+        ensures result >= -1 && result < self.traits.len()
+    {
+        var i = 0
+        while i < self.traits.len()
+            invariant i >= 0 && i <= self.traits.len()
+        {
+            if self.traits[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    /// Finds a registered `(trait_name, concrete_type)` vtable descriptor, returning its index or `-1`.
+    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) Int
+        ensures result >= -1 && result < self.vtables.len()
+    {
+        var i = 0
+        while i < self.vtables.len()
+            invariant i >= 0 && i <= self.vtables.len()
+        {
+            if self.vtables[i].trait_name == trait_name && self.vtables[i].concrete_type == concrete_type {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    /// Looks up whether argument `arg_idx` of `callee_name` may escape according to `fn_escape_hints`.
+    /// Strictly fail-closed: returns `true` if `callee_name` is unknown, extern, or out-of-range!
+    pub pure fn callee_param_escapes(self, callee_name Text, arg_idx Int) Bool {
+        if callee_name.is_empty() || arg_idx < 0 {
+            return true
+        }
+        var i = 0
+        while i < self.fn_escape_hints.len() {
+            let h = self.fn_escape_hints[i]
+            if h.fn_name == callee_name {
+                if arg_idx < h.param_escapes.len() {
+                    return h.param_escapes[arg_idx]
+                }
+                return true
+            }
+            i = mir_inc(i)
+        }
+        true
+    }
+
+    /// Registers a `.rodata` static blob carrying symbolic `Abs64` pointer relocations (vtables / captureless closures).
+    pub pure fn add_rodata_blob_with_relocs(
+        inout self,
+        name Text,
+        bytes Bytes,
+        align Int,
+        relocs List[MirDataReloc]
+    ) Int {
+        let idx = self.data_blobs.len()
+        self.data_blobs.push(MirDataBlob {
+                name = name
+                kind = MirDataKind.DkRodata
+                align = align
+                bytes = bytes
+                bss_size = 0
+                section_name = ""
+                relocs = relocs
+        })
+        idx
+    }
+
+    /// Returns a deterministic audit report of stack-promotion decisions for every alloc site in `mf`.
+    pub pure fn analyze_escape_promotion_report(self, mf MirFunc) List[MirEscapePromoEntry]
+        ensures mf.blocks.len() == 0 => result.len() == 0
+    {
+        if mf.blocks.len() == 0 {
+            return []
+        }
+        let mf_arg = mf
+        let promo = self.analyze_hosted_stack_promotable(mf_arg)
+        var out List[MirEscapePromoEntry] = []
+        var bi = 0
+        while bi < mf_arg.blocks.len() {
+            let blk = mf_arg.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.dst.is_some()
+                    && ins.op.match(
+                    MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpDynPack
+                    | MirOpKind.OpClosureNew | MirOpKind.OpListFilled | MirOpKind.OpListNew
+                ) {
+                    let dr = ins.dst.raw()
+                    let is_p = dr >= 0 && dr < promo.len() && promo[dr]
+                    let is_ro_clos = ins.op.tag() == MirOpKind.OpClosureNew.tag()
+                        && ins.args.len() == 0 && !ins.imm_str.is_empty()
+                    out.push(MirEscapePromoEntry {
+                            val_id = ins.dst
+                            op_name = ins.op.name()
+                            promoted = is_p || is_ro_clos
+                    })
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        out
+    }
+}
+
+/// Pushes a 64-bit little-endian integer into `buf`.
+pure fn d84_push_u64_le(inout buf Bytes, v Int) {
+    let u = v.wrapping_as(UInt64)
+    buf.push((u & 255u64).wrapping_as(UInt8))
+    buf.push(((u >> 8u64) & 255u64).wrapping_as(UInt8))
+    buf.push(((u >> 16u64) & 255u64).wrapping_as(UInt8))
+    buf.push(((u >> 24u64) & 255u64).wrapping_as(UInt8))
+    buf.push(((u >> 32u64) & 255u64).wrapping_as(UInt8))
+    buf.push(((u >> 40u64) & 255u64).wrapping_as(UInt8))
+    buf.push(((u >> 48u64) & 255u64).wrapping_as(UInt8))
+    buf.push(((u >> 56u64) & 255u64).wrapping_as(UInt8))
+}
+
+pure fn d84_text_list_has(xs List[Text], target Text) Bool {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == target {
+            return true
+        }
+        i = mir_inc(i)
+    }
+    false
+}
+
+/// Exhaustive free-identifier collector over AST expressions for closure capture lifting (`H22` zero `_ =>`).
+pure fn d84_collect_free_vars_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    bound List[Text],
+    inout out List[Text],
+    depth Int
+) {
+    if depth > 32 || !eid.is_some() {
+        return
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= arena.exprs.len() {
+        return
+    }
+    let en = arena.exprs[idx]
+    let nd = mir_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => {}
+        syntax.ExprKind.ExIdent => {
+            if !en.text.is_empty() && !d84_text_list_has(bound, en.text) && !d84_text_list_has(out, en.text) {
+                out.push(en.text)
+            }
+        }
+        syntax.ExprKind.ExLambda => {
+            var ib = bound
+            var pi = 0
+            while pi < en.arg_names.len() {
+                ib.push(en.arg_names[pi])
+                pi = mir_inc(pi)
+            }
+            d84_collect_free_vars_expr(arena, en.lhs, ib, out, nd)
+        }
+        syntax.ExprKind.ExFStr | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
+            | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists => {
+            if en.lhs.is_some() { d84_collect_free_vars_expr(arena, en.lhs, bound, out, nd) }
+            if en.rhs.is_some() { d84_collect_free_vars_expr(arena, en.rhs, bound, out, nd) }
+            if en.cond.is_some() { d84_collect_free_vars_expr(arena, en.cond, bound, out, nd) }
+            var ai = 0
+            while ai < en.args.len() {
+                d84_collect_free_vars_expr(arena, en.args[ai], bound, out, nd)
+                ai = mir_inc(ai)
+            }
+            d84_collect_free_vars_stmts(arena, en.stmts, bound, out, nd)
+            var ami = 0
+            while ami < en.arms.len() {
+                if en.arms[ami].guard.is_some() {
+                    d84_collect_free_vars_expr(arena, en.arms[ami].guard, bound, out, nd)
+                }
+                if en.arms[ami].body.is_some() {
+                    d84_collect_free_vars_expr(arena, en.arms[ami].body, bound, out, nd)
+                }
+                ami = mir_inc(ami)
+            }
+        }
+    }
+}
+
+pure fn d84_collect_free_vars_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    bound List[Text],
+    inout out List[Text],
+    depth Int
+) {
+    if depth > 32 || stmts.len() == 0 {
+        return
+    }
+    var local_bound = bound
+    let nd = mir_inc(depth)
+    var i = 0
+    while i < stmts.len() {
+        let sid = stmts[i]
+        if sid.is_some() {
+            let sidx = sid.raw() - 1
+            if sidx >= 0 && sidx < arena.stmts.len() {
+                let st = arena.stmts[sidx]
+                if st.lhs.is_some() { d84_collect_free_vars_expr(arena, st.lhs, local_bound, out, nd) }
+                if st.expr.is_some() { d84_collect_free_vars_expr(arena, st.expr, local_bound, out, nd) }
+                if st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) && !st.name.is_empty() {
+                    local_bound.push(st.name)
+                }
+                if st.body.len() > 0 {
+                    var inner_b = local_bound
+                    if st.kind.tag() == syntax.StmtKind.StFor.tag() && !st.name.is_empty() {
+                        inner_b.push(st.name)
+                    }
+                    d84_collect_free_vars_stmts(arena, st.body, inner_b, out, nd)
+                }
+                if st.else_body.len() > 0 {
+                    d84_collect_free_vars_stmts(arena, st.else_body, local_bound, out, nd)
+                }
+            }
+        }
+        i = mir_inc(i)
+    }
+}
+
+impl AstLowerer {
+    /// Registers object-safe `DkTrait` definitions, synthesizes deterministic vtable forwarding thunks,
+    /// and emits `.rodata` vtable blobs with `Abs64` function-pointer relocations.
+    pure fn register_d84_traits_and_vtables(inout self, decls List[syntax.DeclId]) Result[Bool, Text] {
+        // 1. Collect all object-safe trait method layouts
+        var i = 0
+        while i < decls.len() {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < self.arena.decls.len() {
+                    let d = self.arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkTrait.tag()
+                        && d.type_params.len() == 0 && d.generic_params.len() == 0 {
+                        var mnames List[Text] = []
+                        var mrets List[MirType] = []
+                        var mparams List[List[MirType]] = []
+                        var ok = true
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            let mdid = d.methods[mi]
+                            if mdid.is_some() {
+                                let midx = mdid.raw() - 1
+                                if midx >= 0 && midx < self.arena.decls.len() {
+                                    let md = self.arena.decls[midx]
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof
+                                        && !AstLowerer.attrs_contain(md.attrs, "verify.law") {
+                                        if md.params.len() == 0 || md.params[0].name != "self"
+                                            || md.type_params.len() > 0 || md.generic_params.len() > 0 {
+                                            ok = false
+                                        } else {
+                                            mnames.push(md.name)
+                                            mrets.push(self.resolve_type_id(md.ret_ty, 0))
+                                            var pts List[MirType] = []
+                                            var pi = 1
+                                            while pi < md.params.len() {
+                                                pts.push(self.resolve_type_id(md.params[pi].ty, 0))
+                                                pi = mir_inc(pi)
+                                            }
+                                            mparams.push(pts)
+                                        }
+                                    }
+                                }
+                            }
+                            mi = mir_inc(mi)
+                        }
+                        if ok && self.module.find_trait(d.name) < 0 {
+                            self.module.traits.push(MirTraitDef {
+                                    name = d.name
+                                    method_names = mnames
+                                    method_ret_tys = mrets
+                                    method_param_tys = mparams
+                            })
+                        }
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+
+        // 2. For every `impl Trait for ConcreteType`, emit vtable thunks & `.rodata` vtable blob
+        i = 0
+        while i < decls.len() {
+            let did = decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < self.arena.decls.len() {
+                    let d = self.arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && !d.target_name.is_empty() {
+                        let tname = d.target_name
+                        let cname = d.name
+                        let tidx = self.module.find_trait(tname)
+                        if tidx >= 0 && tidx < self.module.traits.len()
+                            && self.module.find_vtable(tname, cname) < 0 {
+                            let td = self.module.traits[tidx]
+                            var thunks List[Text] = []
+                            var relocs List[MirDataReloc] = []
+                            var all_found = true
+                            var si = 0
+                            while si < td.method_names.len() && si < td.method_ret_tys.len()
+                                && si < td.method_param_tys.len() {
+                                let mn = td.method_names[si]
+                                let explicit_fn = cname ++ "__" ++ tname ++ "__" ++ mn
+                                let inherent_fn = cname ++ "__" ++ mn
+                                var target_idx = self.module.find_func(explicit_fn)
+                                var target_name = explicit_fn
+                                if target_idx < 0 {
+                                    target_idx = self.module.find_func(inherent_fn)
+                                    target_name = inherent_fn
+                                }
+                                if target_idx < 0 || target_idx >= self.module.funcs.len() {
+                                    all_found = false
+                                    break
+                                }
+                                let thunk_name = "__taut_vthunk_" ++ tname ++ "__" ++ cname ++ "__" ++ mn
+                                let ret_ty = td.method_ret_tys[si]
+                                let p_tys = td.method_param_tys[si]
+                                let tfid = MirFuncId.from(self.module.funcs.len())
+                                var tf = MirFunc.new(tfid, thunk_name, ret_ty, false)
+                                let p_self = tf.alloc_val()
+                                tf.params.push(MirParam {
+                                        name = "__self_ptr"
+                                        ty = MirType.ptr_ty()
+                                        val = p_self
+                                        is_inout = false
+                                })
+                                var call_args List[MirValId] = [p_self]
+                                var pi = 0
+                                while pi < p_tys.len() {
+                                    let pv = tf.alloc_val()
+                                    tf.params.push(MirParam {
+                                            name = "__arg" ++ text.from_int(pi)
+                                            ty = p_tys[pi]
+                                            val = pv
+                                            is_inout = false
+                                    })
+                                    call_args.push(pv)
+                                    pi = mir_inc(pi)
+                                }
+                                let c_dst = if ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
+                                    MirValId.none()
+                                } else {
+                                    tf.alloc_val()
+                                }
+                                var cins = MirInst.make(c_dst, MirOpKind.OpCall, ret_ty)
+                                cins.imm_str = target_name
+                                cins.imm_int = target_idx
+                                cins.args = call_args
+                                tf.push_inst(MirBlockId.entry(), cins)
+                                tf.set_term(MirBlockId.entry(), MirTerm.ret(c_dst))
+                                self.module.funcs.push(tf)
+                                thunks.push(thunk_name)
+                                relocs.push(MirDataReloc {
+                                        offset = mir_inc(si) * 8
+                                        target_sym = thunk_name
+                                        addend = 0
+                                })
+                                si = mir_inc(si)
+                            }
+                            if all_found {
+                                let blob_name = "__taut_vtable_" ++ tname ++ "__" ++ cname
+                                let nslots = thunks.len()
+                                var vbytes = Bytes.with_capacity(mir_inc(nslots) * 8)
+                                d84_push_u64_le(vbytes, nslots)
+                                var zi = 0
+                                while zi < nslots {
+                                    d84_push_u64_le(vbytes, 0)
+                                    zi = mir_inc(zi)
+                                }
+                                discard self.module.add_rodata_blob_with_relocs(blob_name, vbytes, 8, relocs)
+                                self.module.vtables.push(MirVtableDef {
+                                        trait_name = tname
+                                        concrete_type = cname
+                                        blob_name = blob_name
+                                        thunk_names = thunks
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        self.module.rebuild_indexes()
+        Ok(true)
+    }
+
+    /// Packs a concrete value `src_v` of type `src_ty` into a `(data_ptr, vtable_ptr)` `dyn Trait` fat pointer.
+    pure fn lower_dyn_pack(
+        inout self,
+        src_v MirValId,
+        src_ty MirType,
+        trait_name Text
+    ) Result[MirValId, Text] {
+        let cname = mir_strip_generic_args(src_ty.name)
+        let vidx = self.module.find_vtable(trait_name, cname)
+        if vidx < 0 || vidx >= self.module.vtables.len() {
+            return Err("MIR lower fail-closed: missing vtable for `impl " ++ trait_name ++ " for " ++ cname ++ "`")
+        }
+        let vt = self.module.vtables[vidx]
+        let dty = MirType.dyn_ty(trait_name)
+        let dst = self.fresh_val(dty)
+        var ins = MirInst.make(dst, MirOpKind.OpDynPack, dty)
+        ins.a0 = src_v
+        ins.imm_str = vt.blob_name
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    /// Lowers dynamic trait method dispatch `d.method(args...)` via vtable load + `OpCallIndirect`.
+    pure fn lower_dyn_method_call(
+        inout self,
+        recv MirValId,
+        trait_name Text,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) Result[MirValId, Text] {
+        let tidx = self.module.find_trait(trait_name)
+        if tidx < 0 || tidx >= self.module.traits.len() {
+            return Err("MIR lower fail-closed: unknown trait `" ++ trait_name ++ "` in `dyn` dispatch")
+        }
+        let td = self.module.traits[tidx]
+        var slot_idx = -1
+        var ret_ty = MirType.unit()
+        var mi = 0
+        while mi < td.method_names.len() && mi < td.method_ret_tys.len() {
+            if td.method_names[mi] == method_name {
+                slot_idx = mi
+                ret_ty = td.method_ret_tys[mi]
+                break
+            }
+            mi = mir_inc(mi)
+        }
+        if slot_idx < 0 {
+            return Err("MIR lower fail-closed: unknown method `" ++ method_name ++ "` on `dyn " ++ trait_name ++ "`")
+        }
+        let data_ptr = self.fresh_val(MirType.ptr_ty())
+        var g0 = MirInst.make(data_ptr, MirOpKind.OpFieldGet, MirType.ptr_ty())
+        g0.a0 = recv
+        g0.imm_int = 0
+        g0.imm_str = "__dyn_data"
+        self.emit_inst(g0)
+
+        let vtbl_ptr = self.fresh_val(MirType.ptr_ty())
+        var g1 = MirInst.make(vtbl_ptr, MirOpKind.OpFieldGet, MirType.ptr_ty())
+        g1.a0 = recv
+        g1.imm_int = 1
+        g1.imm_str = "__dyn_vtable"
+        self.emit_inst(g1)
+
+        let fn_ptr = self.fresh_val(MirType.ptr_ty())
+        var vl = MirInst.make(fn_ptr, MirOpKind.OpVtableLoad, MirType.ptr_ty())
+        vl.a0 = vtbl_ptr
+        vl.imm_int = slot_idx
+        self.emit_inst(vl)
+
+        var full_args List[MirValId] = [data_ptr]
+        var ai = 0
+        while ai < arg_vals.len() {
+            full_args.push(arg_vals[ai])
+            ai = mir_inc(ai)
+        }
+        let dst = if ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() { MirValId.none() } else { self.fresh_val(ret_ty) }
+        var ci = MirInst.make(dst, MirOpKind.OpCallIndirect, ret_ty)
+        ci.a0 = fn_ptr
+        ci.args = full_args
+        self.emit_inst(ci)
+        if dst.is_some() { Ok(dst) } else { Ok(self.emit_const_unit()) }
+    }
+
+    /// Lowers a closure expression `|p0 T0, ...| body` into a lifted top-level MIR function plus:
+    ///   - Tier 0 (0 captures): 40B immortal `.rodata` blob (`rc = -1`, zero heap, zero stack)
+    ///   - Tier 1/2 (>=1 captures): `OpClosureNew` (stack-promoted by Perceus if non-escaping & scalar, else heap RC)
+    pure fn lower_lambda_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+        // 1. Identify captured outer locals in deterministic first-use order
+        var free_ids List[Text] = []
+        d84_collect_free_vars_expr(self.arena, e.lhs, e.arg_names, free_ids, 0)
+        var cap_names List[Text] = []
+        var cap_vals List[MirValId] = []
+        var cap_tys List[MirType] = []
+        var fi = 0
+        while fi < free_ids.len() {
+            let nm = free_ids[fi]
+            let lid = self.find_local(nm)
+            if lid >= 0 && lid < self.cur_fn.locals.len() {
+                let cv = self.lower_ident_expr(nm, depth)?
+                cap_names.push(nm)
+                cap_vals.push(cv)
+                cap_tys.push(self.cur_fn.locals[lid].ty)
+            }
+            fi = mir_inc(fi)
+        }
+
+        // 2. Save enclosing function lowering context and build lifted closure body
+        let saved_fn = self.cur_fn
+        let saved_bb = self.cur_bb
+        let saved_vtys = self.val_tys
+        let saved_env = self.scope_env
+        let saved_loops = self.loops
+        let saved_nblk = self.next_blk
+        let saved_self = self.self_type
+        let saved_wrap = self.in_wrapping
+
+        let lam_name = "__taut_lam_" ++ saved_fn.name ++ "_" ++ text.from_int(eid.raw())
+        let has_explicit_ret = e.ty.is_some()
+        let init_ret_ty = if has_explicit_ret { self.resolve_type_id(e.ty, 0) } else { MirType.int64() }
+        let lam_fidx = self.module.funcs.len()
+        var lf = MirFunc.new(MirFuncId.from(lam_fidx), lam_name, init_ret_ty, false)
+        let env_pv = lf.alloc_val()
+        lf.params.push(MirParam { name = "__env", ty = MirType.ptr_ty(), val = env_pv, is_inout = false })
+        var pi = 0
+        while pi < e.arg_names.len() {
+            let pty = if pi < e.param_types.len() && e.param_types[pi].is_some() {
+                self.resolve_type_id(e.param_types[pi], 0)
+            } else {
+                MirType.int64()
+            }
+            let pv = lf.alloc_val()
+            lf.params.push(MirParam { name = e.arg_names[pi], ty = pty, val = pv, is_inout = false })
+            pi = mir_inc(pi)
+        }
+
+        self.cur_fn = lf
+        self.cur_bb = MirBlockId.entry()
+        self.val_tys = [MirType.unit()]
+        self.scope_env = []
+        self.loops = []
+        self.next_blk = 1
+        self.in_wrapping = false
+
+        // Seed params & bind explicit parameters to locals
+        let lparams = self.cur_fn.params
+        pi = 0
+        while pi < lparams.len() {
+            let pm = lparams[pi]
+            while self.val_tys.len() <= pm.val.raw() {
+                self.val_tys.push(MirType.int64())
+            }
+            self.val_tys[pm.val.raw()] = pm.ty
+            if pi > 0 {
+                let plid = self.bind_local(pm.name, pm.ty, false)
+                var pst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, pm.ty)
+                pst.local_id = plid
+                pst.a0 = pm.val
+                self.emit_inst(pst)
+            }
+            pi = mir_inc(pi)
+        }
+
+        // Unpack captured values from `__env` slots `1 .. len(cap_names)`
+        var ci = 0
+        while ci < cap_names.len() && ci < cap_tys.len() {
+            let cty = cap_tys[ci]
+            let cv = self.fresh_val(cty)
+            var cg = MirInst.make(cv, MirOpKind.OpFieldGet, cty)
+            cg.a0 = env_pv
+            cg.imm_int = mir_inc(ci)
+            cg.imm_str = cap_names[ci]
+            self.emit_inst(cg)
+            let clid = self.bind_local(cap_names[ci], cty, false)
+            var cst = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, cty)
+            cst.local_id = clid
+            cst.a0 = cv
+            self.emit_inst(cst)
+            ci = mir_inc(ci)
+        }
+
+        let body_res = self.lower_expr(e.lhs, mir_inc(depth))
+        var final_ret_ty = init_ret_ty
+        match body_res {
+            Ok(bv) => {
+                if !has_explicit_ret {
+                    final_ret_ty = self.val_type(bv)
+                    self.cur_fn.ret_ty = final_ret_ty
+                }
+                if !self.cur_block_terminated() {
+                    if final_ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
+                        self.emit_term(MirTerm.ret(MirValId.none()))
+                    } else {
+                        let rv = self.coerce_mir_int(bv, final_ret_ty)
+                        self.emit_term(MirTerm.ret(rv))
+                    }
+                }
+            }
+            Err(err) => {
+                self.cur_fn = saved_fn
+                self.cur_bb = saved_bb
+                self.val_tys = saved_vtys
+                self.scope_env = saved_env
+                self.loops = saved_loops
+                self.next_blk = saved_nblk
+                self.self_type = saved_self
+                self.in_wrapping = saved_wrap
+                return Err(err)
+            }
+        }
+        let finished_lam = self.cur_fn
+
+        // 3. Restore enclosing function state & publish lifted lambda
+        self.cur_fn = saved_fn
+        self.cur_bb = saved_bb
+        self.val_tys = saved_vtys
+        self.scope_env = saved_env
+        self.loops = saved_loops
+        self.next_blk = saved_nblk
+        self.self_type = saved_self
+        self.in_wrapping = saved_wrap
+
+        self.module.funcs.push(finished_lam)
+        self.module.rebuild_indexes()
+
+        let ret_key = AstLowerer.mir_type_key(final_ret_ty)
+        let clos_ty = MirType.closure_ty(ret_key)
+        let dst = self.fresh_val(clos_ty)
+        var cins = MirInst.make(dst, MirOpKind.OpClosureNew, clos_ty)
+        cins.imm_int = lam_fidx
+        if cap_vals.len() == 0 {
+            // Tier 0 captureless closure: emit 40B immortal `.rodata` blob (`rc = -1`, reloc @32 -> lam_name)
+            let ro_name = "__taut_clos_ro_" ++ lam_name
+            var cbytes = Bytes.with_capacity(40)
+            d84_push_u64_le(cbytes, -1)
+            d84_push_u64_le(cbytes, 1)
+            d84_push_u64_le(cbytes, 0)
+            d84_push_u64_le(cbytes, 0)
+            d84_push_u64_le(cbytes, 0)
+            let rels List[MirDataReloc] = [MirDataReloc { offset = 32, target_sym = lam_name, addend = 0 }]
+            discard self.module.add_rodata_blob_with_relocs(ro_name, cbytes, 8, rels)
+            cins.imm_str = ro_name
+        } else {
+            cins.args = cap_vals
+        }
+        self.emit_inst(cins)
+        Ok(dst)
+    }
+
+    /// Lowers a closure invocation `f(args...)` by loading `fn_ptr` at slot 0 and emitting `OpCallIndirect`.
+    pure fn lower_closure_call(
+        inout self,
+        clos_v MirValId,
+        arg_exprs List[syntax.ExprId],
+        depth Int
+    ) Result[MirValId, Text] {
+        let arg_vals = self.lower_expr_list(arg_exprs, depth)?
+        let clos_ty = self.val_type(clos_v)
+        let ret_ty = if !clos_ty.elem_name.is_empty() {
+            self.resolve_type_name(clos_ty.elem_name, 0)
+        } else {
+            MirType.int64()
+        }
+        let fn_ptr = self.fresh_val(MirType.ptr_ty())
+        var fp_ins = MirInst.make(fn_ptr, MirOpKind.OpFieldGet, MirType.ptr_ty())
+        fp_ins.a0 = clos_v
+        fp_ins.imm_int = 0
+        fp_ins.imm_str = "__clos_fn"
+        self.emit_inst(fp_ins)
+
+        var full_args List[MirValId] = [clos_v]
+        var ai = 0
+        while ai < arg_vals.len() {
+            full_args.push(arg_vals[ai])
+            ai = mir_inc(ai)
+        }
+        let dst = if ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() { MirValId.none() } else { self.fresh_val(ret_ty) }
+        var ci = MirInst.make(dst, MirOpKind.OpCallIndirect, ret_ty)
+        ci.a0 = fn_ptr
+        ci.args = full_args
+        self.emit_inst(ci)
+        if dst.is_some() { Ok(dst) } else { Ok(self.emit_const_unit()) }
+    }
+}
+
+// ============================================================================
+// KBC v1 Indirect-Call Encoding, D-84 Instruction Emission & Reloc Trailer
+// ============================================================================
+
+impl KbcFnBuf {
+    /// Emits a Kova `OP_CALL_INDIRECT` instruction (`extra = argc`, `a0 = fn_ptr`, `a1 = pool_start`).
+    pure fn emit_call_indirect(inout self, fn_ptr_vid Int, ret_ty Int, args List[Int]) Int {
+        let st = self.push_pool(args)
+        self.emit(K_OP_CALL_INDIRECT, K_FLAG_NONE, ret_ty, args.len(), fn_ptr_vid, st, MK_CALL_IND)
+    }
+}
+
+/// Encodes `MK_CALL_IND` (`a0` = fn_ptr vid, `a1` = pool start, `ex` = argc) into `(mapped_fn_ptr, flat_pool_start)`.
+pure fn kbc_encode_call_ind_pool(
+    fb KbcFnBuf,
+    vmap List[Int],
+    fn_ptr_raw Int,
+    pool_start Int,
+    argc Int,
+    inout flat_pool List[Int32]
+) Result[(Int, Int), Text] {
+    let mapped_fp = kbc_map_v_checked(vmap, fn_ptr_raw, "MK_CALL_IND fn_ptr")?
+    if pool_start < 0 || argc < 0 || pool_start > fb.pool_vids.len() || argc > fb.pool_vids.len() - pool_start {
+        return Err("KBC buf fail-closed: call_indirect arg pool slice out of range")
+    }
+    let ps = flat_pool.len()
+    var k = 0
+    while k < argc
+        invariant k >= 0
+    {
+        let pidx = pool_start + k
+        if pidx < 0 || pidx >= fb.pool_vids.len() {
+            return Err("KBC buf fail-closed: call_indirect arg pool index out of range")
+        }
+        let mv = kbc_map_v_checked(vmap, fb.pool_vids[pidx].as(Int), "MK_CALL_IND arg")?
+        if !kbc_fits_i32(mv) {
+            return Err("KBC buf fail-closed: mapped call_indirect arg overflows Int32")
+        }
+        flat_pool.push(mv.as!(Int32))
+        k = mir_inc(k)
+    }
+    Ok((mapped_fp, ps))
+}
+
+/// Emits KBC v1 instructions for the 5 `D-84` MIR opcodes (`OpFnAddr`, `OpCallIndirect`, `OpDynPack`, `OpVtableLoad`, `OpClosureNew`).
+pure fn kbc_emit_d84_inst(
+    m MirModule,
+    ins MirInst,
+    rt KbcRtSyms,
+    kty Int,
+    a0 Int,
+    a0_ty Int,
+    a0_mty MirType,
+    m2k List[Int],
+    m2k_ty List[Int],
+    m2k_mty List[MirType],
+    stack_slots List[Int],
+    inout fb KbcFnBuf
+) Result[Int, Text] {
+    match ins.op {
+        MirOpKind.OpFnAddr => {
+            if ins.imm_int < 0 || ins.imm_int >= m.funcs.len() {
+                return Err("KBC emit fail-closed: OpFnAddr function index out of range")
+            }
+            Ok(fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 1, 0, MK_RAW))
+        }
+        MirOpKind.OpCallIndirect => {
+            let fp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            var cargs List[Int] = []
+            var ai = 0
+            while ai < ins.args.len() {
+                let av = kbc_map_v(m2k, ins.args[ai].raw())
+                let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
+                let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
+                if ai == 0 {
+                    cargs.push(KbcEmitter.coerce_val_mir(fb, av, at, amt, K_TY_PTR))
+                } else {
+                    cargs.push(av)
+                }
+                ai = mir_inc(ai)
+            }
+            let call_rty = kbc_type_of_mir(ins.ty)
+            Ok(fb.emit_call_indirect(fp, call_rty, cargs))
+        }
+        MirOpKind.OpVtableLoad => {
+            if ins.imm_int < 0 || ins.imm_int > 100000 {
+                return Err("KBC emit fail-closed: OpVtableLoad slot index out of range")
+            }
+            let vp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+            let off = fb.const_int(K_TY_I64, mir_inc(ins.imm_int) * 8)
+            let slot_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, vp, off, MK_A0_A1_VID)
+            let raw = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot_p, 0, MK_A0_VID)
+            Ok(fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, raw, 0, MK_A0_VID))
+        }
+        MirOpKind.OpDynPack => {
+            let bidx = match m.find_data_blob(ins.imm_str) {
+                Some(bi) => bi
+                None => { return Err("KBC emit fail-closed: missing vtable data blob `" ++ ins.imm_str ++ "`") }
+            }
+            let promo_slot = if ins.dst.is_some() && ins.dst.raw() < stack_slots.len() {
+                stack_slots[ins.dst.raw()]
+            } else {
+                -1
+            }
+            let ptr_v = if promo_slot >= 0 {
+                promo_slot
+            } else {
+                let sz_v = fb.const_int(K_TY_I64, 48)
+                fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+            }
+            let d64 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
+            var mask_lo = 0
+            if promo_slot < 0 && a0_mty.is_rc_managed() {
+                let dp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, d64, 0, MK_A0_VID)
+                discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [dp])
+                mask_lo = 1
+            }
+            let vtbl_p = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW)
+            let v64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, vtbl_p, 0, MK_A0_VID)
+            let o32 = fb.const_int(K_TY_I64, 32)
+            let p0 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, o32, MK_A0_A1_VID)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p0, d64, MK_A0_A1_VID)
+            let o40 = fb.const_int(K_TY_I64, 40)
+            let p1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, o40, MK_A0_A1_VID)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p1, v64, MK_A0_A1_VID)
+            let rc_init = if promo_slot >= 0 { -1 } else { 1 }
+            fb.emit_rc_hdr32_val(ptr_v, rc_init, 2, mask_lo, 0)
+            Ok(ptr_v)
+        }
+        MirOpKind.OpClosureNew => {
+            let ncaps = ins.args.len()
+            if ncaps == 0 && !ins.imm_str.is_empty() {
+                // Tier 0 captureless closure: zero-alloc static `.rodata` blob address!
+                let bidx = match m.find_data_blob(ins.imm_str) {
+                    Some(bi) => bi
+                    None => { return Err("KBC emit fail-closed: missing captureless closure blob `" ++ ins.imm_str ++ "`") }
+                }
+                return Ok(fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW))
+            }
+            if ins.imm_int < 0 || ins.imm_int >= m.funcs.len() {
+                return Err("KBC emit fail-closed: OpClosureNew lifted function index out of range")
+            }
+            if ncaps > 62 {
+                return Err("KBC emit fail-closed: closure capture count exceeds 62")
+            }
+            let total_slots = mir_inc(ncaps)
+            let promo_slot = if ins.dst.is_some() && ins.dst.raw() < stack_slots.len() {
+                stack_slots[ins.dst.raw()]
+            } else {
+                -1
+            }
+            let ptr_v = if promo_slot >= 0 {
+                promo_slot
+            } else {
+                let sz_v = fb.const_int(K_TY_I64, 32 + total_slots * 8)
+                fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+            }
+            let fn_p = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 1, 0, MK_RAW)
+            let fn64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, fn_p, 0, MK_A0_VID)
+            let o32 = fb.const_int(K_TY_I64, 32)
+            let p_fn = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, o32, MK_A0_A1_VID)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_fn, fn64, MK_A0_A1_VID)
+            var mask_lo = 0u64
+            var ci = 0
+            while ci < ncaps {
+                let cv_raw = kbc_map_v(m2k, ins.args[ci].raw())
+                let cv_ty = kbc_map_v(m2k_ty, ins.args[ci].raw())
+                let cv_mty = kbc_map_mty(m2k_mty, ins.args[ci].raw())
+                let cv64 = KbcEmitter.coerce_to_i64_mir(fb, cv_raw, cv_ty, cv_mty)
+                let slot_i = mir_inc(ci)
+                if promo_slot < 0 && cv_mty.is_rc_managed() {
+                    let cp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, cv64, 0, MK_A0_VID)
+                    discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [cp])
+                    if slot_i >= 0 && slot_i < 64 {
+                        mask_lo = mask_lo | (1u64 << slot_i.as(UInt64))
+                    }
+                }
+                let ov = fb.const_int(K_TY_I64, 32 + slot_i * 8)
+                let p_c = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_c, cv64, MK_A0_A1_VID)
+                ci = mir_inc(ci)
+            }
+            let rc_init = if promo_slot >= 0 { -1 } else { 1 }
+            fb.emit_rc_hdr32_val(ptr_v, rc_init, total_slots, mask_lo.wrapping_as(Int), 0)
+            Ok(ptr_v)
+        }
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet
+            | MirOpKind.OpEnumNew | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall
+            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt
+            | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf
+            | MirOpKind.OpNegOvf | MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen
+            | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush
+            | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat
+            | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled
+            | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTextSlice
+            | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpIntrin => {
+            Err("KBC emit fail-closed: unexpected opcode dispatched to kbc_emit_d84_inst")
+        }
+    }
+}
+
+/// Appends the `.kbc` v1 `KBC_FLAG_EXT_META` trailer carrying per-blob `Abs64` data relocations
+/// (exact wire compatibility with `kova/ir/binary.taut`; bit-identical when no relocs are present).
+pure fn kbc_append_ext_meta_trailer_with_relocs(
+    inout kbc Bytes,
+    m MirModule,
+    total_nf Int,
+    total_blobs Int
+) Result[Bool, Text] {
+    discard kbc_push_u32_le_checked(kbc, 0, "ext meta hdr")?
+    var fi = 0
+    while fi < total_nf {
+        discard kbc_push_u32_le_checked(kbc, 0, "ext fn0")?
+        discard kbc_push_u32_le_checked(kbc, -1, "ext fn1")?
+        discard kbc_push_u32_le_checked(kbc, 0, "ext fn2")?
+        discard kbc_push_u32_le_checked(kbc, 0, "ext fn3")?
+        fi = mir_inc(fi)
+    }
+    let str_n = m.strings.len()
+    let db_n = m.data_blobs.len()
+    var bi = 0
+    while bi < total_blobs {
+        let db_idx = bi - str_n
+        if bi >= str_n && db_idx >= 0 && db_idx < m.data_blobs.len() {
+            let rels = m.data_blobs[db_idx].relocs
+            discard kbc_push_u32_le_checked(kbc, rels.len(), "ext blob reloc_cnt")?
+            var rj = 0
+            while rj < rels.len() {
+                let dr = rels[rj]
+                discard kbc_push_u32_le_checked(kbc, dr.offset, "ext reloc off")?
+                discard kbc_push_lp_checked(kbc, dr.target_sym, "ext reloc sym")?
+                d84_push_u64_le(kbc, dr.addend)
+                rj = mir_inc(rj)
+            }
+        } else {
+            discard kbc_push_u32_le_checked(kbc, 0, "ext blob reloc0")?
+        }
+        bi = mir_inc(bi)
+    }
+    discard kbc_push_u32_le_checked(kbc, 0, "ext end")?
+    Ok(true)
+}
+
+/// Pre-allocates a `K_OP_STACK_SLOT` in `bb0` for a stack-promoted `OpDynPack` or `OpClosureNew` (returns `-1` otherwise).
+pure fn d84_prealloc_stack_slot(sins MirInst, inout fb KbcFnBuf) Int {
+    if sins.op.tag() == MirOpKind.OpDynPack.tag() {
+        return fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 48, 8, MK_RAW)
+    }
+    if sins.op.tag() == MirOpKind.OpClosureNew.tag() && sins.args.len() > 0 {
+        let slots = mir_inc(sins.args.len())
+        return fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 32 + slots * 8, 8, MK_RAW)
+    }
+    -1
+}
+
+/// Pre-allocated stack slots + fixed-capacity list metadata for hosted `KbcEmitter`.
+record D84StackPrealloc {
+    stack_slots     List[Int]
+    list_const_lens List[Int]
+    skip_cow_vals   List[Bool]
+}
+
+/// Pre-allocates `K_OP_STACK_SLOT` buffers in `bb0` for all hosted stack-promoted POD/dyn/closure
+/// and non-escaping fixed-capacity `List[Float32]`/`List[Float]` sites (`16B`-aligned for NEON).
+pure fn d84_prealloc_all_stack_slots_full(
+    m MirModule,
+    mf MirFunc,
+    m2k_len Int,
+    inout fb KbcFnBuf
+) D84StackPrealloc {
+    let plan = m.analyze_hosted_stack_promo_plan(mf)
+    let stack_promo = plan.promo_val
+    var stack_slots = List.filled(m2k_len, -1)
+    var sbi = 0
+    while sbi < mf.blocks.len() {
+        let sblk = mf.blocks[sbi]
+        var sii = 0
+        while sii < sblk.insts.len() {
+            let sins = sblk.insts[sii]
+            if sins.dst.is_some() {
+                let sdr = sins.dst.raw()
+                if sdr >= 0 && sdr < stack_promo.len() && sdr < stack_slots.len() && stack_promo[sdr] {
+                    if sins.op.tag() == MirOpKind.OpAllocRecord.tag() {
+                        let rec_bytes = mir_record_total_bytes(m, sins.imm_str, sins.args.len())
+                        let rec_align = if mir_record_has_v128(m, sins.imm_str) { 16 } else { 8 }
+                        stack_slots[sdr] = fb.emit(
+                            K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, rec_bytes, rec_align, MK_RAW
+                        )
+                    } else if sins.op.tag() == MirOpKind.OpEnumNew.tag() && sins.args.len() > 0 {
+                        stack_slots[sdr] = fb.emit(
+                            K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 32 + sins.args.len() * 8, 8, MK_RAW
+                        )
+                    } else if sins.op.match(MirOpKind.OpListFilled | MirOpKind.OpListNew)
+                        && sdr < plan.list_const_len.len() && plan.list_const_len[sdr] >= 1 {
+                        let k = plan.list_const_len[sdr]
+                        let stride = if sins.ty.is_packed_f32_list() { 4 } else { 8 }
+                        stack_slots[sdr] = fb.emit(
+                            K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, 48 + k * stride, 16, MK_RAW
+                        )
+                    } else {
+                        let d84_s = d84_prealloc_stack_slot(sins, fb)
+                        if d84_s >= 0 { stack_slots[sdr] = d84_s }
+                    }
+                }
+            }
+            sii = mir_inc(sii)
+        }
+        sbi = mir_inc(sbi)
+    }
+    D84StackPrealloc {
+        stack_slots = stack_slots
+        list_const_lens = plan.list_const_len
+        skip_cow_vals = plan.skip_cow_vals
+    }
+}
+
+/// Pre-allocates `K_OP_STACK_SLOT` buffers in `bb0` for all hosted stack-promoted POD/dyn/closure sites.
+pure fn d84_prealloc_all_stack_slots(
+    m MirModule,
+    mf MirFunc,
+    m2k_len Int,
+    inout fb KbcFnBuf
+) List[Int] {
+    d84_prealloc_all_stack_slots_full(m, mf, m2k_len, fb).stack_slots
+}
+
+/// Fail-closed SSA validation for the 5 `D-84` opcodes (`OpFnAddr`, `OpCallIndirect`, `OpDynPack`, `OpVtableLoad`, `OpClosureNew`).
+pure fn d84_validate_inst(m MirModule, fn_name Text, ins MirInst) Result[Bool, Text] {
+    if ins.op.tag() == MirOpKind.OpFnAddr.tag() {
+        if ins.imm_int < 0 || ins.imm_int >= m.funcs.len() {
+            return Err("SSA error in `" ++ fn_name ++ "`: OpFnAddr target function index out of range")
+        }
+    } else if ins.op.tag() == MirOpKind.OpCallIndirect.tag() {
+        if !ins.a0.is_some() {
+            return Err("SSA error in `" ++ fn_name ++ "`: OpCallIndirect missing function pointer operand a0")
+        }
+    } else if ins.op.tag() == MirOpKind.OpDynPack.tag() {
+        if !ins.a0.is_some() || ins.imm_str.is_empty() {
+            return Err("SSA error in `" ++ fn_name ++ "`: OpDynPack requires concrete data operand and vtable blob name")
+        }
+    } else if ins.op.tag() == MirOpKind.OpVtableLoad.tag() {
+        if !ins.a0.is_some() || ins.imm_int < 0 || ins.imm_int > 100000 {
+            return Err("SSA error in `" ++ fn_name ++ "`: OpVtableLoad requires vtable ptr and valid slot index")
+        }
+    } else if ins.op.tag() == MirOpKind.OpClosureNew.tag() {
+        if ins.imm_int < 0 || ins.imm_int >= m.funcs.len() {
+            return Err("SSA error in `" ++ fn_name ++ "`: OpClosureNew lifted function index out of range")
+        }
+    }
+    Ok(true)
+}

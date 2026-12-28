@@ -4,35 +4,57 @@
 // All GPU shaders are compiled directly from Pure-Taut `@gpu.kernel`s in `std/ai/kernels.taut`
 // via `gpu_embedded_msl()` (Metal) or `gpu_embedded_cuda()` (CUDA).
 
-import std.core as types
-import std.core as ops
-import taut_ai.kernels
 pub import taut_gpu.common as hal
 
+attr lean_model(pin Text)
+
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_backend_kind() Int { hal.gpu_backend_kind() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_gpu_init() Bool { hal.gpu_init() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_gpu_device_name() Text { hal.gpu_device_name() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_gpu_vram_mb() Int { hal.gpu_vram_mb() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_now_ms() Float { hal.gpu_now_ms() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_rss_mb() Int { hal.gpu_rss_mb() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_mmap_file(path Text) Int { hal.gpu_mmap_file(path) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_mmap_size(h Int) Int { hal.gpu_mmap_size(h) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_buf_alloc(byte_len Int) Int { hal.gpu_buf_alloc(byte_len) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_buf_free(h Int) { hal.gpu_buf_free(h) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_cmd_begin() Bool { hal.gpu_cmd_begin() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_cmd_commit_wait() Bool { hal.gpu_cmd_commit_wait() }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_fd_open(path Text, nocache Bool) Int { hal.gpu_fd_open(path, nocache) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int {
     hal.gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len)
 }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_fd_close(fd Int) { hal.gpu_fd_close(fd) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_mmap_read_bytes(h Int, byte_off Int, byte_len Int) Bytes { hal.gpu_mmap_read_bytes(h, byte_off, byte_len) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_buf_write_f32(h Int, byte_off Int, xs List[Float32]) { hal.gpu_buf_write_f32(h, byte_off, xs) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_buf_read_f32(h Int, byte_off Int, count Int) List[Float32] { hal.gpu_buf_read_f32(h, byte_off, count) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_buf_write_i32(h Int, byte_off Int, xs List[Int32]) { hal.gpu_buf_write_i32(h, byte_off, xs) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_buf_read_i32(h Int, byte_off Int, count Int) List[Int32] { hal.gpu_buf_read_i32(h, byte_off, count) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_buf_write_bytes(h Int, byte_off Int, data Bytes) { hal.gpu_buf_write_bytes(h, byte_off, data) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_write_file_bytes(path Text, data Bytes) Bool { hal.gpu_write_file_bytes(path, data) }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_dispatch(
     pipe_h Int,
     b0 Int = 0, o0 Int = 0,
@@ -57,6 +79,7 @@ pub fn ai_dispatch(
         gx, gy, gz, tx, ty, tz,
     )
 }
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_dispatch_typed(
     pipe_h Int,
     params Bytes,
@@ -76,7 +99,12 @@ pub fn ai_dispatch_typed(
         n_bufs, gx, gy, gz, tx, ty, tz,
     )
 }
-pub pure fn ai_ceil_div(a Int, b Int) Int { hal.ceil_div(a, b) }
+pub pure fn ai_ceil_div(a Int, b Int) Int
+    ensures result >= 1
+{
+    let r Int = hal.ceil_div(a, b)
+    if r >= 1 { r } else { 1 }
+}
 
 @derive(Default)
 pub record LlmPipelines {
@@ -123,10 +151,12 @@ pub record LlmPipelines {
     pub moe_expert_accum     Int
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 fn pipe_get(lib Int, name Text) Int {
     hal.gpu_pipe_get(lib, name)
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
 pub fn ai_compile_llm_pipelines() Result[LlmPipelines, Text] {
     if !ai_gpu_init() {
         return Err("Failed to initialize GPU runtime (Metal/CUDA unavailable)")

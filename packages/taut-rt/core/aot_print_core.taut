@@ -8,13 +8,53 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
+@mem.no_heap
 extern "C" fn puts(s CStr) CInt
+@mem.no_heap
 extern "C" fn putchar(ch CInt) CInt
+@mem.no_heap
 extern "C" fn fflush(fp FileStreamPtr) CInt
+@mem.no_heap
 extern "C" fn memchr(s Ptr[CVoid], ch CInt, n USize) Ptr[CVoid]
+@mem.no_heap
 extern "C" fn taut_rt_stderr_abi(buf Ptr[UInt8], n Int, mode Int)
+@mem.no_heap
 extern "C" fn taut_rt_trace_buf_abi() RawAddr
+@mem.no_heap
+extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
+@mem.no_heap
+extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n USize) MutPtr[CVoid]
+@mem.no_heap
+extern "C" fn memmove(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
+@mem.no_heap
+extern "C" fn memcmp(a Ptr[CVoid], b Ptr[CVoid], n USize) CInt
+@mem.no_heap
+extern "C" fn getenv(name CStr) CStr
+@mem.no_heap
+extern "C" fn abort()
+@mem.no_heap
+extern "C" fn taut_rc_inc(ptr ObjPtr) ObjPtr
+@mem.no_heap
+extern "C" fn taut_rc_dec(ptr ObjPtr)
+@mem.no_heap
+extern "C" fn taut_rc_is_unique_abi(ptr ObjPtr) Int
+@mem.no_heap
+extern "C" fn taut_slab_is_slab_ptr_abi(ptr RawAddr) Int
+@mem.no_heap
+extern "C" fn taut_drops_lock_abi()
+@mem.no_heap
+extern "C" fn taut_drops_unlock_abi()
+@mem.no_heap
+extern "C" fn taut_rt_live_sub_abi(delta Int)
+@mem.no_heap
+extern "C" fn taut_arena_state_ptr_abi() ArenaStatePtr
+@mem.no_heap
+extern "C" fn taut_alloc_aligned64_abi(n USize) RawAddr
+
+@static_global var g_rt_saved_argc Int = 0
+@static_global var g_rt_saved_argv Int = 0
 
 @mem.no_heap
 fn rt_err_strtab() Ptr[UInt8] {
@@ -38,6 +78,7 @@ fn rt_err_write_tab(off Int, n Int) {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_trap_stderr_terminates")
 fn rt_err_write_cstr_or_unk(p CStr) {
     if (p.as(Int)) != 0 {
         rt_err_write_cstr(p.as(Ptr[UInt8]))
@@ -91,7 +132,9 @@ fn rt_err_dump_backtrace(buf MutPtr[UInt8]) {
 // =========================================================================
 
 @mem.no_heap
-fn rt_print_int_into(out MutPtr[UInt8], v Int) Int {
+fn rt_print_int_into(out MutPtr[UInt8], v Int) Int
+    ensures result == v
+{
     let start = rt_fmt_int_back(out, v)
     unsafe {
         ptr_write(ptr_add(out, 24), 0u8)
@@ -102,13 +145,17 @@ fn rt_print_int_into(out MutPtr[UInt8], v Int) Int {
 }
 
 @ffi.export("taut_rt_print_int")
-pub fn rt_print_int(v Int) Int {
+pub fn rt_print_int(v Int) Int
+    ensures result == v
+{
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_print_int_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v)
 }
 
 @mem.no_heap
-fn rt_print_int_part_into(out MutPtr[UInt8], v Int) Int {
+fn rt_print_int_part_into(out MutPtr[UInt8], v Int) Int
+    ensures result == v
+{
     let start = rt_fmt_int_back(out, v)
     unsafe {
         ptr_write(ptr_add(out, 24), 32u8) // ' '
@@ -123,13 +170,17 @@ fn rt_print_int_part_into(out MutPtr[UInt8], v Int) Int {
 }
 
 @ffi.export("taut_rt_print_int_part")
-pub fn rt_print_int_part(v Int) Int {
+pub fn rt_print_int_part(v Int) Int
+    ensures result == v
+{
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_print_int_part_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v)
 }
 
 @mem.no_heap
-fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
+fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int
+    ensures result == 0
+{
     unsafe {
         if v != 0 {
             ptr_write(out, 116u8) // 't'
@@ -172,19 +223,25 @@ fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
 }
 
 @ffi.export("taut_rt_print_bool")
-pub fn rt_print_bool(v Int) Int {
+pub fn rt_print_bool(v Int) Int
+    ensures result == 0
+{
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_print_bool_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v, true)
 }
 
 @ffi.export("taut_rt_print_bool_part")
-pub fn rt_print_bool_part(v Int) Int {
+pub fn rt_print_bool_part(v Int) Int
+    ensures result == 0
+{
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_print_bool_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v, false)
 }
 
 @mem.no_heap
-fn rt_print_float_into(out MutPtr[UInt8], bits Int, newline Bool) Int {
+fn rt_print_float_into(out MutPtr[UInt8], bits Int, newline Bool) Int
+    ensures result == 0
+{
     let n = rt_fmt_double_prec_buf(out, bits, 15)
     unsafe {
         if newline {
@@ -204,7 +261,9 @@ fn rt_print_float_into(out MutPtr[UInt8], bits Int, newline Bool) Int {
 }
 
 @ffi.export("taut_rt_print_float")
-pub fn rt_print_float(bits Int) Int {
+pub fn rt_print_float(bits Int) Int
+    ensures result == 0
+{
     var scratch = FmtScratch96 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
         w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
@@ -213,7 +272,9 @@ pub fn rt_print_float(bits Int) Int {
 }
 
 @ffi.export("taut_rt_print_float_part")
-pub fn rt_print_float_part(bits Int) Int {
+pub fn rt_print_float_part(bits Int) Int
+    ensures result == 0
+{
     var scratch = FmtScratch96 {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
         w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
@@ -301,6 +362,7 @@ fn rt_err_write_line_finish(buf MutPtr[UInt8], line Int, exit_code Int) {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_trap_stderr_terminates")
 fn rt_trap_prefix_line(buf MutPtr[UInt8], tab_off Int, plen Int, line Int) {
     rt_err_write_tab(tab_off, plen)
     rt_err_write_tab(26, 4)
@@ -309,7 +371,9 @@ fn rt_trap_prefix_line(buf MutPtr[UInt8], tab_off Int, plen Int, line Int) {
 }
 
 @mem.no_heap
-fn rt_panic_into(buf MutPtr[UInt8], msg_obj ObjPtr, file_ptr CStr, line Int) Int {
+fn rt_panic_into(buf MutPtr[UInt8], msg_obj ObjPtr, file_ptr CStr, line Int) Int
+    ensures result == 0
+{
     if !msg_obj.is_null() {
         rt_err_write_tab(39, 12)
         let n = msg_obj.read_len()
@@ -326,25 +390,31 @@ fn rt_panic_into(buf MutPtr[UInt8], msg_obj ObjPtr, file_ptr CStr, line Int) Int
 }
 
 @ffi.export("__pure_taut_rt_panic")
-pub fn rt_pure_panic(msg_obj ObjPtr, file_ptr RawAddr, line Int) Int {
+pub fn rt_pure_panic(msg_obj ObjPtr, file_ptr RawAddr, line Int) Int
+    ensures result == 0
+{
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_panic_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), msg_obj, file_ptr.raw().as(CStr), line)
 }
 
 @ffi.export("__pure_taut_rt_assert_fail")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_trap_stderr_terminates")
 pub fn rt_pure_assert_fail(line Int) {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_trap_prefix_line(mut_ptr_of(scratch).as(MutPtr[UInt8]), 51, 21, line)
 }
 
 @ffi.export("__pure_taut_rt_overflow_trap")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_trap_stderr_terminates")
 pub fn rt_pure_overflow_trap(line Int) {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_trap_prefix_line(mut_ptr_of(scratch).as(MutPtr[UInt8]), 72, 26, line)
 }
 
 @mem.no_heap
-fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj ObjPtr) Int {
+fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj ObjPtr) Int
+    ensures result == 0
+{
     let no_exit = StderrMode.NoExit.code()
     unsafe {
         // Dedicated cold GPU message (dead-stripped in non-GPU binaries):
@@ -369,7 +439,39 @@ fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj ObjPtr) Int {
 }
 
 @ffi.export("taut_tg_host_unsupported")
-pub fn rt_tg_host_unsupported(op_name_obj Int) Int {
+pub fn rt_tg_host_unsupported(op_name_obj Int) Int
+    ensures result == 0
+{
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_tg_host_unsupported_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), ObjPtr.from(op_name_obj))
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_save_args_abi")
+pub fn rt_save_args_abi(argc Int32, argv Ptr[CStr]) {
+    let ac = argc.as(Int)
+    let av = argv.as(Int)
+    unsafe {
+        g_rt_saved_argc = if ac > 0 && av != 0 { ac } else { 0 }
+        g_rt_saved_argv = if ac > 0 && av != 0 { av } else { 0 }
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_set_args")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_set_args_stores_pair")
+pub fn rt_set_args(argc Int32, argv Ptr[CStr]) {
+    rt_save_args_abi(argc, argv)
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_saved_argc_abi")
+pub fn rt_saved_argc_abi() Int {
+    unsafe { g_rt_saved_argc }
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_saved_argv_abi")
+pub fn rt_saved_argv_abi() Int {
+    unsafe { g_rt_saved_argv }
 }

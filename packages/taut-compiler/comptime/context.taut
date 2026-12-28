@@ -121,7 +121,7 @@ impl ComptimeContext {
         if !nid.is_valid() {
             return None
         }
-        var i = len(self.origins)
+        var i = self.origins.len()
         while i > 0 {
             i = ct_step_dec(i)
             if self.origins[i].node_id.raw() == nid.raw() {
@@ -136,7 +136,7 @@ impl ComptimeContext {
             return None
         }
         let idx = did.raw() - 1
-        if idx >= 0 && idx < len(self.arena.decls) {
+        if idx >= 0 && idx < self.arena.decls.len() {
             Some(self.arena.decls[idx])
         } else {
             None
@@ -148,7 +148,7 @@ impl ComptimeContext {
             return None
         }
         let idx = eid.raw() - 1
-        if idx >= 0 && idx < len(self.arena.exprs) {
+        if idx >= 0 && idx < self.arena.exprs.len() {
             Some(self.arena.exprs[idx])
         } else {
             None
@@ -160,7 +160,7 @@ impl ComptimeContext {
             return None
         }
         let idx = sid.raw() - 1
-        if idx >= 0 && idx < len(self.arena.stmts) {
+        if idx >= 0 && idx < self.arena.stmts.len() {
             Some(self.arena.stmts[idx])
         } else {
             None
@@ -172,7 +172,7 @@ impl ComptimeContext {
             return None
         }
         let idx = tid.raw() - 1
-        if idx >= 0 && idx < len(self.arena.types) {
+        if idx >= 0 && idx < self.arena.types.len() {
             Some(self.arena.types[idx])
         } else {
             None
@@ -184,7 +184,7 @@ impl ComptimeContext {
             return None
         }
         let idx = pid.raw() - 1
-        if idx >= 0 && idx < len(self.arena.pats) {
+        if idx >= 0 && idx < self.arena.pats.len() {
             Some(self.arena.pats[idx])
         } else {
             None
@@ -194,7 +194,7 @@ impl ComptimeContext {
     /// Package-scoped check: is `name` declared as a `comptime record` inside `pkg_name`?
     pure fn is_comptime_record_exact(self, pkg_name Text, name Text) Bool {
         var i = 0
-        while i < len(self.comptime_records) {
+        while i < self.comptime_records.len() {
             if self.comptime_records[i].pkg_name == pkg_name && self.comptime_records[i].name == name {
                 return true
             }
@@ -218,7 +218,7 @@ impl ComptimeContext {
                 let leaf = name[ct_step_inc(dot)..name.len()]
                 var target = qpkg
                 var ii = 0
-                while ii < len(imports) {
+                while ii < imports.len() {
                     if imports[ii].alias_name == qpkg || imports[ii].pkg_path == qpkg {
                         target = imports[ii].pkg_path
                         break
@@ -234,7 +234,7 @@ impl ComptimeContext {
                 }
                 // If local package defines an ordinary (non-comptime) record of the same name, it shadows!
                 var ri = 0
-                while ri < len(self.record_decls) {
+                while ri < self.record_decls.len() {
                     let r = self.record_decls[ri]
                     if r.pkg_name == caller_pkg && r.name == name {
                         return false
@@ -243,12 +243,12 @@ impl ComptimeContext {
                 }
                 // Check selective or glob imports from packages that define `comptime record <name>`
                 var ii = 0
-                while ii < len(imports) {
+                while ii < imports.len() {
                     let imp = imports[ii]
                     var allowed = imp.is_glob
                     if !allowed {
                         var si = 0
-                        while si < len(imp.selective_names) {
+                        while si < imp.selective_names.len() {
                             if imp.selective_names[si] == name {
                                 allowed = true
                                 break
@@ -312,7 +312,7 @@ impl ComptimeContext {
             self.imports_for_file(scope_pkg, scope_file)
         }
         var i = 0
-        while i < len(imps) {
+        while i < imps.len() {
             if imps[i].alias_name == qpkg || imps[i].pkg_path == qpkg {
                 return Some(imps[i].pkg_path)
             }
@@ -323,7 +323,7 @@ impl ComptimeContext {
 
     pure fn imports_for_file(self, pkg_name Text, file_path Text) List[ImportBinding] {
         var i = 0
-        while i < len(self.file_scopes) {
+        while i < self.file_scopes.len() {
             let fs = self.file_scopes[i]
             if fs.pkg_name == pkg_name && (file_path.is_empty() || fs.file_path == file_path) {
                 return fs.imports
@@ -350,7 +350,7 @@ impl ComptimeContext {
                     Some(p) => p
                     None => { return None }
                 }
-                var ai = len(self.alias_decls)
+                var ai = self.alias_decls.len()
                 while ai > 0 {
                     ai = ct_step_dec(ai)
                     if self.alias_decls[ai].name == leaf && self.alias_decls[ai].pkg_name == target_pkg {
@@ -361,7 +361,7 @@ impl ComptimeContext {
             }
             None => {}
         }
-        var ai = len(self.alias_decls)
+        var ai = self.alias_decls.len()
         while ai > 0 {
             ai = ct_step_dec(ai)
             if self.alias_decls[ai].name == name && self.alias_decls[ai].pkg_name == scope_pkg {
@@ -374,11 +374,11 @@ impl ComptimeContext {
             self.imports_for_file(scope_pkg, scope_file)
         }
         var ii = 0
-        while ii < len(imps) {
+        while ii < imps.len() {
             let imp = imps[ii]
             let allowed = imp.is_glob || list_contains_name(imp.selective_names, name)
             if allowed {
-                var aj = len(self.alias_decls)
+                var aj = self.alias_decls.len()
                 while aj > 0 {
                     aj = ct_step_dec(aj)
                     if self.alias_decls[aj].name == name && self.alias_decls[aj].pkg_name == imp.pkg_path {
@@ -408,7 +408,7 @@ impl ComptimeContext {
             return true
         }
         var ii = 0
-        while ii < len(self.active_imports) {
+        while ii < self.active_imports.len() {
             if self.active_imports[ii].alias_name == name || self.active_imports[ii].pkg_path == name {
                 return true
             }
@@ -424,10 +424,10 @@ impl ComptimeContext {
         imports List[ImportBinding],
         entries List[AttrScopeEntry]
     )
-        ensures len(self.file_scopes) >= old(len(self.file_scopes))
+        ensures self.file_scopes.len() >= old(self.file_scopes.len())
     {
         var i = 0
-        while i < len(self.file_scopes) {
+        while i < self.file_scopes.len() {
             if self.file_scopes[i].pkg_name == pkg_name && self.file_scopes[i].file_path == file_path {
                 self.file_scopes[i] = FileScopeEntry {
                     pkg_name = pkg_name
@@ -448,12 +448,12 @@ impl ComptimeContext {
     }
 
     pub pure fn activate_file_scope(inout self, pkg_name Text, file_path Text)
-        ensures len(self.file_scopes) == old(len(self.file_scopes))
+        ensures self.file_scopes.len() == old(self.file_scopes.len())
     {
         self.active_pkg = pkg_name
         self.active_file = file_path
         var i = 0
-        while i < len(self.file_scopes) {
+        while i < self.file_scopes.len() {
             let fs = self.file_scopes[i]
             if fs.pkg_name == pkg_name && (file_path.is_empty() || fs.file_path == file_path) {
                 self.active_imports = fs.imports
@@ -473,11 +473,11 @@ impl ComptimeContext {
                 let q = raw_path[0..dot]
                 let leaf = raw_path[ct_step_inc(dot)..raw_path.len()]
                 var pi = 0
-                while pi < len(self.file_scopes) {
+                while pi < self.file_scopes.len() {
                     let fs = self.file_scopes[pi]
                     if fs.pkg_name == pkg_name && (file_path.is_empty() || fs.file_path == file_path) {
                         var ii = 0
-                        while ii < len(fs.imports) {
+                        while ii < fs.imports.len() {
                             if fs.imports[ii].alias_name == q || fs.imports[ii].pkg_path == q {
                                 return fs.imports[ii].pkg_path ++ "." ++ leaf
                             }
@@ -494,11 +494,11 @@ impl ComptimeContext {
             None => {}
         }
         var pi = 0
-        while pi < len(self.file_scopes) {
+        while pi < self.file_scopes.len() {
             let fs = self.file_scopes[pi]
             if fs.pkg_name == pkg_name && (file_path.is_empty() || fs.file_path == file_path) {
                 var ei = 0
-                while ei < len(fs.attr_scope) {
+                while ei < fs.attr_scope.len() {
                     if fs.attr_scope[ei].short_name == raw_path {
                         return fs.attr_scope[ei].canonical_name
                     }
@@ -511,7 +511,7 @@ impl ComptimeContext {
             pi = ct_step_inc(pi)
         }
         var ai = 0
-        while ai < len(self.attr_decls) {
+        while ai < self.attr_decls.len() {
             if self.attr_decls[ai].pkg_name == pkg_name && self.attr_decls[ai].short_name == raw_path {
                 return self.attr_decls[ai].canonical_name
             }
@@ -521,7 +521,7 @@ impl ComptimeContext {
     }
 
     pub pure fn index_decl(inout self, pkg_name Text, file_path Text, did syntax.DeclId, is_stage2 Bool)
-        ensures len(self.fn_decls) >= old(len(self.fn_decls))
+        ensures self.fn_decls.len() >= old(self.fn_decls.len())
     {
         let d = match self.get_decl(did) {
             Some(x) => x
@@ -541,10 +541,10 @@ impl ComptimeContext {
                     self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
                 }
                 var ai = 0
-                while ai < len(d.attrs) {
+                while ai < d.attrs.len() {
                     if d.attrs[ai].path == "derive_impl" {
                         var arg_i = 0
-                        while arg_i < len(d.attrs[ai].args) {
+                        while arg_i < d.attrs[ai].args.len() {
                             match self.get_expr(d.attrs[ai].args[arg_i]) {
                                 Some(ae) => {
                                     if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -589,18 +589,20 @@ impl ComptimeContext {
                 self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
             }
             DkAttr => {
-                let canon = if pkg_name.is_empty() { d.name } else { pkg_name ++ "." ++ d.name }
-                self.attr_decls.push(AttrScopeEntry {
-                        short_name = d.name
-                        canonical_name = canon
-                        pkg_name = pkg_name
-                })
-                self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+                if !d.is_file_attr() {
+                    let canon = if pkg_name.is_empty() { d.name } else { pkg_name ++ "." ++ d.name }
+                    self.attr_decls.push(AttrScopeEntry {
+                            short_name = d.name
+                            canonical_name = canon
+                            pkg_name = pkg_name
+                    })
+                    self.exports.register(pkg_name, d.name, d.kind, did, d.vis, is_stage2, file_path)
+                }
             }
             DkImpl => {
                 self.impl_decls.push(entry)
                 var mi = 0
-                while mi < len(d.methods) {
+                while mi < d.methods.len() {
                     let mid = d.methods[mi]
                     match self.get_decl(mid) {
                         Some(md) => {
@@ -677,10 +679,10 @@ impl ComptimeContext {
         var named_keys List[Text] = []
         var named_vals List[Text] = []
         var i = 0
-        while i < len(a.args) {
+        while i < a.args.len() {
             let val_s = self.expr_to_str(a.args[i])
             all_args.push(val_s)
-            let k = if i < len(a.arg_names) { a.arg_names[i] } else { "" }
+            let k = if i < a.arg_names.len() { a.arg_names[i] } else { "" }
             if k.is_empty() {
                 pos_args.push(val_s)
             } else {
@@ -689,7 +691,7 @@ impl ComptimeContext {
             }
             i = ct_step_inc(i)
         }
-        let arg0 = if len(all_args) > 0 { all_args[0] } else { "" }
+        let arg0 = if all_args.len() > 0 { all_args[0] } else { "" }
         let canon = self.resolve_attr_in_file(owner_pkg, owner_file, a.path)
         AttrInfo {
             name = canon
@@ -715,7 +717,7 @@ impl ComptimeContext {
     ) List[AttrInfo] {
         var out List[AttrInfo] = []
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             out.push(self.build_attr_info_in_file(attrs[i], owner_pkg, owner_file))
             i = ct_step_inc(i)
         }
@@ -737,7 +739,7 @@ impl ComptimeContext {
             None => {}
         }
         var i = 0
-        while i < len(self.active_attr_scope) {
+        while i < self.active_attr_scope.len() {
             if self.active_attr_scope[i].short_name == target {
                 return self.active_attr_scope[i].canonical_name
             }
@@ -747,16 +749,16 @@ impl ComptimeContext {
     }
 
     pub pure fn fns_with_attr(self, target Text) List[FnInfo]
-        ensures (len(self.fn_decls) == 0 && len(self.method_decls) == 0) => len(result) == 0
+        ensures (self.fn_decls.len() == 0 && self.method_decls.len() == 0) => result.len() == 0
     {
-        if len(self.fn_decls) == 0 && len(self.method_decls) == 0 {
+        if self.fn_decls.len() == 0 && self.method_decls.len() == 0 {
             return []
         }
         let resolved = self.resolve_attr_target(target)
         let strict_canon = resolved.contains(".")
         var out List[FnInfo] = []
         var i = 0
-        while i < len(self.fn_decls) {
+        while i < self.fn_decls.len() {
             let fi = self.build_fn_info(self.fn_decls[i])
             if (strict_canon && fi.has_attr(resolved)) || (!strict_canon && fi.has_attr(target)) {
                 out.push(fi)
@@ -764,7 +766,7 @@ impl ComptimeContext {
             i = ct_step_inc(i)
         }
         var mi = 0
-        while mi < len(self.method_decls) {
+        while mi < self.method_decls.len() {
             let fi = self.build_fn_info(self.method_decls[mi])
             if (strict_canon && fi.has_attr(resolved)) || (!strict_canon && fi.has_attr(target)) {
                 out.push(fi)
@@ -777,12 +779,12 @@ impl ComptimeContext {
     pure fn all_fns(self) List[FnInfo] {
         var out List[FnInfo] = []
         var i = 0
-        while i < len(self.fn_decls) {
+        while i < self.fn_decls.len() {
             out.push(self.build_fn_info(self.fn_decls[i]))
             i = ct_step_inc(i)
         }
         var mi = 0
-        while mi < len(self.method_decls) {
+        while mi < self.method_decls.len() {
             out.push(self.build_fn_info(self.method_decls[mi]))
             mi = ct_step_inc(mi)
         }
@@ -794,7 +796,7 @@ impl ComptimeContext {
             return Some(self.active_pkg)
         }
         var i = 0
-        while i < len(self.active_imports) {
+        while i < self.active_imports.len() {
             let imp = self.active_imports[i]
             if imp.alias_name == qpkg || imp.pkg_path == qpkg {
                 return Some(imp.pkg_path)
@@ -814,7 +816,7 @@ impl ComptimeContext {
                     Some(p) => p
                     None => { return None }
                 }
-                var k = len(self.fn_decls)
+                var k = self.fn_decls.len()
                 while k > 0 {
                     k = ct_step_dec(k)
                     let f = self.fn_decls[k]
@@ -827,7 +829,7 @@ impl ComptimeContext {
             None => {}
         }
         // 2. Unqualified call: active package first, then explicit glob/selective imports ONLY!
-        var i = len(self.fn_decls)
+        var i = self.fn_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let f = self.fn_decls[i]
@@ -836,12 +838,12 @@ impl ComptimeContext {
             }
         }
         var ii = 0
-        while ii < len(self.active_imports) {
+        while ii < self.active_imports.len() {
             let imp = self.active_imports[ii]
             var allowed = imp.is_glob
             if !allowed {
                 var si = 0
-                while si < len(imp.selective_names) {
+                while si < imp.selective_names.len() {
                     if imp.selective_names[si] == name {
                         allowed = true
                         break
@@ -850,7 +852,7 @@ impl ComptimeContext {
                 }
             }
             if allowed {
-                var j = len(self.fn_decls)
+                var j = self.fn_decls.len()
                 while j > 0 {
                     j = ct_step_dec(j)
                     let f = self.fn_decls[j]
@@ -901,9 +903,9 @@ impl ComptimeContext {
 
     /// Visibility-checked function lookup for comptime evaluation (P0-5 & R2).
     pub pure fn lookup_fn_checked(self, name Text, sp syntax.Span) Result[Option[IndexedDecl], ComptimeError]
-        ensures match result { Ok(_) => true, Err(_) => len(self.fn_decls) > 0 }
+        ensures match result { Ok(_) => true, Err(_) => self.fn_decls.len() > 0 }
     {
-        if len(self.fn_decls) == 0 {
+        if self.fn_decls.len() == 0 {
             return Ok(None)
         }
         match self.lookup_fn(name) {
@@ -925,7 +927,7 @@ impl ComptimeContext {
                     Some(p) => p
                     None => { return Ok(None) }
                 }
-                var k = len(self.const_decls)
+                var k = self.const_decls.len()
                 while k > 0 {
                     k = ct_step_dec(k)
                     let c = self.const_decls[k]
@@ -939,7 +941,7 @@ impl ComptimeContext {
             None => {}
         }
         // Unqualified const: active package first, then explicit glob/selective imports ONLY!
-        var i = len(self.const_decls)
+        var i = self.const_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let c = self.const_decls[i]
@@ -948,12 +950,12 @@ impl ComptimeContext {
             }
         }
         var ii = 0
-        while ii < len(self.active_imports) {
+        while ii < self.active_imports.len() {
             let imp = self.active_imports[ii]
             var allowed = imp.is_glob
             if !allowed {
                 var si = 0
-                while si < len(imp.selective_names) {
+                while si < imp.selective_names.len() {
                     if imp.selective_names[si] == name {
                         allowed = true
                         break
@@ -962,7 +964,7 @@ impl ComptimeContext {
                 }
             }
             if allowed {
-                var j = len(self.const_decls)
+                var j = self.const_decls.len()
                 while j > 0 {
                     j = ct_step_dec(j)
                     let c = self.const_decls[j]
@@ -986,9 +988,9 @@ impl ComptimeContext {
         expects_self Bool,
         sp syntax.Span
     ) Result[Option[IndexedDecl], ComptimeError]
-        ensures match result { Ok(_) => true, Err(_) => len(self.method_decls) > 0 }
+        ensures match result { Ok(_) => true, Err(_) => self.method_decls.len() > 0 }
     {
-        if len(self.method_decls) == 0 {
+        if self.method_decls.len() == 0 {
             return Ok(None)
         }
         let leaf = match type_name.rfind(".") {
@@ -997,7 +999,7 @@ impl ComptimeContext {
         }
         // Pass 1: exact `owner_pkg` if supplied, else `self.active_pkg` FIRST (`R3 static`/`inst`)!
         let pref_pkg = if !owner_pkg.is_empty() { owner_pkg } else { self.active_pkg }
-        var i = len(self.method_decls)
+        var i = self.method_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let m = self.method_decls[i]
@@ -1013,7 +1015,7 @@ impl ComptimeContext {
             }
             match self.get_decl(m.decl_id) {
                 Some(md) => {
-                    let has_self = len(md.params) > 0 && md.params[0].name == "self"
+                    let has_self = md.params.len() > 0 && md.params[0].name == "self"
                     if has_self == expects_self {
                         discard self.check_decl_visibility(
                             m.pkg_name,
@@ -1033,9 +1035,9 @@ impl ComptimeContext {
         }
         // Pass 2: if unqualified, search explicitly imported packages only
         var ii = 0
-        while ii < len(self.active_imports) {
+        while ii < self.active_imports.len() {
             let imp_pkg = self.active_imports[ii].pkg_path
-            var j = len(self.method_decls)
+            var j = self.method_decls.len()
             while j > 0 {
                 j = ct_step_dec(j)
                 let m = self.method_decls[j]
@@ -1051,7 +1053,7 @@ impl ComptimeContext {
                 }
                 match self.get_decl(m.decl_id) {
                     Some(md) => {
-                        let has_self = len(md.params) > 0 && md.params[0].name == "self"
+                        let has_self = md.params.len() > 0 && md.params[0].name == "self"
                         if has_self == expects_self {
                             discard self.check_decl_visibility(
                                 m.pkg_name,
@@ -1077,7 +1079,7 @@ impl ComptimeContext {
             None => name
         }
         let pref = if !owner_pkg.is_empty() { owner_pkg } else { self.active_pkg }
-        var i = len(self.enum_decls)
+        var i = self.enum_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let e = self.enum_decls[i]
@@ -1089,9 +1091,9 @@ impl ComptimeContext {
             return None
         }
         var ii = 0
-        while ii < len(self.active_imports) {
+        while ii < self.active_imports.len() {
             let imp_pkg = self.active_imports[ii].pkg_path
-            var j = len(self.enum_decls)
+            var j = self.enum_decls.len()
             while j > 0 {
                 j = ct_step_dec(j)
                 let e = self.enum_decls[j]
@@ -1110,7 +1112,7 @@ impl ComptimeContext {
             None => name
         }
         let pref = if !owner_pkg.is_empty() { owner_pkg } else { self.active_pkg }
-        var i = len(self.record_decls)
+        var i = self.record_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let r = self.record_decls[i]
@@ -1122,9 +1124,9 @@ impl ComptimeContext {
             return None
         }
         var ii = 0
-        while ii < len(self.active_imports) {
+        while ii < self.active_imports.len() {
             let imp_pkg = self.active_imports[ii].pkg_path
-            var j = len(self.record_decls)
+            var j = self.record_decls.len()
             while j > 0 {
                 j = ct_step_dec(j)
                 let r = self.record_decls[j]
@@ -1139,7 +1141,7 @@ impl ComptimeContext {
 
     pure fn resolve_import_alias(self, alias_name Text) Text {
         var i = 0
-        while i < len(self.active_imports) {
+        while i < self.active_imports.len() {
             let imp = self.active_imports[i]
             if imp.alias_name == alias_name || imp.pkg_path == alias_name {
                 return imp.pkg_path
@@ -1154,7 +1156,7 @@ impl ComptimeContext {
             Some(dot) => name[ct_step_inc(dot)..name.len()]
             None => name
         }
-        var i = len(self.enum_decls)
+        var i = self.enum_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let e = self.enum_decls[i]
@@ -1167,7 +1169,7 @@ impl ComptimeContext {
 
     pure fn lookup_enum_by_variant(self, vname Text) Option[IndexedDecl] {
         // Active package first (`R3 enum`), then explicitly imported packages!
-        var i = len(self.enum_decls)
+        var i = self.enum_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let e = self.enum_decls[i]
@@ -1177,7 +1179,7 @@ impl ComptimeContext {
             match self.get_decl(e.decl_id) {
                 Some(ed) => {
                     var vi = 0
-                    while vi < len(ed.variants) {
+                    while vi < ed.variants.len() {
                         if ed.variants[vi].name == vname {
                             return Some(e)
                         }
@@ -1188,9 +1190,9 @@ impl ComptimeContext {
             }
         }
         var ii = 0
-        while ii < len(self.active_imports) {
+        while ii < self.active_imports.len() {
             let imp_pkg = self.active_imports[ii].pkg_path
-            var j = len(self.enum_decls)
+            var j = self.enum_decls.len()
             while j > 0 {
                 j = ct_step_dec(j)
                 let e = self.enum_decls[j]
@@ -1200,7 +1202,7 @@ impl ComptimeContext {
                 match self.get_decl(e.decl_id) {
                     Some(ed) => {
                         var vi = 0
-                        while vi < len(ed.variants) {
+                        while vi < ed.variants.len() {
                             if ed.variants[vi].name == vname {
                                 return Some(e)
                             }
@@ -1220,7 +1222,7 @@ impl ComptimeContext {
             Some(dot) => name[ct_step_inc(dot)..name.len()]
             None => name
         }
-        var i = len(self.record_decls)
+        var i = self.record_decls.len()
         while i > 0 {
             i = ct_step_dec(i)
             let r = self.record_decls[i]
@@ -1232,7 +1234,7 @@ impl ComptimeContext {
     }
 
     pure fn lookup_derive_impl(self, trait_name Text) Option[IndexedDecl] {
-        var i = len(self.derive_impls)
+        var i = self.derive_impls.len()
         while i > 0 {
             i = ct_step_dec(i)
             if self.derive_impls[i].trait_name == trait_name {
@@ -1240,31 +1242,6 @@ impl ComptimeContext {
             }
         }
         None
-    }
-
-    pure fn find_imported_comptime_fn(
-        self,
-        target_pkg Text,
-        raw_path Text,
-        sp syntax.Span
-    ) Result[Option[IndexedDecl], ComptimeError] {
-        var fj = len(self.fn_decls)
-        while fj > 0 {
-            fj = ct_step_dec(fj)
-            let f = self.fn_decls[fj]
-            if f.name == raw_path && f.pkg_name == target_pkg {
-                match self.get_decl(f.decl_id) {
-                    Some(fd) => {
-                        if fd.is_comptime {
-                            discard self.check_decl_visibility(f.pkg_name, "comptime fn", raw_path, f.decl_id, sp)?
-                            return Ok(Some(f))
-                        }
-                    }
-                    None => {}
-                }
-            }
-        }
-        Ok(None)
     }
 
     /// Resolves local `my_macro!` or cross-package qualified `pkg.my_macro!`, enforcing visibility (`E0105`).
@@ -1278,7 +1255,7 @@ impl ComptimeContext {
         match raw_path.rfind(".") {
             None => {
                 // Local macro in caller package or selectively/glob imported
-                var i = len(self.macro_decls)
+                var i = self.macro_decls.len()
                 while i > 0 {
                     i = ct_step_dec(i)
                     let m = self.macro_decls[i]
@@ -1290,12 +1267,12 @@ impl ComptimeContext {
                 // fallback immediately before returning `Err(e)` so an unresolved `a.foo` NEVER falls through
                 // to a later `import b.*` glob!
                 var imp_i = 0
-                while imp_i < len(imports) {
+                while imp_i < imports.len() {
                     let imp = imports[imp_i]
                     var allowed = imp.is_glob
                     if !allowed {
                         var si = 0
-                        while si < len(imp.selective_names) {
+                        while si < imp.selective_names.len() {
                             if imp.selective_names[si] == raw_path {
                                 allowed = true
                                 break
@@ -1344,7 +1321,7 @@ impl ComptimeContext {
                     imp_i = ct_step_inc(imp_i)
                 }
                 // Stage-0 parity: local `comptime fn foo(...)` and glob-imported `comptime fn` fallback
-                var fi = len(self.fn_decls)
+                var fi = self.fn_decls.len()
                 while fi > 0 {
                     fi = ct_step_dec(fi)
                     let f = self.fn_decls[fi]
@@ -1360,7 +1337,7 @@ impl ComptimeContext {
                     }
                 }
                 var imp_f = 0
-                while imp_f < len(imports) {
+                while imp_f < imports.len() {
                     let imp = imports[imp_f]
                     if imp.is_glob {
                         match self.find_imported_comptime_fn(imp.pkg_path, raw_path, sp)? {
@@ -1377,7 +1354,7 @@ impl ComptimeContext {
                 let mname = raw_path[ct_step_inc(dot)..raw_path.len()]
                 var target_pkg = ""
                 var imp_i = 0
-                while imp_i < len(imports) {
+                while imp_i < imports.len() {
                     let imp = imports[imp_i]
                     if imp.alias_name == qpkg || imp.pkg_path == qpkg {
                         target_pkg = imp.pkg_path
@@ -1409,7 +1386,7 @@ impl ComptimeContext {
                         }
                     }
                 }
-                var fk = len(self.fn_decls)
+                var fk = self.fn_decls.len()
                 while fk > 0 {
                     fk = ct_step_dec(fk)
                     let f = self.fn_decls[fk]

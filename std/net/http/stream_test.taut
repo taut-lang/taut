@@ -4,7 +4,7 @@
 //   - Uses an in-process loopback `127.0.0.1:0` TCP responder (zero external network needed)
 //   - Tests POST body temp-file roundtrip, custom headers, CRLF SSE line streaming, and empty-URL error
 
-import std.os.net as net
+import std.os.net
 
 @test
 fn test_http_stream_empty_url_error_and_close() {

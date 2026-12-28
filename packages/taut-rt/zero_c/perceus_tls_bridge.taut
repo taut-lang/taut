@@ -110,6 +110,7 @@ const MT_CACHE_TOTAL_BYTES Int = 1856
 
 @verify.checkfree
 pub pure fn rc_flat_pad_words(tag Int) Int
+    ensures result >= 0 && result <= 3
     ensures result == 0 || result == 3
 {
     if tag.match(17 | 18 | 21) { 3 } else { 0 }
@@ -124,19 +125,21 @@ pub pure fn rc_flat_needs_aligned64(tag Int) Bool
 
 /// Exact total allocation bytes for `TautObj(tag, cap)` (`ZeroCSubwordAtomic.lean#thm_taut_obj_*`).
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_hdr_40_mod8")
 pub pure fn rc_header_size_bytes(tag Int, cap Int) Int
     requires 0 <= cap && cap <= 134217728
     ensures result == 40 + (cap + rc_flat_pad_words(tag)) * 8
-    ensures 40 <= result && result % 8 == 0
+    ensures result >= 40 && result % 8 == 0
     ensures (tag == 17 || tag == 18 || tag == 21) => (result == 64 + cap * 8)
 {
     OBJ_HDR_BYTES + (cap + rc_flat_pad_words(tag)) * 8
 }
 
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_flat_simd_64b_aligned")
 pub pure fn rc_align_up64(n Int) Int
     requires 0 <= n && n <= 1073741824
-    ensures n <= result && result <= n + 63 && result % 64 == 0
+    ensures result >= n && result <= n + 63 && result % 64 == 0
 {
     ((n + 63) / 64) * 64
 }
@@ -246,23 +249,23 @@ fn ensure_mt_tls_key_raw(out_key MutPtr[UInt64]) Bool {
     }
     if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
         let dtor = unsafe { c_fn_ptr(mt_cache_flush_and_destroy) }
-        var k UInt64 = 0u64
-        if pal_tls_key_create_raw(dtor, unsafe { MutPtr.of(k) }) {
-            unsafe {
-                discard atomic_store_raw(key_p, k.wrapping_as(Int), 2)
-                discard atomic_store_raw(st_p, 2, 2)
-                out_key.write(k)
-            }
-            return true
+        // DEF-304: Fail closed via `abort()` if OS TLS key creation fails (`EAGAIN` / `FLS_OUT_OF_INDEXES`).
+        // NEVER leave `g_zc_mt_tls_key == 0` and fall back to key `0`!
+        let created = pal_tls_key_create_or_abort(dtor)
+        let k = created.raw()
+        unsafe {
+            discard atomic_store_raw(key_p, k.wrapping_as(Int), 2)
+            discard atomic_store_raw(st_p, 2, 2)
+            out_key.write(k)
         }
-        unsafe { discard atomic_store_raw(st_p, 0, 2) }
-        return false
+        return true
     }
     while unsafe { atomic_load_raw(st_p, 1) } == 1 {}
     if unsafe { atomic_load_raw(st_p, 1) } == 2 {
         unsafe { out_key.write(atomic_load_raw(key_p, 1).wrapping_as(UInt64)) }
         true
     } else {
+        pal_tls_key_create_fatal()
         false
     }
 }
@@ -318,6 +321,7 @@ fn current_mt_cache() VirtAddr {
 // 4. Bump Arena Allocation Helper
 // =========================================================================
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
 fn arena_alloc_obj_from(arena VirtAddr, tag Int, len Int, cap Int) VirtAddr
     requires 0 <= cap && cap <= 134217728
 {
@@ -362,6 +366,7 @@ fn arena_alloc_obj_from(arena VirtAddr, tag Int, len Int, cap Int) VirtAddr
 // 6. Iterative O(1)-Stack Drop Worklist & Pure-Taut Float Formatter
 // =========================================================================
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_drop_wl_push_bounded")
 fn drop_wl_push(wl VirtAddr, obj VirtAddr) {
     if obj.is_null() {
         return
@@ -438,6 +443,7 @@ fn rc_dec_in_drain(cache VirtAddr, wl VirtAddr, child VirtAddr) {
     }
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_rc_free_iterative_terminates")
 fn rc_free_object_iterative(cache VirtAddr, obj VirtAddr) {
     if cache.is_null() || obj.is_null() {
         return
@@ -650,6 +656,7 @@ fn cache_arena_state_ptr(cache VirtAddr) ArenaStatePtr {
     ArenaStatePtr.from(cache.add_offset(MT_CACHE_ARENA_OFF).as_mut_cvoid())
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
 fn cache_rc_alloc_raw(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
     if cache.is_null() {
         return null_obj_ptr()
@@ -744,6 +751,7 @@ fn rc_clear_owner_word(obj VirtAddr) {
 
 /// Promotes a biased-RC object (and its direct RC-managed children) to shared mode (`owner_tid = 0`).
 /// Matches `taut_rc_mark_shared` (`packages/taut-rt/core/perceus_core.taut:635`, `D-11`).
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
 fn cache_rc_mark_shared(ptr ObjPtr) {
     let obj = VirtAddr.from_mut_cvoid(ptr.raw())
     if obj.is_null() {
@@ -781,6 +789,7 @@ fn cache_rc_mark_shared(ptr ObjPtr) {
     }
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_rc_free_iterative_terminates")
 fn cache_rc_free_obj(cache VirtAddr, ptr ObjPtr) {
     let obj = VirtAddr.from_mut_cvoid(ptr.raw())
     if !obj.is_null() {
@@ -818,6 +827,7 @@ pub record PerceusTlsBridge {
 }
 
 impl PerceusTlsBridge {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
     pub fn current() PerceusTlsBridge {
         PerceusTlsBridge { cache = current_mt_cache() }
     }
@@ -826,14 +836,19 @@ impl PerceusTlsBridge {
         !self.cache.is_null()
     }
 
-    pub fn owner_tid(self) UInt32 {
+    pub fn owner_tid(self) UInt32
+        ensures self.cache.raw() == 0usize => result == 0u32
+    {
+        if self.cache.raw() == 0usize { return 0u32 }
         cache_owner_tid(self.cache)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
     pub fn arena_state_ptr(self) ArenaStatePtr {
         cache_arena_state_ptr(self.cache)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
     pub fn arena_enter(self) Option[Int] {
         if self.cache.is_null() {
             return None
@@ -855,6 +870,7 @@ impl PerceusTlsBridge {
         Some(depth)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
     pub fn arena_exit(self, mark_idx Int) {
         if self.cache.is_null() {
             return
@@ -904,56 +920,71 @@ impl PerceusTlsBridge {
         }
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
     pub fn alloc_aligned64(self, bytes USize) MutPtr[CVoid] {
         discard self.cache
         pal_alloc_aligned64(bytes)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
     pub fn rc_alloc_raw(self, tag Int, len Int, cap Int) ObjPtr {
         cache_rc_alloc_raw(self.cache, tag, len, cap)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
     pub fn rc_is_unique(self, ptr ObjPtr) Bool {
+        if ptr.raw().is_null() { return false }
         cache_rc_is_unique(self.cache, ptr)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
     pub fn rc_inc(self, ptr ObjPtr) ObjPtr {
         cache_rc_inc(self.cache, ptr)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
     pub fn rc_dec(self, ptr ObjPtr) {
         cache_rc_dec(self.cache, ptr)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_rc_free_iterative_terminates")
     pub fn rc_free_obj(self, ptr ObjPtr) {
         cache_rc_free_obj(self.cache, ptr)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
     pub fn rc_mark_shared(self, ptr ObjPtr) {
         discard self.cache
         cache_rc_mark_shared(ptr)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
     pub fn live_objects(self) Int {
         discard self.cache
         global_live_objects()
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_take_block_within_page")
     pub fn is_slab_ptr(self, ptr MutPtr[CVoid]) Bool {
         discard self.cache
+        if (ptr.as(USize)) == 0usize { return false }
         slab_dir_contains_addr(VirtAddr.from_mut_cvoid(ptr))
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
     pub fn live_sub(self, delta Int) {
         cache_live_sub(self.cache, delta)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
     pub fn slab_trim(self) Int {
         slab_trim_cache(self.cache)
     }
 
-    pub fn slab_empty_pages(self) Int {
-        if self.cache.is_null() { 0 } else { slab_cache_empty_count(self.cache) }
+    pub fn slab_empty_pages(self) Int
+        ensures self.cache.raw() == 0usize => result == 0
+    {
+        if self.cache.raw() == 0usize { 0 } else { slab_cache_empty_count(self.cache) }
     }
 }
 
@@ -962,27 +993,34 @@ impl PerceusTlsBridge {
 // =========================================================================
 
 @ffi.export("taut_zc_arena_state_ptr_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
 pub fn zc_arena_state_ptr_abi() ArenaStatePtr {
     cache_arena_state_ptr(current_mt_cache())
 }
 
 @ffi.export("taut_zc_alloc_aligned64_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
 pub fn zc_alloc_aligned64_abi(n USize) MutPtr[CVoid] {
     pal_alloc_aligned64(n)
 }
 
 @ffi.export("taut_zc_rc_alloc_raw_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
 pub fn zc_rc_alloc_raw_abi(tag Int, len Int, cap Int) ObjPtr {
     cache_rc_alloc_raw(current_mt_cache(), tag, len, cap)
 }
 
 @ffi.export("taut_zc_rc_is_unique_abi")
-pub fn zc_rc_is_unique_abi(ptr ObjPtr) Int {
+pub fn zc_rc_is_unique_abi(ptr ObjPtr) Int
+    ensures result == 0 || result == 1
+{
     if cache_rc_is_unique(current_mt_cache(), ptr) { 1 } else { 0 }
 }
 
 @ffi.export("taut_zc_slab_is_slab_ptr_abi")
-pub fn zc_slab_is_slab_ptr_abi(ptr MutPtr[CVoid]) Int {
+pub fn zc_slab_is_slab_ptr_abi(ptr MutPtr[CVoid]) Int
+    ensures result == 0 || result == 1
+{
     if slab_dir_contains_addr(VirtAddr.from_mut_cvoid(ptr)) { 1 } else { 0 }
 }
 
@@ -992,32 +1030,38 @@ pub fn zc_slab_os_pages_live_abi() Int {
 }
 
 @ffi.export("taut_zc_slab_trim")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
 pub fn zc_slab_trim() Int {
     slab_trim_cache(current_mt_cache())
 }
 
 @ffi.export("taut_zc_slab_empty_pages_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_cache_empty_counter_nonneg")
 pub fn zc_slab_empty_pages_abi() Int {
     let cache = current_mt_cache()
     if cache.is_null() { 0 } else { slab_cache_empty_count(cache) }
 }
 
 @ffi.export("taut_zc_rc_inc")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
 pub fn zc_rc_inc(ptr ObjPtr) ObjPtr {
     cache_rc_inc(current_mt_cache(), ptr)
 }
 
 @ffi.export("taut_zc_rc_dec")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
 pub fn zc_rc_dec(ptr ObjPtr) {
     cache_rc_dec(current_mt_cache(), ptr)
 }
 
 @ffi.export("taut_zc_rc_free_obj")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_rc_free_iterative_terminates")
 pub fn zc_rc_free_obj(ptr ObjPtr) {
     cache_rc_free_obj(current_mt_cache(), ptr)
 }
 
 @ffi.export("taut_zc_rc_mark_shared")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
 pub fn zc_rc_mark_shared(ptr ObjPtr) {
     cache_rc_mark_shared(ptr)
 }
@@ -1047,11 +1091,13 @@ pub fn zc_weak_unlock_abi() {
 }
 
 @ffi.export("taut_zc_rt_live_objects")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
 pub fn zc_rt_live_objects() Int {
     global_live_objects()
 }
 
 @ffi.export("taut_zc_rt_live_sub_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_live_counter_delta")
 pub fn zc_rt_live_sub_abi(delta Int) {
     cache_live_sub(current_mt_cache(), delta)
 }
@@ -1068,11 +1114,14 @@ pub fn zc_ct_barrier_int(x Int) Int {
 }
 
 @ffi.export("taut_zc_float_fmt_large_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_float_fmt_large_cap_bounded")
 pub fn zc_float_fmt_large_abi(bits UInt64, prec Int, out MutPtr[UInt8], cap USize) Int {
+    if (out.as(USize)) == 0usize || cap < 8usize { return 0 }
     fmt_float_fixed_into(bits, prec, out, cap)
 }
 
 @ffi.export("taut_zc_tls_owner_tid_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_rc_biased_lifecycle")
 pub fn zc_tls_owner_tid_abi() UInt32 {
     cache_owner_tid(current_mt_cache())
 }

@@ -16,4 +16,8 @@
 // Compiled once into target-neutral LLVM IR (`crates/taut-rt-src/ir/taut_rt_core_abi.ll`) and
 // linked live into every native LLVM AOT & Kova build across macOS, Linux, and Windows.
 
-pub fn rt_core_abi_version() Int { 43 }
+pub pure fn rt_core_abi_version() Int
+    ensures result == 43
+{
+    43
+}

@@ -25,7 +25,7 @@ impl ComptimeEvaluator {
         let parts = raw_bound.split("+")
         let b = text.TextBuilder.new()
         var i = 0
-        while i < len(parts) {
+        while i < parts.len() {
             if i > 0 {
                 b.push(" + ")
             }
@@ -39,7 +39,7 @@ impl ComptimeEvaluator {
                 }
             }
             let imported = AstCloner.import_program_decls(parsed.arena, parsed.program, self.ctx.arena)?
-            if len(imported) == 1 {
+            if imported.len() == 1 {
                 match self.ctx.get_decl(imported[0]) {
                     Some(ad) => {
                         let inst_tid = self.instantiate_type(ad.ret_ty, env, ct_step_inc(depth))?
@@ -64,7 +64,7 @@ impl ComptimeEvaluator {
         var out_tps List[Text] = []
         var out_bnds List[Text] = []
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match self.ctx.get_stmt(stmts[i]) {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
@@ -81,9 +81,9 @@ impl ComptimeEvaluator {
                                     ct_step_inc(depth)
                                 )?
                                 var ti = 0
-                                while ti < len(tps) {
+                                while ti < tps.len() {
                                     out_tps.push(tps[ti])
-                                    out_bnds.push(if ti < len(bnds) { bnds[ti] } else { "" })
+                                    out_bnds.push(if ti < bnds.len() { bnds[ti] } else { "" })
                                     ti = ct_step_inc(ti)
                                 }
                             }
@@ -115,14 +115,14 @@ impl ComptimeEvaluator {
         var out_tps List[Text] = []
         var out_bnds List[Text] = []
         var i = 0
-        while i < len(tps) {
+        while i < tps.len() {
             let tp = tps[i]
-            let bnd = if i < len(bounds) { bounds[i] } else { "" }
-            let sp_eid = if i < len(splices) { splices[i] } else { syntax.ExprId.none() }
+            let bnd = if i < bounds.len() { bounds[i] } else { "" }
+            let sp_eid = if i < splices.len() { splices[i] } else { syntax.ExprId.none() }
             if tp == "__comptime_splice" && sp_eid.is_some() {
                 match self.ctx.get_expr(sp_eid) {
                     Some(ce) => {
-                        if ce.text == "comptime_for_type_params" && len(ce.stmts) == 1 {
+                        if ce.text == "comptime_for_type_params" && ce.stmts.len() == 1 {
                             let fs = match self.ctx.get_stmt(ce.stmts[0]) {
                                 Some(s) => s
                                 None => {
@@ -132,15 +132,15 @@ impl ComptimeEvaluator {
                             }
                             let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
                             var k = 0
-                            while k < len(items) {
+                            while k < items.len() {
                                 env.push_scope()
                                 self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k], ct_step_inc(depth))
                                 let (itps, ibnds) = self.extract_type_params_from_stmts(fs.body, env, ct_step_inc(depth))?
                                 env.pop_scope()
                                 var ti = 0
-                                while ti < len(itps) {
+                                while ti < itps.len() {
                                     out_tps.push(itps[ti])
-                                    out_bnds.push(if ti < len(ibnds) { ibnds[ti] } else { "" })
+                                    out_bnds.push(if ti < ibnds.len() { ibnds[ti] } else { "" })
                                     ti = ct_step_inc(ti)
                                 }
                                 k = ct_step_inc(k)
@@ -149,9 +149,9 @@ impl ComptimeEvaluator {
                             let selected = self.select_comptime_branch_stmts(ce, env, ct_step_inc(depth))?
                             let (itps, ibnds) = self.extract_type_params_from_stmts(selected, env, ct_step_inc(depth))?
                             var ti = 0
-                            while ti < len(itps) {
+                            while ti < itps.len() {
                                 out_tps.push(itps[ti])
-                                out_bnds.push(if ti < len(ibnds) { ibnds[ti] } else { "" })
+                                out_bnds.push(if ti < ibnds.len() { ibnds[ti] } else { "" })
                                 ti = ct_step_inc(ti)
                             }
                         }
@@ -177,7 +177,7 @@ impl ComptimeEvaluator {
     ) Result[List[syntax.TypeId], ComptimeError] {
         var out List[syntax.TypeId] = []
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match self.ctx.get_stmt(stmts[i]) {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StDecl.tag() && st.decl_id.is_some() {
@@ -189,7 +189,7 @@ impl ComptimeEvaluator {
                                     Some(tn) => {
                                         let sub = self.instantiate_type_args_list(tn.args, env, ct_step_inc(depth))?
                                         var si = 0
-                                        while si < len(sub) {
+                                        while si < sub.len() {
                                             out.push(sub[si])
                                             si = ct_step_inc(si)
                                         }
@@ -220,14 +220,14 @@ impl ComptimeEvaluator {
         }
         var out List[syntax.TypeId] = []
         var i = 0
-        while i < len(args) {
+        while i < args.len() {
             let aid = args[i]
             match self.ctx.get_type(aid) {
                 Some(t) => {
                     if t.name == "__comptime_splice" && t.arr_len.is_some() {
                         match self.ctx.get_expr(t.arr_len) {
                             Some(ce) => {
-                                if ce.text == "comptime_for_type_args" && len(ce.stmts) == 1 {
+                                if ce.text == "comptime_for_type_args" && ce.stmts.len() == 1 {
                                     let fs = match self.ctx.get_stmt(ce.stmts[0]) {
                                         Some(s) => s
                                         None => {
@@ -237,13 +237,13 @@ impl ComptimeEvaluator {
                                     }
                                     let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
                                     var k = 0
-                                    while k < len(items) {
+                                    while k < items.len() {
                                         env.push_scope()
                                         self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k], ct_step_inc(depth))
                                         let sub = self.extract_type_args_from_stmts(fs.body, env, ct_step_inc(depth))?
                                         env.pop_scope()
                                         var si = 0
-                                        while si < len(sub) {
+                                        while si < sub.len() {
                                             out.push(sub[si])
                                             si = ct_step_inc(si)
                                         }
@@ -253,7 +253,7 @@ impl ComptimeEvaluator {
                                     let selected = self.select_comptime_branch_stmts(ce, env, ct_step_inc(depth))?
                                     let sub = self.extract_type_args_from_stmts(selected, env, ct_step_inc(depth))?
                                     var si = 0
-                                    while si < len(sub) {
+                                    while si < sub.len() {
                                         out.push(sub[si])
                                         si = ct_step_inc(si)
                                     }
@@ -283,23 +283,23 @@ impl ComptimeEvaluator {
     ) Result[List[syntax.GenericArgNode], ComptimeError] {
         var out List[syntax.GenericArgNode] = []
         var i = 0
-        while i < len(gargs) {
+        while i < gargs.len() {
             let ga = gargs[i]
             if ga.kind.tag() == syntax.GenericArgKind.GaComptimeSplice.tag() && ga.const_expr.is_some() {
                 match self.ctx.get_expr(ga.const_expr) {
                     Some(ce) => {
-                        if ce.text == "comptime_for_type_args" && len(ce.stmts) == 1 {
+                        if ce.text == "comptime_for_type_args" && ce.stmts.len() == 1 {
                             match self.ctx.get_stmt(ce.stmts[0]) {
                                 Some(fs) => {
                                     let items = self.eval_iter_list(fs.expr, env, fs.span, ct_step_inc(depth))?
                                     var k = 0
-                                    while k < len(items) {
+                                    while k < items.len() {
                                         env.push_scope()
                                         self.define_for_loop_vars(env, fs.pat, fs.name, k, items[k], ct_step_inc(depth))
                                         let sub = self.extract_type_args_from_stmts(fs.body, env, ct_step_inc(depth))?
                                         env.pop_scope()
                                         var si = 0
-                                        while si < len(sub) {
+                                        while si < sub.len() {
                                             out.push(syntax.GenericArgNode {
                                                     label = None
                                                     kind = syntax.GenericArgKind.GaType
@@ -318,7 +318,7 @@ impl ComptimeEvaluator {
                             let selected = self.select_comptime_branch_stmts(ce, env, ct_step_inc(depth))?
                             let sub = self.extract_type_args_from_stmts(selected, env, ct_step_inc(depth))?
                             var si = 0
-                            while si < len(sub) {
+                            while si < sub.len() {
                                 out.push(syntax.GenericArgNode {
                                         label = None
                                         kind = syntax.GenericArgKind.GaType
@@ -365,7 +365,7 @@ impl ComptimeEvaluator {
         inout env CtEnv,
         depth Int
     ) Result[List[syntax.MatchArmNode], ComptimeError] {
-        if len(stmts) == 1 {
+        if stmts.len() == 1 {
             match self.ctx.get_stmt(stmts[0]) {
                 Some(st) => {
                     if st.kind.tag() == syntax.StmtKind.StExpr.tag() && st.expr.is_some() {
@@ -410,14 +410,14 @@ impl ComptimeEvaluator {
         }
         // 1. Reuse existing import in target module or already-injected import!
         var i = 0
-        while i < len(self.quote_target_imports) {
+        while i < self.quote_target_imports.len() {
             if self.quote_target_imports[i].pkg_path == dep_pkg {
                 return self.quote_target_imports[i].alias_name
             }
             i = ct_step_inc(i)
         }
         var j = 0
-        while j < len(self.quote_injected_imports) {
+        while j < self.quote_injected_imports.len() {
             if self.quote_injected_imports[j].pkg_path == dep_pkg {
                 return self.quote_injected_imports[j].alias_name
             }
@@ -431,9 +431,9 @@ impl ComptimeEvaluator {
         var alias_cand = leaf
         var collides = self.alias_collides_in_target(alias_cand)
         let max_salt = ct_step_inc(
-            ct_step_inc(len(self.active_macro_avoid))
-            + ct_step_inc(len(self.quote_target_imports))
-            + len(self.quote_injected_imports)
+            ct_step_inc(self.active_macro_avoid.len())
+            + ct_step_inc(self.quote_target_imports.len())
+            + self.quote_injected_imports.len()
         )
         var salt = 0
         while collides && salt < max_salt {
@@ -457,14 +457,14 @@ impl ComptimeEvaluator {
             return true
         }
         var i = 0
-        while i < len(self.quote_target_imports) {
+        while i < self.quote_target_imports.len() {
             if self.quote_target_imports[i].alias_name == alias_name {
                 return true
             }
             i = ct_step_inc(i)
         }
         var j = 0
-        while j < len(self.quote_injected_imports) {
+        while j < self.quote_injected_imports.len() {
             if self.quote_injected_imports[j].alias_name == alias_name {
                 return true
             }
@@ -475,7 +475,7 @@ impl ComptimeEvaluator {
 
     pure fn target_imports_bare_symbol(self, def_pkg Text, sym Text) Bool {
         var i = 0
-        while i < len(self.quote_target_imports) {
+        while i < self.quote_target_imports.len() {
             let imp = self.quote_target_imports[i]
             if imp.pkg_path == def_pkg && (imp.is_glob || list_contains_name(imp.selective_names, sym)) {
                 return true
@@ -487,7 +487,7 @@ impl ComptimeEvaluator {
 
     pure fn resolve_def_site_pkg_alias(self, alias_name Text) Option[Text] {
         var i = 0
-        while i < len(self.ctx.active_imports) {
+        while i < self.ctx.active_imports.len() {
             let imp = self.ctx.active_imports[i]
             if imp.alias_name == alias_name || imp.pkg_path == alias_name {
                 return Some(imp.pkg_path)
@@ -522,13 +522,13 @@ impl ComptimeEvaluator {
             return
         }
         let idx = did.raw() - 1
-        if idx < 0 || idx >= len(self.ctx.arena.decls) {
+        if idx < 0 || idx >= self.ctx.arena.decls.len() {
             return
         }
         let d = self.ctx.arena.decls[idx]
         var locals List[Text] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             self.rewrite_def_site_imports_in_type(d.params[pi].ty, ct_step_inc(depth))
             self.rewrite_def_site_imports_in_expr(d.params[pi].def_expr, locals, ct_step_inc(depth))
             locals.push(d.params[pi].name)
@@ -551,7 +551,7 @@ impl ComptimeEvaluator {
             if self.is_pub_symbol_of_def_pkg(d.target_name)
                 && !self.target_imports_bare_symbol(apkg, d.target_name) {
                 let def_alias = self.find_or_inject_target_import_alias(apkg)
-                if !def_alias.is_empty() && idx < len(self.ctx.arena.decls) {
+                if !def_alias.is_empty() && idx < self.ctx.arena.decls.len() {
                     var nd = self.ctx.arena.decls[idx]
                     nd.target_name = def_alias ++ "." ++ d.target_name
                     self.ctx.arena.decls[idx] = nd
@@ -559,21 +559,21 @@ impl ComptimeEvaluator {
             }
         }
         var fi = 0
-        while fi < len(d.fields) {
+        while fi < d.fields.len() {
             self.rewrite_def_site_imports_in_type(d.fields[fi].ty, ct_step_inc(depth))
             self.rewrite_def_site_imports_in_expr(d.fields[fi].pred, locals, ct_step_inc(depth))
             self.rewrite_def_site_imports_in_expr(d.fields[fi].def_expr, locals, ct_step_inc(depth))
             fi = ct_step_inc(fi)
         }
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             self.rewrite_def_site_imports_in_expr(d.clauses[ci], locals, ct_step_inc(depth))
             ci = ct_step_inc(ci)
         }
         self.rewrite_def_site_imports_in_stmts(d.body, locals, ct_step_inc(depth))
         self.rewrite_def_site_imports_in_expr(d.expr, locals, ct_step_inc(depth))
         var mi = 0
-        while mi < len(d.methods) {
+        while mi < d.methods.len() {
             self.rewrite_def_site_imports_in_decl(d.methods[mi], ct_step_inc(depth))
             mi = ct_step_inc(mi)
         }
@@ -584,7 +584,7 @@ impl ComptimeEvaluator {
             return
         }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(self.ctx.arena.types) {
+        if idx < 0 || idx >= self.ctx.arena.types.len() {
             return
         }
         var t = self.ctx.arena.types[idx]
@@ -617,7 +617,7 @@ impl ComptimeEvaluator {
             }
         }
         var ai = 0
-        while ai < len(t.args) {
+        while ai < t.args.len() {
             self.rewrite_def_site_imports_in_type(t.args[ai], ct_step_inc(depth))
             ai = ct_step_inc(ai)
         }
@@ -635,11 +635,11 @@ impl ComptimeEvaluator {
         }
         var locals = base_locals
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             let sid = stmts[i]
             if sid.is_some() {
                 let idx = sid.raw() - 1
-                if idx >= 0 && idx < len(self.ctx.arena.stmts) {
+                if idx >= 0 && idx < self.ctx.arena.stmts.len() {
                     let s = self.ctx.arena.stmts[idx]
                     self.rewrite_def_site_imports_in_type(s.ty, ct_step_inc(depth))
                     self.rewrite_def_site_imports_in_expr(s.lhs, locals, ct_step_inc(depth))
@@ -677,7 +677,7 @@ impl ComptimeEvaluator {
             return
         }
         let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(self.ctx.arena.exprs) {
+        if idx < 0 || idx >= self.ctx.arena.exprs.len() {
             return
         }
         let e = self.ctx.arena.exprs[idx]
@@ -695,7 +695,7 @@ impl ComptimeEvaluator {
                                 Some(dep_pkg) => {
                                     let new_alias = self.find_or_inject_target_import_alias(dep_pkg)
                                     let lidx = e.lhs.raw() - 1
-                                    if !new_alias.is_empty() && lidx >= 0 && lidx < len(self.ctx.arena.exprs) {
+                                    if !new_alias.is_empty() && lidx >= 0 && lidx < self.ctx.arena.exprs.len() {
                                         var nle = self.ctx.arena.exprs[lidx]
                                         nle.text = new_alias
                                         self.ctx.arena.exprs[lidx] = nle
@@ -712,7 +712,7 @@ impl ComptimeEvaluator {
                     self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
                 }
                 var ai = 0
-                while ai < len(e.args) {
+                while ai < e.args.len() {
                     self.rewrite_def_site_imports_in_expr(e.args[ai], locals, ct_step_inc(depth))
                     ai = ct_step_inc(ai)
                 }
@@ -727,7 +727,7 @@ impl ComptimeEvaluator {
                         let alias_eid = self.ctx.arena.alloc_expr(
                             syntax.ExprNode.make(an, syntax.ExprKind.ExIdent, def_alias, e.span)
                         )
-                        if idx < len(self.ctx.arena.exprs) {
+                        if idx < self.ctx.arena.exprs.len() {
                             var ne = self.ctx.arena.exprs[idx]
                             ne.kind = syntax.ExprKind.ExField
                             ne.lhs = alias_eid
@@ -749,7 +749,7 @@ impl ComptimeEvaluator {
                         let alias_eid = self.ctx.arena.alloc_expr(
                             syntax.ExprNode.make(an, syntax.ExprKind.ExIdent, def_alias, e.span)
                         )
-                        if idx < len(self.ctx.arena.exprs) {
+                        if idx < self.ctx.arena.exprs.len() {
                             var ne = self.ctx.arena.exprs[idx]
                             ne.lhs = alias_eid
                             self.ctx.arena.exprs[idx] = ne
@@ -758,14 +758,14 @@ impl ComptimeEvaluator {
                 }
                 self.rewrite_def_site_imports_in_expr(e.rhs, locals, ct_step_inc(depth))
                 var ai = 0
-                while ai < len(e.args) {
+                while ai < e.args.len() {
                     self.rewrite_def_site_imports_in_expr(e.args[ai], locals, ct_step_inc(depth))
                     ai = ct_step_inc(ai)
                 }
             }
             ExComptime => {
                 // Rewrite inside `comptime for`/`if`/`match` bodies (leaving control exprs in def-site scope!)
-                if e.text.starts_with("comptime_for") && len(e.stmts) == 1 {
+                if e.text.starts_with("comptime_for") && e.stmts.len() == 1 {
                     match self.ctx.get_stmt(e.stmts[0]) {
                         Some(fs) => {
                             var body_locals = locals
@@ -784,7 +784,7 @@ impl ComptimeEvaluator {
                     match self.ctx.get_expr(e.lhs) {
                         Some(me) => {
                             var mi = 0
-                            while mi < len(me.arms) {
+                            while mi < me.arms.len() {
                                 var arm_l = locals
                                 collect_pat_binders(self.ctx.arena, me.arms[mi].pat, arm_l, 0)
                                 self.rewrite_def_site_imports_in_expr(me.arms[mi].body, arm_l, ct_step_inc(depth))
@@ -807,7 +807,7 @@ impl ComptimeEvaluator {
             ExMatch => {
                 self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
                 var mi = 0
-                while mi < len(e.arms) {
+                while mi < e.arms.len() {
                     var arm_l = locals
                     collect_pat_binders(self.ctx.arena, e.arms[mi].pat, arm_l, 0)
                     self.rewrite_def_site_imports_in_expr(e.arms[mi].guard, arm_l, ct_step_inc(depth))
@@ -818,7 +818,7 @@ impl ComptimeEvaluator {
             ExLambda => {
                 var lam_l = locals
                 var li = 0
-                while li < len(e.arg_names) {
+                while li < e.arg_names.len() {
                     lam_l.push(e.arg_names[li])
                     li = ct_step_inc(li)
                 }
@@ -836,7 +836,7 @@ impl ComptimeEvaluator {
                 self.rewrite_def_site_imports_in_expr(e.rhs, locals, ct_step_inc(depth))
                 self.rewrite_def_site_imports_in_expr(e.cond, locals, ct_step_inc(depth))
                 var ai = 0
-                while ai < len(e.args) {
+                while ai < e.args.len() {
                     self.rewrite_def_site_imports_in_expr(e.args[ai], locals, ct_step_inc(depth))
                     ai = ct_step_inc(ai)
                 }
@@ -941,7 +941,7 @@ impl ComptimeEvaluator {
         }
         let saved_decl_rt = self.runtime_locals
         var rpi = 0
-        while rpi < len(nparams) {
+        while rpi < nparams.len() {
             if !nparams[rpi].name.is_empty() {
                 self.runtime_locals.push(nparams[rpi].name)
             }
@@ -949,7 +949,7 @@ impl ComptimeEvaluator {
         }
         var nclauses List[syntax.ExprId] = []
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             match self.instantiate_expr(d.clauses[ci], env, ct_step_inc(depth)) {
                 Ok(ce) => { nclauses.push(ce) }
                 Err(err) => {
@@ -979,11 +979,11 @@ impl ComptimeEvaluator {
         self.generic_type_params = saved_gtp_inner
         var nattrs List[syntax.AttrNode] = []
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             let a = d.attrs[ai]
             var a_args List[syntax.ExprId] = []
             var aj = 0
-            while aj < len(a.args) {
+            while aj < a.args.len() {
                 a_args.push(self.instantiate_expr(a.args[aj], env, ct_step_inc(depth))?)
                 aj = ct_step_inc(aj)
             }
@@ -998,7 +998,7 @@ impl ComptimeEvaluator {
         }
         var has_tp_splice = false
         var tsi = 0
-        while tsi < len(d.type_param_splices) {
+        while tsi < d.type_param_splices.len() {
             if d.type_param_splices[tsi].is_some() {
                 has_tp_splice = true
                 break
@@ -1006,9 +1006,9 @@ impl ComptimeEvaluator {
             tsi = ct_step_inc(tsi)
         }
         var ngparams List[syntax.GenericParamNode] = []
-        if !has_tp_splice && len(d.generic_params) > 0 {
+        if !has_tp_splice && d.generic_params.len() > 0 {
             var gpi = 0
-            while gpi < len(d.generic_params) {
+            while gpi < d.generic_params.len() {
                 let gp = d.generic_params[gpi]
                 let gname = self.resolve_unquote_name(gp.name, env, gp.span, ct_step_inc(depth))?
                 let gcty = if gp.const_ty.is_some() {
@@ -1043,7 +1043,7 @@ impl ComptimeEvaluator {
             }
         }
         let idx = did.raw() - 1
-        if idx >= 0 && idx < len(self.ctx.arena.decls) {
+        if idx >= 0 && idx < self.ctx.arena.decls.len() {
             var nd = self.ctx.arena.decls[idx]
             nd.name = nname
             nd.target_name = ntgt
@@ -1074,19 +1074,52 @@ pub record TopMacroExpandOut {
     pub injected List[ImportBinding]
 }
 
+/// Concatenates `prefix` ahead of `body` while keeping any top-of-file `@file(...)`
+/// directives in `body` strictly first (preserving `D-88` top-of-file placement).
+pure fn prepend_decls_after_file_attrs(
+    arena syntax.AstArena,
+    prefix List[syntax.DeclId],
+    body List[syntax.DeclId]
+) List[syntax.DeclId] {
+    if prefix.len() == 0 {
+        return body
+    }
+    var out List[syntax.DeclId] = []
+    var b_idx = 0
+    while b_idx < body.len() {
+        let did = body[b_idx].raw()
+        if did > 0 && did <= arena.decls.len() && arena.decls[did - 1].is_file_attr() {
+            out.push(body[b_idx])
+            b_idx = ct_step_inc(b_idx)
+        } else {
+            break
+        }
+    }
+    var i = 0
+    while i < prefix.len() {
+        out.push(prefix[i])
+        i = ct_step_inc(i)
+    }
+    while b_idx < body.len() {
+        out.push(body[b_idx])
+        b_idx = ct_step_inc(b_idx)
+    }
+    out
+}
+
 /// Concatenates `prefix` ahead of `body` without mutating either slice during iteration.
 pure fn prepend_decls(prefix List[syntax.DeclId], body List[syntax.DeclId]) List[syntax.DeclId] {
-    if len(prefix) == 0 {
+    if prefix.len() == 0 {
         return body
     }
     var out List[syntax.DeclId] = []
     var i = 0
-    while i < len(prefix) {
+    while i < prefix.len() {
         out.push(prefix[i])
         i = ct_step_inc(i)
     }
     var j = 0
-    while j < len(body) {
+    while j < body.len() {
         out.push(body[j])
         j = ct_step_inc(j)
     }
@@ -1104,16 +1137,16 @@ impl ComptimeContext {
         injected List[ImportBinding],
         inout out_imp_decls List[syntax.DeclId]
     ) {
-        if len(injected) == 0 {
+        if injected.len() == 0 {
             return
         }
         var added = false
         var i = 0
-        while i < len(injected) {
+        while i < injected.len() {
             let imp = injected[i]
             var already = false
             var j = 0
-            while j < len(target_mod.imports) {
+            while j < target_mod.imports.len() {
                 if target_mod.imports[j].pkg_path == imp.pkg_path
                     && target_mod.imports[j].alias_name == imp.alias_name {
                     already = true
@@ -1156,113 +1189,5 @@ impl ComptimeContext {
         if added {
             self.set_file_scope(target_mod.pkg_name, target_mod.file_path, target_mod.imports, target_mod.attr_scope)
         }
-    }
-
-    /// Invokes a `@derive_impl` comptime generator with:
-    ///   1. `TypeInfo` built in the target type's defining file scope (so field aliases/refinements resolve there),
-    ///   2. Fresh `HygieneId` + caller-module `avoid_names` (preventing macro-local capture!),
-    ///   3. Active file scope switched to the `@derive_impl`'s defining module (so private helpers & imports resolve!),
-    ///   4. Definition-site import hygiene for cross-package `quote items`.
-    pure fn invoke_derive_impl_hygienic(
-        inout self,
-        inout target_mod ExpandedModule,
-        inout out_imp_decls List[syntax.DeclId],
-        target_decl syntax.DeclNode,
-        trait_name Text,
-        gen_ref IndexedDecl,
-        gen_fn syntax.DeclNode
-    ) Result[List[syntax.DeclId], ComptimeError] {
-        var ev = ComptimeEvaluator.new(self)
-        // 1. Build TypeInfo strictly in the target record/enum's defining scope
-        let ti = ev.ctx.build_type_info_checked(target_decl.name, target_decl.span)?
-        let ti_val = ev.heap.box_type_info(ti)
-        // 2. Collect caller names + allocate fresh HygieneId
-        var avoid List[Text] = []
-        Hygienizer.collect_names_decls(ev.ctx.arena, target_mod.decls, avoid, 0)
-        let hyg_id = ev.ctx.fresh_hygiene_id()
-        // 3. Switch to @derive_impl defining module scope & bind cross-package quote target
-        let prev_pkg = ev.ctx.active_pkg
-        let prev_file = ev.ctx.active_file
-        let prev_imps = ev.ctx.active_imports
-        let prev_attrs = ev.ctx.active_attr_scope
-        ev.active_macro_hyg_id = hyg_id
-        ev.active_macro_avoid = avoid
-        ev.quote_target_pkg = target_mod.pkg_name
-        ev.quote_target_imports = target_mod.imports
-        ev.quote_injected_imports = []
-        if !gen_ref.pkg_name.is_empty() {
-            ev.ctx.activate_file_scope(gen_ref.pkg_name, gen_ref.file_path)
-        }
-        let outcome = ev.invoke_fn_with_writebacks(gen_fn, [ti_val], target_decl.span)
-        let injected = ev.quote_injected_imports
-        ev.ctx.active_pkg = prev_pkg
-        ev.ctx.active_file = prev_file
-        ev.ctx.active_imports = prev_imps
-        ev.ctx.active_attr_scope = prev_attrs
-        ev.active_macro_hyg_id = HygieneId.none()
-        ev.quote_target_pkg = ""
-        ev.quote_target_imports = []
-        ev.quote_injected_imports = []
-        if !outcome.flow.is_normal() {
-            return Err(outcome.flow.err)
-        }
-        let res_node = ev.heap.get(outcome.flow.val)
-        var out List[syntax.DeclId] = []
-        if res_node.kind.tag() == CtValKind.CvQuoteItems.tag() {
-            self = ev.ctx
-            var gi = 0
-            while gi < len(res_node.ast_decls) {
-                let gdid = res_node.ast_decls[gi]
-                match self.get_decl(gdid) {
-                    Some(gd) => {
-                        self.record_origin(
-                            gd.id,
-                            "derive_impl",
-                            trait_name ++ "(" ++ target_decl.name ++ ")",
-                            target_mod.pkg_name,
-                            target_mod.file_path,
-                            target_decl.span
-                        )
-                    }
-                    None => {}
-                }
-                out.push(gdid)
-                gi = ct_step_inc(gi)
-            }
-        } else if res_node.kind.tag() == CtValKind.CvText.tag() && !res_node.text_val.trim().is_empty() {
-            let parsed = match syntax.Parser.parse_source(res_node.text_val) {
-                Ok(p) => p
-                Err(se) => {
-                    return Err(ComptimeError.parse_err(
-                            "parse error in `@derive_impl(" ++ trait_name ++ ")`: " ++ se.message,
-                            target_decl.span
-                    ))
-                }
-            }
-            self = ev.ctx
-            let imp = AstCloner.import_program_decls(parsed.arena, parsed.program, self.arena)?
-            var gi = 0
-            while gi < len(imp) {
-                match self.get_decl(imp[gi]) {
-                    Some(gd) => {
-                        self.record_origin(
-                            gd.id,
-                            "derive_impl",
-                            trait_name ++ "(" ++ target_decl.name ++ ")",
-                            target_mod.pkg_name,
-                            target_mod.file_path,
-                            target_decl.span
-                        )
-                    }
-                    None => {}
-                }
-                out.push(imp[gi])
-                gi = ct_step_inc(gi)
-            }
-        } else {
-            self = ev.ctx
-        }
-        self.apply_injected_quote_imports(target_mod, injected, out_imp_decls)
-        Ok(out)
     }
 }

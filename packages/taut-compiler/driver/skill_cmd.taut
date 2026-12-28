@@ -84,7 +84,7 @@ impl SkillVerifyReport {
             b.push_int(self.failed)
             b.push_line(" failed")
             var i = 0
-            while i < len(self.failures) {
+            while i < self.failures.len() {
                 let f = self.failures[i]
                 b.push("  [")
                 b.push(f.topic)
@@ -103,7 +103,7 @@ impl SkillVerifyReport {
     pub pure fn to_json(self) Text {
         var fails List[json.JsonValue] = []
         var i = 0
-        while i < len(self.failures) {
+        while i < self.failures.len() {
             let f = self.failures[i]
             fails.push(
                 json.JsonValue.object()
@@ -159,7 +159,17 @@ impl SkillCmd {
     }
 
     /// Parses argv tokens after `skill` (`tautc skill [...]`) fail-closed.
-    pub pure fn parse_args(tail List[Text]) Result[SkillCliConfig, Text] {
+    pub pure fn parse_args(tail List[Text]) Result[SkillCliConfig, Text]
+        ensures match result { Ok(_) => true, Err(_) => tail.len() > 0 }
+    {
+        if tail.len() == 0 {
+            return Ok(SkillCliConfig {
+                    action = SkillAction.ActGuide
+                    has_topic = false
+                    topic = SkillTopic.TopicOverview
+                    as_json = false
+            })
+        }
         var want_help = false
         var want_list = false
         var want_verify = false
@@ -168,7 +178,7 @@ impl SkillCmd {
         var raw_topic = ""
 
         var i = 0
-        while i < len(tail) {
+        while i < tail.len() {
             let a = tail[i]
             if a.match("-h" | "--help" | "help") {
                 want_help = true
@@ -193,7 +203,7 @@ impl SkillCmd {
                 raw_topic = tv
             } else if a.match("--topic" | "show") {
                 let nxt = d_inc(i)
-                if nxt >= len(tail) {
+                if nxt >= tail.len() {
                     return Err("option `" ++ a ++ "` requires a topic name (available: " ++ SkillCmd.available_topics_csv() ++ ")")
                 }
                 let tv = tail[nxt].trim()
@@ -261,6 +271,10 @@ impl SkillCmd {
 
     /// Canonical retired legacy syntax catalog (shared by Markdown overview & `--json`).
     pub pure fn retired_syntax_rules() List[RetiredSyntaxRule] {
+        SkillCmd.retired_syntax_rules_impl()
+    }
+
+    pure fn retired_syntax_rules_impl() List[RetiredSyntaxRule] {
         [
             RetiredSyntaxRule {
                 code = "E0452"
@@ -337,6 +351,10 @@ impl SkillCmd {
 
     /// Renders the concise default `overview` guide + live index of all `skills/*/SKILL.md` files.
     pub pure fn render_overview_body() Text {
+        SkillCmd.render_overview_body_impl()
+    }
+
+    pure fn render_overview_body_impl() Text {
         let b = text.TextBuilder.new()
         b.push_line("# Taut Agent Skill Guide (v0.8.0 · Pure-Taut Self-Hosting Compiler)")
         b.push_line("")
@@ -393,9 +411,9 @@ impl SkillCmd {
         b.push_line("## 4. Focused Skills (Single Source of Truth: `skills/*/SKILL.md`)")
         let files = SkillTopic.skill_files()
         var i = 0
-        while i < len(files) {
+        while i < files.len() {
             let t = files[i]
-            let n_ex = SkillCmd.count_topic_examples(t)
+            let n_ex = SkillCmd.count_skill_file_examples(t)
             b.push("- `tautc skill --topic ")
             b.push(t.slug())
             b.push("` (aliases: ")
@@ -409,9 +427,17 @@ impl SkillCmd {
         b.finish()
     }
 
+    pure fn count_skill_file_examples(topic SkillTopic) Int {
+        SkillCmd.extract_taut_examples(topic.slug(), topic.embedded_markdown()).len()
+    }
+
     /// Returns the raw Markdown body (without sentinel) for any valid `SkillTopic`.
-    @deny(wildcard_match)
     pub pure fn topic_body(topic SkillTopic) Text {
+        SkillCmd.topic_body_impl(topic)
+    }
+
+    @deny(wildcard_match)
+    pure fn topic_body_impl(topic SkillTopic) Text {
         match topic {
             SkillTopic.TopicOverview => SkillCmd.render_overview_body()
             SkillTopic.TopicCore | SkillTopic.TopicVerify | SkillTopic.TopicSystems
@@ -423,6 +449,10 @@ impl SkillCmd {
 
     /// Renders a complete topic guide ending with the explicit truncation sentinel.
     pub pure fn render_topic(topic SkillTopic) Text {
+        SkillCmd.render_topic_impl(topic)
+    }
+
+    pure fn render_topic_impl(topic SkillTopic) Text {
         let body = SkillCmd.topic_body(topic)
         let b = text.TextBuilder.new()
         b.push(body)
@@ -437,6 +467,10 @@ impl SkillCmd {
     /// Extracts all ```` ```taut ```` fenced code blocks from Markdown.
     /// Returns `(examples, unclosed_fence_line)` (`unclosed_fence_line == 0` when clean).
     pub pure fn extract_taut_examples_checked(topic_name Text, md Text) (List[SkillExample], Int) {
+        SkillCmd.extract_taut_examples_checked_impl(topic_name, md)
+    }
+
+    pure fn extract_taut_examples_checked_impl(topic_name Text, md Text) (List[SkillExample], Int) {
         let ls = md.lines()
         var out List[SkillExample] = []
         var in_taut = false
@@ -444,7 +478,7 @@ impl SkillCmd {
         var start_line = 0
         var cur = text.TextBuilder.new()
         var i = 0
-        while i < len(ls) {
+        while i < ls.len() {
             let line = ls[i]
             let tr = line.trim()
             if !in_taut && !in_other {
@@ -459,7 +493,7 @@ impl SkillCmd {
                 if tr == "```" {
                     out.push(SkillExample {
                             topic = topic_name
-                            index = d_inc(len(out))
+                            index = d_inc(out.len())
                             start_line = start_line
                             code = cur.finish()
                     })
@@ -480,23 +514,29 @@ impl SkillCmd {
     }
 
     pub pure fn extract_taut_examples(topic_name Text, md Text) List[SkillExample] {
+        SkillCmd.extract_taut_examples_impl(topic_name, md)
+    }
+
+    pure fn extract_taut_examples_impl(topic_name Text, md Text) List[SkillExample] {
         let (exs, _) = SkillCmd.extract_taut_examples_checked(topic_name, md)
         exs
     }
 
-    pub pure fn count_topic_examples(topic SkillTopic) Int {
+    pub pure fn count_topic_examples(topic SkillTopic) Int
+        ensures result >= 0
+    {
         let md = SkillCmd.topic_body(topic)
-        len(SkillCmd.extract_taut_examples(topic.slug(), md))
+        SkillCmd.extract_taut_examples(topic.slug(), md).len()
     }
 
     /// Inspects a parsed AST for retired attributes (`E0456`-`E0458`), deprecated procedural
     /// type info (`W0455`), and lexical `wrapping { ... }` (`W0460`) fail-closed.
     pure fn check_retired_syntax_ast(arena syntax.AstArena) Option[Text] {
         var di = 0
-        while di < len(arena.decls) {
+        while di < arena.decls.len() {
             let d = arena.decls[di]
             var ai = 0
-            while ai < len(d.attrs) {
+            while ai < d.attrs.len() {
                 let ap = d.attrs[ai].path
                 if ap.match("verify.pin" | "pin") {
                     return Some("error[E0456]: retired `@verify.pin` (use `@verify.lean(\"proofs/File.lean#thm\")`)")
@@ -513,14 +553,14 @@ impl SkillCmd {
         }
 
         var ei = 0
-        while ei < len(arena.exprs) {
+        while ei < arena.exprs.len() {
             let en = arena.exprs[ei]
             if en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
                 return Some("warning[W0460]: deprecated lexical `wrapping { ... }` (use `Wrapping[T]` or `.wrapping_as(T)`)")
             }
             if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.lhs.is_some() {
                 let cid = en.lhs.raw() - 1
-                if cid >= 0 && cid < len(arena.exprs) {
+                if cid >= 0 && cid < arena.exprs.len() {
                     let callee = arena.exprs[cid]
                     if callee.kind.tag() == syntax.ExprKind.ExIdent.tag()
                         && callee.text.match("size_of" | "align_of" | "offset_of" | "type_name") {
@@ -531,7 +571,7 @@ impl SkillCmd {
                     }
                     if callee.kind.tag() == syntax.ExprKind.ExIndex.tag() && callee.lhs.is_some() {
                         let base_id = callee.lhs.raw() - 1
-                        if base_id >= 0 && base_id < len(arena.exprs) {
+                        if base_id >= 0 && base_id < arena.exprs.len() {
                             let base_e = arena.exprs[base_id]
                             if base_e.kind.tag() == syntax.ExprKind.ExIdent.tag()
                                 && base_e.text.match("size_of" | "align_of" | "offset_of" | "type_name") {
@@ -550,8 +590,14 @@ impl SkillCmd {
     }
 
     /// Verifies a single Taut snippet via `syntax.Parser` + retired-syntax AST check + `PureVerifier.check_source`.
-    pub pure fn verify_single_snippet(code Text) Option[Text] {
-        let parsed = match syntax.Parser.parse_source(code) {
+    pub pure fn verify_single_snippet(code Text) Option[Text]
+        ensures match result { Some(_) => true, None => code.len() > 0 }
+    {
+        if code.len() == 0 {
+            return Some("empty snippet")
+        }
+        let src_code = code
+        let parsed = match syntax.Parser.parse_source(src_code) {
             Ok(p) => p
             Err(se) => {
                 return Some(
@@ -563,9 +609,9 @@ impl SkillCmd {
             Some(msg) => { return Some(msg) }
             None => {}
         }
-        let rep = taut_verify_pure.PureVerifier.check_source(code, true)
-        if !rep.ok || len(rep.diagnostics) > 0 {
-            if len(rep.diagnostics) > 0 {
+        let rep = taut_verify_pure.PureVerifier.check_source(src_code, true)
+        if !rep.ok || rep.diagnostics.len() > 0 {
+            if rep.diagnostics.len() > 0 {
                 let d0 = rep.diagnostics[0]
                 return Some(
                     "verify error[" ++ d0.code.code_str() ++ "] line " ++ text.from_int(d0.line)
@@ -577,7 +623,7 @@ impl SkillCmd {
                 ++ ", clauses_unsupported=" ++ text.from_int(rep.clauses_unsupported)
             )
         }
-        if len(rep.warnings) > 0 {
+        if rep.warnings.len() > 0 {
             return Some("retired/warning diagnostic forbidden in skill example: " ++ rep.warnings[0])
         }
         None
@@ -585,7 +631,9 @@ impl SkillCmd {
 
     /// Extracts and verifies every ```` ```taut ```` block in `md` (fail-closed on 0 blocks,
     /// unclosed fence, parse error, verifier error, or retired-syntax warning).
-    pub pure fn verify_examples_in_markdown(topic_name Text, md Text) SkillVerifyReport {
+    pub pure fn verify_examples_in_markdown(topic_name Text, md Text) SkillVerifyReport
+        ensures result.total_examples >= 0 && result.passed >= 0 && result.failed >= 0
+    {
         let (examples, unclosed_line) = SkillCmd.extract_taut_examples_checked(topic_name, md)
         var failures List[SkillExampleFailure] = []
         var passed = 0
@@ -593,7 +641,7 @@ impl SkillCmd {
         if unclosed_line > 0 {
             failures.push(SkillExampleFailure {
                     topic = topic_name
-                    index = d_inc(len(examples))
+                    index = d_inc(examples.len())
                     start_line = unclosed_line
                     code = ""
                     reason = "unclosed ```taut code fence"
@@ -601,7 +649,9 @@ impl SkillCmd {
         }
 
         var i = 0
-        while i < len(examples) {
+        while i < examples.len()
+            invariant i >= 0 && passed >= 0
+        {
             let ex = examples[i]
             match SkillCmd.verify_single_snippet(ex.code) {
                 Some(reason) => {
@@ -620,7 +670,7 @@ impl SkillCmd {
             i = d_inc(i)
         }
 
-        if len(examples) == 0 && len(failures) == 0 {
+        if examples.len() == 0 && failures.len() == 0 {
             failures.push(SkillExampleFailure {
                     topic = topic_name
                     index = 0
@@ -630,8 +680,8 @@ impl SkillCmd {
             })
         }
 
-        let total = len(examples)
-        let failed = len(failures)
+        let total = examples.len()
+        let failed = failures.len()
         SkillVerifyReport {
             ok = failed == 0 && total > 0
             total_examples = total
@@ -642,25 +692,31 @@ impl SkillCmd {
     }
 
     /// Self-verifies every ```` ```taut ```` code block across ALL embedded skills (`overview` + 7 `SKILL.md`).
-    pub pure fn verify_all_topics() SkillVerifyReport {
+    pub pure fn verify_all_topics() SkillVerifyReport
+        ensures result.total_examples >= 0 && result.passed >= 0 && result.failed >= 0
+    {
         let topics = SkillTopic.all()
         var total = 0
         var passed = 0
         var failures List[SkillExampleFailure] = []
         var ti = 0
-        while ti < len(topics) {
+        while ti < topics.len()
+            invariant ti >= 0 && total >= 0 && passed >= 0
+        {
             let t = topics[ti]
             let sub = SkillCmd.verify_examples_in_markdown(t.slug(), SkillCmd.topic_body(t))
             total = d_add(total, sub.total_examples)
             passed = d_add(passed, sub.passed)
             var fi = 0
-            while fi < len(sub.failures) {
+            while fi < sub.failures.len()
+                invariant fi >= 0
+            {
                 failures.push(sub.failures[fi])
                 fi = d_inc(fi)
             }
             ti = d_inc(ti)
         }
-        let failed = len(failures)
+        let failed = failures.len()
         SkillVerifyReport {
             ok = failed == 0 && total > 0
             total_examples = total
@@ -670,19 +726,26 @@ impl SkillCmd {
         }
     }
 
-    pub pure fn verify_topic(topic SkillTopic) SkillVerifyReport {
-        SkillCmd.verify_examples_in_markdown(topic.slug(), SkillCmd.topic_body(topic))
+    pub pure fn verify_topic(topic SkillTopic) SkillVerifyReport
+        ensures result.total_examples >= 0 && result.passed >= 0 && result.failed >= 0
+    {
+        let r = SkillCmd.verify_examples_in_markdown(topic.slug(), SkillCmd.topic_body(topic))
+        r
     }
 
     /// Renders `--list` human table with aliases, source paths, and live snippet counts.
     pub pure fn render_list_human() Text {
+        SkillCmd.render_list_human_impl()
+    }
+
+    pure fn render_list_human_impl() Text {
         let b = text.TextBuilder.new()
         b.push_line("Built-in Taut Agent Skills (`tautc skill --topic <name>`, v" ++ SKILL_VERSION ++ "):")
         b.push_line("")
         let topics = SkillTopic.all()
         var total_snips = 0
         var i = 0
-        while i < len(topics) {
+        while i < topics.len() {
             let t = topics[i]
             let cnt = SkillCmd.count_topic_examples(t)
             total_snips = d_add(total_snips, cnt)
@@ -699,9 +762,9 @@ impl SkillCmd {
             i = d_inc(i)
         }
         b.push("\nTotal: ")
-        b.push_int(len(topics))
+        b.push_int(topics.len())
         b.push(" topics (")
-        b.push_int(len(SkillTopic.skill_files()))
+        b.push_int(SkillTopic.skill_files().len())
         b.push(" skills/*/SKILL.md + overview), ")
         b.push_int(total_snips)
         b.push_line(" CI-verified ```taut snippets.")
@@ -712,7 +775,7 @@ impl SkillCmd {
         let topics = SkillTopic.all()
         var arr List[json.JsonValue] = []
         var i = 0
-        while i < len(topics) {
+        while i < topics.len() {
             let t = topics[i]
             arr.push(
                 json.JsonValue.object()
@@ -733,7 +796,7 @@ impl SkillCmd {
         let rules = SkillCmd.retired_syntax_rules()
         var arr List[json.JsonValue] = []
         var i = 0
-        while i < len(rules) {
+        while i < rules.len() {
             let r = rules[i]
             arr.push(
                 json.JsonValue.object()
@@ -752,11 +815,11 @@ impl SkillCmd {
         var arr List[json.JsonValue] = []
         let list_topics = if has_topic { [topic] } else { SkillTopic.all() }
         var ti = 0
-        while ti < len(list_topics) {
+        while ti < list_topics.len() {
             let t = list_topics[ti]
             let exs = SkillCmd.extract_taut_examples(t.slug(), SkillCmd.topic_body(t))
             var ei = 0
-            while ei < len(exs) {
+            while ei < exs.len() {
                 let ex = exs[ei]
                 arr.push(
                     json.JsonValue.object()
@@ -774,6 +837,10 @@ impl SkillCmd {
 
     /// Emits machine-readable `taut-skill-v1` JSON (`--json` and `--topic <name> --json`).
     pub pure fn render_json(has_topic Bool, topic SkillTopic) Text {
+        SkillCmd.render_json_impl(has_topic, topic)
+    }
+
+    pure fn render_json_impl(has_topic Bool, topic SkillTopic) Text {
         let selected = if has_topic { topic } else { SkillTopic.TopicOverview }
         json.JsonValue.object()
         .set("format", json.JStr(SKILL_FORMAT))
@@ -800,7 +867,9 @@ impl SkillCmd {
 
     /// Executes `tautc skill <tail...>` and returns the CLI exit code.
     @deny(wildcard_match)
-    pub fn run_argv(tail List[Text]) Int {
+    pub fn run_argv(tail List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
         let cfg = match SkillCmd.parse_args(tail) {
             Ok(c) => c
             Err(e) => {

@@ -183,17 +183,19 @@ pub record LspPos {
 }
 
 impl LspPos {
-    pub pure fn new(line Int, character Int) LspPos {
+    pub pure fn new(line Int, character Int) LspPos
+        ensures result.line.raw() == (if line < 0 { 0 } else { line })
+        ensures result.character.raw() == (if character < 0 { 0 } else { character })
+    {
         let l = if line < 0 { 0 } else { line }
         let c = if character < 0 { 0 } else { character }
         LspPos { line = LineNum.from(l), character = Utf16Col.from(c) }
     }
 
     pub pure fn to_json(self) json.JsonValue {
-        var obj = json.JsonValue.object()
-        obj.put("line", json.JInt(self.line.raw()))
-        obj.put("character", json.JInt(self.character.raw()))
-        obj
+        json.JsonValue.object()
+        .set("line", json.JInt(self.line.raw()))
+        .set("character", json.JInt(self.character.raw()))
     }
 }
 
@@ -208,10 +210,9 @@ impl LspRange {
     }
 
     pub pure fn to_json(self) json.JsonValue {
-        var obj = json.JsonValue.object()
-        obj.put("start", self.start.to_json())
-        obj.put("end", self.end.to_json())
-        obj
+        json.JsonValue.object()
+        .set("start", self.start.to_json())
+        .set("end", self.end.to_json())
     }
 }
 
@@ -221,11 +222,15 @@ pub record PosMapper {
 }
 
 impl PosMapper {
-    pub pure fn new(source Text) PosMapper {
+    pub pure fn new(source Text) PosMapper
+        ensures result.line_starts.len() >= 1 && result.source == source
+    {
         var starts List[Int] = [0]
         let n = source.len()
         var i = 0
-        while i < n {
+        while i < n
+            invariant i >= 0 && starts.len() >= 1
+        {
             if source.byte_at(i) == 10 {
                 starts.push(loader.sat_inc(i))
             }
@@ -235,17 +240,26 @@ impl PosMapper {
     }
 
     pub pure fn line_count(self) Int {
-        len(self.line_starts)
+        self.line_starts.len()
     }
 
     /// Converts a 0-based UTF-8 byte offset into an exact 0-based LSP UTF-16 `(line, character)`.
-    pub pure fn offset_to_pos(self, off Utf8Off) LspPos {
+    pub pure fn offset_to_pos(self, off Utf8Off) LspPos
+        ensures self.line_starts.len() == 0 => result.line.raw() == 0
+        ensures self.line_starts.len() > 0 => result.line.raw() < self.line_starts.len()
+    {
         let n = self.source.len()
         let clamped = if off.raw() > n { n } else { off.raw() }
+        let n_lines = self.line_starts.len()
+        if n_lines == 0 {
+            return LspPos { line = LineNum.from(0), character = Utf16Col.from(0) }
+        }
         // Find greatest line index whose start <= clamped
         var line = 0
         var li = 1
-        while li < len(self.line_starts) {
+        while li < self.line_starts.len()
+            invariant li >= 1 && line >= 0 && line < self.line_starts.len()
+        {
             if self.line_starts[li] <= clamped {
                 line = li
             } else {
@@ -253,22 +267,19 @@ impl PosMapper {
             }
             li = loader.sat_inc(li)
         }
-        let raw_start = if line >= 0 && line < len(self.line_starts) {
-            self.line_starts[line]
-        } else {
-            0
-        }
-        let line_start = if raw_start < 0 { 0 } else { raw_start }
+        let out_line = if line >= 0 && line < self.line_starts.len() { line } else { 0 }
+        let raw_start = if out_line >= 0 && out_line < self.line_starts.len() { self.line_starts[out_line] } else { 0 }
+        let line_start = if raw_start < 0 { 0 } else if raw_start > n { n } else { raw_start }
         var cur = line_start
         var col = 0
         while cur < clamped && cur < n
-            invariant cur >= 0 && col >= 0
+            invariant cur >= 0 && cur <= n && col >= 0
         {
             let step = utf8_lead_byte_len(self.source.byte_at(cur))
             let units = utf8_codepoint_utf16_units(step)
-            if cur <= MAX_LSP_INT - 4 {
+            if cur <= MAX_LSP_INT - step {
                 let next_cur = cur + step
-                if next_cur <= clamped {
+                if next_cur <= clamped && next_cur <= n {
                     cur = next_cur
                     if col >= 0 && col <= MAX_LSP_INT - 2 && units >= 1 && units <= 2 {
                         col = utf16_pos_step_monotone(col, units)
@@ -278,25 +289,18 @@ impl PosMapper {
                     break
                 }
             } else {
-                let rem = (MAX_LSP_INT - cur) - step
-                if rem >= 0 && MAX_LSP_INT - rem <= clamped {
-                    cur = MAX_LSP_INT - rem
-                    if col >= 0 && col <= MAX_LSP_INT - 2 && units >= 1 && units <= 2 {
-                        col = utf16_pos_step_monotone(col, units)
-                    }
-                } else {
-                    // Offset fell inside a multi-byte sequence; snap cleanly to codepoint boundary.
-                    break
-                }
+                break
             }
         }
-        LspPos.new(line, col)
+        LspPos { line = LineNum.from(out_line), character = Utf16Col.from(col) }
     }
 
     /// Converts a 0-based LSP UTF-16 `(line, character)` into its exact UTF-8 byte offset.
-    pub pure fn pos_to_offset(self, pos LspPos) Utf8Off {
+    pub pure fn pos_to_offset(self, pos LspPos) Utf8Off
+        ensures result.raw() <= self.source.len()
+    {
         let n = self.source.len()
-        let total_lines = len(self.line_starts)
+        let total_lines = self.line_starts.len()
         if total_lines == 0 {
             return Utf8Off.from(0)
         }
@@ -305,9 +309,9 @@ impl PosMapper {
             return Utf8Off.from(n)
         }
         let raw_start = self.line_starts[line]
-        let line_start = if raw_start < 0 { 0 } else { raw_start }
+        let line_start = if raw_start < 0 { 0 } else if raw_start > n { n } else { raw_start }
         let next_line = loader.sat_inc(line)
-        let line_end = if next_line >= 0 && next_line < len(self.line_starts) {
+        let line_end = if next_line >= 0 && next_line < self.line_starts.len() {
             let next_start = self.line_starts[next_line]
             let before_nl = loader.sat_dec(next_start)
             if before_nl > line_start && before_nl <= n && self.source.byte_at(loader.sat_dec(before_nl)) == 13 {
@@ -322,30 +326,17 @@ impl PosMapper {
         var cur = line_start
         var col = 0
         while cur < line_end && cur < n && col < target_col
-            invariant cur >= 0 && col >= 0
+            invariant cur >= 0 && cur <= n && col >= 0
         {
             let step = utf8_lead_byte_len(self.source.byte_at(cur))
             let units = utf8_codepoint_utf16_units(step)
-            if cur <= MAX_LSP_INT - 4 {
-                let next_cur = cur + step
-                if next_cur <= n {
-                    cur = next_cur
-                } else {
-                    cur = n
-                }
-            } else {
-                let rem = (MAX_LSP_INT - cur) - step
-                if rem >= 0 && MAX_LSP_INT - rem <= n {
-                    cur = MAX_LSP_INT - rem
-                } else {
-                    cur = n
-                }
-            }
+            cur = if cur <= MAX_LSP_INT - step && cur + step <= n { cur + step } else { n }
             if col >= 0 && col <= MAX_LSP_INT - 2 && units >= 1 && units <= 2 {
                 col = utf16_pos_step_monotone(col, units)
             }
         }
-        Utf8Off.from(cur)
+        let out_cur = if cur >= 0 && cur <= self.source.len() { cur } else { self.source.len() }
+        Utf8Off.from(out_cur)
     }
 
     /// Converts a `syntax.Span` into an LSP `LspRange` (exact UTF-16 start & end).
@@ -376,6 +367,26 @@ pub record JsonRpcCodec {
     pub max_frame Int
 }
 
+/// Case-insensitive zero-allocation match for `"content-length"`.
+pure fn is_content_length_key(k Text) Bool {
+    let target = "content-length"
+    if k.len() != target.len() {
+        return false
+    }
+    var i = 0
+    while i < k.len() && i < target.len()
+        invariant i >= 0
+    {
+        let b = k.byte_at(i).as(Int)
+        let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
+        if lb != target.byte_at(i).as(Int) {
+            return false
+        }
+        i = loader.sat_inc(i)
+    }
+    true
+}
+
 impl JsonRpcCodec {
     pub pure fn new() JsonRpcCodec {
         JsonRpcCodec { max_frame = MAX_FRAME_BYTES }
@@ -396,25 +407,32 @@ impl JsonRpcCodec {
     }
 
     /// Parses the `Content-Length` integer from a header block (case-insensitive key match).
-    pure fn parse_content_length(headers Text) Result[Int, Text] {
+    pure fn parse_content_length(headers Text) Result[Int, Text]
+        ensures match result {
+        Ok(n) => n >= 0 && n <= MAX_FRAME_BYTES
+        Err(_) => true
+    }
+    {
         let lines = headers.split("\r\n")
         var i = 0
-        while i < len(lines) {
+        while i < lines.len()
+            invariant i >= 0
+        {
             let line = lines[i].trim()
             match line.find(":") {
                 Some(colon) => {
-                    let key = loader.safe_slice(line, 0, colon).trim().to_ascii_lower()
-                    if key == "content-length" {
+                    let key = loader.safe_slice(line, 0, colon).trim()
+                    if is_content_length_key(key) {
                         let raw_val = loader.safe_slice(line, loader.sat_inc(colon), line.len()).trim()
+                        var parsed_v = -1
                         match raw_val.parse_int() {
-                            Ok(n) => {
-                                if !frame_len_valid(n, MAX_FRAME_BYTES) {
-                                    return Err("invalid Content-Length out of bounds")
-                                }
-                                return Ok(n)
-                            }
+                            Ok(n) => { parsed_v = n }
                             Err(_) => { return Err("non-integer Content-Length header") }
                         }
+                        if parsed_v >= 0 && parsed_v <= MAX_FRAME_BYTES && frame_len_valid(parsed_v, MAX_FRAME_BYTES) {
+                            return Ok(parsed_v)
+                        }
+                        return Err("invalid Content-Length out of bounds")
                     }
                 }
                 None => {}
@@ -425,7 +443,12 @@ impl JsonRpcCodec {
     }
 
     /// Decodes the next framed message starting at byte offset `cursor` in `stream`.
-    pub pure fn decode_next_frame(stream Text, cursor Int) Result[DecodedFrame, Text] {
+    pub pure fn decode_next_frame(stream Text, cursor Int) Result[DecodedFrame, Text]
+        ensures match result {
+        Ok(_) => cursor >= 0 && cursor <= stream.len()
+        Err(_) => true
+    }
+    {
         let total = stream.len()
         if cursor < 0 || cursor > total {
             return Err("frame cursor out of bounds")
@@ -445,24 +468,39 @@ impl JsonRpcCodec {
             return Err("truncated LSP frame body")
         }
         let body_end = loader.sat_add(header_end, body_len)
+        if body_end <= cursor || body_end > total {
+            return Err("truncated LSP frame body")
+        }
         let body = loader.safe_slice(stream, header_end, body_end)
-        let flen = if body_len >= 0 { FrameLen.from(body_len) } else { FrameLen.from(0) }
+        let flen = FrameLen.from(body_len)
         Ok(DecodedFrame { body = body, next_pos = body_end, byte_len = flen })
     }
 
     /// Decodes every sequential framed JSON-RPC message in `stream`.
-    pub pure fn decode_all_frames(stream Text) Result[List[Text], Text] {
+    pub pure fn decode_all_frames(stream Text) Result[List[Text], Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => stream.len() > 0
+    }
+    {
         var out List[Text] = []
         let total = stream.len()
+        if total == 0 {
+            return Ok(out)
+        }
         var cur = 0
-        while cur < total {
+        while cur < total
+            invariant cur >= 0
+        {
             match JsonRpcCodec.decode_next_frame(stream, cur) {
                 Ok(frame) => {
                     out.push(frame.body)
-                    if frame.next_pos <= cur {
+                    let nxt = frame.next_pos
+                    if nxt > cur && nxt >= 0 && nxt <= total {
+                        cur = nxt
+                    } else {
                         return Err("non-advancing frame cursor")
                     }
-                    cur = frame.next_pos
                 }
                 Err(e) => { return Err(e) }
             }
@@ -473,16 +511,28 @@ impl JsonRpcCodec {
     /// Reads one complete `Content-Length` framed message from stdin (`fd 0`).
     /// Accumulates raw bytes via `Bytes.append` (O(1) amortized, UTF-8 chunk-safe).
     /// Returns `Ok(None)` cleanly on EOF before any header bytes.
-    pub fn read_stdio_frame(inout pending Bytes) Result[Option[Text], Text] {
+    pub fn read_stdio_frame(inout pending Bytes) Result[Option[Text], Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => pending.len() > 0
+    }
+    {
         var reads = 0
-        while reads < 65536 {
+        while reads < 65536
+            invariant reads >= 0 && reads <= 65536
+        {
             let snap = pending.to_text()
             match snap.find("\r\n\r\n") {
                 Some(sep) => {
                     let headers = loader.safe_slice(snap, 0, sep)
                     let body_len = match JsonRpcCodec.parse_content_length(headers) {
                         Ok(n) => n
-                        Err(e) => { return Err(e) }
+                        Err(e) => {
+                            if pending.len() == 0 {
+                                return Ok(None)
+                            }
+                            return Err(e)
+                        }
                     }
                     let header_end = loader.sat_add(sep, 4)
                     let plen = snap.len()
@@ -516,11 +566,19 @@ impl JsonRpcCodec {
             }
             reads = loader.sat_inc(reads)
         }
+        if pending.len() == 0 {
+            return Ok(None)
+        }
         Err("frame exceeded maximum stdio chunk reads")
     }
 
     /// Writes a framed JSON-RPC message to stdout (`fd 1`).
-    pub fn write_stdio_frame(body Text) Bool {
+    pub fn write_stdio_frame(body Text) Bool
+        ensures body.len() == 0 => !result
+    {
+        if body.len() == 0 || body.len() > MAX_FRAME_BYTES {
+            return false
+        }
         let framed = JsonRpcCodec.encode_frame(body)
         if framed.is_empty() {
             return false
@@ -534,31 +592,31 @@ impl JsonRpcCodec {
 
     /// Builds a JSON-RPC 2.0 success response object.
     pure fn response_ok(id_val json.JsonValue, result json.JsonValue) Text {
-        var obj = json.JsonValue.object()
-        obj.put("jsonrpc", json.JStr("2.0"))
-        obj.put("id", id_val)
-        obj.put("result", result)
-        obj.stringify()
+        json.JsonValue.object()
+        .set("jsonrpc", json.JStr("2.0"))
+        .set("id", id_val)
+        .set("result", result)
+        .stringify()
     }
 
     /// Builds a JSON-RPC 2.0 error response object.
     pure fn response_err(id_val json.JsonValue, code Int, message Text) Text {
-        var err_obj = json.JsonValue.object()
-        err_obj.put("code", json.JInt(code))
-        err_obj.put("message", json.JStr(message))
-        var obj = json.JsonValue.object()
-        obj.put("jsonrpc", json.JStr("2.0"))
-        obj.put("id", id_val)
-        obj.put("error", err_obj)
-        obj.stringify()
+        let err_obj = json.JsonValue.object()
+        .set("code", json.JInt(code))
+        .set("message", json.JStr(message))
+        json.JsonValue.object()
+        .set("jsonrpc", json.JStr("2.0"))
+        .set("id", id_val)
+        .set("error", err_obj)
+        .stringify()
     }
 
     /// Builds a JSON-RPC 2.0 notification object.
     pub pure fn notification(method Text, params json.JsonValue) Text {
-        var obj = json.JsonValue.object()
-        obj.put("jsonrpc", json.JStr("2.0"))
-        obj.put("method", json.JStr(method))
-        obj.put("params", params)
-        obj.stringify()
+        json.JsonValue.object()
+        .set("jsonrpc", json.JStr("2.0"))
+        .set("method", json.JStr(method))
+        .set("params", params)
+        .stringify()
     }
 }

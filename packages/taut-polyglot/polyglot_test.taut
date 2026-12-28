@@ -478,3 +478,27 @@ fn test_target_dispatch_and_cli_parsing() {
         Err(e) => testing.assert_contains_text(e, "--abi", "error mentions --abi")
     }
 }
+
+@test
+fn test_deeply_nested_option_type_depth_bounded() {
+    var nested = "Int"
+    var i = 0
+    while i < 40 {
+        nested = "Option[" ++ nested ++ "]"
+        i += 1
+    }
+    let ty = AbiType.parse(nested, [], [], [])
+    let mod = AbiModule {
+        abi_version = AbiVersion.from(1),
+        module_name = "deep_mod",
+        functions = [],
+        records = [],
+        c_structs = [],
+        enums = [],
+    }
+    testing.assert_true(ts_type_name(ty, mod).len() > 0, "ts_type_name depth-bounded")
+    testing.assert_true(py_type_hint(ty, mod).len() > 0, "py_type_hint depth-bounded")
+    testing.assert_true(swift_public_type(ty, mod).len() > 0, "swift_public_type depth-bounded")
+    testing.assert_true(kg_kotlin_type(ty, mod).len() > 0, "kg_kotlin_type depth-bounded")
+    testing.assert_true(napi_ts_type(ty, mod).len() > 0, "napi_ts_type depth-bounded")
+}

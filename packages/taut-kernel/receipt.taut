@@ -19,6 +19,7 @@ import std.verify
 
 pub const KERNEL_PROOF_FORMAT          Text = "taut-kernel-proof-cert-v1"
 pub const DEP_KERNEL_CERT_FORMAT       Text = "taut-dep-kernel-cert-v1"
+pub const CIC_FRAGMENT_FORMAT          Text = "taut-cic-fragment-v1"
 pub const VERIFICATION_RECEIPT_FORMAT  Text = "taut-receipt-v1"
 
 // =========================================================================
@@ -438,15 +439,21 @@ impl ReceiptAuditor {
         crypto.crypto_sha256_hex(canon_payload)
     }
 
-    /// Computes canonical domain-separated SHA-256 for `DepKernelCertBundle`:
-    /// `SHA-256("taut-dep-kernel-cert-v1\x00" || compact_json(decls))`.
-    pub pure fn compute_dep_bundle_sha256(decls json.JsonValue) Text {
+    /// Computes canonical domain-separated SHA-256 for `DepKernelCertBundle` or `taut-cic-fragment-v1`:
+    /// `SHA-256(fmt || "\x00" || compact_json(decls))`.
+    pub pure fn compute_dep_bundle_sha256_for_format(fmt Text, decls json.JsonValue) Text {
         let decls_str = decls.stringify()
         var buf = Bytes.new(64)
-        buf.push_text(DEP_KERNEL_CERT_FORMAT)
+        buf.push_text(fmt)
         buf.push(0u8)
         buf.push_text(decls_str)
         crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(buf))
+    }
+
+    /// Computes canonical domain-separated SHA-256 for `DepKernelCertBundle`:
+    /// `SHA-256("taut-dep-kernel-cert-v1\x00" || compact_json(decls))`.
+    pub pure fn compute_dep_bundle_sha256(decls json.JsonValue) Text {
+        ReceiptAuditor.compute_dep_bundle_sha256_for_format(DEP_KERNEL_CERT_FORMAT, decls)
     }
 
     /// Helper to build a canonically signed `taut-kernel-proof-cert-v1` certificate JSON object.
@@ -481,7 +488,12 @@ impl ReceiptAuditor {
         .stringify()
     }
 
-    pure fn audit_json_with_mode(self, raw_json Text, strict Bool) AuditReport
+    pure fn audit_json_with_dep_policy(
+        self,
+        raw_json Text,
+        strict Bool,
+        dep_policy DepAxiomPolicy
+    ) AuditReport
         ensures result.total >= 0 && result.verified >= 0
         ensures raw_json.len() == 0 => result.verified == 0
     {
@@ -514,8 +526,8 @@ impl ReceiptAuditor {
         if fmt == KERNEL_PROOF_FORMAT {
             return self.audit_kernel_bundle(root)
         }
-        if fmt == DEP_KERNEL_CERT_FORMAT {
-            return DepBundleCodec.audit_bundle(root)
+        if fmt == DEP_KERNEL_CERT_FORMAT || fmt == CIC_FRAGMENT_FORMAT {
+            return DepBundleCodec.audit_bundle_with_policy(root, dep_policy)
         }
         if fmt == VERIFICATION_RECEIPT_FORMAT {
             if strict {
@@ -531,12 +543,13 @@ impl ReceiptAuditor {
         )
     }
 
-    /// Auto-detects bundle format and audits a JSON proof bundle fail-closed.
+    /// Auto-detects bundle format and audits a JSON proof bundle fail-closed
+    /// (enforces default strict `no-sorry` / empty-allowlist axiom policy on dep-kernel bundles).
     pub pure fn audit_json(self, raw_json Text) AuditReport
         ensures result.total >= 0 && result.verified >= 0
         ensures raw_json.len() == 0 => result.verified == 0
     {
-        self.audit_json_with_mode(raw_json, false)
+        self.audit_json_with_dep_policy(raw_json, false, DepAxiomPolicy.strict())
     }
 
     /// Strict-gate fail-closed JSON audit (rejects `NO_OBLIGATIONS` / `unspec_pub_fns` on receipts).
@@ -544,7 +557,20 @@ impl ReceiptAuditor {
         ensures result.total >= 0 && result.verified >= 0
         ensures raw_json.len() == 0 => result.verified == 0
     {
-        self.audit_json_with_mode(raw_json, true)
+        self.audit_json_with_dep_policy(raw_json, true, DepAxiomPolicy.strict())
+    }
+
+    /// Audits a JSON proof bundle with an explicit non-sorry axiom allowlist (`K5`).
+    pub pure fn audit_json_with_axioms(
+        self,
+        raw_json Text,
+        strict Bool,
+        allow_axioms List[Text]
+    ) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+        ensures raw_json.len() == 0 => result.verified == 0
+    {
+        self.audit_json_with_dep_policy(raw_json, strict, DepAxiomPolicy.strict().with_allow_axioms(allow_axioms))
     }
 
     // ---------------------------------------------------------------------

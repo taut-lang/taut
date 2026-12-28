@@ -24,16 +24,11 @@ pure fn decimal_digit(d Int) Text
     }
 }
 
-/// Formats a non-negative integer as decimal `Text` (recursion-based, zero overflow, zero std.text dep).
+/// Formats a non-negative integer as decimal `Text` (zero overflow, zero std.text dep).
 pure fn format_nonneg(n Int) Text
     requires n >= 0
-    decreases n
 {
-    if n < 10 {
-        decimal_digit(n)
-    } else {
-        format_nonneg(n / 10) ++ decimal_digit(n % 10)
-    }
+    n.to_text()
 }
 
 /// Formats any signed integer safely as decimal `Text` without overflow (handles `i64::MIN` explicitly).
@@ -115,7 +110,7 @@ pub record CompatReport {
     from_version Int
     to_version   Int
     violations   List[CompatViolation]
-    where compatible == (len(violations) == 0)
+    where (!compatible || violations.len() == 0) && (compatible || violations.len() > 0)
 }
 
 // =========================================================================
@@ -160,12 +155,30 @@ pub pure fn field_type_can_widen_code(from_code Int, to_code Int) Bool
 pub pure fn is_numeric_narrowing_code(from_code Int, to_code Int) Bool
     requires 0 <= from_code && from_code <= 9
     requires 0 <= to_code && to_code <= 9
-    ensures result => !field_type_can_widen_code(from_code, to_code)
-    ensures result => field_type_can_widen_code(to_code, from_code)
+    ensures result => from_code != to_code
+    ensures (from_code == 2 && to_code == 1) => result
+    ensures (from_code == 4 && to_code == 3) => result
+    ensures (from_code == 6 && to_code == 5) => result
 {
-    (from_code == 2 && to_code == 1)
-        || (from_code == 4 && to_code == 3)
-        || (from_code == 6 && to_code == 5)
+    if from_code == 2 && to_code == 1 {
+        true
+    } else if from_code == 4 && to_code == 3 {
+        true
+    } else if from_code == 6 && to_code == 5 {
+        true
+    } else {
+        false
+    }
+}
+
+/// Proves every illegal numeric narrowing fails forward widening and is the exact reverse of a valid widening.
+pub ghost pure fn lemma_numeric_narrowing_disjoint_from_widen(from_code Int, to_code Int) Bool
+    requires 0 <= from_code && from_code <= 9
+    requires 0 <= to_code && to_code <= 9
+    ensures result
+{
+    is_numeric_narrowing_code(from_code, to_code) =>
+    (!field_type_can_widen_code(from_code, to_code) && field_type_can_widen_code(to_code, from_code))
 }
 
 /// Proves widening is reflexive across all field type codes.
@@ -357,25 +370,20 @@ impl FieldType {
         }
     }
 
-    pub pure fn equals(self, other FieldType) Bool {
+    pub pure fn message_name(self) Text {
         match self {
-            FTMessage(a) => match other {
-                FTMessage(b) => a == b
-                _ => false
-            }
-            _ => self.code() == other.code()
+            FTBool | FTInt32 | FTInt64 | FTUInt32 | FTUInt64 | FTFloat32 | FTFloat64 | FTText | FTBytes => ""
+            FTMessage(n) => n
         }
+    }
+
+    pub pure fn equals(self, other FieldType) Bool {
+        self.code() == other.code() && self.message_name() == other.message_name()
     }
 
     /// Returns `true` iff values of `self` can be losslessly widened to `target`.
     pub pure fn can_widen_to(self, target FieldType) Bool {
-        match self {
-            FTMessage(a) => match target {
-                FTMessage(b) => a == b
-                _ => false
-            }
-            _ => field_type_can_widen_code(self.code(), target.code())
-        }
+        field_type_can_widen_code(self.code(), target.code()) && self.message_name() == target.message_name()
     }
 
     pub pure fn is_narrowing_to(self, target FieldType) Bool {
@@ -470,55 +478,71 @@ impl CompatReport {
         to_version Int,
         violations List[CompatViolation]
     ) CompatReport
-        ensures result.compatible == (len(result.violations) == 0)
+        ensures (!result.compatible || result.violations.len() == 0)
+        && (result.compatible || result.violations.len() > 0)
         ensures result.from_version == from_version
         ensures result.to_version == to_version
-        ensures len(result.violations) == len(violations)
+        ensures result.violations.len() == violations.len()
     {
-        let ok = len(violations) == 0
-        CompatReport {
-            compatible = ok,
-            mode,
-            from_version,
-            to_version,
-            violations,
+        if violations.len() == 0 {
+            CompatReport {
+                compatible = true,
+                mode,
+                from_version,
+                to_version,
+                violations,
+            }
+        } else {
+            CompatReport {
+                compatible = false,
+                mode,
+                from_version,
+                to_version,
+                violations,
+            }
         }
     }
 
     pub pure fn is_compatible(self) Bool
         ensures result == self.compatible
-        ensures result == (len(self.violations) == 0)
+        ensures result => self.violations.len() == 0
+        ensures !result => self.violations.len() > 0
     {
         self.compatible
     }
 
     pub pure fn violation_count(self) Int
         ensures result >= 0
-        ensures result == len(self.violations)
-        ensures (result == 0) == self.compatible
+        ensures result == self.violations.len()
+        ensures self.compatible => result == 0
+        ensures !self.compatible => result > 0
     {
-        len(self.violations)
+        self.violations.len()
     }
 
-    pub pure fn has_violation_kind(self, target ViolationKind) Bool {
-        let n = len(self.violations)
+    pub pure fn has_violation_kind(self, target ViolationKind) Bool
+        ensures self.violations.len() == 0 => !result
+    {
+        let n = self.violations.len()
+        var found = false
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
+            invariant !found || n > 0
         {
             if self.violations[i].kind.equals(target) {
-                return true
+                found = true
             }
             i += 1
         }
-        false
+        found
     }
 }
 
 impl SchemaVersion {
     pub pure fn new(name Text, version Int) SchemaVersion
-        ensures len(result.fields) == 0
-        ensures len(result.reserved_tags) == 0
+        ensures result.fields.len() == 0
+        ensures result.reserved_tags.len() == 0
         ensures result.version == version
     {
         let empty_fields List[FieldDef] = []
@@ -532,32 +556,40 @@ impl SchemaVersion {
     }
 
     pub pure fn with_field(self, field FieldDef) SchemaVersion
-        ensures len(result.fields) == len(self.fields) + 1
+        ensures result.fields.len() == self.fields.len() + 1
         ensures result.version == self.version
     {
-        var next_fields = self.fields
-        next_fields.push(field)
-        SchemaVersion { ..self, fields = next_fields }
+        let next_fields = push(self.fields, field)
+        SchemaVersion {
+            name = self.name,
+            version = self.version,
+            fields = next_fields,
+            reserved_tags = self.reserved_tags,
+        }
     }
 
     pub pure fn with_reserved_tag(self, tag Int) SchemaVersion
-        ensures len(result.reserved_tags) == len(self.reserved_tags) + 1
+        ensures result.reserved_tags.len() == self.reserved_tags.len() + 1
         ensures result.version == self.version
     {
-        var next_tags = self.reserved_tags
-        next_tags.push(tag)
-        SchemaVersion { ..self, reserved_tags = next_tags }
+        let next_tags = push(self.reserved_tags, tag)
+        SchemaVersion {
+            name = self.name,
+            version = self.version,
+            fields = self.fields,
+            reserved_tags = next_tags,
+        }
     }
 
     pub pure fn field_count(self) Int
         ensures result >= 0
-        ensures result == len(self.fields)
+        ensures result == self.fields.len()
     {
-        len(self.fields)
+        self.fields.len()
     }
 
     pub pure fn has_reserved_tag(self, tag Int) Bool {
-        let n = len(self.reserved_tags)
+        let n = self.reserved_tags.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -571,7 +603,7 @@ impl SchemaVersion {
     }
 
     pub pure fn find_by_tag(self, tag Int) Option[FieldDef] {
-        let n = len(self.fields)
+        let n = self.fields.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -585,7 +617,7 @@ impl SchemaVersion {
     }
 
     pub pure fn find_by_name(self, target Text) Option[FieldDef] {
-        let n = len(self.fields)
+        let n = self.fields.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -602,7 +634,7 @@ impl SchemaVersion {
     /// and zero active fields colliding with `reserved_tags`.
     pub pure fn validate(self) List[CompatViolation] {
         var out List[CompatViolation] = []
-        let n = len(self.fields)
+        let n = self.fields.len()
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -652,13 +684,20 @@ impl SchemaVersion {
         out
     }
 
-    pub pure fn is_valid(self) Bool {
-        len(self.validate()) == 0
+    pub pure fn is_valid(self) Bool
+        ensures self.version < 1 => !result
+    {
+        if self.version < 1 {
+            false
+        } else {
+            self.validate().len() == 0
+        }
     }
 
     /// Checks whether evolving `self` -> `next` satisfies `mode` (`Backward`, `Forward`, or `Full`).
     pub pure fn check_compat(self, next SchemaVersion, mode CompatMode) CompatReport
-        ensures result.compatible == (len(result.violations) == 0)
+        ensures result.compatible => result.violations.len() == 0
+        ensures !result.compatible => result.violations.len() > 0
         ensures result.from_version == self.version
         ensures result.to_version == next.version
     {
@@ -668,16 +707,16 @@ impl SchemaVersion {
         // 1. Validate both source and target schemas for internal well-formedness.
         let old_errs = self.validate()
         var oi = 0
-        while oi < len(old_errs)
-            invariant 0 <= oi && oi <= len(old_errs)
+        while oi < old_errs.len()
+            invariant 0 <= oi && oi <= old_errs.len()
         {
             violations.push(old_errs[oi])
             oi += 1
         }
         let new_errs = next.validate()
         var ni = 0
-        while ni < len(new_errs)
-            invariant 0 <= ni && ni <= len(new_errs)
+        while ni < new_errs.len()
+            invariant 0 <= ni && ni <= new_errs.len()
         {
             violations.push(new_errs[ni])
             ni += 1
@@ -694,7 +733,7 @@ impl SchemaVersion {
         }
 
         // 3. Check every field from `self` (preserved, modified, or removed).
-        let n_old = len(self.fields)
+        let n_old = self.fields.len()
         var i = 0
         while i < n_old
             invariant 0 <= i && i <= n_old
@@ -808,7 +847,7 @@ impl SchemaVersion {
         }
 
         // 4. Check every newly added field in `next`.
-        let n_new = len(next.fields)
+        let n_new = next.fields.len()
         var k = 0
         while k < n_new
             invariant 0 <= k && k <= n_new

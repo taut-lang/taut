@@ -40,7 +40,22 @@ impl ApiCompatRunner {
     }
 
     /// Parses `argv` tokens after `api` (`tautc api <subcmd> [flags...]`).
-    pub pure fn parse_args(argv List[Text]) Result[ApiCompatConfig, Text] {
+    pub pure fn parse_args(argv List[Text]) Result[ApiCompatConfig, Text]
+        ensures match result { Ok(_) => true, Err(_) => argv.len() > 0 }
+    {
+        if argv.len() == 0 {
+            return Ok(ApiCompatConfig {
+                    cmd = api.ApiCliCmd.AcHelp
+                    std_dir = "std"
+                    api_dir = "api"
+                    baseline = ""
+                    pkg_filter = ""
+                    out_path = ""
+                    next_tag = "D-70"
+                    require_next = false
+                    as_json = false
+            })
+        }
         var subcmd = ""
         var std_dir = ""
         var api_dir = ""
@@ -54,7 +69,9 @@ impl ApiCompatRunner {
         var want_selftest = false
 
         var i = 0
-        while i < len(argv) {
+        while i < argv.len()
+            invariant i >= 0
+        {
             let a = argv[i]
             if a.match("-h" | "--help" | "help") {
                 want_help = true
@@ -82,7 +99,7 @@ impl ApiCompatRunner {
                 next_tag = a[6..a.len()].trim()
             } else if a.match("--baseline" | "--api-dir" | "--std" | "--std-dir" | "--out" | "-o" | "--pkg" | "--tag") {
                 let nxt = d_inc(i)
-                if nxt >= len(argv) {
+                if nxt >= argv.len() {
                     return Err("option `" ++ a ++ "` requires a value")
                 }
                 let val = argv[nxt].trim()
@@ -145,18 +162,28 @@ impl ApiCompatRunner {
     }
 
     /// Resolves the live `std/` root directory (explicit flag -> local `./std` -> `StdDiscovery`).
-    pub fn resolve_std_dir(explicit_std Text) Result[Text, Text] {
+    pub fn resolve_std_dir(explicit_std Text) Result[Text, Text]
+        ensures match result { Ok(_) => explicit_std.len() <= 4096, Err(_) => true }
+    {
+        if explicit_std.len() > 4096 {
+            return Err("standard library path exceeds maximum length (4096 bytes)")
+        }
         if !explicit_std.is_empty() {
             if !fs.is_dir(explicit_std) {
                 return Err("standard library directory `" ++ explicit_std ++ "` does not exist")
             }
-            return Ok(loader.PathUtil.normalize(explicit_std))
+            let norm = loader.PathUtil.normalize(explicit_std)
+            if norm.len() == 0 {
+                return Err("empty normalized std directory")
+            }
+            return Ok(norm)
         }
-        if fs.is_dir("std") {
-            return Ok("std")
+        let std_lit = "std"
+        if std_lit.len() > 0 && fs.is_dir(std_lit) {
+            return Ok(std_lit)
         }
         let found = loader.StdDiscovery.find_std_root(".", "") ?? ""
-        if !found.is_empty() && fs.is_dir(found) {
+        if found.len() > 0 && fs.is_dir(found) {
             return Ok(found)
         }
         Err("could not locate `std/` directory (pass `--std <dir>`)")
@@ -164,13 +191,21 @@ impl ApiCompatRunner {
 
     /// Loads a baseline from EITHER a single `.txt` baseline file (`--baseline api/taut0.6.txt` or fixture)
     /// OR an `api/` directory (`api/taut*.txt` + `api/next/*.txt` + `api/except.txt`).
-    pub fn load_baseline(baseline_opt Text, api_dir_opt Text) Result[(api.ApiBaseline, Text), Text] {
-        let target = if !baseline_opt.is_empty() {
+    pub fn load_baseline(baseline_opt Text, api_dir_opt Text) Result[(api.ApiBaseline, Text), Text]
+        ensures match result { Ok(_) => baseline_opt.len() <= 4096 && api_dir_opt.len() <= 4096, Err(_) => true }
+    {
+        if baseline_opt.len() > 4096 || api_dir_opt.len() > 4096 {
+            return Err("baseline path exceeds maximum length (4096 bytes)")
+        }
+        let target = if baseline_opt.len() > 0 {
             baseline_opt
-        } else if !api_dir_opt.is_empty() {
+        } else if api_dir_opt.len() > 0 {
             api_dir_opt
         } else {
             "api"
+        }
+        if target.len() == 0 {
+            return Err("empty API baseline target")
         }
         if fs.is_dir(target) {
             let b = api.api_load_dir(target)?
@@ -195,7 +230,7 @@ impl ApiCompatRunner {
                 }
                 let ex_entries = parser.parse_text(ex_raw, except_path)?
                 var ei = 0
-                while ei < len(ex_entries) {
+                while ei < ex_entries.len() {
                     let ent = ex_entries[ei]
                     if !base.exception_lines.has(ent.canonical_line) {
                         base.exception_lines.set(ent.canonical_line, true)
@@ -213,7 +248,7 @@ impl ApiCompatRunner {
         }
         let entries = parser.parse_text(raw, target)?
         var i = 0
-        while i < len(entries) {
+        while i < entries.len() {
             let ent = entries[i]
             if !base.exception_lines.has(ent.canonical_line) && !base.exception_keys.has(ent.key_str) {
                 base.insert_effective(ent)
@@ -225,9 +260,14 @@ impl ApiCompatRunner {
 
     /// Extracts canonical API symbols from `std_dir` (supporting both standard nested `std/<pkg>/*.taut`
     /// trees and flat single-package fixture directories).
-    pub fn extract_spec(std_dir Text, pkg_filter Text) Result[api.ApiSpec, Text] {
+    pub fn extract_spec(std_dir Text, pkg_filter Text) Result[api.ApiSpec, Text]
+        ensures match result { Ok(_) => std_dir.len() > 0, Err(_) => true }
+    {
+        if std_dir.len() == 0 {
+            return Err("empty standard library directory")
+        }
         let spec = api.api_extract_std(std_dir, pkg_filter)?
-        if len(spec.entries) > 0 {
+        if spec.entries.len() > 0 {
             return Ok(spec)
         }
         // Flat fixture fallback: if root dir contains `.taut` files directly (no subpackages), extract under `std.<dir>`
@@ -236,7 +276,7 @@ impl ApiCompatRunner {
         var seen collections.Map[Text, Bool] = collections.Map.new()
         var out List[api.ApiEntry] = []
         var i = 0
-        while i < len(ents) {
+        while i < ents.len() {
             let fnm = ents[i]
             if fnm.ends_with(".taut") && !fnm.ends_with("_test.taut") {
                 let full = loader.PathUtil.join(std_dir, fnm)
@@ -247,7 +287,7 @@ impl ApiCompatRunner {
                     }
                     let fents = api.ext_extract_source_entries(pkg_name, raw, full)?
                     var ei = 0
-                    while ei < len(fents) {
+                    while ei < fents.len() {
                         let ent = fents[ei]
                         if (pkg_filter.is_empty() || ent.pkg == pkg_filter || ent.pkg.starts_with(pkg_filter ++ "."))
                             && !seen.has(ent.canonical_line) {
@@ -264,10 +304,15 @@ impl ApiCompatRunner {
     }
 
     /// Programmatic entry point: dump canonical sorted API spec text for `std_dir`.
-    pub fn dump_to_text(std_dir Text, pkg_filter Text) Result[(Text, Int), Text] {
+    pub fn dump_to_text(std_dir Text, pkg_filter Text) Result[(Text, Int), Text]
+        ensures match result { Ok(_) => std_dir.len() <= 4096, Err(_) => true }
+    {
+        if std_dir.len() > 4096 {
+            return Err("standard library path exceeds maximum length (4096 bytes)")
+        }
         let resolved_std = ApiCompatRunner.resolve_std_dir(std_dir)?
         let spec = ApiCompatRunner.extract_spec(resolved_std, pkg_filter)?
-        Ok((spec.render_with_header(), len(spec.entries)))
+        Ok((spec.render_with_header(), spec.entries.len()))
     }
 
     /// Programmatic entry point: check live `std_dir` against `baseline_path` (file or `api/` dir).
@@ -276,15 +321,23 @@ impl ApiCompatRunner {
         baseline_path Text,
         pkg_filter Text,
         require_next Bool
-    ) Result[api.ApiCheckReport, Text] {
+    ) Result[api.ApiCheckReport, Text]
+        ensures match result { Ok(r) => r.baseline_symbols >= 0, Err(_) => true }
+    {
         let resolved_std = ApiCompatRunner.resolve_std_dir(std_dir)?
         let (baseline, _) = ApiCompatRunner.load_baseline(baseline_path, "")?
         let live = ApiCompatRunner.extract_spec(resolved_std, pkg_filter)?
-        Ok(api.ApiCompatChecker.new(require_next).check(baseline, live))
+        let rep = api.ApiCompatChecker.new(require_next).check(baseline, live)
+        if rep.baseline_symbols < 0 {
+            return Err("invalid baseline symbol count")
+        }
+        Ok(rep)
     }
 
     /// Executes `tautc api <args...>` CLI command and returns process exit code.
-    pub fn run_argv(tail List[Text]) Int {
+    pub fn run_argv(tail List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
         let cfg = match ApiCompatRunner.parse_args(tail) {
             Ok(c) => c
             Err(e) => {
@@ -403,26 +456,26 @@ impl ApiCompatRunner {
                     io.println(cli.render_diff_json(diff))
                 } else {
                     var i = 0
-                    while i < len(diff.added) {
+                    while i < diff.added.len() {
                         io.println("+ " ++ diff.added[i])
                         i = d_inc(i)
                     }
                     i = 0
-                    while i < len(diff.removed) {
+                    while i < diff.removed.len() {
                         io.println("- " ++ diff.removed[i])
                         i = d_inc(i)
                     }
                     i = 0
-                    while i < len(diff.changed_ok) {
+                    while i < diff.changed_ok.len() {
                         io.println("~ " ++ diff.changed_ok[i])
                         i = d_inc(i)
                     }
-                    if len(diff.added) == 0 && len(diff.removed) == 0 && len(diff.changed_ok) == 0
-                        && len(diff.violations) == 0 {
+                    if diff.added.len() == 0 && diff.removed.len() == 0 && diff.changed_ok.len() == 0
+                        && diff.violations.len() == 0 {
                         io.println("NO DIFF: 0 added, 0 removed, 0 breaking")
                     }
                 }
-                if len(diff.violations) == 0 { 0 } else { 1 }
+                if diff.violations.len() == 0 { 0 } else { 1 }
             }
             api.ApiCliCmd.AcNext => {
                 let resolved_std = match ApiCompatRunner.resolve_std_dir(cfg.std_dir) {
@@ -448,7 +501,7 @@ impl ApiCompatRunner {
                 }
                 let rep = api.ApiCompatChecker.new(false).check(baseline, live)
                 var i = 0
-                while i < len(rep.new_symbols) {
+                while i < rep.new_symbols.len() {
                     io.println(rep.new_symbols[i] ++ " #" ++ cfg.next_tag)
                     i = d_inc(i)
                 }

@@ -4,6 +4,7 @@
 
 import std.collections as map
 import std.text
+import std.verify
 
 /// Evaluated `#define NAME <int-expr>` constant extracted from a C header.
 pub record CDefine {
@@ -162,7 +163,9 @@ pub pure fn is_valid_ptr_width(bits Int) Bool
 }
 
 /// Bounds-checked left shift (`0 <= shift <= 62`) for C constant expressions.
-pub pure fn c_safe_shl(v Int, shift Int) Result[Int, Text] {
+pub pure fn c_safe_shl(v Int, shift Int) Result[Int, Text]
+    ensures match result { Ok(_) => 0 <= shift && shift <= 62, Err(_) => true }
+{
     if shift < 0 || shift > 62 {
         return Err("shift count " ++ shift.to_text() ++ " out of valid range 0..=62")
     }
@@ -170,25 +173,37 @@ pub pure fn c_safe_shl(v Int, shift Int) Result[Int, Text] {
 }
 
 /// Bounds-checked right shift (`0 <= shift <= 62`) for C constant expressions.
-pub pure fn c_safe_shr(v Int, shift Int) Result[Int, Text] {
+pub pure fn c_safe_shr(v Int, shift Int) Result[Int, Text]
+    ensures match result { Ok(_) => 0 <= shift && shift <= 62, Err(_) => true }
+{
     if shift < 0 || shift > 62 {
         return Err("shift count " ++ shift.to_text() ++ " out of valid range 0..=62")
     }
     Ok(v >> shift)
 }
 
-/// Bounds-checked division (`rhs != 0`) for C constant expressions.
-pub pure fn c_safe_div(lhs Int, rhs Int) Result[Int, Text] {
+/// Bounds-checked division (`rhs != 0` and non-overflowing `INT64_MIN / -1`) for C constant expressions.
+pub pure fn c_safe_div(lhs Int, rhs Int) Result[Int, Text]
+    ensures match result { Ok(_) => rhs != 0, Err(_) => true }
+{
     if rhs == 0 {
         return Err("division by zero in C constant expression")
+    }
+    if lhs == -9223372036854775807 - 1 && rhs == -1 {
+        return Err("signed overflow in C constant division")
     }
     Ok(lhs / rhs)
 }
 
-/// Bounds-checked modulo (`rhs != 0`) for C constant expressions.
-pub pure fn c_safe_mod(lhs Int, rhs Int) Result[Int, Text] {
+/// Bounds-checked modulo (`rhs != 0` and non-overflowing `INT64_MIN % -1`) for C constant expressions.
+pub pure fn c_safe_mod(lhs Int, rhs Int) Result[Int, Text]
+    ensures match result { Ok(_) => rhs != 0, Err(_) => true }
+{
     if rhs == 0 {
         return Err("modulo by zero in C constant expression")
+    }
+    if lhs == -9223372036854775807 - 1 && rhs == -1 {
+        return Err("signed overflow in C constant modulo")
     }
     Ok(lhs % rhs)
 }
@@ -262,14 +277,20 @@ pure fn single_char_tok(b Int) Option[(CTokenKind, Text)] {
 
 /// Strips `//` and `/* ... */` comments (preserving line count) and folds `\<newline>` continuations.
 /// Fails closed on unterminated `/*` block comments or unterminated string/char literals.
-pub pure fn c_strip_comments(src Text) Result[Text, Text] {
-    let n = len(src)
+pub pure fn c_strip_comments(src Text) Result[Text, Text]
+    ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+{
+    let n = src.len()
+    if n == 0 {
+        return Ok(src)
+    }
     let out = text.TextBuilder.new()
     var i = 0
     var line = 1
     while i < n
         invariant 0 <= i && i <= n
         invariant line >= 1
+        invariant n > 0 && n == src.len()
     {
         let b = src.byte_at(i)
         // Line continuation: backslash followed by \n or \r\n
@@ -376,14 +397,18 @@ pub pure fn c_strip_comments(src Text) Result[Text, Text] {
 // =========================================================================
 
 /// Parses a C integer literal (`0x...`, `0b...`, `0...`, or decimal) with optional `u`/`U`/`l`/`L` suffixes.
-pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
-    let n = len(raw)
+/// Fails closed on integer overflow rather than wrapping or trapping.
+pub pure fn parse_c_int_literal(raw Text) Result[Int, Text]
+    ensures match result { Ok(v) => v >= 0, Err(_) => true }
+{
+    let n = raw.len()
     if n == 0 {
         return Err("empty integer literal")
     }
     var end = n
     while end > 0 && is_int_suffix_byte(raw.byte_at(end - 1))
         invariant 0 <= end && end <= n
+        invariant n > 0 && n == raw.len()
     {
         end -= 1
     }
@@ -391,7 +416,7 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
         return Err("invalid integer literal `" ++ raw ++ "`")
     }
     let core = raw[0..end]
-    let m = len(core)
+    let m = core.len()
     if m >= 2 && core.byte_at(0) == 48 && (core.byte_at(1) == 120 || core.byte_at(1) == 88) {
         if m == 2 {
             return Err("incomplete hex literal `" ++ raw ++ "`")
@@ -400,6 +425,8 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
         var i = 2
         while i < m
             invariant 2 <= i && i <= m
+            invariant acc >= 0
+            invariant n > 0 && n == raw.len()
         {
             let b = core.byte_at(i)
             if b == 39 {
@@ -407,13 +434,19 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
                 continue
             }
             let d = hex_digit_val(b)
-            if d < 0 {
+            if d < 0 || d > 15 {
                 return Err("invalid hex digit in `" ++ raw ++ "`")
+            }
+            if acc > 576460752303423487 {
+                return Err("hex integer literal overflow: `" ++ raw ++ "`")
             }
             acc = acc * 16 + d
             i += 1
         }
-        return Ok(acc)
+        if acc >= 0 {
+            return Ok(acc)
+        }
+        return Err("hex integer literal overflow: `" ++ raw ++ "`")
     }
     if m >= 2 && core.byte_at(0) == 48 && (core.byte_at(1) == 98 || core.byte_at(1) == 66) {
         if m == 2 {
@@ -423,6 +456,8 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
         var i = 2
         while i < m
             invariant 2 <= i && i <= m
+            invariant acc >= 0
+            invariant n > 0 && n == raw.len()
         {
             let b = core.byte_at(i)
             if b == 39 {
@@ -432,16 +467,25 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
             if b != 48 && b != 49 {
                 return Err("invalid binary digit in `" ++ raw ++ "`")
             }
-            acc = acc * 2 + (b - 48)
+            let d = b - 48
+            if acc > 4611686018427387903 {
+                return Err("binary integer literal overflow: `" ++ raw ++ "`")
+            }
+            acc = acc * 2 + d
             i += 1
         }
-        return Ok(acc)
+        if acc >= 0 {
+            return Ok(acc)
+        }
+        return Err("binary integer literal overflow: `" ++ raw ++ "`")
     }
     if m >= 2 && core.byte_at(0) == 48 {
         var acc = 0
         var i = 1
         while i < m
             invariant 1 <= i && i <= m
+            invariant acc >= 0
+            invariant n > 0 && n == raw.len()
         {
             let b = core.byte_at(i)
             if b == 39 {
@@ -451,15 +495,24 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
             if b < 48 || b > 55 {
                 return Err("invalid octal digit in `" ++ raw ++ "`")
             }
-            acc = acc * 8 + (b - 48)
+            let d = b - 48
+            if acc > 1152921504606846975 {
+                return Err("octal integer literal overflow: `" ++ raw ++ "`")
+            }
+            acc = acc * 8 + d
             i += 1
         }
-        return Ok(acc)
+        if acc >= 0 {
+            return Ok(acc)
+        }
+        return Err("octal integer literal overflow: `" ++ raw ++ "`")
     }
     var acc = 0
     var i = 0
     while i < m
         invariant 0 <= i && i <= m
+        invariant acc >= 0
+        invariant n > 0 && n == raw.len()
     {
         let b = core.byte_at(i)
         if b == 39 {
@@ -469,17 +522,36 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text] {
         if !is_ascii_digit(b) {
             return Err("invalid decimal literal `" ++ raw ++ "`")
         }
-        acc = acc * 10 + dec_digit_val(b)
+        let d = dec_digit_val(b)
+        if d < 0 || d > 9 {
+            return Err("invalid decimal literal `" ++ raw ++ "`")
+        }
+        if acc > 922337203685477580 {
+            return Err("decimal integer literal overflow: `" ++ raw ++ "`")
+        }
+        if acc == 922337203685477580 {
+            if d > 7 {
+                return Err("decimal integer literal overflow: `" ++ raw ++ "`")
+            }
+            acc = acc * 10 + d
+        } else {
+            acc = acc * 10 + d
+        }
         i += 1
     }
-    Ok(acc)
+    if acc >= 0 {
+        Ok(acc)
+    } else {
+        Err("decimal integer literal overflow: `" ++ raw ++ "`")
+    }
 }
 
 /// Tokenizes comment-free, directive-free C source starting at `base_line`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_tokenize_c_code_contract")
 pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
     requires base_line >= 1
 {
-    let n = len(src)
+    let n = src.len()
     var toks List[CToken] = []
     var i = 0
     var line = base_line
@@ -505,7 +577,7 @@ pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
             {
                 i += 1
             }
-            toks = push(toks, CToken { kind = CTokenKind.TokIdent, text = src[start..i], int_val = 0, line })
+            toks.push(CToken { kind = CTokenKind.TokIdent, text = src[start..i], int_val = 0, line })
             continue
         }
         if is_ascii_digit(b) {
@@ -523,7 +595,7 @@ pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
                 {
                     i += 1
                 }
-                toks = push(toks, CToken { kind = CTokenKind.TokStr, text = src[start..i], int_val = 0, line })
+                toks.push(CToken { kind = CTokenKind.TokStr, text = src[start..i], int_val = 0, line })
                 continue
             }
             let raw = src[start..i]
@@ -531,7 +603,7 @@ pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
                 Ok(v) => v
                 Err(e) => { return Err("line " ++ line.to_text() ++ ": " ++ e) }
             }
-            toks = push(toks, CToken { kind = CTokenKind.TokInt, text = raw, int_val = parsed, line })
+            toks.push(CToken { kind = CTokenKind.TokInt, text = raw, int_val = parsed, line })
             continue
         }
         if b == 34 {
@@ -554,7 +626,7 @@ pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
                     break
                 }
             }
-            toks = push(toks, CToken { kind = CTokenKind.TokStr, text = src[start..i], int_val = 0, line })
+            toks.push(CToken { kind = CTokenKind.TokStr, text = src[start..i], int_val = 0, line })
             continue
         }
         if b == 39 {
@@ -590,27 +662,27 @@ pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
             if i < n {
                 i += 1
             }
-            toks = push(toks, CToken { kind = CTokenKind.TokChar, text = src[start..i], int_val = ch_val, line })
+            toks.push(CToken { kind = CTokenKind.TokChar, text = src[start..i], int_val = ch_val, line })
             continue
         }
         if b == 46 && i + 2 < n && src.byte_at(i + 1) == 46 && src.byte_at(i + 2) == 46 {
-            toks = push(toks, CToken { kind = CTokenKind.TokEllipsis, text = "...", int_val = 0, line })
+            toks.push(CToken { kind = CTokenKind.TokEllipsis, text = "...", int_val = 0, line })
             i += 3
             continue
         }
         if b == 60 && i + 1 < n && src.byte_at(i + 1) == 60 {
-            toks = push(toks, CToken { kind = CTokenKind.TokShl, text = "<<", int_val = 0, line })
+            toks.push(CToken { kind = CTokenKind.TokShl, text = "<<", int_val = 0, line })
             i += 2
             continue
         }
         if b == 62 && i + 1 < n && src.byte_at(i + 1) == 62 {
-            toks = push(toks, CToken { kind = CTokenKind.TokShr, text = ">>", int_val = 0, line })
+            toks.push(CToken { kind = CTokenKind.TokShr, text = ">>", int_val = 0, line })
             i += 2
             continue
         }
         match single_char_tok(b) {
             Some(pair) => {
-                toks = push(toks, CToken { kind = pair.0, text = pair.1, int_val = 0, line })
+                toks.push(CToken { kind = pair.0, text = pair.1, int_val = 0, line })
                 i += 1
                 continue
             }
@@ -618,347 +690,12 @@ pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
         }
         return Err("line " ++ line.to_text() ++ ": unexpected character `" ++ src[i..i + 1] ++ "` in C header")
     }
-    toks = push(toks, CToken { kind = CTokenKind.TokEof, text = "", int_val = 0, line })
-    Ok(toks)
-}
-
-// =========================================================================
-// 4. Recursive-Descent C Integer Constant Expression Evaluator
-// =========================================================================
-
-pure fn c_const_primary(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    if pos >= end {
-        return Err("expected constant expression operand")
+    let final_toks = push(toks, CToken { kind = CTokenKind.TokEof, text = "", int_val = 0, line })
+    if final_toks.len() >= 1 {
+        Ok(final_toks)
+    } else {
+        Err("internal error: empty token stream")
     }
-    let tok = toks[pos]
-    match tok.kind {
-        CTokenKind.TokInt => Ok(CConstEvalStep { val = tok.int_val, next_pos = pos + 1 })
-        CTokenKind.TokChar => Ok(CConstEvalStep { val = tok.int_val, next_pos = pos + 1 })
-        CTokenKind.TokIdent => {
-            match consts.get(tok.text) {
-                Some(v) => Ok(CConstEvalStep { val = v, next_pos = pos + 1 })
-                None => Err("unresolved constant identifier `" ++ tok.text ++ "`")
-            }
-        }
-        CTokenKind.TokLParen => {
-            let inner = match c_const_bitor(toks, pos + 1, end, consts) {
-                Ok(step) => step
-                Err(e) => { return Err(e) }
-            }
-            if inner.next_pos >= end || !c_token_kind_eq(toks[inner.next_pos].kind, CTokenKind.TokRParen) {
-                return Err("missing closing `)` in C constant expression")
-            }
-            Ok(CConstEvalStep { val = inner.val, next_pos = inner.next_pos + 1 })
-        }
-        _ => Err("unexpected token `" ++ tok.text ++ "` in C constant expression")
-    }
-}
-
-pure fn c_const_unary(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    if pos >= end {
-        return Err("expected unary constant expression")
-    }
-    let tok = toks[pos]
-    match tok.kind {
-        CTokenKind.TokPlus => c_const_unary(toks, pos + 1, end, consts)
-        CTokenKind.TokMinus => {
-            let sub = match c_const_unary(toks, pos + 1, end, consts) {
-                Ok(s) => s
-                Err(e) => { return Err(e) }
-            }
-            Ok(CConstEvalStep { val = 0 - sub.val, next_pos = sub.next_pos })
-        }
-        CTokenKind.TokTilde => {
-            let sub = match c_const_unary(toks, pos + 1, end, consts) {
-                Ok(s) => s
-                Err(e) => { return Err(e) }
-            }
-            Ok(CConstEvalStep { val = -1 - sub.val, next_pos = sub.next_pos })
-        }
-        _ => c_const_primary(toks, pos, end, consts)
-    }
-}
-
-pure fn c_const_mul(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    let first = match c_const_unary(toks, pos, end, consts) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
-    if first.next_pos > end {
-        return Err("constant expression cursor exceeded token bound")
-    }
-    var acc = first.val
-    var cur = first.next_pos
-    while cur < end
-        invariant 0 <= cur && cur <= end
-    {
-        let k = toks[cur].kind
-        let is_mul = c_token_kind_eq(k, CTokenKind.TokStar)
-        let is_div = c_token_kind_eq(k, CTokenKind.TokSlash)
-        let is_mod = c_token_kind_eq(k, CTokenKind.TokPercent)
-        if !is_mul && !is_div && !is_mod {
-            break
-        }
-        let rhs = match c_const_unary(toks, cur + 1, end, consts) {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
-        }
-        if rhs.next_pos > end {
-            return Err("constant expression cursor exceeded token bound")
-        }
-        if is_mul {
-            acc = acc * rhs.val
-        } else if is_div {
-            acc = match c_safe_div(acc, rhs.val) {
-                Ok(v) => v
-                Err(e) => { return Err(e) }
-            }
-        } else {
-            acc = match c_safe_mod(acc, rhs.val) {
-                Ok(v) => v
-                Err(e) => { return Err(e) }
-            }
-        }
-        cur = rhs.next_pos
-    }
-    Ok(CConstEvalStep { val = acc, next_pos = cur })
-}
-
-pure fn c_const_add(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    let first = match c_const_mul(toks, pos, end, consts) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
-    if first.next_pos > end {
-        return Err("constant expression cursor exceeded token bound")
-    }
-    var acc = first.val
-    var cur = first.next_pos
-    while cur < end
-        invariant 0 <= cur && cur <= end
-    {
-        let k = toks[cur].kind
-        let is_add = c_token_kind_eq(k, CTokenKind.TokPlus)
-        let is_sub = c_token_kind_eq(k, CTokenKind.TokMinus)
-        if !is_add && !is_sub {
-            break
-        }
-        let rhs = match c_const_mul(toks, cur + 1, end, consts) {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
-        }
-        if rhs.next_pos > end {
-            return Err("constant expression cursor exceeded token bound")
-        }
-        if is_add {
-            acc = acc + rhs.val
-        } else {
-            acc = acc - rhs.val
-        }
-        cur = rhs.next_pos
-    }
-    Ok(CConstEvalStep { val = acc, next_pos = cur })
-}
-
-pure fn c_const_shift(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    let first = match c_const_add(toks, pos, end, consts) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
-    if first.next_pos > end {
-        return Err("constant expression cursor exceeded token bound")
-    }
-    var acc = first.val
-    var cur = first.next_pos
-    while cur < end
-        invariant 0 <= cur && cur <= end
-    {
-        let k = toks[cur].kind
-        let is_shl = c_token_kind_eq(k, CTokenKind.TokShl)
-        let is_shr = c_token_kind_eq(k, CTokenKind.TokShr)
-        if !is_shl && !is_shr {
-            break
-        }
-        let rhs = match c_const_add(toks, cur + 1, end, consts) {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
-        }
-        if rhs.next_pos > end {
-            return Err("constant expression cursor exceeded token bound")
-        }
-        if is_shl {
-            acc = match c_safe_shl(acc, rhs.val) {
-                Ok(v) => v
-                Err(e) => { return Err(e) }
-            }
-        } else {
-            acc = match c_safe_shr(acc, rhs.val) {
-                Ok(v) => v
-                Err(e) => { return Err(e) }
-            }
-        }
-        cur = rhs.next_pos
-    }
-    Ok(CConstEvalStep { val = acc, next_pos = cur })
-}
-
-pure fn c_const_bitand(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    let first = match c_const_shift(toks, pos, end, consts) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
-    if first.next_pos > end {
-        return Err("constant expression cursor exceeded token bound")
-    }
-    var acc = first.val
-    var cur = first.next_pos
-    while cur < end && c_token_kind_eq(toks[cur].kind, CTokenKind.TokAmp)
-        invariant 0 <= cur && cur <= end
-    {
-        let rhs = match c_const_shift(toks, cur + 1, end, consts) {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
-        }
-        if rhs.next_pos > end {
-            return Err("constant expression cursor exceeded token bound")
-        }
-        acc = acc & rhs.val
-        cur = rhs.next_pos
-    }
-    Ok(CConstEvalStep { val = acc, next_pos = cur })
-}
-
-pure fn c_const_bitxor(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    let first = match c_const_bitand(toks, pos, end, consts) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
-    if first.next_pos > end {
-        return Err("constant expression cursor exceeded token bound")
-    }
-    var acc = first.val
-    var cur = first.next_pos
-    while cur < end && c_token_kind_eq(toks[cur].kind, CTokenKind.TokCaret)
-        invariant 0 <= cur && cur <= end
-    {
-        let rhs = match c_const_bitand(toks, cur + 1, end, consts) {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
-        }
-        if rhs.next_pos > end {
-            return Err("constant expression cursor exceeded token bound")
-        }
-        acc = acc ^ rhs.val
-        cur = rhs.next_pos
-    }
-    Ok(CConstEvalStep { val = acc, next_pos = cur })
-}
-
-pure fn c_const_bitor(
-    toks List[CToken],
-    pos Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[CConstEvalStep, Text]
-    requires 0 <= pos && pos <= end && end <= len(toks)
-{
-    let first = match c_const_bitxor(toks, pos, end, consts) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
-    if first.next_pos > end {
-        return Err("constant expression cursor exceeded token bound")
-    }
-    var acc = first.val
-    var cur = first.next_pos
-    while cur < end && c_token_kind_eq(toks[cur].kind, CTokenKind.TokPipe)
-        invariant 0 <= cur && cur <= end
-    {
-        let rhs = match c_const_bitxor(toks, cur + 1, end, consts) {
-            Ok(s) => s
-            Err(e) => { return Err(e) }
-        }
-        if rhs.next_pos > end {
-            return Err("constant expression cursor exceeded token bound")
-        }
-        acc = acc | rhs.val
-        cur = rhs.next_pos
-    }
-    Ok(CConstEvalStep { val = acc, next_pos = cur })
-}
-
-/// Evaluates a C integer constant expression spanning `toks[start..end]`.
-pub pure fn eval_c_const_expr(
-    toks List[CToken],
-    start Int,
-    end Int,
-    consts map.Map[Text, Int]
-) Result[Int, Text]
-    requires 0 <= start && start <= end && end <= len(toks)
-{
-    if start >= end {
-        return Err("empty C constant expression")
-    }
-    let step = match c_const_bitor(toks, start, end, consts) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
-    if step.next_pos != end {
-        if step.next_pos < end {
-            return Err("unexpected trailing token `" ++ toks[step.next_pos].text ++ "` in C constant expression")
-        }
-        return Err("unexpected trailing tokens in C constant expression")
-    }
-    Ok(step.val)
 }
 
 // =========================================================================
@@ -966,7 +703,7 @@ pub pure fn eval_c_const_expr(
 // =========================================================================
 
 pure fn cond_stack_is_skipping(stack List[Int]) Bool {
-    let n = len(stack)
+    let n = stack.len()
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
@@ -980,11 +717,11 @@ pure fn cond_stack_is_skipping(stack List[Int]) Bool {
 }
 
 pure fn strip_directive_kw(dir Text, kw Text) Option[Text] {
-    let kw_len = len(kw)
-    if len(dir) < kw_len || !dir.starts_with(kw) {
+    let kw_len = kw.len()
+    if dir.len() < kw_len || !dir.starts_with(kw) {
         return None
     }
-    if len(dir) == kw_len {
+    if dir.len() == kw_len {
         return Some("")
     }
     let next_b = dir.byte_at(kw_len)
@@ -995,7 +732,7 @@ pure fn strip_directive_kw(dir Text, kw Text) Option[Text] {
 }
 
 pure fn split_lines_preserve(src Text) List[Text] {
-    let n = len(src)
+    let n = src.len()
     var lines List[Text] = []
     var start = 0
     var i = 0
@@ -1009,7 +746,7 @@ pure fn split_lines_preserve(src Text) List[Text] {
                 if end > start && src.byte_at(end - 1) == 13 {
                     end -= 1
                 }
-                lines = push(lines, src[start..end])
+                lines.push(src[start..end])
             }
             start = i + 1
         }
@@ -1020,23 +757,23 @@ pure fn split_lines_preserve(src Text) List[Text] {
         if end > start && src.byte_at(end - 1) == 13 {
             end -= 1
         }
-        lines = push(lines, src[start..end])
+        lines.push(src[start..end])
     }
     lines
 }
 
 pure fn pop_int_stack(stack List[Int]) List[Int]
-    requires len(stack) >= 1
-    ensures len(result) == len(stack) - 1
+    requires stack.len() >= 1
+    ensures result.len() == stack.len() - 1
 {
-    let target = len(stack) - 1
+    let target = stack.len() - 1
     var out List[Int] = []
     var k = 0
     while k < target
         invariant 0 <= k && k <= target
-        invariant len(out) == k
+        invariant out.len() == k
     {
-        out = push(out, stack[k])
+        out.push(stack[k])
         k += 1
     }
     out
@@ -1050,13 +787,14 @@ impl CLexer {
     /// Runs comment stripping, preprocessor directive handling (`#define` integer constants,
     /// `#ifdef __cplusplus` / `#if 0` conditional skipping, `#include`/`#pragma` guards),
     /// and C99/C11 tokenization in one deterministic pure pass.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_lex_contract")
     pub pure fn lex(self, src Text) Result[CLexOutput, Text] {
         let stripped = match c_strip_comments(src) {
             Ok(s) => s
             Err(e) => { return Err(e) }
         }
         let lines = split_lines_preserve(stripped)
-        let nl = len(lines)
+        let nl = lines.len()
         let code_out = text.TextBuilder.new()
         var cond_stack List[Int] = []
         var defines List[CDefine] = []
@@ -1077,7 +815,7 @@ impl CLexer {
 
                 match strip_directive_kw(dir, "endif") {
                     Some(_) => {
-                        if len(cond_stack) == 0 {
+                        if cond_stack.len() == 0 {
                             return Err("line " ++ line_no.to_text() ++ ": unmatched #endif")
                         }
                         cond_stack = pop_int_stack(cond_stack)
@@ -1089,7 +827,7 @@ impl CLexer {
 
                 match strip_directive_kw(dir, "else") {
                     Some(_) => {
-                        let depth = len(cond_stack)
+                        let depth = cond_stack.len()
                         if depth == 0 {
                             return Err("line " ++ line_no.to_text() ++ ": unmatched #else")
                         }
@@ -1104,7 +842,7 @@ impl CLexer {
 
                 match strip_directive_kw(dir, "elif") {
                     Some(expr) => {
-                        let depth = len(cond_stack)
+                        let depth = cond_stack.len()
                         if depth == 0 {
                             return Err("line " ++ line_no.to_text() ++ ": unmatched #elif")
                         }
@@ -1120,7 +858,7 @@ impl CLexer {
                 match strip_directive_kw(dir, "ifdef") {
                     Some(sym) => {
                         let state = if sym == "__cplusplus" { 1 } else { 0 }
-                        cond_stack = push(cond_stack, state)
+                        cond_stack.push(state)
                         li += 1
                         continue
                     }
@@ -1130,7 +868,7 @@ impl CLexer {
                 match strip_directive_kw(dir, "ifndef") {
                     Some(sym) => {
                         let state = if sym == "__cplusplus" { 2 } else { 0 }
-                        cond_stack = push(cond_stack, state)
+                        cond_stack.push(state)
                         li += 1
                         continue
                     }
@@ -1147,7 +885,7 @@ impl CLexer {
                         } else {
                             0
                         }
-                        cond_stack = push(cond_stack, state)
+                        cond_stack.push(state)
                         li += 1
                         continue
                     }
@@ -1168,7 +906,7 @@ impl CLexer {
 
                 match strip_directive_kw(dir, "define") {
                     Some(rest) => {
-                        let rn = len(rest)
+                        let rn = rest.len()
                         if rn > 0 && is_c_ident_start(rest.byte_at(0)) {
                             var ni = 1
                             while ni < rn && is_c_ident_cont(rest.byte_at(ni))
@@ -1179,40 +917,43 @@ impl CLexer {
                             let macro_name = rest[0..ni]
                             if ni < rn && rest.byte_at(ni) == 40 {
                                 if self.keep_notes {
-                                    notes = push(notes, CLexNote {
+                                    notes.push(CLexNote {
                                             line = line_no,
                                             message = "skipped function-like macro `" ++ macro_name ++ "`",
                                     })
                                 }
                             } else {
                                 let rhs = rest[ni..].trim()
-                                if len(rhs) > 0 {
+                                if rhs.len() > 0 {
                                     match tokenize_c_code(rhs, line_no) {
                                         Ok(rtoks) => {
-                                            let expr_end = if len(rtoks) > 0 { len(rtoks) - 1 } else { 0 }
-                                            match eval_c_const_expr(rtoks, 0, expr_end, consts) {
-                                                Ok(v) => {
-                                                    defines = push(defines, CDefine {
-                                                            name = macro_name,
-                                                            value = v,
-                                                            raw_expr = rhs,
-                                                            line = line_no,
-                                                    })
-                                                    consts.set(macro_name, v)
-                                                }
-                                                Err(_) => {
-                                                    if self.keep_notes {
-                                                        notes = push(notes, CLexNote {
+                                            let nr = rtoks.len()
+                                            let expr_end = if nr > 0 { nr - 1 } else { 0 }
+                                            if expr_end > 0 && expr_end <= rtoks.len() {
+                                                match eval_c_const_expr(rtoks, 0, expr_end, consts) {
+                                                    Ok(v) => {
+                                                        defines.push(CDefine {
+                                                                name = macro_name,
+                                                                value = v,
+                                                                raw_expr = rhs,
                                                                 line = line_no,
-                                                                message = "skipped non-integer #define `" ++ macro_name ++ "`",
                                                         })
+                                                        consts.set(macro_name, v)
+                                                    }
+                                                    Err(_) => {
+                                                        if self.keep_notes {
+                                                            notes.push(CLexNote {
+                                                                    line = line_no,
+                                                                    message = "skipped non-integer #define `" ++ macro_name ++ "`",
+                                                            })
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                         Err(_) => {
                                             if self.keep_notes {
-                                                notes = push(notes, CLexNote {
+                                                notes.push(CLexNote {
                                                         line = line_no,
                                                         message = "skipped non-integer #define `" ++ macro_name ++ "`",
                                                 })
@@ -1240,7 +981,7 @@ impl CLexer {
             li += 1
         }
 
-        if len(cond_stack) > 0 {
+        if cond_stack.len() > 0 {
             return Err("unterminated #if/#ifdef/#ifndef directive (missing #endif)")
         }
 
@@ -1248,6 +989,10 @@ impl CLexer {
             Ok(t) => t
             Err(e) => { return Err(e) }
         }
-        Ok(CLexOutput { tokens, defines, notes, consts })
+        if tokens.len() >= 1 {
+            Ok(CLexOutput { tokens, defines, notes, consts })
+        } else {
+            Err("internal error: empty lex output")
+        }
     }
 }

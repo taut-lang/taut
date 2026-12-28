@@ -8,6 +8,7 @@ import std.text as builder
 import std.encoding.serde
 import std.encoding.json
 import std.net.http
+import std.verify
 
 pub record RouteParam {
     pub name  Text
@@ -59,32 +60,49 @@ pure fn empty_radix_node() RadixNode {
     }
 }
 
-pure fn split_path_segments(path Text) List[Text] {
+pure fn split_path_segments(path Text) List[Text]
+    ensures path.len() == 0 => result.len() == 0
+{
     var segs List[Text] = []
-    let n = len(path)
+    let n = path.len()
+    if n == 0 {
+        return segs
+    }
     var i = 0
-    while i < n {
-        while i < n && path.byte_at(i) == 47 {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        while i < n && path.byte_at(i) == 47
+            invariant 0 <= i && i <= n
+        {
             i += 1
         }
         if i >= n {
             break
         }
         var j = i
-        while j < n && path.byte_at(j) != 47 {
+        while j < n && path.byte_at(j) != 47
+            invariant i <= j && j <= n
+        {
             j += 1
         }
-        segs = push(segs, path[i..j])
+        segs.push(path[i..j])
         i = j
     }
     segs
 }
 
 pure fn join_from(segs List[Text], start Int) Text {
+    let s0 = if start < 0 { 0 } else { start }
+    if s0 >= segs.len() {
+        return ""
+    }
     var b = builder.TextBuilder.new()
-    var i = start
-    while i < len(segs) {
-        if i > start {
+    var i = s0
+    while i < segs.len()
+        invariant 0 <= i && i <= segs.len()
+    {
+        if i > s0 {
             b.push("/")
         }
         b.push(segs[i])
@@ -95,7 +113,7 @@ pure fn join_from(segs List[Text], start Int) Text {
 
 pure fn find_static_edge(edges List[RadixEdge], seg Text) Int {
     var i = 0
-    while i < len(edges) {
+    while i < edges.len() {
         let e = edges[i]
         if e.segment == seg {
             return e.child
@@ -111,77 +129,105 @@ impl RadixRouter {
     }
 
     /// Inserts `(method, pattern, route_idx)` into the segment radix trie.
-    pub pure fn insert(self, method Text, pattern Text, route_idx Int) RadixRouter {
+    pub pure fn insert(self, method Text, pattern Text, route_idx Int) RadixRouter
+        ensures self.nodes.len() > 0 => result.nodes.len() >= 1
+    {
         let segs = split_path_segments(pattern)
         var nodes = self.nodes
+        if nodes.len() == 0 {
+            nodes.push(empty_radix_node())
+        }
         var cur = 0
         var i = 0
-        while i < len(segs) {
+        while i < segs.len()
+            invariant 0 <= i && i <= segs.len()
+        {
+            if cur < 0 || cur >= nodes.len() {
+                break
+            }
             let s = segs[i]
             let node = nodes[cur]
-            if len(s) > 0 && s.byte_at(0) == 42 {
+            if s.len() > 0 && s.byte_at(0) == 42 {
                 // Wildcard `*name`
                 let wname = s[1..]
-                if node.wild_child >= 0 {
+                if node.wild_child >= 0 && node.wild_child < nodes.len() {
                     cur = node.wild_child
                 } else {
-                    let nid = len(nodes)
-                    nodes = push(nodes, empty_radix_node())
-                    nodes[cur] = RadixNode { ..node, wild_child = nid, wild_name = wname }
+                    let nid = nodes.len()
+                    nodes.push(empty_radix_node())
+                    if cur >= 0 && cur < nodes.len() {
+                        nodes[cur] = RadixNode { ..node, wild_child = nid, wild_name = wname }
+                    }
                     cur = nid
                 }
                 break
-            } else if len(s) > 0 && s.byte_at(0) == 58 {
+            } else if s.len() > 0 && s.byte_at(0) == 58 {
                 // Param `:name`
                 let pname = s[1..]
-                if node.param_child >= 0 {
+                if node.param_child >= 0 && node.param_child < nodes.len() {
                     cur = node.param_child
                 } else {
-                    let nid = len(nodes)
-                    nodes = push(nodes, empty_radix_node())
-                    nodes[cur] = RadixNode { ..node, param_child = nid, param_name = pname }
+                    let nid = nodes.len()
+                    nodes.push(empty_radix_node())
+                    if cur >= 0 && cur < nodes.len() {
+                        nodes[cur] = RadixNode { ..node, param_child = nid, param_name = pname }
+                    }
                     cur = nid
                 }
             } else {
                 let existing = find_static_edge(node.edges, s)
-                if existing >= 0 {
+                if existing >= 0 && existing < nodes.len() {
                     cur = existing
                 } else {
-                    let nid = len(nodes)
-                    nodes = push(nodes, empty_radix_node())
+                    let nid = nodes.len()
+                    nodes.push(empty_radix_node())
                     var new_edges = node.edges
-                    new_edges = push(new_edges, RadixEdge { segment = s, child = nid })
-                    nodes[cur] = RadixNode { ..node, edges = new_edges }
+                    new_edges.push(RadixEdge { segment = s, child = nid })
+                    if cur >= 0 && cur < nodes.len() {
+                        nodes[cur] = RadixNode { ..node, edges = new_edges }
+                    }
                     cur = nid
                 }
             }
             i += 1
         }
-        let leaf = nodes[cur]
-        var hs = leaf.handlers
-        hs = push(hs, RadixMethodSlot { method, route_idx })
-        nodes[cur] = RadixNode { ..leaf, handlers = hs }
+        if cur >= 0 && cur < nodes.len() {
+            let leaf = nodes[cur]
+            var hs = leaf.handlers
+            hs.push(RadixMethodSlot { method, route_idx })
+            nodes[cur] = RadixNode { ..leaf, handlers = hs }
+        }
         RadixRouter { nodes }
     }
 
     /// O(path depth) lookup: static edges take priority over `:param`, which takes priority over `*wildcard`.
-    pub pure fn lookup(self, method Text, path Text) RadixLookup {
+    pub pure fn lookup(self, method Text, path Text) RadixLookup
+        ensures self.nodes.len() == 0 => result.route_idx == -1
+    {
+        if self.nodes.len() == 0 {
+            return RadixLookup { route_idx = -1, matched_other_m = false, params = [] }
+        }
         let segs = split_path_segments(path)
         var params List[RouteParam] = []
         var cur = 0
         var i = 0
-        while i < len(segs) {
+        while i < segs.len()
+            invariant 0 <= i && i <= segs.len()
+        {
+            if cur < 0 || cur >= self.nodes.len() {
+                return RadixLookup { route_idx = -1, matched_other_m = false, params = [] }
+            }
             let s = segs[i]
             let node = self.nodes[cur]
             let st_child = find_static_edge(node.edges, s)
-            if st_child >= 0 {
+            if st_child >= 0 && st_child < self.nodes.len() {
                 cur = st_child
-            } else if node.param_child >= 0 {
-                params = push(params, RouteParam { name = node.param_name, value = s })
+            } else if node.param_child >= 0 && node.param_child < self.nodes.len() {
+                params.push(RouteParam { name = node.param_name, value = s })
                 cur = node.param_child
-            } else if node.wild_child >= 0 {
+            } else if node.wild_child >= 0 && node.wild_child < self.nodes.len() {
                 let rest = join_from(segs, i)
-                params = push(params, RouteParam { name = node.wild_name, value = rest })
+                params.push(RouteParam { name = node.wild_name, value = rest })
                 cur = node.wild_child
                 break
             } else {
@@ -189,10 +235,15 @@ impl RadixRouter {
             }
             i += 1
         }
+        if cur < 0 || cur >= self.nodes.len() {
+            return RadixLookup { route_idx = -1, matched_other_m = false, params = [] }
+        }
         let leaf = self.nodes[cur]
         var matched_other = false
         var hi = 0
-        while hi < len(leaf.handlers) {
+        while hi < leaf.handlers.len()
+            invariant 0 <= hi && hi <= leaf.handlers.len()
+        {
             let slot = leaf.handlers[hi]
             if slot.method == method {
                 return RadixLookup { route_idx = slot.route_idx, matched_other_m = false, params }
@@ -204,32 +255,39 @@ impl RadixRouter {
     }
 }
 
-pub pure fn match_route_pattern(pattern Text, path Text) RouteMatch {
+pub pure fn match_route_pattern(pattern Text, path Text) RouteMatch
+    ensures pattern.len() == 0 && path.len() == 0 => result.matched
+{
+    if pattern.len() == 0 && path.len() == 0 {
+        return RouteMatch { matched = true, params = [] }
+    }
     let psegs = split_path_segments(pattern)
     let tsegs = split_path_segments(path)
     var params List[RouteParam] = []
     var i = 0
-    while i < len(psegs) {
+    while i < psegs.len()
+        invariant 0 <= i && i <= psegs.len()
+    {
         let ps = psegs[i]
-        if len(ps) > 0 && ps.byte_at(0) == 42 {
+        if ps.len() > 0 && ps.byte_at(0) == 42 {
             let pname = ps[1..]
             let rest = join_from(tsegs, i)
-            params = push(params, RouteParam { name = pname, value = rest })
+            params.push(RouteParam { name = pname, value = rest })
             return RouteMatch { matched = true, params }
         }
-        if i >= len(tsegs) {
+        if i >= tsegs.len() {
             return RouteMatch { matched = false, params = [] }
         }
         let ts = tsegs[i]
-        if len(ps) > 0 && ps.byte_at(0) == 58 {
+        if ps.len() > 0 && ps.byte_at(0) == 58 {
             let pname = ps[1..]
-            params = push(params, RouteParam { name = pname, value = ts })
+            params.push(RouteParam { name = pname, value = ts })
         } else if ps != ts {
             return RouteMatch { matched = false, params = [] }
         }
         i += 1
     }
-    if len(tsegs) != len(psegs) {
+    if tsegs.len() != psegs.len() {
         return RouteMatch { matched = false, params = [] }
     }
     RouteMatch { matched = true, params }
@@ -241,7 +299,7 @@ pub record Context {
 }
 
 pure fn parse_signed_int_opt(s Text) Option[Int] {
-    let n = len(s)
+    let n = s.len()
     if n == 0 {
         return None
     }
@@ -255,12 +313,18 @@ pure fn parse_signed_int_opt(s Text) Option[Int] {
         }
     }
     var acc = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && acc >= 0
+    {
         let b = s.byte_at(i)
         if b < 48 || b > 57 {
             return None
         }
-        acc = acc * 10 + (b - 48)
+        let d = b - 48
+        if acc > (9223372036854775807 - d) / 10 {
+            return None
+        }
+        acc = acc * 10 + d
         i += 1
     }
     if neg { Some(-acc) } else { Some(acc) }
@@ -269,7 +333,7 @@ pure fn parse_signed_int_opt(s Text) Option[Int] {
 impl Context {
     pub pure fn param(self, name Text) Option[Text] {
         var i = 0
-        while i < len(self.params) {
+        while i < self.params.len() {
             let p = self.params[i]
             if p.name == name {
                 return Some(p.value)
@@ -286,10 +350,12 @@ impl Context {
         }
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_query_contract")
     pub pure fn query(self, key Text) Option[Text] {
         self.req.query_param(key)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_header_contract")
     pub pure fn header(self, name Text) Option[Text] {
         self.req.header(name)
     }
@@ -299,44 +365,54 @@ impl Context {
     }
 
     /// Returns the binary-safe request body `Bytes` (preserves NUL and arbitrary binary bytes).
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_body_bytes_contract")
     pub pure fn body_bytes(self) Bytes {
         self.req.body_as_bytes()
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_json_body_contract")
     pub pure fn json_body[T serde.Deserialize](self) Result[T, serde.SerdeError] {
         json.from_json_string[T](self.req.body)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_ok_contract")
     pub pure fn ok(self, body Text) http.HttpResponse {
         http.http_ok(body)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_text_contract")
     pub pure fn text(self, status Int, body Text) http.HttpResponse {
         http.http_text(status, body)
     }
 
     /// Builds a binary-safe HTTP response with arbitrary `Bytes` payload.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_bytes_contract")
     pub pure fn bytes(self, status Int, content_type Text, data Bytes) http.HttpResponse {
         http.HttpResponse.bytes(status, content_type, data)
     }
 
     /// Builds a binary `application/octet-stream` response.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_octet_stream_contract")
     pub pure fn octet_stream(self, status Int, data Bytes) http.HttpResponse {
         http.HttpResponse.bytes(status, "application/octet-stream", data)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_json_raw_contract")
     pub pure fn json_raw(self, status Int, raw Text) http.HttpResponse {
         http.http_json(status, raw)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_json_contract")
     pub pure fn json[T serde.Serialize](self, status Int, val T) http.HttpResponse {
         http.http_json(status, json.to_json_string(val))
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_bad_request_contract")
     pub pure fn bad_request(self, msg Text) http.HttpResponse {
         http.http_bad_request(msg)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_not_found_contract")
     pub pure fn not_found(self, msg Text) http.HttpResponse {
         http.http_not_found(msg)
     }

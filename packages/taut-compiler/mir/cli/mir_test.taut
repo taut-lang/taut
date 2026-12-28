@@ -38,7 +38,7 @@ pub fn main() Int {
             discard e
         }
         Ok(m) => {
-            assert len(m.funcs) == 2
+            assert m.funcs.len() == 2
             match m.validate_ssa() {
                 Ok(ok) => { assert ok }
                 Err(_) => { assert false }
@@ -142,10 +142,10 @@ pub fn read_nested() Int {
     let f = m.funcs[fidx]
     let plan = planner.plan_function(f)
     // Must discover transitive borrow chain edges (`outer -> inner -> val`)
-    assert len(plan.borrow_edges) >= 2
+    assert plan.borrow_edges.len() >= 2
     // Verify DEF-134 holds on EVERY edge in the planned output
     var ei = 0
-    while ei < len(plan.borrow_edges) {
+    while ei < plan.borrow_edges.len() {
         let ed = plan.borrow_edges[ei]
         let p_last = plan.effective_last_use[ed.parent.raw()]
         let c_last = plan.effective_last_use[ed.child.raw()]
@@ -158,7 +158,7 @@ pub fn read_nested() Int {
     }
 
     // Negative control 1 (DEF-134 UAF injection): force a premature RcDec before effective last use
-    assert len(plan.rc_decs) >= 1
+    assert plan.rc_decs.len() >= 1
     var bad_uaf = plan
     bad_uaf.rc_decs[0].inst_pos = 0
     // Ensure effective_last_use > 0 for that temporary so inst_pos=0 is strictly premature
@@ -211,10 +211,10 @@ pub fn multi_exit(x Int) Int {
     match planner.run_module(m) {
         Err(_) => { assert false }
         Ok(plans) => {
-            assert len(plans) == 1
+            assert plans.len() == 1
             let p = plans[0]
             assert p.return_count == 3
-            assert len(p.managed_locals) == 2
+            assert p.managed_locals.len() == 2
             assert p.has_shared_epilog
             assert p.epilogue_ops == mir.perceus_epilogue_ops(3, 2)
             assert p.epilogue_ops == 5
@@ -281,10 +281,10 @@ pub fn main() Int {
         }
     }
     // Determinism: identical byte length and byte-by-byte contents
-    assert len(b1) == len(b2)
-    assert len(b1) > 200
+    assert b1.len() == b2.len()
+    assert b1.len() > 200
     var i = 0
-    while i < len(b1) {
+    while i < b1.len() {
         assert b1[i] == b2[i]
         i = mir.mir_inc(i)
     }
@@ -318,7 +318,7 @@ pub fn main() Int {
     var xs = List.filled(4, 5)
     xs[1] = 12
     xs.push(9)
-    let popped = xs.pop()
+    let popped = xs.pop().unwrap_or(0)
     var sum = popped
     for i, x in xs {
         sum += i + x
@@ -405,7 +405,7 @@ pub fn check_tag(v Int) Int {
             return
         }
     }
-    assert len(m.distincts) == 1
+    assert m.distincts.len() == 1
     assert m.distincts[0].has_lo && m.distincts[0].lo == 1
     assert m.distincts[0].has_hi && m.distincts[0].hi == 65535
     let w = m.distincts[0].base_ty.word_len
@@ -421,7 +421,7 @@ pub fn check_tag(v Int) Int {
     let emitter = mir.KbcEmitter.new()
     match emitter.emit_module(m) {
         Ok(kbc) => {
-            assert len(kbc) > 200
+            assert kbc.len() > 200
         }
         Err(_) => { assert false }
     }
@@ -479,9 +479,9 @@ pub fn read_list_nested() Int {
     assert fidx >= 0
     let rf = m.funcs[fidx]
     let rplan = planner.plan_function(rf)
-    assert len(rplan.borrow_edges) >= 3
+    assert rplan.borrow_edges.len() >= 3
     var ei = 0
-    while ei < len(rplan.borrow_edges) {
+    while ei < rplan.borrow_edges.len() {
         let ed = rplan.borrow_edges[ei]
         assert mir.perceus_parent_covers_child(
             rplan.effective_last_use[ed.parent.raw()],
@@ -494,7 +494,7 @@ pub fn read_list_nested() Int {
         Err(_) => { assert false }
     }
     // Negative control: premature RcDec on container parent MUST fail closed with DEF-134
-    assert len(rplan.rc_decs) >= 1
+    assert rplan.rc_decs.len() >= 1
     var bad_plan = rplan
     bad_plan.rc_decs[0].inst_pos = 0
     if bad_plan.effective_last_use[bad_plan.rc_decs[0].val.raw()] > 0 {
@@ -509,12 +509,12 @@ pub fn read_list_nested() Int {
         Ok(plans) => {
             var found_try = false
             var pi = 0
-            while pi < len(plans) {
+            while pi < plans.len() {
                 if plans[pi].func_name == "sum_two_try" {
                     found_try = true
                     assert plans[pi].return_count == mir.try_epilogue_exits(2, 1)
                     assert plans[pi].has_shared_epilog
-                    assert len(plans[pi].managed_locals) >= 1
+                    assert plans[pi].managed_locals.len() >= 1
                 }
                 pi = mir.mir_inc(pi)
             }
@@ -571,7 +571,7 @@ pub fn main() Int {
         }
     }
     // Ghost proof function MUST be 0-byte erased (only `check_farkas_vec` and `main` remain)
-    assert len(m.funcs) == 2
+    assert m.funcs.len() == 2
     assert m.find_func("lemma_farkas_sound") < 0
     let planner = mir.PerceusPlanner.new()
     match planner.run_module(m) {
@@ -615,8 +615,8 @@ pub fn mutate_shared_list(xs List[Int]) List[Int] {
     let plan = planner.plan_function(f)
 
     // 1. Positive control: emitted Perceus RC plan passes full soundness audit
-    assert len(plan.cow_sites) >= 1
-    assert len(plan.escaped_vals) >= 1
+    assert plan.cow_sites.len() >= 1
+    assert plan.escaped_vals.len() >= 1
     assert mir.perceus_cow_mutation_safe(1, false, mir.CowMutMode.CowUniqueInPlace)
     assert mir.perceus_cow_mutation_safe(2, true, mir.CowMutMode.CowGuarded)
     assert !mir.perceus_cow_mutation_safe(2, false, mir.CowMutMode.CowUniqueInPlace)
@@ -714,7 +714,7 @@ pub fn use_both() Int {
         }
     }
     assert m.validate_ssa().is_ok()
-    assert len(m.enums) >= 2
+    assert m.enums.len() >= 2
 
     let lo = mir.AstLowerer {
         arena = syntax.AstArena.new()
@@ -871,7 +871,7 @@ fn find_kova_for_mir_test() Text {
         "/Users/lijie/source/taut-lang/kova/target/kova"
     ]
     var i = 0
-    while i < len(candidates) {
+    while i < candidates.len() {
         if fs.is_file(candidates[i]) {
             return candidates[i]
         }
@@ -950,9 +950,13 @@ pub pure fn f(e Ab) Int {
 
     // Negative control #12: pattern recursion depth exhaustion MUST fail closed
     let deep_pat = """
-pub pure fn f(x Option[Int]) Int {
+pub enum Nest {
+    Wrap(Nest)
+    Leaf(Int)
+}
+pub pure fn f(x Nest) Int {
     match x {
-        Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(Some(v)))))))))))))))))))))))))))))))))) => v
+        Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Wrap(Leaf(v))))))))))))))))))))))))))))))))))) => v
         _ => 0
     }
 }
@@ -1262,7 +1266,7 @@ pub fn main() Int {
     // Collect exact binary expr IDs for `a + b` (signed) and `u + v` (unsigned) from parsed arena
     var psites List[mir.MirProvedSiteHint] = []
     var ei = 0
-    while ei < len(parsed.arena.exprs) {
+    while ei < parsed.arena.exprs.len() {
         let en = parsed.arena.exprs[ei]
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
             let eid = syntax.ExprId.from(mir.mir_inc(ei))
@@ -1271,7 +1275,7 @@ pub fn main() Int {
         }
         ei = mir.mir_inc(ei)
     }
-    assert len(psites) >= 4
+    assert psites.len() >= 4
 
     var cfg_ok = mir.MirLowerConfig.default()
     cfg_ok.has_hir = true
@@ -1425,17 +1429,17 @@ pub pure fn count_down(n Int) Int
     }
     assert bundle.has_tdiv
     assert bundle.lean_source.contains("Int.tdiv")
-    assert len(bundle.theorems) >= 5
+    assert bundle.theorems.len() >= 5
 
     // Verify all 4 provenance tables are populated on `div_branch`
     let f0_idx = bundle.mir_module.find_func("div_branch")
     assert f0_idx >= 0
     let f0 = bundle.mir_module.funcs[f0_idx]
     assert f0.is_strict_pre_rc()
-    assert len(f0.prov.inst_origins) >= 1
-    assert len(f0.prov.vc_origins) >= 1
-    assert len(f0.prov.var_map) >= 2
-    assert len(f0.prov.branch_origins) >= 2
+    assert f0.prov.inst_origins.len() >= 1
+    assert f0.prov.vc_origins.len() >= 1
+    assert f0.prov.var_map.len() >= 2
+    assert f0.prov.branch_origins.len() >= 2
     match f0.prov.resolve_src_var(f0.params[0].val) {
         Some(m) => { assert m.display_name() == "x" }
         None => { assert false }
@@ -1445,8 +1449,8 @@ pub pure fn count_down(n Int) Int
     let f1_idx = bundle.mir_module.find_func("count_down")
     assert f1_idx >= 0
     let f1 = bundle.mir_module.funcs[f1_idx]
-    assert len(f1.prov.loop_specs) == 1
-    assert len(f1.prov.loop_specs[0].invariant_ids) == 1
+    assert f1.prov.loop_specs.len() == 1
+    assert f1.prov.loop_specs[0].invariant_ids.len() == 1
     assert f1.prov.loop_specs[0].decreases_id.is_some()
 
     // Negative control: post-RC MIR (`OpRcInc`) fails closed
@@ -1850,10 +1854,10 @@ pub fn main() Int {
     assert m.validate_ssa().is_ok()
     // Prove emitted MIR holds exact constants (268435456 and 2147483648), NEVER silent 0!
     let xn_fi = m.find_func("get_xn_bit")
-    assert xn_fi >= 0 && len(m.funcs[xn_fi].blocks) > 0 && len(m.funcs[xn_fi].blocks[0].insts) > 0
+    assert xn_fi >= 0 && m.funcs[xn_fi].blocks.len() > 0 && m.funcs[xn_fi].blocks[0].insts.len() > 0
     assert m.funcs[xn_fi].blocks[0].insts[0].imm_int == 268435456
     let mc_fi = m.find_func("get_mcause_int_bit")
-    assert mc_fi >= 0 && len(m.funcs[mc_fi].blocks) > 0 && len(m.funcs[mc_fi].blocks[0].insts) > 0
+    assert mc_fi >= 0 && m.funcs[mc_fi].blocks.len() > 0 && m.funcs[mc_fi].blocks[0].insts.len() > 0
     assert m.funcs[mc_fi].blocks[0].insts[0].imm_int == 2147483648
     let dumped = m.dump()
     assert dumped.contains("268435456") && dumped.contains("2147483648")
@@ -1896,7 +1900,7 @@ pub fn main() Int {
         "pub enum BadDiscr { A = 1 / 0 }\npub fn main() Int { 0 }\n",
     ]
     var bi = 0
-    while bi < len(bad_cases) {
+    while bi < bad_cases.len() {
         match mir.AstLowerer.lower_source("bad_const_" ++ text.from_int(bi), bad_cases[bi]) {
             Ok(_) => {
                 io.println("FAIL-CLOSED VIOLATION: bad const case #" ++ text.from_int(bi) ++ " succeeded!")
@@ -2126,4 +2130,587 @@ fn test_record_lit_out_of_order_fields_and_update_e2e() {
         Ok(_) => { assert false }
         Err(msg) => { assert msg.contains("missing required field") }
     }
+}
+
+@test
+fn test_d84_dyn_trait_vtable_dispatch_and_live_kova_exec() {
+    let src = "pub trait Measurable {\n"
+        ++ "    fn area(self) Int\n"
+        ++ "    fn scaled(self, k Int) Int\n"
+        ++ "}\n"
+        ++ "pub record Rect { pub w Int, pub h Int }\n"
+        ++ "pub record Square { pub side Int }\n"
+        ++ "impl Measurable for Rect {\n"
+        ++ "    pub fn area(self) Int { wrapping { self.w * self.h } }\n"
+        ++ "    pub fn scaled(self, k Int) Int { wrapping { self.w * self.h * k } }\n"
+        ++ "}\n"
+        ++ "impl Measurable for Square {\n"
+        ++ "    pub fn area(self) Int { wrapping { self.side * self.side } }\n"
+        ++ "    pub fn scaled(self, k Int) Int { wrapping { self.side * self.side * k } }\n"
+        ++ "}\n"
+        ++ "pub fn eval_shape(s dyn Measurable, k Int) Int {\n"
+        ++ "    wrapping { s.area() + s.scaled(k) }\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let r = Rect { w = 3, h = 4 }\n"
+        ++ "    let d1 = r.as(dyn Measurable)\n"
+        ++ "    let sq = Square { side = 5 }\n"
+        ++ "    let d2 dyn Measurable = sq\n"
+        ++ "    let local_d = (Rect { w = 2, h = 3 }).as(dyn Measurable)\n"
+        ++ "    wrapping { eval_shape(d1, 2) + eval_shape(d2, 3) + local_d.area() }\n"
+        ++ "}\n"
+    var m = match mir.AstLowerer.lower_source("d84_dyn_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("d84_dyn MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    match m.validate_ssa() {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("d84_dyn ssa1 err: " ++ e)
+            assert false
+        }
+    }
+    if m.vtables.len() != 2 {
+        io.println("d84_dyn vtables=" ++ text.from_int(m.vtables.len()))
+        assert false
+    }
+    let dumped = m.dump()
+    if !dumped.contains("OpDynPack") || !dumped.contains("OpVtableLoad") || !dumped.contains("OpCallIndirect") {
+        io.println("d84_dyn dump missing op:\n" ++ dumped)
+        assert false
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("d84_dyn perceus err: " ++ e)
+            assert false
+        }
+    }
+    match m.validate_ssa() {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("d84_dyn ssa2 err: " ++ e)
+            assert false
+        }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("d84_dyn KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("d84_dyn_mod", kbc)
+    if rc != 142 { io.println("d84_dyn rc=" ++ text.from_int(rc) ++ " out=" ++ out) }
+    // eval_shape(Rect(3,4), 2) = 12 + 24 = 36; eval_shape(Square(5), 3) = 25 + 75 = 100; local_d.area() = 6 -> 142
+    assert rc == 142
+    discard out
+
+    // Fail-closed negative control: concrete type missing `impl Measurable for Circle`
+    let bad_dyn = "pub trait Measurable { fn area(self) Int }\npub record Circle { pub r Int }\npub fn main() Int { let c = Circle { r = 2 }; let d = c.as(dyn Measurable); d.area() }\n"
+    match mir.AstLowerer.lower_source("d84_dyn_neg", bad_dyn) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("missing vtable") }
+    }
+}
+
+@test
+fn test_d84_escape_driven_stack_promotion_and_adversarial_negatives() {
+    let src = "pub record Pt { pub x Int, pub y Int }\n"
+        ++ "pub fn read_pt(p Pt) Int { wrapping { p.x + p.y } }\n"
+        ++ "pub fn keep_pt(p Pt) Pt { p }\n"
+        ++ "pub fn pos_non_esc_call() Int {\n"
+        ++ "    let p = Pt { x = 10, y = 20 }\n"
+        ++ "    read_pt(p)\n"
+        ++ "}\n"
+        ++ "pub fn neg_return_pt() Pt {\n"
+        ++ "    let p = Pt { x = 1, y = 2 }\n"
+        ++ "    p\n"
+        ++ "}\n"
+        ++ "pub fn neg_branch_return(flag Bool) Pt {\n"
+        ++ "    let p = Pt { x = 3, y = 4 }\n"
+        ++ "    if flag { return p }\n"
+        ++ "    Pt { x = 0, y = 0 }\n"
+        ++ "}\n"
+        ++ "pub fn neg_list_store() Int {\n"
+        ++ "    var xs List[Pt] = []\n"
+        ++ "    let p = Pt { x = 5, y = 6 }\n"
+        ++ "    xs.push(p)\n"
+        ++ "    len(xs)\n"
+        ++ "}\n"
+        ++ "pub fn neg_escaping_call() Int {\n"
+        ++ "    let p = Pt { x = 7, y = 8 }\n"
+        ++ "    let q = keep_pt(p)\n"
+        ++ "    q.x\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let a = pos_non_esc_call()\n"
+        ++ "    let b = neg_return_pt().x\n"
+        ++ "    let c = neg_branch_return(true).y\n"
+        ++ "    let d = neg_list_store()\n"
+        ++ "    let e = neg_escaping_call()\n"
+        ++ "    wrapping { a + b + c + d + e }\n"
+        ++ "}\n"
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.fn_escape_hints = [
+        mir.MirFnEscapeHint { fn_name = "read_pt", param_escapes = [false] },
+        mir.MirFnEscapeHint { fn_name = "keep_pt", param_escapes = [true] }
+    ]
+    var m = match mir.AstLowerer.lower_program_with_config("d84_esc_mod", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("d84_esc MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    // Positive: `pos_non_esc_call` passes `p` to non-escaping `read_pt` -> stack-promoted!
+    let p_idx = m.find_func("pos_non_esc_call")
+    assert p_idx >= 0
+    let p_rep = m.analyze_escape_promotion_report(m.funcs[p_idx])
+    assert p_rep.len() == 1 && p_rep[0].promoted
+
+    // Adversarial negative controls: ALL 4 escaping functions MUST have `promoted == false`!
+    let neg_names List[Text] = ["neg_return_pt", "neg_branch_return", "neg_list_store", "neg_escaping_call"]
+    var ni = 0
+    while ni < neg_names.len() {
+        let fidx = m.find_func(neg_names[ni])
+        assert fidx >= 0
+        let rep = m.analyze_escape_promotion_report(m.funcs[fidx])
+        var any_non_promo = false
+        var ri = 0
+        while ri < rep.len() {
+            if !rep[ri].promoted { any_non_promo = true }
+            ri = ri + 1
+        }
+        assert any_non_promo
+        ni = ni + 1
+    }
+
+    // Live Kova native execution verifying exact runtime parity (30 + 1 + 4 + 1 + 7 = 43)
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("d84_esc KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("d84_esc_mod", kbc)
+    assert rc == 43
+    discard out
+}
+
+@test
+fn test_d84_closure_3_tiers_live_kova_exec() {
+    let src = "pub fn apply(f fn(Int) Int, x Int) Int { f(x) }\n"
+        ++ "pub fn make_adder(base Int) fn(Int) Int {\n"
+        ++ "    |x Int| wrapping { x + base }\n"
+        ++ "}\n"
+        ++ "pub fn tier1_local(k Int) Int {\n"
+        ++ "    let add_k = |x Int| wrapping { x + k }\n"
+        ++ "    add_k(5)\n"
+        ++ "}\n"
+        ++ "pub fn main() Int {\n"
+        ++ "    let dbl = |x Int| wrapping { x * 2 }\n"
+        ++ "    let t0 = dbl(10)\n"
+        ++ "    let t1 = tier1_local(7)\n"
+        ++ "    let add30 = make_adder(30)\n"
+        ++ "    let t2 = add30(11)\n"
+        ++ "    let hof = apply(|x Int| wrapping { x + 1 }, 9)\n"
+        ++ "    wrapping { t0 + t1 + t2 + hof }\n"
+        ++ "}\n"
+    var m = match mir.AstLowerer.lower_source("d84_clos_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("d84_clos MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    // Tier 0 captureless closures emitted as `.rodata` static blobs (`__taut_clos_ro_...`)!
+    var ro_clos_blobs = 0
+    var dbi = 0
+    while dbi < m.data_blobs.len() {
+        if m.data_blobs[dbi].name.starts_with("__taut_clos_ro_") && m.data_blobs[dbi].relocs.len() == 1 {
+            ro_clos_blobs = ro_clos_blobs + 1
+        }
+        dbi = dbi + 1
+    }
+    assert ro_clos_blobs >= 2
+
+    // Tier 1 non-escaping capturing closure (`tier1_local`) MUST be stack-promoted (`promoted == true`)!
+    let t1_idx = m.find_func("tier1_local")
+    assert t1_idx >= 0
+    let t1_rep = m.analyze_escape_promotion_report(m.funcs[t1_idx])
+    assert t1_rep.len() == 1 && t1_rep[0].promoted
+
+    // Tier 2 escaping capturing closure (`make_adder`) MUST NOT be stack-promoted (`promoted == false`)!
+    let t2_idx = m.find_func("make_adder")
+    assert t2_idx >= 0
+    let t2_rep = m.analyze_escape_promotion_report(m.funcs[t2_idx])
+    assert t2_rep.len() == 1 && !t2_rep[0].promoted
+
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("d84_clos KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("d84_clos_mod", kbc)
+    // t0=20, t1=12, t2=41, hof=10 => 83
+    assert rc == 83
+    discard out
+}
+
+@test
+fn test_def290_ffi_export_narrow_int_params_sext_zext_and_dirty_c_abi_live() {
+    let src = "@ffi.export\n"
+        ++ "pub fn def290_probe(a Int32, b UInt32, c Int16, d UInt8) Int32 {\n"
+        ++ "    let neg_a = if a < 0i32 { 100i32 } else { 0i32 }\n"
+        ++ "    let neg_c = if c < 0i16 { 20i32 } else { 0i32 }\n"
+        ++ "    let ok_b = if b == 1u32 { 4i32 } else { 0i32 }\n"
+        ++ "    let ok_d = if d == 255u8 { 1i32 } else { 0i32 }\n"
+        ++ "    wrapping { neg_a + neg_c + ok_b + ok_d }\n"
+        ++ "}\n"
+    var m = match mir.AstLowerer.lower_source("def290_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("def290 MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let fidx = m.find_func("def290_probe")
+    assert fidx >= 0
+    let mf = m.funcs[fidx]
+    assert mf.is_ffi_export
+    assert mf.params.len() == 4
+    assert mf.params[0].ty.kind.tag() == mir.MirTypeKind.MtInt32.tag()
+    assert mf.params[1].ty.kind.tag() == mir.MirTypeKind.MtUInt32.tag()
+    assert mf.params[2].ty.kind.tag() == mir.MirTypeKind.MtInt16.tag()
+    assert mf.params[3].ty.kind.tag() == mir.MirTypeKind.MtUInt8.tag()
+
+    // 1. Direct unit check of `kbc_normalize_ffi_narrow_params`:
+    //    - Valid narrow ptys -> normalizes all 4 params (2 SEXT + 2 ZEXT)
+    var fb_ok = mir.KbcFnBuf.new_defined(
+        "def290_probe",
+        [mir.K_TY_I32, mir.K_TY_I32, mir.K_TY_I16, mir.K_TY_I8],
+        [mir.K_TY_I32]
+    )
+    var m2k = List.filled(16, 0)
+    var m2k_ty = List.filled(16, mir.K_TY_I64)
+    let norm_cnt = match mf.kbc_normalize_ffi_narrow_params(
+        [mir.K_TY_I32, mir.K_TY_I32, mir.K_TY_I16, mir.K_TY_I8],
+        0,
+        mir.K_TY_I64,
+        fb_ok,
+        m2k,
+        m2k_ty
+    ) {
+        Ok(n) => n
+        Err(e) => {
+            io.println("def290 normalize failed: " ++ e)
+            assert false
+            0
+        }
+    }
+    assert norm_cnt == 4
+    let encoded_fn = match fb_ok.encode_checked() {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    // Verify the encoded 16-byte KBC instructions contain BOTH K_OP_SEXT (36) for a/c AND K_OP_ZEXT (35) for b/d!
+    var sext_hits = 0
+    var zext_hits = 0
+    let elen = encoded_fn.len()
+    var bi = 0
+    while bi + 16 <= elen {
+        let op_lo = encoded_fn[bi].as(Int)
+        let op_hi = encoded_fn[bi + 1].as(Int)
+        let op = op_lo | (op_hi << 8)
+        let ty_lo = encoded_fn[bi + 4].as(Int)
+        let ty_hi = encoded_fn[bi + 5].as(Int)
+        let ty = ty_lo | (ty_hi << 8)
+        let a0 = encoded_fn[bi + 8].as(Int) | (encoded_fn[bi + 9].as(Int) << 8)
+        if op == mir.K_OP_SEXT && ty == mir.K_TY_I64 && (a0 == 0 || a0 == 2) {
+            sext_hits = sext_hits + 1
+        }
+        if op == mir.K_OP_ZEXT && ty == mir.K_TY_I64 && (a0 == 1 || a0 == 3) {
+            zext_hits = zext_hits + 1
+        }
+        bi = bi + 1
+    }
+    assert sext_hits >= 2
+    assert zext_hits >= 2
+
+    // 2. Fail-closed NEGATIVE CONTROL: passing raw `K_TY_I64` for narrow `@ffi.export` params MUST be rejected!
+    var fb_bad = mir.KbcFnBuf.new_defined(
+        "def290_probe",
+        [mir.K_TY_I64, mir.K_TY_I64, mir.K_TY_I64, mir.K_TY_I64],
+        [mir.K_TY_I32]
+    )
+    var m2k_bad = List.filled(16, 0)
+    var m2k_ty_bad = List.filled(16, mir.K_TY_I64)
+    match mf.kbc_normalize_ffi_narrow_params(
+        [mir.K_TY_I64, mir.K_TY_I64, mir.K_TY_I64, mir.K_TY_I64],
+        0,
+        mir.K_TY_I64,
+        fb_bad,
+        m2k_bad,
+        m2k_ty_bad
+    ) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("DEF-290 fail-closed") }
+    }
+
+    // 3. LIVE ADVERSARIAL C-ABI HARDWARE ORACLE (`kova compile -O2` + `cc`):
+    //    Calls `def290_probe` from C with dirty/zeroed upper bits in x0..x3 / rdi..rcx!
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("def290 emit_module failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kova = find_kova_for_mir_test()
+    let target = detect_kova_target_for_mir_test()
+    let kbc_p = "/tmp/taut_def290_probe.kbc"
+    let obj_p = "/tmp/taut_def290_probe.o"
+    let c_p = "/tmp/taut_def290_caller.c"
+    let bin_p = "/tmp/taut_def290_probe.bin"
+    assert fs.write_bytes(kbc_p, kbc).is_ok()
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, "-O2"])
+    if !kr.is_ok() { io.println("def290 kova failed: " ++ kr.stderr ++ kr.stdout) }
+    assert kr.is_ok()
+    let c_src = "#include <stdint.h>\n"
+        ++ "extern int32_t def290_probe(uint64_t a, uint64_t b, uint64_t c, uint64_t d);\n"
+        ++ "int main(void) {\n"
+        ++ "    int32_t r = def290_probe(\n"
+        ++ "        0x00000000FFFFFFFFULL,\n"
+        ++ "        0xFFFFFFFF00000001ULL,\n"
+        ++ "        0x123456780000FFFFULL,\n"
+        ++ "        0xDEADBEEF123456FFULL\n"
+        ++ "    );\n"
+        ++ "    return (int)r;\n"
+        ++ "}\n"
+    assert fs.write(c_p, c_src).is_ok()
+    let lr = process.Process.spawn_capture("cc", ["-O2", c_p, obj_p, "-o", bin_p])
+    if !lr.is_ok() { io.println("def290 cc failed: " ++ lr.stderr ++ lr.stdout) }
+    assert lr.is_ok()
+    let rr = process.Process.spawn_capture(bin_p, [])
+    discard fs.remove_file(kbc_p)
+    discard fs.remove_file(obj_p)
+    discard fs.remove_file(c_p)
+    discard fs.remove_file(bin_p)
+    // 100 (a=-1 < 0) + 20 (c=-1 < 0) + 4 (b=1) + 1 (d=255) = 125!
+    assert rr.exit_code == 125
+}
+
+@test
+fn test_def306_mir_qualified_const_match_and_fail_closed_non_enum() {
+    // 1. Positive: `op.match(m.REAL_CONST | m.OTHER_REAL_CONST)` lowers cleanly & runs natively (`live=0`)
+    let pos_src = """
+pub const REAL_CONST Int = 11
+pub const OTHER_REAL_CONST Int = 29
+
+pub pure fn is_real(op Int) Bool {
+    op.match(m.REAL_CONST | m.OTHER_REAL_CONST)
+}
+
+pub fn main() Int {
+    var score = 0
+    if is_real(11) { score = score + 10 }
+    if is_real(29) { score = score + 20 }
+    if !is_real(7) { score = score + 5 }
+    score
+}
+"""
+    var m = match mir.AstLowerer.lower_source("def306_pos", pos_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("def306_pos lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    assert mir.PerceusPlanner.new().run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("def306_pos kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, _) = run_kbc_native_for_test("def306_pos", kbc)
+    assert rc == 35
+
+    // 2. Negative A: `op.match(m.NONEXISTENT_CONST)` on `Int` MUST return `Err` fail-closed!
+    let neg_missing = """
+pub const REAL_CONST Int = 11
+pub pure fn bad(op Int) Bool {
+    op.match(m.NONEXISTENT_CONST)
+}
+pub fn main() Int { if bad(0) { 1 } else { 0 } }
+"""
+    match mir.AstLowerer.lower_source("def306_neg_miss", neg_missing) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("fail-closed")
+            assert msg.contains("unresolved non-enum match pattern")
+        }
+    }
+
+    // 3. Negative B (exact DEF-306 enum-collision trap): even when an enum defines `M_INTRIN_VOID`
+    //    or `Some`, matching it against a non-enum `Int` scrutinee MUST fail closed (never emit OpEnumTag/Payload)!
+    let neg_enum_collision = """
+pub enum TargetOp {
+    M_INTRIN_VOID = 7
+}
+pub pure fn bad_enum_on_int(op Int) Bool {
+    op.match(TargetOp.M_INTRIN_VOID)
+}
+pub fn main() Int { if bad_enum_on_int(7) { 1 } else { 0 } }
+"""
+    match mir.AstLowerer.lower_source("def306_neg_enum", neg_enum_collision) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("fail-closed")
+            assert msg.contains("unresolved non-enum match pattern")
+        }
+    }
+
+    // 4. Negative C: payload pattern `Some(x)` on `Int` scrutinee MUST fail closed!
+    let neg_payload_on_int = """
+pub pure fn bad_some_on_int(op Int) Int {
+    match op {
+        Some(x) => x
+        _ => 0
+    }
+}
+pub fn main() Int { bad_some_on_int(1) }
+"""
+    match mir.AstLowerer.lower_source("def306_neg_payload", neg_payload_on_int) {
+        Ok(_) => { assert false }
+        Err(msg) => {
+            assert msg.contains("fail-closed")
+            assert msg.contains("unresolved non-enum match pattern")
+        }
+    }
+}
+
+@test
+fn test_mir_bool_loop_flag_spec_dispatcher_polarity_and_o0_o2_parity() {
+    // Regression test for `mir_rewrite_fn_as_flag_dispatcher`: Bool loop-invariant parameter
+    // specialization (`tag0 = 0 = false`, `tag1 = 1 = true`) MUST route `pv == true` to `bb_t1`
+    // (`true` clone) and `pv == false` to `bb_t0` (`false` clone) — never inverted!
+    let src = """
+pub pure fn count_matching(xs List[Text], include_tests Bool) Int {
+    var n = 0
+    var i = 0
+    while i < xs.len() {
+        let name = xs[i]
+        if name.ends_with(".taut") {
+            if include_tests || !name.ends_with("_test.taut") {
+                n += 1
+            }
+        }
+        i += 1
+    }
+    n
+}
+
+pub pure fn run_dynamic(flag Bool) Int {
+    let xs = ["sync.taut", "sched.taut", "sched_fairness_test.taut"]
+    let n_false = count_matching(xs, flag && true)
+    let n_true = count_matching(xs, !flag || false)
+    n_false * 10 + n_true
+}
+
+pub fn main() Int {
+    run_dynamic(false)
+}
+"""
+    var m_o0 = match mir.AstLowerer.lower_source("bool_flag_spec_o0", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("bool_flag_spec O0 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    var m_o2 = match mir.AstLowerer.lower_source("bool_flag_spec_o2", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("bool_flag_spec O2 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    match m_o2.run_inline_and_spec_pass() {
+        Ok(stats) => {
+            assert stats.spec_clones >= 2
+        }
+        Err(e) => {
+            io.println("bool_flag_spec O2 opt err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m_o0.validate_ssa().is_ok()
+    assert m_o2.validate_ssa().is_ok()
+    let kbc_o0 = match mir.KbcEmitter.new().emit_module(m_o0) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("bool_flag_spec O0 emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kbc_o2 = match mir.KbcEmitter.new().emit_module(m_o2) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("bool_flag_spec O2 emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_o0, _) = run_kbc_native_for_test("bool_flag_spec_o0", kbc_o0)
+    let (rc_o2, _) = run_kbc_native_for_test("bool_flag_spec_o2", kbc_o2)
+    // n_false = 2 (skips `_test.taut`), n_true = 3 (includes `_test.taut`) => 23
+    assert rc_o0 == 23
+    assert rc_o2 == 23
 }

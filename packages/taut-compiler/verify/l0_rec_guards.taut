@@ -574,7 +574,7 @@ impl TypeTable {
             return self.ty_unknown()
         }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) {
+        if idx < 0 || idx >= arena.types.len() {
             return self.ty_unknown()
         }
         let tn = arena.types[idx]
@@ -582,21 +582,21 @@ impl TypeTable {
         match tn.kind {
             TyNamed => {
                 if tn.name == "List" {
-                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                    let elem = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyList, "List", elem, self.ty_unknown())
                 }
                 if tn.name == "Option" {
-                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                    let elem = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyOption, "Option", elem, self.ty_unknown())
                 }
                 if tn.name == "Result" {
-                    let ok_t = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
-                    let err_t = if len(tn.args) >= 2 { self.resolve_ast_type_d(arena, tn.args[1], nd) } else { self.ty_unknown() }
+                    let ok_t = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                    let err_t = if tn.args.len() >= 2 { self.resolve_ast_type_d(arena, tn.args[1], nd) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyResult, "Result", ok_t, err_t)
                 }
                 let bnm = strip_mod_qual_name(tn.name)
                 if bnm.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval") {
-                    let inner_id = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                    let inner_id = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
                     let inner_ty = self.get(inner_id)
                     let base_kind = if inner_ty.kind.tag() != TyKind.TyUnknown.tag() {
                         inner_ty.kind
@@ -607,7 +607,7 @@ impl TypeTable {
                     }
                     let has_b = bnm == "NonNegative" || bnm == "Positive"
                     let blo = if bnm == "Positive" { 1 } else { 0 }
-                    let new_tid = SemTypeId.from(len(self.types))
+                    let new_tid = SemTypeId.from(self.types.len())
                     self.types.push(Ty {
                             id = new_tid
                             kind = base_kind
@@ -621,11 +621,11 @@ impl TypeTable {
                     return new_tid
                 }
                 if tn.name.match("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset") {
-                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                    let elem = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
                 }
                 if tn.name.match("Ptr" | "MutPtr" | "Span" | "MutSpan") {
-                    let elem = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                    let elem = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
                     return self.intern_compound(TyKind.TyRecord, tn.name, elem, self.ty_unknown())
                 }
                 if tn.name == "CStr" {
@@ -639,46 +639,19 @@ impl TypeTable {
                 self.lookup_named_type(tn.name)
             }
             TyTuple => {
-                let e0 = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
-                let e1 = if len(tn.args) >= 2 { self.resolve_ast_type_d(arena, tn.args[1], nd) } else { self.ty_unknown() }
+                let e0 = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                let e1 = if tn.args.len() >= 2 { self.resolve_ast_type_d(arena, tn.args[1], nd) } else { self.ty_unknown() }
                 self.intern_compound(TyKind.TyTuple, "Tuple", e0, e1)
             }
             TyArray => {
-                let elem = if len(tn.args) >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
+                let elem = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
                 self.intern_compound(TyKind.TyList, "Array", elem, self.ty_unknown())
             }
             TyFn => self.intern_compound(TyKind.TyFn, "Fn", self.ty_unknown(), self.ty_unknown())
-            TyDyn | TyInferred => self.ty_unknown()
+            TyDyn => self.intern_compound(TyKind.TyDyn, tn.name, self.ty_unknown(), self.ty_unknown())
+            TyInferred => self.ty_unknown()
         }
     }
-}
-
-pure fn extract_ident_or_raw_in_env_d(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    env L0Env,
-    depth Int
-) Option[Text] {
-    if depth > 8 || !eid.is_some() { return None }
-    let en = match arena_get_expr(arena, eid) {
-        Some(n) => n
-        None => { return None }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-        return Some(en.text)
-    }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() || en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-        return expr_arr_key_env_d(arena, eid, env, v_inc(depth))
-    }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0
-        && env.allows_raw_identity(arena, en.lhs) {
-        return expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth))
-    }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
-        if resolve_repr_enum_variant_discr_d(arena, en.lhs, env, 0).is_some() { return None }
-        return expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth))
-    }
-    None
 }
 
 pure fn resolve_repr_enum_variant_discr_d(
@@ -692,12 +665,12 @@ pure fn resolve_repr_enum_variant_discr_d(
         Some(n) => n
         None => { return None }
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && len(en.args) == 0 {
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
         return resolve_repr_enum_variant_discr_d(arena, en.lhs, env, v_inc(depth))
     }
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text.match(".as" | ".as!") && !en.flag {
         let tidx = en.ty.raw() - 1
-        if tidx >= 0 && tidx < len(arena.types)
+        if tidx >= 0 && tidx < arena.types.len()
             && arena.types[tidx].name.match("Int" | "Int64" | "UInt64" | "Int32" | "UInt32" | "Int16" | "UInt16" |
             "UInt8") {
             return resolve_repr_enum_variant_discr_d(arena, en.lhs, env, v_inc(depth))
@@ -767,28 +740,28 @@ pure fn verify_embed_rel_path_safe(raw Text) Bool {
 pub pure fn arena_get_expr(arena syntax.AstArena, eid syntax.ExprId) Option[syntax.ExprNode] {
     if !eid.is_some() { return None }
     let idx = eid.raw() - 1
-    if idx >= 0 && idx < len(arena.exprs) { Some(arena.exprs[idx]) } else { None }
+    if idx >= 0 && idx < arena.exprs.len() { Some(arena.exprs[idx]) } else { None }
 }
 
 /// Safe arena lookup for `StmtNode` (`StmtId` is 1-based; 0 is none).
 pub pure fn arena_get_stmt(arena syntax.AstArena, sid syntax.StmtId) Option[syntax.StmtNode] {
     if !sid.is_some() { return None }
     let idx = sid.raw() - 1
-    if idx >= 0 && idx < len(arena.stmts) { Some(arena.stmts[idx]) } else { None }
+    if idx >= 0 && idx < arena.stmts.len() { Some(arena.stmts[idx]) } else { None }
 }
 
 /// Safe arena lookup for `DeclNode` (`DeclId` is 1-based; 0 is none).
 pub pure fn arena_get_decl(arena syntax.AstArena, did syntax.DeclId) Option[syntax.DeclNode] {
     if !did.is_some() { return None }
     let idx = did.raw() - 1
-    if idx >= 0 && idx < len(arena.decls) { Some(arena.decls[idx]) } else { None }
+    if idx >= 0 && idx < arena.decls.len() { Some(arena.decls[idx]) } else { None }
 }
 
 /// Safe arena lookup for `PatNode` (`PatId` is 1-based; 0 is none).
 pub pure fn arena_get_pat(arena syntax.AstArena, pid syntax.PatId) Option[syntax.PatNode] {
     if !pid.is_some() { return None }
     let idx = pid.raw() - 1
-    if idx >= 0 && idx < len(arena.pats) { Some(arena.pats[idx]) } else { None }
+    if idx >= 0 && idx < arena.pats.len() { Some(arena.pats[idx]) } else { None }
 }
 
 pure fn eval_iv_cmp_pred(op_tag UInt8, liv Interval, riv Interval) Option[AtomicCheckRes] {
@@ -869,7 +842,7 @@ pure fn record_assign_bool_facts(
 
 pure fn copy_ret_ident_ext_facts(var_name Text, pfx Text, pre_env L0Env, inout env L0Env) {
     var li = 0
-    while li < len(pre_env.len_map) {
+    while li < pre_env.len_map.len() {
         let lb = pre_env.len_map[li]
         if lb.name.starts_with(pfx) {
             env.set_len(var_name ++ "." ++ text_tail_from(lb.name, pfx.len()), lb.iv)
@@ -877,7 +850,7 @@ pure fn copy_ret_ident_ext_facts(var_name Text, pfx Text, pre_env L0Env, inout e
         li = v_inc(li)
     }
     var ei = 0
-    while ei < len(pre_env.eq_len) {
+    while ei < pre_env.eq_len.len() {
         let eq = pre_env.eq_len[ei]
         if eq.arr_var.starts_with(pfx) {
             env.add_eq_len(eq.idx_var, var_name ++ "." ++ text_tail_from(eq.arr_var, pfx.len()))
@@ -885,7 +858,7 @@ pure fn copy_ret_ident_ext_facts(var_name Text, pfx Text, pre_env L0Env, inout e
         ei = v_inc(ei)
     }
     var bi = 0
-    while bi < len(pre_env.ext.bool_facts) {
+    while bi < pre_env.ext.bool_facts.len() {
         let bf = pre_env.ext.bool_facts[bi]
         if bf.name.starts_with("$beq:") && bf.name.len() > 5 {
             let body = bf.name[5..bf.name.len()]
@@ -915,7 +888,7 @@ pure fn expr_contains_old_node(arena syntax.AstArena, eid syntax.ExprId, depth I
     if en.rhs.is_some() && expr_contains_old_node(arena, en.rhs, nd) { return true }
     if en.cond.is_some() && expr_contains_old_node(arena, en.cond, nd) { return true }
     var i = 0
-    while i < len(en.args) {
+    while i < en.args.len() {
         if expr_contains_old_node(arena, en.args[i], nd) { return true }
         i = v_inc(i)
     }
@@ -931,7 +904,7 @@ pure fn expr_places_disjoint_from(arena syntax.AstArena, eid syntax.ExprId, mut_
         syntax.ExprKind.ExIdent | syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
             Some(k) => {
                 var i = 0
-                while i < len(mut_keys) {
+                while i < mut_keys.len() {
                     if env_key_overlaps(k, mut_keys[i]) { return false }
                     i = v_inc(i)
                 }
@@ -947,9 +920,9 @@ pure fn expr_places_disjoint_from(arena syntax.AstArena, eid syntax.ExprId, mut_
                 Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len"
                 None => false
             }
-            is_len && len(en.args) == 1 && expr_places_disjoint_from(arena, en.args[0], mut_keys, v_inc(depth))
+            is_len && en.args.len() == 1 && expr_places_disjoint_from(arena, en.args[0], mut_keys, v_inc(depth))
         }
-        syntax.ExprKind.ExMethodCall => en.text.match("len" | "raw" | "tag") && len(en.args) == 0
+        syntax.ExprKind.ExMethodCall => en.text.match("len" | "raw" | "tag") && en.args.len() == 0
             && expr_places_disjoint_from(arena, en.lhs, mut_keys, v_inc(depth))
         syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
             | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
@@ -965,7 +938,7 @@ pure fn expr_places_disjoint_from(arena syntax.AstArena, eid syntax.ExprId, mut_
 
 pure fn span_index_in_cleared(spans List[FailedFnSpanRec], cleared List[Text], idx Int, kind Int) Bool {
     var i = 0
-    while i < len(spans) {
+    while i < spans.len() {
         let s = spans[i]
         if list_has_text(cleared, s.qn) {
             if kind == 0 && idx >= s.d0 && idx < s.d1 { return true }
@@ -992,7 +965,7 @@ pure fn build_safe_post_call_subst(
     var mut_pos List[Int] = []
     var pi = 0
     var ai = 0
-    while pi < len(md.params) {
+    while pi < md.params.len() {
         let p = md.params[pi]
         if has_self && pi == 0 && p.name == "self" {
             if p.is_inout {
@@ -1004,7 +977,7 @@ pure fn build_safe_post_call_subst(
                     None => { return None }
                 }
             }
-        } else if ai < len(args) {
+        } else if ai < args.len() {
             if p.is_inout {
                 match expr_arr_key(arena, args[ai]) {
                     Some(ak) => {
@@ -1028,23 +1001,23 @@ pure fn build_safe_post_call_subst(
     }
     pi = 0
     ai = 0
-    while pi < len(md.params) {
+    while pi < md.params.len() {
         let p = md.params[pi]
         let is_self = has_self && pi == 0 && p.name == "self"
-        let ae = if is_self { recv_eid } else if ai < len(args) { args[ai] } else { syntax.ExprId.none() }
-        if !is_self && ai < len(args) { ai = v_inc(ai) }
+        let ae = if is_self { recv_eid } else if ai < args.len() { args[ai] } else { syntax.ExprId.none() }
+        if !is_self && ai < args.len() { ai = v_inc(ai) }
         if ae.is_some() && expr_is_pure_subst_arg(arena, ae, pre_env, 0) {
             pre_n.push(p.name); pre_e.push(ae)
             var ok_post = true
             if p.is_inout {
                 var mi = 0
-                while mi < len(mut_keys) && mi < len(mut_pos) {
+                while mi < mut_keys.len() && mi < mut_pos.len() {
                     if mut_pos[mi] != pi && !expr_places_disjoint_from(arena, ae, [mut_keys[mi]], 0) {
                         ok_post = false
                     }
                     mi = v_inc(mi)
                 }
-            } else if len(mut_keys) > 0 && !expr_places_disjoint_from(arena, ae, mut_keys, 0) {
+            } else if mut_keys.len() > 0 && !expr_places_disjoint_from(arena, ae, mut_keys, 0) {
                 ok_post = false
             }
             if ok_post {
@@ -1064,7 +1037,7 @@ pure fn clause_safe_for_post_subst(
 ) Bool {
     if expr_contains_old_node(arena, cid, 0) { return false }
     var pi = 0
-    while pi < len(md.params) {
+    while pi < md.params.len() {
         let pnm = md.params[pi].name
         if !list_has_text(post_names, pnm) && expr_mentions_ident(arena, cid, pnm, 0) { return false }
         pi = v_inc(pi)
@@ -1094,9 +1067,9 @@ impl L0Verifier {
             None => { return }
         }
         var ci = 0
-        while ci < len(md.clauses) {
+        while ci < md.clauses.len() {
             let cid = md.clauses[ci]
-            let is_ens = if ci < len(md.clause_kinds) {
+            let is_ens = if ci < md.clause_kinds.len() {
                 md.clause_kinds[ci] == "ensures"
             } else {
                 self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
@@ -1127,49 +1100,49 @@ impl L0Verifier {
     ) {
         var nd List[Diag] = []
         var i = 0
-        while i < snap_d && i < len(self.diagnostics) {
+        while i < snap_d && i < self.diagnostics.len() {
             nd.push(self.diagnostics[i])
             i = v_inc(i)
         }
         self.diagnostics = nd
         var nc List[ClauseOutcome] = []
         i = 0
-        while i < snap_c && i < len(self.clause_outcomes) {
+        while i < snap_c && i < self.clause_outcomes.len() {
             nc.push(self.clause_outcomes[i])
             i = v_inc(i)
         }
         self.clause_outcomes = nc
         var np List[ProofEntry] = []
         i = 0
-        while i < snap_p && i < len(self.proofs) {
+        while i < snap_p && i < self.proofs.len() {
             np.push(self.proofs[i])
             i = v_inc(i)
         }
         self.proofs = np
         var nm List[FnVerifyMetric] = []
         i = 0
-        while i < snap_m && i < len(self.fn_metrics) {
+        while i < snap_m && i < self.fn_metrics.len() {
             nm.push(self.fn_metrics[i])
             i = v_inc(i)
         }
         self.fn_metrics = nm
         var ns List[FnSafetySummary] = []
         i = 0
-        while i < snap_s && i < len(self.fn_safety_summaries) {
+        while i < snap_s && i < self.fn_safety_summaries.len() {
             ns.push(self.fn_safety_summaries[i])
             i = v_inc(i)
         }
         self.fn_safety_summaries = ns
         var nt List[FnTrapInfo] = []
         i = 0
-        while i < snap_t && i < len(self.fn_may_trap) {
+        while i < snap_t && i < self.fn_may_trap.len() {
             nt.push(self.fn_may_trap[i])
             i = v_inc(i)
         }
         self.fn_may_trap = nt
         var nf List[FailedFnSpanRec] = []
         i = 0
-        while i < snap_fsp && i < len(self.failed_fn_spans) {
+        while i < snap_fsp && i < self.failed_fn_spans.len() {
             nf.push(self.failed_fn_spans[i])
             i = v_inc(i)
         }
@@ -1183,23 +1156,23 @@ impl L0Verifier {
     }
 
     pure fn compact_cleared_retry_spans(inout self, cleared List[Text]) {
-        if len(cleared) == 0 { return }
+        if cleared.len() == 0 { return }
         let old_spans = self.failed_fn_spans
         var d_map List[Int] = []
         var nd List[Diag] = []
         var i = 0
-        while i < len(self.diagnostics) {
-            d_map.push(len(nd))
+        while i < self.diagnostics.len() {
+            d_map.push(nd.len())
             if !span_index_in_cleared(old_spans, cleared, i, 0) { nd.push(self.diagnostics[i]) }
             i = v_inc(i)
         }
-        d_map.push(len(nd))
+        d_map.push(nd.len())
         self.diagnostics = nd
         var c_map List[Int] = []
         var nc List[ClauseOutcome] = []
         i = 0
-        while i < len(self.clause_outcomes) {
-            c_map.push(len(nc))
+        while i < self.clause_outcomes.len() {
+            c_map.push(nc.len())
             if span_index_in_cleared(old_spans, cleared, i, 1) {
                 let st = self.clause_outcomes[i].status.tag()
                 if st == ClauseStatus.Proved.tag() { self.clauses_proved = v_dec(self.clauses_proved) }
@@ -1210,13 +1183,13 @@ impl L0Verifier {
             }
             i = v_inc(i)
         }
-        c_map.push(len(nc))
+        c_map.push(nc.len())
         self.clause_outcomes = nc
         var m_map List[Int] = []
         var nm List[FnVerifyMetric] = []
         i = 0
-        while i < len(self.fn_metrics) {
-            m_map.push(len(nm))
+        while i < self.fn_metrics.len() {
+            m_map.push(nm.len())
             if !span_index_in_cleared(old_spans, cleared, i, 2) { nm.push(self.fn_metrics[i]) }
             i = v_inc(i)
         }
@@ -1224,8 +1197,8 @@ impl L0Verifier {
         var s_map List[Int] = []
         var ns List[FnSafetySummary] = []
         i = 0
-        while i < len(self.fn_safety_summaries) {
-            s_map.push(len(ns))
+        while i < self.fn_safety_summaries.len() {
+            s_map.push(ns.len())
             if !span_index_in_cleared(old_spans, cleared, i, 3) { ns.push(self.fn_safety_summaries[i]) }
             i = v_inc(i)
         }
@@ -1233,24 +1206,24 @@ impl L0Verifier {
         var t_map List[Int] = []
         var nt List[FnTrapInfo] = []
         i = 0
-        while i < len(self.fn_may_trap) {
-            t_map.push(len(nt))
+        while i < self.fn_may_trap.len() {
+            t_map.push(nt.len())
             if !span_index_in_cleared(old_spans, cleared, i, 4) { nt.push(self.fn_may_trap[i]) }
             i = v_inc(i)
         }
         self.fn_may_trap = nt
         var rem List[FailedFnSpanRec] = []
         i = 0
-        while i < len(old_spans) {
+        while i < old_spans.len() {
             let sp = old_spans[i]
             if !list_has_text(cleared, sp.qn) {
-                let nd0 = if sp.d0 >= 0 && sp.d0 < len(d_map) { d_map[sp.d0] } else { 0 }
-                let nd1 = if sp.d1 >= 0 && sp.d1 < len(d_map) { d_map[sp.d1] } else { nd0 }
-                let nc0 = if sp.c0 >= 0 && sp.c0 < len(c_map) { c_map[sp.c0] } else { 0 }
-                let nc1 = if sp.c1 >= 0 && sp.c1 < len(c_map) { c_map[sp.c1] } else { nc0 }
-                let nmi = if sp.m_idx >= 0 && sp.m_idx < len(m_map) { m_map[sp.m_idx] } else { -1 }
-                let nsi = if sp.s_idx >= 0 && sp.s_idx < len(s_map) { s_map[sp.s_idx] } else { -1 }
-                let nti = if sp.t_idx >= 0 && sp.t_idx < len(t_map) { t_map[sp.t_idx] } else { -1 }
+                let nd0 = if sp.d0 >= 0 && sp.d0 < d_map.len() { d_map[sp.d0] } else { 0 }
+                let nd1 = if sp.d1 >= 0 && sp.d1 < d_map.len() { d_map[sp.d1] } else { nd0 }
+                let nc0 = if sp.c0 >= 0 && sp.c0 < c_map.len() { c_map[sp.c0] } else { 0 }
+                let nc1 = if sp.c1 >= 0 && sp.c1 < c_map.len() { c_map[sp.c1] } else { nc0 }
+                let nmi = if sp.m_idx >= 0 && sp.m_idx < m_map.len() { m_map[sp.m_idx] } else { -1 }
+                let nsi = if sp.s_idx >= 0 && sp.s_idx < s_map.len() { s_map[sp.s_idx] } else { -1 }
+                let nti = if sp.t_idx >= 0 && sp.t_idx < t_map.len() { t_map[sp.t_idx] } else { -1 }
                 rem.push(FailedFnSpanRec {
                         qn = sp.qn, d0 = nd0, d1 = nd1, c0 = nc0, c1 = nc1, m_idx = nmi, s_idx = nsi, t_idx = nti
                 })
@@ -1271,24 +1244,24 @@ impl L0Verifier {
     ) {
         var round = 0
         var prev_ver = -1
-        while round < 8 && len(self.failed_ensures_fns) > 0 && len(self.verified_ensures_fns) > prev_ver {
-            prev_ver = len(self.verified_ensures_fns)
+        while round < 8 && self.failed_ensures_fns.len() > 0 && self.verified_ensures_fns.len() > prev_ver {
+            prev_ver = self.verified_ensures_fns.len()
             let targets = self.failed_ensures_fns
             self.failed_ensures_fns = []
             self.failed_ensures_idx = StrIndex.new()
             var cleared List[Text] = []
             var di = 0
-            while di < len(prog.decls) {
+            while di < prog.decls.len() {
                 match arena_get_decl(arena, prog.decls[di]) {
                     Some(d) => match d.kind {
                         syntax.DeclKind.DkFn => if list_has_text(targets, d.name) {
-                            let sd = len(self.diagnostics); let sc = len(self.clause_outcomes); let sp = len(self.proofs)
-                            let sm = len(self.fn_metrics); let ss = len(self.fn_safety_summaries); let st = len(self.fn_may_trap)
-                            let sf = len(self.failed_fn_spans); let sr = self.clauses_refuted; let su = self.clauses_unsupported
+                            let sd = self.diagnostics.len(); let sc = self.clause_outcomes.len(); let sp = self.proofs.len()
+                            let sm = self.fn_metrics.len(); let ss = self.fn_safety_summaries.len(); let st = self.fn_may_trap.len()
+                            let sf = self.failed_fn_spans.len(); let sr = self.clauses_refuted; let su = self.clauses_unsupported
                             let spr = self.clauses_proved; let sl0 = self.l0_proofs; let sfk = self.farkas_certified; let sbv = self.bv_certified
                             self.active_self_ty = ""
                             self.verify_fn_decl(arena, d, types_idx)
-                            if len(self.diagnostics) == sd && self.clauses_refuted == sr
+                            if self.diagnostics.len() == sd && self.clauses_refuted == sr
                                 && self.clauses_unsupported == su {
                                 cleared.push(d.name)
                             } else {
@@ -1300,7 +1273,7 @@ impl L0Verifier {
                             self.enclosing_tparam_names = []
                             self.enclosing_tparam_bounds = []
                             var eti = 0
-                            while eti < len(d.type_params) {
+                            while eti < d.type_params.len() {
                                 let tp = d.type_params[eti]
                                 self.enclosing_tparam_names.push(tp)
                                 let rb = extract_decl_tparam_bound(d, tp)
@@ -1308,17 +1281,17 @@ impl L0Verifier {
                                 eti = v_inc(eti)
                             }
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 match arena_get_decl(arena, d.methods[mi]) {
                                     Some(md) => {
                                         let mqn = d.name ++ "." ++ md.name
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && list_has_text(targets, mqn) {
-                                            let sd = len(self.diagnostics); let sc = len(self.clause_outcomes); let sp = len(self.proofs)
-                                            let sm = len(self.fn_metrics); let ss = len(self.fn_safety_summaries); let st = len(self.fn_may_trap)
-                                            let sf = len(self.failed_fn_spans); let sr = self.clauses_refuted; let su = self.clauses_unsupported
+                                            let sd = self.diagnostics.len(); let sc = self.clause_outcomes.len(); let sp = self.proofs.len()
+                                            let sm = self.fn_metrics.len(); let ss = self.fn_safety_summaries.len(); let st = self.fn_may_trap.len()
+                                            let sf = self.failed_fn_spans.len(); let sr = self.clauses_refuted; let su = self.clauses_unsupported
                                             let spr = self.clauses_proved; let sl0 = self.l0_proofs; let sfk = self.farkas_certified; let sbv = self.bv_certified
                                             self.verify_fn_decl(arena, md, types_idx)
-                                            if len(self.diagnostics) == sd && self.clauses_refuted == sr
+                                            if self.diagnostics.len() == sd && self.clauses_refuted == sr
                                                 && self.clauses_unsupported == su {
                                                 cleared.push(mqn)
                                             } else {
@@ -1372,7 +1345,7 @@ pure fn pat_is_irrefutable_match(arena syntax.AstArena, pid syntax.PatId, depth 
         syntax.PatKind.PatIdent => pat_ident_is_var_name(pn.name)
         syntax.PatKind.PatTuple => {
             var i = 0
-            while i < len(pn.sub_pats) {
+            while i < pn.sub_pats.len() {
                 if !pat_is_irrefutable_match(arena, pn.sub_pats[i], v_inc(depth)) { return false }
                 i = v_inc(i)
             }
@@ -1386,7 +1359,7 @@ pure fn pat_is_irrefutable_match(arena syntax.AstArena, pid syntax.PatId, depth 
 
 pure fn user_enum_defines_variant(types TypeTable, vname Text) Bool {
     var i = 0
-    while i < len(types.enums) {
+    while i < types.enums.len() {
         if list_has_text(types.enums[i].variants, vname) { return true }
         i = v_inc(i)
     }
@@ -1413,7 +1386,7 @@ pure fn match_arms_exhaust_opt_or_res(
     var seen_ok = false
     var seen_err = false
     var i = 0
-    while i < len(re.arms) {
+    while i < re.arms.len() {
         let arm = re.arms[i]
         if !arm.guard.is_some() && arm.pat.is_some() {
             match arena_get_pat(arena, arm.pat) {
@@ -1421,16 +1394,16 @@ pure fn match_arms_exhaust_opt_or_res(
                     syntax.PatKind.PatIdent => if pn.name == "None" { seen_none = true }
                     syntax.PatKind.PatVariant => {
                         let sv = scope_pat_short_variant(pn.name)
-                        if sv == "None" && len(pn.sub_pats) == 0 { seen_none = true }
-                        else if sv == "Some" && len(pn.sub_pats) == 1
+                        if sv == "None" && pn.sub_pats.len() == 0 { seen_none = true }
+                        else if sv == "Some" && pn.sub_pats.len() == 1
                             && pat_is_irrefutable_match(arena, pn.sub_pats[0], 0) {
                             seen_some = true
                         }
-                        else if sv == "Ok" && len(pn.sub_pats) == 1
+                        else if sv == "Ok" && pn.sub_pats.len() == 1
                             && pat_is_irrefutable_match(arena, pn.sub_pats[0], 0) {
                             seen_ok = true
                         }
-                        else if sv == "Err" && len(pn.sub_pats) == 1
+                        else if sv == "Err" && pn.sub_pats.len() == 1
                             && pat_is_irrefutable_match(arena, pn.sub_pats[0], 0) {
                             seen_err = true
                         }

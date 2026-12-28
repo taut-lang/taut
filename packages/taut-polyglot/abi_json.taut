@@ -533,7 +533,12 @@ pure fn poly_is_json_object(v json.JsonValue) Bool {
 
 impl AbiModule {
     /// Parses canonical `emit_abi_json` v1 JSON fail-closed into an `AbiModule`.
-    pub pure fn from_json(raw Text) Result[AbiModule, Text] {
+    pub pure fn from_json(raw Text) Result[AbiModule, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty ABI JSON")
+        }
         let root = match json.parse(raw) {
             Ok(v) => v
             Err(e) => { return Err("invalid ABI JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
@@ -552,7 +557,7 @@ impl AbiModule {
             Some(s) => s.trim()
             None => { return Err("ABI JSON missing string `module`") }
         }
-        if mod_name.is_empty() {
+        if mod_name.len() == 0 {
             return Err("ABI JSON `module` must not be empty")
         }
         let c_struct_names = poly_collect_named_array(root, "c_structs")?
@@ -575,7 +580,9 @@ impl AbiModule {
     }
 
     /// Serializes this `AbiModule` into canonical `abi_version = 1` JSON.
-    pub pure fn to_json(self) Text {
+    pub pure fn to_json(self) Text
+        ensures self.module_name.len() >= 1 => result.len() >= 1
+    {
         var root = json.JsonValue.object()
         root.put("abi_version", json.JInt(self.abi_version.raw()))
         root.put("module", json.JStr(self.module_name))
@@ -695,6 +702,6 @@ impl AbiModule {
         }
         root.put("enums", en_arr)
 
-        root.stringify()
+        poly_nonempty(root.stringify(), self.module_name)
     }
 }

@@ -45,7 +45,12 @@ impl SkillTopic {
         ]
     }
 
-    pub pure fn parse(raw Text) SkillTopic {
+    pub pure fn parse(raw Text) SkillTopic
+        ensures raw.len() == 0 => result == SkillTopic.TopicUnknown
+    {
+        if raw.len() == 0 {
+            return SkillTopic.TopicUnknown
+        }
         let k = raw.trim().to_ascii_lower()
         if k.match("overview" | "all" | "index") {
             SkillTopic.TopicOverview

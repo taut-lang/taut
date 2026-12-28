@@ -4,6 +4,7 @@
 import std.core as types
 import std.math
 import std.ffi
+import std.verify
 import taut_nn.finite
 
 /// Comptime-configurable GEMM tile block width (specializes inner tiling with zero runtime branch).
@@ -11,6 +12,7 @@ pub const AI_TILE_K Int = comptime { 4 }
 
 /// Deterministic pure-Taut `exp(x)` (range reduction + 14-term Taylor, portable across CPU/Wasm).
 /// Preserves exact IEEE-754 `-Inf` / `< -745.0` underflow to `0.0` and honest `NaN` propagation.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_exp_pow_contract")
 pub pure fn exp_float(x Float) Float {
     if x.is_nan() {
         return x
@@ -39,11 +41,14 @@ pub pure fn exp_float(x Float) Float {
 }
 
 /// Deterministic integer-exponent power `base^n` for optimizer bias correction (`beta^step`).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_exp_pow_contract")
 pub pure fn pow_int_float(base Float, n types.NonNegative[Int]) Float {
     var acc = 1.0
     var b = base
     var e = n
-    while e > 0 {
+    while e > 0
+        invariant e >= 0
+    {
         if (e & 1) == 1 {
             acc = acc * b
         }
@@ -55,12 +60,13 @@ pub pure fn pow_int_float(base Float, n types.NonNegative[Int]) Float {
 
 /// Verified dot product with compile-time equal-length contract and bounds-check elimination.
 @ffi.export
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_linear_forward_backward_contract")
 pub pure fn ai_dot(a List[Float], b List[Float]) Float
-    requires len(a) == len(b)
+    requires a.len() == b.len()
 {
     var acc = 0.0
     var i = 0
-    let n = len(a)
+    let n = a.len()
     while i < n {
         acc = acc + a[i] * b[i]
         i += 1
@@ -77,8 +83,8 @@ pub pure fn verified_matmul(
     k types.Positive[Int],
     n types.Positive[Int]
 ) List[Float]
-    requires len(a) == m * k && len(b) == k * n
-    ensures len(result) == m * n
+    requires a.len() == m * k && b.len() == k * n
+    ensures result.len() == m * n
 {
     let total = m * n
     var out = List.filled(total, 0.0)
@@ -91,13 +97,13 @@ pub pure fn verified_matmul(
             while t < k {
                 let a_idx = r * k + t
                 let b_idx = t * n + c
-                if a_idx >= 0 && a_idx < len(a) && b_idx >= 0 && b_idx < len(b) {
+                if a_idx >= 0 && a_idx < a.len() && b_idx >= 0 && b_idx < b.len() {
                     sum = sum + a[a_idx] * b[b_idx]
                 }
                 t += 1
             }
             let o_idx = r * n + c
-            if o_idx >= 0 && o_idx < len(out) {
+            if o_idx >= 0 && o_idx < out.len() {
                 out[o_idx] = sum
             }
             c += 1
@@ -111,10 +117,10 @@ pub pure fn verified_matmul(
 /// Exported for zero-copy Python PEP 3118 / DLPack (`torch.from_dlpack`, NumPy) & Node/Rust/Zig!
 @ffi.export
 pub pure fn ai_rmsnorm(x List[Float], weight List[Float], eps Float) List[Float]
-    requires len(x) > 0 && len(x) == len(weight) && eps > 0.0
-    ensures len(result) == len(x)
+    requires x.len() > 0 && x.len() == weight.len() && eps > 0.0
+    ensures result.len() == x.len()
 {
-    let n = len(x)
+    let n = x.len()
     var sq_sum = 0.0
     var i = 0
     while i < n {
@@ -127,9 +133,9 @@ pub pure fn ai_rmsnorm(x List[Float], weight List[Float], eps Float) List[Float]
     var out List[Float] = []
     var j = 0
     while j < n
-        invariant j >= 0 && j <= n && len(out) == j
+        invariant j >= 0 && j <= n && out.len() == j
     {
-        out = push(out, x[j] * inv_rms * weight[j])
+        out.push(x[j] * inv_rms * weight[j])
         j += 1
     }
     out
@@ -138,10 +144,10 @@ pub pure fn ai_rmsnorm(x List[Float], weight List[Float], eps Float) List[Float]
 /// Numerically stable Softmax (max-shift avoids exp overflow; positive sum prevents div-by-zero).
 @ffi.export
 pub pure fn ai_softmax(logits List[Float]) List[Float]
-    requires len(logits) > 0
-    ensures len(result) == len(logits)
+    requires logits.len() > 0
+    ensures result.len() == logits.len()
 {
-    let n = len(logits)
+    let n = logits.len()
     var max_v = logits[0]
     var i = 1
     while i < n {
@@ -154,19 +160,19 @@ pub pure fn ai_softmax(logits List[Float]) List[Float]
     var sum_e = 0.0
     var j = 0
     while j < n
-        invariant j >= 0 && j <= n && len(exps) == j
+        invariant j >= 0 && j <= n && exps.len() == j
     {
         let e = exp_float(logits[j] - max_v)
-        exps = push(exps, e)
+        exps.push(e)
         sum_e = sum_e + e
         j += 1
     }
     var out List[Float] = []
     var k = 0
     while k < n
-        invariant k >= 0 && k <= n && len(out) == k
+        invariant k >= 0 && k <= n && out.len() == k
     {
-        out = push(out, exps[k] / sum_e)
+        out.push(exps[k] / sum_e)
         k += 1
     }
     out
@@ -179,10 +185,14 @@ pub pure fn ai_softmax_debug(
     inout dbg finite.NumericDebugContext,
     op_name Text
 ) List[Float]
-    requires len(logits) > 0
+    requires logits.len() > 0
+    ensures result.len() == logits.len()
 {
     match finite.Tensor.from_row(logits) {
-        Ok(t) => dbg.softmax(op_name, t).data
+        Ok(t) => {
+            let sm = dbg.softmax(op_name, t)
+            if sm.data.len() == logits.len() { sm.data } else { ai_softmax(logits) }
+        }
         Err(_) => ai_softmax(logits)
     }
 }
@@ -194,10 +204,10 @@ pub pure fn verified_layernorm(
     beta List[Float],
     eps Float
 ) List[Float]
-    requires len(x) > 0 && len(x) == len(gamma) && len(x) == len(beta) && eps > 0.0
-    ensures len(result) == len(x)
+    requires x.len() > 0 && x.len() == gamma.len() && x.len() == beta.len() && eps > 0.0
+    ensures result.len() == x.len()
 {
-    let n = len(x)
+    let n = x.len()
     let nf = (n.as(Float))
     var mean = 0.0
     var i = 0
@@ -217,9 +227,9 @@ pub pure fn verified_layernorm(
     var out List[Float] = []
     var k = 0
     while k < n
-        invariant k >= 0 && k <= n && len(out) == k
+        invariant k >= 0 && k <= n && out.len() == k
     {
-        out = push(out, (x[k] - mean) * inv_std * gamma[k] + beta[k])
+        out.push((x[k] - mean) * inv_std * gamma[k] + beta[k])
         k += 1
     }
     out
@@ -228,19 +238,19 @@ pub pure fn verified_layernorm(
 /// Fast GELU activation (`0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 * x^3)))`).
 @ffi.export
 pub pure fn ai_gelu(x List[Float]) List[Float]
-    ensures len(result) == len(x)
+    ensures result.len() == x.len()
 {
-    let n = len(x)
+    let n = x.len()
     var out List[Float] = []
     var i = 0
     while i < n
-        invariant i >= 0 && i <= n && len(out) == i
+        invariant i >= 0 && i <= n && out.len() == i
     {
         let v = x[i]
         let inner = 0.7978845608028654 * (v + 0.044715 * v * v * v)
         let e2 = exp_float(2.0 * inner)
         let th = (e2 - 1.0) / (e2 + 1.0)
-        out = push(out, 0.5 * v * (1.0 + th))
+        out.push(0.5 * v * (1.0 + th))
         i += 1
     }
     out
@@ -263,11 +273,11 @@ pub pure fn verified_adamw_step(
     weight_decay Float,
     eps Float
 ) AdamWState
-    requires len(st.param) == len(grad) && len(st.m) == len(grad) && len(st.v) == len(grad)
+    requires st.param.len() == grad.len() && st.m.len() == grad.len() && st.v.len() == grad.len()
     requires lr >= 0.0 && eps > 0.0 && beta1 > 0.0 && beta1 < 1.0 && beta2 > 0.0 && beta2 < 1.0
-    ensures len(result.param) == len(grad) && len(result.m) == len(grad) && len(result.v) == len(grad)
+    ensures result.param.len() == grad.len() && result.m.len() == grad.len() && result.v.len() == grad.len()
 {
-    let n = len(grad)
+    let n = grad.len()
     var np = List.filled(n, 0.0)
     var nm = List.filled(n, 0.0)
     var nv = List.filled(n, 0.0)
@@ -275,7 +285,7 @@ pub pure fn verified_adamw_step(
     let bc2 = 1.0 - pow_int_float(beta2, st.step)
     var i = 0
     while i < n
-        invariant len(np) == n && len(nm) == n && len(nv) == n
+        invariant np.len() == n && nm.len() == n && nv.len() == n
     {
         let g = grad[i]
         let m_i = beta1 * st.m[i] + (1.0 - beta1) * g
@@ -294,14 +304,15 @@ pub pure fn verified_adamw_step(
 /// Verified symmetric INT8 quantized dot product (`sum(a[i] * b[i]) * scale_a * scale_b`).
 /// Enforces equal vector lengths and positive scale factors statically at compile time.
 @ffi.export
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_linear_forward_backward_contract")
 pub pure fn ai_q8_dot(a List[Int], b List[Int], scale_a Float, scale_b Float) Float
-    requires len(a) == len(b) && scale_a > 0.0 && scale_b > 0.0
+    requires a.len() == b.len() && scale_a > 0.0 && scale_b > 0.0
 {
     var acc = 0
     var i = 0
-    let n = len(a)
+    let n = a.len()
     while i < n {
-        acc = acc + a[i] * b[i]
+        acc = wrapping { acc + a[i] * b[i] }
         i += 1
     }
     (acc.as(Float)) * scale_a * scale_b
@@ -317,8 +328,8 @@ pub pure fn ai_q8_matmul(
     scale_a Float,
     scale_b Float
 ) List[Float]
-    requires len(a) == m * k && len(b) == k * n && scale_a > 0.0 && scale_b > 0.0
-    ensures len(result) == m * n
+    requires a.len() == m * k && b.len() == k * n && scale_a > 0.0 && scale_b > 0.0
+    ensures result.len() == m * n
 {
     let total = m * n
     let scale = scale_a * scale_b
@@ -332,13 +343,13 @@ pub pure fn ai_q8_matmul(
             while t < k {
                 let a_idx = r * k + t
                 let b_idx = t * n + c
-                if a_idx >= 0 && a_idx < len(a) && b_idx >= 0 && b_idx < len(b) {
+                if a_idx >= 0 && a_idx < a.len() && b_idx >= 0 && b_idx < b.len() {
                     acc = acc + a[a_idx] * b[b_idx]
                 }
                 t += 1
             }
             let o_idx = r * n + c
-            if o_idx >= 0 && o_idx < len(out) {
+            if o_idx >= 0 && o_idx < out.len() {
                 out[o_idx] = (acc.as(Float)) * scale
             }
             c += 1

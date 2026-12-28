@@ -28,7 +28,7 @@ impl AstCloner {
     ) syntax.AttrNode {
         var new_args List[syntax.ExprId] = []
         var i = 0
-        while i < len(a.args) {
+        while i < a.args.len() {
             new_args.push(self.clone_expr_m(src, dst, a.args[i], ct_step_inc(depth)))
             i = ct_step_inc(i)
         }
@@ -50,7 +50,7 @@ impl AstCloner {
     ) List[syntax.AttrNode] {
         var out List[syntax.AttrNode] = []
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             out.push(self.clone_attr_m(src, dst, attrs[i], depth))
             i = ct_step_inc(i)
         }
@@ -72,13 +72,13 @@ impl AstCloner {
             return syntax.TypeId.none()
         }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(src.types) {
+        if idx < 0 || idx >= src.types.len() {
             return syntax.TypeId.none()
         }
         let t = src.types[idx]
         var new_args List[syntax.TypeId] = []
         var i = 0
-        while i < len(t.args) {
+        while i < t.args.len() {
             new_args.push(self.clone_type_m(src, dst, t.args[i], ct_step_inc(depth)))
             i = ct_step_inc(i)
         }
@@ -104,7 +104,7 @@ impl AstCloner {
     ) List[syntax.GenericArgNode] {
         var out List[syntax.GenericArgNode] = []
         var i = 0
-        while i < len(gargs) {
+        while i < gargs.len() {
             let ga = gargs[i]
             out.push(syntax.GenericArgNode {
                     label = ga.label
@@ -127,7 +127,7 @@ impl AstCloner {
     ) List[syntax.GenericParamNode] {
         var out List[syntax.GenericParamNode] = []
         var i = 0
-        while i < len(gps) {
+        while i < gps.len() {
             let gp = gps[i]
             out.push(syntax.GenericParamNode {
                     name = gp.name
@@ -162,13 +162,13 @@ impl AstCloner {
             return syntax.PatId.none()
         }
         let idx = pid.raw() - 1
-        if idx < 0 || idx >= len(src.pats) {
+        if idx < 0 || idx >= src.pats.len() {
             return syntax.PatId.none()
         }
         let p = src.pats[idx]
         var subs List[syntax.PatId] = []
         var i = 0
-        while i < len(p.sub_pats) {
+        while i < p.sub_pats.len() {
             subs.push(self.clone_pat_m(src, dst, p.sub_pats[i], ct_step_inc(depth)))
             i = ct_step_inc(i)
         }
@@ -197,7 +197,7 @@ impl AstCloner {
             return syntax.ExprId.none()
         }
         let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(src.exprs) {
+        if idx < 0 || idx >= src.exprs.len() {
             return syntax.ExprId.none()
         }
         let e = src.exprs[idx]
@@ -208,32 +208,32 @@ impl AstCloner {
         let npat = self.clone_pat_m(src, dst, e.pat, ct_step_inc(depth))
         var nargs List[syntax.ExprId] = []
         var ai = 0
-        while ai < len(e.args) {
+        while ai < e.args.len() {
             nargs.push(self.clone_expr_m(src, dst, e.args[ai], ct_step_inc(depth)))
             ai = ct_step_inc(ai)
         }
         var nptys List[syntax.TypeId] = []
         var pti = 0
-        while pti < len(e.param_types) {
+        while pti < e.param_types.len() {
             nptys.push(self.clone_type_m(src, dst, e.param_types[pti], ct_step_inc(depth)))
             pti = ct_step_inc(pti)
         }
         var ntargs List[syntax.TypeId] = []
         var tai = 0
-        while tai < len(e.type_args) {
+        while tai < e.type_args.len() {
             ntargs.push(self.clone_type_m(src, dst, e.type_args[tai], ct_step_inc(depth)))
             tai = ct_step_inc(tai)
         }
         let ngargs = self.clone_generic_args_m(src, dst, e.generic_args, ct_step_inc(depth))
         var nstmts List[syntax.StmtId] = []
         var si = 0
-        while si < len(e.stmts) {
+        while si < e.stmts.len() {
             nstmts.push(self.clone_stmt_m(src, dst, e.stmts[si], ct_step_inc(depth)))
             si = ct_step_inc(si)
         }
         var narms List[syntax.MatchArmNode] = []
         var mi = 0
-        while mi < len(e.arms) {
+        while mi < e.arms.len() {
             let a = e.arms[mi]
             narms.push(syntax.MatchArmNode {
                     pat = self.clone_pat_m(src, dst, a.pat, ct_step_inc(depth))
@@ -278,7 +278,7 @@ impl AstCloner {
             return syntax.StmtId.none()
         }
         let idx = sid.raw() - 1
-        if idx < 0 || idx >= len(src.stmts) {
+        if idx < 0 || idx >= src.stmts.len() {
             return syntax.StmtId.none()
         }
         let s = src.stmts[idx]
@@ -288,19 +288,19 @@ impl AstCloner {
         let nexpr = self.clone_expr_m(src, dst, s.expr, ct_step_inc(depth))
         var nbody List[syntax.StmtId] = []
         var bi = 0
-        while bi < len(s.body) {
+        while bi < s.body.len() {
             nbody.push(self.clone_stmt_m(src, dst, s.body[bi], ct_step_inc(depth)))
             bi = ct_step_inc(bi)
         }
         var nelse List[syntax.StmtId] = []
         var ei = 0
-        while ei < len(s.else_body) {
+        while ei < s.else_body.len() {
             nelse.push(self.clone_stmt_m(src, dst, s.else_body[ei], ct_step_inc(depth)))
             ei = ct_step_inc(ei)
         }
         var ninvs List[syntax.ExprId] = []
         var ii = 0
-        while ii < len(s.invariants) {
+        while ii < s.invariants.len() {
             ninvs.push(self.clone_expr_m(src, dst, s.invariants[ii], ct_step_inc(depth)))
             ii = ct_step_inc(ii)
         }
@@ -375,13 +375,13 @@ impl AstCloner {
     ) syntax.VariantNode {
         var npay List[syntax.TypeId] = []
         var pi = 0
-        while pi < len(v.payload) {
+        while pi < v.payload.len() {
             npay.push(self.clone_type_m(src, dst, v.payload[pi], ct_step_inc(depth)))
             pi = ct_step_inc(pi)
         }
         var nfs List[syntax.FieldNode] = []
         var fi = 0
-        while fi < len(v.fields) {
+        while fi < v.fields.len() {
             nfs.push(self.clone_field_m(src, dst, v.fields[fi], ct_step_inc(depth)))
             fi = ct_step_inc(fi)
         }
@@ -390,7 +390,9 @@ impl AstCloner {
             name = v.name
             discr = self.clone_expr_m(src, dst, v.discr, ct_step_inc(depth))
             payload = npay
+            payload_names = v.payload_names
             fields = nfs
+            ret_ty = self.clone_type_m(src, dst, v.ret_ty, ct_step_inc(depth))
             doc = v.doc
             comptime_expr = self.clone_expr_m(src, dst, v.comptime_expr, ct_step_inc(depth))
             span = v.span
@@ -412,14 +414,14 @@ impl AstCloner {
             return syntax.DeclId.none()
         }
         let idx = did.raw() - 1
-        if idx < 0 || idx >= len(src.decls) {
+        if idx < 0 || idx >= src.decls.len() {
             return syntax.DeclId.none()
         }
         let d = src.decls[idx]
         let nattrs = self.clone_attrs_m(src, dst, d.attrs, ct_step_inc(depth))
         var nparams List[syntax.ParamNode] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             nparams.push(self.clone_param_m(src, dst, d.params[pi], ct_step_inc(depth)))
             pi = ct_step_inc(pi)
         }
@@ -427,39 +429,39 @@ impl AstCloner {
         let ntrait_ty = self.clone_type_m(src, dst, d.trait_ty, ct_step_inc(depth))
         var ntpsplices List[syntax.ExprId] = []
         var tsi = 0
-        while tsi < len(d.type_param_splices) {
+        while tsi < d.type_param_splices.len() {
             ntpsplices.push(self.clone_expr_m(src, dst, d.type_param_splices[tsi], ct_step_inc(depth)))
             tsi = ct_step_inc(tsi)
         }
         let ngparams = self.clone_generic_params_m(src, dst, d.generic_params, ct_step_inc(depth))
         var nfields List[syntax.FieldNode] = []
         var fi = 0
-        while fi < len(d.fields) {
+        while fi < d.fields.len() {
             nfields.push(self.clone_field_m(src, dst, d.fields[fi], ct_step_inc(depth)))
             fi = ct_step_inc(fi)
         }
         var nvars List[syntax.VariantNode] = []
         var vi = 0
-        while vi < len(d.variants) {
+        while vi < d.variants.len() {
             nvars.push(self.clone_variant_m(src, dst, d.variants[vi], ct_step_inc(depth)))
             vi = ct_step_inc(vi)
         }
         var nmeths List[syntax.DeclId] = []
         var mi = 0
-        while mi < len(d.methods) {
+        while mi < d.methods.len() {
             nmeths.push(self.clone_decl_m(src, dst, d.methods[mi], ct_step_inc(depth)))
             mi = ct_step_inc(mi)
         }
         var nbody List[syntax.StmtId] = []
         var bi = 0
-        while bi < len(d.body) {
+        while bi < d.body.len() {
             nbody.push(self.clone_stmt_m(src, dst, d.body[bi], ct_step_inc(depth)))
             bi = ct_step_inc(bi)
         }
         let nexpr = self.clone_expr_m(src, dst, d.expr, ct_step_inc(depth))
         var nclauses List[syntax.ExprId] = []
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             nclauses.push(self.clone_expr_m(src, dst, d.clauses[ci], ct_step_inc(depth)))
             ci = ct_step_inc(ci)
         }
@@ -490,6 +492,7 @@ impl AstCloner {
         nd.expr = nexpr
         nd.clauses = nclauses
         nd.clause_kinds = d.clause_kinds
+        nd.clause_names = d.clause_names
         dst.alloc_decl(nd)
     }
 
@@ -562,16 +565,16 @@ impl AstCloner {
         prog syntax.ProgramNode,
         inout dst syntax.AstArena
     ) Result[List[syntax.DeclId], ComptimeError]
-        ensures match result { Ok(_) => true, Err(_) => len(prog.decls) > 0 }
+        ensures match result { Ok(_) => true, Err(_) => prog.decls.len() > 0 }
     {
-        if len(prog.decls) == 0 {
+        if prog.decls.len() == 0 {
             return Ok([])
         }
         discard AstCloner.check_program_depth(src, prog.decls, MAX_AST_DEPTH)?
         var cloner = AstCloner.new()
         var out List[syntax.DeclId] = []
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             out.push(cloner.clone_decl_m(src, dst, prog.decls[i], 0))
             if cloner.depth_exceeded {
                 return Err(ComptimeError.budget_exceeded("AST import clone depth exceeded", syntax.Span.zero()))
@@ -588,13 +591,13 @@ impl AstCloner {
         decls List[syntax.DeclId],
         max_depth Int
     ) Result[Bool, ComptimeError]
-        ensures match result { Ok(_) => true, Err(_) => len(decls) > 0 }
+        ensures match result { Ok(_) => true, Err(_) => decls.len() > 0 }
     {
-        if len(decls) == 0 {
+        if decls.len() == 0 {
             return Ok(true)
         }
         var i = 0
-        while i < len(decls) {
+        while i < decls.len() {
             AstCloner.check_decl_depth(arena, decls[i], 0, max_depth)?
             i = ct_step_inc(i)
         }
@@ -614,21 +617,21 @@ impl AstCloner {
             return Err(ComptimeError.budget_exceeded("AST declaration nesting depth exceeded", syntax.Span.zero()))
         }
         let idx = did.raw() - 1
-        if idx < 0 || idx >= len(arena.decls) {
+        if idx < 0 || idx >= arena.decls.len() {
             return Ok(true)
         }
         let d = arena.decls[idx]
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             var aj = 0
-            while aj < len(d.attrs[ai].args) {
+            while aj < d.attrs[ai].args.len() {
                 AstCloner.check_expr_depth(arena, d.attrs[ai].args[aj], ct_step_inc(depth), max_depth)?
                 aj = ct_step_inc(aj)
             }
             ai = ct_step_inc(ai)
         }
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             AstCloner.check_type_depth(arena, d.params[pi].ty, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, d.params[pi].where_expr, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, d.params[pi].def_expr, ct_step_inc(depth), max_depth)?
@@ -638,21 +641,21 @@ impl AstCloner {
         AstCloner.check_type_depth(arena, d.ret_ty, ct_step_inc(depth), max_depth)?
         AstCloner.check_type_depth(arena, d.trait_ty, ct_step_inc(depth), max_depth)?
         var tsi = 0
-        while tsi < len(d.type_param_splices) {
+        while tsi < d.type_param_splices.len() {
             AstCloner.check_expr_depth(arena, d.type_param_splices[tsi], ct_step_inc(depth), max_depth)?
             tsi = ct_step_inc(tsi)
         }
         var fi = 0
-        while fi < len(d.fields) {
+        while fi < d.fields.len() {
             let f = d.fields[fi]
             AstCloner.check_type_depth(arena, f.ty, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, f.def_expr, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, f.pred, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, f.comptime_expr, ct_step_inc(depth), max_depth)?
             var fai = 0
-            while fai < len(f.attrs) {
+            while fai < f.attrs.len() {
                 var faj = 0
-                while faj < len(f.attrs[fai].args) {
+                while faj < f.attrs[fai].args.len() {
                     AstCloner.check_expr_depth(arena, f.attrs[fai].args[faj], ct_step_inc(depth), max_depth)?
                     faj = ct_step_inc(faj)
                 }
@@ -661,35 +664,35 @@ impl AstCloner {
             fi = ct_step_inc(fi)
         }
         var vi = 0
-        while vi < len(d.variants) {
+        while vi < d.variants.len() {
             let v = d.variants[vi]
             AstCloner.check_expr_depth(arena, v.discr, ct_step_inc(depth), max_depth)?
             AstCloner.check_expr_depth(arena, v.comptime_expr, ct_step_inc(depth), max_depth)?
             var vai = 0
-            while vai < len(v.attrs) {
+            while vai < v.attrs.len() {
                 var vaj = 0
-                while vaj < len(v.attrs[vai].args) {
+                while vaj < v.attrs[vai].args.len() {
                     AstCloner.check_expr_depth(arena, v.attrs[vai].args[vaj], ct_step_inc(depth), max_depth)?
                     vaj = ct_step_inc(vaj)
                 }
                 vai = ct_step_inc(vai)
             }
             var vpi = 0
-            while vpi < len(v.payload) {
+            while vpi < v.payload.len() {
                 AstCloner.check_type_depth(arena, v.payload[vpi], ct_step_inc(depth), max_depth)?
                 vpi = ct_step_inc(vpi)
             }
             var vfi = 0
-            while vfi < len(v.fields) {
+            while vfi < v.fields.len() {
                 let vf = v.fields[vfi]
                 AstCloner.check_type_depth(arena, vf.ty, ct_step_inc(depth), max_depth)?
                 AstCloner.check_expr_depth(arena, vf.def_expr, ct_step_inc(depth), max_depth)?
                 AstCloner.check_expr_depth(arena, vf.pred, ct_step_inc(depth), max_depth)?
                 AstCloner.check_expr_depth(arena, vf.comptime_expr, ct_step_inc(depth), max_depth)?
                 var vfai = 0
-                while vfai < len(vf.attrs) {
+                while vfai < vf.attrs.len() {
                     var vfaj = 0
-                    while vfaj < len(vf.attrs[vfai].args) {
+                    while vfaj < vf.attrs[vfai].args.len() {
                         AstCloner.check_expr_depth(arena, vf.attrs[vfai].args[vfaj], ct_step_inc(depth), max_depth)?
                         vfaj = ct_step_inc(vfaj)
                     }
@@ -701,17 +704,17 @@ impl AstCloner {
         }
         AstCloner.check_expr_depth(arena, d.expr, ct_step_inc(depth), max_depth)?
         var si = 0
-        while si < len(d.body) {
+        while si < d.body.len() {
             AstCloner.check_stmt_depth(arena, d.body[si], ct_step_inc(depth), max_depth)?
             si = ct_step_inc(si)
         }
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             AstCloner.check_expr_depth(arena, d.clauses[ci], ct_step_inc(depth), max_depth)?
             ci = ct_step_inc(ci)
         }
         var mi = 0
-        while mi < len(d.methods) {
+        while mi < d.methods.len() {
             AstCloner.check_decl_depth(arena, d.methods[mi], ct_step_inc(depth), max_depth)?
             mi = ct_step_inc(mi)
         }
@@ -731,12 +734,12 @@ impl AstCloner {
             return Err(ComptimeError.budget_exceeded("AST type nesting depth exceeded", syntax.Span.zero()))
         }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) {
+        if idx < 0 || idx >= arena.types.len() {
             return Ok(true)
         }
         let t = arena.types[idx]
         var i = 0
-        while i < len(t.args) {
+        while i < t.args.len() {
             AstCloner.check_type_depth(arena, t.args[i], ct_step_inc(depth), max_depth)?
             i = ct_step_inc(i)
         }
@@ -757,14 +760,14 @@ impl AstCloner {
             return Err(ComptimeError.budget_exceeded("AST pattern nesting depth exceeded", syntax.Span.zero()))
         }
         let idx = pid.raw() - 1
-        if idx < 0 || idx >= len(arena.pats) {
+        if idx < 0 || idx >= arena.pats.len() {
             return Ok(true)
         }
         let p = arena.pats[idx]
         AstCloner.check_expr_depth(arena, p.bound_lo, ct_step_inc(depth), max_depth)?
         AstCloner.check_expr_depth(arena, p.bound_hi, ct_step_inc(depth), max_depth)?
         var i = 0
-        while i < len(p.sub_pats) {
+        while i < p.sub_pats.len() {
             AstCloner.check_pat_depth(arena, p.sub_pats[i], ct_step_inc(depth), max_depth)?
             i = ct_step_inc(i)
         }
@@ -784,7 +787,7 @@ impl AstCloner {
             return Err(ComptimeError.budget_exceeded("AST statement nesting depth exceeded", syntax.Span.zero()))
         }
         let idx = sid.raw() - 1
-        if idx < 0 || idx >= len(arena.stmts) {
+        if idx < 0 || idx >= arena.stmts.len() {
             return Ok(true)
         }
         let s = arena.stmts[idx]
@@ -793,17 +796,17 @@ impl AstCloner {
         AstCloner.check_expr_depth(arena, s.lhs, ct_step_inc(depth), max_depth)?
         AstCloner.check_expr_depth(arena, s.expr, ct_step_inc(depth), max_depth)?
         var bi = 0
-        while bi < len(s.body) {
+        while bi < s.body.len() {
             AstCloner.check_stmt_depth(arena, s.body[bi], ct_step_inc(depth), max_depth)?
             bi = ct_step_inc(bi)
         }
         var ei = 0
-        while ei < len(s.else_body) {
+        while ei < s.else_body.len() {
             AstCloner.check_stmt_depth(arena, s.else_body[ei], ct_step_inc(depth), max_depth)?
             ei = ct_step_inc(ei)
         }
         var ii = 0
-        while ii < len(s.invariants) {
+        while ii < s.invariants.len() {
             AstCloner.check_expr_depth(arena, s.invariants[ii], ct_step_inc(depth), max_depth)?
             ii = ct_step_inc(ii)
         }
@@ -827,19 +830,19 @@ impl AstCloner {
             return Err(ComptimeError.budget_exceeded("AST expression nesting depth exceeded", syntax.Span.zero()))
         }
         let idx = eid.raw() - 1
-        if idx < 0 || idx >= len(arena.exprs) {
+        if idx < 0 || idx >= arena.exprs.len() {
             return Ok(true)
         }
         let e = arena.exprs[idx]
         AstCloner.check_type_depth(arena, e.ty, ct_step_inc(depth), max_depth)?
         AstCloner.check_pat_depth(arena, e.pat, ct_step_inc(depth), max_depth)?
         var pti = 0
-        while pti < len(e.param_types) {
+        while pti < e.param_types.len() {
             AstCloner.check_type_depth(arena, e.param_types[pti], ct_step_inc(depth), max_depth)?
             pti = ct_step_inc(pti)
         }
         var tai = 0
-        while tai < len(e.type_args) {
+        while tai < e.type_args.len() {
             AstCloner.check_type_depth(arena, e.type_args[tai], ct_step_inc(depth), max_depth)?
             tai = ct_step_inc(tai)
         }
@@ -853,17 +856,17 @@ impl AstCloner {
             AstCloner.check_expr_depth(arena, e.cond, ct_step_inc(depth), max_depth)?
         }
         var ai = 0
-        while ai < len(e.args) {
+        while ai < e.args.len() {
             AstCloner.check_expr_depth(arena, e.args[ai], ct_step_inc(depth), max_depth)?
             ai = ct_step_inc(ai)
         }
         var si = 0
-        while si < len(e.stmts) {
+        while si < e.stmts.len() {
             AstCloner.check_stmt_depth(arena, e.stmts[si], ct_step_inc(depth), max_depth)?
             si = ct_step_inc(si)
         }
         var mi = 0
-        while mi < len(e.arms) {
+        while mi < e.arms.len() {
             AstCloner.check_pat_depth(arena, e.arms[mi].pat, ct_step_inc(depth), max_depth)?
             if e.arms[mi].guard.is_some() {
                 AstCloner.check_expr_depth(arena, e.arms[mi].guard, ct_step_inc(depth), max_depth)?

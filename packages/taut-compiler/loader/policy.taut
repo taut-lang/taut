@@ -1,0 +1,537 @@
+// packages/taut-compiler/loader/policy.taut
+// D-88: Directory-scoped `taut.toml` `[[policy]]` glob matching, strict allowlist validation,
+// and enforcement-mode attribute checker (NEVER silent attribute injection).
+// 100% pure & zero-OS (`arch_dag.txt` Layer 1b -> `taut_compiler.syntax` only) for Stage-2 self-hosting.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Closed enum of permitted `D-88` monotonic restriction & lint specs inside `[[policy]] enforce`.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum PolicyAttrKind {
+    PaNoHeap = 0
+    PaNoCow = 1
+    PaCheckfree = 2
+    PaMaxStack = 3
+    PaDeny = 4
+}
+
+/// Validated `taut.toml` `[[policy]]` enforced attribute specification.
+pub record PolicyAttrSpec {
+    pub kind      PolicyAttrKind
+    pub raw       Text
+    pub stack_lim Int
+    pub lint_name Text
+}
+
+impl PolicyAttrSpec {
+    /// Parses and validates one attribute entry from `taut.toml` `[[policy]] enforce = [...]`.
+    /// Fails closed on forbidden safety-weakening, ABI, item-specific, or unknown attributes.
+    pub pure fn parse(raw Text) Result[PolicyAttrSpec, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty attribute entry in `taut.toml` `[[policy]]` `enforce`")
+        }
+        let t = raw.trim()
+        if t.is_empty() {
+            return Err("empty attribute entry in `taut.toml` `[[policy]]` `enforce`")
+        }
+        if t.starts_with("@") {
+            return Err("omit leading `@` in `taut.toml` `[[policy]]` `enforce` (`" ++ t ++ "`)")
+        }
+        if t == "mem.no_heap" {
+            return Ok(PolicyAttrSpec { kind = PolicyAttrKind.PaNoHeap, raw = t, stack_lim = 0, lint_name = "" })
+        }
+        if t == "mem.no_cow" {
+            return Ok(PolicyAttrSpec { kind = PolicyAttrKind.PaNoCow, raw = t, stack_lim = 0, lint_name = "" })
+        }
+        if t == "verify.checkfree" {
+            return Ok(PolicyAttrSpec { kind = PolicyAttrKind.PaCheckfree, raw = t, stack_lim = 0, lint_name = "" })
+        }
+        if t.starts_with("mem.max_stack(") && t.ends_with(")") && t.len() > 15 {
+            let inner = safe_slice(t, 14, t.len() - 1).trim()
+            match syntax.FileAttrEngine.parse_positive_int(inner) {
+                Some(n) => {
+                    return Ok(PolicyAttrSpec { kind = PolicyAttrKind.PaMaxStack, raw = "mem.max_stack(" ++ text.from_int(n) ++ ")", stack_lim = n, lint_name = "" })
+                }
+                None => {
+                    return Err("invalid `mem.max_stack(N)` budget `" ++ t ++ "` in `taut.toml` `[[policy]]` `enforce` (requires positive integer `N > 0`)")
+                }
+            }
+        }
+        if t.starts_with("deny(") && t.ends_with(")") && t.len() > 6 {
+            let inner = safe_slice(t, 5, t.len() - 1).trim()
+            if syntax.FileAttrEngine.is_known_deny_name(inner) {
+                return Ok(PolicyAttrSpec { kind = PolicyAttrKind.PaDeny, raw = "deny(" ++ inner ++ ")", stack_lim = 0, lint_name = inner })
+            }
+            return Err("unsupported lint `" ++ inner ++ "` in `taut.toml` `[[policy]]` `enforce` (`" ++ t ++ "`; permitted: `wildcard_match`, `warnings`)")
+        }
+        Err("forbidden or unknown attribute `" ++ t ++ "` in `taut.toml` `[[policy]]` `enforce`: D-88 permits only monotonic restrictions (`mem.no_heap`, `mem.no_cow`, `verify.checkfree`, `mem.max_stack(N)`, `deny(...)`)")
+    }
+}
+
+/// Cross-OS path glob matcher supporting exact relative paths, `*`, `?`, and recursive `**`.
+pub record PolicyGlob {}
+
+impl PolicyGlob {
+    /// Normalizes separators (`\` -> `/`), removes leading `./`, and collapses redundant slashes.
+    pub pure fn normalize_rel(raw Text) Text
+        ensures raw.len() == 0 => result.len() == 0
+    {
+        if raw.len() == 0 { return raw }
+        let s0 = raw.trim().replace_all("\\", "/")
+        let parts = s0.split("/")
+        var clean List[Text] = []
+        var i = 0
+        while i < parts.len() {
+            let seg = parts[i]
+            if !seg.is_empty() && seg != "." {
+                clean.push(seg)
+            }
+            i = sat_inc(i)
+        }
+        let b = text.TextBuilder.new()
+        var j = 0
+        while j < clean.len() {
+            if j > 0 { b.push("/") }
+            b.push(clean[j])
+            j = sat_inc(j)
+        }
+        b.finish()
+    }
+
+    /// Validates a `[[policy]]` `paths` glob entry fail-closed (must be relative, no `..`, no drive prefix).
+    pub pure fn validate_pattern(raw Text) Result[Text, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty glob pattern in `taut.toml` `[[policy]]` `paths`")
+        }
+        let t = raw.trim().replace_all("\\", "/")
+        if t.is_empty() {
+            return Err("empty glob pattern in `taut.toml` `[[policy]]` `paths`")
+        }
+        if t.starts_with("/") || t.contains(":") {
+            return Err("`[[policy]]` path pattern `" ++ raw ++ "` must be relative to the package root")
+        }
+        let parts = t.split("/")
+        var i = 0
+        while i < parts.len() {
+            if parts[i] == ".." {
+                return Err("`[[policy]]` path pattern `" ++ raw ++ "` cannot contain `..` traversal")
+            }
+            i = sat_inc(i)
+        }
+        let norm = PolicyGlob.normalize_rel(t)
+        if norm.len() == 0 {
+            return Err("invalid empty normalized pattern `" ++ raw ++ "` in `taut.toml` `[[policy]]` `paths`")
+        }
+        Ok(norm)
+    }
+
+    /// Linear-space iterative wildcard matcher within a single path segment (`*` and `?`, zero recursion).
+    pub pure fn segment_matches(pat Text, seg Text) Bool
+        ensures pat.len() == 0 => result == (seg.len() == 0)
+    {
+        let pn = pat.len()
+        let sn = seg.len()
+        if pn == 0 { return sn == 0 }
+        var pi = 0
+        var si = 0
+        var star_pi = -1
+        var star_si = 0
+        while si < sn
+            invariant si >= 0 && pi >= 0
+        {
+            if pi < pn && (pat.byte_at(pi) == b'?' || pat.byte_at(pi) == seg.byte_at(si)) {
+                pi = sat_inc(pi)
+                si = sat_inc(si)
+            } else if pi < pn && pat.byte_at(pi) == b'*' {
+                star_pi = pi
+                star_si = si
+                pi = sat_inc(pi)
+            } else if star_pi >= 0 {
+                pi = sat_inc(star_pi)
+                star_si = sat_inc(star_si)
+                si = star_si
+            } else {
+                return false
+            }
+        }
+        while pi < pn && pat.byte_at(pi) == b'*'
+            invariant pi >= 0
+        {
+            pi = sat_inc(pi)
+        }
+        pi == pn
+    }
+
+    /// Matches a normalized relative path against a glob pattern (`*`, `?`, `**`, exact paths).
+    pub pure fn matches(pattern Text, rel_path Text) Bool
+        ensures (pattern.len() == 0 || rel_path.len() == 0) => !result
+    {
+        if pattern.len() == 0 || rel_path.len() == 0 { return false }
+        let pnorm = PolicyGlob.normalize_rel(pattern)
+        let rnorm = PolicyGlob.normalize_rel(rel_path)
+        if pnorm.is_empty() || rnorm.is_empty() {
+            return false
+        }
+        let pat_segs = pnorm.split("/")
+        let path_segs = rnorm.split("/")
+        let n_pat = pat_segs.len()
+        let n_path = path_segs.len()
+        var pi = 0
+        var si = 0
+        var dstar_pi = -1
+        var dstar_si = 0
+        while si < n_path
+            invariant si >= 0 && pi >= 0
+        {
+            if pi < n_pat && pat_segs[pi] == "**" {
+                dstar_pi = pi
+                dstar_si = si
+                pi = sat_inc(pi)
+            } else if pi < n_pat && PolicyGlob.segment_matches(pat_segs[pi], path_segs[si]) {
+                pi = sat_inc(pi)
+                si = sat_inc(si)
+            } else if dstar_pi >= 0 {
+                pi = sat_inc(dstar_pi)
+                dstar_si = sat_inc(dstar_si)
+                si = dstar_si
+            } else {
+                return false
+            }
+        }
+        while pi < n_pat && pat_segs[pi] == "**"
+            invariant pi >= 0
+        {
+            pi = sat_inc(pi)
+        }
+        pi == n_pat
+    }
+}
+
+/// Strict enforcement-mode `taut.toml` `[[policy]]` gate (`D-88`, NEVER injects attributes).
+pub record PolicyEnforcer {}
+
+impl PolicyEnforcer {
+    /// Validates one parsed `[[policy]]` rule from `taut.toml` fail-closed.
+    pub pure fn validate_rule(rule PolicyRule, root_dir Text) Result[Bool, LoaderError]
+        ensures match result { Ok(_) => rule.paths.len() > 0 && rule.enforce.len() > 0, Err(_) => true }
+    {
+        let tag = "`taut.toml` `[[policy]]` #" ++ text.from_int(rule.rule_index)
+        if rule.paths.len() == 0 {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, tag ++ " requires non-empty `paths = [...]`"))
+        }
+        if rule.enforce.len() == 0 {
+            return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, tag ++ " requires non-empty `enforce = [...]`"))
+        }
+        var pi = 0
+        while pi < rule.paths.len() {
+            match PolicyGlob.validate_pattern(rule.paths[pi]) {
+                Ok(_) => {}
+                Err(msg) => {
+                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, tag ++ ": " ++ msg))
+                }
+            }
+            pi = sat_inc(pi)
+        }
+        var ei = 0
+        while ei < rule.enforce.len() {
+            match PolicyAttrSpec.parse(rule.enforce[ei]) {
+                Ok(_) => {}
+                Err(msg) => {
+                    return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, tag ++ ": " ++ msg))
+                }
+            }
+            ei = sat_inc(ei)
+        }
+        Ok(true)
+    }
+
+    pure fn resolve_with_cwd(path Text, cwd Text) Text {
+        let clean = path.replace_all("\\", "/")
+        let norm = PathUtil.normalize(clean)
+        if cwd.is_empty() || norm.starts_with("/") {
+            norm
+        } else {
+            PathUtil.join(cwd.replace_all("\\", "/"), norm)
+        }
+    }
+
+    /// Computes normalized path of `file_path` relative to `root_dir`, or `None` if outside `root_dir`.
+    pub pure fn rel_path_within_root(root_dir Text, file_path Text) Option[Text]
+        ensures match result { Some(_) => root_dir.len() > 0 && file_path.len() > 0, None => true }
+    {
+        if root_dir.len() == 0 || file_path.len() == 0 {
+            None
+        } else {
+            let nr = PathUtil.normalize(root_dir.replace_all("\\", "/"))
+            let nf = PathUtil.normalize(file_path.replace_all("\\", "/"))
+            if nr == "." {
+                if nf.starts_with("/") || nf == ".." || nf.starts_with("../") || nf == "." {
+                    None
+                } else {
+                    let r0 = PolicyGlob.normalize_rel(nf)
+                    if r0.len() > 0 { Some(r0) } else { None }
+                }
+            } else if nr == "/" {
+                if nf.starts_with("/") && nf.len() > 1 {
+                    let r1 = PolicyGlob.normalize_rel(safe_slice(nf, 1, nf.len()))
+                    if r1.len() > 0 { Some(r1) } else { None }
+                } else {
+                    None
+                }
+            } else {
+                let pfx = nr ++ "/"
+                if nf.starts_with(pfx) && nf.len() > pfx.len() {
+                    let r2 = PolicyGlob.normalize_rel(safe_slice(nf, pfx.len(), nf.len()))
+                    if r2.len() > 0 { Some(r2) } else { None }
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    pub pure fn rule_matches_path(rule PolicyRule, rel_path Text) Bool
+        ensures rel_path.len() == 0 => !result
+    {
+        if rel_path.len() == 0 {
+            false
+        } else {
+            var matched = false
+            var i = 0
+            while i < rule.paths.len() {
+                if PolicyGlob.matches(rule.paths[i], rel_path) {
+                    matched = true
+                    break
+                }
+                i = sat_inc(i)
+            }
+            matched
+        }
+    }
+
+    pure fn check_fn_against_spec(
+        arena syntax.AstArena,
+        fn_eff syntax.EffectiveFnAttrs,
+        spec PolicyAttrSpec
+    ) Result[Bool, Text] {
+        match spec.kind {
+            PolicyAttrKind.PaNoHeap => if fn_eff.has_attr_path("mem.no_heap") { Ok(true) } else { Err("missing required `mem.no_heap`") }
+            PolicyAttrKind.PaNoCow => if fn_eff.has_attr_path("mem.no_cow") { Ok(true) } else { Err("missing required `mem.no_cow`") }
+            PolicyAttrKind.PaCheckfree => if fn_eff.has_attr_path("verify.checkfree") { Ok(true) } else { Err("missing required `verify.checkfree`") }
+            PolicyAttrKind.PaDeny => if fn_eff.has_deny_lint(arena, spec.lint_name) { Ok(true) } else { Err("missing required `" ++ spec.raw ++ "`") }
+            PolicyAttrKind.PaMaxStack => match fn_eff.effective_max_stack() {
+                Some(m) => if m <= spec.stack_lim {
+                    Ok(true)
+                } else {
+                    Err("effective `@mem.max_stack(" ++ text.from_int(m) ++ ")` exceeds policy limit `" ++ spec.raw ++ "`")
+                }
+                None => Err("missing required `" ++ spec.raw ++ "`")
+            }
+        }
+    }
+
+    /// Enforces all matching `manifest.policies` rules against one already-parsed `.taut` file.
+    pub pure fn check_parsed_file(
+        manifest PackageManifest,
+        file_path Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout errors List[LoaderError]
+    )
+        ensures errors.len() >= old(errors.len())
+    {
+        if manifest.policies.len() == 0 {
+            return
+        }
+        let rel = PolicyEnforcer.rel_path_within_root(manifest.root_dir, file_path) ?? return
+        var matching List[PolicyRule] = []
+        var ri = 0
+        while ri < manifest.policies.len() {
+            if PolicyEnforcer.rule_matches_path(manifest.policies[ri], rel) {
+                matching.push(manifest.policies[ri])
+            }
+            ri = sat_inc(ri)
+        }
+        if matching.len() == 0 {
+            return
+        }
+        let norm = syntax.FileAttrEngine.normalize_parsed_nodes(arena, prog)
+        var di = 0
+        while di < norm.diagnostics.len()
+            invariant di >= 0 && errors.len() >= old(errors.len())
+        {
+            let d = norm.diagnostics[di]
+            errors.push(LoaderError.make(d.code, LoaderErrKind.ErrPolicy, file_path, d.message))
+            di = sat_inc(di)
+        }
+        var mi = 0
+        while mi < matching.len()
+            invariant mi >= 0 && errors.len() >= old(errors.len())
+        {
+            let rule = matching[mi]
+            let rule_label = "taut.toml [[policy]] #" ++ text.from_int(rule.rule_index)
+                ++ " (paths = " ++ rule.format_paths() ++ ")"
+            var ei = 0
+            while ei < rule.enforce.len()
+                invariant ei >= 0 && errors.len() >= old(errors.len())
+            {
+                match PolicyAttrSpec.parse(rule.enforce[ei]) {
+                    Err(bad_spec) => {
+                        errors.push(LoaderError.make("E0101", LoaderErrKind.ErrPolicy, manifest.root_dir, bad_spec))
+                    }
+                    Ok(spec) => {
+                        var fi = 0
+                        while fi < norm.fn_attrs.len()
+                            invariant fi >= 0 && errors.len() >= old(errors.len())
+                        {
+                            let fn_eff = norm.fn_attrs[fi]
+                            if !fn_eff.is_erased {
+                                match PolicyEnforcer.check_fn_against_spec(norm.parsed.arena, fn_eff, spec) {
+                                    Ok(_) => {}
+                                    Err(reason) => {
+                                        let msg = "policy violation in `" ++ rel ++ "` on `" ++ fn_eff.name
+                                            ++ "`: " ++ reason ++ " enforced by " ++ rule_label
+                                            ++ " (add `@file(" ++ spec.raw ++ ")` at top of file or `@"
+                                            ++ spec.raw ++ "` on `" ++ fn_eff.name ++ "`)"
+                                        errors.push(LoaderError.make("E0701", LoaderErrKind.ErrPolicy, file_path, msg))
+                                    }
+                                }
+                            }
+                            fi = sat_inc(fi)
+                        }
+                    }
+                }
+                ei = sat_inc(ei)
+            }
+            mi = sat_inc(mi)
+        }
+    }
+
+    /// Parses `src` and enforces `manifest.policies` against `file_path` (strict fail-closed).
+    pub pure fn check_single_file_source(
+        manifest PackageManifest,
+        file_path Text,
+        src Text
+    ) List[LoaderError]
+        ensures manifest.policies.len() == 0 => result.len() == 0
+    {
+        var errs List[LoaderError] = []
+        if manifest.policies.len() == 0 {
+            return errs
+        }
+        let rel_opt = PolicyEnforcer.rel_path_within_root(manifest.root_dir, file_path)
+        match rel_opt {
+            None => { return errs }
+            Some(rel) => {
+                var any_match = false
+                var ri = 0
+                while ri < manifest.policies.len() {
+                    if PolicyEnforcer.rule_matches_path(manifest.policies[ri], rel) {
+                        any_match = true
+                        break
+                    }
+                    ri = sat_inc(ri)
+                }
+                if !any_match {
+                    return errs
+                }
+            }
+        }
+        match syntax.Parser.parse_source(src) {
+            Err(se) => { errs.push(LoaderError.make(se.code, LoaderErrKind.ErrParse, file_path, se.message)) }
+            Ok(p) => { PolicyEnforcer.check_parsed_file(manifest, file_path, p.arena, p.program, errs) }
+        }
+        errs
+    }
+
+    pure fn push_unique_policy_manifest(
+        inout out List[PackageManifest],
+        inout seen_roots List[Text],
+        m PackageManifest,
+        cwd Text
+    ) {
+        if m.policies.len() == 0 { return }
+        let r = PolicyEnforcer.resolve_with_cwd(m.root_dir, cwd)
+        var i = 0
+        while i < seen_roots.len() {
+            if seen_roots[i] == r { return }
+            i = sat_inc(i)
+        }
+        seen_roots.push(r)
+        var m2 = m
+        m2.root_dir = r
+        out.push(m2)
+    }
+
+    pure fn file_is_std_origin(modules List[LoadedModule], fid FileId) Bool {
+        var mi = 0
+        while mi < modules.len() {
+            if modules[mi].origin.tag() == DepOrigin.OriginStd.tag() {
+                var fi = 0
+                while fi < modules[mi].file_ids.len() {
+                    if modules[mi].file_ids[fi].raw() == fid.raw() { return true }
+                    fi = sat_inc(fi)
+                }
+            }
+            mi = sat_inc(mi)
+        }
+        false
+    }
+
+    /// Enforces all active `[[policy]]` manifests across a loaded multi-file/multi-package project.
+    pub pure fn check_project_manifests(
+        root_manifest PackageManifest,
+        extra_manifests List[PackageManifest],
+        modules List[LoadedModule],
+        files List[LoadedFile],
+        cwd Text,
+        inout errors List[LoaderError]
+    )
+        ensures errors.len() >= old(errors.len())
+    {
+        var active List[PackageManifest] = []
+        var seen_roots List[Text] = []
+        PolicyEnforcer.push_unique_policy_manifest(active, seen_roots, root_manifest, cwd)
+        var ei = 0
+        while ei < extra_manifests.len() {
+            PolicyEnforcer.push_unique_policy_manifest(active, seen_roots, extra_manifests[ei], cwd)
+            ei = sat_inc(ei)
+        }
+        if active.len() == 0 {
+            return
+        }
+        var ai = 0
+        while ai < active.len()
+            invariant ai >= 0 && errors.len() >= old(errors.len())
+        {
+            let man = active[ai]
+            var fi = 0
+            while fi < files.len()
+                invariant fi >= 0 && errors.len() >= old(errors.len())
+            {
+                let lf = files[fi]
+                if lf.parse_errors.len() == 0 && !PolicyEnforcer.file_is_std_origin(modules, lf.file_id) {
+                    let abs_f = PolicyEnforcer.resolve_with_cwd(lf.path, cwd)
+                    var file_errs List[LoaderError] = []
+                    PolicyEnforcer.check_parsed_file(man, abs_f, lf.arena, lf.program, file_errs)
+                    var fei = 0
+                    while fei < file_errs.len()
+                        invariant fei >= 0 && errors.len() >= old(errors.len())
+                    {
+                        errors.push(file_errs[fei])
+                        fei = sat_inc(fei)
+                    }
+                }
+                fi = sat_inc(fi)
+            }
+            ai = sat_inc(ai)
+        }
+    }
+}

@@ -538,8 +538,9 @@ impl ReceiptSealVerifier {
             }
             None => {}
         }
-        let outer = ReceiptSealVerifier.compute_outer_sha256(cur)
-        cur.set("receipt_sha256", json.JStr(outer))
+        let sealed_cur = ReceiptDepBindAuditor.seal_dep_bindings(cur)
+        let outer = ReceiptSealVerifier.compute_outer_sha256(sealed_cur)
+        sealed_cur.set("receipt_sha256", json.JStr(outer))
     }
 
     pub pure fn verify_seals(root json.JsonValue) CheckResult
@@ -733,6 +734,11 @@ impl ReceiptSealVerifier {
                     return CheckResult.tampered("`surfaces_sha256` does not match canonical `surfaces`")
                 }
             }
+        }
+
+        let db_seal = ReceiptDepBindAuditor.verify_dep_bindings_seal(root)
+        if !db_seal.is_verified() {
+            return db_seal
         }
 
         // Verify canonical outer `receipt_sha256`

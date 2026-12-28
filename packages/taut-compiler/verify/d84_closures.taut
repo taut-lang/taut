@@ -1,0 +1,418 @@
+// packages/taut-compiler/verify/d84_closures.taut
+// D-84: Formalized 3-Tier Closure Capability Classifier & Escape Verifier:
+//   - Tier 0 (`TierCaptureless`): 0 captures -> zero-alloc static `.rodata` / function address
+//   - Tier 1 (`TierStackScoped`): >= 1 capture, proved non-escaping -> zero-heap stack env frame
+//   - Tier 2 (`TierHeapOwning`): >= 1 capture, escaping -> heap-allocated RC-owning closure frame
+// Enforces fail-closed `E0880` whenever a borrowing/mutating closure (capturing an `inout` param
+// or mutating an outer `var`) attempts to escape its enclosing lexical scope!
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ClosureTier {
+    TierCaptureless = 0
+    TierStackScoped = 1
+    TierHeapOwning  = 2
+}
+
+impl ClosureTier {
+    pub pure fn label(self) Text {
+        match self {
+            TierCaptureless => "captureless"
+            TierStackScoped => "stack_scoped"
+            TierHeapOwning => "heap_owning"
+        }
+    }
+}
+
+pub record ClosureSiteSummary {
+    pub fn_name              Text
+    pub expr_id              syntax.ExprId
+    pub tier                 ClosureTier
+    pub captures             List[Text]
+    pub borrows_inout_or_mut Bool
+    pub escapes              Bool
+    pub is_pure              Bool
+}
+
+record ClosScopeVar {
+    pub name     Text
+    pub is_mut   Bool
+    pub is_inout Bool
+}
+
+/// Checks whether `eid` (a closure body) mutates any variable named in `targets`.
+pure fn clos_body_mutates_any(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    targets List[Text],
+    depth Int
+) Bool {
+    if depth > 24 || !eid.is_some() || targets.len() == 0 {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    let nd = v_inc(depth)
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+        && en.text.match("push" | "pop" | "set" | "clear" | "remove") {
+        let root = esc_extract_root_var(arena, en.lhs)
+        if !root.is_empty() && list_has_text(targets, root) {
+            return true
+        }
+    }
+    if en.lhs.is_some() && clos_body_mutates_any(arena, en.lhs, targets, nd) { return true }
+    if en.rhs.is_some() && clos_body_mutates_any(arena, en.rhs, targets, nd) { return true }
+    if en.cond.is_some() && clos_body_mutates_any(arena, en.cond, targets, nd) { return true }
+    var ai = 0
+    while ai < en.args.len() {
+        if clos_body_mutates_any(arena, en.args[ai], targets, nd) { return true }
+        ai = v_inc(ai)
+    }
+    var si = 0
+    while si < en.stmts.len() {
+        if clos_stmt_mutates_any(arena, en.stmts[si], targets, nd) { return true }
+        si = v_inc(si)
+    }
+    var ami = 0
+    while ami < en.arms.len() {
+        if en.arms[ami].guard.is_some() && clos_body_mutates_any(arena, en.arms[ami].guard, targets, nd) { return true }
+        if en.arms[ami].body.is_some() && clos_body_mutates_any(arena, en.arms[ami].body, targets, nd) { return true }
+        ami = v_inc(ami)
+    }
+    false
+}
+
+pure fn clos_stmt_mutates_any(
+    arena syntax.AstArena,
+    sid syntax.StmtId,
+    targets List[Text],
+    depth Int
+) Bool {
+    if depth > 24 || !sid.is_some() { return false }
+    let st = match arena_get_stmt(arena, sid) {
+        Some(s) => s
+        None => { return false }
+    }
+    if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
+        let root = esc_extract_root_var(arena, st.lhs)
+        if !root.is_empty() && list_has_text(targets, root) {
+            return true
+        }
+    }
+    if st.lhs.is_some() && clos_body_mutates_any(arena, st.lhs, targets, v_inc(depth)) { return true }
+    if st.expr.is_some() && clos_body_mutates_any(arena, st.expr, targets, v_inc(depth)) { return true }
+    var bi = 0
+    while bi < st.body.len() {
+        if clos_stmt_mutates_any(arena, st.body[bi], targets, v_inc(depth)) { return true }
+        bi = v_inc(bi)
+    }
+    var ei = 0
+    while ei < st.else_body.len() {
+        if clos_stmt_mutates_any(arena, st.else_body[ei], targets, v_inc(depth)) { return true }
+        ei = v_inc(ei)
+    }
+    false
+}
+
+pure fn clos_lookup_scope_var(vars List[ClosScopeVar], name Text) Option[ClosScopeVar] {
+    var i = vars.len()
+    while i > 0 {
+        let idx = v_dec(i)
+        if vars[idx].name == name {
+            return Some(vars[idx])
+        }
+        i = idx
+    }
+    None
+}
+
+pure fn clos_scan_expr(
+    arena syntax.AstArena,
+    fn_name Text,
+    eid syntax.ExprId,
+    esc_opt Option[FnEscapeSummary],
+    inout vars List[ClosScopeVar],
+    inout out List[ClosureSiteSummary],
+    inout diags List[Diag],
+    depth Int
+) {
+    if depth > 32 || !eid.is_some() { return }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return }
+    }
+    let nd = v_inc(depth)
+    if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+        var free_ids List[Text] = []
+        esc_collect_free_idents(arena, en.lhs, en.arg_names, free_ids, 0)
+        var caps List[Text] = []
+        var borrows_inout = false
+        var mut_caps List[Text] = []
+        var fi = 0
+        while fi < free_ids.len() {
+            match clos_lookup_scope_var(vars, free_ids[fi]) {
+                Some(sv) => {
+                    caps.push(sv.name)
+                    if sv.is_inout { borrows_inout = true }
+                    if sv.is_mut { mut_caps.push(sv.name) }
+                }
+                None => {}
+            }
+            fi = v_inc(fi)
+        }
+        let mutates_outer = clos_body_mutates_any(arena, en.lhs, mut_caps, 0)
+        let borrows_io_mut = borrows_inout || mutates_outer
+        // Fail-closed escape lookup: unless `EscapeAnalyzer` proved `EscNone`, treat as escaping!
+        let escapes = match esc_opt {
+            Some(es) => match es.find_alloc(eid) {
+                Some(site) => !site.stack_promotable
+                None => true
+            }
+            None => true
+        }
+        let tier = if caps.len() == 0 {
+            ClosureTier.TierCaptureless
+        } else if !escapes {
+            ClosureTier.TierStackScoped
+        } else {
+            ClosureTier.TierHeapOwning
+        }
+        if borrows_io_mut && escapes {
+            diags.push(Diag.new(
+                    DiagCode.E0880,
+                    "stack-scoped borrowing/mutating closure cannot escape `" ++ fn_name ++ "`",
+                    "capture immutable values by copy or keep the closure non-escaping within its lexical scope",
+                    en.span
+            ))
+        }
+        out.push(ClosureSiteSummary {
+                fn_name = fn_name
+                expr_id = eid
+                tier = tier
+                captures = caps
+                borrows_inout_or_mut = borrows_io_mut
+                escapes = escapes
+                is_pure = caps.len() == 0 && !borrows_io_mut
+        })
+        // Recurse into nested lambdas inside the body
+        let saved = vars.len()
+        var pi = 0
+        while pi < en.arg_names.len() {
+            vars.push(ClosScopeVar { name = en.arg_names[pi], is_mut = false, is_inout = false })
+            pi = v_inc(pi)
+        }
+        clos_scan_expr(arena, fn_name, en.lhs, esc_opt, vars, out, diags, nd)
+        while vars.len() > saved { discard vars.pop() }
+        return
+    }
+    if en.lhs.is_some() { clos_scan_expr(arena, fn_name, en.lhs, esc_opt, vars, out, diags, nd) }
+    if en.rhs.is_some() { clos_scan_expr(arena, fn_name, en.rhs, esc_opt, vars, out, diags, nd) }
+    if en.cond.is_some() { clos_scan_expr(arena, fn_name, en.cond, esc_opt, vars, out, diags, nd) }
+    var ai = 0
+    while ai < en.args.len() {
+        clos_scan_expr(arena, fn_name, en.args[ai], esc_opt, vars, out, diags, nd)
+        ai = v_inc(ai)
+    }
+    if en.stmts.len() > 0 {
+        let saved = vars.len()
+        clos_scan_stmts(arena, fn_name, en.stmts, esc_opt, vars, out, diags, nd)
+        while vars.len() > saved { discard vars.pop() }
+    }
+    var ami = 0
+    while ami < en.arms.len() {
+        if en.arms[ami].guard.is_some() {
+            clos_scan_expr(arena, fn_name, en.arms[ami].guard, esc_opt, vars, out, diags, nd)
+        }
+        if en.arms[ami].body.is_some() {
+            clos_scan_expr(arena, fn_name, en.arms[ami].body, esc_opt, vars, out, diags, nd)
+        }
+        ami = v_inc(ami)
+    }
+}
+
+pure fn clos_scan_stmts(
+    arena syntax.AstArena,
+    fn_name Text,
+    stmts List[syntax.StmtId],
+    esc_opt Option[FnEscapeSummary],
+    inout vars List[ClosScopeVar],
+    inout out List[ClosureSiteSummary],
+    inout diags List[Diag],
+    depth Int
+) {
+    if depth > 32 { return }
+    var i = 0
+    while i < stmts.len() {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if st.lhs.is_some() {
+                    clos_scan_expr(arena, fn_name, st.lhs, esc_opt, vars, out, diags, v_inc(depth))
+                }
+                if st.expr.is_some() {
+                    clos_scan_expr(arena, fn_name, st.expr, esc_opt, vars, out, diags, v_inc(depth))
+                }
+                if st.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) && !st.name.is_empty() {
+                    vars.push(ClosScopeVar {
+                            name = st.name
+                            is_mut = st.kind.tag() == syntax.StmtKind.StVar.tag()
+                            is_inout = false
+                    })
+                }
+                if st.body.len() > 0 {
+                    let saved = vars.len()
+                    if st.kind.tag() == syntax.StmtKind.StFor.tag() && !st.name.is_empty() {
+                        vars.push(ClosScopeVar { name = st.name, is_mut = false, is_inout = false })
+                    }
+                    clos_scan_stmts(arena, fn_name, st.body, esc_opt, vars, out, diags, v_inc(depth))
+                    while vars.len() > saved { discard vars.pop() }
+                }
+                if st.else_body.len() > 0 {
+                    let saved = vars.len()
+                    clos_scan_stmts(arena, fn_name, st.else_body, esc_opt, vars, out, diags, v_inc(depth))
+                    while vars.len() > saved { discard vars.pop() }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pub record ClosureTierAnalyzer {}
+
+impl ClosureTierAnalyzer {
+    pub pure fn analyze_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        escape_summaries List[FnEscapeSummary],
+        inout diags List[Diag]
+    ) List[ClosureSiteSummary]
+        ensures arena.exprs.len() == 0 => result.len() == 0
+    {
+        var out List[ClosureSiteSummary] = []
+        if arena.exprs.len() == 0 { return out }
+        var has_lambda = false
+        var ei = 0
+        while ei < arena.exprs.len() {
+            if arena.exprs[ei].kind.tag() == syntax.ExprKind.ExLambda.tag() {
+                has_lambda = true
+                break
+            }
+            ei = v_inc(ei)
+        }
+        if !has_lambda { return out }
+        var esc_idx = StrIndex.with_capacity(escape_summaries.len())
+        var esi = 0
+        while esi < escape_summaries.len() {
+            esc_idx.insert_if_absent(escape_summaries[esi].fn_name, esi)
+            esi = v_inc(esi)
+        }
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
+                        var vars List[ClosScopeVar] = []
+                        var pi = 0
+                        while pi < d.params.len() {
+                            vars.push(ClosScopeVar {
+                                    name = d.params[pi].name
+                                    is_mut = d.params[pi].is_var || d.params[pi].is_inout
+                                    is_inout = d.params[pi].is_inout
+                            })
+                            pi = v_inc(pi)
+                        }
+                        let ehit = esc_idx.get(d.name)
+                        let esc_opt = if ehit >= 0 && ehit < escape_summaries.len() {
+                            Some(escape_summaries[ehit])
+                        } else { None }
+                        clos_scan_stmts(arena, d.name, d.body, esc_opt, vars, out, diags, 0)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        let qn = d.name ++ "." ++ md.name
+                                        var vars List[ClosScopeVar] = []
+                                        var pi = 0
+                                        while pi < md.params.len() {
+                                            vars.push(ClosScopeVar {
+                                                    name = md.params[pi].name
+                                                    is_mut = md.params[pi].is_var || md.params[pi].is_inout
+                                                    is_inout = md.params[pi].is_inout
+                                            })
+                                            pi = v_inc(pi)
+                                        }
+                                        let ehit = esc_idx.get(qn)
+                                        let esc_opt = if ehit >= 0 && ehit < escape_summaries.len() {
+                                            Some(escape_summaries[ehit])
+                                        } else { None }
+                                        clos_scan_stmts(arena, qn, md.body, esc_opt, vars, out, diags, 0)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        out
+    }
+}
+
+/// Appends effect diagnostics and runs D-84 escape, `dyn Trait`, and closure tier passes.
+pure fn d84_finish_effect_and_surface_passes(
+    arena syntax.AstArena,
+    prog syntax.ProgramNode,
+    eff_diags List[Diag],
+    inout hir VerifiedHir,
+    inout diags List[Diag]
+) {
+    var ei = 0
+    while ei < eff_diags.len() {
+        diags.push(eff_diags[ei])
+        ei = v_inc(ei)
+    }
+    hir.escape_summaries = EscapeAnalyzer.analyze_program(arena, prog)
+    hir.dyn_summary = DynTraitChecker.check_program(arena, prog, hir, hir.escape_summaries, diags)
+    hir.closure_tiers = ClosureTierAnalyzer.analyze_program(arena, prog, hir.escape_summaries, diags)
+}
+
+pure fn extract_ident_or_raw_in_env_d(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[Text] {
+    if depth > 8 || !eid.is_some() { return None }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return Some(en.text)
+    }
+    if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex) {
+        return expr_arr_key_env_d(arena, eid, env, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0
+        && env.allows_raw_identity(arena, en.lhs) {
+        return expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
+        if resolve_repr_enum_variant_discr_d(arena, en.lhs, env, 0).is_some() { return None }
+        return expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth))
+    }
+    extract_span_len_field_key(arena, en, env, depth)
+}

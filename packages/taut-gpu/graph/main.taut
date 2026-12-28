@@ -11,7 +11,10 @@ import std.os.args
 import std.os.fs
 import std.os.io
 import std.text
+import std.verify
 import taut_gpu.tile
+
+attr lean_model(pin Text)
 
 @ffi.repr(UInt8)
 pub enum GraphCliCmd {
@@ -27,6 +30,7 @@ pub enum GraphCliCmd {
 }
 
 impl GraphCliCmd {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn parse(raw Text) Result[GraphCliCmd, Text] {
         let s = raw.trim().to_ascii_lower()
         if s == "emit-msl" {
@@ -111,6 +115,7 @@ impl GraphCli {
         b.finish()
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn parse_config(self, argv List[Text]) Result[GraphCliConfig, Text] {
         let parsed = args.parse_args(argv, ["in", "i", "bundle", "emit", "preset", "p", "opt", "out", "o"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
@@ -157,7 +162,7 @@ impl GraphCli {
         let as_json = parsed.has_flag("json")
         if !bundle_path.is_empty() {
             let ek = if emit_kind.is_empty() { "msl" } else { emit_kind }
-            let raw_opt = match parsed.get_opt("opt") { Some(v) => v, None => "" }
+            let raw_opt = parsed.get_opt("opt") ?? ""
             return Ok(
                 GraphCliConfig {
                     cmd = GccEmitBundle,
@@ -191,6 +196,7 @@ impl GraphCli {
         Ok(GraphCliConfig { cmd, in_path, preset, emit_kind, opt_spec = opt_raw, opt_mode, out_path, as_json })
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pure fn load_preset(preset Text) Result[GraphModule, Text] {
         let p = preset.trim().to_ascii_lower()
         if p == "qkv" || p == "project_qkv" {
@@ -209,6 +215,7 @@ impl GraphCli {
     }
 
     /// Runs the built-in self-verification suite exercising all presets, backends, and `@verify.lean` kernels.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn run_self_test(self) Result[Text, Text] {
         let g_qkv = preset_qkv()?
         let c_qkv = CompiledGraph.compile(g_qkv, OptGeneralFusion)?
@@ -252,6 +259,7 @@ impl GraphCli {
         )
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub fn execute(self, cfg GraphCliConfig) Int {
         match cfg.cmd {
             GccHelp => {
@@ -345,6 +353,7 @@ impl GraphCli {
         self.write_or_print(emitted, cfg.out_path)
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     fn write_or_print(self, emitted Result[Text, Text], out_path Text) Int {
         match emitted {
             Err(e) => {

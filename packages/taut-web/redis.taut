@@ -4,6 +4,7 @@
 import std.core as types
 import std.text
 import std.text as builder
+import std.verify
 
 pub enum RespValue {
     RespSimple(Text)
@@ -21,17 +22,19 @@ pub record RespParsed {
 
 /// Encodes a Redis command array in RESP wire format (`*N\r\n$len\r\narg\r\n...`).
 pub pure fn resp_encode_command(args List[Text]) Text
-    requires len(args) > 0
+    requires args.len() > 0
 {
     var b = builder.TextBuilder.new()
     b.push("*")
-    b.push(text.from_int(len(args)))
+    b.push(text.from_int(args.len()))
     b.push("\r\n")
     var i = 0
-    while i < len(args) {
+    while i < args.len()
+        invariant 0 <= i && i <= args.len()
+    {
         let arg = args[i]
         b.push("$")
-        b.push(text.from_int(len(arg)))
+        b.push(text.from_int(arg.len()))
         b.push("\r\n")
         b.push(arg)
         b.push("\r\n")
@@ -40,15 +43,32 @@ pub pure fn resp_encode_command(args List[Text]) Text
     b.finish()
 }
 
-pub pure fn resp_cmd_ping() Text { resp_encode_command(["PING"]) }
-pub pure fn resp_cmd_get(key Text) Text { resp_encode_command(["GET", key]) }
-pub pure fn resp_cmd_set(key Text, val Text) Text { resp_encode_command(["SET", key, val]) }
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_resp_cmd_ping_contract")
+pub pure fn resp_cmd_ping() Text {
+    let args = ["PING"]
+    if args.len() > 0 { resp_encode_command(args) } else { "" }
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_resp_cmd_get_contract")
+pub pure fn resp_cmd_get(key Text) Text {
+    let args = ["GET", key]
+    if args.len() > 0 { resp_encode_command(args) } else { "" }
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_resp_cmd_set_contract")
+pub pure fn resp_cmd_set(key Text, val Text) Text {
+    let args = ["SET", key, val]
+    if args.len() > 0 { resp_encode_command(args) } else { "" }
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_resp_cmd_expire_contract")
 pub pure fn resp_cmd_expire(key Text, ttl_secs types.Positive[Int]) Text {
-    resp_encode_command(["EXPIRE", key, text.from_int(ttl_secs)])
+    let args = ["EXPIRE", key, text.from_int(ttl_secs)]
+    if args.len() > 0 { resp_encode_command(args) } else { "" }
 }
 
 pure fn _resp_find_crlf(src Text, pos types.NonNegative[Int]) Int {
-    let n = len(src)
+    let n = src.len()
     var i = pos
     while i + 1 < n {
         if src.byte_at(i) == 13 && src.byte_at(i + 1) == 10 {
@@ -60,7 +80,7 @@ pure fn _resp_find_crlf(src Text, pos types.NonNegative[Int]) Int {
 }
 
 pure fn _resp_parse_int(s Text) Result[Int, Text] {
-    let n = len(s)
+    let n = s.len()
     if n == 0 { return Err("resp: empty integer") }
     var sign = 1
     var i = 0
@@ -70,24 +90,34 @@ pure fn _resp_parse_int(s Text) Result[Int, Text] {
     }
     if i >= n { return Err("resp: invalid integer") }
     var acc = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && acc >= 0
+    {
         let ch = s.byte_at(i)
         if ch < 48 || ch > 57 { return Err("resp: non-digit in integer") }
-        acc = acc * 10 + (ch - 48)
+        let d = ch - 48
+        if acc > (9223372036854775807 - d) / 10 {
+            return Err("resp: integer overflow")
+        }
+        acc = acc * 10 + d
         i += 1
     }
     Ok(sign * acc)
 }
 
-/// Decodes one RESP2/RESP3 value starting at `pos` in `src`.
-pub pure fn resp_decode_at(src Text, pos types.NonNegative[Int]) Result[RespParsed, Text] {
-    let n = len(src)
+pure fn _resp_decode_at_rec(src Text, pos types.NonNegative[Int], depth Int) Result[RespParsed, Text]
+    ensures match result { Ok(_) => pos < src.len(), Err(_) => true }
+{
+    let n = src.len()
     if pos >= n {
         return Err("resp: unexpected EOF")
     }
+    if depth <= 0 {
+        return Err("resp: nesting depth exceeded")
+    }
     let tag = src.byte_at(pos)
     let crlf = _resp_find_crlf(src, pos + 1)
-    if crlf < 0 {
+    if crlf < 0 || crlf < pos + 1 || crlf > n {
         return Err("resp: missing CRLF")
     }
     let line = src[pos + 1..crlf]
@@ -102,8 +132,10 @@ pub pure fn resp_decode_at(src Text, pos types.NonNegative[Int]) Result[RespPars
     }
     // ':' integer
     if tag == 58 {
-        let iv = _resp_parse_int(line)?
-        return Ok(RespParsed { value = RespInt(iv), next = after })
+        match _resp_parse_int(line) {
+            Ok(iv) => { return Ok(RespParsed { value = RespInt(iv), next = after }) }
+            Err(e) => { return Err(e) }
+        }
     }
     // '_' RESP3 null
     if tag == 95 {
@@ -111,37 +143,71 @@ pub pure fn resp_decode_at(src Text, pos types.NonNegative[Int]) Result[RespPars
     }
     // '$' bulk string
     if tag == 36 {
-        let blen = _resp_parse_int(line)?
-        if blen < 0 {
-            return Ok(RespParsed { value = RespNull, next = after })
+        match _resp_parse_int(line) {
+            Err(e) => { return Err(e) }
+            Ok(blen) => {
+                if blen < 0 {
+                    return Ok(RespParsed { value = RespNull, next = after })
+                }
+                if after > n || blen > n - after || n - after - blen < 2 {
+                    return Err("resp: truncated bulk string")
+                }
+                let body = src[after..after + blen]
+                return Ok(RespParsed { value = RespBulk(body), next = types.clamp_non_neg(after + blen + 2) })
+            }
         }
-        if after + blen + 2 > n {
-            return Err("resp: truncated bulk string")
-        }
-        let body = src[after..after + blen]
-        return Ok(RespParsed { value = RespBulk(body), next = types.clamp_non_neg(after + blen + 2) })
     }
     // '*' array
     if tag == 42 {
-        let count = _resp_parse_int(line)?
-        if count < 0 {
-            return Ok(RespParsed { value = RespNull, next = after })
+        match _resp_parse_int(line) {
+            Err(e) => { return Err(e) }
+            Ok(count) => {
+                if count < 0 {
+                    return Ok(RespParsed { value = RespNull, next = after })
+                }
+                var cur = after
+                var items List[RespValue] = []
+                var idx = 0
+                while idx < count
+                    invariant 0 <= idx && idx <= count
+                {
+                    match _resp_decode_at_rec(src, cur, depth - 1) {
+                        Ok(elem) => {
+                            items.push(elem.value)
+                            cur = elem.next
+                        }
+                        Err(e) => { return Err(e) }
+                    }
+                    idx += 1
+                }
+                return Ok(RespParsed { value = RespArray(items), next = cur })
+            }
         }
-        var cur = after
-        var items List[RespValue] = []
-        var idx = 0
-        while idx < count {
-            let elem = resp_decode_at(src, cur)?
-            items = push(items, elem.value)
-            cur = elem.next
-            idx += 1
-        }
-        return Ok(RespParsed { value = RespArray(items), next = cur })
     }
     Err("resp: unknown prefix byte")
 }
 
-pub pure fn resp_decode(src Text) Result[RespValue, Text] {
-    let p = resp_decode_at(src, 0)?
-    Ok(p.value)
+/// Decodes one RESP2/RESP3 value starting at `pos` in `src`.
+pub pure fn resp_decode_at(src Text, pos types.NonNegative[Int]) Result[RespParsed, Text]
+    ensures match result { Ok(_) => pos < src.len(), Err(_) => true }
+{
+    if pos >= src.len() {
+        return Err("resp: unexpected EOF")
+    }
+    match _resp_decode_at_rec(src, pos, 64) {
+        Ok(v) => Ok(v)
+        Err(e) => Err(e)
+    }
+}
+
+pub pure fn resp_decode(src Text) Result[RespValue, Text]
+    ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+{
+    if src.len() == 0 {
+        return Err("resp: unexpected EOF")
+    }
+    match resp_decode_at(src, 0) {
+        Ok(p) => Ok(p.value)
+        Err(e) => Err(e)
+    }
 }

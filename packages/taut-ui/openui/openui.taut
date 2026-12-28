@@ -20,6 +20,7 @@
 import std.core as types
 import std.text
 import std.text as builder
+import std.verify
 import taut_ui.vdom
 
 pub enum OpenUiExpr {
@@ -77,8 +78,13 @@ pure fn oui_is_digit(b Int) Bool {
 }
 
 pure fn skip_ws(s Text, pos Int, end Int) Int {
+    if pos < 0 || pos >= end || end > s.len() {
+        return pos
+    }
     var i = pos
-    while i < end && is_ws_byte(s.byte_at(i) & 255) {
+    while i < end && is_ws_byte(s.byte_at(i) & 255)
+        invariant i >= pos && i <= end
+    {
         i += 1
     }
     i
@@ -100,7 +106,9 @@ pure fn parse_openui_string(s Text, pos Int, end Int) ParseExprRes {
     }
     var i = pos + 1
     var tb = builder.TextBuilder.new()
-    while i < end {
+    while i < end
+        invariant i > pos && i <= end
+    {
         let b = s.byte_at(i) & 255
         if b == 34 { // closing '"'
             return ParseExprRes { ok = true, expr = OString(tb.finish()), next = i + 1 }
@@ -122,6 +130,7 @@ pure fn parse_openui_string(s Text, pos Int, end Int) ParseExprRes {
     parse_err_expr(pos)
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
 pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
     if depth <= 0 {
         return parse_err_expr(pos)
@@ -149,7 +158,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
             if !item_res.ok {
                 return parse_err_expr(p)
             }
-            items = push(items, item_res.expr)
+            items.push(item_res.expr)
             cur = skip_ws(s, item_res.next, end)
             if cur >= end {
                 return parse_err_expr(p)
@@ -231,7 +240,7 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
                 if !arg_res.ok {
                     return parse_err_expr(p)
                 }
-                args = push(args, arg_res.expr)
+                args.push(arg_res.expr)
                 cur = skip_ws(s, arg_res.next, end)
                 if cur >= end {
                     return parse_err_expr(p)
@@ -272,16 +281,22 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
 
 /// Parses an OpenUI Lang streaming buffer (`is_complete = false` while LLM is still streaming tokens).
 /// Automatically skips blank lines, `//` comments, markdown code fences, and trailing unfinished streaming lines.
-pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
+pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc
+    ensures result.is_complete == is_complete && result.skipped_lines >= 0
+{
     var stmts List[OpenUiStatement] = []
     var root_id = ""
     var skipped types.NonNegative[Int] = 0
-    let n = len(src)
+    let n = src.len()
     var line_start = 0
 
-    while line_start < n {
+    while line_start < n
+        invariant 0 <= line_start && line_start <= n && skipped >= 0
+    {
         var line_end = line_start
-        while line_end < n && (src.byte_at(line_end) & 255) != 10 {
+        while line_end < n && (src.byte_at(line_end) & 255) != 10
+            invariant line_start <= line_end && line_end <= n
+        {
             line_end += 1
         }
         let has_newline = line_end < n
@@ -299,9 +314,11 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
         if !skip_this {
             // While streaming (`!is_complete`), only commit a line without trailing newline if it parses cleanly
             var id_end = p0
-            if is_ident_start(src.byte_at(p0) & 255) {
+            if p0 >= 0 && p0 < line_end && is_ident_start(src.byte_at(p0) & 255) {
                 id_end = p0 + 1
-                while id_end < line_end && is_ident_cont(src.byte_at(id_end) & 255) {
+                while id_end < line_end && is_ident_cont(src.byte_at(id_end) & 255)
+                    invariant p0 < id_end && id_end <= line_end
+                {
                     id_end += 1
                 }
             }
@@ -311,33 +328,35 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
                 let res = parse_openui_expr(src, eq_pos + 1, line_end, 32)
                 let trailing = skip_ws(src, res.next, line_end)
                 if res.ok && trailing >= line_end {
-                    if len(root_id) == 0 {
+                    if root_id.len() == 0 {
                         root_id = id
                     }
                     // Replace existing binding with same id (progressive update) or append
                     var replaced = false
                     var next_stmts List[OpenUiStatement] = []
                     var si = 0
-                    while si < len(stmts) {
+                    while si < stmts.len()
+                        invariant 0 <= si && si <= stmts.len()
+                    {
                         if stmts[si].id == id {
-                            next_stmts = push(next_stmts, OpenUiStatement { id, expr = res.expr })
+                            next_stmts.push(OpenUiStatement { id, expr = res.expr })
                             replaced = true
                         } else {
-                            next_stmts = push(next_stmts, stmts[si])
+                            next_stmts.push(stmts[si])
                         }
                         si += 1
                     }
                     if !replaced {
-                        next_stmts = push(next_stmts, OpenUiStatement { id, expr = res.expr })
+                        next_stmts.push(OpenUiStatement { id, expr = res.expr })
                     }
                     stmts = next_stmts
                 } else {
-                    if is_complete || has_newline {
+                    if (is_complete || has_newline) && skipped < 9223372036854775807 {
                         skipped += 1
                     }
                 }
             } else {
-                if is_complete || has_newline {
+                if (is_complete || has_newline) && skipped < 9223372036854775807 {
                     skipped += 1
                 }
             }
@@ -347,7 +366,9 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
 
     // Prefer explicit `root` binding if present
     var ri = 0
-    while ri < len(stmts) {
+    while ri < stmts.len()
+        invariant 0 <= ri && ri <= stmts.len()
+    {
         if stmts[ri].id == "root" {
             root_id = "root"
         }
@@ -368,7 +389,7 @@ pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc {
 
 pure fn doc_lookup(doc OpenUiDoc, id Text) Option[OpenUiExpr] {
     var i = 0
-    while i < len(doc.statements) {
+    while i < doc.statements.len() {
         if doc.statements[i].id == id {
             return Some(doc.statements[i].expr)
         }
@@ -377,6 +398,7 @@ pure fn doc_lookup(doc OpenUiDoc, id Text) Option[OpenUiExpr] {
     None
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
 pure fn eval_to_text(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth Int) Text {
     if depth <= 0 {
         return ""
@@ -396,7 +418,7 @@ pure fn eval_to_text(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth I
         OList(items) => {
             var tb = builder.TextBuilder.new()
             var i = 0
-            while i < len(items) {
+            while i < items.len() {
                 if i > 0 { tb.push_str(",") }
                 tb.push_str(eval_to_text(doc, items[i], store, depth - 1))
                 i += 1
@@ -407,6 +429,7 @@ pure fn eval_to_text(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth I
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
 pure fn eval_to_vnodes(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth Int) List[vdom.VNode] {
     var out List[vdom.VNode] = []
     if depth <= 0 {
@@ -415,8 +438,8 @@ pure fn eval_to_vnodes(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth
     match expr {
         OList(items) => {
             var i = 0
-            while i < len(items) {
-                out = push(out, eval_expr_to_vnode(doc, items[i], "", store, depth - 1))
+            while i < items.len() {
+                out.push(eval_expr_to_vnode(doc, items[i], "", store, depth - 1))
                 i += 1
             }
             out
@@ -428,12 +451,13 @@ pure fn eval_to_vnodes(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth
             }
         }
         _ => {
-            out = push(out, eval_expr_to_vnode(doc, expr, "", store, depth - 1))
+            out.push(eval_expr_to_vnode(doc, expr, "", store, depth - 1))
             out
         }
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
 pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.UiStore, depth Int) vdom.VNode {
     if depth <= 0 {
         return vdom.vel_keyed("span", key, [vdom.vprop("data-cycle", "true")], [vdom.vtext("[cycle-guarded]")])
@@ -453,8 +477,8 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
         OList(items) => {
             var children List[vdom.VNode] = []
             var i = 0
-            while i < len(items) {
-                children = push(children, eval_expr_to_vnode(doc, items[i], "", store, depth - 1))
+            while i < items.len() {
+                children.push(eval_expr_to_vnode(doc, items[i], "", store, depth - 1))
                 i += 1
             }
             vdom.vel_keyed("div", key, [vdom.vprop("data-ui", "List"), vdom.vprop("direction", "column")], children)
@@ -462,7 +486,7 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
         OCall(call) => {
             let cname = call.name
             if cname == "Card" {
-                let kids = if len(call.args) >= 1 {
+                let kids = if call.args.len() >= 1 {
                     eval_to_vnodes(doc, call.args[0], store, depth - 1)
                 } else {
                     let e List[vdom.VNode] = []
@@ -471,7 +495,7 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
                 vdom.vel_keyed("section", key, [vdom.vprop("data-ui", "Card"), vdom.vprop("direction", "column")], kids)
             } else if cname == "Row" || cname == "Column" || cname == "Stack" {
                 let dir = if cname == "Row" { "row" } else { "column" }
-                let kids = if len(call.args) >= 1 {
+                let kids = if call.args.len() >= 1 {
                     eval_to_vnodes(doc, call.args[0], store, depth - 1)
                 } else {
                     let e List[vdom.VNode] = []
@@ -479,11 +503,11 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
                 }
                 vdom.vel_keyed("div", key, [vdom.vprop("data-ui", cname), vdom.vprop("direction", dir)], kids)
             } else if cname == "Header" {
-                let title = if len(call.args) >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
-                let subtitle = if len(call.args) >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
+                let title = if call.args.len() >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
+                let subtitle = if call.args.len() >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
                 var kids List[vdom.VNode] = [vdom.vel("h2", [vdom.vprop("data-ui", "Title")], [vdom.vtext(title)])]
-                if len(subtitle) > 0 {
-                    kids = push(kids, vdom.vel("p", [vdom.vprop("data-ui", "Subtitle")], [vdom.vtext(subtitle)]))
+                if subtitle.len() > 0 {
+                    kids.push(vdom.vel("p", [vdom.vprop("data-ui", "Subtitle")], [vdom.vtext(subtitle)]))
                 }
                 vdom.vel_keyed(
                     "header",
@@ -492,9 +516,9 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
                     kids
                 )
             } else if cname == "Metric" {
-                let label = if len(call.args) >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
-                let val = if len(call.args) >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
-                let delta = if len(call.args) >= 3 { eval_to_text(doc, call.args[2], store, depth - 1) } else { "" }
+                let label = if call.args.len() >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
+                let val = if call.args.len() >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
+                let delta = if call.args.len() >= 3 { eval_to_text(doc, call.args[2], store, depth - 1) } else { "" }
                 let props = [
                     vdom.vprop("data-ui", "Metric"),
                     vdom.vprop("label", label),
@@ -508,8 +532,8 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
                 ]
                 vdom.vel_keyed("div", key, props, kids)
             } else if cname == "BarChart" {
-                let labels = if len(call.args) >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
-                let values = if len(call.args) >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
+                let labels = if call.args.len() >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
+                let values = if call.args.len() >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
                 vdom.vel_keyed(
                     "div",
                     key,
@@ -517,8 +541,8 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
                     [vdom.vtext("BarChart(" ++ labels ++ " | " ++ values ++ ")")],
                 )
             } else if cname == "Button" {
-                let label = if len(call.args) >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "Button" }
-                let action = if len(call.args) >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
+                let label = if call.args.len() >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "Button" }
+                let action = if call.args.len() >= 2 { eval_to_text(doc, call.args[1], store, depth - 1) } else { "" }
                 vdom.vel_keyed(
                     "button",
                     key,
@@ -526,15 +550,15 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
                     [vdom.vtext(label)],
                 )
             } else if cname == "Text" || cname == "Badge" {
-                let txt = if len(call.args) >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
+                let txt = if call.args.len() >= 1 { eval_to_text(doc, call.args[0], store, depth - 1) } else { "" }
                 let tag = if cname == "Badge" { "span" } else { "p" }
                 vdom.vel_keyed(tag, key, [vdom.vprop("data-ui", cname)], [vdom.vtext(txt)])
             } else {
                 // Generic custom component fallback
                 var kids List[vdom.VNode] = []
                 var ai = 0
-                while ai < len(call.args) {
-                    kids = push(kids, eval_expr_to_vnode(doc, call.args[ai], "", store, depth - 1))
+                while ai < call.args.len() {
+                    kids.push(eval_expr_to_vnode(doc, call.args[ai], "", store, depth - 1))
                     ai += 1
                 }
                 vdom.vel_keyed("div", key, [vdom.vprop("data-ui", cname)], kids)
@@ -544,8 +568,9 @@ pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.
 }
 
 /// Evaluates an `OpenUiDoc` (with forward-reference hoisting & cycle guard) into a unified `VNode`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
 pub pure fn openui_to_vdom(doc OpenUiDoc, store vdom.UiStore) vdom.VNode {
-    if len(doc.root_id) == 0 {
+    if doc.root_id.len() == 0 {
         let empty_p List[vdom.VProp] = [vdom.vprop("data-ui", "Empty")]
         let empty_c List[vdom.VNode] = []
         return vdom.vel("div", empty_p, empty_c)
@@ -575,13 +600,14 @@ pub pure fn openui_default_schemas() List[OpenUiComponentSchema] {
 }
 
 /// Generates an OpenUI Lang LLM System Prompt describing syntax rules and registered components.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
 pub pure fn openui_generate_system_prompt(schemas List[OpenUiComponentSchema]) Text {
     var tb = builder.TextBuilder.new()
     tb.push_str("Respond ONLY in OpenUI Lang (one `id = Component(...)` assignment per line, starting with `root = ...`).\n")
     tb.push_str("Forward references are hoisted; use `$var` for reactive state and `@action` for click events.\n")
     tb.push_str("Available components:\n")
     var i = 0
-    while i < len(schemas) {
+    while i < schemas.len() {
         let s = schemas[i]
         tb.push_str("- ")
         tb.push_str(s.name)

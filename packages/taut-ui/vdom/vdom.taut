@@ -10,6 +10,7 @@ import std.core as types
 import std.text
 import std.text as builder
 import std.encoding.json
+import std.verify
 
 pub record VProp {
     pub name  Text
@@ -75,7 +76,7 @@ pub pure fn vnode_key(node VNode) Text {
 
 pub pure fn vnode_prop(el VElement, name Text) Option[Text] {
     var i = 0
-    while i < len(el.props) {
+    while i < el.props.len() {
         if el.props[i].name == name {
             return Some(el.props[i].value)
         }
@@ -102,7 +103,7 @@ pub pure fn ui_store_new() UiStore {
 
 pub pure fn ui_store_get(store UiStore, key Text) Option[Text] {
     var i = 0
-    while i < len(store.entries) {
+    while i < store.entries.len() {
         if store.entries[i].key == key {
             return Some(store.entries[i].value)
         }
@@ -118,24 +119,29 @@ pub pure fn ui_store_get_or(store UiStore, key Text, fallback Text) Text {
     }
 }
 
-pub pure fn ui_store_set(store UiStore, key Text, value Text) UiStore {
+pub pure fn ui_store_set(store UiStore, key Text, value Text) UiStore
+    ensures result.entries.len() >= 1 && result.version >= store.version
+{
     var next List[UiStateEntry] = []
     var found = false
     var i = 0
-    while i < len(store.entries) {
+    while i < store.entries.len()
+        invariant 0 <= i && i <= store.entries.len() && (!found || next.len() >= 1)
+    {
         let e = store.entries[i]
         if e.key == key {
-            next = push(next, UiStateEntry { key, value })
+            next.push(UiStateEntry { key, value })
             found = true
         } else {
-            next = push(next, e)
+            next.push(e)
         }
         i += 1
     }
     if !found {
-        next = push(next, UiStateEntry { key, value })
+        next.push(UiStateEntry { key, value })
     }
-    UiStore { entries = next, version = store.version + 1 }
+    let next_ver = if store.version < 9223372036854775807 { store.version + 1 } else { store.version }
+    UiStore { entries = next, version = next_ver }
 }
 
 // =========================================================================
@@ -152,7 +158,7 @@ pure fn join_path(base Text, idx Int) Text {
 
 pure fn find_prop_value(props List[VProp], name Text) Option[Text] {
     var i = 0
-    while i < len(props) {
+    while i < props.len() {
         if props[i].name == name {
             return Some(props[i].value)
         }
@@ -164,14 +170,14 @@ pure fn find_prop_value(props List[VProp], name Text) Option[Text] {
 pure fn diff_props(path Text, old_props List[VProp], new_props List[VProp], inout out List[VDomPatch]) {
     // 1. Detect added or changed props
     var i = 0
-    while i < len(new_props) {
+    while i < new_props.len() {
         let np = new_props[i]
         let changed = match find_prop_value(old_props, np.name) {
             Some(ov) => ov != np.value
             None => true
         }
         if changed {
-            out = push(out, VDomPatch {
+            out.push(VDomPatch {
                     op = "set_prop",
                     path,
                     key = np.name,
@@ -183,14 +189,14 @@ pure fn diff_props(path Text, old_props List[VProp], new_props List[VProp], inou
     }
     // 2. Detect removed props
     var j = 0
-    while j < len(old_props) {
+    while j < old_props.len() {
         let op_prop = old_props[j]
         let still_exists = match find_prop_value(new_props, op_prop.name) {
             Some(_) => true
             None => false
         }
         if !still_exists {
-            out = push(out, VDomPatch {
+            out.push(VDomPatch {
                     op = "remove_prop",
                     path,
                     key = op_prop.name,
@@ -203,11 +209,11 @@ pure fn diff_props(path Text, old_props List[VProp], new_props List[VProp], inou
 }
 
 pure fn find_child_by_key(children List[VNode], key Text) Int {
-    if len(key) == 0 {
+    if key.len() == 0 {
         return -1
     }
     var i = 0
-    while i < len(children) {
+    while i < children.len() {
         if vnode_key(children[i]) == key {
             return i
         }
@@ -216,23 +222,25 @@ pure fn find_child_by_key(children List[VNode], key Text) Int {
     -1
 }
 
-pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inout out List[VDomPatch]) {
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_diff_vdom_rec_contract")
+pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, acc List[VDomPatch]) List[VDomPatch] {
+    var out = acc
     if depth <= 0 {
-        out = push(out, VDomPatch {
+        out.push(VDomPatch {
                 op = "replace",
                 path,
                 key = vnode_key(new_node),
                 value = vnode_to_html(new_node),
                 index = 0,
         })
-        return
+        return out
     }
     match old_node {
         VText(ot) => {
             match new_node {
                 VText(nt) => {
                     if ot != nt {
-                        out = push(out, VDomPatch {
+                        out.push(VDomPatch {
                                 op = "set_text",
                                 path,
                                 key = "",
@@ -242,7 +250,7 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                     }
                 }
                 VEl(_) => {
-                    out = push(out, VDomPatch {
+                    out.push(VDomPatch {
                             op = "replace",
                             path,
                             key = vnode_key(new_node),
@@ -255,7 +263,7 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
         VEl(oel) => {
             match new_node {
                 VText(_) => {
-                    out = push(out, VDomPatch {
+                    out.push(VDomPatch {
                             op = "replace",
                             path,
                             key = "",
@@ -265,23 +273,23 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                 }
                 VEl(nel) => {
                     if oel.tag != nel.tag || oel.key != nel.key {
-                        out = push(out, VDomPatch {
+                        out.push(VDomPatch {
                                 op = "replace",
                                 path,
                                 key = nel.key,
                                 value = vnode_to_html(new_node),
                                 index = 0,
                         })
-                        return
+                        return out
                     }
                     diff_props(path, oel.props, nel.props, out)
-                    let old_n = len(oel.children)
-                    let new_n = len(nel.children)
+                    let old_n = oel.children.len()
+                    let new_n = nel.children.len()
                     // Check if keyed reconciliation applies
                     var any_keyed = false
                     var kcheck = 0
                     while kcheck < new_n {
-                        if len(vnode_key(nel.children[kcheck])) > 0 {
+                        if vnode_key(nel.children[kcheck]).len() > 0 {
                             any_keyed = true
                         }
                         kcheck += 1
@@ -291,8 +299,8 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                         var oi = 0
                         while oi < old_n {
                             let ok = vnode_key(oel.children[oi])
-                            if len(ok) > 0 && find_child_by_key(nel.children, ok) < 0 {
-                                out = push(out, VDomPatch {
+                            if ok.len() > 0 && find_child_by_key(nel.children, ok) < 0 {
+                                out.push(VDomPatch {
                                         op = "remove_child",
                                         path,
                                         key = ok,
@@ -307,9 +315,9 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                             let nc = nel.children[ni]
                             let nk = vnode_key(nc)
                             let prev_idx = find_child_by_key(oel.children, nk)
-                            if prev_idx >= 0 {
+                            if prev_idx >= 0 && prev_idx < oel.children.len() {
                                 if prev_idx != ni {
-                                    out = push(out, VDomPatch {
+                                    out.push(VDomPatch {
                                             op = "move_child",
                                             path,
                                             key = nk,
@@ -317,11 +325,11 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                                             index = ni,
                                     })
                                 }
-                                diff_vdom_rec(oel.children[prev_idx], nc, join_path(path, ni), depth - 1, out)
-                            } else if len(nk) == 0 && ni < old_n && len(vnode_key(oel.children[ni])) == 0 {
-                                diff_vdom_rec(oel.children[ni], nc, join_path(path, ni), depth - 1, out)
+                                out = diff_vdom_rec(oel.children[prev_idx], nc, join_path(path, ni), depth - 1, out)
+                            } else if nk.len() == 0 && ni < old_n && vnode_key(oel.children[ni]).len() == 0 {
+                                out = diff_vdom_rec(oel.children[ni], nc, join_path(path, ni), depth - 1, out)
                             } else {
-                                out = push(out, VDomPatch {
+                                out.push(VDomPatch {
                                         op = "insert_child",
                                         path,
                                         key = nk,
@@ -336,12 +344,12 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                         let common = if old_n < new_n { old_n } else { new_n }
                         var ci = 0
                         while ci < common {
-                            diff_vdom_rec(oel.children[ci], nel.children[ci], join_path(path, ci), depth - 1, out)
+                            out = diff_vdom_rec(oel.children[ci], nel.children[ci], join_path(path, ci), depth - 1, out)
                             ci += 1
                         }
                         var ins = common
                         while ins < new_n {
-                            out = push(out, VDomPatch {
+                            out.push(VDomPatch {
                                     op = "insert_child",
                                     path,
                                     key = vnode_key(nel.children[ins]),
@@ -350,29 +358,34 @@ pure fn diff_vdom_rec(old_node VNode, new_node VNode, path Text, depth Int, inou
                             })
                             ins += 1
                         }
-                        var rem = old_n - 1
-                        while rem >= new_n {
-                            out = push(out, VDomPatch {
-                                    op = "remove_child",
-                                    path,
-                                    key = "",
-                                    value = "",
-                                    index = rem,
-                            })
-                            rem -= 1
+                        if old_n > new_n {
+                            var rem = old_n - 1
+                            while rem >= new_n
+                                invariant new_n - 1 <= rem && rem < old_n
+                            {
+                                out.push(VDomPatch {
+                                        op = "remove_child",
+                                        path,
+                                        key = "",
+                                        value = "",
+                                        index = rem,
+                                })
+                                rem -= 1
+                            }
                         }
                     }
                 }
             }
         }
     }
+    out
 }
 
 /// Computes minimal keyed Virtual DOM patch list transforming `old_tree` into `new_tree`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
 pub pure fn diff_vdom(old_tree VNode, new_tree VNode) List[VDomPatch] {
     var patches List[VDomPatch] = []
     diff_vdom_rec(old_tree, new_tree, "/", 64, patches)
-    patches
 }
 
 // =========================================================================
@@ -381,7 +394,7 @@ pub pure fn diff_vdom(old_tree VNode, new_tree VNode) List[VDomPatch] {
 
 pure fn push_html_escaped(inout tb builder.TextBuilder, s Text) {
     var i = 0
-    let n = len(s)
+    let n = s.len()
     while i < n {
         let b = s.byte_at(i) & 255
         if b == 38 {       // '&'
@@ -399,12 +412,14 @@ pure fn push_html_escaped(inout tb builder.TextBuilder, s Text) {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
 pure fn push_json_quoted(inout tb builder.TextBuilder, s Text) {
     tb.push_byte(34)
     json.push_escaped(tb, s)
     tb.push_byte(34)
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
 pure fn vnode_to_html_rec(node VNode, depth Int, inout tb builder.TextBuilder) {
     if depth <= 0 {
         return
@@ -414,13 +429,13 @@ pure fn vnode_to_html_rec(node VNode, depth Int, inout tb builder.TextBuilder) {
         VEl(el) => {
             tb.push_byte(60) // '<'
             tb.push_str(el.tag)
-            if len(el.key) > 0 {
+            if el.key.len() > 0 {
                 tb.push_str(" data-key=\"")
                 push_html_escaped(tb, el.key)
                 tb.push_byte(34)
             }
             var pi = 0
-            while pi < len(el.props) {
+            while pi < el.props.len() {
                 tb.push_byte(32)
                 tb.push_str(el.props[pi].name)
                 tb.push_str("=\"")
@@ -430,7 +445,7 @@ pure fn vnode_to_html_rec(node VNode, depth Int, inout tb builder.TextBuilder) {
             }
             tb.push_byte(62) // '>'
             var ci = 0
-            while ci < len(el.children) {
+            while ci < el.children.len() {
                 vnode_to_html_rec(el.children[ci], depth - 1, tb)
                 ci += 1
             }
@@ -442,6 +457,7 @@ pure fn vnode_to_html_rec(node VNode, depth Int, inout tb builder.TextBuilder) {
 }
 
 /// Renders a unified `VNode` tree to safe HTML (SSR / Web innerHTML / Wasm32 hydration).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
 pub pure fn vnode_to_html(node VNode) Text {
     var tb = builder.TextBuilder.new()
     vnode_to_html_rec(node, 64, tb)
@@ -449,11 +465,12 @@ pub pure fn vnode_to_html(node VNode) Text {
 }
 
 /// Serializes `List[VDomPatch]` into a compact JSON array for browser / Wasm32 DOM patching.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
 pub pure fn patches_to_json(patches List[VDomPatch]) Text {
     var tb = builder.TextBuilder.new()
     tb.push_byte(91) // '['
     var i = 0
-    while i < len(patches) {
+    while i < patches.len() {
         if i > 0 {
             tb.push_byte(44) // ','
         }
@@ -462,11 +479,11 @@ pub pure fn patches_to_json(patches List[VDomPatch]) Text {
         push_json_quoted(tb, p.op)
         tb.push_str(",\"path\":")
         push_json_quoted(tb, p.path)
-        if len(p.key) > 0 {
+        if p.key.len() > 0 {
             tb.push_str(",\"key\":")
             push_json_quoted(tb, p.key)
         }
-        if len(p.value) > 0 {
+        if p.value.len() > 0 {
             tb.push_str(",\"value\":")
             push_json_quoted(tb, p.value)
         }

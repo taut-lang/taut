@@ -7,6 +7,7 @@ import taut_nn.gpu
 //    Dispatch: tg=(64, 1, 1), grid=(ceil(n_rows/8), 1, 1)
 //    `p0 = n_rows`, `p1 = k_dim`, `p2 = add_out (0=write, 1=residual +=)`
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q8_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p GpuParams) {
     let row0 = (gpu_group_id_x() * 2 + gpu_simdgroup_id()) * 4
     let n_rows = p.p0.as(Int)
@@ -63,6 +64,7 @@ pub fn k_q8_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
 //       Dispatch: tg=(64, 1, 1), grid=(ceil(n_rows/8), 1, 1)
 //       `p0 = n_rows`, `p1 = k_dim`, `p2 = add_out (0=write, 1=residual +=)`
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p GpuParams) {
     let row0 = (gpu_group_id_x() * 2 + gpu_simdgroup_id()) * 4
     let n_rows = p.p0.as(Int)
@@ -122,6 +124,7 @@ pub fn k_q4_0_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
 // A2.4. Peak-Bandwidth FP16-Noshift 4-Row/SG Q4_1 GEMV (2 SGs/TG = 8 rows/TG, 64 thr/TG, 4 thr/block)!
 //       Q4_1 block = 20 bytes = 10 UInt16 (`w[0]=f16 d`, `w[1]=f16 m`, `w[2..9]=16 bytes nibbles`)
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_1_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p GpuParams) {
     let row0 = (gpu_group_id_x() * 2 + gpu_simdgroup_id()) * 4
     let n_rows = p.p0.as(Int)
@@ -183,6 +186,7 @@ pub fn k_q4_1_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
 //       Dispatch: tg=(64, 1, 1), grid=(ceil(n_rows/4), 1, 1)
 //       `p0 = n_rows`, `p1 = k_dim`, `p2 = add_out (0=write, 1=residual +=)`
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q6_k_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p GpuParams) {
     let row0 = (gpu_group_id_x() * 2 + gpu_simdgroup_id()) * 2
     let n_rows = p.p0.as(Int)
@@ -207,7 +211,9 @@ pub fn k_q6_k_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
         var a0 Float32 = 0.0
         var a1 Float32 = 0.0
         var b = lane >> 3
-        while b < nb {
+        while b < nb
+            invariant b >= (lane >> 3)
+        {
             let boff = b * 105
             let blk0 = base0 + boff
             let blk1 = base1 + boff
@@ -234,7 +240,9 @@ pub fn k_q6_k_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
             var p16 Float16 = 0.0.as!(Float16)
 
             var j = 0
-            while j < 4 {
+            while j < 4
+                invariant 0 <= j && j <= 4
+            {
                 let xj = xp + (j << 1)
                 let x0a = (x[xj] * xscale).as!(Float16)
                 let x0b = (x[xj + 1] * xscale).as!(Float16)
@@ -308,6 +316,7 @@ pub fn k_q6_k_gemv(w List[UInt16], x List[Float32], inout out List[Float32], p G
 // 42. Simdgroup FP32 GEMV (`M == 1`, 4 output rows per TG, 128 threads/TG) — fast AdaIN/AdaLN `fc(s)`!
 //     `p0 = N, p1 = K, p2 = has_bias (0/1), p3 = add_out (0/1)`
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_gemv_f32(
     x List[Float32],
     w List[Float32],
@@ -323,7 +332,9 @@ pub fn k_gemv_f32(
         let wbase = row * k_dim
         var acc Float32 = 0.0
         var k = lane
-        while k < k_dim {
+        while k < k_dim
+            invariant k >= lane
+        {
             acc = gpu_fma(w[wbase + k], x[k], acc)
             k += 32
         }

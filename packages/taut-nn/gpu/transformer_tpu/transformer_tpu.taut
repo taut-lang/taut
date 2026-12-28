@@ -7,11 +7,13 @@
 //   - INT8 Weight-Only Quantized (`tensor<NxKxs8>` -> BF16 dequant + MXU dot_general) for 2x HBM decode!
 //   - Full Fused Llama-3 Transformer Layer (RMSNorm + QKV + GQA Attn + Wo + Res + RMSNorm + SwiGLU FFN + Wdown + Res)
 
-import std.core as types
 import std.text
+
+attr lean_model(pin Text)
 
 /// Emits a StableHLO MLIR module for TPU BF16 MXU Matrix Multiply `C[M, N] = A[M, K] @ B[K, N]`
 /// (with FP32 accumulation inside TPU MXU systolic array for exact numerical stability!).
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_bf16_matmul(m Int, k Int, n Int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
@@ -30,6 +32,7 @@ module @taut_tpu_mm {{
 
 /// Emits a StableHLO MLIR module for TPU INT8 Weight-Only Quantized GEMV (`y[M, N] = x[M, K] @ (dequant(w_s8[K, N]) * scale[N])`)
 /// — cuts HBM traffic by 2x vs BF16 during autoregressive LLM decode!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_w8a16_matmul(m Int, k Int, n Int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
@@ -52,6 +55,7 @@ module @taut_tpu_w8a16 {{
 
 /// Emits a StableHLO MLIR module for TPU INT8 MXU Systolic Array Matmul (`C[M, N] = A_i8[M, K] @ B_i8[K, N] -> i32`)
 /// — taps TPU v5e-1's 394 TOPS INT8 MXU (2x the 197 TFLOPS BF16 MXU ceiling!).
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_int8_matmul(m Int, k Int, n Int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
@@ -70,6 +74,7 @@ module @taut_tpu_int8_mm {{
 /// Emits a StableHLO MLIR module for TPU Native Sub-Byte `i4` (S4) Weight-Only Quantized GEMV (W4A16):
 /// Weight tensor `%wq: tensor<K x N x i4>` is stored natively 4-bit packed in TPU HBM (`PJRT_Buffer_Type_S4`, 4x less HBM!).
 /// XLA lowers `stablehlo.convert i4 -> bf16` directly into hardware TPU v5e sub-byte DMA + VPU unpack fused into MXU!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_w4a16_matmul(m Int, k Int, n Int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
@@ -94,6 +99,7 @@ module @taut_tpu_w4a16 {{
 ///   1. Dynamic per-row activation quantization `x: bf16 -> i8` (`row_scale = max(|x|) / 127`)
 ///   2. Pure integer sub-byte unpack `wq: i4 -> i8` (NO VPU `i4 -> bf16` float conversion!)
 ///   3. Hardware 394 TOPS INT8 MXU systolic `dot_general(x_i8, w_i8) -> i32` + fused de-scale!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_w4a8_matmul(m Int, k Int, n Int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
@@ -139,6 +145,7 @@ module @taut_tpu_w4a8 {{
 /// Stores 2 signed 4-bit weights per `i8` byte (`tensor<K/2 x N x i8>` -> bypasses XLA's slow sub-byte `s4` DMA and runs at full `i8` HBM speed!).
 /// `use_concat == false`: split-dot `dot(x_lo, w_lo) + dot(x_hi, w_hi)` (ZERO concat copy in VMEM!).
 /// `use_concat == true`:  concat `concat(w_lo, w_hi, dim=0)` -> single wide MXU `dot_general`.
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_w4a8_packed_matmul(m Int, k Int, n Int, use_concat Bool) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
@@ -340,6 +347,7 @@ fn shlo_emit_int8_proj(
 ///   - `mode == 48`:  **W4A8** (`tensor<K x N x i4>` native `i4` -> `i8` + 394T INT8 MXU!)
 ///   - `mode == 88`:  **W8A8** (`tensor<K x N x i8>` -> 394T INT8 MXU!)
 ///   - `mode == 16`:  **BF16** (`197 TFLOPS` MXU baseline!)
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_llama3_gqa_int8mxu_unrolled(
     n_layers Int where self > 0,
     seq Int where self > 0,
@@ -352,8 +360,10 @@ pub fn shlo_llama3_gqa_int8mxu_unrolled(
     let ls = text.from_int(n_layers)
     let s = text.from_int(seq)
     let ds = text.from_int(d)
-    let dh = d / n_heads
-    let grp = n_heads / n_kv
+    let raw_dh = d / n_heads
+    let dh = if raw_dh > 0 { raw_dh } else { 1 }
+    let raw_grp = n_heads / n_kv
+    let grp = if raw_grp > 0 { raw_grp } else { 1 }
     let kv_dim = n_kv * dh
     let qkv_dim = d + kv_dim * 2
     let dhs = text.from_int(dh)
@@ -403,7 +413,10 @@ module @taut_tpu_llama3_gqa_int8mxu {{
 """)
             }
 
-            for l in 0..n_layers {
+            var l = 0
+            while l < n_layers
+                invariant 0 <= l && l <= n_layers
+            {
                 let li = text.from_int(l)
                 let l1 = text.from_int(l + 1)
                 let p = f"L{l}"
@@ -470,6 +483,7 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     {xout_f32} = stablehlo.add %{p}_h1, %{p}_down : tensor<{s}x{ds}xf32>
 
 """)
+                                    l += 1
                                 }
                                 let last_xf = f"%xf_L{n_layers - 1}"
                                 discard buf_push_str(out, f"""
@@ -505,6 +519,7 @@ module @taut_tpu_llama3_gqa_int8mxu {{
                                 ///   - Horizontally fuses `W_qkv [L, D, 3D]` (1 MXU dot -> VMEM slice Q,K,V) & `W_gate_up [L, D, 2F]` (1 MXU dot -> SwiGLU)!
                                 ///   - Statically unrolls all `n_layers` with static `stablehlo.slice` (ZERO `while` loop barrier -> full XLA HBM DMA prefetch overlap!)
                                 ///   - Supports BF16 (`quant_bits=16`), W8A16 (`quant_bits=8`, 2x less HBM), and Native Hardware `i4` W4A16 (`quant_bits=4`, 4x less HBM!)
+                                @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
                                 pub fn shlo_llama3_fused_unrolled(
                                     n_layers Int where self > 0,
                                     seq Int where self > 0,
@@ -552,7 +567,10 @@ module @taut_tpu_llama3_fused_unrolled {{
 
 """)
 
-                                        for l in 0..n_layers {
+                                        var l = 0
+                                        while l < n_layers
+                                            invariant 0 <= l && l <= n_layers
+                                        {
                                             let li = text.from_int(l)
                                             let l1 = text.from_int(l + 1)
                                             let p = f"L{l}"
@@ -645,6 +663,7 @@ module @taut_tpu_llama3_fused_unrolled {{
     {xout} = stablehlo.convert %{p}_h2 : (tensor<{s}x{ds}xf32>) -> tensor<{s}x{ds}xbf16>
 
 """)
+                                                                l += 1
                                                             }
                                                             let last_x = f"%x_L{n_layers - 1}"
                                                             discard buf_push_str(out, f"    return {last_x} : tensor<{s}x{ds}xbf16>\n  }}\n}}\n")
@@ -654,6 +673,7 @@ module @taut_tpu_llama3_fused_unrolled {{
                                                         /// Emits a COMPLETE XLA-Fused Llama-3 Transformer Layer (`RMSNorm + Q/K/V + Causal Attention + Wo + Residual + RMSNorm + SwiGLU FFN + Wdown + Residual`)
                                                         /// in StableHLO MLIR! XLA fuses ALL elementwise + norm + SiLU ops directly into TPU VMEM around MXU matmuls!
                                                         /// Inputs: (%x[S, D], %n1[D], %wq[D, D], %wk[D, D], %wv[D, D], %wo[D, D], %n2[D], %wg[D, F], %wu[D, F], %wd[F, D]) -> tensor<SxDxbf16>
+                                                        @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
                                                         pub fn shlo_llama3_block_bf16(
                                                             seq Int where self > 0,
                                                             d Int where self > 0,
@@ -748,6 +768,7 @@ module @taut_tpu_llama3_block {{
                                                         /// Emits a SINGLE-GRAPH ALL-N-LAYERS Fused Llama-3 StableHLO Module (`stablehlo.while` scan over stacked 3D weights)
                                                         /// — executes ALL 16 Transformer layers + Final RMSNorm inside ONE single `PJRT_LoadedExecutable_Execute` call
                                                         /// with ZERO intermediate Host<->TPU round-trips! Supports BOTH BF16 (`w8=false`) and W8A16 INT8 (`w8=true`)!
+                                                        @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
                                                         pub fn shlo_llama3_full_model(
                                                             n_layers Int where self > 0,
                                                             seq Int where self > 0,

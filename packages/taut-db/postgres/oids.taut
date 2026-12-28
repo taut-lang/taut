@@ -6,6 +6,7 @@ import std.ffi
 import std.text
 import std.text as builder
 import std.time
+import std.verify
 
 /// PostgreSQL epoch offset (`2000-01-01` relative to Unix epoch `1970-01-01`: 10,957 days).
 const PG_EPOCH_UNIX_DAYS Int = 10957
@@ -78,7 +79,7 @@ impl PgError {
             ConnectFailed(m) => m
             AuthFailed(m) => m
             ProtocolError(m) => m
-            ServerError(code, m) => if len(code) > 0 { code ++ ": " ++ m } else { m }
+            ServerError(code, m) => if code.len() > 0 { code ++ ": " ++ m } else { m }
             Timeout(m) => m
             IoClosed(m) => m
             DecodeError(m) => m
@@ -134,9 +135,14 @@ pub record PgTypedRow {
 }
 
 impl PgTypedRow {
-    pub pure fn col_index(self, name Text) Int {
+    pub pure fn col_index(self, name Text) Int
+        ensures result >= -1 && result < self.columns.len()
+    {
         var i = 0
-        while i < len(self.columns) {
+        let n = self.columns.len()
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             if self.columns[i].name == name {
                 return i
             }
@@ -146,16 +152,22 @@ impl PgTypedRow {
     }
 
     pub pure fn get(self, idx Int) Option[PgValue] {
-        if idx >= 0 && idx < len(self.values) {
+        if idx >= 0 && idx < self.values.len() {
             Some(self.values[idx])
         } else {
             None
         }
     }
 
-    pub pure fn by_name(self, name Text) Option[PgValue] {
+    pub pure fn by_name(self, name Text) Option[PgValue]
+        ensures match result { Some(_) => self.values.len() > 0, None => true }
+    {
         let idx = self.col_index(name)
-        self.get(idx)
+        if idx >= 0 && idx < self.values.len() {
+            Some(self.values[idx])
+        } else {
+            None
+        }
     }
 }
 
@@ -199,7 +211,7 @@ pure fn pg_hex_char(v Int) Int
 }
 
 pure fn pg_parse_i64_strict(s Text) Option[Int] {
-    let n = len(s)
+    let n = s.len()
     if n == 0 {
         return None
     }
@@ -265,6 +277,7 @@ pure fn pg_push_4digits(inout tb builder.TextBuilder, v Int) {
 }
 
 /// Formats a PostgreSQL `DATE` (days since `2000-01-01`) into ISO-8601 `YYYY-MM-DD`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_format_date(pg_days Int32) Text {
     let unix_days = pg_days.as(Int) + PG_EPOCH_UNIX_DAYS
     let (y, m, d) = time.civil_from_days(unix_days)
@@ -283,8 +296,9 @@ pub pure fn pg_format_date(pg_days Int32) Text {
 }
 
 /// Parses an ISO-8601 `YYYY-MM-DD` string (or integer day offset) into PostgreSQL `DATE` days since `2000-01-01`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_parse_date(s Text) Result[Int32, PgError] {
-    if len(s) == 10 && byte_at(s, 4) == b'-' && byte_at(s, 7) == b'-' {
+    if s.len() == 10 && byte_at(s, 4) == b'-' && byte_at(s, 7) == b'-' {
         let y = match pg_parse_i64_strict(s[0..4]) {
             Some(v) => v
             None => { return Err(PgError.DecodeError("invalid DATE year")) }
@@ -317,6 +331,7 @@ pub pure fn pg_parse_date(s Text) Result[Int32, PgError] {
 
 /// Formats a PostgreSQL `TIMESTAMP`/`TIMESTAMPTZ` (microseconds since `2000-01-01 00:00:00 UTC`)
 /// into canonical PostgreSQL ISO text (`YYYY-MM-DD HH:MM:SS[.ffffff][+00]`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_format_timestamp(pg_us Int, with_tz Bool) Text {
     var total_secs = pg_us / 1000000
     var frac_us = pg_us % 1000000
@@ -374,7 +389,7 @@ pub pure fn pg_format_timestamp(pg_us Int, with_tz Bool) Text {
 }
 
 pure fn pg_parse_2digits(s Text, pos Int) Option[Int] {
-    if pos < 0 || pos + 2 > len(s) {
+    if pos < 0 || pos + 2 > s.len() {
         return None
     }
     let b0 = byte_at(s, pos)
@@ -387,12 +402,13 @@ pure fn pg_parse_2digits(s Text, pos Int) Option[Int] {
 
 /// Parses a PostgreSQL text `TIMESTAMP` / `TIMESTAMPTZ` (`YYYY-MM-DD[ |T]HH:MM:SS[.ffffff][Z|±HH[:MM[:SS]]]`)
 /// or raw integer microseconds into microseconds since `2000-01-01 00:00:00 UTC`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_parse_timestamp(s Text) Result[Int, PgError] {
     match pg_parse_i64_strict(s) {
         Some(v) => { return Ok(v) }
         None => {}
     }
-    let n = len(s)
+    let n = s.len()
     if n < 19 || byte_at(s, 4) != b'-' || byte_at(s, 7) != b'-'
         || byte_at(s, 13) != b':' || byte_at(s, 16) != b':' {
         return Err(PgError.DecodeError("invalid TIMESTAMP text format"))
@@ -530,8 +546,9 @@ pub pure fn pg_format_uuid(raw Bytes) Result[Text, PgError] {
 }
 
 /// Parses a canonical UUID text (`36`-char hyphenated or `32`-char hex) into 16 raw `Bytes`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_parse_uuid_contract")
 pub pure fn pg_parse_uuid(s Text) Result[Bytes, PgError] {
-    let n = len(s)
+    let n = s.len()
     var hex = bytes_new(32)
     var i = 0
     while i < n {
@@ -562,6 +579,7 @@ pub pure fn pg_parse_uuid(s Text) Result[Bytes, PgError] {
 }
 
 /// Encodes a `PgValue` in PostgreSQL v3.0 binary wire format (`None` represents SQL NULL).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_encode_value_binary(val PgValue) Option[Bytes] {
     match val {
         PgNull => None
@@ -610,6 +628,7 @@ pub pure fn pg_encode_value_binary(val PgValue) Option[Bytes] {
 }
 
 /// Bounds-checked big-endian binary decoder for all 15 PostgreSQL `PgOid` types.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_decode_value_binary(oid PgOid, raw Bytes) Result[PgValue, PgError] {
     let n = raw.len()
     match oid {
@@ -698,6 +717,7 @@ pub pure fn pg_decode_value_binary(oid PgOid, raw Bytes) Result[PgValue, PgError
 }
 
 /// Encodes a `PgValue` in PostgreSQL v3.0 text wire format (`None` represents SQL NULL).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_encode_value_text(val PgValue) Option[Text] {
     match val {
         PgNull => None
@@ -711,7 +731,7 @@ pub pure fn pg_encode_value_text(val PgValue) Option[Text] {
         PgBytea(b) => Some("\\x" ++ bytes_to_hex(b))
         PgJson(s) => Some(s)
         PgJsonb(s) => Some(s)
-        PgDate(days) => Some(pg_format_date(days))
+        PgDate(days) => Some(pg_format_date(days.wrapping_as(Int32)))
         PgTimestamp(us) => Some(pg_format_timestamp(us, false))
         PgTimestamptz(us) => Some(pg_format_timestamp(us, true))
         PgUuid(raw) => match pg_format_uuid(raw) {
@@ -722,7 +742,7 @@ pub pure fn pg_encode_value_text(val PgValue) Option[Text] {
 }
 
 pure fn pg_decode_bytea_text(s Text) Result[Bytes, PgError] {
-    let n = len(s)
+    let n = s.len()
     if n >= 2 && byte_at(s, 0) == b'\\' && (byte_at(s, 1) == b'x' || byte_at(s, 1) == b'X') {
         let hex_len = n - 2
         if (hex_len & 1) != 0 {
@@ -745,6 +765,7 @@ pure fn pg_decode_bytea_text(s Text) Result[Bytes, PgError] {
 }
 
 /// Decodes a PostgreSQL v3.0 text-format cell according to its `PgOid`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_codec_contract")
 pub pure fn pg_decode_value_text(oid PgOid, s Text) Result[PgValue, PgError] {
     match oid {
         PgOid.OidBool => {
@@ -812,9 +833,9 @@ pub pure fn pg_decode_value_text(oid PgOid, s Text) Result[PgValue, PgError] {
 /// Encodes a PostgreSQL Backend `RowDescription` (`'T'`) with explicit column OIDs and format codes.
 pub pure fn pg_encode_row_desc_meta(cols List[PgColumnMeta]) Bytes {
     var body = bytes_new(64)
-    body = bytes_push_u16_be(body, len(cols))
+    body = bytes_push_u16_be(body, cols.len())
     var i = 0
-    while i < len(cols) {
+    while i < cols.len() {
         let col = cols[i]
         body = bytes_push(bytes_push_text(body, col.name), 0)
         body = bytes_push_u32_be(body, 0) // table_oid
@@ -857,7 +878,7 @@ pub pure fn pg_decode_row_desc_meta(payload Bytes) List[PgColumnMeta] {
         // 18-byte column header: table_oid(4), attr(2), type_oid(4 @ +6), typlen(2 @ +10), typmod(4 @ +12), fmt(2 @ +16)
         let oid = bytes_read_u32_be(payload, pos + 6).wrapping_as(Int32)
         let fmt = bytes_read_u16_be(payload, pos + 16).wrapping_as(Int16)
-        cols = push(cols, PgColumnMeta { name, oid, format_code = fmt })
+        cols.push(PgColumnMeta { name, oid, format_code = fmt })
         pos += 18
         c += 1
     }
@@ -865,11 +886,12 @@ pub pure fn pg_decode_row_desc_meta(payload Bytes) List[PgColumnMeta] {
 }
 
 /// Encodes a PostgreSQL Backend `DataRow` (`'D'`) frame from typed `PgValue`s using binary or text formats.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_wire_frame_contract")
 pub pure fn pg_encode_data_row_typed(values List[PgValue], binary_mode Bool) Bytes {
     var body = bytes_new(64)
-    body = bytes_push_u16_be(body, len(values))
+    body = bytes_push_u16_be(body, values.len())
     var i = 0
-    while i < len(values) {
+    while i < values.len() {
         let encoded Option[Bytes] = if binary_mode {
             pg_encode_value_binary(values[i])
         } else {
@@ -897,6 +919,7 @@ pub pure fn pg_encode_data_row_typed(values List[PgValue], binary_mode Bool) Byt
 }
 
 /// Decodes a PostgreSQL Backend `DataRow` (`'D'`) payload into typed `List[PgValue]` using `RowDescription` OIDs and format codes.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_wire_frame_contract")
 pub pure fn pg_decode_data_row_typed(cols List[PgColumnMeta], payload Bytes) Result[List[PgValue], PgError] {
     let plen = payload.len()
     if plen < 2 {
@@ -913,14 +936,14 @@ pub pure fn pg_decode_data_row_typed(cols List[PgColumnMeta], payload Bytes) Res
         let clen_u = bytes_read_u32_be(payload, pos).as(Int)
         pos += 4
         if clen_u == 4294967295 || clen_u < 0 {
-            out = push(out, PgValue.PgNull)
+            out.push(PgValue.PgNull)
         } else {
             if plen - pos < clen_u {
                 return Err(PgError.DecodeError("truncated DataRow column payload"))
             }
             let cell = bytes_append_range(bytes_new(clen_u), payload, pos, clen_u)
             pos += clen_u
-            if c < len(cols) {
+            if c < cols.len() {
                 let col = cols[c]
                 let oid = match PgOid.from_tag(col.oid) {
                     Some(known) => known
@@ -931,9 +954,9 @@ pub pure fn pg_decode_data_row_typed(cols List[PgColumnMeta], payload Bytes) Res
                 } else {
                     pg_decode_value_text(oid, bytes_to_text(cell))?
                 }
-                out = push(out, decoded)
+                out.push(decoded)
             } else {
-                out = push(out, PgValue.PgText(bytes_to_text(cell)))
+                out.push(PgValue.PgText(bytes_to_text(cell)))
             }
         }
         c += 1
@@ -942,6 +965,7 @@ pub pure fn pg_decode_data_row_typed(cols List[PgColumnMeta], payload Bytes) Res
 }
 
 /// Encodes an Extended Query `Bind` (`'B'`) frame with typed `PgValue` parameters and optional binary parameter/result formats.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pg_wire_frame_contract")
 pub pure fn pg_encode_bind_typed(
     portal Text,
     stmt_name Text,
@@ -958,9 +982,9 @@ pub pure fn pg_encode_bind_typed(
     } else {
         body = bytes_push_u16_be(body, 0) // default text format
     }
-    body = bytes_push_u16_be(body, len(params))
+    body = bytes_push_u16_be(body, params.len())
     var i = 0
-    while i < len(params) {
+    while i < params.len() {
         let enc Option[Bytes] = if param_binary {
             pg_encode_value_binary(params[i])
         } else {

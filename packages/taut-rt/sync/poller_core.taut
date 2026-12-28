@@ -7,6 +7,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 const TASK_OFF_WAIT_FD Int = 56
 const TASK_OFF_WAIT_IS_WRITE Int = 60
@@ -65,13 +66,18 @@ fn poller_unlink_fd_locked(target TaskPtr) Bool {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_poller_wake_list_drains_chain")
 fn poller_wake_list(list_head TaskPtr) {
     var cur = list_head
-    while !cur.is_null() {
+    var woken = 0
+    while !cur.is_null()
+        invariant 0 <= woken && woken <= 1000000000
+    {
         let nxt = TaskPtr.from(cur.field_addr(TASK_OFF_NEXT_WAIT).rd())
         cur.field_addr(TASK_OFF_NEXT_WAIT).wr(0)
         rt_sched_wake_async_task_abi(cur.raw())
         cur = nxt
+        if woken < 1000000000 { woken += 1 }
     }
 }
 

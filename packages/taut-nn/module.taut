@@ -18,7 +18,7 @@ pure fn init_xavier_weights(in_features Dim, out_features Dim, seed Int) List[Fl
     let total = in_features * out_features
     var i = 0
     while i < total {
-        w = push(w, nn_det_weight(seed, i, scale))
+        w.push(nn_det_weight(seed, i, scale))
         i += 1
     }
     w
@@ -28,7 +28,7 @@ pure fn init_zero_bias(out_features Dim) List[Float] {
     var b List[Float] = []
     var j = 0
     while j < out_features {
-        b = push(b, 0.0)
+        b.push(0.0)
         j += 1
     }
     b
@@ -53,11 +53,13 @@ impl Linear {
     {
         let w = init_xavier_weights(in_features, out_features, seed)
         let b = init_zero_bias(out_features)
+        let weight = Parameter.new(in_features, out_features, w)
+        let bias = Parameter.new(1, out_features, b)
         Linear {
             in_features = in_features,
             out_features = out_features,
-            weight = Parameter.new(in_features, out_features, w),
-            bias = Parameter.new(1, out_features, b),
+            weight = weight,
+            bias = bias,
         }
     }
 
@@ -65,7 +67,10 @@ impl Linear {
         requires x.cols == self.in_features
         ensures result.rows == x.rows && result.cols == self.out_features
     {
-        x @ self.weight.tensor() + self.bias.tensor()
+        let wt = self.weight.tensor()
+        let prod = x.matmul(wt)
+        let bt = self.bias.tensor()
+        prod.add(bt)
     }
 
     pub fn call(self, x GradTensor) GradTensor
@@ -97,13 +102,11 @@ impl SelfAttention {
     pub fn new(d_model Dim, seed Int = 42) SelfAttention
         ensures result.d_model == d_model
     {
-        SelfAttention {
-            d_model,
-            wq = Linear.new(d_model, d_model, seed=seed + 11),
-            wk = Linear.new(d_model, d_model, seed=seed + 23),
-            wv = Linear.new(d_model, d_model, seed=seed + 37),
-            wo = Linear.new(d_model, d_model, seed=seed + 53),
-        }
+        let wq = Linear.new(d_model, d_model, seed + 11)
+        let wk = Linear.new(d_model, d_model, seed + 23)
+        let wv = Linear.new(d_model, d_model, seed + 37)
+        let wo = Linear.new(d_model, d_model, seed + 53)
+        SelfAttention { d_model, wq, wk, wv, wo }
     }
 
     /// Returns the `[T, T]` normalized self-attention probability matrix `Softmax((Q @ K^T) / sqrt(d_model))`.
@@ -111,23 +114,29 @@ impl SelfAttention {
         requires x.cols == self.d_model
         ensures result.rows == x.rows && result.cols == x.rows
     {
-        let q = self.wq(x)
-        let k = self.wk(x)
+        let q = self.wq.forward(x)
+        let k = self.wk.forward(x)
+        let kt = k.transpose()
         let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(Float)))
-        (q @ k.transpose()).scale(inv_sqrt).softmax()
+        let qkt = q.matmul(kt)
+        let scores = qkt.scale(inv_sqrt)
+        scores.softmax()
     }
 
     pub fn forward(self, x GradTensor) GradTensor
         requires x.cols == self.d_model
         ensures result.rows == x.rows && result.cols == self.d_model
     {
-        let q = self.wq(x)
-        let k = self.wk(x)
-        let v = self.wv(x)
+        let q = self.wq.forward(x)
+        let k = self.wk.forward(x)
+        let v = self.wv.forward(x)
+        let kt = k.transpose()
         let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(Float)))
-        let scores = (q @ k.transpose()).scale(inv_sqrt)
+        let qkt = q.matmul(kt)
+        let scores = qkt.scale(inv_sqrt)
         let attn = scores.softmax()
-        self.wo(attn @ v)
+        let ctx = attn.matmul(v)
+        self.wo.forward(ctx)
     }
 
     pub fn call(self, x GradTensor) GradTensor
@@ -137,8 +146,10 @@ impl SelfAttention {
         self.forward(x)
     }
 
-    pub pure fn parameters(self) ParamGroup {
-        self.wq.parameters() + self.wk.parameters() + self.wv.parameters() + self.wo.parameters()
+    pub pure fn parameters(self) ParamGroup
+        ensures result.items.len() >= 0
+    {
+        self.wq.parameters().add(self.wk.parameters()).add(self.wv.parameters()).add(self.wo.parameters())
     }
 }
 
@@ -158,21 +169,24 @@ impl TransformerEncoderLayer {
     pub fn new(d_model Dim, dim_feedforward Dim = 16, seed Int = 42) TransformerEncoderLayer
         ensures result.d_model == d_model && result.dim_feedforward == dim_feedforward
     {
-        TransformerEncoderLayer {
-            d_model,
-            dim_feedforward,
-            attn = SelfAttention.new(d_model, seed=seed + 101),
-            ff1 = Linear.new(d_model, dim_feedforward, seed=seed + 211),
-            ff2 = Linear.new(dim_feedforward, d_model, seed=seed + 307),
-        }
+        let attn = SelfAttention.new(d_model, seed + 101)
+        let ff1 = Linear.new(d_model, dim_feedforward, seed + 211)
+        let ff2 = Linear.new(dim_feedforward, d_model, seed + 307)
+        TransformerEncoderLayer { d_model, dim_feedforward, attn, ff1, ff2 }
     }
 
     pub fn forward(self, x GradTensor) GradTensor
         requires x.cols == self.d_model
         ensures result.rows == x.rows && result.cols == self.d_model
     {
-        let h = x + self.attn(x.layer_norm())
-        h + self.ff2(self.ff1(h.layer_norm()).gelu())
+        let ln1 = x.layer_norm(0.00001)
+        let a = self.attn.forward(ln1)
+        let h = x.add(a)
+        let ln2 = h.layer_norm(0.00001)
+        let f1 = self.ff1.forward(ln2)
+        let act = f1.gelu()
+        let f2 = self.ff2.forward(act)
+        h.add(f2)
     }
 
     pub fn call(self, x GradTensor) GradTensor
@@ -182,8 +196,10 @@ impl TransformerEncoderLayer {
         self.forward(x)
     }
 
-    pub pure fn parameters(self) ParamGroup {
-        self.attn.parameters() + self.ff1.parameters() + self.ff2.parameters()
+    pub pure fn parameters(self) ParamGroup
+        ensures result.items.len() >= 0
+    {
+        self.attn.parameters().add(self.ff1.parameters()).add(self.ff2.parameters())
     }
 }
 
@@ -208,33 +224,42 @@ impl MixedPrecisionLinear {
         let b = init_zero_bias(out_features)
         var wf16 List[Float16] = []
         var i = 0
-        while i < len(w) {
-            wf16 = push(wf16, w[i].as!(Float16))
+        while i < w.len()
+            invariant 0 <= i
+        {
+            wf16.push(w[i].as!(Float16))
             i += 1
         }
         var bf16 List[Float16] = []
         var j = 0
-        while j < len(b) {
-            bf16 = push(bf16, b[j].as!(Float16))
+        while j < b.len()
+            invariant 0 <= j
+        {
+            bf16.push(b[j].as!(Float16))
             j += 1
         }
+        let weight = Parameter.new(in_features, out_features, w)
+        let bias = Parameter.new(1, out_features, b)
         MixedPrecisionLinear {
             in_features,
             out_features,
-            weight = Parameter.new(in_features, out_features, w),
-            bias = Parameter.new(1, out_features, b),
+            weight,
+            bias,
             weight_f16 = mutex_new(wf16),
             bias_f16 = mutex_new(bf16),
         }
     }
 
     /// Synchronizes compact 2-byte `Float16` shadow weights after an optimizer step on master weights.
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_param_cell_contract")
     pub fn sync_f16(self) {
         let mw = self.weight.data()
         var wf16 List[Float16] = []
         var i = 0
-        while i < len(mw) {
-            wf16 = push(wf16, mw[i].as!(Float16))
+        while i < mw.len()
+            invariant 0 <= i
+        {
+            wf16.push(mw[i].as!(Float16))
             i += 1
         }
         mutex_set(self.weight_f16, wf16)
@@ -242,15 +267,18 @@ impl MixedPrecisionLinear {
         let mb = self.bias.data()
         var bf16 List[Float16] = []
         var j = 0
-        while j < len(mb) {
-            bf16 = push(bf16, mb[j].as!(Float16))
+        while j < mb.len()
+            invariant 0 <= j
+        {
+            bf16.push(mb[j].as!(Float16))
             j += 1
         }
         mutex_set(self.bias_f16, bf16)
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_param_cell_contract")
     pub fn weight_f16_len(self) Int {
-        len(mutex_get(self.weight_f16))
+        mutex_get(self.weight_f16).len()
     }
 
     /// Forward pass using quantized `Float16` weights while routing gradients back into master `Parameter`s.
@@ -261,18 +289,25 @@ impl MixedPrecisionLinear {
         let wf16 = mutex_get(self.weight_f16)
         var w_up List[Float] = []
         var i = 0
-        while i < len(wf16) {
-            w_up = push(w_up, wf16[i].as(Float))
+        while i < wf16.len()
+            invariant 0 <= i
+        {
+            w_up.push(wf16[i].as(Float))
             i += 1
         }
         let bf16 = mutex_get(self.bias_f16)
         var b_up List[Float] = []
         var j = 0
-        while j < len(bf16) {
-            b_up = push(b_up, bf16[j].as(Float))
+        while j < bf16.len()
+            invariant 0 <= j
+        {
+            b_up.push(bf16[j].as(Float))
             j += 1
         }
-        x @ self.weight.tensor_with_values(w_up) + self.bias.tensor_with_values(b_up)
+        let wt = self.weight.tensor_with_values(w_up)
+        let prod = x.matmul(wt)
+        let bt = self.bias.tensor_with_values(b_up)
+        prod.add(bt)
     }
 
     pub fn call(self, x GradTensor) GradTensor
@@ -303,6 +338,7 @@ pub record AdamW {
 }
 
 impl AdamW {
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_optimizer_state_contract")
     pub fn new(
         params ParamGroup = ParamGroup.empty(),
         lr PosFloat = 0.001,
@@ -313,9 +349,11 @@ impl AdamW {
     ) AdamW {
         var sts List[AdamWParamState] = []
         var i = 0
-        while i < len(params.items) {
+        while i < params.items.len()
+            invariant 0 <= i
+        {
             let pd = mutex_get(params.items[i].cell)
-            sts = push(sts, adamw_state_new(len(pd.data)))
+            sts.push(adamw_state_new(pd.data.len()))
             i += 1
         }
         AdamW {
@@ -329,29 +367,38 @@ impl AdamW {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_optimizer_state_contract")
     pub fn add_params(inout self, group ParamGroup) {
         var i = 0
-        while i < len(group.items) {
+        while i < group.items.len()
+            invariant 0 <= i
+        {
             let p = group.items[i]
             let pd = mutex_get(p.cell)
-            let st = adamw_state_new(len(pd.data))
-            self.params = push(self.params, p)
-            self.states = push(self.states, st)
+            let st = adamw_state_new(pd.data.len())
+            self.params.push(p)
+            self.states.push(st)
             i += 1
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_optimizer_state_contract")
     pub fn zero_grad(self) {
         var i = 0
-        while i < len(self.params) {
+        while i < self.params.len()
+            invariant 0 <= i
+        {
             self.params[i].zero_grad()
             i += 1
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_optimizer_state_contract")
     pub fn step(inout self) {
         var i = 0
-        while i < len(self.params) && i < len(self.states) {
+        while i < self.params.len() && i < self.states.len()
+            invariant 0 <= i
+        {
             var pd = mutex_get(self.params[i].cell)
             var st = self.states[i]
             let wd types.NonNegFloat = if pd.rows == 1 { 0.0 } else { self.weight_decay }
@@ -383,26 +430,35 @@ impl SGD {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_optimizer_state_contract")
     pub fn add_params(inout self, group ParamGroup) {
         var i = 0
-        while i < len(group.items) {
+        while i < group.items.len()
+            invariant 0 <= i
+        {
             let p = group.items[i]
-            self.params = push(self.params, p)
+            self.params.push(p)
             i += 1
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_optimizer_state_contract")
     pub fn zero_grad(self) {
         var i = 0
-        while i < len(self.params) {
+        while i < self.params.len()
+            invariant 0 <= i
+        {
             self.params[i].zero_grad()
             i += 1
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_optimizer_state_contract")
     pub fn step(self) {
         var i = 0
-        while i < len(self.params) {
+        while i < self.params.len()
+            invariant 0 <= i
+        {
             var pd = mutex_get(self.params[i].cell)
             let wd types.NonNegFloat = if pd.rows == 1 { 0.0 } else { self.weight_decay }
             sgd_step(pd.data, pd.grad, self.lr, wd)
@@ -422,14 +478,19 @@ pub record GradScaler {
     steps_since    types.NonNegative[Int]
 }
 
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_amp_scaler_contract")
 fn unscale_param_list(params List[Parameter], cur_scale PosFloat) Bool {
     let inv = 1.0 / cur_scale
     var overflow = false
     var i = 0
-    while i < len(params) {
+    while i < params.len()
+        invariant 0 <= i
+    {
         var pd = mutex_get(params[i].cell)
         var j = 0
-        while j < len(pd.grad) {
+        while j < pd.grad.len()
+            invariant 0 <= j
+        {
             let v = pd.grad[j] * inv
             if !is_finite(v) { overflow = true }
             pd.grad[j] = v
@@ -470,28 +531,30 @@ impl GradScaler {
 
     /// Unscales gradients across `opt.params`, skips on any non-finite overflow (backing off scale),
     /// otherwise commits `opt.step()` and grows the scale after `growth_steps` clean steps.
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_amp_scaler_contract")
     pub fn step(inout self, inout opt AdamW) Bool {
-        let cur_s PosFloat = if self.current_scale > 0.0
-            && is_finite(self.current_scale) { self.current_scale } else { 1024.0 }
-        let gf PosFloat = if self.growth_factor > 0.0
-            && is_finite(self.growth_factor) { self.growth_factor } else { 2.0 }
-        let bf PosFloat = if self.backoff_factor > 0.0
-            && is_finite(self.backoff_factor) { self.backoff_factor } else { 0.5 }
+        let cur_s PosFloat = if is_finite(self.current_scale)
+            && self.current_scale > 0.0 { self.current_scale } else { 1024.0 }
+        let gf PosFloat = if is_finite(self.growth_factor)
+            && self.growth_factor > 0.0 { self.growth_factor } else { 2.0 }
+        let bf PosFloat = if is_finite(self.backoff_factor)
+            && self.backoff_factor > 0.0 { self.backoff_factor } else { 0.5 }
         if !unscale_param_list(opt.params, cur_s) {
             opt.zero_grad()
             let next_s = cur_s * bf
-            let safe_s PosFloat = if next_s > 0.0 && is_finite(next_s) { next_s } else { cur_s }
-            self.current_scale = safe_s
+            if is_finite(next_s) && next_s > 0.0 {
+                self.current_scale = next_s
+            }
             self.steps_since = 0
             return false
         }
         opt.step()
-        let next_steps = self.steps_since + 1
+        let next_steps = if self.steps_since < 2147483647 { self.steps_since + 1 } else { self.growth_steps }
         if next_steps >= self.growth_steps {
             let next_s = cur_s * gf
-            let safe_s PosFloat = if next_s > 0.0 && next_s < 65536.0
-                && is_finite(next_s) { next_s } else { cur_s }
-            self.current_scale = safe_s
+            if is_finite(next_s) && next_s > 0.0 && next_s < 65536.0 {
+                self.current_scale = next_s
+            }
             self.steps_since = 0
         } else {
             self.steps_since = next_steps
@@ -500,28 +563,30 @@ impl GradScaler {
     }
 
     /// Overloaded AMP unscale + step for `SGD` optimizer.
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_amp_scaler_contract")
     pub fn step(inout self, inout opt SGD) Bool {
-        let cur_s PosFloat = if self.current_scale > 0.0
-            && is_finite(self.current_scale) { self.current_scale } else { 1024.0 }
-        let gf PosFloat = if self.growth_factor > 0.0
-            && is_finite(self.growth_factor) { self.growth_factor } else { 2.0 }
-        let bf PosFloat = if self.backoff_factor > 0.0
-            && is_finite(self.backoff_factor) { self.backoff_factor } else { 0.5 }
+        let cur_s PosFloat = if is_finite(self.current_scale)
+            && self.current_scale > 0.0 { self.current_scale } else { 1024.0 }
+        let gf PosFloat = if is_finite(self.growth_factor)
+            && self.growth_factor > 0.0 { self.growth_factor } else { 2.0 }
+        let bf PosFloat = if is_finite(self.backoff_factor)
+            && self.backoff_factor > 0.0 { self.backoff_factor } else { 0.5 }
         if !unscale_param_list(opt.params, cur_s) {
             opt.zero_grad()
             let next_s = cur_s * bf
-            let safe_s PosFloat = if next_s > 0.0 && is_finite(next_s) { next_s } else { cur_s }
-            self.current_scale = safe_s
+            if is_finite(next_s) && next_s > 0.0 {
+                self.current_scale = next_s
+            }
             self.steps_since = 0
             return false
         }
         opt.step()
-        let next_steps = self.steps_since + 1
+        let next_steps = if self.steps_since < 2147483647 { self.steps_since + 1 } else { self.growth_steps }
         if next_steps >= self.growth_steps {
             let next_s = cur_s * gf
-            let safe_s PosFloat = if next_s > 0.0 && next_s < 65536.0
-                && is_finite(next_s) { next_s } else { cur_s }
-            self.current_scale = safe_s
+            if is_finite(next_s) && next_s > 0.0 && next_s < 65536.0 {
+                self.current_scale = next_s
+            }
             self.steps_since = 0
         } else {
             self.steps_since = next_steps

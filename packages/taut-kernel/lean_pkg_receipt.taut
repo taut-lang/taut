@@ -1,0 +1,189 @@
+// packages/taut-kernel/lean_pkg_receipt.taut
+// Fail-Closed `taut-receipt-v1` Cryptographic Seal & Audit for P5a `lean_pkg_bindings`.
+// Enforces deterministic canonical SHA-256 sealing (`lean_pkg_bindings_sha256`),
+// rejects tampered/malformed digests, and strictly forbids non-standard Lean axioms!
+
+import std.crypto
+import std.encoding.json
+import std.text
+
+pub record LeanPkgReceiptAuditor {}
+
+impl LeanPkgReceiptAuditor {
+    /// Canonicalizes `lean_pkg_bindings` in deterministic `serde_json` field order,
+    /// rejecting empty fields, malformed 64-hex digests, or invalid arrays.
+    pure fn canon_lean_pkg_bindings(val json.JsonValue) Result[Text, KernelErr] {
+        let arr = json_as_array_strict(val) ?? return Err(
+            KernelErr.new(InvalidFormat, "`lean_pkg_bindings` must be an array")
+        )
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var i = 0
+        while i < arr.len()
+            invariant i >= 0
+        {
+            if i > 0 { b.push_byte(44) }
+            let e = arr[i]
+            if !json_is_object(e) {
+                return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings` entry must be an object"))
+            }
+            let pkg_nm = canon_req_str(e, "pkg_name")?
+            let mod_p = canon_req_str(e, "module_path")?
+            let lean_nm = canon_req_str(e, "lean_name")?
+            let taut_nm = canon_req_str(e, "taut_name")?
+            let taut_sig = canon_req_str(e, "taut_sig")?
+            let axs = canon_req_str_list(e, "axioms")?
+            let dsha = canon_req_str(e, "decl_sha256")?
+            let bsha = canon_req_str(e, "bundle_sha256")?
+            let esha = canon_req_str(e, "export_sha256")?
+            let ssha = canon_req_str(e, "stubs_sha256")?
+            let used_by = canon_req_str_list(e, "used_by")?
+            if is_blank_text(pkg_nm) || is_blank_text(mod_p) || is_blank_text(lean_nm)
+                || is_blank_text(taut_nm) || is_blank_text(taut_sig) {
+                return Err(KernelErr.new(DigestMismatch, "`lean_pkg_bindings` entry has empty required string"))
+            }
+            if !is_lower_hex_digest(dsha) || !is_lower_hex_digest(bsha)
+                || !is_lower_hex_digest(esha) || !is_lower_hex_digest(ssha) {
+                return Err(KernelErr.new(DigestMismatch, "`lean_pkg_bindings` entry has malformed SHA-256 digest"))
+            }
+            b.push_byte(123)
+            serde_push_key(b, "pkg_name", true); serde_push_str(b, pkg_nm)
+            serde_push_key(b, "module_path", false); serde_push_str(b, mod_p)
+            serde_push_key(b, "lean_name", false); serde_push_str(b, lean_nm)
+            serde_push_key(b, "taut_name", false); serde_push_str(b, taut_nm)
+            serde_push_key(b, "taut_sig", false); serde_push_str(b, taut_sig)
+            serde_push_key(b, "axioms", false); serde_push_str_list(b, axs)
+            serde_push_key(b, "decl_sha256", false); serde_push_str(b, dsha)
+            serde_push_key(b, "bundle_sha256", false); serde_push_str(b, bsha)
+            serde_push_key(b, "export_sha256", false); serde_push_str(b, esha)
+            serde_push_key(b, "stubs_sha256", false); serde_push_str(b, ssha)
+            serde_push_key(b, "used_by", false); serde_push_str_list(b, used_by)
+            b.push_byte(125)
+            i = step_inc(i)
+        }
+        b.push_byte(93)
+        let out = b.finish()
+        if out.len() < 2 {
+            return Err(KernelErr.new(InvalidFormat, "malformed canonical `lean_pkg_bindings`"))
+        }
+        Ok(out)
+    }
+
+    pure fn seal_lean_pkg_bindings(cur json.JsonValue) json.JsonValue {
+        match cur.get("lean_pkg_bindings") {
+            Some(lv) => {
+                let has_items = match json_as_array_strict(lv) {
+                    Some(arr) => arr.len() > 0
+                    None => false
+                }
+                if has_items {
+                    let s = match LeanPkgReceiptAuditor.canon_lean_pkg_bindings(lv) {
+                        Ok(c) => c
+                        Err(_) => serde_rewrite_fallback_str(lv.stringify())
+                    }
+                    return cur.set("lean_pkg_bindings_sha256", json.JStr(crypto.crypto_sha256_hex(s)))
+                }
+            }
+            None => {}
+        }
+        cur
+    }
+
+    pub pure fn verify_lean_pkg_bindings_seal(root json.JsonValue) CheckResult
+        ensures result.checks >= 0
+    {
+        var sha_opt Option[Text] = None
+        match root.get("lean_pkg_bindings_sha256") {
+            Some(v) => {
+                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`lean_pkg_bindings_sha256` must be string")
+                if s.len() > 0 {
+                    if !is_lower_hex_digest(s) {
+                        return CheckResult.tampered("malformed `lean_pkg_bindings_sha256` digest")
+                    }
+                    sha_opt = Some(s)
+                }
+            }
+            None => {}
+        }
+        match root.get("lean_pkg_bindings") {
+            None => {
+                if sha_opt.is_some() {
+                    return CheckResult.tampered("`lean_pkg_bindings_sha256` present without `lean_pkg_bindings`")
+                }
+                CheckResult.verified(0)
+            }
+            Some(lv) => {
+                let arr = json_as_array_strict(lv) ?? return CheckResult.rejected(
+                    InvalidFormat,
+                    "`lean_pkg_bindings` must be an array"
+                )
+                if arr.len() == 0 {
+                    if sha_opt.is_some() {
+                        return CheckResult.tampered("`lean_pkg_bindings_sha256` present with empty `lean_pkg_bindings`")
+                    }
+                    return CheckResult.verified(0)
+                }
+                let sha = sha_opt ?? return CheckResult.tampered(
+                    "`lean_pkg_bindings` missing `lean_pkg_bindings_sha256` seal"
+                )
+                let canon = match LeanPkgReceiptAuditor.canon_lean_pkg_bindings(lv) {
+                    Ok(c) => c
+                    Err(e) => return if e.code == DigestMismatch {
+                        CheckResult.tampered(e.detail)
+                    } else {
+                        CheckResult.rejected(e.code, e.detail)
+                    }
+                }
+                if !crypto.ct_eq(sha, crypto.crypto_sha256_hex(canon)) {
+                    return CheckResult.tampered("`lean_pkg_bindings_sha256` mismatch (tampered)")
+                }
+                // Audit every imported Lean theorem's axioms fail-closed (standard Lean axioms ONLY!)
+                var i = 0
+                while i < arr.len() {
+                    let axs = match arr[i].get("axioms") {
+                        Some(av) => match lpkg_parse_str_arr(av, "lean_pkg_bindings.axioms") {
+                            Ok(xs) => xs
+                            Err(e) => return CheckResult.rejected(e.code, e.detail)
+                        }
+                        None => []
+                    }
+                    var ai = 0
+                    while ai < axs.len() {
+                        if !is_standard_lean_axiom(axs[ai]) {
+                            return CheckResult.tampered(
+                                "forbidden non-standard Lean axiom `" ++ axs[ai] ++ "` in `lean_pkg_bindings`"
+                            )
+                        }
+                        ai = step_inc(ai)
+                    }
+                    i = step_inc(i)
+                }
+                CheckResult.verified(arr.len())
+            }
+        }
+    }
+
+    pure fn push_outer_lean_pkg_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+        match root.get("lean_pkg_bindings_sha256") {
+            Some(sv) => {
+                let s = sv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings_sha256` must be string"))
+                if s.len() > 0 {
+                    serde_push_key(b, "lean_pkg_bindings_sha256", false)
+                    serde_push_str(b, s)
+                }
+            }
+            None => {}
+        }
+        match root.get("lean_pkg_bindings") {
+            Some(lv) => {
+                let arr = json_as_array_strict(lv) ?? return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings` must be array"))
+                if arr.len() > 0 {
+                    serde_push_key(b, "lean_pkg_bindings", false)
+                    b.push(LeanPkgReceiptAuditor.canon_lean_pkg_bindings(lv)?)
+                }
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+}

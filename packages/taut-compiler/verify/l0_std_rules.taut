@@ -1,0 +1,685 @@
+// packages/taut-compiler/verify/l0_std_rules.taut
+// Cohesive Stdlib Length-Parity, Record-Where Split Preservation, Span/MutSpan
+// Method Resolution, and 3-Term Monotone Linear Comparison Rules.
+
+import std.text
+import taut_compiler.syntax
+
+/// Bridges `old(len(arr))` <-> `#len:arr` (unmutated `arr`) and 3-hop `best_rel_le_3hop` / `eq_len`
+/// transitive length inequalities (`#len:result.positionals <= i <= n == #len:argv`).
+pure fn check_diff_pair_old_len_and_3hop(
+    lin_env L0Env,
+    dp DiffPair,
+    op_tag UInt8
+) Option[AtomicCheckRes] {
+    // 1. `old(len(arr))` == `#len:arr` (unmutated `arr`) and `old(len(arr))` == `#old_len:arr` (mutated `arr`)!
+    var eff_lhs = dp.lhs
+    var eff_rhs = dp.rhs
+    if dp.lhs.starts_with("old(len(") && dp.lhs.ends_with("))") && dp.lhs.len() > 10 {
+        let arr = dp.lhs[8..(dp.lhs.len() - 2)]
+        if dp.rhs == "#len:" ++ arr && !lin_env.is_path_mutated(key_root_ident(arr), arr) {
+            return Some(eval_diff_against_zero(Interval.point(dp.offset), op_tag))
+        }
+        eff_lhs = "#old_len:" ++ arr
+    }
+    if dp.rhs.starts_with("old(len(") && dp.rhs.ends_with("))") && dp.rhs.len() > 10 {
+        let arr = dp.rhs[8..(dp.rhs.len() - 2)]
+        if dp.lhs == "#len:" ++ arr && !lin_env.is_path_mutated(key_root_ident(arr), arr) {
+            return Some(eval_diff_against_zero(Interval.point(dp.offset), op_tag))
+        }
+        eff_rhs = "#old_len:" ++ arr
+    }
+    // 2. 3-hop `local_rel_le` / `rel_le` transitive check (e.g. `#len:result.positionals <= i <= n <= #len:argv`,
+    //    and `#len:self.frames <= #old_len:self.frames` for `len(self.frames) <= old(len(self.frames))`)
+    let hop_le = match lin_env.best_rel_le_3hop(dp.lhs, dp.rhs) {
+        Some(v) => Some(v)
+        None => if eff_lhs != dp.lhs || eff_rhs != dp.rhs {
+            lin_env.best_rel_le_3hop(eff_lhs, eff_rhs)
+        } else { None }
+    }
+    let hop_ge = match lin_env.best_rel_le_3hop(dp.rhs, dp.lhs) {
+        Some(v) => Some(v)
+        None => if eff_lhs != dp.lhs || eff_rhs != dp.rhs {
+            lin_env.best_rel_le_3hop(eff_rhs, eff_lhs)
+        } else { None }
+    }
+    if op_tag == syntax.BinOpKind.BinLe.tag() {
+        match hop_le {
+            Some(d) => match v_checked_add(d, dp.offset) {
+                Some(s) => if s <= 0 {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational <= proved", false))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        // Bridge through `eq_len(alias, arr)` when `dp.rhs == "#len:" ++ arr`
+        if dp.rhs.starts_with("#len:") && dp.rhs.len() > 5 {
+            let arr = dp.rhs[5..dp.rhs.len()]
+            var ei = 0
+            while ei < lin_env.eq_len.len() {
+                if lin_env.eq_len[ei].arr_var == arr {
+                    match lin_env.best_rel_le_3hop(dp.lhs, lin_env.eq_len[ei].idx_var) {
+                        Some(d) => match v_checked_add(d, dp.offset) {
+                            Some(s) => if s <= 0 {
+                                return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop eq_len <= proved", false))
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+                ei = v_inc(ei)
+            }
+        }
+    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+        match hop_le {
+            Some(d) => match v_checked_add(d, dp.offset) {
+                Some(s) => if s <= -1 {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational < proved", false))
+                }
+                None => {}
+            }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+        match hop_le {
+            Some(d1) => match hop_ge {
+                Some(d2) => match v_checked_add(d1, dp.offset) {
+                    Some(s1) => match v_checked_sub(d2, dp.offset) {
+                        Some(s2) => if s1 <= 0 && s2 <= 0 {
+                            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-hop relational == proved", false))
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Finds a method declaration for `owner_tn.method_name` from inherent `impl Owner` OR a unique
+/// `impl Trait for Owner` declaration in `arena.decls`, returning `(decl, qualified_name)`!
+pure fn find_method_or_trait_impl_decl(
+    arena syntax.AstArena,
+    owner_tn Text,
+    method_name Text,
+    types TypeTable
+) Option[(syntax.DeclNode, Text)] {
+    match types.find_method(owner_tn, method_name) {
+        Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+            Some(md) => { return Some((md, owner_tn ++ "." ++ method_name)) }
+            None => {}
+        }
+        None => {}
+    }
+    var found Option[(syntax.DeclNode, Text)] = None
+    var count = 0
+    var di = 0
+    while di < arena.decls.len() {
+        let d = arena.decls[di]
+        if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && d.name == owner_tn && !d.target_name.is_empty() {
+            var mi = 0
+            while mi < d.methods.len() {
+                match arena_get_decl(arena, d.methods[mi]) {
+                    Some(md) => if md.name == method_name {
+                        let qn = d.target_name ++ "::" ++ owner_tn ++ "." ++ method_name
+                        found = Some((md, qn))
+                        count = v_inc(count)
+                    }
+                    None => {}
+                }
+                mi = v_inc(mi)
+            }
+        }
+        di = v_inc(di)
+    }
+    if count == 1 { found } else { None }
+}
+
+/// Walks top-level `&&` conjuncts of an `ensures` clause extracting:
+///   - preserved container lengths (`len(self.f) == old(len(self.f))`) into `out_lens`,
+///   - preserved scalar fields (`self.f == old(self.f)`) into `out_scalars`.
+pure fn collect_preserved_len_and_scalar_conjuncts(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    inout out_lens List[Text],
+    inout out_scalars List[Text],
+    depth Int
+) {
+    if depth > 12 || !eid.is_some() { return }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        collect_preserved_len_and_scalar_conjuncts(arena, en.lhs, out_lens, out_scalars, v_inc(depth))
+        collect_preserved_len_and_scalar_conjuncts(arena, en.rhs, out_lens, out_scalars, v_inc(depth))
+        return
+    }
+    if en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() { return }
+    match extract_len_target_name(arena, en.lhs) {
+        Some(lk) => if lk.starts_with("self.") {
+            match arena_get_expr(arena, en.rhs) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExOld.tag() && rn.args.len() == 1 {
+                    match extract_len_target_name(arena, rn.args[0]) {
+                        Some(rk) => if rk == lk {
+                            let fname = text_tail_from(lk, 5)
+                            if !list_has_text(out_lens, fname) { out_lens.push(fname) }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            return
+        }
+        None => {}
+    }
+    match extract_field_path_key(arena, en.lhs) {
+        Some(lfp) => if lfp.key.starts_with("self.") {
+            match arena_get_expr(arena, en.rhs) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExOld.tag() && rn.args.len() == 1 {
+                    match extract_field_path_key(arena, rn.args[0]) {
+                        Some(rfp) => if rfp.key == lfp.key {
+                            let fname = text_tail_from(lfp.key, 5)
+                            if !list_has_text(out_scalars, fname) { out_scalars.push(fname) }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+}
+
+impl L0Verifier {
+    /// Splits top-level `&&` conjuncts of a record `where` clause and proves any conjunct whose
+    /// referenced fields (and container lengths) are completely unmutated since entry!
+    pure fn verify_record_where_split_unmutated(
+        inout self,
+        arena syntax.AstArena,
+        pfx Text,
+        rec_fields List[Text],
+        wexpr syntax.ExprId,
+        post_env L0Env,
+        w_env L0Env,
+        entry_w_env L0Env,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
+            return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
+        }
+        let saved = self.eval_rec_depth
+        self.eval_rec_depth = v_inc(saved)
+        let res = self.verify_record_where_split_unmutated_inner(
+            arena,
+            pfx,
+            rec_fields,
+            wexpr,
+            post_env,
+            w_env,
+            entry_w_env,
+            types,
+            depth
+        )
+        self.eval_rec_depth = saved
+        res
+    }
+
+    pure fn verify_record_where_split_unmutated_inner(
+        inout self,
+        arena syntax.AstArena,
+        pfx Text,
+        rec_fields List[Text],
+        wexpr syntax.ExprId,
+        post_env L0Env,
+        w_env L0Env,
+        entry_w_env L0Env,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if depth > 24 || !wexpr.is_some() {
+            return self.verify_record_where_conjunct(arena, pfx, wexpr, w_env, entry_w_env, types, 0)
+        }
+        match arena_get_expr(arena, wexpr) {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                let a = self.verify_record_where_split_unmutated(
+                    arena, pfx, rec_fields, en.lhs, post_env, w_env, entry_w_env, types, v_inc(depth)
+                )
+                let b = self.verify_record_where_split_unmutated(
+                    arena, pfx, rec_fields, en.rhs, post_env, w_env, entry_w_env, types, v_inc(depth)
+                )
+                return combine_conj_status(a, b)
+            }
+            None => {}
+        }
+        if record_where_conjunct_all_fields_unmutated(arena, wexpr, pfx, rec_fields, post_env, 0) {
+            return AtomicCheckRes.proved(
+                ProofTier.TierL0Interval,
+                "unmutated record where conjunct preserved from entry",
+                false
+            )
+        }
+        self.verify_record_where_conjunct(arena, pfx, wexpr, w_env, entry_w_env, types, 0)
+    }
+
+    /// Collects BOTH preserved container lengths (`len(self.f) == old(len(self.f))`) AND preserved
+    /// scalar fields (`self.f == old(self.f)`) from an inherent OR unique trait-impl method decl.
+    pure fn collect_ensured_preserved_len_and_scalar_fields(
+        self,
+        arena syntax.AstArena,
+        owner_tn Text,
+        method_name Text,
+        types TypeTable
+    ) (List[Text], List[Text]) {
+        var out_lens List[Text] = []
+        var out_scalars List[Text] = []
+        let qname = owner_tn ++ "." ++ method_name
+        if self.has_failed_ensures(qname) { return (out_lens, out_scalars) }
+        match find_method_or_trait_impl_decl(arena, owner_tn, method_name, types) {
+            Some((md, eff_qn)) => {
+                if self.has_failed_ensures(eff_qn) { return (out_lens, out_scalars) }
+                var ci = 0
+                while ci < md.clauses.len() {
+                    let cid = md.clauses[ci]
+                    if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                        collect_preserved_len_and_scalar_conjuncts(arena, cid, out_lens, out_scalars, 0)
+                    }
+                    ci = v_inc(ci)
+                }
+            }
+            None => {}
+        }
+        (out_lens, out_scalars)
+    }
+}
+
+/// Converts a pure affine integer expression into `LinExpr` keeping local/field identifiers unexpanded
+/// so 3+ term (`start + sz <= cap`) and same-sign sum (`total + chunk <= CAP`) bounds land in `lin_le_facts`.
+pure fn expr_to_raw_lin(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Option[LinExpr] {
+    if depth > 12 || !eid.is_some() { return None }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return match parse_int_lit(en.text) { Some(v) => Some(LinExpr.constant(v)), None => None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        if list_has_text(env.ext.non_int_vars, en.text) { return None }
+        return Some(LinExpr.var_term(en.text))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        match extract_field_path_key(arena, eid) {
+            Some(fp) => {
+                if list_has_text(env.ext.non_int_vars, fp.key) { return None }
+                return Some(LinExpr.var_term(fp.key))
+            }
+            None => {}
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let la = expr_to_raw_lin(arena, en.lhs, env, v_inc(depth)) ?? return None
+        let rb = expr_to_raw_lin(arena, en.rhs, env, v_inc(depth)) ?? return None
+        if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return la.add(rb) }
+        if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return la.sub(rb) }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        let inner = expr_to_raw_lin(arena, en.lhs, env, v_inc(depth)) ?? return None
+        return inner.neg()
+    }
+    None
+}
+
+/// Records unexpanded 3+ term or same-sign 2-term sum comparisons into `env.ext.lin_le_facts`.
+pure fn refine_raw_multi_lin_cmp(
+    arena syntax.AstArena, lhs syntax.ExprId, rhs syntax.ExprId, op_tag UInt8, inout env L0Env
+) {
+    let ll = expr_to_raw_lin(arena, lhs, env, 0) ?? return
+    let rl = expr_to_raw_lin(arena, rhs, env, 0) ?? return
+    let diff = ll.sub(rl) ?? return
+    let same_sign_pair = diff.terms.len() == 2
+        && ((diff.terms[0].coeff > 0 && diff.terms[1].coeff > 0)
+        || (diff.terms[0].coeff < 0 && diff.terms[1].coeff < 0))
+    if diff.terms.len() >= 3 || same_sign_pair { diff.refine_general_cmp(op_tag, env) }
+}
+
+/// Checks whether record `rec_nm` declares an `Int` field named `"len"` (e.g. `Span`, `MutSpan`, `BytesView`).
+pure fn record_has_int_len_field(types TypeTable, rec_nm Text) Bool {
+    if rec_nm.is_empty() { return false }
+    match types.find_record(rec_nm) {
+        Some(ri) => {
+            var i = 0
+            while i < ri.fields.len() {
+                if ri.fields[i].name == "len" && types.get(ri.fields[i].ty).is_int_scalar() { return true }
+                i = v_inc(i)
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Transfers `rel_le` / `local_rel_le` facts from an unmutated `rhs` ident onto `dst` after `dst = rhs`
+/// (e.g. `cur = nxt` with `nxt <= cap` -> `cur <= cap` in `local_rel_le`, scrubbed if `cur` is mutated again).
+pure fn copy_ident_assign_rel_le(
+    arena syntax.AstArena,
+    dst Text,
+    rhs_eid syntax.ExprId,
+    pre_env L0Env,
+    inout env L0Env
+) {
+    let rv = match arena_get_expr(arena, rhs_eid) {
+        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text != dst { en.text } else { "" }
+        None => ""
+    }
+    if rv.is_empty() { return }
+    var i = 0
+    while i < pre_env.rel_le.len() {
+        let r = pre_env.rel_le[i]
+        if r.lhs == rv && r.rhs != dst {
+            env.add_local_rel_le(dst, r.rhs, r.max_diff)
+        } else if r.rhs == rv && r.lhs != dst {
+            env.add_local_rel_le(r.lhs, dst, r.max_diff)
+        }
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < pre_env.ext.local_rel_le.len() {
+        let r = pre_env.ext.local_rel_le[j]
+        if r.lhs == rv && r.rhs != dst {
+            env.add_local_rel_le(dst, r.rhs, r.max_diff)
+        } else if r.rhs == rv && r.lhs != dst {
+            env.add_local_rel_le(r.lhs, dst, r.max_diff)
+        }
+        j = v_inc(j)
+    }
+}
+
+/// Checks if `eid` refers to a cross-package `Span`/`MutSpan` (either via `short_owner` or via the AST
+/// field type of `rec.field`, e.g. `SpanCursor.data: Span[UInt8]`!).
+pure fn is_ast_span_or_mutspan_expr(
+    v L0Verifier,
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    short_owner Text,
+    types TypeTable
+) Bool {
+    if short_owner.match("Span" | "MutSpan") { return true }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        let base_tn = strip_mod_qual_name(v.infer_l0_ty_name(arena, en.lhs, types, 0))
+        if !base_tn.is_empty() {
+            let ftid = record_direct_field_type_id_indexed(arena, types, base_tn, en.text)
+            if ftid.is_some() {
+                let tidx = ftid.raw() - 1
+                if tidx >= 0 && tidx < arena.types.len() {
+                    return strip_mod_qual_name(arena.types[tidx].name).match("Span" | "MutSpan")
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Pure discrete-integer `StdIntrinsic` calls guaranteed to return a non-Float integer scalar.
+pure fn is_proven_int_std_call(arena syntax.AstArena, en syntax.ExprNode) Bool {
+    match arena_get_expr(arena, en.lhs) {
+        Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text.match(
+            "ctz" | "clz" | "popcnt" | "bytes_get" | "byte_at" | "str_byte_at"
+            | "simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16" | "simd_bytes_cmpgt_mask16"
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "saturating_add" | "saturating_sub"
+        )
+        None => false
+    }
+}
+
+/// Instantiates an unsubstituted generic type parameter `scrut_ok_ty` (e.g. `V` from `Map[K, V].get`)
+/// using the concrete AST type arguments of a field receiver (`self.index: Map[K, Int]` -> `V := Int`).
+/// Fail-closed for `Float` / unknown generic parameters (never bypasses NaN gating!).
+pure fn resolve_generic_field_method_opt_elem_ty(
+    v L0Verifier,
+    arena syntax.AstArena,
+    scrut_eid syntax.ExprId,
+    scrut_ok_ty Ty,
+    types TypeTable
+) Ty {
+    if !scrut_ok_ty.name.is_empty() && scrut_ok_ty.name != "Any" && scrut_ok_ty.name != "?"
+        && scrut_ok_ty.kind.tag() != TyKind.TyUnknown.tag() {
+        return scrut_ok_ty
+    }
+    let sn = match arena_get_expr(arena, scrut_eid) { Some(n) => n, None => { return scrut_ok_ty } }
+    if sn.kind.tag() != syntax.ExprKind.ExMethodCall.tag() { return scrut_ok_ty }
+    let recv_n = match arena_get_expr(arena, sn.lhs) { Some(n) => n, None => { return scrut_ok_ty } }
+    if recv_n.kind.tag() != syntax.ExprKind.ExField.tag() { return scrut_ok_ty }
+    let base_tn = strip_mod_qual_name(v.infer_l0_ty_name(arena, recv_n.lhs, types, 0))
+    if base_tn.is_empty() { return scrut_ok_ty }
+    let ftid = record_direct_field_type_id_indexed(arena, types, base_tn, recv_n.text)
+    if !ftid.is_some() { return scrut_ok_ty }
+    let tidx = ftid.raw() - 1
+    if tidx < 0 || tidx >= arena.types.len() { return scrut_ok_ty }
+    let ftn = arena.types[tidx]
+    let fhead = strip_mod_qual_name(ftn.name)
+    if ftn.args.len() == 0 { return scrut_ok_ty }
+    var tp_name = if !scrut_ok_ty.name.is_empty() && scrut_ok_ty.name != "Any" && scrut_ok_ty.name != "?" {
+        scrut_ok_ty.name
+    } else { "" }
+    if tp_name.is_empty() {
+        match types.find_method(fhead, sn.text) {
+            Some(mi) => match arena_get_decl(arena, mi.decl_id) {
+                Some(md) => if md.ret_ty.is_some() {
+                    let ridx = md.ret_ty.raw() - 1
+                    if ridx >= 0 && ridx < arena.types.len() {
+                        let rtn = arena.types[ridx]
+                        if rtn.name.match("Option" | "Result") && rtn.args.len() >= 1 {
+                            let eidx = rtn.args[0].raw() - 1
+                            if eidx >= 0 && eidx < arena.types.len() {
+                                tp_name = strip_mod_qual_name(arena.types[eidx].name)
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    var target_arg_idx = -1
+    if !tp_name.is_empty() {
+        var di = 0
+        while di < arena.decls.len() {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == fhead {
+                var pi = 0
+                while pi < d.type_params.len() {
+                    if d.type_params[pi] == tp_name {
+                        target_arg_idx = pi
+                        break
+                    }
+                    pi = v_inc(pi)
+                }
+                break
+            }
+            di = v_inc(di)
+        }
+    }
+    if target_arg_idx < 0 && fhead.match("Map" | "OrderedMap") && sn.text == "get" && ftn.args.len() == 2 {
+        target_arg_idx = 1
+    }
+    if target_arg_idx < 0 || target_arg_idx >= ftn.args.len() { return scrut_ok_ty }
+    let arg_tid = ftn.args[target_arg_idx]
+    let aidx = arg_tid.raw() - 1
+    if aidx < 0 || aidx >= arena.types.len() { return scrut_ok_ty }
+    let aname = strip_mod_qual_name(arena.types[aidx].name)
+    if aname.is_empty() || list_has_text(v.active_tparam_names, aname) { return scrut_ok_ty }
+    types.get(v.lookup_ty_id_by_name(aname, types))
+}
+
+/// Sound two's-complement bitmask theorem: for ANY 64-bit integer `a` and ANY `mask >= 0`,
+/// `0 <= (a & mask) <= mask` holds unconditionally!
+/// Records `0 <= dst` and `dst - mask_lin <= 0` (e.g. `next_head = (...) & (self.cap - 1)` => `next_head < self.cap`).
+pure fn seed_nonneg_bitand_upper_bound(
+    arena syntax.AstArena,
+    dst_key Text,
+    init_eid syntax.ExprId,
+    inout env L0Env
+) {
+    let en = match arena_get_expr(arena, init_eid) { Some(n) => n, None => { return } }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag()
+        || en.bin_op.tag() != syntax.BinOpKind.BinBitAnd.tag() {
+        return
+    }
+    let rlin_opt = expr_to_lin(arena, en.rhs, env, None, false, 0)
+    match rlin_opt {
+        Some(raw_rlin) => {
+            let rlin = normalize_unmut_old_lin(raw_rlin, env)
+            let riv = rlin.eval_interval(env)
+            if !riv.empty && riv.lo >= 0 {
+                env.set(dst_key, env.get(dst_key).intersect(Interval.range(0, riv.hi)))
+                match LinExpr.var_term(dst_key).sub(rlin) {
+                    Some(diff) => {
+                        env.add_lin_le_fact(diff)
+                        match diff.as_diff_pair() {
+                            Some(dp) => {
+                                env.add_local_rel_le(dp.lhs, dp.rhs, 0 - dp.offset)
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+/// Sound 3-term linear monotonicity lemma:
+///   1. `p - n1 - n2 + k <= 0` when `p <= n1 - k` and `n2 >= 0` (or swapped) (`Slice.subslice`, `view_sub`)
+///   2. `p1 + p2 - n0 + k <= 0` when `p2 <= d` and `sym_lin[d] + p1 == n0` (or swapped) (`bytes_view`)
+pure fn check_lin_le_3term_monotone(lin_env L0Env, diff LinExpr, op_tag UInt8) Option[AtomicCheckRes] {
+    if diff.terms.len() != 3 { return None }
+    let eff = if op_tag == syntax.BinOpKind.BinLe.tag() { diff }
+    else if op_tag == syntax.BinOpKind.BinLt.tag() { diff.add(LinExpr.constant(1)) ?? return None }
+    else if op_tag == syntax.BinOpKind.BinGe.tag() { diff.neg() ?? return None }
+    else if op_tag == syntax.BinOpKind.BinGt.tag() {
+        (diff.neg() ?? return None).add(LinExpr.constant(1)) ?? return None
+    }
+    else { return None }
+    let nd = normalize_unmut_old_lin(eff, lin_env)
+    if nd.terms.len() != 3 { return None }
+    var p1 = ""; var p2 = ""; var n1 = ""; var n2 = ""
+    var pc = 0; var nc = 0; var ti = 0
+    while ti < 3 {
+        let t = nd.terms[ti]
+        if t.coeff == 1 {
+            if pc == 0 { p1 = t.name } else { p2 = t.name }
+            pc = v_inc(pc)
+        }
+        else if t.coeff == -1 {
+            if nc == 0 { n1 = t.name } else { n2 = t.name }
+            nc = v_inc(nc)
+        }
+        ti = v_inc(ti)
+    }
+    if pc == 1 && nc == 2 {
+        if !lin_env.get(n2).empty && lin_env.get(n2).lo >= 0 {
+            match lin_env.best_rel_le_3hop(p1, n1) {
+                Some(v) => if (v_checked_add(v, nd.const_val) ?? 1) <= 0 {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-term monotone p - n1 - n2 <= 0", false))
+                }
+                None => {}
+            }
+        }
+        if !lin_env.get(n1).empty && lin_env.get(n1).lo >= 0 {
+            match lin_env.best_rel_le_3hop(p1, n2) {
+                Some(v) => if (v_checked_add(v, nd.const_val) ?? 1) <= 0 {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-term monotone p - n2 - n1 <= 0", false))
+                }
+                None => {}
+            }
+        }
+        return None
+    }
+    if pc == 2 && nc == 1 {
+        var si = 0
+        while si < lin_env.sym_lin.len() {
+            let sb = lin_env.sym_lin[si]
+            let sbn = normalize_unmut_old_lin(sb.lin, lin_env)
+            var try_k = 0
+            while try_k < 2 {
+                let pa = if try_k == 0 { p1 } else { p2 }
+                let pb = if try_k == 0 { p2 } else { p1 }
+                match lin_env.best_rel_le_3hop(pb, sb.name) {
+                    Some(d_le) => match (sbn.add(LinExpr.var_term(pa)) ?? LinExpr.constant(0)).sub(LinExpr.var_term(n1)) {
+                        Some(rem) => match v_checked_add(d_le, nd.const_val) {
+                            Some(s1) => {
+                                let ok = if rem.is_const() {
+                                    match v_checked_add(s1, rem.const_val) { Some(s2) => s2 <= 0, None => false }
+                                } else {
+                                    match rem.as_diff_pair() {
+                                        Some(rdp) => ((rdp.rhs.starts_with("#len:") && rdp.rhs.len() > 5
+                                                && lin_env.has_eq_len(rdp.lhs, rdp.rhs[5..rdp.rhs.len()]))
+                                            || lin_env.best_rel_le_3hop(rdp.lhs, rdp.rhs) == Some(0))
+                                            && match v_checked_add(s1, rdp.offset) { Some(s2) => s2 <= 0, None => false }
+                                        None => false
+                                    }
+                                }
+                                if ok && sbn.add(LinExpr.var_term(pa)).is_some() {
+                                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "3-term monotone a + b <= c via avail", false))
+                                }
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+                try_k = v_inc(try_k)
+            }
+            si = v_inc(si)
+        }
+    }
+    None
+}
+
+/// Extracts unqualified type head name from static receiver `T`, `mod.T`, or generic `mod.T[A]` (`ExIndex`).
+pure fn expr_type_head_name(arena syntax.AstArena, eid syntax.ExprId) Text {
+    expr_type_head_name_d(arena, eid, 0)
+}
+
+pure fn expr_type_head_name_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    if depth > 16 || !eid.is_some() { return "" }
+    match arena_get_expr(arena, eid) {
+        Some(rn) => if rn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
+            strip_mod_qual_name(rn.text)
+        } else if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+            expr_type_head_name_d(arena, rn.lhs, v_inc(depth))
+        } else { "" }
+        None => ""
+    }
+}
+
+/// Snapshots pre-mutation `old(...)` / `local_rel_le` BEFORE `env.mark_mutated(arr_key)` scrubs `ext`.
+pure fn begin_mut_method_len(arr_key Text, inout env L0Env) List[RelDiffBound] {
+    snapshot_pre_mutation_old_facts(key_root_ident(arr_key), arr_key, env)
+    let pre_lrel = env.ext.local_rel_le
+    env.mark_mutated(arr_key)
+    pre_lrel
+}
+
+pure fn record_push_with_pre_lrel(arr_key Text, pre_lrel List[RelDiffBound], inout env L0Env) {
+    record_push_old_len_delta(arr_key, env)
+    shift_len_local_rel_le(pre_lrel, arr_key, 1, true, env)
+}
+
+pure fn apply_pop_with_pre_lrel(arr_key Text, cur Interval, pre_lrel List[RelDiffBound], inout env L0Env) {
+    apply_mutating_pop_len(arr_key, cur, env)
+    shift_len_local_rel_le(pre_lrel, arr_key, -1, !cur.empty && cur.lo >= 1, env)
+}

@@ -1,0 +1,1071 @@
+// packages/taut-compiler/verify/l0_relational_prover.taut
+// Relational Slice & Bilinear Farkas Prover, Graph-Only Transitive Cancellation,
+// Local `let` Affine/Div Seeding, and Clamped `if` Bound Extraction (`<= 1,300 LOC`).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 3. Relational Slice & Bilinear Farkas Proof Engine (`L <= 0`)
+// ============================================================================
+
+pure fn lin_single_term(name Text, coeff Int) LinExpr {
+    if coeff == 0 {
+        return LinExpr.constant(0)
+    }
+    LinExpr { const_val = 0, terms = [LinTerm { name = name, coeff = coeff }] }
+}
+
+pure fn lin_is_opaque_len_ref(sl LinExpr) Bool {
+    if sl.const_val != 0 || sl.terms.len() != 1 {
+        return false
+    }
+    let nm = sl.terms[0].name
+    sl.terms[0].coeff == 1
+        && (nm.starts_with("#len:") || nm.starts_with("#old_len:") || nm.starts_with("old(len("))
+}
+
+impl LinExpr {
+    /// Substitutes unmutated `sym_lin`, `local_sym_lin`, `sym_len_lin`, and `eq_len` aliases
+    /// inside `self` (bounded to 8 rounds) to expose cancellations like `64*s - 64*n_strips`.
+    pure fn expand_lin_aliases(self, env L0Env) LinExpr {
+        var cur = self.normalize_unmut_old_terms(env)
+        var round = 0
+        while round < 8 {
+            var acc = LinExpr.constant(cur.const_val)
+            var changed = false
+            var i = 0
+            while i < cur.terms.len() {
+                let t = cur.terms[i]
+                var repl Option[LinExpr] = None
+                if t.name.starts_with("#len:") && t.name.len() > 5 {
+                    let arr = t.name[5..t.name.len()]
+                    var sll_opt = env.get_sym_len_lin(arr)
+                    match sll_opt {
+                        Some(sl) => if !sl.mentions(t.name) && !lin_is_opaque_len_ref(sl) {
+                            repl = Some(sl)
+                        }
+                        None => {}
+                    }
+                    if repl.is_none() {
+                        var eqi = 0
+                        while eqi < env.eq_len.len() {
+                            if env.eq_len[eqi].arr_var == arr && !env.eq_len[eqi].idx_var.starts_with("#") {
+                                let ivn = env.eq_len[eqi].idx_var
+                                match env.get_sym_lin(ivn) {
+                                    Some(sl2) => if !sl2.mentions(t.name) {
+                                        repl = Some(sl2)
+                                        break
+                                    }
+                                    None => match env.get_local_sym_lin(ivn) {
+                                        Some(lsl2) => if !lsl2.mentions(t.name) {
+                                            repl = Some(lsl2)
+                                            break
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    }
+                    if repl.is_none() {
+                        match sll_opt {
+                            Some(sl) => if !sl.mentions(t.name) { repl = Some(sl) }
+                            None => {}
+                        }
+                    }
+                } else if !t.name.starts_with("#") {
+                    match env.get_sym_lin(t.name) {
+                        Some(sl) => if !sl.mentions(t.name) { repl = Some(sl) }
+                        None => match env.get_local_sym_lin(t.name) {
+                            Some(lsl) => if !lsl.mentions(t.name) { repl = Some(lsl) }
+                            None => {}
+                        }
+                    }
+                    if repl.is_none() {
+                        var eqi = 0
+                        while eqi < env.eq_len.len() {
+                            if env.eq_len[eqi].idx_var == t.name && !env.eq_len[eqi].arr_var.starts_with("#") {
+                                let arr = env.eq_len[eqi].arr_var
+                                match env.get_sym_len_lin(arr) {
+                                    Some(sl) => if !sl.mentions(t.name) {
+                                        repl = Some(sl)
+                                        break
+                                    }
+                                    None => {
+                                        repl = Some(LinExpr.var_term("#len:" ++ arr))
+                                        break
+                                    }
+                                }
+                            }
+                            eqi = v_inc(eqi)
+                        }
+                    }
+                }
+                let contrib = match repl {
+                    Some(r) => match r.scale(t.coeff) {
+                        Some(sr) => {
+                            changed = true
+                            sr
+                        }
+                        None => LinExpr { const_val = 0, terms = [t] }
+                    }
+                    None => LinExpr { const_val = 0, terms = [t] }
+                }
+                match acc.add(contrib) {
+                    Some(na) => { acc = na }
+                    None => { return cur }
+                }
+                i = v_inc(i)
+            }
+            cur = acc
+            if !changed {
+                break
+            }
+            round = v_inc(round)
+        }
+        cur
+    }
+}
+
+/// Sound mathematical-integer (`Z`) upper-bound check `lin <= 0` that never loses precision to
+/// irrelevant lower-bound underflow (e.g. `-16 * len(arr) - 3328 <= 0` with `len(arr) in [0, I64_MAX]`),
+/// while strictly failing closed on any positive-term upper-bound overflow.
+pure fn lin_ub_le_zero_math(lin LinExpr, env L0Env) Bool {
+    var ub = lin.const_val
+    var i = 0
+    while i < lin.terms.len() {
+        let t = lin.terms[i]
+        let iv = LinExpr.eval_term_interval(t.name, env)
+        if iv.empty {
+            return false
+        }
+        let term_ub = if t.coeff > 0 {
+            if iv.hi <= 0 {
+                v_checked_mul(t.coeff, iv.hi) ?? 0
+            } else {
+                match v_checked_mul(t.coeff, iv.hi) {
+                    Some(v) => v
+                    None => { return false }
+                }
+            }
+        } else if t.coeff < 0 {
+            if iv.lo >= 0 {
+                v_checked_mul(t.coeff, iv.lo) ?? 0
+            } else {
+                match v_checked_mul(t.coeff, iv.lo) {
+                    Some(v) => v
+                    None => { return false }
+                }
+            }
+        } else {
+            0
+        }
+        if term_ub > 0 {
+            match v_checked_add(ub, term_ub) {
+                Some(nu) => { ub = nu }
+                None => { return false }
+            }
+        } else if term_ub < 0 {
+            ub = v_checked_add(ub, term_ub) ?? VERIFY_I64_MIN
+        }
+        i = v_inc(i)
+    }
+    ub <= 0
+}
+
+impl LinExpr {
+    /// Soundly bounds `self` from above using pairwise `rel_le` / `local_rel_le` cancellation
+    /// (including scaled pairs `c*u - c*v <= c*d` and bilinear pairs `#mul:x*y - #mul:u*y <= d*y`
+    /// when `y >= 0`) plus exact upper-bound evaluation on remaining terms. Returns `true` iff `self <= 0` proved!
+    pure fn prove_lin_le_zero_reduced(self, env L0Env) Bool {
+        var cur = self
+        var step = 0
+        while step < 8 {
+            if lin_ub_le_zero_math(cur, env) {
+                return true
+            }
+            var paired = false
+            var i = 0
+            let n_t = cur.terms.len()
+            while i < n_t && i < cur.terms.len() && !paired {
+                let ti = cur.terms[i]
+                if ti.coeff > 0 && !ti.name.starts_with("#mul:") {
+                    var j = 0
+                    while j < n_t && j < cur.terms.len() && !paired {
+                        let tj = cur.terms[j]
+                        if tj.coeff < 0 && !tj.name.starts_with("#mul:") {
+                            let neg_cj = v_checked_sub(0, tj.coeff) ?? 0
+                            if neg_cj > 0 {
+                                match best_rel_le_with_len_bridge(ti.name, tj.name, env) {
+                                    Some(d) => {
+                                        let k = if ti.coeff < neg_cj { ti.coeff } else { neg_cj }
+                                        match v_checked_mul(k, d) {
+                                            Some(kd) => {
+                                                match cur.add(LinExpr.constant(kd)) {
+                                                    Some(c1) => match c1.add(lin_single_term(ti.name, wrapping { 0 - k })) {
+                                                        Some(c2) => match c2.add(lin_single_term(tj.name, k)) {
+                                                            Some(nc) => {
+                                                                cur = nc
+                                                                paired = true
+                                                            }
+                                                            None => {}
+                                                        }
+                                                        None => {}
+                                                    }
+                                                    None => {}
+                                                }
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        j = v_inc(j)
+                    }
+                }
+                i = v_inc(i)
+            }
+            if !paired {
+                paired = try_reduce_bilinear_pair(cur, env)
+            }
+            if !paired {
+                break
+            }
+            step = v_inc(step)
+        }
+        lin_ub_le_zero_math(cur, env)
+    }
+}
+
+/// Graph-only transitive relational difference bound `a - b <= max_diff` over genuine `rel_le`
+/// and `local_rel_le` edges (strictly EXCLUDES independent interval fallback `a.hi - b.lo`, which
+/// would otherwise greedily consume terms on non-relational pairs and block exact cancellation!).
+pure fn best_graph_rel_le(a Text, b Text, env L0Env) Option[Int] {
+    if a == b { return Some(0) }
+    var keys List[Text] = [a]
+    var dists List[Int] = [0]
+    var pass = 0
+    while pass < 4 {
+        var changed = false
+        var ei = 0
+        while ei < env.ext.local_rel_le.len() {
+            let r = env.ext.local_rel_le[ei]
+            if relax_rel_edge(r.lhs, r.rhs, r.max_diff, keys, dists) { changed = true }
+            ei = v_inc(ei)
+        }
+        var ri = 0
+        while ri < env.rel_le.len() {
+            let r = env.rel_le[ri]
+            if relax_rel_edge(r.lhs, r.rhs, r.max_diff, keys, dists) { changed = true }
+            ri = v_inc(ri)
+        }
+        if !changed { break }
+        pass = v_inc(pass)
+    }
+    var ki = 0
+    while ki < keys.len() && ki < dists.len() {
+        if keys[ki] == b { return Some(dists[ki]) }
+        ki = v_inc(ki)
+    }
+    None
+}
+
+pure fn best_rel_le_with_len_bridge(lhs Text, rhs Text, env L0Env) Option[Int] {
+    match best_graph_rel_le(lhs, rhs, env) {
+        Some(d) => { return Some(d) }
+        None => {}
+    }
+    if rhs.starts_with("#len:") && rhs.len() > 5 {
+        let arr = rhs[5..rhs.len()]
+        if env.proves_lt_len(lhs, arr) {
+            return Some(-1)
+        }
+        if env.proves_le_len(lhs, arr) {
+            return Some(0)
+        }
+    }
+    if lhs.starts_with("#len:") && lhs.len() > 5 {
+        let arr = lhs[5..lhs.len()]
+        var eqi = 0
+        while eqi < env.eq_len.len() {
+            if env.eq_len[eqi].arr_var == arr && !env.eq_len[eqi].idx_var.starts_with("#") {
+                match best_graph_rel_le(env.eq_len[eqi].idx_var, rhs, env) {
+                    Some(d) => { return Some(d) }
+                    None => {}
+                }
+            }
+            eqi = v_inc(eqi)
+        }
+    }
+    if rhs.starts_with("#len:") && rhs.len() > 5 {
+        let arr = rhs[5..rhs.len()]
+        var eqi = 0
+        while eqi < env.eq_len.len() {
+            if env.eq_len[eqi].arr_var == arr && !env.eq_len[eqi].idx_var.starts_with("#") {
+                match best_graph_rel_le(lhs, env.eq_len[eqi].idx_var, env) {
+                    Some(d) => { return Some(d) }
+                    None => {}
+                }
+            }
+            eqi = v_inc(eqi)
+        }
+    }
+    None
+}
+
+/// Applies one sound bilinear monotonicity reduction step on `cur` (`<= 0` goal), mutating `cur` iff reduced.
+pure fn try_reduce_bilinear_pair(inout cur LinExpr, env L0Env) Bool {
+    var i = 0
+    let n_t = cur.terms.len()
+    while i < n_t && i < cur.terms.len() {
+        let ti = cur.terms[i]
+        let (ok_i, ia, ib) = split_mul_sym_key(ti.name)
+        if ok_i && ti.coeff > 0 {
+            var j = 0
+            while j < n_t && j < cur.terms.len() {
+                let tj = cur.terms[j]
+                let (ok_j, ja, jb) = split_mul_sym_key(tj.name)
+                if ok_j && tj.coeff < 0 {
+                    let neg_cj = v_checked_sub(0, tj.coeff) ?? 0
+                    let k = if ti.coeff < neg_cj { ti.coeff } else { neg_cj }
+                    let (common, x, u) = if ia == ja {
+                        (ia, ib, jb)
+                    } else if ia == jb {
+                        (ia, ib, ja)
+                    } else if ib == ja {
+                        (ib, ia, jb)
+                    } else if ib == jb {
+                        (ib, ia, ja)
+                    } else {
+                        ("", "", "")
+                    }
+                    if !common.is_empty() && k > 0 {
+                        let c_iv = LinExpr.eval_term_interval(common, env)
+                        if !c_iv.empty && c_iv.lo >= 0 {
+                            match best_rel_le_with_len_bridge(x, u, env) {
+                                Some(d) => match v_checked_mul(k, d) {
+                                    Some(kd) => {
+                                        match cur.add(lin_single_term(ti.name, wrapping { 0 - k })) {
+                                            Some(c1) => match c1.add(lin_single_term(tj.name, k)) {
+                                                Some(c2) => match c2.add(lin_single_term(common, kd)) {
+                                                    Some(nc) => {
+                                                        cur = nc
+                                                        return true
+                                                    }
+                                                    None => {}
+                                                }
+                                                None => {}
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                j = v_inc(j)
+            }
+            let ia_iv = LinExpr.eval_term_interval(ia, env)
+            let ib_iv = LinExpr.eval_term_interval(ib, env)
+            let can_bound_a = !ib_iv.empty && ib_iv.lo >= 0 && !ia_iv.empty
+                && ia_iv.hi < VERIFY_I64_MAX && ia_iv.hi > VERIFY_I64_MIN
+            let can_bound_b = !ia_iv.empty && ia_iv.lo >= 0 && !ib_iv.empty
+                && ib_iv.hi < VERIFY_I64_MAX && ib_iv.hi > VERIFY_I64_MIN
+            let prefer_b = can_bound_b && (!can_bound_a
+                || (lin_has_neg_term(cur, ia) && !lin_has_neg_term(cur, ib)))
+            if prefer_b {
+                match v_checked_mul(ti.coeff, ib_iv.hi) {
+                    Some(sc) => match cur.add(lin_single_term(ti.name, wrapping { 0 - ti.coeff })) {
+                        Some(c1) => match c1.add(lin_single_term(ia, sc)) {
+                            Some(nc) => {
+                                cur = nc
+                                return true
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+            if can_bound_a {
+                match v_checked_mul(ti.coeff, ia_iv.hi) {
+                    Some(sc) => match cur.add(lin_single_term(ti.name, wrapping { 0 - ti.coeff })) {
+                        Some(c1) => match c1.add(lin_single_term(ib, sc)) {
+                            Some(nc) => {
+                                cur = nc
+                                return true
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+            if can_bound_b && !prefer_b {
+                match v_checked_mul(ti.coeff, ib_iv.hi) {
+                    Some(sc) => match cur.add(lin_single_term(ti.name, wrapping { 0 - ti.coeff })) {
+                        Some(c1) => match c1.add(lin_single_term(ia, sc)) {
+                            Some(nc) => {
+                                cur = nc
+                                return true
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn prove_relational_lin_le_zero_core(goal LinExpr, env L0Env) Bool {
+    if goal.prove_lin_le_zero_reduced(env) {
+        return true
+    }
+    let g_exp = goal.expand_lin_aliases(env)
+    if g_exp.prove_lin_le_zero_reduced(env) {
+        return true
+    }
+    var fi = 0
+    while fi < env.ext.lin_le_facts.len() {
+        let f_raw = env.ext.lin_le_facts[fi].lin.normalize_unmut_old_terms(env)
+        match goal.sub(f_raw) {
+            Some(rem) => if rem.prove_lin_le_zero_reduced(env) { return true }
+            None => {}
+        }
+        match g_exp.sub(f_raw) {
+            Some(rem2) => if rem2.prove_lin_le_zero_reduced(env) { return true }
+            None => {}
+        }
+        let f_exp = f_raw.expand_lin_aliases(env)
+        match g_exp.sub(f_exp) {
+            Some(rem3) => if rem3.prove_lin_le_zero_reduced(env) { return true }
+            None => {}
+        }
+        if f_raw.terms.len() > 0 && g_exp.terms.len() > 0 {
+            let mut_k = find_matching_pos_scale(g_exp, f_raw)
+            if mut_k > 1 && mut_k <= 1024 {
+                match f_raw.scale(mut_k) {
+                    Some(sf) => match g_exp.sub(sf) {
+                        Some(rem4) => if rem4.prove_lin_le_zero_reduced(env) { return true }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+        }
+        fi = v_inc(fi)
+    }
+    false
+}
+
+/// Replaces `#len:arr` terms with an exact `eq_len(idx_var, arr)` scalar variable `idx_var`
+/// when `goal` directly references `len(arr)`, exposing `rel_le`/`lin_le_facts` over `idx_var`.
+pure fn substitute_one_eq_len_in_lin(goal LinExpr, arr Text, idx_var Text) Option[LinExpr] {
+    let key = "#len:" ++ arr
+    var acc = LinExpr.constant(goal.const_val)
+    var changed = false
+    var i = 0
+    while i < goal.terms.len() {
+        let t = goal.terms[i]
+        let contrib = if t.name == key {
+            changed = true
+            lin_single_term(idx_var, t.coeff)
+        } else {
+            lin_single_term(t.name, t.coeff)
+        }
+        match acc.add(contrib) {
+            Some(na) => { acc = na }
+            None => { return None }
+        }
+        i = v_inc(i)
+    }
+    if changed { Some(acc) } else { None }
+}
+
+impl LinExpr {
+    /// General relational linear/bilinear `self <= 0` prover combining:
+    ///   1. Direct reduction of `self` (both raw and alias-expanded) via `rel_le`, bilinear monotonicity & intervals
+    ///   2. Farkas combination `self - f <= 0` (and scaled `self - k*f <= 0`) against every `f <= 0` in `env.ext.lin_le_facts`
+    ///   3. Exact `eq_len(idx_var, arr)` substitution for any `#len:arr` term in `self`!
+    pure fn prove_relational_lin_le_zero(self, env L0Env) Bool {
+        if prove_relational_lin_le_zero_core(self, env) {
+            return true
+        }
+        var ti = 0
+        while ti < self.terms.len() {
+            let tn = self.terms[ti].name
+            if tn.starts_with("#len:") && tn.len() > 5 {
+                let arr = tn[5..tn.len()]
+                var eqi = 0
+                while eqi < env.eq_len.len() {
+                    let eb = env.eq_len[eqi]
+                    if eb.arr_var == arr && !eb.idx_var.starts_with("#") {
+                        match substitute_one_eq_len_in_lin(self, arr, eb.idx_var) {
+                            Some(gsub) => if prove_relational_lin_le_zero_core(gsub, env) {
+                                return true
+                            }
+                            None => {}
+                        }
+                    }
+                    eqi = v_inc(eqi)
+                }
+            }
+            ti = v_inc(ti)
+        }
+        false
+    }
+}
+
+pure fn find_matching_pos_scale(goal LinExpr, fact LinExpr) Int {
+    var i = 0
+    while i < fact.terms.len() {
+        let ft = fact.terms[i]
+        if ft.coeff != 0 {
+            var j = 0
+            while j < goal.terms.len() {
+                let gt = goal.terms[j]
+                if gt.name == ft.name && gt.coeff != 0 {
+                    if (gt.coeff > 0 && ft.coeff > 0) || (gt.coeff < 0 && ft.coeff < 0) {
+                        let abs_g = if gt.coeff > 0 { gt.coeff } else { v_checked_sub(0, gt.coeff) ?? 0 }
+                        let abs_f = if ft.coeff > 0 { ft.coeff } else { v_checked_sub(0, ft.coeff) ?? 0 }
+                        if abs_f > 0 && abs_g > abs_f && (abs_g % abs_f) == 0 {
+                            return abs_g / abs_f
+                        }
+                    }
+                }
+                j = v_inc(j)
+            }
+        }
+        i = v_inc(i)
+    }
+    0
+}
+
+/// Proves relational slice/strided index `0 <= idx_eid < len(arr_name)` fail-closed:
+///   - Caller MUST already verify `!idx_iv.empty && idx_iv.lo >= 0` and `!self.in_wrapping`.
+///   - Rejects any index expression containing `wrapping { ... }` or signed 64-bit overflow!
+pure fn prove_relational_slice_index(
+    arena syntax.AstArena,
+    idx_eid syntax.ExprId,
+    arr_name Text,
+    env L0Env
+) Bool {
+    if arr_name.is_empty() || !idx_eid.is_some() || expr_contains_wrapping_node(arena, idx_eid, 0) {
+        return false
+    }
+    let idx_lin = match expr_to_rel_slice_lin(arena, idx_eid, env, false, 0) {
+        Some(l) => l
+        None => { return false }
+    }
+    let idx_chk_iv = idx_lin.eval_interval(env)
+    if idx_chk_iv.empty || idx_chk_iv.lo < 0 {
+        return false
+    }
+    let idx_p1 = match idx_lin.add(LinExpr.constant(1)) {
+        Some(v) => v
+        None => { return false }
+    }
+    match idx_p1.sub(LinExpr.var_term("#len:" ++ arr_name)) {
+        Some(goal) => if goal.prove_relational_lin_le_zero(env) {
+            return true
+        }
+        None => {}
+    }
+    var eqi = 0
+    while eqi < env.eq_len.len() {
+        if env.eq_len[eqi].arr_var == arr_name && !env.eq_len[eqi].idx_var.starts_with("#") {
+            match idx_p1.sub(LinExpr.var_term(env.eq_len[eqi].idx_var)) {
+                Some(goal2) => if goal2.prove_relational_lin_le_zero(env) {
+                    return true
+                }
+                None => {}
+            }
+        }
+        eqi = v_inc(eqi)
+    }
+    false
+}
+
+pure fn lin_has_neg_term(lin LinExpr, name Text) Bool {
+    var i = 0
+    while i < lin.terms.len() {
+        if lin.terms[i].name == name && lin.terms[i].coeff < 0 {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Proves `v == (numer) / const_k` (general form for `where`/`assert`/`requires`/`ensures`)
+/// from a recorded positive-constant Euclidean `DivFact` on `v` whose numerator matches modulo aliases.
+pure fn prove_var_eq_const_div_rel(
+    arena syntax.AstArena,
+    var_eid syntax.ExprId,
+    div_eid syntax.ExprId,
+    env L0Env
+) Bool {
+    let vkey = match expr_arr_key_in_env(arena, var_eid, env) {
+        Some(k) => k
+        None => { return false }
+    }
+    let df = match env.get_div_fact(vkey) {
+        Some(f) => f
+        None => { return false }
+    }
+    let dn = match arena_get_expr(arena, div_eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if dn.kind.tag() != syntax.ExprKind.ExBinary.tag()
+        || dn.bin_op.tag() != syntax.BinOpKind.BinDiv.tag() {
+        return false
+    }
+    let k = match eval_const_int_in_env(arena, dn.rhs, env, 0) {
+        Some(c) => if c > 0 && c == df.divisor { c } else { return false }
+        None => { return false }
+    }
+    discard k
+    let nlin = match expr_to_rel_slice_lin(arena, dn.lhs, env, false, 0) {
+        Some(l) => l
+        None => { return false }
+    }
+    let diff = match nlin.sub(df.numer_lin) {
+        Some(d) => d
+        None => { return false }
+    }
+    let exp_diff = diff.expand_lin_aliases(env)
+    exp_diff.is_const() && exp_diff.const_val == 0
+}
+
+/// Proves a relational/bilinear contract comparison (`lhs op rhs`) for `requires`/`ensures`/`where`.
+pure fn prove_relational_contract_cmp(
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    op_tag UInt8,
+    env L0Env
+) Option[AtomicCheckRes] {
+    if expr_contains_wrapping_node(arena, lhs, 0) || expr_contains_wrapping_node(arena, rhs, 0) {
+        return None
+    }
+    let is_eq = op_tag == syntax.BinOpKind.BinEq.tag()
+    if is_eq && (prove_var_eq_const_div_rel(arena, lhs, rhs, env)
+        || prove_var_eq_const_div_rel(arena, rhs, lhs, env)) {
+        return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "Euclidean div_fact equality proved", false))
+    }
+    let is_le = op_tag == syntax.BinOpKind.BinLe.tag()
+    let is_lt = op_tag == syntax.BinOpKind.BinLt.tag()
+    let is_ge = op_tag == syntax.BinOpKind.BinGe.tag()
+    let is_gt = op_tag == syntax.BinOpKind.BinGt.tag()
+    if !is_eq && !is_le && !is_lt && !is_ge && !is_gt {
+        return None
+    }
+    let ll = match expr_to_rel_slice_lin(arena, lhs, env, false, 0) { Some(v) => v, None => { return None } }
+    let rl = match expr_to_rel_slice_lin(arena, rhs, env, false, 0) { Some(v) => v, None => { return None } }
+    if is_eq {
+        let ok1 = match ll.sub(rl) { Some(d1) => d1.prove_relational_lin_le_zero(env), None => false }
+        let ok2 = if ok1 {
+            match rl.sub(ll) { Some(d2) => d2.prove_relational_lin_le_zero(env), None => false }
+        } else { false }
+        if ok1 && ok2 {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "relational scaled linear equality proved", false))
+        }
+        return None
+    }
+    let d_opt = if is_le || is_lt { ll.sub(rl) } else { rl.sub(ll) }
+    let base_d = match d_opt { Some(v) => v, None => { return None } }
+    let goal = if is_lt || is_gt {
+        match base_d.add(LinExpr.constant(1)) { Some(v) => v, None => { return None } }
+    } else {
+        base_d
+    }
+    if goal.prove_relational_lin_le_zero(env) {
+        return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "relational slice/scaled linear inequality proved", false))
+    }
+    None
+}
+
+// ============================================================================
+// 4. `let` Local Linear / Div Tracking, `BinSub` Tightening, `AssignSub` & `ExIf` Clamp
+// ============================================================================
+
+/// Joins `local_sym_lin` across CFG merges/loops: preserves every `(name, lin)` identically present
+/// in BOTH branches (even if a referenced variable was mutated in an enclosing outer loop, because
+/// `clear_for_key` atomically scrubs `local_sym_lin` on any mutation inside either branch).
+pure fn merge_local_sym_lins(a List[SymLinBinding], b List[SymLinBinding]) List[SymLinBinding] {
+    var out List[SymLinBinding] = []
+    var i = 0
+    while i < a.len() {
+        let ba = a[i]
+        var j = 0
+        while j < b.len() {
+            if b[j].name == ba.name && ba.lin.equals(b[j].lin) {
+                out.push(ba)
+                break
+            }
+            j = v_inc(j)
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Records `local_sym_lin` (even when RHS mentions mutated loop variables!) and positive-const
+/// Euclidean `div_fact` (`let n_strips = (vocab + 3) / 4`) for a `let`/`var` binding.
+/// Strictly scrubbed by `clear_for_key` on any subsequent mutation of any referenced term.
+pure fn seed_let_rel_slice_lin(
+    arena syntax.AstArena,
+    target Text,
+    init_eid syntax.ExprId,
+    pre_env L0Env,
+    inout env L0Env,
+    in_wrapping Bool
+) {
+    if in_wrapping || target.is_empty() || !init_eid.is_some()
+        || expr_contains_wrapping_node(arena, init_eid, 0) {
+        return
+    }
+    match expr_to_rel_slice_lin(arena, init_eid, pre_env, false, 0) {
+        Some(sl) => if !sl.mentions(target) {
+            env.set_local_sym_lin(target, sl)
+            // Single-variable affine offset `target == v + c` -> bidirectional `local_rel_le`
+            if sl.terms.len() == 1 && sl.terms[0].coeff == 1 {
+                let v = sl.terms[0].name
+                let c = sl.const_val
+                env.add_local_rel_le(target, v, c)
+                match v_checked_sub(0, c) {
+                    Some(nc) => { env.add_local_rel_le(v, target, nc) }
+                    None => {}
+                }
+            }
+            // Difference `target == v - u + c` with `u >= 0` (e.g. `pos = n - 1 - back`) -> `target - v <= c - u.lo`
+            if sl.terms.len() == 2 {
+                let t0 = sl.terms[0]
+                let t1 = sl.terms[1]
+                if t0.coeff == 1 && t1.coeff == -1 {
+                    let uiv = LinExpr.eval_term_interval(t1.name, pre_env)
+                    if !uiv.empty && uiv.lo >= 0 {
+                        match v_checked_sub(sl.const_val, uiv.lo) {
+                            Some(d) => { env.add_local_rel_le(target, t0.name, d) }
+                            None => {}
+                        }
+                    }
+                } else if t1.coeff == 1 && t0.coeff == -1 {
+                    let uiv = LinExpr.eval_term_interval(t0.name, pre_env)
+                    if !uiv.empty && uiv.lo >= 0 {
+                        match v_checked_sub(sl.const_val, uiv.lo) {
+                            Some(d) => { env.add_local_rel_le(target, t1.name, d) }
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+    // Positive-constant Euclidean division `let q = (numer) / k` (`k > 0`, `numer >= 0`)
+    match arena_get_expr(arena, init_eid) {
+        Some(en) => if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() {
+            match eval_const_int_in_env(arena, en.rhs, pre_env, 0) {
+                Some(k) => if k > 0 {
+                    match expr_to_rel_slice_lin(arena, en.lhs, pre_env, false, 0) {
+                        Some(nlin) => {
+                            let niv = nlin.eval_interval(pre_env)
+                            if !niv.empty && niv.lo >= 0 && !nlin.mentions(target) {
+                                env.set_div_fact(target, nlin, k)
+                                match LinExpr.var_term(target).scale(k) {
+                                    Some(kt) => {
+                                        match kt.sub(nlin) {
+                                            Some(ub) => { env.add_lin_le_fact(ub) }
+                                            None => {}
+                                        }
+                                        match nlin.sub(kt) {
+                                            Some(lb0) => match lb0.sub(LinExpr.constant(v_dec(k))) {
+                                                Some(lb) => { env.add_lin_le_fact(lb) }
+                                                None => {}
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        } else if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+            // Non-negative modulo upper bound: `x >= 0 && m > 0 => (x % m) < m` (`target - m <= -1`)
+            let lhs_ok = match expr_to_rel_slice_lin(arena, en.lhs, pre_env, false, 0) {
+                Some(llin) => {
+                    let liv = llin.eval_interval(pre_env)
+                    !liv.empty && liv.lo >= 0
+                }
+                None => false
+            }
+            if lhs_ok {
+                match expr_arr_key_in_env(arena, en.rhs, pre_env) {
+                    Some(rk) => if rk != target {
+                        let riv = pre_env.get(rk)
+                        if !riv.empty && riv.lo >= 1 {
+                            env.add_local_rel_le(target, rk, -1)
+                            LinExpr.var_term(target).record_lin_cmp_facts(
+                                LinExpr.var_term(rk),
+                                syntax.BinOpKind.BinLt.tag(),
+                                env
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+}
+
+/// Tightens the interval of `lhs - rhs` using relational difference bounds on `var + const`
+/// (e.g. `(n - 1) - back` with `back <= n - 1` -> `[0, n.hi - 1]`).
+pure fn tighten_sub_interval_rel(
+    arena syntax.AstArena,
+    lhs syntax.ExprId,
+    rhs syntax.ExprId,
+    res_iv Interval,
+    env L0Env
+) Interval {
+    if res_iv.empty {
+        return res_iv
+    }
+    var out = res_iv
+    match extract_var_plus_const(arena, lhs, env) {
+        Some((lv, lk)) => match extract_var_plus_const(arena, rhs, env) {
+            Some((rv, rk)) => {
+                match v_checked_sub(lk, rk) {
+                    Some(kdiff) => {
+                        match env.best_local_or_rel_le(rv, lv) {
+                            Some(md) => match v_checked_sub(kdiff, md) {
+                                Some(lb) => { out = out.refine_ge(lb) }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                        match env.best_local_or_rel_le(lv, rv) {
+                            Some(md2) => match v_checked_add(md2, kdiff) {
+                                Some(ub) => { out = out.refine_le(ub) }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        None => {}
+    }
+    out
+}
+
+impl L0Env {
+    /// Sound monotone-decrement relation preservation (mirror of `preserve_rel_le_on_unit_inc`):
+    /// when `v` decreases by `1` without overflow (`to -= 1`), any prior `lhs - v <= d` loosens to
+    /// `lhs - v <= d + 1` and `v - rhs <= d` tightens to `v - rhs <= d - 1`.
+    pub pure fn preserve_rel_le_on_unit_dec(inout self, pre_env L0Env, var_name Text) {
+        preserve_rel_list_on_unit_dec(self, pre_env.rel_le, var_name, false)
+        preserve_rel_list_on_unit_dec(self, pre_env.ext.local_rel_le, var_name, true)
+    }
+}
+
+pure fn preserve_rel_list_on_unit_dec(
+    inout env L0Env,
+    rels List[RelDiffBound],
+    var_name Text,
+    local_only Bool
+) {
+    var i = 0
+    while i < rels.len() {
+        let r = rels[i]
+        if r.lhs == var_name && r.rhs != var_name {
+            match v_checked_sub(r.max_diff, 1) {
+                Some(nd) => {
+                    env.add_local_rel_le(var_name, r.rhs, nd)
+                    if !local_only { env.add_rel_le(var_name, r.rhs, nd) }
+                }
+                None => {}
+            }
+        } else if r.rhs == var_name && r.lhs != var_name {
+            match v_checked_add(r.max_diff, 1) {
+                Some(nd) => {
+                    env.add_local_rel_le(r.lhs, var_name, nd)
+                    if !local_only { env.add_rel_le(r.lhs, var_name, nd) }
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+}
+
+/// Seeds sound upper-bound relations `target < hi_var` (diff `-1`) or `target <= hi_var` (diff `0`)
+/// when `target` is initialized by a clamped `if` expression (e.g. `if x >= 0 && x < hi { x } else { 0 }`).
+/// Supports mutated `hi_var` and dotted field bounds (`l.vocab`) safely via `local_rel_le`.
+pure fn seed_if_clamp_rel_bounds(
+    arena syntax.AstArena,
+    target Text,
+    init_eid syntax.ExprId,
+    pre_env L0Env,
+    inout env L0Env
+) {
+    if target.is_empty() || !init_eid.is_some() {
+        return
+    }
+    var cand_his List[Text] = []
+    collect_if_clamp_hi_cands(arena, init_eid, pre_env, cand_his, 0)
+    var ci = 0
+    while ci < cand_his.len() {
+        let hi_var = cand_his[ci]
+        if !hi_var.is_empty() && hi_var != target {
+            let strict_lt = if_expr_all_branches_bound_var(arena, init_eid, hi_var, -1, pre_env, 0)
+            let weak_le = strict_lt || if_expr_all_branches_bound_var(arena, init_eid, hi_var, 0, pre_env, 0)
+            if weak_le {
+                let d = if strict_lt { -1 } else { 0 }
+                env.add_local_rel_le(target, hi_var, d)
+                if !pre_env.is_path_mutated(key_root_ident(hi_var), hi_var) {
+                    env.add_rel_le(target, hi_var, d)
+                }
+                var li = 0
+                while li < pre_env.lt_len.len() {
+                    if pre_env.lt_len[li].idx_var == hi_var {
+                        let arr = pre_env.lt_len[li].arr_var
+                        env.add_lt_len(target, arr)
+                        env.add_local_rel_le(target, "#len:" ++ arr, -1)
+                    }
+                    li = v_inc(li)
+                }
+            }
+        }
+        ci = v_inc(ci)
+    }
+}
+
+pure fn collect_if_clamp_cond_cands(
+    arena syntax.AstArena,
+    cond syntax.ExprId,
+    env L0Env,
+    inout out List[Text],
+    depth Int
+) {
+    if depth > 8 || !cond.is_some() { return }
+    let cn = match arena_get_expr(arena, cond) { Some(n) => n, None => { return } }
+    if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+    if cn.bin_op.match(syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr) {
+        collect_if_clamp_cond_cands(arena, cn.lhs, env, out, v_inc(depth))
+        collect_if_clamp_cond_cands(arena, cn.rhs, env, out, v_inc(depth))
+        return
+    }
+    if cn.bin_op.match(syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe | syntax.BinOpKind.BinLt |
+        syntax.BinOpKind.BinLe) {
+        match expr_arr_key_in_env(arena, cn.rhs, env) {
+            Some(rk) => if !rk.is_empty() && !list_has_text(out, rk) { out.push(rk) }
+            None => {}
+        }
+        match expr_arr_key_in_env(arena, cn.lhs, env) {
+            Some(lk) => if !lk.is_empty() && !list_has_text(out, lk) { out.push(lk) }
+            None => {}
+        }
+    }
+}
+
+pure fn collect_if_clamp_hi_cands(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    inout out List[Text],
+    depth Int
+) {
+    if depth > 6 || !eid.is_some() { return }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
+    if en.kind.tag() != syntax.ExprKind.ExIf.tag() { return }
+    collect_if_clamp_cond_cands(arena, en.cond, env, out, 0)
+    if en.rhs.is_some() {
+        collect_if_clamp_hi_cands(arena, en.rhs, env, out, v_inc(depth))
+    }
+}
+
+pure fn if_expr_all_branches_bound_var(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    hi_var Text,
+    max_diff Int,
+    env L0Env,
+    depth Int
+) Bool {
+    if depth > 8 || !eid.is_some() { return false }
+    let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
+    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {
+        return match arena_get_stmt(arena, en.stmts[0]) {
+            Some(st) => st.kind.tag() == syntax.StmtKind.StExpr.tag()
+                && if_expr_all_branches_bound_var(arena, st.expr, hi_var, max_diff, env, v_inc(depth))
+            None => false
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.stmts.len() == 1 && en.rhs.is_some() {
+        let t_expr = match arena_get_stmt(arena, en.stmts[0]) {
+            Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() { st.expr } else { return false }
+            None => { return false }
+        }
+        var t_env = env.clone_env()
+        refine_env_from_cond(arena, en.cond, true, t_env, 0)
+        var e_env = env.clone_env()
+        refine_env_from_cond(arena, en.cond, false, e_env, 0)
+        let t_ok = t_env.is_unreachable()
+            || if_expr_all_branches_bound_var(arena, t_expr, hi_var, max_diff, t_env, v_inc(depth))
+        let e_ok = e_env.is_unreachable()
+            || if_expr_all_branches_bound_var(arena, en.rhs, hi_var, max_diff, e_env, v_inc(depth))
+        return t_ok && e_ok
+    }
+    match expr_arr_key_in_env(arena, eid, env) {
+        Some(v) => {
+            if v == hi_var && max_diff >= 0 { return true }
+            match env.best_local_or_rel_le(v, hi_var) {
+                Some(d) => if d <= max_diff { return true }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    match eval_const_int_in_env(arena, eid, env, 0) {
+        Some(c) => {
+            let hiv = env.get(hi_var)
+            if !hiv.empty {
+                match v_checked_add(hiv.lo, max_diff) {
+                    Some(lim) => if c <= lim { return true }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    false
+}

@@ -7,6 +7,7 @@ import std.encoding.serde
 import std.encoding.json
 import std.text
 import std.ffi
+import std.verify
 import std.text as builder
 
 /// Comptime IPC payload safety limit (1 MiB) enforced on every WebView <-> Native message.
@@ -84,12 +85,15 @@ impl ops.StateMachine for DesktopState {
             Increment(delta) => {
                 if delta < -1000 || delta > 1000 {
                     Err("increment delta out of verified safe bounds [-1000..=1000]")
+                } else if (delta > 0 && self.counter > 9223372036854775807 - delta)
+                    || (delta < 0 && self.counter < -9223372036854775807 - delta) {
+                    Err("increment would overflow Int64 counter")
                 } else {
                     Ok(DesktopState { ..self, counter = self.counter + delta })
                 }
             }
             SwitchView(v) => {
-                if len(v) == 0 {
+                if v.len() == 0 {
                     Err("view name must be non-empty")
                 } else {
                     Ok(DesktopState { ..self, active_view = v })
@@ -101,9 +105,19 @@ impl ops.StateMachine for DesktopState {
     }
 }
 
+pure fn desktop_theme_mode(dark Bool) Text {
+    if dark { "dark" } else { "light" }
+}
+
 @ipc_cmd("increment")
-pub pure fn ipc_handle_increment(state DesktopState, payload Text) Result[(DesktopState, Text), Text] {
-    payload
+// @allow(procedural_api)
+pub pure fn ipc_handle_increment(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
+    ensures match result { Ok(_) => state.counter < 9223372036854775807, Err(_) => true }
+{
+    discard payload
+    if state.counter >= 9223372036854775807 {
+        return Err("increment would overflow Int64 counter")
+    }
     match state.step(Increment(1)) {
         Ok(ns) => Ok((ns, text.from_int(ns.counter)))
         Err(e) => Err(e)
@@ -111,7 +125,13 @@ pub pure fn ipc_handle_increment(state DesktopState, payload Text) Result[(Deskt
 }
 
 @ipc_cmd("switch_view")
-pub pure fn ipc_handle_switch_view(state DesktopState, payload Text) Result[(DesktopState, Text), Text] {
+// @allow(procedural_api)
+pub pure fn ipc_handle_switch_view(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
+    ensures match result { Ok(_) => payload.len() > 0, Err(_) => true }
+{
+    if payload.len() == 0 {
+        return Err("view name must be non-empty")
+    }
     match state.step(SwitchView(payload)) {
         Ok(ns) => Ok((ns, ns.active_view))
         Err(e) => Err(e)
@@ -119,24 +139,25 @@ pub pure fn ipc_handle_switch_view(state DesktopState, payload Text) Result[(Des
 }
 
 @ipc_cmd("toggle_theme")
-pub pure fn ipc_handle_toggle_theme(state DesktopState, payload Text) Result[(DesktopState, Text), Text] {
-    payload
-    match state.step(ToggleTheme) {
-        Ok(ns) => {
-            let mode = if ns.theme_dark { "dark" } else { "light" }
-            Ok((ns, mode))
-        }
-        Err(e) => Err(e)
-    }
+// @allow(procedural_api)
+pub pure fn ipc_handle_toggle_theme(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
+// @allow(silent_err_swallow: total handler contract specifies Err is unreachable)
+    ensures match result { Ok(_) => true, Err(_) => false }
+{
+    discard payload
+    let ns = DesktopState { ..state, theme_dark = !state.theme_dark }
+    Ok((ns, desktop_theme_mode(ns.theme_dark)))
 }
 
 @ipc_cmd("reset")
-pub pure fn ipc_handle_reset(state DesktopState, payload Text) Result[(DesktopState, Text), Text] {
-    payload
-    match state.step(Reset) {
-        Ok(ns) => Ok((ns, "reset"))
-        Err(e) => Err(e)
-    }
+// @allow(procedural_api)
+pub pure fn ipc_handle_reset(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
+// @allow(silent_err_swallow: total handler contract specifies Err is unreachable)
+    ensures match result { Ok(_) => true, Err(_) => false }
+{
+    discard state
+    discard payload
+    Ok((DesktopState.initial(), "reset"))
 }
 
 /// Pure-Taut compile-time IPC router generator scanning `@ipc_cmd(...)` via `fns_with_attr(attr_id(ipc_cmd))`!
@@ -144,10 +165,10 @@ pub pure fn ipc_handle_reset(state DesktopState, payload Text) Result[(DesktopSt
 pub comptime fn generate_ipc_router() Text {
     let cmds = fns_with_attr(attr_id(ipc_cmd))
     let disp = builder.TextBuilder.new()
-    disp.push("pub pure fn dispatch_registered_ipc(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {\n")
+    disp.push("pure fn dispatch_registered_ipc_nonempty(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {\n")
     let names = builder.TextBuilder.new()
     var i = 0
-    while i < len(cmds) {
+    while i < cmds.len() {
         let c = cmds[i]
         let kw = if i == 0 { "    if" } else { "    else if" }
         disp.push(kw)
@@ -171,10 +192,17 @@ pub comptime fn generate_ipc_router() Text {
 
 generate_ipc_router!()
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dispatch_registered_ipc_contract")
+// @allow(procedural_api)
+pub pure fn dispatch_registered_ipc(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {
+    dispatch_registered_ipc_nonempty(state, cmd, payload)
+}
+
 /// Handles a raw JSON message from WebView JS with fail-closed bounds + schema validation,
 /// dispatches through the compile-time generated `@desktop.ipc_cmd` router, and returns `(next_state, json_response)`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dispatch_webview_ipc_contract")
 pub pure fn dispatch_webview_ipc(state DesktopState, raw_json Text) (DesktopState, Text) {
-    if len(raw_json) > MAX_IPC_PAYLOAD_BYTES {
+    if raw_json.len() > MAX_IPC_PAYLOAD_BYTES {
         let resp = IpcResponse { id = 1, ok = false, result = "", error = "IPC payload exceeds 1 MiB limit" }
         return (state, json.to_json_string(resp))
     }
@@ -186,8 +214,8 @@ pub pure fn dispatch_webview_ipc(state DesktopState, raw_json Text) (DesktopStat
         Ok(req) => {
             match dispatch_registered_ipc(state, req.cmd, req.payload) {
                 Ok(pair) => {
-                    let (ns, out) = pair
-                    let resp = IpcResponse { id = req.id, ok = true, result = out, error = "" }
+                    let (ns, out_val) = pair
+                    let resp = IpcResponse { id = req.id, ok = true, result = out_val, error = "" }
                     (ns, json.to_json_string(resp))
                 }
                 Err(e) => {
@@ -207,11 +235,18 @@ pub record VirtualAsset {
     body Text
 }
 
-pub pure fn is_safe_asset_path(p Text) Bool {
-    len(p) > 0 && !p.contains("..") && !p.contains("\\") && p.byte_at(0) == 47
+pub pure fn is_safe_asset_path(p Text) Bool
+    ensures p.len() == 0 => !result
+{
+    if p.len() == 0 {
+        return false
+    }
+    !p.contains("..") && !p.contains("\\") && p.byte_at(0) == 47
 }
 
-pub pure fn resolve_virtual_asset(assets List[VirtualAsset], req_url Text) Result[VirtualAsset, Text] {
+pub pure fn resolve_virtual_asset(assets List[VirtualAsset], req_url Text) Result[VirtualAsset, Text]
+    ensures match result { Ok(_) => assets.len() > 0, Err(_) => true }
+{
     let path = if req_url.starts_with("taut://app") {
         req_url[10..]
     } else {
@@ -221,7 +256,9 @@ pub pure fn resolve_virtual_asset(assets List[VirtualAsset], req_url Text) Resul
         return Err("rejected unsafe asset path: " ++ path)
     }
     var i = 0
-    while i < len(assets) {
+    while i < assets.len()
+        invariant 0 <= i && i <= assets.len()
+    {
         if assets[i].path == path {
             return Ok(assets[i])
         }

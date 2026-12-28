@@ -1,0 +1,348 @@
+// packages/taut-compiler/syntax/calc_parse.taut
+// Contextual Layer-3 `calc { ... }` equality-chain parser & canonical `SyntaxFmt` printer (P2).
+// Zero new lexer hard keywords (`D-01`): `calc` remains an ordinary identifier everywhere except
+// `calc { ... }` in statement or non-condition expression position, and requires `import std.proof`
+// (fail-closed `E0750` enforced by `PureVerifier`).
+// Reuses existing `StmtKind.StProof` (`label = "calc"` / `"calc_step"`) for automatic 0-byte MIR erasure!
+
+import std.text
+
+impl Parser {
+    /// Parses a term or justification expression inside `calc { ... }`, stopping cleanly before
+    /// any top-level relation operator (`==`, `!=`, `<`, `<=`, `>`, `>=`) even across newlines.
+    pure fn parse_calc_subexpr(inout self) Result[ExprId, SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        let prev_in = self.in_calc_term
+        let prev_base = self.calc_paren_base
+        self.in_calc_term = true
+        self.calc_paren_base = self.paren_depth
+        let res = self.parse_binop(1)
+        self.in_calc_term = prev_in
+        self.calc_paren_base = prev_base
+        res
+    }
+
+    pure fn calc_rel_op_text(k TokKind) Text {
+        match k {
+            EqEq => "=="
+            BangEq => "!="
+            Lt => "<"
+            LtEq => "<="
+            Gt => ">"
+            GtEq => ">="
+            KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
+                | KwPure | KwAsync | KwAwait | KwInout | KwComptime | KwWhere | KwLet | KwVar | KwIf | KwElse | KwWhile
+                | KwBreak | KwContinue | KwDefer | KwUnsafe | KwExtern | KwUnion | KwConst | KwMatch | KwReturn
+                | KwAssert | KwTrue | KwFalse | Ident | IntLit | FloatLit | StrLit | CStrLit | ByteStrLit | FStrLit
+                | Label | LParen | RParen | LBrace | RBrace | LBracket | RBracket | Comma | Semi | Colon | Dot | DotDot
+                | DotDotEq | DotDotDot | Tilde | Question | QuestionQuestion | At | Eq | Bang | Plus | PlusPlus
+                | PlusEq | Minus | MinusEq | Star | StarEq | Slash | SlashEq | Percent | Amp | AmpAmp | AmpEq | Pipe
+                | PipePipe | PipeEq | Caret | CaretEq | Shl | ShlEq | Shr | ShrEq | FatArrow | Implies | Newline | Eof
+                | DocComment => ""
+        }
+    }
+
+    /// Parses contextual `calc { lhs == mid1 : step1; == mid2 : by { ... } }`.
+    /// Encodes the outer chain as `StProof(label = "calc", expr = lhs, body = steps)` and each
+    /// edge `k` as `StProof(label = "calc_step", name = op_str, lhs = e_{k-1}, expr = e_k, body = [just])`
+    /// preserving the exact per-edge `Span` for failing-edge diagnostics and `taut/proofGoals`.
+    pub pure fn parse_calc_stmt(inout self, start_sp Span) Result[StmtId, SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        // Consume contextual `calc` identifier and opening `{`
+        discard self.bump()
+        self.skip_newlines()
+        let open = self.expect(TokKind.LBrace, "`{`")?
+        self.enter_recursion(open.span)?
+        let prev_req_as = self.allow_top_requires_as
+        let prev_nsl = self.no_struct_lit
+        self.allow_top_requires_as = false
+        self.no_struct_lit = false
+
+        while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
+            invariant self.tokens.len() == old(self.tokens.len())
+        {}
+        if self.at(TokKind.RBrace) || self.at_eof() {
+            self.allow_top_requires_as = prev_req_as
+            self.no_struct_lit = prev_nsl
+            self.exit_recursion()
+            return Err(SyntaxError.new("E0016", "empty `calc { ... }` block; expected initial term and at least one `== rhs : step` edge", start_sp))
+        }
+
+        let init_term = match self.parse_calc_subexpr() {
+            Ok(e) => e
+            Err(e) => {
+                self.allow_top_requires_as = prev_req_as
+                self.no_struct_lit = prev_nsl
+                self.exit_recursion()
+                return Err(e)
+            }
+        }
+
+        var prev_term = init_term
+        var steps List[StmtId] = []
+        while !self.at(TokKind.RBrace) && !self.at_eof()
+            invariant self.tokens.len() == old(self.tokens.len())
+        {
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
+                invariant self.tokens.len() == old(self.tokens.len())
+            {}
+            if self.at(TokKind.RBrace) || self.at_eof() {
+                break
+            }
+            // Accept optional Lean-style `_` continuation placeholder (`lhs == mid by { r1 }; _ == rhs by { r2 }`)
+            if self.peek().is_kind(TokKind.Ident) && self.peek().text == "_"
+                && !Parser.calc_rel_op_text(self.peek_ahead_non_nl(1).kind).is_empty() {
+                discard self.bump()
+                self.skip_newlines()
+            }
+            let op_tok = self.peek()
+            let op_txt = Parser.calc_rel_op_text(op_tok.kind)
+            if op_txt.is_empty() {
+                self.allow_top_requires_as = prev_req_as
+                self.no_struct_lit = prev_nsl
+                self.exit_recursion()
+                return Err(SyntaxError.new("E0016", "expected `==` step inside `calc { ... }`, found `" ++ op_tok.text ++ "`", op_tok.span))
+            }
+            discard self.bump()
+            self.skip_newlines()
+
+            let rhs_term = match self.parse_calc_subexpr() {
+                Ok(e) => e
+                Err(e) => {
+                    self.allow_top_requires_as = prev_req_as
+                    self.no_struct_lit = prev_nsl
+                    self.exit_recursion()
+                    return Err(e)
+                }
+            }
+
+            // Justification: canonical `: <expr | by { ... }>` or `by { ... }`
+            var just_sid = StmtId.none()
+            var just_end_sp = self.prev_span()
+            let has_colon = self.eat(TokKind.Colon)
+            if has_colon {
+                self.skip_newlines()
+                if self.peek().is_kind(TokKind.Ident) && self.peek().text == "by"
+                    && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+                    let by_tok = self.bump()
+                    self.skip_newlines()
+                    let bs = match self.parse_proof_tactic_block(by_tok.span) {
+                        Ok(s) => s
+                        Err(e) => {
+                            self.allow_top_requires_as = prev_req_as
+                            self.no_struct_lit = prev_nsl
+                            self.exit_recursion()
+                            return Err(e)
+                        }
+                    }
+                    just_sid = bs
+                    just_end_sp = self.prev_span()
+                } else {
+                    let je = match self.parse_calc_subexpr() {
+                        Ok(e) => e
+                        Err(e) => {
+                            self.allow_top_requires_as = prev_req_as
+                            self.no_struct_lit = prev_nsl
+                            self.exit_recursion()
+                            return Err(e)
+                        }
+                    }
+                    just_end_sp = self.prev_span()
+                    let jnid = self.arena.alloc_node_id()
+                    var jnode = StmtNode.make(jnid, StmtKind.StExpr, "", just_end_sp)
+                    jnode.expr = je
+                    just_sid = self.arena.alloc_stmt(jnode)
+                }
+            } else if self.peek_non_nl().is_kind(TokKind.Ident) && self.peek_non_nl().text == "by"
+                && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+                self.skip_newlines()
+                let by_tok = self.bump()
+                self.skip_newlines()
+                let bs = match self.parse_proof_tactic_block(by_tok.span) {
+                    Ok(s) => s
+                    Err(e) => {
+                        self.allow_top_requires_as = prev_req_as
+                        self.no_struct_lit = prev_nsl
+                        self.exit_recursion()
+                        return Err(e)
+                    }
+                }
+                just_sid = bs
+                just_end_sp = self.prev_span()
+            } else {
+                self.allow_top_requires_as = prev_req_as
+                self.no_struct_lit = prev_nsl
+                self.exit_recursion()
+                return Err(SyntaxError.new("E0016", "expected `: <justification>` or `by { ... }` after `calc` step term", self.peek().span))
+            }
+
+            let step_nid = self.arena.alloc_node_id()
+            var step_node = StmtNode.make(step_nid, StmtKind.StProof, op_txt, op_tok.span.merge(just_end_sp))
+            step_node.label = "calc_step"
+            step_node.lhs = prev_term
+            step_node.expr = rhs_term
+            if just_sid.is_some() {
+                step_node.body = [just_sid]
+            }
+            steps.push(self.arena.alloc_stmt(step_node))
+            prev_term = rhs_term
+
+            while self.eat(TokKind.Semi) || self.eat(TokKind.Newline) || self.eat(TokKind.DocComment)
+                invariant self.tokens.len() == old(self.tokens.len())
+            {}
+        }
+
+        let close_res = self.expect(TokKind.RBrace, "`}`")
+        self.allow_top_requires_as = prev_req_as
+        self.no_struct_lit = prev_nsl
+        self.exit_recursion()
+        let close_tok = close_res?
+
+        let calc_nid = self.arena.alloc_node_id()
+        var calc_node = StmtNode.make(calc_nid, StmtKind.StProof, "calc", start_sp.merge(close_tok.span))
+        calc_node.label = "calc"
+        calc_node.expr = init_term
+        calc_node.body = steps
+        Ok(self.arena.alloc_stmt(calc_node))
+    }
+}
+
+impl SyntaxFmt {
+    /// Returns true iff `s` is a `calc { ... }` equality-chain proof statement.
+    pub pure fn stmt_is_calc(s StmtNode) Bool {
+        s.kind.tag() == StmtKind.StProof.tag() && s.label == "calc"
+    }
+
+    /// Returns true iff `s` is an individual edge inside `calc { ... }`.
+    pub pure fn stmt_is_calc_step(s StmtNode) Bool {
+        s.kind.tag() == StmtKind.StProof.tag() && s.label == "calc_step"
+    }
+
+    /// Formats a `calc { ... }` statement canonically so it round-trips losslessly through `Parser`.
+    pure fn fmt_calc_stmt(arena AstArena, s StmtNode, b text.TextBuilder, depth Int) {
+        if depth > 64 { return }
+        b.push("calc { ")
+        if s.expr.is_some() {
+            SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+        }
+        var i = 0
+        while i < s.body.len() {
+            let sid = s.body[i]
+            if sid.is_some() {
+                let sidx = sid.raw() - 1
+                if sidx >= 0 && sidx < arena.stmts.len() {
+                    let st = arena.stmts[sidx]
+                    b.push("; ")
+                    b.push(if !st.name.is_empty() { st.name } else { "==" })
+                    b.push(" ")
+                    SyntaxFmt.fmt_expr(arena, st.expr, b, step_inc(depth))
+                    if st.body.len() > 0 {
+                        let jid = st.body[0]
+                        if jid.is_some() {
+                            let jidx = jid.raw() - 1
+                            if jidx >= 0 && jidx < arena.stmts.len() {
+                                let jst = arena.stmts[jidx]
+                                if jst.kind.tag() == StmtKind.StProof.tag() {
+                                    b.push(" : ")
+                                    SyntaxFmt.fmt_proof_block_body(arena, jst, "by", b, step_inc(depth))
+                                } else if jst.kind.tag() == StmtKind.StExpr.tag() {
+                                    b.push(" : ")
+                                    SyntaxFmt.fmt_expr(arena, jst.expr, b, step_inc(depth))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i = step_inc(i)
+        }
+        b.push(" }")
+    }
+}
+
+impl Parser {
+    /// Parses interpolated `{expr[:spec]}` segments inside an `f"..."` literal.
+    pub pure fn parse_fstr_parts(inout self, raw Text, sp Span) Result[List[ExprId], SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        var parts List[ExprId] = []
+        let n = raw.len()
+        var i = 0
+        while i < n
+            invariant self.tokens.len() == old(self.tokens.len())
+        {
+            let ch = raw.byte_at(i)
+            if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
+                i = step_inc(step_inc(i))
+                continue
+            }
+            if ch == b'}' && i + 1 < n && raw.byte_at(i + 1) == b'}' {
+                i = step_inc(step_inc(i))
+                continue
+            }
+            if ch == b'{' {
+                let expr_start = step_inc(i)
+                var depth = 1
+                var in_s = false
+                var j = expr_start
+                var expr_end Int = n
+                while j < n && depth > 0
+                    invariant j >= 0
+                    invariant self.tokens.len() == old(self.tokens.len())
+                {
+                    let b = raw.byte_at(j)
+                    if in_s {
+                        if b == b'\\' {
+                            j = step_inc(step_inc(j))
+                            continue
+                        }
+                        if b == b'"' {
+                            in_s = false
+                        }
+                    } else {
+                        if b == b'"' {
+                            in_s = true
+                        } else if b == b'{' {
+                            depth = step_inc(depth)
+                        } else if b == b'}' {
+                            depth = step_dec(depth)
+                            if depth == 0 {
+                                expr_end = j
+                                break
+                            }
+                        } else if b == b':' && depth == 1 && expr_end == n {
+                            expr_end = j
+                        }
+                    }
+                    j = step_inc(j)
+                }
+                if depth > 0 {
+                    return Err(SyntaxError.new("E0022", "unterminated `{...}` interpolation in f-string", sp))
+                }
+                if expr_start < expr_end && expr_end <= n {
+                    let sub_src = raw[expr_start..expr_end]
+                    match Lexer.tokenize(sub_src) {
+                        Ok(sub_toks) => {
+                            var sub_p = Parser.new_with_source(sub_src, sub_toks, false)
+                            match sub_p.parse_expr() {
+                                Ok(_) => {
+                                    let pnid = self.arena.alloc_node_id()
+                                    let pnode = ExprNode.make(pnid, ExprKind.ExStr, sub_src, sp)
+                                    parts.push(self.arena.alloc_expr(pnode))
+                                }
+                                Err(e) => { return Err(SyntaxError.new(e.code, e.message, sp)) }
+                            }
+                        }
+                        Err(e) => { return Err(SyntaxError.new(e.code, e.message, sp)) }
+                    }
+                }
+                i = step_inc(j)
+                continue
+            }
+            i = step_inc(i)
+        }
+        Ok(parts)
+    }
+}

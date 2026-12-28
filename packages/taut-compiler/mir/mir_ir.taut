@@ -103,44 +103,15 @@ pub type KirValId = Int where self >= 0
 pub type KirBlockId = Int where self >= 0
 
 impl MirValId {
-    pub pure fn none() MirValId {
-        MirValId.from(0)
-    }
-
-    pub pure fn is_some(self) Bool {
-        self.raw() >= 1
-    }
+    pub pure fn none() MirValId { MirValId.from(0) }
+    pub pure fn is_some(self) Bool { self.raw() >= 1 }
 }
 
-impl MirBlockId {
-    pub pure fn entry() MirBlockId {
-        MirBlockId.from(0)
-    }
-}
-
-impl MirFuncId {
-    pub pure fn zero() MirFuncId {
-        MirFuncId.from(0)
-    }
-}
-
-impl MirLocalId {
-    pub pure fn zero() MirLocalId {
-        MirLocalId.from(0)
-    }
-}
-
-impl KirValId {
-    pub pure fn zero() KirValId {
-        KirValId.from(0)
-    }
-}
-
-impl KirBlockId {
-    pub pure fn entry() KirBlockId {
-        KirBlockId.from(0)
-    }
-}
+impl MirBlockId { pub pure fn entry() MirBlockId { MirBlockId.from(0) } }
+impl MirFuncId { pub pure fn zero() MirFuncId { MirFuncId.from(0) } }
+impl MirLocalId { pub pure fn zero() MirLocalId { MirLocalId.from(0) } }
+impl KirValId { pub pure fn zero() KirValId { KirValId.from(0) } }
+impl KirBlockId { pub pure fn entry() KirBlockId { KirBlockId.from(0) } }
 
 // ============================================================================
 // @ffi.repr(UInt8) MIR Types, Opcodes & Terminators
@@ -167,6 +138,8 @@ pub enum MirTypeKind {
     MtUInt16 = 15
     MtUInt32 = 16
     MtUInt64 = 17
+    MtDyn = 18
+    MtClosure = 19
 }
 
 /// Centralized total integer-width and signedness classification on `MirTypeKind` (zero `_ =>`).
@@ -177,7 +150,7 @@ impl MirTypeKind {
                 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => true
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
         }
     }
 
@@ -191,7 +164,7 @@ impl MirTypeKind {
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 => 64
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes => 0
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
         }
     }
 
@@ -201,7 +174,7 @@ impl MirTypeKind {
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText
-                | MirTypeKind.MtTuple | MirTypeKind.MtBytes => false
+                | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
         }
     }
 
@@ -211,7 +184,7 @@ impl MirTypeKind {
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUnit
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
         }
     }
 
@@ -221,7 +194,8 @@ impl MirTypeKind {
                 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => true
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat
                 | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList
-                | MirTypeKind.MtText | MirTypeKind.MtTuple | MirTypeKind.MtBytes => false
+                | MirTypeKind.MtText | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn
+                | MirTypeKind.MtClosure => false
         }
     }
 
@@ -236,7 +210,7 @@ impl MirTypeKind {
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText
-                | MirTypeKind.MtTuple | MirTypeKind.MtBytes => 0
+                | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
         }
     }
 
@@ -254,7 +228,7 @@ impl MirTypeKind {
             MirTypeKind.MtUInt64 => -1
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes => 0
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
         }
     }
 }
@@ -279,7 +253,7 @@ impl MirIntWidth {
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 => MirIntWidth.W64
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes => MirIntWidth.WNone
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => MirIntWidth.WNone
         }
     }
 
@@ -322,7 +296,7 @@ impl MirIntSign {
             }
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes => MirIntSign.SNone
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => MirIntSign.SNone
         }
     }
 
@@ -412,7 +386,9 @@ impl MirIntMeta {
                 | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
                 | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
-                | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => MirIntMeta.none()
+                | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+                | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => MirIntMeta.none()
         }
     }
 
@@ -567,6 +543,12 @@ pub enum MirOpKind {
     OpFieldAddr = 74
     OpListElemAddr = 75
     OpCowEnsureUnique = 76
+    OpFnAddr = 77
+    OpCallIndirect = 78
+    OpDynPack = 79
+    OpVtableLoad = 80
+    OpClosureNew = 81
+    OpIntrin = 82
 }
 
 /// Explicit, non-droppable MVS Copy-on-Write write guard carried on every mutating MIR op.
@@ -613,13 +595,16 @@ impl MirOpKind {
                 | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
-                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => false
+                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
+                | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
         }
     }
 
     pure fn is_borrow_projection(self) Bool {
         match self {
-            MirOpKind.OpFieldGet | MirOpKind.OpEnumPayload | MirOpKind.OpCopy | MirOpKind.OpListGet => true
+            MirOpKind.OpFieldGet | MirOpKind.OpEnumPayload | MirOpKind.OpCopy | MirOpKind.OpListGet
+                | MirOpKind.OpDynPack => true
             MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
                 | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul
                 | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor
@@ -637,7 +622,9 @@ impl MirOpKind {
                 | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
                 | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
                 | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
-                | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => false
+                | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+                | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
+                | MirOpKind.OpIntrin => false
         }
     }
 
@@ -645,8 +632,9 @@ impl MirOpKind {
         match self {
             MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
                 | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
-                | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat => true
-            MirOpKind.OpCall => ty.is_managed()
+                | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat | MirOpKind.OpDynPack
+                | MirOpKind.OpClosureNew => true
+            MirOpKind.OpCall | MirOpKind.OpCallIndirect => ty.is_managed()
             MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
                 | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
                 | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
@@ -663,15 +651,16 @@ impl MirOpKind {
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
-                | MirOpKind.OpCowEnsureUnique => false
+                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad
+                | MirOpKind.OpIntrin => false
         }
     }
 
     pure fn is_owned_rc_alloc(self, ty MirType) Bool {
         match self {
             MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
-                | MirOpKind.OpBytesNew => true
-            MirOpKind.OpCall | MirOpKind.OpListPop => ty.is_rc_managed()
+                | MirOpKind.OpBytesNew | MirOpKind.OpDynPack | MirOpKind.OpClosureNew => true
+            MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListPop => ty.is_rc_managed()
             MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
                 | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
                 | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
@@ -689,7 +678,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
-                | MirOpKind.OpCowEnsureUnique => false
+                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad
+                | MirOpKind.OpIntrin => false
         }
     }
 
@@ -714,7 +704,9 @@ impl MirOpKind {
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
-                | MirOpKind.OpCowEnsureUnique => false
+                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
+                | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
+                | MirOpKind.OpIntrin => false
         }
     }
 
@@ -739,7 +731,9 @@ impl MirOpKind {
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
                 | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
                 | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
-                | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique => false
+                | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+                | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
         }
     }
 }
@@ -849,6 +843,14 @@ impl MirType {
         MirType { kind = MirTypeKind.MtFloat, name = "Float32", word_len = 1, elem_name = "", err_name = "" }
     }
 
+    pub pure fn is_float(self) Bool {
+        self.kind.tag() == MirTypeKind.MtFloat.tag()
+    }
+
+    pub pure fn is_float32(self) Bool {
+        self.kind.tag() == MirTypeKind.MtFloat.tag() && self.name == "Float32"
+    }
+
     pub pure fn ptr_ty() MirType {
         MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = "", err_name = "" }
     }
@@ -928,7 +930,7 @@ impl MirType {
     pure fn is_managed(self) Bool {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtText | MirTypeKind.MtEnum
-                | MirTypeKind.MtTuple => true
+                | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure => true
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => false
@@ -939,7 +941,7 @@ impl MirType {
     pure fn is_rc_managed(self) Bool {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtEnum
-                | MirTypeKind.MtTuple => true
+                | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure => true
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText => false
@@ -1206,6 +1208,7 @@ pub record MirDataBlob {
     pub bytes        Bytes
     pub bss_size     Int
     pub section_name Text
+    pub relocs       List[MirDataReloc]
 }
 
 pub record MirFunc {
@@ -1224,11 +1227,14 @@ pub record MirFunc {
     pub prov              MirHighProvenance
     pub borrows_param_idx Int
     pub section_name      Text
+    pub is_ffi_export       Bool
+    pub is_noinline         Bool
+    pub unique_inout_params List[Bool]
 }
 
 impl MirFunc {
     pub pure fn new(id MirFuncId, name Text, ret_ty MirType, is_extern Bool) MirFunc
-        ensures result.next_val == 0 && (is_extern => len(result.blocks) == 0) && (!is_extern => len(result.blocks) == 1)
+        ensures result.next_val == 0 && (is_extern => result.blocks.len() == 0) && (!is_extern => result.blocks.len() == 1)
     {
         var f = MirFunc {
             id = id
@@ -1246,6 +1252,9 @@ impl MirFunc {
             prov = MirHighProvenance.empty()
             borrows_param_idx = -1
             section_name = ""
+            is_ffi_export = false
+            is_noinline = false
+            unique_inout_params = []
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))
@@ -1253,8 +1262,6 @@ impl MirFunc {
         f
     }
 
-    /// Sets backend-facing hoisting metadata fail-closed:
-    /// `is_readonly` and `is_readnone` are ONLY `true` when BOTH memory purity AND `is_nounwind` (`!may_trap`) hold!
     pure fn set_frame_meta(
         inout self,
         mem_readonly Bool,
@@ -1268,17 +1275,12 @@ impl MirFunc {
         self.frame_digest = frame_digest
     }
 
-    pub pure fn is_hoistable_readonly(self) Bool {
-        self.is_readonly && self.is_nounwind
-    }
-
-    pub pure fn is_hoistable_readnone(self) Bool {
-        self.is_readnone && self.is_nounwind
-    }
+    pub pure fn is_hoistable_readonly(self) Bool { self.is_readonly && self.is_nounwind }
+    pub pure fn is_hoistable_readnone(self) Bool { self.is_readnone && self.is_nounwind }
 
     pub pure fn alloc_val(inout self) MirValId
         ensures result.raw() >= 1 && self.next_val == result.raw()
-        ensures len(self.blocks) == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len())
     {
         let cur = if self.next_val < 0 { 0 } else { self.next_val }
         let nxt = if cur < MIR_MAX_INT { cur + 1 } else { MIR_MAX_INT }
@@ -1287,16 +1289,16 @@ impl MirFunc {
     }
 
     pub pure fn new_block(inout self, label Text) MirBlockId
-        ensures len(self.blocks) == old(len(self.blocks)) + 1
-        ensures result.raw() == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len()) + 1
+        ensures result.raw() == old(self.blocks.len())
     {
-        let bid = MirBlockId.from(len(self.blocks))
+        let bid = MirBlockId.from(self.blocks.len())
         self.blocks.push(MirBlock.new(bid, label))
         bid
     }
 
     pub pure fn add_block_param(inout self, bid MirBlockId, ty MirType) MirValId
-        ensures len(self.blocks) == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len())
         ensures result.raw() >= 1
     {
         let cur = if self.next_val < 0 { 0 } else { self.next_val }
@@ -1304,7 +1306,7 @@ impl MirFunc {
         self.next_val = nxt
         let v = MirValId.from(nxt)
         let idx = bid.raw()
-        if idx >= 0 && idx < len(self.blocks) {
+        if idx >= 0 && idx < self.blocks.len() {
             var blk = self.blocks[idx]
             blk.params.push(MirBlockParam { val = v, ty = ty })
             self.blocks[idx] = blk
@@ -1313,10 +1315,10 @@ impl MirFunc {
     }
 
     pub pure fn add_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId
-        ensures len(self.locals) == old(len(self.locals)) + 1
-        ensures result.raw() == old(len(self.locals))
+        ensures self.locals.len() == old(self.locals.len()) + 1
+        ensures result.raw() == old(self.locals.len())
     {
-        let lid = MirLocalId.from(len(self.locals))
+        let lid = MirLocalId.from(self.locals.len())
         self.locals.push(MirLocal {
                 id = lid
                 name = name
@@ -1329,7 +1331,7 @@ impl MirFunc {
     }
 
     pure fn add_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
-        let lid = MirLocalId.from(len(self.locals))
+        let lid = MirLocalId.from(self.locals.len())
         self.locals.push(MirLocal {
                 id = lid
                 name = name
@@ -1342,23 +1344,12 @@ impl MirFunc {
     }
 
     pub pure fn push_inst(inout self, bid MirBlockId, inst MirInst)
-        ensures len(self.blocks) == old(len(self.blocks))
+        ensures self.blocks.len() == old(self.blocks.len())
     {
         let idx = bid.raw()
-        if idx >= 0 && idx < len(self.blocks) {
+        if idx >= 0 && idx < self.blocks.len() {
             var blk = self.blocks[idx]
             blk.insts.push(inst)
-            self.blocks[idx] = blk
-        }
-    }
-
-    pub pure fn set_term(inout self, bid MirBlockId, term MirTerm)
-        ensures len(self.blocks) == old(len(self.blocks))
-    {
-        let idx = bid.raw()
-        if idx >= 0 && idx < len(self.blocks) {
-            var blk = self.blocks[idx]
-            blk.term = term
             self.blocks[idx] = blk
         }
     }
@@ -1381,55 +1372,12 @@ pub record MirModule {
     pub coro_plans       List[CoroLowerPlan]
     pub view_records     List[Text]
     pub external_borrows List[MirExternalBorrow]
+    pub traits           List[MirTraitDef]
+    pub vtables          List[MirVtableDef]
+    pub fn_escape_hints  List[MirFnEscapeHint]
     record_idx           MirStrIndex
     enum_idx             MirStrIndex
     distinct_idx         MirStrIndex
     func_idx             MirStrIndex
     str_idx              MirStrIndex
-}
-
-impl MirModule {
-    pub pure fn new(name Text) MirModule
-        ensures result.ptr_bits == 64 && len(result.funcs) == 0
-    {
-        MirModule {
-            name = name
-            ptr_bits = 64
-            records = []
-            enums = []
-            distincts = []
-            strings = []
-            data_blobs = []
-            funcs = []
-            coro_plans = []
-            view_records = []
-            external_borrows = []
-            record_idx = MirStrIndex.new()
-            enum_idx = MirStrIndex.new()
-            distinct_idx = MirStrIndex.new()
-            func_idx = MirStrIndex.new()
-            str_idx = MirStrIndex.new()
-        }
-    }
-
-    pure fn new_for_target(name Text, ptr_bits Int) MirModule {
-        MirModule {
-            name = name
-            ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
-            records = []
-            enums = []
-            distincts = []
-            strings = []
-            data_blobs = []
-            funcs = []
-            coro_plans = []
-            view_records = []
-            external_borrows = []
-            record_idx = MirStrIndex.new()
-            enum_idx = MirStrIndex.new()
-            distinct_idx = MirStrIndex.new()
-            func_idx = MirStrIndex.new()
-            str_idx = MirStrIndex.new()
-        }
-    }
 }

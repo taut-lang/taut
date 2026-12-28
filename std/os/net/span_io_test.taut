@@ -3,9 +3,9 @@
 //   - Bidirectional `write_span` + `read_into` using `ScratchArena`-backed spans (ZERO `Bytes` allocation)
 //   - Empty span & closed-socket error handling (LLVM AOT `live=0`, Kova AOT, ASan+UBSan, TSan)
 
-import std.io as io
-import std.mem as mem
-import std.os.fs as fs
+import std.io
+import std.mem
+import std.os.fs
 
 @test
 fn test_tcp_stream_span_io_loopback_roundtrip() {

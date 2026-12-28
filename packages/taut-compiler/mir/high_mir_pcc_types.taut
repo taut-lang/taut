@@ -82,15 +82,15 @@ pub record HighMirPccBundle {
 impl HighMirPccBundle {
     pub pure fn find_theorem(self, thm_name Text) Option[PccTheoremMeta]
         ensures match result {
-        Some(_) => len(self.theorems) > 0
+        Some(_) => self.theorems.len() > 0
         None => true
     }
     {
-        if len(self.theorems) == 0 {
+        if self.theorems.len() == 0 {
             return None
         }
         var i = 0
-        while i < len(self.theorems) {
+        while i < self.theorems.len() {
             if self.theorems[i].thm_name == thm_name {
                 return Some(self.theorems[i])
             }
@@ -101,15 +101,15 @@ impl HighMirPccBundle {
 
     pub pure fn find_fn_export(self, fn_name Text) Option[PccFnExport]
         ensures match result {
-        Some(_) => len(self.functions) > 0
+        Some(_) => self.functions.len() > 0
         None => true
     }
     {
-        if len(self.functions) == 0 {
+        if self.functions.len() == 0 {
             return None
         }
         var i = 0
-        while i < len(self.functions) {
+        while i < self.functions.len() {
             if self.functions[i].fn_name == fn_name {
                 return Some(self.functions[i])
             }
@@ -159,37 +159,37 @@ impl SymMirEnv {
     pure fn clone_env(self) SymMirEnv {
         var vs List[Text] = []
         var i = 0
-        while i < len(self.vals) {
+        while i < self.vals.len() {
             vs.push(self.vals[i])
             i = mir_inc(i)
         }
         var vp List[Text] = []
         i = 0
-        while i < len(self.val_prop) {
+        while i < self.val_prop.len() {
             vp.push(self.val_prop[i])
             i = mir_inc(i)
         }
         var vhp List[Bool] = []
         i = 0
-        while i < len(self.val_has_prop) {
+        while i < self.val_has_prop.len() {
             vhp.push(self.val_has_prop[i])
             i = mir_inc(i)
         }
         var locs List[Text] = []
         i = 0
-        while i < len(self.locals) {
+        while i < self.locals.len() {
             locs.push(self.locals[i])
             i = mir_inc(i)
         }
         var lptr List[Int] = []
         i = 0
-        while i < len(self.local_ptr_of) {
+        while i < self.local_ptr_of.len() {
             lptr.push(self.local_ptr_of[i])
             i = mir_inc(i)
         }
         var cptr List[Int] = []
         i = 0
-        while i < len(self.cow_local_of) {
+        while i < self.cow_local_of.len() {
             cptr.push(self.cow_local_of[i])
             i = mir_inc(i)
         }
@@ -208,14 +208,14 @@ impl SymMirEnv {
         if idx < 0 {
             return
         }
-        while len(self.vals) <= idx {
+        while self.vals.len() <= idx {
             self.vals.push("(0 : Int)")
             self.val_prop.push("True")
             self.val_has_prop.push(false)
             self.local_ptr_of.push(-1)
             self.cow_local_of.push(-1)
         }
-        if idx >= 0 && idx < len(self.vals) && idx < len(self.val_prop) && idx < len(self.val_has_prop) {
+        if idx >= 0 && idx < self.vals.len() && idx < self.val_prop.len() && idx < self.val_has_prop.len() {
             self.vals[idx] = expr
             self.val_prop[idx] = prop_expr
             self.val_has_prop[idx] = has_prop
@@ -224,7 +224,7 @@ impl SymMirEnv {
 
     pure fn get_val(self, vid MirValId) Text {
         let idx = vid.raw()
-        if idx >= 0 && idx < len(self.vals) {
+        if idx >= 0 && idx < self.vals.len() {
             self.vals[idx]
         } else {
             "(0 : Int)"
@@ -233,7 +233,7 @@ impl SymMirEnv {
 
     pure fn get_prop(self, vid MirValId) Text {
         let idx = vid.raw()
-        if idx >= 0 && idx < len(self.val_prop) && idx < len(self.val_has_prop) && self.val_has_prop[idx] {
+        if idx >= 0 && idx < self.val_prop.len() && idx < self.val_has_prop.len() && self.val_has_prop[idx] {
             self.val_prop[idx]
         } else {
             "(" ++ self.get_val(vid) ++ " = true)"
@@ -245,14 +245,14 @@ impl SymMirEnv {
         if idx < 0 {
             return
         }
-        while len(self.local_ptr_of) <= idx {
+        while self.local_ptr_of.len() <= idx {
             self.vals.push("(0 : Int)")
             self.val_prop.push("True")
             self.val_has_prop.push(false)
             self.local_ptr_of.push(-1)
             self.cow_local_of.push(-1)
         }
-        if idx >= 0 && idx < len(self.local_ptr_of) {
+        if idx >= 0 && idx < self.local_ptr_of.len() {
             self.local_ptr_of[idx] = lid
         }
     }
@@ -262,14 +262,14 @@ impl SymMirEnv {
         if idx < 0 {
             return
         }
-        while len(self.cow_local_of) <= idx {
+        while self.cow_local_of.len() <= idx {
             self.vals.push("(0 : Int)")
             self.val_prop.push("True")
             self.val_has_prop.push(false)
             self.local_ptr_of.push(-1)
             self.cow_local_of.push(-1)
         }
-        if idx >= 0 && idx < len(self.cow_local_of) {
+        if idx >= 0 && idx < self.cow_local_of.len() {
             self.cow_local_of[idx] = lid
         }
     }
@@ -308,7 +308,7 @@ pure fn pcc_expr_leftmost_start(arena syntax.AstArena, eid syntax.ExprId, depth 
         return 0
     }
     let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) {
+    if idx < 0 || idx >= arena.exprs.len() {
         return 0
     }
     let e = arena.exprs[idx]
@@ -383,7 +383,7 @@ pure fn pcc_mir_type_to_lean(ty MirType) Option[Text] {
         MirTypeKind.MtRecord => Some(pcc_sanitize_ident(ty.name))
         MirTypeKind.MtList => Some("List Int")
         MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtEnum | MirTypeKind.MtText
-            | MirTypeKind.MtTuple | MirTypeKind.MtBytes => None
+            | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => None
     }
 }
 
@@ -412,7 +412,7 @@ pure fn pcc_combine_cond(a Text, b Text) Text {
 pure fn pcc_clone_branch_trace(xs List[BranchOrigin]) List[BranchOrigin] {
     var out List[BranchOrigin] = []
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         out.push(xs[i])
         i = mir_inc(i)
     }
@@ -425,11 +425,11 @@ pure fn pcc_find_decl_for_mir_fn(
     mir_fn_name Text
 ) Option[syntax.DeclNode] {
     var di = 0
-    while di < len(prog.decls) {
+    while di < prog.decls.len() {
         let did = prog.decls[di]
         if did.is_some() {
             let idx = did.raw() - 1
-            if idx >= 0 && idx < len(arena.decls) {
+            if idx >= 0 && idx < arena.decls.len() {
                 let d = arena.decls[idx]
                 match d.kind {
                     syntax.DeclKind.DkFn => {
@@ -444,11 +444,11 @@ pure fn pcc_find_decl_for_mir_fn(
                             d.name ++ "__"
                         }
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             let mdid = d.methods[mi]
                             if mdid.is_some() {
                                 let midx = mdid.raw() - 1
-                                if midx >= 0 && midx < len(arena.decls) {
+                                if midx >= 0 && midx < arena.decls.len() {
                                     let md = arena.decls[midx]
                                     if pfx ++ md.name == mir_fn_name {
                                         return Some(md)
@@ -490,7 +490,7 @@ pure fn pcc_emit_contract_expr(
 
 pure fn pcc_lookup_subst(names List[Text], eids List[syntax.ExprId], name Text) Option[syntax.ExprId] {
     var i = 0
-    while i < len(names) && i < len(eids) {
+    while i < names.len() && i < eids.len() {
         if names[i] == name {
             return Some(eids[i])
         }
@@ -507,13 +507,13 @@ pure fn pcc_resolve_ident_name(
 ) Text {
     if !eid.is_some() { return "" }
     let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) { return "" }
+    if idx < 0 || idx >= arena.exprs.len() { return "" }
     let en = arena.exprs[idx]
     if en.kind.tag() != syntax.ExprKind.ExIdent.tag() { return "" }
     match pcc_lookup_subst(subst_names, subst_eids, en.text) {
         Some(seid) => {
             let si = seid.raw() - 1
-            if seid.is_some() && si >= 0 && si < len(arena.exprs)
+            if seid.is_some() && si >= 0 && si < arena.exprs.len()
                 && arena.exprs[si].kind.tag() == syntax.ExprKind.ExIdent.tag() {
                 arena.exprs[si].text
             } else {
@@ -531,7 +531,7 @@ pure fn pcc_find_pure_bool_helper(arena syntax.AstArena, fn_name Text) Option[sy
     var count = 0
     var match_i = -1
     var i = 0
-    while i < len(arena.decls) {
+    while i < arena.decls.len() {
         let d = arena.decls[i]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
             count = mir_inc(count)
@@ -539,15 +539,15 @@ pure fn pcc_find_pure_bool_helper(arena syntax.AstArena, fn_name Text) Option[sy
         }
         i = mir_inc(i)
     }
-    if count != 1 || match_i < 0 || match_i >= len(arena.decls) {
+    if count != 1 || match_i < 0 || match_i >= arena.decls.len() {
         return None
     }
     let pd = arena.decls[match_i]
-    if !pd.is_pure || pd.is_unsafe || len(pd.body) != 1 || !pd.ret_ty.is_some() {
+    if !pd.is_pure || pd.is_unsafe || pd.body.len() != 1 || !pd.ret_ty.is_some() {
         return None
     }
     let rti = pd.ret_ty.raw() - 1
-    if rti < 0 || rti >= len(arena.types) || arena.types[rti].name != "Bool" {
+    if rti < 0 || rti >= arena.types.len() || arena.types[rti].name != "Bool" {
         return None
     }
     Some(pd)
@@ -570,7 +570,7 @@ pure fn pcc_emit_contract_expr_ext(
         return None
     }
     let idx = eid.raw() - 1
-    if idx < 0 || idx >= len(arena.exprs) {
+    if idx < 0 || idx >= arena.exprs.len() {
         return None
     }
     let e = arena.exprs[idx]
@@ -606,7 +606,7 @@ pure fn pcc_emit_contract_expr_ext(
             if as_prop { Some("(" ++ nm ++ " = true)") } else { Some(nm) }
         }
         syntax.ExprKind.ExOld => {
-            let inner = if len(e.args) > 0 { e.args[0] } else { e.lhs }
+            let inner = if e.args.len() > 0 { e.args[0] } else { e.lhs }
             pcc_emit_contract_expr_ext(
                 arena, inner, as_prop, inout_param, in_post, true, result_is_list, list_params, subst_names, subst_eids, nd
             )
@@ -645,9 +645,9 @@ pure fn pcc_emit_contract_expr_ext(
         syntax.ExprKind.ExCall => {
             if e.lhs.is_some() {
                 let ci = e.lhs.raw() - 1
-                if ci >= 0 && ci < len(arena.exprs) {
+                if ci >= 0 && ci < arena.exprs.len() {
                     let cn = arena.exprs[ci]
-                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" && len(e.args) == 1 {
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "len" && e.args.len() == 1 {
                         let an = pcc_resolve_ident_name(arena, e.args[0], subst_names, subst_eids)
                         if !an.is_empty() {
                             if an == "result" && result_is_list {
@@ -656,7 +656,7 @@ pure fn pcc_emit_contract_expr_ext(
                             return Some(pcc_sanitize_ident(an) ++ "_len")
                         }
                     }
-                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "old" && len(e.args) == 1 {
+                    if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "old" && e.args.len() == 1 {
                         return pcc_emit_contract_expr_ext(
                             arena, e.args[0], as_prop, inout_param, in_post, true, result_is_list, list_params, subst_names, subst_eids, nd
                         )
@@ -664,15 +664,15 @@ pure fn pcc_emit_contract_expr_ext(
                     if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                         match pcc_find_pure_bool_helper(arena, cn.text) {
                             Some(pd) => {
-                                if len(pd.params) == len(e.args) && len(pd.body) == 1 {
+                                if pd.params.len() == e.args.len() && pd.body.len() == 1 {
                                     let s0_i = pd.body[0].raw() - 1
-                                    if pd.body[0].is_some() && s0_i >= 0 && s0_i < len(arena.stmts) {
+                                    if pd.body[0].is_some() && s0_i >= 0 && s0_i < arena.stmts.len() {
                                         let st0 = arena.stmts[s0_i]
                                         if st0.kind.tag() == syntax.StmtKind.StExpr.tag() && st0.expr.is_some() {
                                             var pns List[Text] = []
                                             var peids List[syntax.ExprId] = []
                                             var pi = 0
-                                            while pi < len(pd.params) && pi < len(e.args) {
+                                            while pi < pd.params.len() && pi < e.args.len() {
                                                 pns.push(pd.params[pi].name)
                                                 peids.push(e.args[pi])
                                                 pi = mir_inc(pi)
@@ -693,7 +693,7 @@ pure fn pcc_emit_contract_expr_ext(
             None
         }
         syntax.ExprKind.ExMethodCall => {
-            if e.text == "len" && len(e.args) == 0 && e.lhs.is_some() {
+            if e.text == "len" && e.args.len() == 0 && e.lhs.is_some() {
                 let ln = pcc_resolve_ident_name(arena, e.lhs, subst_names, subst_eids)
                 if !ln.is_empty() {
                     if ln == "result" && result_is_list {
@@ -826,11 +826,11 @@ pure fn pcc_emit_contract_expr_ext(
                 | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul => None
         }
         syntax.ExprKind.ExIf => {
-            if len(e.stmts) != 1 || !e.rhs.is_some() {
+            if e.stmts.len() != 1 || !e.rhs.is_some() {
                 return None
             }
             let s0_idx = e.stmts[0].raw() - 1
-            if s0_idx < 0 || s0_idx >= len(arena.stmts) {
+            if s0_idx < 0 || s0_idx >= arena.stmts.len() {
                 return None
             }
             let st0 = arena.stmts[s0_idx]
@@ -851,9 +851,9 @@ pure fn pcc_emit_contract_expr_ext(
             }
         }
         syntax.ExprKind.ExBlock => {
-            if len(e.stmts) == 1 {
+            if e.stmts.len() == 1 {
                 let s0_idx = e.stmts[0].raw() - 1
-                if s0_idx >= 0 && s0_idx < len(arena.stmts) {
+                if s0_idx >= 0 && s0_idx < arena.stmts.len() {
                     let st0 = arena.stmts[s0_idx]
                     if st0.kind.tag() == syntax.StmtKind.StExpr.tag() {
                         return pcc_emit_contract_expr_ext(

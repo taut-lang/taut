@@ -13,7 +13,7 @@
 //   - GGML_TYPE_Q5_K (13) : 176 bytes/256 elems
 //   - GGML_TYPE_Q6_K (14) : 210 bytes/256 elems
 
-import std.core as types
+import std.verify
 
 pub const GGUF_MAGIC_LE  Int = 1179993927 // "GGUF" = 0x46554747
 pub const GGUF_VERSION_3 Int = 3
@@ -94,61 +94,140 @@ pub pure fn gguf_read_str(buf Bytes, off Int) (Text, Int) {
 
 /// Zero-allocation suffix check on a byte range `[start, start + slen)` inside `buf`.
 pub pure fn gguf_range_ends_with(buf Bytes, start Int, slen Int, suf Text) Bool {
-    let lp = len(suf)
+    let lp = suf.len()
     if slen < lp { return false }
     bytes_eq_text_range(buf, start + slen - lp, lp, suf)
 }
 
-/// Skips any GGUF metadata value (including O(1) fast-path for primitive arrays).
-pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int {
-    let blen = buf.len()
-    if off < 0 || off >= blen { return blen }
-    if vtype == 0 || vtype == 1 || vtype == 7 { return off + 1 }
-    if vtype == 2 || vtype == 3 { return off + 2 }
-    if vtype == 4 || vtype == 5 || vtype == 6 { return off + 4 }
-    if vtype == 10 || vtype == 11 || vtype == 12 { return off + 8 }
+/// Bounded-depth internal GGUF metadata skipper preventing untrusted-input integer overflow,
+/// backwards cursor movement, or unbounded recursive nesting.
+pure fn gguf_skip_val_depth(buf Bytes, off Int, vtype Int, depth Int) Int
+    ensures result >= 0 && result <= buf.len()
+{
+    if depth <= 0 || off < 0 || off >= buf.len() { return buf.len() }
+    if vtype.match(0 | 1 | 7) {
+        let nxt = off + 1
+        if nxt >= 0 && nxt <= buf.len() { return nxt }
+        return buf.len()
+    }
+    if vtype == 2 || vtype == 3 {
+        let nxt = off + 2
+        if nxt >= 0 && nxt <= buf.len() { return nxt }
+        return buf.len()
+    }
+    if vtype.match(4 | 5 | 6) {
+        let nxt = off + 4
+        if nxt >= 0 && nxt <= buf.len() { return nxt }
+        return buf.len()
+    }
+    if vtype.match(10 | 11 | 12) {
+        let nxt = off + 8
+        if nxt >= 0 && nxt <= buf.len() { return nxt }
+        return buf.len()
+    }
     if vtype == 8 {
-        if off + 8 > blen { return blen }
+        if off > buf.len() - 8 { return buf.len() }
         let slen = bytes_read_u64_le(buf, off).as(Int)
-        return off + 8 + slen
+        let body_start = off + 8
+        if slen < 0 || slen > buf.len() - body_start { return buf.len() }
+        let nxt = body_start + slen
+        if nxt >= 0 && nxt <= buf.len() { return nxt }
+        return buf.len()
     }
     if vtype == 9 {
-        if off + 12 > blen { return blen }
+        if off > buf.len() - 12 { return buf.len() }
         let elem_t = bytes_read_u32_le(buf, off).as(Int)
         let cnt = bytes_read_u64_le(buf, off + 4).as(Int)
         var cur = off + 12
-        if elem_t == 0 || elem_t == 1 || elem_t == 7 { return cur + cnt }
-        if elem_t == 2 || elem_t == 3 { return cur + cnt * 2 }
-        if elem_t == 4 || elem_t == 5 || elem_t == 6 { return cur + cnt * 4 }
-        if elem_t == 10 || elem_t == 11 || elem_t == 12 { return cur + cnt * 8 }
+        let rem = buf.len() - cur
+        if cnt < 0 { return buf.len() }
+        if elem_t.match(0 | 1 | 7) {
+            if cnt <= rem {
+                let nxt = cur + cnt
+                if nxt >= 0 && nxt <= buf.len() { return nxt }
+            }
+            return buf.len()
+        }
+        if elem_t == 2 || elem_t == 3 {
+            if cnt <= rem / 2 {
+                let nxt = cur + cnt * 2
+                if nxt >= 0 && nxt <= buf.len() { return nxt }
+            }
+            return buf.len()
+        }
+        if elem_t.match(4 | 5 | 6) {
+            if cnt <= rem / 4 {
+                let nxt = cur + cnt * 4
+                if nxt >= 0 && nxt <= buf.len() { return nxt }
+            }
+            return buf.len()
+        }
+        if elem_t.match(10 | 11 | 12) {
+            if cnt <= rem / 8 {
+                let nxt = cur + cnt * 8
+                if nxt >= 0 && nxt <= buf.len() { return nxt }
+            }
+            return buf.len()
+        }
         var i = 0
-        while i < cnt && cur < blen {
-            cur = gguf_skip_val(buf, cur, elem_t)
+        while i < cnt && cur < buf.len()
+            invariant 0 <= i && 0 <= cur && cur <= buf.len()
+        {
+            let next_cur = gguf_skip_val_depth(buf, cur, elem_t, depth - 1)
+            if next_cur <= cur || next_cur > buf.len() { return buf.len() }
+            cur = next_cur
             i += 1
         }
         return cur
     }
-    blen
+    buf.len()
+}
+
+/// Skips any GGUF metadata value (including O(1) fast-path for primitive arrays).
+pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int
+    ensures result >= 0 && result <= buf.len()
+{
+    let r = gguf_skip_val_depth(buf, off, vtype, 16)
+    if r >= 0 && r <= buf.len() { return r }
+    buf.len()
 }
 
 /// Reads an integer/bool GGUF scalar value of any width (`u8..u64`) and returns `(value, next_off)`.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gguf_read_int_contract")
 pub pure fn gguf_read_int(buf Bytes, off Int, vtype Int) (Int, Int) {
-    if vtype == 4 || vtype == 5 { return (bytes_read_u32_le(buf, off).as(Int), off + 4) }
-    if vtype == 10 || vtype == 11 { return (bytes_read_u64_le(buf, off).as(Int), off + 8) }
-    if vtype == 2 || vtype == 3 { return (bytes_read_u16_le(buf, off).as(Int), off + 2) }
-    if vtype == 0 || vtype == 1 || vtype == 7 { return (bytes_get(buf, off).as(Int), off + 1) }
+    let blen = buf.len()
+    if off < 0 || off >= blen { return (0, blen) }
+    if vtype == 4 || vtype == 5 {
+        if off > blen - 4 { return (0, blen) }
+        return (bytes_read_u32_le(buf, off).as(Int), off + 4)
+    }
+    if vtype == 10 || vtype == 11 {
+        if off > blen - 8 { return (0, blen) }
+        return (bytes_read_u64_le(buf, off).as(Int), off + 8)
+    }
+    if vtype == 2 || vtype == 3 {
+        if off > blen - 2 { return (0, blen) }
+        return (bytes_read_u16_le(buf, off).as(Int), off + 2)
+    }
+    if vtype.match(0 | 1 | 7) {
+        return (bytes_get(buf, off).as(Int), off + 1)
+    }
     (0, gguf_skip_val(buf, off, vtype))
 }
 
 /// Computes exact byte size of a GGML-quantized tensor (`F32`/`F16`/`Q4_0`/`Q4_1`/`Q8_0`/`Q4_K`/`Q5_K`/`Q6_K`).
-pub pure fn ggml_tensor_bytes(n_elems Int where self >= 0, ggml_type Int) Int {
-    if ggml_type == GGML_TYPE_F32  { return n_elems * 4 }
-    if ggml_type == GGML_TYPE_F16  { return n_elems * 2 }
-    if ggml_type == GGML_TYPE_Q4_0 { return (n_elems / 32) * 18 }
-    if ggml_type == GGML_TYPE_Q4_1 { return (n_elems / 32) * 20 }
-    if ggml_type == GGML_TYPE_Q8_0 { return (n_elems / 32) * 34 }
-    if ggml_type == GGML_TYPE_Q4_K { return (n_elems / 256) * 144 }
-    if ggml_type == GGML_TYPE_Q5_K { return (n_elems / 256) * 176 }
-    if ggml_type == GGML_TYPE_Q6_K { return (n_elems / 256) * 210 }
-    n_elems * 2
+pub pure fn ggml_tensor_bytes(n_elems Int where self >= 0, ggml_type Int) Int
+    ensures result >= 0
+{
+    let cap = 2305843009213693951
+    let n = if n_elems > cap { cap } else { n_elems }
+    if ggml_type == GGML_TYPE_F32  { return n * 4 }
+    if ggml_type == GGML_TYPE_F16  { return n * 2 }
+    if ggml_type == GGML_TYPE_Q4_0 { return (n / 32) * 18 }
+    if ggml_type == GGML_TYPE_Q4_1 { return (n / 32) * 20 }
+    if ggml_type == GGML_TYPE_Q8_0 { return (n / 32) * 34 }
+    if ggml_type == GGML_TYPE_Q4_K { return (n / 256) * 144 }
+    if ggml_type == GGML_TYPE_Q5_K { return (n / 256) * 176 }
+    if ggml_type == GGML_TYPE_Q6_K { return (n / 256) * 210 }
+    n * 2
 }

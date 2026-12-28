@@ -7,8 +7,11 @@
 import std.ffi
 import std.mem
 
+@mem.no_heap
 extern "C" fn malloc(n USize) MutPtr[CVoid]
+@mem.no_heap
 extern "C" fn realloc(p MutPtr[CVoid], n USize) MutPtr[CVoid]
+@mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 
 // TautBuf layout (280 bytes):
@@ -56,7 +59,7 @@ pub fn rt_buf_new() Int {
         if !b.is_null() {
             g_buf_cache = 0
         } else {
-            b = BufHandle.from(malloc(BUF_STRUCT_SIZE.as(USize)).as(Int))
+            b = BufHandle.from(malloc(280usize).as(Int))
         }
         if b.is_null() { return 0 }
         b.write_data(b.inline_addr())
@@ -140,7 +143,10 @@ pub fn rt_buf_push_slice(h_raw Int, s_raw Int, start Int, end Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_buf_push_bytes_range")
-pub fn rt_buf_push_bytes_range(h Int, bytes_obj Int, start Int, end Int) Int {
+pub fn rt_buf_push_bytes_range(h Int, bytes_obj Int, start Int, end Int) Int
+    ensures (h == 0 || bytes_obj == 0) => result == 0
+{
+    if h == 0 || bytes_obj == 0 { return 0 }
     rt_buf_push_slice(h, bytes_obj, start, end)
 }
 
@@ -183,9 +189,11 @@ fn rt_buf_push_int_into(scratch MutPtr[UInt8], h BufHandle, v Int) Int {
 }
 
 @ffi.export("taut_buf_push_int")
-pub fn rt_buf_push_int(h_raw Int, v Int) Int {
+pub fn rt_buf_push_int(h_raw Int, v Int) Int
+    ensures h_raw == 0 => result == 0
+{
+    if h_raw == 0 { return 0 }
     let h = BufHandle.from(h_raw)
-    if h.is_null() { return 0 }
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
     rt_buf_push_int_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), h, v)
 }

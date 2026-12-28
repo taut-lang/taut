@@ -6,7 +6,7 @@
 //   - Anti-Join `SessionMsgList` overlay (zero duplicate bubbles on commit handoff)
 //   - Compiled Web `coalesce_ms = 33` + Telegram `1200ms` throttle + Email Dead-Stream Elimination
 
-import std.sync as sync
+import std.sync
 import taut_evolve.evolve
 
 @evolve.schema("dast.AgentSession")
@@ -20,7 +20,13 @@ pub record AgentSession {
     @sync.axis("Execution") @evolve.field(4) exec_epoch    Int64 where self >= 0
 }
 
-@sync.stream(durability = "Volatile", db_writes = 0, slow_consumer = "DropAndResync", fenced_by = "exec_epoch", lineage = "active_branch")
+@sync.stream(
+    durability = "Volatile",
+    db_writes = 0,
+    slow_consumer = "DropAndResync",
+    fenced_by = "exec_epoch",
+    lineage = "active_branch"
+)
 pub record ActiveTurnStream {
     session_id Text
     delta      Text
@@ -40,7 +46,13 @@ pub record SessionMsgList {
     session_id Text
 }
 
-@sync.client(target = "Web", bind = "SessionMsgList", coalesce_ms = 33, debounce_cards_ms = 100, persist_overlay = false)
+@sync.client(
+    target = "Web",
+    bind = "SessionMsgList",
+    coalesce_ms = 33,
+    debounce_cards_ms = 100,
+    persist_overlay = false
+)
 pub record SessionChatStore {
     session_id Text
 }

@@ -265,3 +265,17 @@ fn test_os_worker_hard_cap_enforced_and_reclaimed() {
     os_aligned_free(gate)
     os_worker_set_limit_override(0)
 }
+
+@test
+fn test_arena_alloc_oversized_and_negative_fail_closed() {
+    let arena = TautArena.new()
+    testing.assert_true(arena.is_valid(), "arena valid for bounds regression test")
+    // Negative and > 1006567424 byte requests MUST fail closed (NULL_PAGE) before `slab_alloc_new`!
+    testing.assert_true(arena.alloc_aligned(-1, 8) == NULL_PAGE, "negative alloc_aligned fails closed")
+    testing.assert_true(arena.alloc_aligned(1006567425, 8) == NULL_PAGE, "oversized alloc_aligned fails closed")
+    testing.assert_true(arena.alloc_aligned64(-8) == NULL_PAGE, "negative alloc_aligned64 fails closed")
+    testing.assert_true(arena.alloc_aligned64(1006567425) == NULL_PAGE, "oversized alloc_aligned64 fails closed")
+    testing.assert_true(arena.alloc_cstruct_aligned(-1, 64) == NULL_PAGE, "negative alloc_cstruct_aligned fails closed")
+    testing.assert_eq_int(arena.slab_count(), 1, "rejected requests do not leak slabs")
+    arena.destroy()
+}

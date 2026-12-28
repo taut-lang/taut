@@ -6,6 +6,7 @@ import std.crypto
 import std.encoding.json
 import std.ffi
 import std.text
+import std.verify
 
 // =========================================================================
 // 1. Nominal `@distinct` Domain IDs & `@ffi.repr(UInt8)` Tag Enums
@@ -112,7 +113,12 @@ pub enum EvolveMainCmd {
 }
 
 impl EvolveMainCmd {
-    pub pure fn parse(raw Text) Result[EvolveMainCmd, Text] {
+    pub pure fn parse(raw Text) Result[EvolveMainCmd, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty subcommand (expected: check|verify-lock|verify-upgrade|help)")
+        }
         let s = raw.trim().to_ascii_lower()
         if s == "check" {
             return Ok(MainCmdCheck)
@@ -644,7 +650,12 @@ pure fn ev_parse_lenses(root json.JsonValue) Result[List[LensDeclMeta], Text] {
 
 impl ProgramSchema {
     /// Parses a multi-entity evolution schema snapshot fail-closed from JSON.
-    pub pure fn from_json(raw Text) Result[ProgramSchema, Text] {
+    pub pure fn from_json(raw Text) Result[ProgramSchema, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty schema JSON")
+        }
         let root = match json.parse(raw) {
             Ok(v) => v
             Err(e) => { return Err("invalid schema JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
@@ -686,6 +697,7 @@ impl ProgramSchema {
     }
 
     /// Serializes this `ProgramSchema` into canonical JSON.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_program_schema_to_json_contract")
     pub pure fn to_json(self) json.JsonValue {
         var root = json.JsonValue.object()
         root.put("schema_version", json.JInt(self.schema_version.raw()))
@@ -790,6 +802,7 @@ impl ProgramSchema {
     }
 
     /// Deterministic SHA-256 content receipt of this canonical schema snapshot.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_program_schema_receipt_sha256_contract")
     pub pure fn receipt_sha256(self) Text {
         crypto.sha256_hex(self.to_json_string())
     }

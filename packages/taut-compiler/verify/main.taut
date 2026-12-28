@@ -5,6 +5,7 @@
 //           `SafetyChecker` (`E0821` linear, `D-72` `E0763`/`E0823`, `E0703` ghost).
 
 import taut_kernel as tk
+import std.encoding.json
 import std.os.args
 import std.os.fs
 import std.os.io
@@ -17,7 +18,7 @@ impl PureVerifier {
     /// Runs the complete Pure-Taut resolve -> L0/kernel verify -> safety rules -> borrow-view pipeline
     /// on an already-parsed `syntax.ParseOutput` (avoiding re-parsing and preserving exact `ExprId`s for MIR!).
     pub pure fn check_parsed(parsed syntax.ParseOutput, src Text, strict_overflow Bool) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, [])
     }
@@ -30,7 +31,7 @@ impl PureVerifier {
         strict_overflow Bool,
         view_ifaces List[ViewInterfaceManifest]
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_full(parsed, src, strict_overflow, view_ifaces, [])
     }
@@ -41,7 +42,7 @@ impl PureVerifier {
         src Text,
         opts VerifyOptions
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_all(parsed, src, opts, [], [])
     }
@@ -54,7 +55,7 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         let opts = if strict_overflow { VerifyOptions.strict() } else { VerifyOptions.default() }
         PureVerifier.check_parsed_all(parsed, src, opts, view_ifaces, sig_verified_impls)
@@ -68,7 +69,7 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_all_with_sig_fns(parsed, src, opts, view_ifaces, sig_verified_impls, [], false)
     }
@@ -83,12 +84,12 @@ impl PureVerifier {
         sig_verified_fns List[Text],
         enforce_sig_witness Bool
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         let strict_overflow = opts.strict_overflow
         var diags List[Diag] = []
         var pe = 0
-        while pe < len(parsed.errors) {
+        while pe < parsed.errors.len() {
             let se = parsed.errors[pe]
             diags.push(Diag {
                     code = DiagCode.E0001
@@ -100,39 +101,52 @@ impl PureVerifier {
             pe = v_inc(pe)
         }
 
-        // Pass 1 & 2: Symbol & Type resolution -> VerifiedHir
+        // Pass 0: Canonical D-88 `@file(...)` & `impl`-block attribute validation + normalization
+        let (np, fa_diags) = FileAttrNormalizer.normalize_parsed(parsed)
+        var fai = 0
+        while fai < fa_diags.len() {
+            diags.push(fa_diags[fai])
+            fai = v_inc(fai)
+        }
+        FileAttrNormalizer.check_deny_wildcard_program(np.arena, np.program, diags)
+
+        // Pass 0b & 1-2: Offline Lean import verification + Symbol & Type resolution -> VerifiedHir
+        let lean_env = PureVerifier.audit_lean_imports_for_program(np.arena, np.program, opts.lean_pkgs, diags)
         var resolver = Resolver.new()
-        var hir = resolver.resolve_program(parsed.arena, parsed.program)
+        if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
+        var hir = resolver.resolve_program(np.arena, np.program)
         var ri = 0
-        while ri < len(resolver.diagnostics) {
+        while ri < resolver.diagnostics.len() {
             diags.push(resolver.diagnostics[ri])
             ri = v_inc(ri)
         }
+        LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, diags)
 
         // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
-        let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        let frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
         hir.frames = frames
 
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
         var l0 = L0Verifier.with_source(strict_overflow, src)
+        l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
         if opts.ptr_width_bits > 0 {
             l0.with_target_ptr_width(opts.ptr_width_bits)
         }
-        if len(opts.embed_lens) > 0 {
+        if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
-        l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+        l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())
         // Pre-seed verified callee `ensures` ONLY from cryptographically verified separate-compilation interfaces!
         var vi_l0 = 0
-        while vi_l0 < len(view_ifaces) {
+        while vi_l0 < view_ifaces.len() {
             let vmf = view_ifaces[vi_l0]
             if vmf.hash_verified && vmf.format == VIEW_IFACE_FORMAT {
                 var vfi = 0
-                while vfi < len(vmf.fns) {
+                while vfi < vmf.fns.len() {
                     let vf = vmf.fns[vfi]
                     let vqn = if vf.owner_type.is_empty() { vf.name } else { vf.owner_type ++ "." ++ vf.name }
                     if !vqn.is_empty() {
@@ -145,95 +159,384 @@ impl PureVerifier {
         }
         // Pre-seed verified callee `ensures` from cryptographically verified `.taut.sig` witnesses!
         var sf_i = 0
-        while sf_i < len(sig_verified_fns) {
+        while sf_i < sig_verified_fns.len() {
             let sfn = sig_verified_fns[sf_i]
             if !sfn.is_empty() {
                 l0.mark_verified_ensures(sfn)
             }
             sf_i = v_inc(sf_i)
         }
-        l0.verify_program(parsed.arena, parsed.program, hir.types)
+        l0.verify_program(np.arena, np.program, hir.types)
+        var li = 0
+        while li < l0.diagnostics.len() {
+            diags.push(l0.diagnostics[li])
+            li = v_inc(li)
+        }
+        let (
+            sorry_taint,
+            dep_rep,
+            p2_certs,
+            p2_replayed,
+            p3_rep
+        ) = PureVerifier.finalize_layer3_p1(np, src, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
         hir.float_sites = l0.clean_float_sites()
         hir.fn_safety = l0.fn_safety_summaries
         hir.fn_metrics = l0.fn_metrics
-        var li = 0
-        while li < len(l0.diagnostics) {
-            diags.push(l0.diagnostics[li])
-            li = v_inc(li)
-        }
 
         // Pass 4: Safety rules (E0821 linear, D-72 E0763/E0823 gate/provenance, E0703 ghost)
         var safety = SafetyChecker.new()
-        safety.check_program(parsed.arena, parsed.program, hir)
+        safety.check_program(np.arena, np.program, hir)
         var si = 0
-        while si < len(safety.diagnostics) {
+        while si < safety.diagnostics.len() {
             diags.push(safety.diagnostics[si])
             si = v_inc(si)
         }
 
         // Pass 4b: Milestone 1 Cross-Module Compiler-Checked Borrow Views (`@mem.view` + `@mem.borrows`, `E0880`–`E0886`)
         var bv = BorrowViewChecker.with_verified_ifaces_and_sig_fns(view_ifaces, sig_verified_fns, enforce_sig_witness)
-        bv.check_program(parsed.arena, parsed.program, hir)
+        bv.check_program(np.arena, np.program, hir)
         var bvi = 0
-        while bvi < len(bv.diagnostics) {
+        while bvi < bv.diagnostics.len() {
             diags.push(bv.diagnostics[bvi])
             bvi = v_inc(bvi)
         }
 
         // Pass 4c: Compile-Time `@mem.no_cow` Static Zero-CoW Hot-Path Gate (`Gate P1`, `E0860`)
         var nocow = NoCowChecker.new()
-        nocow.check_program(parsed.arena, parsed.program, hir)
+        nocow.check_program(np.arena, np.program, hir)
         var nci = 0
-        while nci < len(nocow.diagnostics) {
+        while nci < nocow.diagnostics.len() {
             diags.push(nocow.diagnostics[nci])
             nci = v_inc(nci)
         }
 
         // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
         var eff_analyzer = EffectAnalyzer.with_source(src)
-        eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
+        eff_analyzer.analyze_program(np.arena, np.program, l0.fn_may_trap)
         hir.effects = eff_analyzer.summaries
-        var ei = 0
-        while ei < len(eff_analyzer.diagnostics) {
-            diags.push(eff_analyzer.diagnostics[ei])
-            ei = v_inc(ei)
-        }
+        d84_finish_effect_and_surface_passes(np.arena, np.program, eff_analyzer.diagnostics, hir, diags)
 
         let all_clauses_ok = l0.all_clauses_proved()
-        let warnings = collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
-        if len(diags) == 0 && all_clauses_ok {
-            VerifyReport {
-                ok = true
-                diagnostics = diags
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
+        let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
+        build_verify_report_impl(
+            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
+        )
+    }
+
+    /// Cryptographically verifies offline `[lean_deps]` packages via `taut-kernel` (`LeanPkgAuditor`).
+    pure fn audit_lean_imports_for_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        lean_pkgs List[LeanPkgInput],
+        inout diags List[Diag]
+    ) LeanImportEnv
+        ensures prog.decls.len() == 0 => !result.active && result.ok
+    {
+        if prog.decls.len() == 0 { return LeanImportEnv.empty() }
+        let prog_arg = prog
+        let (has_proof, reqs) = LeanImportGate.check_std_proof_gate(arena, prog_arg, diags)
+        if reqs.len() == 0 { return LeanImportEnv.empty() }
+        if !has_proof {
+            var blocked = LeanImportEnv.empty()
+            blocked.active = true; blocked.ok = false; blocked.requests = reqs
+            blocked.errors.push("`import lean.<Mod>` requires `import std.proof` (E0750)")
+            return blocked
+        }
+        var bridges List[LeanVerifiedPkgBridge] = []
+        var pi = 0
+        while pi < lean_pkgs.len() {
+            let lp = lean_pkgs[pi]
+            var stub_ents List[tk.LeanStubEntry] = []
+            var si = 0
+            while si < lp.stubs.len() {
+                stub_ents.push(tk.LeanStubEntry { rel_path = lp.stubs[si].rel_path, content = lp.stubs[si].content })
+                si = v_inc(si)
             }
+            let aud = tk.LeanPkgAuditor.verify_in_memory(
+                lp.manifest_json, Bytes.from_text(lp.export_ndjson), stub_ents,
+                lp.pin_bundle_sha256, lp.pin_export_sha256, lp.pin_stubs_sha256, true
+            )
+            var decls List[LeanVerifiedDeclBridge] = []
+            if aud.ok {
+                var ti = 0
+                while ti < aud.theorems.len() {
+                    let th = aud.theorems[ti]
+                    decls.push(LeanVerifiedDeclBridge {
+                            lean_name = th.lean_name, taut_name = th.taut_name, module_path = th.module_path,
+                            kind = th.kind, taut_sig = th.taut_sig, axioms = th.axioms, decl_sha256 = th.decl_sha256
+                    })
+                    ti = v_inc(ti)
+                }
+            }
+            bridges.push(LeanVerifiedPkgBridge {
+                    ok = aud.ok, tampered = aud.tampered, error = aud.error,
+                    pkg_name = if aud.pkg_name.len() > 0 { aud.pkg_name } else { lp.pkg_name },
+                    pkg_version = aud.pkg_version, bundle_sha256 = aud.bundle_sha256,
+                    export_sha256 = aud.export_sha256, stubs_sha256 = aud.stubs_sha256,
+                    dep_replayed = aud.dep_replayed, decls = decls, declared_mods = lp.declared_modules
+            })
+            pi = v_inc(pi)
+        }
+        LeanImportGate.build_env(reqs, bridges, diags)
+    }
+
+    /// Runs Layer-3 P1, P2 & P3 finalization (`E0750`, `sorry()`, P1/P2/P3 `taut-kernel` replay).
+    pure fn finalize_layer3_p1(
+        parsed syntax.ParseOutput,
+        src Text,
+        inout l0 L0Verifier,
+        inout hir VerifiedHir,
+        inout diags List[Diag]
+    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int, DepP3Report)
+        ensures result.3 >= 0
+    {
+        ProofStepGate.check_std_proof_gate(parsed.arena, parsed.program, diags)
+        DepP3NatBridge.check_p3_std_proof_gate(parsed.arena, parsed.program, diags)
+        DepP3NatBridge.check_nat_d08_bridge(parsed.arena, parsed.program, diags)
+        let sorry_taint = SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
+        SorryTaintAnalyzer.check_requires_binder_non_interference(parsed.arena, parsed.program, diags)
+        SorryTaintAnalyzer.enforce_fail_closed_taint(parsed.arena, parsed.program, sorry_taint, l0, diags)
+        hir.has_sorry_taint = sorry_taint.has_any_taint()
+        var dep_rep = DepKernelElabReplayer.elaborate_and_replay_program(parsed.arena, parsed.program, sorry_taint)
+        var ci = 0
+        while ci < dep_rep.certs.len() {
+            let cert = dep_rep.certs[ci]
+            if cert.replayed_ok && !sorry_taint.is_tainted(cert.fn_name) {
+                var upgraded = false
+                var coi = 0
+                let n_co = l0.clause_outcomes.len()
+                while coi < n_co && coi < l0.clause_outcomes.len() {
+                    let co = l0.clause_outcomes[coi]
+                    if co.fn_name == cert.fn_name
+                        && co.kind.tag() == ClauseKind.ClauseEnsures.tag()
+                        && co.status.tag() == ClauseStatus.Unsupported.tag()
+                        && (cert.ens_line <= 0 || co.line == cert.ens_line) {
+                        l0.clause_outcomes[coi] = ClauseOutcome {
+                            fn_name = co.fn_name
+                            kind = co.kind
+                            status = ClauseStatus.Proved
+                            detail = "replayed offline by taut-kernel DepKernel"
+                            line = co.line
+                        }
+                        if l0.clauses_unsupported > 0 {
+                            l0.clauses_unsupported = v_dec(l0.clauses_unsupported)
+                        }
+                        l0.clauses_proved = v_inc(l0.clauses_proved)
+                        l0.proofs.push(ProofEntry {
+                                id = ObligId.from(v_inc(l0.proofs.len()))
+                                tier = ProofTier.TierDepKernel
+                                detail = "DepKernel offline replay: `" ++ cert.fn_name ++ "`"
+                                line = co.line
+                        })
+                        upgraded = true
+                    }
+                    coi = v_inc(coi)
+                }
+                if upgraded {
+                    l0.mark_verified_ensures(cert.fn_name)
+                    let marker = "`" ++ cert.fn_name ++ "`"
+                    var kept List[Diag] = []
+                    var di = 0
+                    while di < diags.len() {
+                        let d = diags[di]
+                        let drop_e0411 = d.code.tag() == DiagCode.E0411.tag()
+                            && d.message.contains(marker)
+                            && (cert.ens_line <= 0 || d.line == cert.ens_line)
+                        if !drop_e0411 {
+                            kept.push(d)
+                        }
+                        di = v_inc(di)
+                    }
+                    diags = kept
+                    var fsi = 0
+                    while fsi < l0.fn_safety_summaries.len() {
+                        if l0.fn_safety_summaries[fsi].fn_name == cert.fn_name {
+                            l0.fn_safety_summaries[fsi].has_diag = false
+                            l0.fn_safety_summaries[fsi].has_safety_proof = true
+                            l0.fn_safety_summaries[fsi].best_tier = ProofTier.TierDepKernel
+                        }
+                        fsi = v_inc(fsi)
+                    }
+                }
+            }
+            ci = v_inc(ci)
+        }
+        // Surface exact failing-edge `E0751` diagnostics from ADT `calc` chains rejected by `DepKernel`!
+        var afi = 0
+        while afi < dep_rep.arm_failures.len() {
+            let af = dep_rep.arm_failures[afi]
+            if af.edge_index >= 1 && af.line > 0 {
+                diags.push(Diag {
+                        code = DiagCode.E0751
+                        message = "`calc` edge #" ++ text.from_int(af.edge_index) ++ " failed in `" ++ af.fn_name ++ "` (" ++ af.arm_label ++ "): " ++ af.reason
+                        hint = "fix the failing `calc` equality edge or supply the missing lemma/IH"
+                        line = af.line
+                        col = if af.col > 0 { af.col } else { 1 }
+                })
+            }
+            afi = v_inc(afi)
+        }
+        // Offline `taut-kernel` replay of EVERY P2 checked proof step & `calc` certificate!
+        let (p2_certs, p2_replayed) = PureVerifier.replay_proof_step_certs(l0, sorry_taint, dep_rep, diags)
+        // Layer-3 P3: dependent types, `Nat`/`Fin[N]`, omitted matches, `AccNat` WF, explicit axiom receipts
+        let wf_checks = DepP3NatBridge.check_proof_fn_termination(parsed.arena, parsed.program)
+        let (decl_ax, trans_ax, ax_deps) = DepP3NatBridge.collect_transitive_axioms(parsed.arena, parsed.program)
+        let (p3_json, has_p3, mut_inds, mut_omits) = DepP3PlanBuilder.build_plan_json(
+            parsed.arena, parsed.program, wf_checks, sorry_taint
+        )
+        var p3_rep = DepP3Report.empty()
+        p3_rep.declared_axioms = decl_ax
+        p3_rep.transitive_axioms = trans_ax
+        p3_rep.axiom_deps = ax_deps
+        if has_p3 {
+            let ex = tk.DepP3KernelExecutor.execute_plan_json(p3_json)
+            var ik List[Text] = []
+            var ifn List[Text] = []
+            var ic List[Text] = []
+            var vi = 0
+            while vi < ex.verified_items.len() {
+                ik.push(ex.verified_items[vi].kind); ifn.push(ex.verified_items[vi].fn_name); ic.push(ex.verified_items[vi].cert_name)
+                vi = v_inc(vi)
+            }
+            var ec List[Text] = []
+            var em List[Text] = []
+            var es List[Int] = []
+            var ei = 0
+            while ei < ex.errors.len() {
+                ec.push(ex.errors[ei].code); em.push(ex.errors[ei].message); es.push(ex.errors[ei].span_start)
+                ei = v_inc(ei)
+            }
+            let (pr, bump_cert) = p3_apply_exec_summary(
+                src, ex.ok, ik, ifn, ic, ec, em, es, ex.axioms, ex.bundle_json, ex.bundle_sha256, ex.decl_count,
+                decl_ax, trans_ax, ax_deps, mut_inds, mut_omits, sorry_taint, l0, diags
+            )
+            p3_rep = pr
+            if bump_cert { dep_rep.replayed_certs = v_inc(dep_rep.replayed_certs) }
+        }
+        let rep_cnt = if p2_replayed >= 0 { p2_replayed } else { 0 }
+        (sorry_taint, dep_rep, p2_certs, rep_cnt, p3_rep)
+    }
+
+    /// Replays every P2 checked proof step & `calc` certificate offline through `taut-kernel`
+    /// (`ReceiptAuditor.audit_json_strict`) with ZERO Lean required; fails closed on any rejection!
+    pure fn replay_proof_step_certs(
+        inout l0 L0Verifier,
+        sorry_taint SorryTaintReport,
+        dep_rep DepElabReport,
+        inout diags List[Diag]
+    ) (List[ProofStepCertRecord], Int)
+        ensures result.1 >= 0
+    {
+        let auditor = tk.ReceiptAuditor.new()
+        var out List[ProofStepCertRecord] = []
+        var replayed = 0
+        var i = 0
+        while i < l0.proof_state.certs.len()
+            invariant replayed >= 0
+        {
+            var c = l0.proof_state.certs[i]
+            if sorry_taint.is_tainted(c.fn_name) {
+                c.replayed_ok = false
+                c.bundle_json = ""
+                c.bundle_sha256 = ""
+                out.push(c)
+                i = v_inc(i)
+                continue
+            }
+            if c.deferred_dep {
+                var dep_ok = false
+                match dep_rep.find_cert(c.fn_name) {
+                    Some(dc) => if dc.replayed_ok {
+                        dep_ok = true
+                        c.replayed_ok = true
+                        c.bundle_json = dc.bundle_json
+                        c.bundle_sha256 = dc.bundle_sha256
+                        c.kernel_rules = ["DepKernel"]
+                        c.error_detail = ""
+                        var ei = 0
+                        while ei < c.calc_edges.len() {
+                            c.calc_edges[ei].status = "proved"
+                            c.calc_edges[ei].kernel_rule = "DepKernel"
+                            c.calc_edges[ei].reason = ""
+                            ei = v_inc(ei)
+                        }
+                        replayed = v_inc(replayed)
+                    }
+                    None => {}
+                }
+                if !dep_ok {
+                    c.replayed_ok = false
+                    var afi = 0
+                    while afi < dep_rep.arm_failures.len() {
+                        let af = dep_rep.arm_failures[afi]
+                        if af.fn_name == c.fn_name && af.edge_index >= 1 {
+                            let idx0 = v_dec(af.edge_index)
+                            if idx0 >= 0 && idx0 < c.calc_edges.len() {
+                                c.calc_edges[idx0].status = "failed"
+                                c.calc_edges[idx0].reason = af.reason
+                                c.error_detail = af.reason
+                            }
+                        }
+                        afi = v_inc(afi)
+                    }
+                }
+                out.push(c)
+                i = v_inc(i)
+                continue
+            }
+            if c.spec_steps.len() > 0 && c.error_detail.is_empty() {
+                var jsteps List[json.JsonValue] = []
+                var si = 0
+                while si < c.spec_steps.len() {
+                    jsteps.push(c.spec_steps[si].to_json_value())
+                    si = v_inc(si)
+                }
+                let signed = tk.ReceiptAuditor.build_signed_cert(
+                    i, c.fn_name ++ "::" ++ c.kind ++ "::" ++ text.from_int(c.line), "Layer3P2", json.JArr(jsteps)
+                )
+                let bjson = tk.ReceiptAuditor.build_kernel_bundle_json([signed])
+                let aud = auditor.audit_json_strict(bjson)
+                if aud.result.is_verified() {
+                    c.replayed_ok = true
+                    c.bundle_json = bjson
+                    c.bundle_sha256 = signed.get_str("sha256") ?? ""
+                    replayed = v_inc(replayed)
+                    if list_has_text(c.kernel_rules, "FarkasUnsat") {
+                        l0.farkas_certified = v_inc(l0.farkas_certified)
+                    }
+                    if list_has_text(c.kernel_rules, "BvBoundsUnsat") {
+                        l0.bv_certified = v_inc(l0.bv_certified)
+                    }
+                } else {
+                    c.replayed_ok = false
+                    c.error_detail = "taut-kernel offline replay rejected certificate: " ++ aud.result.err_message()
+                    diags.push(Diag {
+                            code = DiagCode.E0751
+                            message = "taut-kernel offline replay rejected `" ++ c.kind ++ "` in `" ++ c.fn_name ++ "`: " ++ aud.result.err_message()
+                            hint = "fix the proof step so it yields a valid kernel certificate"
+                            line = c.line
+                            col = if c.col > 0 { c.col } else { 1 }
+                    })
+                }
+            }
+            out.push(c)
+            i = v_inc(i)
+        }
+        (out, replayed)
+    }
+
+    /// Replays a serialized `taut-kernel-proof-cert-v1` JSON proof-step bundle offline with ZERO Lean.
+    pub pure fn replay_proof_step_bundle_offline(bundle_json Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
+        let aud = tk.ReceiptAuditor.new().audit_json_strict(bundle_json)
+        if aud.result.is_verified() && aud.verified >= 0 {
+            Ok(aud.verified)
         } else {
-            VerifyReport {
-                ok = false
-                diagnostics = diags
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
-            }
+            Err("offline taut-kernel proof-step replay rejected: " ++ aud.result.err_message())
         }
     }
 
@@ -247,12 +550,12 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) IncrVerifySession
-        ensures len(parsed.errors) > 0 => len(result.diags) > 0
+        ensures parsed.errors.len() > 0 => result.diags.len() > 0
     {
         var diags List[Diag] = []
         var pe = 0
-        while pe < len(parsed.errors)
-            invariant pe >= 0 && pe <= len(parsed.errors) && len(diags) == pe
+        while pe < parsed.errors.len()
+            invariant pe >= 0 && pe <= parsed.errors.len() && diags.len() == pe
         {
             let se = parsed.errors[pe]
             diags.push(Diag {
@@ -264,48 +567,98 @@ impl PureVerifier {
             })
             pe = v_inc(pe)
         }
+        let (np, fa_diags) = FileAttrNormalizer.normalize_parsed(parsed)
+        var dw_diags List[Diag] = []
+        FileAttrNormalizer.check_deny_wildcard_program(np.arena, np.program, dw_diags)
+        var lean_diags List[Diag] = []
+        let lean_env = PureVerifier.audit_lean_imports_for_program(np.arena, np.program, opts.lean_pkgs, lean_diags)
         var resolver = Resolver.new()
-        var hir = resolver.resolve_program(parsed.arena, parsed.program)
-        if len(parsed.errors) > 0 {
+        if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
+        var hir = resolver.resolve_program(np.arena, np.program)
+        LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, lean_diags)
+        if parsed.errors.len() > 0 {
+            var fai1 = 0
+            while fai1 < fa_diags.len()
+                invariant fai1 >= 0 && fai1 <= fa_diags.len() && diags.len() >= 1
+            {
+                diags.push(fa_diags[fai1])
+                fai1 = v_inc(fai1)
+            }
+            var dwi1 = 0
+            while dwi1 < dw_diags.len()
+                invariant dwi1 >= 0 && dwi1 <= dw_diags.len() && diags.len() >= 1
+            {
+                diags.push(dw_diags[dwi1])
+                dwi1 = v_inc(dwi1)
+            }
+            var ldi1 = 0
+            while ldi1 < lean_diags.len()
+                invariant ldi1 >= 0 && ldi1 <= lean_diags.len() && diags.len() >= 1
+            {
+                diags.push(lean_diags[ldi1])
+                ldi1 = v_inc(ldi1)
+            }
             var ri1 = 0
-            while ri1 < len(resolver.diagnostics)
-                invariant ri1 >= 0 && ri1 <= len(resolver.diagnostics) && len(diags) >= 1
+            while ri1 < resolver.diagnostics.len()
+                invariant ri1 >= 0 && ri1 <= resolver.diagnostics.len() && diags.len() >= 1
             {
                 diags.push(resolver.diagnostics[ri1])
                 ri1 = v_inc(ri1)
             }
         } else {
+            var fai2 = 0
+            while fai2 < fa_diags.len()
+                invariant fai2 >= 0 && fai2 <= fa_diags.len()
+            {
+                diags.push(fa_diags[fai2])
+                fai2 = v_inc(fai2)
+            }
+            var dwi2 = 0
+            while dwi2 < dw_diags.len()
+                invariant dwi2 >= 0 && dwi2 <= dw_diags.len()
+            {
+                diags.push(dw_diags[dwi2])
+                dwi2 = v_inc(dwi2)
+            }
+            var ldi2 = 0
+            while ldi2 < lean_diags.len()
+                invariant ldi2 >= 0 && ldi2 <= lean_diags.len()
+            {
+                diags.push(lean_diags[ldi2])
+                ldi2 = v_inc(ldi2)
+            }
             var ri2 = 0
-            while ri2 < len(resolver.diagnostics)
-                invariant ri2 >= 0 && ri2 <= len(resolver.diagnostics)
+            while ri2 < resolver.diagnostics.len()
+                invariant ri2 >= 0 && ri2 <= resolver.diagnostics.len()
             {
                 diags.push(resolver.diagnostics[ri2])
                 ri2 = v_inc(ri2)
             }
         }
-        let frames = FrameAnalyzer.compute_program_frames(parsed.arena, parsed.program)
+        let frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
         hir.frames = frames
 
         var l0 = L0Verifier.with_source(opts.strict_overflow, src)
+        l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
         if opts.ptr_width_bits > 0 {
             l0.with_target_ptr_width(opts.ptr_width_bits)
         }
-        if len(opts.embed_lens) > 0 {
+        if opts.embed_lens.len() > 0 {
             l0.with_embed_lens(opts.embed_lens)
         }
         l0.with_frames(frames)
         l0.with_trait_laws(hir.trait_laws)
         l0.with_sig_verified_impls(sig_verified_impls)
-        l0.with_hir_expr_types(hir.expr_types, len(parsed.arena.exprs))
+        l0.with_hir_expr_types(hir.expr_types, np.arena.exprs.len())
         var vi_l0 = 0
-        while vi_l0 < len(view_ifaces)
-            invariant vi_l0 >= 0 && vi_l0 <= len(view_ifaces)
+        while vi_l0 < view_ifaces.len()
+            invariant vi_l0 >= 0 && vi_l0 <= view_ifaces.len()
         {
             let vmf = view_ifaces[vi_l0]
             if vmf.hash_verified && vmf.format == VIEW_IFACE_FORMAT {
                 var vfi = 0
-                while vfi < len(vmf.fns) {
+                while vfi < vmf.fns.len() {
                     let vf = vmf.fns[vfi]
                     let vqn = if vf.owner_type.is_empty() { vf.name } else { vf.owner_type ++ "." ++ vf.name }
                     if !vqn.is_empty() {
@@ -316,7 +669,7 @@ impl PureVerifier {
             }
             vi_l0 = v_inc(vi_l0)
         }
-        let types_idx = l0.init_program_state(parsed.arena, parsed.program, hir.types)
+        let types_idx = l0.init_program_state(np.arena, np.program, hir.types)
         IncrVerifySession { diags = diags, hir = hir, l0 = l0, types_idx = types_idx }
     }
 
@@ -327,90 +680,66 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sess IncrVerifySession
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
+        let (np, _) = FileAttrNormalizer.normalize_parsed(parsed)
         var diags = sess.diags
         var hir = sess.hir
         var l0 = sess.l0
-        l0.finish_program_incremental(parsed.arena, parsed.program, sess.types_idx)
+        l0.finish_program_incremental(np.arena, np.program, sess.types_idx)
+        var li = 0
+        while li < l0.diagnostics.len() {
+            diags.push(l0.diagnostics[li])
+            li = v_inc(li)
+        }
+        let (
+            sorry_taint,
+            dep_rep,
+            p2_certs,
+            p2_replayed,
+            p3_rep
+        ) = PureVerifier.finalize_layer3_p1(np, src, l0, hir, diags)
         hir.trait_laws = l0.trait_state.registry
         hir.private_summaries = l0.private_summaries
         hir.proved_sites = l0.clean_proved_sites()
         hir.float_sites = l0.clean_float_sites()
         hir.fn_safety = l0.fn_safety_summaries
         hir.fn_metrics = l0.fn_metrics
-        var li = 0
-        while li < len(l0.diagnostics) {
-            diags.push(l0.diagnostics[li])
-            li = v_inc(li)
-        }
 
         var safety = SafetyChecker.new()
-        safety.check_program(parsed.arena, parsed.program, hir)
+        safety.check_program(np.arena, np.program, hir)
         var si = 0
-        while si < len(safety.diagnostics) {
+        while si < safety.diagnostics.len() {
             diags.push(safety.diagnostics[si])
             si = v_inc(si)
         }
 
         var bv = BorrowViewChecker.with_verified_ifaces(view_ifaces)
-        bv.check_program(parsed.arena, parsed.program, hir)
+        bv.check_program(np.arena, np.program, hir)
         var bvi = 0
-        while bvi < len(bv.diagnostics) {
+        while bvi < bv.diagnostics.len() {
             diags.push(bv.diagnostics[bvi])
             bvi = v_inc(bvi)
         }
 
         var nocow = NoCowChecker.new()
-        nocow.check_program(parsed.arena, parsed.program, hir)
+        nocow.check_program(np.arena, np.program, hir)
         var nci = 0
-        while nci < len(nocow.diagnostics) {
+        while nci < nocow.diagnostics.len() {
             diags.push(nocow.diagnostics[nci])
             nci = v_inc(nci)
         }
 
         var eff_analyzer = EffectAnalyzer.with_source(src)
-        eff_analyzer.analyze_program(parsed.arena, parsed.program, l0.fn_may_trap)
+        eff_analyzer.analyze_program(np.arena, np.program, l0.fn_may_trap)
         hir.effects = eff_analyzer.summaries
-        var ei = 0
-        while ei < len(eff_analyzer.diagnostics) {
-            diags.push(eff_analyzer.diagnostics[ei])
-            ei = v_inc(ei)
-        }
+        d84_finish_effect_and_surface_passes(np.arena, np.program, eff_analyzer.diagnostics, hir, diags)
 
         let all_clauses_ok = l0.all_clauses_proved()
-        let warnings = collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
-        if len(diags) == 0 && all_clauses_ok {
-            VerifyReport {
-                ok = true
-                diagnostics = diags
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
-            }
-        } else {
-            VerifyReport {
-                ok = false
-                diagnostics = diags
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = l0.l0_proofs
-                farkas_certified = l0.farkas_certified
-                bv_certified = l0.bv_certified
-                clauses_proved = l0.clauses_proved
-                clauses_refuted = l0.clauses_refuted
-                clauses_unsupported = l0.clauses_unsupported
-                hir = hir
-            }
-        }
+        let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
+        build_verify_report_impl(
+            diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
+        )
     }
 
     /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with verified view interfaces.
@@ -419,32 +748,10 @@ impl PureVerifier {
         strict_overflow Bool,
         view_ifaces List[ViewInterfaceManifest]
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, view_ifaces)
         }
     }
@@ -454,7 +761,9 @@ impl PureVerifier {
         src Text,
         strict_overflow Bool,
         sig_verified_impls List[SigImplWitnessKey]
-    ) VerifyReport {
+    ) VerifyReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
         PureVerifier.check_source_with_sig_witnesses_and_fns(src, strict_overflow, sig_verified_impls, [], false)
     }
 
@@ -466,32 +775,10 @@ impl PureVerifier {
         sig_verified_fns List[Text],
         enforce_sig_witness Bool
     ) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => {
                 let opts = if strict_overflow { VerifyOptions.strict() } else { VerifyOptions.default() }
                 PureVerifier.check_parsed_all_with_sig_fns(
@@ -503,64 +790,20 @@ impl PureVerifier {
 
     /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with explicit `VerifyOptions`.
     pub pure fn check_source_with_options(src Text, opts VerifyOptions) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => PureVerifier.check_parsed_with_options(parsed, src, opts)
         }
     }
 
     /// Runs the complete Pure-Taut parse -> resolve -> L0/kernel verify -> safety rules pipeline.
     pub pure fn check_source(src Text, strict_overflow Bool) VerifyReport
-        ensures !result.ok || len(result.diagnostics) == 0
+        ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
-            Err(se) => {
-                let d = Diag {
-                    code = DiagCode.E0001
-                    message = "syntax error: " ++ se.message
-                    hint = "fix syntax error before verification"
-                    line = se.span.line
-                    col = se.span.col
-                }
-                VerifyReport {
-                    ok = false
-                    diagnostics = [d]
-                    warnings = []
-                    proofs = []
-                    clause_outcomes = []
-                    l0_proofs = 0
-                    farkas_certified = 0
-                    bv_certified = 0
-                    clauses_proved = 0
-                    clauses_refuted = 0
-                    clauses_unsupported = 0
-                    hir = VerifiedHir.new(TypeTable.new())
-                }
-            }
+            Err(se) => VerifyReport.syntax_error(se)
             Ok(parsed) => PureVerifier.check_parsed(parsed, src, strict_overflow)
         }
     }
@@ -572,145 +815,46 @@ impl PureVerifier {
 
     /// Formats a `VerifyReport` for human CLI output.
     pub pure fn format_human(report VerifyReport) Text {
-        let b = text.TextBuilder.new()
-        if report.ok {
-            b.push("OK: verified cleanly (proofs=")
-            b.push_int(report.l0_proofs)
-            b.push(", farkas=")
-            b.push_int(report.farkas_certified)
-            b.push(", bv=")
-            b.push_int(report.bv_certified)
-            b.push(", clauses_proved=")
-            b.push_int(report.clauses_proved)
-            b.push(")")
-        } else {
-            if len(report.diagnostics) == 0 {
-                b.push("error[E0411]: fail-closed verification rejected unproved/refuted contract clauses")
-            }
-            var i = 0
-            while i < len(report.diagnostics) {
-                if i > 0 { b.push("\n") }
-                b.push(report.diagnostics[i].format())
-                i = v_inc(i)
-            }
-        }
-        b.finish()
+        verify_report_format_human_impl(report)
     }
 }
 
-pure fn verify_report_format_json_impl(report VerifyReport) Text {
-    let b = text.TextBuilder.new()
-    b.push("{\"ok\":")
-    b.push(if report.ok { "true" } else { "false" })
-    b.push(",\"l0_proofs\":")
-    b.push_int(report.l0_proofs)
-    b.push(",\"farkas_certified\":")
-    b.push_int(report.farkas_certified)
-    b.push(",\"bv_certified\":")
-    b.push_int(report.bv_certified)
-    b.push(",\"clauses_proved\":")
-    b.push_int(report.clauses_proved)
-    b.push(",\"clauses_refuted\":")
-    b.push_int(report.clauses_refuted)
-    b.push(",\"clauses_unsupported\":")
-    b.push_int(report.clauses_unsupported)
-    b.push(",\"diagnostics\":[")
-    var i = 0
-    while i < len(report.diagnostics) {
-        if i > 0 { b.push(",") }
-        let d = report.diagnostics[i]
-        b.push("{\"code\":\"")
-        b.push(d.code.code_str())
-        b.push("\",\"line\":")
-        b.push_int(d.line)
-        b.push(",\"col\":")
-        b.push_int(d.col)
-        b.push(",\"message\":\"")
-        push_json_escaped(b, d.message)
-        b.push("\"}")
-        i = v_inc(i)
-    }
-    b.push("],\"frames\":")
-    b.push(FrameAnalyzer.format_frames_json(report.hir.frames))
-    b.push(",\"fn_metrics\":[")
-    var mi = 0
-    while mi < len(report.hir.fn_metrics) {
-        if mi > 0 { b.push(",") }
-        let m = report.hir.fn_metrics[mi]
-        b.push("{\"fn_name\":\"")
-        push_json_escaped(b, m.fn_name)
-        b.push("\",\"l0_proved\":")
-        b.push_int(m.l0_proved)
-        b.push(",\"l1_z3_queries\":")
-        b.push_int(m.l1_z3_queries)
-        b.push(",\"max_z3_per_fn\":")
-        b.push_int(m.max_z3_per_fn)
-        b.push(",\"budget_exceeded\":")
-        b.push(if m.budget_exceeded { "true" } else { "false" })
-        b.push("}")
-        mi = v_inc(mi)
-    }
-    b.push("]}")
-    b.finish()
-}
-
-pure fn push_json_escaped(b text.TextBuilder, s Text) {
-    let n = s.len()
-    var i = 0
-    while i < n {
-        let c = s.byte_at(i)
-        if c == b'"' {
-            b.push("\\\"")
-        } else if c == b'\\' {
-            b.push("\\\\")
-        } else if c == b'\n' {
-            b.push("\\n")
-        } else if c == b'\r' {
-            b.push("\\r")
-        } else if c == b'\t' {
-            b.push("\\t")
-        } else if i >= 0 && i < n {
-            b.push(s.slice(i, v_inc(i)))
-        }
-        i = v_inc(i)
-    }
-}
-
-pure fn run_builtin_self_test() Bool {
+pure fn run_builtin_self_test() Int
+    ensures result >= 0 && result <= 4
+{
     // 1. Positive L0 + Farkas relational bounds + BV overflow + non-zero divisor test
     let ok_src = "pub pure fn safe_op(xs List[Int], i Int, d Int) Int\n    requires i >= 0\n    requires i <= 10000\n    requires i < len(xs)\n    requires d >= 1\n    requires d <= 100\n{\n    let v = xs[i]\n    let q = i / d\n    q + 1\n}\n"
     let r_ok = PureVerifier.check_source(ok_src, true)
     if !r_ok.ok || r_ok.farkas_certified < 1 || r_ok.bv_certified < 1 {
-        return false
+        return 0
     }
 
     // 2. Negative E0414 concrete counterexample probe
     let bad_sub = "pub pure fn remaining(x Int) Int\n    requires x >= 0\n    requires x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
     let r_ce = PureVerifier.check_source(bad_sub, false)
     if r_ce.ok || !r_ce.has_code(DiagCode.E0414) {
-        return false
+        return 1
     }
 
     // 3. Negative E0763 gate dominance
     let bad_gate = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn run_admin(u Int) Int { u }\npub fn bad_entry(u Int) Int { run_admin(u) }\n"
     let r_gate = PureVerifier.check_source(bad_gate, false)
     if r_gate.ok || !r_gate.has_code(DiagCode.E0763) {
-        return false
+        return 2
     }
 
     // 4. Negative E0821 linear double-consume
     let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn consume(t Tok) Int { t.v }\npub fn dbl(t Tok) Int {\n    let a = consume(t)\n    let b = consume(t)\n    a + b\n}\n"
     let r_lin = PureVerifier.check_source(bad_lin, false)
     if r_lin.ok || !r_lin.has_code(DiagCode.E0821) {
-        return false
+        return 3
     }
-
-    true
+    4
 }
 
 pub fn main() Int {
     let argv = args.raw_args()
-    if len(argv) < 2 {
+    if argv.len() < 2 {
         io.println("usage: taut-verify-pure check <file.taut> [--strict-overflow] [--json] | --self-test | --help")
         return 2
     }
@@ -724,16 +868,16 @@ pub fn main() Int {
         return 0
     }
     if cmd == "emit-lean-compositional" {
-        if len(argv) < 3 {
+        if argv.len() < 3 {
             io.println("error: missing <file.taut> argument")
             return 2
         }
         let in_path = argv[2]
         var out_path = ""
         var oi = 3
-        while oi < len(argv) {
+        while oi < argv.len() {
             let ni = v_inc(oi)
-            if argv[oi] == "--out" && ni < len(argv) {
+            if argv[oi] == "--out" && ni < argv.len() {
                 out_path = argv[ni]
                 oi = v_inc(ni)
             } else {
@@ -791,16 +935,16 @@ pub fn main() Int {
         }
     }
     if cmd == "emit-lean-frames" {
-        if len(argv) < 3 {
+        if argv.len() < 3 {
             io.println("error: missing <file.taut> argument")
             return 2
         }
         let in_path = argv[2]
         var out_path = ""
         var oi = 3
-        while oi < len(argv) {
+        while oi < argv.len() {
             let ni = v_inc(oi)
-            if argv[oi] == "--out" && ni < len(argv) {
+            if argv[oi] == "--out" && ni < argv.len() {
                 out_path = argv[ni]
                 oi = v_inc(ni)
             } else {
@@ -836,7 +980,7 @@ pub fn main() Int {
         }
     }
     if cmd == "--self-test" {
-        if run_builtin_self_test() {
+        if run_builtin_self_test() == 4 {
             io.println("taut-verify-pure: self-test PASS (4/4 core verifier checks + taut_kernel Farkas/BV)")
             return 0
         }
@@ -849,7 +993,7 @@ pub fn main() Int {
         var json_mode = false
         var max_z3 = 0
         var i = 2
-        while i < len(argv) {
+        while i < argv.len() {
             let a = argv[i]
             if a == "--strict-overflow" {
                 strict_ov = true
@@ -857,7 +1001,7 @@ pub fn main() Int {
                 json_mode = true
             } else if a == "--max-z3-per-fn" {
                 let ni = v_inc(i)
-                if ni < len(argv) {
+                if ni < argv.len() {
                     match parse_int_lit(argv[ni]) {
                         Some(v) => { max_z3 = if v < 0 { 0 } else { v } }
                         None => {}
@@ -893,5 +1037,244 @@ pub fn main() Int {
     } else {
         io.println("error: unknown command `" ++ cmd ++ "` (try `--help`)")
         2
+    }
+}
+
+// ============================================================================
+// Layer-3 P1: Self-Contained Zero-Axiom DepKernel Prelude & Offline Replayer
+// ============================================================================
+
+impl DepElabState {
+    /// Initializes the self-contained zero-axiom kernel prelude (`Nat`, `Eq`, `Int`, `Bool`,
+    /// `Eq.symm`, `Eq.trans`, `Eq.congrArg`) via `taut_kernel.DepP1Prelude`.
+    pure fn init_prelude() Result[DepElabState, Text] {
+        var st = DepElabState {
+            kernel = tk.DepKernel.new()
+            decls_json = []
+            ind_names = []
+            ctors = []
+            fns = []
+        }
+        discard tk.DepP1Prelude.init(st.kernel, st.decls_json, st.ind_names)?
+        Ok(st)
+    }
+
+    /// Elaborates a `calc { e_0; == e_1 : just_1; ...; == e_m : just_m }` equality chain inside an
+    /// inductive ADT theorem `match` arm directly into a kernel-checked `Eq.refl`/`Eq.symm`/`Eq.congrArg`/
+    /// `Eq.trans` proof term, returning exact `(edge_num, line, col, reason)` on ANY failing edge!
+    pure fn prove_arm_from_calc(
+        inout self,
+        arena syntax.AstArena,
+        calc_st syntax.StmtNode,
+        ctx tk.LocalCtx,
+        eq_ty_c tk.TermId,
+        arm_glhs tk.TermId,
+        arm_grhs tk.TermId,
+        thm_name Text,
+        rec_idx Int,
+        locals List[DepLocalBind],
+        recs List[DepRecBind],
+        inout used_deps List[Text],
+        fuel Int
+    ) Result[tk.TermId, (Int, Int, Int, Text)]
+        requires fuel >= 0
+    {
+        if calc_st.body.len() == 0 {
+            return Err((1, calc_st.span.line, calc_st.span.col, "empty `calc` chain inside match arm"))
+        }
+        let lv0 = self.kernel.levels.zero()
+        let eq_refl0 = self.kernel.terms.mk_const("Eq.refl", [lv0])
+        let eq_trans = self.kernel.terms.mk_c("Eq.trans")
+        let (init_t, _) = match self.elab_expr(arena, calc_st.expr, locals, "", -1, [], 0) {
+            Ok(v) => v
+            Err(e) => { return Err((1, calc_st.span.line, calc_st.span.col, e)) }
+        }
+        match self.kernel.is_def_eq(ctx, init_t, arm_glhs, fuel) {
+            Ok(true) => {}
+            _ => {
+                return Err((1, calc_st.span.line, calc_st.span.col, "`calc` starting term does not match arm LHS goal"))
+            }
+        }
+        var cur_t = init_t
+        var has_pf = false
+        var acc_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_c, init_t])
+        var ei = 0
+        while ei < calc_st.body.len() {
+            let edge_num = v_inc(ei)
+            let est = match arena_get_stmt(arena, calc_st.body[ei]) {
+                Some(s) => s
+                None => { return Err((edge_num, calc_st.span.line, calc_st.span.col, "missing `calc` edge")) }
+            }
+            if est.name != "==" {
+                return Err((edge_num, est.span.line, est.span.col, "v1 `calc` supports `==` only, found `" ++ est.name ++ "`"))
+            }
+            let (next_t, _) = match self.elab_expr(arena, est.expr, locals, "", -1, [], 0) {
+                Ok(v) => v
+                Err(e) => { return Err((edge_num, est.span.line, est.span.col, e)) }
+            }
+            var step_pf = self.kernel.terms.mk_apps(eq_refl0, [eq_ty_c, cur_t])
+            var edge_ok = false
+            if est.body.len() == 0 {
+                return Err((edge_num, est.span.line, est.span.col, "missing justification for `calc` edge"))
+            }
+            let jst = match arena_get_stmt(arena, est.body[0]) {
+                Some(s) => s
+                None => { return Err((edge_num, est.span.line, est.span.col, "missing justification node")) }
+            }
+            let jstmts = if jst.kind.tag() == syntax.StmtKind.StProof.tag() { jst.body } else { [est.body[0]] }
+            var edge_ev List[tk.TermId] = []
+            var is_rfl_only = true
+            var jsi = 0
+            while jsi < jstmts.len() {
+                match arena_get_stmt(arena, jstmts[jsi]) {
+                    Some(js) => if js.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        if syntax.CursorContextExtractor.expr_is_sorry_call(arena, js.expr) {
+                            return Err((edge_num, js.span.line, js.span.col, "unfinished `sorry()` hole in `calc` edge"))
+                        }
+                        match p2_extract_call_name_args(arena, js.expr) {
+                            Some((cn, ca)) => {
+                                let tk_k = CheckedTacticKind.parse_name(cn)
+                                if tk_k.tag() == CheckedTacticKind.TacRfl.tag() {
+                                } else if (tk_k.tag() == CheckedTacticKind.TacRw.tag()
+                                    || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && ca.len() == 1 {
+                                    is_rfl_only = false
+                                    match self.collect_arm_evidence_calls(
+                                        arena, ca[0], thm_name, rec_idx, locals, recs, edge_ev, used_deps
+                                    ) {
+                                        Err(e) => { return Err((edge_num, est.span.line, est.span.col, e)) }
+                                        Ok(_) => {}
+                                    }
+                                } else {
+                                    is_rfl_only = false
+                                    match self.collect_arm_evidence_calls(
+                                        arena, js.expr, thm_name, rec_idx, locals, recs, edge_ev, used_deps
+                                    ) {
+                                        Err(e) => { return Err((edge_num, est.span.line, est.span.col, e)) }
+                                        Ok(_) => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                jsi = v_inc(jsi)
+            }
+            if is_rfl_only && edge_ev.len() == 0 {
+                match self.kernel.is_def_eq(ctx, cur_t, next_t, fuel) {
+                    Ok(true) => { edge_ok = true }
+                    _ => {
+                        let lt = syntax.SyntaxFmt.expr_to_text(arena, est.lhs)
+                        let rt = syntax.SyntaxFmt.expr_to_text(arena, est.expr)
+                        return Err((edge_num, est.span.line, est.span.col, "`rfl()` failed: `" ++ lt ++ "` is not definitionally equal to `" ++ rt ++ "`"))
+                    }
+                }
+            } else {
+                match self.prove_arm_from_evidence(ctx, eq_ty_c, cur_t, next_t, edge_ev, fuel) {
+                    Ok(pf) => {
+                        step_pf = pf
+                        edge_ok = true
+                    }
+                    Err(e) => {
+                        let lt = syntax.SyntaxFmt.expr_to_text(arena, est.lhs)
+                        let rt = syntax.SyntaxFmt.expr_to_text(arena, est.expr)
+                        return Err((edge_num, est.span.line, est.span.col, "edge `" ++ lt ++ " == " ++ rt ++ "` failed: " ++ e))
+                    }
+                }
+            }
+            if edge_ok {
+                if !has_pf {
+                    acc_pf = step_pf
+                    has_pf = true
+                } else {
+                    acc_pf = self.kernel.terms.mk_apps(eq_trans, [eq_ty_c, init_t, cur_t, next_t, acc_pf, step_pf])
+                }
+                cur_t = next_t
+            }
+            ei = v_inc(ei)
+        }
+        match self.kernel.is_def_eq(ctx, cur_t, arm_grhs, fuel) {
+            Ok(true) => Ok(acc_pf)
+            _ => Err((calc_st.body.len(), calc_st.span.line, calc_st.span.col, "`calc` final RHS does not match arm RHS goal"))
+        }
+    }
+}
+
+pub record DepKernelElabReplayer {}
+
+impl DepKernelElabReplayer {
+    /// Elaborates & replays eligible inductive definitions, recursive functions, and equality
+    /// theorems in `prog` through `taut-kernel` offline with zero Lean binary required.
+    /// Strictly opt-in (`import std.proof` required) and strictly refuses `sorry()`-tainted decls!
+    pub pure fn elaborate_and_replay_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        sorry_taint SorryTaintReport
+    ) DepElabReport
+        ensures !sorry_taint.has_std_proof => result.replayed_certs == 0 && result.replayed_theorems == 0
+    {
+        if !sorry_taint.has_std_proof {
+            return DepElabReport.empty()
+        }
+        let st_arg = sorry_taint
+        var st = match DepElabState.init_prelude() {
+            Ok(s) => s
+            Err(_) => { return DepElabReport.empty() }
+        }
+        var rep = DepElabReport.empty()
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+                        discard st.try_elab_enum(arena, d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        if !st_arg.is_tainted(d.name) {
+                            if !st.try_elab_pure_rec_fn(arena, d) {
+                                st.try_elab_and_replay_theorem(arena, d, rep)
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        rep
+    }
+
+    /// Replays a recorded `taut-dep-kernel-cert-v1` JSON certificate completely offline
+    /// in a brand-new empty `taut-kernel` `DepKernel` (zero Lean binary, zero proof search).
+    pub pure fn replay_bundle_offline(bundle_json Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
+        let root = match json.JsonValue.parse(bundle_json) {
+            Ok(v) => v
+            Err(e) => { return Err("invalid dep-kernel bundle JSON: " ++ e.message) }
+        }
+        let aud = tk.DepBundleCodec.audit_bundle(root)
+        if aud.result.is_verified() && aud.verified >= 0 {
+            Ok(aud.verified)
+        } else {
+            Err("offline DepKernel replay rejected: " ++ aud.result.err_message())
+        }
+    }
+
+    /// Negative Control B helper: removes `dep_name` from a recorded certificate, re-seals SHA-256,
+    /// and attempts offline replay (MUST fail closed with `UnknownConst` if `dep_name` was used!).
+    pub pure fn remove_dep_and_replay(bundle_json Text, dep_name Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
+        let mutated = match tk.DepBundleCodec.remove_decl_and_reseal(bundle_json, dep_name) {
+            Ok(s) => s
+            Err(e) => { return Err(e.detail) }
+        }
+        let n = DepKernelElabReplayer.replay_bundle_offline(mutated)?
+        if n >= 0 {
+            Ok(n)
+        } else {
+            Err("negative verified declaration count")
+        }
     }
 }

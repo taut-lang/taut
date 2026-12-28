@@ -3,7 +3,7 @@
 
 import std.core as ops
 import std.verify
-import std.net.async_net as async_net
+import std.net.async_net
 
 // =========================================================================
 // 1. Formal Model Check: Alternating Shard & `ext_q` Fair Poll Prevents

@@ -5,6 +5,7 @@
 import std.collections
 import std.ffi
 import std.text
+import std.verify
 
 pub const MAX_API_INT Int = 9223372036854775807
 
@@ -178,7 +179,11 @@ impl ApiVersion {
         }
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_version_parse_contract")
     pub pure fn parse(raw Text) Option[ApiVersion] {
+        if raw.len() == 0 {
+            return None
+        }
         var s = raw.trim()
         match s.strip_prefix("taut-") {
             Some(r) => { s = r }
@@ -208,13 +213,18 @@ impl ApiVersion {
                 Some(v) => v
                 None => { return None }
             }
-            Some(ApiVersion.new(maj, min, pat, true))
+            if raw.len() > 0 { Some(ApiVersion.new(maj, min, pat, true)) } else { None }
         } else {
-            Some(ApiVersion.new(maj, min, 0, false))
+            if raw.len() > 0 { Some(ApiVersion.new(maj, min, 0, false)) } else { None }
         }
     }
 
-    pub pure fn parse_api_filename(fname Text) Option[ApiVersion] {
+    pub pure fn parse_api_filename(fname Text) Option[ApiVersion]
+        ensures match result { Some(_) => fname.len() > 0, None => true }
+    {
+        if fname.len() == 0 {
+            return None
+        }
         let mid = match fname.strip_prefix("taut") {
             Some(r) => match r.strip_suffix(".txt") {
                 Some(m) => m
@@ -229,10 +239,15 @@ impl ApiVersion {
         if b0 < b'0' || b0 > b'9' {
             return None
         }
-        ApiVersion.parse(mid)
+        match ApiVersion.parse(mid) {
+            Some(v) => Some(v)
+            None => None
+        }
     }
 
-    pub pure fn compare(self, other ApiVersion) Int {
+    pub pure fn compare(self, other ApiVersion) Int
+        ensures result == -1 || result == 0 || result == 1
+    {
         if self.major != other.major {
             return if self.major < other.major { -1 } else { 1 }
         }
@@ -249,7 +264,9 @@ impl ApiVersion {
         api_version_ge(self.major, self.minor, self.patch, floor.major, floor.minor, floor.patch)
     }
 
-    pub pure fn allows_api_introduced_in(self, intro ApiVersion) Bool {
+    pub pure fn allows_api_introduced_in(self, intro ApiVersion) Bool
+        ensures self.major == intro.major && self.minor == intro.minor => result
+    {
         if self.major != intro.major {
             self.major > intro.major
         } else {

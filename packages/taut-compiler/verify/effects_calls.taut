@@ -29,19 +29,19 @@ impl EffectAnalyzer {
             syntax.ExprKind.ExIdent => env.lookup_var_ty(en.text)
             syntax.ExprKind.ExRecordLit => {
                 let rtp = self.lookup_record_tparams(en.text)
-                if len(rtp) == 0 {
+                if rtp.len() == 0 {
                     en.text
                 } else {
                     var sb = text.TextBuilder.new()
                     sb.push(en.text)
                     sb.push("[")
                     var tpi = 0
-                    while tpi < len(rtp) {
+                    while tpi < rtp.len() {
                         if tpi > 0 { sb.push(",") }
                         let tp = rtp[tpi]
                         var found_arg = ""
                         var ai = 0
-                        while ai < len(en.args) && ai < len(en.arg_names) {
+                        while ai < en.args.len() && ai < en.arg_names.len() {
                             if self.lookup_record_field_ty(en.text, en.arg_names[ai]) == tp {
                                 found_arg = self.infer_expr_ty(arena, en.args[ai], fn_idx, env, nd)
                                 if !found_arg.is_empty() { break }
@@ -79,7 +79,7 @@ impl EffectAnalyzer {
             syntax.ExprKind.ExMatch => {
                 var best = ""
                 var ai = 0
-                while ai < len(en.arms) {
+                while ai < en.arms.len() {
                     let aty = self.infer_expr_ty(arena, en.arms[ai].body, fn_idx, env, nd)
                     if aty.starts_with("dyn ") {
                         return aty
@@ -106,7 +106,7 @@ impl EffectAnalyzer {
                     Some(cal) => {
                         if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                             let cidx = self.find_idx(cal.text)
-                            if cidx >= 0 && cidx < len(self.summaries) {
+                            if cidx >= 0 && cidx < self.summaries.len() {
                                 return self.summaries[cidx].ret_type_name
                             }
                         } else if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -114,7 +114,7 @@ impl EffectAnalyzer {
                                 Some(base) => {
                                     if base.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                         let cidx = self.find_idx(base.text ++ "." ++ cal.text)
-                                        if cidx >= 0 && cidx < len(self.summaries) {
+                                        if cidx >= 0 && cidx < self.summaries.len() {
                                             return self.summaries[cidx].ret_type_name
                                         }
                                     }
@@ -131,7 +131,7 @@ impl EffectAnalyzer {
                 let lty = self.infer_expr_ty(arena, en.lhs, fn_idx, env, nd)
                 let lh = effect_type_str_head(lty)
                 let la = effect_type_str_args(lty)
-                if lh == "List" && len(la) == 1 { la[0] } else { "" }
+                if lh == "List" && la.len() == 1 { la[0] } else { "" }
             }
             syntax.ExprKind.ExMethodCall => {
                 let rty = self.infer_expr_ty(arena, en.lhs, fn_idx, env, nd)
@@ -140,6 +140,7 @@ impl EffectAnalyzer {
                         Some(ln) => if ln.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
                             if ln.text == "BigInt" && en.text.match("zero" | "one" | "from") { "BigInt" }
                             else if ln.text == "TextBuilder" && en.text.match("new" | "with_capacity") { "TextBuilder" }
+                            else if ln.text == "WireSerializer" && en.text == "new" { "WireSerializer" }
                             else if ln.text == "JsonValue" && en.text.match("object" | "array" | "null") { "JsonValue" }
                             else if ln.text.match("Map" | "Set") && en.text.match("new" | "with_capacity") { ln.text }
                             else if ln.text.match("List" | "Bytes")
@@ -151,9 +152,12 @@ impl EffectAnalyzer {
                                 && en.text.match("new" | "from_bits") {
                                 ln.text
                             }
+                            else if effect_classify_simd_static_call(ln.text, en.text).0 && en.text != "store" {
+                                ln.text
+                            }
                             else if !ln.text.is_empty() && effect_is_upper_ascii(ln.text.byte_at(0)) {
                                 let sc_idx = self.find_idx(ln.text ++ "." ++ en.text)
-                                if sc_idx >= 0 && sc_idx < len(self.summaries) {
+                                if sc_idx >= 0 && sc_idx < self.summaries.len() {
                                     self.summaries[sc_idx].ret_type_name
                                 } else { "" }
                             }
@@ -174,6 +178,7 @@ impl EffectAnalyzer {
                         && en.text.match("rotate_left" | "rotate_right" | "pow" | "inv") {
                         return rty
                     }
+                    if effect_is_simd_vec_ty(rhead) { return effect_simd_instance_ret_ty(rhead, en.text) }
                     if effect_is_bigint_ty(rhead) {
                         if en.text.match("abs" | "neg" | "add" | "sub" | "mul" | "div" | "rem" | "pow") {
                             return "BigInt"
@@ -181,6 +186,7 @@ impl EffectAnalyzer {
                         if en.text == "to_int" { return "Option[Int]" }
                         if en.text.match("to_text" | "display") { return "Text" }
                     }
+                    if effect_is_wire_serializer_ty(rhead) && en.text == "finish" { return "Bytes" }
                     let rargs = effect_type_str_args(rty)
                     if !rhead.is_empty() && list_has_text(self.fn_tparams(fn_idx), rhead) {
                         return self.lookup_tparam_bound_ret_ty(fn_idx, rhead, en.text)
@@ -188,19 +194,19 @@ impl EffectAnalyzer {
                     if !rhead.is_empty() {
                         var raw_ret = ""
                         let cidx = self.find_idx(rhead ++ "." ++ en.text)
-                        if cidx >= 0 && cidx < len(self.summaries) {
+                        if cidx >= 0 && cidx < self.summaries.len() {
                             raw_ret = self.summaries[cidx].ret_type_name
                         } else {
                             let tis = self.find_trait_impl_summaries(rhead, en.text)
-                            if len(tis) > 0 {
+                            if tis.len() > 0 {
                                 let t0 = tis[0]
-                                if t0 >= 0 && t0 < len(self.summaries) {
+                                if t0 >= 0 && t0 < self.summaries.len() {
                                     raw_ret = self.summaries[t0].ret_type_name
                                 }
                             }
                             if raw_ret.is_empty() {
                                 var pi = 0
-                                while pi < len(self.trait_impl_pairs) {
+                                while pi < self.trait_impl_pairs.len() {
                                     let pr = self.trait_impl_pairs[pi]
                                     if pr.type_name == rhead && !list_has_text(pr.explicit_methods, en.text) {
                                         match self.find_trait_method(pr.trait_name, en.text) {
@@ -215,7 +221,7 @@ impl EffectAnalyzer {
                                 }
                             }
                         }
-                        if !raw_ret.is_empty() && len(rargs) > 0 {
+                        if !raw_ret.is_empty() && rargs.len() > 0 {
                             effect_subst_type_str(raw_ret, self.lookup_record_tparams(rhead), rargs)
                         } else {
                             raw_ret
@@ -256,14 +262,14 @@ impl EffectAnalyzer {
         env EffectEnv,
         depth Int
     ) Text {
-        let n = len(stmts)
+        let n = stmts.len()
         if n == 0 || depth > 24 {
             return ""
         }
         var blk_env = env.clone_env()
         let last_i = n - 1
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             if i < last_i {
                 match arena_get_stmt(arena, stmts[i]) {
                     Some(st) => {
@@ -291,7 +297,7 @@ impl EffectAnalyzer {
             }
             i = v_inc(i)
         }
-        if last_i < 0 || last_i >= len(stmts) {
+        if last_i < 0 || last_i >= stmts.len() {
             return ""
         }
         match arena_get_stmt(arena, stmts[last_i]) {
@@ -320,7 +326,7 @@ impl EffectAnalyzer {
         depth Int
     ) {
         var ai = 0
-        while ai < len(args) {
+        while ai < args.len() {
             match arena_get_expr(arena, args[ai]) {
                 Some(an) => {
                     let k = an.kind.tag()
@@ -362,7 +368,7 @@ impl EffectAnalyzer {
         depth Int
     ) {
         var ai = 0
-        while ai < len(args) {
+        while ai < args.len() {
             match arena_get_expr(arena, args[ai]) {
                 Some(an) => {
                     let k = an.kind.tag()
@@ -382,7 +388,7 @@ impl EffectAnalyzer {
                             v_inc(depth)
                         )
                         self.mark_alias_escaped(al, res)
-                        if len(al.lambda_mutated) > 0 {
+                        if al.lambda_mutated.len() > 0 {
                             effect_invalidate_captured_vars(al.lambda_mutated, env)
                         }
                     }
@@ -415,7 +421,7 @@ impl EffectAnalyzer {
                     if recv.text == "JsonValue" && effect_is_json_method(mname) {
                         res.mask.heap_alloc = true; res.mask.may_trap = true; return res
                     }
-                    if recv.text == "TextBuilder" && effect_is_text_builder_method(mname) {
+                    if effect_is_builder_or_wire_static_call(recv.text, mname) {
                         res.mask.heap_alloc = true; return res
                     }
                 }
@@ -427,16 +433,17 @@ impl EffectAnalyzer {
                     if recv.text == "JsonValue" && effect_is_json_method(mname) {
                         res.mask.heap_alloc = true; res.mask.may_trap = true; return res
                     }
-                    if recv.text == "TextBuilder" && effect_is_text_builder_method(mname) {
+                    if effect_is_builder_or_wire_static_call(recv.text, mname) {
                         res.mask.heap_alloc = true; return res
                     }
-                    if effect_is_pure_crypto_mod_call(recv.text, mname) {
+                    if effect_is_pure_crypto_mod_call(recv.text, mname)
+                        || effect_is_pure_cross_pkg_mod_call(recv.text, mname) {
                         res.mask.heap_alloc = true; return res
                     }
                     if effect_is_pure_math_mod_call(recv.text, mname) {
                         return res
                     }
-                    if recv.text.match("io" | "fs" | "net" | "os" | "process") {
+                    if effect_is_unshadowed_io_mod(recv.text, env, outer_decls) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -462,6 +469,21 @@ impl EffectAnalyzer {
                         )
                         return res
                     }
+                    let (is_simd_s, simd_s_trap) = effect_classify_simd_static_call(recv.text, mname)
+                    if is_simd_s {
+                        self.propagate_arg_closure_mutations(
+                            arena,
+                            en.args,
+                            fn_idx,
+                            has_l0,
+                            in_wrapping,
+                            env,
+                            res,
+                            depth
+                        )
+                        if simd_s_trap { res.mask.may_trap = true }
+                        return res
+                    }
                     if recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "Text" | "text")
                         && (effect_is_allocating_static_call(mname) || effect_is_extra_alloc_static_call(mname)) {
                         self.propagate_arg_closure_mutations(
@@ -476,12 +498,22 @@ impl EffectAnalyzer {
                         )
                         res.mask.heap_alloc = true; return res
                     }
+                    if !list_has_text(env.scope_vars, recv.text)
+                        && env.lookup_var_ty(recv.text).is_empty()
+                        && list_has_text(self.fn_tparams(fn_idx), recv.text) {
+                        match self.analyze_bounded_tparam_method_call(
+                            arena, en, recv.text, mname, fn_idx, has_l0, in_wrapping, env, outer_decls, depth
+                        ) {
+                            Some(bres) => { return bres }
+                            None => {}
+                        }
+                    }
                     if !mname.is_empty() && effect_is_upper_ascii(mname.byte_at(0)) {
                         self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
                         res.mask.heap_alloc = true; return res
                     }
                     let cidx = self.find_idx(recv.text ++ "." ++ mname)
-                    if cidx >= 0 && cidx < len(self.summaries) {
+                    if cidx >= 0 && cidx < self.summaries.len() {
                         return self.apply_call_effects(
                             arena,
                             cidx,
@@ -519,8 +551,8 @@ impl EffectAnalyzer {
                     if recv_is_unshadowed
                         && ((((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
                             || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
-                        || (recv.text.match("Wrapping" | "Saturating" | "ModInt")
-                            && mname.match("new" | "from_bits" | "try_from"))
+                        || (recv.text.match("Wrapping" | "Saturating" | "ModInt") && mname.match("new" | "from_bits" | "try_from"))
+                        || (recv.text.match("Ptr" | "MutPtr") && mname.match("of" | "null"))
                         || (recv.text.match("types" | "core")
                             && effect_is_pure_std_zero_heap_intrinsic(mname))) {
                         self.propagate_arg_closure_mutations(
@@ -537,7 +569,7 @@ impl EffectAnalyzer {
                     }
                     if recv_is_unshadowed {
                         let midx = self.find_idx(mname)
-                        if midx >= 0 && midx < len(self.summaries) {
+                        if midx >= 0 && midx < self.summaries.len() {
                             return self.apply_call_effects(
                                 arena,
                                 midx,
@@ -597,7 +629,7 @@ impl EffectAnalyzer {
                             res.mask.heap_alloc = true; return res
                         }
                         let qcidx = self.find_idx(recv.text ++ "." ++ mname)
-                        if qcidx >= 0 && qcidx < len(self.summaries) {
+                        if qcidx >= 0 && qcidx < self.summaries.len() {
                             return self.apply_call_effects(
                                 arena, qcidx, en.args, en.arg_names, false,
                                 fn_idx, has_l0, in_wrapping, env, outer_decls, depth
@@ -637,9 +669,9 @@ impl EffectAnalyzer {
                     if !tm.is_pure { res.mask.io = true }
                     // Invalidate any `inout` callback argument passed to a `dyn Trait` method (`b.swap(f)`)!
                     var ii = 0
-                    while ii < len(tm.inout_param_idxs) {
+                    while ii < tm.inout_param_idxs.len() {
                         let ipidx = tm.inout_param_idxs[ii]
-                        let has_self = len(tm.all_param_names) > 0 && tm.all_param_names[0] == "self"
+                        let has_self = tm.all_param_names.len() > 0 && tm.all_param_names[0] == "self"
                         match effect_resolve_call_arg(en.args, en.arg_names, tm.all_param_names, ipidx, has_self) {
                             Some(aeid) => {
                                 match arena_get_expr(arena, aeid) {
@@ -672,11 +704,11 @@ impl EffectAnalyzer {
             }
             // Also union effects of any known `impl Trait for Type` / default method implementing `(tname, mname)`
             var tii = 0
-            while tii < len(self.trait_impls) {
+            while tii < self.trait_impls.len() {
                 let ti_rec = self.trait_impls[tii]
                 if ti_rec.trait_name == tname && ti_rec.method_name == mname {
                     let iidx = self.find_idx(ti_rec.impl_fn_name)
-                    if iidx >= 0 && iidx < len(self.summaries) {
+                    if iidx >= 0 && iidx < self.summaries.len() {
                         discard res.mask.union_with(self.summaries[iidx].total_effects)
                     }
                 }
@@ -690,7 +722,9 @@ impl EffectAnalyzer {
         // unparameterized user `record Span` (e.g. `syntax.Span.merge`) resolves to its real `impl Span` summary when present.
         let is_user_span_impl = recv_head.match("Span" | "MutSpan") && !recv_ty.contains("[")
             && self.find_idx(recv_head ++ "." ++ mname) >= 0
-        if effect_is_builtin_container_ty(recv_head) && !is_user_span_impl {
+        let is_builtin_user_impl = !effect_is_recognized_builtin_method(recv_head, mname)
+            && self.find_idx(recv_head ++ "." ++ mname) >= 0
+        if effect_is_builtin_container_ty(recv_head) && !is_user_span_impl && !is_builtin_user_impl {
             if effect_is_combinator_method(mname) || !effect_is_pure_builtin_method(mname) {
                 self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             }
@@ -734,8 +768,8 @@ impl EffectAnalyzer {
             }
             let exact_impl0 = self.find_idx(recv_head ++ "." ++ mname)
             let exact_impl = if exact_impl0 >= 0 { exact_impl0 } else if short_head != recv_head { self.find_idx(short_head ++ "." ++ mname) } else { -1 }
-            if exact_impl >= 0 && exact_impl < len(self.summaries) {
-                let has_self = len(self.summaries[exact_impl].all_param_names) > 0
+            if exact_impl >= 0 && exact_impl < self.summaries.len() {
+                let has_self = self.summaries[exact_impl].all_param_names.len() > 0
                     && self.summaries[exact_impl].all_param_names[0] == "self"
                 return self.apply_call_effects(
                     arena,
@@ -754,11 +788,11 @@ impl EffectAnalyzer {
             let tis2 = self.find_trait_impl_summaries(recv_head, mname)
             var found_trait_impl = false
             var tci = 0
-            while tci < len(tis2) {
+            while tci < tis2.len() {
                 let tsi = tis2[tci]
-                if tsi >= 0 && tsi < len(self.summaries) {
+                if tsi >= 0 && tsi < self.summaries.len() {
                     found_trait_impl = true
-                    let has_self = len(self.summaries[tsi].all_param_names) > 0
+                    let has_self = self.summaries[tsi].all_param_names.len() > 0
                         && self.summaries[tsi].all_param_names[0] == "self"
                     res.merge_with(
                         self.apply_call_effects(
@@ -784,13 +818,13 @@ impl EffectAnalyzer {
             // Inherited trait default method on `impl Trait for X {}`
             var found_trait_def = false
             var pri = 0
-            while pri < len(self.trait_impl_pairs) {
+            while pri < self.trait_impl_pairs.len() {
                 let pr = self.trait_impl_pairs[pri]
                 if pr.type_name == recv_head && !list_has_text(pr.explicit_methods, mname) {
                     let def_idx = self.find_idx(pr.trait_name ++ "." ++ mname)
-                    if def_idx >= 0 && def_idx < len(self.summaries) {
+                    if def_idx >= 0 && def_idx < self.summaries.len() {
                         found_trait_def = true
-                        let has_self = len(self.summaries[def_idx].all_param_names) > 0
+                        let has_self = self.summaries[def_idx].all_param_names.len() > 0
                             && self.summaries[def_idx].all_param_names[0] == "self"
                         res.merge_with(
                             self.apply_call_effects(
@@ -826,13 +860,18 @@ impl EffectAnalyzer {
             if effect_is_json_ty(recv_head) && effect_is_json_method(mname) {
                 res.mask.heap_alloc = true; res.mask.may_trap = true; return res
             }
-            if effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname) {
+            if effect_is_builder_or_wire_inst_call(recv_head, mname) {
                 res.mask.heap_alloc = true; return res
+            }
+            let (is_simd_i, simd_i_trap) = effect_classify_simd_instance_call(short_head, mname)
+            if is_simd_i {
+                if simd_i_trap { res.mask.may_trap = true }
+                return res
             }
             if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
                 || (recv_head.match("Wrapping" | "Saturating" | "ModInt")
                 && mname.match("new" | "from_bits" | "try_from" | "rotate_left" | "rotate_right" | "pow" | "inv"))
-                || (mname == "name" && len(en.args) == 0 && list_has_text(self.enum_name_types, short_head))
+                || (mname == "name" && en.args.len() == 0 && list_has_text(self.enum_name_types, short_head))
                 || (recv_head.starts_with("syntax.") && mname.match("is_some" | "is_none" | "is_valid" | "is_dummy")) {
                 return res
             }
@@ -851,11 +890,11 @@ impl EffectAnalyzer {
         let mis = self.find_method_sfx_summaries(mname)
         var matched_impl = false
         var mci = 0
-        while mci < len(mis) {
+        while mci < mis.len() {
             let si = mis[mci]
-            if si >= 0 && si < len(self.summaries) {
+            if si >= 0 && si < self.summaries.len() {
                 matched_impl = true
-                let has_self = len(self.summaries[si].all_param_names) > 0
+                let has_self = self.summaries[si].all_param_names.len() > 0
                     && self.summaries[si].all_param_names[0] == "self"
                 res.merge_with(
                     self.apply_call_effects(
@@ -913,7 +952,7 @@ impl EffectAnalyzer {
                 res.mask.heap_alloc = true
             }
             let cb_slot = if mname == "fold" { 1 } else { 0 }
-            if cb_slot < len(en.args) {
+            if cb_slot < en.args.len() {
                 let cb = self.classify_callable_expr(
                     arena,
                     en.args[cb_slot],
@@ -973,7 +1012,7 @@ impl EffectAnalyzer {
         var res = ExprEffectRes.empty()
         let nd = v_inc(depth)
         var ai = 0
-        while ai < len(args) {
+        while ai < args.len() {
             res.merge_with(self.analyze_expr(arena, args[ai], fn_idx, has_l0, in_wrapping, env, outer_decls, nd))
             ai = v_inc(ai)
         }
@@ -1007,7 +1046,7 @@ impl EffectAnalyzer {
                     if base.kind.tag() == syntax.ExprKind.ExIdent.tag()
                         && EffectAnalyzer.lookup_alias(env.aliases, base.text).is_none() {
                         res.merge_with(self.analyze_call_args(arena, en.args, fn_idx, has_l0, in_wrapping, env, outer_decls, depth))
-                        if base.text.match("io" | "fs" | "net" | "os" | "process") {
+                        if effect_is_unshadowed_io_mod(base.text, env, outer_decls) {
                             self.propagate_arg_closure_mutations(
                                 arena,
                                 en.args,
@@ -1047,7 +1086,8 @@ impl EffectAnalyzer {
                             )
                             res.mask.heap_alloc = true; return res
                         }
-                        if effect_is_pure_crypto_mod_call(base.text, cal.text) {
+                        if effect_is_pure_crypto_mod_call(base.text, cal.text)
+                            || effect_is_pure_cross_pkg_mod_call(base.text, cal.text) {
                             res.mask.heap_alloc = true
                             return res
                         }
@@ -1064,7 +1104,7 @@ impl EffectAnalyzer {
                             && env.lookup_var_ty(base.text).is_empty() {
                             self.find_idx(cal.text)
                         } else { -1 }
-                        if cidx >= 0 && cidx < len(self.summaries) {
+                        if cidx >= 0 && cidx < self.summaries.len() {
                             res.merge_with(self.apply_call_effects(
                                     arena, cidx, en.args, en.arg_names, false, fn_idx, has_l0, in_wrapping, env, outer_decls, depth
                             ))
@@ -1201,7 +1241,7 @@ impl EffectAnalyzer {
             None => {}
         }
         let cidx = self.find_idx(cname)
-        if cidx >= 0 && cidx < len(self.summaries) {
+        if cidx >= 0 && cidx < self.summaries.len() {
             res.merge_with(
                 self.apply_call_effects(
                     arena,
@@ -1221,12 +1261,10 @@ impl EffectAnalyzer {
         }
         if list_has_text(self.extern_fns, cname) {
             self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
-            discard res.mask.union_with(EffectMask.all())
+            self.apply_extern_call_effect(cname, res.mask)
             return res
         }
-        if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")
-            || effect_is_zero_heap_atomic_intrinsic(cname)
-            || effect_is_pure_std_zero_heap_intrinsic(cname) {
+        if effect_is_zero_heap_builtin_free_call(cname) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             return res
         }
@@ -1239,10 +1277,7 @@ impl EffectAnalyzer {
             res.mask.io = true
             return res
         }
-        if cname.match(
-            "alloc" | "atomic_new" | "List" | "Bytes" | "push" | "list_filled"
-            | "buf_new" | "buf_push_byte" | "buf_push_int" | "buf_push_str" | "buf_push_text" | "buf_finish"
-        ) || effect_is_pure_std_heap_intrinsic(cname) {
+        if effect_is_heap_builtin_free_call(cname) {
             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
             res.mask.heap_alloc = true
             return res
@@ -1254,122 +1289,5 @@ impl EffectAnalyzer {
         self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
         discard res.mask.union_with(EffectMask.all())
         res
-    }
-
-    pure fn apply_alias_call(
-        self,
-        arena syntax.AstArena,
-        al LocalFnAlias,
-        call_args List[syntax.ExprId],
-        call_arg_names List[Text],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
-        inout env EffectEnv,
-        outer_decls List[Text],
-        depth Int
-    ) ExprEffectRes {
-        var res = ExprEffectRes.empty()
-        match al.kind {
-            AliasKind.AliasFn => {
-                let cidx = self.find_idx(al.target_fn)
-                if cidx >= 0 && cidx < len(self.summaries) {
-                    return self.apply_call_effects(
-                        arena,
-                        cidx,
-                        call_args,
-                        call_arg_names,
-                        false,
-                        fn_idx,
-                        has_l0,
-                        in_wrapping,
-                        env,
-                        outer_decls,
-                        depth
-                    )
-                }
-                self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                discard res.mask.union_with(EffectMask.all())
-                res
-            }
-            AliasKind.AliasParam => {
-                res.add_param(al.param_idx)
-                self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
-                res
-            }
-            AliasKind.AliasLambda => {
-                discard res.mask.union_with(al.lambda_effects)
-                var ui = 0
-                while ui < len(al.lambda_used_params) {
-                    res.add_param(al.lambda_used_params[ui])
-                    ui = v_inc(ui)
-                }
-                effect_invalidate_captured_vars(al.lambda_mutated, env)
-                if !al.lambda_effects.is_empty() || al.has_inout_param || len(al.lambda_used_params) > 0 {
-                    self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                }
-                if al.has_inout_param || len(al.lambda_used_params) > 0 {
-                    effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
-                }
-                res
-            }
-            AliasKind.AliasChoice => {
-                discard res.mask.union_with(al.lambda_effects)
-                var ui = 0
-                while ui < len(al.lambda_used_params) {
-                    res.add_param(al.lambda_used_params[ui])
-                    ui = v_inc(ui)
-                }
-                effect_invalidate_captured_vars(al.lambda_mutated, env)
-                var fi = 0
-                while fi < len(al.target_fns) {
-                    let cidx = self.find_idx(al.target_fns[fi])
-                    if cidx >= 0 && cidx < len(self.summaries) {
-                        res.merge_with(
-                            self.apply_call_effects(
-                                arena,
-                                cidx,
-                                call_args,
-                                call_arg_names,
-                                false,
-                                fn_idx,
-                                has_l0,
-                                in_wrapping,
-                                env,
-                                outer_decls,
-                                depth
-                            )
-                        )
-                    } else {
-                        self.propagate_arg_closure_mutations(
-                            arena,
-                            call_args,
-                            fn_idx,
-                            has_l0,
-                            in_wrapping,
-                            env,
-                            res,
-                            depth
-                        )
-                        discard res.mask.union_with(EffectMask.all())
-                    }
-                    fi = v_inc(fi)
-                }
-                if !al.lambda_effects.is_empty() || al.has_inout_param || len(al.lambda_used_params) > 0 {
-                    self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                }
-                if al.has_inout_param || len(al.lambda_used_params) > 0 {
-                    effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
-                }
-                res
-            }
-            AliasKind.AliasUnknown => {
-                self.propagate_arg_closure_mutations(arena, call_args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                effect_invalidate_mut_arg_idents(arena, call_args, env, outer_decls)
-                discard res.mask.union_with(EffectMask.all())
-                res
-            }
-        }
     }
 }

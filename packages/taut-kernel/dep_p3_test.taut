@@ -1,0 +1,602 @@
+// packages/taut-kernel/dep_p3_test.taut
+// Unit & Offline-Replay Tests for Layer-3 P3 Kernel Primitives:
+//   - Zero-axiom `DepP3Prelude` (`Nat.sub` truncated subtraction `0-1==0` & `succ(m)-succ(n)==m-n`,
+//     `Fin[N]` + `Fin.elim0`, `Vec[T, n]` constructor-index discrimination, `AccNat.wf_rec` well-founded recursion)
+//   - Universe constraint cycle detection (`DepUniverseGraph`) & strict positivity rejection
+//   - Offline `DepBundleCodec.audit_bundle` replay + tamper rejection
+//   - Fail-closed `ReceiptAuditor.audit_json_strict` for `PROVED_CLEAN` (`axioms: []`) vs `PROVED_WITH_AXIOMS`!
+
+import std.encoding.json
+import std.testing
+import std.text
+
+@test
+fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
+    var k = DepKernel.new()
+    var decls List[json.JsonValue] = []
+    match DepP3Prelude.init(k, decls) {
+        Ok(_) => {}
+        Err(e) => {
+            testing.assert_true(false, "DepP3Prelude.init failed: " ++ e.format())
+            return
+        }
+    }
+
+    let lv0 = k.levels.zero()
+    let lv1 = k.levels.one()
+    let no_lp List[Text] = []
+    let nat_c = k.terms.mk_c("Nat")
+    let nat_z = k.terms.mk_c("Nat.zero")
+    let nat_s = k.terms.mk_c("Nat.succ")
+    let sub_c = k.terms.mk_c("Nat.sub")
+    let eq0 = k.terms.mk_const("Eq", [lv0])
+    let refl0 = k.terms.mk_const("Eq.refl", [lv0])
+
+    // 1. Truncated subtraction `0 - 1 == 0` proved by `Eq.refl`!
+    let one = k.terms.mk_app(nat_s, nat_z)
+    let sub_0_1 = k.terms.mk_apps(sub_c, [nat_z, one])
+    let thm_0_1_ty = k.terms.mk_apps(eq0, [nat_c, sub_0_1, nat_z])
+    let thm_0_1_val = k.terms.mk_apps(refl0, [nat_c, nat_z])
+    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("thm_nat_sub_0_1", no_lp, thm_0_1_ty, thm_0_1_val, true)) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "thm_nat_sub_0_1 failed: " ++ e.format()) }
+    }
+
+    // 2. Truncated subtraction `succ(m) - succ(n) == m - n` proved by `Eq.refl`!
+    let fv_m = k.fresh_fvar()
+    let fv_n = k.fresh_fvar()
+    let tm = k.terms.mk_fvar(fv_m)
+    let tn = k.terms.mk_fvar(fv_n)
+    let sm = k.terms.mk_app(nat_s, tm)
+    let sn = k.terms.mk_app(nat_s, tn)
+    let sub_sm_sn = k.terms.mk_apps(sub_c, [sm, sn])
+    let sub_m_n = k.terms.mk_apps(sub_c, [tm, tn])
+    let eq_ss = k.terms.mk_apps(eq0, [nat_c, sub_sm_sn, sub_m_n])
+    let thm_ss_ty_1 = DepP3Prelude.mk_pi_fv(k, fv_n, "n", nat_c, eq_ss)
+    let thm_ss_ty = DepP3Prelude.mk_pi_fv(k, fv_m, "m", nat_c, thm_ss_ty_1)
+    let refl_mn = k.terms.mk_apps(refl0, [nat_c, sub_m_n])
+    let thm_ss_v1 = DepP3Prelude.mk_lam_fv(k, fv_n, "n", nat_c, refl_mn)
+    let thm_ss_val = DepP3Prelude.mk_lam_fv(k, fv_m, "m", nat_c, thm_ss_v1)
+    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("thm_nat_sub_succ_succ", no_lp, thm_ss_ty, thm_ss_val, true)) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "thm_nat_sub_succ_succ failed: " ++ e.format()) }
+    }
+
+    // Negative control: `0 - 1 == 1` MUST be rejected by `DepKernel`!
+    let bad_0_1_ty = k.terms.mk_apps(eq0, [nat_c, sub_0_1, one])
+    assert k.add_def(DepDefInput.new("bad_nat_sub_0_1", no_lp, bad_0_1_ty, thm_0_1_val, true)).is_err()
+
+    // 3. `Fin[0]` elimination into `Nat` (`Fin.elim0.{1} Nat f`) — 0 axioms!
+    let fin_c = k.terms.mk_c("Fin")
+    let fin0 = k.terms.mk_app(fin_c, nat_z)
+    let elim0_1 = k.terms.mk_const("Fin.elim0", [lv1])
+    let fv_f = k.fresh_fvar()
+    let tf = k.terms.mk_fvar(fv_f)
+    let fin0_nat_ty = DepP3Prelude.mk_pi_fv(k, fv_f, "f", fin0, nat_c)
+    let elim0_app = k.terms.mk_apps(elim0_1, [nat_c, tf])
+    let fin0_nat_val = DepP3Prelude.mk_lam_fv(k, fv_f, "f", fin0, elim0_app)
+    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("fin0_to_nat", no_lp, fin0_nat_ty, fin0_nat_val, false)) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "fin0_to_nat failed: " ++ e.format()) }
+    }
+
+    // 4. Indexed `Vec[T, n]` + `vec_head` omitting `VNil` with concrete `Nat.zero_ne_succ` impossibility witness!
+    let u_lv = k.levels.param("u")
+    let type_u = k.mk_type_u(u_lv)
+    let vec_u = k.terms.mk_const("Vec", [u_lv])
+    let fv_T = k.fresh_fvar()
+    let fv_k = k.fresh_fvar()
+    let fv_hd = k.fresh_fvar()
+    let fv_tl = k.fresh_fvar()
+    let tT = k.terms.mk_fvar(fv_T)
+    let tk_v = k.terms.mk_fvar(fv_k)
+    let thd = k.terms.mk_fvar(fv_hd)
+    let vec_ty_1 = DepP3Prelude.mk_pi_fv(k, fv_n, "n", nat_c, type_u)
+    let vec_ty = DepP3Prelude.mk_pi_fv(k, fv_T, "T", type_u, vec_ty_1)
+    let vec_T_0 = k.terms.mk_apps(vec_u, [tT, nat_z])
+    let vnil_ty = DepP3Prelude.mk_pi_fv(k, fv_T, "T", type_u, vec_T_0)
+    let sk_v = k.terms.mk_app(nat_s, tk_v)
+    let vec_T_k = k.terms.mk_apps(vec_u, [tT, tk_v])
+    let vec_T_sk = k.terms.mk_apps(vec_u, [tT, sk_v])
+    var vcons_ty = DepP3Prelude.mk_pi_fv(k, fv_tl, "tail", vec_T_k, vec_T_sk)
+    vcons_ty = DepP3Prelude.mk_pi_fv(k, fv_k, "k", nat_c, vcons_ty)
+    vcons_ty = DepP3Prelude.mk_pi_fv(k, fv_hd, "head", tT, vcons_ty)
+    vcons_ty = DepP3Prelude.mk_pi_fv(k, fv_T, "T", type_u, vcons_ty)
+    match DepP3Prelude.reg_ind(
+        k, decls, DepIndInput.new(
+            "Vec",
+            ["u"],
+            1,
+            vec_ty,
+            [DepCtorInput.new("Vec.VNil", vnil_ty), DepCtorInput.new("Vec.VCons", vcons_ty)]
+        )
+    ) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "Vec inductive failed: " ++ e.format()) }
+    }
+
+    let su_lv = k.levels.succ(u_lv)
+    let vec_rec_su_u = k.terms.mk_rec("Vec.rec", [su_lv, u_lv])
+    let false_rec_su = k.terms.mk_rec("False.rec", [su_lv])
+    let zns_c = k.terms.mk_c("Nat.zero_ne_succ")
+    let false_c = k.terms.mk_c("False")
+    let fv_v = k.fresh_fvar()
+    let fv_idx = k.fresh_fvar()
+    let fv_eq = k.fresh_fvar()
+    let tv = k.terms.mk_fvar(fv_v)
+    let tidx = k.terms.mk_fvar(fv_idx)
+    let teq = k.terms.mk_fvar(fv_eq)
+    let vec_T_sn = k.terms.mk_apps(vec_u, [tT, sn])
+    var head_ty = DepP3Prelude.mk_pi_fv(k, fv_v, "v", vec_T_sn, tT)
+    head_ty = DepP3Prelude.mk_pi_fv(k, fv_n, "n", nat_c, head_ty)
+    head_ty = DepP3Prelude.mk_pi_fv(k, fv_T, "T", type_u, head_ty)
+
+    let vec_T_idx = k.terms.mk_apps(vec_u, [tT, tidx])
+    let eq_idx_sn = k.terms.mk_apps(eq0, [nat_c, tidx, sn])
+    let mot_cod = k.terms.mk_arrow(eq_idx_sn, tT)
+    let head_mot_1 = DepP3Prelude.mk_const_lam(k, vec_T_idx, mot_cod)
+    let head_mot = DepP3Prelude.mk_lam_fv(k, fv_idx, "idx", nat_c, head_mot_1)
+
+    let eq_0_sn = k.terms.mk_apps(eq0, [nat_c, nat_z, sn])
+    let false_mot_T = DepP3Prelude.mk_const_lam(k, false_c, tT)
+    let zns_app = k.terms.mk_apps(zns_c, [tn, teq])
+    let nil_exfalso = k.terms.mk_apps(false_rec_su, [false_mot_T, zns_app])
+    let head_minor_nil = DepP3Prelude.mk_lam_fv(k, fv_eq, "h", eq_0_sn, nil_exfalso)
+
+    let eq_sk_sn = k.terms.mk_apps(eq0, [nat_c, sk_v, sn])
+    let eq_k_sn = k.terms.mk_apps(eq0, [nat_c, tk_v, sn])
+    let ih_arr = k.terms.mk_arrow(eq_k_sn, tT)
+    var head_minor_cons = DepP3Prelude.mk_const_lam(k, eq_sk_sn, thd)
+    head_minor_cons = DepP3Prelude.mk_const_lam(k, ih_arr, head_minor_cons)
+    head_minor_cons = DepP3Prelude.mk_lam_fv(k, fv_tl, "tail", vec_T_k, head_minor_cons)
+    head_minor_cons = DepP3Prelude.mk_lam_fv(k, fv_k, "k", nat_c, head_minor_cons)
+    head_minor_cons = DepP3Prelude.mk_lam_fv(k, fv_hd, "head", tT, head_minor_cons)
+
+    let refl_sn = k.terms.mk_apps(refl0, [nat_c, sn])
+    var head_val = k.terms.mk_apps(vec_rec_su_u, [tT, head_mot, head_minor_nil, head_minor_cons, sn, tv, refl_sn])
+    head_val = DepP3Prelude.mk_lam_fv(k, fv_v, "v", vec_T_sn, head_val)
+    head_val = DepP3Prelude.mk_lam_fv(k, fv_n, "n", nat_c, head_val)
+    head_val = DepP3Prelude.mk_lam_fv(k, fv_T, "T", type_u, head_val)
+    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("vec_head", ["u"], head_ty, head_val, false)) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "vec_head failed: " ++ e.format()) }
+    }
+
+    // 5. Well-founded `AccNat.wf_rec.{1}` countdown definition — 0 axioms!
+    let wf_rec1 = k.terms.mk_const("AccNat.wf_rec", [lv1])
+    let lt_c = k.terms.mk_c("Nat.lt")
+    let fv_x = k.fresh_fvar()
+    let fv_ih = k.fresh_fvar()
+    let tx = k.terms.mk_fvar(fv_x)
+    let wf_mot = DepP3Prelude.mk_const_lam(k, nat_c, nat_c)
+    let lt_mx = k.terms.mk_apps(lt_c, [tm, tx])
+    let wf_ih_1 = DepP3Prelude.mk_const_pi(k, lt_mx, nat_c)
+    let wf_ih_ty = DepP3Prelude.mk_pi_fv(k, fv_m, "y", nat_c, wf_ih_1)
+    let wf_step_1 = DepP3Prelude.mk_lam_fv(k, fv_ih, "ih", wf_ih_ty, nat_z)
+    let wf_step = DepP3Prelude.mk_lam_fv(k, fv_x, "x", nat_c, wf_step_1)
+    let wf_cd_ty = k.terms.mk_arrow(nat_c, nat_c)
+    let wf_app = k.terms.mk_apps(wf_rec1, [wf_mot, wf_step, tn])
+    let wf_cd_val = DepP3Prelude.mk_lam_fv(k, fv_n, "n", nat_c, wf_app)
+    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("wf_zero_fn", no_lp, wf_cd_ty, wf_cd_val, false)) {
+        Ok(_) => {}
+        Err(e) => { testing.assert_true(false, "wf_zero_fn failed: " ++ e.format()) }
+    }
+
+    // 6. Seal and replay the ENTIRE P3 bundle OFFLINE in a fresh empty `DepKernel` (ZERO axioms!)
+    let sealed = DepBundleCodec.build_sealed_bundle(decls)
+    let audit_ok = DepBundleCodec.audit_bundle(sealed)
+    testing.assert_true(audit_ok.result.is_verified(), "P3 offline bundle replay failed: " ++ audit_ok.result.err_message())
+    let ax_list = match DepBundleCodec.collect_bundle_axioms(sealed.stringify()) {
+        Ok(xs) => xs
+        Err(_) => ["err"]
+    }
+    assert ax_list.len() == 0
+
+    // Negative control: removing `Nat.zero_ne_succ` (used by `vec_head` impossibility witness)
+    // and re-sealing SHA-256 MUST fail offline replay!
+    let tampered_vec = match DepBundleCodec.remove_decl_and_reseal(sealed.stringify(), "Nat.zero_ne_succ") {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let tampered_rep = ReceiptAuditor.new().audit_json_strict(tampered_vec)
+    assert !tampered_rep.result.is_verified()
+
+    // Negative control: removing `Nat.not_lt_zero` (used by `Fin.elim0` impossibility witness)
+    // and re-sealing SHA-256 MUST fail offline replay!
+    let tampered_fin = match DepBundleCodec.remove_decl_and_reseal(sealed.stringify(), "Nat.not_lt_zero") {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    assert !ReceiptAuditor.new().audit_json_strict(tampered_fin).result.is_verified()
+}
+
+@test
+fn test_p3_universe_cycle_detector_and_axiom_receipt_auditor() {
+    var g_ok = DepUniverseGraph.new()
+    g_ok.add_lt("u", "v")
+    g_ok.add_le("v", "w")
+    assert g_ok.check_acyclic().is_ok()
+
+    var g_self = DepUniverseGraph.new()
+    g_self.add_lt("u", "u")
+    match g_self.check_acyclic() {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == UniverseMismatch }
+    }
+
+    var g_cyc = DepUniverseGraph.new()
+    g_cyc.add_lt("u", "v")
+    g_cyc.add_lt("v", "u")
+    match g_cyc.check_acyclic() {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == UniverseMismatch }
+    }
+
+    let aud = ReceiptAuditor.new()
+    let clean_layer = json.JsonValue.object()
+    .set("layer", json.JStr("frontend_smt"))
+    .set("role", json.JStr("functional_spec"))
+    .set("endpoint", json.JStr("hir"))
+    .set("expected_obligations", json.JInt(1))
+    .set("generated_obligations", json.JInt(1))
+    .set("verified_obligations", json.JInt(1))
+    .set("failed_obligations", json.JInt(0))
+    .set("skipped", json.JArr([]))
+    .set("unspec_pub_fns", json.JArr([]))
+    .set("verdict", json.JStr("COVERED"))
+    .set("axiom_policy_status", json.JStr("COMPLIANT"))
+    .set("transitive_axioms", json.JArr([]))
+    .set("approved_axiom_policy", json.JArr([]))
+
+    let clean_doc = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("axioms", json.JArr([]))
+        .set("spec_surface", json.JArr([]))
+        .set("assumptions", json.JArr([]))
+        .set("layer_coverage", json.JArr([clean_layer]))
+        .set("safety_lowering_endpoint", json.JStr("hir"))
+        .set("safety_lowering_verdict", json.JStr("COVERED"))
+        .set("functional_spec_endpoint", json.JStr("hir"))
+        .set("functional_spec_verdict", json.JStr("COVERED"))
+        .set("unspec_pub_fns", json.JArr([]))
+    )
+    testing.assert_true(
+        aud.audit_json_strict(clean_doc.stringify()).status() == AuditStatus.Verified,
+        "PROVED_CLEAN with axioms=[] must pass strict audit"
+    )
+
+    let forged_clean = ReceiptSealVerifier.seal_verification_receipt(
+        clean_doc.set("axioms", json.JArr([json.JStr("prop_ext")]))
+    )
+    testing.assert_true(
+        aud.audit_json_strict(forged_clean.stringify()).status() == AuditStatus.Tampered,
+        "PROVED_CLEAN with non-empty axioms must be rejected as Tampered"
+    )
+
+    let ax_layer = clean_layer
+    .set("axiom_policy_status", json.JStr("DISALLOWED_AXIOM"))
+    .set("transitive_axioms", json.JArr([json.JStr("prop_ext")]))
+    let ax_doc = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_WITH_AXIOMS"))
+        .set("axioms", json.JArr([json.JStr("prop_ext")]))
+        .set("spec_surface", json.JArr([]))
+        .set("assumptions", json.JArr([]))
+        .set("layer_coverage", json.JArr([ax_layer]))
+        .set("safety_lowering_endpoint", json.JNull)
+        .set("safety_lowering_verdict", json.JStr("UNCOVERED"))
+        .set("functional_spec_endpoint", json.JNull)
+        .set("functional_spec_verdict", json.JStr("UNCOVERED"))
+        .set("unspec_pub_fns", json.JArr([]))
+    )
+    testing.assert_true(
+        aud.audit_json(ax_doc.stringify()).status() == AuditStatus.Verified,
+        "honest PROVED_WITH_AXIOMS receipt should pass non-strict structural audit"
+    )
+    testing.assert_true(
+        aud.audit_json_strict(ax_doc.stringify()).status() == AuditStatus.Rejected,
+        "PROVED_WITH_AXIOMS with unapproved axiom must be rejected by strict audit"
+    )
+
+    let approved_layer = clean_layer
+    .set("axiom_policy_status", json.JStr("COMPLIANT"))
+    .set("transitive_axioms", json.JArr([json.JStr("prop_ext")]))
+    .set("approved_axiom_policy", json.JArr([json.JStr("prop_ext")]))
+    let approved_doc = ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_WITH_AXIOMS"))
+        .set("axioms", json.JArr([json.JStr("prop_ext")]))
+        .set("spec_surface", json.JArr([]))
+        .set("assumptions", json.JArr([]))
+        .set("layer_coverage", json.JArr([approved_layer]))
+        .set("safety_lowering_endpoint", json.JStr("hir"))
+        .set("safety_lowering_verdict", json.JStr("COVERED"))
+        .set("functional_spec_endpoint", json.JStr("hir"))
+        .set("functional_spec_verdict", json.JStr("COVERED"))
+        .set("unspec_pub_fns", json.JArr([]))
+    )
+    testing.assert_true(
+        aud.audit_json_strict(approved_doc.stringify()).status() == AuditStatus.Verified,
+        "PROVED_WITH_AXIOMS with explicitly approved axiom passes strict audit"
+    )
+}
+
+@test
+fn test_p3_kernel_executor_plan_positive_and_negative_controls() {
+    // 1. Full positive plan: indexed `Vec[T, n] : Type[u]`, `Nat` truncated subtraction,
+    //    `Fin[0]` and `Fin[n]` (`n == 0`) elimination, `Vec[T, Nat.succ(n)]` `VNil` omission,
+    //    `AccNat` well-founded proof, 0 axioms, offline replay + tamper controls!
+    let pos_plan = json.JsonValue.object()
+    .set("univ_constraints", json.JArr([]))
+    .set(
+        "inductives",
+        json.JArr([
+                json.JsonValue.object()
+                .set("name", json.JStr("Vec"))
+                .set("level_params", json.JArr([json.JStr("u")]))
+                .set("params", json.JArr([json.JsonValue.object().set("name", json.JStr("T")).set("ty", json.JStr("Type[u]"))]))
+                .set("indices", json.JArr([json.JsonValue.object().set("name", json.JStr("n")).set("ty", json.JStr("Nat"))]))
+                .set("sort", json.JStr("Type[u]"))
+                .set(
+                    "ctors",
+                    json.JArr([
+                            json.JsonValue.object()
+                            .set("name", json.JStr("VNil"))
+                            .set("fields", json.JArr([]))
+                            .set("ret_indices", json.JArr([json.JStr("Nat.zero")])),
+                            json.JsonValue.object()
+                            .set("name", json.JStr("VCons"))
+                            .set(
+                                "fields",
+                                json.JArr([
+                                        json.JsonValue.object().set("name", json.JStr("head")).set("ty", json.JStr("T")),
+                                        json.JsonValue.object().set("name", json.JStr("k")).set("ty", json.JStr("Nat")),
+                                        json.JsonValue.object().set("name", json.JStr("tail")).set("ty", json.JStr("Vec[T, k]"))
+                                ])
+                            )
+                            .set("ret_indices", json.JArr([json.JStr("Nat.succ(k)")]))
+                    ])
+                )
+        ])
+    )
+    .set("axioms", json.JArr([]))
+    .set(
+        "nat_theorems",
+        json.JArr([
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("nat_sub_0_1"))
+                .set("clause_idx", json.JInt(0))
+                .set("params", json.JArr([]))
+                .set("lhs", json.JStr("0 - 1"))
+                .set("rhs", json.JStr("0")),
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("nat_sub_succ"))
+                .set("clause_idx", json.JInt(0))
+                .set(
+                    "params",
+                    json.JArr([
+                            json.JsonValue.object().set("name", json.JStr("m")).set("ty", json.JStr("Nat")),
+                            json.JsonValue.object().set("name", json.JStr("n")).set("ty", json.JStr("Nat"))
+                    ])
+                )
+                .set("lhs", json.JStr("Nat.succ(m) - Nat.succ(n)"))
+                .set("rhs", json.JStr("m - n"))
+        ])
+    )
+    .set(
+        "omitted_matches",
+        json.JArr([
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("elim_fin0"))
+                .set("scrutinee_ty", json.JStr("Fin[0]"))
+                .set("params", json.JArr([]))
+                .set("hypotheses", json.JArr([]))
+                .set("covered_ctors", json.JArr([])),
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("elim_fin_n_eq_0"))
+                .set("scrutinee_ty", json.JStr("Fin[n]"))
+                .set("params", json.JArr([json.JsonValue.object().set("name", json.JStr("n")).set("ty", json.JStr("Nat"))]))
+                .set("hypotheses", json.JArr([json.JStr("n == 0")]))
+                .set("covered_ctors", json.JArr([])),
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("vec_head"))
+                .set("scrutinee_ty", json.JStr("Vec[T, Nat.succ(n)]"))
+                .set("params", json.JArr([json.JsonValue.object().set("name", json.JStr("n")).set("ty", json.JStr("Nat"))]))
+                .set("hypotheses", json.JArr([]))
+                .set("covered_ctors", json.JArr([json.JStr("VCons")]))
+        ])
+    )
+    .set(
+        "wf_proofs",
+        json.JArr([
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("countdown"))
+                .set("valid_decrease", json.JBool(true))
+        ])
+    )
+
+    let rep = DepP3KernelExecutor.execute_plan_json(pos_plan.stringify())
+    let err_msg = if rep.errors.len() > 0 { rep.errors[0].message } else { "" }
+    testing.assert_true(rep.ok, "full P3 plan must execute & replay cleanly offline: " ++ err_msg)
+    testing.assert_eq(rep.axioms.len(), 0, "clean P3 plan must have 0 axioms")
+    testing.assert_eq(rep.verified_items.len(), 7, "1 inductive + 2 nat + 3 omitted + 1 wf = 7 items")
+    testing.assert_true(
+        DepP3KernelExecutor.verify_bundle_json(rep.bundle_json).status() == AuditStatus.Verified,
+        "sealed P3 bundle must replay offline cleanly"
+    )
+    // Tamper control: deleting `Fin.elim0` and re-sealing SHA-256 MUST fail offline replay
+    match DepBundleCodec.remove_decl_and_reseal(rep.bundle_json, "Fin.elim0") {
+        Err(_) => { assert false }
+        Ok(tampered) => {
+            testing.assert_true(
+                DepP3KernelExecutor.verify_bundle_json(tampered).status() != AuditStatus.Verified,
+                "tampered bundle missing Fin.elim0 must fail offline replay"
+            )
+        }
+    }
+
+    // 2. Negative: non-strictly-positive `Bad(f: Bad -> Prop)` -> REJECT
+    let bad_pos = json.JsonValue.object()
+    .set(
+        "inductives",
+        json.JArr([
+                json.JsonValue.object()
+                .set("name", json.JStr("Bad"))
+                .set("level_params", json.JArr([]))
+                .set("params", json.JArr([]))
+                .set("indices", json.JArr([]))
+                .set("sort", json.JStr("Prop"))
+                .set(
+                    "ctors",
+                    json.JArr([
+                            json.JsonValue.object()
+                            .set("name", json.JStr("Mk"))
+                            .set("fields", json.JArr([json.JsonValue.object().set("name", json.JStr("f")).set("ty", json.JStr("Bad -> Prop"))]))
+                            .set("ret_indices", json.JArr([]))
+                    ])
+                )
+        ])
+    )
+    let r_bad_pos = DepP3KernelExecutor.execute_plan_json(bad_pos.stringify())
+    testing.assert_true(!r_bad_pos.ok && r_bad_pos.errors.len() > 0, "Bad(f: Bad -> Prop) must reject")
+
+    // 3. Negative: `Type[u] : Type[u]` universe cycle / containment -> REJECT
+    let bad_univ = json.JsonValue.object()
+    .set(
+        "univ_constraints",
+        json.JArr([
+                json.JsonValue.object().set("lhs", json.JStr("u")).set("rhs", json.JStr("u")).set("strict", json.JBool(true))
+        ])
+    )
+    let r_bad_univ = DepP3KernelExecutor.execute_plan_json(bad_univ.stringify())
+    testing.assert_true(!r_bad_univ.ok, "Type[u] : Type[u] cycle must reject")
+
+    // 4. Negative: `0 - 1 == -1` on Nat -> REJECT
+    let bad_nat = json.JsonValue.object()
+    .set(
+        "nat_theorems",
+        json.JArr([
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("bad_sub"))
+                .set("params", json.JArr([]))
+                .set("lhs", json.JStr("0 - 1"))
+                .set("rhs", json.JStr("-1"))
+        ])
+    )
+    let r_bad_nat = DepP3KernelExecutor.execute_plan_json(bad_nat.stringify())
+    testing.assert_true(!r_bad_nat.ok, "0 - 1 == -1 on Nat must reject")
+
+    // 5. Negative: empty match on `Fin[1]` and `Fin[n]` (no `n == 0`) -> REJECT
+    let bad_fin1 = json.JsonValue.object()
+    .set(
+        "omitted_matches",
+        json.JArr([
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("bad_fin1"))
+                .set("scrutinee_ty", json.JStr("Fin[1]"))
+                .set("params", json.JArr([]))
+                .set("hypotheses", json.JArr([]))
+                .set("covered_ctors", json.JArr([]))
+        ])
+    )
+    testing.assert_true(!DepP3KernelExecutor.execute_plan_json(bad_fin1.stringify()).ok, "empty match on Fin[1] must reject")
+
+    let bad_finn = json.JsonValue.object()
+    .set(
+        "omitted_matches",
+        json.JArr([
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("bad_finn"))
+                .set("scrutinee_ty", json.JStr("Fin[n]"))
+                .set("params", json.JArr([json.JsonValue.object().set("name", json.JStr("n")).set("ty", json.JStr("Nat"))]))
+                .set("hypotheses", json.JArr([]))
+                .set("covered_ctors", json.JArr([]))
+        ])
+    )
+    testing.assert_true(!DepP3KernelExecutor.execute_plan_json(bad_finn.stringify()).ok, "empty match on Fin[n] without n == 0 must reject")
+
+    // 6. Negative: omitting reachable `VCons` on `Vec[T, Nat.succ(n)]` -> REJECT
+    let bad_vec = pos_plan.set(
+        "omitted_matches",
+        json.JArr([
+                json.JsonValue.object()
+                .set("fn_name", json.JStr("bad_vec_omit_vcons"))
+                .set("scrutinee_ty", json.JStr("Vec[T, Nat.succ(n)]"))
+                .set("params", json.JArr([json.JsonValue.object().set("name", json.JStr("n")).set("ty", json.JStr("Nat"))]))
+                .set("hypotheses", json.JArr([]))
+                .set("covered_ctors", json.JArr([json.JStr("VNil")]))
+        ])
+    )
+    let r_bad_vec = DepP3KernelExecutor.execute_plan_json(bad_vec.stringify())
+    testing.assert_true(!r_bad_vec.ok, "omitting reachable VCons on Vec[T, succ(n)] must reject")
+}
+
+@test
+fn test_p3_universe_level_algebra_tightened_positive_and_negative() {
+    var lv = LevelArena.new()
+    let z = lv.zero()
+    let one = lv.one()
+    let two = lv.succ(one)
+    let u = lv.param("u")
+    let v = lv.param("v")
+    let w = lv.param("w")
+    let su = lv.succ(u)
+    let sv = lv.succ(v)
+    let max_uv = lv.mk_max(u, v)
+    let max_vu = lv.mk_max(v, u)
+    let succ_max_uv = lv.succ(max_uv)
+    let max_su_sv = lv.mk_max(su, sv)
+    let max_sv_su = lv.mk_max(sv, su)
+
+    // 1. Positive: `Succ(Max(u, v)) == Max(Succ(u), Succ(v)) == Max(Succ(v), Succ(u))`
+    testing.assert_true(lv.eq_norm(succ_max_uv, max_su_sv), "Succ(Max(u, v)) must equal Max(Succ(u), Succ(v))")
+    testing.assert_true(lv.eq_norm(succ_max_uv, max_sv_su), "Succ(Max(u, v)) must equal Max(Succ(v), Succ(u))")
+    testing.assert_true(lv.eq_norm(max_uv, max_vu), "Max must be commutative")
+
+    // 2. Positive: `IMax(0, u) == u` and `IMax(u, Max(v, 1)) == Max(u, Max(v, 1))`
+    let imax_0_u = lv.mk_imax(z, u)
+    testing.assert_true(lv.eq_norm(imax_0_u, u), "IMax(0, u) must equal u")
+    let max_v_1 = lv.mk_max(v, one)
+    let imax_u_mv1 = lv.mk_imax(u, max_v_1)
+    let max_u_mv1 = lv.mk_max(u, max_v_1)
+    testing.assert_true(lv.eq_norm(imax_u_mv1, max_u_mv1), "IMax(u, Max(v, 1)) must equal Max(u, Max(v, 1))")
+
+    // 3. Positive: Pi-telescope associativity `IMax(u, IMax(v, w)) == IMax(Max(u, v), w)`
+    let imax_vw = lv.mk_imax(v, w)
+    let imax_u_vw = lv.mk_imax(u, imax_vw)
+    let imax_muv_w = lv.mk_imax(max_uv, w)
+    testing.assert_true(lv.eq_norm(imax_u_vw, imax_muv_w), "IMax(u, IMax(v, w)) must equal IMax(Max(u, v), w)")
+
+    // 4. Positive: `IMax(u, v) <= Max(u, v)`, `Succ(IMax(u, v)) <= IMax(Succ(u), Succ(v))`, `u <= IMax(v, u)`, `Max(u, 1) <= Succ(u)`
+    let imax_uv = lv.mk_imax(u, v)
+    let imax_vu = lv.mk_imax(v, u)
+    let succ_imax_uv = lv.succ(imax_uv)
+    let imax_su_sv = lv.mk_imax(su, sv)
+    let max_u_1 = lv.mk_max(u, one)
+    testing.assert_true(lv.leq(imax_uv, max_uv, 0), "IMax(u, v) <= Max(u, v)")
+    testing.assert_true(lv.leq(succ_imax_uv, imax_su_sv, 0), "Succ(IMax(u, v)) <= IMax(Succ(u), Succ(v))")
+    testing.assert_true(lv.leq(u, imax_vu, 0), "u <= IMax(v, u)")
+    testing.assert_true(lv.leq(max_u_1, su, 0), "Max(u, 1) <= Succ(u)")
+
+    // 5. Adversarial Negative Controls (MUST return false — counterexample exists!)
+    testing.assert_true(!lv.leq(max_uv, imax_uv, 0), "Max(u, v) <= IMax(u, v) is FALSE at u=1, v=0")
+    testing.assert_true(!lv.leq(u, imax_uv, 0), "u <= IMax(u, v) is FALSE at u=1, v=0")
+    testing.assert_true(!lv.leq(imax_uv, imax_vu, 0), "IMax(u, v) <= IMax(v, u) is FALSE at u=0, v=1")
+    testing.assert_true(!lv.leq(imax_su_sv, succ_imax_uv, 0), "IMax(Succ u, Succ v) <= Succ(IMax u v) is FALSE at u=2, v=0")
+    testing.assert_true(!lv.leq(two, su, 0), "2 <= Succ(u) is FALSE at u=0")
+    testing.assert_true(!lv.leq(su, u, 0), "Succ(u) <= u is FALSE")
+    testing.assert_true(!lv.leq(u, z, 0), "u <= 0 is FALSE at u=1")
+}

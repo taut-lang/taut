@@ -3,14 +3,15 @@
 // Zero overhead when profiling is disabled; deterministic descending sort, clean tabular output,
 // and structured JSON output for CI & developer performance diagnostics.
 
+import std.crypto
 import std.encoding.json
 import std.os.env
 import std.os.fs
 import std.os.io
 import std.text
 import std.time
+import taut_compiler.loader
 import taut_compiler.mir
-import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure
 
@@ -70,15 +71,15 @@ impl VerifyProfileReport {
     pure fn sorted_entries_desc(self) List[FnProfileEntry] {
         var out List[FnProfileEntry] = []
         var i = 0
-        while i < len(self.entries) {
+        while i < self.entries.len() {
             out.push(self.entries[i])
             i = d_inc(i)
         }
         var j = 1
-        while j < len(out) {
+        while j < out.len() {
             let key = out[j]
             var k = j
-            while k > 0 && k < len(out) {
+            while k > 0 && k < out.len() {
                 let prev = out[k - 1]
                 let should_swap = key.total_us > prev.total_us
                     || (key.total_us == prev.total_us && key.fn_name < prev.fn_name)
@@ -88,7 +89,7 @@ impl VerifyProfileReport {
                 out[k] = prev
                 k = d_dec(k)
             }
-            if k >= 0 && k < len(out) {
+            if k >= 0 && k < out.len() {
                 out[k] = key
             }
             j = d_inc(j)
@@ -122,13 +123,13 @@ impl VerifyProfileReport {
 
     pure fn render_table_impl(self, top_n Int) Text {
         let sorted = self.sorted_entries_desc()
-        let limit = if top_n <= 0 { 20 } else if top_n < len(sorted) { top_n } else { len(sorted) }
-        let shown = if limit < len(sorted) { limit } else { len(sorted) }
+        let limit = if top_n <= 0 { 20 } else if top_n < sorted.len() { top_n } else { sorted.len() }
+        let shown = if limit < sorted.len() { limit } else { sorted.len() }
 
         var w_fn = 12
         var w_mod = 8
         var i = 0
-        while i < shown && i < len(sorted) {
+        while i < shown && i < sorted.len() {
             if sorted[i].fn_name.len() > w_fn { w_fn = sorted[i].fn_name.len() }
             if sorted[i].module.len() > w_mod { w_mod = sorted[i].module.len() }
             i = d_inc(i)
@@ -140,7 +141,7 @@ impl VerifyProfileReport {
         b.push("Verification Profile (top ")
         b.push_int(shown)
         b.push(" of ")
-        b.push_int(len(sorted))
+        b.push_int(sorted.len())
         b.push(" fns | total=")
         b.push(VerifyProfileReport.format_us_as_ms(self.total_us))
         b.push("ms | cache_hits=")
@@ -174,7 +175,7 @@ impl VerifyProfileReport {
         b.push_line("")
 
         i = 0
-        while i < shown && i < len(sorted) {
+        while i < shown && i < sorted.len() {
             let e = sorted[i]
             let disp_fn = if e.fn_name.len() > w_fn { e.fn_name[0..w_fn] } else { e.fn_name }
             let disp_mod = if e.module.len() > w_mod { e.module[0..w_mod] } else { e.module }
@@ -203,10 +204,10 @@ impl VerifyProfileReport {
 
     pure fn to_json_impl(self, top_n Int) Text {
         let sorted = self.sorted_entries_desc()
-        let limit = if top_n <= 0 { len(sorted) } else if top_n < len(sorted) { top_n } else { len(sorted) }
+        let limit = if top_n <= 0 { sorted.len() } else if top_n < sorted.len() { top_n } else { sorted.len() }
         var fn_arr List[json.JsonValue] = []
         var i = 0
-        while i < limit && i < len(sorted) {
+        while i < limit && i < sorted.len() {
             let e = sorted[i]
             fn_arr.push(
                 json.JsonValue.object()
@@ -229,7 +230,7 @@ impl VerifyProfileReport {
         .set("is_target_dependent", json.JBool(self.is_target_dependent))
         .set("total_us", json.JInt(self.total_us))
         .set("total_ms", json.JStr(VerifyProfileReport.format_us_as_ms(self.total_us)))
-        .set("total_fns", json.JInt(len(sorted)))
+        .set("total_fns", json.JInt(sorted.len()))
         .set("top_n", json.JInt(limit))
         .set("cache_hits", json.JInt(self.cache_hits))
         .set("cache_misses", json.JInt(self.cache_misses))
@@ -238,7 +239,12 @@ impl VerifyProfileReport {
         .stringify()
     }
 
-    pub fn write_json_file(self, out_path Text, top_n Int) Result[Bool, Text] {
+    pub fn write_json_file(self, out_path Text, top_n Int) Result[Bool, Text]
+        ensures match result { Ok(_) => out_path.len() > 0, Err(_) => true }
+    {
+        if out_path.len() == 0 {
+            return Err("failed to write `--profile-json`: empty path")
+        }
         match fs.write(out_path, self.to_json(top_n)) {
             Ok(_) => Ok(true)
             Err(e) => Err("failed to write `--profile-json` `" ++ out_path ++ "`: " ++ e.message())
@@ -255,7 +261,7 @@ impl VerifyProfileReport {
             self.target_key = other.target_key
         }
         var i = 0
-        while i < len(other.entries) {
+        while i < other.entries.len() {
             self.entries.push(other.entries[i])
             i = d_inc(i)
         }
@@ -270,20 +276,27 @@ pub record PhaseProfiler {
 }
 
 impl PhaseProfiler {
-    pub fn from_env() PhaseProfiler {
+    pub fn from_env() PhaseProfiler
+        ensures result.last_ms == 0
+    {
         let on = (env.Env.get("TAUTC_PROFILE_PHASES") ?? "") == "1"
         let t = time.Instant.now()
         PhaseProfiler { enabled = on, t0 = t, last_ms = 0 }
     }
 
-    pub fn mark(inout self, phase Text) {
-        if !self.enabled {
-            return
+    pub fn mark(inout self, phase Text) Bool
+        ensures !self.enabled => !result
+    {
+        if self.enabled {
+            let t0 = self.t0
+            let tot = t0.elapsed_ms()
+            let dt = tot - self.last_ms
+            self.last_ms = tot
+            io.eprintln("[tautc-phase] " ++ phase ++ ": " ++ text.from_int(dt) ++ "ms (total=" ++ text.from_int(tot) ++ "ms)")
+            self.enabled
+        } else {
+            false
         }
-        let tot = self.t0.elapsed_ms()
-        let dt = tot - self.last_ms
-        self.last_ms = tot
-        io.eprintln("[tautc-phase] " ++ phase ++ ": " ++ text.from_int(dt) ++ "ms (total=" ++ text.from_int(tot) ++ "ms)")
     }
 }
 
@@ -338,8 +351,14 @@ impl CompilerPipeline {
         is_lib_mode Bool,
         no_runtime Bool,
         embeds List[mir.MirEmbedBlob],
+        enable_mir_opt Bool,
         inout prof PhaseProfiler
-    ) Result[KbcCompileOutput, Text] {
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 {
+            return Err("FAIL-CLOSED comptime expansion rejected: empty module name")
+        }
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
             Ok(v) => v
             Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
@@ -352,6 +371,10 @@ impl CompilerPipeline {
         var report = taut_verify_pure.VerifyReport {
             ok = true, diagnostics = [], warnings = [], proofs = [], clause_outcomes = [],
             l0_proofs = 0, farkas_certified = 0, bv_certified = 0,
+            dep_kernel_certs = 0, dep_kernel_theorems = 0, dep_certs = [], dep_arm_failures = [],
+            proof_step_certs = [], proof_step_replayed = 0,
+            sorry_taint = taut_verify_pure.SorryTaintReport.empty(), p3 = taut_verify_pure.DepP3Report.empty(),
+            lean_imports = taut_verify_pure.LeanImportReport.empty(),
             clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0, hir = hir
         }
         var has_report = false
@@ -385,9 +408,9 @@ impl CompilerPipeline {
         }
         let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
         var taut_roots List[Text] = []
-        if no_runtime && len(ffi_renames) > 0 {
+        if no_runtime && ffi_renames.len() > 0 {
             var tri = 0
-            while tri < len(ffi_renames) {
+            while tri < ffi_renames.len() {
                 taut_roots.push(ffi_renames[tri].taut_name)
                 tri = d_inc(tri)
             }
@@ -395,11 +418,11 @@ impl CompilerPipeline {
         }
         var m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
         prof.mark("mir_lower")
-        if len(ffi_renames) > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
-        if no_runtime && len(ffi_renames) > 0 {
+        if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
+        if no_runtime && ffi_renames.len() > 0 {
             var roots List[Text] = []
             var ri = 0
-            while ri < len(ffi_renames) {
+            while ri < ffi_renames.len() {
                 roots.push(ffi_renames[ri].export_name)
                 ri = d_inc(ri)
             }
@@ -407,10 +430,16 @@ impl CompilerPipeline {
             m.prune_unreachable_from_roots(roots)
         }
         match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
+        if enable_mir_opt && !no_runtime {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
+            }
+        }
         prof.mark("mir_validate")
         let planner = mir.PerceusPlanner.new()
         let rc_plans = match planner.run_module(m) {
-            Ok(ps) => len(ps)
+            Ok(ps) => ps.len()
             Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
         }
         prof.mark("perceus_rc")
@@ -441,5 +470,708 @@ impl CompilerPipeline {
                 summary = summary, expanded_src = expanded_src, parsed = parsed,
                 has_report = has_report, report = report
         })
+    }
+}
+
+// ============================================================================
+// Domain-Isolated Global CoW Object (`.o`) Store Cache (`ObjCowCache`)
+// ============================================================================
+
+pub record ObjMetaRecord {
+    pub obj_key                 Text
+    pub verify_meta_key         Text
+    pub kbc_sha256              Text
+    pub obj_sha256              Text
+    pub target                  Text
+    pub opt_level               Text
+    pub backend                 Text
+    pub is_test_mode            Bool
+    pub fn_count                Int
+    pub rc_plans                Int
+    pub gate_tag                Int
+    pub coverage_mode           Text
+    pub full_coverage_certified Bool
+    pub exported_syms           List[Text]
+}
+
+pub record ObjCowCache {}
+
+impl ObjCowCache {
+    /// Computes canonical domain-isolated `codegen-obj` key for a compiled native `.o` object.
+    /// Partitioned strictly by `verify_meta_key` + `opt_level` + `backend` + `is_test_mode` +
+    /// `target` + `is_lib_mode` + `debug_info` + `no_runtime` so `--tests` NEVER overwrites `build`!
+    pub pure fn obj_cache_key(
+        verify_meta_key Text,
+        pkg_id Text,
+        target Text,
+        ptr_bits Int,
+        opt_level spec.OptLevel,
+        backend_label Text,
+        is_lib_mode Bool,
+        is_test_mode Bool,
+        debug_info Bool,
+        no_runtime Bool,
+        kbc_or_dep_sha Text,
+        embed_sha Text
+    ) Text {
+        crypto.crypto_sha256_hex(
+            StoreKeyBuilder.codegen_obj_payload(
+                COW_STORE_OBJ_SCHEMA,
+                VERIFY_CACHE_COMPILER_VER,
+                verify_meta_key,
+                pkg_id,
+                target,
+                ptr_bits,
+                opt_level,
+                backend_label,
+                is_lib_mode,
+                true,
+                is_test_mode,
+                debug_info,
+                no_runtime,
+                "obj",
+                kbc_or_dep_sha,
+                embed_sha
+            )
+        )
+    }
+
+    /// Attempts to CoW-clone a verified `.o` artifact out of `CowStore` into `dst_obj_path`.
+    pub fn try_fetch_obj(
+        opts CompileOptions,
+        obj_key Text,
+        dst_obj_path Text
+    ) Option[(ObjMetaRecord, CowCopyMode)]
+        ensures match result { Some(_) => !opts.no_cache && obj_key.len() > 0, None => true }
+    {
+        if opts.no_cache || obj_key.len() == 0 {
+            return None
+        }
+        let cstore = match CowStore.open_for_opts(opts) {
+            Ok(s) => s
+            // @allow(silent_err_swallow: fallback to fresh compile if CoW store root unavailable)
+            Err(_) => { return None }
+        }
+        let odir = cstore.codegen_obj_dir()
+        let src_o = loader.PathUtil.join(odir, obj_key ++ ".o")
+        let src_m = loader.PathUtil.join(odir, obj_key ++ ".objmeta.json")
+        if !fs.is_file(src_o) || !fs.is_file(src_m) {
+            return None
+        }
+        let raw_m = match fs.read(src_m) {
+            Ok(s) => s
+            // @allow(silent_err_swallow: unreadable objmeta falls back to rebuild)
+            Err(_) => { return None }
+        }
+        let bs_o = match fs.read_bytes(src_o) {
+            Ok(b) => b
+            // @allow(silent_err_swallow: unreadable obj falls back to rebuild)
+            Err(_) => { return None }
+        }
+        let act_sha = CompilerPipeline.sha256_hex_bytes(bs_o)
+        let rec = ObjCowCache.verify_obj_meta_raw(raw_m, act_sha) ?? return None
+        if rec.obj_key != obj_key || !ObjCowCache.satisfies_policy(rec, opts) {
+            return None
+        }
+        match CowStore.cow_copy_atomic(src_o, dst_obj_path) {
+            Ok(cmode) => {
+                CacheStore.touch_lru(src_o)
+                CacheStore.touch_lru(src_m)
+                Some((rec, cmode))
+            }
+            // @allow(silent_err_swallow: CoW clone error falls back to fresh kova compile)
+            Err(_) => None
+        }
+    }
+
+    /// Stores a freshly compiled `.o` + SHA-256-sealed `.objmeta.json` into `CowStore` via CoW clone.
+    pub fn store_obj(
+        opts CompileOptions,
+        rec ObjMetaRecord,
+        src_obj_path Text
+    ) Option[CowCopyMode]
+        ensures match result { Some(_) => !opts.no_cache && rec.obj_key.len() > 0, None => true }
+    {
+        if opts.no_cache || rec.obj_key.len() == 0 || !fs.is_file(src_obj_path) {
+            return None
+        }
+        let cstore = match CowStore.open_for_opts(opts) {
+            Ok(s) => s
+            // @allow(silent_err_swallow: best-effort store write never fails a passing build)
+            Err(_) => { return None }
+        }
+        let odir = cstore.codegen_obj_dir()
+        if !fs.is_dir(odir) && !fs.mkdir_all(odir) {
+            return None
+        }
+        let dst_o = loader.PathUtil.join(odir, rec.obj_key ++ ".o")
+        let dst_m = loader.PathUtil.join(odir, rec.obj_key ++ ".objmeta.json")
+        let cmode = match CowStore.cow_copy_atomic(src_obj_path, dst_o) {
+            Ok(m) => m
+            // @allow(silent_err_swallow: best-effort store write never fails a passing build)
+            Err(_) => { return None }
+        }
+        let meta_txt = ObjCowCache.serialize_obj_meta(rec)
+        match CowStore.write_text_atomic(dst_m, meta_txt) {
+            Ok(_) => Some(cmode)
+            // @allow(silent_err_swallow: clean up orphan .o if metadata write fails)
+            Err(_) => {
+                discard fs.remove_file(dst_o)
+                None
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 30ms-Class No-Op Build Seal (`TAUT_FAST_NOOP=1|shadow|0`)
+// ============================================================================
+
+pub record SealFileEntry {
+    pub path     Text
+    pub size     Int
+    pub mtime_ns Int
+    pub sha256   Text
+}
+
+pub record NoopSealMatch {
+    pub artifact   BuildArtifact
+    pub seal_path  Text
+    pub out_sha256 Text
+}
+
+record ParsedBuildSeal {
+    domain         Text
+    compiler_ver   Text
+    target_path    Text
+    out_path       Text
+    config_sha256  Text
+    out_entry      SealFileEntry
+    kbc_bytes      Int
+    obj_bytes      Int
+    kbc_sha256     Text
+    obj_sha256     Text
+    fn_count       Int
+    rc_plans       Int
+    gate_tag       Int
+    coverage_mode  Text
+    zero_c_linked  Bool
+    zero_c_bytes   Int
+    zero_c_sha256  Text
+    header_path    Text
+    receipt_path   Text
+    watched_dirs   List[WatchedDirEntry]
+    inputs         List[SealFileEntry]
+}
+
+pub record NoopBuildSeal {}
+
+impl NoopBuildSeal {
+    /// Resolves effective No-Op seal mode (`--fast-noop` CLI override -> `TAUT_FAST_NOOP` -> `NoopOff`).
+    pub fn resolve_mode(opts CompileOptions, force_off Bool = false) Result[NoopMode, Text]
+        ensures match result { Ok(_) => true, Err(_) => !force_off }
+    {
+        if force_off {
+            return Ok(NoopMode.NoopOff)
+        }
+        match opts.fast_noop {
+            Some(m) => { return Ok(m) }
+            None => {}
+        }
+        let m = NoopMode.parse_env(env.Env.get("TAUT_FAST_NOOP") ?? "")?
+        Ok(m)
+    }
+
+    /// Returns true when a build should emit `.taut_seal_build.json` into `<build_dir>`
+    /// (true on normal builds & `TAUT_FAST_NOOP=1|shadow`; false on `--no-cache` or `TAUT_FAST_NOOP=0`).
+    pub fn should_write_seal(opts CompileOptions) Bool
+        ensures (opts.no_cache || opts.out_path.len() == 0) => !result
+    {
+        if opts.no_cache || opts.out_path.len() == 0 {
+            false
+        } else {
+            match opts.fast_noop {
+                Some(m) => m.is_enabled()
+                None => {
+                    let low = (env.Env.get("TAUT_FAST_NOOP") ?? "").trim().to_ascii_lower()
+                    !low.match("0" | "false" | "off" | "no")
+                }
+            }
+        }
+    }
+
+    /// Computes canonical seal file path (`<build_dir>/.taut_seal_<domain>.json`).
+    pub fn seal_path_for_build(out_path Text, domain Text) Text
+        ensures out_path.len() >= 1 => result.len() >= 1
+    {
+        let canon_out = TestResultCache.canonical_target_path(out_path)
+        let bdir = loader.PathUtil.parent_dir(canon_out)
+        let joined = loader.PathUtil.join(bdir, StoreKeyBuilder.seal_filename(domain))
+        if joined.len() >= 1 || out_path.len() == 0 { joined } else { out_path }
+    }
+
+    fn stat_file_entry(path Text) Option[SealFileEntry]
+        ensures match result { Some(e) => e.size >= 0, None => true }
+    {
+        if !fs.is_file(path) {
+            return None
+        }
+        let bs = match fs.read_bytes(path) {
+            Ok(b) => b
+            // @allow(silent_err_swallow: unreadable file fails seal check closed)
+            Err(_) => { return None }
+        }
+        let mtime_ns = match fs.stat_posix(path) {
+            Ok(ps) => ps.mtime_ns
+            // @allow(silent_err_swallow: fallback to portable fs.stat mtime_ms on non-POSIX hosts)
+            Err(_) => fs.stat(path).mtime_ms * 1000000
+        }
+        Some(SealFileEntry {
+                path = path
+                size = bs.len()
+                mtime_ns = mtime_ns
+                sha256 = CompilerPipeline.sha256_hex_bytes(bs)
+        })
+    }
+
+    /// Hashes EVERY build-affecting toolchain/backend/opt/target/link/verify option.
+    pub fn compute_config_sha(opts CompileOptions, target Text) Text
+        ensures target.len() >= 1 => result.len() >= 1
+    {
+        let b = text.TextBuilder.new()
+        b.push(NOOP_SEAL_SCHEMA)
+        b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
+        b.push("|tgt="); b.push(target)
+        b.push("|opt="); b.push(opts.opt_level.cli_name())
+        b.push("|bk="); b.push(opts.backend.label())
+        b.push("|lib="); b.push(opts.lib_kind.label())
+        b.push("|nrt="); b.push(if opts.no_runtime { "1" } else { "0" })
+        b.push("|zcr="); b.push(if opts.zero_c_rt { "1" } else { "0" })
+        b.push("|stp="); b.push(if opts.strip_symbols { "1" } else { "0" })
+        b.push("|dbg="); b.push(if opts.debug_info { "1" } else { "0" })
+        b.push("|ovf="); b.push(if opts.strict_overflow { "1" } else { "0" })
+        b.push("|sv="); b.push(if opts.skip_verify { "1" } else { "0" })
+        b.push("|cov="); b.push(opts.coverage_policy.receipt_mode_label())
+        b.push("|scov="); b.push(if opts.strict_coverage { "1" } else { "0" })
+        b.push("|mz3="); b.push_int(opts.max_z3_per_fn)
+        b.push("|zr="); b.push_int(opts.z3_rlimit)
+        b.push("|std="); b.push(opts.std_override)
+        b.push("|ld="); b.push(opts.linker)
+        b.push("|sys="); b.push(opts.sysroot)
+        b.push("|son="); b.push(opts.shared_soname)
+        b.push("|rt="); b.push(opts.rt_dir)
+        b.push("|vi="); b.push(opts.view_iface_path)
+        b.push("|ls="); b.push(opts.lock_specs_path)
+        b.push("|ek="); b.push(opts.emit_kbc_path)
+        b.push("|eo="); b.push(opts.emit_obj_path)
+        b.push("|ekr="); b.push(opts.emit_kir_path)
+        b.push("|ea="); b.push(opts.emit_asm_path)
+        b.push("|eh="); b.push(opts.emit_header_path)
+        b.push("|rc="); b.push(opts.receipt_out_path)
+        var i = 0
+        while i < opts.c_srcs.len() {
+            b.push("|c="); b.push(loader.PathUtil.normalize(opts.c_srcs[i]))
+            i = d_inc(i)
+        }
+        i = 0
+        while i < opts.link_dirs.len() {
+            b.push("|L="); b.push(opts.link_dirs[i])
+            i = d_inc(i)
+        }
+        i = 0
+        while i < opts.link_libs.len() {
+            b.push("|l="); b.push(opts.link_libs[i])
+            i = d_inc(i)
+        }
+        let h = crypto.crypto_sha256_hex(b.finish())
+        if h.len() >= 1 || target.len() == 0 { h } else { target }
+    }
+
+    pure fn seal_digest(s ParsedBuildSeal) Text {
+        let b = text.TextBuilder.new()
+        b.push(NOOP_SEAL_SCHEMA)
+        b.push("|dom="); b.push(s.domain)
+        b.push("|ver="); b.push(s.compiler_ver)
+        b.push("|tgt="); b.push(s.target_path)
+        b.push("|out="); b.push(s.out_path)
+        b.push("|cfg="); b.push(s.config_sha256)
+        b.push("|oe="); b.push(s.out_entry.path); b.push(":"); b.push_int(s.out_entry.size)
+        b.push(":"); b.push_int(s.out_entry.mtime_ns); b.push(":"); b.push(s.out_entry.sha256)
+        b.push("|kb="); b.push_int(s.kbc_bytes); b.push("|ob="); b.push_int(s.obj_bytes)
+        b.push("|ks="); b.push(s.kbc_sha256); b.push("|os="); b.push(s.obj_sha256)
+        b.push("|fn="); b.push_int(s.fn_count); b.push("|rc="); b.push_int(s.rc_plans)
+        b.push("|gt="); b.push_int(s.gate_tag); b.push("|cm="); b.push(s.coverage_mode)
+        b.push("|zc="); b.push(if s.zero_c_linked { "1" } else { "0" })
+        b.push("|zb="); b.push_int(s.zero_c_bytes); b.push("|zs="); b.push(s.zero_c_sha256)
+        b.push("|hp="); b.push(s.header_path); b.push("|rp="); b.push(s.receipt_path)
+        var i = 0
+        while i < s.watched_dirs.len() {
+            b.push("\nW|"); b.push(s.watched_dirs[i].dir_path)
+            b.push("="); b.push(s.watched_dirs[i].listing_sha256)
+            i = d_inc(i)
+        }
+        i = 0
+        while i < s.inputs.len() {
+            let inp = s.inputs[i]
+            b.push("\nI|"); b.push(inp.path); b.push(":"); b.push_int(inp.size)
+            b.push(":"); b.push_int(inp.mtime_ns); b.push(":"); b.push(inp.sha256)
+            i = d_inc(i)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pure fn serialize_seal(s ParsedBuildSeal) Text {
+        let sig = NoopBuildSeal.seal_digest(s)
+        var warr List[json.JsonValue] = []
+        var i = 0
+        while i < s.watched_dirs.len() {
+            warr.push(
+                json.JsonValue.object()
+                .set("dir", json.JStr(s.watched_dirs[i].dir_path))
+                .set("listing_sha256", json.JStr(s.watched_dirs[i].listing_sha256))
+            )
+            i = d_inc(i)
+        }
+        var iarr List[json.JsonValue] = []
+        i = 0
+        while i < s.inputs.len() {
+            let inp = s.inputs[i]
+            iarr.push(
+                json.JsonValue.object()
+                .set("path", json.JStr(inp.path))
+                .set("size", json.JInt(inp.size))
+                .set("mtime_ns", json.JInt(inp.mtime_ns))
+                .set("sha256", json.JStr(inp.sha256))
+            )
+            i = d_inc(i)
+        }
+        let out_jv = json.JsonValue.object()
+        .set("path", json.JStr(s.out_entry.path))
+        .set("size", json.JInt(s.out_entry.size))
+        .set("mtime_ns", json.JInt(s.out_entry.mtime_ns))
+        .set("sha256", json.JStr(s.out_entry.sha256))
+        json.JsonValue.object()
+        .set("schema", json.JStr(NOOP_SEAL_SCHEMA))
+        .set("domain", json.JStr(s.domain))
+        .set("compiler_ver", json.JStr(s.compiler_ver))
+        .set("target_path", json.JStr(s.target_path))
+        .set("out_path", json.JStr(s.out_path))
+        .set("config_sha256", json.JStr(s.config_sha256))
+        .set("output", out_jv)
+        .set("kbc_bytes", json.JInt(s.kbc_bytes))
+        .set("obj_bytes", json.JInt(s.obj_bytes))
+        .set("kbc_sha256", json.JStr(s.kbc_sha256))
+        .set("obj_sha256", json.JStr(s.obj_sha256))
+        .set("fn_count", json.JInt(s.fn_count))
+        .set("rc_plans", json.JInt(s.rc_plans))
+        .set("gate_tag", json.JInt(s.gate_tag))
+        .set("coverage_mode", json.JStr(s.coverage_mode))
+        .set("zero_c_rt_linked", json.JBool(s.zero_c_linked))
+        .set("zero_c_obj_bytes", json.JInt(s.zero_c_bytes))
+        .set("zero_c_obj_sha256", json.JStr(s.zero_c_sha256))
+        .set("header_path", json.JStr(s.header_path))
+        .set("receipt_path", json.JStr(s.receipt_path))
+        .set("watched_dirs", json.JArr(warr))
+        .set("inputs", json.JArr(iarr))
+        .set("seal_sha256", json.JStr(sig))
+        .stringify()
+    }
+
+    pure fn parse_file_entry(jv json.JsonValue) Option[SealFileEntry] {
+        let p = jv.get_str("path") ?? return None
+        let sz = jv.get_int("size") ?? return None
+        let mt = jv.get_int("mtime_ns") ?? return None
+        let sh = jv.get_str("sha256") ?? return None
+        if p.is_empty() || sz < 0 || sh.len() != 64 {
+            return None
+        }
+        Some(SealFileEntry { path = p, size = sz, mtime_ns = mt, sha256 = sh })
+    }
+
+    pure fn parse_seal_verified(raw Text) Option[ParsedBuildSeal] {
+        let jv = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            // @allow(silent_err_swallow: corrupt seal JSON fails closed to None)
+            Err(_) => { return None }
+        }
+        if (jv.get_str("schema") ?? "") != NOOP_SEAL_SCHEMA { return None }
+        let dom = jv.get_str("domain") ?? return None
+        let cver = jv.get_str("compiler_ver") ?? return None
+        let tgt = jv.get_str("target_path") ?? return None
+        let outp = jv.get_str("out_path") ?? return None
+        let csha = jv.get_str("config_sha256") ?? return None
+        let out_jv = jv.get("output") ?? return None
+        let out_e = NoopBuildSeal.parse_file_entry(out_jv) ?? return None
+        let kb = jv.get_int("kbc_bytes") ?? return None
+        let ob = jv.get_int("obj_bytes") ?? return None
+        let ks = jv.get_str("kbc_sha256") ?? return None
+        let os = jv.get_str("obj_sha256") ?? return None
+        let fnc = jv.get_int("fn_count") ?? return None
+        let rcc = jv.get_int("rc_plans") ?? return None
+        let gt = jv.get_int("gate_tag") ?? return None
+        let cm = jv.get_str("coverage_mode") ?? return None
+        let zcl = jv.get_bool("zero_c_rt_linked") ?? return None
+        let zcb = jv.get_int("zero_c_obj_bytes") ?? return None
+        let zcs = jv.get_str("zero_c_obj_sha256") ?? return None
+        let hp = jv.get_str("header_path") ?? return None
+        let rp = jv.get_str("receipt_path") ?? return None
+        let claimed = jv.get_str("seal_sha256") ?? return None
+        if claimed.len() != 64 || kb < 0 || ob < 0 || fnc < 0 || rcc < 0 || zcb < 0 { return None }
+
+        var wdirs List[WatchedDirEntry] = []
+        match jv.get("watched_dirs") {
+            Some(json.JArr(arr)) => {
+                var i = 0
+                while i < arr.len() {
+                    let dp = arr[i].get_str("dir") ?? return None
+                    let lsh = arr[i].get_str("listing_sha256") ?? return None
+                    wdirs.push(WatchedDirEntry { dir_path = dp, listing_sha256 = lsh })
+                    i = d_inc(i)
+                }
+            }
+            _ => { return None }
+        }
+        var inps List[SealFileEntry] = []
+        match jv.get("inputs") {
+            Some(json.JArr(arr)) => {
+                var i = 0
+                while i < arr.len() {
+                    let fe = NoopBuildSeal.parse_file_entry(arr[i]) ?? return None
+                    inps.push(fe)
+                    i = d_inc(i)
+                }
+            }
+            _ => { return None }
+        }
+        if inps.len() == 0 { return None }
+        let rec = ParsedBuildSeal {
+            domain = dom, compiler_ver = cver, target_path = tgt, out_path = outp,
+            config_sha256 = csha, out_entry = out_e, kbc_bytes = kb, obj_bytes = ob,
+            kbc_sha256 = ks, obj_sha256 = os, fn_count = fnc, rc_plans = rcc,
+            gate_tag = gt, coverage_mode = cm, zero_c_linked = zcl,
+            zero_c_bytes = zcb, zero_c_sha256 = zcs, header_path = hp, receipt_path = rp,
+            watched_dirs = wdirs, inputs = inps
+        }
+        if claimed != NoopBuildSeal.seal_digest(rec) {
+            return None
+        }
+        Some(rec)
+    }
+
+    pure fn gate_from_tag(t Int) spec.GateVerdict {
+        if t == spec.GateVerdict.GatePassed.tag().as(Int) {
+            spec.GateVerdict.GatePassed
+        } else if t == spec.GateVerdict.GateSkipped.tag().as(Int) {
+            spec.GateVerdict.GateSkipped
+        } else {
+            spec.GateVerdict.GateBlocked
+        }
+    }
+
+    /// Verifies `.taut_seal_build.json` fail-closed (30ms-class fast path: zero parsing/verify/codegen!).
+    pub fn try_verify_build_seal(
+        in_path Text,
+        target Text,
+        opts CompileOptions
+    ) Option[NoopSealMatch]
+        ensures match result { Some(_) => !opts.no_cache && opts.out_path.len() > 0, None => true }
+    {
+        if opts.no_cache || opts.out_path.len() == 0 {
+            return None
+        }
+        let canon_in = TestResultCache.canonical_target_path(in_path)
+        let canon_out = TestResultCache.canonical_target_path(opts.out_path)
+        let spath = NoopBuildSeal.seal_path_for_build(canon_out, "build")
+        if !fs.is_file(spath) {
+            return None
+        }
+        let raw = match fs.read(spath) {
+            Ok(s) => s
+            // @allow(silent_err_swallow: unreadable seal fails closed to rebuild)
+            Err(_) => { return None }
+        }
+        let rec = NoopBuildSeal.parse_seal_verified(raw) ?? return None
+        if rec.domain != "build" || rec.compiler_ver != VERIFY_CACHE_COMPILER_VER
+            || rec.target_path != canon_in || rec.out_path != canon_out {
+            return None
+        }
+        let cur_cfg = NoopBuildSeal.compute_config_sha(opts, target)
+        if rec.config_sha256 != cur_cfg {
+            return None
+        }
+        // Verify output binary exists with matching size, mtime_ns, and SHA-256!
+        let cur_out = NoopBuildSeal.stat_file_entry(canon_out) ?? return None
+        if cur_out.size != rec.out_entry.size || cur_out.mtime_ns != rec.out_entry.mtime_ns
+            || cur_out.sha256 != rec.out_entry.sha256 {
+            return None
+        }
+        if !opts.emit_kbc_path.is_empty() && !fs.is_file(opts.emit_kbc_path) { return None }
+        if !opts.emit_obj_path.is_empty() && !fs.is_file(opts.emit_obj_path) { return None }
+        if !opts.emit_header_path.is_empty() && !fs.is_file(opts.emit_header_path) { return None }
+        if !opts.receipt_out_path.is_empty() && !fs.is_file(opts.receipt_out_path) { return None }
+
+        // Verify watched directory listings (catches added/removed files!)
+        var wi = 0
+        while wi < rec.watched_dirs.len() {
+            let wd = rec.watched_dirs[wi]
+            if TestResultCache.compute_dir_listing_digest(wd.dir_path) != wd.listing_sha256 {
+                return None
+            }
+            wi = d_inc(wi)
+        }
+        // Verify EVERY input file size + SHA-256 (immune to same-tick 1-byte edits!)
+        var ii = 0
+        while ii < rec.inputs.len() {
+            let inp = rec.inputs[ii]
+            let st = fs.stat(inp.path)
+            if !st.exists || !st.is_file || st.size != inp.size {
+                return None
+            }
+            match fs.read_bytes(inp.path) {
+                Ok(bs) => {
+                    if CompilerPipeline.sha256_hex_bytes(bs) != inp.sha256 {
+                        return None
+                    }
+                }
+                // @allow(silent_err_swallow: unreadable input fails closed to rebuild)
+                Err(_) => { return None }
+            }
+            ii = d_inc(ii)
+        }
+        let art = BuildArtifact {
+            out_path = opts.out_path
+            kbc_bytes = ArtifactBytes.try_from(rec.kbc_bytes) ?? ArtifactBytes.from(0)
+            obj_bytes = ArtifactBytes.try_from(rec.obj_bytes) ?? ArtifactBytes.from(0)
+            kbc_sha256 = rec.kbc_sha256
+            obj_sha256 = rec.obj_sha256
+            fn_count = rec.fn_count
+            rc_plans = rec.rc_plans
+            gate = NoopBuildSeal.gate_from_tag(rec.gate_tag)
+            check_stats = CheckSummary.ok_empty()
+            zero_c_rt_linked = rec.zero_c_linked
+            zero_c_obj_bytes = ArtifactBytes.try_from(rec.zero_c_bytes) ?? ArtifactBytes.from(0)
+            zero_c_obj_sha256 = rec.zero_c_sha256
+            receipt_path = rec.receipt_path
+            header_path = rec.header_path
+            coverage_mode = rec.coverage_mode
+            pkg_kbc_hits = 0
+            pkg_kbc_misses = 0
+            obj_cache_hit = true
+            noop_seal_hit = true
+            noop_shadow_verified = false
+            cow_copy_mode = "noop-seal"
+        }
+        Some(NoopSealMatch { artifact = art, seal_path = spath, out_sha256 = rec.out_entry.sha256 })
+    }
+
+    /// Emits `.taut_seal_build.json` atomically into `<build_dir>` after a clean native build.
+    pub fn write_build_seal(
+        in_path Text,
+        target Text,
+        opts CompileOptions,
+        art BuildArtifact
+    ) Result[Text, Text]
+        ensures match result { Ok(_) => true, Err(_) => !opts.no_cache && opts.out_path.len() > 0 }
+    {
+        if opts.no_cache || opts.out_path.len() == 0 {
+            return Ok("")
+        }
+        let canon_in = TestResultCache.canonical_target_path(in_path)
+        let canon_out = TestResultCache.canonical_target_path(art.out_path)
+        let out_e = match NoopBuildSeal.stat_file_entry(canon_out) {
+            Some(e) => e
+            None => { return Err("error: output artifact missing when sealing `" ++ canon_out ++ "`") }
+        }
+        let (deps, wdirs) = TestResultCache.collect_dependency_closure_mode(in_path, opts, false)?
+        if deps.len() == 0 {
+            return Ok("")
+        }
+        var inps List[SealFileEntry] = []
+        var i = 0
+        while i < deps.len() {
+            match NoopBuildSeal.stat_file_entry(deps[i].path) {
+                Some(fe) => inps.push(fe)
+                None => { return Err("error: input file disappeared while sealing `" ++ deps[i].path ++ "`") }
+            }
+            i = d_inc(i)
+        }
+        let rec = ParsedBuildSeal {
+            domain = "build"
+            compiler_ver = VERIFY_CACHE_COMPILER_VER
+            target_path = canon_in
+            out_path = canon_out
+            config_sha256 = NoopBuildSeal.compute_config_sha(opts, target)
+            out_entry = out_e
+            kbc_bytes = art.kbc_bytes.raw()
+            obj_bytes = art.obj_bytes.raw()
+            kbc_sha256 = art.kbc_sha256
+            obj_sha256 = art.obj_sha256
+            fn_count = art.fn_count
+            rc_plans = art.rc_plans
+            gate_tag = art.gate.tag().as(Int)
+            coverage_mode = art.coverage_mode
+            zero_c_linked = art.zero_c_rt_linked
+            zero_c_bytes = art.zero_c_obj_bytes.raw()
+            zero_c_sha256 = art.zero_c_obj_sha256
+            header_path = art.header_path
+            receipt_path = art.receipt_path
+            watched_dirs = wdirs
+            inputs = inps
+        }
+        let spath = NoopBuildSeal.seal_path_for_build(canon_out, "build")
+        discard CowStore.write_text_atomic(spath, NoopBuildSeal.serialize_seal(rec))?
+        Ok(spath)
+    }
+
+    /// Differential self-check for `TAUT_FAST_NOOP=shadow`: compares the sealed artifact
+    /// against a fresh full-pipeline rebuild and fails closed on ANY disagreement!
+    pub fn verify_shadow_agreement(
+        sealed NoopSealMatch,
+        fresh BuildArtifact,
+        lib_kind BuildLibKind
+    ) Result[Bool, Text]
+        ensures match result { Ok(_) => fresh.fn_count >= 0, Err(_) => true }
+    {
+        if fresh.fn_count < 0 {
+            return Err("FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: negative fn_count")
+        }
+        let sa = sealed.artifact
+        if fresh.kbc_sha256 != sa.kbc_sha256 {
+            let msg = "FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: kbc_sha256 sealed="
+                ++ sa.kbc_sha256 ++ " != fresh=" ++ fresh.kbc_sha256
+            io.eprintln("[NOOP-SHADOW MISMATCH] " ++ msg)
+            return Err(msg)
+        }
+        if fresh.obj_sha256 != sa.obj_sha256 {
+            let msg = "FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: obj_sha256 sealed="
+                ++ sa.obj_sha256 ++ " != fresh=" ++ fresh.obj_sha256
+            io.eprintln("[NOOP-SHADOW MISMATCH] " ++ msg)
+            return Err(msg)
+        }
+        if fresh.fn_count != sa.fn_count || fresh.rc_plans != sa.rc_plans
+            || fresh.gate.tag() != sa.gate.tag() || fresh.coverage_mode != sa.coverage_mode {
+            let msg = "FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: metadata diverged (fns "
+                ++ text.from_int(sa.fn_count) ++ " vs " ++ text.from_int(fresh.fn_count)
+                ++ ", gate " ++ sa.gate.name() ++ " vs " ++ fresh.gate.name() ++ ")"
+            io.eprintln("[NOOP-SHADOW MISMATCH] " ++ msg)
+            return Err(msg)
+        }
+        if lib_kind.match(BuildLibKind.LibObj | BuildLibKind.LibStatic) {
+            match NoopBuildSeal.stat_file_entry(fresh.out_path) {
+                Some(fe) => {
+                    if fe.sha256 != sealed.out_sha256 {
+                        let msg = "FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: output bytes diverged"
+                        io.eprintln("[NOOP-SHADOW MISMATCH] " ++ msg)
+                        return Err(msg)
+                    }
+                }
+                None => {
+                    let msg = "FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: fresh output missing"
+                    io.eprintln("[NOOP-SHADOW MISMATCH] " ++ msg)
+                    return Err(msg)
+                }
+            }
+        }
+        Ok(true)
     }
 }

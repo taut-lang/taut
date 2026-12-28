@@ -6,7 +6,9 @@
 import std.encoding.json
 
 impl WasmMirFnEmitter {
-    pub pure fn emit_inst_json(inout self, inst json.JsonValue) Result[Int, Text] {
+    pub pure fn emit_inst_json(inout self, inst json.JsonValue) Result[Int, Text]
+        ensures match result { Ok(v) => v == 0, Err(_) => true }
+    {
         let op = match inst.get_str("op") {
             Some(s) => s
             None => { return Err("MIR instruction missing `op`") }
@@ -15,19 +17,22 @@ impl WasmMirFnEmitter {
             let dst = inst.get_int("dst").unwrap_or(0)
             let v = mir_json_i64(inst)?
             self.buf.emit_i64_const(v)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "const_f64_bits" {
             let dst = inst.get_int("dst").unwrap_or(0)
             let bits = mir_json_u64_from_lo_hi(inst, "lo", "hi")?
             self.buf.emit_f64_bits_const(bits)
-            return self.emit_set_val(dst, ValF64)
+            discard self.emit_set_val(dst, ValF64)?
+            return Ok(0)
         }
         if op == "const_f32_bits" {
             let dst = inst.get_int("dst").unwrap_or(0)
             let bits = inst.get_int("bits").unwrap_or(0)
             self.buf.emit_f32_bits_const(bits)
-            return self.emit_set_val(dst, ValF32)
+            discard self.emit_set_val(dst, ValF32)?
+            return Ok(0)
         }
         if op == "trap" {
             self.buf.push_op(OpUnreachable)
@@ -44,14 +49,17 @@ impl WasmMirFnEmitter {
                 self.buf.emit_local_get(s.local_idx)
                 self.buf.push_op(OpI32WrapI64)
                 let vty = self.emit_raw_mem_load(s.width_bytes, s.signed, s.is_float)?
-                return self.emit_set_val(dst, vty)
+                discard self.emit_set_val(dst, vty)?
+                return Ok(0)
             }
             if s.kind == 1 {
                 self.emit_load_slot(s.local_idx, 0, s.wty)
-                return self.emit_set_val(dst, s.wty)
+                discard self.emit_set_val(dst, s.wty)?
+                return Ok(0)
             }
             self.buf.emit_local_get(s.local_idx)
-            return self.emit_set_val(dst, s.wty)
+            discard self.emit_set_val(dst, s.wty)?
+            return Ok(0)
         }
         if op == "store_local" {
             let sname = inst.get_str("slot").unwrap_or("")
@@ -69,7 +77,8 @@ impl WasmMirFnEmitter {
                 self.buf.emit_local_get(s.local_idx)
                 self.buf.push_op(OpI32WrapI64)
                 discard self.emit_get_val_as(vid, target_ty)?
-                return self.emit_raw_mem_store(s.width_bytes, s.is_float)
+                discard self.emit_raw_mem_store(s.width_bytes, s.is_float)?
+                return Ok(0)
             }
             if s.kind == 1 {
                 discard self.emit_get_val_as(vid, s.wty)?
@@ -88,7 +97,8 @@ impl WasmMirFnEmitter {
                 None => { return Err("MIR Wasm addr_of_local missing slot `" ++ sname ++ "`") }
             }
             self.buf.emit_local_get(s.local_idx)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "mem_load" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -105,7 +115,8 @@ impl WasmMirFnEmitter {
                 self.buf.push_op(OpI64Ne)
                 self.buf.push_op(OpI64ExtendI32U)
             }
-            return self.emit_set_val(dst, vty)
+            discard self.emit_set_val(dst, vty)?
+            return Ok(0)
         }
         if op == "mem_store" {
             let ptr = inst.get_int("ptr").unwrap_or(0)
@@ -120,7 +131,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(ptr, ValI64)?
             self.buf.push_op(OpI32WrapI64)
             discard self.emit_get_val_as(val, target_ty)?
-            return self.emit_raw_mem_store(wb, is_float)
+            discard self.emit_raw_mem_store(wb, is_float)?
+            return Ok(0)
         }
         if op == "cast_int" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -131,7 +143,8 @@ impl WasmMirFnEmitter {
             if bits < 64 {
                 self.emit_normalize_int_bits(bits, signed)
             }
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "conv" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -167,7 +180,8 @@ impl WasmMirFnEmitter {
             } else {
                 self.emit_convert(got, to_ty)
             }
-            return self.emit_set_val(dst, to_ty)
+            discard self.emit_set_val(dst, to_ty)?
+            return Ok(0)
         }
         if op == "unary" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -180,24 +194,28 @@ impl WasmMirFnEmitter {
             if uop == "Neg" && kind == "f32" {
                 discard self.emit_get_val_as(src, ValF32)?
                 self.buf.push_op(OpF32Neg)
-                return self.emit_set_val(dst, ValF32)
+                discard self.emit_set_val(dst, ValF32)?
+                return Ok(0)
             }
             if uop == "Neg" && kind == "f64" {
                 discard self.emit_get_val_as(src, ValF64)?
                 self.buf.push_op(OpF64Neg)
-                return self.emit_set_val(dst, ValF64)
+                discard self.emit_set_val(dst, ValF64)?
+                return Ok(0)
             }
             if uop == "Neg" {
                 self.buf.emit_i64_const(0)
                 discard self.emit_get_val_as(src, ValI64)?
                 self.emit_checked_i64_arith("Sub", bits, signed, no_ov)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if uop == "Not" {
                 discard self.emit_get_val_as(src, ValI64)?
                 self.buf.push_op(OpI64Eqz)
                 self.buf.push_op(OpI64ExtendI32U)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if uop == "BitNot" {
                 discard self.emit_get_val_as(src, ValI64)?
@@ -206,7 +224,8 @@ impl WasmMirFnEmitter {
                 if bits < 64 {
                     self.emit_normalize_int_bits(bits, signed)
                 }
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             return Err("unsupported MIR Wasm unary op `" ++ uop ++ "`")
         }
@@ -234,24 +253,28 @@ impl WasmMirFnEmitter {
                     self.buf.push_op(OpI64Ne)
                 }
                 self.buf.push_op(OpI64ExtendI32U)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if kind == "text" {
                 discard self.emit_get_val_as(lhs, ValI64)?
                 discard self.emit_get_val_as(rhs, ValI64)?
                 if bop == "Eq" {
                     self.buf.emit_call(self.rt.str_eq)
-                    return self.emit_set_val(dst, ValI64)
+                    discard self.emit_set_val(dst, ValI64)?
+                    return Ok(0)
                 }
                 if bop == "Ne" {
                     self.buf.emit_call(self.rt.str_eq)
                     self.buf.push_op(OpI64Eqz)
                     self.buf.push_op(OpI64ExtendI32U)
-                    return self.emit_set_val(dst, ValI64)
+                    discard self.emit_set_val(dst, ValI64)?
+                    return Ok(0)
                 }
                 if bop == "Concat" {
                     self.buf.emit_call(self.rt.str_concat)
-                    return self.emit_set_val(dst, ValI64)
+                    discard self.emit_set_val(dst, ValI64)?
+                    return Ok(0)
                 }
                 self.buf.emit_call(self.rt.str_cmp)
                 self.buf.emit_i64_const(0)
@@ -265,26 +288,31 @@ impl WasmMirFnEmitter {
                     self.buf.push_op(OpI64GeS)
                 }
                 self.buf.push_op(OpI64ExtendI32U)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if kind == "f32" {
                 discard self.emit_get_val_as(lhs, ValF32)?
                 discard self.emit_get_val_as(rhs, ValF32)?
                 if bop == "Add" {
                     self.buf.push_op(OpF32Add)
-                    return self.emit_set_val(dst, ValF32)
+                    discard self.emit_set_val(dst, ValF32)?
+                    return Ok(0)
                 }
                 if bop == "Sub" {
                     self.buf.push_op(OpF32Sub)
-                    return self.emit_set_val(dst, ValF32)
+                    discard self.emit_set_val(dst, ValF32)?
+                    return Ok(0)
                 }
                 if bop == "Mul" {
                     self.buf.push_op(OpF32Mul)
-                    return self.emit_set_val(dst, ValF32)
+                    discard self.emit_set_val(dst, ValF32)?
+                    return Ok(0)
                 }
                 if bop == "Div" {
                     self.buf.push_op(OpF32Div)
-                    return self.emit_set_val(dst, ValF32)
+                    discard self.emit_set_val(dst, ValF32)?
+                    return Ok(0)
                 }
                 if bop == "Eq" { self.buf.push_op(OpF32Eq) }
                 else if bop == "Ne" { self.buf.push_op(OpF32Ne) }
@@ -293,26 +321,31 @@ impl WasmMirFnEmitter {
                 else if bop == "Le" { self.buf.push_op(OpF32Le) }
                 else { self.buf.push_op(OpF32Ge) }
                 self.buf.push_op(OpI64ExtendI32U)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if kind == "f64" {
                 discard self.emit_get_val_as(lhs, ValF64)?
                 discard self.emit_get_val_as(rhs, ValF64)?
                 if bop == "Add" {
                     self.buf.push_op(OpF64Add)
-                    return self.emit_set_val(dst, ValF64)
+                    discard self.emit_set_val(dst, ValF64)?
+                    return Ok(0)
                 }
                 if bop == "Sub" {
                     self.buf.push_op(OpF64Sub)
-                    return self.emit_set_val(dst, ValF64)
+                    discard self.emit_set_val(dst, ValF64)?
+                    return Ok(0)
                 }
                 if bop == "Mul" {
                     self.buf.push_op(OpF64Mul)
-                    return self.emit_set_val(dst, ValF64)
+                    discard self.emit_set_val(dst, ValF64)?
+                    return Ok(0)
                 }
                 if bop == "Div" {
                     self.buf.push_op(OpF64Div)
-                    return self.emit_set_val(dst, ValF64)
+                    discard self.emit_set_val(dst, ValF64)?
+                    return Ok(0)
                 }
                 if bop == "Eq" { self.buf.push_op(OpF64Eq) }
                 else if bop == "Ne" { self.buf.push_op(OpF64Ne) }
@@ -321,14 +354,16 @@ impl WasmMirFnEmitter {
                 else if bop == "Le" { self.buf.push_op(OpF64Le) }
                 else { self.buf.push_op(OpF64Ge) }
                 self.buf.push_op(OpI64ExtendI32U)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             // Integer operations
             discard self.emit_get_val_as(lhs, ValI64)?
             discard self.emit_get_val_as(rhs, ValI64)?
             if bop.match("Add" | "Sub" | "Mul") {
                 self.emit_checked_i64_arith(bop, bits, signed, no_ov)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if bop == "Div" || bop == "Mod" {
                 if !no_ov {
@@ -361,15 +396,18 @@ impl WasmMirFnEmitter {
                 } else {
                     self.buf.push_op(OpI64DivS)
                 }
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if bop == "UDiv" {
                 self.buf.push_op(OpI64DivU)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if bop == "UMod" {
                 self.buf.push_op(OpI64RemU)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if bop.match("Shl" | "Shr" | "UShr") {
                 let need_lhs_norm = bits < 64 && bop != "Shl"
@@ -398,7 +436,8 @@ impl WasmMirFnEmitter {
                 } else {
                     self.buf.push_op(OpI64ShrS)
                 }
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if bop.match("BitAnd" | "BitOr" | "BitXor") {
                 if bop == "BitAnd" {
@@ -411,7 +450,8 @@ impl WasmMirFnEmitter {
                 if bits < 64 {
                     self.emit_normalize_int_bits(bits, signed)
                 }
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if bop.match("And" | "Or" | "Implies") {
                 let r_tmp = self.alloc_local(ValI64)
@@ -434,7 +474,8 @@ impl WasmMirFnEmitter {
                     self.buf.push_op(OpI32Or)
                 }
                 self.buf.push_op(OpI64ExtendI32U)
-                return self.emit_set_val(dst, ValI64)
+                discard self.emit_set_val(dst, ValI64)?
+                return Ok(0)
             }
             if bop == "Eq" { self.buf.push_op(OpI64Eq) }
             else if bop == "Ne" { self.buf.push_op(OpI64Ne) }
@@ -448,7 +489,8 @@ impl WasmMirFnEmitter {
             else if bop == "UGe" { self.buf.push_op(OpI64GeU) }
             else { return Err("unsupported MIR Wasm binop `" ++ bop ++ "`") }
             self.buf.push_op(OpI64ExtendI32U)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "wrap_arith" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -465,7 +507,8 @@ impl WasmMirFnEmitter {
             if bits < 64 {
                 self.emit_normalize_int_bits(bits, signed)
             }
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "alloc_obj" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -486,7 +529,8 @@ impl WasmMirFnEmitter {
                 _ => {}
             }
             self.buf.emit_local_get(ptr)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "obj_load" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -497,7 +541,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(ptr_v, ValI64)?
             self.buf.emit_local_set(ptr)
             self.emit_load_slot(ptr, off, wty)
-            return self.emit_set_val(dst, wty)
+            discard self.emit_set_val(dst, wty)?
+            return Ok(0)
         }
         if op == "obj_clone_set" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -532,7 +577,8 @@ impl WasmMirFnEmitter {
                 i += 1
             }
             self.buf.emit_local_get(new_p)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "alloc_enum" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -559,7 +605,8 @@ impl WasmMirFnEmitter {
                 i += 1
             }
             self.buf.emit_local_get(ptr)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "enum_tag_eq" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -572,7 +619,8 @@ impl WasmMirFnEmitter {
             self.buf.emit_i64_const(tag)
             self.buf.push_op(OpI64Eq)
             self.buf.push_op(OpI64ExtendI32U)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "enum_field" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -584,7 +632,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(ptr_v, ValI64)?
             self.buf.emit_local_set(ptr)
             self.emit_load_slot(ptr, off, wty)
-            return self.emit_set_val(dst, wty)
+            discard self.emit_set_val(dst, wty)?
+            return Ok(0)
         }
         if op == "alloc_list" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -620,7 +669,8 @@ impl WasmMirFnEmitter {
                 i += 1
             }
             self.buf.emit_local_get(hdr)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "list_get" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -648,7 +698,8 @@ impl WasmMirFnEmitter {
             self.buf.push_op(OpI32WrapI64)
             self.buf.emit_mem_op(OpI64Load, 0, WasmMemOffset.from(0))
             self.emit_unpack_from_i64_bits(elem_wty)
-            return self.emit_set_val(dst, elem_wty)
+            discard self.emit_set_val(dst, elem_wty)?
+            return Ok(0)
         }
         if op == "list_set" {
             let sname = inst.get_str("slot").unwrap_or("")
@@ -696,7 +747,8 @@ impl WasmMirFnEmitter {
             self.buf.push_op(OpI64Eqz)
             self.emit_trap_if_top_i32()
             self.buf.emit_i64_const(0)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "len" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -705,7 +757,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(src, ValI64)?
             self.buf.emit_local_set(ptr)
             self.emit_load_slot(ptr, 0, ValI64)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "push" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -715,7 +768,8 @@ impl WasmMirFnEmitter {
             let ety = self.emit_get_val(val_v)?
             self.emit_pack_to_i64_bits(ety)
             self.buf.emit_call(self.rt.list_push)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "list_concat" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -724,7 +778,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(a, ValI64)?
             discard self.emit_get_val_as(b, ValI64)?
             self.buf.emit_call(self.rt.list_concat)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "buf_new" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -735,7 +790,8 @@ impl WasmMirFnEmitter {
             self.buf.emit_i64_const(empty_off)
             self.emit_store_slot(cell, 0, ValI64)
             self.buf.emit_local_get(cell)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "buf_push_str" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -749,7 +805,8 @@ impl WasmMirFnEmitter {
             self.buf.emit_call(self.rt.str_concat)
             self.emit_store_slot(cell, 0, ValI64)
             self.buf.emit_i64_const(0)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "buf_finish" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -758,7 +815,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(buf_v, ValI64)?
             self.buf.emit_local_set(cell)
             self.emit_load_slot(cell, 0, ValI64)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "str_concat" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -767,7 +825,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(a, ValI64)?
             discard self.emit_get_val_as(b, ValI64)?
             self.buf.emit_call(self.rt.str_concat)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "str_eq" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -776,7 +835,8 @@ impl WasmMirFnEmitter {
             discard self.emit_get_val_as(a, ValI64)?
             discard self.emit_get_val_as(b, ValI64)?
             self.buf.emit_call(self.rt.str_eq)
-            return self.emit_set_val(dst, ValI64)
+            discard self.emit_set_val(dst, ValI64)?
+            return Ok(0)
         }
         if op == "call" {
             let dst = inst.get_int("dst").unwrap_or(0)
@@ -820,7 +880,7 @@ impl WasmMirFnEmitter {
                 discard self.emit_set_val(dst, csig.ret_ty)?
             }
             var wi = 0
-            while wi < wb_slots.len() {
+            while wi < wb_slots.len() && wi < wb_cells.len() && wi < wb_wtys.len() {
                 let sname = wb_slots[wi]
                 let cell = wb_cells[wi]
                 let wty = wb_wtys[wi]

@@ -34,15 +34,24 @@ impl LspServer {
         }
     }
 
-    pub pure fn with_std(std_override Text) LspServer {
-        var srv = LspServer.new()
-        srv.std_override = std_override
-        srv
+    pub pure fn with_std(std_override Text) LspServer
+        ensures !result.initialized && !result.shutdown_requested
+        && !result.exit_requested && result.docs.len() == 0
+    {
+        LspServer {
+            initialized = false
+            shutdown_requested = false
+            exit_requested = false
+            root_path = ""
+            std_override = std_override
+            docs = []
+            workspace = None
+        }
     }
 
     pure fn find_doc_idx(self, uri Text) Int {
         var i = 0
-        while i < len(self.docs) {
+        while i < self.docs.len() {
             if self.docs[i].uri == uri {
                 return i
             }
@@ -54,21 +63,18 @@ impl LspServer {
     /// Derives a logical module key for an open document URI (basename without `.taut`).
     pure fn doc_module_key(doc OpenDoc) Text {
         let base = loader.PathUtil.file_name(doc.path)
-        match base.strip_suffix(".taut") {
-            Some(stem) => stem
-            None => base
-        }
+        base.strip_suffix(".taut") ?? base
     }
 
     /// Runs `loader.TopoSorter.sort` across all open LSP documents to detect live `E0102` cycles.
     pure fn refresh_open_doc_cycles(inout self) {
         var nodes List[loader.TopoNode] = []
         var i = 0
-        while i < len(self.docs) {
+        while i < self.docs.len() {
             let key = LspServer.doc_module_key(self.docs[i])
             var deps List[Text] = []
             var j = 0
-            while j < len(self.docs[i].imports) {
+            while j < self.docs[i].imports.len() {
                 deps.push(self.docs[i].imports[j].module_key)
                 j = loader.sat_inc(j)
             }
@@ -77,14 +83,14 @@ impl LspServer {
         }
         let sorted = loader.TopoSorter.sort(nodes)
         var k = 0
-        while k < len(self.docs) {
+        while k < self.docs.len() {
             if sorted.ok {
                 self.docs[k].cycle_errors = []
             } else {
                 let dkey = LspServer.doc_module_key(self.docs[k])
                 var in_cycle = false
                 var ci = 0
-                while ci < len(sorted.cycle) {
+                while ci < sorted.cycle.len() {
                     if sorted.cycle[ci] == dkey {
                         in_cycle = true
                     }
@@ -101,9 +107,9 @@ impl LspServer {
     }
 
     pure fn build_publish_diagnostics(doc OpenDoc) Text {
-        var params = json.JsonValue.object()
-        params.put("uri", json.JStr(doc.uri))
-        params.put("diagnostics", DocAnalyzer.diagnostics_json(doc))
+        let params = json.JsonValue.object()
+        .set("uri", json.JStr(doc.uri))
+        .set("diagnostics", DocAnalyzer.diagnostics_json(doc))
         JsonRpcCodec.notification("textDocument/publishDiagnostics", params)
     }
 
@@ -120,14 +126,8 @@ impl LspServer {
             Some(v) => v
             None => { return None }
         }
-        let line = match pos_obj.get_int("line") {
-            Some(l) => l
-            None => 0
-        }
-        let ch = match pos_obj.get_int("character") {
-            Some(c) => c
-            None => 0
-        }
+        let line = pos_obj.get_int("line") ?? 0
+        let ch = pos_obj.get_int("character") ?? 0
         Some((uri, LspPos.new(line, ch)))
     }
 
@@ -147,10 +147,10 @@ impl LspServer {
                     Some(v) => v
                     None => { return new_text }
                 }
-                let sl = match s_obj.get_int("line") { Some(v) => v, None => 0 }
-                let sc = match s_obj.get_int("character") { Some(v) => v, None => 0 }
-                let el = match e_obj.get_int("line") { Some(v) => v, None => 0 }
-                let ec = match e_obj.get_int("character") { Some(v) => v, None => 0 }
+                let sl = s_obj.get_int("line") ?? 0
+                let sc = s_obj.get_int("character") ?? 0
+                let el = e_obj.get_int("line") ?? 0
+                let ec = e_obj.get_int("character") ?? 0
                 let mapper = PosMapper.new(current)
                 let s_off = mapper.pos_to_offset(LspPos.new(sl, sc)).raw()
                 let e_off = mapper.pos_to_offset(LspPos.new(el, ec)).raw()
@@ -163,33 +163,35 @@ impl LspServer {
 
     /// Builds the `initialize` server capabilities response payload.
     pure fn build_initialize_result() json.JsonValue {
-        var sync = json.JsonValue.object()
-        sync.put("openClose", json.JBool(true))
-        sync.put("change", json.JInt(2))
-        var caps = json.JsonValue.object()
-        caps.put("textDocumentSync", sync)
-        caps.put("documentSymbolProvider", json.JBool(true))
-        caps.put("hoverProvider", json.JBool(true))
-        caps.put("definitionProvider", json.JBool(true))
-        var trig = json.JsonValue.array()
-        trig.append(json.JStr("("))
-        trig.append(json.JStr(","))
-        var sig_cap = json.JsonValue.object()
-        sig_cap.put("triggerCharacters", trig)
-        caps.put("signatureHelpProvider", sig_cap)
-        caps.put("documentFormattingProvider", json.JBool(true))
-        var info = json.JsonValue.object()
-        info.put("name", json.JStr("taut-lsp-pure"))
-        info.put("version", json.JStr("0.7.0"))
-        var res = json.JsonValue.object()
-        res.put("capabilities", caps)
-        res.put("serverInfo", info)
-        res
+        let sync = json.JsonValue.object()
+        .set("openClose", json.JBool(true))
+        .set("change", json.JInt(2))
+        let sig_cap = json.JsonValue.object()
+        .set("triggerCharacters", json.JArr([json.JStr("("), json.JStr(",")]))
+        let caps = json.JsonValue.object()
+        .set("textDocumentSync", sync)
+        .set("documentSymbolProvider", json.JBool(true))
+        .set("hoverProvider", json.JBool(true))
+        .set("definitionProvider", json.JBool(true))
+        .set("signatureHelpProvider", sig_cap)
+        .set("documentFormattingProvider", json.JBool(true))
+        let info = json.JsonValue.object()
+        .set("name", json.JStr("taut-lsp-pure"))
+        .set("version", json.JStr("0.7.0"))
+        json.JsonValue.object()
+        .set("capabilities", caps)
+        .set("serverInfo", info)
     }
 
-    /// Dispatches one JSON-RPC 2.0 message and returns 0 or more outgoing JSON payloads.
-    pub fn handle_message(inout self, raw_json Text) List[Text] {
+    /// Pure protocol state-machine dispatcher for one JSON-RPC 2.0 message (zero FS I/O).
+    pub pure fn handle_message_pure(inout self, raw_json Text) List[Text]
+        ensures raw_json.len() == 0 => result.len() == 1
+    {
         var out List[Text] = []
+        if raw_json.len() == 0 {
+            out.push(JsonRpcCodec.response_err(json.JsonValue.null(), -32700, "parse error: empty input"))
+            return out
+        }
         let msg = match json.JsonValue.parse(raw_json) {
             Ok(v) => v
             Err(e) => {
@@ -198,25 +200,15 @@ impl LspServer {
             }
         }
         let id_opt = msg.get("id")
-        let method_name = match msg.get_str("method") {
-            Some(m) => m
-            None => ""
-        }
-        let params = match msg.get("params") {
-            Some(p) => p
-            None => json.JsonValue.object()
-        }
+        let method_name = msg.get_str("method") ?? ""
+        let params = msg.get("params") ?? json.JsonValue.object()
         let method = LspMethod.parse(method_name)
         match method {
             MInitialize => {
                 self.initialized = true
                 match params.get_str("rootUri") {
                     Some(ruri) => {
-                        let rpath = OpenDoc.uri_to_path(ruri)
-                        self.root_path = rpath
-                        if !rpath.is_empty() && fs.is_dir(rpath) {
-                            self.workspace = Some(loader.ProjectLoader.load_project(rpath, self.std_override, false))
-                        }
+                        self.root_path = OpenDoc.uri_to_path(ruri)
                     }
                     None => {}
                 }
@@ -239,20 +231,20 @@ impl LspServer {
             MDidOpen => {
                 match params.get("textDocument") {
                     Some(td) => {
-                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
-                        let ver = match td.get_int("version") { Some(v) => v, None => 1 }
-                        let content = match td.get_str("text") { Some(t) => t, None => "" }
+                        let uri = td.get_str("uri") ?? ""
+                        let ver = td.get_int("version") ?? 1
+                        let content = td.get_str("text") ?? ""
                         if !uri.is_empty() {
                             let doc = OpenDoc.open(uri, ver, content)
                             let idx = self.find_doc_idx(uri)
-                            if idx >= 0 && idx < len(self.docs) {
+                            if idx >= 0 && idx < self.docs.len() {
                                 self.docs[idx] = doc
                             } else {
                                 self.docs.push(doc)
                             }
                             self.refresh_open_doc_cycles()
                             let ridx = self.find_doc_idx(uri)
-                            if ridx >= 0 && ridx < len(self.docs) {
+                            if ridx >= 0 && ridx < self.docs.len() {
                                 out.push(LspServer.build_publish_diagnostics(self.docs[ridx]))
                             }
                         }
@@ -263,24 +255,24 @@ impl LspServer {
             MDidChange => {
                 match params.get("textDocument") {
                     Some(td) => {
-                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
-                        let ver = match td.get_int("version") { Some(v) => v, None => 1 }
+                        let uri = td.get_str("uri") ?? ""
+                        let ver = td.get_int("version") ?? 1
                         let idx = self.find_doc_idx(uri)
-                        if idx >= 0 && idx < len(self.docs) {
+                        if idx >= 0 && idx < self.docs.len() {
                             var updated = self.docs[idx].text
                             match params.get("contentChanges") {
                                 Some(changes) => {
-                                    var ci = 0
-                                    while ci < changes.len()
-                                        invariant ci >= 0
-                                    {
-                                        match changes.at(ci) {
-                                            Some(chg) => {
-                                                updated = LspServer.apply_content_change(updated, chg)
+                                    match changes {
+                                        JArr(items) => {
+                                            var ci = 0
+                                            while ci < items.len()
+                                                invariant ci >= 0
+                                            {
+                                                updated = LspServer.apply_content_change(updated, items[ci])
+                                                ci = loader.sat_inc(ci)
                                             }
-                                            None => {}
                                         }
-                                        ci = loader.sat_inc(ci)
+                                        _ => {}
                                     }
                                 }
                                 None => {}
@@ -296,10 +288,12 @@ impl LspServer {
             MDidClose => {
                 match params.get("textDocument") {
                     Some(td) => {
-                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        let uri = td.get_str("uri") ?? ""
                         var kept List[OpenDoc] = []
                         var i = 0
-                        while i < len(self.docs) {
+                        while i < self.docs.len()
+                            invariant i >= 0
+                        {
                             if self.docs[i].uri != uri {
                                 kept.push(self.docs[i])
                             }
@@ -307,9 +301,9 @@ impl LspServer {
                         }
                         self.docs = kept
                         self.refresh_open_doc_cycles()
-                        var clear_p = json.JsonValue.object()
-                        clear_p.put("uri", json.JStr(uri))
-                        clear_p.put("diagnostics", json.JsonValue.array())
+                        let clear_p = json.JsonValue.object()
+                        .set("uri", json.JStr(uri))
+                        .set("diagnostics", json.JsonValue.array())
                         out.push(JsonRpcCodec.notification("textDocument/publishDiagnostics", clear_p))
                     }
                     None => {}
@@ -318,9 +312,9 @@ impl LspServer {
             MDocSymbol => {
                 let res = match params.get("textDocument") {
                     Some(td) => {
-                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        let uri = td.get_str("uri") ?? ""
                         let idx = self.find_doc_idx(uri)
-                        if idx >= 0 && idx < len(self.docs) {
+                        if idx >= 0 && idx < self.docs.len() {
                             DocAnalyzer.document_symbols_json(self.docs[idx])
                         } else {
                             json.JsonValue.array()
@@ -337,7 +331,7 @@ impl LspServer {
                 let res = match LspServer.extract_uri_and_pos(params) {
                     Some(up) => {
                         let idx = self.find_doc_idx(up.0)
-                        if idx >= 0 && idx < len(self.docs) {
+                        if idx >= 0 && idx < self.docs.len() {
                             DocAnalyzer.hover_json(self.docs[idx], up.1, self.docs, self.workspace)
                         } else {
                             json.JsonValue.null()
@@ -354,7 +348,7 @@ impl LspServer {
                 let res = match LspServer.extract_uri_and_pos(params) {
                     Some(up) => {
                         let idx = self.find_doc_idx(up.0)
-                        if idx >= 0 && idx < len(self.docs) {
+                        if idx >= 0 && idx < self.docs.len() {
                             DocAnalyzer.definition_json(self.docs[idx], up.1, self.docs, self.workspace)
                         } else {
                             json.JsonValue.null()
@@ -370,9 +364,9 @@ impl LspServer {
             MFormatting => {
                 let res = match params.get("textDocument") {
                     Some(td) => {
-                        let uri = match td.get_str("uri") { Some(u) => u, None => "" }
+                        let uri = td.get_str("uri") ?? ""
                         let idx = self.find_doc_idx(uri)
-                        if idx >= 0 && idx < len(self.docs) {
+                        if idx >= 0 && idx < self.docs.len() {
                             DocAnalyzer.formatting_json(self.docs[idx])
                         } else {
                             json.JsonValue.array()
@@ -389,21 +383,17 @@ impl LspServer {
                 let res = match LspServer.extract_uri_and_pos(params) {
                     Some(up) => {
                         let idx = self.find_doc_idx(up.0)
-                        if idx >= 0 && idx < len(self.docs) {
+                        if idx >= 0 && idx < self.docs.len() {
                             DocAnalyzer.proof_goals_json(self.docs[idx], up.1)
                         } else {
-                            var empty = json.JsonValue.object()
-                            empty.put("inProof", json.JBool(false))
-                            empty.put("goals", json.JsonValue.array())
-                            empty
+                            json.JsonValue.object()
+                            .set("inProof", json.JBool(false))
+                            .set("goals", json.JsonValue.array())
                         }
                     }
-                    None => {
-                        var empty = json.JsonValue.object()
-                        empty.put("inProof", json.JBool(false))
-                        empty.put("goals", json.JsonValue.array())
-                        empty
-                    }
+                    None => json.JsonValue.object()
+                    .set("inProof", json.JBool(false))
+                    .set("goals", json.JsonValue.array())
                 }
                 match id_opt {
                     Some(idv) => { out.push(JsonRpcCodec.response_ok(idv, res)) }
@@ -414,7 +404,7 @@ impl LspServer {
                 let res = match LspServer.extract_uri_and_pos(params) {
                     Some(up) => {
                         let idx = self.find_doc_idx(up.0)
-                        if idx >= 0 && idx < len(self.docs) {
+                        if idx >= 0 && idx < self.docs.len() {
                             DocAnalyzer.signature_help_json(self.docs[idx], up.1, self.docs, self.workspace)
                         } else {
                             json.JsonValue.null()
@@ -439,18 +429,75 @@ impl LspServer {
         out
     }
 
-    /// Replays a framed Content-Length stream end-to-end and returns all raw JSON outgoing messages.
-    pub fn handle_framed_stream(inout self, stream Text) Result[List[Text], Text] {
-        let frames = match JsonRpcCodec.decode_all_frames(stream) {
-            Ok(fs_list) => fs_list
-            Err(e) => { return Err(e) }
+    /// Dispatches one JSON-RPC 2.0 message (loading workspace disk project on `initialize` if present)
+    /// and returns 0 or more outgoing JSON payloads.
+    pub fn handle_message(inout self, raw_json Text) List[Text]
+        ensures raw_json.len() == 0 => result.len() == 1
+    {
+        if raw_json.len() == 0 {
+            return [JsonRpcCodec.response_err(json.JsonValue.null(), -32700, "parse error: empty input")]
         }
+        let was_init = self.initialized
+        let out = self.handle_message_pure(raw_json)
+        if !was_init && self.initialized && !self.root_path.is_empty() && fs.is_dir(self.root_path) {
+            self.workspace = Some(loader.ProjectLoader.load_project(self.root_path, self.std_override, false))
+        }
+        out
+    }
+
+    /// Pure in-memory Content-Length framed stream replay (zero FS I/O).
+    pure fn handle_framed_stream_pure(inout self, stream Text) Result[List[Text], Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => stream.len() > 0
+    }
+    {
+        if stream.len() == 0 {
+            return Ok([])
+        }
+        let frames = JsonRpcCodec.decode_all_frames(stream)?
         var responses List[Text] = []
         var i = 0
-        while i < len(frames) {
+        while i < frames.len()
+            invariant i >= 0
+        {
+            let emitted = self.handle_message_pure(frames[i])
+            var j = 0
+            while j < emitted.len()
+                invariant j >= 0
+            {
+                responses.push(emitted[j])
+                j = loader.sat_inc(j)
+            }
+            if self.exit_requested {
+                break
+            }
+            i = loader.sat_inc(i)
+        }
+        Ok(responses)
+    }
+
+    /// Replays a framed Content-Length stream end-to-end and returns all raw JSON outgoing messages.
+    pub fn handle_framed_stream(inout self, stream Text) Result[List[Text], Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => stream.len() > 0
+    }
+    {
+        if stream.len() == 0 {
+            return Ok([])
+        }
+        let frames = JsonRpcCodec.decode_all_frames(stream)?
+        var responses List[Text] = []
+        var i = 0
+        while i < frames.len()
+            invariant i >= 0
+        {
             let emitted = self.handle_message(frames[i])
             var j = 0
-            while j < len(emitted) {
+            while j < emitted.len()
+                invariant j >= 0
+            {
                 responses.push(emitted[j])
                 j = loader.sat_inc(j)
             }
@@ -463,17 +510,25 @@ impl LspServer {
     }
 
     /// Runs the live stdio LSP event loop (`Content-Length` over fd 0 / fd 1).
-    pub fn run_stdio_loop(inout self) Int {
+    pub fn run_stdio_loop(inout self) Int
+        ensures result == 0 || result == 1
+    {
         var pending = Bytes.with_capacity(4096)
-        while !self.exit_requested {
+        var frames_seen = 0
+        while !self.exit_requested
+            invariant frames_seen >= 0
+        {
             match JsonRpcCodec.read_stdio_frame(pending) {
                 Ok(Some(body)) => {
                     let emitted = self.handle_message(body)
                     var i = 0
-                    while i < len(emitted) {
+                    while i < emitted.len()
+                        invariant i >= 0
+                    {
                         discard JsonRpcCodec.write_stdio_frame(emitted[i])
                         i = loader.sat_inc(i)
                     }
+                    frames_seen = loader.sat_inc(frames_seen)
                 }
                 Ok(None) => { break }
                 Err(_) => { return 1 }

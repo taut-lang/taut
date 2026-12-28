@@ -7,6 +7,7 @@
 import std.collections
 import std.ffi
 import std.text
+import std.verify
 
 pub const WASM_MAX_MEMORY_PAGES Int = 65536
 
@@ -62,6 +63,7 @@ pub record WasmValidationReport {
 }
 
 impl WasmValidationReport {
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_validation_summary_contract")
     pub pure fn summary(self) Text {
         if self.ok {
             return "ok"
@@ -314,12 +316,15 @@ impl WasmModule {
         self.elems.push(WasmElemSeg { table_idx, offset, func_indices })
     }
 
-    pub pure fn set_start(inout self, func_idx WasmFuncIdx) {
+    pub pure fn set_start(inout self, func_idx WasmFuncIdx)
+        ensures self.has_start
+    {
         self.has_start = true
         self.start_fn = func_idx
     }
 
     /// Runs fail-closed structural validation before binary serialization.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_validate_structure_contract")
     pub pure fn validate_structure(self) WasmValidationReport {
         var errs List[WasmValidationError] = []
         let num_types = self.types.len()
@@ -539,10 +544,15 @@ impl WasmModule {
             }
         }
 
-        WasmValidationReport { ok = errs.len() == 0, errors = errs }
+        if errs.len() == 0 {
+            WasmValidationReport { ok = true, errors = errs }
+        } else {
+            WasmValidationReport { ok = false, errors = errs }
+        }
     }
 
     /// Validates structure fail-closed and emits a spec-compliant Wasm 1.0 MVP binary.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_emit_wasm_contract")
     pub pure fn emit_wasm(self) Result[Bytes, Text] {
         let rep = self.validate_structure()
         if !rep.ok {
@@ -695,11 +705,15 @@ impl WasmModule {
                     var run_counts List[Int] = []
                     var li = 0
                     let ln = f.locals.len()
-                    while li < ln {
+                    while li < ln
+                        invariant 0 <= li && li <= ln
+                    {
                         let cur_t = f.locals[li]
                         var cnt = 1
                         var lj = li + 1
-                        while lj < ln && f.locals[lj].byte() == cur_t.byte() {
+                        while lj < ln && f.locals[lj].byte() == cur_t.byte()
+                            invariant li < lj && lj <= ln
+                        {
                             if cnt < 1073741824 {
                                 cnt += 1
                             }
@@ -711,7 +725,9 @@ impl WasmModule {
                     }
                     body.push_u32_leb(run_types.len())
                     var ri = 0
-                    while ri < run_types.len() && ri < run_counts.len() {
+                    while ri < run_types.len() && ri < run_counts.len()
+                        invariant 0 <= ri && ri <= run_types.len()
+                    {
                         body.push_u32_leb(run_counts[ri])
                         body.push_val_type(run_types[ri])
                         ri += 1

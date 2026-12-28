@@ -284,3 +284,31 @@ fn test_graph_cli_parsing_and_self_test() {
         Err(e) => testing.assert_true(false, "self-test failed: " ++ e)
     }
 }
+
+@test
+fn test_malformed_graph_emit_stablehlo_and_mlir_fail_closed() {
+    let sx = must_shape(2, 4, tile.TdF32)
+    let bad_node = GraphNode.new(GraphNodeId.from(0), GoAdd, ["x"], "y", sx)
+    let bad_mod = GraphModule.new(
+        "malformed_arity",
+        [GraphTensor.new(TensorId.from(0), "x", sx, true)],
+        [bad_node],
+        "y"
+    )
+    let bad_cg = CompiledGraph {
+        module = bad_mod,
+        opt_mode = OptNone,
+        cse_saved = 0,
+        stages = [],
+        mem_plan = GraphMemoryPlan {
+            lifetimes = [],
+            slots = [],
+            naive_bytes = 0,
+            pooled_arena_bytes = 0,
+            reused_buffer_count = 0
+        }
+    }
+    testing.assert_true(bad_cg.emit_stablehlo().is_err(), "StableHLO emitter must fail closed on missing binary input")
+    let mlir_out = bad_cg.emit_mlir_linalg()
+    testing.assert_true(mlir_out.len() > 0, "MLIR Linalg emitter must handle malformed node without OOB panic")
+}

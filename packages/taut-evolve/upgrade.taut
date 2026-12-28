@@ -129,16 +129,24 @@ impl ClusterUpgradeState {
 
     pub pure fn negotiated_wire_cap(self) Int
         ensures 1 <= result && result <= 2
-        ensures (result == 2) == (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
+        ensures (result == 2) => (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
+        ensures (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2) => (result == 2)
     {
-        cluster_min_ver(self.n0_ver, self.n1_ver, self.n2_ver)
+        if self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2 {
+            2
+        } else {
+            1
+        }
     }
 
     pub pure fn can_cutover_to_v2(self) Bool
-        ensures result => (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
+        ensures !result || (self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2)
     {
-        let cap = cluster_min_ver(self.n0_ver, self.n1_ver, self.n2_ver)
-        self.phase == 2 && cap == 2 && !self.committed
+        if self.phase == 2 && self.n0_ver == 2 && self.n1_ver == 2 && self.n2_ver == 2 && !self.committed {
+            true
+        } else {
+            false
+        }
     }
 
     pub pure fn all_nodes_can_decode_active_wire(self) Bool
@@ -151,6 +159,7 @@ impl ClusterUpgradeState {
             && node_can_decode_wire(self.n2_ver, self.write_wire_ver)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_cluster_upgrade_step_contract")
     pub pure fn step(self, ev UpgradeEvent) Result[ClusterUpgradeState, UpgradeReject] {
         match ev {
             UpgradeCanaryN0 => {
@@ -559,9 +568,17 @@ pub pure fn upgrade_fault_rollback_events(s ClusterUpgradeState) List[UpgradeEve
 }
 
 /// Safety Invariant 1: No unreadable `wire_v2` packet is ever sent or in-flight while any node is on `v1`.
-pub pure fn inv_no_unreadable_wire_packet(s ClusterUpgradeState) Bool {
-    !s.unreadable_pkt_bug
-        && ((s.write_wire_ver == 2 || s.inflight_v2) => (s.n0_ver == 2 && s.n1_ver == 2 && s.n2_ver == 2))
+pub pure fn inv_no_unreadable_wire_packet(s ClusterUpgradeState) Bool
+    ensures !result || !s.unreadable_pkt_bug
+    ensures (!result || !(s.write_wire_ver == 2 || s.inflight_v2)) || (s.n0_ver == 2 && s.n1_ver == 2 && s.n2_ver == 2)
+{
+    if !s.unreadable_pkt_bug
+        && (!(s.write_wire_ver == 2 || s.inflight_v2) || (s.n0_ver == 2 && s.n1_ver == 2 && s.n2_ver == 2))
+    {
+        true
+    } else {
+        false
+    }
 }
 
 /// Safety Invariant 2: No split-brain epoch across cluster nodes.
@@ -573,19 +590,34 @@ pub pure fn inv_no_split_brain_epoch(s ClusterUpgradeState) Bool {
 }
 
 /// Safety Invariant 3: Monotonicity after commit (epoch, wire version, and node versions never regress).
-pub pure fn inv_monotonic_after_commit(s ClusterUpgradeState) Bool {
-    !s.rollback_after_commit_bug
-        && (s.committed => (s.epoch >= 2
+pub pure fn inv_monotonic_after_commit(s ClusterUpgradeState) Bool
+    ensures !result || !s.rollback_after_commit_bug
+    ensures (!result || !s.committed)
+    || (s.epoch >= 2 && s.write_wire_ver == 2 && s.n0_ver == 2 && s.n1_ver == 2 && s.n2_ver == 2)
+{
+    if !s.rollback_after_commit_bug
+        && (!s.committed || (s.epoch >= 2
             && s.epoch >= s.last_committed_epoch
             && s.write_wire_ver == 2
             && s.n0_ver == 2
             && s.n1_ver == 2
             && s.n2_ver == 2))
+    {
+        true
+    } else {
+        false
+    }
 }
 
 /// Witness 1: Mixed-version (`v1` + `v2`) canary state with live in-flight `wire_v1` packet.
-pub pure fn witness_mixed_canary_reached(s ClusterUpgradeState) Bool {
-    s.phase == 1 && s.n0_ver == 2 && s.n1_ver == 1 && s.write_wire_ver == 1 && s.inflight_v1
+pub pure fn witness_mixed_canary_reached(s ClusterUpgradeState) Bool
+    ensures !result || (s.phase == 1 && s.n0_ver == 2 && s.n1_ver == 1 && s.write_wire_ver == 1 && s.inflight_v1)
+{
+    if s.phase == 1 && s.n0_ver == 2 && s.n1_ver == 1 && s.write_wire_ver == 1 && s.inflight_v1 {
+        true
+    } else {
+        false
+    }
 }
 
 /// Witness 2: Dual-read post-cutover state where a `v1` packet is still in-flight after `v2` commit.
@@ -594,8 +626,14 @@ pub pure fn witness_dual_read_drain_reached(s ClusterUpgradeState) Bool {
 }
 
 /// Witness 3: Fully committed steady-state V2 cluster serving `wire_v2` packets.
-pub pure fn witness_committed_v2_reached(s ClusterUpgradeState) Bool {
-    s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2 && s.inflight_v2
+pub pure fn witness_committed_v2_reached(s ClusterUpgradeState) Bool
+    ensures !result || (s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2 && s.inflight_v2)
+{
+    if s.phase == 3 && s.committed && s.epoch == 2 && s.write_wire_ver == 2 && s.inflight_v2 {
+        true
+    } else {
+        false
+    }
 }
 
 pub pure fn pred_canary_started(s ClusterUpgradeState) Bool {
@@ -665,6 +703,7 @@ pub pure fn pred_committed_v2(s ClusterUpgradeState) Bool {
     max_depth = 24,
     max_states = 512
 )
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_rolling_upgrade_protocol_verified")
 pub fn verify_rolling_upgrade_protocol() {}
 
 // =========================================================================
@@ -730,6 +769,7 @@ impl BackfillUpgradeState {
         self.dual_write_active && self.v2_rows == self.v1_rows
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_backfill_upgrade_step_contract")
     pub pure fn step(self, ev BackfillEvent) Result[BackfillUpgradeState, BackfillReject] {
         match ev {
             BfExpandDualWrite => {
@@ -954,4 +994,5 @@ pub pure fn witness_bf_contracted_v2(s BackfillUpgradeState) Bool {
     max_depth = 24,
     max_states = 512
 )
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_dual_write_backfill_protocol_verified")
 pub fn verify_dual_write_backfill_protocol() {}

@@ -1,13 +1,7 @@
 // packages/taut-compiler/mir/borrow_edge.taut
-// Milestone 1: Full-Path `@mem.view` / `@mem.borrows` -> Perceus RC `BorrowEdge` Wiring.
-// Wires ALL 5 paths into `BorrowEdge { child, parent }` & `perceus_extend_liveness` (`DEF-134`):
-//   1. Cross-module & local `@mem.borrows(param)` `OpCall` results
-//   2. Local-slot `OpLocalStore` / `OpLocalLoad` borrow propagation (connecting owner alloc -> view reads)
-//   3. Aggregate `@mem.view` struct construction (`OpAllocRecord`) & field loads (`OpFieldGet`)
-//   4. `Option`/`Result` payloads (`OpEnumNew`, `OpEnumPayload`)
-//   5. CFG branch merges (`TermJump` / `TermBranch` block arguments -> target `blk.params`)
-// Ensures `@mem.view` values & locals incur ZERO `OpRcInc`/`OpRcDec`/`OpRcDropLocal` while keeping
-// the owning buffer alive (`effective_last_use(owner) >= last_use(all derived views)`).
+// Full-Path `@mem.view` / `@mem.borrows` -> Perceus RC `BorrowEdge` Wiring (`DEF-134`):
+// connects cross-module `@mem.borrows`, local slots, aggregate `@mem.view` records,
+// `Option`/`Result` payloads, and CFG merges with zero RC traffic while keeping owners live.
 
 import std.text
 import taut_compiler.syntax
@@ -18,7 +12,7 @@ impl MirModule {
             return
         }
         var i = 0
-        while i < len(self.view_records) {
+        while i < self.view_records.len() {
             if self.view_records[i] == rec_name {
                 return
             }
@@ -32,7 +26,7 @@ impl MirModule {
             return
         }
         var i = 0
-        while i < len(self.external_borrows) {
+        while i < self.external_borrows.len() {
             if self.external_borrows[i].fn_name == fn_name {
                 self.external_borrows[i] = MirExternalBorrow { fn_name = fn_name, param_idx = param_idx }
                 return
@@ -51,9 +45,9 @@ impl MirModule {
             // Distinguish `syntax.Span` (4-field non-view AST record) from `Span[T]` (`ptr`, `len`)
             if rec_name == "Span" {
                 let ridx = self.find_record("Span")
-                if ridx >= 0 && ridx < len(self.records) {
+                if ridx >= 0 && ridx < self.records.len() {
                     let fns = self.records[ridx].field_names
-                    if len(fns) > 0 && fns[0] != "ptr" {
+                    if fns.len() > 0 && fns[0] != "ptr" {
                         return false
                     }
                 }
@@ -61,7 +55,7 @@ impl MirModule {
             return true
         }
         var i = 0
-        while i < len(self.view_records) {
+        while i < self.view_records.len() {
             if self.view_records[i] == rec_name {
                 return true
             }
@@ -81,16 +75,43 @@ impl MirModule {
         }
     }
 
+    /// True iff `ty` is a closed zero-payload unit enum whose every variant tag lies in `0..255`.
+    pub pure fn is_immortal_unit_enum_ty(self, ty MirType) Bool
+        ensures !result || ty.kind.tag() == MirTypeKind.MtEnum.tag()
+    {
+        if ty.kind.tag() != MirTypeKind.MtEnum.tag() || ty.name.is_empty() { false } else {
+            let eidx = self.find_enum(ty.name)
+            if eidx < 0 || eidx >= self.enums.len() { false } else {
+                let ed = self.enums[eidx]
+                if ed.variant_tags.len() == 0 || ed.variant_tags.len() != ed.has_payload.len() { false } else {
+                    var i = 0; var ok = true
+                    while i < ed.variant_tags.len() {
+                        if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 { ok = false }
+                        i = mir_inc(i)
+                    }
+                    ok
+                }
+            }
+        }
+    }
+
+    /// True iff `ty` requires zero Perceus RC traffic (`@mem.view` or immortal static unit enum).
+    pub pure fn is_zero_rc_managed_ty(self, ty MirType) Bool
+        ensures !result || ty.kind.tag() == MirTypeKind.MtRecord.tag() || ty.kind.tag() == MirTypeKind.MtEnum.tag()
+    {
+        if ty.kind.tag() == MirTypeKind.MtRecord.tag() { self.is_view_type(ty) } else if ty.kind.tag() == MirTypeKind.MtEnum.tag() { self.is_immortal_unit_enum_ty(ty) } else { false }
+    }
+
     /// Resolves `@mem.borrows(param)` argument index (`>= 0`, or `-1` if non-borrowing) for `fn_name`.
     pure fn find_borrow_arg_idx(self, fn_name Text) Int {
         let fidx = self.find_func(fn_name)
-        if fidx >= 0 && fidx < len(self.funcs) {
+        if fidx >= 0 && fidx < self.funcs.len() {
             if self.funcs[fidx].borrows_param_idx >= 0 {
                 return self.funcs[fidx].borrows_param_idx
             }
         }
         var i = 0
-        while i < len(self.external_borrows) {
+        while i < self.external_borrows.len() {
             if self.external_borrows[i].fn_name == fn_name {
                 return self.external_borrows[i].param_idx
             }
@@ -113,7 +134,7 @@ impl AstLowerer {
         if AstLowerer.attrs_contain(d.attrs, "mem.view") || AstLowerer.attrs_contain(d.attrs, "view") {
             return true
         }
-        if (d.name == "Span" || d.name == "MutSpan") && len(d.type_params) > 0 {
+        if (d.name == "Span" || d.name == "MutSpan") && d.type_params.len() > 0 {
             return true
         }
         false
@@ -122,17 +143,17 @@ impl AstLowerer {
     /// Extracts single-origin `@mem.borrows(param)` / `@borrows(param)` parameter index (`-1` if none).
     pure fn extract_borrows_param_idx(self, d syntax.DeclNode) Int {
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             let at = d.attrs[ai]
-            if (at.path == "mem.borrows" || at.path == "borrows") && len(at.args) == 1 {
+            if (at.path == "mem.borrows" || at.path == "borrows") && at.args.len() == 1 {
                 let eid = at.args[0]
                 if eid.is_some() {
                     let eidx = eid.raw() - 1
-                    if eidx >= 0 && eidx < len(self.arena.exprs) {
+                    if eidx >= 0 && eidx < self.arena.exprs.len() {
                         let ae = self.arena.exprs[eidx]
                         if ae.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                             var pi = 0
-                            while pi < len(d.params) {
+                            while pi < d.params.len() {
                                 if d.params[pi].name == ae.text {
                                     return pi
                                 }
@@ -162,22 +183,22 @@ impl AstLowerer {
     {
         var m = AstLowerer.lower_source(mod_name, src)?
         var vi = 0
-        while vi < len(view_records) {
+        while vi < view_records.len() {
             m.register_view_record(view_records[vi])
             vi = mir_inc(vi)
         }
         var ei = 0
-        while ei < len(ext_borrows) {
+        while ei < ext_borrows.len() {
             m.register_external_borrow(ext_borrows[ei].fn_name, ext_borrows[ei].param_idx)
             ei = mir_inc(ei)
         }
         // Tag every `OpCall` matching an external/local `@mem.borrows` callee with its `borrow_arg_idx`
         var fi = 0
-        while fi < len(m.funcs) {
+        while fi < m.funcs.len() {
             var bi = 0
-            while bi < len(m.funcs[fi].blocks) {
+            while bi < m.funcs[fi].blocks.len() {
                 var ii = 0
-                while ii < len(m.funcs[fi].blocks[bi].insts) {
+                while ii < m.funcs[fi].blocks[bi].insts.len() {
                     let ins = m.funcs[fi].blocks[bi].insts[ii]
                     if ins.op.tag() == MirOpKind.OpCall.tag() && ins.borrow_arg_idx < 0 {
                         let bidx = m.find_borrow_arg_idx(ins.imm_str)
@@ -204,7 +225,7 @@ pure fn mir_add_borrow_edge_uniq(inout edges List[BorrowEdge], child MirValId, p
         return
     }
     var i = 0
-    while i < len(edges) {
+    while i < edges.len() {
         if edges[i].child.raw() == child.raw() && edges[i].parent.raw() == parent.raw() {
             return
         }
@@ -218,6 +239,113 @@ impl PerceusPlanner {
     ///   (1) `@mem.borrows` `OpCall` results (local & cross-module),
     ///   (2) `OpLocalStore`/`OpLocalLoad` local slot chains,
     ///   (3) aggregate `@mem.view` `OpAllocRecord` & `OpFieldGet`,
+    pure fn propagate_view_borrow_inst(
+        ins MirInst,
+        cap Int,
+        local_stores List[List[MirValId]],
+        is_view_val List[Bool],
+        inout edges List[BorrowEdge],
+        inout carries_borrow List[Bool],
+        inout is_borrow_parent List[Bool]
+    ) Bool {
+        if !ins.dst.is_some() {
+            return false
+        }
+        var changed = false
+        let dv = ins.dst.raw()
+        if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+            let lid = ins.local_id.raw()
+            if lid >= 0 && lid < local_stores.len() {
+                var si = 0
+                while si < local_stores[lid].len() {
+                    let sv = local_stores[lid][si]
+                    let svr = sv.raw()
+                    let dv_in_chain = dv >= 0 && dv < cap && dv < is_view_val.len()
+                        && dv < carries_borrow.len() && dv < is_borrow_parent.len()
+                        && (is_view_val[dv] || carries_borrow[dv] || is_borrow_parent[dv])
+                    let sv_in_chain = svr >= 0 && svr < cap && svr < is_view_val.len()
+                        && svr < carries_borrow.len()
+                        && (is_view_val[svr] || carries_borrow[svr])
+                    if dv_in_chain || sv_in_chain {
+                        let old_n = edges.len()
+                        mir_add_borrow_edge_uniq(edges, ins.dst, sv)
+                        if edges.len() > old_n { changed = true }
+                        if svr >= 0 && svr < cap && svr < is_borrow_parent.len() && !is_borrow_parent[svr] {
+                            is_borrow_parent[svr] = true
+                            changed = true
+                        }
+                        if dv >= 0 && dv < cap && svr >= 0 && svr < cap
+                            && svr < carries_borrow.len() && dv < carries_borrow.len()
+                            && carries_borrow[svr] && !carries_borrow[dv] {
+                            carries_borrow[dv] = true
+                            changed = true
+                        }
+                    }
+                    si = mir_inc(si)
+                }
+            }
+        }
+        if ins.op.tag() == MirOpKind.OpAllocRecord.tag() || ins.op.tag() == MirOpKind.OpEnumNew.tag() {
+            var ai = 0
+            while ai < ins.args.len() {
+                let av = ins.args[ai]
+                let avr = av.raw()
+                if avr >= 0 && avr < cap && avr < is_view_val.len() && avr < carries_borrow.len()
+                    && (is_view_val[avr] || carries_borrow[avr]) {
+                    let old_n = edges.len()
+                    mir_add_borrow_edge_uniq(edges, ins.dst, av)
+                    if edges.len() > old_n { changed = true }
+                    if dv >= 0 && dv < cap && dv < carries_borrow.len() && !carries_borrow[dv] {
+                        carries_borrow[dv] = true
+                        changed = true
+                    }
+                }
+                ai = mir_inc(ai)
+            }
+        }
+        if ins.op.is_borrow_projection() && ins.a0.is_some() {
+            let avr = ins.a0.raw()
+            if dv >= 0 && dv < cap && avr >= 0 && avr < cap
+                && avr < carries_borrow.len() && dv < carries_borrow.len()
+                && carries_borrow[avr] && !carries_borrow[dv] {
+                carries_borrow[dv] = true
+                changed = true
+            }
+        }
+        changed
+    }
+
+    pure fn propagate_view_borrow_edge_args(
+        edge_args List[MirValId],
+        tgt_params List[MirBlockParam],
+        cap Int,
+        is_view_val List[Bool],
+        inout edges List[BorrowEdge],
+        inout carries_borrow List[Bool]
+    ) Bool {
+        var changed = false
+        var ai = 0
+        while ai < edge_args.len() && ai < tgt_params.len() {
+            let av = edge_args[ai]
+            let bpv = tgt_params[ai].val
+            let avr = av.raw()
+            let bpr = bpv.raw()
+            if avr >= 0 && avr < cap && avr < is_view_val.len() && avr < carries_borrow.len()
+                && (is_view_val[avr] || carries_borrow[avr]
+                || (bpr >= 0 && bpr < cap && bpr < is_view_val.len() && is_view_val[bpr])) {
+                let old_n = edges.len()
+                mir_add_borrow_edge_uniq(edges, bpv, av)
+                if edges.len() > old_n { changed = true }
+                if bpr >= 0 && bpr < cap && bpr < carries_borrow.len() && !carries_borrow[bpr] {
+                    carries_borrow[bpr] = true
+                    changed = true
+                }
+            }
+            ai = mir_inc(ai)
+        }
+        changed
+    }
+
     ///   (4) `Option`/`Result` `OpEnumNew` & `OpEnumPayload`,
     ///   (5) CFG `TermJump`/`TermBranch` block-arg merges (`arg -> target.param`),
     /// and returns `(edges, is_view_val)` where `is_view_val[v]` marks zero-RC view values!
@@ -230,7 +358,7 @@ impl PerceusPlanner {
         var is_view_val = List.filled(cap, false)
         var carries_borrow = List.filled(cap, false)
         var is_borrow_parent = List.filled(cap, false)
-        let n_locals = len(f.locals)
+        let n_locals = f.locals.len()
         var local_stores List[List[MirValId]] = []
         var li0 = 0
         while li0 < n_locals {
@@ -240,7 +368,7 @@ impl PerceusPlanner {
 
         // Seed params
         var pi = 0
-        while pi < len(f.params) {
+        while pi < f.params.len() {
             let pv = f.params[pi].val.raw()
             if pv >= 0 && pv < cap && m.is_view_type(f.params[pi].ty) {
                 is_view_val[pv] = true
@@ -251,10 +379,10 @@ impl PerceusPlanner {
 
         // First scan: collect all `OpLocalStore` values per local slot and direct borrow sources
         var bi = 0
-        while bi < len(f.blocks) {
+        while bi < f.blocks.len() {
             let blk = f.blocks[bi]
             var bpi = 0
-            while bpi < len(blk.params) {
+            while bpi < blk.params.len() {
                 let pv = blk.params[bpi].val.raw()
                 if pv >= 0 && pv < cap && m.is_view_type(blk.params[bpi].ty) {
                     is_view_val[pv] = true
@@ -263,7 +391,7 @@ impl PerceusPlanner {
                 bpi = mir_inc(bpi)
             }
             var ii = 0
-            while ii < len(blk.insts) {
+            while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
                 if ins.dst.is_some() {
                     let dv = ins.dst.raw()
@@ -274,30 +402,24 @@ impl PerceusPlanner {
                 }
                 if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
                     let lid = ins.local_id.raw()
-                    if lid >= 0 && lid < len(local_stores) {
+                    if lid >= 0 && lid < local_stores.len() {
                         local_stores[lid].push(ins.a0)
                     }
                 }
-                // Path 1: `@mem.borrows(k)` `OpCall` results (cross-module & local!)
                 if ins.op.tag() == MirOpKind.OpCall.tag() && ins.dst.is_some() {
                     let bidx = if ins.borrow_arg_idx >= 0 {
                         ins.borrow_arg_idx
                     } else {
                         m.find_borrow_arg_idx(ins.imm_str)
                     }
-                    if bidx >= 0 && bidx < len(ins.args) && ins.args[bidx].is_some() {
+                    if bidx >= 0 && bidx < ins.args.len() && ins.args[bidx].is_some() {
                         mir_add_borrow_edge_uniq(edges, ins.dst, ins.args[bidx])
                         let dv = ins.dst.raw()
                         let pv = ins.args[bidx].raw()
-                        if dv >= 0 && dv < cap {
-                            carries_borrow[dv] = true
-                        }
-                        if pv >= 0 && pv < cap {
-                            is_borrow_parent[pv] = true
-                        }
+                        if dv >= 0 && dv < cap { carries_borrow[dv] = true }
+                        if pv >= 0 && pv < cap { is_borrow_parent[pv] = true }
                     }
                 }
-                // Existing borrow projections (`OpFieldGet`, `OpEnumPayload`, `OpCopy`, `OpListGet`)
                 if ins.op.is_borrow_projection() && ins.dst.is_some() && ins.a0.is_some() {
                     mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0)
                     let dv = ins.dst.raw()
@@ -319,120 +441,34 @@ impl PerceusPlanner {
         while changed && pass < 8 {
             changed = false
             bi = 0
-            while bi < len(f.blocks) {
+            while bi < f.blocks.len() {
                 let blk = f.blocks[bi]
                 var ii = 0
-                while ii < len(blk.insts) {
-                    let ins = blk.insts[ii]
-                    if ins.dst.is_some() {
-                        let dv = ins.dst.raw()
-                        // Path 2: `OpLocalLoad` bridges stored view/borrowed-owner values into loaded SSA value
-                        // (without adding spurious edges on unrelated non-view locals!)
-                        if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
-                            let lid = ins.local_id.raw()
-                            if lid >= 0 && lid < len(local_stores) {
-                                var si = 0
-                                while si < len(local_stores[lid]) {
-                                    let sv = local_stores[lid][si]
-                                    let svr = sv.raw()
-                                    let dv_in_chain = dv >= 0 && dv < cap
-                                        && (is_view_val[dv] || carries_borrow[dv] || is_borrow_parent[dv])
-                                    let sv_in_chain = svr >= 0 && svr < cap
-                                        && (is_view_val[svr] || carries_borrow[svr])
-                                    if dv_in_chain || sv_in_chain {
-                                        let old_n = len(edges)
-                                        mir_add_borrow_edge_uniq(edges, ins.dst, sv)
-                                        if len(edges) > old_n { changed = true }
-                                        if svr >= 0 && svr < cap && !is_borrow_parent[svr] {
-                                            is_borrow_parent[svr] = true
-                                            changed = true
-                                        }
-                                        if dv >= 0 && dv < cap && svr >= 0 && svr < cap && carries_borrow[svr]
-                                            && !carries_borrow[dv] {
-                                            carries_borrow[dv] = true
-                                            changed = true
-                                        }
-                                    }
-                                    si = mir_inc(si)
-                                }
-                            }
-                        }
-                        // Path 3 & 4: Aggregate `@mem.view` struct construction (`OpAllocRecord`) &
-                        // `Option`/`Result` construction (`OpEnumNew`) propagate borrow edges from args!
-                        if ins.op.tag() == MirOpKind.OpAllocRecord.tag()
-                            || ins.op.tag() == MirOpKind.OpEnumNew.tag() {
-                            var ai = 0
-                            while ai < len(ins.args) {
-                                let av = ins.args[ai]
-                                let avr = av.raw()
-                                if avr >= 0 && avr < cap && (is_view_val[avr] || carries_borrow[avr]) {
-                                    let old_n = len(edges)
-                                    mir_add_borrow_edge_uniq(edges, ins.dst, av)
-                                    if len(edges) > old_n { changed = true }
-                                    if dv >= 0 && dv < cap && !carries_borrow[dv] {
-                                        carries_borrow[dv] = true
-                                        changed = true
-                                    }
-                                }
-                                ai = mir_inc(ai)
-                            }
-                        }
-                        // Propagate `carries_borrow` across `OpFieldGet` / `OpEnumPayload` / `OpCopy`
-                        if ins.op.is_borrow_projection() && ins.a0.is_some() {
-                            let avr = ins.a0.raw()
-                            if dv >= 0 && dv < cap && avr >= 0 && avr < cap && carries_borrow[avr]
-                                && !carries_borrow[dv] {
-                                carries_borrow[dv] = true
-                                changed = true
-                            }
-                        }
+                while ii < blk.insts.len() {
+                    if PerceusPlanner.propagate_view_borrow_inst(
+                        blk.insts[ii], cap, local_stores, is_view_val, edges, carries_borrow, is_borrow_parent
+                    ) {
+                        changed = true
                     }
                     ii = mir_inc(ii)
                 }
-                // Path 5: CFG branch merges (`TermJump`/`TermBranch` args -> target `blk.params`)
                 let tm = blk.term
                 if tm.kind.tag() == MirTermKind.TermJump.tag() || tm.kind.tag() == MirTermKind.TermBranch.tag() {
                     let tb = tm.target.raw()
-                    if tb >= 0 && tb < len(f.blocks) {
-                        var tai = 0
-                        while tai < len(tm.args) && tai < len(f.blocks[tb].params) {
-                            let av = tm.args[tai]
-                            let bpv = f.blocks[tb].params[tai].val
-                            let avr = av.raw()
-                            let bpr = bpv.raw()
-                            if avr >= 0 && avr < cap
-                                && (is_view_val[avr] || carries_borrow[avr] || (bpr >= 0 && bpr < cap && is_view_val[bpr])) {
-                                let old_n = len(edges)
-                                mir_add_borrow_edge_uniq(edges, bpv, av)
-                                if len(edges) > old_n { changed = true }
-                                if bpr >= 0 && bpr < cap && !carries_borrow[bpr] {
-                                    carries_borrow[bpr] = true
-                                    changed = true
-                                }
-                            }
-                            tai = mir_inc(tai)
+                    if tb >= 0 && tb < f.blocks.len() {
+                        if PerceusPlanner.propagate_view_borrow_edge_args(
+                            tm.args, f.blocks[tb].params, cap, is_view_val, edges, carries_borrow
+                        ) {
+                            changed = true
                         }
                     }
                     if tm.kind.tag() == MirTermKind.TermBranch.tag() {
                         let eb = tm.else_target.raw()
-                        if eb >= 0 && eb < len(f.blocks) {
-                            var eai = 0
-                            while eai < len(tm.else_args) && eai < len(f.blocks[eb].params) {
-                                let av = tm.else_args[eai]
-                                let bpv = f.blocks[eb].params[eai].val
-                                let avr = av.raw()
-                                let bpr = bpv.raw()
-                                if avr >= 0 && avr < cap
-                                    && (is_view_val[avr] || carries_borrow[avr] || (bpr >= 0 && bpr < cap && is_view_val[bpr])) {
-                                    let old_n = len(edges)
-                                    mir_add_borrow_edge_uniq(edges, bpv, av)
-                                    if len(edges) > old_n { changed = true }
-                                    if bpr >= 0 && bpr < cap && !carries_borrow[bpr] {
-                                        carries_borrow[bpr] = true
-                                        changed = true
-                                    }
-                                }
-                                eai = mir_inc(eai)
+                        if eb >= 0 && eb < f.blocks.len() {
+                            if PerceusPlanner.propagate_view_borrow_edge_args(
+                                tm.else_args, f.blocks[eb].params, cap, is_view_val, edges, carries_borrow
+                            ) {
+                                changed = true
                             }
                         }
                     }
@@ -443,4 +479,817 @@ impl PerceusPlanner {
         }
         (edges, is_view_val)
     }
+}
+
+// Wave 2: Interprocedural Inout Uniqueness, Type Disjointness, Copy Prop,
+// Borrowed-Param Local Elimination & Callee-Unique (`__uniq`) Specialization
+
+impl MirFunc {
+    pub pure fn has_any_unique_inout(self) Bool
+        ensures self.unique_inout_params.len() == 0 => !result
+    {
+        if self.unique_inout_params.len() == 0 { false } else {
+            var i = 0; var found = false
+            while i < self.unique_inout_params.len() {
+                if self.unique_inout_params[i] { found = true }
+                i = mir_inc(i)
+            }
+            found
+        }
+    }
+
+    pub pure fn param_is_unique_inout(self, pi Int) Bool
+        ensures pi < 0 => !result
+    {
+        if pi < 0 { false } else {
+            pi < self.unique_inout_params.len() && pi < self.params.len() && self.unique_inout_params[pi]
+                && self.params[pi].is_inout
+        }
+    }
+
+    pub pure fn local_is_unique_inout(self, lid Int) Bool
+        ensures lid < 0 => !result
+    {
+        if lid < 0 || lid >= self.locals.len() || !self.locals[lid].is_inout
+            || !self.has_any_unique_inout() { false } else {
+            let nm = self.locals[lid].name
+            var pi = 0; var found = false
+            while pi < self.params.len() && pi < self.unique_inout_params.len() {
+                if self.params[pi].is_inout && self.params[pi].name == nm { found = self.unique_inout_params[pi] }
+                pi = mir_inc(pi)
+            }
+            found
+        }
+    }
+}
+
+/// Fail-closed transitive type-aliasing predicate: returns `false` ONLY when values/fields of `ta`
+/// and `tb` are statically guaranteed disjoint (e.g. `Decoder` vs `Rng`, `List[Float32]` vs `Rng`).
+pure fn mir_types_may_alias(m MirModule, ta MirType, tb MirType, depth Int) Bool {
+    if depth > 5 { return true }
+    let ka = ta.kind.tag()
+    let kb = tb.kind.tag()
+    if ka == MirTypeKind.MtPtr.tag() || kb == MirTypeKind.MtPtr.tag()
+        || ka == MirTypeKind.MtDyn.tag() || kb == MirTypeKind.MtDyn.tag()
+        || ka == MirTypeKind.MtClosure.tag() || kb == MirTypeKind.MtClosure.tag() {
+        return true
+    }
+    if ka == kb {
+        if ka == MirTypeKind.MtRecord.tag() || ka == MirTypeKind.MtTuple.tag() {
+            if ta.name.is_empty() || tb.name.is_empty() || ta.name == tb.name { return true }
+        } else if ka == MirTypeKind.MtList.tag() {
+            if ta.elem_name.is_empty() || tb.elem_name.is_empty() || ta.elem_name == tb.elem_name { return true }
+        } else {
+            return true
+        }
+    }
+    if ka == MirTypeKind.MtRecord.tag() {
+        let ra = m.find_record(ta.name)
+        if ra < 0 || ra >= m.records.len() { return true }
+        let ftys = m.records[ra].field_tys
+        var i = 0
+        while i < ftys.len() {
+            if mir_types_may_alias(m, ftys[i], tb, mir_inc(depth)) { return true }
+            i = mir_inc(i)
+        }
+    }
+    if kb == MirTypeKind.MtRecord.tag() {
+        let rb = m.find_record(tb.name)
+        if rb < 0 || rb >= m.records.len() { return true }
+        let ftys = m.records[rb].field_tys
+        var i = 0
+        while i < ftys.len() {
+            if mir_types_may_alias(m, ta, ftys[i], mir_inc(depth)) { return true }
+            i = mir_inc(i)
+        }
+    }
+    false
+}
+
+/// Collects the SSA `MirType` of every param, block param, and instruction result in `f`.
+pure fn mir_collect_val_tys(f MirFunc) List[MirType] {
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var val_tys = List.filled(cap, MirType.unit())
+    var pi = 0
+    while pi < f.params.len() {
+        let pr = f.params[pi].val.raw()
+        if pr >= 0 && pr < cap { val_tys[pr] = f.params[pi].ty }
+        pi = mir_inc(pi)
+    }
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var bpi = 0
+        while bpi < blk.params.len() {
+            let pr = blk.params[bpi].val.raw()
+            if pr >= 0 && pr < cap { val_tys[pr] = blk.params[bpi].ty }
+            bpi = mir_inc(bpi)
+        }
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.dst.is_some() && ins.dst.raw() < cap { val_tys[ins.dst.raw()] = ins.ty }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    val_tys
+}
+
+/// Returns `true` iff `addr_v` (`OpLocalAddr(rec_lid)`) on an `inout` record is used strictly
+/// for in-place `OpCowEnsureUnique` + field get / scalar field set / in-place field CoW (no escapes).
+pure fn mir_inout_rec_addr_is_inplace_cow_only(f MirFunc, addr_v MirValId) Bool {
+    if !addr_v.is_some() { return false }
+    let ar = addr_v.raw()
+    let val_tys = mir_collect_val_tys(f)
+    var cow_vals List[Int] = []
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        if mir_term_mentions_val(blk.term, ar) { return false }
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            let u0 = ins.a0.is_some() && ins.a0.raw() == ar
+            let u1 = ins.a1.is_some() && ins.a1.raw() == ar
+            var uarg = false
+            var ai = 0
+            while ai < ins.args.len() {
+                if ins.args[ai].is_some() && ins.args[ai].raw() == ar {
+                    uarg = true
+                    break
+                }
+                ai = mir_inc(ai)
+            }
+            if u0 || u1 || uarg {
+                if ins.op.tag() != MirOpKind.OpCowEnsureUnique.tag() || !u0 || u1 || uarg
+                    || !ins.dst.is_some() || !mir_is_cow_hoistable_record_ty(ins.ty) {
+                    return false
+                }
+                cow_vals.push(ins.dst.raw())
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    var ci = 0
+    while ci < cow_vals.len() {
+        let cr = cow_vals[ci]
+        bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            if mir_term_mentions_val(blk.term, cr) { return false }
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                let u0 = ins.a0.is_some() && ins.a0.raw() == cr
+                let u1 = ins.a1.is_some() && ins.a1.raw() == cr
+                var uarg = false
+                var ai = 0
+                while ai < ins.args.len() {
+                    if ins.args[ai].is_some() && ins.args[ai].raw() == cr {
+                        uarg = true
+                        break
+                    }
+                    ai = mir_inc(ai)
+                }
+                if u0 || u1 || uarg {
+                    if !u0 || u1 || uarg { return false }
+                    let a1_scal = ins.a1.is_some() && ins.a1.raw() < val_tys.len()
+                        && val_tys[ins.a1.raw()].is_flat_scalar()
+                    let ok_op = ins.op.tag() == MirOpKind.OpFieldGet.tag()
+                        || (ins.op.tag() == MirOpKind.OpFieldSet.tag() && a1_scal)
+                        || (ins.op.tag() == MirOpKind.OpFieldAddr.tag()
+                        && mir_inout_addr_is_inplace_cow_only(f, ins.dst))
+                    if !ok_op { return false }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        ci = mir_inc(ci)
+    }
+    true
+}
+
+/// Checks whether a callee's `inout` parameter `pi` (container or record) preserves uniqueness:
+/// zero `OpLocalStore`/`OpRcDropLocal`, zero aliasing snapshots/escapes, and strictly in-place
+/// non-growing CoW mutations (or forwarding to `StaysUnique` sub-callees).
+pure fn mir_fn_inout_param_stays_unique(m MirModule, f MirFunc, pi Int, depth Int) Bool {
+    if depth > 4 || f.is_extern || f.blocks.len() == 0 || pi < 0 || pi >= f.params.len() {
+        return false
+    }
+    if !f.params[pi].is_inout || mir_fn_is_coro(m, f.name) {
+        return false
+    }
+    let pty = f.params[pi].ty
+    let is_cont = mir_is_cow_hoistable_container_ty(pty)
+    let is_rec = mir_is_cow_hoistable_record_ty(pty)
+    if !is_cont && !is_rec { return false }
+    let clid = mir_find_inout_local_for_param(f, f.params[pi].name)
+    if clid < 0 || clid >= f.locals.len() { return false }
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    let val_tys = mir_collect_val_tys(f)
+    var addr_v = List.filled(cap, false)
+    var val_v = List.filled(cap, false)
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.op.uses_local_slot() && ins.local_id.raw() == clid {
+                if ins.op.match(MirOpKind.OpLocalStore | MirOpKind.OpRcDropLocal) { return false }
+                if ins.op.tag() == MirOpKind.OpLocalAddr.tag() && ins.dst.is_some() && ins.dst.raw() < cap {
+                    addr_v[ins.dst.raw()] = true
+                } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() && ins.dst.raw() < cap {
+                    val_v[ins.dst.raw()] = true
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() && mir_val_in_flag(ins.a0, addr_v)
+                && ins.dst.is_some() && ins.dst.raw() < cap {
+                val_v[ins.dst.raw()] = true
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        if mir_term_uses_flag(blk.term, addr_v) || mir_term_uses_flag(blk.term, val_v) { return false }
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if mir_val_in_flag(ins.a1, addr_v) || mir_val_in_flag(ins.a1, val_v) {
+                return false
+            }
+            if mir_val_list_any_in_flag(ins.args, val_v) {
+                if !is_cont || !mir_intrin_is_non_growing_container_arg0(ins)
+                    || mir_val_list_tail_in_flag(ins.args, val_v) {
+                    return false
+                }
+            }
+            if mir_val_list_any_in_flag(ins.args, addr_v) {
+                if ins.op.tag() != MirOpKind.OpCall.tag() { return false }
+                let gidx = m.find_func(ins.imm_str)
+                if gidx < 0 || gidx >= m.funcs.len() || m.funcs[gidx].name == f.name { return false }
+                var match_cnt = 0
+                var ai = 0
+                while ai < ins.args.len() {
+                    if mir_val_in_flag(ins.args[ai], addr_v) {
+                        match_cnt = mir_inc(match_cnt)
+                        if match_cnt > 1 || !mir_fn_inout_param_stays_unique(m, m.funcs[gidx], ai, mir_inc(depth)) {
+                            return false
+                        }
+                    }
+                    ai = mir_inc(ai)
+                }
+            }
+            if mir_val_in_flag(ins.a0, addr_v) && ins.op.tag() != MirOpKind.OpCowEnsureUnique.tag() {
+                return false
+            }
+            if mir_val_in_flag(ins.a0, val_v) {
+                if is_cont {
+                    if !mir_op_safe_for_hoisted_record_field(ins.op) { return false }
+                } else {
+                    let a1_scal = ins.a1.is_some() && ins.a1.raw() < val_tys.len()
+                        && val_tys[ins.a1.raw()].is_flat_scalar()
+                    let ok_rec = (ins.op.tag() == MirOpKind.OpFieldGet.tag() && ins.ty.is_flat_scalar())
+                        || (ins.op.tag() == MirOpKind.OpFieldSet.tag() && a1_scal)
+                    if !ok_rec { return false }
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    true
+}
+
+/// Checks whether a callee's non-`inout` parameter `pi` is strictly read-only and never escapes
+/// (zero stores to other locals/fields/lists, zero return, zero calls taking it except read-only).
+pure fn mir_fn_byval_param_readonly_noescape(f MirFunc, pi Int) Bool {
+    if f.is_extern || f.blocks.len() == 0 || pi < 0 || pi >= f.params.len() || f.params[pi].is_inout {
+        return false
+    }
+    if f.params[pi].ty.is_flat_scalar() { return true }
+    let pv = f.params[pi].val
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var tracked = List.filled(cap, false)
+    if pv.is_some() && pv.raw() < cap { tracked[pv.raw()] = true }
+    var param_lid = -1
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.raw() == pv.raw() {
+                if param_lid >= 0 || bi != 0 { return false }
+                param_lid = ins.local_id.raw()
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    if param_lid >= 0 {
+        bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.op.uses_local_slot() && ins.local_id.raw() == param_lid {
+                    if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.raw() != pv.raw() { return false }
+                    if ins.op.tag() == MirOpKind.OpLocalAddr.tag() { return false }
+                    if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.dst.is_some() && ins.dst.raw() < cap {
+                        tracked[ins.dst.raw()] = true
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+    }
+    bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        if mir_term_uses_flag(blk.term, tracked) { return false }
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if mir_val_in_flag(ins.a1, tracked) { return false }
+            if mir_val_list_any_in_flag(ins.args, tracked) {
+                if !mir_intrin_is_readonly_container_arg0(ins)
+                    || mir_val_list_tail_in_flag(ins.args, tracked) { return false }
+            }
+            if mir_val_in_flag(ins.a0, tracked) {
+                let is_init_st = ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.local_id.raw() == param_lid
+                let is_ro = ins.op.match(
+                    MirOpKind.OpListGet | MirOpKind.OpListLen | MirOpKind.OpBytesGet
+                    | MirOpKind.OpBytesLen | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+                ) || (ins.op.tag() == MirOpKind.OpFieldGet.tag() && ins.ty.is_flat_scalar())
+                if !is_init_st && !is_ro { return false }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    true
+}
+
+/// Checks if `OpCall` instruction `ins` in `f` is safe inside an `inout` hoisting region of `lid`:
+/// either all args are flat scalars, OR callee is a known function whose `inout` params are
+/// `StaysUnique` (and disjoint from `lid`, or fields of `lid` when `allow_own_fields` is true)
+/// and whose non-scalar by-value params are strictly read-only non-escaping.
+pure fn mir_call_safe_for_inout_region(
+    m MirModule,
+    f MirFunc,
+    ins MirInst,
+    lid Int,
+    val_tys List[MirType],
+    own_field_addrs List[Bool]
+) Bool {
+    let gidx = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len() && m.funcs[ins.imm_int].name == ins.imm_str {
+        ins.imm_int
+    } else {
+        m.find_func(ins.imm_str)
+    }
+    if gidx < 0 || gidx >= m.funcs.len() { return false }
+    let g = m.funcs[gidx]
+    if g.is_extern || g.name == f.name || ins.args.len() != g.params.len() { return false }
+    var ai = 0
+    while ai < ins.args.len() {
+        let av = ins.args[ai]
+        let ar = av.raw()
+        let aty = if ar >= 0 && ar < val_tys.len() { val_tys[ar] } else { MirType.ptr_ty() }
+        if g.params[ai].is_inout {
+            if !mir_fn_inout_param_stays_unique(m, g, ai, 0) { return false }
+            let is_own_fa = own_field_addrs.len() > 0 && mir_val_in_flag(av, own_field_addrs)
+            if !is_own_fa {
+                let pty = g.params[ai].ty
+                if lid >= 0 && lid < f.locals.len() && mir_types_may_alias(m, f.locals[lid].ty, pty, 0) {
+                    return false
+                }
+            }
+        } else if !aty.is_flat_scalar() || aty.kind.tag() == MirTypeKind.MtPtr.tag() {
+            if !mir_fn_byval_param_readonly_noescape(g, ai) { return false }
+        }
+        ai = mir_inc(ai)
+    }
+    true
+}
+
+/// Eliminates trivial same-type `d = OpCopy(s)` instructions across `f`, collapsing post-inline
+/// `OpFieldAddr -> OpCopy -> OpCowEnsureUnique` chains into direct `OpFieldAddr -> OpCowEnsureUnique`.
+pure fn mir_prop_copies_in_fn(inout f MirFunc) {
+    if f.is_extern || f.blocks.len() == 0 { return }
+    let val_tys = mir_collect_val_tys(f)
+    let cap = val_tys.len()
+    var repl = List.filled(cap, MirValId.none())
+    var any = false
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.dst.is_some() && ins.a0.is_some()
+                && ins.dst.raw() < cap && ins.a0.raw() < cap {
+                let st = val_tys[ins.a0.raw()]
+                let dt = ins.ty
+                if st.kind.tag() == dt.kind.tag() && st.name == dt.name {
+                    var src = ins.a0
+                    var steps = 0
+                    while steps < 8 && src.is_some() && src.raw() < cap && repl[src.raw()].is_some() {
+                        src = repl[src.raw()]
+                        steps = mir_inc(steps)
+                    }
+                    repl[ins.dst.raw()] = src
+                    any = true
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    if !any { return }
+    bi = 0
+    while bi < f.blocks.len() {
+        var blk = f.blocks[bi]
+        var ninsts List[MirInst] = []
+        var ii = 0
+        while ii < blk.insts.len() {
+            var ins = blk.insts[ii]
+            if ins.dst.is_some() && ins.dst.raw() < cap && repl[ins.dst.raw()].is_some() {
+                ii = mir_inc(ii)
+                continue
+            }
+            ins.a0 = mir_map_val_id(repl, ins.a0)
+            ins.a1 = mir_map_val_id(repl, ins.a1)
+            ins.args = mir_map_val_list(repl, ins.args)
+            ninsts.push(ins)
+            ii = mir_inc(ii)
+        }
+        blk.insts = ninsts
+        blk.term.cond = mir_map_val_id(repl, blk.term.cond)
+        blk.term.ret_val = mir_map_val_id(repl, blk.term.ret_val)
+        blk.term.args = mir_map_val_list(repl, blk.term.args)
+        blk.term.else_args = mir_map_val_list(repl, blk.term.else_args)
+        f.blocks[bi] = blk
+        bi = mir_inc(bi)
+    }
+}
+
+/// Eliminates single-store, non-address-taken immutable parameter locals (`OpLocalStore` in `bb0`
+/// storing `param.val`) by forwarding every `OpLocalLoad(lid)` directly to `param.val` whenever
+/// MVS-sound (scalar param, zero `inout` params, type-disjoint from all `inout` params, or every
+/// potentially-aliasing `inout` param is caller-proven `is_unique_inout`).
+pure fn mir_elim_readonly_param_locals(m MirModule, inout f MirFunc) {
+    if f.is_extern || f.blocks.len() == 0 || f.locals.len() == 0 || f.params.len() == 0 { return }
+    let nloc = f.locals.len()
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var store_cnt = List.filled(nloc, 0)
+    var has_addr = List.filled(nloc, false)
+    var loc_param = List.filled(nloc, -1)
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.op.uses_local_slot() {
+                let lr = ins.local_id.raw()
+                if lr >= 0 && lr < nloc {
+                    if ins.op.tag() == MirOpKind.OpLocalStore.tag() {
+                        store_cnt[lr] = mir_inc(store_cnt[lr])
+                        if bi == 0 && ins.a0.is_some() {
+                            var pi = 0
+                            while pi < f.params.len() {
+                                if !f.params[pi].is_inout && f.params[pi].val.raw() == ins.a0.raw()
+                                    && f.params[pi].ty.kind.tag() == f.locals[lr].ty.kind.tag()
+                                    && f.params[pi].ty.name == f.locals[lr].ty.name {
+                                    loc_param[lr] = pi
+                                    break
+                                }
+                                pi = mir_inc(pi)
+                            }
+                        }
+                    } else if ins.op.match(MirOpKind.OpLocalAddr | MirOpKind.OpRcDropLocal) {
+                        has_addr[lr] = true
+                    }
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    var elim_lid = List.filled(nloc, false)
+    var any = false
+    var li = 0
+    while li < nloc {
+        if !f.locals[li].is_inout && !has_addr[li] && store_cnt[li] == 1 && loc_param[li] >= 0
+            && loc_param[li] < f.params.len() {
+            let pi = loc_param[li]
+            let pty = f.params[pi].ty
+            var ok = !pty.is_rc_managed() || m.is_immortal_unit_enum_ty(pty)
+            if !ok {
+                ok = true
+                var qi = 0
+                while qi < f.params.len() {
+                    if f.params[qi].is_inout && mir_types_may_alias(m, pty, f.params[qi].ty, 0) {
+                        if !f.param_is_unique_inout(qi) {
+                            ok = false
+                            break
+                        }
+                    }
+                    qi = mir_inc(qi)
+                }
+            }
+            if ok {
+                elim_lid[li] = true
+                any = true
+            }
+        }
+        li = mir_inc(li)
+    }
+    if !any { return }
+    var repl = List.filled(cap, MirValId.none())
+    let n_blk = f.blocks.len(); bi = 0
+    while bi < n_blk && bi < f.blocks.len() {
+        var blk = f.blocks[bi]
+        var ninsts List[MirInst] = []
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            let lr = ins.local_id.raw()
+            if ins.op.tag() == MirOpKind.OpLocalStore.tag() && lr >= 0 && lr < nloc && elim_lid[lr] {
+                ii = mir_inc(ii)
+                continue
+            }
+            if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && lr >= 0 && lr < nloc && elim_lid[lr]
+                && ins.dst.is_some() && ins.dst.raw() < cap {
+                let pi = loc_param[lr]
+                if pi >= 0 && pi < f.params.len() {
+                    repl[ins.dst.raw()] = f.params[pi].val
+                    ii = mir_inc(ii)
+                    continue
+                }
+            }
+            ninsts.push(ins)
+            ii = mir_inc(ii)
+        }
+        blk.insts = ninsts
+        f.blocks[bi] = blk
+        bi = mir_inc(bi)
+    }
+    bi = 0
+    while bi < n_blk && bi < f.blocks.len() {
+        var blk = f.blocks[bi]
+        var ii = 0
+        let n_ins = blk.insts.len()
+        while ii < n_ins && ii < blk.insts.len() {
+            var ins = blk.insts[ii]
+            ins.a0 = mir_map_val_id(repl, ins.a0)
+            ins.a1 = mir_map_val_id(repl, ins.a1)
+            ins.args = mir_map_val_list(repl, ins.args)
+            blk.insts[ii] = ins
+            ii = mir_inc(ii)
+        }
+        blk.term.cond = mir_map_val_id(repl, blk.term.cond)
+        blk.term.ret_val = mir_map_val_id(repl, blk.term.ret_val)
+        blk.term.args = mir_map_val_list(repl, blk.term.args)
+        blk.term.else_args = mir_map_val_list(repl, blk.term.else_args)
+        f.blocks[bi] = blk
+        bi = mir_inc(bi)
+    }
+}
+
+/// Fail-closed verifier for `CgUnique` scalar `OpFieldSet` on a hoisted record `u_rec = OpCowEnsureUnique(&lid)`.
+pure fn verify_hoisted_rec_scalar_cow_unique(
+    m MirModule,
+    f MirFunc,
+    use_bi Int,
+    ur Int,
+    def_b Int,
+    def_i Int,
+    lid Int,
+    idom List[Int],
+    reachable List[Bool]
+) Result[Bool, Text] {
+    if lid < 0 || lid >= f.locals.len() || !mir_is_cow_hoistable_record_ty(f.locals[lid].ty) {
+        return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW requires record/tuple OpLocalAddr")
+    }
+    let in_region = mir_compute_cow_unique_region(f, def_b, use_bi, ur, idom, reachable)
+    let val_tys = mir_collect_val_tys(f)
+    let cap = val_tys.len()
+    var out_bad = List.filled(cap, false)
+    var own_fa = List.filled(cap, false)
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            let active = bi < in_region.len() && in_region[bi] && (bi != def_b || ii > def_i)
+            if ins.op.tag() == MirOpKind.OpFieldAddr.tag() && ins.a0.raw() == ur
+                && ins.dst.is_some() && ins.dst.raw() < cap {
+                own_fa[ins.dst.raw()] = true
+            }
+            if ins.op.uses_local_slot() && ins.local_id.raw() == lid {
+                if active {
+                    return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by local access inside uniqueness region")
+                }
+                if ins.dst.is_some() && ins.dst.raw() < cap { out_bad[ins.dst.raw()] = true }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    if f.locals[lid].is_inout && !mir_inout_region_is_alias_free_ext(m, f, lid, in_region, def_b, def_i, own_fa) {
+        return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted inout record CoW violated by aliasable call/inout")
+    }
+    bi = 0
+    while bi < f.blocks.len() {
+        if bi < in_region.len() && in_region[bi] {
+            let blk = f.blocks[bi]
+            var ii = if bi == def_b { mir_inc(def_i) } else { 0 }
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if mir_val_in_flag(ins.a0, out_bad) || mir_val_in_flag(ins.a1, out_bad)
+                    || mir_val_list_any_in_flag(ins.args, out_bad) {
+                    return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by pre-hoist alias")
+                }
+                if ins.a1.raw() == ur {
+                    return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by record escape")
+                }
+                var ai = 0
+                while ai < ins.args.len() {
+                    if ins.args[ai].raw() == ur {
+                        return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by record arg escape")
+                    }
+                    ai = mir_inc(ai)
+                }
+                if ins.a0.raw() == ur {
+                    let a1_scal = ins.a1.is_some() && ins.a1.raw() < val_tys.len()
+                        && val_tys[ins.a1.raw()].is_flat_scalar()
+                    let ok = ins.op.tag() == MirOpKind.OpFieldGet.tag()
+                        || ins.op.tag() == MirOpKind.OpFieldAddr.tag()
+                        || (ins.op.tag() == MirOpKind.OpFieldSet.tag() && a1_scal)
+                    if !ok {
+                        return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by unsafe op `" ++ ins.op.name() ++ "`")
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            if blk.term.cond.raw() == ur || blk.term.ret_val.raw() == ur || mir_term_uses_flag(blk.term, out_bad) {
+                return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by terminator escape")
+            }
+            var ti = 0
+            while ti < blk.term.args.len() {
+                if blk.term.args[ti].raw() == ur {
+                    return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by jump escape")
+                }
+                ti = mir_inc(ti)
+            }
+            var ei = 0
+            while ei < blk.term.else_args.len() {
+                if blk.term.else_args[ei].raw() == ur {
+                    return Err("SSA error in `" ++ f.name ++ "`: CgUnique hoisted record CoW violated by branch escape")
+                }
+                ei = mir_inc(ei)
+            }
+        }
+        bi = mir_inc(bi)
+    }
+    Ok(true)
+}
+
+/// Fail-closed verifier for `CgUnique` mutation on `v = OpLocalLoad(clid)` where `f.local_is_unique_inout(clid)`.
+pure fn verify_unique_inout_local_mutation(
+    m MirModule,
+    f MirFunc,
+    u_val MirValId,
+    def_block List[Int]
+) Result[Bool, Text] {
+    let ur = u_val.raw()
+    if !u_val.is_some() || ur < 0 || ur >= def_block.len() {
+        return Err("SSA error in `" ++ f.name ++ "`: unique_inout CgUnique target out of range")
+    }
+    let db = def_block[ur]
+    if db < 0 || db >= f.blocks.len() {
+        return Err("SSA error in `" ++ f.name ++ "`: unique_inout CgUnique def block out of range")
+    }
+    var clid = -1
+    var ii = 0
+    while ii < f.blocks[db].insts.len() {
+        let ins = f.blocks[db].insts[ii]
+        if ins.dst.raw() == ur && ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+            clid = ins.local_id.raw()
+            break
+        }
+        ii = mir_inc(ii)
+    }
+    if clid < 0 || clid >= f.locals.len() || !f.local_is_unique_inout(clid) {
+        return Err("SSA error in `" ++ f.name ++ "`: CgUnique mutation on non-unique_inout local load")
+    }
+    var p_idx = -1
+    var pi = 0
+    while pi < f.params.len() {
+        if f.params[pi].is_inout && f.params[pi].name == f.locals[clid].name {
+            p_idx = pi
+            break
+        }
+        pi = mir_inc(pi)
+    }
+    if p_idx < 0 || !mir_fn_inout_param_stays_unique(m, f, p_idx, 0) {
+        return Err("SSA error in `" ++ f.name ++ "`: unique_inout param violated StaysUnique invariant")
+    }
+    Ok(true)
+}
+
+/// Verifies that an `inout` parameter `lid` cannot be aliased or modified through another
+/// `inout` parameter or pointer/composite call anywhere inside active blocks of `region`.
+pure fn mir_inout_region_is_alias_free(
+    m MirModule,
+    f MirFunc,
+    lid Int,
+    region List[Bool],
+    def_b Int,
+    def_i Int
+) Bool {
+    mir_inout_region_is_alias_free_ext(m, f, lid, region, def_b, def_i, [])
+}
+
+pure fn mir_inout_region_is_alias_free_ext(
+    m MirModule,
+    f MirFunc,
+    lid Int,
+    region List[Bool],
+    def_b Int,
+    def_i Int,
+    own_field_addrs List[Bool]
+) Bool {
+    let val_tys = mir_collect_val_tys(f)
+    let cap = val_tys.len()
+    var bi = 0
+    while bi < f.blocks.len() {
+        if bi < region.len() && region[bi] {
+            let blk = f.blocks[bi]
+            var ii = if bi == def_b && def_i >= 0 { mir_inc(def_i) } else { 0 }
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.op.uses_local_slot() {
+                    let olid = ins.local_id.raw()
+                    if olid >= 0 && olid < f.locals.len() && olid != lid && f.locals[olid].is_inout
+                        && lid >= 0 && lid < f.locals.len()
+                        && mir_types_may_alias(m, f.locals[lid].ty, f.locals[olid].ty, 0) {
+                        if ins.op.tag() == MirOpKind.OpLocalStore.tag()
+                            || ins.op.tag() == MirOpKind.OpRcDropLocal.tag() {
+                            return false
+                        }
+                        if ins.op.tag() == MirOpKind.OpLocalAddr.tag()
+                            && !mir_inout_addr_is_inplace_cow_only(f, ins.dst)
+                            && !mir_inout_rec_addr_is_inplace_cow_only(f, ins.dst) {
+                            return false
+                        }
+                    }
+                }
+                if ins.op.tag() == MirOpKind.OpCall.tag() || ins.op.tag() == MirOpKind.OpCallIndirect.tag() {
+                    var has_non_scal = false
+                    var ai = 0
+                    while ai < ins.args.len() {
+                        let ar = ins.args[ai].raw()
+                        if ar >= 0 && ar < cap {
+                            let aty = val_tys[ar]
+                            if !aty.is_flat_scalar() || aty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                                has_non_scal = true; break
+                            }
+                        }
+                        ai = mir_inc(ai)
+                    }
+                    if has_non_scal {
+                        if ins.op.tag() == MirOpKind.OpCallIndirect.tag()
+                            || !mir_call_safe_for_inout_region(m, f, ins, lid, val_tys, own_field_addrs) {
+                            return false
+                        }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+        }
+        bi = mir_inc(bi)
+    }
+    true
 }

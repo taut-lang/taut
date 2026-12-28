@@ -12,6 +12,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 // --- ABI Constants matching `taut_sync.c` (`_Static_assert`-checked!) ---
 const TN_INJ_SHARDS Int = 8
@@ -120,7 +121,7 @@ fn mn_task_alloc_main(desc SyncAddr) TaskPtr {
         unsafe { discard atomic_store_raw(rc_ptr, 2, 2) }
         return slot
     }
-    let heap_t = TaskPtr.from(unsafe { calloc(1usize, TASK_SIZE.as(USize)).as(Int) })
+    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(Int) })
     if heap_t.is_null() { return NULL_TASK_PTR }
     heap_t.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
     heap_t.field_addr(TASK_OFF_REFCOUNT).wr(2)
@@ -142,7 +143,7 @@ fn mn_task_alloc(desc SyncAddr) TaskPtr {
         slot.field_addr(TASK_OFF_NEXT_WAIT).wr(0)
         return slot
     }
-    let heap_t = TaskPtr.from(unsafe { calloc(1usize, TASK_SIZE.as(USize)).as(Int) })
+    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(Int) })
     if heap_t.is_null() { return NULL_TASK_PTR }
     heap_t.field_addr(TASK_OFF_KIND).wr(TN_TASK_SYNC_CLOSURE)
     heap_t.field_addr(TASK_OFF_REFCOUNT).wr(2)
@@ -240,6 +241,7 @@ fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc SyncAddr, src SyncAddr, d
     NULL_TASK_PTR
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_ring_batch_take_bounded")
 fn mn_ring_take_batch(desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal Int) TaskPtr {
     var buf = StealBatch32 {
         w0 = 0,  w1 = 0,  w2 = 0,  w3 = 0,  w4 = 0,  w5 = 0,  w6 = 0,  w7 = 0,
@@ -293,6 +295,7 @@ pub fn rt_sched_any_work_abi() Int {
 }
 
 @ffi.export("taut_sched_find_work_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_ring_batch_take_bounded")
 pub fn rt_sched_find_work_abi(self_p Int) Int {
     let desc = mn_sched_desc()
     let sp = SyncAddr.from(self_p)
@@ -607,6 +610,7 @@ pub fn rt_sched_join(task TaskPtr) Int {
 }
 
 @ffi.export("taut_sched_workers")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_workers() Int {
     let desc = mn_sched_ensure_init()
     desc.offset(DESC_NUM_WORKERS).rd()

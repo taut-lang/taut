@@ -1,0 +1,190 @@
+# Rule A-12: Permanent Per-Package 100% Proof-Coverage Lock & Shrink-Only Allowlist Ratchet.
+#
+# Enforced fail-closed by:
+#   - `scripts/audit_hygiene.py` (`H26:proof-coverage-ratchet`)
+#   - `scripts/audit_proof_coverage_ratchet.py --self-test --check-ratchet --verify-live`
+#   - `.github/workflows/ci.yml` (hygiene + Stage-3 self-hosting jobs)
+#
+# Ratchet invariants (strictly monotonic toward 0 allowlist entries):
+#   1. `LOCKED_100 <pkg> (ffi_max=<N>)` packages may NEVER be removed, downgraded, or have ffi_max raised.
+#   2. `ALLOWLIST <pkg> <fn>` entries may ONLY shrink (never grow); NO new <100% package may be added.
+#   3. `FFI_MAX <pkg> <N>` caps `unsafe`/`extern "C"` trust-boundary functions and may ONLY decrease.
+
+# ============================================================================
+# Section 1: Permanently Locked 100.0% Safe Packages & Modules (54 LOCKED_100)
+# ============================================================================
+# Tier-1 Core Compiler, Proof Kernel & Verified Runtime (23/23 LOCKED_100)
+LOCKED_100 packages/taut-compiler/comptime (ffi_max=0)
+LOCKED_100 packages/taut-compiler/driver (ffi_max=0)
+LOCKED_100 packages/taut-compiler/driver/spec (ffi_max=0)
+LOCKED_100 packages/taut-compiler/loader (ffi_max=0)
+LOCKED_100 packages/taut-compiler/lsp (ffi_max=0)
+LOCKED_100 packages/taut-compiler/mir (ffi_max=0)
+LOCKED_100 packages/taut-compiler/playground (ffi_max=0)
+LOCKED_100 packages/taut-compiler/syntax (ffi_max=0)
+LOCKED_100 packages/taut-compiler/verify (ffi_max=0)
+LOCKED_100 packages/taut-kernel (ffi_max=0)
+LOCKED_100 packages/taut-rt-core (ffi_max=0)
+LOCKED_100 packages/taut-rt/proofs (ffi_max=0)
+LOCKED_100 packages/taut-rt/core/verified_math.taut (ffi_max=0)
+LOCKED_100 packages/taut-rt/core/rt_core_abi.taut (ffi_max=0)
+LOCKED_100 packages/taut-rt/pal_types.taut (ffi_max=1)
+LOCKED_100 packages/taut-rt/core/bitops_core.taut (ffi_max=1)
+LOCKED_100 packages/taut-rt/core/gpu_host_core.taut (ffi_max=4)
+LOCKED_100 packages/taut-rt/alloc (ffi_max=30)
+LOCKED_100 packages/taut-rt/sync/rt_sync_abi.taut (ffi_max=41)
+LOCKED_100 packages/taut-rt/sync/native (ffi_max=67)
+LOCKED_100 packages/taut-rt/zero_c (ffi_max=122)
+LOCKED_100 packages/taut-rt/sync (ffi_max=209)
+LOCKED_100 packages/taut-rt/core (ffi_max=224)
+
+# Tier-2 Domain & Tool Packages (14/16 full LOCKED_100 + 10/13 taut-ai & 7/7 non-Stage-0-pinned taut-gpu!)
+LOCKED_100 packages/taut-ai/autograd.taut (ffi_max=0)
+LOCKED_100 packages/taut-ai/autotune.taut (ffi_max=0)
+LOCKED_100 packages/taut-ai/bpe (ffi_max=0)
+LOCKED_100 packages/taut-ai/distributed.taut (ffi_max=0)
+LOCKED_100 packages/taut-ai/gguf (ffi_max=0)
+LOCKED_100 packages/taut-ai/hal (ffi_max=0)
+LOCKED_100 packages/taut-ai/kernels (ffi_max=0)
+LOCKED_100 packages/taut-ai/kernels.taut (ffi_max=0)
+LOCKED_100 packages/taut-ai/llm (ffi_max=0)
+LOCKED_100 packages/taut-ai/server (ffi_max=0)
+LOCKED_100 packages/taut-bindgen (ffi_max=0)
+LOCKED_100 packages/taut-db (ffi_max=15)
+LOCKED_100 packages/taut-desktop (ffi_max=0)
+LOCKED_100 packages/taut-evolve (ffi_max=0)
+LOCKED_100 packages/taut-game (ffi_max=0)
+LOCKED_100 packages/taut-gpu/codegen (ffi_max=0)
+LOCKED_100 packages/taut-gpu/common (ffi_max=50)
+LOCKED_100 packages/taut-gpu/graph (ffi_max=0)
+LOCKED_100 packages/taut-gpu/metal (ffi_max=78)
+LOCKED_100 packages/taut-gpu/shader (ffi_max=0)
+LOCKED_100 packages/taut-gpu/tile (ffi_max=0)
+LOCKED_100 packages/taut-gpu/tpu (ffi_max=54)
+LOCKED_100 packages/taut-math-proofs (ffi_max=0)
+LOCKED_100 packages/taut-nn (ffi_max=0)
+LOCKED_100 packages/taut-objc (ffi_max=18)
+LOCKED_100 packages/taut-pkg (ffi_max=0)
+LOCKED_100 packages/taut-polyglot (ffi_max=0)
+LOCKED_100 packages/taut-python (ffi_max=97)
+LOCKED_100 packages/taut-ui (ffi_max=0)
+LOCKED_100 packages/taut-wasm (ffi_max=0)
+LOCKED_100 packages/taut-web (ffi_max=0)
+
+# ============================================================================
+# Section 2: Shrink-Only Explicit Allowlist for Remaining <100% Subpackages (98)
+# ============================================================================
+# (A) `#467` DoSA / Muon / Speedrun Ops (56 entries; queued for immediate Tier-1 FTDD closure)
+FFI_MAX packages/taut-ai/attention 0
+ALLOWLIST packages/taut-ai/attention CausalBlock.new
+ALLOWLIST packages/taut-ai/attention CausalBlock.is_strictly_causal
+ALLOWLIST packages/taut-ai/attention DoSAConfig.new
+ALLOWLIST packages/taut-ai/attention DoSAConfig.with_scale
+ALLOWLIST packages/taut-ai/attention DoSAConfig.num_blocks
+ALLOWLIST packages/taut-ai/attention DoSAConfig.is_exact_mode
+ALLOWLIST packages/taut-ai/attention DoSAStats.dot_reduction_pct
+ALLOWLIST packages/taut-ai/attention dosa_build_summary_kernel
+ALLOWLIST packages/taut-ai/attention dosa_select_causal_kernel
+ALLOWLIST packages/taut-ai/attention dosa_online_softmax_kernel
+ALLOWLIST packages/taut-ai/attention dosa_forward_all_kernel
+ALLOWLIST packages/taut-ai/attention dosa_dense_causal_kernel
+ALLOWLIST packages/taut-ai/attention DoSAAttention.new
+ALLOWLIST packages/taut-ai/attention DoSAAttention.build_summary
+ALLOWLIST packages/taut-ai/attention DoSAAttention.select_causal_blocks
+ALLOWLIST packages/taut-ai/attention DoSAAttention.forward
+ALLOWLIST packages/taut-ai/attention DoSAAttention.forward_dense
+ALLOWLIST packages/taut-ai/attention DoSAAttention.benchmark_vs_dense
+
+FFI_MAX packages/taut-ai/layers 0
+ALLOWLIST packages/taut-ai/layers all_finite_f32
+ALLOWLIST packages/taut-ai/layers dot_slice
+ALLOWLIST packages/taut-ai/layers abs_f32
+ALLOWLIST packages/taut-ai/layers strict_exp_f32
+ALLOWLIST packages/taut-ai/layers ln_f64
+ALLOWLIST packages/taut-ai/layers pow_pos_f64
+ALLOWLIST packages/taut-ai/layers tanh_f32
+ALLOWLIST packages/taut-ai/layers relu_sq_grad
+ALLOWLIST packages/taut-ai/layers softcap
+ALLOWLIST packages/taut-ai/layers softcap_grad
+ALLOWLIST packages/taut-ai/layers softcap_vec
+ALLOWLIST packages/taut-ai/layers softcap_inplace
+ALLOWLIST packages/taut-ai/layers RotaryEmbedding.new
+ALLOWLIST packages/taut-ai/layers RotaryEmbedding.cos_at
+ALLOWLIST packages/taut-ai/layers RotaryEmbedding.sin_at
+ALLOWLIST packages/taut-ai/layers RotaryEmbedding.apply_head
+ALLOWLIST packages/taut-ai/layers RotaryEmbedding.apply_heads
+ALLOWLIST packages/taut-ai/layers RotaryEmbedding.backward_head
+ALLOWLIST packages/taut-ai/layers RotaryEmbedding.backward_heads
+ALLOWLIST packages/taut-ai/layers QkNorm.new
+ALLOWLIST packages/taut-ai/layers QkNorm.normalize_head
+ALLOWLIST packages/taut-ai/layers QkNorm.normalize_heads
+ALLOWLIST packages/taut-ai/layers QkNorm.normalize_qk
+
+FFI_MAX packages/taut-ai/optim 0
+ALLOWLIST packages/taut-ai/optim MuonConfig.with_ns_coeffs
+ALLOWLIST packages/taut-ai/optim MuonConfig.with_exact_ns
+ALLOWLIST packages/taut-ai/optim MuonConfig.with_vector_fallback
+ALLOWLIST packages/taut-ai/optim ns_load_normalized_kernel
+ALLOWLIST packages/taut-ai/optim ns_store_kernel
+ALLOWLIST packages/taut-ai/optim ns_run_kernel
+ALLOWLIST packages/taut-ai/optim MuonState.new
+ALLOWLIST packages/taut-ai/optim MuonState.with_pool
+ALLOWLIST packages/taut-ai/optim MuonState.advance_step
+ALLOWLIST packages/taut-ai/optim MuonState.newton_schulz5
+ALLOWLIST packages/taut-ai/optim MuonState.newton_schulz_at
+ALLOWLIST packages/taut-ai/optim MuonState.step_matrix
+ALLOWLIST packages/taut-ai/optim MuonState.step_matrix_at
+ALLOWLIST packages/taut-ai/optim MuonState.step_vector
+ALLOWLIST packages/taut-ai/optim ortho_residual_frob
+
+# (B) Frozen Stage-0 `taut` (`v0.6.1-stage0-frozen`) embeds `include_str!` copies of
+# `packages/taut-gpu/runtime/runtime.taut` and `packages/taut-gpu/tensor/tensor.taut`
+# for `@gpu.graph` host fusion (`examples/gpu/{linear_relu,two_layer_mlp}.taut`).
+# These 2 files MUST stay byte-identical to Stage-0 until Stage-3 `tautc` owns
+# `@gpu.graph` lowering; all new OOP methods in `packages/taut-gpu/tensor/oop_methods.taut`
+# are 100.0% verified (0 allowlisted).
+FFI_MAX packages/taut-gpu/runtime 8
+ALLOWLIST packages/taut-gpu/runtime graph_transport
+ALLOWLIST packages/taut-gpu/runtime gpu_run_linear_relu
+ALLOWLIST packages/taut-gpu/runtime gpu_auto_linear_relu
+ALLOWLIST packages/taut-gpu/runtime gpu_run_mlp
+ALLOWLIST packages/taut-gpu/runtime gpu_auto_mlp
+
+FFI_MAX packages/taut-gpu/tensor 0
+ALLOWLIST packages/taut-gpu/tensor nd_batch_matmul
+ALLOWLIST packages/taut-gpu/tensor nd_broadcast_add_last
+ALLOWLIST packages/taut-gpu/tensor nd_reshape
+ALLOWLIST packages/taut-gpu/tensor tensor2d_matmul
+ALLOWLIST packages/taut-gpu/tensor tensor2d_add_relu
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.matmul
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.add
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.sub
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.mul
+ALLOWLIST packages/taut-gpu/tensor _tg_gqa_attention_impl
+ALLOWLIST packages/taut-gpu/tensor tg_rmsnorm
+ALLOWLIST packages/taut-gpu/tensor tg_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_qmatmul
+ALLOWLIST packages/taut-gpu/tensor tg_rope
+ALLOWLIST packages/taut-gpu/tensor tg_gqa_attention
+ALLOWLIST packages/taut-gpu/tensor tg_swiglu
+ALLOWLIST packages/taut-gpu/tensor tg_add
+ALLOWLIST packages/taut-gpu/tensor tg_mul
+ALLOWLIST packages/taut-gpu/tensor tg_silu
+ALLOWLIST packages/taut-gpu/tensor tg_relu
+ALLOWLIST packages/taut-gpu/tensor tg_gelu
+ALLOWLIST packages/taut-gpu/tensor tg_sub
+ALLOWLIST packages/taut-gpu/tensor tg_scale
+ALLOWLIST packages/taut-gpu/tensor tg_layernorm
+ALLOWLIST packages/taut-gpu/tensor tg_softmax
+ALLOWLIST packages/taut-gpu/tensor tg_transpose
+ALLOWLIST packages/taut-gpu/tensor tg_conv2d
+ALLOWLIST packages/taut-gpu/tensor tg_ragged_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_block_sparse_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_paged_attention
+ALLOWLIST packages/taut-gpu/tensor tg_qkv_proj
+ALLOWLIST packages/taut-gpu/tensor tg_adamw_step
+ALLOWLIST packages/taut-gpu/tensor tg_cross_entropy
+ALLOWLIST packages/taut-gpu/tensor tg_amp_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_dyn_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_conv2d_3x3
+ALLOWLIST packages/taut-gpu/tensor tg_scan

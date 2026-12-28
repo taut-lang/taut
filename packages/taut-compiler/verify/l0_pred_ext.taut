@@ -44,7 +44,7 @@ pure fn expr_mentions_result_or_old(arena syntax.AstArena, eid syntax.ExprId, de
                     return true
                 }
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     if expr_mentions_result_or_old(arena, en.args[ai], v_inc(depth)) {
                         return true
                     }
@@ -58,7 +58,7 @@ pure fn expr_mentions_result_or_old(arena syntax.AstArena, eid syntax.ExprId, de
                     return true
                 }
                 var si = 0
-                while si < len(en.stmts) {
+                while si < en.stmts.len() {
                     match arena_get_stmt(arena, en.stmts[si]) {
                         Some(st) => {
                             if expr_mentions_result_or_old(arena, st.expr, v_inc(depth)) {
@@ -93,7 +93,7 @@ pure fn extract_array_elem_key(arena syntax.AstArena, eid syntax.ExprId, env L0E
                 }
             }
             // Also unwrap a `let av = a[i]` alias recorded in `sym_lin`? Checked separately by caller.
-            None
+            extract_array_elem_key_ext(arena, eid, env)
         }
         None => None
     }
@@ -107,7 +107,7 @@ pure fn collect_disj_branches(
     inout out List[syntax.ExprId],
     depth Int
 ) Bool {
-    if depth > 8 || len(out) >= 8 || !eid.is_some() {
+    if depth > 8 || out.len() >= 8 || !eid.is_some() {
         return false
     }
     match arena_get_expr(arena, eid) {
@@ -174,7 +174,7 @@ pure fn refine_env_from_cond_subst(
         if next.empty { env.unreachable = true }
         return
     }
-    if cn.kind.tag() == syntax.ExprKind.ExField.tag() {
+    if cn.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
         match resolve_subst_arr_key(arena, eff_eid, eff_snames, eff_sexprs, env, 0) {
             Some(fk) => {
                 match env.get_bool_fact(fk) {
@@ -205,15 +205,15 @@ pure fn refine_env_from_cond_subst(
                 if fn_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                     match find_pure_bool_helper_decl(arena, fn_e.text, active_vars, visited, env) {
                         Some(pd) => {
-                            if len(pd.body) > 0 {
+                            if pd.body.len() > 0 {
                                 match order_pure_helper_call_args(pd, cn) {
                                     Some((p_names, ord_args)) => {
                                         var a_exprs List[syntax.ExprId] = []
                                         var all_pure = true
                                         var pi = 0
-                                        while pi < len(ord_args) {
+                                        while pi < ord_args.len() {
                                             let raw_a = ord_args[pi]
-                                            if len(eff_snames) > 0 {
+                                            if eff_snames.len() > 0 {
                                                 let resolved_a = resolve_subst_expr(
                                                     arena,
                                                     raw_a,
@@ -331,7 +331,7 @@ pure fn refine_env_from_cond_subst(
         var lhs_safe = true
         if rhs_eff.has_unknown_node {
             lhs_safe = false
-        } else if rhs_eff.has_call_effect || len(rhs_eff.writes) > 0 {
+        } else if rhs_eff.has_call_effect || rhs_eff.writes.len() > 0 {
             var lvars List[Text] = []
             let lunk = collect_expr_var_deps(arena, cn.lhs, lvars, 0)
             if lunk || text_list_hits_any(lvars, rhs_eff.writes) || text_list_hits_any(lvars, rhs_eff.call_arg_roots) {
@@ -362,7 +362,7 @@ pure fn refine_env_from_cond_subst(
         var lhs_safe = true
         if rhs_eff.has_unknown_node {
             lhs_safe = false
-        } else if rhs_eff.has_call_effect || len(rhs_eff.writes) > 0 {
+        } else if rhs_eff.has_call_effect || rhs_eff.writes.len() > 0 {
             var lvars List[Text] = []
             let lunk = collect_expr_var_deps(arena, cn.lhs, lvars, 0)
             if lunk || text_list_hits_any(lvars, rhs_eff.writes) || text_list_hits_any(lvars, rhs_eff.call_arg_roots) {
@@ -385,8 +385,8 @@ pure fn refine_env_from_cond_subst(
     // Negated conjunction `!(A && B)` == `!A || !B`: record negative-polarity `AssumedDisj` for ∨-elimination!
     if !polarity && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
         var branches List[syntax.ExprId] = []
-        if collect_disj_branches(arena, eff_eid, false, branches, 0) && len(branches) >= 2 && len(branches) <= 8 {
-            if len(eff_snames) == 0 {
+        if collect_disj_branches(arena, eff_eid, false, branches, 0) && branches.len() >= 2 && branches.len() <= 8 {
+            if eff_snames.len() == 0 {
                 env.add_assumed_disj_pol(arena, eff_eid, false)
             } else {
                 env.add_assumed_disj_subst_pol(arena, eff_eid, false, eff_snames, eff_sexprs)
@@ -397,10 +397,10 @@ pure fn refine_env_from_cond_subst(
     // Disjunction under positive polarity (`A || B`): join intervals across branches AND record `AssumedDisj`!
     if polarity && cn.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
         var branches List[syntax.ExprId] = []
-        if collect_disj_branches(arena, eff_eid, true, branches, 0) && len(branches) >= 2 && len(branches) <= 8 {
+        if collect_disj_branches(arena, eff_eid, true, branches, 0) && branches.len() >= 2 && branches.len() <= 8 {
             var joined_opt Option[L0Env] = None
             var bi = 0
-            while bi < len(branches) {
+            while bi < branches.len() {
                 var b_env = env.clone_env()
                 refine_env_from_cond_subst(
                     arena, branches[bi], true, eff_snames, eff_sexprs, active_vars, visited, b_env, v_inc(depth)
@@ -417,7 +417,7 @@ pure fn refine_env_from_cond_subst(
                 None => { env.unreachable = true }
                 Some(je) => { env = je }
             }
-            if len(eff_snames) == 0 {
+            if eff_snames.len() == 0 {
                 env.add_assumed_disj(arena, eff_eid)
             } else {
                 env.add_assumed_disj_subst(arena, eff_eid, eff_snames, eff_sexprs)
@@ -426,7 +426,7 @@ pure fn refine_env_from_cond_subst(
         return
     }
     // Leaf comparison: enforce capture-avoiding closure, effect-freeness, and discrete-int NaN gating!
-    if len(eff_snames) > 0 {
+    if eff_snames.len() > 0 {
         if !subst_expr_is_closed_and_safe(arena, cn.lhs, eff_snames, true, env, 0)
             || !subst_expr_is_closed_and_safe(arena, cn.rhs, eff_snames, true, env, 0) {
             return
@@ -439,7 +439,7 @@ pure fn refine_env_from_cond_subst(
             env.ext.non_inout_fns,
             env.ext.has_inout_fns
         )
-        if leaf_eff.has_unknown_node || len(leaf_eff.writes) > 0 {
+        if leaf_eff.has_unknown_node || leaf_eff.writes.len() > 0 {
             return
         }
     }
@@ -471,7 +471,7 @@ pure fn refine_env_from_cond_subst(
         return
     }
     // If no substitution is active, delegate standard numeric/length/rel refinement to `refine_env_from_cond`
-    if len(eff_snames) == 0 {
+    if eff_snames.len() == 0 {
         if both_int || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag() {
             refine_env_from_cond(arena, eff_eid, polarity, env, 0)
         }
@@ -513,26 +513,14 @@ pure fn refine_env_from_cond_subst(
             None => {}
         }
     }
-    // Record sound multi-variable/scaled linear inequality/equality facts strictly on proven integer domain!
     if both_int && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
         || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
         || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
-        match eval_subst_lin(arena, cn.lhs, eff_snames, eff_sexprs, env, 0) {
-            Some(ll) => match eval_subst_lin(arena, cn.rhs, eff_snames, eff_sexprs, env, 0) {
-                Some(rl) => match ll.sub(rl) {
-                    Some(diff) => if len(diff.terms) >= 2 && diff.as_diff_pair().is_none() {
-                        diff.refine_general_cmp(op_tag, env)
-                    }
-                    None => {}
-                }
-                None => {}
-            }
-            None => {}
-        }
+        refine_subst_or_cur_lin_cmp(arena, cn.lhs, cn.rhs, eff_snames, eff_sexprs, op_tag, env)
     }
     // Division upper-bound refinement: `v <= numer / d` (or `!(v > numer / d)`) with `numer >= 0, d > 0`
     // records exact `DivUbFact(v, d, numer_lin)` => `v * d <= numer_lin`!
-    if len(eff_snames) == 0 && both_int && op_tag == syntax.BinOpKind.BinLe.tag() {
+    if eff_snames.len() == 0 && both_int && op_tag == syntax.BinOpKind.BinLe.tag() {
         match extract_ident_or_raw_in_env(arena, cn.lhs, env) {
             Some(vname) => match arena_get_expr(arena, cn.rhs) {
                 Some(rn) => {
@@ -562,7 +550,8 @@ pure fn refine_env_from_cond_subst(
         }
     }
     // Element equality/disequality witness refinement (strictly gated on proven integer element arrays for `<=`/`>=`!)
-    if len(eff_snames) == 0 {
+    if eff_snames.len() == 0 {
+        refine_quant_elem_cond(arena, cn.lhs, cn.rhs, op_tag, env)
         let l_elem_opt = match extract_array_elem_key(arena, cn.lhs, env) {
             Some(p) => Some(p)
             None => match extract_ident_or_raw_in_env(arena, cn.lhs, env) {
@@ -806,7 +795,7 @@ pure fn refine_cmp_pair_subst(
                         env.set(rname, both)
                         var eqi = 0
                         var to_add List[(Text, Text)] = []
-                        while eqi < len(env.eq_len) {
+                        while eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == lname {
                                 to_add.push((rname, env.eq_len[eqi].arr_var))
                             } else if env.eq_len[eqi].idx_var == rname {
@@ -815,7 +804,7 @@ pure fn refine_cmp_pair_subst(
                             eqi = v_inc(eqi)
                         }
                         var ai = 0
-                        while ai < len(to_add) {
+                        while ai < to_add.len() {
                             env.add_eq_len(to_add[ai].0, to_add[ai].1)
                             ai = v_inc(ai)
                         }
@@ -862,7 +851,7 @@ impl L0Verifier {
             return true
         }
         var i = 0
-        while i < len(vars) {
+        while i < vars.len() {
             let root = key_root_ident(vars[i])
             if list_has_text(self.active_all_params, root) && (env.is_mutated(root) || env.is_shadowed_inout(root)) {
                 return true
@@ -886,7 +875,7 @@ impl L0Verifier {
         }
         let body_eff = summarize_stmts_effects_indexed(arena, self.active_body, self.frame_index, [], [])
         var i = 0
-        while i < len(vars) {
+        while i < vars.len() {
             let root = key_root_ident(vars[i])
             if !list_has_text(self.active_all_params, root) {
                 return false
@@ -914,7 +903,7 @@ impl L0Verifier {
     ) AtomicCheckRes {
         let prev_sup = self.suppress_diags
         self.suppress_diags = true
-        if len(body) == 0 {
+        if body.len() == 0 {
             self.suppress_diags = prev_sup
             return AtomicCheckRes.unsupported("empty body in deduction check")
         }
@@ -939,26 +928,26 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) Option[AtomicCheckRes] {
-        if depth > 6 || len(env.ext.assumed_disjs) == 0 {
+        if depth > 6 || env.ext.assumed_disjs.len() == 0 {
             return None
         }
         let ret_can_reeval = allow_result && ret_eid.is_some()
             && !self.expr_mentions_mutated_param(arena, ret_eid, env)
             && !self.expr_has_any_mutated_var(arena, ret_eid, env)
         var ai = 0
-        while ai < len(env.ext.assumed_disjs) {
+        while ai < env.ext.assumed_disjs.len() {
             let ad = env.ext.assumed_disjs[ai]
             if !ad.has_unknown {
                 var branches List[syntax.ExprId] = []
                 if collect_disj_branches(arena, ad.expr, ad.polarity, branches, 0)
-                    && len(branches) >= 2 && len(branches) <= 8 {
+                    && branches.len() >= 2 && branches.len() <= 8 {
                     var all_proved = true
                     var bi = 0
-                    while bi < len(branches) {
+                    while bi < branches.len() {
                         var b_env = env.clone_env()
                         var rest_ads List[AssumedDisj] = []
                         var ri = 0
-                        while ri < len(b_env.ext.assumed_disjs) {
+                        while ri < b_env.ext.assumed_disjs.len() {
                             if ri != ai { rest_ads.push(b_env.ext.assumed_disjs[ri]) }
                             ri = v_inc(ri)
                         }
@@ -972,7 +961,7 @@ impl L0Verifier {
                         }
                         if !b_env.is_unreachable() {
                             b_env.propagate_sym_lin_intervals()
-                            let bres = if len(goal_snames) == 0 {
+                            let bres = if goal_snames.len() == 0 {
                                 let b_iv = if ret_can_reeval {
                                     let re_iv = self.eval_expr_silent(arena, ret_eid, b_env, types)
                                     let inter = ret_iv.intersect(re_iv)
@@ -1090,7 +1079,7 @@ impl L0Verifier {
                 return combine_disj_status(a, b)
             }
             // Capture-avoiding comparison leaf under substitution: require closed safe exprs + integer NaN gating!
-            let is_callee = len(eff_sn) > 0 || len(snames) > 0
+            let is_callee = eff_sn.len() > 0 || snames.len() > 0
             if !subst_expr_is_closed_and_safe(arena, en.lhs, eff_sn, is_callee, env, 0)
                 || !subst_expr_is_closed_and_safe(arena, en.rhs, eff_sn, is_callee, env, 0) {
                 return AtomicCheckRes.unsupported("unclosed expression in substituted predicate")
@@ -1215,7 +1204,7 @@ impl L0Verifier {
                 }
             }
         }
-        if len(eff_sn) == 0 {
+        if eff_sn.len() == 0 {
             return self.verify_pred_expr(
                 arena, eff_eid, polarity, env, syntax.ExprId.none(), Interval.top(), false, types, v_inc(depth)
             )
@@ -1229,14 +1218,14 @@ impl L0Env {
     ///   - `b <= U` => `a <= U + d`
     ///   - `a >= L` => `b >= L - d`
     pure fn propagate_rel_le_bounds(inout self) {
-        if self.is_unreachable() || len(self.rel_le) == 0 {
+        if self.is_unreachable() || self.rel_le.len() == 0 {
             return
         }
         var pass = 0
         while pass < 2 {
             var changed = false
-            var i = 0; let n_rl = len(self.rel_le)
-            while i < n_rl && i < len(self.rel_le) {
+            var i = 0; let n_rl = self.rel_le.len()
+            while i < n_rl && i < self.rel_le.len() {
                 let r = self.rel_le[i]
                 let aiv = self.get(r.lhs)
                 let biv = self.get(r.rhs)
@@ -1286,8 +1275,8 @@ impl L0Env {
         var pass = 0
         while pass < 3 {
             var changed = false
-            var i = 0; let n_sl = len(self.sym_lin)
-            while i < n_sl && i < len(self.sym_lin) {
+            var i = 0; let n_sl = self.sym_lin.len()
+            while i < n_sl && i < self.sym_lin.len() {
                 let sb = self.sym_lin[i]
                 let ev = sb.lin.eval_interval(self)
                 if !ev.empty {
@@ -1320,7 +1309,7 @@ pure fn expr_is_ident_named(arena syntax.AstArena, eid syntax.ExprId, name Text)
 pure fn unwrap_single_stmt_block_expr(arena syntax.AstArena, eid syntax.ExprId) syntax.ExprId {
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(en.stmts) == 1 {
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {
                 match arena_get_stmt(arena, en.stmts[0]) {
                     Some(st) => {
                         if st.kind.tag() == syntax.StmtKind.StExpr.tag() && st.expr.is_some() {
@@ -1340,7 +1329,7 @@ pure fn unwrap_nominal_from_expr(arena syntax.AstArena, eid syntax.ExprId, env L
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                && en.text == "from" && len(en.args) == 1
+                && en.text == "from" && en.args.len() == 1
                 && env.allows_nominal_from_identity(arena, en.lhs) {
                 return en.args[0]
             }

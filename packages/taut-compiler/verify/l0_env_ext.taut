@@ -86,6 +86,8 @@ pub record L0EnvExt {
     pub i64_vars           List[Text]
     pub int_elem_arrs      List[Text]
     pub non_int_vars       List[Text]
+    pub custom_len_vars      List[Text]
+    pub custom_len_elem_vars List[Text]
     pub pure_bool_seeded   Bool
     pub pure_bool_decls    List[Int]
     pub non_inout_fns      List[Text]
@@ -94,6 +96,7 @@ pub record L0EnvExt {
     pub span_snaps         SpanSnapshotState
     pub floats             FloatFactState
     pub rems               RemFactState
+    pub qrange             QuantRangeState
 }
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
@@ -154,16 +157,17 @@ pure fn collect_expr_var_deps(
                 var unk = collect_expr_var_deps(arena, en.lhs, out, v_inc(depth))
                 if collect_expr_var_deps(arena, en.rhs, out, v_inc(depth)) { unk = true }
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     if collect_expr_var_deps(arena, en.args[ai], out, v_inc(depth)) { unk = true }
                     ai = v_inc(ai)
                 }
                 unk
             }
+            syntax.ExprKind.ExForall => collect_forall_var_deps(arena, en, out, depth)
             syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExLambda
                 | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExMacroCall
                 | syntax.ExprKind.ExComptime | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
-                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => true
+                | syntax.ExprKind.ExExists => true
         }
         None => true
     }
@@ -197,6 +201,8 @@ impl L0EnvExt {
             i64_vars = []
             int_elem_arrs = []
             non_int_vars = []
+            custom_len_vars = []
+            custom_len_elem_vars = []
             pure_bool_seeded = false
             pure_bool_decls = []
             non_inout_fns = []
@@ -205,17 +211,18 @@ impl L0EnvExt {
             span_snaps = SpanSnapshotState.new()
             floats = FloatFactState.new()
             rems = RemFactState.new()
+            qrange = QuantRangeState.new()
         }
     }
 
     pure fn has_any_facts(self) Bool {
-        len(self.assumed_disjs) > 0 || len(self.bool_facts) > 0 || len(self.div_facts) > 0
-            || len(self.mod_zero_facts) > 0 || len(self.div_ub_facts) > 0
-            || len(self.sym_len_lin) > 0 || len(self.range_eq_facts) > 0
-            || len(self.elem_eq_facts) > 0 || len(self.elem_ne_witnesses) > 0
-            || len(self.lin_le_facts) > 0 || len(self.local_rel_le) > 0
-            || len(self.local_sym_lin) > 0 || self.views.has_any() || self.span_snaps.has_any()
-            || self.floats.has_any() || self.rems.has_any()
+        self.assumed_disjs.len() > 0 || self.bool_facts.len() > 0 || self.div_facts.len() > 0
+            || self.mod_zero_facts.len() > 0 || self.div_ub_facts.len() > 0
+            || self.sym_len_lin.len() > 0 || self.range_eq_facts.len() > 0
+            || self.elem_eq_facts.len() > 0 || self.elem_ne_witnesses.len() > 0
+            || self.lin_le_facts.len() > 0 || self.local_rel_le.len() > 0
+            || self.local_sym_lin.len() > 0 || self.views.has_any() || self.span_snaps.has_any()
+            || self.floats.has_any() || self.rems.has_any() || self.qrange.has_any()
     }
 
     pure fn clone_ext(self) L0EnvExt {
@@ -234,17 +241,18 @@ impl L0EnvExt {
         reset_own_len Bool,
         reset_nested Bool
     ) {
-        if !self.has_any_facts() && !reset_own_binding && len(self.nominal_from_types) == 0 {
+        if !self.has_any_facts() && !reset_own_binding && self.nominal_from_types.len() == 0 {
             return
         }
         self.views.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
         self.span_snaps.clear_for_key(target, reset_own_binding, reset_nested)
         self.floats.clear_for_key(target, reset_own_binding, reset_nested)
         self.rems.clear_for_key(target, reset_own_binding, reset_nested)
-        if len(self.assumed_disjs) > 0 {
+        self.qrange.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
+        if self.assumed_disjs.len() > 0 {
             var k_ads List[AssumedDisj] = []
             var i = 0
-            while i < len(self.assumed_disjs) {
+            while i < self.assumed_disjs.len() {
                 let ad = self.assumed_disjs[i]
                 if !ad.has_unknown && !text_list_hits_key(ad.vars, target) {
                     k_ads.push(ad)
@@ -253,10 +261,10 @@ impl L0EnvExt {
             }
             self.assumed_disjs = k_ads
         }
-        if len(self.bool_facts) > 0 {
+        if self.bool_facts.len() > 0 {
             var k_bfs List[BoolVarFact] = []
             var i = 0
-            while i < len(self.bool_facts) {
+            while i < self.bool_facts.len() {
                 let bf = self.bool_facts[i]
                 if !env_key_overlaps(bf.name, target) {
                     k_bfs.push(bf)
@@ -265,10 +273,10 @@ impl L0EnvExt {
             }
             self.bool_facts = k_bfs
         }
-        if len(self.div_facts) > 0 {
+        if self.div_facts.len() > 0 {
             var k_dfs List[DivFact] = []
             var i = 0
-            while i < len(self.div_facts) {
+            while i < self.div_facts.len() {
                 let df = self.div_facts[i]
                 let hit = (reset_own_binding && df.var_name == target)
                     || (reset_nested && env_key_is_strict_under(df.var_name, target))
@@ -279,10 +287,10 @@ impl L0EnvExt {
             }
             self.div_facts = k_dfs
         }
-        if len(self.mod_zero_facts) > 0 {
+        if self.mod_zero_facts.len() > 0 {
             var k_mzs List[ModZeroFact] = []
             var i = 0
-            while i < len(self.mod_zero_facts) {
+            while i < self.mod_zero_facts.len() {
                 let mz = self.mod_zero_facts[i]
                 let hit = (reset_own_binding && mz.var_name == target)
                     || (reset_nested && env_key_is_strict_under(mz.var_name, target))
@@ -292,10 +300,10 @@ impl L0EnvExt {
             }
             self.mod_zero_facts = k_mzs
         }
-        if len(self.div_ub_facts) > 0 {
+        if self.div_ub_facts.len() > 0 {
             var k_dubs List[DivUbFact] = []
             var i = 0
-            while i < len(self.div_ub_facts) {
+            while i < self.div_ub_facts.len() {
                 let dub = self.div_ub_facts[i]
                 if !env_key_overlaps(dub.lhs_var, target) && !dub.numer_lin.mentions_overlapping(target) {
                     k_dubs.push(dub)
@@ -304,10 +312,10 @@ impl L0EnvExt {
             }
             self.div_ub_facts = k_dubs
         }
-        if len(self.sym_len_lin) > 0 {
+        if self.sym_len_lin.len() > 0 {
             var k_sll List[SymLinBinding] = []
             var i = 0
-            while i < len(self.sym_len_lin) {
+            while i < self.sym_len_lin.len() {
                 let b = self.sym_len_lin[i]
                 let hit = (reset_own_len && b.name == target)
                     || (reset_nested && env_key_is_strict_under(b.name, target))
@@ -317,33 +325,34 @@ impl L0EnvExt {
             }
             self.sym_len_lin = k_sll
         }
-        if len(self.lin_le_facts) > 0 {
+        if self.lin_le_facts.len() > 0 {
             var k_llfs List[LinLeFact] = []
             var i = 0
-            while i < len(self.lin_le_facts) {
-                if !self.lin_le_facts[i].lin.mentions_overlapping(target) {
+            while i < self.lin_le_facts.len() {
+                if !self.lin_le_facts[i].lin.hit_by_clear(target, reset_own_binding, reset_own_len, reset_nested) {
                     k_llfs.push(self.lin_le_facts[i])
                 }
                 i = v_inc(i)
             }
             self.lin_le_facts = k_llfs
         }
-        if len(self.local_rel_le) > 0 {
+        if self.local_rel_le.len() > 0 {
             var k_lrls List[RelDiffBound] = []
             var i = 0
-            while i < len(self.local_rel_le) {
+            while i < self.local_rel_le.len() {
                 let r = self.local_rel_le[i]
-                if !env_key_overlaps(r.lhs, target) && !env_key_overlaps(r.rhs, target) {
+                if !ext_key_hit_by_clear(r.lhs, target, reset_own_binding, reset_own_len, reset_nested)
+                    && !ext_key_hit_by_clear(r.rhs, target, reset_own_binding, reset_own_len, reset_nested) {
                     k_lrls.push(r)
                 }
                 i = v_inc(i)
             }
             self.local_rel_le = k_lrls
         }
-        if len(self.local_sym_lin) > 0 {
+        if self.local_sym_lin.len() > 0 {
             var k_lsl List[SymLinBinding] = []
             var i = 0
-            while i < len(self.local_sym_lin) {
+            while i < self.local_sym_lin.len() {
                 let b = self.local_sym_lin[i]
                 if !env_key_overlaps(b.name, target) && !b.lin.mentions_overlapping(target) {
                     k_lsl.push(b)
@@ -352,10 +361,10 @@ impl L0EnvExt {
             }
             self.local_sym_lin = k_lsl
         }
-        if len(self.range_eq_facts) > 0 {
+        if self.range_eq_facts.len() > 0 {
             var k_reqs List[RangeEqFact] = []
             var i = 0
-            while i < len(self.range_eq_facts) {
+            while i < self.range_eq_facts.len() {
                 let rq = self.range_eq_facts[i]
                 let hit = env_key_overlaps(rq.arr_a, target) || env_key_overlaps(rq.arr_b, target)
                     || rq.lo_lin.mentions_overlapping(target) || rq.hi_lin.mentions_overlapping(target)
@@ -364,10 +373,10 @@ impl L0EnvExt {
             }
             self.range_eq_facts = k_reqs
         }
-        if len(self.elem_eq_facts) > 0 {
+        if self.elem_eq_facts.len() > 0 {
             var k_eeq List[ElemRelFact] = []
             var i = 0
-            while i < len(self.elem_eq_facts) {
+            while i < self.elem_eq_facts.len() {
                 let ef = self.elem_eq_facts[i]
                 let hit = env_key_overlaps(ef.arr_a, target) || env_key_overlaps(ef.arr_b, target)
                     || env_key_overlaps(ef.idx_var, target)
@@ -376,10 +385,10 @@ impl L0EnvExt {
             }
             self.elem_eq_facts = k_eeq
         }
-        if len(self.elem_ne_witnesses) > 0 {
+        if self.elem_ne_witnesses.len() > 0 {
             var k_ene List[ElemRelFact] = []
             var i = 0
-            while i < len(self.elem_ne_witnesses) {
+            while i < self.elem_ne_witnesses.len() {
                 let ef = self.elem_ne_witnesses[i]
                 let hit = env_key_overlaps(ef.arr_a, target) || env_key_overlaps(ef.arr_b, target)
                     || env_key_overlaps(ef.idx_var, target)
@@ -388,10 +397,10 @@ impl L0EnvExt {
             }
             self.elem_ne_witnesses = k_ene
         }
-        if len(self.nominal_from_types) > 0 && list_has_text(self.nominal_from_types, target) {
+        if self.nominal_from_types.len() > 0 && list_has_text(self.nominal_from_types, target) {
             var k_nfts List[Text] = []
             var i = 0
-            while i < len(self.nominal_from_types) {
+            while i < self.nominal_from_types.len() {
                 if !env_key_is_or_under(self.nominal_from_types[i], target) {
                     k_nfts.push(self.nominal_from_types[i])
                 }
@@ -413,10 +422,13 @@ impl L0EnvExt {
         let j_i64s = join_text_list_fast(self.i64_vars, other.i64_vars)
         let j_iarrs = join_text_list_fast(self.int_elem_arrs, other.int_elem_arrs)
         let j_nonints = merge_text_list_fast(self.non_int_vars, other.non_int_vars)
+        let j_clen = merge_text_list_fast(self.custom_len_vars, other.custom_len_vars)
+        let j_clen_el = merge_text_list_fast(self.custom_len_elem_vars, other.custom_len_elem_vars)
         let joined_views = self.views.join(other.views, mutated)
         let joined_snaps = self.span_snaps.join(other.span_snaps, mutated)
         let joined_floats = self.floats.join(other.floats, mutated)
         let joined_rems = self.rems.join(other.rems, mutated)
+        let joined_qrange = self.qrange.join(other.qrange, mutated)
         if !self.has_any_facts() || !other.has_any_facts() {
             var out = L0EnvExt.new()
             out.nominal_from_types = joined_nfts
@@ -425,6 +437,8 @@ impl L0EnvExt {
             out.i64_vars = j_i64s
             out.int_elem_arrs = j_iarrs
             out.non_int_vars = j_nonints
+            out.custom_len_vars = j_clen
+            out.custom_len_elem_vars = j_clen_el
             out.pure_bool_seeded = pb_seeded
             out.pure_bool_decls = pb_decls
             out.non_inout_fns = ni_fns
@@ -433,16 +447,17 @@ impl L0EnvExt {
             out.span_snaps = joined_snaps
             out.floats = joined_floats
             out.rems = joined_rems
+            out.qrange = joined_qrange
             return out
         }
         var ads List[AssumedDisj] = []
         var i = 0
-        if len(other.assumed_disjs) > 0 {
-            while i < len(self.assumed_disjs) {
+        if self.assumed_disjs.len() > 0 && other.assumed_disjs.len() > 0 {
+            while i < self.assumed_disjs.len() {
                 let ad = self.assumed_disjs[i]
                 if !ad.has_unknown && !text_list_hits_any(ad.vars, mutated) {
                     var j = 0
-                    while j < len(other.assumed_disjs) {
+                    while j < other.assumed_disjs.len() {
                         if assumed_disj_eq(other.assumed_disjs[j], ad) {
                             ads.push(ad)
                             break
@@ -454,13 +469,13 @@ impl L0EnvExt {
             }
         }
         var bfs List[BoolVarFact] = []
-        if len(other.bool_facts) > 0 {
+        if self.bool_facts.len() > 0 && other.bool_facts.len() > 0 {
             i = 0
-            while i < len(self.bool_facts) {
+            while i < self.bool_facts.len() {
                 let bf = self.bool_facts[i]
                 if !text_list_hits_key(mutated, bf.name) {
                     var j = 0
-                    while j < len(other.bool_facts) {
+                    while j < other.bool_facts.len() {
                         if other.bool_facts[j].name == bf.name && other.bool_facts[j].val == bf.val {
                             bfs.push(bf)
                             break
@@ -472,13 +487,13 @@ impl L0EnvExt {
             }
         }
         var dfs List[DivFact] = []
-        if len(other.div_facts) > 0 {
+        if self.div_facts.len() > 0 && other.div_facts.len() > 0 {
             i = 0
-            while i < len(self.div_facts) {
+            while i < self.div_facts.len() {
                 let df = self.div_facts[i]
                 if !text_list_hits_key(mutated, df.var_name) && !df.numer_lin.mentions_any_root(mutated) {
                     var j = 0
-                    while j < len(other.div_facts) {
+                    while j < other.div_facts.len() {
                         if other.div_facts[j].var_name == df.var_name
                             && other.div_facts[j].divisor == df.divisor
                             && lin_eq_exact(other.div_facts[j].numer_lin, df.numer_lin) {
@@ -492,13 +507,13 @@ impl L0EnvExt {
             }
         }
         var mzs List[ModZeroFact] = []
-        if len(other.mod_zero_facts) > 0 {
+        if self.mod_zero_facts.len() > 0 && other.mod_zero_facts.len() > 0 {
             i = 0
-            while i < len(self.mod_zero_facts) {
+            while i < self.mod_zero_facts.len() {
                 let mz = self.mod_zero_facts[i]
                 if !text_list_hits_key(mutated, mz.var_name) {
                     var j = 0
-                    while j < len(other.mod_zero_facts) {
+                    while j < other.mod_zero_facts.len() {
                         if other.mod_zero_facts[j].var_name == mz.var_name
                             && other.mod_zero_facts[j].modulus == mz.modulus {
                             mzs.push(mz)
@@ -511,13 +526,13 @@ impl L0EnvExt {
             }
         }
         var dubs List[DivUbFact] = []
-        if len(other.div_ub_facts) > 0 {
+        if self.div_ub_facts.len() > 0 && other.div_ub_facts.len() > 0 {
             i = 0
-            while i < len(self.div_ub_facts) {
+            while i < self.div_ub_facts.len() {
                 let dub = self.div_ub_facts[i]
                 if !text_list_hits_key(mutated, dub.lhs_var) && !dub.numer_lin.mentions_any_root(mutated) {
                     var j = 0
-                    while j < len(other.div_ub_facts) {
+                    while j < other.div_ub_facts.len() {
                         if other.div_ub_facts[j].lhs_var == dub.lhs_var
                             && other.div_ub_facts[j].divisor == dub.divisor
                             && lin_eq_exact(other.div_ub_facts[j].numer_lin, dub.numer_lin) {
@@ -531,13 +546,13 @@ impl L0EnvExt {
             }
         }
         var sll List[SymLinBinding] = []
-        if len(other.sym_len_lin) > 0 {
+        if self.sym_len_lin.len() > 0 && other.sym_len_lin.len() > 0 {
             i = 0
-            while i < len(self.sym_len_lin) {
+            while i < self.sym_len_lin.len() {
                 let b = self.sym_len_lin[i]
                 if !b.lin.mentions_any_root(mutated) {
                     var j = 0
-                    while j < len(other.sym_len_lin) {
+                    while j < other.sym_len_lin.len() {
                         if other.sym_len_lin[j].name == b.name && lin_eq_exact(other.sym_len_lin[j].lin, b.lin) {
                             sll.push(b)
                             break
@@ -549,14 +564,14 @@ impl L0EnvExt {
             }
         }
         var reqs List[RangeEqFact] = []
-        if len(other.range_eq_facts) > 0 {
+        if self.range_eq_facts.len() > 0 && other.range_eq_facts.len() > 0 {
             i = 0
-            while i < len(self.range_eq_facts) {
+            while i < self.range_eq_facts.len() {
                 let rq = self.range_eq_facts[i]
                 if !text_list_hits_key(mutated, rq.arr_a) && !text_list_hits_key(mutated, rq.arr_b)
                     && !rq.lo_lin.mentions_any_root(mutated) && !rq.hi_lin.mentions_any_root(mutated) {
                     var j = 0
-                    while j < len(other.range_eq_facts) {
+                    while j < other.range_eq_facts.len() {
                         let oq = other.range_eq_facts[j]
                         if oq.arr_a == rq.arr_a && oq.arr_b == rq.arr_b
                             && lin_eq_exact(oq.lo_lin, rq.lo_lin) && lin_eq_exact(oq.hi_lin, rq.hi_lin) {
@@ -570,14 +585,14 @@ impl L0EnvExt {
             }
         }
         var eeqs List[ElemRelFact] = []
-        if len(other.elem_eq_facts) > 0 {
+        if self.elem_eq_facts.len() > 0 && other.elem_eq_facts.len() > 0 {
             i = 0
-            while i < len(self.elem_eq_facts) {
+            while i < self.elem_eq_facts.len() {
                 let ef = self.elem_eq_facts[i]
                 if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
                     && !text_list_hits_key(mutated, ef.idx_var) {
                     var j = 0
-                    while j < len(other.elem_eq_facts) {
+                    while j < other.elem_eq_facts.len() {
                         let of = other.elem_eq_facts[j]
                         if of.arr_a == ef.arr_a && of.arr_b == ef.arr_b && of.idx_var == ef.idx_var {
                             eeqs.push(ef)
@@ -590,14 +605,14 @@ impl L0EnvExt {
             }
         }
         var enes List[ElemRelFact] = []
-        if len(other.elem_ne_witnesses) > 0 {
+        if self.elem_ne_witnesses.len() > 0 && other.elem_ne_witnesses.len() > 0 {
             i = 0
-            while i < len(self.elem_ne_witnesses) {
+            while i < self.elem_ne_witnesses.len() {
                 let ef = self.elem_ne_witnesses[i]
                 if !text_list_hits_key(mutated, ef.arr_a) && !text_list_hits_key(mutated, ef.arr_b)
                     && !text_list_hits_key(mutated, ef.idx_var) {
                     var j = 0
-                    while j < len(other.elem_ne_witnesses) {
+                    while j < other.elem_ne_witnesses.len() {
                         let of = other.elem_ne_witnesses[j]
                         if of.arr_a == ef.arr_a && of.arr_b == ef.arr_b && of.idx_var == ef.idx_var {
                             enes.push(ef)
@@ -609,44 +624,10 @@ impl L0EnvExt {
                 i = v_inc(i)
             }
         }
-        var llfs List[LinLeFact] = []
-        if len(other.lin_le_facts) > 0 {
-            i = 0
-            while i < len(self.lin_le_facts) {
-                let lf = self.lin_le_facts[i]
-                if !lf.lin.mentions_any_root(mutated) {
-                    var j = 0
-                    while j < len(other.lin_le_facts) {
-                        if lin_eq_exact(other.lin_le_facts[j].lin, lf.lin) {
-                            llfs.push(lf)
-                            break
-                        }
-                        j = v_inc(j)
-                    }
-                }
-                i = v_inc(i)
-            }
-        }
-        var lrls List[RelDiffBound] = []
-        if len(other.local_rel_le) > 0 {
-            i = 0
-            while i < len(self.local_rel_le) {
-                let r = self.local_rel_le[i]
-                var j = 0
-                while j < len(other.local_rel_le) {
-                    let or = other.local_rel_le[j]
-                    if or.lhs == r.lhs && or.rhs == r.rhs {
-                        let md = if r.max_diff > or.max_diff { r.max_diff } else { or.max_diff }
-                        lrls.push(RelDiffBound { lhs = r.lhs, rhs = r.rhs, max_diff = md })
-                        break
-                    }
-                    j = v_inc(j)
-                }
-                i = v_inc(i)
-            }
-        }
+        let llfs = join_lin_le_facts_convex(self.lin_le_facts, other.lin_le_facts, mutated)
+        let lrls = join_local_rel_le(self.local_rel_le, other.local_rel_le)
 
-        var lsl = merge_sym_lins(self.local_sym_lin, other.local_sym_lin, mutated)
+        var lsl = merge_local_sym_lins(self.local_sym_lin, other.local_sym_lin)
 
         L0EnvExt {
             assumed_disjs = ads
@@ -667,6 +648,8 @@ impl L0EnvExt {
             i64_vars = j_i64s
             int_elem_arrs = j_iarrs
             non_int_vars = j_nonints
+            custom_len_vars = j_clen
+            custom_len_elem_vars = j_clen_el
             pure_bool_seeded = pb_seeded
             pure_bool_decls = pb_decls
             non_inout_fns = ni_fns
@@ -675,20 +658,21 @@ impl L0EnvExt {
             span_snaps = joined_snaps
             floats = joined_floats
             rems = joined_rems
+            qrange = joined_qrange
         }
     }
 }
 
 impl L0Env {
     pure fn add_assumed_disj_pol(inout self, arena syntax.AstArena, eid syntax.ExprId, pol Bool) {
-        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 { return }
+        if !eid.is_some() || self.ext.assumed_disjs.len() >= 12 { return }
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) { return }
         let cand = AssumedDisj {
             expr = eid, polarity = pol, subst_names = [], subst_exprs = [], self_var = "", vars = vars, has_unknown = false
         }
         var i = 0
-        while i < len(self.ext.assumed_disjs) {
+        while i < self.ext.assumed_disjs.len() {
             if assumed_disj_eq(self.ext.assumed_disjs[i], cand) { return }
             i = v_inc(i)
         }
@@ -707,18 +691,18 @@ impl L0Env {
         subst_names List[Text],
         subst_exprs List[syntax.ExprId]
     ) {
-        if !eid.is_some() || len(self.ext.assumed_disjs) >= 12 || len(subst_names) != len(subst_exprs) { return }
+        if !eid.is_some() || self.ext.assumed_disjs.len() >= 12 || subst_names.len() != subst_exprs.len() { return }
         var body_vars List[Text] = []
         if collect_expr_var_deps(arena, eid, body_vars, 0) { return }
         var vars List[Text] = []
         var unk = false
         var ai = 0
-        while ai < len(subst_exprs) {
+        while ai < subst_exprs.len() {
             if collect_expr_var_deps(arena, subst_exprs[ai], vars, 0) { unk = true }
             ai = v_inc(ai)
         }
         var bi = 0
-        while bi < len(body_vars) {
+        while bi < body_vars.len() {
             let bv = body_vars[bi]
             let root = key_root_ident(bv)
             if !list_has_text(subst_names, bv) && !list_has_text(subst_names, root) {
@@ -732,7 +716,7 @@ impl L0Env {
                 expr = eid, polarity = pol, subst_names = subst_names, subst_exprs = subst_exprs, self_var = "", vars = vars, has_unknown = false
             }
             var di = 0
-            while di < len(self.ext.assumed_disjs) {
+            while di < self.ext.assumed_disjs.len() {
                 if assumed_disj_eq(self.ext.assumed_disjs[di], cand) { return }
                 di = v_inc(di)
             }
@@ -751,50 +735,38 @@ impl L0Env {
     }
 
     pure fn add_lin_le_fact(inout self, lin LinExpr) {
-        if len(lin.terms) == 0 {
+        if lin.terms.len() == 0 {
             if lin.const_val > 0 { self.unreachable = true }
             return
         }
         lin.narrow_single_term_fact(self)
         if self.unreachable { return }
         var i = 0
-        while i < len(self.ext.lin_le_facts) {
-            match self.ext.lin_le_facts[i].lin.add(lin) {
-                Some(s) => { if s.is_const() && s.const_val > 0 { self.unreachable = true; return } }
-                None => {}
-            }
-            match self.ext.lin_le_facts[i].lin.sub(lin) {
-                Some(d) => {
-                    if d.is_const() {
-                        if lin.const_val > self.ext.lin_le_facts[i].lin.const_val {
-                            self.ext.lin_le_facts[i] = LinLeFact { lin = lin }
-                        }
-                        return
-                    }
+        while i < self.ext.lin_le_facts.len() {
+            let ex = self.ext.lin_le_facts[i].lin
+            let rel = lin_terms_match_sign(ex, lin)
+            if rel == -1 {
+                match v_checked_add(ex.const_val, lin.const_val) {
+                    Some(sc) => { if sc > 0 { self.unreachable = true; return } }
+                    None => {}
                 }
-                None => {}
+            } else if rel == 1 {
+                if lin.const_val > ex.const_val {
+                    self.ext.lin_le_facts[i] = LinLeFact { lin = lin }
+                }
+                return
             }
             i = v_inc(i)
         }
-        if len(self.ext.lin_le_facts) < 24 {
+        if self.ext.lin_le_facts.len() < 160 {
             self.ext.lin_le_facts.push(LinLeFact { lin = lin })
         }
     }
 
-    /// Returns `true` iff some stored `fact <= 0` (or scaled `rel_le`) implies `diff <= 0`.
+    /// Returns `true` iff some stored `fact <= 0` (or 2-fact Farkas / `rel_le -> sym_lin` / scaled `rel_le`) implies `diff <= 0`.
     pure fn proves_lin_le_via_facts(self, diff LinExpr) Bool {
-        var i = 0
-        while i < len(self.ext.lin_le_facts) {
-            match diff.sub(self.ext.lin_le_facts[i].lin) {
-                Some(rem) => {
-                    if rem.is_const() && rem.const_val <= 0 {
-                        return true
-                    }
-                }
-                None => {}
-            }
-            i = v_inc(i)
-        }
+        if self.proves_lin_le_via_facts_fast(diff) { return true }
+        if proves_lin_le_via_facts_ext(self, diff) { return true }
         diff.proves_scaled_rel_le_in_env(self)
     }
 
@@ -814,7 +786,7 @@ impl L0Env {
             return
         }
         var i = 0
-        while i < len(self.ext.local_rel_le) {
+        while i < self.ext.local_rel_le.len() {
             if self.ext.local_rel_le[i].lhs == lhs && self.ext.local_rel_le[i].rhs == rhs {
                 let t = if max_diff < self.ext.local_rel_le[i].max_diff { max_diff } else { self.ext.local_rel_le[i].max_diff }
                 self.ext.local_rel_le[i] = RelDiffBound { lhs = lhs, rhs = rhs, max_diff = t }
@@ -822,7 +794,7 @@ impl L0Env {
             }
             i = v_inc(i)
         }
-        if len(self.ext.local_rel_le) < 24 {
+        if self.ext.local_rel_le.len() < 256 {
             self.ext.local_rel_le.push(RelDiffBound { lhs = lhs, rhs = rhs, max_diff = max_diff })
         }
     }
@@ -831,7 +803,7 @@ impl L0Env {
     pure fn best_local_or_rel_le(self, lhs Text, rhs Text) Option[Int] {
         var best = self.best_diff_le(lhs, rhs)
         var i = 0
-        while i < len(self.ext.local_rel_le) {
+        while i < self.ext.local_rel_le.len() {
             let r = self.ext.local_rel_le[i]
             if r.lhs == lhs && r.rhs == rhs {
                 best = match best {
@@ -875,7 +847,7 @@ impl L0Env {
     pure fn set_local_sym_lin(inout self, name Text, lin LinExpr) {
         if name.is_empty() { return }
         var i = 0
-        while i < len(self.ext.local_sym_lin) {
+        while i < self.ext.local_sym_lin.len() {
             if self.ext.local_sym_lin[i].name == name {
                 self.ext.local_sym_lin[i] = SymLinBinding { name = name, lin = lin }
                 return
@@ -887,7 +859,7 @@ impl L0Env {
 
     pure fn get_local_sym_lin(self, name Text) Option[LinExpr] {
         var i = 0
-        while i < len(self.ext.local_sym_lin) {
+        while i < self.ext.local_sym_lin.len() {
             if self.ext.local_sym_lin[i].name == name {
                 return Some(self.ext.local_sym_lin[i].lin)
             }
@@ -901,7 +873,7 @@ impl L0Env {
             return
         }
         var i = 0
-        while i < len(self.ext.bool_facts) {
+        while i < self.ext.bool_facts.len() {
             if self.ext.bool_facts[i].name == name {
                 if self.ext.bool_facts[i].val != val {
                     self.unreachable = true
@@ -915,7 +887,7 @@ impl L0Env {
 
     pure fn get_bool_fact(self, name Text) Option[Bool] {
         var i = 0
-        while i < len(self.ext.bool_facts) {
+        while i < self.ext.bool_facts.len() {
             if self.ext.bool_facts[i].name == name {
                 return Some(self.ext.bool_facts[i].val)
             }
@@ -929,7 +901,7 @@ impl L0Env {
             return
         }
         var i = 0
-        while i < len(self.ext.div_facts) {
+        while i < self.ext.div_facts.len() {
             if self.ext.div_facts[i].var_name == var_name {
                 self.ext.div_facts[i] = DivFact { var_name = var_name, numer_lin = numer_lin, divisor = divisor }
                 return
@@ -941,7 +913,7 @@ impl L0Env {
 
     pure fn get_div_fact(self, var_name Text) Option[DivFact] {
         var i = 0
-        while i < len(self.ext.div_facts) {
+        while i < self.ext.div_facts.len() {
             if self.ext.div_facts[i].var_name == var_name {
                 return Some(self.ext.div_facts[i])
             }
@@ -955,7 +927,7 @@ impl L0Env {
             return
         }
         var i = 0
-        while i < len(self.ext.mod_zero_facts) {
+        while i < self.ext.mod_zero_facts.len() {
             if self.ext.mod_zero_facts[i].var_name == var_name && self.ext.mod_zero_facts[i].modulus == modulus {
                 return
             }
@@ -966,7 +938,7 @@ impl L0Env {
 
     pure fn has_mod_zero(self, var_name Text, modulus Int) Bool {
         var i = 0
-        while i < len(self.ext.mod_zero_facts) {
+        while i < self.ext.mod_zero_facts.len() {
             if self.ext.mod_zero_facts[i].var_name == var_name && self.ext.mod_zero_facts[i].modulus == modulus {
                 return true
             }
@@ -987,7 +959,7 @@ impl L0Env {
             return
         }
         var i = 0
-        while i < len(self.ext.sym_len_lin) {
+        while i < self.ext.sym_len_lin.len() {
             if self.ext.sym_len_lin[i].name == arr_name {
                 self.ext.sym_len_lin[i] = SymLinBinding { name = arr_name, lin = lin }
                 return
@@ -999,7 +971,7 @@ impl L0Env {
 
     pure fn get_sym_len_lin(self, arr_name Text) Option[LinExpr] {
         var i = 0
-        while i < len(self.ext.sym_len_lin) {
+        while i < self.ext.sym_len_lin.len() {
             if self.ext.sym_len_lin[i].name == arr_name {
                 return Some(self.ext.sym_len_lin[i].lin)
             }
@@ -1024,7 +996,7 @@ impl L0Env {
 
     pure fn has_elem_eq(self, arr_a Text, arr_b Text, idx_var Text) Bool {
         var i = 0
-        while i < len(self.ext.elem_eq_facts) {
+        while i < self.ext.elem_eq_facts.len() {
             let ef = self.ext.elem_eq_facts[i]
             if ef.idx_var == idx_var
                 && ((ef.arr_a == arr_a && ef.arr_b == arr_b) || (ef.arr_a == arr_b && ef.arr_b == arr_a)) {
@@ -1052,7 +1024,7 @@ impl L0Env {
         hi_lin LinExpr
     ) Bool {
         var i = 0
-        while i < len(self.ext.elem_ne_witnesses) {
+        while i < self.ext.elem_ne_witnesses.len() {
             let ef = self.ext.elem_ne_witnesses[i]
             if (ef.arr_a == arr_a && ef.arr_b == arr_b) || (ef.arr_a == arr_b && ef.arr_b == arr_a) {
                 let iv = self.get(ef.idx_var)
@@ -1060,7 +1032,7 @@ impl L0Env {
                     let w_lin = LinExpr.var_term(ef.idx_var)
                     let lo_ok = lo_lin.le_in_env(w_lin, self)
                     var hi_is_arr_len = false
-                    if len(hi_lin.terms) == 1 && hi_lin.const_val == 0 && hi_lin.terms[0].coeff == 1 {
+                    if hi_lin.terms.len() == 1 && hi_lin.const_val == 0 && hi_lin.terms[0].coeff == 1 {
                         let tname = hi_lin.terms[0].name
                         let tlen = tname.len()
                         if tname.starts_with("#len:") && tlen >= 5 {
@@ -1109,11 +1081,37 @@ impl L0Env {
         }
     }
 
+    pure fn record_custom_len_tags(inout self, name Text, has_custom_len Bool, elem_has_custom_len Bool) {
+        if name.is_empty() { return }
+        if list_has_text(self.ext.custom_len_vars, name) && !has_custom_len {
+            var k List[Text] = []
+            var i = 0
+            while i < self.ext.custom_len_vars.len() {
+                if self.ext.custom_len_vars[i] != name { k.push(self.ext.custom_len_vars[i]) }
+                i = v_inc(i)
+            }
+            self.ext.custom_len_vars = k
+        } else if has_custom_len && !list_has_text(self.ext.custom_len_vars, name) {
+            self.ext.custom_len_vars.push(name)
+        }
+        if list_has_text(self.ext.custom_len_elem_vars, name) && !elem_has_custom_len {
+            var k2 List[Text] = []
+            var i2 = 0
+            while i2 < self.ext.custom_len_elem_vars.len() {
+                if self.ext.custom_len_elem_vars[i2] != name { k2.push(self.ext.custom_len_elem_vars[i2]) }
+                i2 = v_inc(i2)
+            }
+            self.ext.custom_len_elem_vars = k2
+        } else if elem_has_custom_len && !list_has_text(self.ext.custom_len_elem_vars, name) {
+            self.ext.custom_len_elem_vars.push(name)
+        }
+    }
+
     pure fn clear_var_type_tags(inout self, name Text) {
         if list_has_text(self.ext.int_scalar_vars, name) {
             var k List[Text] = []
             var i = 0
-            while i < len(self.ext.int_scalar_vars) {
+            while i < self.ext.int_scalar_vars.len() {
                 if self.ext.int_scalar_vars[i] != name { k.push(self.ext.int_scalar_vars[i]) }
                 i = v_inc(i)
             }
@@ -1122,7 +1120,7 @@ impl L0Env {
         if list_has_text(self.ext.i64_vars, name) {
             var k List[Text] = []
             var i = 0
-            while i < len(self.ext.i64_vars) {
+            while i < self.ext.i64_vars.len() {
                 if self.ext.i64_vars[i] != name { k.push(self.ext.i64_vars[i]) }
                 i = v_inc(i)
             }
@@ -1131,7 +1129,7 @@ impl L0Env {
         if list_has_text(self.ext.int_elem_arrs, name) {
             var k List[Text] = []
             var i = 0
-            while i < len(self.ext.int_elem_arrs) {
+            while i < self.ext.int_elem_arrs.len() {
                 if self.ext.int_elem_arrs[i] != name { k.push(self.ext.int_elem_arrs[i]) }
                 i = v_inc(i)
             }
@@ -1140,7 +1138,7 @@ impl L0Env {
         if list_has_text(self.ext.non_int_vars, name) {
             var k List[Text] = []
             var i = 0
-            while i < len(self.ext.non_int_vars) {
+            while i < self.ext.non_int_vars.len() {
                 if self.ext.non_int_vars[i] != name { k.push(self.ext.non_int_vars[i]) }
                 i = v_inc(i)
             }
@@ -1174,7 +1172,7 @@ impl LinExpr {
     /// Returns `true` if any term in `self` references a variable whose root identifier is in `keys`.
     pure fn mentions_any_root(self, keys List[Text]) Bool {
         var i = 0
-        while i < len(self.terms) {
+        while i < self.terms.len() {
             if list_has_text(keys, key_root_ident(self.terms[i].name)) {
                 return true
             }
@@ -1210,10 +1208,11 @@ pure fn expr_is_proven_i64_in_env(
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
                 || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
+                || is_proven_int_std_call(arena, en)
             syntax.ExprKind.ExMethodCall => {
-                (en.text == "len" && len(en.args) == 0)
-                    || (en.text == "byte_at" && len(en.args) == 1)
-                    || (en.text == "raw" && len(en.args) == 0
+                (en.text == "len" && en.args.len() == 0 && env_allows_builtin_len(arena, en.lhs, env))
+                    || (en.text == "byte_at" && en.args.len() == 1)
+                    || (en.text == "raw" && en.args.len() == 0
                     && env.allows_raw_identity(arena, en.lhs)
                     && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth)))
             }
@@ -1227,7 +1226,7 @@ pure fn expr_is_proven_i64_in_env(
             syntax.ExprKind.ExCast => {
                 if !en.flag && en.text != ".as?" && en.ty.is_some() {
                     let tidx = en.ty.raw() - 1
-                    if tidx >= 0 && tidx < len(arena.types) {
+                    if tidx >= 0 && tidx < arena.types.len() {
                         let tn = arena.types[tidx].name
                         return tn == "Int" || tn == "Int64"
                     }
@@ -1235,7 +1234,7 @@ pure fn expr_is_proven_i64_in_env(
                 false
             }
             syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
-                if len(en.stmts) == 1 {
+                if en.stmts.len() == 1 {
                     match arena_get_stmt(arena, en.stmts[0]) {
                         Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                             return expr_is_proven_i64_in_env(arena, st.expr, env, v_inc(depth))
@@ -1246,7 +1245,7 @@ pure fn expr_is_proven_i64_in_env(
                 false
             }
             syntax.ExprKind.ExIf => {
-                if len(en.stmts) == 1 && en.rhs.is_some() {
+                if en.stmts.len() == 1 && en.rhs.is_some() {
                     match arena_get_stmt(arena, en.stmts[0]) {
                         Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                             return expr_is_proven_i64_in_env(arena, st.expr, env, v_inc(depth))
@@ -1267,108 +1266,6 @@ pure fn expr_is_proven_i64_in_env(
                 | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
                 | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld
                 | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
-                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
-                | syntax.ExprKind.ExContinue => false
-        }
-        None => false
-    }
-}
-
-/// Fail-closed check: returns `true` ONLY when `eid` is proven to be a discrete integer scalar
-/// (never `Float`/`Float32` NaN, generic `T`, or unknown type).
-pure fn expr_is_proven_int_in_env(
-    arena syntax.AstArena,
-    eid syntax.ExprId,
-    env L0Env,
-    depth Int
-) Bool {
-    if depth > 12 || !eid.is_some() {
-        return false
-    }
-    match arena_get_expr(arena, eid) {
-        Some(en) => match en.kind {
-            syntax.ExprKind.ExInt => true
-            syntax.ExprKind.ExIdent => env.is_int_scalar_var(en.text)
-            syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
-                Some(k) => list_has_text(env.ext.int_scalar_vars, k)
-                    || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
-                    && env.has_const_name(en.text))
-                None => false
-            }
-            syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
-                || container_len_to_lin(arena, eid, env, v_inc(depth), true).is_some()
-            syntax.ExprKind.ExMethodCall => {
-                (en.text == "len" && len(en.args) == 0)
-                    || (en.text == "byte_at" && len(en.args) == 1)
-                    || (en.text == "tag" && len(en.args) == 0
-                    && (resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
-                        || expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))))
-                    || (en.text == "raw" && len(en.args) == 0
-                    && env.allows_raw_identity(arena, en.lhs)
-                    && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth)))
-            }
-            syntax.ExprKind.ExIndex => match expr_arr_key_in_env(arena, en.lhs, env) {
-                Some(ak) => list_has_text(env.ext.int_elem_arrs, ak)
-                None => false
-            }
-            syntax.ExprKind.ExUnary => en.un_op.match(syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnBitNot)
-                && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
-            syntax.ExprKind.ExBinary => en.bin_op.match(
-                syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
-            ) && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
-                && expr_is_proven_int_in_env(arena, en.rhs, env, v_inc(depth))
-            syntax.ExprKind.ExOld => len(en.args) == 1
-                && expr_is_proven_int_in_env(arena, en.args[0], env, v_inc(depth))
-            syntax.ExprKind.ExCast => {
-                if !en.flag && en.text != ".as?" && en.ty.is_some() {
-                    let tidx = en.ty.raw() - 1
-                    if tidx >= 0 && tidx < len(arena.types) {
-                        let tn = arena.types[tidx].name
-                        return tn.match(
-                            "Int" | "Int64" | "Int32" | "Int16" | "Int8"
-                            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "ISize"
-                        )
-                    }
-                }
-                false
-            }
-            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
-                if len(en.stmts) == 1 {
-                    match arena_get_stmt(arena, en.stmts[0]) {
-                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                            return expr_is_proven_int_in_env(arena, st.expr, env, v_inc(depth))
-                        }
-                        None => {}
-                    }
-                }
-                false
-            }
-            syntax.ExprKind.ExIf => {
-                if len(en.stmts) == 1 && en.rhs.is_some() {
-                    match arena_get_stmt(arena, en.stmts[0]) {
-                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                            return expr_is_proven_int_in_env(arena, st.expr, env, v_inc(depth))
-                                && expr_is_proven_int_in_env(arena, en.rhs, env, v_inc(depth))
-                        }
-                        None => {}
-                    }
-                }
-                false
-            }
-            syntax.ExprKind.ExPackBits => true
-            syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
-                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
-                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
-                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice
-                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
-                | syntax.ExprKind.ExMatch
-                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
-                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
-                | syntax.ExprKind.ExUnsafe
-                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
                 | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
                 | syntax.ExprKind.ExContinue => false
         }

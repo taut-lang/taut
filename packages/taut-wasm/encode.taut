@@ -7,6 +7,7 @@
 import std.collections
 import std.encoding.wire
 import std.ffi
+import std.verify
 
 // =========================================================================
 // 1. Nominal `@distinct` Wasm Index & Offset Types (0-byte overhead)
@@ -278,18 +279,20 @@ pub enum WasmOpcode {
 // =========================================================================
 
 /// Extracts the exact 64-bit IEEE-754 binary64 representation of `v` via `std.encoding.wire`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_f64_to_u64_contract")
 pub pure fn wasm_f64_to_u64(v Float) UInt64 {
     var ws = wire.WireSerializer.new()
     ws.emit_float(v)
     let raw = ws.finish()
     if raw.len() >= 9 {
-        raw.read_u64_le(1)
+        raw.read_u64_le(1).wrapping_as(UInt64)
     } else {
         0.as(UInt64)
     }
 }
 
 /// Converts an IEEE-754 binary64 bit pattern to exact round-to-nearest-even binary32 bits.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_f64_bits_to_f32_bits_contract")
 pub pure fn wasm_f64_bits_to_f32_bits(bits UInt64) UInt32 {
     let sign = ((bits >> (63.as(UInt64))) & (1.as(UInt64))) << (31.as(UInt64))
     let exp64 = ((bits >> (52.as(UInt64))) & (2047.as(UInt64))).as(Int)
@@ -339,6 +342,77 @@ pub pure fn wasm_f64_bits_to_f32_bits(bits UInt64) UInt32 {
         }
     }
     (sign | ((exp32.as(UInt64)) << (23.as(UInt64))) | mant32).wrapping_as(UInt32)
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_encode_u64_leb_bytes_contract")
+pure fn wasm_encode_u64_leb_bytes(val UInt64) Bytes {
+    var out = Bytes.new(10)
+    var cur = val
+    var iter = 0
+    while iter < 10
+        invariant 0 <= iter && iter <= 10
+    {
+        var byte = (cur & 127u64).as(UInt8)
+        cur = cur >> 7u64
+        if cur != 0u64 {
+            byte = byte | 128u8
+        }
+        out.push(byte)
+        if cur == 0u64 {
+            return out
+        }
+        iter += 1
+    }
+    out
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_encode_s64_leb_bytes_contract")
+pure fn wasm_encode_s64_leb_bytes(val Int) Bytes {
+    var out = Bytes.new(10)
+    var cur = val
+    var iter = 0
+    while iter < 10
+        invariant 0 <= iter && iter <= 10
+    {
+        let low7 = cur & 127
+        cur = cur >> 7
+        let sign_bit = (low7 & 64) != 0
+        let done = (cur == 0 && !sign_bit) || (cur == -1 && sign_bit)
+        let b = if done { low7.as(UInt8) } else { (low7 | 128).as(UInt8) }
+        out.push(b)
+        if done {
+            return out
+        }
+        iter += 1
+    }
+    out
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_u32_le_bytes_contract")
+pure fn wasm_u32_le_bytes(v Int) Bytes {
+    var out = Bytes.new(4)
+    out.push_u32_le(v)
+    out
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_u64_le_bytes_contract")
+pure fn wasm_u64_le_bytes(v Int) Bytes {
+    var out = Bytes.new(8)
+    out.push_u64_le(v)
+    out
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_f64_le_bytes_contract")
+pure fn wasm_f64_le_bytes(v Float) Bytes {
+    let bits = wasm_f64_to_u64(v)
+    wasm_u64_le_bytes(bits.wrapping_as(Int))
+}
+
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_f32_le_bytes_contract")
+pure fn wasm_f32_le_bytes(v Float) Bytes {
+    let bits64 = wasm_f64_to_u64(v)
+    let bits32 = wasm_f64_bits_to_f32_bits(bits64)
+    wasm_u32_le_bytes(bits32.as(Int))
 }
 
 // =========================================================================
@@ -404,20 +478,7 @@ impl WasmBuf {
 
     /// Encodes unsigned 64-bit integer using canonical minimal ULEB128 (`<= 10` bytes).
     pub pure fn push_u64_leb(inout self, val UInt64) {
-        var cur = val
-        var iter = 0
-        while iter < 10 {
-            var byte = (cur & (127.as(UInt64))).as(UInt8)
-            cur = cur >> (7.as(UInt64))
-            if cur != (0.as(UInt64)) {
-                byte = byte | (128.as(UInt8))
-            }
-            self.data.push(byte)
-            if cur == (0.as(UInt64)) {
-                return
-            }
-            iter += 1
-        }
+        self.data.append(wasm_encode_u64_leb_bytes(val))
     }
 
     /// Encodes a non-negative `Int` (including full `0..=U32_MAX`) as canonical ULEB128.
@@ -428,20 +489,7 @@ impl WasmBuf {
 
     /// Encodes signed 64-bit integer (including `I64_MIN` and `I64_MAX`) as canonical SLEB128.
     pub pure fn push_s64_leb(inout self, val Int) {
-        var cur = val
-        var iter = 0
-        while iter < 10 {
-            let low7 = cur & 127
-            cur = cur >> 7
-            let sign_bit = (low7 & 64) != 0
-            let done = (cur == 0 && !sign_bit) || (cur == -1 && sign_bit)
-            let b = if done { low7.as(UInt8) } else { (low7 | 128).as(UInt8) }
-            self.data.push(b)
-            if done {
-                return
-            }
-            iter += 1
-        }
+        self.data.append(wasm_encode_s64_leb_bytes(val))
     }
 
     /// Encodes a signed 32-bit integer as canonical SLEB128 (sign-extended from low 32 bits).
@@ -460,15 +508,12 @@ impl WasmBuf {
 
     /// Emits an IEEE-754 binary64 little-endian 8-byte literal.
     pub pure fn push_f64_le(inout self, v Float) {
-        let bits = wasm_f64_to_u64(v)
-        self.data.push_u64_le(bits.wrapping_as(Int))
+        self.data.append(wasm_f64_le_bytes(v))
     }
 
     /// Emits an IEEE-754 binary32 little-endian 4-byte literal.
     pub pure fn push_f32_le(inout self, v Float) {
-        let bits64 = wasm_f64_to_u64(v)
-        let bits32 = wasm_f64_bits_to_f32_bits(bits64)
-        self.data.push_u32_le(bits32.as(Int))
+        self.data.append(wasm_f32_le_bytes(v))
     }
 
     /// Appends a complete Wasm section (`id`, `uleb128(len)`, `payload`).
@@ -502,12 +547,12 @@ impl WasmBuf {
 
     pub pure fn emit_f32_bits_const(inout self, bits Int) {
         self.push_op(OpF32Const)
-        self.data.push_u32_le(bits)
+        self.data.append(wasm_u32_le_bytes(bits))
     }
 
     pub pure fn emit_f64_bits_const(inout self, bits Int) {
         self.push_op(OpF64Const)
-        self.data.push_u64_le(bits)
+        self.data.append(wasm_u64_le_bytes(bits))
     }
 
     pub pure fn emit_local_get(inout self, idx WasmLocalIdx) {
@@ -582,7 +627,9 @@ impl WasmBuf {
 }
 
 /// Decodes a canonical ULEB128 unsigned integer starting at `pos` (for verification & roundtrip tests).
-pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] {
+pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text]
+    ensures match result { Ok(d) => d.next_pos >= 1, Err(_) => true }
+{
     let n = buf.len()
     if pos < 0 || pos >= n {
         return Err("ULEB128 unexpected EOF")
@@ -591,8 +638,10 @@ pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
     var shift = 0
     var cur = pos
     var steps = 0
-    while steps < 10 {
-        if cur >= n {
+    while steps < 10
+        invariant 0 <= steps && steps <= 10 && pos <= cur && cur <= buf.len()
+    {
+        if cur >= buf.len() {
             return Err("truncated ULEB128")
         }
         let b = buf.get(cur).as(Int)
@@ -600,7 +649,10 @@ pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
         let low = (b & 127).as(UInt64)
         acc = acc | (low << (shift.as(UInt64)))
         if (b & 128) == 0 {
-            return Ok(WasmLebDecode { value = acc.as!(Int), next_pos = cur })
+            if cur >= 1 && cur <= buf.len() {
+                return Ok(WasmLebDecode { value = acc.as!(Int), next_pos = cur })
+            }
+            return Err("invalid ULEB128 cursor")
         }
         shift += 7
         steps += 1
@@ -609,7 +661,9 @@ pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
 }
 
 /// Decodes a canonical SLEB128 signed 64-bit integer starting at `pos` (supports `I64_MIN..=I64_MAX`).
-pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] {
+pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text]
+    ensures match result { Ok(d) => d.next_pos >= 1, Err(_) => true }
+{
     let n = buf.len()
     if pos < 0 || pos >= n {
         return Err("SLEB128 unexpected EOF")
@@ -618,8 +672,10 @@ pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
     var shift = 0
     var cur = pos
     var steps = 0
-    while steps < 10 {
-        if cur >= n {
+    while steps < 10
+        invariant 0 <= steps && steps <= 10 && pos <= cur && cur <= buf.len()
+    {
+        if cur >= buf.len() {
             return Err("truncated SLEB128")
         }
         let b = buf.get(cur).as(Int)
@@ -634,7 +690,10 @@ pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
                 let sign_mask = wrapping { (0.wrapping_as(UInt64)) - ((1.wrapping_as(UInt64)) << (shift.wrapping_as(UInt64))) }
                 acc = acc | sign_mask
             }
-            return Ok(WasmLebDecode { value = acc.wrapping_as(Int), next_pos = cur })
+            if cur >= 1 && cur <= buf.len() {
+                return Ok(WasmLebDecode { value = acc.wrapping_as(Int), next_pos = cur })
+            }
+            return Err("invalid SLEB128 cursor")
         }
         steps += 1
     }

@@ -6,7 +6,7 @@
 //   - Strict fail-closed `max_states` and `max_depth` bounds (`McVerdict.Unknown` on truncation)
 //   - Zero-bloat per-step `CtHeap` rewind via `McValArena` hydration
 
-import std.collections as collections
+import std.collections
 import std.crypto
 import std.text
 import taut_compiler.syntax

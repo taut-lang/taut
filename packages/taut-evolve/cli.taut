@@ -5,6 +5,7 @@
 import std.text
 import std.os.args
 import std.encoding.json
+import std.verify
 
 /// Supported `taut-evolve` CLI subcommands.
 pub enum EvolveCmd {
@@ -21,7 +22,7 @@ pub record EvolveCliResult {
     exit_code   Int
     json_output Text
     text_output Text
-    where exit_code >= 0 && ok == (exit_code == 0)
+    where exit_code >= 0 && exit_code <= 2 && (!ok || exit_code == 0) && (ok || exit_code > 0)
 }
 
 /// Pure OOP CLI controller for `packages/taut-evolve`.
@@ -30,7 +31,12 @@ pub record EvolveCli {
 }
 
 impl EvolveCmd {
-    pub pure fn parse(raw Text) Result[EvolveCmd, Text] {
+    pub pure fn parse(raw Text) Result[EvolveCmd, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty evolve subcommand (expected: check|diff|plan|verify-upgrade)")
+        }
         let s = raw.trim().to_ascii_lower()
         if s == "check" {
             return Ok(EvolveCmd.CmdCheck)
@@ -51,7 +57,12 @@ impl EvolveCmd {
     }
 }
 
-pure fn parse_compat_mode(raw Text) Result[CompatMode, Text] {
+pure fn parse_compat_mode(raw Text) Result[CompatMode, Text]
+    ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+{
+    if raw.len() == 0 {
+        return Err("empty --mode (expected: backward|forward|full)")
+    }
     let s = raw.trim().to_ascii_lower()
     if s == "backward" || s == "back" {
         return Ok(Backward)
@@ -67,6 +78,7 @@ pure fn parse_compat_mode(raw Text) Result[CompatMode, Text] {
 
 /// Runs a deterministic end-to-end verification trace of both rolling-upgrade and
 /// dual-write backfill protocols, returning a machine-readable JSON audit payload.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_verify_upgrade_protocols_json_contract")
 pub pure fn verify_upgrade_protocols_json() (Bool, Text) {
     // 1. Mixed-version rolling upgrade trace: Canary -> Rollback -> Full Rollout -> Cutover -> Drain
     let u0 = ClusterUpgradeState.initial()
@@ -138,7 +150,9 @@ impl EvolveCli {
     }
 
     /// Executes `check`, `diff`, `plan`, or `verify-upgrade` purely over `chain` and `argv`.
-    pub pure fn run_args(self, argv List[Text], chain MigrationChain) EvolveCliResult {
+    pub pure fn run_args(self, argv List[Text], chain MigrationChain) EvolveCliResult
+        ensures result.exit_code >= 0 && result.exit_code <= 2
+    {
         let parsed = args.parse_args(argv, ["mode", "m"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
             return EvolveCliResult {
@@ -149,7 +163,7 @@ impl EvolveCli {
             }
         }
         let pos = parsed.positionals()
-        if len(pos) == 0 {
+        if pos.len() == 0 {
             return EvolveCliResult {
                 ok = false,
                 exit_code = 2,
@@ -185,79 +199,85 @@ impl EvolveCli {
         }
         let eff_chain = MigrationChain { ..chain, mode = effective_mode }
 
+        var res_ok = false
+        var res_code = 1
+        var res_js = ""
+        var res_txt = ""
         match cmd {
             EvolveCmd.CmdHelp => {
-                return EvolveCliResult {
-                    ok = true,
-                    exit_code = 0,
-                    json_output = "{\"help\":true}",
-                    text_output = EvolveCli.usage(),
-                }
+                res_ok = true
+                res_code = 0
+                res_js = "{\"help\":true}"
+                res_txt = EvolveCli.usage()
             }
             EvolveCmd.CmdCheck => {
                 let audit = eff_chain.audit()
-                let ok = audit.safe_to_release
-                let code = if ok { 0 } else { 1 }
-                let msg = if ok {
-                    "PASS: " ++ audit.entity_name ++ " (" ++ audit.hop_count.to_text() ++ " hop(s), 0 violations)"
+                res_js = audit.to_json_string()
+                if audit.safe_to_release {
+                    res_ok = true
+                    res_code = 0
+                    res_txt = "PASS: " ++ audit.entity_name ++ " (" ++ audit.hop_count.to_text() ++ " hop(s), 0 violations)"
                 } else {
-                    "FAIL: " ++ audit.entity_name ++ " (" ++ audit.total_violations.to_text() ++ " violation(s))"
-                }
-                let js = audit.to_json_string()
-                return EvolveCliResult {
-                    ok,
-                    exit_code = code,
-                    json_output = js,
-                    text_output = msg,
+                    res_ok = false
+                    res_code = 1
+                    res_txt = "FAIL: " ++ audit.entity_name ++ " (" ++ audit.total_violations.to_text() ++ " violation(s))"
                 }
             }
             EvolveCmd.CmdDiff => {
-                let nv = len(eff_chain.versions)
+                let nv = eff_chain.versions.len()
                 if nv < 2 {
-                    return EvolveCliResult {
-                        ok = false,
-                        exit_code = 1,
-                        json_output = "{\"error\":\"diff requires at least 2 schema versions\"}",
-                        text_output = "diff requires at least 2 schema versions",
-                    }
-                }
-                let d = SchemaDiff.compute(eff_chain.versions[0], eff_chain.versions[nv - 1])
-                let msg = "DIFF " ++ d.entity_name ++ " v" ++ d.from_version.to_text() ++ " -> v" ++ d.to_version.to_text() ++ ": " ++ d.change_count().to_text() ++ " change(s)"
-                let js = d.to_json_string()
-                return EvolveCliResult {
-                    ok = true,
-                    exit_code = 0,
-                    json_output = js,
-                    text_output = msg,
+                    res_ok = false
+                    res_code = 1
+                    res_js = "{\"error\":\"diff requires at least 2 schema versions\"}"
+                    res_txt = "diff requires at least 2 schema versions"
+                } else {
+                    let d = SchemaDiff.compute(eff_chain.versions[0], eff_chain.versions[nv - 1])
+                    res_ok = true
+                    res_code = 0
+                    res_js = d.to_json_string()
+                    res_txt = "DIFF " ++ d.entity_name ++ " v" ++ d.from_version.to_text() ++ " -> v" ++ d.to_version.to_text() ++ ": " ++ d.change_count().to_text() ++ " change(s)"
                 }
             }
             EvolveCmd.CmdPlan => {
                 let plan = MigrationPlan.from_chain(eff_chain)
-                let ok = plan.safe_to_release
-                let code = if ok { 0 } else { 1 }
-                let sql = plan.sql_script
-                let js = plan.to_json_string()
-                return EvolveCliResult {
-                    ok,
-                    exit_code = code,
-                    json_output = js,
-                    text_output = sql,
+                res_txt = plan.sql_script
+                res_js = plan.to_json_string()
+                if plan.safe_to_release {
+                    res_ok = true
+                    res_code = 0
+                } else {
+                    res_ok = false
+                    res_code = 1
                 }
             }
             EvolveCmd.CmdVerifyUpgrade => {
                 let (ok, js) = verify_upgrade_protocols_json()
-                let code = if ok { 0 } else { 1 }
-                let msg = if ok {
-                    "PASS: rolling-upgrade & dual-write backfill protocols verified (8 modelcheck cases)"
+                res_js = js
+                if ok {
+                    res_ok = true
+                    res_code = 0
+                    res_txt = "PASS: rolling-upgrade & dual-write backfill protocols verified (8 modelcheck cases)"
                 } else {
-                    "FAIL: upgrade protocol check failed"
+                    res_ok = false
+                    res_code = 1
+                    res_txt = "FAIL: upgrade protocol check failed"
                 }
-                return EvolveCliResult {
-                    ok,
-                    exit_code = code,
-                    json_output = js,
-                    text_output = msg,
-                }
+            }
+        }
+        if res_ok {
+            EvolveCliResult {
+                ok = true,
+                exit_code = 0,
+                json_output = res_js,
+                text_output = res_txt,
+            }
+        } else {
+            let err_code = if res_code >= 1 && res_code <= 2 { res_code } else { 1 }
+            EvolveCliResult {
+                ok = false,
+                exit_code = err_code,
+                json_output = res_js,
+                text_output = res_txt,
             }
         }
     }

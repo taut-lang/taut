@@ -4,7 +4,7 @@
 // and deterministic byte-level tokenization with zero heap leaks (Perceus RC live=0).
 
 import std.core as types
-import std.math
+import std.verify
 import taut_gpu.tensor
 
 pub enum DeviceBackend {
@@ -36,81 +36,88 @@ pub record DeviceTensor {
     data    List[Float]
 }
 
-pub pure fn device_tensor_zeros(rows types.Positive[Int], cols types.Positive[Int], backend DeviceBackend) DeviceTensor
-    ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
-{
-    let buf = List.filled(rows * cols, 0.0)
-    DeviceTensor {
-        rows = rows,
-        cols = cols,
-        backend = backend,
-        data = buf,
-    }
-}
-
-pub pure fn device_tensor_from(
-    rows types.Positive[Int],
-    cols types.Positive[Int],
-    backend DeviceBackend,
-    data List[Float]
-) DeviceTensor
-    requires len(data) == rows * cols
-    ensures result.rows == rows && result.cols == cols && len(result.data) == rows * cols
-{
-    DeviceTensor { rows, cols, backend, data }
-}
-
-pub pure fn device_tensor_to_backend(t DeviceTensor, dst DeviceBackend) DeviceTensor
-    requires len(t.data) == t.rows * t.cols
-    ensures result.rows == t.rows && result.cols == t.cols && len(result.data) == t.rows * t.cols
-{
-    DeviceTensor { ..t, backend = dst }
-}
-
-/// Live `DeviceTensor` matrix multiplication bridged seamlessly to `std/gpu/tensor.taut` `tg_matmul`
-/// (executes via Metal/CUDA/Vulkan/ROCm shader graph when dispatched on GPU or exact Float32 host ref on CPU).
-pub pure fn device_tensor_matmul(a DeviceTensor, b DeviceTensor) DeviceTensor
-    requires a.cols == b.rows &&
-a.rows <= 4096 && a.cols <= 4096 && b.cols <= 4096 &&
-len(a.data) == a.rows * a.cols &&
-len(b.data) == b.rows * b.cols
-ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
-{
-    let a_len = a.rows * a.cols
-    var af = List.filled(a_len, 0.0f32)
-    var i = 0
-    while i < a_len invariant len(af) == a_len {
-        af[i] = a.data[i].as!(Float32)
-        i += 1
-    }
-    let b_len = b.rows * b.cols
-    var bf = List.filled(b_len, 0.0f32)
-    var j = 0
-    while j < b_len invariant len(bf) == b_len {
-        bf[j] = b.data[j].as!(Float32)
-        j += 1
-    }
-    let ta = tensor.tensor2d_from_data(a.rows, a.cols, af)
-    let tb = tensor.tensor2d_from_data(b.rows, b.cols, bf)
-    let tc = tensor.tg_matmul(ta, tb)
-    let out_len = a.rows * b.cols
-    var out = List.filled(out_len, 0.0)
-    var k = 0
-    while k < out_len invariant len(out) == out_len {
-        if k < len(tc.data) {
-            out[k] = tc.data[k].as(Float)
+impl DeviceTensor {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tensor_op_shape_contract")
+    pub pure fn zeros(rows types.Positive[Int], cols types.Positive[Int], backend DeviceBackend) DeviceTensor
+        ensures result.rows == rows && result.cols == cols && result.data.len() == rows * cols
+    {
+        let buf = List.filled(rows * cols, 0.0)
+        DeviceTensor {
+            rows = rows,
+            cols = cols,
+            backend = backend,
+            data = buf,
         }
-        k += 1
     }
-    DeviceTensor {
-        rows = a.rows,
-        cols = b.cols,
-        backend = a.backend,
-        data = out,
+
+    pub pure fn from(
+        rows types.Positive[Int],
+        cols types.Positive[Int],
+        backend DeviceBackend,
+        data List[Float]
+    ) DeviceTensor
+        requires data.len() == rows * cols
+        ensures result.rows == rows && result.cols == cols && result.data.len() == rows * cols
+    {
+        DeviceTensor { rows, cols, backend, data }
+    }
+
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tensor_op_shape_contract")
+    pub pure fn to_backend(self, dst DeviceBackend) DeviceTensor
+        requires self.data.len() == self.rows * self.cols
+        ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
+    {
+        DeviceTensor { ..self, backend = dst }
+    }
+
+    /// Live `DeviceTensor` matrix multiplication bridged seamlessly to `taut_gpu.tensor` `tg_matmul`
+    /// (executes via Metal/CUDA/Vulkan/ROCm shader graph when dispatched on GPU or exact Float32 host ref on CPU).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_linear_forward_backward_contract")
+    pub pure fn matmul(self, other DeviceTensor) DeviceTensor
+        requires self.cols == other.rows
+        && self.rows <= 4096 && self.cols <= 4096 && other.cols <= 4096
+        && self.data.len() == self.rows * self.cols
+        && other.data.len() == other.rows * other.cols
+        ensures result.rows == self.rows && result.cols == other.cols
+        && result.data.len() == self.rows * other.cols
+    {
+        let a_len = self.rows * self.cols
+        var af = List.filled(a_len, 0.0f32)
+        var i = 0
+        while i < a_len invariant af.len() == a_len {
+            af[i] = self.data[i].as!(Float32)
+            i += 1
+        }
+        let b_len = other.rows * other.cols
+        var bf = List.filled(b_len, 0.0f32)
+        var j = 0
+        while j < b_len invariant bf.len() == b_len {
+            bf[j] = other.data[j].as!(Float32)
+            j += 1
+        }
+        let ta = tensor.tensor2d_from_data(self.rows, self.cols, af)
+        let tb = tensor.tensor2d_from_data(other.rows, other.cols, bf)
+        let tc = tensor.tg_matmul(ta, tb)
+        let out_len = self.rows * other.cols
+        var out = List.filled(out_len, 0.0)
+        var k = 0
+        while k < out_len invariant out.len() == out_len {
+            if k < tc.data.len() {
+                out[k] = tc.data[k].as(Float)
+            }
+            k += 1
+        }
+        DeviceTensor {
+            rows = self.rows,
+            cols = other.cols,
+            backend = self.backend,
+            data = out,
+        }
     }
 }
 
 /// Verified Linear forward: `Y = X @ W + b` (`X: [M, K]`, `W: [K, N]`, `b: [N]` -> `[M, N]`).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_linear_forward_backward_contract")
 pub pure fn linear_forward(
     x List[Float],
     w List[Float],
@@ -119,15 +126,15 @@ pub pure fn linear_forward(
     k types.Positive[Int],
     n types.Positive[Int],
 ) List[Float]
-    requires len(x) == m * k && len(w) == k * n && len(b) == n
-    ensures len(result) == m * n
+    requires x.len() == m * k && w.len() == k * n && b.len() == n
+    ensures result.len() == m * n
 {
     let total = m * n
     var out = List.filled(total, 0.0)
     var i = 0
-    while i < m invariant len(out) == total {
+    while i < m invariant out.len() == total {
         var j = 0
-        while j < n invariant len(out) == total {
+        while j < n invariant out.len() == total {
             var acc = b[j]
             var p = 0
             while p < k {
@@ -150,6 +157,7 @@ pub record LinearGrads {
 
 /// Verified analytical Linear backward pass:
 ///   `dX = dY @ W^T`, `dW = X^T @ dY`, `db = sum_rows(dY)`.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_linear_forward_backward_contract")
 pub pure fn linear_backward(
     x List[Float],
     w List[Float],
@@ -158,8 +166,8 @@ pub pure fn linear_backward(
     k types.Positive[Int],
     n types.Positive[Int],
 ) LinearGrads
-    requires len(x) == m * k && len(w) == k * n && len(dy) == m * n
-    ensures len(result.dx) == m * k && len(result.dw) == k * n && len(result.db) == n
+    requires x.len() == m * k && w.len() == k * n && dy.len() == m * n
+    ensures result.dx.len() == m * k && result.dw.len() == k * n && result.db.len() == n
 {
     let dx_len = m * k
     let dw_len = k * n
@@ -168,13 +176,13 @@ pub pure fn linear_backward(
     var db = List.filled(n, 0.0)
 
     var i = 0
-    while i < m invariant len(dx) == dx_len && len(dw) == dw_len && len(db) == n {
+    while i < m invariant dx.len() == dx_len && dw.len() == dw_len && db.len() == n {
         var j = 0
-        while j < n invariant len(dx) == dx_len && len(dw) == dw_len && len(db) == n {
+        while j < n invariant dx.len() == dx_len && dw.len() == dw_len && db.len() == n {
             let g = dy[i * n + j]
             db[j] = db[j] + g
             var p = 0
-            while p < k invariant len(dx) == dx_len && len(dw) == dw_len {
+            while p < k invariant dx.len() == dx_len && dw.len() == dw_len {
                 dx[i * k + p] = dx[i * k + p] + g * w[p * n + j]
                 dw[p * n + j] = dw[p * n + j] + x[i * k + p] * g
                 p += 1
@@ -188,14 +196,14 @@ pub pure fn linear_backward(
 
 /// Verified analytical backward for tanh-approx GELU (`d/dx [0.5 * x * (1 + tanh(u))]`).
 pub pure fn gelu_backward(x List[Float], dy List[Float]) List[Float]
-    requires len(x) == len(dy)
-    ensures len(result) == len(x)
+    requires x.len() == dy.len()
+    ensures result.len() == x.len()
 {
-    let n = len(x)
+    let n = x.len()
     var dx = List.filled(n, 0.0)
     let c = 0.7978845608028654
     var i = 0
-    while i < n invariant len(dx) == n {
+    while i < n invariant dx.len() == n {
         let v = x[i]
         let u = c * (v + 0.044715 * v * v * v)
         let e2 = exp_float(2.0 * u)
@@ -219,10 +227,10 @@ pub pure fn softmax_cross_entropy_loss_and_grad(
     logits List[Float],
     target types.NonNegative[Int],
 ) LossAndGrad
-    requires len(logits) > 0 && target < len(logits)
-    ensures len(result.grad) == len(logits)
+    requires logits.len() > 0 && target < logits.len()
+    ensures result.grad.len() == logits.len()
 {
-    let n = len(logits)
+    let n = logits.len()
     var max_v = logits[0]
     var i = 1
     while i < n {
@@ -232,7 +240,7 @@ pub pure fn softmax_cross_entropy_loss_and_grad(
     var exps = List.filled(n, 0.0)
     var sum_e = 0.0
     var j = 0
-    while j < n invariant len(exps) == n {
+    while j < n invariant exps.len() == n {
         let e = exp_float(logits[j] - max_v)
         exps[j] = e
         sum_e = sum_e + e
@@ -240,7 +248,7 @@ pub pure fn softmax_cross_entropy_loss_and_grad(
     }
     var grad = List.filled(n, 0.0)
     var k = 0
-    while k < n invariant len(grad) == n && len(exps) == n {
+    while k < n invariant grad.len() == n && exps.len() == n {
         let p = exps[k] / sum_e
         grad[k] = if k == target { p - 1.0 } else { p }
         k += 1
@@ -252,22 +260,33 @@ pub pure fn softmax_cross_entropy_loss_and_grad(
 }
 
 pure fn _ai_ln_f64(x Float) Float {
+    if !x.is_finite() || x <= 0.0 { return 0.0 }
     var v = x
     var k = 0
-    while v > 2.0 {
+    var steps1 = 0
+    while v > 2.0 && steps1 < 2048
+        invariant steps1 >= 0
+    {
         v = v * 0.5
         k += 1
+        steps1 += 1
     }
-    while v < 0.5 {
+    var steps2 = 0
+    while v < 0.5 && steps2 < 2048
+        invariant steps2 >= 0
+    {
         v = v * 2.0
         k -= 1
+        steps2 += 1
     }
     let y = (v - 1.0) / (v + 1.0)
     let y2 = y * y
     var term = y
     var sum = y
     var i = 1
-    while i <= 14 {
+    while i <= 14
+        invariant 1 <= i && i <= 15
+    {
         term = term * y2
         sum = sum + term / ((2 * i + 1).as(Float))
         i += 1
@@ -282,6 +301,7 @@ pub record LinearTrainStepResult {
 }
 
 /// One end-to-end verified training step on a single Linear classifier (`Y = X @ W + b`, CE loss, AdamW).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_linear_forward_backward_contract")
 pub pure fn linear_classifier_train_step(
     w_state AdamWState,
     b_state AdamWState,
@@ -291,10 +311,10 @@ pub pure fn linear_classifier_train_step(
     target types.NonNegative[Int],
     lr Float,
 ) LinearTrainStepResult
-    requires len(x) == in_dim && target < out_dim
-    requires len(w_state.param) == in_dim * out_dim && len(w_state.m) == in_dim * out_dim
-    && len(w_state.v) == in_dim * out_dim
-    requires len(b_state.param) == out_dim && len(b_state.m) == out_dim && len(b_state.v) == out_dim
+    requires x.len() == in_dim && target < out_dim
+    requires w_state.param.len() == in_dim * out_dim && w_state.m.len() == in_dim * out_dim
+    && w_state.v.len() == in_dim * out_dim
+    requires b_state.param.len() == out_dim && b_state.m.len() == out_dim && b_state.v.len() == out_dim
     requires lr > 0.0
 {
     let w_p = w_state.param
@@ -311,14 +331,19 @@ pub pure fn linear_classifier_train_step(
 pub const TOK_BOS Int = 256
 pub const TOK_EOS Int = 257
 
-pub pure fn byte_tokenize(s Text, add_bos Bool, add_eos Bool) List[Int] {
+pub pure fn byte_tokenize(s Text, add_bos Bool, add_eos Bool) List[Int]
+    ensures result.len() >= s.len()
+{
+    let n = s.len()
     var ids List[Int] = []
-    if add_bos { ids = push(ids, TOK_BOS) }
+    if add_bos { ids.push(TOK_BOS) }
     var i = 0
-    while i < len(s) {
-        ids = push(ids, s.byte_at(i))
+    while i < n
+        invariant 0 <= i && i <= n && ids.len() >= i
+    {
+        ids.push(s.byte_at(i))
         i += 1
     }
-    if add_eos { ids = push(ids, TOK_EOS) }
+    if add_eos { ids.push(TOK_EOS) }
     ids
 }

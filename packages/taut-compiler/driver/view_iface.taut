@@ -26,7 +26,12 @@ impl ViewInterfaceEmitter {
         mod_name Text,
         lib_src Text,
         artifact_bytes Bytes
-    ) Result[tv.ViewInterfaceManifest, Text] {
+    ) Result[tv.ViewInterfaceManifest, Text]
+        ensures match result { Ok(_) => lib_src.len() > 0, Err(_) => true }
+    {
+        if lib_src.len() == 0 {
+            return Err("empty library source for view interface")
+        }
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(mod_name, lib_src)?
         let rep = tv.PureVerifier.check_parsed(parsed, expanded, false)
         let summary = CompilerPipeline.summary_from_report(rep)
@@ -38,7 +43,7 @@ impl ViewInterfaceEmitter {
         }
         var bv = tv.BorrowViewChecker.new()
         bv.check_program(parsed.arena, parsed.program, rep.hir)
-        if len(bv.diagnostics) > 0 {
+        if bv.diagnostics.len() > 0 {
             return Err(
                 "FAIL-CLOSED borrow-view check failed for `" ++ mod_name
                 ++ "` — refusing to emit verified view interface"
@@ -49,7 +54,7 @@ impl ViewInterfaceEmitter {
         var rec_ifaces List[tv.ViewRecordIface] = []
         var enum_ifaces List[tv.ViewEnumIface] = []
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
@@ -59,7 +64,7 @@ impl ViewInterfaceEmitter {
                                 var fnames List[Text] = []
                                 var ftys List[Text] = []
                                 var fi_d = 0
-                                while fi_d < len(d.fields) {
+                                while fi_d < d.fields.len() {
                                     fnames.push(d.fields[fi_d].name)
                                     ftys.push(tv.BorrowViewChecker.ast_type_name(parsed.arena, d.fields[fi_d].ty))
                                     fi_d = d_inc(fi_d)
@@ -79,7 +84,7 @@ impl ViewInterfaceEmitter {
                         && d.vis.tag() == syntax.VisKind.VisPub.tag() {
                         var vnames List[Text] = []
                         var evi = 0
-                        while evi < len(d.variants) {
+                        while evi < d.variants.len() {
                             vnames.push(d.variants[evi].name)
                             evi = d_inc(evi)
                         }
@@ -94,7 +99,7 @@ impl ViewInterfaceEmitter {
         // Collect ONLY public function & impl-method view/borrow/contract metadata (0% bodies!)
         var fn_ifaces List[tv.ViewFnIface] = []
         di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag()
@@ -104,7 +109,7 @@ impl ViewInterfaceEmitter {
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         let owner = d.name
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag()
@@ -149,7 +154,7 @@ impl ViewInterfaceEmitter {
         let fm_opt = bv.find_fn_meta(owner, d.name)
         var ptys List[Text] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pm = d.params[pi]
             if pm.name == "self" && !owner.is_empty() && !pm.ty.is_some() {
                 ptys.push(owner)
@@ -161,9 +166,9 @@ impl ViewInterfaceEmitter {
         var reqs List[Text] = []
         var enss List[Text] = []
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             let cid = d.clauses[ci]
-            let kw = if ci < len(d.clause_kinds) && !d.clause_kinds[ci].is_empty() {
+            let kw = if ci < d.clause_kinds.len() && !d.clause_kinds[ci].is_empty() {
                 d.clause_kinds[ci]
             } else {
                 match tv.classify_fn_clause(src, arena, cid) {
@@ -203,7 +208,12 @@ impl ViewInterfaceEmitter {
         }
     }
 
-    pub fn emit_from_file(in_path Text, out_json_path Text) Result[tv.ViewInterfaceManifest, Text] {
+    pub fn emit_from_file(in_path Text, out_json_path Text) Result[tv.ViewInterfaceManifest, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path for view interface")
+        }
         let src = match fs.read(in_path) {
             Ok(s) => s
             Err(e) => { return Err("error[E0101]: failed to read `" ++ in_path ++ "`: " ++ e.message()) }
@@ -233,17 +243,17 @@ impl ViewInterfaceLoader {
     pure fn synthesize_body_free_stubs(ifaces List[tv.ViewInterfaceManifest]) Text {
         let b = text.TextBuilder.new()
         var i = 0
-        while i < len(ifaces) {
+        while i < ifaces.len() {
             let mf = ifaces[i]
             // 1. Public enums & record shapes (`@mem.view` records + non-view records, 0% bodies!)
             var eui = 0
-            while eui < len(mf.enums) {
+            while eui < mf.enums.len() {
                 let eu = mf.enums[eui]
                 b.push("pub enum ")
                 b.push(eu.name)
                 b.push_line(" {")
                 var evi = 0
-                while evi < len(eu.variants) {
+                while evi < eu.variants.len() {
                     b.push("    ")
                     b.push_line(eu.variants[evi])
                     evi = d_inc(evi)
@@ -252,21 +262,21 @@ impl ViewInterfaceLoader {
                 eui = d_inc(eui)
             }
             var ri = 0
-            while ri < len(mf.records) {
+            while ri < mf.records.len() {
                 let r = mf.records[ri]
                 if r.is_view {
                     b.push_line("@mem.view")
                 }
                 b.push("pub record ")
                 b.push(r.name)
-                if len(r.field_names) > 0 {
+                if r.field_names.len() > 0 {
                     b.push_line(" {")
                     var fi_r = 0
-                    while fi_r < len(r.field_names) {
+                    while fi_r < r.field_names.len() {
                         b.push("    pub ")
                         b.push(r.field_names[fi_r])
                         b.push(" ")
-                        let fty = if fi_r < len(r.field_tys) && !r.field_tys[fi_r].is_empty() {
+                        let fty = if fi_r < r.field_tys.len() && !r.field_tys[fi_r].is_empty() {
                             r.field_tys[fi_r]
                         } else {
                             "Span[UInt8]"
@@ -275,12 +285,12 @@ impl ViewInterfaceLoader {
                         fi_r = d_inc(fi_r)
                     }
                     b.push_line("}")
-                } else if len(r.view_fields) == 0 {
+                } else if r.view_fields.len() == 0 {
                     b.push_line(" { pub _opaque Int }")
                 } else {
                     b.push_line(" {")
                     var vi = 0
-                    while vi < len(r.view_fields) {
+                    while vi < r.view_fields.len() {
                         b.push("    pub ")
                         b.push(r.view_fields[vi])
                         b.push_line(" Span[UInt8]")
@@ -292,7 +302,7 @@ impl ViewInterfaceLoader {
             }
             // 2. Body-free `extern "C" fn` declarations carrying verified `@mem.borrows` + `requires`/`ensures`
             var fi = 0
-            while fi < len(mf.fns) {
+            while fi < mf.fns.len() {
                 let f = mf.fns[fi]
                 if f.owner_type.is_empty() {
                     if f.ret_is_view && !f.borrows_param.is_empty() {
@@ -304,13 +314,13 @@ impl ViewInterfaceLoader {
                     b.push(f.name)
                     b.push("(")
                     var pi = 0
-                    while pi < len(f.param_names) {
+                    while pi < f.param_names.len() {
                         if pi > 0 { b.push(", ") }
-                        if pi < len(f.param_is_inout) && f.param_is_inout[pi] {
+                        if pi < f.param_is_inout.len() && f.param_is_inout[pi] {
                             b.push("inout ")
                         }
                         b.push(f.param_names[pi])
-                        if pi < len(f.param_tys) && !f.param_tys[pi].is_empty() {
+                        if pi < f.param_tys.len() && !f.param_tys[pi].is_empty() {
                             b.push(" ")
                             b.push(f.param_tys[pi])
                         }
@@ -323,13 +333,13 @@ impl ViewInterfaceLoader {
                     }
                     b.push_line("")
                     var qi = 0
-                    while qi < len(f.requires_clauses) {
+                    while qi < f.requires_clauses.len() {
                         b.push("    requires ")
                         b.push_line(f.requires_clauses[qi])
                         qi = d_inc(qi)
                     }
                     var ei = 0
-                    while ei < len(f.ensures_clauses) {
+                    while ei < f.ensures_clauses.len() {
                         b.push("    ensures ")
                         b.push_line(f.ensures_clauses[ei])
                         ei = d_inc(ei)
@@ -351,12 +361,14 @@ impl ViewInterfaceLoader {
         raw_iface_jsons List[Text],
         expected_artifact_shas List[Text],
         strict_overflow Bool
-    ) tv.VerifyReport {
+    ) tv.VerifyReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
         var verified List[tv.ViewInterfaceManifest] = []
         var iface_diags List[tv.Diag] = []
         var i = 0
-        while i < len(raw_iface_jsons) {
-            let exp_sha = if i < len(expected_artifact_shas) { expected_artifact_shas[i] } else { "" }
+        while i < raw_iface_jsons.len() {
+            let exp_sha = if i < expected_artifact_shas.len() { expected_artifact_shas[i] } else { "" }
             match tv.ViewInterfaceManifest.parse_and_verify(raw_iface_jsons[i], exp_sha) {
                 Ok(mf) => {
                     verified.push(mf)
@@ -373,7 +385,7 @@ impl ViewInterfaceLoader {
             }
             i = d_inc(i)
         }
-        if len(iface_diags) > 0 {
+        if iface_diags.len() > 0 {
             return tv.VerifyReport {
                 ok = false
                 diagnostics = iface_diags
@@ -383,6 +395,15 @@ impl ViewInterfaceLoader {
                 l0_proofs = 0
                 farkas_certified = 0
                 bv_certified = 0
+                dep_kernel_certs = 0
+                dep_kernel_theorems = 0
+                dep_certs = []
+                dep_arm_failures = []
+                proof_step_certs = []
+                proof_step_replayed = 0
+                sorry_taint = tv.SorryTaintReport.empty()
+                p3 = tv.DepP3Report.empty()
+                lean_imports = tv.LeanImportReport.empty()
                 clauses_proved = 0
                 clauses_refuted = 0
                 clauses_unsupported = 0
@@ -409,6 +430,15 @@ impl ViewInterfaceLoader {
                     l0_proofs = 0
                     farkas_certified = 0
                     bv_certified = 0
+                    dep_kernel_certs = 0
+                    dep_kernel_theorems = 0
+                    dep_certs = []
+                    dep_arm_failures = []
+                    proof_step_certs = []
+                    proof_step_replayed = 0
+                    sorry_taint = tv.SorryTaintReport.empty()
+                    p3 = tv.DepP3Report.empty()
+                    lean_imports = tv.LeanImportReport.empty()
                     clauses_proved = 0
                     clauses_refuted = 0
                     clauses_unsupported = 0
@@ -426,23 +456,28 @@ impl ViewInterfaceLoader {
         mod_name Text,
         caller_src Text,
         verified_ifaces List[tv.ViewInterfaceManifest]
-    ) Result[(mir.MirModule, List[mir.RcPlan]), Text] {
+    ) Result[(mir.MirModule, List[mir.RcPlan]), Text]
+        ensures match result { Ok(_) => caller_src.len() > 0, Err(_) => true }
+    {
+        if caller_src.len() == 0 {
+            return Err("empty caller source for MIR planning")
+        }
         let stubs = ViewInterfaceLoader.synthesize_body_free_stubs(verified_ifaces)
         let combined = if stubs.is_empty() { caller_src } else { stubs ++ "\n" ++ caller_src }
         var v_recs List[Text] = []
         var ext_b List[mir.MirExternalBorrow] = []
         var i = 0
-        while i < len(verified_ifaces) {
+        while i < verified_ifaces.len() {
             let mf = verified_ifaces[i]
             var ri = 0
-            while ri < len(mf.records) {
+            while ri < mf.records.len() {
                 if mf.records[ri].is_view {
                     v_recs.push(mf.records[ri].name)
                 }
                 ri = d_inc(ri)
             }
             var fi = 0
-            while fi < len(mf.fns) {
+            while fi < mf.fns.len() {
                 let f = mf.fns[fi]
                 if f.ret_is_view && f.borrows_param_idx >= 0 {
                     let fname = if f.owner_type.is_empty() { f.name } else { f.owner_type ++ "__" ++ f.name }
@@ -463,7 +498,12 @@ impl ViewInterfaceLoader {
         caller_path Text,
         iface_path Text,
         strict_overflow Bool
-    ) Result[tv.VerifyReport, Text] {
+    ) Result[tv.VerifyReport, Text]
+        ensures match result { Ok(_) => caller_path.len() > 0, Err(_) => true }
+    {
+        if caller_path.len() == 0 {
+            return Err("empty caller path")
+        }
         let caller_src = match fs.read(caller_path) {
             Ok(s) => s
             Err(e) => { return Err("error[E0101]: failed to read `" ++ caller_path ++ "`: " ++ e.message()) }
@@ -487,6 +527,15 @@ impl ViewInterfaceLoader {
                         l0_proofs = 0
                         farkas_certified = 0
                         bv_certified = 0
+                        dep_kernel_certs = 0
+                        dep_kernel_theorems = 0
+                        dep_certs = []
+                        dep_arm_failures = []
+                        proof_step_certs = []
+                        proof_step_replayed = 0
+                        sorry_taint = tv.SorryTaintReport.empty()
+                        p3 = tv.DepP3Report.empty()
+                        lean_imports = tv.LeanImportReport.empty()
                         clauses_proved = 0
                         clauses_refuted = 0
                         clauses_unsupported = 0

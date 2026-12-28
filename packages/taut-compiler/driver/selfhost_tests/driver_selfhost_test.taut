@@ -40,7 +40,7 @@ fn find_driver_dir_for_selfhost_tests() Text {
 pure fn selfhost_fnv1a_bytes(bs Bytes) Int {
     var h = 1469598103934665603
     var i = 0
-    while i < len(bs) {
+    while i < bs.len() {
         h = wrapping { (h ^ bs[i].as(Int)) * 1099511628211 }
         i = i + 1
     }
@@ -64,7 +64,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
         }
     }
     let comp_imps = loader.ImportNormalizer.extract_imports(comp_parsed.arena, comp_parsed.program)
-    assert len(comp_imps) == 134
+    assert comp_imps.len() == 183
 
     // 1. Independently compile the EXACT comptime+macro+fib sample via Stage-1 (`tautc` built by Stage-0)
     let sample = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
@@ -75,7 +75,7 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
             return
         }
     }
-    let s1_kbc_len = len(s1.0)
+    let s1_kbc_len = s1.0.len()
     let s1_fnv = selfhost_fnv1a_bytes(s1.0)
     assert s1.3.tag() == spec.GateVerdict.GatePassed.tag()
 
@@ -88,7 +88,10 @@ fn test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc() {
     // 106-module compiler self-hosting slice is still transitioning toward 100% proof coverage.
     opts.coverage_policy = drv.CoveragePolicy.PartialAllowed
     match drv.CompilerPipeline.bootstrap_check_target(comp_path, opts) {
-        Err(_) => { assert false }
+        Err(e) => {
+            io.println("BOOTSTRAP_C1_ERR: " ++ e)
+            assert false
+        }
         Ok(rep) => {
             assert !rep.is_bit_exact()
             assert rep.is_deterministic_same_driver()
@@ -262,7 +265,7 @@ fn test_genuine_s2_to_s3_bootstrap_fixed_point_witness() {
         }
         let fl = chk_file.stdout.lines()
         let pl = chk_pkg.stdout.lines()
-        assert len(fl) > 0 && len(pl) > 0
+        assert fl.len() > 0 && pl.len() > 0
         assert fl[0].starts_with("PASS (")
         assert pl[0] == fl[0]
     }

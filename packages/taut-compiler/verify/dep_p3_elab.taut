@@ -1,0 +1,812 @@
+// packages/taut-compiler/verify/dep_p3_elab.taut
+// Pure self-hostable Layer-3 P3 Elaboration Plan Builder (`p3_plan_json`).
+// Lowers Taut proof-mode AST (`@proof.inductive`, `@proof.axiom`, explicit/inferred universes,
+// unbounded `Nat` truncated-subtraction theorems, `Fin[N]` / indexed-family omitted matches,
+// and well-founded `decreases` proofs) into canonical JSON executed and replayed offline by
+// `taut_kernel.DepP3KernelExecutor`. Zero `taut_kernel` import -> 100% `H25` self-hostable!
+
+import std.encoding.json
+import std.text
+import taut_compiler.syntax
+
+pub record DepP3PlanBuilder {}
+
+impl DepP3PlanBuilder {
+    pure fn extract_univ_params_from_text(s Text, inout out List[Text]) {
+        let n = s.len()
+        var i = 0
+        while i + 5 < n {
+            if p3_v_slice(s, i, i + 5) == "Type[" || p3_v_slice(s, i, i + 5) == "Sort[" {
+                var j = i + 5
+                var j_steps = 0
+                while j < n && j_steps < n && s.byte_at(j) != b']' {
+                    j_steps = v_inc(j_steps)
+                    let ch = s.byte_at(j)
+                    let is_low = (ch >= b'a' && ch <= b'z') || ch == b'_'
+                    if is_low {
+                        let start = j
+                        j = v_inc(j)
+                        while j < n {
+                            let c2 = s.byte_at(j)
+                            let ok2 = (c2 >= b'a' && c2 <= b'z') || (c2 >= b'0' && c2 <= b'9') || c2 == b'_'
+                            if !ok2 { break }
+                            j = v_inc(j)
+                        }
+                        let nm = p3_v_slice(s, start, j)
+                        if nm != "max" && nm != "imax" && !list_has_text(out, nm) {
+                            out.push(nm)
+                        }
+                    } else {
+                        j = v_inc(j)
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn render_type_for_kernel(arena syntax.AstArena, tid syntax.TypeId) Text {
+        DepP3PlanBuilder.render_type_for_kernel_d(arena, tid, 0)
+    }
+
+    pure fn render_type_for_kernel_d(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+        if depth > 32 || !tid.is_some() { return "" }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() { return "" }
+        let tn = arena.types[idx]
+        if tn.kind.tag() == syntax.TypeKind.TyFn.tag() {
+            let b = text.TextBuilder.new()
+            var i = 0
+            while i < tn.args.len() {
+                b.push(DepP3PlanBuilder.render_type_for_kernel_d(arena, tn.args[i], v_inc(depth)))
+                b.push(" -> ")
+                i = v_inc(i)
+            }
+            b.push(DepP3PlanBuilder.render_type_for_kernel_d(arena, tn.ret_ty, v_inc(depth)))
+            return b.finish()
+        }
+        syntax.SyntaxFmt.type_to_text(arena, tid)
+    }
+
+    pure fn encode_inductive_decl(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        inout ind_recs List[DepP3InductiveRecord]
+    ) json.JsonValue {
+        let sort_txt = if d.ret_ty.is_some() { DepP3PlanBuilder.render_type_for_kernel(arena, d.ret_ty) } else { "" }
+        var level_params List[Text] = []
+        DepP3PlanBuilder.extract_univ_params_from_text(sort_txt, level_params)
+
+        var gi0 = 0
+        while gi0 < d.generic_params.len() {
+            let gp = d.generic_params[gi0]
+            DepP3PlanBuilder.extract_univ_params_from_text(gp.bound_text, level_params)
+            gi0 = v_inc(gi0)
+        }
+
+        // Classify each generic param as level param, uniform param, or dependent index
+        var has_gadt_ret = false
+        var vi0 = 0
+        while vi0 < d.variants.len() {
+            if d.variants[vi0].ret_ty.is_some() { has_gadt_ret = true }
+            vi0 = v_inc(vi0)
+        }
+
+        var param_names List[Text] = []
+        var param_tys List[Text] = []
+        var index_names List[Text] = []
+        var index_tys List[Text] = []
+        var non_level_slot = 0
+        var gi = 0
+        while gi < d.generic_params.len() {
+            let gp = d.generic_params[gi]
+            let btxt = gp.bound_text.trim()
+            if list_has_text(level_params, gp.name) && btxt.is_empty() {
+                gi = v_inc(gi)
+                continue
+            }
+            let eff_ty = if !btxt.is_empty() { btxt } else { "Type[0]" }
+            var varies_in_gadt = false
+            if has_gadt_ret {
+                var vc = 0
+                while vc < d.variants.len() {
+                    if d.variants[vc].ret_ty.is_some() {
+                        let rtxt = DepP3PlanBuilder.render_type_for_kernel(arena, d.variants[vc].ret_ty)
+                        let (_, rargs) = DepP3NatBridge.split_ty_head_args(rtxt)
+                        if non_level_slot < rargs.len() && rargs[non_level_slot] != gp.name {
+                            varies_in_gadt = true
+                            break
+                        }
+                    }
+                    vc = v_inc(vc)
+                }
+            }
+            if has_gadt_ret && (eff_ty == "Nat" || varies_in_gadt || index_names.len() > 0) {
+                index_names.push(gp.name)
+                index_tys.push(eff_ty)
+            } else {
+                param_names.push(gp.name)
+                param_tys.push(eff_ty)
+            }
+            non_level_slot = v_inc(non_level_slot)
+            gi = v_inc(gi)
+        }
+
+        var lp_json List[json.JsonValue] = []
+        var li = 0
+        while li < level_params.len() {
+            lp_json.push(json.JStr(level_params[li]))
+            li = v_inc(li)
+        }
+        var p_json List[json.JsonValue] = []
+        var pi = 0
+        while pi < param_names.len() && pi < param_tys.len() {
+            p_json.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(param_names[pi]))
+                .set("ty", json.JStr(param_tys[pi]))
+            )
+            pi = v_inc(pi)
+        }
+        var i_json List[json.JsonValue] = []
+        var ii = 0
+        while ii < index_names.len() && ii < index_tys.len() {
+            i_json.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(index_names[ii]))
+                .set("ty", json.JStr(index_tys[ii]))
+            )
+            ii = v_inc(ii)
+        }
+
+        var ctors_json List[json.JsonValue] = []
+        var vi = 0
+        while vi < d.variants.len() {
+            let vn = d.variants[vi]
+            var fields_json List[json.JsonValue] = []
+            var fi = 0
+            while fi < vn.payload.len() {
+                let fnm = if fi < vn.payload_names.len() && !vn.payload_names[fi].is_empty() {
+                    vn.payload_names[fi]
+                } else {
+                    "f" ++ text.from_int(fi)
+                }
+                let fty = DepP3PlanBuilder.render_type_for_kernel(arena, vn.payload[fi])
+                fields_json.push(
+                    json.JsonValue.object()
+                    .set("name", json.JStr(fnm))
+                    .set("ty", json.JStr(fty))
+                )
+                fi = v_inc(fi)
+            }
+            var sfi = 0
+            while sfi < vn.fields.len() {
+                let sf = vn.fields[sfi]
+                let fty = DepP3PlanBuilder.render_type_for_kernel(arena, sf.ty)
+                fields_json.push(
+                    json.JsonValue.object()
+                    .set("name", json.JStr(sf.name))
+                    .set("ty", json.JStr(fty))
+                )
+                sfi = v_inc(sfi)
+            }
+            var ret_idx_json List[json.JsonValue] = []
+            if vn.ret_ty.is_some() {
+                let rtxt = DepP3PlanBuilder.render_type_for_kernel(arena, vn.ret_ty)
+                let (_, rargs) = DepP3NatBridge.split_ty_head_args(rtxt)
+                var ri = param_names.len()
+                while ri < rargs.len() {
+                    ret_idx_json.push(json.JStr(rargs[ri]))
+                    ri = v_inc(ri)
+                }
+            }
+            ctors_json.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(vn.name))
+                .set("fields", json.JArr(fields_json))
+                .set("ret_indices", json.JArr(ret_idx_json))
+            )
+            vi = v_inc(vi)
+        }
+
+        ind_recs.push(DepP3InductiveRecord {
+                name = d.name
+                sort_text = if sort_txt.is_empty() { "inferred" } else { sort_txt }
+                ctor_count = d.variants.len()
+                verified_ok = false
+        })
+
+        json.JsonValue.object()
+        .set("name", json.JStr(d.name))
+        .set("level_params", json.JArr(lp_json))
+        .set("params", json.JArr(p_json))
+        .set("indices", json.JArr(i_json))
+        .set("sort", json.JStr(sort_txt))
+        .set("ctors", json.JArr(ctors_json))
+        .set("span_start", json.JInt(d.span.start.raw()))
+        .set("span_end", json.JInt(d.span.end.raw()))
+    }
+
+    pure fn encode_axiom_decl(arena syntax.AstArena, d syntax.DeclNode) json.JsonValue {
+        var lps List[Text] = []
+        let rtxt = if d.ret_ty.is_some() { DepP3PlanBuilder.render_type_for_kernel(arena, d.ret_ty) } else { "Prop" }
+        DepP3PlanBuilder.extract_univ_params_from_text(rtxt, lps)
+        var p_json List[json.JsonValue] = []
+        var pi = 0
+        while pi < d.params.len() {
+            let pm = d.params[pi]
+            let pty = if pm.ty.is_some() { DepP3PlanBuilder.render_type_for_kernel(arena, pm.ty) } else { "Prop" }
+            DepP3PlanBuilder.extract_univ_params_from_text(pty, lps)
+            p_json.push(json.JsonValue.object().set("name", json.JStr(pm.name)).set("ty", json.JStr(pty)))
+            pi = v_inc(pi)
+        }
+        var lp_json List[json.JsonValue] = []
+        var li = 0
+        while li < lps.len() {
+            lp_json.push(json.JStr(lps[li]))
+            li = v_inc(li)
+        }
+        json.JsonValue.object()
+        .set("name", json.JStr(d.name))
+        .set("level_params", json.JArr(lp_json))
+        .set("params", json.JArr(p_json))
+        .set("ret_ty", json.JStr(if rtxt.is_empty() { "Prop" } else { rtxt }))
+        .set("span_start", json.JInt(d.span.start.raw()))
+        .set("span_end", json.JInt(d.span.end.raw()))
+    }
+
+    pure fn collect_univ_constraints_in_fn(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        inout out List[json.JsonValue]
+    ) {
+        // Detect explicit `Type[u] : Type[u]` self-impredicativity in return type / let annotations
+        var univ_names List[Text] = []
+        var gi = 0
+        while gi < d.generic_params.len() {
+            let gp = d.generic_params[gi]
+            if gp.bound_text.is_empty() {
+                univ_names.push(gp.name)
+            }
+            DepP3PlanBuilder.extract_univ_params_from_text(gp.bound_text, univ_names)
+            gi = v_inc(gi)
+        }
+        let ret_txt = if d.ret_ty.is_some() { DepP3PlanBuilder.render_type_for_kernel(arena, d.ret_ty) } else { "" }
+        DepP3PlanBuilder.extract_univ_params_from_text(ret_txt, univ_names)
+        // `requires u < v` / `requires u < u` between universe parameters
+        var ci = 0
+        while ci < d.clauses.len() {
+            match arena_get_expr(arena, d.clauses[ci]) {
+                Some(ce) => {
+                    DepP3PlanBuilder.collect_univ_rel_expr(arena, ce, univ_names, out, 0)
+                }
+                None => {}
+            }
+            ci = v_inc(ci)
+        }
+        // Check `proof fn bad[u]() Type[u] { Type[u] }` or `let x Type[u] = Type[u]`
+        var si = 0
+        while si < d.body.len() {
+            match arena_get_stmt(arena, d.body[si]) {
+                Some(st) => {
+                    if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
+                        && st.ty.is_some() && st.expr.is_some() {
+                        let ann = syntax.SyntaxFmt.type_to_text(arena, st.ty).trim()
+                        let rhs = syntax.SyntaxFmt.expr_to_text(arena, st.expr).trim()
+                        if ann.starts_with("Type[") && ann == rhs {
+                            let u = p3_v_slice(ann, 5, v_dec(ann.len())).trim()
+                            out.push(
+                                json.JsonValue.object()
+                                .set("lhs", json.JStr(u))
+                                .set("rhs", json.JStr(u))
+                                .set("strict", json.JBool(true))
+                                .set("span_start", json.JInt(st.span.start.raw()))
+                                .set("span_end", json.JInt(st.span.end.raw()))
+                            )
+                        }
+                    } else if (st.kind.tag() == syntax.StmtKind.StReturn.tag()
+                        || (st.kind.tag() == syntax.StmtKind.StExpr.tag() && si == v_dec(d.body.len())))
+                        && ret_txt.starts_with("Type[") && st.expr.is_some() {
+                        let rhs = syntax.SyntaxFmt.expr_to_text(arena, st.expr).trim()
+                        if rhs == ret_txt {
+                            let u = p3_v_slice(ret_txt, 5, v_dec(ret_txt.len())).trim()
+                            out.push(
+                                json.JsonValue.object()
+                                .set("lhs", json.JStr(u))
+                                .set("rhs", json.JStr(u))
+                                .set("strict", json.JBool(true))
+                                .set("span_start", json.JInt(st.span.start.raw()))
+                                .set("span_end", json.JInt(st.span.end.raw()))
+                            )
+                        }
+                    }
+                }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+    }
+
+    pure fn collect_univ_rel_expr(
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        univ_names List[Text],
+        inout out List[json.JsonValue],
+        depth Int
+    ) {
+        if depth > 16 || en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(l) => DepP3PlanBuilder.collect_univ_rel_expr(arena, l, univ_names, out, v_inc(depth))
+                None => {}
+            }
+            match arena_get_expr(arena, en.rhs) {
+                Some(r) => DepP3PlanBuilder.collect_univ_rel_expr(arena, r, univ_names, out, v_inc(depth))
+                None => {}
+            }
+            return
+        }
+        let lt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs).trim()
+        let rt = syntax.SyntaxFmt.expr_to_text(arena, en.rhs).trim()
+        if list_has_text(univ_names, lt) && list_has_text(univ_names, rt) {
+            if en.bin_op.tag() == syntax.BinOpKind.BinLt.tag() {
+                out.push(
+                    json.JsonValue.object()
+                    .set("lhs", json.JStr(lt))
+                    .set("rhs", json.JStr(rt))
+                    .set("strict", json.JBool(true))
+                    .set("span_start", json.JInt(en.span.start.raw()))
+                    .set("span_end", json.JInt(en.span.end.raw()))
+                )
+            } else if en.bin_op.tag() == syntax.BinOpKind.BinLe.tag() {
+                out.push(
+                    json.JsonValue.object()
+                    .set("lhs", json.JStr(lt))
+                    .set("rhs", json.JStr(rt))
+                    .set("strict", json.JBool(false))
+                    .set("span_start", json.JInt(en.span.start.raw()))
+                    .set("span_end", json.JInt(en.span.end.raw()))
+                )
+            }
+        }
+    }
+
+    /// Extracts ONLY sound conjunctive top-level equality hypotheses (`==`) from an AST condition
+    /// (recursing strictly into `&&`, never extracting from `||`, `!`, or `==>`).
+    pure fn collect_eq_hyps_from_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        negated Bool,
+        inout hyps List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 24 { return }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if !negated && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.lhs, false, hyps, v_inc(depth))
+                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.rhs, false, hyps, v_inc(depth))
+                return
+            }
+            if !negated && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                let lt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs).trim()
+                let rt = syntax.SyntaxFmt.expr_to_text(arena, en.rhs).trim()
+                if !lt.is_empty() && !rt.is_empty() {
+                    hyps.push(lt ++ " == " ++ rt)
+                }
+                return
+            }
+            if negated && en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+                let lt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs).trim()
+                let rt = syntax.SyntaxFmt.expr_to_text(arena, en.rhs).trim()
+                if !lt.is_empty() && !rt.is_empty() {
+                    hyps.push(lt ++ " == " ++ rt)
+                }
+                return
+            }
+        }
+    }
+
+    pure fn collect_nat_subst_from_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        nat_params List[Text],
+        inout subst_from List[Text],
+        inout subst_to List[Text],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 24 { return }
+        let ce = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if ce.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+        if ce.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            DepP3PlanBuilder.collect_nat_subst_from_expr(arena, ce.lhs, nat_params, subst_from, subst_to, v_inc(depth))
+            DepP3PlanBuilder.collect_nat_subst_from_expr(arena, ce.rhs, nat_params, subst_from, subst_to, v_inc(depth))
+            return
+        }
+        if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+            let lt = syntax.SyntaxFmt.expr_to_text(arena, ce.lhs).trim()
+            let rt = syntax.SyntaxFmt.expr_to_text(arena, ce.rhs).trim()
+            if list_has_text(nat_params, lt) {
+                subst_from.push(lt)
+                subst_to.push(rt)
+            } else if list_has_text(nat_params, rt) {
+                subst_from.push(rt)
+                subst_to.push(lt)
+            }
+        }
+    }
+
+    pure fn collect_omitted_matches_in_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        fn_name Text,
+        param_names List[Text],
+        param_tys List[Text],
+        hyps List[Text],
+        ind_names List[Text],
+        inout out List[json.JsonValue],
+        inout recs List[DepP3OmittedWitnessRecord],
+        depth Int
+    ) {
+        if !eid.is_some() || depth > 40 { return }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+            let scrut_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs).trim()
+            var scrut_ty = ""
+            var pi = 0
+            while pi < param_names.len() && pi < param_tys.len() {
+                if param_names[pi] == scrut_txt {
+                    scrut_ty = param_tys[pi]
+                    break
+                }
+                pi = v_inc(pi)
+            }
+            if !scrut_ty.is_empty() {
+                let (head, _) = DepP3NatBridge.split_ty_head_args(scrut_ty)
+                if head == "Fin" || list_has_text(ind_names, head) {
+                    var has_wild = false
+                    var covered List[json.JsonValue] = []
+                    var ai = 0
+                    while ai < en.arms.len() {
+                        let arm = en.arms[ai]
+                        // Guarded arms (`Pat if guard => ...`) NEVER unconditionally cover a constructor or wildcard!
+                        if arm.pat.is_some() && !arm.guard.is_some() {
+                            let ptxt = syntax.SyntaxFmt.pat_to_text(arena, arm.pat).trim()
+                            if ptxt == "_" {
+                                has_wild = true
+                            } else {
+                                let (cshort, _) = DepP3NatBridge.pat_ctor_and_args(ptxt)
+                                if !cshort.is_empty() {
+                                    covered.push(json.JStr(cshort))
+                                }
+                            }
+                        }
+                        ai = v_inc(ai)
+                    }
+                    if !has_wild {
+                        var p_json List[json.JsonValue] = []
+                        var j = 0
+                        while j < param_names.len() && j < param_tys.len() {
+                            if param_tys[j] == "Nat" {
+                                p_json.push(
+                                    json.JsonValue.object()
+                                    .set("name", json.JStr(param_names[j]))
+                                    .set("ty", json.JStr("Nat"))
+                                )
+                            }
+                            j = v_inc(j)
+                        }
+                        var h_json List[json.JsonValue] = []
+                        var hi = 0
+                        while hi < hyps.len() {
+                            h_json.push(json.JStr(hyps[hi]))
+                            hi = v_inc(hi)
+                        }
+                        out.push(
+                            json.JsonValue.object()
+                            .set("fn_name", json.JStr(fn_name))
+                            .set("scrutinee_ty", json.JStr(scrut_ty))
+                            .set("params", json.JArr(p_json))
+                            .set("hypotheses", json.JArr(h_json))
+                            .set("covered_ctors", json.JArr(covered))
+                            .set("span_start", json.JInt(en.span.start.raw()))
+                            .set("span_end", json.JInt(en.span.end.raw()))
+                        )
+                        recs.push(DepP3OmittedWitnessRecord {
+                                fn_name = fn_name
+                                scrutinee_ty = scrut_ty
+                                cert_name = ""
+                                replayed_ok = false
+                        })
+                    }
+                }
+            }
+            var arm_i = 0
+            while arm_i < en.arms.len() {
+                DepP3PlanBuilder.collect_omitted_matches_in_expr(
+                    arena, en.arms[arm_i].body, fn_name, param_names, param_tys, hyps, ind_names, out, recs, v_inc(depth)
+                )
+                arm_i = v_inc(arm_i)
+            }
+            return
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            var then_hyps = hyps
+            DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.cond, false, then_hyps, 0)
+            DepP3PlanBuilder.collect_omitted_matches_in_stmts(
+                arena, en.stmts, fn_name, param_names, param_tys, then_hyps, ind_names, out, recs, v_inc(depth)
+            )
+            if en.rhs.is_some() {
+                var else_hyps = hyps
+                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, en.cond, true, else_hyps, 0)
+                DepP3PlanBuilder.collect_omitted_matches_in_expr(
+                    arena, en.rhs, fn_name, param_names, param_tys, else_hyps, ind_names, out, recs, v_inc(depth)
+                )
+            }
+            return
+        }
+        if en.lhs.is_some() {
+            DepP3PlanBuilder.collect_omitted_matches_in_expr(
+                arena, en.lhs, fn_name, param_names, param_tys, hyps, ind_names, out, recs, v_inc(depth)
+            )
+        }
+        if en.rhs.is_some() {
+            DepP3PlanBuilder.collect_omitted_matches_in_expr(
+                arena, en.rhs, fn_name, param_names, param_tys, hyps, ind_names, out, recs, v_inc(depth)
+            )
+        }
+        DepP3PlanBuilder.collect_omitted_matches_in_stmts(
+            arena, en.stmts, fn_name, param_names, param_tys, hyps, ind_names, out, recs, v_inc(depth)
+        )
+    }
+
+    pure fn collect_omitted_matches_in_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        fn_name Text,
+        param_names List[Text],
+        param_tys List[Text],
+        hyps List[Text],
+        ind_names List[Text],
+        inout out List[json.JsonValue],
+        inout recs List[DepP3OmittedWitnessRecord],
+        depth Int
+    ) {
+        if depth > 40 { return }
+        var p_names = param_names
+        var p_tys = param_tys
+        var i = 0
+        while i < stmts.len() {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if (st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag())
+                        && st.ty.is_some() && !st.name.is_empty() {
+                        p_names.push(st.name)
+                        p_tys.push(DepP3PlanBuilder.render_type_for_kernel(arena, st.ty))
+                    }
+                    if st.expr.is_some() {
+                        DepP3PlanBuilder.collect_omitted_matches_in_expr(
+                            arena, st.expr, fn_name, p_names, p_tys, hyps, ind_names, out, recs, v_inc(depth)
+                        )
+                    }
+                    DepP3PlanBuilder.collect_omitted_matches_in_stmts(
+                        arena, st.body, fn_name, p_names, p_tys, hyps, ind_names, out, recs, v_inc(depth)
+                    )
+                    DepP3PlanBuilder.collect_omitted_matches_in_stmts(
+                        arena, st.else_body, fn_name, p_names, p_tys, hyps, ind_names, out, recs, v_inc(depth)
+                    )
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn collect_nat_theorems_in_fn(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        user_nat Bool,
+        inout out List[json.JsonValue]
+    ) {
+        if user_nat || attrs_has(d.attrs, "proof.axiom") { return }
+        var nat_params List[Text] = []
+        var p_json List[json.JsonValue] = []
+        var pi = 0
+        while pi < d.params.len() {
+            let pm = d.params[pi]
+            let pty = if pm.ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, pm.ty) } else { "" }
+            if pty == "Nat" {
+                nat_params.push(pm.name)
+                p_json.push(json.JsonValue.object().set("name", json.JStr(pm.name)).set("ty", json.JStr("Nat")))
+            }
+            pi = v_inc(pi)
+        }
+        // Simple `requires x == 0` substitution map for `Nat` params
+        var subst_from List[Text] = []
+        var subst_to List[Text] = []
+        var ri = 0
+        while ri < d.clauses.len() {
+            let ck = if ri < d.clause_kinds.len() { d.clause_kinds[ri] } else { "" }
+            if ck == "requires" {
+                DepP3PlanBuilder.collect_nat_subst_from_expr(arena, d.clauses[ri], nat_params, subst_from, subst_to, 0)
+            }
+            ri = v_inc(ri)
+        }
+
+        var ci = 0
+        while ci < d.clauses.len() {
+            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
+            if ck == "ensures" {
+                match arena_get_expr(arena, d.clauses[ci]) {
+                    Some(ce) => {
+                        if ce.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                            var lt = syntax.SyntaxFmt.expr_to_text(arena, ce.lhs).trim()
+                            var rt = syntax.SyntaxFmt.expr_to_text(arena, ce.rhs).trim()
+                            let mentions_nat = nat_params.len() > 0
+                                || lt.contains("Nat.") || rt.contains("Nat.")
+                            if mentions_nat {
+                                var si = 0
+                                while si < subst_from.len() && si < subst_to.len() {
+                                    lt = DepP3NatBridge.subst_ident_in_text(lt, subst_from[si], subst_to[si])
+                                    rt = DepP3NatBridge.subst_ident_in_text(rt, subst_from[si], subst_to[si])
+                                    si = v_inc(si)
+                                }
+                                out.push(
+                                    json.JsonValue.object()
+                                    .set("fn_name", json.JStr(d.name))
+                                    .set("clause_idx", json.JInt(ci))
+                                    .set("params", json.JArr(p_json))
+                                    .set("lhs", json.JStr(lt))
+                                    .set("rhs", json.JStr(rt))
+                                    .set("span_start", json.JInt(ce.span.start.raw()))
+                                    .set("span_end", json.JInt(ce.span.end.raw()))
+                                )
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ci = v_inc(ci)
+        }
+    }
+
+    /// Builds canonical `p3_plan_json` for `taut_kernel.DepP3KernelExecutor`.
+    /// Returns `("", false, [], [])` if the program has no P3 constructs (zero overhead).
+    pub pure fn build_plan_json(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        wf_checks List[DepP3WfCheck],
+        sorry_taint SorryTaintReport
+    ) (Text, Bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
+        DepP3PlanBuilder.build_plan_json_impl(arena, prog, wf_checks, sorry_taint)
+    }
+
+    pure fn build_plan_json_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        wf_checks List[DepP3WfCheck],
+        sorry_taint SorryTaintReport
+    ) (Text, Bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
+        if prog.decls.len() == 0 {
+            return ("", false, [], [])
+        }
+        let prog_arg = prog
+        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
+            return ("", false, [], [])
+        }
+        let user_nat = DepP3NatBridge.program_declares_user_nat(arena, prog)
+        var univ_cs List[json.JsonValue] = []
+        var inds List[json.JsonValue] = []
+        var ind_names List[Text] = []
+        var ind_recs List[DepP3InductiveRecord] = []
+        var axioms List[json.JsonValue] = []
+        var nat_thms List[json.JsonValue] = []
+        var omit_matches List[json.JsonValue] = []
+        var omit_recs List[DepP3OmittedWitnessRecord] = []
+
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && attrs_has(d.attrs, "proof.inductive") {
+                        inds.push(DepP3PlanBuilder.encode_inductive_decl(arena, d, ind_recs))
+                        ind_names.push(d.name)
+                    } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() && attrs_has(d.attrs, "proof.axiom") {
+                        axioms.push(DepP3PlanBuilder.encode_axiom_decl(arena, d))
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+
+        var fi = 0
+        while fi < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[fi]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !sorry_taint.is_tainted(d.name) {
+                        DepP3PlanBuilder.collect_univ_constraints_in_fn(arena, d, univ_cs)
+                        DepP3PlanBuilder.collect_nat_theorems_in_fn(arena, d, user_nat, nat_thms)
+                        var pnames List[Text] = []
+                        var ptys List[Text] = []
+                        var pi = 0
+                        while pi < d.params.len() {
+                            pnames.push(d.params[pi].name)
+                            ptys.push(
+                                if d.params[pi].ty.is_some() {
+                                    DepP3PlanBuilder.render_type_for_kernel(arena, d.params[pi].ty)
+                                } else {
+                                    ""
+                                }
+                            )
+                            pi = v_inc(pi)
+                        }
+                        var gi = 0
+                        while gi < d.generic_params.len() {
+                            let gp = d.generic_params[gi]
+                            if gp.bound_text.trim() == "Nat" && !list_has_text(pnames, gp.name) {
+                                pnames.push(gp.name)
+                                ptys.push("Nat")
+                            }
+                            gi = v_inc(gi)
+                        }
+                        var hyps List[Text] = []
+                        var ci = 0
+                        while ci < d.clauses.len() {
+                            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
+                            if ck == "requires" || ck == "where" {
+                                DepP3PlanBuilder.collect_eq_hyps_from_expr(arena, d.clauses[ci], false, hyps, 0)
+                            }
+                            ci = v_inc(ci)
+                        }
+                        DepP3PlanBuilder.collect_omitted_matches_in_stmts(
+                            arena, d.body, d.name, pnames, ptys, hyps, ind_names, omit_matches, omit_recs, 0
+                        )
+                    }
+                }
+                None => {}
+            }
+            fi = v_inc(fi)
+        }
+
+        var wf_json List[json.JsonValue] = []
+        var wi = 0
+        while wi < wf_checks.len() {
+            let wf = wf_checks[wi]
+            wf_json.push(
+                json.JsonValue.object()
+                .set("fn_name", json.JStr(wf.fn_name))
+                .set("valid_decrease", json.JBool(wf.valid_decrease))
+                .set("reason", json.JStr(wf.reason))
+                .set("span_start", json.JInt(wf.span.start.raw()))
+                .set("span_end", json.JInt(wf.span.end.raw()))
+            )
+            wi = v_inc(wi)
+        }
+
+        let has_any = univ_cs.len() > 0 || inds.len() > 0 || axioms.len() > 0
+            || nat_thms.len() > 0 || omit_matches.len() > 0 || wf_json.len() > 0
+        if !has_any {
+            return ("", false, [], [])
+        }
+        let doc = json.JsonValue.object()
+        .set("univ_constraints", json.JArr(univ_cs))
+        .set("inductives", json.JArr(inds))
+        .set("axioms", json.JArr(axioms))
+        .set("nat_theorems", json.JArr(nat_thms))
+        .set("omitted_matches", json.JArr(omit_matches))
+        .set("wf_proofs", json.JArr(wf_json))
+        (doc.stringify(), true, ind_recs, omit_recs)
+    }
+}

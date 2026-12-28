@@ -2,6 +2,7 @@
 // Safe slicing, canonical D-70 single-line entry formatter, ApiSpec rendering, and O(N log N) sorting.
 
 import std.text
+import std.verify
 
 /// Bounds-clamped safe slice (`0 <= start <= end <= len(s)`), eliminating slice preconditions.
 pure fn api_slice(s Text, start Int, end Int) Text {
@@ -25,7 +26,9 @@ pub pure fn api_add_clamp(a Int, b Int, lim Int) Int
 }
 
 impl ApiEntry {
-    pub pure fn finalize(inout self) {
+    pub pure fn finalize(inout self)
+        ensures self.id == old(self.id)
+    {
         let b = text.TextBuilder.new()
         b.push("pkg ")
         b.push(self.pkg)
@@ -345,6 +348,7 @@ impl ApiSpec {
 }
 
 /// Deterministic merge sort on `List[Text]` (O(N log N), 0 overflow, 0 recursion).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_sort_texts_contract")
 pure fn api_sort_texts(xs List[Text]) List[Text] {
     let n = xs.len()
     if n <= 1 {
@@ -364,7 +368,9 @@ pure fn api_sort_texts(xs List[Text]) List[Text] {
             let right_end = api_add_clamp(mid, width, n)
             var l = i
             var r = mid
-            while l < mid && r < right_end && l < a.len() && r < a.len() {
+            while l < mid && r < right_end && l < a.len() && r < a.len()
+                invariant l >= 0 && r >= 0
+            {
                 if a[l] <= a[r] {
                     b.push(a[l])
                     l = api_step_inc(l)
@@ -373,11 +379,15 @@ pure fn api_sort_texts(xs List[Text]) List[Text] {
                     r = api_step_inc(r)
                 }
             }
-            while l < mid && l < a.len() {
+            while l < mid && l < a.len()
+                invariant l >= 0
+            {
                 b.push(a[l])
                 l = api_step_inc(l)
             }
-            while r < right_end && r < a.len() {
+            while r < right_end && r < a.len()
+                invariant r >= 0
+            {
                 b.push(a[r])
                 r = api_step_inc(r)
             }
@@ -393,6 +403,7 @@ pure fn api_sort_texts(xs List[Text]) List[Text] {
 }
 
 /// Deterministic merge sort on `List[ApiEntry]` by `canonical_line` (O(N log N)).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_sort_entries_by_line_contract")
 pub pure fn api_sort_entries_by_line(xs List[ApiEntry]) List[ApiEntry] {
     let n = xs.len()
     if n <= 1 {
@@ -412,7 +423,9 @@ pub pure fn api_sort_entries_by_line(xs List[ApiEntry]) List[ApiEntry] {
             let right_end = api_add_clamp(mid, width, n)
             var l = i
             var r = mid
-            while l < mid && r < right_end && l < a.len() && r < a.len() {
+            while l < mid && r < right_end && l < a.len() && r < a.len()
+                invariant l >= 0 && r >= 0
+            {
                 if a[l].canonical_line <= a[r].canonical_line {
                     b.push(a[l])
                     l = api_step_inc(l)
@@ -421,11 +434,15 @@ pub pure fn api_sort_entries_by_line(xs List[ApiEntry]) List[ApiEntry] {
                     r = api_step_inc(r)
                 }
             }
-            while l < mid && l < a.len() {
+            while l < mid && l < a.len()
+                invariant l >= 0
+            {
                 b.push(a[l])
                 l = api_step_inc(l)
             }
-            while r < right_end && r < a.len() {
+            while r < right_end && r < a.len()
+                invariant r >= 0
+            {
                 b.push(a[r])
                 r = api_step_inc(r)
             }

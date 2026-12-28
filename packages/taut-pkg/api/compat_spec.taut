@@ -159,6 +159,7 @@ pub record ApiDiffSummary {
 // ============================================================================
 
 /// Token-boundary-aware alpha-renaming preserving string literals and `.field` accesses.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_alpha_rename_expr_contract")
 pub pure fn api_alpha_rename_expr(expr_src Text, mapping collections.Map[Text, Text]) Text {
     let trimmed = expr_src.trim()
     if mapping.is_empty() {
@@ -169,7 +170,9 @@ pub pure fn api_alpha_rename_expr(expr_src Text, mapping collections.Map[Text, T
     var i = 0
     var in_str = false
     var esc = false
-    while i < n {
+    while i < n
+        invariant i >= 0
+    {
         let ch = trimmed.byte_at(i)
         if esc {
             b.push_byte(ch)
@@ -196,7 +199,9 @@ pub pure fn api_alpha_rename_expr(expr_src Text, mapping collections.Map[Text, T
         let is_start = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_'
         if is_start {
             let start = i
-            while i < n {
+            while i < n
+                invariant i >= 0
+            {
                 let c2 = trimmed.byte_at(i)
                 let ok = (c2 >= b'a' && c2 <= b'z') || (c2 >= b'A' && c2 <= b'Z')
                     || (c2 >= b'0' && c2 <= b'9') || c2 == b'_'
@@ -238,12 +243,17 @@ pure fn cc_build_alpha_map(params List[ApiParam]) collections.Map[Text, Text] {
     m
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_cc_strip_outer_parens_contract")
 pure fn cc_strip_outer_parens(raw Text) Text {
     var s = raw.trim()
-    while s.len() >= 2 && s.byte_at(0) == b'(' {
+    var steps = 0
+    while s.len() >= 2 && s.byte_at(0) == b'(' && steps < 64
+        invariant steps >= 0
+    {
         let close = sp_find_matching_delim(s, 0, b'(', b')')
         if close == api_step_dec(s.len()) {
             s = api_slice(s, 1, close).trim()
+            steps = api_step_inc(steps)
         } else {
             break
         }
@@ -252,6 +262,7 @@ pure fn cc_strip_outer_parens(raw Text) Text {
 }
 
 /// Splits top-level `A && B` conjuncts for atomic Liskov entailment checking.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_cc_split_and_conjuncts_contract")
 pure fn cc_split_and_conjuncts(raw Text) List[Text] {
     let s = cc_strip_outer_parens(raw)
     let n = s.len()
@@ -261,7 +272,9 @@ pure fn cc_split_and_conjuncts(raw Text) List[Text] {
     var b_dep = 0
     var in_str = false
     var i = 0
-    while i < n {
+    while i < n
+        invariant i >= 0 && seg >= 0
+    {
         let ch = s.byte_at(i)
         if ch == b'"' {
             in_str = !in_str

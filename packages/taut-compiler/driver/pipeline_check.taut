@@ -1,0 +1,359 @@
+// packages/taut-compiler/driver/pipeline_check.taut
+// Check, Lean 4 export, policy orchestration, and test entrypoints on `CompilerPipeline`
+// (split from `pipeline.taut` and `workspace_cmd.taut` per H15/S062 modularity).
+
+import std.os.fs
+import std.os.io
+import std.text
+import taut_compiler.loader
+import taut_verify_pure
+
+impl CompilerPipeline {
+    /// Expands comptime/macros (`D-03`) and checks a single source string through
+    /// `taut_verify_pure` (single parse on zero-comptime fast path).
+    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary
+        ensures !result.ok || result.messages.len() == 0
+    {
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed("input.taut", src) {
+            Ok(v) => v
+            Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e) }
+        }
+        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, strict_overflow))
+    }
+
+    /// Checks a file, single directory package (`D-26`), OR multi-member `[workspace]` directory (`taut.toml`).
+    pub fn check_path(path Text, strict_overflow Bool, std_override Text) CheckSummary
+        ensures result.files_checked >= 0 && result.modules_loaded >= 0
+    {
+        let cs = if fs.is_dir(path) {
+            CompilerPipeline.check_workspace_or_package(path, strict_overflow, std_override)
+        } else {
+            match CompilerPipeline.bundle_entry_path(path, std_override, false) {
+                Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
+                Ok(bp) => CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+            }
+        }
+        let fc_raw = cs.files_checked
+        let safe_fc = if fc_raw >= 0 { fc_raw } else { 0 }
+        let ml_raw = cs.modules_loaded
+        let safe_ml = if ml_raw >= 0 { ml_raw } else { 0 }
+        CheckSummary {
+            ok = cs.ok
+            files_checked = safe_fc
+            modules_loaded = safe_ml
+            l0_proofs = cs.l0_proofs
+            farkas_certified = cs.farkas_certified
+            bv_certified = cs.bv_certified
+            clauses_proved = cs.clauses_proved
+            clauses_refuted = cs.clauses_refuted
+            clauses_unsupported = cs.clauses_unsupported
+            diag_count = cs.diag_count
+            messages = cs.messages
+            json_body = cs.json_body
+        }
+    }
+
+    /// Runs full fail-closed verification on `path` (file or package dir) and exports canonical
+    /// SHA-256-manifested Lean 4 specs + signed `taut-kernel` certificates into `opts.export_lean4_dir`.
+    pub fn check_and_export_lean4(
+        path Text,
+        opts CompileOptions
+    ) Result[(CheckSummary, LeanExportResult), Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty export path")
+        }
+        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
+        let bundled = bp.source
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, opts.target_override)?
+        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
+            parsed, expanded,
+            LeanDepDiskLoader.attach_lean_pkgs(
+                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
+                path,
+                expanded
+            )
+        )
+        let summary = CompilerPipeline.summary_from_report(rep)
+        if !summary.ok {
+            return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
+        }
+        let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
+            path, expanded, parsed, rep, opts.coverage_policy, opts.skip_verify
+        )?
+        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
+        // Compose `--strict-coverage` and `--receipt-out` cleanly with `--export-lean4` (NEVER bypass!)
+        if opts.strict_coverage || !opts.receipt_out_path.is_empty() {
+            let drv_rec = ReceiptEmitter.emit_parsed_receipt_stamped(
+                path, expanded, parsed, rep, true, opts.strict_coverage, opts.skip_verify, cov_stamp
+            )
+            if !opts.receipt_out_path.is_empty() {
+                match fs.write(opts.receipt_out_path, drv_rec.receipt_json) {
+                    Ok(_) => {}
+                    Err(e) => { return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message()) }
+                }
+            }
+            if opts.strict_coverage && !drv_rec.strict_gate_passed {
+                return Err(
+                    "FAIL-CLOSED `--strict-coverage` rejected `" ++ path
+                    ++ "` before `--export-lean4` (safety=" ++ drv_rec.safety_lowering_verdict.label()
+                    ++ ", functional=" ++ drv_rec.functional_spec_verdict.label()
+                    ++ ", unspec_pub_fns=" ++ text.from_int(drv_rec.unspec_pub_fns.len()) ++ ")"
+                )
+            }
+        }
+        let exp = CompilerPipeline.export_lean4_to_dir_parsed(path, opts.export_lean4_dir, expanded, parsed, rep)?
+        Ok((summary, exp))
+    }
+
+    /// Bundles a `.taut` source file with any local relative imports (`import "./foo.taut"`)
+    /// in deterministic topological order with fail-closed `E0102` cycle detection and
+    /// fail-closed 256-file traversal budget enforcement (`E0101`).
+    pub fn bundle_source_with_local_imports(entry_path Text) Result[Text, Text]
+        ensures match result { Ok(_) => entry_path.len() > 0, Err(_) => true }
+    {
+        if entry_path.len() == 0 {
+            return Err("error[E0101]: empty entry path")
+        }
+        let (src, _) = CompilerPipeline.bundle_source_with_local_imports_and_embeds(entry_path)?
+        Ok(src)
+    }
+
+    pure fn check_bundled_source_summary(
+        bp BundledPackage,
+        strict_overflow Bool
+    ) CheckSummary
+        ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
+    {
+        let base = if bp.embeds.len() > 0 {
+            match CompilerPipeline.expand_source_to_parsed("input.taut", bp.source) {
+                Ok((exp, parsed)) => {
+                    let vopts = (if strict_overflow { taut_verify_pure.VerifyOptions.strict() } else { taut_verify_pure.VerifyOptions.default() }).with_embed_lens(EmbedAssetResolver.to_verify_lens(bp.embeds))
+                    CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, exp, vopts))
+                }
+                Err(e) => CompilerPipeline.check_summary_from_comptime_err(e)
+            }
+        } else {
+            CompilerPipeline.check_source(bp.source, strict_overflow)
+        }
+        CheckSummary {
+            ok = base.ok
+            files_checked = bp.files_bundled
+            modules_loaded = bp.modules_loaded
+            l0_proofs = base.l0_proofs
+            farkas_certified = base.farkas_certified
+            bv_certified = base.bv_certified
+            clauses_proved = base.clauses_proved
+            clauses_refuted = base.clauses_refuted
+            clauses_unsupported = base.clauses_unsupported
+            diag_count = base.diag_count
+            messages = base.messages
+            json_body = base.json_body
+        }
+    }
+
+    fn check_single_package_dir(dir Text, strict_overflow Bool, std_override Text) CheckSummary
+        ensures result.files_checked >= 0 && result.modules_loaded >= 0
+    {
+        let cs = match CompilerPipeline.bundle_package_dir(dir, std_override, false) {
+            Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
+            Ok(bp) => if bp.source.contains("import lean.") {
+                LeanDepDiskLoader.check_bundled_with_lean(dir, bp, strict_overflow)
+            } else {
+                CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
+            }
+        }
+        let fc_raw = cs.files_checked
+        let safe_fc = if fc_raw >= 0 { fc_raw } else { 0 }
+        let ml_raw = cs.modules_loaded
+        let safe_ml = if ml_raw >= 0 { ml_raw } else { 0 }
+        CheckSummary {
+            ok = cs.ok
+            files_checked = safe_fc
+            modules_loaded = safe_ml
+            l0_proofs = cs.l0_proofs
+            farkas_certified = cs.farkas_certified
+            bv_certified = cs.bv_certified
+            clauses_proved = cs.clauses_proved
+            clauses_refuted = cs.clauses_refuted
+            clauses_unsupported = cs.clauses_unsupported
+            diag_count = cs.diag_count
+            messages = cs.messages
+            json_body = cs.json_body
+        }
+    }
+
+    /// Default-ON full proof coverage check for a single `.taut` file (Endgame #80),
+    /// backed by target-aware `.tautmeta` + fine-grained per-function verification cache.
+    pub fn check_file_with_policy(
+        path Text,
+        opts CompileOptions
+    ) SimplePolicyFileOutcome
+        ensures result.files_checked >= 0
+    {
+        let res = VerifyFineCache.check_file_with_policy_and_profile(path, opts)
+        var s = res.summary
+        let fc = if s.files_checked < 0 { 0 } else { s.files_checked }
+        s.files_checked = fc
+        SimplePolicyFileOutcome { summary = s, cov = res.cov, warn = res.warn, files_checked = fc }
+    }
+
+    /// Default-ON full proof coverage check for a directory package or `[workspace]` (Endgame #80),
+    /// backed by target-aware `.tautmeta` + fine-grained per-function verification cache.
+    pub fn check_workspace_or_package_with_policy(
+        dir Text,
+        opts CompileOptions
+    ) SimplePolicyWorkspaceOutcome
+        ensures result.files_checked >= 0
+    {
+        let res = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(dir, opts)
+        var s = res.summary
+        let fc = if s.files_checked < 0 { 0 } else { s.files_checked }
+        s.files_checked = fc
+        SimplePolicyWorkspaceOutcome { summary = s, warn = res.warn, files_checked = fc }
+    }
+
+    /// Runs `tautc test <file|pkg_dir> [--filter <pat>] [--exact]` through content-addressed
+    /// selective `TestResultCache` (skipping unchanged targets in `<50ms` and reusing cached
+    /// dependency `.kbc` units on leaf edits).
+    pub fn test_path(path Text, opts CompileOptions) Result[(Int, Int, Text, Text), Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty test path")
+        }
+        let out = TestResultCache.run_test_path(path, opts)?
+        Ok((out.exit_code, out.test_count, out.stdout, out.stderr))
+    }
+
+    /// Checks a single directory package OR a multi-member `[workspace]` directory (`taut.toml`).
+    pub fn check_workspace_or_package(
+        dir Text,
+        strict_overflow Bool,
+        std_override Text
+    ) CheckSummary
+        ensures result.files_checked >= 0 && result.modules_loaded >= 0
+    {
+        let norm_dir = loader.PathUtil.normalize(dir)
+        var out = CheckSummary.ok_empty()
+        var handled = false
+        match loader.ManifestParser.load_dir(norm_dir) {
+            Err(e) => {
+                out = CompilerPipeline.check_summary_from_comptime_err(e.display())
+                handled = true
+            }
+            Ok(man) => {
+                if man.members.len() > 0 {
+                    match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
+                        Err(e) => {
+                            out = CompilerPipeline.check_summary_from_comptime_err(e.display())
+                            handled = true
+                        }
+                        Ok(member_dirs) => {
+                            var total_files = 0
+                            var total_mods = 0
+                            var total_l0 = 0
+                            var total_fk = 0
+                            var total_bv = 0
+                            var total_cp = 0
+                            var total_cr = 0
+                            var total_cu = 0
+                            var all_ok = true
+                            var all_msgs List[Text] = []
+                            var mi = 0
+                            while mi < member_dirs.len()
+                                invariant total_files >= 0 && total_mods >= 0
+                            {
+                                let msum = CompilerPipeline.check_single_package_dir(
+                                    member_dirs[mi],
+                                    strict_overflow,
+                                    std_override
+                                )
+                                if msum.files_checked > 0 { total_files = d_add(total_files, msum.files_checked) }
+                                if msum.modules_loaded > 0 { total_mods = d_add(total_mods, msum.modules_loaded) }
+                                total_l0 = d_add(total_l0, msum.l0_proofs.raw())
+                                total_fk = d_add(total_fk, msum.farkas_certified.raw())
+                                total_bv = d_add(total_bv, msum.bv_certified.raw())
+                                total_cp = d_add(total_cp, msum.clauses_proved.raw())
+                                total_cr = d_add(total_cr, msum.clauses_refuted.raw())
+                                total_cu = d_add(total_cu, msum.clauses_unsupported.raw())
+                                if !msum.ok {
+                                    all_ok = false
+                                    var di = 0
+                                    while di < msum.messages.len() {
+                                        all_msgs.push(member_dirs[mi] ++ ": " ++ msum.messages[di])
+                                        di = d_inc(di)
+                                    }
+                                }
+                                mi = d_inc(mi)
+                            }
+                            let jb = text.TextBuilder.new()
+                            jb.push("{\"ok\":")
+                            jb.push(if all_ok { "true" } else { "false" })
+                            jb.push(",\"workspace_members\":")
+                            jb.push_int(member_dirs.len())
+                            jb.push(",\"modules\":")
+                            jb.push_int(total_mods)
+                            jb.push(",\"files_checked\":")
+                            jb.push_int(total_files)
+                            jb.push(",\"l0_proofs\":")
+                            jb.push_int(total_l0)
+                            jb.push(",\"farkas_certified\":")
+                            jb.push_int(total_fk)
+                            jb.push(",\"bv_certified\":")
+                            jb.push_int(total_bv)
+                            jb.push(",\"clauses_proved\":")
+                            jb.push_int(total_cp)
+                            jb.push(",\"diagnostics\":")
+                            jb.push_int(all_msgs.len())
+                            jb.push("}")
+                            let c_l0 = if total_l0 < 0 { 0 } else { total_l0 }
+                            let c_fk = if total_fk < 0 { 0 } else { total_fk }
+                            let c_bv = if total_bv < 0 { 0 } else { total_bv }
+                            let c_cp = if total_cp < 0 { 0 } else { total_cp }
+                            let c_cr = if total_cr < 0 { 0 } else { total_cr }
+                            let c_cu = if total_cu < 0 { 0 } else { total_cu }
+                            out = CheckSummary {
+                                ok = all_ok && all_msgs.len() == 0 && c_cr == 0 && c_cu == 0
+                                files_checked = total_files
+                                modules_loaded = total_mods
+                                l0_proofs = ProofTotal.from(c_l0)
+                                farkas_certified = ProofTotal.from(c_fk)
+                                bv_certified = ProofTotal.from(c_bv)
+                                clauses_proved = ProofTotal.from(c_cp)
+                                clauses_refuted = DiagTotal.from(c_cr)
+                                clauses_unsupported = DiagTotal.from(c_cu)
+                                diag_count = DiagTotal.from(all_msgs.len())
+                                messages = all_msgs
+                                json_body = jb.finish()
+                            }
+                            handled = true
+                        }
+                    }
+                }
+            }
+        }
+        if !handled {
+            out = CompilerPipeline.check_single_package_dir(norm_dir, strict_overflow, std_override)
+        }
+        let fc_raw = out.files_checked
+        let safe_fc = if fc_raw >= 0 { fc_raw } else { 0 }
+        let ml_raw = out.modules_loaded
+        let safe_ml = if ml_raw >= 0 { ml_raw } else { 0 }
+        CheckSummary {
+            ok = out.ok
+            files_checked = safe_fc
+            modules_loaded = safe_ml
+            l0_proofs = out.l0_proofs
+            farkas_certified = out.farkas_certified
+            bv_certified = out.bv_certified
+            clauses_proved = out.clauses_proved
+            clauses_refuted = out.clauses_refuted
+            clauses_unsupported = out.clauses_unsupported
+            diag_count = out.diag_count
+            messages = out.messages
+            json_body = out.json_body
+        }
+    }
+}

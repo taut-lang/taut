@@ -62,7 +62,7 @@ impl PalAddr {
     @inline
     @mem.no_heap
     pub pure fn slot_mut_i64(self, slot PalFileSlot) MutPtr[Int] {
-        (self.raw() + slot.raw() * 8).as(MutPtr[Int])
+        (wrapping { self.raw() + wrapping { slot.raw() * 8 } }).as(MutPtr[Int])
     }
 }
 
@@ -163,9 +163,9 @@ impl PalUtimeKind {
     @inline
     @mem.no_heap
     pub pure fn classify(ns Int) PalUtimeKind {
-        if ns == PalUtimeKind.Omit.tag().as(Int) {
+        if ns == -1 {
             PalUtimeKind.Omit
-        } else if ns == PalUtimeKind.Now.tag().as(Int) {
+        } else if ns == -2 {
             PalUtimeKind.Now
         } else {
             PalUtimeKind.Exact
@@ -340,8 +340,11 @@ impl PalDirHandle {
 impl PalSockFd {
     @inline
     @mem.no_heap
-    pub pure fn as_cint(self) Int32 {
-        self.raw().as!(Int32)
+    pub pure fn as_cint(self) Int32
+        ensures result >= 0i32
+    {
+        let v = self.raw()
+        if v >= 0 && v <= 2147483647 { v.as(Int32) } else { 2147483647i32 }
     }
 }
 

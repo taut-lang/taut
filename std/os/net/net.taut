@@ -2,8 +2,8 @@
 // All OS socket handles implement deterministic RAII `Drop` with idempotent double-close protection.
 
 import std.core as ops
-import std.io as io
-import std.mem as mem
+import std.io
+import std.mem
 
 extern "C" fn taut_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, timeout_ms Int) Int
 extern "C" fn taut_net_poll_readable(fd Int, timeout_ms Int) Int

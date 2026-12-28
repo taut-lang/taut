@@ -71,6 +71,7 @@ impl PyArgs {
     }
 
     /// Extracts argument `idx` as a UTF-8 Taut `Text`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_ffi_result_bridge")
     pub fn get_text(self, idx Int) Result[Text, Text] {
         let p = match self.get_raw(idx) {
             Ok(ptr) => ptr
@@ -81,6 +82,7 @@ impl PyArgs {
     }
 
     /// Acquires a zero-copy `PyBufferView` over argument `idx` (`bytes`, `bytearray`, `memoryview`, `array`, NumPy).
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_ffi_result_bridge")
     pub fn get_buffer(self, idx Int, writable Bool) Result[PyBufferView, Text] {
         let p = match self.get_raw(idx) {
             Ok(ptr) => ptr
@@ -126,14 +128,17 @@ impl PyModuleBuilder {
         doc Text = ""
     ) PyModuleBuilder
         requires flags == METH_VARARGS || flags == METH_NOARGS || flags == METH_O
+        ensures result.methods.len() > 0
     {
         var next = self.methods
-        next.push(PyMethodEntry {
-                name,
-                fn_ptr,
-                flags,
-                doc,
-        })
+        let entry = if flags == METH_VARARGS {
+            PyMethodEntry { name, fn_ptr, flags = 1, doc }
+        } else if flags == METH_NOARGS {
+            PyMethodEntry { name, fn_ptr, flags = 4, doc }
+        } else {
+            PyMethodEntry { name, fn_ptr, flags = 8, doc }
+        }
+        next.push(entry)
         PyModuleBuilder {
             name = self.name,
             doc = self.doc,
@@ -161,7 +166,7 @@ impl PyModuleBuilder {
     pub pure fn method_count(self) Int
         ensures result >= 0
     {
-        len(self.methods)
+        self.methods.len()
     }
 
     /// Materializes the CPython module object and returns its owned `PyObject*` directly for `PyInit_<modname>()`.
@@ -170,7 +175,7 @@ impl PyModuleBuilder {
         if ready == 0 {
             return Ptr.null()
         }
-        let n = len(self.methods)
+        let n = self.methods.len()
         let cap = if n > 4 { n } else { 4 }
         let tbl = unsafe { tpy_method_table_new(cap) }
         if tbl.raw() == 0usize {

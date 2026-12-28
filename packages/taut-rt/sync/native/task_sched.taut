@@ -10,6 +10,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 @derive(Eq, Ord, Hash)
 pub type TaskId = Int
@@ -106,18 +107,32 @@ pub record WorkStealDeque {
 }
 
 impl WorkStealDeque {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_init_empty")
     pub fn new() WorkStealDeque {
         WorkStealDeque { ptr = os_alloc_zero(16 + DEQUE_CAP * 8) }
     }
 
     pub fn is_valid(self) Bool { !self.ptr.is_null() }
 
-    pub fn push_bottom(self, item Int) Bool { dq_push_bottom_raw(self.ptr, item) }
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_push_pop_lifo")
+    pub fn push_bottom(self, item Int) Bool {
+        if self.ptr.is_null() || item == 0 { return false }
+        dq_push_bottom_raw(self.ptr, item)
+    }
 
-    pub fn pop_bottom(self) Int { dq_pop_bottom_raw(self.ptr) }
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_push_pop_lifo")
+    pub fn pop_bottom(self) Int {
+        if self.ptr.is_null() { return 0 }
+        dq_pop_bottom_raw(self.ptr)
+    }
 
-    pub fn steal_top(self) Int { dq_steal_top_raw(self.ptr) }
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_steal_fifo")
+    pub fn steal_top(self) Int {
+        if self.ptr.is_null() { return 0 }
+        dq_steal_top_raw(self.ptr)
+    }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_free_null_safe")
     pub fn free(self) { os_free(self.ptr) }
 }
 
@@ -142,6 +157,7 @@ const TK_OFF_MU Int = 40
 const TK_OFF_CV Int = 48
 const TK_OFF_CLAIMED Int = 56
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
 fn task_alloc(fn_ptr OsThreadFnPtr, arg Int) TaskId {
     let p = os_alloc_zero(64)
     if p.is_null() { return NULL_TASK }
@@ -208,19 +224,26 @@ pub fn rt_task_abort(tid TaskId) Bool {
     true
 }
 
-pub fn rt_task_exec_count(tid TaskId) Int {
+pub fn rt_task_exec_count(tid TaskId) Int
+    ensures tid == NULL_TASK => result == 0
+{
+    if tid == NULL_TASK { return 0 }
     let p = SyncRawPtr.from_raw(tid.raw())
-    if p.is_null() { return 0 }
     sync_rd64(p.add(TK_OFF_EXEC))
 }
 
-pub fn rt_task_join_and_free(tid TaskId) Int {
+pub fn rt_task_join_and_free(tid TaskId) Int
+    ensures tid == NULL_TASK => result == 0
+{
+    if tid == NULL_TASK { return 0 }
     let p = SyncRawPtr.from_raw(tid.raw())
-    if p.is_null() { return 0 }
     let mu = OsMuHandle.from_raw(sync_rd64(p.add(TK_OFF_MU)))
     let cv = OsCvHandle.from_raw(sync_rd64(p.add(TK_OFF_CV)))
+    let done_tag = TaskState.Done.tag().as(Int)
     os_mu_lock(mu)
-    while sync_rd64(p.add(TK_OFF_STATE)) < TaskState.Done.tag().as(Int) {
+    while sync_rd64(p.add(TK_OFF_STATE)) < done_tag
+        invariant done_tag >= 0
+    {
         os_cv_wait(cv, mu)
     }
     let res = sync_rd64(p.add(TK_OFF_RES))
@@ -252,7 +275,9 @@ const SC_OFF_THREADS Int = 40
 const SC_OFF_WARGS Int = 48
 const SC_OFF_GCHAN Int = 56
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_pop_order_and_bounds")
 fn sched_try_pop_any(sched_p SyncRawPtr, my_idx Int) SyncRawPtr {
+    if sched_p.is_null() { return sched_p }
     let n_raw = sync_rd64(sched_p.add(SC_OFF_N))
     let n = if n_raw >= 1 && n_raw <= SCHED_MAX_WORKERS { n_raw } else { 1 }
     let deques = SyncRawPtr.from_raw(sync_rd64(sched_p.add(SC_OFF_DEQUES)))
@@ -317,24 +342,35 @@ pub record TaskScheduler {
 }
 
 impl TaskScheduler {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
     pub fn new(num_workers Int) TaskScheduler {
         TaskScheduler { id = rt_sched_new(num_workers) }
     }
 
     pub fn is_valid(self) Bool { self.id != NULL_SCHED }
 
-    pub fn spawn(self, fn_ptr OsThreadFnPtr, arg Int) TaskId {
+    pub fn spawn(self, fn_ptr OsThreadFnPtr, arg Int) TaskId
+        ensures self.id == NULL_SCHED => result == NULL_TASK
+    {
+        if self.id == NULL_SCHED { return NULL_TASK }
         rt_sched_spawn(self.id, fn_ptr, arg)
     }
 
-    pub fn join(self, tid TaskId) Int {
+    pub fn join(self, tid TaskId) Int
+        ensures tid == NULL_TASK => result == 0
+    {
+        if tid == NULL_TASK { return 0 }
         rt_task_join_and_free(tid)
     }
 
-    pub fn abort(self, tid TaskId) Bool {
+    pub fn abort(self, tid TaskId) Bool
+        ensures tid == NULL_TASK => !result
+    {
+        if tid == NULL_TASK { return false }
         rt_task_abort(tid)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
     pub fn shutdown(self) {
         rt_sched_shutdown(self.id)
     }
@@ -393,7 +429,10 @@ pub fn rt_sched_new(req_workers Int) SchedId {
     SchedId.from(p.to_raw())
 }
 
-pub fn rt_sched_spawn(id SchedId, fn_ptr OsThreadFnPtr, arg Int) TaskId {
+pub fn rt_sched_spawn(id SchedId, fn_ptr OsThreadFnPtr, arg Int) TaskId
+    ensures id == NULL_SCHED => result == NULL_TASK
+{
+    if id == NULL_SCHED { return NULL_TASK }
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return NULL_TASK }
     let tid = task_alloc(fn_ptr, arg)

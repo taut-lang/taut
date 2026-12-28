@@ -7,6 +7,7 @@ import std.encoding.json
 import std.os.fs
 import std.os.path
 import std.text
+import std.verify
 
 pub record LockReceipt {
     pub seq               LockSeq
@@ -24,6 +25,7 @@ pub record EvolutionLockFile {
 }
 
 /// Computes the exact SHA-256 hash chain digest matching `crates/taut-evolve/src/lens_meta.rs`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_compute_evolve_lock_sha256_contract")
 pub pure fn compute_evolve_lock_sha256(
     seq Int,
     v1_label Text,
@@ -71,7 +73,12 @@ impl EvolutionLockFile {
     }
 
     /// Parses an existing `.evolve.lock` JSON array fail-closed.
-    pub pure fn from_json(raw Text) Result[EvolutionLockFile, Text] {
+    pub pure fn from_json(raw Text) Result[EvolutionLockFile, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty `.evolve.lock` JSON")
+        }
         let root = match json.parse(raw) {
             Ok(v) => v
             Err(e) => { return Err("invalid `.evolve.lock` JSON at byte " ++ e.pos.to_text() ++ ": " ++ e.message) }
@@ -135,6 +142,7 @@ impl EvolutionLockFile {
     }
 
     /// Appends a new hash-chained receipt purely and returns `(updated_lock, new_receipt)`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_evolve_lock_append_contract")
     pub pure fn append(
         self,
         rep ProgramEvolutionReport,
@@ -173,7 +181,9 @@ impl EvolutionLockFile {
     }
 
     /// Re-verifies every sequence number, back-pointer, and SHA-256 hash link from `genesis`.
-    pub pure fn verify_integrity(self) Result[Int, Text] {
+    pub pure fn verify_integrity(self) Result[Int, Text]
+        ensures match result { Ok(cnt) => cnt == self.entries.len(), Err(_) => true }
+    {
         let n = self.entries.len()
         var expected_prev = "genesis"
         var i = 0
@@ -240,6 +250,7 @@ impl EvolutionLockFile {
     }
 
     /// Loads (or initializes), verifies, appends a receipt, and atomically writes `.evolve.lock`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_evolve_lock_append_file_contract")
     pub fn append_file(
         lock_path Text,
         rep ProgramEvolutionReport,

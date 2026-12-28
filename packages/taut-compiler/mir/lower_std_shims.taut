@@ -15,13 +15,16 @@ pub record StdShimNeeds {
     pub crypto      Bool
     pub json        Bool
     pub time        Bool
+    pub sync        Bool
     pub collections Bool
+    pub math        Bool
+    pub fft         Bool
 }
 
 impl StdShimNeeds {
     pure fn any(self) Bool {
         self.io || self.args || self.env || self.fs || self.process || self.crypto || self.json || self.time
-            || self.collections
+            || self.sync || self.collections || self.math || self.fft
     }
 }
 
@@ -77,7 +80,10 @@ impl AstLowerer {
         var n_cryp = false
         var n_json = false
         var n_time = false
+        var n_sync = false
         var n_coll = false
+        var n_math = false
+        var n_fft = false
         var i = 0
         while i < len(decls) {
             let did = decls[i]
@@ -94,6 +100,9 @@ impl AstLowerer {
                         else if d.name == "std.crypto" { n_cryp = true }
                         else if d.name == "std.encoding.json" { n_json = true }
                         else if d.name == "std.time" { n_time = true }
+                        else if d.name == "std.sync" { n_sync = true }
+                        else if d.name == "std.math" { n_math = true }
+                        else if d.name == "std.math.fft" { n_fft = true }
                         else if d.name == "std.collections" || d.name.starts_with("std.collections.") {
                             n_coll = true
                         }
@@ -111,7 +120,10 @@ impl AstLowerer {
             crypto = n_cryp
             json = n_json
             time = n_time
+            sync = n_sync
             collections = n_coll
+            math = n_math
+            fft = n_fft
         }
     }
 
@@ -124,33 +136,18 @@ impl AstLowerer {
         if needs.fs || needs.process {
             b.push("extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) Int }\n")
         }
-        if needs.io {
-            b.push(std_shim_io_src())
-        }
-        if needs.args {
-            b.push(std_shim_args_src())
-        }
-        if needs.env {
-            b.push(std_shim_env_src())
-        }
-        if needs.fs {
-            b.push(std_shim_fs_src())
-        }
-        if needs.process {
-            b.push(std_shim_process_src())
-        }
-        if needs.time {
-            b.push(std_shim_time_src())
-        }
-        if needs.crypto {
-            b.push(std_shim_crypto_src())
-        }
-        if needs.json {
-            b.push(std_shim_json_src())
-        }
-        if needs.collections {
-            b.push(std_shim_collections_src())
-        }
+        if needs.time || needs.sync { b.push("extern \"C\" { fn __mir_os_now_ns() Int }\n") }
+        if needs.io { b.push(std_shim_io_src()) }
+        if needs.args { b.push(std_shim_args_src()) }
+        if needs.env { b.push(std_shim_env_src()) }
+        if needs.fs { b.push(std_shim_fs_src()) }
+        if needs.process { b.push(std_shim_process_src()) }
+        if needs.time { b.push(std_shim_time_src()) }
+        if needs.sync { b.push(std_shim_sync_src()) }
+        if needs.crypto { b.push(std_shim_crypto_src()) }
+        if needs.json { b.push(std_shim_json_src()) }
+        if needs.collections { b.push(std_shim_collections_src()) }
+        if needs.math || needs.fft { b.push(std_shim_math_src(needs.math, needs.fft)) }
         b.finish()
     }
 
@@ -477,6 +474,9 @@ pure fn std_shim_args_src() Text {
         ++ "        while i < n { out.push(__mir_os_argv_at(i)); i = i + 1 }\n"
         ++ "        out\n"
         ++ "    }\n"
+        ++ "    pub fn parse_current(value_flags List[Text]) CliArgs {\n"
+        ++ "        args.parse_args(args.program_args(), value_flags)\n"
+        ++ "    }\n"
         ++ "    pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {\n"
         ++ "        var flags List[Text] = []\n"
         ++ "        var okeys List[Text] = []\n"
@@ -572,9 +572,7 @@ pure fn std_shim_fs_src() Text {
         ++ "            FsError.IoFailure(m) => m\n"
     )
     b.push(
-        "        }\n"
-        ++ "    }\n"
-        ++ "}\n"
+        "        }\n    }\n}\n" ++ std_shim_fs_posix_types_src()
         ++ "impl fs {\n"
         ++ "    pub fn is_dir(path Text) Bool { __mir_os_is_dir(path) }\n"
         ++ "    pub fn is_file(path Text) Bool { __mir_os_is_file(path) }\n"
@@ -644,21 +642,13 @@ pure fn std_shim_fs_src() Text {
         ++ "        var err_s = \"\"\n"
     )
     b.push(
-        "        __mir_os_spawn_capture(\"rm\", [\"-rf\", path], out_s, err_s) == 0\n"
-        ++ "    }\n"
-        ++ "}\n"
-        ++ "pub const AT_FDCWD Int = -100\n"
-        ++ "pub record OsFs { dummy Int }\n"
-        ++ "impl OsFs {\n"
-        ++ "    pub fn read(path Text) Result[Text, FsError] { fs.read(path) }\n"
-        ++ "    pub fn read_bytes(path Text) Result[Bytes, FsError] { fs.read_bytes(path) }\n"
-        ++ "    pub fn write(path Text, content Text) Result[Int, FsError] { fs.write(path, content) }\n"
-        ++ "    pub fn write_bytes(path Text, data Bytes) Result[Int, FsError] { fs.write_bytes(path, data) }\n"
-    )
-    b.push(
-        "    pub fn is_file(path Text) Bool { fs.is_file(path) }\n"
-        ++ "    pub fn is_dir(path Text) Bool { fs.is_dir(path) }\n"
-        ++ "}\n"
+        "        __mir_os_spawn_capture(\"rm\", [\"-rf\", path], out_s, err_s) == 0\n    }\n"
+        ++ "    pub fn readlink(path Text) Result[Text, FsError] {\n        var out_s = \"\"\n        var err_s = \"\"\n        if __mir_os_spawn_capture(\"readlink\", [path], out_s, err_s) == 0 { Ok(out_s) } else { Err(FsError.IoFailure(\"not a symlink\")) }\n    }\n"
+        ++ std_shim_fs_posix_methods_src() ++ "}\n"
+        ++ "pub const AT_FDCWD Int = -100\npub record OsFs { dummy Int }\nimpl OsFs {\n"
+        ++ "    pub fn read(path Text) Result[Text, FsError] { fs.read(path) }\n    pub fn read_bytes(path Text) Result[Bytes, FsError] { fs.read_bytes(path) }\n"
+        ++ "    pub fn write(path Text, content Text) Result[Int, FsError] { fs.write(path, content) }\n    pub fn write_bytes(path Text, data Bytes) Result[Int, FsError] { fs.write_bytes(path, data) }\n"
+        ++ "    pub fn is_file(path Text) Bool { fs.is_file(path) }\n    pub fn is_dir(path Text) Bool { fs.is_dir(path) }\n}\n"
     )
     b.finish()
 }
@@ -679,21 +669,6 @@ pure fn std_shim_process_src() Text {
         ++ "        var err_s = \"\"\n"
         ++ "        let code = __mir_os_spawn_capture(prog, args, out_s, err_s)\n"
         ++ "        CommandOutput { exit_code = code, stdout = out_s, stderr = err_s }\n"
-        ++ "    }\n"
-        ++ "}\n"
-}
-
-pure fn std_shim_time_src() Text {
-    "extern \"C\" { fn __mir_os_now_ns() Int }\n"
-        ++ "pub record Instant { pub start_ns Int }\n"
-        ++ "impl Instant {\n"
-        ++ "    pub fn now() Instant { Instant { start_ns = __mir_os_now_ns() } }\n"
-        ++ "    pub fn elapsed_ns(self) Int {\n"
-        ++ "        let now = __mir_os_now_ns()\n"
-        ++ "        if now >= self.start_ns { now - self.start_ns } else { 0 }\n"
-        ++ "    }\n"
-        ++ "    pub fn elapsed_ms(self) Int {\n"
-        ++ "        self.elapsed_ns() / 1000000\n"
         ++ "    }\n"
         ++ "}\n"
 }
@@ -908,14 +883,10 @@ pure fn std_shim_crypto_src() Text {
 pure fn std_shim_json_src() Text {
     let b = text.TextBuilder.new()
     b.push(
-        "pub record JsonEntry {\n"
-        ++ "    pub key Text\n"
-        ++ "    pub val JsonValue\n"
-        ++ "}\n"
-        ++ "pub record JsonError {\n"
-        ++ "    pub pos     Int\n"
-        ++ "    pub message Text\n"
-        ++ "}\n"
+        "pub record JsonEntry {\n    pub key Text\n    pub val JsonValue\n}\n"
+        ++ "impl JsonEntry {\n    pub pure fn new(key Text, val JsonValue) JsonEntry { JsonEntry { key, val } }\n"
+        ++ "    pub pure fn entry_key(self) Text { self.key }\n    pub pure fn entry_val(self) JsonValue { self.val }\n}\n"
+        ++ "pub record JsonError {\n    pub pos     Int\n    pub message Text\n}\n"
         ++ "pub enum JsonValue {\n"
         ++ "    JNull\n"
         ++ "    JBool(Bool)\n"

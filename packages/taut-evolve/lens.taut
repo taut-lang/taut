@@ -302,7 +302,8 @@ impl ComposedAccountLens {
         ensures result.schema_tag == 1
         ensures result.id == s.id && result.balance_cents == s.balance_cents
     {
-        self.inner.get(self.outer.get(s))
+        let mid = self.outer.get(s)
+        self.inner.get(mid)
     }
 
     /// Composed injection `put(s, v) = outer.put(s, inner.put(outer.get(s), v))`.
@@ -326,7 +327,8 @@ impl ComposedAccountLens {
         ensures result.region_code == self.outer.default_region_code
         ensures result.audit_seq == self.outer.default_audit_seq
     {
-        self.outer.upgrade(self.inner.upgrade(v))
+        let mid = self.inner.upgrade(v)
+        self.outer.upgrade(mid)
     }
 }
 
@@ -334,112 +336,118 @@ impl ComposedAccountLens {
 // 3. Statically Verified Lens Law Theorems (GetPut, PutGet, PutPut, Composition)
 // =========================================================================
 
-/// Law 1 (`GetPut`) for `AccountV2Lens`: `put(s, get(s)) == s`.
-pub ghost pure fn theorem_v2_lens_get_put(lens AccountV2Lens, s AccountV2) Bool
-    ensures result
-{
-    lens.put(s, lens.get(s)).equals(s)
+impl AccountV2Lens {
+    /// Law 1 (`GetPut`) for `AccountV2Lens`: `put(s, get(s)) == s`.
+    pub ghost pure fn theorem_v2_lens_get_put(self, s AccountV2) Bool
+        ensures result
+    {
+        self.put(s, self.get(s)).equals(s)
+    }
+
+    /// Law 2 (`PutGet`) for `AccountV2Lens`: `get(put(s, v)) == v`.
+    pub ghost pure fn theorem_v2_lens_put_get(self, s AccountV2, v AccountV1) Bool
+        ensures result
+    {
+        self.get(self.put(s, v)).equals(v)
+    }
+
+    /// Law 3 (`PutPut`) for `AccountV2Lens`: `put(put(s, v1), v2) == put(s, v2)`.
+    pub ghost pure fn theorem_v2_lens_put_put(
+        self,
+        s AccountV2,
+        v1 AccountV1,
+        v2 AccountV1
+    ) Bool
+        ensures result
+    {
+        self.put(self.put(s, v1), v2).equals(self.put(s, v2))
+    }
+
+    /// Upgrade round-trip for `AccountV2Lens`: `get(upgrade(v)) == v`.
+    pub ghost pure fn theorem_v2_lens_upgrade_roundtrip(self, v AccountV1) Bool
+        ensures result
+    {
+        self.get(self.upgrade(v)).equals(v)
+    }
+
+    /// Archive-backed rollback + re-upgrade is 100% lossless: `reup(down(s), arch(s)) == s`.
+    pub ghost pure fn theorem_v2_archive_reup_lossless(self, s AccountV2) Bool
+        ensures result
+    {
+        let v1 = self.get(s)
+        let arch = AccountV2Archive { tier = s.tier, flags = s.flags }
+        self.reup_from_archive(v1, arch).equals(s)
+    }
 }
 
-/// Law 2 (`PutGet`) for `AccountV2Lens`: `get(put(s, v)) == v`.
-pub ghost pure fn theorem_v2_lens_put_get(lens AccountV2Lens, s AccountV2, v AccountV1) Bool
-    ensures result
-{
-    lens.get(lens.put(s, v)).equals(v)
+impl AccountV3Lens {
+    /// Law 1 (`GetPut`) for `AccountV3Lens`: `put(s, get(s)) == s`.
+    pub ghost pure fn theorem_v3_lens_get_put(self, s AccountV3) Bool
+        ensures result
+    {
+        self.put(s, self.get(s)).equals(s)
+    }
+
+    /// Law 2 (`PutGet`) for `AccountV3Lens`: `get(put(s, v)) == v`.
+    pub ghost pure fn theorem_v3_lens_put_get(self, s AccountV3, v AccountV2) Bool
+        ensures result
+    {
+        self.get(self.put(s, v)).equals(v)
+    }
+
+    /// Law 3 (`PutPut`) for `AccountV3Lens`: `put(put(s, v1), v2) == put(s, v2)`.
+    pub ghost pure fn theorem_v3_lens_put_put(
+        self,
+        s AccountV3,
+        v1 AccountV2,
+        v2 AccountV2
+    ) Bool
+        ensures result
+    {
+        self.put(self.put(s, v1), v2).equals(self.put(s, v2))
+    }
 }
 
-/// Law 3 (`PutPut`) for `AccountV2Lens`: `put(put(s, v1), v2) == put(s, v2)`.
-pub ghost pure fn theorem_v2_lens_put_put(
-    lens AccountV2Lens,
-    s AccountV2,
-    v1 AccountV1,
-    v2 AccountV1
-) Bool
-    ensures result
-{
-    lens.put(lens.put(s, v1), v2).equals(lens.put(s, v2))
-}
+impl ComposedAccountLens {
+    /// Composition Preservation — Law 1 (`GetPut`): `(outer ∘ inner).put(s, (outer ∘ inner).get(s)) == s`.
+    pub ghost pure fn theorem_composed_lens_get_put(self, s AccountV3) Bool
+        ensures result
+    {
+        self.put(s, self.get(s)).equals(s)
+    }
 
-/// Upgrade round-trip for `AccountV2Lens`: `get(upgrade(v)) == v`.
-pub ghost pure fn theorem_v2_lens_upgrade_roundtrip(lens AccountV2Lens, v AccountV1) Bool
-    ensures result
-{
-    lens.get(lens.upgrade(v)).equals(v)
-}
+    /// Composition Preservation — Law 2 (`PutGet`): `(outer ∘ inner).get((outer ∘ inner).put(s, v)) == v`.
+    pub ghost pure fn theorem_composed_lens_put_get(
+        self,
+        s AccountV3,
+        v AccountV1
+    ) Bool
+        ensures result
+    {
+        self.get(self.put(s, v)).equals(v)
+    }
 
-/// Archive-backed rollback + re-upgrade is 100% lossless: `reup(down(s), arch(s)) == s`.
-pub ghost pure fn theorem_v2_archive_reup_lossless(lens AccountV2Lens, s AccountV2) Bool
-    ensures result
-{
-    let v1 = lens.get(s)
-    let arch = AccountV2Archive { tier = s.tier, flags = s.flags }
-    lens.reup_from_archive(v1, arch).equals(s)
-}
+    /// Composition Preservation — Law 3 (`PutPut`): `put(put(s, v1), v2) == put(s, v2)`.
+    pub ghost pure fn theorem_composed_lens_put_put(
+        self,
+        s AccountV3,
+        v1 AccountV1,
+        v2 AccountV1
+    ) Bool
+        ensures result
+    {
+        self.put(self.put(s, v1), v2).equals(self.put(s, v2))
+    }
 
-/// Law 1 (`GetPut`) for `AccountV3Lens`: `put(s, get(s)) == s`.
-pub ghost pure fn theorem_v3_lens_get_put(lens AccountV3Lens, s AccountV3) Bool
-    ensures result
-{
-    lens.put(s, lens.get(s)).equals(s)
-}
-
-/// Law 2 (`PutGet`) for `AccountV3Lens`: `get(put(s, v)) == v`.
-pub ghost pure fn theorem_v3_lens_put_get(lens AccountV3Lens, s AccountV3, v AccountV2) Bool
-    ensures result
-{
-    lens.get(lens.put(s, v)).equals(v)
-}
-
-/// Law 3 (`PutPut`) for `AccountV3Lens`: `put(put(s, v1), v2) == put(s, v2)`.
-pub ghost pure fn theorem_v3_lens_put_put(
-    lens AccountV3Lens,
-    s AccountV3,
-    v1 AccountV2,
-    v2 AccountV2
-) Bool
-    ensures result
-{
-    lens.put(lens.put(s, v1), v2).equals(lens.put(s, v2))
-}
-
-/// Composition Preservation — Law 1 (`GetPut`): `(outer ∘ inner).put(s, (outer ∘ inner).get(s)) == s`.
-pub ghost pure fn theorem_composed_lens_get_put(comp ComposedAccountLens, s AccountV3) Bool
-    ensures result
-{
-    comp.put(s, comp.get(s)).equals(s)
-}
-
-/// Composition Preservation — Law 2 (`PutGet`): `(outer ∘ inner).get((outer ∘ inner).put(s, v)) == v`.
-pub ghost pure fn theorem_composed_lens_put_get(
-    comp ComposedAccountLens,
-    s AccountV3,
-    v AccountV1
-) Bool
-    ensures result
-{
-    comp.get(comp.put(s, v)).equals(v)
-}
-
-/// Composition Preservation — Law 3 (`PutPut`): `put(put(s, v1), v2) == put(s, v2)`.
-pub ghost pure fn theorem_composed_lens_put_put(
-    comp ComposedAccountLens,
-    s AccountV3,
-    v1 AccountV1,
-    v2 AccountV1
-) Bool
-    ensures result
-{
-    comp.put(comp.put(s, v1), v2).equals(comp.put(s, v2))
-}
-
-/// Composition Upgrade Roundtrip: `(outer ∘ inner).get((outer ∘ inner).upgrade(v)) == v`.
-pub ghost pure fn theorem_composed_lens_upgrade_roundtrip(
-    comp ComposedAccountLens,
-    v AccountV1
-) Bool
-    ensures result
-{
-    comp.get(comp.upgrade(v)).equals(v)
+    /// Composition Upgrade Roundtrip: `(outer ∘ inner).get((outer ∘ inner).upgrade(v)) == v`.
+    pub ghost pure fn theorem_composed_lens_upgrade_roundtrip(
+        self,
+        v AccountV1
+    ) Bool
+        ensures result
+    {
+        self.get(self.upgrade(v)).equals(v)
+    }
 }
 
 // =========================================================================
@@ -514,22 +522,24 @@ impl Coord3 {
     pub pure fn put_x_composed(self, nx Int) Coord3
         ensures result.x == nx && result.y == self.y && result.z == self.z
     {
-        self.put_xy(self.get_xy().put_x(nx))
+        let xy = self.get_xy()
+        let xy2 = xy.put_x(nx)
+        self.put_xy(xy2)
     }
-}
 
-/// Proves all three well-behaved lens laws (`GetPut`, `PutGet`, `PutPut`) for composed `Coord3 <-> Int`.
-pub ghost pure fn theorem_coord_composed_lens_laws(s Coord3, v1 Int, v2 Int) Bool
-    ensures result
-{
-    let gx = s.get_x_composed()
-    let gp = s.put_x_composed(gx)
-    let get_put = gp.equals(s)
-    let p1 = s.put_x_composed(v1)
-    let g1 = p1.get_x_composed()
-    let put_get = g1 == v1
-    let p12 = p1.put_x_composed(v2)
-    let p2 = s.put_x_composed(v2)
-    let put_put = p12.equals(p2)
-    get_put && put_get && put_put
+    /// Proves all three well-behaved lens laws (`GetPut`, `PutGet`, `PutPut`) for composed `Coord3 <-> Int`.
+    pub ghost pure fn theorem_coord_composed_lens_laws(self, v1 Int, v2 Int) Bool
+        ensures result
+    {
+        let gx = self.get_x_composed()
+        let gp = self.put_x_composed(gx)
+        let get_put = gp.equals(self)
+        let p1 = self.put_x_composed(v1)
+        let g1 = p1.get_x_composed()
+        let put_get = g1 == v1
+        let p12 = p1.put_x_composed(v2)
+        let p2 = self.put_x_composed(v2)
+        let put_put = p12.equals(p2)
+        get_put && put_get && put_put
+    }
 }

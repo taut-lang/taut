@@ -7,6 +7,7 @@
 import std.core as types
 import std.text
 import std.mem
+import std.verify
 
 // =========================================================================
 // 1. Custom Operator Descriptor & RMSNorm Forward + Analytical Reverse VJP
@@ -33,19 +34,20 @@ pub pure fn rmsnorm_op_spec() OpRegistration {
 /// Validates that every operator in a training graph supplies a VJP rule; fails closed at first missing op.
 pub pure fn validate_training_ops(ops List[OpRegistration]) Result[Int, Text] {
     var i = 0
-    while i < len(ops) {
+    while i < ops.len() {
         let op = ops[i]
         if !op.has_vjp {
             return Err("training graph node " ++ text.from_int(i) ++ " (" ++ op.name ++ "): missing backward VJP rule")
         }
         i += 1
     }
-    Ok(len(ops))
+    Ok(ops.len())
 }
 
 /// Forward RMSNorm over `[rows, k]` row-major tensor:
 ///   `y[r, j] = x[r, j] * rsqrt(mean_j(x[r, j]^2) + eps) * weight[j]`
 /// Supports arbitrary positive `k` (including odd `k` and tiny amplitudes).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_rmsnorm_forward_contract")
 pub pure fn rmsnorm_forward(
     x List[Float],
     weight List[Float],
@@ -53,28 +55,44 @@ pub pure fn rmsnorm_forward(
     k types.Positive[Int],
     eps PosFloat,
 ) Result[List[Float], Text] {
-    if len(x) != rows * k {
+    if rows > 65536 || k > 65536 {
+        return Err("rmsnorm_forward: dimension exceeds safe flat-index ceiling")
+    }
+    let total = rows * k
+    if x.len() != total {
         return Err("rmsnorm_forward: x length mismatch")
     }
-    if len(weight) != k {
+    if weight.len() != k {
         return Err("rmsnorm_forward: weight length mismatch")
     }
     let kf = (k.as(Float))
-    var out List[Float] = list_filled(rows * k, 0.0)
+    var out List[Float] = list_filled(total, 0.0)
     var r = 0
-    while r < rows {
+    while r < rows
+        invariant 0 <= r && r <= rows && out.len() == total
+    {
         let base = r * k
         var sq_sum = 0.0
         var j = 0
-        while j < k {
-            let v = x[base + j]
-            sq_sum = sq_sum + v * v
+        while j < k
+            invariant 0 <= j && j <= k && out.len() == total
+        {
+            let idx = base + j
+            if idx >= 0 && idx < x.len() {
+                let v = x[idx]
+                sq_sum = sq_sum + v * v
+            }
             j += 1
         }
         let inv_rms = 1.0 / nn_sqrt(sq_sum / kf + eps)
         var j2 = 0
-        while j2 < k {
-            out[base + j2] = x[base + j2] * inv_rms * weight[j2]
+        while j2 < k
+            invariant 0 <= j2 && j2 <= k && out.len() == total
+        {
+            let idx = base + j2
+            if idx >= 0 && idx < x.len() && idx < out.len() {
+                out[idx] = x[idx] * inv_rms * weight[j2]
+            }
             j2 += 1
         }
         r += 1
@@ -91,6 +109,7 @@ pub record RmsNormGrad {
 ///   `u_j = dy_j * w_j`, `c = (1/K) * sum_j(u_j * x_j)`
 ///   `dw_j = sum_r(dy[r,j] * x[r,j] * inv_rms_r)`
 ///   `dx[r,j] = inv_rms_r * (u_j - inv_rms_r^2 * c * x[r,j])`
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_rmsnorm_vjp_contract")
 pub pure fn rmsnorm_vjp(
     x List[Float],
     weight List[Float],
@@ -99,38 +118,59 @@ pub pure fn rmsnorm_vjp(
     k types.Positive[Int],
     eps PosFloat,
 ) Result[RmsNormGrad, Text] {
-    if len(x) != rows * k || len(dy) != rows * k || len(weight) != k {
+    if rows > 65536 || k > 65536 {
+        return Err("rmsnorm_vjp: dimension exceeds safe flat-index ceiling")
+    }
+    let total = rows * k
+    if x.len() != total || dy.len() != total || weight.len() != k {
         return Err("rmsnorm_vjp: input dimension mismatch")
     }
     let kf = (k.as(Float))
-    var dx List[Float] = list_filled(rows * k, 0.0)
+    var dx List[Float] = list_filled(total, 0.0)
     var dw List[Float] = list_filled(k, 0.0)
     var r = 0
-    while r < rows {
+    while r < rows
+        invariant 0 <= r && r <= rows && dx.len() == total && dw.len() == k
+    {
         let base = r * k
         var sq_sum = 0.0
         var j = 0
-        while j < k {
-            let v = x[base + j]
-            sq_sum = sq_sum + v * v
+        while j < k
+            invariant 0 <= j && j <= k && dx.len() == total && dw.len() == k
+        {
+            let idx = base + j
+            if idx >= 0 && idx < x.len() {
+                let v = x[idx]
+                sq_sum = sq_sum + v * v
+            }
             j += 1
         }
         let inv_rms = 1.0 / nn_sqrt(sq_sum / kf + eps)
         let inv_rms2 = inv_rms * inv_rms
         var dot_ux = 0.0
         var j1 = 0
-        while j1 < k {
-            let xj = x[base + j1]
-            let dyj = dy[base + j1]
-            dw[j1] = dw[j1] + dyj * xj * inv_rms
-            dot_ux = dot_ux + (dyj * weight[j1]) * xj
+        while j1 < k
+            invariant 0 <= j1 && j1 <= k && dx.len() == total && dw.len() == k
+        {
+            let idx = base + j1
+            if idx >= 0 && idx < x.len() && idx < dy.len() {
+                let xj = x[idx]
+                let dyj = dy[idx]
+                dw[j1] = dw[j1] + dyj * xj * inv_rms
+                dot_ux = dot_ux + (dyj * weight[j1]) * xj
+            }
             j1 += 1
         }
         let coeff = inv_rms2 * (dot_ux / kf)
         var j2 = 0
-        while j2 < k {
-            let u = dy[base + j2] * weight[j2]
-            dx[base + j2] = inv_rms * (u - coeff * x[base + j2])
+        while j2 < k
+            invariant 0 <= j2 && j2 <= k && dx.len() == total && dw.len() == k
+        {
+            let idx = base + j2
+            if idx >= 0 && idx < x.len() && idx < dy.len() && idx < dx.len() {
+                let u = dy[idx] * weight[j2]
+                dx[idx] = inv_rms * (u - coeff * x[idx])
+            }
             j2 += 1
         }
         r += 1
@@ -160,28 +200,35 @@ pub pure fn rng_key_new(seed Int) RngKey {
 
 /// Deterministically derives a child RNG key for `(global_step, rank, op_id)` without mutating global state.
 /// Identical `(root, step, rank, op_id)` produces bit-identical masks during checkpoint recomputation!
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_split_step_key_contract")
 pub pure fn split_step_key(root RngKey, global_step Int, rank Int, op_id Int) RngKey {
     let h1 = mix64(root.state ^ wrapping_mul(global_step, -7046029254386353131))
-    let h2 = mix64(h1 ^ wrapping_mul(rank + 1, -4658895280553007687))
-    RngKey { state = mix64(h2 ^ wrapping_mul(op_id + 1, -7723592293110705685)) }
+    let h2 = mix64(h1 ^ wrapping_mul(wrapping_add(rank, 1), -4658895280553007687))
+    RngKey { state = mix64(h2 ^ wrapping_mul(wrapping_add(op_id, 1), -7723592293110705685)) }
 }
 
 /// Generates a deterministic `[0.0, 1.0)` float at global element coordinate `elem_idx`.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_key_uniform01_contract")
 pub pure fn key_uniform01(key RngKey, elem_idx Int) Float {
-    let h = mix64(key.state ^ wrapping_mul(elem_idx + 1, -7046029254386353131))
+    let h = mix64(key.state ^ wrapping_mul(wrapping_add(elem_idx, 1), -7046029254386353131))
     let bits = (h >> 11) & 9007199254740991
     (bits.as(Float)) / 9007199254740992.0
 }
 
 /// Deterministic inverted dropout mask generated solely from `(key, elem_idx)` — identical under recomputation!
-pub pure fn apply_stateless_dropout(xs List[Float], key RngKey, keep_prob UnitInterval) List[Float] {
-    var out List[Float] = list_filled(len(xs), 0.0)
+pub pure fn apply_stateless_dropout(xs List[Float], key RngKey, keep_prob UnitInterval) List[Float]
+    ensures result.len() == xs.len()
+{
+    let n = xs.len()
+    var out List[Float] = list_filled(n, 0.0)
     if keep_prob <= 0.0 {
         return out
     }
     let inv_keep = 1.0 / keep_prob
     var i = 0
-    while i < len(xs) {
+    while i < n
+        invariant 0 <= i && i <= n && out.len() == n
+    {
         if key_uniform01(key, i) < keep_prob {
             out[i] = xs[i] * inv_keep
         } else {
@@ -216,9 +263,15 @@ pub record TrainCheckpoint {
     pub adam_step        types.NonNegative[Int]
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_debug_mode_contract")
 pub pure fn grads_all_finite(gs List[Float]) Bool {
+    if gs.len() == 0 {
+        return true
+    }
     var i = 0
-    while i < len(gs) {
+    while i < gs.len()
+        invariant 0 <= i
+    {
         if !is_finite(gs[i]) {
             return false
         }
@@ -246,17 +299,27 @@ pub pure fn rmsnorm_amp_train_step(
     keep_prob UnitInterval,
     lr PosFloat,
     inject_grad_overflow Bool,
-) Result[TrainStepReceipt, Text] {
+) Result[TrainStepReceipt, Text]
+    ensures match result { Ok(r) => r.consumed_batches >= 0 && r.committed_steps >= 0, Err(_) => true }
+{
+    if !is_finite(scale) || scale <= 0.0 {
+        return Err("rmsnorm_amp_train_step: non-positive or non-finite loss scale")
+    }
     let step_key = split_step_key(root_key, consumed_batches, 0, 101)
     let x_drop = apply_stateless_dropout(x, step_key, keep_prob)
     let y = rmsnorm_forward(x_drop, weight, rows, k, eps)?
 
     // Forward scalar MSE loss: mean((y - target)^2)
-    let n = len(y)
+    let n = y.len()
+    if n <= 0 || target.len() != n {
+        return Err("rmsnorm_amp_train_step: target length mismatch")
+    }
     let nf = (n.as(Float))
     var loss = 0.0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         let d = y[i] - target[i]
         loss = loss + d * d
         i += 1
@@ -267,24 +330,32 @@ pub pure fn rmsnorm_amp_train_step(
     let x_recomputed = apply_stateless_dropout(x, step_key, keep_prob)
     var dy List[Float] = list_filled(n, 0.0)
     var j = 0
-    while j < n {
+    while j < n
+        invariant 0 <= j && j <= n && dy.len() == n
+    {
         dy[j] = (2.0 * (y[j] - target[j]) / nf) * scale
         j += 1
     }
     let g = rmsnorm_vjp(x_recomputed, weight, dy, rows, k, eps)?
     var unscaled_dw List[Float] = list_filled(k, 0.0)
     var wi = 0
-    while wi < k {
+    while wi < k
+        invariant 0 <= wi && wi <= k && unscaled_dw.len() == k
+    {
         let raw_g = if inject_grad_overflow && wi == 0 {
             1.0 / 0.0
-        } else {
+        } else if wi < g.dw.len() {
             g.dw[wi] / scale
+        } else {
+            0.0
         }
         unscaled_dw[wi] = raw_g
         wi += 1
     }
 
-    consumed_batches = types.clamp_non_neg(consumed_batches + 1)
+    if consumed_batches < 2147483647 {
+        consumed_batches = consumed_batches + 1
+    }
     if !grads_all_finite(unscaled_dw) {
         scale = nn_max(1.0, scale * 0.5)
         return Ok(TrainStepReceipt {
@@ -296,7 +367,9 @@ pub pure fn rmsnorm_amp_train_step(
         })
     }
     adamw_step(weight, unscaled_dw, adam_st, lr, 0.9, 0.999, 0.00000001, 0.0)
-    committed_steps = types.clamp_non_neg(committed_steps + 1)
+    if committed_steps < 2147483647 {
+        committed_steps = committed_steps + 1
+    }
     Ok(TrainStepReceipt {
             consumed_batches,
             committed_steps,
@@ -313,7 +386,9 @@ pub pure fn checkpoint_save(
     rng_seed Int,
     weights List[Float],
     adam_st AdamWParamState,
-) TrainCheckpoint {
+) TrainCheckpoint
+    ensures result.schema_version == 1 && result.weights.len() == weights.len()
+{
     TrainCheckpoint {
         schema_version = 1,
         committed_steps,
@@ -323,16 +398,18 @@ pub pure fn checkpoint_save(
         weights,
         adam_m = adam_st.m,
         adam_v = adam_st.v,
-        adam_step = types.clamp_non_neg(adam_st.step),
+        adam_step = if adam_st.step >= 0 { adam_st.step } else { 0 },
     }
 }
 
-pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params types.Positive[Int]) Result[TrainCheckpoint, Text] {
+pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params types.Positive[Int]) Result[TrainCheckpoint, Text]
+    ensures match result { Ok(c) => c.schema_version == 1, Err(_) => true }
+{
     if ckpt.schema_version != 1 {
         return Err("unsupported checkpoint schema_version: " ++ text.from_int(ckpt.schema_version))
     }
-    if len(ckpt.weights) != expected_params || len(ckpt.adam_m) != expected_params
-        || len(ckpt.adam_v) != expected_params {
+    if ckpt.weights.len() != expected_params || ckpt.adam_m.len() != expected_params
+        || ckpt.adam_v.len() != expected_params {
         return Err("checkpoint parameter/optimizer length mismatch")
     }
     if !is_finite(ckpt.scale) || ckpt.scale <= 0.0 || !grads_all_finite(ckpt.weights) {
@@ -363,27 +440,34 @@ pub enum AllReduceOutcome {
 ///   1. If ANY rank loses its device -> `GroupAbortRecover(rank, reason)` (no healthy rank may diverge)
 ///   2. If ANY rank sees non-finite/overflow gradients -> `AllRanksSkipOverflow` (all ranks agree to skip)
 ///   3. Otherwise returns sample-weighted global average gradient `sum_r(n_r * g_r) / sum_r(n_r)`.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_dp_allreduce_contract")
 pub pure fn dp_allreduce_weighted(ranks List[RankGrad]) AllReduceOutcome {
-    let nr = len(ranks)
+    let nr = ranks.len()
     if nr == 0 {
         return GroupAbortRecover(-1, "empty collective participant group")
     }
-    let plen = len(ranks[0].grads)
+    let plen = ranks[0].grads.len()
     var total_samples = 0
     var any_overflow = false
     var r = 0
-    while r < nr {
+    while r < nr
+        invariant 0 <= r && r <= nr && total_samples >= 0
+    {
         let rg = ranks[r]
         if rg.device_lost {
             return GroupAbortRecover(rg.rank, "rank device lost during collective; abort group and restore shared checkpoint")
         }
-        if len(rg.grads) != plen {
+        if rg.grads.len() != plen {
             return GroupAbortRecover(rg.rank, "collective gradient shape mismatch across ranks")
         }
         if rg.has_overflow || !grads_all_finite(rg.grads) {
             any_overflow = true
         }
-        total_samples = total_samples + rg.valid_samples
+        if total_samples <= 9223372036854775807 - rg.valid_samples {
+            total_samples = total_samples + rg.valid_samples
+        } else {
+            return GroupAbortRecover(rg.rank, "collective valid_samples sum overflow")
+        }
         r += 1
     }
     if any_overflow {
@@ -395,12 +479,18 @@ pub pure fn dp_allreduce_weighted(ranks List[RankGrad]) AllReduceOutcome {
     let denom = (total_samples.as(Float))
     var out List[Float] = list_filled(plen, 0.0)
     var i = 0
-    while i < plen {
+    while i < plen
+        invariant 0 <= i && i <= plen && out.len() == plen
+    {
         var acc = 0.0
         var r2 = 0
-        while r2 < nr {
+        while r2 < nr
+            invariant 0 <= r2 && r2 <= nr && out.len() == plen
+        {
             let rg = ranks[r2]
-            acc = acc + (rg.valid_samples.as(Float)) * rg.grads[i]
+            if i < rg.grads.len() {
+                acc = acc + (rg.valid_samples.as(Float)) * rg.grads[i]
+            }
             r2 += 1
         }
         out[i] = acc / denom

@@ -12,7 +12,7 @@ impl L0Env {
     /// `idx_var < hi && hi <= len(arr)` or `idx_var <= hi && hi < len(arr)` or `idx_var < hi && hi == len(arr)`.
     pure fn proves_lt_len_trans(self, idx_var Text, arr_var Text) Bool {
         var ei = 0
-        while ei < len(self.le_len) {
+        while ei < self.le_len.len() {
             if self.le_len[ei].arr_var == arr_var {
                 match self.best_local_or_rel_le(idx_var, self.le_len[ei].idx_var) {
                     Some(d) => if d <= -1 { return true }
@@ -22,7 +22,7 @@ impl L0Env {
             ei = v_inc(ei)
         }
         var ti = 0
-        while ti < len(self.lt_len) {
+        while ti < self.lt_len.len() {
             if self.lt_len[ti].arr_var == arr_var {
                 match self.best_local_or_rel_le(idx_var, self.lt_len[ti].idx_var) {
                     Some(d) => if d <= 0 { return true }
@@ -32,7 +32,7 @@ impl L0Env {
             ti = v_inc(ti)
         }
         var qi = 0
-        while qi < len(self.eq_len) {
+        while qi < self.eq_len.len() {
             if self.eq_len[qi].arr_var == arr_var && !self.eq_len[qi].idx_var.starts_with("#") {
                 match self.best_local_or_rel_le(idx_var, self.eq_len[qi].idx_var) {
                     Some(d) => if d <= -1 { return true }
@@ -41,13 +41,21 @@ impl L0Env {
             }
             qi = v_inc(qi)
         }
+        var lt2 = 0
+        while lt2 < self.lt_len.len() {
+            if self.lt_len[lt2].idx_var == idx_var && self.lt_len[lt2].arr_var != arr_var
+                && self.proves_arrs_eq_len(self.lt_len[lt2].arr_var, arr_var) {
+                return true
+            }
+            lt2 = v_inc(lt2)
+        }
         false
     }
 
     /// Transitive relational `idx_var <= len(arr_var)` propagation.
     pure fn proves_le_len_trans(self, idx_var Text, arr_var Text) Bool {
         var ei = 0
-        while ei < len(self.le_len) {
+        while ei < self.le_len.len() {
             if self.le_len[ei].arr_var == arr_var {
                 match self.best_local_or_rel_le(idx_var, self.le_len[ei].idx_var) {
                     Some(d) => if d <= 0 { return true }
@@ -57,7 +65,7 @@ impl L0Env {
             ei = v_inc(ei)
         }
         var ti = 0
-        while ti < len(self.lt_len) {
+        while ti < self.lt_len.len() {
             if self.lt_len[ti].arr_var == arr_var {
                 match self.best_local_or_rel_le(idx_var, self.lt_len[ti].idx_var) {
                     Some(d) => if d <= 0 { return true }
@@ -72,7 +80,7 @@ impl L0Env {
     /// Checks whether any recorded `lin_le_facts` entry is contradicted by current `self` intervals / `rel_le`.
     pure fn check_lin_le_facts_sat(inout self) {
         var i = 0
-        while i < len(self.ext.lin_le_facts) {
+        while i < self.ext.lin_le_facts.len() {
             if self.ext.lin_le_facts[i].lin.is_unsat_in_env(self) {
                 self.unreachable = true
                 return
@@ -184,12 +192,12 @@ pure fn refine_offset_add_lt_len(
                 }
                 var arrs List[Text] = []
                 var ei = 0
-                while ei < len(env.le_len) {
+                while ei < env.le_len.len() {
                     if env.le_len[ei].idx_var == lim_v { arrs.push(env.le_len[ei].arr_var) }
                     ei = v_inc(ei)
                 }
                 var ai = 0
-                while ai < len(arrs) {
+                while ai < arrs.len() {
                     env.add_lt_len(v, arrs[ai])
                     ai = v_inc(ai)
                 }
@@ -209,7 +217,7 @@ pure fn env_proves_idx_lt_len_lin(
     arr_name Text,
     env L0Env
 ) Bool {
-    let idx_lin = match expr_to_lin(arena, idx_eid, env, None, false, 0) {
+    let idx_lin = match expr_to_cur_state_lin(arena, idx_eid, env, false, 0) {
         Some(l) => l
         None => match extract_var_plus_const(arena, idx_eid, env) {
             Some((v, k)) => match LinExpr.var_term(v).add(LinExpr.constant(k)) {
@@ -227,10 +235,11 @@ pure fn env_proves_idx_lt_len_lin(
         Some(d) => if env.proves_lin_le_via_facts(d) { return true }
         None => {}
     }
+    if env_proves_idx_lt_len_ext(arena, idx_eid, idx_p1, arr_name, env) { return true }
     match extract_var_plus_const(arena, idx_eid, env) {
         Some((v, k)) => {
             var ei2 = 0
-            while ei2 < len(env.le_len) {
+            while ei2 < env.le_len.len() {
                 if env.le_len[ei2].arr_var == arr_name && !env.le_len[ei2].idx_var.starts_with("#") {
                     match env.best_local_or_rel_le(v, env.le_len[ei2].idx_var) {
                         Some(d) => match v_checked_add(d, k) {
@@ -243,7 +252,7 @@ pure fn env_proves_idx_lt_len_lin(
                 ei2 = v_inc(ei2)
             }
             var ti2 = 0
-            while ti2 < len(env.lt_len) {
+            while ti2 < env.lt_len.len() {
                 if env.lt_len[ti2].arr_var == arr_name && !env.lt_len[ti2].idx_var.starts_with("#") {
                     match env.best_local_or_rel_le(v, env.lt_len[ti2].idx_var) {
                         Some(d) => match v_checked_add(d, k) {
@@ -259,7 +268,7 @@ pure fn env_proves_idx_lt_len_lin(
         None => {}
     }
     var ei = 0
-    while ei < len(env.le_len) {
+    while ei < env.le_len.len() {
         if env.le_len[ei].arr_var == arr_name && !env.le_len[ei].idx_var.starts_with("#") {
             let hi = LinExpr.var_term(env.le_len[ei].idx_var)
             if idx_p1.le_in_env(hi, env) { return true }
@@ -271,7 +280,7 @@ pure fn env_proves_idx_lt_len_lin(
         ei = v_inc(ei)
     }
     var ti = 0
-    while ti < len(env.lt_len) {
+    while ti < env.lt_len.len() {
         if env.lt_len[ti].arr_var == arr_name && !env.lt_len[ti].idx_var.starts_with("#") {
             let hi = LinExpr.var_term(env.lt_len[ti].idx_var)
             if idx_lin.le_in_env(hi, env) { return true }
@@ -331,7 +340,7 @@ pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth In
     }
     match arena_get_expr(arena, eid) {
         Some(en) => {
-            if len(en.stmts) > 0 || len(en.arms) > 0 {
+            if en.stmts.len() > 0 || en.arms.len() > 0 {
                 return true
             }
             match en.kind {
@@ -359,7 +368,7 @@ pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth In
                         return true
                     }
                     var i = 0
-                    while i < len(en.args) {
+                    while i < en.args.len() {
                         if guard_expr_may_mutate(arena, en.args[i], v_inc(depth)) {
                             return true
                         }
@@ -438,12 +447,12 @@ pure fn rec_collect_callees_expr(
     rec_collect_callees_expr(a, en.cond, caller_owner, name_map, out, nd)
     rec_collect_callees_stmts(a, en.stmts, caller_owner, name_map, out, nd)
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         rec_collect_callees_expr(a, en.args[ai], caller_owner, name_map, out, nd)
         ai = v_inc(ai)
     }
     var mi = 0
-    while mi < len(en.arms) {
+    while mi < en.arms.len() {
         rec_collect_callees_expr(a, en.arms[mi].guard, caller_owner, name_map, out, nd)
         rec_collect_callees_expr(a, en.arms[mi].body, caller_owner, name_map, out, nd)
         mi = v_inc(mi)
@@ -458,10 +467,10 @@ pure fn rec_collect_callees_stmts(
     inout out List[Int],
     d Int
 ) {
-    if d > 40 || len(stmts) == 0 { return }
+    if d > 40 || stmts.len() == 0 { return }
     let nd = v_inc(d)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(a, stmts[i]) {
             Some(st) => {
                 rec_collect_callees_expr(a, st.lhs, caller_owner, name_map, out, nd)
@@ -477,7 +486,7 @@ pure fn rec_collect_callees_stmts(
 
 pure fn list_has_int(xs List[Int], v Int) Bool {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == v { return true }
         i = v_inc(i)
     }
@@ -496,7 +505,7 @@ pure fn rec_arg_is_depth_inc(
         return true
     }
     var i = 0
-    while i < len(depth_aliases) {
+    while i < depth_aliases.len() {
         if expr_is_ident_named(a, arg_eid, depth_aliases[i]) {
             return true
         }
@@ -535,15 +544,15 @@ pure fn rec_scc_check_expr(
                 match name_map.get(cn.text) {
                     Some(tidx) => {
                         let sidx = list_index_of_int(scc_members, tidx)
-                        if sidx >= 0 && sidx < len(scc_details) {
+                        if sidx >= 0 && sidx < scc_details.len() {
                             let td = scc_details[sidx]
                             let dslot = td.depth_slot
-                            if dslot < 0 || dslot >= len(en.args) {
+                            if dslot < 0 || dslot >= en.args.len() {
                                 return false
                             }
                             if !td.guard_param.is_empty() {
                                 let gpslot = td.guard_param_slot
-                                if caller_gparam.is_empty() || gpslot < 0 || gpslot >= len(en.args) {
+                                if caller_gparam.is_empty() || gpslot < 0 || gpslot >= en.args.len() {
                                     return false
                                 }
                                 if !expr_is_ident_named(a, en.args[gpslot], caller_gparam) {
@@ -581,22 +590,22 @@ pure fn rec_scc_check_expr(
                 Some(tidx) => {
                     let ti Int = tidx
                     let sidx = list_index_of_int(scc_members, ti)
-                    if sidx >= 0 && sidx < len(scc_details) && ti >= 0 && ti < len(nodes) {
+                    if sidx >= 0 && sidx < scc_details.len() && ti >= 0 && ti < nodes.len() {
                         let td = scc_details[sidx]
                         let is_inst = match arena_get_decl(a, nodes[ti].decl_id) {
-                            Some(tdecl) => len(tdecl.params) > 0 && tdecl.params[0].name == "self"
+                            Some(tdecl) => tdecl.params.len() > 0 && tdecl.params[0].name == "self"
                             None => false
                         }
                         if td.depth_slot < 0 { return false }
                         let arg_i = if is_inst && recv_nm == "self" { td.depth_slot - 1 } else { td.depth_slot }
-                        if arg_i < 0 || arg_i >= len(en.args) {
+                        if arg_i < 0 || arg_i >= en.args.len() {
                             return false
                         }
                         if !td.guard_param.is_empty() {
                             if td.guard_param_slot < 0 { return false }
                             let gp_i = if is_inst
                                 && recv_nm == "self" { td.guard_param_slot - 1 } else { td.guard_param_slot }
-                            if caller_gparam.is_empty() || gp_i < 0 || gp_i >= len(en.args) {
+                            if caller_gparam.is_empty() || gp_i < 0 || gp_i >= en.args.len() {
                                 return false
                             }
                             if !expr_is_ident_named(a, en.args[gp_i], caller_gparam) {
@@ -673,14 +682,14 @@ pure fn rec_scc_check_expr(
         return false
     }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         if !rec_scc_check_expr(a, en.args[ai], caller_owner, pnm, caller_gparam, depth_aliases, name_map, scc_members, scc_details, nodes, uinc, nd, strict_hits, zero_dsts, all_dsts) {
             return false
         }
         ai = v_inc(ai)
     }
     var mi = 0
-    while mi < len(en.arms) {
+    while mi < en.arms.len() {
         if !rec_scc_check_expr(a, en.arms[mi].guard, caller_owner, pnm, caller_gparam, depth_aliases, name_map, scc_members, scc_details, nodes, uinc, nd, strict_hits, zero_dsts, all_dsts)
             || !rec_scc_check_expr(
             a,
@@ -723,12 +732,12 @@ pure fn rec_scc_check_stmts(
     inout zero_dsts List[Int],
     inout all_dsts List[Int]
 ) Bool {
-    if len(stmts) == 0 { return true }
+    if stmts.len() == 0 { return true }
     if d > 40 { return false }
     let nd = v_inc(d)
     var aliases = depth_aliases
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         if st.kind.tag() == syntax.StmtKind.StLet.tag() && !st.name.is_empty() && st.name != pnm {
             if match_verified_unit_inc_call(a, st.expr, pnm, [], uinc) && !list_has_text(aliases, st.name) {
@@ -796,7 +805,7 @@ pure fn rec_scc_check_stmts(
 
 pure fn list_index_of_int(xs List[Int], v Int) Int {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == v { return i }
         i = v_inc(i)
     }
@@ -807,24 +816,24 @@ pure fn list_index_of_int(xs List[Int], v Int) Int {
 /// diverging early-return `if ... { return ... }` guards) to see if any guard bounds a depth param.
 pure fn decl_peek_has_rec_guard(a syntax.AstArena, d syntax.DeclNode, consts L0ConstTable) Bool {
     if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
-        || len(d.body) == 0 || len(d.params) == 0 {
+        || d.body.len() == 0 || d.params.len() == 0 {
         return false
     }
     var pnames List[Text] = []
     var pj = 0
-    while pj < len(d.params) {
+    while pj < d.params.len() {
         pnames.push(d.params[pj].name)
         pj = v_inc(pj)
     }
     var i = 0
-    while i < len(d.body) && i < 6 {
+    while i < d.body.len() && i < 6 {
         let st = match arena_get_stmt(a, d.body[i]) { Some(v) => v, None => { return false } }
         if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
             match arena_get_expr(a, st.expr) {
                 Some(ife) => if ife.kind.tag() == syntax.ExprKind.ExIf.tag() && !ife.rhs.is_some()
                     && stmt_list_diverges_all_paths(a, ife.stmts, 0) {
                     var pi = 0
-                    while pi < len(d.params) {
+                    while pi < d.params.len() {
                         let pn = d.params[pi].name
                         if !d.params[pi].is_inout
                             && (extract_rec_depth_guard(a, ife.cond, pn, consts, pnames, 0).is_some()
@@ -859,13 +868,13 @@ impl L0Verifier {
         var name_map collections.Map[Text, Int] = collections.Map.new()
         var guarded_idxs List[Int] = []
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             let did = prog.decls[di]
             match arena_get_decl(a, did) {
                 Some(d) => match d.kind {
                     syntax.DeclKind.DkFn => if !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "test")
-                        && len(d.body) > 0 {
-                        let idx = len(nodes)
+                        && d.body.len() > 0 {
+                        let idx = nodes.len()
                         let has_g = decl_peek_has_rec_guard(a, d, self.const_table)
                         nodes.push(RecNodeMeta { decl_id = did, qn = d.name, owner_ty = "", has_peek_guard = has_g })
                         name_map.set(d.name, idx)
@@ -873,13 +882,13 @@ impl L0Verifier {
                     }
                     syntax.DeclKind.DkImpl => {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             let mdid = d.methods[mi]
                             match arena_get_decl(a, mdid) {
                                 Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag()
-                                    && !md.is_ghost && !md.is_proof && !attrs_has(md.attrs, "test") && len(md.body) > 0 {
+                                    && !md.is_ghost && !md.is_proof && !attrs_has(md.attrs, "test") && md.body.len() > 0 {
                                     let qn = if !d.name.is_empty() { d.name ++ "." ++ md.name } else { md.name }
-                                    let idx = len(nodes)
+                                    let idx = nodes.len()
                                     let has_g = decl_peek_has_rec_guard(a, md, self.const_table)
                                         || decl_peek_has_field_rec_guard(a, md, d.name, self.const_table)
                                     nodes.push(RecNodeMeta { decl_id = mdid, qn, owner_ty = d.name, has_peek_guard = has_g })
@@ -901,8 +910,12 @@ impl L0Verifier {
             }
             di = v_inc(di)
         }
-        let n = len(nodes)
-        if n == 0 || len(guarded_idxs) == 0 { return }
+        let n = nodes.len()
+        if n == 0 { return }
+        if guarded_idxs.len() == 0 {
+            self.certify_structural_adt_nodes_direct(a, nodes)
+            return
+        }
         var adj List[List[Int]] = []
         var rev_adj List[List[Int]] = []
         var init_i = 0
@@ -919,9 +932,9 @@ impl L0Verifier {
                     rec_collect_callees_stmts(a, d.body, nodes[ni].owner_ty, name_map, outs, 0)
                     adj[ni] = outs
                     var oi = 0
-                    while oi < len(outs) {
+                    while oi < outs.len() {
                         let dst = outs[oi]
-                        if dst >= 0 && dst < len(rev_adj) {
+                        if dst >= 0 && dst < rev_adj.len() {
                             rev_adj[dst].push(ni)
                         }
                         oi = v_inc(oi)
@@ -933,9 +946,9 @@ impl L0Verifier {
         }
         var scc_done = List.filled(n, false)
         var gi = 0
-        while gi < len(guarded_idxs) {
+        while gi < guarded_idxs.len() {
             let u = guarded_idxs[gi]
-            if u < 0 || u >= len(scc_done) || u >= len(adj) || scc_done[u] {
+            if u < 0 || u >= scc_done.len() || u >= adj.len() || scc_done[u] {
                 gi = v_inc(gi)
                 continue
             }
@@ -943,9 +956,9 @@ impl L0Verifier {
             var fwd = List.filled(n, false)
             var q List[Int] = []
             var k0 = 0
-            while k0 < len(adj[u]) {
+            while k0 < adj[u].len() {
                 let nxt = adj[u][k0]
-                if nxt >= 0 && nxt < len(fwd) && !fwd[nxt] {
+                if nxt >= 0 && nxt < fwd.len() && !fwd[nxt] {
                     fwd[nxt] = true
                     q.push(nxt)
                 }
@@ -953,14 +966,14 @@ impl L0Verifier {
             }
             var qh = 0
             let max_q = v_inc(n)
-            while qh < len(q) && qh < max_q {
+            while qh < q.len() && qh < max_q {
                 let cur = q[qh]
                 qh = v_inc(qh)
-                if cur >= 0 && cur < len(adj) {
+                if cur >= 0 && cur < adj.len() {
                     var ki = 0
-                    while ki < len(adj[cur]) {
+                    while ki < adj[cur].len() {
                         let nxt = adj[cur][ki]
-                        if nxt >= 0 && nxt < len(fwd) && !fwd[nxt] {
+                        if nxt >= 0 && nxt < fwd.len() && !fwd[nxt] {
                             fwd[nxt] = true
                             q.push(nxt)
                         }
@@ -968,24 +981,24 @@ impl L0Verifier {
                     }
                 }
             }
-            if u >= len(fwd) || !fwd[u] {
+            if u >= fwd.len() || !fwd[u] {
                 scc_done[u] = true
                 gi = v_inc(gi)
                 continue
             }
             // Reverse BFS from `u` restricted to `fwd` yields the exact SCC of `u` in O(V + E)!
             var bwd = List.filled(n, false)
-            if u < len(bwd) { bwd[u] = true }
+            if u < bwd.len() { bwd[u] = true }
             var scc List[Int] = [u]
             var bh = 0
-            while bh < len(scc) && bh < max_q {
+            while bh < scc.len() && bh < max_q {
                 let cur = scc[bh]
                 bh = v_inc(bh)
-                if cur >= 0 && cur < len(rev_adj) {
+                if cur >= 0 && cur < rev_adj.len() {
                     var ri = 0
-                    while ri < len(rev_adj[cur]) {
+                    while ri < rev_adj[cur].len() {
                         let prev = rev_adj[cur][ri]
-                        if prev >= 0 && prev < len(fwd) && prev < len(bwd) && fwd[prev] && !bwd[prev] {
+                        if prev >= 0 && prev < fwd.len() && prev < bwd.len() && fwd[prev] && !bwd[prev] {
                             bwd[prev] = true
                             scc.push(prev)
                         }
@@ -994,9 +1007,9 @@ impl L0Verifier {
                 }
             }
             var si = 0
-            while si < len(scc) {
+            while si < scc.len() {
                 let m = scc[si]
-                if m >= 0 && m < len(scc_done) { scc_done[m] = true }
+                if m >= 0 && m < scc_done.len() { scc_done[m] = true }
                 si = v_inc(si)
             }
             // Lazily verify Cut-Set Weighted-Cycle SCC termination (`thm_scc_cutset_weighted_cycle_terminates`):
@@ -1011,9 +1024,9 @@ impl L0Verifier {
             var k_max = 0
             var guarded_cnt = 0
             si = 0
-            while si < len(scc) {
+            while si < scc.len() {
                 let m = scc[si]
-                if m < 0 || m >= len(nodes) {
+                if m < 0 || m >= nodes.len() {
                     all_ok = false
                     break
                 }
@@ -1044,7 +1057,7 @@ impl L0Verifier {
             }
             if all_ok && has_param_guard {
                 si = 0
-                while si < len(scc_details) {
+                while si < scc_details.len() {
                     if scc_details[si].has_guard && scc_details[si].guard_param.is_empty() {
                         all_ok = false
                         break
@@ -1053,18 +1066,18 @@ impl L0Verifier {
                 }
             }
             // Verify every `self.<field>` upper bound is immutable across ALL members of this SCC.
-            if all_ok && len(guard_fields) > 0 {
+            if all_ok && guard_fields.len() > 0 {
                 si = 0
-                while si < len(scc) && all_ok {
+                while si < scc.len() && all_ok {
                     let m = scc[si]
-                    if m < 0 || m >= len(nodes) {
+                    if m < 0 || m >= nodes.len() {
                         all_ok = false
                         break
                     }
                     match arena_get_decl(a, nodes[m].decl_id) {
                         Some(md) => {
                             var gfi = 0
-                            while gfi < len(guard_fields) {
+                            while gfi < guard_fields.len() {
                                 if stmts_may_mutate_self_field(a, md.body, guard_fields[gfi], 0) {
                                     all_ok = false
                                     break
@@ -1082,9 +1095,9 @@ impl L0Verifier {
             var unguarded_edges List[List[Int]] = []
             if all_ok {
                 si = 0
-                while si < len(scc) && si < len(scc_details) {
+                while si < scc.len() && si < scc_details.len() {
                     let m = scc[si]
-                    if m < 0 || m >= len(nodes) {
+                    if m < 0 || m >= nodes.len() {
                         all_ok = false
                         break
                     }
@@ -1111,9 +1124,9 @@ impl L0Verifier {
                     var ug_dsts List[Int] = []
                     if !det.has_guard {
                         var di2 = 0
-                        while di2 < len(a_dsts) {
+                        while di2 < a_dsts.len() {
                             let dst = a_dsts[di2]
-                            if dst >= 0 && dst < len(scc_details) && !scc_details[dst].has_guard {
+                            if dst >= 0 && dst < scc_details.len() && !scc_details[dst].has_guard {
                                 ug_dsts.push(dst)
                             }
                             di2 = v_inc(di2)
@@ -1124,12 +1137,12 @@ impl L0Verifier {
                 }
             }
             if all_ok && total_strict_hits > 0
-                && scc_subgraph_is_dag(len(scc), zero_edges)
-                && scc_subgraph_is_dag(len(scc), unguarded_edges) {
+                && scc_subgraph_is_dag(scc.len(), zero_edges)
+                && scc_subgraph_is_dag(scc.len(), unguarded_edges) {
                 si = 0
-                while si < len(scc) && si < len(scc_details) {
+                while si < scc.len() && si < scc_details.len() {
                     let m = scc[si]
-                    if m < 0 || m >= len(nodes) {
+                    if m < 0 || m >= nodes.len() {
                         si = v_inc(si)
                         continue
                     }
@@ -1155,6 +1168,7 @@ impl L0Verifier {
             }
             gi = v_inc(gi)
         }
+        self.certify_all_structural_adt_recs(a, nodes, adj, scc_done)
     }
 
     pure fn build_rec_guard_detail(
@@ -1170,7 +1184,7 @@ impl L0Verifier {
             guard_param = "", guard_param_slot = -1, has_guard = false, ok = false
         }
         if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
-            || len(d.body) == 0 || len(d.params) == 0 {
+            || d.body.len() == 0 || d.params.len() == 0 {
             return empty
         }
         var beff = AstEffectSummary.new("")
@@ -1190,21 +1204,21 @@ impl L0Verifier {
         if beff.has_unknown_node { return empty }
         var pnames List[Text] = []
         var pj = 0
-        while pj < len(d.params) {
+        while pj < d.params.len() {
             pnames.push(d.params[pj].name)
             pj = v_inc(pj)
         }
         // Scan up to 6 straight-line prefix statements (non-SCC pure `let`s and diverging early-return `if`s)
         // so `if !id.is_some() { return ... }; if depth > max_depth { return ... }` is recognized soundly!
         var si = 0
-        while si < len(d.body) && si < 6 {
+        while si < d.body.len() && si < 6 {
             let st = match arena_get_stmt(a, d.body[si]) { Some(v) => v, None => { break } }
             if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
                 match arena_get_expr(a, st.expr) {
                     Some(ife) => if ife.kind.tag() == syntax.ExprKind.ExIf.tag() && !ife.rhs.is_some()
                         && stmt_list_diverges_all_paths(a, ife.stmts, 0) {
                         var pi = 0
-                        while pi < len(d.params) {
+                        while pi < d.params.len() {
                             let p = d.params[pi]
                             if !p.is_inout && !beff.may_mutate(p.name) {
                                 match extract_rec_depth_guard(a, ife.cond, p.name, self.const_table, pnames, 0) {
@@ -1229,7 +1243,7 @@ impl L0Verifier {
                                     Some(gp) => {
                                         var gslot = -1
                                         var gpi = 0
-                                        while gpi < len(d.params) {
+                                        while gpi < d.params.len() {
                                             if d.params[gpi].name == gp && !d.params[gpi].is_inout
                                                 && !beff.may_mutate(gp) {
                                                 gslot = gpi
@@ -1269,7 +1283,7 @@ impl L0Verifier {
         var g_nm = ""
         var g_sl = -1
         var gi2 = 0
-        while gi2 < len(d.params) {
+        while gi2 < d.params.len() {
             let gp = d.params[gi2]
             if !gp.is_inout && !beff.may_mutate(gp.name) && gp.name.match("max_depth" | "limit" | "max_d") {
                 g_nm = gp.name
@@ -1282,10 +1296,10 @@ impl L0Verifier {
         // over single-letter `d` (which may name `d DeclNode`!), and require `Int` parameter type when annotated.
         var ri = 0
         var fallback_d = -1
-        while ri < len(d.params) {
+        while ri < d.params.len() {
             let p = d.params[ri]
             let tidx = p.ty.raw() - 1
-            let ty_ok = !p.ty.is_some() || tidx < 0 || tidx >= len(a.types)
+            let ty_ok = !p.ty.is_some() || tidx < 0 || tidx >= a.types.len()
                 || a.types[tidx].name.is_empty() || a.types[tidx].name.match("Int" | "Int64")
             if ty_ok && !p.is_inout && !beff.may_mutate(p.name) {
                 if p.name.match("depth" | "rec_depth" | "lvl") {
@@ -1318,7 +1332,7 @@ impl LinExpr {
         if !iv.empty && iv.lo > 0 {
             return true
         }
-        let nt = len(self.terms)
+        let nt = self.terms.len()
         if nt < 2 || nt > 6 {
             return false
         }
@@ -1363,62 +1377,5 @@ impl LinExpr {
             i = v_inc(i)
         }
         false
-    }
-
-    /// Sound exact integer narrowing for a 1-term `c * x + k <= 0` linear fact (`x <= floor(-k/c)` or `x >= ceil(k/-c)`),
-    /// followed by a satisfiability check across `self` and existing `env.ext.lin_le_facts`.
-    pure fn narrow_single_term_fact(self, inout env L0Env) {
-        if self.is_unsat_in_env(env) {
-            env.unreachable = true
-            return
-        }
-        if len(self.terms) == 1 {
-            let t = self.terms[0]
-            if !list_has_text(env.ext.non_int_vars, t.name) {
-                let cur = env.get(t.name)
-                if t.coeff > 0 {
-                    match v_checked_sub(0, self.const_val) {
-                        Some(neg_k) => {
-                            let q = safe_i64_div(neg_k, t.coeff)
-                            let ub_opt = match v_checked_mul(q, t.coeff) {
-                                Some(qp) => if qp > neg_k { v_checked_sub(q, 1) } else { Some(q) }
-                                None => None
-                            }
-                            match ub_opt {
-                                Some(ub) => {
-                                    let nxt = cur.refine_le(ub)
-                                    env.set(t.name, nxt)
-                                    if nxt.empty {
-                                        env.unreachable = true
-                                        return
-                                    }
-                                }
-                                None => {}
-                            }
-                        }
-                        None => {}
-                    }
-                } else if t.coeff < 0 && t.coeff > VERIFY_I64_MIN {
-                    let p = -t.coeff
-                    let q = safe_i64_div(self.const_val, p)
-                    let lb_opt = match v_checked_mul(q, p) {
-                        Some(qp) => if qp < self.const_val { v_checked_add(q, 1) } else { Some(q) }
-                        None => None
-                    }
-                    match lb_opt {
-                        Some(lb) => {
-                            let nxt = cur.refine_ge(lb)
-                            env.set(t.name, nxt)
-                            if nxt.empty {
-                                env.unreachable = true
-                                return
-                            }
-                        }
-                        None => {}
-                    }
-                }
-                env.check_lin_le_facts_sat()
-            }
-        }
     }
 }

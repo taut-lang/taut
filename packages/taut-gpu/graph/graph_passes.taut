@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 import taut_gpu.tile
 
 // =========================================================================
@@ -38,6 +39,7 @@ pub record FusedStage {
 }
 
 impl FusedStage {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn to_json(self) json.JsonValue {
         var obj = json.JsonValue.object()
         obj.put("stage_id", json.JInt(self.id.raw()))
@@ -64,6 +66,7 @@ impl FusedStage {
         obj
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn dispatch_line(self) Text {
         let b = text.TextBuilder.new()
         b.push("DISPATCH|")
@@ -180,10 +183,7 @@ pure fn gp_cse_eliminate(g GraphModule) (GraphModule, Int) {
             }
         }
     }
-    let final_ret = match gp_lookup_text(alias_from, alias_to, g.ret_name) {
-        Some(c) => c
-        None => g.ret_name
-    }
+    let final_ret = gp_lookup_text(alias_from, alias_to, g.ret_name) ?? g.ret_name
     (GraphModule { ..g, nodes = kept, ret_name = final_ret }, saved)
 }
 
@@ -223,6 +223,7 @@ pure fn gp_find_tensor_shape(g GraphModule, target Text) TensorShape {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tile_head_div_contract")
 pure fn gp_make_single_stage(g GraphModule, st_idx Int, nd GraphNode) FusedStage
     requires st_idx >= 0
 {
@@ -237,7 +238,8 @@ pure fn gp_make_single_stage(g GraphModule, st_idx Int, nd GraphNode) FusedStage
         GoGqaAttention => {
             let sk = if nd.inputs.len() >= 2 { gp_find_tensor_shape(g, nd.inputs[1]) } else { nd.out_shape }
             let kvd = if sk.cols.raw() >= 1 && sk.cols.raw() <= 65536 { sk.cols.raw() } else { 1 }
-            let hw = tile.tile_head_width(kvd)
+            let hw_raw = tile.tile_head_width(kvd)
+            let hw = if hw_raw >= 1 { hw_raw } else { 1 }
             let heads = if safe_c >= hw { safe_c / hw } else { 1 }
             FusedStage {
                 id = StageId.from(st_idx),
@@ -362,6 +364,7 @@ pure fn gp_make_single_stage(g GraphModule, st_idx Int, nd GraphNode) FusedStage
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
 pure fn gp_fuse_stages(g GraphModule, mode GraphOptMode) List[FusedStage] {
     let nodes = g.nodes
     let n = nodes.len()
@@ -817,6 +820,7 @@ pure fn gp_fuse_stages(g GraphModule, mode GraphOptMode) List[FusedStage] {
 }
 
 impl CompiledGraph {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn compile(g GraphModule, opt_mode GraphOptMode) Result[CompiledGraph, Text] {
         let valid = g.validate_and_infer(true)?
         let (cse_g, saved) = match opt_mode {
@@ -824,12 +828,13 @@ impl CompiledGraph {
             OptGeneralFusion => gp_cse_eliminate(valid)
         }
         let stages = gp_fuse_stages(cse_g, opt_mode)
-        let plan = gp_plan_memory(cse_g, stages)
+        let plan = cse_g.plan_memory(stages)
         discard plan.verify_no_conflicts()?
         Ok(CompiledGraph { module = cse_g, opt_mode, cse_saved = saved, stages, mem_plan = plan })
     }
 
     /// Emits canonical `SCRATCH|...` + `DISPATCH|...` execution plan text (matches `dense_stages.py`).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn emit_plan_text(self) Text {
         let b = text.TextBuilder.new()
         b.push_line("# Taut Pure-Taut GPU Graph Plan (" ++ self.module.name ++ ", opt=" ++ self.opt_mode.name() ++ ")")

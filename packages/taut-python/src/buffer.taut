@@ -4,6 +4,7 @@
 
 import std.core as ops
 import std.sync
+import std.verify
 
 /// Zero-copy RAII view into a Python buffer object (`PyObject_GetBuffer` / `PyBuffer_Release`).
 /// Automatically releases the CPython buffer lock on scope exit via `ops.Drop` (idempotent via `AtomicInt`).
@@ -57,12 +58,18 @@ impl PyBufferView {
     }
 
     /// Acquires a zero-copy CPython buffer view from a managed `PyObject`.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_ffi_result_bridge")
     pub fn acquire(obj PyObject, writable Bool) Result[PyBufferView, Text] {
         PyBufferView.acquire_raw(obj.as_ptr(), writable)
     }
 
-    pub fn is_valid(self) Bool {
-        self.view_handle.raw() != 0usize && self.alive.load(sync.ORDER_ACQUIRE) != 0
+    pub fn is_valid(self) Bool
+        ensures self.view_handle.raw() == 0usize => !result
+    {
+        if self.view_handle.raw() == 0usize {
+            return false
+        }
+        self.alive.load(sync.ORDER_ACQUIRE) != 0
     }
 
     pub pure fn is_readonly(self) Bool
@@ -89,12 +96,14 @@ impl PyBufferView {
         self.byte_len
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_len_i64_contract")
     pub pure fn len_i64(self) Int
         ensures result >= 0 && result * 8 <= self.byte_len
     {
         py_buf_elem_count(self.byte_len, 8)
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_len_f64_contract")
     pub pure fn len_f64(self) Int
         ensures result >= 0 && result * 8 <= self.byte_len
     {
@@ -107,7 +116,9 @@ impl PyBufferView {
     }
 
     /// Direct zero-copy raw mutable pointer to `UInt8` buffer bytes (fails closed if readonly).
-    pub pure fn as_u8_mut_ptr(self) Result[MutPtr[UInt8], Text] {
+    pub pure fn as_u8_mut_ptr(self) Result[MutPtr[UInt8], Text]
+        ensures match result { Ok(_) => !self.readonly, Err(_) => self.readonly }
+    {
         if self.readonly {
             return Err("cannot obtain MutPtr from readonly PyBufferView")
         }
@@ -120,7 +131,9 @@ impl PyBufferView {
     }
 
     /// Direct zero-copy raw mutable pointer to contiguous `Int64` elements.
-    pub pure fn as_i64_mut_ptr(self) Result[MutPtr[Int64], Text] {
+    pub pure fn as_i64_mut_ptr(self) Result[MutPtr[Int64], Text]
+        ensures match result { Ok(_) => !self.readonly, Err(_) => self.readonly }
+    {
         if self.readonly {
             return Err("cannot obtain MutPtr[Int64] from readonly PyBufferView")
         }
@@ -133,7 +146,9 @@ impl PyBufferView {
     }
 
     /// Direct zero-copy raw mutable pointer to contiguous `Float64` elements.
-    pub pure fn as_f64_mut_ptr(self) Result[MutPtr[Float64], Text] {
+    pub pure fn as_f64_mut_ptr(self) Result[MutPtr[Float64], Text]
+        ensures match result { Ok(_) => !self.readonly, Err(_) => self.readonly }
+    {
         if self.readonly {
             return Err("cannot obtain MutPtr[Float64] from readonly PyBufferView")
         }

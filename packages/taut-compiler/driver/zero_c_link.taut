@@ -25,29 +25,39 @@ pub record ZeroCRuntimeLinker {}
 
 impl ZeroCRuntimeLinker {
     /// Discovers the `taut` compiler binary (`TAUT_BIN` -> `$HOME/.local/bin/taut` -> `taut`).
-    pub fn find_taut_bin() Text {
+    pub fn find_taut_bin(default_bin Text = "taut") Text
+        ensures default_bin.len() >= 1 => result.len() >= 1
+    {
+        var out = ""
         match env.Env.get("TAUT_BIN") {
             Some(p) => {
-                if !p.is_empty() && fs.is_file(p) {
-                    return p
+                if p.len() >= 1 && fs.is_file(p) {
+                    out = p
                 }
             }
             None => {}
         }
-        match env.Env.get("HOME") {
-            Some(h) => {
-                let local_taut = loader.PathUtil.join(h, ".local/bin/taut")
-                if fs.is_file(local_taut) {
-                    return local_taut
+        if out.len() == 0 {
+            match env.Env.get("HOME") {
+                Some(h) => {
+                    let local_taut = loader.PathUtil.join(h, ".local/bin/taut")
+                    if local_taut.len() >= 1 && fs.is_file(local_taut) {
+                        out = local_taut
+                    }
                 }
+                None => {}
             }
-            None => {}
         }
-        "taut"
+        if out.len() >= 1 || default_bin.len() == 0 { out } else { default_bin }
     }
 
     /// Discovers `packages/taut-rt` containing both `rt_pal.taut` and `zero_c/taut.toml`.
-    pub fn find_rt_root(override_dir Text, entry_path Text) Result[Text, Text] {
+    pub fn find_rt_root(override_dir Text, entry_path Text) Result[Text, Text]
+        ensures match result { Ok(_) => override_dir.len() <= 4096 && entry_path.len() <= 4096, Err(_) => true }
+    {
+        if override_dir.len() > 4096 || entry_path.len() > 4096 {
+            return Err("runtime root path exceeds maximum length (4096 bytes)")
+        }
         if !override_dir.is_empty() {
             let zc = loader.PathUtil.join(override_dir, "zero_c/taut.toml")
             if fs.is_file(zc) {
@@ -65,7 +75,7 @@ impl ZeroCRuntimeLinker {
         }
         let roots = [env.Env.cwd(), loader.PathUtil.parent_dir(loader.PathUtil.normalize(entry_path))]
         var ri = 0
-        while ri < len(roots) {
+        while ri < roots.len() {
             var cur = roots[ri]
             var step = 0
             while step < 10 && !cur.is_empty() {
@@ -92,7 +102,12 @@ impl ZeroCRuntimeLinker {
 
     /// Computes a deterministic SHA-256 cache key over `zero_c_dir` manifest/sources,
     /// `rt_root/rt_pal.taut` (if present), target triple, opt level, and Stage-0 compiler path.
-    pub fn compute_zero_c_source_digest(zero_c_dir Text, target Text, opt_str Text) Result[Text, Text] {
+    pub fn compute_zero_c_source_digest(zero_c_dir Text, target Text, opt_str Text) Result[Text, Text]
+        ensures match result { Ok(_) => zero_c_dir.len() > 0, Err(_) => true }
+    {
+        if zero_c_dir.len() == 0 {
+            return Err("empty zero_c runtime directory")
+        }
         let entries = loader.PathUtil.sort_texts(fs.read_dir(zero_c_dir))
         let b = text.TextBuilder.new()
         b.push("zero_c_v2:")
@@ -122,7 +137,7 @@ impl ZeroCRuntimeLinker {
         }
         var found = 0
         var i = 0
-        while i < len(entries) {
+        while i < entries.len() {
             let name = entries[i]
             if name.ends_with(".taut") && !name.ends_with("_test.taut") {
                 let full = loader.PathUtil.join(zero_c_dir, name)
@@ -172,11 +187,15 @@ impl ZeroCRuntimeLinker {
 
     /// Audits raw `nm -u` stdout text for ZERO undefined `taut_*` / `kova_taut_*` runtime symbols
     /// across both Mach-O (`_taut_*`) and ELF64 (`U taut_*`) formats.
-    pub pure fn audit_nm_undef_output(nm_stdout Text, label Text) Result[Int, Text] {
+    pub pure fn audit_nm_undef_output(nm_stdout Text, label Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         let lines = nm_stdout.lines()
         var total_undefs = 0
         var i = 0
-        while i < len(lines) {
+        while i < lines.len()
+            invariant total_undefs >= 0
+        {
             let norm = ZeroCRuntimeLinker.normalize_nm_undef_symbol(lines[i])
             if !norm.is_empty() {
                 total_undefs = d_inc(total_undefs)
@@ -197,12 +216,21 @@ impl ZeroCRuntimeLinker {
 
     /// Verifies via `nm -u <obj>` that a Kova-compiled Pure-Taut runtime object has
     /// ZERO undefined `taut_*` / `kova_taut_*` C11 or Rust runtime symbols.
-    pub fn audit_zero_c_undefs(obj_path Text) Result[Int, Text] {
+    pub fn audit_zero_c_undefs(obj_path Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0 && obj_path.len() > 0, Err(_) => true }
+    {
+        if obj_path.len() == 0 {
+            return Err("empty object path")
+        }
         let nm = process.Process.spawn_capture("nm", ["-u", obj_path])
         if !nm.is_ok() {
             return Err("`nm -u` failed on `" ++ obj_path ++ "`: " ++ nm.stderr)
         }
-        ZeroCRuntimeLinker.audit_nm_undef_output(nm.stdout, obj_path)
+        let n = ZeroCRuntimeLinker.audit_nm_undef_output(nm.stdout, obj_path)?
+        if n < 0 {
+            return Err("invalid undef count")
+        }
+        Ok(n)
     }
 
     /// Compiles `packages/taut-rt/zero_c/` directly via Kova (`--backend kova --lib obj --no-runtime`)
@@ -211,7 +239,12 @@ impl ZeroCRuntimeLinker {
         rt_root Text,
         target Text,
         opt_level spec.OptLevel
-    ) Result[ZeroCRuntimeArtifact, Text] {
+    ) Result[ZeroCRuntimeArtifact, Text]
+        ensures match result { Ok(_) => rt_root.len() > 0, Err(_) => true }
+    {
+        if rt_root.len() == 0 {
+            return Err("empty runtime root directory")
+        }
         let zero_c_dir = loader.PathUtil.join(rt_root, "zero_c")
         let opt_name = opt_level.cli_name()
         let src_digest = ZeroCRuntimeLinker.compute_zero_c_source_digest(zero_c_dir, target, opt_name)?
@@ -296,19 +329,25 @@ impl ZeroCRuntimeLinker {
                 rt_root = rt_root
                 zero_c_dir = zero_c_dir
                 obj_path = obj_path
-                obj_bytes = ArtifactBytes.from(len(raw_bytes))
+                obj_bytes = ArtifactBytes.from(raw_bytes.len())
                 obj_sha256 = obj_sha
         })
     }
 
     /// Links user Kova `.o` + Pure-Taut Zero-C11 `zero_c.o` directly with ZERO C11 files
     /// and ZERO Rust runtime objects.
-    pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[Bool, Text] {
-        let link_res = process.Process.spawn_capture("cc", [app_obj, zero_c_obj, "-o", out_bin])
-        if !link_res.is_ok() {
-            return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+    pub fn link_zero_c_executable(app_obj Text, zero_c_obj Text, out_bin Text) Result[Bool, Text]
+        ensures match result { Ok(_) => out_bin.len() > 0, Err(_) => true }
+    {
+        if app_obj.len() == 0 || zero_c_obj.len() == 0 || out_bin.len() == 0 {
+            Err("empty link object or output path")
+        } else {
+            let link_res = LinkRspHelper.spawn_cc_link("cc", [app_obj, zero_c_obj, "-o", out_bin], "", "")?
+            if !link_res.is_ok() {
+                return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+            }
+            Ok(true)
         }
-        Ok(true)
     }
 
     /// Links user Kova `.o` + Pure-Taut Zero-C11 `zero_c.o` + optional companion `.o`/`-L`/`-l`/`--linker`/`--sysroot`.
@@ -319,33 +358,45 @@ impl ZeroCRuntimeLinker {
         out_bin Text,
         target Text,
         opts CompileOptions
-    ) Result[Bool, Text] {
-        let cc_bin = CompanionBuildHelper.find_cc_bin()
-        var cc_args List[Text] = []
-        if target == "x86_64-macos" {
-            cc_args.push("-arch")
-            cc_args.push("x86_64")
+    ) Result[Bool, Text]
+        ensures match result { Ok(_) => out_bin.len() > 0, Err(_) => true }
+    {
+        if app_obj.len() == 0 || zero_c_obj.len() == 0 || out_bin.len() == 0 {
+            Err("empty link object or output path")
+        } else {
+            let cc_bin = CompanionBuildHelper.find_cc_bin()
+            var cc_args List[Text] = []
+            if target == "x86_64-macos" {
+                cc_args.push("-arch")
+                cc_args.push("x86_64")
+            }
+            CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
+            CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
+            cc_args.push(app_obj)
+            cc_args.push(zero_c_obj)
+            var ei = 0
+            while ei < extra_objs.len() {
+                cc_args.push(extra_objs[ei])
+                ei = d_inc(ei)
+            }
+            CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+            cc_args.push("-o")
+            cc_args.push(out_bin)
+            let link_res = LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, "")?
+            if !link_res.is_ok() {
+                return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+            }
+            Ok(true)
         }
-        CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
-        cc_args.push(app_obj)
-        cc_args.push(zero_c_obj)
-        var ei = 0
-        while ei < len(extra_objs) {
-            cc_args.push(extra_objs[ei])
-            ei = d_inc(ei)
-        }
-        CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
-        cc_args.push("-o")
-        cc_args.push(out_bin)
-        let link_res = process.Process.spawn_capture(cc_bin, cc_args)
-        if !link_res.is_ok() {
-            return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
-        }
-        Ok(true)
     }
 
     /// Runs `otool -L <bin>` on macOS and returns the linked dynamic library paths.
-    pub fn list_macos_dylibs(bin_path Text) Result[List[Text], Text] {
+    pub fn list_macos_dylibs(bin_path Text) Result[List[Text], Text]
+        ensures match result { Ok(_) => bin_path.len() > 0, Err(_) => true }
+    {
+        if bin_path.len() == 0 {
+            return Err("empty binary path")
+        }
         let res = process.Process.spawn_capture("otool", ["-L", bin_path])
         if !res.is_ok() {
             return Err("`otool -L` failed on `" ++ bin_path ++ "`: " ++ res.stderr)
@@ -353,7 +404,7 @@ impl ZeroCRuntimeLinker {
         var dylibs List[Text] = []
         let lines = res.stdout.lines()
         var i = 1
-        while i < len(lines) {
+        while i < lines.len() {
             let line = lines[i].trim()
             if !line.is_empty() {
                 var sp Int = line.len()

@@ -9,14 +9,18 @@ import std.mem
 
 @mem.no_heap
 @ffi.export("taut_sched_enter_blocking_ret")
-pub fn rt_sched_enter_blocking_ret() Int {
+pub fn rt_sched_enter_blocking_ret() Int
+    ensures result == 0
+{
     rt_sched_enter_blocking()
     0
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_exit_blocking_ret")
-pub fn rt_sched_exit_blocking_ret() Int {
+pub fn rt_sched_exit_blocking_ret() Int
+    ensures result == 0
+{
     rt_sched_exit_blocking()
     0
 }
@@ -44,7 +48,9 @@ pub fn rt_sched_block_on_pending_async(frame Int) Int {
 }
 
 @ffi.export("taut_sched_yield")
-pub fn rt_sched_yield() Int {
+pub fn rt_sched_yield() Int
+    ensures result == 0
+{
     rt_sched_preempt_point()
     0
 }

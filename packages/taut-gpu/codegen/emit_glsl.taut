@@ -4,6 +4,7 @@
 // `shared` arrays, `barrier()`, `subgroupAdd(...)`, and `gl_GlobalInvocationID`.
 
 import std.text
+import std.verify
 
 pure fn glsl_scalar(sc GpuScalarKind) Text {
     match sc {
@@ -279,6 +280,7 @@ pure fn glsl_emit_stmts(b text.TextBuilder, k GpuKernel, sids List[StmtIdx], ind
 
 impl GpuKernel {
     /// Emits a standalone Vulkan GLSL 450 compute shader (`.comp`) for this kernel.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_glsl_comp(self) Text {
         let b = text.TextBuilder.new()
         b.push_line("#version 450")
@@ -350,17 +352,25 @@ impl GpuKernel {
 impl GpuModule {
     /// Emits Vulkan GLSL 450 compute shader source(s) concatenated cleanly for single-string inspection,
     /// or use `emit_target(GpuTargetGlsl)` for one `.comp` file per kernel.
+    @codegen.used
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_glsl(self) Text {
-        let b = text.TextBuilder.new()
-        let kn = self.kernels.len()
-        var ki = 0
-        while ki < kn {
-            if ki > 0 {
-                b.push_line("")
+        if self.kernels.len() == 0 {
+            ""
+        } else {
+            let kn = self.kernels.len()
+            let b = text.TextBuilder.new()
+            var ki = 0
+            while ki < kn
+                invariant 0 <= ki && ki <= kn
+            {
+                if ki > 0 {
+                    b.push_line("")
+                }
+                b.push(self.kernels[ki].emit_glsl_comp())
+                ki += 1
             }
-            b.push(self.kernels[ki].emit_glsl_comp())
-            ki += 1
+            b.finish()
         }
-        b.finish()
     }
 }

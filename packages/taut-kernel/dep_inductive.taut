@@ -28,6 +28,36 @@ record ParsedCtor {
     pub ret_indices List[TermId]
 }
 
+record ParsedIndHeader {
+    pub param_fvs          List[ParamBinder]
+    pub index_fvs          List[ParamBinder]
+    pub sort_level         LevelId
+    pub is_definitely_prop Bool
+    pub may_be_prop        Bool
+}
+
+record PeeledCtor {
+    pub cctx       LocalCtx
+    pub cparam_fvs List[FVarId]
+    pub fields     List[CtorFieldInfo]
+    pub ret_ty     TermId
+}
+
+pure fn pick_fresh_elim_param(lps List[Text]) Text {
+    if !text_list_contains(lps, "u_elim") {
+        return "u_elim"
+    }
+    var k = 0
+    while k < 1024 {
+        let cand = "u_elim_" ++ text.from_int(k)
+        if !text_list_contains(lps, cand) {
+            return cand
+        }
+        k = step_inc(k)
+    }
+    "u_elim_fresh"
+}
+
 pure fn text_list_contains(xs List[Text], target Text) Bool {
     let n = xs.len()
     var i = 0
@@ -133,40 +163,97 @@ impl DepIndVerifier {
         if ind_name.len() == 0 {
             return false
         }
-        match kernel.whnf(ctx, field_ty, if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }) {
-            Err(_) => false
-            Ok(w) => {
-                let (head, _) = kernel.terms.split_app(w)
-                match kernel.terms.as_named_ref(head) {
-                    Some((hname, _)) => hname == ind_name
-                    None => false
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        var cur = field_ty
+        var cur_ctx = ctx
+        var guard = 0
+        while guard < 32 {
+            match kernel.whnf(cur_ctx, cur, fuel) {
+                // @allow(silent_err_swallow: boolean predicate conservatively returns false on whnf error)
+                Err(_) => { return false }
+                Ok(w) => {
+                    let nd = kernel.terms.node(w)
+                    if nd.tag == Pi {
+                        let fv = kernel.fresh_fvar()
+                        cur_ctx.push_var(fv, nd.name, nd.t0)
+                        let fv_t = kernel.terms.mk_fvar(fv)
+                        cur = kernel.terms.subst(nd.t1, 0, fv_t, 0)
+                        guard = step_inc(guard)
+                        continue
+                    }
+                    let (head, _) = kernel.terms.split_app(w)
+                    return match kernel.terms.as_named_ref(head) {
+                        Some((hname, _)) => hname == ind_name
+                        None => false
+                    }
                 }
             }
         }
+        false
     }
 
-    /// Registers a verified indexed inductive family, enforcing strict positivity,
-    /// universe containment, non-subsingleton `Prop` large-elimination guard, and
-    /// automatic dependent recursor (`I.rec`) synthesis.
-    pub pure fn add_inductive(
-        inout kernel DepKernel,
+    /// Validates inductive, constructor, and synthesized recursor names (`K4`) plus
+    /// universe parameter uniqueness and closure (`K2`) before mutating `kernel`.
+    pure fn validate_inductive_names_and_levels(
+        kernel DepKernel,
         decl DepIndInput
-    ) Result[Bool, KernelErr]
-        ensures match result {
-        Ok(_) => kernel.entries.len() >= 1
-        Err(_) => true
-    }
-    {
+    ) Result[Bool, KernelErr] {
+        if decl.name.len() == 0 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty inductive declaration name"))
+        }
         if kernel.has_entry(decl.name) {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate inductive declaration `" ++ decl.name ++ "`"))
         }
-        let ctx0 = LocalCtx.new()
-        match kernel.infer_sort(ctx0, decl.ty, if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }) {
-            Err(e) => { return Err(e) }
-            Ok(_) => {}
+        let rec_name = decl.name ++ ".rec"
+        if kernel.has_entry(rec_name) {
+            return Err(KernelErr.new(
+                    KernelErrCode.InvalidInput,
+                    "recursor name `" ++ rec_name ++ "` collides with existing declaration"
+            ))
         }
+        discard LevelArena.check_params_unique(decl.level_params)?
+        if !kernel.terms.all_level_params_defined(kernel.levels, decl.ty, decl.level_params, 0) {
+            return Err(KernelErr.new(
+                    UniverseMismatch,
+                    "inductive `" ++ decl.name ++ "` type references undeclared universe level parameter"
+            ))
+        }
+        var seen_ctors List[Text] = []
+        let clen = decl.ctors.len()
+        var ci = 0
+        while ci < clen {
+            let ctor = decl.ctors[ci]
+            if ctor.name.len() == 0 {
+                return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty constructor name in inductive `" ++ decl.name ++ "`"))
+            }
+            if ctor.name == decl.name || ctor.name == rec_name {
+                return Err(KernelErr.new(
+                        KernelErrCode.InvalidInput,
+                        "constructor `" ++ ctor.name ++ "` collides with inductive or recursor name"
+                ))
+            }
+            if text_list_contains(seen_ctors, ctor.name) || kernel.has_entry(ctor.name) {
+                return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate constructor `" ++ ctor.name ++ "`"))
+            }
+            if !kernel.terms.all_level_params_defined(kernel.levels, ctor.ty, decl.level_params, 0) {
+                return Err(KernelErr.new(
+                        UniverseMismatch,
+                        "constructor `" ++ ctor.name ++ "` references undeclared universe level parameter"
+                ))
+            }
+            seen_ctors.push(ctor.name)
+            ci = step_inc(ci)
+        }
+        Ok(true)
+    }
 
-        // Decompose inductive type into `params`, `indices`, and resulting `Sort(sort_level)`.
+    /// Typechecks `decl.ty` and decomposes it into params, indices, and normalized result sort (`K1`).
+    pure fn parse_inductive_header(
+        inout kernel DepKernel,
+        decl DepIndInput
+    ) Result[ParsedIndHeader, KernelErr] {
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        discard kernel.infer_sort(LocalCtx.new(), decl.ty, fuel)?
         var ctx = LocalCtx.new()
         var cur = decl.ty
         var param_fvs List[ParamBinder] = []
@@ -174,14 +261,7 @@ impl DepIndVerifier {
         var arity_pos = 0
         var peel_guard = 0
         while peel_guard < 128 {
-            let cur_w = match kernel.whnf(
-                ctx,
-                cur,
-                if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-            ) {
-                Err(e) => { return Err(e) }
-                Ok(t) => t
-            }
+            let cur_w = kernel.whnf(ctx, cur, fuel)?
             let cnd = kernel.terms.node(cur_w)
             if cnd.tag != Pi {
                 cur = cur_w
@@ -202,24 +282,316 @@ impl DepIndVerifier {
         if param_fvs.len() != decl.num_params || decl.num_params > 128 {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive `" ++ decl.name ++ "` parameter arity mismatch"))
         }
-        let final_w = match kernel.whnf(
-            ctx,
-            cur,
-            if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-        ) {
-            Err(e) => { return Err(e) }
-            Ok(t) => t
+        if index_fvs.len() > 128 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive `" ++ decl.name ++ "` index arity exceeds limit"))
         }
+        let final_w = kernel.whnf(ctx, cur, fuel)?
         let fnd = kernel.terms.node(final_w)
         if fnd.tag != Sort {
             return Err(KernelErr.new(TypeMismatch, "inductive `" ++ decl.name ++ "` must end in a Sort"))
         }
         let sort_level = kernel.levels.normalize(fnd.level, 0)
-        let is_prop = !kernel.levels.is_definitely_nonzero(sort_level, 0)
-        let num_indices = index_fvs.len()
-        if num_indices > 128 {
-            return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive `" ++ decl.name ++ "` index arity exceeds limit"))
+        // K1 duality: ONLY provably-Zero `Prop` is impredicative for field universe checks,
+        // while ANY sort that may specialize to `Prop` (`!is_definitely_nonzero`) must pass
+        // the subsingleton guard before allowing large elimination.
+        let is_definitely_prop = kernel.levels.is_definitely_zero(sort_level, 0)
+        let may_be_prop = !kernel.levels.is_definitely_nonzero(sort_level, 0)
+        Ok(ParsedIndHeader { param_fvs, index_fvs, sort_level, is_definitely_prop, may_be_prop })
+    }
+
+    /// Checks that any recursive occurrence of `ind_name` at the head of a constructor field
+    /// carries exact uniform universe arguments `[Param(p) for p in lps]` (`K3`).
+    pure fn check_recursive_head_levels(
+        inout kernel DepKernel,
+        ctx LocalCtx,
+        ind_name Text,
+        lps List[Text],
+        field_ty TermId,
+        depth Int
+    ) Result[Bool, KernelErr] {
+        if depth > 128 {
+            return Err(KernelErr.new(FuelExhausted, "recursive field level check depth exceeded"))
         }
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        let w = kernel.whnf(ctx, field_ty, fuel)?
+        let nd = kernel.terms.node(w)
+        if nd.tag == Pi {
+            let fv = kernel.fresh_fvar()
+            var ctx2 = ctx
+            ctx2.push_var(fv, nd.name, nd.t0)
+            let fv_t = kernel.terms.mk_fvar(fv)
+            let cod_f = kernel.terms.subst(nd.t1, 0, fv_t, 0)
+            return DepIndVerifier.check_recursive_head_levels(kernel, ctx2, ind_name, lps, cod_f, step_inc(depth))
+        }
+        let (head, _) = kernel.terms.split_app(w)
+        match kernel.terms.as_named_ref(head) {
+            Some((hname, hlevels)) => {
+                if hname == ind_name && !kernel.levels.levels_match_params(hlevels, lps) {
+                    return Err(KernelErr.new(
+                            UniverseMismatch,
+                            "recursive field occurrence of `" ++ ind_name ++ "` has non-uniform universe level arguments"
+                    ))
+                }
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+
+    /// Peels constructor parameter binders and constructor fields, enforcing uniform param types,
+    /// strict positivity, uniform recursive universe args (`K3`), and predicative universe containment (`K1`).
+    pure fn peel_ctor_params_and_fields(
+        inout kernel DepKernel,
+        decl DepIndInput,
+        hdr ParsedIndHeader,
+        ctor DepCtorInput
+    ) Result[PeeledCtor, KernelErr] {
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        discard kernel.infer_sort(LocalCtx.new(), ctor.ty, fuel)?
+        if hdr.param_fvs.len() != decl.num_params {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive `" ++ decl.name ++ "` parameter arity mismatch"))
+        }
+        var cctx = LocalCtx.new()
+        var ccur = ctor.ty
+        var cparam_fvs List[FVarId] = []
+        var pi = 0
+        while pi < decl.num_params && pi < hdr.param_fvs.len() {
+            let ccur_w = kernel.whnf(cctx, ccur, fuel)?
+            let pnd = kernel.terms.node(ccur_w)
+            if pnd.tag != Pi {
+                return Err(KernelErr.new(KernelErrCode.InvalidInput, "constructor `" ++ ctor.name ++ "` has too few parameter binders"))
+            }
+            var expected_pdom = hdr.param_fvs[pi].ty
+            var pk = 0
+            while pk < cparam_fvs.len() && pk < hdr.param_fvs.len() {
+                let abs_p = kernel.terms.abstract_fvar(expected_pdom, hdr.param_fvs[pk].fv, 0, 0)
+                let cp_fv = kernel.terms.mk_fvar(cparam_fvs[pk])
+                expected_pdom = kernel.terms.subst(abs_p, 0, cp_fv, 0)
+                pk = step_inc(pk)
+            }
+            let eq_p = kernel.is_def_eq(cctx, pnd.t0, expected_pdom, fuel)?
+            if !eq_p || kernel.terms.contains_const(pnd.t0, decl.name, 0) {
+                return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor.name ++ "` parameter type mismatch"))
+            }
+            let cfv = kernel.fresh_fvar()
+            cctx.push_var(cfv, pnd.name, pnd.t0)
+            cparam_fvs.push(cfv)
+            let cfv_t = kernel.terms.mk_fvar(cfv)
+            ccur = kernel.terms.subst(pnd.t1, 0, cfv_t, 0)
+            pi = step_inc(pi)
+        }
+        var fields List[CtorFieldInfo] = []
+        var fguard = 0
+        while fguard < 128 {
+            let ccur_w = kernel.whnf(cctx, ccur, fuel)?
+            let flnd = kernel.terms.node(ccur_w)
+            if flnd.tag != Pi {
+                ccur = ccur_w
+                break
+            }
+            discard DepIndVerifier.check_strict_positivity(kernel, cctx, decl.name, flnd.t0, 0)?
+            discard DepIndVerifier.check_recursive_head_levels(
+                kernel,
+                cctx,
+                decl.name,
+                decl.level_params,
+                flnd.t0,
+                0
+            )?
+            let fsort = kernel.infer_sort(cctx, flnd.t0, fuel)?
+            if !hdr.is_definitely_prop && !kernel.levels.leq(fsort, hdr.sort_level, 0) {
+                return Err(KernelErr.new(
+                        UniverseMismatch,
+                        "constructor `" ++ ctor.name ++ "` field lives in higher universe than inductive `" ++ decl.name ++ "`"
+                ))
+            }
+            let is_rec = DepIndVerifier.is_direct_recursive_field(kernel, cctx, decl.name, flnd.t0)
+            let ffv = kernel.fresh_fvar()
+            cctx.push_var(ffv, flnd.name, flnd.t0)
+            fields.push(CtorFieldInfo { fv = ffv, name = flnd.name, ty = flnd.t0, is_rec })
+            let ffv_t = kernel.terms.mk_fvar(ffv)
+            ccur = kernel.terms.subst(flnd.t1, 0, ffv_t, 0)
+            fguard = step_inc(fguard)
+        }
+        Ok(PeeledCtor { cctx, cparam_fvs, fields, ret_ty = ccur })
+    }
+
+    /// Validates constructor return head (`K3`), uniform params, return-index positivity (`K8`),
+    /// subsingleton index recovery, and remaps `cparam_fvs` -> `hdr.param_fvs`.
+    pure fn validate_ctor_return_and_remap(
+        inout kernel DepKernel,
+        decl DepIndInput,
+        hdr ParsedIndHeader,
+        ctor_name Text,
+        peeled PeeledCtor,
+        clen Int
+    ) Result[(ParsedCtor, Int), KernelErr] {
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        let ret_w = kernel.whnf(peeled.cctx, peeled.ret_ty, fuel)?
+        let (rhead, rargs) = kernel.terms.split_app(ret_w)
+        match kernel.terms.as_named_ref(rhead) {
+            Some((rn, rlevels)) => {
+                if rn != decl.name {
+                    return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor_name ++ "` does not return `" ++ decl.name ++ "`"))
+                }
+                if !kernel.levels.levels_match_params(rlevels, decl.level_params) {
+                    return Err(KernelErr.new(
+                            UniverseMismatch,
+                            "constructor `" ++ ctor_name ++ "` return type universe levels do not match `" ++ decl.name ++ "`"
+                    ))
+                }
+            }
+            None => {
+                return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor_name ++ "` does not return `" ++ decl.name ++ "`"))
+            }
+        }
+        let expected_rargs = wrapping { decl.num_params + hdr.index_fvs.len() }
+        if rargs.len() != expected_rargs || peeled.cparam_fvs.len() != decl.num_params {
+            return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor_name ++ "` return arity mismatch for `" ++ decl.name ++ "`"))
+        }
+        var rpi = 0
+        while rpi < decl.num_params && rpi < peeled.cparam_fvs.len() && rpi < rargs.len() {
+            let pfvt = kernel.terms.mk_fvar(peeled.cparam_fvs[rpi])
+            let eq_rp = kernel.is_def_eq(peeled.cctx, rargs[rpi], pfvt, fuel)?
+            if !eq_rp || kernel.terms.contains_const(rargs[rpi], decl.name, 0) {
+                return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor_name ++ "` non-uniform parameter"))
+            }
+            rpi = step_inc(rpi)
+        }
+        let ret_indices = slice_term_ids(rargs, decl.num_params, rargs.len())
+        // K8: Inductive type MUST NOT occur anywhere inside its own constructor return type indices.
+        var rix_k = 0
+        while rix_k < ret_indices.len() {
+            if kernel.terms.contains_const(ret_indices[rix_k], decl.name, 0) {
+                return Err(KernelErr.new(
+                        NonPositiveInductive,
+                        "strict positivity violation: inductive `" ++ decl.name ++ "` occurs in constructor `" ++ ctor_name ++ "` return index"
+                ))
+            }
+            rix_k = step_inc(rix_k)
+        }
+        var unindexed = 0
+        if hdr.may_be_prop && clen == 1 {
+            unindexed = DepIndVerifier.count_unindexed_non_prop_fields(
+                kernel,
+                peeled.cctx,
+                peeled.fields,
+                ret_indices
+            )?
+        }
+        let remapped = DepIndVerifier.remap_ctor_params(
+            kernel,
+            ctor_name,
+            hdr.param_fvs,
+            peeled.cparam_fvs,
+            peeled.fields,
+            ret_indices
+        )
+        Ok((remapped, unindexed))
+    }
+
+    /// Counts non-`Prop` constructor fields not recoverable from return indices (DEF-160).
+    pure fn count_unindexed_non_prop_fields(
+        inout kernel DepKernel,
+        cctx LocalCtx,
+        fields List[CtorFieldInfo],
+        ret_indices List[TermId]
+    ) Result[Int, KernelErr]
+        ensures match result {
+        Ok(n) => n >= 0
+        Err(_) => true
+    }
+    {
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        var unindexed = 0
+        let flen = fields.len()
+        var fi = 0
+        while fi < flen
+            invariant unindexed >= 0
+        {
+            let f = fields[fi]
+            let fsort_raw = kernel.infer_sort(cctx, f.ty, fuel)?
+            let fsort = kernel.levels.normalize(fsort_raw, 0)
+            if kernel.levels.node(fsort).tag != Zero {
+                var recoverable = false
+                var ri = 0
+                while ri < ret_indices.len() {
+                    let rec_ok = DepIndVerifier.is_fvar_recoverable_from_index(kernel, cctx, ret_indices[ri], f.fv, 0)?
+                    if rec_ok {
+                        recoverable = true
+                        break
+                    }
+                    ri = step_inc(ri)
+                }
+                if !recoverable {
+                    unindexed = step_inc(unindexed)
+                }
+            }
+            fi = step_inc(fi)
+        }
+        Ok(unindexed)
+    }
+
+    pure fn remap_ctor_params(
+        inout kernel DepKernel,
+        ctor_name Text,
+        param_fvs List[ParamBinder],
+        cparam_fvs List[FVarId],
+        fields List[CtorFieldInfo],
+        ret_indices List[TermId]
+    ) ParsedCtor {
+        var remapped_fields List[CtorFieldInfo] = []
+        var fi = 0
+        while fi < fields.len() {
+            var fdom = fields[fi].ty
+            var rpk = 0
+            while rpk < cparam_fvs.len() && rpk < param_fvs.len() {
+                let abs_f = kernel.terms.abstract_fvar(fdom, cparam_fvs[rpk], 0, 0)
+                let pfv_t = kernel.terms.mk_fvar(param_fvs[rpk].fv)
+                fdom = kernel.terms.subst(abs_f, 0, pfv_t, 0)
+                rpk = step_inc(rpk)
+            }
+            remapped_fields.push(CtorFieldInfo {
+                    fv = fields[fi].fv,
+                    name = fields[fi].name,
+                    ty = fdom,
+                    is_rec = fields[fi].is_rec,
+            })
+            fi = step_inc(fi)
+        }
+        var remapped_indices List[TermId] = []
+        var ri = 0
+        while ri < ret_indices.len() {
+            var rix = ret_indices[ri]
+            var rpk2 = 0
+            while rpk2 < cparam_fvs.len() && rpk2 < param_fvs.len() {
+                let abs_ix = kernel.terms.abstract_fvar(rix, cparam_fvs[rpk2], 0, 0)
+                let pfv_t2 = kernel.terms.mk_fvar(param_fvs[rpk2].fv)
+                rix = kernel.terms.subst(abs_ix, 0, pfv_t2, 0)
+                rpk2 = step_inc(rpk2)
+            }
+            remapped_indices.push(rix)
+            ri = step_inc(ri)
+        }
+        ParsedCtor { name = ctor_name, fields = remapped_fields, ret_indices = remapped_indices }
+    }
+
+    /// Registers a verified indexed inductive family, enforcing strict positivity (`K8`),
+    /// universe parameter hygiene (`K2`), uniform return-head levels (`K3`), unique names (`K4`),
+    /// predicative universe containment (`K1`), non-subsingleton `Prop` large-elimination guard,
+    /// and automatic dependent recursor (`I.rec`) synthesis.
+    pub pure fn add_inductive(
+        inout kernel DepKernel,
+        decl DepIndInput
+    ) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => kernel.entries.len() >= 1
+        Err(_) => true
+    }
+    {
+        discard DepIndVerifier.validate_inductive_names_and_levels(kernel, decl)?
+        let hdr = DepIndVerifier.parse_inductive_header(kernel, decl)?
+        let num_indices = hdr.index_fvs.len()
 
         // Temporarily register inductive head so constructors can reference `decl.name`.
         let empty_rules List[DepRecRule] = []
@@ -235,7 +607,7 @@ impl DepIndVerifier {
                 num_indices,
                 num_minors = decl.ctors.len(),
                 num_fields = 0,
-                sort_level,
+                sort_level = hdr.sort_level,
                 is_subsingleton_prop = false,
                 rules = empty_rules,
         })
@@ -246,277 +618,36 @@ impl DepIndVerifier {
         var ci = 0
         while ci < clen {
             let ctor = decl.ctors[ci]
-            if kernel.has_entry(ctor.name) {
-                kernel.remove_entry(decl.name)
-                return Err(KernelErr.new(KernelErrCode.InvalidInput, "duplicate constructor `" ++ ctor.name ++ "`"))
-            }
-            match kernel.infer_sort(
-                LocalCtx.new(),
-                ctor.ty,
-                if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-            ) {
+            let peeled = match DepIndVerifier.peel_ctor_params_and_fields(kernel, decl, hdr, ctor) {
+                Ok(v) => v
                 Err(e) => {
                     kernel.remove_entry(decl.name)
                     return Err(e)
                 }
-                Ok(_) => {}
             }
-
-            var cctx = LocalCtx.new()
-            var ccur = ctor.ty
-            var cparam_fvs List[FVarId] = []
-            var pi = 0
-            while pi < decl.num_params {
-                let ccur_w = match kernel.whnf(
-                    cctx,
-                    ccur,
-                    if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-                ) {
-                    Err(e) => {
-                        kernel.remove_entry(decl.name)
-                        return Err(e)
-                    }
-                    Ok(t) => t
-                }
-                let pnd = kernel.terms.node(ccur_w)
-                if pnd.tag != Pi {
-                    kernel.remove_entry(decl.name)
-                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "constructor `" ++ ctor.name ++ "` has too few parameter binders"))
-                }
-                var expected_pdom = param_fvs[pi].ty
-                var pk = 0
-                while pk < cparam_fvs.len() {
-                    let abs_p = kernel.terms.abstract_fvar(expected_pdom, param_fvs[pk].fv, 0, 0)
-                    let cp_fv = kernel.terms.mk_fvar(cparam_fvs[pk])
-                    expected_pdom = kernel.terms.subst(abs_p, 0, cp_fv, 0)
-                    pk = step_inc(pk)
-                }
-                let eq_p = match kernel.is_def_eq(
-                    cctx,
-                    pnd.t0,
-                    expected_pdom,
-                    if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-                ) {
-                    Err(e) => {
-                        kernel.remove_entry(decl.name)
-                        return Err(e)
-                    }
-                    Ok(v) => v
-                }
-                if !eq_p {
-                    kernel.remove_entry(decl.name)
-                    return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor.name ++ "` parameter type mismatch"))
-                }
-                let cfv = kernel.fresh_fvar()
-                cctx.push_var(cfv, pnd.name, pnd.t0)
-                cparam_fvs.push(cfv)
-                let cfv_t = kernel.terms.mk_fvar(cfv)
-                ccur = kernel.terms.subst(pnd.t1, 0, cfv_t, 0)
-                pi = step_inc(pi)
-            }
-
-            var fields List[CtorFieldInfo] = []
-            var fguard = 0
-            while fguard < 128 {
-                let ccur_w = match kernel.whnf(
-                    cctx,
-                    ccur,
-                    if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-                ) {
-                    Err(e) => {
-                        kernel.remove_entry(decl.name)
-                        return Err(e)
-                    }
-                    Ok(t) => t
-                }
-                let flnd = kernel.terms.node(ccur_w)
-                if flnd.tag != Pi {
-                    ccur = ccur_w
-                    break
-                }
-                // 1. Strict positivity check on every field!
-                match DepIndVerifier.check_strict_positivity(kernel, cctx, decl.name, flnd.t0, 0) {
-                    Err(e) => {
-                        kernel.remove_entry(decl.name)
-                        return Err(e)
-                    }
-                    Ok(_) => {}
-                }
-                // 2. Universe containment check for non-Prop inductives!
-                let fsort = match kernel.infer_sort(
-                    cctx,
-                    flnd.t0,
-                    if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-                ) {
-                    Err(e) => {
-                        kernel.remove_entry(decl.name)
-                        return Err(e)
-                    }
-                    Ok(l) => l
-                }
-                if !is_prop && !kernel.levels.leq(fsort, sort_level, 0) {
-                    kernel.remove_entry(decl.name)
-                    return Err(KernelErr.new(
-                            UniverseMismatch,
-                            "constructor `" ++ ctor.name ++ "` field lives in higher universe than inductive `" ++ decl.name ++ "`"
-                    ))
-                }
-                let is_rec = DepIndVerifier.is_direct_recursive_field(kernel, cctx, decl.name, flnd.t0)
-                let ffv = kernel.fresh_fvar()
-                cctx.push_var(ffv, flnd.name, flnd.t0)
-                fields.push(CtorFieldInfo { fv = ffv, name = flnd.name, ty = flnd.t0, is_rec })
-                let ffv_t = kernel.terms.mk_fvar(ffv)
-                ccur = kernel.terms.subst(flnd.t1, 0, ffv_t, 0)
-                fguard = step_inc(fguard)
-            }
-
-            // 3. Constructor return head must be `I params... indices...`
-            let ret_w = match kernel.whnf(
-                cctx,
-                ccur,
-                if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+            let validated = match DepIndVerifier.validate_ctor_return_and_remap(
+                kernel,
+                decl,
+                hdr,
+                ctor.name,
+                peeled,
+                clen
             ) {
+                Ok(v) => v
                 Err(e) => {
                     kernel.remove_entry(decl.name)
                     return Err(e)
                 }
-                Ok(t) => t
             }
-            let (rhead, rargs) = kernel.terms.split_app(ret_w)
-            var ok_head = false
-            match kernel.terms.as_named_ref(rhead) {
-                Some((rn, _)) => {
-                    if rn == decl.name {
-                        ok_head = true
-                    }
-                }
-                None => {}
-            }
-            let expected_rargs = wrapping { decl.num_params + num_indices }
-            if !ok_head || rargs.len() != expected_rargs {
-                kernel.remove_entry(decl.name)
-                return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor.name ++ "` does not return `" ++ decl.name ++ "`"))
-            }
-            var rpi = 0
-            while rpi < decl.num_params {
-                let pfvt = kernel.terms.mk_fvar(cparam_fvs[rpi])
-                let eq_rp = match kernel.is_def_eq(
-                    cctx,
-                    rargs[rpi],
-                    pfvt,
-                    if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-                ) {
-                    Err(e) => {
-                        kernel.remove_entry(decl.name)
-                        return Err(e)
-                    }
-                    Ok(v) => v
-                }
-                if !eq_rp {
-                    kernel.remove_entry(decl.name)
-                    return Err(KernelErr.new(TypeMismatch, "constructor `" ++ ctor.name ++ "` non-uniform parameter"))
-                }
-                rpi = step_inc(rpi)
-            }
-            let ret_indices = slice_term_ids(rargs, decl.num_params, rargs.len())
-
-            // 4. Subsingleton elimination check for `Prop` (and any universe-polymorphic inductive
-            // whose sort could specialize to `Prop`, i.e. `!is_definitely_nonzero`):
-            // Every non-Prop constructor field MUST be uniquely recoverable from a WHNF-normalized
-            // return index via direct variable equality or nested injective data-universe ctors (DEF-160).
-            if is_prop && clen == 1 {
-                let flen = fields.len()
-                var fi = 0
-                while fi < flen {
-                    let f = fields[fi]
-                    let fsort = match kernel.infer_sort(
-                        cctx,
-                        f.ty,
-                        if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
-                    ) {
-                        Err(e) => {
-                            kernel.remove_entry(decl.name)
-                            return Err(e)
-                        }
-                        Ok(l) => kernel.levels.normalize(l, 0)
-                    }
-                    if kernel.levels.node(fsort).tag != Zero {
-                        var recoverable = false
-                        var ri = 0
-                        while ri < ret_indices.len() {
-                            let rec_ok = match DepIndVerifier.is_fvar_recoverable_from_index(
-                                kernel,
-                                cctx,
-                                ret_indices[ri],
-                                f.fv,
-                                0
-                            ) {
-                                Err(e) => {
-                                    kernel.remove_entry(decl.name)
-                                    return Err(e)
-                                }
-                                Ok(v) => v
-                            }
-                            if rec_ok {
-                                recoverable = true
-                                break
-                            }
-                            ri = step_inc(ri)
-                        }
-                        if !recoverable {
-                            non_prop_unindexed_fields = step_inc(non_prop_unindexed_fields)
-                        }
-                    }
-                    fi = step_inc(fi)
-                }
-            }
-
-            // Remap constructor `cparam_fvs` -> `param_fvs` for uniform recursor building
-            var remapped_fields List[CtorFieldInfo] = []
-            var fi2 = 0
-            while fi2 < fields.len() {
-                var fdom = fields[fi2].ty
-                var rpk = 0
-                while rpk < cparam_fvs.len() {
-                    let abs_f = kernel.terms.abstract_fvar(fdom, cparam_fvs[rpk], 0, 0)
-                    let pfv_t = kernel.terms.mk_fvar(param_fvs[rpk].fv)
-                    fdom = kernel.terms.subst(abs_f, 0, pfv_t, 0)
-                    rpk = step_inc(rpk)
-                }
-                remapped_fields.push(CtorFieldInfo {
-                        fv = fields[fi2].fv,
-                        name = fields[fi2].name,
-                        ty = fdom,
-                        is_rec = fields[fi2].is_rec,
-                })
-                fi2 = step_inc(fi2)
-            }
-            var remapped_indices List[TermId] = []
-            var ri2 = 0
-            while ri2 < ret_indices.len() {
-                var rix = ret_indices[ri2]
-                var rpk2 = 0
-                while rpk2 < cparam_fvs.len() {
-                    let abs_ix = kernel.terms.abstract_fvar(rix, cparam_fvs[rpk2], 0, 0)
-                    let pfv_t2 = kernel.terms.mk_fvar(param_fvs[rpk2].fv)
-                    rix = kernel.terms.subst(abs_ix, 0, pfv_t2, 0)
-                    rpk2 = step_inc(rpk2)
-                }
-                remapped_indices.push(rix)
-                ri2 = step_inc(ri2)
-            }
-            parsed_ctors.push(ParsedCtor {
-                    name = ctor.name,
-                    fields = remapped_fields,
-                    ret_indices = remapped_indices,
-            })
+            parsed_ctors.push(validated.0)
+            non_prop_unindexed_fields = wrapping { non_prop_unindexed_fields + validated.1 }
             ci = step_inc(ci)
         }
 
         // Consult pinned large-elimination guard!
         let np_fields = if non_prop_unindexed_fields >= 0 { non_prop_unindexed_fields } else { 0 }
-        let can_large_elim = dep_prop_large_elim_allowed(is_prop, clen, np_fields)
-        let is_subsingleton_prop = is_prop && can_large_elim
+        let can_large_elim = dep_prop_large_elim_allowed(hdr.may_be_prop, clen, np_fields)
+        let is_subsingleton_prop = hdr.may_be_prop && can_large_elim
         kernel.set_entry_subsingleton(decl.name, is_subsingleton_prop)
 
         // Register all constructors
@@ -535,7 +666,7 @@ impl DepIndVerifier {
                     num_indices,
                     num_minors = 0,
                     num_fields = parsed_ctors[ci2].fields.len(),
-                    sort_level,
+                    sort_level = hdr.sort_level,
                     is_subsingleton_prop = false,
                     rules = empty_rules,
             })
@@ -546,8 +677,8 @@ impl DepIndVerifier {
         let rec_entry = DepIndVerifier.build_recursor(
             kernel,
             decl,
-            param_fvs,
-            index_fvs,
+            hdr.param_fvs,
+            hdr.index_fvs,
             parsed_ctors,
             can_large_elim
         )
@@ -649,6 +780,119 @@ impl DepIndVerifier {
         Ok(false)
     }
 
+    pure fn build_recursor_minors(
+        inout kernel DepKernel,
+        decl DepIndInput,
+        param_fvs List[ParamBinder],
+        parsed_ctors List[ParsedCtor],
+        ind_levels List[LevelId],
+        motive_fv FVarId
+    ) (List[ParamBinder], List[DepRecRule]) {
+        var minor_fvs List[ParamBinder] = []
+        var rules List[DepRecRule] = []
+        var ci = 0
+        while ci < parsed_ctors.len() {
+            let pc = parsed_ctors[ci]
+            var ctor_term = kernel.terms.mk_ctor(pc.name, ind_levels)
+            var cp = 0
+            while cp < param_fvs.len() {
+                let cp_fv = kernel.terms.mk_fvar(param_fvs[cp].fv)
+                ctor_term = kernel.terms.mk_app(ctor_term, cp_fv)
+                cp = step_inc(cp)
+            }
+            var cf = 0
+            while cf < pc.fields.len() {
+                let cf_fv = kernel.terms.mk_fvar(pc.fields[cf].fv)
+                ctor_term = kernel.terms.mk_app(ctor_term, cf_fv)
+                cf = step_inc(cf)
+            }
+            let motive_head = kernel.terms.mk_fvar(motive_fv)
+            var minor_body = kernel.terms.mk_apps(motive_head, pc.ret_indices)
+            minor_body = kernel.terms.mk_app(minor_body, ctor_term)
+
+            var rec_positions List[Int] = []
+            var ih_fvs List[ParamBinder] = []
+            var fp = 0
+            while fp < pc.fields.len() {
+                let fld = pc.fields[fp]
+                if fld.is_rec {
+                    rec_positions.push(fp)
+                    // Peel 0 or more leading `Pi` binders for higher-order strictly-positive
+                    // recursive fields (e.g., `AccNat.intro`'s `inv : Π y, Nat.lt y x -> AccNat y`).
+                    var ho_binders List[ParamBinder] = []
+                    var cur_fty = fld.ty
+                    var ho_guard = 0
+                    while ho_guard < 32 {
+                        let fnd = kernel.terms.node(cur_fty)
+                        if fnd.tag != Pi {
+                            break
+                        }
+                        let bfv = kernel.fresh_fvar()
+                        ho_binders.push(ParamBinder { fv = bfv, name = fnd.name, ty = fnd.t0 })
+                        let bfv_t = kernel.terms.mk_fvar(bfv)
+                        cur_fty = kernel.terms.subst(fnd.t1, 0, bfv_t, 0)
+                        ho_guard = step_inc(ho_guard)
+                    }
+                    let (_, fargs) = kernel.terms.split_app(cur_fty)
+                    var ih_ty = kernel.terms.mk_fvar(motive_fv)
+                    if fargs.len() >= decl.num_params {
+                        let rf_indices = slice_term_ids(fargs, decl.num_params, fargs.len())
+                        ih_ty = kernel.terms.mk_apps(ih_ty, rf_indices)
+                    }
+                    var fld_applied = kernel.terms.mk_fvar(fld.fv)
+                    var hbi = 0
+                    while hbi < ho_binders.len() {
+                        let hbt = kernel.terms.mk_fvar(ho_binders[hbi].fv)
+                        fld_applied = kernel.terms.mk_app(fld_applied, hbt)
+                        hbi = step_inc(hbi)
+                    }
+                    ih_ty = kernel.terms.mk_app(ih_ty, fld_applied)
+                    var hbr = ho_binders.len()
+                    while hbr > 0 {
+                        hbr = step_dec(hbr)
+                        if hbr < ho_binders.len() {
+                            let hb = ho_binders[hbr]
+                            let abs_hb = kernel.terms.abstract_fvar(ih_ty, hb.fv, 0, 0)
+                            ih_ty = kernel.terms.mk_pi(hb.name, hb.ty, abs_hb)
+                        }
+                    }
+                    ih_fvs.push(ParamBinder {
+                            fv = kernel.fresh_fvar(),
+                            name = "ih_" ++ fld.name,
+                            ty = ih_ty,
+                    })
+                }
+                fp = step_inc(fp)
+            }
+            var ihr = ih_fvs.len()
+            while ihr > 0 {
+                ihr = step_dec(ihr)
+                let ihb = ih_fvs[ihr]
+                let abs_ih = kernel.terms.abstract_fvar(minor_body, ihb.fv, 0, 0)
+                minor_body = kernel.terms.mk_pi(ihb.name, ihb.ty, abs_ih)
+            }
+            var fr = pc.fields.len()
+            while fr > 0 {
+                fr = step_dec(fr)
+                let fb = pc.fields[fr]
+                let abs_fb = kernel.terms.abstract_fvar(minor_body, fb.fv, 0, 0)
+                minor_body = kernel.terms.mk_pi(fb.name, fb.ty, abs_fb)
+            }
+            minor_fvs.push(ParamBinder {
+                    fv = kernel.fresh_fvar(),
+                    name = "minor_" ++ pc.name,
+                    ty = minor_body,
+            })
+            rules.push(DepRecRule {
+                    ctor_name = pc.name,
+                    num_fields = pc.fields.len(),
+                    rec_field_positions = rec_positions,
+            })
+            ci = step_inc(ci)
+        }
+        (minor_fvs, rules)
+    }
+
     pure fn build_recursor(
         inout kernel DepKernel,
         decl DepIndInput,
@@ -662,10 +906,7 @@ impl DepIndVerifier {
         var rec_lparams List[Text] = []
         var elim_level = LevelId.from(0)
         if can_large_elim {
-            var ep = "u_elim"
-            if text_list_contains(decl.level_params, ep) {
-                ep = "u_elim_0"
-            }
+            let ep = pick_fresh_elim_param(decl.level_params)
             rec_lparams.push(ep)
             elim_level = kernel.levels.param(ep)
         }
@@ -711,77 +952,14 @@ impl DepIndVerifier {
         let motive_fv = kernel.fresh_fvar()
 
         // 2. Minor premises for each constructor
-        var minor_fvs List[ParamBinder] = []
-        var rules List[DepRecRule] = []
-        var ci = 0
-        while ci < parsed_ctors.len() {
-            let pc = parsed_ctors[ci]
-            var ctor_term = kernel.terms.mk_ctor(pc.name, ind_levels)
-            var cp = 0
-            while cp < param_fvs.len() {
-                let cp_fv = kernel.terms.mk_fvar(param_fvs[cp].fv)
-                ctor_term = kernel.terms.mk_app(ctor_term, cp_fv)
-                cp = step_inc(cp)
-            }
-            var cf = 0
-            while cf < pc.fields.len() {
-                let cf_fv = kernel.terms.mk_fvar(pc.fields[cf].fv)
-                ctor_term = kernel.terms.mk_app(ctor_term, cf_fv)
-                cf = step_inc(cf)
-            }
-            let motive_head = kernel.terms.mk_fvar(motive_fv)
-            var minor_body = kernel.terms.mk_apps(motive_head, pc.ret_indices)
-            minor_body = kernel.terms.mk_app(minor_body, ctor_term)
-
-            var rec_positions List[Int] = []
-            var ih_fvs List[ParamBinder] = []
-            var fp = 0
-            while fp < pc.fields.len() {
-                let fld = pc.fields[fp]
-                if fld.is_rec {
-                    rec_positions.push(fp)
-                    let (_, fargs) = kernel.terms.split_app(fld.ty)
-                    var ih_ty = kernel.terms.mk_fvar(motive_fv)
-                    if fargs.len() >= decl.num_params {
-                        let rf_indices = slice_term_ids(fargs, decl.num_params, fargs.len())
-                        ih_ty = kernel.terms.mk_apps(ih_ty, rf_indices)
-                    }
-                    let fld_fv = kernel.terms.mk_fvar(fld.fv)
-                    ih_ty = kernel.terms.mk_app(ih_ty, fld_fv)
-                    ih_fvs.push(ParamBinder {
-                            fv = kernel.fresh_fvar(),
-                            name = "ih_" ++ fld.name,
-                            ty = ih_ty,
-                    })
-                }
-                fp = step_inc(fp)
-            }
-            var ihr = ih_fvs.len()
-            while ihr > 0 {
-                ihr = step_dec(ihr)
-                let ihb = ih_fvs[ihr]
-                let abs_ih = kernel.terms.abstract_fvar(minor_body, ihb.fv, 0, 0)
-                minor_body = kernel.terms.mk_pi(ihb.name, ihb.ty, abs_ih)
-            }
-            var fr = pc.fields.len()
-            while fr > 0 {
-                fr = step_dec(fr)
-                let fb = pc.fields[fr]
-                let abs_fb = kernel.terms.abstract_fvar(minor_body, fb.fv, 0, 0)
-                minor_body = kernel.terms.mk_pi(fb.name, fb.ty, abs_fb)
-            }
-            minor_fvs.push(ParamBinder {
-                    fv = kernel.fresh_fvar(),
-                    name = "minor_" ++ pc.name,
-                    ty = minor_body,
-            })
-            rules.push(DepRecRule {
-                    ctor_name = pc.name,
-                    num_fields = pc.fields.len(),
-                    rec_field_positions = rec_positions,
-            })
-            ci = step_inc(ci)
-        }
+        let (minor_fvs, rules) = DepIndVerifier.build_recursor_minors(
+            kernel,
+            decl,
+            param_fvs,
+            parsed_ctors,
+            ind_levels,
+            motive_fv
+        )
 
         // 3. Final recursor type: `Π params motive minors indices major, motive indices major`
         let major_fv = kernel.fresh_fvar()

@@ -3,7 +3,7 @@
 import std.net.http.*
 import std.net.reactor.*
 import std.os.net as os_net
-import std.os.process as process
+import std.os.process
 import std.text
 import std.sync
 

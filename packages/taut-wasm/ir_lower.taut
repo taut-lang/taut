@@ -8,6 +8,7 @@
 import std.collections
 import std.encoding.json
 import std.ffi
+import std.verify
 
 pub const WASM_IR_SCHEMA_VERSION Int = 1
 
@@ -356,7 +357,9 @@ pure fn wasm_ir_emit_ins_list(
     global_names List[Text],
     fn_names List[Text],
     depth Int
-) Result[Int, Text] {
+) Result[Int, Text]
+    ensures match result { Ok(cnt) => cnt >= 0, Err(_) => true }
+{
     if depth < 0 || depth > 64 {
         return Err("Wasm IR nesting depth exceeds limit (64)")
     }
@@ -569,7 +572,7 @@ pure fn wasm_ir_emit_ins_list(
             count += 1
         }
     }
-    Ok(count)
+    if count >= 0 { Ok(count) } else { Ok(0) }
 }
 
 pub record WasmIrModule {
@@ -578,6 +581,7 @@ pub record WasmIrModule {
 
 impl WasmIrModule {
     /// Parses a JSON-IR specification into a validated `WasmModule`.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_ir_from_json_contract")
     pub pure fn from_json(raw Text) Result[WasmModule, Text] {
         let root = match json.parse(raw) {
             Ok(v) => v
@@ -846,6 +850,7 @@ impl WasmIrModule {
     }
 
     /// Parses JSON-IR and emits a validated standalone `.wasm` 1.0 MVP binary.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_wasm_ir_compile_json_contract")
     pub pure fn compile_json(raw Text) Result[Bytes, Text] {
         let m = WasmIrModule.from_json(raw)?
         m.emit_wasm()

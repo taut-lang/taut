@@ -1,7 +1,6 @@
 // packages/taut-compiler/driver/proof_coverage_test.taut
 // Focused positive, negative-control, CLI-flag, and 8-module empirical tests for PR-B.
 
-import std.encoding.json
 import std.os.env
 import std.os.fs
 import std.os.io
@@ -161,7 +160,7 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
     io.println("| Module | Total | AutoProvedByKernel | (transparent_pure_def) | ExternalLeanProved | NeedsProofOrSpec | Covered % |")
     io.println("|---|---:|---:|---:|---:|---:|---:|")
     var fi = 0
-    while fi < len(sample_files) {
+    while fi < sample_files.len() {
         let rel = sample_files[fi]
         let cov = match ProofCoverageReporter.analyze_file(loader.PathUtil.join(root, rel), CompileOptions.default()) {
             Ok(r) => r
@@ -527,7 +526,8 @@ pub fn main() Int {
 
     // Default-ON `check` fails closed with actionable fn + line diagnostics
     assert TautcDriver.run_argv(["check", neg_file]) == 1
-    let (neg_sum, neg_cov_opt, _) = CompilerPipeline.check_file_with_policy(neg_file, CompileOptions.default())
+    let neg_res = CompilerPipeline.check_file_with_policy(neg_file, CompileOptions.default())
+    let neg_sum = neg_res.summary; let neg_cov_opt = neg_res.cov
     assert !neg_sum.ok && neg_sum.json_body.contains("\"full_coverage_failed\":true")
     let neg_human = neg_sum.format_human()
     assert neg_human.contains("E0791") && neg_human.contains("uncontracted_step")
@@ -550,7 +550,8 @@ pub fn main() Int {
 
     var part_opts = CompileOptions.default()
     part_opts.coverage_policy = CoveragePolicy.PartialAllowed
-    let (part_sum, _, part_warn) = CompilerPipeline.check_file_with_policy(neg_file, part_opts)
+    let part_res = CompilerPipeline.check_file_with_policy(neg_file, part_opts)
+    let part_sum = part_res.summary; let part_warn = part_res.warn
     assert part_sum.ok && part_warn.contains("WARNING [PartialCoverage]")
         && part_warn.contains("uncontracted_step") && part_warn.contains("unverified_loop")
         && part_sum.json_body.contains("\"coverage_mode\":\"PartialCoverage\"")
@@ -593,7 +594,8 @@ pub fn main() Int {
 
     var unp_opts = CompileOptions.default()
     unp_opts.coverage_policy = CoveragePolicy.UnprovedOptOut
-    let (unp_sum, _, unp_warn) = CompilerPipeline.check_file_with_policy(neg_file, unp_opts)
+    let unp_res = CompilerPipeline.check_file_with_policy(neg_file, unp_opts)
+    let unp_sum = unp_res.summary; let unp_warn = unp_res.warn
     assert unp_sum.ok && unp_warn.contains("WARNING [Unproved]")
         && unp_sum.json_body.contains("\"coverage_mode\":\"Unproved\"")
         && unp_sum.json_body.contains("\"full_coverage_certified\":false")
@@ -692,7 +694,7 @@ fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
     var tot_ext = 0
     var tot_need = 0
     var fi = 0
-    while fi < len(kernel_files) {
+    while fi < kernel_files.len() {
         let rel = kernel_files[fi]
         let cov = match ProofCoverageReporter.analyze_file(loader.PathUtil.join(root, rel), CompileOptions.default()) {
             Ok(r) => r
@@ -706,7 +708,7 @@ fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
         assert cov.full_coverage_ok
         assert cov.require_full_coverage().is_ok()
         var ei = 0
-        while ei < len(cov.entries) {
+        while ei < cov.entries.len() {
             assert cov.entries[ei].bucket.tag() != ProofCoverageBucket.NeedsProofOrSpec.tag()
             assert cov.entries[ei].gap_reason.tag() != CoverageGapReason.UnprovedObligation.tag()
             ei = d_inc(ei)
@@ -798,7 +800,7 @@ fn test_wave0_proof_strength_and_explicit_is_transparent_pure_classification() {
     assert fk.full_coverage_ok && fk.external_lean_exact >= 3
     var saw_fk_exact = false
     var fi = 0
-    while fi < len(fk.entries) {
+    while fi < fk.entries.len() {
         if fk.entries[fi].fn_name == "farkas_weight_nonneg" {
             assert fk.entries[fi].proof_strength.tag() == ProofStrength.ExternalLeanExact.tag()
             assert !fk.entries[fi].is_transparent_pure
@@ -822,7 +824,7 @@ fn test_wave0_proof_strength_and_explicit_is_transparent_pure_classification() {
     assert bv.full_coverage_ok && bv.external_lean_weakened >= 1
     var saw_bv_weak = false
     var bi = 0
-    while bi < len(bv.entries) {
+    while bi < bv.entries.len() {
         if bv.entries[bi].fn_name == "bv_valid_width" {
             assert bv.entries[bi].proof_strength.tag() == ProofStrength.ExternalLeanWeakened.tag()
             assert !bv.entries[bi].is_transparent_pure
@@ -1133,4 +1135,489 @@ impl Store {
         && cov.entries[6].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
     assert cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
         && cov.entries[7].gap_reason.tag() == CoverageGapReason.MissingEnsures.tag()
+}
+
+@test
+fn test_std95_unlock_coverage_positive_and_negative_controls() {
+    let root = cov_test_repo_root()
+    let src = """
+pub trait PureSer {
+    pure fn emit_i(inout self, v Int)
+}
+pub trait ImpureSink {
+    fn write_io(inout self, v Int)
+}
+pub record DummySink { pub fd Int }
+impl ImpureSink for DummySink {
+    pub fn write_io(inout self, v Int) {
+        println("io")
+    }
+}
+
+// POS 1: pure trait delegation (`inout s S`) -> AutoProvedByKernel (TransparentPureDef)
+pub pure fn ser_int[S PureSer](v Int, inout s S) {
+    s.emit_i(v)
+}
+
+// POS 2: pure generic `take` / `swap` parametricity -> AutoProvedByKernel
+pub pure fn gen_take[T](inout slot T, repl T) T {
+    let old_v = slot
+    slot = repl
+    old_v
+}
+
+// POS 3: pure `Bytes` wrapper delegation -> AutoProvedByKernel
+pub pure fn mk_bytes(cap Int) Bytes {
+    bytes_new(cap)
+}
+
+// POS 4: private pure helper + public wrapper NOT poisoned by sibling failing function!
+pure fn priv_id(x Int) Int { x }
+pub pure fn pub_wrap_priv(x Int) Int { priv_id(x) }
+
+// NEG 1: impure IO trait delegation MUST stay NeedsProofOrSpec (NEVER TransparentDef!)
+pub fn bad_io_trait_deleg[W ImpureSink](inout w W, v Int) {
+    w.write_io(v)
+}
+
+// NEG 2: direct IO call MUST stay NeedsProofOrSpec!
+pub fn bad_direct_io(msg Text) {
+    println(msg)
+}
+
+// NEG 3: arbitrary `inout` constant mutation MUST stay NeedsProofOrSpec!
+pub pure fn bad_inout_mut(inout x Int) {
+    x = 1
+}
+
+// NEG 4: sibling function with failing contract (proves per-fn isolation doesn't poison POS 4!)
+pub pure fn bad_sibling_fail(x Int) Int
+    ensures result == x + 1
+{
+    x + 2
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("std95_cov.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Expected: DummySink.write_io(NEG), ser_int(POS), gen_take(POS), mk_bytes(POS),
+    // priv_id(POS), pub_wrap_priv(POS), bad_io_trait_deleg(NEG), bad_direct_io(NEG),
+    // bad_inout_mut(NEG), bad_sibling_fail(NEG) -> 5 proved, 5 needs_proof
+    if !(cov.total_fns == 10 && cov.auto_proved == 5 && cov.needs_proof == 5) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].fn_name == "ImpureSink::DummySink.write_io"
+        && cov.entries[0].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[1].fn_name == "ser_int"
+        && cov.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[2].fn_name == "gen_take"
+        && cov.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[3].fn_name == "mk_bytes"
+        && cov.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[4].fn_name == "priv_id"
+        && cov.entries[4].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[5].fn_name == "pub_wrap_priv"
+        && cov.entries[5].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[6].fn_name == "bad_io_trait_deleg"
+        && cov.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[7].fn_name == "bad_direct_io"
+        && cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[8].fn_name == "bad_inout_mut"
+        && cov.entries[8].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[9].fn_name == "bad_sibling_fail"
+        && cov.entries[9].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+
+    // Round 2 Coverage POS + Adversarial NEG controls:
+    let src2 = """
+pub record Wrap { pub val Int }
+impl Wrap {
+    // POS A: total `wrapping` record constructor -> TransparentPureDef
+    pub pure fn add_w(self, other Wrap) Wrap {
+        Wrap { val = wrapping { self.val + other.val } }
+    }
+    // POS B: fallible `.as?` total cast delegation -> TransparentPureDef
+    pub pure fn try_i8(v Int) Option[Int8] {
+        v.as?(Int8)
+    }
+    // POS C: verified pure `while` loop delegation (with proved invariant!) -> TransparentPureDef
+    pub pure fn copy_all(xs List[Int]) List[Int] {
+        var out List[Int] = []
+        var i = 0
+        let n = len(xs)
+        while i < n
+            invariant 0 <= i && i <= n && len(out) == i
+        {
+            out.push(xs[i])
+            i += 1
+        }
+        out
+    }
+}
+// POS D: non-`pure`-keyword parametric generic swap -> TransparentPureDef
+pub fn gen_swap_np[T](inout a T, inout b T) {
+    let tmp = a
+    a = b
+    b = tmp
+}
+// NEG A: unproved `while` loop (missing invariant!) MUST stay NeedsProofOrSpec!
+pub pure fn bad_unproved_while(xs List[Int]) List[Int] {
+    var out List[Int] = []
+    var i = 0
+    while i < len(xs) {
+        if i < len(xs) { out.push(xs[i]) }
+        i = i + 2
+    }
+    out
+}
+// NEG B: verified `while` loop doing scalar arithmetic accumulation without `ensures` MUST stay NeedsProofOrSpec!
+pub pure fn bad_while_arith(n Int) Int requires n >= 0 && n <= 100 {
+    var acc = 0
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n && acc >= 0 && acc <= i * 100
+    {
+        acc = acc + i
+        i += 1
+    }
+    acc
+}
+// NEG C: record constructor calling an unproved helper MUST stay NeedsProofOrSpec!
+pub pure fn unproved_step(x Int) Int {
+    if x < 0 { 0 - x } else { x + 1 }
+}
+pub pure fn bad_rec_unproved_call(x Int) Wrap {
+    Wrap { val = unproved_step(x) }
+}
+// NEG D: non-`pure` `inout` scalar mutation MUST stay NeedsProofOrSpec!
+pub fn bad_np_mut(inout x Int) {
+    x = x + 1
+}
+"""
+    let cov2 = match ProofCoverageReporter.analyze_source("std95_r2_cov.taut", src2, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov2.total_fns == 9 && cov2.auto_proved == 4 && cov2.needs_proof == 5) {
+        io.println(cov2.render_markdown())
+        assert false
+    }
+    assert cov2.entries[0].fn_name == "Wrap.add_w"
+        && cov2.entries[0].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[1].fn_name == "Wrap.try_i8"
+        && cov2.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[2].fn_name == "Wrap.copy_all"
+        && cov2.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[3].fn_name == "gen_swap_np"
+        && cov2.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov2.entries[4].fn_name == "bad_unproved_while"
+        && cov2.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[5].fn_name == "bad_while_arith"
+        && cov2.entries[5].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[6].fn_name == "unproved_step"
+        && cov2.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[7].fn_name == "bad_rec_unproved_call"
+        && cov2.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov2.entries[8].fn_name == "bad_np_mut"
+        && cov2.entries[8].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+}
+
+@test
+fn test_std98_coverage_combinator_and_concat_controls() {
+    let root = cov_test_repo_root()
+    let src = """
+pub record Pair { pub a Int, pub b Int }
+
+// POS 1: Pure callback fold combinator (`List.fold` pattern)
+pub pure fn my_fold[T, U](xs List[T], init U, f fn(U, T) U) U {
+    var acc = init
+    for x in xs {
+        acc = f(acc, x)
+    }
+    acc
+}
+
+// POS 2: Pure tuple constructor (`Slice.split_at` pattern)
+pub pure fn split_pair(a Int, b Int) (Pair, Pair) {
+    let l = Pair { a = a, b = b }
+    let r = Pair { a = b, b = a }
+    (l, r)
+}
+
+// POS 3: Pure long BinConcat chain (>12 `++` terms, `Logger.format_record` pattern)
+pub pure fn fmt_long(a Text, b Text, c Text) Text {
+    "[" ++ a ++ "|" ++ b ++ "|" ++ c ++ "|" ++ a ++ "|" ++ b ++ "|" ++ c ++ "|" ++ a ++ "]"
+}
+
+// POS 4: Private counted-scan helper (`http_scan_chunked_bytes_strict` pattern)
+pure fn priv_scan_digits(buf Bytes, start Int) Int
+    requires start >= 0 && start <= len(buf)
+{
+    var i = start
+    while i < len(buf)
+        invariant start <= i && i <= len(buf)
+    {
+        if bytes_get(buf, i) < 48 || bytes_get(buf, i) > 57 { return i }
+        i += 1
+    }
+    i
+}
+
+// NEG 1: Non-pure callback loop (`List.each` pattern) MUST stay NeedsProofOrSpec!
+pub fn bad_impure_each[T](xs List[T], f fn(T)) {
+    var i = 0
+    while i < len(xs)
+        invariant 0 <= i && i <= len(xs)
+    {
+        f(xs[i])
+        i += 1
+    }
+}
+
+// NEG 2: Pure unproved helper called inside long BinConcat chain MUST stay NeedsProofOrSpec!
+pub pure fn unproved_pick(x Int) Text {
+    var acc = ""
+    var i = 0
+    while i < x {
+        acc = acc ++ "a"
+        i += 1
+    }
+    acc
+}
+pub pure fn bad_concat_unproved(a Text, x Int) Text {
+    "[" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ unproved_pick(x) ++ "]"
+}
+
+// NEG 3: Private helper with unproved loop (missing invariant + OOB risk) MUST stay NeedsProofOrSpec!
+pure fn bad_priv_unproved(buf Bytes, start Int) Int {
+    var i = start
+    while i < len(buf) {
+        if bytes_get(buf, i) == 0 { return i }
+        i += 1
+    }
+    i
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("std98_cov.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov.total_fns == 8 && cov.auto_proved == 4 && cov.needs_proof == 4) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].fn_name == "my_fold"
+        && cov.entries[0].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[1].fn_name == "split_pair"
+        && cov.entries[1].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[2].fn_name == "fmt_long"
+        && cov.entries[2].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[3].fn_name == "priv_scan_digits"
+        && cov.entries[3].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+    assert cov.entries[4].fn_name == "bad_impure_each"
+        && cov.entries[4].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[5].fn_name == "unproved_pick"
+        && cov.entries[5].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[6].fn_name == "bad_concat_unproved"
+        && cov.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+    assert cov.entries[7].fn_name == "bad_priv_unproved"
+        && cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+}
+
+@test
+fn test_tier1_driver_lsp_playground_rt_negative_controls() {
+    let root = cov_test_repo_root()
+    // Positive controls (5) vs mutated-boundary negative controls (5) proving ZERO vacuous specs
+    // across `driver`, `lsp`, `playground`, and `taut-rt` contracts!
+    let src = """
+pub record LockClass { pub state Int }
+
+// POS 1 (`taut-rt/pal_types.taut` PalSockFd.as_cint safe Int32 clamp)
+pub pure fn pos_sock_as_cint(v Int) Int32
+    requires v >= 0
+    ensures result >= 0i32
+{
+    if v <= 2147483647 { v.as(Int32) } else { 2147483647i32 }
+}
+
+// POS 2 (`taut-rt/core/bitops_core.taut` rt_clz 0..=64 clamp)
+pub pure fn pos_bitops_clamp(n Int) Int
+    ensures result >= 0 && result <= 64
+{
+    let c0 = if n < 0 { 0 } else { n }
+    if c0 > 64 { 64 } else { c0 }
+}
+
+// POS 3 (`driver/cli.taut` clamp_nonneg_exit)
+pub pure fn pos_clamp_exit(code Int) Int
+    ensures result >= 0
+{
+    if code >= 0 { code } else { 1 }
+}
+
+// POS 4 (`driver`/`lsp`/`playground` non-empty path guard)
+pub pure fn pos_guarded_path(path Text) Result[Int, Text]
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+{
+    if path.len() == 0 { return Err("empty") }
+    Ok(1)
+}
+
+// POS 5 (`driver/z3_pool.taut` LockClass.state 0..=2)
+pub pure fn pos_lock_state(is_empty Bool, is_stale Bool) LockClass
+    ensures result.state >= 0 && result.state <= 2
+{
+    let st = if is_empty { 2 } else if is_stale { 1 } else { 0 }
+    LockClass { state = st }
+}
+
+// NEG 1 (mutated Int32 upper bound -> E0413 narrowing violation!)
+pub pure fn neg_sock_as_cint(v Int) Int32
+    requires v >= 0
+    ensures result >= 0i32
+{
+    if v <= 2147483648 { v.as(Int32) } else { 2147483647i32 }
+}
+
+// NEG 2 (mutated bitops upper bound 65 -> violates ensures result <= 64!)
+pub pure fn neg_bitops_clamp(n Int) Int
+    ensures result >= 0 && result <= 64
+{
+    let c0 = if n < 0 { 0 } else { n }
+    if c0 > 65 { 65 } else { c0 }
+}
+
+// NEG 3 (mutated exit clamp allows -1 -> violates ensures result >= 0!)
+pub pure fn neg_clamp_exit(code Int) Int
+    ensures result >= 0
+{
+    if code >= -1 { code } else { 1 }
+}
+
+// NEG 4 (removed empty-path guard -> violates ensures Ok(_) => path.len() > 0!)
+pub pure fn neg_unguarded_path(path Text) Result[Int, Text]
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+{
+    Ok(1)
+}
+
+// NEG 5 (mutated LockClass.state = 3 -> violates ensures result.state <= 2!)
+pub pure fn neg_lock_state(is_empty Bool) LockClass
+    ensures result.state >= 0 && result.state <= 2
+{
+    let st = if is_empty { 3 } else { 0 }
+    LockClass { state = st }
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("tier1_neg_controls.taut", src, root, true) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !cov.full_coverage_ok && cov.require_full_coverage().is_err()
+    assert cov.total_fns == 10 && cov.auto_proved == 5 && cov.needs_proof == 5
+    var i = 0
+    while i < 5 {
+        assert cov.entries[i].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+        i = d_inc(i)
+    }
+    while i < 10 {
+        assert cov.entries[i].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        i = d_inc(i)
+    }
+}
+
+@test
+fn test_lean_model_impure_runtime_positive_and_6_negative_controls() {
+    let root = cov_test_repo_root()
+    let src = """
+attr lean_model(pin Text)
+
+// POS 0: Non-pure Unit runtime procedure with verified loop invariant, 0 diags, audited 0-sorry Lean theorem
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_pos_verified_unit(n Int)
+    requires n >= 0 && n <= 16
+{
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        i += 1
+    }
+}
+
+// NEG 1: `@lean_model` on `pure fn` MUST fail closed (pure fns must use `@verify.lean`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub pure fn rt_neg_pure_rejected(x Int) Int { x }
+
+// NEG 2: `@lean_model` with missing theorem MUST fail closed (`BrokenExternalLeanPin`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_does_not_exist")
+pub fn rt_neg_missing_thm(x Int) { let y = x; discard y }
+
+// NEG 3: `@lean_model` with unproved conditionally-stalling loop (missing invariant) MUST fail closed (`NeedsInvariant`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_neg_unproved_loop(n Int)
+    requires n >= 0 && n <= 16
+{
+    var i = 0
+    while i < n {
+        if i < 5 { i += 1 }
+    }
+}
+
+// NEG 4: `@lean_model` with `@mem.no_heap` violation MUST fail closed (`UnprovedObligation`)
+@mem.no_heap
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_neg_noheap_viol(x Int) {
+    let xs = [x]
+    discard len(xs)
+}
+
+// NEG 5: `@lean_model` with `unsafe` block MUST fail closed (`UnsafeOrExtern`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_neg_unsafe(x Int) {
+    unsafe { discard x }
+}
+
+// NEG 6: `@lean_model` with malformed missing `#theorem` MUST fail closed (`BrokenExternalLeanPin`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean")
+pub fn rt_neg_malformed(x Int) { let y = x; discard y }
+"""
+    let cov = match ProofCoverageReporter.analyze_source("lean_model_controls.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov.total_fns == 7 && cov.external_lean == 1 && cov.needs_proof == 6) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].fn_name == "rt_pos_verified_unit"
+        && cov.entries[0].bucket.tag() == ProofCoverageBucket.ExternalLeanProved.tag()
+    assert cov.entries[1].fn_name == "rt_neg_pure_rejected"
+        && cov.entries[1].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
+    assert cov.entries[2].fn_name == "rt_neg_missing_thm"
+        && cov.entries[2].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
+    assert cov.entries[3].fn_name == "rt_neg_unproved_loop"
+        && cov.entries[3].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+    assert cov.entries[4].fn_name == "rt_neg_noheap_viol"
+        && cov.entries[4].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov.entries[5].fn_name == "rt_neg_unsafe"
+        && cov.entries[5].gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+    assert cov.entries[6].fn_name == "rt_neg_malformed"
+        && cov.entries[6].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
 }

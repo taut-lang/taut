@@ -38,7 +38,7 @@ impl CallBindingEntry {
         var pack_slot = -1
         var pack_indices List[Int] = []
         var i = 0
-        while i < len(plan.slots) {
+        while i < plan.slots.len() {
             let sl = plan.slots[i]
             if sl.source.tag() == syntax.SlotSourceKind.SrcPack.tag() {
                 pack_slot = sl.formal_index
@@ -76,7 +76,7 @@ impl VerifiedHir {
         if !eid.is_some() {
             return None
         }
-        var i = len(self.call_bindings)
+        var i = self.call_bindings.len()
         while i > 0 {
             let idx = v_dec(i)
             if self.call_bindings[idx].expr_id.raw() == eid.raw() {
@@ -107,7 +107,7 @@ pure fn build_callee_param_specs(
     let off = if param_offset < 0 { 0 } else { param_offset }
     var out List[syntax.ParamSpec] = []
     var i = off
-    while i < len(param_names) {
+    while i < param_names.len() {
         out.push(syntax.ParamSpec {
                 name = param_names[i]
                 kind = syntax.ParamKind.PkValue
@@ -151,7 +151,7 @@ impl Resolver {
         // Bind const generic parameters (`M Int`, `N Int`) into function scope so both parameter
         // defaults and function bodies resolve them as typed constants!
         var gi = 0
-        while gi < len(d.generic_params) {
+        while gi < d.generic_params.len() {
             let gp = d.generic_params[gi]
             if gp.kind.tag() == syntax.GenericParamKind.GpConst.tag() && !gp.name.is_empty() {
                 let cty = if gp.const_ty.is_some() {
@@ -164,13 +164,9 @@ impl Resolver {
             gi = v_inc(gi)
         }
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let p = d.params[pi]
-            let pty = if p.name == "self" && !owner.is_empty() {
-                self.types.lookup_named_type(owner)
-            } else {
-                self.resolve_ast_type_in_resolver(arena, p.ty)
-            }
+            let pty = self.resolve_fn_param_ty_with_variadic(arena, p, owner)
             if p.has_def && p.def_expr.is_some() {
                 match find_circular_param_default_ref(arena, d.params, pi, p.def_expr) {
                     Some(bad_nm) => {
@@ -405,7 +401,7 @@ impl L0Verifier {
     ) {
         var any_def = false
         var di = 0
-        while di < len(d.params) {
+        while di < d.params.len() {
             if d.params[di].has_def {
                 any_def = true
                 break
@@ -420,7 +416,7 @@ impl L0Verifier {
         env.repr_enums = self.repr_enum_index
         var all_params List[Text] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let p = d.params[pi]
             all_params.push(p.name)
             self.check_param_default_decl_site(arena, d, pi, p, env, types)
@@ -461,9 +457,9 @@ impl L0Verifier {
         sp syntax.Span
     ) Bool {
         let specs = build_callee_param_specs(arena, decl_id, param_names, param_offset)
-        var any_special = call_has_named_args(arg_names) || len(arg_exprs) != len(specs)
+        var any_special = call_has_named_args(arg_names) || arg_exprs.len() != specs.len()
         var si = 0
-        while !any_special && si < len(specs) {
+        while !any_special && si < specs.len() {
             if specs[si].named_only || specs[si].is_variadic || specs[si].has_default {
                 any_special = true
             }
@@ -475,7 +471,7 @@ impl L0Verifier {
             ord_arg_names = arg_names
             return true
         }
-        match bind_callee_call_args(arena, decl_id, param_names, param_offset, len(arg_exprs), arg_names) {
+        match bind_callee_call_args(arena, decl_id, param_names, param_offset, arg_exprs.len(), arg_names) {
             Ok(plan) => {
                 var na List[syntax.ExprId] = []
                 var niv List[Interval] = []
@@ -484,7 +480,7 @@ impl L0Verifier {
                 )
                 var nn List[Text] = []
                 var k = 0
-                while k < len(na) {
+                while k < na.len() {
                     nn.push("")
                     k = v_inc(k)
                 }
@@ -526,12 +522,12 @@ impl L0Verifier {
         def_env.consts = self.const_table
         def_env.repr_enums = self.repr_enum_index
         var si = 0
-        while si < len(plan.slots) {
+        while si < plan.slots.len() {
             let sl = plan.slots[si]
             match sl.source {
                 syntax.SlotSourceKind.SrcExplicit => {
                     let ai = sl.arg_index
-                    if ai >= 0 && ai < len(arg_exprs) && ai < len(arg_ivs) {
+                    if ai >= 0 && ai < arg_exprs.len() && ai < arg_ivs.len() {
                         ord_args.push(arg_exprs[ai])
                         ord_ivs.push(arg_ivs[ai])
                         def_env.set(sl.param_name, arg_ivs[ai])
@@ -545,7 +541,7 @@ impl L0Verifier {
                     match d_opt {
                         Some(fd) => {
                             let pidx = off + si
-                            if pidx >= 0 && pidx < len(fd.params) && fd.params[pidx].has_def
+                            if pidx >= 0 && pidx < fd.params.len() && fd.params[pidx].has_def
                                 && fd.params[pidx].def_expr.is_some() {
                                 let prev_sup = self.suppress_diags
                                 self.suppress_diags = true
@@ -595,7 +591,7 @@ impl L0Verifier {
                         refine_env_from_cond_subst(arena, ve.cond, true, [], [], self.active_var_names, [], then_env, 0)
                         let s_then = if then_env.is_unreachable() {
                             AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable then path", false)
-                        } else if len(ve.stmts) == 1 {
+                        } else if ve.stmts.len() == 1 {
                             match arena_get_stmt(arena, ve.stmts[0]) {
                                 Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
                                     let tiv = self.eval_expr_silent(arena, ts.expr, then_env, types)
@@ -633,7 +629,7 @@ impl L0Verifier {
                         }
                         return combine_conj_status(s_then, s_else)
                     }
-                    if ve.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(ve.stmts) == 1 {
+                    if ve.kind.tag() == syntax.ExprKind.ExBlock.tag() && ve.stmts.len() == 1 {
                         match arena_get_stmt(arena, ve.stmts[0]) {
                             Some(bs) => if bs.kind.tag() == syntax.StmtKind.StExpr.tag() {
                                 let biv = self.eval_expr_silent(arena, bs.expr, env, types)
@@ -650,7 +646,7 @@ impl L0Verifier {
         }
         var w_env = env.empty_preserving_raw_flags()
         var cni = 0
-        while cni < len(env.const_names) {
+        while cni < env.const_names.len() {
             let cn = env.const_names[cni]
             w_env.add_const_name(cn)
             w_env.set(cn, env.get(cn))
@@ -671,12 +667,12 @@ impl L0Verifier {
             match extract_ident_or_raw_in_env(arena, val_eid, env) {
                 Some(vk) => {
                     var ni = 0
-                    while ni < len(env.ne_consts) {
+                    while ni < env.ne_consts.len() {
                         if env.ne_consts[ni].name == vk { w_env.add_ne_const("self", env.ne_consts[ni].val) }
                         ni = v_inc(ni)
                     }
                     var adi = 0
-                    while adi < len(env.ext.assumed_disjs) {
+                    while adi < env.ext.assumed_disjs.len() {
                         let ad = env.ext.assumed_disjs[adi]
                         if !ad.has_unknown && ad.self_var == vk && ad.polarity {
                             w_env.add_assumed_disj_self_var(arena, ad.expr, "self")
@@ -716,7 +712,7 @@ impl RemFactState {
     }
 
     pub pure fn has_any(self) Bool {
-        len(self.facts) > 0
+        self.facts.len() > 0
     }
 
     pure fn set_fact(inout self, var_name Text, base_lin LinExpr, modulus Int) {
@@ -724,25 +720,25 @@ impl RemFactState {
             return
         }
         var i = 0
-        while i < len(self.facts) {
+        while i < self.facts.len() {
             if self.facts[i].var_name == var_name {
                 self.facts[i] = RemFact { var_name = var_name, base_lin = base_lin, modulus = modulus }
                 return
             }
             i = v_inc(i)
         }
-        if len(self.facts) < 24 {
+        if self.facts.len() < 24 {
             self.facts.push(RemFact { var_name = var_name, base_lin = base_lin, modulus = modulus })
         }
     }
 
     pure fn clear_for_key(inout self, target Text, reset_own Bool, reset_nested Bool) {
-        if len(self.facts) == 0 {
+        if self.facts.len() == 0 {
             return
         }
         var kept List[RemFact] = []
         var i = 0
-        while i < len(self.facts) {
+        while i < self.facts.len() {
             let rf = self.facts[i]
             let hit = (reset_own && rf.var_name == target)
                 || (reset_nested && env_key_is_strict_under(rf.var_name, target))
@@ -757,16 +753,16 @@ impl RemFactState {
     }
 
     pure fn join(self, other RemFactState, mutated List[Text]) RemFactState {
-        if len(self.facts) == 0 || len(other.facts) == 0 {
+        if self.facts.len() == 0 || other.facts.len() == 0 {
             return RemFactState.new()
         }
         var out List[RemFact] = []
         var i = 0
-        while i < len(self.facts) {
+        while i < self.facts.len() {
             let rf = self.facts[i]
             if !text_list_hits_key(mutated, rf.var_name) && !rf.base_lin.mentions_any_root(mutated) {
                 var j = 0
-                while j < len(other.facts) {
+                while j < other.facts.len() {
                     let orf = other.facts[j]
                     if orf.var_name == rf.var_name && orf.modulus == rf.modulus
                         && lin_eq_exact(orf.base_lin, rf.base_lin) {
@@ -844,7 +840,7 @@ pure fn verify_rem_divisible_expr(
         }
         None => {}
     }
-    if len(env.ext.rems.facts) == 0 {
+    if env.ext.rems.facts.len() == 0 {
         return false
     }
     let ret_lin_opt = if allow_result && ret_eid.is_some() {
@@ -857,7 +853,7 @@ pure fn verify_rem_divisible_expr(
         None => { return false }
     }
     var i = 0
-    while i < len(env.ext.rems.facts) {
+    while i < env.ext.rems.facts.len() {
         let rf = env.ext.rems.facts[i]
         if rf.modulus > 0 && (rf.modulus % mod_d) == 0 {
             // Check `t_lin - (base_lin - r) == const` where `const % mod_d == 0`
@@ -890,7 +886,7 @@ impl L0Env {
     /// Records an assumed `self`-parameterized disjunction bound to `target_var` (e.g. `self == 4 || self == 8`),
     /// tracking `target_var` in `vars` so `clear_for_key(target_var)` atomically invalidates it on mutation.
     pure fn add_assumed_disj_self_var(inout self, arena syntax.AstArena, eid syntax.ExprId, target_var Text) {
-        if !eid.is_some() || target_var.is_empty() || len(self.ext.assumed_disjs) >= 12 {
+        if !eid.is_some() || target_var.is_empty() || self.ext.assumed_disjs.len() >= 12 {
             return
         }
         var raw_vars List[Text] = []
@@ -899,7 +895,7 @@ impl L0Env {
         }
         var vars List[Text] = []
         var i = 0
-        while i < len(raw_vars) {
+        while i < raw_vars.len() {
             let v = if raw_vars[i] == "self" { target_var } else { raw_vars[i] }
             if !list_has_text(vars, v) { vars.push(v) }
             i = v_inc(i)
@@ -915,7 +911,7 @@ impl L0Env {
             has_unknown = false
         }
         var di = 0
-        while di < len(self.ext.assumed_disjs) {
+        while di < self.ext.assumed_disjs.len() {
             if assumed_disj_eq(self.ext.assumed_disjs[di], cand) {
                 return
             }
@@ -953,10 +949,10 @@ pure fn seed_self_where_into_env(
     }
     if op == syntax.BinOpKind.BinOr.tag() {
         var branches List[syntax.ExprId] = []
-        if collect_disj_branches(arena, pred_eid, true, branches, 0) && len(branches) >= 2 && len(branches) <= 8 {
+        if collect_disj_branches(arena, pred_eid, true, branches, 0) && branches.len() >= 2 && branches.len() <= 8 {
             var joined_opt Option[L0Env] = None
             var bi = 0
-            while bi < len(branches) {
+            while bi < branches.len() {
                 var b_env = env.clone_env()
                 seed_self_where_into_env(arena, branches[bi], target_var, b_env, v_inc(depth))
                 if !b_env.is_unreachable() {
@@ -1051,13 +1047,13 @@ pure fn check_param_wheres_conc(
     vals List[ConcBinding]
 ) Bool {
     var i = 0
-    while i < len(param_wheres) {
+    while i < param_wheres.len() {
         let (pname, weid) = param_wheres[i]
         match conc_lookup(vals, pname) {
             Some(pv) => {
                 var wvals List[ConcBinding] = []
                 var vi = 0
-                while vi < len(vals) {
+                while vi < vals.len() {
                     wvals.push(vals[vi])
                     vi = v_inc(vi)
                 }
@@ -1082,14 +1078,14 @@ pure fn match_struct_eq_pure(
     env L0Env,
     depth Int
 ) Bool {
-    if depth > 16 || len(a.arms) != len(b.arms) || len(a.arms) == 0 {
+    if depth > 16 || a.arms.len() != b.arms.len() || a.arms.len() == 0 {
         return false
     }
     if !expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth)) {
         return false
     }
     var i = 0
-    while i < len(a.arms) {
+    while i < a.arms.len() {
         let aa = a.arms[i]
         let ba = b.arms[i]
         if aa.guard.is_some() || ba.guard.is_some() {
@@ -1113,14 +1109,14 @@ pure fn pat_struct_eq_pure(arena syntax.AstArena, pa syntax.PatId, pb syntax.Pat
     let a = match arena_get_pat(arena, pa) { Some(n) => n, None => { return false } }
     let b = match arena_get_pat(arena, pb) { Some(n) => n, None => { return false } }
     if a.kind.tag() != b.kind.tag() || a.name != b.name || a.incl != b.incl
-        || len(a.sub_pats) != len(b.sub_pats) {
+        || a.sub_pats.len() != b.sub_pats.len() {
         return false
     }
     match a.kind {
         syntax.PatKind.PatWild | syntax.PatKind.PatBool | syntax.PatKind.PatInt | syntax.PatKind.PatStr => true
         syntax.PatKind.PatOr | syntax.PatKind.PatTuple => {
             var i = 0
-            while i < len(a.sub_pats) {
+            while i < a.sub_pats.len() {
                 if !pat_struct_eq_pure(arena, a.sub_pats[i], b.sub_pats[i], v_inc(depth)) {
                     return false
                 }
@@ -1140,13 +1136,13 @@ pure fn ast_cast_type_eq(arena syntax.AstArena, ta syntax.TypeId, tb syntax.Type
     }
     let ia = ta.raw() - 1
     let ib = tb.raw() - 1
-    if ia < 0 || ia >= len(arena.types) || ib < 0 || ib >= len(arena.types) {
+    if ia < 0 || ia >= arena.types.len() || ib < 0 || ib >= arena.types.len() {
         return false
     }
     let na = arena.types[ia]
     let nb = arena.types[ib]
     na.kind.tag() == syntax.TypeKind.TyNamed.tag() && nb.kind.tag() == syntax.TypeKind.TyNamed.tag()
-        && !na.name.is_empty() && na.name == nb.name && len(na.args) == 0 && len(nb.args) == 0
+        && !na.name.is_empty() && na.name == nb.name && na.args.len() == 0 && nb.args.len() == 0
 }
 
 impl LinExpr {
@@ -1163,7 +1159,7 @@ impl LinExpr {
 
     /// Proves scaled 2-term `rel_le`: `c * x - c * y + k <= 0` (`c > 0`) from `x - y <= d` when `c * d + k <= 0`.
     pure fn proves_scaled_rel_le_in_env(self, env L0Env) Bool {
-        if len(self.terms) == 2 && self.terms[0].coeff + self.terms[1].coeff == 0 && self.terms[0].coeff != 0 {
+        if self.terms.len() == 2 && self.terms[0].coeff + self.terms[1].coeff == 0 && self.terms[0].coeff != 0 {
             let t0 = self.terms[0]
             let t1 = self.terms[1]
             let (
@@ -1171,7 +1167,7 @@ impl LinExpr {
                 neg_n,
                 c
             ) = if t0.coeff > 0 { (t0.name, t1.name, t0.coeff) } else { (t1.name, t0.name, t1.coeff) }
-            match env.best_diff_le(pos_n, neg_n) {
+            match env.best_local_or_rel_le(pos_n, neg_n) {
                 Some(d) => match v_checked_mul(c, d) {
                     Some(cd) => match v_checked_add(cd, self.const_val) {
                         Some(ub) => { if ub <= 0 { return true } }
@@ -1216,7 +1212,7 @@ pure fn call_struct_eq_pure(
     env L0Env,
     depth Int
 ) Bool {
-    if depth > 16 || len(a.args) != len(b.args) || call_has_named_args(a.arg_names)
+    if depth > 16 || a.args.len() != b.args.len() || call_has_named_args(a.arg_names)
         || call_has_named_args(b.arg_names) {
         return false
     }
@@ -1231,8 +1227,8 @@ pure fn call_struct_eq_pure(
     if cname.is_empty() || cname != bname {
         return false
     }
-    let allowed = if cname.match("Some" | "Ok" | "Err") {
-        len(a.args) == 1
+    let allowed = if cname.match("Some" | "Ok" | "Err" | "len" | "bytes_len" | "slice_len" | "str_len" | "list_len") {
+        a.args.len() == 1
     } else {
         arena_fn_is_pure_no_inout(arena, cname)
     }
@@ -1240,7 +1236,7 @@ pure fn call_struct_eq_pure(
         return false
     }
     var i = 0
-    while i < len(a.args) {
+    while i < a.args.len() {
         if !expr_struct_eq_pure(arena, a.args[i], b.args[i], env, v_inc(depth)) {
             return false
         }
@@ -1251,12 +1247,12 @@ pure fn call_struct_eq_pure(
 
 pure fn arena_fn_is_pure_no_inout(arena syntax.AstArena, cname Text) Bool {
     var i = 0
-    while i < len(arena.decls) {
+    while i < arena.decls.len() {
         let d = arena.decls[i]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == cname {
             if !d.is_pure { return false }
             var pi = 0
-            while pi < len(d.params) {
+            while pi < d.params.len() {
                 if d.params[pi].is_inout { return false }
                 pi = v_inc(pi)
             }

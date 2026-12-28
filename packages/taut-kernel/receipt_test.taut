@@ -898,3 +898,66 @@ fn test_three_surface_receipt_schema_and_tamper_controls() {
     }
     testing.assert_true(aud.audit_json(hid_mp_resealed).status() == AuditStatus.Tampered, "hiding gap from missing_properties rejected")
 }
+
+@test
+fn test_p1_dep_kernel_bindings_seal_and_sorry_taint_audit() {
+    let aud = ReceiptAuditor.new()
+    let front = mk_front_layer()
+    let bsha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let bind1 = json.JsonValue.object()
+    .set("declaration", json.JStr("theorem_irev_involutive"))
+    .set("goal", json.JStr("irev(irev(xs)) == xs"))
+    .set("used_deps", json.JArr([json.JStr("lemma_irev_append")]))
+    .set("bundle_sha256", json.JStr(bsha))
+    .set("decl_count", json.JInt(12))
+
+    let base = mk_full_receipt_base([front])
+    let ps_ok = (base.get("proof_summary") ?? json.JsonValue.object())
+    .set("dep_kernel_certs", json.JInt(1))
+    .set("dep_kernel_theorems", json.JInt(1))
+    let doc_ok = ReceiptSealVerifier.seal_verification_receipt(
+        base
+        .set("proof_summary", ps_ok)
+        .set("dep_kernel_bindings", json.JArr([bind1]))
+    )
+    let raw_ok = doc_ok.stringify()
+    testing.assert_true(raw_ok.contains("\"dep_kernel_bindings_sha256\""), "P1 seal must stamp dep_kernel_bindings_sha256")
+    testing.assert_true(aud.audit_json_strict(raw_ok).status() == AuditStatus.Verified, "valid sealed dep_kernel_bindings passes strict audit")
+
+    // Neg 1: Tampering with `goal`, `used_deps`, or `bundle_sha256` MUST fail closed (`Tampered`)!
+    let bad_goal = raw_ok.replace_all("irev(irev(xs)) == xs", "irev(irev(xs)) == IList.INil")
+    testing.assert_true(aud.audit_json_strict(bad_goal).status() == AuditStatus.Tampered, "tampered goal breaks seal")
+    let bad_dep = raw_ok.replace_all("lemma_irev_append", "lemma_fake")
+    testing.assert_true(aud.audit_json_strict(bad_dep).status() == AuditStatus.Tampered, "tampered used_deps breaks seal")
+    let bad_sha = raw_ok.replace_all(bsha, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+    testing.assert_true(aud.audit_json_strict(bad_sha).status() == AuditStatus.Tampered, "tampered bundle_sha256 breaks seal")
+
+    // Neg 2: Mismatched `dep_kernel_certs: 2` with only 1 binding entry MUST fail closed even if re-sealed!
+    let ps_mismatch = ps_ok.set("dep_kernel_certs", json.JInt(2))
+    let doc_mismatch = ReceiptSealVerifier.seal_verification_receipt(
+        base.set("proof_summary", ps_mismatch).set("dep_kernel_bindings", json.JArr([bind1]))
+    )
+    testing.assert_true(aud.audit_json_strict(doc_mismatch.stringify()).status() == AuditStatus.Tampered, "count mismatch rejected")
+
+    // Neg 3: Forging `PROVED_CLEAN` when `has_sorry: true` or `tainted_by_sorry: true` MUST fail closed!
+    let doc_forged_sorry = ReceiptSealVerifier.seal_verification_receipt(
+        base.set("has_sorry", json.JBool(true))
+    )
+    testing.assert_true(aud.audit_json_strict(doc_forged_sorry.stringify()).status() == AuditStatus.Tampered, "has_sorry=true under PROVED_CLEAN rejected")
+    let doc_forged_taint = ReceiptSealVerifier.seal_verification_receipt(
+        base.set("tainted_by_sorry", json.JBool(true))
+    )
+    testing.assert_true(aud.audit_json_strict(doc_forged_taint.stringify()).status() == AuditStatus.Tampered, "tainted_by_sorry=true under PROVED_CLEAN rejected")
+
+    // Neg 4: `sorry()`-tainted `FAILED` receipt carrying positive `dep_kernel_certs` MUST fail closed!
+    let doc_sorry_certs = ReceiptSealVerifier.seal_verification_receipt(
+        base
+        .set("verdict", json.JStr("FAILED"))
+        .set("taint_reasons", json.JArr([json.JStr("sorry_unfinished_goal")]))
+        .set("has_sorry", json.JBool(true))
+        .set("tainted_by_sorry", json.JBool(true))
+        .set("proof_summary", ps_ok)
+        .set("dep_kernel_bindings", json.JArr([bind1]))
+    )
+    testing.assert_true(aud.audit_json(doc_sorry_certs.stringify()).status() == AuditStatus.Tampered, "sorry receipt with dep_kernel_certs rejected")
+}

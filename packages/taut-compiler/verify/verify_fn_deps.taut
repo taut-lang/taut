@@ -30,6 +30,7 @@ pub record FnDepMeta {
     pub is_proof            Bool
     pub is_test             Bool
     pub has_ensures         Bool
+    pub has_sorry           Bool
     pub is_uncacheable      Bool
     pub has_dynamic_call    Bool
     pub own_body_text       Text
@@ -47,20 +48,20 @@ pub record ProgramDepGraph {
 
 impl ProgramDepGraph {
     pub pure fn empty() ProgramDepGraph
-        ensures len(result.fn_metas) == 0 && len(result.type_metas) == 0
+        ensures result.fn_metas.len() == 0 && result.type_metas.len() == 0
     {
         ProgramDepGraph { fn_metas = [], type_metas = [] }
     }
 
     pub pure fn find_fn(self, fn_name Text) Option[FnDepMeta]
         ensures match result {
-        Some(_) => len(self.fn_metas) > 0
+        Some(_) => self.fn_metas.len() > 0
         None => true
     }
     {
-        if len(self.fn_metas) == 0 { return None }
+        if self.fn_metas.len() == 0 { return None }
         var i = 0
-        while i < len(self.fn_metas) {
+        while i < self.fn_metas.len() {
             if self.fn_metas[i].fn_name == fn_name {
                 return Some(self.fn_metas[i])
             }
@@ -71,7 +72,7 @@ impl ProgramDepGraph {
 
     pure fn find_type(self, name Text) Option[TypeDefMeta] {
         var i = 0
-        while i < len(self.type_metas) {
+        while i < self.type_metas.len() {
             if self.type_metas[i].name == name {
                 return Some(self.type_metas[i])
             }
@@ -87,7 +88,7 @@ impl FnDepAnalyzer {
     pure fn push_unique_sorted_text(inout xs List[Text], v Text) {
         if v.is_empty() { return }
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             if xs[i] == v { return }
             i = v_inc(i)
         }
@@ -97,19 +98,19 @@ impl FnDepAnalyzer {
     pure fn sort_texts(xs List[Text]) List[Text] {
         var out List[Text] = []
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             out.push(xs[i])
             i = v_inc(i)
         }
         var j = 1
-        while j < len(out) {
+        while j < out.len() {
             let key = out[j]
             var k = j
-            while k > 0 && k < len(out) && key < out[k - 1] {
+            while k > 0 && k < out.len() && key < out[k - 1] {
                 out[k] = out[k - 1]
                 k = v_dec(k)
             }
-            if k >= 0 && k < len(out) {
+            if k >= 0 && k < out.len() {
                 out[k] = key
             }
             j = v_inc(j)
@@ -163,7 +164,7 @@ impl FnDepAnalyzer {
     ) {
         if !tid.is_some() || depth > 16 { return }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) { return }
+        if idx < 0 || idx >= arena.types.len() { return }
         let tn = arena.types[idx]
         match tn.kind {
             syntax.TypeKind.TyNamed => {
@@ -176,12 +177,12 @@ impl FnDepAnalyzer {
                     FnDepAnalyzer.push_unique_sorted_text(out_types, tn.name)
                 }
                 var ai = 0
-                while ai < len(tn.args) {
+                while ai < tn.args.len() {
                     FnDepAnalyzer.collect_type_id_deps(arena, tn.args[ai], known_types, out_types, v_inc(depth))
                     ai = v_inc(ai)
                 }
                 var gi = 0
-                while gi < len(tn.generic_args) {
+                while gi < tn.generic_args.len() {
                     FnDepAnalyzer.collect_type_id_deps(
                         arena,
                         tn.generic_args[gi].ty,
@@ -194,14 +195,14 @@ impl FnDepAnalyzer {
             }
             syntax.TypeKind.TyTuple | syntax.TypeKind.TyArray => {
                 var ai = 0
-                while ai < len(tn.args) {
+                while ai < tn.args.len() {
                     FnDepAnalyzer.collect_type_id_deps(arena, tn.args[ai], known_types, out_types, v_inc(depth))
                     ai = v_inc(ai)
                 }
             }
             syntax.TypeKind.TyFn => {
                 var ai = 0
-                while ai < len(tn.args) {
+                while ai < tn.args.len() {
                     FnDepAnalyzer.collect_type_id_deps(arena, tn.args[ai], known_types, out_types, v_inc(depth))
                     ai = v_inc(ai)
                 }
@@ -231,7 +232,7 @@ impl FnDepAnalyzer {
     ) {
         if !pid.is_some() || depth > 24 { return }
         let idx = pid.raw() - 1
-        if idx < 0 || idx >= len(arena.pats) { return }
+        if idx < 0 || idx >= arena.pats.len() { return }
         let pt = arena.pats[idx]
         match pt.kind {
             syntax.PatKind.PatVariant | syntax.PatKind.PatRecord => {
@@ -252,7 +253,7 @@ impl FnDepAnalyzer {
                     None => {}
                 }
                 var si = 0
-                while si < len(pt.sub_pats) {
+                while si < pt.sub_pats.len() {
                     FnDepAnalyzer.collect_pat_deps(
                         arena, pt.sub_pats[si], known_fns, known_types, known_consts,
                         out_callees, out_types, has_dyn, v_inc(depth)
@@ -262,7 +263,7 @@ impl FnDepAnalyzer {
             }
             syntax.PatKind.PatTuple | syntax.PatKind.PatOr | syntax.PatKind.PatBind => {
                 var si = 0
-                while si < len(pt.sub_pats) {
+                while si < pt.sub_pats.len() {
                     FnDepAnalyzer.collect_pat_deps(
                         arena, pt.sub_pats[si], known_fns, known_types, known_consts,
                         out_callees, out_types, has_dyn, v_inc(depth)
@@ -292,7 +293,7 @@ impl FnDepAnalyzer {
     ) {
         let suffix = "." ++ method_short
         var i = 0
-        while i < len(known_fns) {
+        while i < known_fns.len() {
             let kf = known_fns[i]
             if kf == method_short || kf.ends_with(suffix) {
                 FnDepAnalyzer.push_unique_sorted_text(out_callees, kf)
@@ -379,7 +380,7 @@ impl FnDepAnalyzer {
                     out_callees, out_types, has_dyn, v_inc(depth)
                 )
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     FnDepAnalyzer.collect_expr_deps(
                         arena, en.args[ai], known_fns, known_types, known_consts,
                         out_callees, out_types, has_dyn, v_inc(depth)
@@ -387,7 +388,7 @@ impl FnDepAnalyzer {
                     ai = v_inc(ai)
                 }
                 var ti = 0
-                while ti < len(en.type_args) {
+                while ti < en.type_args.len() {
                     FnDepAnalyzer.collect_type_id_deps(arena, en.type_args[ti], known_types, out_types, 0)
                     ti = v_inc(ti)
                 }
@@ -418,7 +419,7 @@ impl FnDepAnalyzer {
                     out_callees, out_types, has_dyn, v_inc(depth)
                 )
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     FnDepAnalyzer.collect_expr_deps(
                         arena, en.args[ai], known_fns, known_types, known_consts,
                         out_callees, out_types, has_dyn, v_inc(depth)
@@ -426,7 +427,7 @@ impl FnDepAnalyzer {
                     ai = v_inc(ai)
                 }
                 var ti = 0
-                while ti < len(en.type_args) {
+                while ti < en.type_args.len() {
                     FnDepAnalyzer.collect_type_id_deps(arena, en.type_args[ti], known_types, out_types, 0)
                     ti = v_inc(ti)
                 }
@@ -441,7 +442,7 @@ impl FnDepAnalyzer {
                     out_callees, out_types, has_dyn, v_inc(depth)
                 )
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     FnDepAnalyzer.collect_expr_deps(
                         arena, en.args[ai], known_fns, known_types, known_consts,
                         out_callees, out_types, has_dyn, v_inc(depth)
@@ -495,7 +496,7 @@ impl FnDepAnalyzer {
                     out_callees, out_types, has_dyn, v_inc(depth)
                 )
                 var mi = 0
-                while mi < len(en.arms) {
+                while mi < en.arms.len() {
                     let arm = en.arms[mi]
                     FnDepAnalyzer.collect_pat_deps(
                         arena, arm.pat, known_fns, known_types, known_consts,
@@ -525,7 +526,7 @@ impl FnDepAnalyzer {
             }
             syntax.ExprKind.ExLambda => {
                 var pti = 0
-                while pti < len(en.param_types) {
+                while pti < en.param_types.len() {
                     FnDepAnalyzer.collect_type_id_deps(arena, en.param_types[pti], known_types, out_types, 0)
                     pti = v_inc(pti)
                 }
@@ -574,7 +575,7 @@ impl FnDepAnalyzer {
             syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExPackBits => {
                 FnDepAnalyzer.collect_type_id_deps(arena, en.ty, known_types, out_types, 0)
                 var ai = 0
-                while ai < len(en.args) {
+                while ai < en.args.len() {
                     FnDepAnalyzer.collect_expr_deps(
                         arena, en.args[ai], known_fns, known_types, known_consts,
                         out_callees, out_types, has_dyn, v_inc(depth)
@@ -618,7 +619,7 @@ impl FnDepAnalyzer {
             return
         }
         var i = 0
-        while i < len(stmts) {
+        while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     match st.kind {
@@ -660,7 +661,7 @@ impl FnDepAnalyzer {
                                 out_callees, out_types, has_dyn, v_inc(depth)
                             )
                             var ii = 0
-                            while ii < len(st.invariants) {
+                            while ii < st.invariants.len() {
                                 FnDepAnalyzer.collect_expr_deps(
                                     arena, st.invariants[ii], known_fns, known_types, known_consts,
                                     out_callees, out_types, has_dyn, v_inc(depth)
@@ -678,6 +679,10 @@ impl FnDepAnalyzer {
                         }
                         syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost
                             | syntax.StmtKind.StProof | syntax.StmtKind.StPhase => {
+                            FnDepAnalyzer.collect_expr_deps(
+                                arena, st.lhs, known_fns, known_types, known_consts,
+                                out_callees, out_types, has_dyn, v_inc(depth)
+                            )
                             FnDepAnalyzer.collect_expr_deps(
                                 arena, st.expr, known_fns, known_types, known_consts,
                                 out_callees, out_types, has_dyn, v_inc(depth)
@@ -723,7 +728,7 @@ impl FnDepAnalyzer {
         b.push("|ghost="); b.push(if d.is_ghost { "1" } else { "0" })
         b.push("|unsafe="); b.push(if d.is_unsafe { "1" } else { "0" })
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             b.push("|@"); b.push(d.attrs[ai].path)
             let asrc = FnDepAnalyzer.safe_span_slice(src, d.attrs[ai].span)
             if !asrc.is_empty() {
@@ -734,22 +739,22 @@ impl FnDepAnalyzer {
             ai = v_inc(ai)
         }
         var tpi = 0
-        while tpi < len(d.type_params) {
+        while tpi < d.type_params.len() {
             b.push("|tp="); b.push(d.type_params[tpi])
-            if tpi < len(d.type_param_bounds) {
+            if tpi < d.type_param_bounds.len() {
                 b.push(":")
                 b.push(d.type_param_bounds[tpi])
             }
             tpi = v_inc(tpi)
         }
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let p = d.params[pi]
             b.push("|p="); b.push(p.name)
             b.push(if p.is_inout { ":inout:" } else { ":" })
             if p.ty.is_some() {
                 let tidx = p.ty.raw() - 1
-                if tidx >= 0 && tidx < len(arena.types) {
+                if tidx >= 0 && tidx < arena.types.len() {
                     let tsrc = FnDepAnalyzer.safe_span_slice(src, arena.types[tidx].span)
                     b.push(if !tsrc.is_empty() { tsrc } else { arena.types[tidx].name })
                 }
@@ -781,14 +786,14 @@ impl FnDepAnalyzer {
         b.push("|ret=")
         if d.ret_ty.is_some() {
             let ridx = d.ret_ty.raw() - 1
-            if ridx >= 0 && ridx < len(arena.types) {
+            if ridx >= 0 && ridx < arena.types.len() {
                 let rsrc = FnDepAnalyzer.safe_span_slice(src, arena.types[ridx].span)
                 b.push(if !rsrc.is_empty() { rsrc } else { arena.types[ridx].name })
             }
         }
         var ci = 0
-        while ci < len(d.clauses) {
-            let ck = if ci < len(d.clause_kinds) { d.clause_kinds[ci] } else { "clause" }
+        while ci < d.clauses.len() {
+            let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "clause" }
             b.push("|"); b.push(ck); b.push("=")
             match arena_get_expr(arena, d.clauses[ci]) {
                 Some(ce) => b.push(FnDepAnalyzer.safe_span_slice(src, ce.span))
@@ -804,6 +809,10 @@ impl FnDepAnalyzer {
             }
             None => {}
         }
+        // Soundness: ALWAYS record `sorry()` presence in interface text (even for `pub fn` and `@verify.opaque`!)
+        // so injecting `sorry()` into an imported library ALWAYS invalidates every dependent caller's warm cache!
+        b.push("|sorry=")
+        b.push(if SorryTaintAnalyzer.decl_has_direct_sorry(arena, d) { "1" } else { "0" })
         // Soundness: transparent `pure` functions and non-pub helpers expose their body to callers!
         if !is_opaque && (d.is_pure || !is_pub) {
             b.push("|body="); b.push(own_body_text)
@@ -829,8 +838,8 @@ impl FnDepAnalyzer {
         let own_body = FnDepAnalyzer.safe_span_slice(src, d.span)
         var has_ens = false
         var ci = 0
-        while ci < len(d.clauses) {
-            if ci < len(d.clause_kinds) && d.clause_kinds[ci] == "ensures" {
+        while ci < d.clauses.len() {
+            if ci < d.clause_kinds.len() && d.clause_kinds[ci] == "ensures" {
                 has_ens = true
             }
             ci = v_inc(ci)
@@ -842,9 +851,9 @@ impl FnDepAnalyzer {
             FnDepAnalyzer.push_unique_sorted_text(tdeps, owner_type)
         }
         var ai = 0
-        while ai < len(d.attrs) {
+        while ai < d.attrs.len() {
             var aai = 0
-            while aai < len(d.attrs[ai].args) {
+            while aai < d.attrs[ai].args.len() {
                 FnDepAnalyzer.collect_expr_deps(
                     arena, d.attrs[ai].args[aai], known_fns, known_types, known_consts,
                     cdeps, tdeps, has_dyn, 0
@@ -854,7 +863,7 @@ impl FnDepAnalyzer {
             ai = v_inc(ai)
         }
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let p = d.params[pi]
             FnDepAnalyzer.collect_type_id_deps(arena, p.ty, known_types, tdeps, 0)
             FnDepAnalyzer.collect_expr_deps(
@@ -869,7 +878,7 @@ impl FnDepAnalyzer {
         }
         FnDepAnalyzer.collect_type_id_deps(arena, d.ret_ty, known_types, tdeps, 0)
         ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             FnDepAnalyzer.collect_expr_deps(
                 arena, d.clauses[ci], known_fns, known_types, known_consts,
                 cdeps, tdeps, has_dyn, 0
@@ -883,14 +892,15 @@ impl FnDepAnalyzer {
         // Exclude self-recursion from callee_deps (own_body_text already captures self!)
         var clean_cdeps List[Text] = []
         var k = 0
-        while k < len(cdeps) {
+        while k < cdeps.len() {
             if cdeps[k] != qn {
                 clean_cdeps.push(cdeps[k])
             }
             k = v_inc(k)
         }
         let iface_txt = FnDepAnalyzer.build_fn_iface_text(arena, src, d, owner_type, qn, frames, own_body)
-        let uncacheable = len(d.body) == 0 || own_body.is_empty() || d.is_ghost || d.is_proof || is_test
+        let has_s = SorryTaintAnalyzer.decl_has_direct_sorry(arena, d)
+        let uncacheable = d.body.len() == 0 || own_body.is_empty() || d.is_ghost || d.is_proof || is_test || has_s
         FnDepMeta {
             fn_name = qn
             owner_type = owner_type
@@ -904,6 +914,7 @@ impl FnDepAnalyzer {
             is_proof = d.is_proof
             is_test = is_test
             has_ensures = has_ens
+            has_sorry = has_s
             is_uncacheable = uncacheable
             has_dynamic_call = has_dyn
             own_body_text = own_body
@@ -921,9 +932,9 @@ impl FnDepAnalyzer {
         src Text,
         frames List[FnFrameSummary]
     ) ProgramDepGraph
-        ensures len(parsed.program.decls) == 0 => len(result.fn_metas) == 0
+        ensures parsed.program.decls.len() == 0 => result.fn_metas.len() == 0
     {
-        if len(parsed.program.decls) == 0 { return ProgramDepGraph.empty() }
+        if parsed.program.decls.len() == 0 { return ProgramDepGraph.empty() }
         let arena = parsed.arena
         let prog = parsed.program
 
@@ -932,7 +943,7 @@ impl FnDepAnalyzer {
         var known_types List[Text] = []
         var known_consts List[Text] = []
         var di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     match d.kind {
@@ -941,7 +952,7 @@ impl FnDepAnalyzer {
                         }
                         syntax.DeclKind.DkImpl => {
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 match arena_get_decl(arena, d.methods[mi]) {
                                     Some(md) => {
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -963,7 +974,7 @@ impl FnDepAnalyzer {
                         }
                         syntax.DeclKind.DkExtern => {
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 match arena_get_decl(arena, d.methods[mi]) {
                                     Some(md) => FnDepAnalyzer.push_unique_sorted_text(known_fns, md.name)
                                     None => {}
@@ -983,7 +994,7 @@ impl FnDepAnalyzer {
         // Pass 2: Extract type/const definitions & their inter-type dependencies (fields, where, variants).
         var tmetas List[TypeDefMeta] = []
         di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
                 Some(d) => {
                     let dtxt = FnDepAnalyzer.safe_span_slice(src, d.span)
@@ -991,14 +1002,14 @@ impl FnDepAnalyzer {
                         syntax.DeclKind.DkRecord => {
                             var rts List[Text] = []
                             var fi = 0
-                            while fi < len(d.fields) {
+                            while fi < d.fields.len() {
                                 FnDepAnalyzer.collect_type_id_deps(arena, d.fields[fi].ty, known_types, rts, 0)
                                 fi = v_inc(fi)
                             }
                             var ci = 0
                             var dummy_c List[Text] = []
                             var dummy_dyn = false
-                            while ci < len(d.clauses) {
+                            while ci < d.clauses.len() {
                                 FnDepAnalyzer.collect_expr_deps(
                                     arena, d.clauses[ci], known_fns, known_types, known_consts,
                                     dummy_c, rts, dummy_dyn, 0
@@ -1015,9 +1026,9 @@ impl FnDepAnalyzer {
                         syntax.DeclKind.DkEnum => {
                             var rts List[Text] = []
                             var vi = 0
-                            while vi < len(d.variants) {
+                            while vi < d.variants.len() {
                                 var pi = 0
-                                while pi < len(d.variants[vi].payload) {
+                                while pi < d.variants[vi].payload.len() {
                                     FnDepAnalyzer.collect_type_id_deps(
                                         arena,
                                         d.variants[vi].payload[pi],
@@ -1042,7 +1053,7 @@ impl FnDepAnalyzer {
                             var ci = 0
                             var dummy_c List[Text] = []
                             var dummy_dyn = false
-                            while ci < len(d.clauses) {
+                            while ci < d.clauses.len() {
                                 FnDepAnalyzer.collect_expr_deps(
                                     arena, d.clauses[ci], known_fns, known_types, known_consts,
                                     dummy_c, rts, dummy_dyn, 0
@@ -1085,7 +1096,7 @@ impl FnDepAnalyzer {
         // Pass 3: Analyze every function and impl method.
         var fmetas List[FnDepMeta] = []
         di = 0
-        while di < len(prog.decls) {
+        while di < prog.decls.len() {
             let did = prog.decls[di]
             match arena_get_decl(arena, did) {
                 Some(d) => {
@@ -1097,7 +1108,7 @@ impl FnDepAnalyzer {
                         }
                         syntax.DeclKind.DkImpl => {
                             var mi = 0
-                            while mi < len(d.methods) {
+                            while mi < d.methods.len() {
                                 let mdid = d.methods[mi]
                                 match arena_get_decl(arena, mdid) {
                                     Some(md) => {
@@ -1132,13 +1143,13 @@ impl FnDepAnalyzer {
         // Pass 4: Compute exact transitive closure of `callee_deps` & `type_deps` for each function.
         var graph = ProgramDepGraph { fn_metas = fmetas, type_metas = tmetas }
         var fi = 0
-        while fi < len(graph.fn_metas) {
+        while fi < graph.fn_metas.len() {
             var c_queue List[Text] = []
             var c_seen List[Text] = []
             var t_queue List[Text] = []
             var t_seen List[Text] = []
             var ci = 0
-            while ci < len(graph.fn_metas[fi].callee_deps) {
+            while ci < graph.fn_metas[fi].callee_deps.len() {
                 let cn = graph.fn_metas[fi].callee_deps[ci]
                 if !list_has_text(c_seen, cn) {
                     c_seen.push(cn)
@@ -1147,7 +1158,7 @@ impl FnDepAnalyzer {
                 ci = v_inc(ci)
             }
             var ti = 0
-            while ti < len(graph.fn_metas[fi].type_deps) {
+            while ti < graph.fn_metas[fi].type_deps.len() {
                 let tn = graph.fn_metas[fi].type_deps[ti]
                 if !list_has_text(t_seen, tn) {
                     t_seen.push(tn)
@@ -1157,7 +1168,7 @@ impl FnDepAnalyzer {
             }
             // BFS over callees
             var ch = 0
-            while ch < len(c_queue) && ch < 4096 {
+            while ch < c_queue.len() && ch < 4096 {
                 let cur_fn = c_queue[ch]
                 ch = v_inc(ch)
                 match graph.find_fn(cur_fn) {
@@ -1165,8 +1176,12 @@ impl FnDepAnalyzer {
                         if cf.has_dynamic_call {
                             graph.fn_metas[fi].has_dynamic_call = true
                         }
+                        if cf.has_sorry {
+                            graph.fn_metas[fi].has_sorry = true
+                            graph.fn_metas[fi].is_uncacheable = true
+                        }
                         var k = 0
-                        while k < len(cf.callee_deps) {
+                        while k < cf.callee_deps.len() {
                             let nxt = cf.callee_deps[k]
                             if nxt != graph.fn_metas[fi].fn_name && !list_has_text(c_seen, nxt) {
                                 c_seen.push(nxt)
@@ -1175,7 +1190,7 @@ impl FnDepAnalyzer {
                             k = v_inc(k)
                         }
                         var tk = 0
-                        while tk < len(cf.type_deps) {
+                        while tk < cf.type_deps.len() {
                             let nt = cf.type_deps[tk]
                             if !list_has_text(t_seen, nt) {
                                 t_seen.push(nt)
@@ -1189,13 +1204,13 @@ impl FnDepAnalyzer {
             }
             // BFS over type/record/enum/const definitions (captures nested record `where` invariants!)
             var th = 0
-            while th < len(t_queue) && th < 4096 {
+            while th < t_queue.len() && th < 4096 {
                 let cur_ty = t_queue[th]
                 th = v_inc(th)
                 match graph.find_type(cur_ty) {
                     Some(tm) => {
                         var rk = 0
-                        while rk < len(tm.ref_types) {
+                        while rk < tm.ref_types.len() {
                             let rt = tm.ref_types[rk]
                             if !list_has_text(t_seen, rt) {
                                 t_seen.push(rt)

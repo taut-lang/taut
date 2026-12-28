@@ -46,17 +46,23 @@ pure fn default_driver_temp_dir() Text {
 }
 
 /// Resolves the cross-OS temporary directory (`TMPDIR` -> `TEMP` -> `TMP` -> OS fallback).
-pub fn driver_temp_base_dir() Text {
+pub fn driver_temp_base_dir(fallback Text = "tautc_tmp") Text
+    ensures fallback.len() >= 1 => result.len() >= 1
+{
     let keys = ["TMPDIR", "TEMP", "TMP"]
     var ki = 0
-    while ki < len(keys) {
+    while ki < keys.len()
+        invariant ki >= 0
+    {
         match env.Env.get(keys[ki]) {
             Some(raw) => {
                 var cleaned = raw.trim()
-                while cleaned.len() > 1 && (cleaned.ends_with("/") || cleaned.ends_with("\\")) {
+                while cleaned.len() > 1 && (cleaned.ends_with("/") || cleaned.ends_with("\\"))
+                    invariant cleaned.len() >= 0
+                {
                     cleaned = cleaned[0..cleaned.len() - 1]
                 }
-                if !cleaned.is_empty() && cleaned != "/" && cleaned != "\\" {
+                if cleaned.len() >= 1 && cleaned != "/" && cleaned != "\\" {
                     return cleaned
                 }
             }
@@ -64,12 +70,18 @@ pub fn driver_temp_base_dir() Text {
         }
         ki = d_inc(ki)
     }
-    default_driver_temp_dir()
+    let fb = default_driver_temp_dir()
+    if fb.len() >= 1 { fb } else { fallback }
 }
 
 /// Atomically allocates a unique per-invocation temp directory under the OS temp dir using
 /// OS CSPRNG + atomic `mkdirat` (zero deterministic-path collisions across concurrent runs).
-pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
+pub fn make_unique_temp_dir(prefix Text) Result[Text, Text]
+    ensures match result { Ok(_) => prefix.len() > 0, Err(_) => true }
+{
+    if prefix.len() == 0 {
+        return Err("empty temp directory prefix")
+    }
     let base = driver_temp_base_dir()
     var attempt = 0
     while attempt < 32 {
@@ -91,12 +103,18 @@ pub fn make_unique_temp_dir(prefix Text) Result[Text, Text] {
 }
 
 /// Safely removes an isolated driver scratch directory created under `<temp_dir>/tautc_`.
-pub fn remove_temp_dir_best_effort(dir Text) {
-    let expected_prefix = loader.PathUtil.join(driver_temp_base_dir(), "tautc_")
-    if dir.is_empty() || !dir.starts_with(expected_prefix) || dir.contains("..") {
-        return
+pub fn remove_temp_dir_best_effort(dir Text) Bool
+    ensures dir.len() == 0 => !result
+{
+    var removed = false
+    if dir.len() > 0 {
+        let expected_prefix = loader.PathUtil.join(driver_temp_base_dir(), "tautc_")
+        if dir.starts_with(expected_prefix) && !dir.contains("..") {
+            discard fs.remove_dir_all(dir)
+            removed = true
+        }
     }
-    discard fs.remove_dir_all(dir)
+    dir.len() > 0 && removed
 }
 
 pub record LeanExportResult {
@@ -180,50 +198,63 @@ impl ProofVerifyReport {
 }
 
 /// Discovers the `taut-lean` binary (`TAUT_LEAN_BIN` -> `$HOME/.local/bin/taut-lean` -> `taut-lean`).
-pub fn find_taut_lean_bin() Text {
+pub fn find_taut_lean_bin(default_bin Text = "taut-lean") Text
+    ensures default_bin.len() >= 1 => result.len() >= 1
+{
+    var out = ""
     match env.Env.get("TAUT_LEAN_BIN") {
         Some(p) => {
-            if !p.is_empty() && fs.is_file(p) {
-                return p
+            if p.len() >= 1 && fs.is_file(p) {
+                out = p
             }
         }
         None => {}
     }
-    match env.Env.get("HOME") {
-        Some(h) => {
-            let local_tl = loader.PathUtil.join(h, ".local/bin/taut-lean")
-            if fs.is_file(local_tl) {
-                return local_tl
+    if out.len() == 0 {
+        match env.Env.get("HOME") {
+            Some(h) => {
+                let local_tl = loader.PathUtil.join(h, ".local/bin/taut-lean")
+                if local_tl.len() >= 1 && fs.is_file(local_tl) {
+                    out = local_tl
+                }
             }
+            None => {}
         }
-        None => {}
     }
-    "taut-lean"
+    if out.len() >= 1 || default_bin.len() == 0 { out } else { default_bin }
 }
 
 /// Discovers the official Lean 4 binary (`LEAN_BIN` -> `/opt/homebrew/bin/lean` -> `$HOME/.elan/bin/lean` -> `lean`).
-pub fn find_official_lean_bin() Text {
+pub fn find_official_lean_bin(default_bin Text = "lean") Text
+    ensures default_bin.len() >= 1 => result.len() >= 1
+{
+    var out = ""
     match env.Env.get("LEAN_BIN") {
         Some(p) => {
-            if !p.is_empty() && fs.is_file(p) {
-                return p
+            if p.len() >= 1 && fs.is_file(p) {
+                out = p
             }
         }
         None => {}
     }
-    if fs.is_file("/opt/homebrew/bin/lean") {
-        return "/opt/homebrew/bin/lean"
-    }
-    match env.Env.get("HOME") {
-        Some(h) => {
-            let elan_lean = loader.PathUtil.join(h, ".elan/bin/lean")
-            if fs.is_file(elan_lean) {
-                return elan_lean
-            }
+    if out.len() == 0 {
+        let hb = "/opt/homebrew/bin/lean"
+        if fs.is_file(hb) {
+            out = hb
         }
-        None => {}
     }
-    "lean"
+    if out.len() == 0 {
+        match env.Env.get("HOME") {
+            Some(h) => {
+                let elan_lean = loader.PathUtil.join(h, ".elan/bin/lean")
+                if elan_lean.len() >= 1 && fs.is_file(elan_lean) {
+                    out = elan_lean
+                }
+            }
+            None => {}
+        }
+    }
+    if out.len() >= 1 || default_bin.len() == 0 { out } else { default_bin }
 }
 
 impl CompilerPipeline {
@@ -235,12 +266,18 @@ impl CompilerPipeline {
         out_dir Text,
         src Text,
         rep taut_verify_pure.VerifyReport
-    ) Result[LeanExportResult, Text] {
+    ) Result[LeanExportResult, Text]
+        ensures match result { Ok(r) => r.obligation_count >= 1, Err(_) => true }
+    {
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(pe) => { return Err("error[E0100]: parse error during Lean 4 export: " ++ pe.message) }
         }
-        CompilerPipeline.export_lean4_to_dir_parsed(src_path, out_dir, src, parsed, rep)
+        let res = CompilerPipeline.export_lean4_to_dir_parsed(src_path, out_dir, src, parsed, rep)?
+        if res.obligation_count < 1 {
+            return Err("FAIL-CLOSED: vacuous 0-obligation Lean 4 export")
+        }
+        Ok(res)
     }
 
     /// Zero-reparse Gate C3 Lean 4 exporter reusing the already-parsed `syntax.ParseOutput`.
@@ -250,9 +287,11 @@ impl CompilerPipeline {
         src Text,
         parsed syntax.ParseOutput,
         rep taut_verify_pure.VerifyReport
-    ) Result[LeanExportResult, Text] {
+    ) Result[LeanExportResult, Text]
+        ensures match result { Ok(r) => r.obligation_count >= 1, Err(_) => true }
+    {
         let bundle = taut_verify_pure.LeanExporter.export_lean4_bundle_parsed(parsed, src, rep)?
-        if len(bundle.obligations) == 0 {
+        if bundle.obligations.len() == 0 {
             return Err("FAIL-CLOSED: source `" ++ src_path ++ "` produced 0 exportable Lean 4 obligations (non-vacuous export requires >= 1 obligation)")
         }
         let spec_toks = match LeanStaticAuditor.tokenize(bundle.spec_lean) {
@@ -289,7 +328,7 @@ impl CompilerPipeline {
         ]
 
         var oi = 0
-        while oi < len(bundle.obligations) {
+        while oi < bundle.obligations.len() {
             let ob = bundle.obligations[oi]
             let ob_toks = match LeanStaticAuditor.tokenize(ob.lean_source) {
                 Ok(ts) => ts
@@ -396,14 +435,17 @@ impl CompilerPipeline {
                 spec_path = spec_path
                 kernel_bundle_path = kernel_path
                 manifest_sha256 = m_sha
-                obligation_count = len(bundle.obligations)
+                obligation_count = bundle.obligations.len()
                 frame_theorem_count = bundle.frame_theorem_count
                 contract_theorem_count = bundle.contract_theorem_count
         })
     }
 
     /// Gate C3: Strictly fail-closed `tautc verify-proofs <dir> [--solver kernel|taut-lean|lean4]`.
-    pub fn verify_proofs_dir(dir Text, solver spec.ProofSolver) ProofVerifyReport {
+    pub fn verify_proofs_dir(dir Text, solver spec.ProofSolver) ProofVerifyReport
+        ensures solver.tag() == spec.ProofSolver.SolverUnknown.tag() => !result.ok
+        ensures result.obligations_verified >= 0
+    {
         if solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
             return ProofVerifyReport.failed(
                 solver,
@@ -458,7 +500,7 @@ impl CompilerPipeline {
             Some(_) => { return ProofVerifyReport.failed(solver, dir, "manifest.json `obligations` is not an array") }
             None => { return ProofVerifyReport.failed(solver, dir, "manifest.json missing `obligations` array") }
         }
-        if len(obl_arr) == 0 {
+        if obl_arr.len() == 0 {
             return ProofVerifyReport.failed(solver, dir, "vacuous manifest rejected fail-closed: 0 obligations")
         }
         var obl_ids List[Text] = []
@@ -468,7 +510,7 @@ impl CompilerPipeline {
         var obl_shas List[Text] = []
         var obl_prop_shas List[Text] = []
         var oi = 0
-        while oi < len(obl_arr) {
+        while oi < obl_arr.len() {
             let item = obl_arr[oi]
             let oid = item.get_str("id") ?? ""
             let ofn = item.get_str("fn_name") ?? ""
@@ -512,7 +554,7 @@ impl CompilerPipeline {
         var file_paths List[Text] = []
         var file_shas List[Text] = []
         var fi = 0
-        while fi < len(files_arr) {
+        while fi < files_arr.len() {
             let fp = files_arr[fi].get_str("path") ?? ""
             let fs_sha = files_arr[fi].get_str("sha256") ?? ""
             if !LeanStaticAuditor.is_safe_rel_filename(fp) || !spec.sha256_hex_len_ok(fs_sha.len()) {
@@ -542,7 +584,7 @@ impl CompilerPipeline {
             return ProofVerifyReport.failed(solver, dir, "TAMPERED manifest.json: manifest_sha256 mismatch")
         }
         let manifest_ok = true
-        let non_empty = len(obl_ids) > 0
+        let non_empty = obl_ids.len() > 0
 
         // 2. Verify live source provenance (including transitive local imports) if `source_path` exists on disk
         if !src_path.is_empty() && fs.is_file(src_path) {
@@ -617,7 +659,7 @@ impl CompilerPipeline {
         var obl_srcs List[Text] = []
         var obl_toks List[List[LeanLexTok]] = []
         oi = 0
-        while oi < len(obl_files) && oi < len(obl_shas) && oi < len(obl_thms) && oi < len(obl_prop_shas) {
+        while oi < obl_files.len() && oi < obl_shas.len() && oi < obl_thms.len() && oi < obl_prop_shas.len() {
             let fsrc = match fs.read(loader.PathUtil.join(dir, obl_files[oi])) {
                 Ok(s) => s
                 Err(_) => { return ProofVerifyReport.failed(solver, dir, "missing obligation file `" ++ obl_files[oi] ++ "`") }
@@ -676,7 +718,7 @@ impl CompilerPipeline {
                     detail = "taut-kernel strict receipt audit rejected `" ++ receipt_file ++ "`: " ++ emsg
                 } else {
                     let aud = auditor.audit_json_strict(kernel_src)
-                    if aud.result.is_verified() && aud.verified == len(obl_ids) && aud.total == len(obl_ids) {
+                    if aud.result.is_verified() && aud.verified == obl_ids.len() && aud.total == obl_ids.len() {
                         match verify_kernel_certs_semantic_binding(
                             kernel_src, obl_ids, obl_thms, obl_files, obl_shas, obl_prop_shas, obl_toks
                         ) {
@@ -715,7 +757,7 @@ impl CompilerPipeline {
                                     detail = "taut-lean rejected `" ++ spec_file ++ "` (exit="
                                         ++ text.from_int(sres.exit_code) ++ "): " ++ sres.stderr ++ sres.stdout
                                 } else {
-                                    match check_taut_lean_json_output(spec_file, sres.stdout, len(obl_thms)) {
+                                    match check_taut_lean_json_output(spec_file, sres.stdout, obl_thms.len()) {
                                         Ok(_) => {}
                                         Err(e) => {
                                             all_tl_ok = false
@@ -730,7 +772,7 @@ impl CompilerPipeline {
                             }
                         }
                         var ci = 0
-                        while all_tl_ok && ci < len(obl_srcs) && ci < len(obl_files) {
+                        while all_tl_ok && ci < obl_srcs.len() && ci < obl_files.len() {
                             let tmp_obl = loader.PathUtil.join(tmp_dir, obl_files[ci])
                             match fs.write(tmp_obl, obl_srcs[ci]) {
                                 Ok(_) => {
@@ -760,7 +802,7 @@ impl CompilerPipeline {
                         if all_tl_ok {
                             axioms_clean = true
                             solver_ok = true
-                            detail = "taut-lean --strict replayed " ++ text.from_int(d_inc(len(obl_srcs)))
+                            detail = "taut-lean --strict replayed " ++ text.from_int(d_inc(obl_srcs.len()))
                                 ++ " audited file(s) (strict-zero-axiom, 0 open goals, exact roots)"
                         }
                     }
@@ -777,7 +819,7 @@ impl CompilerPipeline {
                         sb.push(spec_src)
                         sb.push("\n")
                         var ti = 0
-                        while ti < len(obl_thms) {
+                        while ti < obl_thms.len() {
                             sb.push("#print axioms ")
                             sb.push_line(obl_thms[ti])
                             ti = d_inc(ti)
@@ -802,7 +844,7 @@ impl CompilerPipeline {
                         }
                         // 5b. Check EVERY standalone obligation file from audited in-memory bytes
                         var ci = 0
-                        while all_l4_ok && ci < len(obl_srcs) && ci < len(obl_thms) && ci < len(obl_files) {
+                        while all_l4_ok && ci < obl_srcs.len() && ci < obl_thms.len() && ci < obl_files.len() {
                             let wrap_path = loader.PathUtil.join(tmp_dir, "check_" ++ obl_files[ci])
                             let wrap_src = obl_srcs[ci] ++ "\n#print axioms " ++ obl_thms[ci] ++ "\n"
                             match fs.write(wrap_path, wrap_src) {
@@ -828,7 +870,7 @@ impl CompilerPipeline {
                         if all_l4_ok {
                             axioms_clean = true
                             solver_ok = true
-                            detail = "lean4 verified `" ++ spec_file ++ "` + " ++ text.from_int(len(obl_srcs))
+                            detail = "lean4 verified `" ++ spec_file ++ "` + " ++ text.from_int(obl_srcs.len())
                                 ++ " obligation file(s) with exact clean standard axioms"
                         }
                     }
@@ -850,7 +892,7 @@ impl CompilerPipeline {
             axioms_clean = axioms_clean
             solver_ok = solver_ok
             non_empty = non_empty
-            obligations_verified = if final_ok { len(obl_ids) } else { 0 }
+            obligations_verified = if final_ok { obl_ids.len() } else { 0 }
             files_checked = files_checked
             detail = detail
         }

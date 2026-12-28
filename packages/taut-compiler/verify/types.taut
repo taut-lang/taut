@@ -94,150 +94,7 @@ pub pure fn v_checked_mul(a Int, b Int) Option[Int]
     Some(prod)
 }
 
-/// Evaluates a constant integer expression (including `-N`, `a + b`, `a - b`, `a * b`).
-pure fn eval_const_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
-    if depth > 16 {
-        return None
-    }
-    let en = match arena_get_expr(arena, eid) {
-        Some(n) => n
-        None => { return None }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
-        return parse_int_lit(en.text)
-    }
-    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
-        match eval_const_int_expr(arena, en.lhs, v_inc(depth)) {
-            Some(v) => {
-                if v > VERIFY_I64_MIN {
-                    return Some(wrapping { 0 - v })
-                }
-                return None
-            }
-            None => { return None }
-        }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
-        let lv = eval_const_int_expr(arena, en.lhs, v_inc(depth))
-        let rv = eval_const_int_expr(arena, en.rhs, v_inc(depth))
-        match lv {
-            Some(a) => match rv {
-                Some(b) => {
-                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
-                        return v_checked_add(a, b)
-                    }
-                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
-                        return v_checked_sub(a, b)
-                    }
-                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
-                        return v_checked_mul(a, b)
-                    }
-                }
-                None => {}
-            }
-            None => {}
-        }
-    }
-    None
-}
-
-/// Parses a decimal/hex/binary/octal integer literal string (with optional `_` separators and leading `-`).
-pub pure fn parse_int_lit(raw Text) Option[Int]
-    ensures match result {
-    Some(_) => raw.len() > 0
-    None => true
-}
-{
-    let n = raw.len()
-    if n == 0 {
-        return None
-    }
-    var i = 0
-    var neg = false
-    if raw.byte_at(0) == b'-' {
-        neg = true
-        i = 1
-    }
-    if i >= n {
-        return None
-    }
-    var base = 10
-    if i + 1 < n && raw.byte_at(i) == b'0' {
-        let p = raw.byte_at(i + 1)
-        if p == b'x' || p == b'X' {
-            base = 16
-            i = v_inc(v_inc(i))
-        } else if p == b'b' || p == b'B' {
-            base = 2
-            i = v_inc(v_inc(i))
-        } else if p == b'o' || p == b'O' {
-            base = 8
-            i = v_inc(v_inc(i))
-        }
-    }
-    var acc = 0
-    var digits = 0
-    while i < n {
-        let ch = raw.byte_at(i)
-        if ch == b'_' {
-            i = v_inc(i)
-            continue
-        }
-        // Stop at type suffix like `u64` / `i32` / `wu32` / `su8`
-        if ch.match(b'i' | b'u' | b'w' | b's' | b'I' | b'U' | b'W' | b'S') {
-            break
-        }
-        let d = if ch >= b'0' && ch <= b'9' {
-            (ch.as(Int)) - (b'0'.as(Int))
-        } else if base == 16 && ch >= b'a' && ch <= b'f' {
-            10 + ((ch.as(Int)) - (b'a'.as(Int)))
-        } else if base == 16 && ch >= b'A' && ch <= b'F' {
-            10 + ((ch.as(Int)) - (b'A'.as(Int)))
-        } else {
-            -1
-        }
-        if d < 0 || d >= base {
-            return None
-        }
-        if neg {
-            if acc > 0 {
-                return None
-            }
-            let next_acc = match v_checked_mul(acc, base) {
-                Some(prod) => match v_checked_sub(prod, d) {
-                    Some(diff) => diff
-                    None => { return None }
-                }
-                None => { return None }
-            }
-            acc = next_acc
-        } else {
-            if acc < 0 {
-                return None
-            }
-            let next_acc = match v_checked_mul(acc, base) {
-                Some(prod) => match v_checked_add(prod, d) {
-                    Some(sum) => sum
-                    None => { return None }
-                }
-                None => { return None }
-            }
-            acc = next_acc
-        }
-        digits = v_inc(digits)
-        i = v_inc(i)
-    }
-    if digits == 0 {
-        return None
-    }
-    if neg {
-        if acc > 0 { return None }
-        Some(acc)
-    } else {
-        if acc < 0 { return None }
-        Some(acc)
-    }
-}
+// Constant-expression evaluation (`eval_const_int_expr`, `parse_int_lit`) lives in `dep_elab_types.taut`.
 
 // ============================================================================
 // 1. Zero-Cost Nominal `@distinct` Semantic IDs (`D-54`)
@@ -290,6 +147,7 @@ pub enum TyKind {
     TyFn       = 22
     TyTuple    = 23
     TyError    = 24
+    TyDyn      = 25
 }
 
 @ffi.repr(UInt8)
@@ -324,6 +182,8 @@ pub enum DiagCode {
     E0886 = 26
     E0860 = 27
     E0796 = 28
+    E0751 = 29
+    E0750 = 30
 }
 
 impl DiagCode {
@@ -358,6 +218,8 @@ impl DiagCode {
             E0886 => "E0886"
             E0860 => "E0860"
             E0796 => "E0796"
+            E0751 => "E0751"
+            E0750 => "E0750"
         }
     }
 }
@@ -368,6 +230,7 @@ pub enum ProofTier {
     TierL0Interval     = 0
     TierKernelFarkas   = 1
     TierKernelBvBounds = 2
+    TierDepKernel      = 3
 }
 
 @ffi.repr(UInt8)
@@ -472,7 +335,7 @@ impl TyKind {
         match self {
             TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
             TyUnknown | TyUnit | TyBool | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption | TyResult
-                | TyRecord | TyEnum | TyDistinct | TyFn | TyTuple | TyError => false
+                | TyRecord | TyEnum | TyDistinct | TyFn | TyTuple | TyError | TyDyn => false
         }
     }
 
@@ -481,7 +344,7 @@ impl TyKind {
             TyFloat | TyFloat32 => true
             TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16
                 | TyUInt32 | TyUInt64 | TyText | TyBytes | TyList | TyOption | TyResult | TyRecord | TyEnum
-                | TyDistinct | TyFn | TyTuple | TyError => false
+                | TyDistinct | TyFn | TyTuple | TyError | TyDyn => false
         }
     }
 }
@@ -535,6 +398,7 @@ impl Ty {
             TyFn => "Fn"
             TyTuple => "Tuple"
             TyError => "<error>"
+            TyDyn => "dyn"
         }
     }
 }
@@ -559,13 +423,14 @@ pub record RecordInfo {
 }
 
 pub record EnumInfo {
-    pub name             Text
-    pub ty_id            SemTypeId
-    pub variants         List[Text]
-    pub is_repr          Bool
-    pub has_discr_bounds Bool
-    pub discr_lo         Int
-    pub discr_hi         Int
+    pub name               Text
+    pub ty_id              SemTypeId
+    pub variants           List[Text]
+    pub is_repr            Bool
+    pub is_proof_inductive Bool
+    pub has_discr_bounds   Bool
+    pub discr_lo           Int
+    pub discr_hi           Int
 }
 
 pub record DistinctInfo {
@@ -629,7 +494,7 @@ pub record TypeTable {
 
 impl TypeTable {
     pub pure fn new() TypeTable
-        ensures len(result.records) == 0 && len(result.enums) == 0
+        ensures result.records.len() == 0 && result.enums.len() == 0
     {
         var tbl = TypeTable {
             types = []
@@ -673,11 +538,12 @@ impl TypeTable {
         discard tbl.intern_prim(TyKind.TyUInt64, "USize")
         discard tbl.intern_prim(TyKind.TyFloat32, "Float16")
         discard tbl.intern_prim(TyKind.TyFloat32, "BFloat16")
+        tbl.init_builtin_simd_types()
         tbl
     }
 
     pure fn intern_prim(inout self, kind TyKind, name Text) SemTypeId {
-        let id = SemTypeId.from(len(self.types))
+        let id = SemTypeId.from(self.types.len())
         self.types.push(Ty {
                 id = id
                 kind = kind
@@ -695,7 +561,7 @@ impl TypeTable {
         // Canonicalize non-refined structural compounds so `lookup_ast_type` recovers exact nested `SemTypeId`s.
         if kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult | TyKind.TyTuple) {
             var i = 0
-            while i < len(self.types) {
+            while i < self.types.len() {
                 let t = self.types[i]
                 if !t.has_ref && t.kind.tag() == kind.tag() && t.name == name
                     && t.elem.raw() == elem.raw() && t.extra.raw() == extra.raw() {
@@ -704,7 +570,7 @@ impl TypeTable {
                 i = v_inc(i)
             }
         }
-        let id = SemTypeId.from(len(self.types))
+        let id = SemTypeId.from(self.types.len())
         self.types.push(Ty {
                 id = id
                 kind = kind
@@ -720,7 +586,7 @@ impl TypeTable {
 
     pure fn find_compound(self, kind TyKind, elem SemTypeId, extra SemTypeId) SemTypeId {
         var i = 0
-        while i < len(self.types) {
+        while i < self.types.len() {
             let t = self.types[i]
             if !t.has_ref && t.kind.tag() == kind.tag()
                 && t.elem.raw() == elem.raw() && t.extra.raw() == extra.raw() {
@@ -738,21 +604,21 @@ impl TypeTable {
             return self.ty_unknown()
         }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= len(arena.types) {
+        if idx < 0 || idx >= arena.types.len() {
             return self.ty_unknown()
         }
         let tn = arena.types[idx]
         match tn.kind {
             TyNamed => {
-                if tn.name == "List" && len(tn.args) >= 1 {
+                if tn.name == "List" && tn.args.len() >= 1 {
                     let el = self.lookup_ast_type(arena, tn.args[0], v_inc(depth))
                     return self.find_compound(TyKind.TyList, el, self.ty_unknown())
                 }
-                if tn.name == "Option" && len(tn.args) >= 1 {
+                if tn.name == "Option" && tn.args.len() >= 1 {
                     let el = self.lookup_ast_type(arena, tn.args[0], v_inc(depth))
                     return self.find_compound(TyKind.TyOption, el, self.ty_unknown())
                 }
-                if tn.name == "Result" && len(tn.args) >= 2 {
+                if tn.name == "Result" && tn.args.len() >= 2 {
                     let ok_t = self.lookup_ast_type(arena, tn.args[0], v_inc(depth))
                     let err_t = self.lookup_ast_type(arena, tn.args[1], v_inc(depth))
                     return self.find_compound(TyKind.TyResult, ok_t, err_t)
@@ -761,15 +627,16 @@ impl TypeTable {
                 self.lookup_named_type(tn.name)
             }
             TyTuple => {
-                let e0 = if len(tn.args) >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
-                let e1 = if len(tn.args) >= 2 { self.lookup_ast_type(arena, tn.args[1], v_inc(depth)) } else { self.ty_unknown() }
+                let e0 = if tn.args.len() >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
+                let e1 = if tn.args.len() >= 2 { self.lookup_ast_type(arena, tn.args[1], v_inc(depth)) } else { self.ty_unknown() }
                 self.find_compound(TyKind.TyTuple, e0, e1)
             }
             TyArray => {
-                let el = if len(tn.args) >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
+                let el = if tn.args.len() >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
                 self.find_compound(TyKind.TyList, el, self.ty_unknown())
             }
-            TyFn | TyDyn | TyInferred => self.ty_unknown()
+            TyDyn => self.find_dyn_ty(tn.name)
+            TyFn | TyInferred => self.ty_unknown()
         }
     }
 
@@ -783,22 +650,10 @@ impl TypeTable {
     pub pure fn ty_error(self) SemTypeId { SemTypeId.from(16) }
 
     pub pure fn get(self, id SemTypeId) Ty
-        ensures len(self.types) == 0 => result.id.raw() == 0
+        ensures self.types.len() == 0 => result.id.raw() == 0
     {
-        if len(self.types) == 0 {
-            return Ty {
-                id = SemTypeId.from(0)
-                kind = TyKind.TyUnknown
-                name = "Any"
-                elem = SemTypeId.from(0)
-                extra = SemTypeId.from(0)
-                has_ref = false
-                ref_lo = VERIFY_I64_MIN
-                ref_hi = VERIFY_I64_MAX
-            }
-        }
         let idx = id.raw()
-        if idx >= 0 && idx < len(self.types) {
+        if idx >= 0 && idx < self.types.len() {
             return self.types[idx]
         }
         Ty {
@@ -815,19 +670,19 @@ impl TypeTable {
 
     pub pure fn find_record(self, name Text) Option[RecordInfo]
         ensures match result {
-        Some(_) => len(self.records) > 0
+        Some(_) => self.records.len() > 0
         None => true
     }
     {
-        if len(self.records) == 0 { return None }
+        if self.records.len() == 0 { return None }
         var cur = name
         var pass = 0
         while pass < 2 {
             let hit = self.record_idx.get(cur)
-            if hit >= 0 && hit < len(self.records) { return Some(self.records[hit]) }
-            if self.record_idx.indexed_len < len(self.records) {
+            if hit >= 0 && hit < self.records.len() { return Some(self.records[hit]) }
+            if self.record_idx.indexed_len < self.records.len() {
                 var i = if self.record_idx.indexed_len > 0 { self.record_idx.indexed_len } else { 0 }
-                while i < len(self.records) {
+                while i < self.records.len() {
                     if self.records[i].name == cur { return Some(self.records[i]) }
                     i = v_inc(i)
                 }
@@ -851,7 +706,7 @@ impl TypeTable {
         match self.find_record(rec_name) {
             Some(ri) => {
                 var i = 0
-                while i < len(ri.fields) {
+                while i < ri.fields.len() {
                     out.push(ri.fields[i].name)
                     i = v_inc(i)
                 }
@@ -866,10 +721,10 @@ impl TypeTable {
         var pass = 0
         while pass < 2 {
             let hit = self.enum_idx.get(cur)
-            if hit >= 0 && hit < len(self.enums) { return Some(self.enums[hit]) }
-            if self.enum_idx.indexed_len < len(self.enums) {
+            if hit >= 0 && hit < self.enums.len() { return Some(self.enums[hit]) }
+            if self.enum_idx.indexed_len < self.enums.len() {
                 var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
-                while i < len(self.enums) {
+                while i < self.enums.len() {
                     if self.enums[i].name == cur { return Some(self.enums[i]) }
                     i = v_inc(i)
                 }
@@ -889,16 +744,16 @@ impl TypeTable {
 
     pub pure fn find_distinct(self, name Text) Option[DistinctInfo]
         ensures match result {
-        Some(_) => len(self.distincts) > 0
+        Some(_) => self.distincts.len() > 0
         None => true
     }
     {
-        if len(self.distincts) == 0 { return None }
+        if self.distincts.len() == 0 { return None }
         let hit = self.distinct_idx.get(name)
-        if hit >= 0 && hit < len(self.distincts) { return Some(self.distincts[hit]) }
-        if self.distinct_idx.indexed_len == len(self.distincts) { return None }
+        if hit >= 0 && hit < self.distincts.len() { return Some(self.distincts[hit]) }
+        if self.distinct_idx.indexed_len == self.distincts.len() { return None }
         var i = if self.distinct_idx.indexed_len > 0 { self.distinct_idx.indexed_len } else { 0 }
-        while i < len(self.distincts) {
+        while i < self.distincts.len() {
             if self.distincts[i].name == name { return Some(self.distincts[i]) }
             i = v_inc(i)
         }
@@ -907,16 +762,16 @@ impl TypeTable {
 
     pub pure fn find_fn(self, name Text) Option[FnSigInfo]
         ensures match result {
-        Some(_) => len(self.fns) > 0
+        Some(_) => self.fns.len() > 0
         None => true
     }
     {
-        if len(self.fns) == 0 { return None }
+        if self.fns.len() == 0 { return None }
         let hit = self.fn_idx.get(name)
-        if hit >= 0 && hit < len(self.fns) { return Some(self.fns[hit]) }
-        if self.fn_idx.indexed_len == len(self.fns) { return None }
+        if hit >= 0 && hit < self.fns.len() { return Some(self.fns[hit]) }
+        if self.fn_idx.indexed_len == self.fns.len() { return None }
         var i = if self.fn_idx.indexed_len > 0 { self.fn_idx.indexed_len } else { 0 }
-        while i < len(self.fns) {
+        while i < self.fns.len() {
             if self.fns[i].name == name { return Some(self.fns[i]) }
             i = v_inc(i)
         }
@@ -928,10 +783,10 @@ impl TypeTable {
         var pass = 0
         while pass < 2 {
             let hit = self.method_idx.get(cur, mname)
-            if hit >= 0 && hit < len(self.methods) { return Some(self.methods[hit]) }
-            if self.method_idx.indexed_len < len(self.methods) {
+            if hit >= 0 && hit < self.methods.len() { return Some(self.methods[hit]) }
+            if self.method_idx.indexed_len < self.methods.len() {
                 var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
-                while i < len(self.methods) {
+                while i < self.methods.len() {
                     if self.methods[i].owner == cur && self.methods[i].name == mname { return Some(self.methods[i]) }
                     i = v_inc(i)
                 }
@@ -953,8 +808,8 @@ impl TypeTable {
         if name.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
             | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool"
-            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result"
-            | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4" | "UInt8x16"
+            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+            | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
             | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
         ) {
             return true
@@ -1003,6 +858,13 @@ impl TypeTable {
         if name == "BFloat16" { return SemTypeId.from(20) }
         if name == "Text" { return SemTypeId.from(14) }
         if name == "Bytes" { return SemTypeId.from(15) }
+        var si = 21
+        while si < 30 && si < self.types.len()
+            invariant si >= 21
+        {
+            if self.types[si].name == name { return self.types[si].id }
+            si = v_inc(si)
+        }
         match self.find_record(name) {
             Some(r) => { return r.ty_id }
             None => {}
@@ -1084,13 +946,13 @@ impl SymTable {
         is_mut Bool,
         is_ghost Bool
     ) SymId {
-        let id = SymId.from(len(self.entries))
+        let id = SymId.from(self.entries.len())
         self.entries.push(SymEntry { id, scope, kind, name, ty, is_mut, is_ghost })
         id
     }
 
     pure fn lookup(self, name Text) Option[SymEntry] {
-        var i = len(self.entries)
+        var i = self.entries.len()
         while i > 0 {
             let idx = v_dec(i)
             if self.entries[idx].name == name {
@@ -1103,7 +965,7 @@ impl SymTable {
 
     pure fn truncate_to(inout self, mark Int) {
         let m = if mark < 0 { 0 } else { mark }
-        while len(self.entries) > m {
+        while self.entries.len() > m {
             discard self.entries.pop()
         }
     }
@@ -1175,11 +1037,11 @@ pub record FnSafetySummary {
 impl FnSafetySummary {
     pure fn from_slices(fn_name Text, proofs List[ProofEntry], p0 Int, diags List[Diag], d0 Int) FnSafetySummary {
         var has_sp = false; var best_tier = ProofTier.TierL0Interval; var best_r = 0; var pi = if p0 < 0 { 0 } else { p0 }
-        while pi < len(proofs) {
+        while pi < proofs.len() {
             let p = proofs[pi]
             if !p.detail.contains("contract") && !p.detail.contains("ensures") {
                 has_sp = true
-                let r = if p.tier.tag() == ProofTier.TierKernelFarkas.tag() { 3 } else if p.tier.tag() == ProofTier.TierKernelBvBounds.tag() { 2 } else { 1 }
+                let r = if p.tier.tag() == ProofTier.TierDepKernel.tag() { 4 } else if p.tier.tag() == ProofTier.TierKernelFarkas.tag() { 3 } else if p.tier.tag() == ProofTier.TierKernelBvBounds.tag() { 2 } else { 1 }
                 if r > best_r {
                     best_r = r
                     best_tier = p.tier
@@ -1188,7 +1050,7 @@ impl FnSafetySummary {
             pi = v_inc(pi)
         }
         var has_d = false; var has_sd = false; var di = if d0 < 0 { 0 } else { d0 }
-        while di < len(diags) {
+        while di < diags.len() {
             has_d = true
             if diags[di].code.code_str().match("E0410" | "E0412" | "E0413" | "E0821" | "E0763") { has_sd = true }
             di = v_inc(di)
@@ -1253,11 +1115,15 @@ pub record VerifiedHir {
     pub trait_laws          TraitLawRegistry
     pub expr_ty_map         List[Int]
     pub expr_ty_indexed_len Int
+    pub has_sorry_taint     Bool
+    pub dyn_summary         DynSummary
+    pub escape_summaries    List[FnEscapeSummary]
+    pub closure_tiers       List[ClosureSiteSummary]
 }
 
 impl VerifiedHir {
     pub pure fn new(types TypeTable) VerifiedHir
-        ensures len(result.expr_types) == 0 && len(result.resolved_calls) == 0
+        ensures result.expr_types.len() == 0 && result.resolved_calls.len() == 0
     {
         VerifiedHir {
             types = types
@@ -1274,31 +1140,20 @@ impl VerifiedHir {
             trait_laws = TraitLawRegistry.new()
             expr_ty_map = []
             expr_ty_indexed_len = 0
+            has_sorry_taint = false
+            dyn_summary = DynSummary.empty()
+            escape_summaries = []
+            closure_tiers = []
         }
-    }
-
-    pub pure fn find_fn_safety(self, fn_name Text) Option[FnSafetySummary]
-        ensures match result {
-        Some(_) => len(self.fn_safety) > 0
-        None => true
-    }
-    {
-        if len(self.fn_safety) == 0 { return None }
-        var i = 0
-        while i < len(self.fn_safety) {
-            if self.fn_safety[i].fn_name == fn_name { return Some(self.fn_safety[i]) }
-            i = v_inc(i)
-        }
-        None
     }
 
     pub pure fn find_frame(self, fn_name Text) Option[FnFrameSummary]
         ensures match result {
-        Some(_) => len(self.frames) > 0
+        Some(_) => self.frames.len() > 0
         None => true
     }
     {
-        if len(self.frames) == 0 { return None }
+        if self.frames.len() == 0 { return None }
         match FrameAnalyzer.find_summary(self.frames, fn_name) {
             Some(f) => Some(f)
             None => None
@@ -1307,11 +1162,11 @@ impl VerifiedHir {
 
     pub pure fn find_effect(self, fn_name Text) Option[FnEffectSummary]
         ensures match result {
-        Some(_) => len(self.effects) > 0
+        Some(_) => self.effects.len() > 0
         None => true
     }
     {
-        if len(self.effects) == 0 { return None }
+        if self.effects.len() == 0 { return None }
         match EffectAnalyzer.find_summary(self.effects, fn_name) {
             Some(e) => Some(e)
             None => None
@@ -1337,7 +1192,7 @@ impl VerifiedHir {
     }
 
     pub pure fn record_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind)
-        ensures len(self.proved_sites) >= old(len(self.proved_sites))
+        ensures self.proved_sites.len() >= old(self.proved_sites.len())
     {
         if !eid.is_some() || kind.tag() == ProvedSiteKind.PsNone.tag() {
             return
@@ -1353,7 +1208,7 @@ impl VerifiedHir {
         } else {
             var found = false
             var i = 0
-            while i < len(self.proved_sites) {
+            while i < self.proved_sites.len() {
                 if self.proved_sites[i].expr_id.raw() == eid.raw() && self.proved_sites[i].kind.tag() == kind.tag() {
                     found = true
                     break
@@ -1374,6 +1229,15 @@ pub record VerifyReport {
     pub l0_proofs           Int
     pub farkas_certified    Int
     pub bv_certified        Int
+    pub dep_kernel_certs    Int
+    pub dep_kernel_theorems Int
+    pub dep_certs           List[DepKernelCertRecord]
+    pub dep_arm_failures    List[DepArmFailure]
+    pub proof_step_certs    List[ProofStepCertRecord]
+    pub proof_step_replayed Int
+    pub sorry_taint         SorryTaintReport
+    pub p3                  DepP3Report
+    pub lean_imports        LeanImportReport
     pub clauses_proved      Int
     pub clauses_refuted     Int
     pub clauses_unsupported Int
@@ -1381,15 +1245,45 @@ pub record VerifyReport {
 }
 
 impl VerifyReport {
-    pub pure fn has_code(self, c DiagCode) Bool
-        ensures len(self.diagnostics) == 0 => !result
+    pub pure fn syntax_error(se syntax.SyntaxError) VerifyReport
+        ensures !result.ok
     {
-        if len(self.diagnostics) == 0 {
+        let d = Diag {
+            code = DiagCode.E0001
+            message = "syntax error: " ++ se.message
+            hint = "fix syntax error before verification"
+            line = se.span.line
+            col = se.span.col
+        }
+        VerifyReport {
+            ok = false
+            diagnostics = [d]
+            warnings = []
+            proofs = []
+            clause_outcomes = []
+            l0_proofs = 0
+            farkas_certified = 0
+            bv_certified = 0
+            dep_kernel_certs = 0
+            dep_kernel_theorems = 0
+            dep_certs = []
+            dep_arm_failures = []
+            proof_step_certs = []
+            proof_step_replayed = 0
+            sorry_taint = SorryTaintReport.empty(), p3 = DepP3Report.empty(), lean_imports = LeanImportReport.empty()
+            clauses_proved = 0, clauses_refuted = 0, clauses_unsupported = 0
+            hir = VerifiedHir.new(TypeTable.new())
+        }
+    }
+    pub pure fn has_code(self, c DiagCode) Bool
+        ensures self.diagnostics.len() == 0 => !result
+    {
+        if self.diagnostics.len() == 0 {
             false
         } else {
             var found = false
             var i = 0
-            while i < len(self.diagnostics) {
+            while i < self.diagnostics.len() {
                 if self.diagnostics[i].code.tag() == c.tag() {
                     found = true
                     break
@@ -1401,7 +1295,7 @@ impl VerifyReport {
     }
 
     pub pure fn total_proofs(self) Int {
-        len(self.proofs)
+        self.proofs.len()
     }
 
     /// Strict fail-closed clause invariant: EVERY required contract clause MUST be `Proved`
@@ -1414,7 +1308,7 @@ impl VerifyReport {
         } else {
             var ok = true
             var i = 0
-            while i < len(self.clause_outcomes) {
+            while i < self.clause_outcomes.len() {
                 if self.clause_outcomes[i].status.tag() != ClauseStatus.Proved.tag() {
                     ok = false
                     break
@@ -1428,14 +1322,14 @@ impl VerifyReport {
 
 /// Checks if an attribute list contains an attribute matching `path`.
 pub pure fn attrs_has(attrs List[syntax.AttrNode], path Text) Bool
-    ensures len(attrs) == 0 => !result
+    ensures attrs.len() == 0 => !result
 {
-    if len(attrs) == 0 {
+    if attrs.len() == 0 {
         false
     } else {
         var found = false
         var i = 0
-        while i < len(attrs) {
+        while i < attrs.len() {
             if attrs[i].path == path {
                 found = true
                 break

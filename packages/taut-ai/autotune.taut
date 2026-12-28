@@ -2,7 +2,7 @@
 // Selects optimal GEMM/Attention tile dimensions constrained by backend shared memory and register budget.
 
 import std.core as types
-import std.math
+import std.verify
 
 pub const SMEM_BUDGET_METAL  types.Positive[Int] = comptime { 32768 }
 pub const SMEM_BUDGET_CUDA   types.Positive[Int] = comptime { 49152 }
@@ -30,6 +30,7 @@ pub pure fn tile_shared_bytes(
 }
 
 /// Arithmetic intensity (FLOPs per byte loaded into shared memory) for a candidate tile.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_tile_shared_budget_contract")
 pub pure fn tile_arith_intensity(cfg TileConfig) Float {
     let flops = ((2 * cfg.tile_m * cfg.tile_n * cfg.tile_k).as(Float))
     let bytes = (cfg.shared_bytes.as(Float))
@@ -51,6 +52,7 @@ pub pure fn backend_smem_budget(b DeviceBackend) types.Positive[Int]
 }
 
 /// Verified candidate builder guaranteeing `shared_bytes` matches exact tile geometry.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_tile_shared_budget_contract")
 pub pure fn make_tile_config(
     tm types.Positive[Int],
     tn types.Positive[Int],
@@ -69,6 +71,7 @@ pub pure fn make_tile_config(
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_tile_shared_budget_contract")
 pub pure fn select_bounded_sb(
     cand types.Positive[Int],
     cur types.Positive[Int],
@@ -82,6 +85,7 @@ pub pure fn select_bounded_sb(
 }
 
 /// Selects the highest-intensity hardware-legal GEMM tile for `(m, n, k)` within `budget` bytes.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_tile_shared_budget_contract")
 pub pure fn autotune_gemm_tile_with_budget(
     m types.Positive[Int],
     n types.Positive[Int],
@@ -106,7 +110,7 @@ pub pure fn autotune_gemm_tile_with_budget(
     var best_sb types.Positive[Int] = 128
     var best_score Int = 0
     var i = 0
-    while i < len(candidates) invariant best_sb <= budget {
+    while i < candidates.len() invariant best_sb <= budget {
         let c = candidates[i]
         let eff_m = if m < c.tile_m { m } else { c.tile_m }
         let eff_n = if n < c.tile_n { n } else { c.tile_n }
@@ -135,6 +139,7 @@ pub pure fn autotune_gemm_tile_with_budget(
 }
 
 /// Convenience entry point selecting the optimal GEMM tile for `backend`.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_tile_shared_budget_contract")
 pub pure fn autotune_gemm_tile(
     m types.Positive[Int],
     n types.Positive[Int],

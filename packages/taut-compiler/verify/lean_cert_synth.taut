@@ -91,7 +91,7 @@ pure fn extract_frame_prop_equalities(blk Text) Result[List[(Text, Text)], Text]
     var has_goal_piece = false
     var after_colon = false
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         let t = lines[i].trim()
         if !after_colon {
             if t.ends_with(":") {
@@ -132,7 +132,7 @@ pure fn extract_frame_prop_equalities(blk Text) Result[List[(Text, Text)], Text]
     let parts = goal.split("∧")
     var out List[(Text, Text)] = []
     var pi = 0
-    while pi < len(parts) {
+    while pi < parts.len() {
         let seg = strip_outer_parens_lean(parts[pi].trim())
         match seg.find(" = ") {
             Some(eq_pos) => {
@@ -149,7 +149,7 @@ pure fn extract_frame_prop_equalities(blk Text) Result[List[(Text, Text)], Text]
         }
         pi = v_inc(pi)
     }
-    if len(out) == 0 {
+    if out.len() == 0 {
         return Err("FAIL-CLOSED: frame theorem produced 0 equalities")
     }
     Ok(out)
@@ -253,12 +253,12 @@ pub pure fn lean_term_to_euf_term(raw Text, depth Int) Text
     }
     // Curried application `fn a1 a2 ...` -> `fn(a1, a2, ...)`
     let parts = split_lean_top_space_args(s)
-    if len(parts) > 1 {
+    if parts.len() > 1 {
         let b = text.TextBuilder.new()
         b.push(parts[0])
         b.push("(")
         var pi = 1
-        while pi < len(parts) {
+        while pi < parts.len() {
             if pi > 1 { b.push(", ") }
             b.push(lean_term_to_euf_term(parts[pi], v_inc(depth)))
             pi = v_inc(pi)
@@ -276,7 +276,7 @@ pure fn build_frame_kernel_steps_json(thm_name Text, blk Text) Result[Text, Text
     let b = text.TextBuilder.new()
     b.push("[")
     var i = 0
-    while i < len(eqs) {
+    while i < eqs.len() {
         let (lhs_raw, rhs_raw) = eqs[i]
         let lhs_t = lean_term_to_euf_term(lhs_raw, 0)
         let rhs_t = lean_term_to_euf_term(rhs_raw, 0)
@@ -321,7 +321,7 @@ record LeanFarkasRow {
 pure fn canonicalize_farkas_row(r LeanFarkasRow) LeanFarkasRow {
     var mapped List[LinTerm] = []
     var i = 0
-    while i < len(r.lin.terms) {
+    while i < r.lin.terms.len() {
         let t = r.lin.terms[i]
         if t.coeff != 0 {
             let nm = lean_farkas_var_name(t.name)
@@ -331,7 +331,7 @@ pure fn canonicalize_farkas_row(r LeanFarkasRow) LeanFarkasRow {
     }
     // Insertion sort by canonical Lean variable name for deterministic binding
     var k = 1
-    while k < len(mapped) {
+    while k < mapped.len() {
         let cur = mapped[k]
         var j = k
         while j > 0 {
@@ -397,11 +397,11 @@ pure fn lean_collect_cmp_rows(
     let op_tag = if polarity { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
     if op_tag == syntax.BinOpKind.BinNone.tag() || op_tag == syntax.BinOpKind.BinNe.tag() { return false }
     let empty_env = L0Env.new()
-    let llin = match expr_to_lin(arena, en.lhs, empty_env, None, true, 0) {
+    let llin = match expr_to_lin_with_len_ex(arena, en.lhs, empty_env, true, 0) {
         Some(l) => l
         None => { return false }
     }
-    let rlin = match expr_to_lin(arena, en.rhs, empty_env, None, true, 0) {
+    let rlin = match expr_to_lin_with_len_ex(arena, en.rhs, empty_env, true, 0) {
         Some(r) => r
         None => { return false }
     }
@@ -435,7 +435,7 @@ pure fn lean_collect_cmp_rows(
 
 pure fn lean_row_var_coeff(r LeanFarkasRow, vname Text) Int {
     var i = 0
-    while i < len(r.lin.terms) {
+    while i < r.lin.terms.len() {
         if r.lin.terms[i].name == vname { return r.lin.terms[i].coeff }
         i = v_inc(i)
     }
@@ -447,7 +447,7 @@ pure fn lean_farkas_row_to_json(r LeanFarkasRow) Text {
     let b = text.TextBuilder.new()
     b.push("{\"terms\":[")
     var i = 0
-    while i < len(cr.lin.terms) {
+    while i < cr.lin.terms.len() {
         if i > 0 { b.push(",") }
         b.push("[\"")
         b.push(lean_json_escape(cr.lin.terms[i].name))
@@ -470,24 +470,38 @@ pure fn synthesize_farkas_step_json(assumps List[LeanFarkasRow], neg_goal LeanFa
     var cur_lin = used_rows[0].lin
     var cur_rhs = used_rows[0].rhs
     var step = 0
-    while step < 8 && len(cur_lin.terms) > 0 {
+    while step < 8 && cur_lin.terms.len() > 0 {
         let target_v = cur_lin.terms[0].name
         let target_c = cur_lin.terms[0].coeff
         var found = -1
+        var best_rem = 999
         var best_extra = 999
+        let abs_c0 = if target_c < 0 { 0 - target_c } else { target_c }
         var ai = 0
-        while ai < len(assumps) {
+        while ai < assumps.len() {
             let rc = lean_row_var_coeff(assumps[ai], target_v)
             if (target_c > 0 && rc < 0) || (target_c < 0 && rc > 0) {
-                let extra = len(assumps[ai].lin.terms)
-                if extra < best_extra {
+                let abs_rc0 = if rc < 0 { 0 - rc } else { rc }
+                let rem_cnt = match cur_lin.scale(abs_rc0) {
+                    Some(cl_s) => match assumps[ai].lin.scale(abs_c0) {
+                        Some(al_s) => match cl_s.add(al_s) {
+                            Some(comb) => comb.terms.len()
+                            None => 998
+                        }
+                        None => 998
+                    }
+                    None => 998
+                }
+                let extra = assumps[ai].lin.terms.len()
+                if rem_cnt < best_rem || (rem_cnt == best_rem && extra < best_extra) {
+                    best_rem = rem_cnt
                     best_extra = extra
                     found = ai
                 }
             }
             ai = v_inc(ai)
         }
-        if found < 0 || found >= len(assumps) {
+        if found < 0 || found >= assumps.len() {
             return None
         }
         let r = assumps[found]
@@ -496,7 +510,7 @@ pure fn synthesize_farkas_step_json(assumps List[LeanFarkasRow], neg_goal LeanFa
         let abs_rc = if rc < 0 { 0 - rc } else { rc }
         if abs_rc <= 0 { return None }
         var wi = 0
-        while wi < len(used_w) {
+        while wi < used_w.len() {
             match v_checked_mul(used_w[wi], abs_rc) {
                 Some(nw) => { used_w[wi] = nw }
                 None => { return None }
@@ -513,20 +527,20 @@ pure fn synthesize_farkas_step_json(assumps List[LeanFarkasRow], neg_goal LeanFa
         used_w.push(abs_c)
         step = v_inc(step)
     }
-    if len(cur_lin.terms) != 0 || cur_rhs >= 0 {
+    if cur_lin.terms.len() != 0 || cur_rhs >= 0 {
         return None
     }
     let b = text.TextBuilder.new()
     b.push("{\"rule\":\"farkas_unsat\",\"constraints\":[")
     var ri = 0
-    while ri < len(used_rows) {
+    while ri < used_rows.len() {
         if ri > 0 { b.push(",") }
         b.push(lean_farkas_row_to_json(used_rows[ri]))
         ri = v_inc(ri)
     }
     b.push("],\"multipliers\":[")
     var mi = 0
-    while mi < len(used_w) {
+    while mi < used_w.len() {
         if mi > 0 { b.push(",") }
         b.push_int(used_w[mi])
         mi = v_inc(mi)
@@ -570,7 +584,7 @@ record LeanCnfState {
 
 pure fn cnf_find_or_add_atom(inout st LeanCnfState, name Text) Int {
     var i = 0
-    while i < len(st.var_names) {
+    while i < st.var_names.len() {
         if st.var_names[i] == name {
             return v_inc(i)
         }
@@ -884,7 +898,7 @@ pub pure fn encode_lean_bool_obligation_cnf(
         clauses = []
     }
     var ri = 0
-    while ri < len(req_leans) {
+    while ri < req_leans.len() {
         let lr = cnf_encode_lean_bool_expr(st, req_leans[ri], 0)?
         st.clauses.push([lr])
         ri = v_inc(ri)
@@ -901,7 +915,7 @@ pub pure fn encode_lean_bool_obligation_cnf(
 
 pure fn rup_int_list_has(xs List[Int], v Int) Bool {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == v { return true }
         i = v_inc(i)
     }
@@ -912,7 +926,7 @@ pure fn rup_int_list_has(xs List[Int], v Int) Bool {
 pure fn synth_rup_check_clause(db List[List[Int]], target List[Int]) Bool {
     var assigned List[Int] = []
     var ti = 0
-    while ti < len(target) {
+    while ti < target.len() {
         let lit = target[ti]
         if lit == 0 { return false }
         let neg = 0 - lit
@@ -923,17 +937,17 @@ pure fn synth_rup_check_clause(db List[List[Int]], target List[Int]) Bool {
     }
     var changed = true
     var rounds = 0
-    let max_rounds = len(db) + 2
+    let max_rounds = db.len() + 2
     while changed && rounds <= max_rounds {
         changed = false
         var ci = 0
-        while ci < len(db) {
+        while ci < db.len() {
             let cl = db[ci]
             var sat = false
             var unass_cnt = 0
             var last_unass = 0
             var li = 0
-            while li < len(cl) {
+            while li < cl.len() {
                 let l = cl[li]
                 if l == 0 { return false }
                 if rup_int_list_has(assigned, l) {
@@ -976,13 +990,13 @@ pure fn synth_rup_split(
         db.push(prefix)
         return true
     }
-    if idx < 0 || idx >= len(atoms) || idx >= 4 {
+    if idx < 0 || idx >= atoms.len() || idx >= 4 {
         return false
     }
     let v = atoms[idx]
     var p_pos List[Int] = []
     var i = 0
-    while i < len(prefix) {
+    while i < prefix.len() {
         p_pos.push(prefix[i])
         i = v_inc(i)
     }
@@ -992,7 +1006,7 @@ pure fn synth_rup_split(
     }
     var p_neg List[Int] = []
     i = 0
-    while i < len(prefix) {
+    while i < prefix.len() {
         p_neg.push(prefix[i])
         i = v_inc(i)
     }
@@ -1012,12 +1026,12 @@ pure fn cnf_int_matrix_to_json(rows List[List[Int]]) Text {
     let b = text.TextBuilder.new()
     b.push("[")
     var i = 0
-    while i < len(rows) {
+    while i < rows.len() {
         if i > 0 { b.push(",") }
         b.push("[")
         let row = rows[i]
         var j = 0
-        while j < len(row) {
+        while j < row.len() {
             if j > 0 { b.push(",") }
             b.push_int(row[j])
             j = v_inc(j)
@@ -1036,6 +1050,7 @@ pure fn build_contract_kernel_steps_json(
     arena syntax.AstArena,
     fn_name Text,
     ret_lean_ty Text,
+    container_params List[Text],
     body_eid syntax.ExprId,
     body_lean Text,
     req_cids List[syntax.ExprId],
@@ -1057,8 +1072,17 @@ pure fn build_contract_kernel_steps_json(
     }
     if ret_lean_ty == "Int" {
         var base_rows List[LeanFarkasRow] = []
+        var cpi = 0
+        while cpi < container_params.len() {
+            let cn = "#len:" ++ lean_sanitize_ident(container_params[cpi])
+            base_rows.push(canonicalize_farkas_row(LeanFarkasRow {
+                        lin = LinExpr { const_val = 0, terms = [LinTerm { name = cn, coeff = -1 }] }
+                        rhs = 0
+            }))
+            cpi = v_inc(cpi)
+        }
         var ri = 0
-        while ri < len(req_cids) {
+        while ri < req_cids.len() {
             discard lean_collect_cmp_rows(arena, req_cids[ri], true, base_rows, 0)
             ri = v_inc(ri)
         }
@@ -1088,18 +1112,18 @@ pure fn build_contract_kernel_steps_json(
         let res_lin = LinExpr.var_term("result")
         match arena_get_expr(arena, body_eid) {
             Some(be) => {
-                if be.kind.tag() == syntax.ExprKind.ExIf.tag() && len(be.stmts) == 1 && be.rhs.is_some() {
+                if be.kind.tag() == syntax.ExprKind.ExIf.tag() && be.stmts.len() == 1 && be.rhs.is_some() {
                     let t_eid = match arena_get_stmt(arena, be.stmts[0]) {
                         Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() { ts.expr } else { syntax.ExprId.none() }
                         None => syntax.ExprId.none()
                     }
                     let e_eid = unwrap_single_stmt_block_expr(arena, be.rhs)
-                    match expr_to_lin(arena, t_eid, empty_env, None, false, 0) {
-                        Some(tl) => match expr_to_lin(arena, e_eid, empty_env, None, false, 0) {
+                    match expr_to_lin_with_len_ex(arena, t_eid, empty_env, false, 0) {
+                        Some(tl) => match expr_to_lin_with_len_ex(arena, e_eid, empty_env, false, 0) {
                             Some(el) => {
                                 var r1 List[LeanFarkasRow] = []
                                 var bi = 0
-                                while bi < len(base_rows) {
+                                while bi < base_rows.len() {
                                     r1.push(base_rows[bi])
                                     bi = v_inc(bi)
                                 }
@@ -1108,7 +1132,7 @@ pure fn build_contract_kernel_steps_json(
                                 match lean_row_from_lin_le(tl, res_lin, false) { Some(x) => r1.push(x), None => {} }
                                 var r2 List[LeanFarkasRow] = []
                                 bi = 0
-                                while bi < len(base_rows) {
+                                while bi < base_rows.len() {
                                     r2.push(base_rows[bi])
                                     bi = v_inc(bi)
                                 }
@@ -1123,11 +1147,11 @@ pure fn build_contract_kernel_steps_json(
                         None => {}
                     }
                 } else {
-                    match expr_to_lin(arena, body_eid, empty_env, None, false, 0) {
+                    match expr_to_lin_with_len_ex(arena, body_eid, empty_env, false, 0) {
                         Some(bl) => {
                             var r1 List[LeanFarkasRow] = []
                             var bi = 0
-                            while bi < len(base_rows) {
+                            while bi < base_rows.len() {
                                 r1.push(base_rows[bi])
                                 bi = v_inc(bi)
                             }
@@ -1141,11 +1165,11 @@ pure fn build_contract_kernel_steps_json(
             }
             None => {}
         }
-        if len(br_rows) > 0 && len(ens_conj) > 0 {
+        if br_rows.len() > 0 && ens_conj.len() > 0 {
             var steps List[Text] = []
             var all_ok = true
             var ci = 0
-            while ci < len(ens_conj) && all_ok {
+            while ci < ens_conj.len() && all_ok {
                 var neg_goals List[LeanFarkasRow] = []
                 let is_eq_conj = match arena_get_expr(arena, ens_conj[ci]) {
                     Some(ce) => ce.kind.tag() == syntax.ExprKind.ExBinary.tag()
@@ -1154,8 +1178,8 @@ pure fn build_contract_kernel_steps_json(
                 }
                 if is_eq_conj {
                     match arena_get_expr(arena, ens_conj[ci]) {
-                        Some(ce) => match expr_to_lin(arena, ce.lhs, empty_env, None, true, 0) {
-                            Some(ll) => match expr_to_lin(arena, ce.rhs, empty_env, None, true, 0) {
+                        Some(ce) => match expr_to_lin_with_len_ex(arena, ce.lhs, empty_env, true, 0) {
+                            Some(ll) => match expr_to_lin_with_len_ex(arena, ce.rhs, empty_env, true, 0) {
                                 Some(rl) => {
                                     match lean_row_from_lin_le(rl, ll, true) {
                                         Some(g1) => match lean_row_from_lin_le(ll, rl, true) {
@@ -1175,15 +1199,15 @@ pure fn build_contract_kernel_steps_json(
                         None => { all_ok = false }
                     }
                 } else {
-                    if !lean_collect_cmp_rows(arena, ens_conj[ci], false, neg_goals, 0) || len(neg_goals) != 1 {
+                    if !lean_collect_cmp_rows(arena, ens_conj[ci], false, neg_goals, 0) || neg_goals.len() != 1 {
                         all_ok = false
                         break
                     }
                 }
                 var gi = 0
-                while gi < len(neg_goals) && all_ok {
+                while gi < neg_goals.len() && all_ok {
                     var bi = 0
-                    while bi < len(br_rows) {
+                    while bi < br_rows.len() {
                         match synthesize_farkas_step_json(br_rows[bi], neg_goals[gi]) {
                             Some(st_json) => { steps.push(st_json) }
                             None => {
@@ -1197,11 +1221,11 @@ pure fn build_contract_kernel_steps_json(
                 }
                 ci = v_inc(ci)
             }
-            if all_ok && len(steps) > 0 {
+            if all_ok && steps.len() > 0 {
                 let sb = text.TextBuilder.new()
                 sb.push("[")
                 var si = 0
-                while si < len(steps) {
+                while si < steps.len() {
                     if si > 0 { sb.push(",") }
                     sb.push(steps[si])
                     si = v_inc(si)
@@ -1217,12 +1241,12 @@ pure fn build_contract_kernel_steps_json(
             Ok(cnf) => {
                 var db List[List[Int]] = []
                 var ci = 0
-                while ci < len(cnf.clauses) {
+                while ci < cnf.clauses.len() {
                     db.push(cnf.clauses[ci])
                     ci = v_inc(ci)
                 }
                 var lemmas List[List[Int]] = []
-                if synth_rup_split(db, lemmas, cnf.primary_vars, 0, []) && len(lemmas) > 0 {
+                if synth_rup_split(db, lemmas, cnf.primary_vars, 0, []) && lemmas.len() > 0 {
                     let out = "[{\"rule\":\"resolution_unsat\",\"clauses\":"
                         ++ cnf_int_matrix_to_json(cnf.clauses)
                         ++ ",\"rup_lemmas\":"

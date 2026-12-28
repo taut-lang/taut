@@ -13,6 +13,9 @@ import std.os.args
 import std.os.fs
 import std.os.io
 import std.text
+import std.verify
+
+attr lean_model(pin Text)
 
 @ffi.repr(UInt8)
 @derive(EnumName)
@@ -26,7 +29,12 @@ pub enum ApiCliCmd {
 }
 
 impl ApiCliCmd {
-    pub pure fn parse(raw Text) Result[ApiCliCmd, Text] {
+    pub pure fn parse(raw Text) Result[ApiCliCmd, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty subcommand (expected: check|diff|generate|dump|next|self-test|help)")
+        }
         let s = raw.trim().to_ascii_lower()
         if s == "check" { return Ok(ApiCliCmd.AcCheck) }
         if s == "diff" { return Ok(ApiCliCmd.AcDiff) }
@@ -71,7 +79,12 @@ impl ApiCli {
         b.finish()
     }
 
-    pub pure fn parse_config(self, argv List[Text]) Result[ApiCliConfig, Text] {
+    pub pure fn parse_config(self, argv List[Text]) Result[ApiCliConfig, Text]
+        ensures match result { Ok(_) => argv.len() > 0, Err(_) => true }
+    {
+        if argv.len() == 0 {
+            return Err("missing subcommand (expected: check|diff|generate|dump|next|--self-test)")
+        }
         let parsed = args.parse_args(argv, ["std", "std-dir", "api-dir", "pkg", "out", "o", "tag"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
             return Ok(ApiCliConfig {
@@ -140,6 +153,7 @@ impl ApiCli {
         })
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_render_check_json_contract")
     pub pure fn render_check_json(self, rep ApiCheckReport, cfg ApiCliConfig) Text {
         var root = json.JsonValue.object()
         root.put("ok", json.JsonValue.JBool(rep.ok))
@@ -232,6 +246,7 @@ impl ApiCli {
         b.finish()
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_render_diff_json_contract")
     pub pure fn render_diff_json(self, diff ApiDiffSummary) Text {
         var root = json.JsonValue.object()
         root.put("ok", json.JsonValue.JBool(diff.violations.len() == 0))
@@ -260,6 +275,7 @@ impl ApiCli {
         root.stringify()
     }
 
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_run_self_test_contract")
     pub pure fn run_self_test(self) Result[Text, Text] {
         var p = ApiSpecParser.new()
         let line = "pkg std.demo, fn clamp(x Int, lo Int, hi Int) Int pure @mem.no_heap requires lo <= hi ensures result >= lo"
@@ -288,6 +304,7 @@ impl ApiCli {
     }
 }
 
+@lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_api_run_cli_contract")
 pub fn run_cli(argv List[Text]) Int {
     let cli = ApiCli.new()
     let cfg = match cli.parse_config(argv) {

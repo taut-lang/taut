@@ -7,6 +7,7 @@
 import std.core as types
 import std.text
 import std.text as builder
+import std.verify
 import taut_ui.vdom
 
 pub record TuiCell {
@@ -27,66 +28,122 @@ pub pure fn tui_blank_cell() TuiCell {
 }
 
 pub pure fn tui_buffer_new(w Int where 1 <= self && self <= 512, h Int where 1 <= self && self <= 256) TuiBuffer
-    ensures len(result.cells) == w * h
+    ensures result.cells.len() == w * h
 {
     let total = w * h
     let cells = List.filled(total, tui_blank_cell())
     TuiBuffer { width = w, height = h, cells = cells }
 }
 
-pub pure fn tui_set_cell(inout buf TuiBuffer, x Int, y Int, ch Int, fg Int, bg Int, bold Bool) {
+pub pure fn tui_set_cell(inout buf TuiBuffer, x Int, y Int, ch Int, fg Int, bg Int, bold Bool)
+    ensures buf.width == old(buf.width) && buf.height == old(buf.height)
+{
     if x < 0 || y < 0 || x >= buf.width || y >= buf.height {
         return
     }
     let idx = y * buf.width + x
-    if idx >= 0 && idx < len(buf.cells) {
+    if idx >= 0 && idx < buf.cells.len() {
         buf.cells[idx] = TuiCell { ch, fg, bg, bold }
     }
 }
 
-pub pure fn tui_draw_text(inout buf TuiBuffer, x Int, y Int, s Text, fg Int, bold Bool, max_w Int) {
+pub pure fn tui_draw_text(inout buf TuiBuffer, x Int, y Int, s Text, fg Int, bold Bool, max_w Int)
+    ensures buf.width == old(buf.width) && buf.height == old(buf.height)
+{
     if y < 0 || y >= buf.height || max_w <= 0 {
         return
     }
-    let n = len(s)
+    let n = s.len()
     var i = 0
-    while i < n && i < max_w {
+    while i < n && i < max_w
+        invariant 0 <= i && buf.width == old(buf.width) && buf.height == old(buf.height)
+    {
         let px = x + i
         if px >= 0 && px < buf.width {
             let b = s.byte_at(i) & 255
             let ch = if b >= 32 && b < 127 { b } else { 32 }
-            tui_set_cell(buf, px, y, ch, fg, 0, bold)
+            let idx = y * buf.width + px
+            if idx >= 0 && idx < buf.cells.len() {
+                buf.cells[idx] = TuiCell { ch, fg, bg = 0, bold }
+            }
         }
         i += 1
     }
 }
 
-pub pure fn tui_draw_box(inout buf TuiBuffer, x Int, y Int, w Int, h Int, title Text, fg Int) {
+pub pure fn tui_draw_box(inout buf TuiBuffer, x Int, y Int, w Int, h Int, title Text, fg Int)
+    ensures buf.width == old(buf.width) && buf.height == old(buf.height)
+{
     if w < 2 || h < 2 {
         return
     }
     let x2 = x + w - 1
     let y2 = y + h - 1
     // Corners (`+`) and horizontal borders (`-`)
-    tui_set_cell(buf, x, y, 43, fg, 0, false)
-    tui_set_cell(buf, x2, y, 43, fg, 0, false)
-    tui_set_cell(buf, x, y2, 43, fg, 0, false)
-    tui_set_cell(buf, x2, y2, 43, fg, 0, false)
+    if x >= 0 && x < buf.width && y >= 0 && y < buf.height {
+        let idx = y * buf.width + x
+        if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 43, fg, bg = 0, bold = false } }
+    }
+    if x2 >= 0 && x2 < buf.width && y >= 0 && y < buf.height {
+        let idx = y * buf.width + x2
+        if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 43, fg, bg = 0, bold = false } }
+    }
+    if x >= 0 && x < buf.width && y2 >= 0 && y2 < buf.height {
+        let idx = y2 * buf.width + x
+        if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 43, fg, bg = 0, bold = false } }
+    }
+    if x2 >= 0 && x2 < buf.width && y2 >= 0 && y2 < buf.height {
+        let idx = y2 * buf.width + x2
+        if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 43, fg, bg = 0, bold = false } }
+    }
     var cx = x + 1
-    while cx < x2 {
-        tui_set_cell(buf, cx, y, 45, fg, 0, false)
-        tui_set_cell(buf, cx, y2, 45, fg, 0, false)
+    while cx < x2
+        invariant x + 1 <= cx && cx <= x2 && buf.width == old(buf.width) && buf.height == old(buf.height)
+    {
+        if cx >= 0 && cx < buf.width && y >= 0 && y < buf.height {
+            let idx = y * buf.width + cx
+            if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 45, fg, bg = 0, bold = false } }
+        }
+        if cx >= 0 && cx < buf.width && y2 >= 0 && y2 < buf.height {
+            let idx = y2 * buf.width + cx
+            if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 45, fg, bg = 0, bold = false } }
+        }
         cx += 1
     }
     // Vertical borders (`|`)
     var cy = y + 1
-    while cy < y2 {
-        tui_set_cell(buf, x, cy, 124, fg, 0, false)
-        tui_set_cell(buf, x2, cy, 124, fg, 0, false)
+    while cy < y2
+        invariant y + 1 <= cy && cy <= y2 && buf.width == old(buf.width) && buf.height == old(buf.height)
+    {
+        if x >= 0 && x < buf.width && cy >= 0 && cy < buf.height {
+            let idx = cy * buf.width + x
+            if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 124, fg, bg = 0, bold = false } }
+        }
+        if x2 >= 0 && x2 < buf.width && cy >= 0 && cy < buf.height {
+            let idx = cy * buf.width + x2
+            if idx >= 0 && idx < buf.cells.len() { buf.cells[idx] = TuiCell { ch = 124, fg, bg = 0, bold = false } }
+        }
         cy += 1
     }
-    if len(title) > 0 && w > 4 {
-        tui_draw_text(buf, x + 2, y, " " ++ title ++ " ", fg, true, w - 4)
+    if title.len() > 0 && w > 4 && y >= 0 && y < buf.height {
+        let label = " " ++ title ++ " "
+        let tn = label.len()
+        let tmax = w - 4
+        var ti = 0
+        while ti < tn && ti < tmax
+            invariant 0 <= ti && buf.width == old(buf.width) && buf.height == old(buf.height)
+        {
+            let px = x + 2 + ti
+            if px >= 0 && px < buf.width {
+                let b = label.byte_at(ti) & 255
+                let ch = if b >= 32 && b < 127 { b } else { 32 }
+                let idx = y * buf.width + px
+                if idx >= 0 && idx < buf.cells.len() {
+                    buf.cells[idx] = TuiCell { ch, fg, bg = 0, bold = true }
+                }
+            }
+            ti += 1
+        }
     }
 }
 
@@ -96,11 +153,12 @@ pure fn tui_cell_eq(a TuiCell, b TuiCell) Bool {
 
 /// Computes minimal ANSI escape sequence diff transforming `prev` buffer into `next` buffer.
 /// Emits cursor moves (`ESC[row;colH`) and SGR style codes ONLY for changed cells!
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_tui_diff_and_plain_contract")
 pub pure fn tui_diff_ansi(prev TuiBuffer, next TuiBuffer) Text {
     var tb = builder.TextBuilder.new()
     let w = next.width
     let h = next.height
-    let same_dims = prev.width == w && prev.height == h && len(prev.cells) == len(next.cells)
+    let same_dims = prev.width == w && prev.height == h && prev.cells.len() == next.cells.len()
     var cur_fg = -1
     var cur_bold = false
     var last_x = -2
@@ -111,9 +169,9 @@ pub pure fn tui_diff_ansi(prev TuiBuffer, next TuiBuffer) Text {
         var x = 0
         while x < w {
             let idx = y * w + x
-            if idx >= 0 && idx < len(next.cells) {
+            if idx >= 0 && idx < next.cells.len() {
                 let nc = next.cells[idx]
-                let changed = if same_dims {
+                let changed = if same_dims && idx < prev.cells.len() {
                     !tui_cell_eq(prev.cells[idx], nc)
                 } else {
                     true
@@ -158,6 +216,7 @@ pub pure fn tui_diff_ansi(prev TuiBuffer, next TuiBuffer) Text {
 }
 
 /// Renders a `TuiBuffer` into plain multi-line ASCII text (ideal for snapshot testing & logs).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_tui_diff_and_plain_contract")
 pub pure fn tui_buffer_to_plain_text(buf TuiBuffer) Text {
     var tb = builder.TextBuilder.new()
     var y = 0
@@ -165,7 +224,7 @@ pub pure fn tui_buffer_to_plain_text(buf TuiBuffer) Text {
         var x = 0
         while x < buf.width {
             let idx = y * buf.width + x
-            if idx >= 0 && idx < len(buf.cells) {
+            if idx >= 0 && idx < buf.cells.len() {
                 tb.push_byte(buf.cells[idx].ch & 255)
             }
             x += 1
@@ -182,7 +241,7 @@ pub pure fn tui_buffer_to_plain_text(buf TuiBuffer) Text {
 
 pure fn split_csv_simple(s Text) List[Text] {
     var out List[Text] = []
-    let n = len(s)
+    let n = s.len()
     if n == 0 {
         return out
     }
@@ -190,7 +249,7 @@ pure fn split_csv_simple(s Text) List[Text] {
     var i = 0
     while i <= n {
         if i == n || (s.byte_at(i) & 255) == 44 {
-            out = push(out, s[start..i])
+            out.push(s[start..i])
             start = i + 1
         }
         i += 1
@@ -201,7 +260,7 @@ pure fn split_csv_simple(s Text) List[Text] {
 pure fn parse_positive_int_prefix(s Text) Int {
     var val = 0
     var i = 0
-    while i < len(s) {
+    while i < s.len() {
         let b = s.byte_at(i) & 255
         if b >= 48 && b <= 57 {
             val = val * 10 + (b - 48)
@@ -213,6 +272,7 @@ pure fn parse_positive_int_prefix(s Text) Int {
     val
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
 pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int, w Int, h Int, depth Int) Int {
     if depth <= 0 || w <= 0 || h <= 0 || y >= buf.height {
         return 0
@@ -228,7 +288,7 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
                 tui_draw_box(buf, x, y, w, h, el.key, 36)
                 var cy = y + 1
                 var ci = 0
-                while ci < len(el.children) && cy < y + h - 1 {
+                while ci < el.children.len() && cy < y + h - 1 {
                     let rem_h = (y + h - 1) - cy
                     let used = render_vnode_tui_rec(buf, el.children[ci], x + 2, cy, w - 4, rem_h, depth - 1)
                     cy += if used > 0 { used } else { 1 }
@@ -239,14 +299,14 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
                 let title = vdom.vnode_prop_or(el, "title", "")
                 let sub = vdom.vnode_prop_or(el, "subtitle", "")
                 tui_draw_text(buf, x, y, title, 96, true, w)
-                if len(sub) > 0 && h >= 2 {
+                if sub.len() > 0 && h >= 2 {
                     tui_draw_text(buf, x, y + 1, sub, 90, false, w)
                     2
                 } else {
                     1
                 }
             } else if ui_kind == "Row" {
-                let n = len(el.children)
+                let n = el.children.len()
                 if n == 0 {
                     return 0
                 }
@@ -276,7 +336,7 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
                 let vals = split_csv_simple(vdom.vnode_prop_or(el, "values", ""))
                 var max_v = 1
                 var vi = 0
-                while vi < len(vals) {
+                while vi < vals.len() {
                     let pv = parse_positive_int_prefix(vals[vi])
                     if pv > max_v { max_v = pv }
                     vi += 1
@@ -284,7 +344,7 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
                 let bar_max = if w > 18 { w - 18 } else { 4 }
                 var rows = 0
                 var bi = 0
-                while bi < len(labels) && bi < len(vals) && rows < h {
+                while bi < labels.len() && bi < vals.len() && rows < h {
                     let pv = parse_positive_int_prefix(vals[bi])
                     let blen = if max_v > 0 { (pv * bar_max) / max_v } else { 0 }
                     var bar = builder.TextBuilder.new()
@@ -301,7 +361,7 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
                 rows
             } else if ui_kind == "Button" {
                 var lbl = "Button"
-                if len(el.children) >= 1 {
+                if el.children.len() >= 1 {
                     match el.children[0] {
                         VText(t) => { lbl = t }
                         VEl(_) => {}
@@ -312,7 +372,7 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
             } else {
                 var cy = y
                 var ci = 0
-                while ci < len(el.children) && cy < y + h {
+                while ci < el.children.len() && cy < y + h {
                     let used = render_vnode_tui_rec(buf, el.children[ci], x, cy, w, (y + h) - cy, depth - 1)
                     cy += if used > 0 { used } else { 1 }
                     ci += 1
@@ -324,6 +384,7 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
 }
 
 /// Renders a unified `VNode` tree into a `TuiBuffer` of size `w x h`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_tui_diff_and_plain_contract")
 pub pure fn render_vdom_to_tui(
     node vdom.VNode,
     w Int where 1 <= self && self <= 512,

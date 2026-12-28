@@ -16,7 +16,12 @@ pub pure fn sync_atomic_width_norm(width Int) Int
 }
 
 @mem.no_heap
-pub pure fn sync_atomic_width_mask(width Int) Int {
+pub pure fn sync_atomic_width_mask(width Int) Int
+    ensures (width == 1 => result == 255)
+    && (width == 2 => result == 65535)
+    && (width == 4 => result == 4294967295)
+    && ((width != 1 && width != 2 && width != 4) => result == -1)
+{
     if width == 1 {
         255
     } else if width == 2 {
@@ -29,14 +34,24 @@ pub pure fn sync_atomic_width_mask(width Int) Int {
 }
 
 @mem.no_heap
-pub pure fn sync_atomic_rmw_apply(cur Int, op Int, rhs Int) Int {
-    match op {
-        0 => cur.wrapping_add(rhs),
-        1 => cur.wrapping_sub(rhs),
-        2 => cur & rhs,
-        3 => cur | rhs,
-        4 => cur ^ rhs,
-        _ => rhs,
+pub pure fn sync_atomic_rmw_apply(cur Int, op Int, rhs Int) Int
+    ensures op == 2 => result == (cur & rhs)
+    ensures op == 3 => result == (cur | rhs)
+    ensures op == 4 => result == (cur ^ rhs)
+    ensures (op < 0 || op > 4) => result == rhs
+{
+    if op == 0 {
+        wrapping { cur + rhs }
+    } else if op == 1 {
+        wrapping { cur - rhs }
+    } else if op == 2 {
+        cur & rhs
+    } else if op == 3 {
+        cur | rhs
+    } else if op == 4 {
+        cur ^ rhs
+    } else {
+        rhs
     }
 }
 

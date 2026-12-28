@@ -1,7 +1,7 @@
 // Live unit tests for `std.collections.FixedVec[T]` (Wave 7B Allocator C:
 // fallible zero-implicit-heap capacity-bounded vector).
 
-import std.mem as mem
+import std.mem
 
 @test
 fn test_fixed_vec_scalar_and_rc_zero_growth() {

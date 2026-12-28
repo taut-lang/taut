@@ -1,8 +1,8 @@
 import std.collections
 import std.mem
-import std.os.env as env
-import std.os.fs as fs
-import std.time as time
+import std.os.env
+import std.os.fs
+import std.time
 
 @test
 fn test_vmem_page_size_and_align() {

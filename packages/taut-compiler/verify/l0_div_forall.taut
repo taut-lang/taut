@@ -17,7 +17,7 @@ pure fn extract_forall_arr_eq(
         Some(n) => n
         None => { return None }
     }
-    if en.kind.tag() != syntax.ExprKind.ExForall.tag() || len(en.args) != 1 || len(en.arg_names) != 1 {
+    if en.kind.tag() != syntax.ExprKind.ExForall.tag() || en.args.len() != 1 || en.arg_names.len() != 1 {
         return None
     }
     let raw_bn = en.arg_names[0]
@@ -45,7 +45,7 @@ pure fn extract_forall_arr_eq(
     var body_eid = en.lhs
     match arena_get_expr(arena, body_eid) {
         Some(bn) => {
-            if bn.kind.tag() == syntax.ExprKind.ExBlock.tag() && len(bn.stmts) == 1 {
+            if bn.kind.tag() == syntax.ExprKind.ExBlock.tag() && bn.stmts.len() == 1 {
                 match arena_get_stmt(arena, bn.stmts[0]) {
                     Some(st) => {
                         if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
@@ -80,10 +80,10 @@ pure fn extract_forall_arr_eq(
 }
 
 pure fn expr_to_lin_or_len(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Option[LinExpr] {
-    match extract_len_target_name(arena, eid) {
+    match extract_len_target_name_in_env(arena, eid, env) {
         Some(aname) => {
             var eqi = 0
-            while eqi < len(env.eq_len) {
+            while eqi < env.eq_len.len() {
                 if env.eq_len[eqi].arr_var == aname && !env.eq_len[eqi].idx_var.starts_with("#") {
                     return Some(LinExpr.var_term(env.eq_len[eqi].idx_var))
                 }
@@ -93,7 +93,7 @@ pure fn expr_to_lin_or_len(arena syntax.AstArena, eid syntax.ExprId, env L0Env) 
         }
         None => {}
     }
-    expr_to_lin(arena, eid, env, None, false, 0)
+    expr_to_lin_with_len(arena, eid, env, 0)
 }
 
 impl LinExpr {
@@ -105,7 +105,7 @@ impl LinExpr {
                     return diff.const_val <= 0
                 }
                 match diff.as_diff_pair() {
-                    Some(dp) => match env.best_diff_le(dp.lhs, dp.rhs) {
+                    Some(dp) => match env.best_local_or_rel_le(dp.lhs, dp.rhs) {
                         Some(act) => match v_checked_sub(0, dp.offset) {
                             Some(req) => { if act <= req { return true } }
                             None => {}
@@ -114,29 +114,28 @@ impl LinExpr {
                     }
                     None => {}
                 }
+                if env.proves_lin_le_via_facts(diff) { return true }
                 let d_iv = diff.eval_interval(env)
-                if !d_iv.empty && d_iv.hi <= 0 {
-                    return true
-                }
+                if !d_iv.empty && d_iv.hi <= 0 { return true }
                 // Sound bipartite `rel_le` pairing: `sum_k c_k*(x_k - y_k) + const <= 0`
                 // (proves `i + j + 1 <= la + lb` from `i < la` and `j < lb`)!
-                if len(diff.terms) >= 4 && len(diff.terms) <= 8 {
+                if diff.terms.len() >= 4 && diff.terms.len() <= 8 {
                     var used List[Bool] = []
                     var ui = 0
-                    while ui < len(diff.terms) {
+                    while ui < diff.terms.len() {
                         used.push(false)
                         ui = v_inc(ui)
                     }
                     var ub = diff.const_val
                     var all_paired = true
                     var pi = 0
-                    while pi < len(diff.terms) && pi < len(used) {
+                    while pi < diff.terms.len() && pi < used.len() {
                         if !used[pi] && diff.terms[pi].coeff > 0 {
                             let pt = diff.terms[pi]
                             var best_j = -1
                             var best_d = 0
                             var pj = 0
-                            while pj < len(diff.terms) && pj < len(used) {
+                            while pj < diff.terms.len() && pj < used.len() {
                                 if !used[pj] && diff.terms[pj].coeff == 0 - pt.coeff {
                                     match env.best_local_or_rel_le(pt.name, diff.terms[pj].name) {
                                         Some(d) => {
@@ -150,7 +149,7 @@ impl LinExpr {
                                 }
                                 pj = v_inc(pj)
                             }
-                            if best_j >= 0 && best_j < len(used) {
+                            if best_j >= 0 && best_j < used.len() {
                                 used[pi] = true
                                 used[best_j] = true
                                 match v_checked_mul(pt.coeff, best_d) {
@@ -174,7 +173,7 @@ impl LinExpr {
                         pi = v_inc(pi)
                     }
                     var ck = 0
-                    while ck < len(used) {
+                    while ck < used.len() {
                         if !used[ck] { all_paired = false }
                         ck = v_inc(ck)
                     }
@@ -214,12 +213,12 @@ impl LinExpr {
             ))
         }
         // Star-sum over `best_diff_le`: `sum_i c_i * x_i - S * y + k <= 0` where every `c_i > 0` and `sum(c_i) == S`!
-        if len(nf.terms) >= 3 && len(nf.terms) <= 6 {
+        if nf.terms.len() >= 3 && nf.terms.len() <= 6 {
             var neg_idx = -1
             var neg_cnt = 0
             var pos_sum = 0
             var ti = 0
-            while ti < len(nf.terms) {
+            while ti < nf.terms.len() {
                 let tc = nf.terms[ti].coeff
                 if tc < 0 {
                     neg_idx = ti
@@ -232,7 +231,7 @@ impl LinExpr {
                 }
                 ti = v_inc(ti)
             }
-            if neg_cnt == 1 && neg_idx >= 0 && neg_idx < len(nf.terms) {
+            if neg_cnt == 1 && neg_idx >= 0 && neg_idx < nf.terms.len() {
                 let neg_t = nf.terms[neg_idx]
                 match v_checked_add(pos_sum, neg_t.coeff) {
                     Some(bal) => {
@@ -240,7 +239,7 @@ impl LinExpr {
                             var bound = nf.const_val
                             var ok_all = true
                             var pi = 0
-                            while pi < len(nf.terms) {
+                            while pi < nf.terms.len() {
                                 if pi != neg_idx {
                                     let pt = nf.terms[pi]
                                     match env.best_diff_le(pt.name, neg_t.name) {
@@ -285,9 +284,9 @@ impl LinExpr {
 /// Precomputes indices of all unique, non-opaque, single-expression pure `Bool` functions in `arena.decls`.
 pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
     var cand_idxs List[Int] = []
-    var name_cnt = StrIndex.with_capacity(len(arena.decls))
+    var name_cnt = StrIndex.with_capacity(arena.decls.len())
     var di = 0
-    while di < len(arena.decls) {
+    while di < arena.decls.len() {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.name.is_empty() {
             let prev = name_cnt.get(d.name)
@@ -295,10 +294,10 @@ pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
                 name_cnt.put(d.name, 2)
             } else {
                 name_cnt.put(d.name, 1)
-                if d.is_pure && !d.is_unsafe && !attrs_has(d.attrs, "verify.opaque") && len(d.body) == 1
+                if d.is_pure && !d.is_unsafe && !attrs_has(d.attrs, "verify.opaque") && d.body.len() == 1
                     && d.ret_ty.is_some() {
                     let ridx = d.ret_ty.raw() - 1
-                    if ridx >= 0 && ridx < len(arena.types) && arena.types[ridx].name == "Bool" {
+                    if ridx >= 0 && ridx < arena.types.len() && arena.types[ridx].name == "Bool" {
                         match arena_get_stmt(arena, d.body[0]) {
                             Some(bs) => {
                                 if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
@@ -315,9 +314,9 @@ pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
     }
     var out List[Int] = []
     var ci = 0
-    while ci < len(cand_idxs) {
+    while ci < cand_idxs.len() {
         let idx = cand_idxs[ci]
-        if idx >= 0 && idx < len(arena.decls) && name_cnt.get(arena.decls[idx].name) == 1 {
+        if idx >= 0 && idx < arena.decls.len() && name_cnt.get(arena.decls[idx].name) == 1 {
             out.push(idx)
         }
         ci = v_inc(ci)
@@ -340,9 +339,9 @@ pure fn find_pure_bool_helper_decl(
     }
     if env.ext.pure_bool_seeded {
         var pi = 0
-        while pi < len(env.ext.pure_bool_decls) {
+        while pi < env.ext.pure_bool_decls.len() {
             let idx = env.ext.pure_bool_decls[pi]
-            if idx >= 0 && idx < len(arena.decls) && arena.decls[idx].name == fn_name {
+            if idx >= 0 && idx < arena.decls.len() && arena.decls[idx].name == fn_name {
                 return Some(arena.decls[idx])
             }
             pi = v_inc(pi)
@@ -352,7 +351,7 @@ pure fn find_pure_bool_helper_decl(
     var match_cnt = 0
     var matched_idx = -1
     var di = 0
-    while di < len(arena.decls) {
+    while di < arena.decls.len() {
         let d = arena.decls[di]
         if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
             match_cnt = v_inc(match_cnt)
@@ -360,16 +359,16 @@ pure fn find_pure_bool_helper_decl(
         }
         di = v_inc(di)
     }
-    if match_cnt != 1 || matched_idx < 0 || matched_idx >= len(arena.decls) {
+    if match_cnt != 1 || matched_idx < 0 || matched_idx >= arena.decls.len() {
         return None
     }
     let pd = arena.decls[matched_idx]
-    if !pd.is_pure || pd.is_unsafe || attrs_has(pd.attrs, "verify.opaque") || len(pd.body) != 1 {
+    if !pd.is_pure || pd.is_unsafe || attrs_has(pd.attrs, "verify.opaque") || pd.body.len() != 1 {
         return None
     }
     let ret_ok = if pd.ret_ty.is_some() {
         let ridx = pd.ret_ty.raw() - 1
-        ridx >= 0 && ridx < len(arena.types) && arena.types[ridx].name == "Bool"
+        ridx >= 0 && ridx < arena.types.len() && arena.types[ridx].name == "Bool"
     } else {
         false
     }
@@ -583,7 +582,7 @@ impl L0Verifier {
             }
         }
         // Case 4: `DivUbFact(a, d, numer_lin)` proving `result <= C` where `result = a * d + u`!
-        if allow_result && ret_eid.is_some() && len(env.ext.div_ub_facts) > 0
+        if allow_result && ret_eid.is_some() && env.ext.div_ub_facts.len() > 0
             && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinGe.tag()) {
             let res_is_lo = (op_tag == syntax.BinOpKind.BinLe.tag() && expr_is_ident_named(arena, lhs_eid, "result"))
                 || (op_tag == syntax.BinOpKind.BinGe.tag() && expr_is_ident_named(arena, rhs_eid, "result"))
@@ -593,7 +592,7 @@ impl L0Verifier {
                     Some(ret_lin) => match expr_to_lin(arena, lim_eid, env, None, false, 0) {
                         Some(lim_lin) => {
                             var di = 0
-                            while di < len(env.ext.div_ub_facts) {
+                            while di < env.ext.div_ub_facts.len() {
                                 let dub = env.ext.div_ub_facts[di]
                                 let sub_term = LinExpr.var_term(dub.lhs_var).scale(dub.divisor)
                                 match sub_term {
@@ -798,7 +797,7 @@ impl L0Verifier {
                 }
             }
         }
-        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
             match expr_arr_key(arena, eid) {
                 Some(fk) => {
                     var chk_env = env.clone_env()
@@ -821,7 +820,7 @@ impl L0Verifier {
         }
         // 1b. `Option`/`Result` constructor predicates on `result` (`result.is_some()` / `is_none()` / `is_ok()` / `is_err()`)
         if allow_result && ret_eid.is_some() && en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-            && len(en.args) == 0 && expr_is_ident_named(arena, en.lhs, "result")
+            && en.args.len() == 0 && expr_is_ident_named(arena, en.lhs, "result")
             && en.text.match("is_some" | "is_none" | "is_ok" | "is_err") {
             let ur = unwrap_single_stmt_block_expr(arena, ret_eid)
             let ctor_tag = match arena_get_expr(arena, ur) {
@@ -867,12 +866,12 @@ impl L0Verifier {
                     if fn_e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                         match find_pure_bool_helper_decl(arena, fn_e.text, self.active_var_names, [], env) {
                             Some(pd) => {
-                                if helper_decl_has_no_requires(pd) && len(pd.body) > 0 {
+                                if helper_decl_has_no_requires(pd) && pd.body.len() > 0 {
                                     match order_pure_helper_call_args(pd, en) {
                                         Some((p_names, ord_args)) => {
                                             var all_pure = true
                                             var pi = 0
-                                            while pi < len(ord_args) {
+                                            while pi < ord_args.len() {
                                                 if !expr_is_pure_subst_arg(arena, ord_args[pi], env, 0) {
                                                     all_pure = false
                                                     break
@@ -916,7 +915,7 @@ impl L0Verifier {
                             ))
                         }
                         var ri = 0
-                        while ri < len(env.ext.range_eq_facts) {
+                        while ri < env.ext.range_eq_facts.len() {
                             let rf = env.ext.range_eq_facts[ri]
                             if (rf.arr_a == arr_a && rf.arr_b == arr_b)
                                 || (rf.arr_a == arr_b && rf.arr_b == arr_a) {
@@ -933,16 +932,12 @@ impl L0Verifier {
                         return Some(AtomicCheckRes.unsupported("bounded forall range equality unproved by L0"))
                     } else {
                         if env.has_valid_elem_ne_witness_in_range(arr_a, arr_b, lo_lin, hi_lin) {
-                            return Some(AtomicCheckRes.proved(
-                                    ProofTier.TierL0Interval,
-                                    "in-range elementwise disequality witness refutes universal equality",
-                                    false
-                            ))
+                            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "in-range elementwise disequality witness refutes universal equality", false))
                         }
                         return Some(AtomicCheckRes.unsupported("negated forall lacks in-bounds witness"))
                     }
                 }
-                None => {}
+                None => match verify_quant_forall_pred(arena, eid, polarity, ret_eid, allow_result, env) { Some(qr) => { return Some(qr) }, None => {} }
             }
         }
         // 3b. Bounded MSB-first lexicographic `exists` & boolean equality/disequality facts
@@ -1111,17 +1106,17 @@ impl L0Verifier {
 
     pure fn taint_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind) {
         let bit = L0Verifier.proved_kind_bit(kind)
-        if !eid.is_some() || bit == 0 {
+        if !eid.is_some() || bit == 0 || self.suppress_diags || self.in_ghost || self.defer_helper_ovf {
             return
         }
         let r = eid.raw()
-        if r > 0 && r < len(self.tainted_bits) {
+        if r > 0 && r < self.tainted_bits.len() {
             self.tainted_bits[r] = self.tainted_bits[r] | bit
         }
     }
 
     pub pure fn record_proved_site(inout self, eid syntax.ExprId, kind ProvedSiteKind)
-        ensures len(self.proved_bits) == old(len(self.proved_bits))
+        ensures self.proved_bits.len() == old(self.proved_bits.len())
     {
         let bit = L0Verifier.proved_kind_bit(kind)
         if !eid.is_some() || bit == 0 {
@@ -1131,7 +1126,7 @@ impl L0Verifier {
             return
         }
         let r = eid.raw()
-        if r > 0 && r < len(self.proved_bits) && r < len(self.tainted_bits) {
+        if r > 0 && r < self.proved_bits.len() && r < self.tainted_bits.len() {
             if (self.tainted_bits[r] & bit) == 0 {
                 self.proved_bits[r] = self.proved_bits[r] | bit
             }
@@ -1142,7 +1137,7 @@ impl L0Verifier {
     pure fn clean_proved_sites(self) List[ProvedSiteEntry] {
         var out List[ProvedSiteEntry] = []
         var r = 1
-        while r < len(self.proved_bits) && r < len(self.tainted_bits) {
+        while r < self.proved_bits.len() && r < self.tainted_bits.len() {
             let clean = self.proved_bits[r] & (~self.tainted_bits[r])
             if clean != 0 {
                 let eid = syntax.ExprId.from(r)
@@ -1190,7 +1185,7 @@ impl L0Verifier {
     pure fn hir_exact_int_head(self, eid syntax.ExprId, types TypeTable) Text {
         if !eid.is_some() { return "" }
         let r = eid.raw()
-        if r <= 0 || r >= len(self.hir_expr_tys) { return "" }
+        if r <= 0 || r >= self.hir_expr_tys.len() { return "" }
         let tid = self.hir_expr_tys[r]
         if tid.raw() == 0 { return "" }
         let t = types.get(tid)
@@ -1354,12 +1349,12 @@ impl L0Verifier {
         if has_priv_ret_iv {
             ret_iv = ret_iv.intersect(priv_ret_iv)
         }
-        if self.has_failed_ensures(callee_name) || len(fs.clauses) == 0 {
+        if self.has_failed_ensures(callee_name) || fs.clauses.len() == 0 {
             return ret_iv
         }
         var has_res_ens = false
         var chk_i = 0
-        while chk_i < len(fs.clauses) {
+        while chk_i < fs.clauses.len() {
             let cid0 = fs.clauses[chk_i]
             if self.classify_clause(arena, cid0).tag() == FnClauseKind.FnEnsures.tag()
                 && expr_mentions_ident(arena, cid0, "result", 0) {
@@ -1380,14 +1375,14 @@ impl L0Verifier {
             return ret_iv
         }
         var ci = 0
-        while ci < len(fs.clauses) {
+        while ci < fs.clauses.len() {
             let cid = fs.clauses[ci]
             if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag()
                 && expr_mentions_ident(arena, cid, "result", 0) {
                 var req_env = env.empty_preserving_raw_flags()
                 req_env.set("result", Interval.top())
                 var spi = 0
-                while spi < len(ord_ivs) && spi < len(fs.param_names) {
+                while spi < ord_ivs.len() && spi < fs.param_names.len() {
                     req_env.set(fs.param_names[spi], ord_ivs[spi])
                     spi = v_inc(spi)
                 }
@@ -1415,6 +1410,6 @@ pure fn ty_kind_exact_int_head(k TyKind) Text {
         TyKind.TyUInt64 => "UInt64"
         TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32 | TyKind.TyText
             | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult | TyKind.TyRecord | TyKind.TyEnum
-            | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError => ""
+            | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError | TyKind.TyDyn => ""
     }
 }

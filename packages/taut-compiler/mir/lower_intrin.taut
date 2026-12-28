@@ -1,0 +1,934 @@
+// packages/taut-compiler/mir/lower_intrin.taut
+// AST-to-MIR Lowering for Float Literals/Statics, `std.simd` Vectors, Scalar Bitops,
+// and Hardware AES/CLMUL Intrinsics (`AstLowerer` cohesive domain module).
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    pure fn emit_const_float_lit(inout self, raw Text) MirValId {
+        self.emit_const_float_lit_typed(raw, false)
+    }
+
+    pure fn emit_const_float_lit_typed(inout self, raw Text, force_f32 Bool) MirValId {
+        let is_f32 = force_f32 || raw.ends_with("f32") || raw.ends_with("F32")
+        let tb = text.TextBuilder.new()
+        var i = 0
+        while i < raw.len() {
+            let ch = raw.byte_at(i)
+            if ch == b'_' {
+                i = mir_inc(i)
+                continue
+            }
+            if ch == b'f' || ch == b'F' {
+                break
+            }
+            tb.push_byte(ch)
+            i = mir_inc(i)
+        }
+        let clean = tb.finish()
+        let lit = if clean.is_empty() { "0.0" } else { clean }
+        let sidx = self.module.intern_string(lit)
+        let sv = self.fresh_val(MirType.text_ty())
+        var si = MirInst.make(sv, MirOpKind.OpConstStr, MirType.text_ty())
+        si.imm_int = sidx
+        si.imm_str = lit
+        self.emit_inst(si)
+        let fty = if is_f32 { MirType.float32() } else { MirType.float64() }
+        let dst = self.fresh_val(fty)
+        var pi = MirInst.make(dst, MirOpKind.OpFloatParse, fty)
+        pi.a0 = sv
+        pi.imm_str = lit
+        self.emit_inst(pi)
+        dst
+    }
+
+    pure fn lower_float_static(inout self, type_name Text, method_name Text, arg_vals List[MirValId]) MirValId {
+        if arg_vals.len() != 1 {
+            return MirValId.none()
+        }
+        let fty = if type_name == "Float32" { MirType.float32() } else { MirType.float64() }
+        if method_name == "from_int" {
+            let dst = self.fresh_val(fty)
+            var ins = MirInst.make(dst, MirOpKind.OpFloatFromInt, fty)
+            ins.a0 = arg_vals[0]
+            self.emit_inst(ins)
+            return dst
+        }
+        if method_name == "parse_lossy" {
+            let dst = self.fresh_val(fty)
+            var ins = MirInst.make(dst, MirOpKind.OpFloatParse, fty)
+            ins.a0 = arg_vals[0]
+            self.emit_inst(ins)
+            return dst
+        }
+        if method_name == "from_bits" {
+            let dst = self.fresh_val(fty)
+            let op = if type_name == "Float32" { MirOpKind.OpFloatFromF32Bits } else { MirOpKind.OpCopy }
+            var ins = MirInst.make(dst, op, fty)
+            ins.a0 = arg_vals[0]
+            self.emit_inst(ins)
+            return dst
+        }
+        if method_name.match("sqrt" | "sqrt_nonnegative_float" | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint") {
+            let xv = self.coerce_mir_float(arg_vals[0], fty)
+            let k = if method_name == "sqrt" { MirIntrinKind.MiFsqrt }
+            else if method_name == "sqrt_nonnegative_float" { MirIntrinKind.MiFsqrtNonneg }
+            else if method_name == "abs" || method_name == "fabs" { MirIntrinKind.MiFabs }
+            else if method_name == "floor" { MirIntrinKind.MiFfloor }
+            else if method_name == "ceil" { MirIntrinKind.MiFceil }
+            else if method_name == "trunc" { MirIntrinKind.MiFtrunc }
+            else { MirIntrinKind.MiFrint }
+            return self.emit_mir_intrin(k, fty, [xv], false, MirCowGuard.CgNone)
+        }
+        MirValId.none()
+    }
+
+    /// Lowers scalar IEEE-754 hardware FP math calls (`sqrt_nonnegative_float`, `sqrt`, `math_sqrt`,
+    /// `abs`/`fabs`, `floor`, `ceil`, `trunc`, explicit `rint`) directly to `OpIntrin`.
+    /// Never lowers `math.round` (round-half-away-from-zero) to `MiFrint` (round-to-nearest-even).
+    pure fn try_lower_scalar_fp_intrin(
+        inout self,
+        op_name Text,
+        x MirValId,
+        allow_int_id Bool
+    ) MirValId {
+        let xty = self.val_type(x)
+        if op_name.match("sqrt_nonnegative_float" | "sqrt" | "__mir_fsqrt_nonneg") {
+            if xty.is_float() {
+                return self.emit_mir_intrin(MirIntrinKind.MiFsqrtNonneg, xty, [x], false, MirCowGuard.CgNone)
+            }
+            if xty.kind.is_int() {
+                let fx = self.fresh_val(MirType.float64())
+                var conv = MirInst.make(fx, MirOpKind.OpFloatFromInt, MirType.float64())
+                conv.a0 = x
+                self.emit_inst(conv)
+                return self.emit_mir_intrin(
+                    MirIntrinKind.MiFsqrtNonneg,
+                    MirType.float64(),
+                    [fx],
+                    false,
+                    MirCowGuard.CgNone
+                )
+            }
+            return MirValId.none()
+        }
+        if op_name.match("math_sqrt" | "__mir_fsqrt") {
+            if xty.is_float() {
+                return self.emit_mir_intrin(MirIntrinKind.MiFsqrt, xty, [x], false, MirCowGuard.CgNone)
+            }
+            return MirValId.none()
+        }
+        if op_name.match("fabs" | "__mir_fabs") || (op_name == "abs" && xty.is_float()) {
+            if xty.is_float() {
+                return self.emit_mir_intrin(MirIntrinKind.MiFabs, xty, [x], false, MirCowGuard.CgNone)
+            }
+            return MirValId.none()
+        }
+        if op_name.match("floor" | "__mir_ffloor" | "ceil" | "__mir_fceil" | "trunc" | "__mir_ftrunc") {
+            if xty.is_float() {
+                let k = if op_name.ends_with("floor") { MirIntrinKind.MiFfloor }
+                else if op_name.ends_with("ceil") { MirIntrinKind.MiFceil }
+                else { MirIntrinKind.MiFtrunc }
+                return self.emit_mir_intrin(k, xty, [x], false, MirCowGuard.CgNone)
+            }
+            if allow_int_id && xty.kind.is_int() {
+                return x
+            }
+            return MirValId.none()
+        }
+        if op_name.match("rint" | "__mir_frint") && xty.is_float() {
+            return self.emit_mir_intrin(MirIntrinKind.MiFrint, xty, [x], false, MirCowGuard.CgNone)
+        }
+        MirValId.none()
+    }
+
+    pure fn try_lower_math_qual_call(
+        inout self,
+        mod_name Text,
+        fn_name Text,
+        arg_eids List[syntax.ExprId],
+        depth Int
+    ) Result[Option[MirValId], Text] {
+        if mod_name == "math" && arg_eids.len() == 1
+            && fn_name.match(
+            "sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "abs" | "fabs"
+            | "floor" | "ceil" | "trunc" | "rint"
+        ) {
+            let m_args = self.lower_expr_list(arg_eids, depth)?
+            if m_args.len() == 1 {
+                let mv = self.try_lower_scalar_fp_intrin(fn_name, m_args[0], true)
+                if mv.is_some() { return Ok(Some(mv)) }
+            }
+            if self.module.find_func(fn_name) >= 0 {
+                return Ok(Some(self.emit_direct_call(fn_name, m_args)?))
+            }
+        }
+        Ok(None)
+    }
+
+    pure fn lower_tuple_idx_expr(inout self, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
+        let base_v = self.lower_expr(e.lhs, mir_inc(depth))?
+        let foff = AstLowerer.parse_int_literal(e.text)
+        let idx = if foff < 0 { 0 } else { foff }
+        let ety = self.tuple_elem_type(self.val_type(base_v), idx)
+        let dst = self.fresh_val(ety)
+        var ins = MirInst.make(dst, MirOpKind.OpFieldGet, ety)
+        ins.a0 = base_v
+        ins.imm_int = idx
+        ins.imm_str = e.text
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn emit_mir_intrin(
+        inout self,
+        kind MirIntrinKind,
+        res_ty MirType,
+        args List[MirValId],
+        proved_safe Bool,
+        guard MirCowGuard
+    ) MirValId {
+        let is_v = kind.is_void()
+        let dst = if is_v { MirValId.none() } else { self.fresh_val(res_ty) }
+        var ins = MirInst.make_guarded(dst, MirOpKind.OpIntrin, if is_v { MirType.unit() } else { res_ty }, guard)
+        ins.imm_int = kind.tag().as(Int)
+        ins.args = args
+        ins.proved_safe = proved_safe
+        self.emit_inst(ins)
+        if is_v { self.emit_const_unit() } else { dst }
+    }
+
+    pure fn mir_const_int_expr(self, eid syntax.ExprId) Option[Int] {
+        if !eid.is_some() { return None }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= self.arena.exprs.len() { return None }
+        let en = self.arena.exprs[idx]
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            return match AstLowerer.parse_int_literal_bits(en.text) {
+                Ok(v) => Some(v)
+                Err(_) => None
+            }
+        }
+        None
+    }
+
+    pure fn coerce_intrin_i64(inout self, v MirValId) MirValId {
+        let vt = self.val_type(v)
+        if vt.kind.tag() == MirTypeKind.MtInt.tag() || vt.kind.tag() == MirTypeKind.MtUInt64.tag() {
+            v
+        } else {
+            self.coerce_mir_int(v, MirType.int64())
+        }
+    }
+
+    /// Lowers `std.simd`, hardware AES-CE/AES-NI, CLMUL/PMULL, V128, and scalar bitop calls directly to `OpIntrin`.
+    pure fn try_lower_simd_or_hw_call(
+        inout self,
+        eid syntax.ExprId,
+        cname Text,
+        arg_eids List[syntax.ExprId],
+        depth Int
+    ) Result[Option[MirValId], Text] {
+        let is_simd = cname.starts_with("simd_")
+        let is_hw = cname.starts_with("__mir_aes_") || cname.starts_with("__mir_clmul_")
+            || cname.starts_with("__mir_v128_") || cname.match(
+            "ctz" | "clz" | "popcnt" | "bswap" | "rotl" | "rotr" | "__mir_ctz" | "__mir_clz"
+            | "__mir_popcnt" | "__mir_bitrev64" | "__mir_bswap" | "__mir_rotl" | "__mir_rotr"
+            | "math_sqrt" | "sqrt_nonnegative_float" | "__mir_fsqrt" | "__mir_fsqrt_nonneg"
+            | "__mir_fabs" | "__mir_ffloor" | "__mir_fceil" | "__mir_ftrunc" | "__mir_frint"
+        )
+        let is_unqual_fp = arg_eids.len() == 1 && self.module.find_func(cname) < 0
+            && cname.match("sqrt" | "fabs" | "floor" | "ceil" | "trunc" | "rint")
+        if !is_simd && !is_hw && !is_unqual_fp {
+            return Ok(None)
+        }
+        let bce = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+        if (cname == "simd_u8x16_store_bytes" || cname == "__mir_v128_store_bytes") && arg_eids.len() == 3 {
+            let off_v = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            let vec_v = self.lower_expr(arg_eids[2], mir_inc(depth))?
+            let u_buf = self.ensure_place_unique(arg_eids[0], mir_inc(depth))?
+            return Ok(Some(self.emit_mir_intrin(
+                        MirIntrinKind.MiSimdU8x16StoreBytes,
+                        MirType.unit(),
+                        [u_buf, off_v, vec_v],
+                        bce,
+                        MirCowGuard.CgGuarded
+            )))
+        }
+        let av = self.lower_expr_list(arg_eids, depth)?
+        let na = av.len()
+        if cname == "simd_bytes_cmpeq_mask16" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpeqMask16, MirType.int64(), av, bce, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_bytes_cmplt_mask16" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpltMask16, MirType.int64(), av, bce, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_bytes_cmpgt_mask16" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpgtMask16, MirType.int64(), av, bce, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_new" && na == 4 {
+            let a0 = self.coerce_mir_float(av[0], MirType.float32())
+            let a1 = self.coerce_mir_float(av[1], MirType.float32())
+            let a2 = self.coerce_mir_float(av[2], MirType.float32())
+            let a3 = self.coerce_mir_float(av[3], MirType.float32())
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4New, MirType.f32x4(), [a0, a1, a2, a3], false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_splat" && na == 1 {
+            let a0 = self.coerce_mir_float(av[0], MirType.float32())
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Splat, MirType.f32x4(), [a0], false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_load" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Load, MirType.f32x4(), av, bce, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_lane" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Lane, MirType.float32(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_binop" && na == 3 && arg_eids.len() == 3 {
+            let Some(op_c) = self.mir_const_int_expr(arg_eids[2]) else {
+                return Err("simd_f32x4_binop requires compile-time constant op tag (0..5)")
+            }
+            let k = match op_c {
+                0 => MirIntrinKind.MiSimdF32x4Add
+                1 => MirIntrinKind.MiSimdF32x4Sub
+                2 => MirIntrinKind.MiSimdF32x4Mul
+                3 => MirIntrinKind.MiSimdF32x4Div
+                4 => MirIntrinKind.MiSimdF32x4Min
+                5 => MirIntrinKind.MiSimdF32x4Max
+                _ => { return Err("unsupported simd_f32x4_binop tag") }
+            }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.f32x4(), [av[0], av[1]], false, MirCowGuard.CgNone)))
+        }
+        if na == 2
+            && cname.match("simd_f32x4_add" | "simd_f32x4_sub" | "simd_f32x4_mul" | "simd_f32x4_div" | "simd_f32x4_min" |
+            "simd_f32x4_max") {
+            let k = if cname == "simd_f32x4_add" { MirIntrinKind.MiSimdF32x4Add }
+            else if cname == "simd_f32x4_sub" { MirIntrinKind.MiSimdF32x4Sub }
+            else if cname == "simd_f32x4_mul" { MirIntrinKind.MiSimdF32x4Mul }
+            else if cname == "simd_f32x4_div" { MirIntrinKind.MiSimdF32x4Div }
+            else if cname == "simd_f32x4_min" { MirIntrinKind.MiSimdF32x4Min }
+            else { MirIntrinKind.MiSimdF32x4Max }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.f32x4(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_fma" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Fma, MirType.f32x4(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_select" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Select, MirType.f32x4(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_reduce_sum" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4ReduceSum, MirType.float32(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f32x4_dot" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Dot, MirType.float32(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f64x2_new" && na == 2 {
+            let a0 = self.coerce_mir_float(av[0], MirType.float64())
+            let a1 = self.coerce_mir_float(av[1], MirType.float64())
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2New, MirType.f64x2(), [a0, a1], false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f64x2_splat" && na == 1 {
+            let a0 = self.coerce_mir_float(av[0], MirType.float64())
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Splat, MirType.f64x2(), [a0], false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f64x2_load" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Load, MirType.f64x2(), av, bce, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f64x2_lane" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Lane, MirType.float64(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2
+            && cname.match("simd_f64x2_add" | "simd_f64x2_sub" | "simd_f64x2_mul" | "simd_f64x2_div" | "simd_f64x2_min" |
+            "simd_f64x2_max") {
+            let k = if cname == "simd_f64x2_add" { MirIntrinKind.MiSimdF64x2Add }
+            else if cname == "simd_f64x2_sub" { MirIntrinKind.MiSimdF64x2Sub }
+            else if cname == "simd_f64x2_mul" { MirIntrinKind.MiSimdF64x2Mul }
+            else if cname == "simd_f64x2_div" { MirIntrinKind.MiSimdF64x2Div }
+            else if cname == "simd_f64x2_min" { MirIntrinKind.MiSimdF64x2Min }
+            else { MirIntrinKind.MiSimdF64x2Max }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.f64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f64x2_fma" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Fma, MirType.f64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f64x2_reduce_sum" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2ReduceSum, MirType.float64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_f64x2_dot" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Dot, MirType.float64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i32x4_new" && na == 4 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4New, MirType.i32x4(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i32x4_splat" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4Splat, MirType.i32x4(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i32x4_lane" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4Lane, MirType.int32(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i32x4_binop" && na == 3 && arg_eids.len() == 3 {
+            let Some(op_c) = self.mir_const_int_expr(arg_eids[2]) else {
+                return Err("simd_i32x4_binop requires compile-time constant op tag (0..4)")
+            }
+            let k = match op_c {
+                0 => MirIntrinKind.MiSimdI32x4Add
+                1 => MirIntrinKind.MiSimdI32x4Sub
+                2 => MirIntrinKind.MiSimdI32x4Mul
+                3 => MirIntrinKind.MiSimdI32x4Min
+                4 => MirIntrinKind.MiSimdI32x4Max
+                _ => { return Err("unsupported simd_i32x4_binop tag") }
+            }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.i32x4(), [av[0], av[1]], false, MirCowGuard.CgNone)))
+        }
+        if na == 2
+            && cname.match("simd_i32x4_add" | "simd_i32x4_sub" | "simd_i32x4_mul" | "simd_i32x4_min" | "simd_i32x4_max") {
+            let k = if cname == "simd_i32x4_add" { MirIntrinKind.MiSimdI32x4Add }
+            else if cname == "simd_i32x4_sub" { MirIntrinKind.MiSimdI32x4Sub }
+            else if cname == "simd_i32x4_mul" { MirIntrinKind.MiSimdI32x4Mul }
+            else if cname == "simd_i32x4_min" { MirIntrinKind.MiSimdI32x4Min }
+            else { MirIntrinKind.MiSimdI32x4Max }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.i32x4(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i32x4_reduce_sum" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4ReduceSum, MirType.int32(), av, false, MirCowGuard.CgNone)))
+        }
+        self.try_lower_simd_hw_tail_call(cname, arg_eids, av, bce)
+    }
+
+    pure fn try_lower_simd_hw_tail_call(
+        inout self,
+        cname Text,
+        arg_eids List[syntax.ExprId],
+        av List[MirValId],
+        bce Bool
+    ) Result[Option[MirValId], Text] {
+        let na = av.len()
+        if cname == "simd_i64x2_new" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2New, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i64x2_splat" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Splat, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i64x2_lane" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Lane, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("simd_i64x2_add" | "simd_i64x2_sub" | "simd_i64x2_mul") {
+            let k = if cname == "simd_i64x2_add" { MirIntrinKind.MiSimdI64x2Add } else if cname == "simd_i64x2_sub" { MirIntrinKind.MiSimdI64x2Sub } else { MirIntrinKind.MiSimdI64x2Mul }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.i64x2(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_i64x2_reduce_sum" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2ReduceSum, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_splat" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Splat, MirType.u8x16(), av, false, MirCowGuard.CgNone)))
+        }
+        if (cname == "simd_u8x16_load_bytes" || cname == "__mir_v128_load_bytes") && na == 2 {
+            let rty = if cname == "__mir_v128_load_bytes" { MirType.v128() } else { MirType.u8x16() }
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, rty, av, bce, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_lane" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Lane, MirType.uint8(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_set_lane" && na == 3 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16SetLane, MirType.u8x16(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_binop" && na == 3 && arg_eids.len() == 3 {
+            let Some(op_c) = self.mir_const_int_expr(arg_eids[2]) else {
+                return Err("simd_u8x16_binop requires compile-time constant op tag")
+            }
+            if op_c == 2 {
+                return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128Xor, MirType.u8x16(), [av[0], av[1]], false, MirCowGuard.CgNone)))
+            }
+            return Err("unsupported simd_u8x16_binop tag")
+        }
+        if cname == "simd_u8x16_cmpeq_mask" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpeqMask, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_cmplt_mask" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpltMask, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "simd_u8x16_reduce_sum" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16ReduceSum, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_load" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128LoadPtr, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_store" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128StorePtr, MirType.unit(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("__mir_v128_and" | "__mir_v128_or" | "__mir_v128_xor") {
+            let k = if cname == "__mir_v128_and" { MirIntrinKind.MiV128And } else if cname == "__mir_v128_or" { MirIntrinKind.MiV128Or } else { MirIntrinKind.MiV128Xor }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_from_u64x2" && na == 2 {
+            let a0 = self.coerce_intrin_i64(av[0])
+            let a1 = self.coerce_intrin_i64(av[1])
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128FromU64x2, MirType.v128(), [a0, a1], false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_v128_lane_u64" && na == 2 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiV128LaneU64, MirType.uint64(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("__mir_aes_enc" | "__mir_aes_enc_last" | "__mir_aes_dec" | "__mir_aes_dec_last") {
+            let k = if cname == "__mir_aes_enc" { MirIntrinKind.MiAesEnc }
+            else if cname == "__mir_aes_enc_last" { MirIntrinKind.MiAesEncLast }
+            else if cname == "__mir_aes_dec" { MirIntrinKind.MiAesDec }
+            else { MirIntrinKind.MiAesDecLast }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if cname == "__mir_aes_imc" && na == 1 {
+            return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiAesImc, MirType.v128(), av, false, MirCowGuard.CgNone)))
+        }
+        if (cname == "__mir_clmul_lo" || cname == "__mir_clmul_hi") && na == 2 {
+            let a0 = self.coerce_intrin_i64(av[0])
+            let a1 = self.coerce_intrin_i64(av[1])
+            let rty = if self.val_type(av[0]).kind.tag() == MirTypeKind.MtUInt64.tag() { MirType.uint64() } else { MirType.int64() }
+            let k = if cname == "__mir_clmul_lo" { MirIntrinKind.MiClmulLo } else { MirIntrinKind.MiClmulHi }
+            return Ok(Some(self.emit_mir_intrin(k, rty, [a0, a1], false, MirCowGuard.CgNone)))
+        }
+        if na == 1 && cname.match("clz" | "__mir_clz" | "ctz" | "__mir_ctz" | "popcnt" | "__mir_popcnt") {
+            let k = if cname.ends_with("clz") { MirIntrinKind.MiBitClz } else if cname.ends_with("ctz") { MirIntrinKind.MiBitCtz } else { MirIntrinKind.MiBitPopcnt }
+            return Ok(Some(self.emit_mir_intrin(k, MirType.int64(), av, false, MirCowGuard.CgNone)))
+        }
+        if na == 1 && cname.match("__mir_bitrev64" | "bswap" | "__mir_bswap") {
+            let k = if cname == "__mir_bitrev64" { MirIntrinKind.MiBitRev } else { MirIntrinKind.MiBitBswap }
+            let rty = if self.val_type(av[0]).kind.is_int() { self.val_type(av[0]) } else { MirType.int64() }
+            return Ok(Some(self.emit_mir_intrin(k, rty, av, false, MirCowGuard.CgNone)))
+        }
+        if na == 2 && cname.match("rotl" | "__mir_rotl" | "rotr" | "__mir_rotr") {
+            let k = if cname.ends_with("rotl") { MirIntrinKind.MiBitRotl } else { MirIntrinKind.MiBitRotr }
+            let rty = if self.val_type(av[0]).kind.is_int() { self.val_type(av[0]) } else { MirType.int64() }
+            return Ok(Some(self.emit_mir_intrin(k, rty, av, false, MirCowGuard.CgNone)))
+        }
+        if na == 1 {
+            let fp_v = self.try_lower_scalar_fp_intrin(cname, av[0], true)
+            if fp_v.is_some() {
+                return Ok(Some(fp_v))
+            }
+        }
+        Ok(None)
+    }
+
+    pure fn try_lower_simd_static(
+        inout self,
+        eid syntax.ExprId,
+        type_name Text,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) Result[MirValId, Text] {
+        let na = arg_vals.len()
+        let bce = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+        if type_name == "Float32x4" {
+            if method_name == "new" && na == 4 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float32())
+                let a1 = self.coerce_mir_float(arg_vals[1], MirType.float32())
+                let a2 = self.coerce_mir_float(arg_vals[2], MirType.float32())
+                let a3 = self.coerce_mir_float(arg_vals[3], MirType.float32())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4New, MirType.f32x4(), [a0, a1, a2, a3], false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float32())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Splat, MirType.f32x4(), [a0], false, MirCowGuard.CgNone))
+            }
+            if method_name == "load" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Load, MirType.f32x4(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "Float64x2" {
+            if method_name == "new" && na == 2 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float64())
+                let a1 = self.coerce_mir_float(arg_vals[1], MirType.float64())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2New, MirType.f64x2(), [a0, a1], false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                let a0 = self.coerce_mir_float(arg_vals[0], MirType.float64())
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Splat, MirType.f64x2(), [a0], false, MirCowGuard.CgNone))
+            }
+            if method_name == "load" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Load, MirType.f64x2(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "Int32x4" {
+            if method_name == "new" && na == 4 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4New, MirType.i32x4(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4Splat, MirType.i32x4(), arg_vals, false, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "Int64x2" {
+            if method_name == "new" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2New, MirType.i64x2(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if method_name == "splat" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Splat, MirType.i64x2(), arg_vals, false, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "UInt8x16" {
+            if method_name == "splat" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Splat, MirType.u8x16(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if (method_name == "load_bytes" || method_name == "load_text") && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, MirType.u8x16(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+        }
+        if type_name == "V128" {
+            if method_name == "load" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128LoadPtr, MirType.v128(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if method_name == "store" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128StorePtr, MirType.unit(), arg_vals, false, MirCowGuard.CgNone))
+            }
+            if (method_name == "load_bytes" || method_name == "load_text") && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, MirType.v128(), arg_vals, bce, MirCowGuard.CgNone))
+            }
+            if method_name == "from_u64x2" && na == 2 {
+                let a0 = self.coerce_intrin_i64(arg_vals[0])
+                let a1 = self.coerce_intrin_i64(arg_vals[1])
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128FromU64x2, MirType.v128(), [a0, a1], false, MirCowGuard.CgNone))
+            }
+        }
+        Ok(MirValId.none())
+    }
+
+    /// Lowers instance methods on `Bytes`/`Text` (`cmpeq_mask16`/`cmplt_mask16`/`cmpgt_mask16`/`store_v128`),
+    /// `Float32x4`/`Float64x2`/`Int32x4`/`Int64x2`/`UInt8x16`/`V128`, and integer bitops (`ctz`/`clz`/`popcnt`/`bswap`/`rotl`/`rotr`).
+    pure fn try_lower_simd_method(
+        inout self,
+        eid syntax.ExprId,
+        recv MirValId,
+        method_name Text,
+        arg_vals List[MirValId],
+        cow_guard MirCowGuard
+    ) Result[MirValId, Text] {
+        let rty = self.val_type(recv)
+        let na = arg_vals.len()
+        let bce = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+        if (rty.kind.tag() == MirTypeKind.MtBytes.tag() || rty.kind.tag() == MirTypeKind.MtText.tag()) && na == 2 {
+            if method_name == "cmpeq_mask16" {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpeqMask16, MirType.int64(), [recv, arg_vals[0], arg_vals[1]], bce, MirCowGuard.CgNone))
+            }
+            if method_name == "cmplt_mask16" {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpltMask16, MirType.int64(), [recv, arg_vals[0], arg_vals[1]], bce, MirCowGuard.CgNone))
+            }
+            if method_name == "cmpgt_mask16" {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdBytesCmpgtMask16, MirType.int64(), [recv, arg_vals[0], arg_vals[1]], bce, MirCowGuard.CgNone))
+            }
+            if rty.kind.tag() == MirTypeKind.MtBytes.tag()
+                && (method_name == "store_v128" || method_name == "store_u8x16") {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16StoreBytes, MirType.unit(), [recv, arg_vals[0], arg_vals[1]], bce, cow_guard))
+            }
+        }
+        if rty.kind.is_int() {
+            if na == 0 && method_name.match("ctz" | "clz" | "popcnt") {
+                let k = if method_name == "ctz" { MirIntrinKind.MiBitCtz } else if method_name == "clz" { MirIntrinKind.MiBitClz } else { MirIntrinKind.MiBitPopcnt }
+                return Ok(self.emit_mir_intrin(k, MirType.int64(), [recv], false, MirCowGuard.CgNone))
+            }
+            if na == 0 && (method_name == "bitrev" || method_name == "bswap") {
+                let k = if method_name == "bitrev" { MirIntrinKind.MiBitRev } else { MirIntrinKind.MiBitBswap }
+                return Ok(self.emit_mir_intrin(k, rty, [recv], false, MirCowGuard.CgNone))
+            }
+            if na == 1 && (method_name == "rotl" || method_name == "rotr") {
+                let k = if method_name == "rotl" { MirIntrinKind.MiBitRotl } else { MirIntrinKind.MiBitRotr }
+                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            return Ok(MirValId.none())
+        }
+        if rty.is_float() && na == 0 {
+            if method_name == "sqrt" {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiFsqrt, rty, [recv], false, MirCowGuard.CgNone))
+            }
+            if method_name.match("abs" | "floor" | "ceil" | "trunc" | "rint") {
+                let k = if method_name == "abs" { MirIntrinKind.MiFabs }
+                else if method_name == "floor" { MirIntrinKind.MiFfloor }
+                else if method_name == "ceil" { MirIntrinKind.MiFceil }
+                else if method_name == "trunc" { MirIntrinKind.MiFtrunc }
+                else { MirIntrinKind.MiFrint }
+                return Ok(self.emit_mir_intrin(k, rty, [recv], false, MirCowGuard.CgNone))
+            }
+            return Ok(MirValId.none())
+        }
+        if !rty.is_v128() {
+            return Ok(MirValId.none())
+        }
+        if na == 1 && method_name.match("and" | "or" | "xor") {
+            let k = if method_name == "and" { MirIntrinKind.MiV128And } else if method_name == "or" { MirIntrinKind.MiV128Or } else { MirIntrinKind.MiV128Xor }
+            return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+        }
+        if na == 1 && method_name == "lane_u64" {
+            return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128LaneU64, MirType.uint64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+        }
+        if na == 1 && method_name.match("aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last") {
+            let k = if method_name == "aes_enc" { MirIntrinKind.MiAesEnc }
+            else if method_name == "aes_enc_last" { MirIntrinKind.MiAesEncLast }
+            else if method_name == "aes_dec" { MirIntrinKind.MiAesDec }
+            else { MirIntrinKind.MiAesDecLast }
+            return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+        }
+        if na == 0 && method_name == "aes_imc" {
+            return Ok(self.emit_mir_intrin(MirIntrinKind.MiAesImc, rty, [recv], false, MirCowGuard.CgNone))
+        }
+        if rty.name == "Float32x4" {
+            if method_name == "lane" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Lane, MirType.float32(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "reduce_sum" && na == 0 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4ReduceSum, MirType.float32(), [recv], false, MirCowGuard.CgNone))
+            }
+            if method_name == "dot" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Dot, MirType.float32(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "fma" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Fma, rty, [recv, arg_vals[0], arg_vals[1]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "select" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF32x4Select, rty, [arg_vals[0], recv, arg_vals[1]], false, MirCowGuard.CgNone))
+            }
+            if na == 1 && method_name.match("add" | "sub" | "mul" | "div" | "min" | "max") {
+                let k = if method_name == "add" { MirIntrinKind.MiSimdF32x4Add }
+                else if method_name == "sub" { MirIntrinKind.MiSimdF32x4Sub }
+                else if method_name == "mul" { MirIntrinKind.MiSimdF32x4Mul }
+                else if method_name == "div" { MirIntrinKind.MiSimdF32x4Div }
+                else if method_name == "min" { MirIntrinKind.MiSimdF32x4Min }
+                else { MirIntrinKind.MiSimdF32x4Max }
+                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+        }
+        if rty.name == "Float64x2" {
+            if method_name == "lane" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Lane, MirType.float64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "reduce_sum" && na == 0 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2ReduceSum, MirType.float64(), [recv], false, MirCowGuard.CgNone))
+            }
+            if method_name == "dot" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Dot, MirType.float64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "fma" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdF64x2Fma, rty, [recv, arg_vals[0], arg_vals[1]], false, MirCowGuard.CgNone))
+            }
+            if na == 1 && method_name.match("add" | "sub" | "mul" | "div" | "min" | "max") {
+                let k = if method_name == "add" { MirIntrinKind.MiSimdF64x2Add }
+                else if method_name == "sub" { MirIntrinKind.MiSimdF64x2Sub }
+                else if method_name == "mul" { MirIntrinKind.MiSimdF64x2Mul }
+                else if method_name == "div" { MirIntrinKind.MiSimdF64x2Div }
+                else if method_name == "min" { MirIntrinKind.MiSimdF64x2Min }
+                else { MirIntrinKind.MiSimdF64x2Max }
+                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+        }
+        if rty.name == "Int32x4" {
+            if method_name == "lane" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4Lane, MirType.int32(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "reduce_sum" && na == 0 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI32x4ReduceSum, MirType.int32(), [recv], false, MirCowGuard.CgNone))
+            }
+            if na == 1 && method_name.match("add" | "sub" | "mul" | "min" | "max") {
+                let k = if method_name == "add" { MirIntrinKind.MiSimdI32x4Add }
+                else if method_name == "sub" { MirIntrinKind.MiSimdI32x4Sub }
+                else if method_name == "mul" { MirIntrinKind.MiSimdI32x4Mul }
+                else if method_name == "min" { MirIntrinKind.MiSimdI32x4Min }
+                else { MirIntrinKind.MiSimdI32x4Max }
+                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+        }
+        if rty.name == "Int64x2" {
+            if method_name == "lane" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2Lane, MirType.int64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "reduce_sum" && na == 0 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdI64x2ReduceSum, MirType.int64(), [recv], false, MirCowGuard.CgNone))
+            }
+            if na == 1 && method_name.match("add" | "sub" | "mul") {
+                let k = if method_name == "add" { MirIntrinKind.MiSimdI64x2Add } else if method_name == "sub" { MirIntrinKind.MiSimdI64x2Sub } else { MirIntrinKind.MiSimdI64x2Mul }
+                return Ok(self.emit_mir_intrin(k, rty, [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+        }
+        if rty.name == "UInt8x16" {
+            if method_name == "lane" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16Lane, MirType.uint8(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "with_lane" && na == 2 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16SetLane, rty, [recv, arg_vals[0], arg_vals[1]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "cmpeq_mask" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpeqMask, MirType.int64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "cmplt_mask" && na == 1 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16CmpltMask, MirType.int64(), [recv, arg_vals[0]], false, MirCowGuard.CgNone))
+            }
+            if method_name == "reduce_sum" && na == 0 {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16ReduceSum, MirType.int64(), [recv], false, MirCowGuard.CgNone))
+            }
+        }
+        Ok(MirValId.none())
+    }
+
+    /// Lowers `xs.slice(lo, hi)` (and `xs[lo..hi]` / `xs[lo..=hi]`) on `List[T]` into a clamped
+    /// fresh `List[T]` copy preserving concrete `List[Float32]` packed storage and RC element counts.
+    pure fn lower_list_slice(inout self, recv MirValId, rty MirType, lo_v MirValId, hi_v MirValId) MirValId {
+        let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
+        let slen = self.fresh_val(MirType.int64())
+        var ln = MirInst.make(slen, MirOpKind.OpListLen, MirType.int64())
+        ln.a0 = recv
+        self.emit_inst(ln)
+
+        let z0 = self.emit_const_int(0)
+        let lo_neg = self.fresh_val(MirType.bool_ty())
+        var c_lo = MirInst.make_int_cmp(lo_neg, MirOpKind.OpLt, MirType.int64())
+        c_lo.a0 = lo_v
+        c_lo.a1 = z0
+        self.emit_inst(c_lo)
+        let bb_hi = self.fresh_block("lsl_hi")
+        let lo_c = self.cur_fn.add_block_param(bb_hi, MirType.int64())
+        while self.val_tys.len() <= lo_c.raw() { self.val_tys.push(MirType.int64()) }
+        self.val_tys[lo_c.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(lo_neg, bb_hi, [z0], bb_hi, [lo_v]))
+
+        self.cur_bb = bb_hi
+        let hi_gt = self.fresh_val(MirType.bool_ty())
+        var c_hi = MirInst.make_int_cmp(hi_gt, MirOpKind.OpGt, MirType.int64())
+        c_hi.a0 = hi_v
+        c_hi.a1 = slen
+        self.emit_inst(c_hi)
+        let bb_init = self.fresh_block("lsl_init")
+        let hi_c = self.cur_fn.add_block_param(bb_init, MirType.int64())
+        while self.val_tys.len() <= hi_c.raw() { self.val_tys.push(MirType.int64()) }
+        self.val_tys[hi_c.raw()] = MirType.int64()
+        self.emit_term(MirTerm.branch(hi_gt, bb_init, [slen], bb_init, [hi_v]))
+
+        self.cur_bb = bb_init
+        let out_raw = self.fresh_val(rty)
+        self.emit_inst(MirInst.make(out_raw, MirOpKind.OpListNew, rty))
+        let tmp_lid = self.cur_fn.add_local_ext("__lslice_" ++ text.from_int(out_raw.raw()), rty, true, false)
+        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, rty)
+        st.local_id = tmp_lid
+        st.a0 = out_raw
+        self.emit_inst(st)
+        let addr = self.fresh_val(MirType.ptr_ty())
+        var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+        la.local_id = tmp_lid
+        self.emit_inst(la)
+        let out_u = self.fresh_val(rty)
+        var cw = MirInst.make(out_u, MirOpKind.OpCowEnsureUnique, rty)
+        cw.a0 = addr
+        self.emit_inst(cw)
+
+        let bb_loop = self.fresh_block("lsl_loop")
+        let bb_body = self.fresh_block("lsl_body")
+        let bb_done = self.fresh_block("lsl_done")
+        let iv = self.cur_fn.add_block_param(bb_loop, MirType.int64())
+        while self.val_tys.len() <= iv.raw() { self.val_tys.push(MirType.int64()) }
+        self.val_tys[iv.raw()] = MirType.int64()
+        self.emit_term(MirTerm.jump(bb_loop, [lo_c]))
+
+        self.cur_bb = bb_loop
+        let more = self.fresh_val(MirType.bool_ty())
+        var lcmp = MirInst.make_int_cmp(more, MirOpKind.OpLt, MirType.int64())
+        lcmp.a0 = iv
+        lcmp.a1 = hi_c
+        self.emit_inst(lcmp)
+        self.emit_term(MirTerm.branch(more, bb_body, [], bb_done, []))
+
+        self.cur_bb = bb_body
+        let ev = self.fresh_val(ety)
+        var g = MirInst.make(ev, MirOpKind.OpListGet, ety)
+        g.a0 = recv
+        g.a1 = iv
+        g.proved_safe = true
+        self.emit_inst(g)
+        var ps = MirInst.make_guarded(MirValId.none(), MirOpKind.OpListPush, MirType.unit(), MirCowGuard.CgGuarded)
+        ps.a0 = out_u
+        ps.a1 = ev
+        self.emit_inst(ps)
+        let one = self.emit_const_int(1)
+        let nxt = self.fresh_val(MirType.int64())
+        var inc = MirInst.make(nxt, MirOpKind.OpAdd, MirType.int64())
+        inc.a0 = iv
+        inc.a1 = one
+        self.emit_inst(inc)
+        self.emit_term(MirTerm.jump(bb_loop, [nxt]))
+
+        self.cur_bb = bb_done
+        let res = self.fresh_val(rty)
+        var ld = MirInst.make(res, MirOpKind.OpLocalLoad, rty)
+        ld.local_id = tmp_lid
+        self.emit_inst(ld)
+        res
+    }
+
+    /// Lowers `List[T]` built-in methods `get(i)`, `set(i, v)`, `clone()`, and `slice(lo, hi)`.
+    pure fn try_lower_list_extra_method(
+        inout self,
+        eid syntax.ExprId,
+        recv MirValId,
+        rty MirType,
+        method_name Text,
+        arg_vals List[MirValId],
+        cow_guard MirCowGuard
+    ) MirValId {
+        let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
+        if method_name == "get" && arg_vals.len() == 1 {
+            let dst = self.fresh_val(ety)
+            var ins = MirInst.make(dst, MirOpKind.OpListGet, ety)
+            ins.a0 = recv
+            ins.a1 = arg_vals[0]
+            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+            self.emit_inst(ins)
+            return dst
+        }
+        if method_name == "set" && arg_vals.len() == 2 {
+            let val_v = if ety.kind.is_int() {
+                self.coerce_mir_int(arg_vals[1], ety)
+            } else if ety.is_float() {
+                self.coerce_mir_float(arg_vals[1], ety)
+            } else {
+                arg_vals[1]
+            }
+            var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpListSet, MirType.unit(), cow_guard)
+            ins.a0 = recv
+            ins.a1 = arg_vals[0]
+            ins.args = [val_v]
+            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+            self.emit_inst(ins)
+            return self.emit_const_unit()
+        }
+        if method_name == "clone" && arg_vals.len() == 0 {
+            let dst = self.fresh_val(rty)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, rty)
+            cp.a0 = recv
+            self.emit_inst(cp)
+            return dst
+        }
+        if method_name == "slice" && arg_vals.len() == 2 {
+            return self.lower_list_slice(recv, rty, arg_vals[0], arg_vals[1])
+        }
+        if method_name == "clear" && arg_vals.len() == 0 {
+            let loop_bb = self.fresh_block("lclr_loop")
+            let body_bb = self.fresh_block("lclr_body")
+            let done_bb = self.fresh_block("lclr_done")
+            self.emit_term(MirTerm.jump(loop_bb, []))
+            self.cur_bb = loop_bb
+            let lv = self.fresh_val(MirType.int64())
+            var lins = MirInst.make(lv, MirOpKind.OpListLen, MirType.int64())
+            lins.a0 = recv
+            self.emit_inst(lins)
+            let z = self.emit_const_int(0)
+            let has_more = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(has_more, MirOpKind.OpGt, MirType.int64())
+            cmp.a0 = lv
+            cmp.a1 = z
+            self.emit_inst(cmp)
+            self.emit_term(MirTerm.branch(has_more, body_bb, [], done_bb, []))
+            self.cur_bb = body_bb
+            let popped = self.fresh_val(ety)
+            var pins = MirInst.make_guarded(popped, MirOpKind.OpListPop, ety, cow_guard)
+            pins.a0 = recv
+            self.emit_inst(pins)
+            self.emit_term(MirTerm.jump(loop_bb, []))
+            self.cur_bb = done_bb
+            return self.emit_const_unit()
+        }
+        MirValId.none()
+    }
+}

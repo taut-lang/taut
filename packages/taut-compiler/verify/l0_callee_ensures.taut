@@ -11,41 +11,12 @@ import taut_compiler.syntax
 // 2. Parameter-Bounded SCC Guard & Sound `TextBuilder` / `BinConcat` Length Helpers
 // ============================================================================
 
-/// Extracts immutable upper-bound field name from `depth > self.<field>` / `depth >= self.<field>`
-/// (disjunction-only, e.g. `if depth > self.max_depth || ... { return ... }`).
-pure fn extract_rec_self_field_guard(a syntax.AstArena, cond syntax.ExprId, pnm Text, d Int) Option[Text] {
-    if d > 8 || !cond.is_some() { return None }
-    let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
-    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
-    let op = en.bin_op.tag()
-    if op == syntax.BinOpKind.BinOr.tag() {
-        return match extract_rec_self_field_guard(a, en.lhs, pnm, v_inc(d)) {
-            Some(f) => Some(f)
-            None => extract_rec_self_field_guard(a, en.rhs, pnm, v_inc(d))
-        }
-    }
-    let is_gt_ge = op == syntax.BinOpKind.BinGt.tag() || op == syntax.BinOpKind.BinGe.tag()
-    let is_lt_le = op == syntax.BinOpKind.BinLt.tag() || op == syntax.BinOpKind.BinLe.tag()
-    if !is_gt_ge && !is_lt_le { return None }
-    let lhs_e = if is_gt_ge { en.lhs } else { en.rhs }
-    let rhs_e = if is_gt_ge { en.rhs } else { en.lhs }
-    if !expr_is_ident_named(a, lhs_e, pnm) { return None }
-    match arena_get_expr(a, rhs_e) {
-        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExField.tag() && !rn.text.is_empty()
-            && expr_is_ident_named(a, rn.lhs, "self") {
-            return Some(rn.text)
-        }
-        None => {}
-    }
-    None
-}
-
 /// Fail-closed check: returns `true` iff any statement in `stmts` may overwrite `self` or `self.<field>`.
 pure fn stmts_may_mutate_self_field(a syntax.AstArena, stmts List[syntax.StmtId], field Text, d Int) Bool {
     if d > 24 { return true }
     let nd = v_inc(d)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return true } }
         if st.kind.tag() == syntax.StmtKind.StAssign.tag() {
             match expr_arr_key(a, st.lhs) {
@@ -78,12 +49,12 @@ pure fn expr_may_mutate_self_field(a syntax.AstArena, eid syntax.ExprId, field T
         return true
     }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         if expr_may_mutate_self_field(a, en.args[ai], field, nd) { return true }
         ai = v_inc(ai)
     }
     var mi = 0
-    while mi < len(en.arms) {
+    while mi < en.arms.len() {
         if expr_may_mutate_self_field(a, en.arms[mi].guard, field, nd)
             || expr_may_mutate_self_field(a, en.arms[mi].body, field, nd) {
             return true
@@ -98,11 +69,11 @@ pure fn scc_subgraph_is_dag(k Int, edges List[List[Int]]) Bool {
     if k <= 0 { return true }
     var indeg = List.filled(k, 0)
     var u = 0
-    while u < k && u < len(edges) {
+    while u < k && u < edges.len() {
         var ei = 0
-        while ei < len(edges[u]) {
+        while ei < edges[u].len() {
             let v = edges[u][ei]
-            if v >= 0 && v < len(indeg) {
+            if v >= 0 && v < indeg.len() {
                 indeg[v] = v_inc(indeg[v])
             }
             ei = v_inc(ei)
@@ -111,22 +82,22 @@ pure fn scc_subgraph_is_dag(k Int, edges List[List[Int]]) Bool {
     }
     var q List[Int] = []
     var i = 0
-    while i < len(indeg) {
+    while i < indeg.len() {
         if indeg[i] == 0 { q.push(i) }
         i = v_inc(i)
     }
     var qh = 0
     var visited = 0
-    let max_q = v_inc(len(indeg))
-    while qh < len(q) && qh < max_q {
+    let max_q = v_inc(indeg.len())
+    while qh < q.len() && qh < max_q {
         let cur = q[qh]
         qh = v_inc(qh)
         visited = v_inc(visited)
-        if cur >= 0 && cur < len(edges) {
+        if cur >= 0 && cur < edges.len() {
             var ei = 0
-            while ei < len(edges[cur]) {
+            while ei < edges[cur].len() {
                 let nxt = edges[cur][ei]
-                if nxt >= 0 && nxt < len(indeg) {
+                if nxt >= 0 && nxt < indeg.len() {
                     indeg[nxt] = v_dec(indeg[nxt])
                     if indeg[nxt] == 0 { q.push(nxt) }
                 }
@@ -186,7 +157,7 @@ pure fn scc_stmt_calls_any(
     rec_collect_callees_stmts(a, st.body, caller_owner, name_map, outs, 0)
     rec_collect_callees_stmts(a, st.else_body, caller_owner, name_map, outs, 0)
     var i = 0
-    while i < len(outs) {
+    while i < outs.len() {
         if list_has_int(scc_members, outs[i]) { return true }
         i = v_inc(i)
     }
@@ -230,7 +201,7 @@ pure fn eval_expr_len_iv(arena syntax.AstArena, eid syntax.ExprId, env L0Env, de
         return Interval.point(en.text.len())
     }
     if en.kind.tag() == syntax.ExprKind.ExList.tag() {
-        return Interval.point(len(en.args))
+        return Interval.point(en.args.len())
     }
     if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.bin_op.tag() == syntax.BinOpKind.BinConcat.tag() {
         return add_alloc_len_iv(
@@ -239,13 +210,13 @@ pure fn eval_expr_len_iv(arena syntax.AstArena, eid syntax.ExprId, env L0Env, de
         )
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
-        if en.text == "finish" && len(en.args) == 0 {
+        if en.text == "finish" && en.args.len() == 0 {
             match expr_arr_key_in_env(arena, en.lhs, env) {
                 Some(bk) => { return env.get_len("$tb_finish:" ++ bk) }
                 None => {}
             }
         }
-        if en.text == "from_int" && len(en.args) == 1 {
+        if en.text == "from_int" && en.args.len() == 1 {
             match arena_get_expr(arena, en.lhs) {
                 Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "text" {
                     return Interval.range(1, 20)
@@ -253,7 +224,7 @@ pure fn eval_expr_len_iv(arena syntax.AstArena, eid syntax.ExprId, env L0Env, de
                 None => {}
             }
         }
-        if en.text == "from_bool" && len(en.args) == 1 {
+        if en.text == "from_bool" && en.args.len() == 1 {
             match arena_get_expr(arena, en.lhs) {
                 Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() && rn.text == "text" {
                     return Interval.range(4, 5)
@@ -262,7 +233,7 @@ pure fn eval_expr_len_iv(arena syntax.AstArena, eid syntax.ExprId, env L0Env, de
             }
         }
     }
-    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && len(en.stmts) == 1 && en.rhs.is_some() {
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.stmts.len() == 1 && en.rhs.is_some() {
         match arena_get_stmt(arena, en.stmts[0]) {
             Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() {
                 let tl = eval_expr_len_iv(arena, ts.expr, env, v_inc(depth))
@@ -284,7 +255,7 @@ pure fn apply_text_builder_method_len(arena syntax.AstArena, eid syntax.ExprId, 
     let bk = expr_arr_key_in_env(arena, en.lhs, env) ?? ""
     if bk.is_empty() { return }
     let cur = env.get_len(bk)
-    if en.text == "finish" && len(en.args) == 0 {
+    if en.text == "finish" && en.args.len() == 0 {
         env.set_len("$tb_finish:" ++ bk, cur)
         env.set_len(bk, Interval.alloc_len())
         return
@@ -292,17 +263,17 @@ pure fn apply_text_builder_method_len(arena syntax.AstArena, eid syntax.ExprId, 
     env.set_len("$tb_finish:" ++ bk, Interval.alloc_len())
     env.mark_mutated(bk)
     env.invalidate_arr_eq_len(bk)
-    if en.text.match("push" | "push_str") && len(en.args) == 1 {
+    if en.text.match("push" | "push_str") && en.args.len() == 1 {
         let delta = eval_expr_len_iv(arena, en.args[0], env, 0)
         env.set_len(bk, add_alloc_len_iv(cur, delta))
-    } else if en.text == "push_line" && len(en.args) == 1 {
+    } else if en.text == "push_line" && en.args.len() == 1 {
         let delta = add_alloc_len_iv(eval_expr_len_iv(arena, en.args[0], env, 0), Interval.point(1))
         env.set_len(bk, add_alloc_len_iv(cur, delta))
-    } else if en.text == "push_int" && len(en.args) == 1 {
+    } else if en.text == "push_int" && en.args.len() == 1 {
         env.set_len(bk, add_alloc_len_iv(cur, Interval.range(1, 20)))
-    } else if en.text == "push_byte" && len(en.args) == 1 {
+    } else if en.text == "push_byte" && en.args.len() == 1 {
         env.set_len(bk, add_alloc_len_iv(cur, Interval.point(1)))
-    } else if en.text == "push_char" && len(en.args) == 1 {
+    } else if en.text == "push_char" && en.args.len() == 1 {
         env.set_len(bk, add_alloc_len_iv(cur, Interval.range(1, 4)))
     } else if en.text.match("push_slice" | "push_bytes_range") {
         env.set_len(bk, Interval.range(cur.lo, MAX_ALLOC_LEN))
@@ -320,7 +291,7 @@ impl L0Verifier {
         inout env L0Env
     ) {
         var i = 0
-        while i < len(args) {
+        while i < args.len() {
             match expr_arr_key_in_env(arena, args[i], env) {
                 Some(k) => {
                     let ty = self.lookup_active_var_ty(k)
@@ -440,7 +411,7 @@ impl L0Verifier {
         types TypeTable
     ) {
         if target_var.is_empty() || !self.has_verified_ensures(qname)
-            || self.has_failed_ensures(qname) || len(md.clauses) == 0 {
+            || self.has_failed_ensures(qname) || md.clauses.len() == 0 {
             return
         }
         let (pre_n, pre_e, post_n, post_e) = match build_safe_post_call_subst(
@@ -454,9 +425,10 @@ impl L0Verifier {
         tmp_env.set("result", Interval.top())
         tmp_env.reset_len_under("result")
         tmp_env.invalidate_dotted_under("result")
+        self.seed_callee_result_type_tags(arena, md, tmp_env, types)
         var pi = 0
         var ai = 0
-        while pi < len(md.params) {
+        while pi < md.params.len() {
             let pnm = md.params[pi].name
             if has_self && pi == 0 && pnm == "self" {
                 if !list_has_text(post_n, "self") {
@@ -464,7 +436,7 @@ impl L0Verifier {
                     tmp_env.set("self", self.eval_expr_silent(arena, recv_eid, pre_env, types))
                     tmp_env.set_len("self", eval_expr_len_iv(arena, recv_eid, pre_env, 0))
                 }
-            } else if ai < len(args) {
+            } else if ai < args.len() {
                 let ae = args[ai]
                 if !list_has_text(post_n, pnm) {
                     // Scrub any colliding caller local named `pnm` before binding conservative pre-call interval/len.
@@ -477,15 +449,17 @@ impl L0Verifier {
             pi = v_inc(pi)
         }
         var ci = 0
-        while ci < len(md.clauses) {
-            let is_ens = if ci < len(md.clause_kinds) {
+        while ci < md.clauses.len() {
+            let is_ens = if ci < md.clause_kinds.len() {
                 md.clause_kinds[ci] == "ensures"
             } else {
                 self.classify_clause(arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
             }
-            if is_ens && !expr_contains_old_node(arena, md.clauses[ci], 0) {
-                refine_env_from_cond_subst(arena, md.clauses[ci], true, post_n, post_e, [], [], tmp_env, 0)
-                self.refine_callee_result_bitpack_nonneg(arena, md.clauses[ci], post_n, post_e, tmp_env, types)
+            if is_ens {
+                refine_ensures_non_old_conjuncts_subst(arena, md.clauses[ci], post_n, post_e, tmp_env, 0)
+                if !expr_contains_old_node(arena, md.clauses[ci], 0) {
+                    self.refine_callee_result_bitpack_nonneg(arena, md.clauses[ci], post_n, post_e, tmp_env, types)
+                }
             }
             ci = v_inc(ci)
         }
@@ -568,8 +542,8 @@ impl L0Verifier {
             None => { return }
         }
         var ci = 0
-        while ci < len(md.clauses) {
-            let is_ens = if ci < len(md.clause_kinds) {
+        while ci < md.clauses.len() {
+            let is_ens = if ci < md.clause_kinds.len() {
                 md.clause_kinds[ci] == "ensures"
             } else {
                 self.classify_clause(arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
@@ -637,12 +611,12 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) Option[AtomicCheckRes] {
-        if depth > 14 || !ret_eid.is_some() || len(en.arms) == 0 { return None }
+        if depth > 14 || !ret_eid.is_some() || en.arms.len() == 0 { return None }
         if scrut_name == "result" && !allow_result { return None }
         if !expr_is_ident_named(arena, en.lhs, scrut_name) { return None }
         var has_opt_res_pat = false
         var ai0 = 0
-        while ai0 < len(en.arms) {
+        while ai0 < en.arms.len() {
             let (pkind, _) = extract_opt_res_pat(arena, en.arms[ai0].pat)
             if pkind.match("Some" | "None" | "Ok" | "Err") {
                 has_opt_res_pat = true
@@ -657,7 +631,7 @@ impl L0Verifier {
         let (ctor_tag, ctor_arg) = extract_opt_res_ctor(arena, ur)
         if !ctor_tag.is_empty() {
             var ai = 0
-            while ai < len(en.arms) {
+            while ai < en.arms.len() {
                 let arm = en.arms[ai]
                 if arm.guard.is_some() { return None }
                 let (ptag, pbind) = extract_opt_res_pat(arena, arm.pat)
@@ -675,7 +649,7 @@ impl L0Verifier {
                                 arm_env.add_rel_le(pbind, src_v, 0)
                                 arm_env.add_rel_le(src_v, pbind, 0)
                                 var eqi = 0
-                                while eqi < len(cur_env.eq_len) {
+                                while eqi < cur_env.eq_len.len() {
                                     if cur_env.eq_len[eqi].idx_var == src_v {
                                         arm_env.add_eq_len(pbind, cur_env.eq_len[eqi].arr_var)
                                     }
@@ -740,7 +714,7 @@ impl L0Verifier {
                                 ProofTier.TierL0Interval, "compositional Option/Result match ensures", false
                             )
                             var ai = 0
-                            while ai < len(en.arms) {
+                            while ai < en.arms.len() {
                                 let arm = en.arms[ai]
                                 if arm.guard.is_some() {
                                     all_valid = false
@@ -772,8 +746,8 @@ impl L0Verifier {
                                 // Assume callee's verified `ptag` arm via `build_safe_post_call_subst` + `clause_safe_for_post_subst`
                                 if ptag != "_" {
                                     var ci = 0
-                                    while ci < len(md.clauses) {
-                                        let is_ens = if ci < len(md.clause_kinds) {
+                                    while ci < md.clauses.len() {
+                                        let is_ens = if ci < md.clause_kinds.len() {
                                             md.clause_kinds[ci] == "ensures"
                                         } else {
                                             self.classify_clause(arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
@@ -840,7 +814,7 @@ impl L0Verifier {
         var all_valid = true
         var acc = AtomicCheckRes.proved(ProofTier.TierL0Interval, "all match result arms proved", false)
         var uai = 0
-        while uai < len(en.arms) {
+        while uai < en.arms.len() {
             let arm = en.arms[uai]
             if arm.guard.is_some() {
                 all_valid = false
@@ -898,7 +872,7 @@ pure fn extract_opt_res_ctor(arena syntax.AstArena, eid syntax.ExprId) (Text, sy
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "None" {
         return ("None", syntax.ExprId.none())
     }
-    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && len(en.args) == 1 {
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
         match arena_get_expr(arena, en.lhs) {
             Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text.match("Some" | "Ok" | "Err") {
                 return (cn.text, en.args[0])
@@ -919,12 +893,12 @@ pure fn extract_opt_res_pat(arena syntax.AstArena, pid syntax.PatId) (Text, Text
                 None => p.name
             }
             if tag == "None" {
-                if len(p.sub_pats) == 0 { return ("None", "") }
+                if p.sub_pats.len() == 0 { return ("None", "") }
                 return ("", "")
             }
             if tag.match("Some" | "Ok" | "Err") {
-                if len(p.sub_pats) == 0 { return (tag, "_") }
-                if len(p.sub_pats) > 1 { return ("", "") }
+                if p.sub_pats.len() == 0 { return (tag, "_") }
+                if p.sub_pats.len() > 1 { return ("", "") }
                 let sp = match arena_get_pat(arena, p.sub_pats[0]) { Some(v) => v, None => { return ("", "") } }
                 match sp.kind {
                     syntax.PatKind.PatWild => { return (tag, "_") }
@@ -954,7 +928,7 @@ pure fn extract_result_variant_arm(
         return None
     }
     var ai = 0
-    while ai < len(en.arms) {
+    while ai < en.arms.len() {
         let arm = en.arms[ai]
         if !arm.guard.is_some() {
             let (ptag, pbind) = extract_opt_res_pat(arena, arm.pat)
@@ -982,7 +956,7 @@ impl L0Env {
         let pfx = src_var ++ "."
         let plen = pfx.len()
         var bidx = 0
-        while bidx < len(self.bindings) {
+        while bidx < self.bindings.len() {
             let b = self.bindings[bidx]
             if b.name.starts_with(pfx) && b.name.len() > plen && !b.iv.empty && !b.iv.is_top() {
                 let dk = target_var ++ "." ++ b.name[plen..b.name.len()]
@@ -991,7 +965,7 @@ impl L0Env {
             bidx = v_inc(bidx)
         }
         var li = 0
-        while li < len(self.len_map) {
+        while li < self.len_map.len() {
             let lb = self.len_map[li]
             if lb.name.starts_with(pfx) && lb.name.len() > plen && !lb.iv.empty
                 && (lb.iv.lo > 0 || lb.iv.hi < MAX_ALLOC_LEN) {
@@ -1001,42 +975,42 @@ impl L0Env {
             li = v_inc(li)
         }
         var bfi = 0
-        while bfi < len(self.ext.bool_facts) {
+        while bfi < self.ext.bool_facts.len() {
             let bf = self.ext.bool_facts[bfi]
             if bf.name.starts_with(pfx) && bf.name.len() > plen {
                 dst.set_bool_fact(target_var ++ "." ++ bf.name[plen..bf.name.len()], bf.val)
             }
             bfi = v_inc(bfi)
         }
-        let len_src_sym = "#len:" ++ src_var
+        self.transfer_var_type_tags_to_target(src_var, target_var, dst)
         let len_dst_sym = "#len:" ++ target_var
         var ri = 0
-        while ri < len(self.rel_le) {
+        while ri < self.rel_le.len() {
             let r = self.rel_le[ri]
-            let nl = if r.lhs == src_var { target_var } else if r.lhs == len_src_sym { len_dst_sym } else { r.lhs }
-            let nr = if r.rhs == src_var { target_var } else if r.rhs == len_src_sym { len_dst_sym } else { r.rhs }
-            if (nl != r.lhs || nr != r.rhs) && nl != nr {
+            let nl = rename_src_var_key(r.lhs, src_var, target_var)
+            let nr = rename_src_var_key(r.rhs, src_var, target_var)
+            if (key_mentions_src_var(r.lhs, src_var) || key_mentions_src_var(r.rhs, src_var)) && nl != nr {
                 dst.add_rel_le(nl, nr, r.max_diff)
                 dst.add_local_rel_le(nl, nr, r.max_diff)
             }
             ri = v_inc(ri)
         }
         var lri = 0
-        while lri < len(self.ext.local_rel_le) {
+        while lri < self.ext.local_rel_le.len() {
             let r = self.ext.local_rel_le[lri]
-            let nl = if r.lhs == src_var { target_var } else if r.lhs == len_src_sym { len_dst_sym } else { r.lhs }
-            let nr = if r.rhs == src_var { target_var } else if r.rhs == len_src_sym { len_dst_sym } else { r.rhs }
-            if (nl != r.lhs || nr != r.rhs) && nl != nr {
+            let nl = rename_src_var_key(r.lhs, src_var, target_var)
+            let nr = rename_src_var_key(r.rhs, src_var, target_var)
+            if (key_mentions_src_var(r.lhs, src_var) || key_mentions_src_var(r.rhs, src_var)) && nl != nr {
                 dst.add_local_rel_le(nl, nr, r.max_diff)
             }
             lri = v_inc(lri)
         }
         var eqi = 0
-        while eqi < len(self.eq_len) {
+        while eqi < self.eq_len.len() {
             let eq = self.eq_len[eqi]
             if eq.arr_var == src_var && eq.idx_var.starts_with("#eqlen:") {
                 var eqj = 0
-                while eqj < len(self.eq_len) {
+                while eqj < self.eq_len.len() {
                     if self.eq_len[eqj].idx_var == eq.idx_var && self.eq_len[eqj].arr_var != src_var {
                         let other = self.eq_len[eqj].arr_var
                         let tok = if target_var < other { "#eqlen:" ++ target_var ++ ":" ++ other } else { "#eqlen:" ++ other ++ ":" ++ target_var }
@@ -1050,6 +1024,7 @@ impl L0Env {
             }
             eqi = v_inc(eqi)
         }
+        self.transfer_callee_sym_len_facts(src_var, target_var, dst)
     }
 }
 
@@ -1070,8 +1045,8 @@ impl L0Verifier {
         types TypeTable
     ) Option[AtomicCheckRes] {
         // 1. Direct `len(a) op len(b)` via 3-hop flow-sensitive `#len:` relational closure
-        match extract_len_target_name(arena, en.lhs) {
-            Some(a1) => match extract_len_target_name(arena, en.rhs) {
+        match extract_len_target_name_in_env(arena, en.lhs, ens_eval_env) {
+            Some(a1) => match extract_len_target_name_in_env(arena, en.rhs, ens_eval_env) {
                 Some(a2) => {
                     let s1 = "#len:" ++ a1
                     let s2 = "#len:" ++ a2
@@ -1132,12 +1107,12 @@ impl L0Verifier {
                 var other_eid = syntax.ExprId.none()
                 let lhs_untag = match arena_get_expr(arena, en.lhs) {
                     Some(tn) => if tn.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                        && tn.text == "tag" && len(tn.args) == 0 { tn.lhs } else { en.lhs }
+                        && tn.text == "tag" && tn.args.len() == 0 { tn.lhs } else { en.lhs }
                     None => en.lhs
                 }
                 let rhs_untag = match arena_get_expr(arena, en.rhs) {
                     Some(tn) => if tn.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-                        && tn.text == "tag" && len(tn.args) == 0 { tn.lhs } else { en.rhs }
+                        && tn.text == "tag" && tn.args.len() == 0 { tn.lhs } else { en.rhs }
                     None => en.rhs
                 }
                 let both_tagged = lhs_untag.raw() != en.lhs.raw() && rhs_untag.raw() != en.rhs.raw()
@@ -1166,7 +1141,7 @@ impl L0Verifier {
                     && !self.is_float_expr(arena, other_eid, types, 0)
                     && !self.expr_may_be_non_reflexive(arena, other_eid, ens_eval_env, 0) {
                     var fi = 0
-                    while fi < len(rn.args) && fi < len(rn.arg_names) {
+                    while fi < rn.args.len() && fi < rn.arg_names.len() {
                         if rn.arg_names[fi] == proj_field
                             && expr_struct_eq_pure(arena, rn.args[fi], other_eid, raw_env, 0) {
                             return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "record literal field projection proved", false))
@@ -1190,14 +1165,14 @@ impl L0Verifier {
                         var pexprs List[syntax.ExprId] = []
                         var pi = 0
                         var ai = 0
-                        while pi < len(md.params) {
+                        while pi < md.params.len() {
                             if md.params[pi].is_inout { has_inout_param = true }
                             let pnm = md.params[pi].name
                             if has_self && pi == 0 && pnm == "self" {
                                 if expr_is_pure_subst_arg(arena, recv_eid, raw_env, 0) {
                                     pnames.push("self"); pexprs.push(recv_eid)
                                 }
-                            } else if ai < len(args) {
+                            } else if ai < args.len() {
                                 if expr_is_pure_subst_arg(arena, args[ai], raw_env, 0)
                                     || (!self.expr_mentions_mutated_param(arena, args[ai], raw_env)
                                     && !self.expr_has_any_mutated_var(arena, args[ai], raw_env)
@@ -1210,8 +1185,8 @@ impl L0Verifier {
                         }
                         if !has_inout_param && helper_decl_requires_satisfied(arena, md, pnames, pexprs, raw_env) {
                             var ci = 0
-                            while ci < len(md.clauses) {
-                                let is_ens = if ci < len(md.clause_kinds) {
+                            while ci < md.clauses.len() {
+                                let is_ens = if ci < md.clause_kinds.len() {
                                     md.clause_kinds[ci] == "ensures"
                                 } else {
                                     self.classify_clause(arena, md.clauses[ci]).tag() == FnClauseKind.FnEnsures.tag()
@@ -1279,7 +1254,7 @@ impl L0Verifier {
         if !ctr_eiv.is_point() || ctr_eiv.lo != 0 { return exit_eqs }
         var lim_is_len = false
         var lim_key = ""
-        match extract_len_target_name(arena, ce.rhs) {
+        match extract_len_target_name_in_env(arena, ce.rhs, entry_env) {
             Some(sa) => {
                 lim_is_len = true
                 lim_key = sa
@@ -1296,7 +1271,7 @@ impl L0Verifier {
         let lim_root = key_root_ident(lim_key)
         if list_has_text(body_writes, lim_root) || body_eff.may_mutate(lim_root) { return exit_eqs }
         var wi = 0
-        while wi < len(body_writes) {
+        while wi < body_writes.len() {
             let cand_arr = body_writes[wi]
             if cand_arr != ctr && (!lim_is_len || cand_arr != lim_key) {
                 let alen_e = entry_env.get_len(cand_arr)

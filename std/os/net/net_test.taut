@@ -1,8 +1,8 @@
 // Live unit tests for `std.os.net`: ignore_sigpipe, poll_readable, tcp_connect_timeout,
 // socket timeouts, reuseport, and blocking-mode restoration.
 
-import std.sync as sync
-import std.time as time
+import std.sync
+import std.time
 
 @test
 fn test_ignore_sigpipe() {

@@ -1,0 +1,259 @@
+// packages/taut-compiler/syntax/d88_file_attrs_test.taut
+// Comprehensive FTDD positive & negative-control test suite for D-88:
+//   - Top-of-file `@file(...)` parsing (single-line, multi-line, repeated, doc-commented)
+//   - Fail-closed syntax gates (after import/decl, inline item attachment, empty, `@` prefix, `@!`)
+//   - Zero new keywords (`let file = 42`, `fn file()`)
+//   - Canonical formatter roundtrip & idempotence
+//   - Single-pass `FileAttrEngine` AST normalization, strict allowlist, `impl`-block propagation,
+//     monotonicity (`M <= N`, zero safety opt-out), ghost/proof isolation, and `@test` non-exemption.
+
+import std.os.io
+import std.text
+
+@test
+fn test_d88_parse_positive_zero_keywords_and_fmt_roundtrip() {
+    // 1. Single-line, multi-line with trailing comma + args, and repeated `@file(...)`
+    let src = "/// Module header doc\n"
+        ++ "@file(mem.no_heap, mem.no_cow, verify.checkfree)\n"
+        ++ "@file(\n"
+        ++ "    // nested comment inside @file\n"
+        ++ "    mem.max_stack(4096),\n"
+        ++ "    deny(wildcard_match),\n"
+        ++ ")\n"
+        ++ "import std.text\n\n"
+        ++ "pub pure fn calc(x Int) Int { x + 1 }\n"
+    let res = match FileAttrEngine.normalize_source(src) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("parse failed: " ++ e.format("d88.taut"))
+            assert false
+            return
+        }
+    }
+    assert res.is_ok()
+    assert res.file_attrs.len() == 5
+    match res.find_fn("calc") {
+        None => { assert false }
+        Some(f) => {
+            assert !f.is_erased
+            assert f.has_attr_path("mem.no_heap")
+            assert f.has_attr_path("mem.no_cow")
+            assert f.has_attr_path("verify.checkfree")
+            assert f.has_deny_lint(res.parsed.arena, "wildcard_match")
+            assert f.effective_max_stack() == Some(4096)
+        }
+    }
+
+    // 2. Formatter roundtrip (`format_program` + `format_source`) preserves `@file(...)`
+    let fp1 = SyntaxFmt.format_program(res.parsed.arena, res.parsed.program)
+    assert fp1.contains("@file(mem.no_heap, mem.no_cow, verify.checkfree)")
+    assert fp1.contains("@file(mem.max_stack(4096), deny(wildcard_match))")
+    assert Parser.parse_source(fp1).is_ok()
+    match SyntaxFmt.format_source(src) {
+        Err(_) => { assert false }
+        Ok(fs1) => {
+            assert fs1.contains("@file(mem.no_heap, mem.no_cow, verify.checkfree)")
+            assert fs1.contains("mem.max_stack(4096)")
+            assert Parser.parse_source(fs1).is_ok()
+            match SyntaxFmt.format_source(fs1) {
+                Ok(fs2) => { assert fs2 == fs1 }
+                Err(_) => { assert false }
+            }
+        }
+    }
+
+    // 3. Zero new lexer keywords (`D-01`): `file` works everywhere as a normal identifier
+    let kw_src = "pub record FileBox {\n"
+        ++ "    pub file Int\n"
+        ++ "}\n"
+        ++ "pub pure fn file(file Int) Int {\n"
+        ++ "    let f = FileBox { file = file }\n"
+        ++ "    let file2 = f.file + 1\n"
+        ++ "    file2\n"
+        ++ "}\n"
+    match FileAttrEngine.normalize_source(kw_src) {
+        Err(e) => {
+            io.println("keyword leakage: " ++ e.format("kw.taut"))
+            assert false
+        }
+        Ok(r) => {
+            assert r.is_ok()
+            assert r.file_attrs.len() == 0
+            assert r.find_fn("file").is_some()
+        }
+    }
+}
+
+@test
+fn test_d88_impl_propagation_monotonicity_ghost_and_test_semantics() {
+    let src = "@file(mem.no_heap, mem.max_stack(4096))\n"
+        ++ "pub record Kernel {\n"
+        ++ "    pub count Int\n"
+        ++ "}\n"
+        ++ "@mem.no_cow\n"
+        ++ "@mem.max_stack(2048)\n"
+        ++ "impl Kernel {\n"
+        ++ "    @mem.max_stack(1024)\n"
+        ++ "    pub pure fn tight(self) Int { self.count }\n"
+        ++ "    pub pure fn inherit_impl(self) Int { self.count + 1 }\n"
+        ++ "    pub ghost fn spec_helper(self) Int { self.count }\n"
+        ++ "}\n"
+        ++ "pub record Other { pub v Int }\n"
+        ++ "impl Other {\n"
+        ++ "    pub pure fn get(self) Int { self.v }\n"
+        ++ "}\n"
+        ++ "pub ghost fn g_spec(x Int) Int { x }\n"
+        ++ "pub proof fn p_lemma(x Int) {}\n"
+        ++ "@test\n"
+        ++ "fn test_not_exempt() { assert 1 == 1 }\n"
+    let res = match FileAttrEngine.normalize_source(src) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("impl prop parse failed: " ++ e.format("impl.taut"))
+            assert false
+            return
+        }
+    }
+    assert res.is_ok()
+
+    // `Kernel.tight` gets @file(mem.no_heap, 4096) + impl(mem.no_cow, 2048) + fn(1024) -> min=1024
+    match res.find_fn("Kernel.tight") {
+        None => { assert false }
+        Some(f) => {
+            assert f.has_attr_path("mem.no_heap")
+            assert f.has_attr_path("mem.no_cow")
+            assert f.effective_max_stack() == Some(1024)
+        }
+    }
+    // `Kernel.inherit_impl` gets @file(mem.no_heap, 4096) + impl(mem.no_cow, 2048) -> min=2048
+    match res.find_fn("Kernel.inherit_impl") {
+        None => { assert false }
+        Some(f) => {
+            assert f.has_attr_path("mem.no_heap")
+            assert f.has_attr_path("mem.no_cow")
+            assert f.effective_max_stack() == Some(2048)
+        }
+    }
+    // `Other.get` gets @file(mem.no_heap, 4096), NOT `Kernel`'s `@mem.no_cow`!
+    match res.find_fn("Other.get") {
+        None => { assert false }
+        Some(f) => {
+            assert f.has_attr_path("mem.no_heap")
+            assert !f.has_attr_path("mem.no_cow")
+            assert f.effective_max_stack() == Some(4096)
+        }
+    }
+    // `ghost` / `proof` fns (top-level & impl method) are erased and NOT stamped with runtime `mem.*`
+    match res.find_fn("g_spec") {
+        None => { assert false }
+        Some(f) => { assert f.is_erased && !f.has_attr_path("mem.no_heap") && f.effective_max_stack().is_none() }
+    }
+    match res.find_fn("p_lemma") {
+        None => { assert false }
+        Some(f) => { assert f.is_erased && !f.has_attr_path("mem.no_heap") }
+    }
+    match res.find_fn("Kernel.spec_helper") {
+        None => { assert false }
+        Some(f) => { assert f.is_erased && !f.has_attr_path("mem.no_heap") && !f.has_attr_path("mem.no_cow") }
+    }
+    // `@test` is NOT silently exempted!
+    match res.find_fn("test_not_exempt") {
+        None => { assert false }
+        Some(f) => {
+            assert !f.is_erased
+            assert f.has_attr_path("test")
+            assert f.has_attr_path("mem.no_heap")
+            assert f.effective_max_stack() == Some(4096)
+        }
+    }
+}
+
+@test
+fn test_d88_negative_parse_position_syntax_and_at_prefix() {
+    let parse_bad = [
+        "import std.text\n@file(mem.no_heap)\npub fn f() {}\n",
+        "pub fn f() {}\n@file(mem.no_heap)\npub fn g() {}\n",
+        "pub record R { pub x Int }\n@file(mem.no_heap)\npub fn g() {}\n",
+        "@file(mem.no_heap) pub fn f() {}\n",
+        "@test\n@file(mem.no_heap)\nfn t() {}\n",
+        "pub record R { pub x Int }\nimpl R {\n    @file(mem.no_heap)\n    fn f(self) Int { self.x }\n}\n",
+        "@file()\npub fn f() {}\n",
+        "@file\npub fn f() {}\n",
+        "@file(123)\npub fn f() {}\n",
+        "@!mem.no_heap\npub fn f() {}\n",
+    ]
+    var i = 0
+    while i < parse_bad.len() {
+        assert Parser.parse_source(parse_bad[i]).is_err()
+        i = step_inc(i)
+    }
+
+    // Leading `@` inside `@file(...)` MUST fail closed with crisp diagnostic guiding canonical form
+    match Parser.parse_source("@file(@mem.no_heap)\npub fn f() {}\n") {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0018"
+            assert e.message.contains("omit leading")
+        }
+    }
+}
+
+@test
+fn test_d88_negative_forbidden_allowlist_and_monotonicity_failures() {
+    let forbidden_file = [
+        "@file(unsafe)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.trusted)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.assume)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.axiom)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.opaque)\npub pure fn f() Int { 0 }\n",
+        "@file(ffi.export)\npub pure fn f() Int { 0 }\n",
+        "@file(ffi.repr(UInt8))\npub pure fn f() Int { 0 }\n",
+        "@file(verify.lean(\"t\"))\npub pure fn f() Int { 0 }\n",
+        "@file(verify.model_check(max_depth = 4))\npub pure fn f() Int { 0 }\n",
+        "@file(mem.fip)\npub pure fn f() Int { 0 }\n",
+        "@file(test)\npub pure fn f() Int { 0 }\n",
+        "@file(inline)\npub pure fn f() Int { 0 }\n",
+        "@file(cold)\npub pure fn f() Int { 0 }\n",
+        "@file(unknown.attr)\npub pure fn f() Int { 0 }\n",
+        "@file(allow(heap_alloc))\npub pure fn f() Int { 0 }\n",
+        "@file(allow(no_heap))\npub pure fn f() Int { 0 }\n",
+        "@file(mem.max_stack(0))\npub pure fn f() Int { 0 }\n",
+        "@file(mem.max_stack(-1))\npub pure fn f() Int { 0 }\n",
+        "@file(mem.max_stack(\"4096\"))\npub pure fn f() Int { 0 }\n",
+        "@file(mem.no_heap(1))\npub pure fn f() Int { 0 }\n",
+        "@file(deny(bogus_lint))\npub pure fn f() Int { 0 }\n",
+    ]
+    var i = 0
+    while i < forbidden_file.len() {
+        match FileAttrEngine.normalize_source(forbidden_file[i]) {
+            Err(_) => { assert false }
+            Ok(r) => {
+                assert !r.is_ok()
+                assert r.diagnostics[0].code == "E0701"
+            }
+        }
+        i = step_inc(i)
+    }
+
+    // Non-monotonic stack budgets (`M > N`) and safety opt-outs MUST fail closed!
+    let mono_bad = [
+        "@file(mem.max_stack(4096))\n@mem.max_stack(8192)\npub pure fn f() Int { 0 }\n",
+        "@file(mem.max_stack(4096))\npub record R { pub x Int }\n@mem.max_stack(8192)\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@mem.max_stack(2048)\nimpl R {\n    @mem.max_stack(4096)\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "@file(mem.no_heap)\n@allow(heap_alloc)\npub pure fn f() Int { 0 }\n",
+        "@file(mem.no_cow)\n@allow(no_cow)\npub pure fn f() Int { 0 }\n",
+        "@file(verify.checkfree)\n@allow(checkfree)\npub pure fn f() Int { 0 }\n",
+        "pub record R { pub x Int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+    ]
+    var j = 0
+    while j < mono_bad.len() {
+        match FileAttrEngine.normalize_source(mono_bad[j]) {
+            Err(_) => { assert false }
+            Ok(r) => {
+                assert !r.is_ok()
+                assert r.diagnostics[0].code == "E0701"
+            }
+        }
+        j = step_inc(j)
+    }
+}

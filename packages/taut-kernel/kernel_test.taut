@@ -1422,3 +1422,284 @@ fn test_verification_receipt_adversarial_negative_controls() {
         "non-string functional_spec_endpoint must be rejected fail-closed"
     )
 }
+
+@test
+fn test_layer3_p1_dep_codec_roundtrip_and_dep_removal_negative() {
+    var dk = DepKernel.new()
+    let empty_lp List[Text] = []
+    let prop = dk.terms.mk_prop()
+    let type0 = dk.mk_type0()
+
+    // Build `Nat`, `Eq`, helper `thm_helper : Eq Nat Nat.zero Nat.zero`, and `thm_main` referencing `thm_helper`
+    let nat_c = dk.terms.mk_c("Nat")
+    let nat_ind = DepIndInput.new(
+        "Nat",
+        empty_lp,
+        0,
+        type0,
+        [DepCtorInput.new("Nat.zero", nat_c), DepCtorInput.new("Nat.succ", dk.terms.mk_arrow(nat_c, nat_c))]
+    )
+    testing.assert_true(DepIndVerifier.add_inductive(dk, nat_ind).is_ok(), "add Nat inductive")
+
+    let u_lv = dk.levels.param("u")
+    let type_u = dk.mk_type_u(u_lv)
+    let eq_u = dk.terms.mk_const("Eq", [u_lv])
+    let b0 = dk.terms.mk_bvar(0)
+    let b1 = dk.terms.mk_bvar(1)
+    let eq_pi_b = dk.terms.mk_pi("b", b1, prop)
+    let eq_pi_a = dk.terms.mk_pi("a", b0, eq_pi_b)
+    let eq_ty = dk.terms.mk_pi("A", type_u, eq_pi_a)
+    let refl_ret = dk.terms.mk_apps(eq_u, [b1, b0, b0])
+    let refl_pi_a = dk.terms.mk_pi("a", b0, refl_ret)
+    let refl_ty = dk.terms.mk_pi("A", type_u, refl_pi_a)
+    let eq_ind = DepIndInput.new("Eq", ["u"], 2, eq_ty, [DepCtorInput.new("Eq.refl", refl_ty)])
+    testing.assert_true(DepIndVerifier.add_inductive(dk, eq_ind).is_ok(), "add Eq inductive")
+
+    let lv0 = dk.levels.zero()
+    let eq0 = dk.terms.mk_const("Eq", [lv0])
+    let refl0 = dk.terms.mk_const("Eq.refl", [lv0])
+    let z = dk.terms.mk_c("Nat.zero")
+    let eq_zz = dk.terms.mk_apps(eq0, [nat_c, z, z])
+    let refl_z = dk.terms.mk_apps(refl0, [nat_c, z])
+    let helper_def = DepDefInput.new("thm_helper", empty_lp, eq_zz, refl_z, true)
+    testing.assert_true(dk.add_def(helper_def).is_ok(), "add thm_helper")
+
+    let main_val = dk.terms.mk_c("thm_helper")
+    let main_def = DepDefInput.new("thm_main", empty_lp, eq_zz, main_val, true)
+    testing.assert_true(dk.add_def(main_def).is_ok(), "add thm_main")
+
+    let decls = [
+        DepBundleCodec.encode_inductive(dk.levels, dk.terms, nat_ind),
+        DepBundleCodec.encode_inductive(dk.levels, dk.terms, eq_ind),
+        DepBundleCodec.encode_def(dk.levels, dk.terms, helper_def),
+        DepBundleCodec.encode_def(dk.levels, dk.terms, main_def)
+    ]
+    let bundle = DepBundleCodec.build_sealed_bundle(decls)
+    let aud_ok = DepBundleCodec.audit_bundle(bundle)
+    testing.assert_true(aud_ok.result.is_verified() && aud_ok.verified == 4, "sealed bundle must replay offline cleanly")
+
+    // Negative Control: removing `thm_helper` and re-sealing SHA-256 MUST invalidate replay!
+    match DepBundleCodec.remove_decl_and_reseal(bundle.stringify(), "thm_helper") {
+        Err(e) => testing.assert_true(false, "remove_decl_and_reseal unexpectedly failed: " ++ e.detail)
+        Ok(mut_str) => {
+            let mut_root = match json.JsonValue.parse(mut_str) {
+                Ok(v) => v
+                Err(_) => {
+                    testing.assert_true(false, "mutated bundle JSON parse failed")
+                    json.JsonValue.object()
+                }
+            }
+            let aud_bad = DepBundleCodec.audit_bundle(mut_root)
+            testing.assert_true(
+                !aud_bad.result.is_verified(),
+                "removing used dependency lemma MUST invalidate replay of recorded certificate"
+            )
+        }
+    }
+}
+
+@test
+fn test_p4_common_cic_fragment_v1_strict_allowlist_and_tamper() {
+    let type0 = json.JsonValue.object().set("Sort", json.JsonValue.object().set("Succ", json.JStr("Zero")))
+    let nat_c = json.JsonValue.object().set("Const", json.JArr([json.JStr("Nat"), json.JArr([])]))
+    let nat_fn = json.JsonValue.object().set("Pi", json.JArr([json.JStr("x"), nat_c, nat_c]))
+    let nat_decl = json.JsonValue.object().set(
+        "Inductive",
+        json.JsonValue.object()
+        .set("name", json.JStr("Nat"))
+        .set("level_params", json.JArr([]))
+        .set("num_params", json.JInt(0))
+        .set("ty", type0)
+        .set(
+            "ctors",
+            json.JArr([
+                    json.JsonValue.object().set("name", json.JStr("Nat.zero")).set("ty", nat_c),
+                    json.JsonValue.object().set("name", json.JStr("Nat.succ")).set("ty", nat_fn),
+            ])
+        )
+    )
+    let id_def = json.JsonValue.object().set(
+        "Def",
+        json.JsonValue.object()
+        .set("name", json.JStr("id_nat"))
+        .set("level_params", json.JArr([]))
+        .set("ty", nat_fn)
+        .set("val", json.JsonValue.object().set("Lam", json.JArr([json.JStr("x"), nat_c, json.JsonValue.object().set("BVar", json.JInt(0))])))
+        .set("is_theorem", json.JBool(false))
+    )
+    let decls = json.JArr([nat_decl, id_def])
+    let sha = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, decls)
+    let good_bundle = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("fixture_id", json.JStr("p4_pos_id_nat"))
+    .set("expected", json.JStr("accept"))
+    .set("decls", decls)
+    .set("bundle_sha256", json.JStr(sha))
+
+    let chk = FragV1Checker.new(FragCheckOptions.strict())
+    let rep_ok = chk.check_source(good_bundle.stringify(), "p4_pos_id_nat.json")
+    testing.assert_true(rep_ok.accepted && rep_ok.parity_ok, "valid taut-cic-fragment-v1 must accept: " ++ rep_ok.error)
+    testing.assert_eq_int(rep_ok.decls_checked, 2, "2 decls replayed")
+
+    // Negative 1: Tampered SHA-256 -> FragTamperedHash
+    let rep_tamp = chk.check_source(good_bundle.stringify().replace_all("id_nat", "id_bad"), "tampered.json")
+    testing.assert_true(!rep_tamp.accepted && rep_tamp.error_kind == "FragTamperedHash", "tampered hash must fail as FragTamperedHash")
+
+    // Negative 2: Out-of-fragment `Fix` term -> FragOutOfFragment (even when freshly re-sealed!)
+    let fix_val = json.JsonValue.object().set("Fix", json.JArr([json.JStr("loop"), nat_fn, json.JsonValue.object().set("BVar", json.JInt(0))]))
+    let fix_def = json.JsonValue.object().set(
+        "Def",
+        json.JsonValue.object()
+        .set("name", json.JStr("bad_fix"))
+        .set("level_params", json.JArr([]))
+        .set("ty", nat_fn)
+        .set("val", fix_val)
+        .set("is_theorem", json.JBool(false))
+    )
+    let fix_decls = json.JArr([nat_decl, fix_def])
+    let fix_sha = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, fix_decls)
+    let fix_bundle = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("decls", fix_decls)
+    .set("bundle_sha256", json.JStr(fix_sha))
+    let rep_fix = chk.check_source(fix_bundle.stringify(), "fix_neg.json")
+    testing.assert_true(!rep_fix.accepted && rep_fix.error_kind == "FragOutOfFragment", "Fix must fail as FragOutOfFragment, got: " ++ rep_fix.error)
+
+    // Negative 3: `sorryAx` -> FragForbiddenAxiom
+    let sorry_ax = json.JsonValue.object().set(
+        "Axiom",
+        json.JsonValue.object().set("name", json.JStr("sorryAx")).set("level_params", json.JArr([])).set("ty", type0)
+    )
+    let sorry_decls = json.JArr([sorry_ax])
+    let sorry_sha = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, sorry_decls)
+    let sorry_bundle = json.JsonValue.object()
+    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("decls", sorry_decls)
+    .set("bundle_sha256", json.JStr(sorry_sha))
+    let rep_sorry = chk.check_source(sorry_bundle.stringify(), "sorry_neg.json")
+    testing.assert_true(!rep_sorry.accepted && rep_sorry.error_kind == "FragForbiddenAxiom", "sorryAx must fail as FragForbiddenAxiom")
+
+    // Negative 4: unsupported schema_version: 2 -> FragUnsupportedVersion
+    let v2_bundle = good_bundle.set("schema_version", json.JInt(2))
+    let rep_v2 = chk.check_source(v2_bundle.stringify(), "v2_neg.json")
+    testing.assert_true(!rep_v2.accepted && rep_v2.error_kind == "FragUnsupportedVersion", "schema_version 2 must fail as FragUnsupportedVersion")
+}
+
+@test
+fn test_p5a_lean_pkg_audit_and_receipt_lean_pkg_bindings() {
+    // 1. Verify `taut-receipt-v1` `lean_pkg_bindings` sealing, strict audit, and tamper/axiom negative controls
+    let aud = ReceiptAuditor.new()
+    let layer = json.JsonValue.object()
+    .set("layer", json.JStr("frontend_smt"))
+    .set("endpoint", json.JStr("hir"))
+    .set("expected_obligations", json.JInt(1))
+    .set("generated_obligations", json.JInt(1))
+    .set("verified_obligations", json.JInt(1))
+    .set("budget_exhausted", json.JInt(0))
+    .set("failed_obligations", json.JInt(0))
+    .set("verdict", json.JStr("COVERED"))
+    let sha_zero = "0000000000000000000000000000000000000000000000000000000000000000"
+    let lp_entry = json.JsonValue.object()
+    .set("pkg_name", json.JStr("my_arith"))
+    .set("module_path", json.JStr("lean.my_arith"))
+    .set("lean_name", json.JStr("MyArith.add_zero"))
+    .set("taut_name", json.JStr("add_zero"))
+    .set("taut_sig", json.JStr("pub ghost pure fn add_zero(n Int) requires n >= 0 ensures (n + 0) == n"))
+    .set("axioms", json.JArr([]))
+    .set("decl_sha256", json.JStr(sha_zero))
+    .set("bundle_sha256", json.JStr(sha_zero))
+    .set("export_sha256", json.JStr(sha_zero))
+    .set("stubs_sha256", json.JStr(sha_zero))
+    .set("used_by", json.JArr([json.JStr("thm_uses_lean")]))
+
+    let base_rec = json.JsonValue.object()
+    .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+    .set("schema_version", json.JInt(1))
+    .set("verdict", json.JStr("PROVED_CLEAN"))
+    .set("axioms", json.JArr([]))
+    .set("spec_surface", json.JArr([]))
+    .set("assumptions", json.JArr([]))
+    .set("layer_coverage", json.JArr([layer]))
+    .set("lean_pkg_bindings", json.JArr([lp_entry]))
+    let sealed = ReceiptSealVerifier.seal_verification_receipt(base_rec)
+    let rep_ok = aud.audit_json_strict(sealed.stringify())
+    testing.assert_true(rep_ok.result.is_verified(), "valid sealed receipt with lean_pkg_bindings must pass strict audit: " ++ rep_ok.result.err_message())
+
+    // Negative A: tamper `lean_pkg_bindings` without re-sealing -> Tampered
+    let rep_tamp = aud.audit_json_strict(sealed.stringify().replace_all("MyArith.add_zero", "MyArith.forged"))
+    testing.assert_true(rep_tamp.result.is_tampered(), "tampered lean_pkg_bindings must fail as Tampered")
+
+    // Negative B: re-seal with custom non-standard Lean axiom -> REJECTED/Tampered!
+    let bad_ax_entry = lp_entry.set("axioms", json.JArr([json.JStr("CustomBadAxiom")]))
+    let bad_ax_rec = ReceiptSealVerifier.seal_verification_receipt(
+        base_rec.set("verdict", json.JStr("PROVED_WITH_AXIOMS"))
+        .set("axioms", json.JArr([json.JStr("CustomBadAxiom")]))
+        .set("lean_pkg_bindings", json.JArr([bad_ax_entry]))
+    )
+    let rep_bad_ax = aud.audit_json_strict(bad_ax_rec.stringify())
+    testing.assert_true(!rep_bad_ax.result.is_verified(), "non-standard Lean axiom in lean_pkg_bindings must fail closed")
+
+    // Negative C: `PROVED_CLEAN` carrying standard Lean axiom (`propext`) -> Tampered!
+    let propext_entry = lp_entry.set("axioms", json.JArr([json.JStr("propext")]))
+    let bad_clean_rec = ReceiptSealVerifier.seal_verification_receipt(
+        base_rec.set("lean_pkg_bindings", json.JArr([propext_entry]))
+    )
+    let rep_bad_clean = aud.audit_json_strict(bad_clean_rec.stringify())
+    testing.assert_true(!rep_bad_clean.result.is_verified(), "PROVED_CLEAN with propext lean_pkg_binding must fail closed")
+}
+
+@test
+fn test_p1_dep_bundle_binding_audit_positive_and_negatives() {
+    var k = DepKernel.new()
+    var decls List[json.JsonValue] = []
+    var inds List[Text] = []
+    assert DepP1Prelude.init(k, decls, inds).is_ok()
+
+    // Register lemma_zero_eq : Eq Nat Nat.zero Nat.zero := Eq.refl Nat Nat.zero
+    let lv0 = k.levels.zero()
+    let nat_c = k.terms.mk_c("Nat")
+    let zero_c = k.terms.mk_c("Nat.zero")
+    let eq0 = k.terms.mk_const("Eq", [lv0])
+    let refl0 = k.terms.mk_const("Eq.refl", [lv0])
+    let lem_ty = k.terms.mk_apps(eq0, [nat_c, zero_c, zero_c])
+    let lem_val = k.terms.mk_apps(refl0, [nat_c, zero_c])
+    let lem_def = DepDefInput.new("lemma_zero_eq", [], lem_ty, lem_val, true)
+    assert k.add_def(lem_def).is_ok()
+    decls.push(DepBundleCodec.encode_def(k.levels, k.terms, lem_def))
+
+    // Register thm_uses_lem : Eq Nat Nat.zero Nat.zero := Eq.symm Nat Nat.zero Nat.zero lemma_zero_eq
+    let symm_c = k.terms.mk_c("Eq.symm")
+    let lem_ref = k.terms.mk_c("lemma_zero_eq")
+    let thm_val = k.terms.mk_apps(symm_c, [nat_c, zero_c, zero_c, lem_ref])
+    let thm_def = DepDefInput.new("thm_uses_lem", [], lem_ty, thm_val, true)
+    assert k.add_def(thm_def).is_ok()
+    decls.push(DepBundleCodec.encode_def(k.levels, k.terms, thm_def))
+
+    let sealed = DepBundleCodec.build_sealed_bundle(decls)
+    // Positive: bound theorem + actually-used dependency passes offline audit_bundle_binding!
+    let ok_bind = DepBundleCodec.audit_bundle_binding(sealed, "thm_uses_lem", ["lemma_zero_eq"])
+    testing.assert_true(ok_bind.result.is_verified(), "valid bound theorem + used dep must verify")
+
+    // Negative 1: phantom dependency NOT referenced in thm_uses_lem's proof term -> REJECTED!
+    let bad_phantom = DepBundleCodec.audit_bundle_binding(sealed, "thm_uses_lem", ["Eq.trans"])
+    testing.assert_true(!bad_phantom.result.is_verified(), "unreferenced phantom dep must fail closed")
+
+    // Negative 2: wrong target declaration name -> REJECTED!
+    let bad_target = DepBundleCodec.audit_bundle_binding(sealed, "nonexistent_thm", ["lemma_zero_eq"])
+    testing.assert_true(!bad_target.result.is_verified(), "missing target theorem must fail closed")
+
+    // Negative 3: removing used dependency and re-sealing SHA-256 -> REJECTED!
+    match DepBundleCodec.remove_decl_and_reseal(sealed.stringify(), "lemma_zero_eq") {
+        Err(_) => { assert false }
+        Ok(mut_s) => match json.JsonValue.parse(mut_s) {
+            Err(_) => { assert false }
+            Ok(mut_j) => {
+                let bad_rem = DepBundleCodec.audit_bundle_binding(mut_j, "thm_uses_lem", ["lemma_zero_eq"])
+                testing.assert_true(!bad_rem.result.is_verified(), "removed used dep must fail replay closed")
+            }
+        }
+    }
+}

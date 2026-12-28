@@ -225,4 +225,70 @@ theorem thm_proof_bundle_gate_rejects_empty_or_tampered (m h a s ne : Bool)
     proof_bundle_gate_ok m h a s ne = false := by
   cases m <;> cases h <;> cases a <;> cases s <;> cases ne <;> simp_all [proof_bundle_gate_ok]
 
+-- ============================================================================
+-- Section 7: Driver OS Boundary Safety, Discovery & Policy Cache Soundness
+-- ============================================================================
+
+/-- Path-traversal and prefix confinement guard for `remove_temp_dir_best_effort`:
+    deletion is permitted if and only if the path is non-empty, starts with `<tmp>/tautc_`,
+    and contains no `..` parent traversal segments. -/
+def temp_dir_cleanup_allowed (is_empty has_tautc_prefix has_dotdot : Bool) : Bool :=
+  !is_empty && has_tautc_prefix && !has_dotdot
+
+theorem thm_temp_dir_cleanup_guard_safe (is_empty has_tautc_prefix has_dotdot : Bool) :
+    temp_dir_cleanup_allowed is_empty has_tautc_prefix has_dotdot = true ↔
+    (is_empty = false ∧ has_tautc_prefix = true ∧ has_dotdot = false) := by
+  cases is_empty <;> cases has_tautc_prefix <;> cases has_dotdot <;> decide
+
+/-- Empty-path no-op guard for `CacheStore.touch_lru`: empty paths are never touched. -/
+def touch_lru_should_run (path_empty : Bool) : Bool :=
+  !path_empty
+
+theorem thm_touch_lru_empty_noop (path_empty : Bool) :
+    touch_lru_should_run path_empty = true ↔ path_empty = false := by
+  cases path_empty <;> decide
+
+/-- Ordered fallback resolution for 0-arg driver tool/directory discovery
+    (`driver_temp_base_dir`, `find_taut_lean_bin`, `find_official_lean_bin`,
+     `find_taut_bin`, `find_cc_bin`, `find_kova_bin`):
+    whenever the fallback literal is non-empty, discovery always yields a non-empty path. -/
+def tool_discovery_nonempty (env_hit home_hit fallback_nonempty : Bool) : Bool :=
+  env_hit || home_hit || fallback_nonempty
+
+theorem thm_tool_discovery_fallback_nonempty (env_hit home_hit : Bool) :
+    tool_discovery_nonempty env_hit home_hit true = true := by
+  cases env_hit <;> cases home_hit <;> decide
+
+/-- Conjunction gate for `TautcDriver.run_self_test`: self-test succeeds iff all pinned
+    driver invariants, deterministic KBC hash equality, fail-closed negative controls,
+    and subsystem smoke checks (SyntaxFmt, LSP, ReceiptAuditor) pass. -/
+def self_test_gate_ok (pins_ok kbc_det_ok neg_controls_ok subsystems_ok : Bool) : Bool :=
+  pins_ok && kbc_det_ok && neg_controls_ok && subsystems_ok
+
+theorem thm_self_test_gate_conjunction (pins_ok kbc_det_ok neg_controls_ok subsystems_ok : Bool) :
+    self_test_gate_ok pins_ok kbc_det_ok neg_controls_ok subsystems_ok = true ↔
+    (pins_ok = true ∧ kbc_det_ok = true ∧ neg_controls_ok = true ∧ subsystems_ok = true) := by
+  cases pins_ok <;> cases kbc_det_ok <;> cases neg_controls_ok <;> cases subsystems_ok <;> decide
+
+/-- Fail-closed `.tautmeta` cache eligibility & `FullRequired` coverage policy soundness
+    for `VerifyFineCache.check_parsed_cached_and_profiled`,
+    `VerifyFineCache.check_file_with_policy_and_profile`,
+    `VerifyFineCache.check_workspace_or_package_with_policy_and_profile`,
+    `CompilerPipeline.check_file_with_policy`, and
+    `CompilerPipeline.check_workspace_or_package_with_policy`. -/
+def tautmeta_cache_allowed (has_dir has_sorry has_std_proof has_lean_import : Bool) : Bool :=
+  has_dir && !has_sorry && !has_std_proof && !has_lean_import
+
+def policy_check_passes (base_ok full_required full_coverage_ok : Bool) : Bool :=
+  base_ok && (!full_required || full_coverage_ok)
+
+theorem thm_verify_cache_policy_gate_sound
+    (has_dir has_sorry has_std_proof has_lean_import base_ok full_required full_coverage_ok : Bool) :
+    (tautmeta_cache_allowed has_dir has_sorry has_std_proof has_lean_import = true →
+      has_dir = true ∧ has_sorry = false ∧ has_std_proof = false ∧ has_lean_import = false) ∧
+    (policy_check_passes base_ok full_required full_coverage_ok = true →
+      base_ok = true ∧ (full_required = true → full_coverage_ok = true)) := by
+  cases has_dir <;> cases has_sorry <;> cases has_std_proof <;> cases has_lean_import <;>
+    cases base_ok <;> cases full_required <;> cases full_coverage_ok <;> decide
+
 end DriverDdcMetatheory

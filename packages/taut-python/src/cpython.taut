@@ -4,6 +4,9 @@
 
 import std.ffi
 import std.text
+import std.verify
+
+attr lean_model(pin Text)
 
 /// CPython Buffer Protocol flags (PEP 3118 / Stable ABI).
 pub const PY_BUF_SIMPLE   Int = 0
@@ -96,6 +99,7 @@ extern "C" {
 /// Computes the exact count of `elem_bytes`-wide elements contained in a buffer of `byte_len` bytes.
 /// Uses linear constant divisors for standard PEP 3118 scalar widths so L0 and all Z3 versions
 /// (including Ubuntu `z3 4.8.12`) discharge every postcondition strictly in linear arithmetic (`QF_LIA`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_buf_elem_count_contract")
 pub pure fn py_buf_elem_count(byte_len Int, elem_bytes Int) Int
     requires byte_len >= 0
     requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16
@@ -121,6 +125,7 @@ pub pure fn py_buf_elem_count(byte_len Int, elem_bytes Int) Int
 }
 
 /// Computes the verified byte offset for element `idx` of width `elem_bytes` inside `byte_len`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_buf_byte_offset_contract")
 pub pure fn py_buf_byte_offset(idx Int, elem_bytes Int, byte_len Int) Int
     requires idx >= 0
     requires elem_bytes == 1 || elem_bytes == 2 || elem_bytes == 4 || elem_bytes == 8 || elem_bytes == 16

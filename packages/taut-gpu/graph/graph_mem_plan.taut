@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 import taut_gpu.tile
 
 pub record BufferLifetime {
@@ -40,6 +41,7 @@ pure fn gp_find_lifetime(lts List[BufferLifetime], name Text) Option[BufferLifet
 
 impl GraphMemoryPlan {
     /// Formally verifies zero overlapping `[birth_stage, last_use_stage]` conflicts and 256B alignment.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn verify_no_conflicts(self) Result[Bool, Text] {
         var expected_off = 0
         for sl in self.slots {
@@ -115,124 +117,127 @@ impl GraphMemoryPlan {
     }
 }
 
-pub pure fn gp_plan_memory(g GraphModule, stages List[FusedStage]) GraphMemoryPlan {
-    var lts List[BufferLifetime] = []
-    let sn = stages.len()
-    var si = 0
-    while si < sn {
-        let st = stages[si]
-        for out_name in st.outputs {
-            if out_name == g.ret_name {
-                continue
-            }
-            var last_use = si
-            var sj = si + 1
-            while sj < sn {
-                for inp in stages[sj].inputs {
-                    if inp == out_name {
-                        last_use = sj
-                    }
+impl GraphModule {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
+    pub pure fn plan_memory(self, stages List[FusedStage]) GraphMemoryPlan {
+        var lts List[BufferLifetime] = []
+        let sn = stages.len()
+        var si = 0
+        while si < sn {
+            let st = stages[si]
+            for out_name in st.outputs {
+                if out_name == self.ret_name {
+                    continue
                 }
-                sj += 1
-            }
-            let sh = gp_find_tensor_shape(g, out_name)
-            let raw_b = sh.byte_size()
-            let aligned_b = if raw_b >= 0 && raw_b <= 1073741824 {
-                tile.tile_align_up_256(raw_b)
-            } else {
-                0
-            }
-            lts.push(
-                BufferLifetime {
-                    name = out_name,
-                    birth_stage = si,
-                    last_use_stage = last_use,
-                    raw_bytes = raw_b,
-                    aligned_bytes = aligned_b
-                }
-            )
-        }
-        si += 1
-    }
-
-    var slots List[BufferPoolSlot] = []
-    var naive = 0
-    var reused = 0
-    for lt in lts {
-        if naive >= 0 && naive <= 1073741824 && lt.aligned_bytes >= 0 && lt.aligned_bytes <= 1073742080 {
-            naive += lt.aligned_bytes
-        }
-        var best_idx = -1
-        var best_cap = 2147483647
-        let sln = slots.len()
-        var k = 0
-        while k < sln {
-            let sl = slots[k]
-            var conflict = false
-            for bn in sl.buffers {
-                match gp_find_lifetime(lts, bn) {
-                    Some(prev) => {
-                        if prev.birth_stage >= 0 && prev.last_use_stage >= prev.birth_stage
-                            && lt.birth_stage >= 0 && lt.last_use_stage >= lt.birth_stage
-                        {
-                            if !tile.tile_arena_intervals_disjoint(
-                                prev.birth_stage,
-                                prev.last_use_stage,
-                                lt.birth_stage,
-                                lt.last_use_stage
-                            ) {
-                                conflict = true
-                                break
-                            }
+                var last_use = si
+                var sj = si + 1
+                while sj < sn {
+                    for inp in stages[sj].inputs {
+                        if inp == out_name {
+                            last_use = sj
                         }
                     }
-                    None => {}
+                    sj += 1
                 }
-            }
-            if !conflict {
-                let candidate_cap = if sl.capacity_bytes >= lt.aligned_bytes { sl.capacity_bytes } else { lt.aligned_bytes }
-                if candidate_cap < best_cap {
-                    best_cap = candidate_cap
-                    best_idx = k
+                let sh = gp_find_tensor_shape(self, out_name)
+                let raw_b = sh.byte_size()
+                let aligned_b = if raw_b >= 0 && raw_b <= 1073741824 {
+                    tile.tile_align_up_256(raw_b)
+                } else {
+                    0
                 }
+                lts.push(
+                    BufferLifetime {
+                        name = out_name,
+                        birth_stage = si,
+                        last_use_stage = last_use,
+                        raw_bytes = raw_b,
+                        aligned_bytes = aligned_b
+                    }
+                )
             }
-            k += 1
+            si += 1
         }
-        if best_idx >= 0 && best_idx < slots.len() {
-            let old = slots[best_idx]
-            var nb = old.buffers
-            nb.push(lt.name)
-            let ncap = if old.capacity_bytes >= lt.aligned_bytes { old.capacity_bytes } else { lt.aligned_bytes }
-            slots[best_idx] = BufferPoolSlot { ..old, capacity_bytes = ncap, buffers = nb }
-            if reused >= 0 && reused < 1048576 {
-                reused += 1
-            }
-        } else {
-            let sid = slots.len()
-            slots.push(
-                BufferPoolSlot {
-                    slot_id = ArenaSlotId.from(sid),
-                    arena_offset = 0,
-                    capacity_bytes = lt.aligned_bytes,
-                    buffers = [lt.name]
-                }
-            )
-        }
-    }
 
-    var offset = 0
-    var final_slots List[BufferPoolSlot] = []
-    for sl in slots {
-        final_slots.push(BufferPoolSlot { ..sl, arena_offset = offset })
-        if offset >= 0 && offset <= 1073741824 && sl.capacity_bytes >= 0 && sl.capacity_bytes <= 1073742080 {
-            offset += sl.capacity_bytes
+        var slots List[BufferPoolSlot] = []
+        var naive = 0
+        var reused = 0
+        for lt in lts {
+            if naive >= 0 && naive <= 1073741824 && lt.aligned_bytes >= 0 && lt.aligned_bytes <= 1073742080 {
+                naive += lt.aligned_bytes
+            }
+            var best_idx = -1
+            var best_cap = 2147483647
+            let sln = slots.len()
+            var k = 0
+            while k < sln {
+                let sl = slots[k]
+                var conflict = false
+                for bn in sl.buffers {
+                    match gp_find_lifetime(lts, bn) {
+                        Some(prev) => {
+                            if prev.birth_stage >= 0 && prev.last_use_stage >= prev.birth_stage
+                                && lt.birth_stage >= 0 && lt.last_use_stage >= lt.birth_stage
+                            {
+                                if !tile.tile_arena_intervals_disjoint(
+                                    prev.birth_stage,
+                                    prev.last_use_stage,
+                                    lt.birth_stage,
+                                    lt.last_use_stage
+                                ) {
+                                    conflict = true
+                                    break
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if !conflict {
+                    let candidate_cap = if sl.capacity_bytes >= lt.aligned_bytes { sl.capacity_bytes } else { lt.aligned_bytes }
+                    if candidate_cap < best_cap {
+                        best_cap = candidate_cap
+                        best_idx = k
+                    }
+                }
+                k += 1
+            }
+            if best_idx >= 0 && best_idx < slots.len() {
+                let old = slots[best_idx]
+                var nb = old.buffers
+                nb.push(lt.name)
+                let ncap = if old.capacity_bytes >= lt.aligned_bytes { old.capacity_bytes } else { lt.aligned_bytes }
+                slots[best_idx] = BufferPoolSlot { ..old, capacity_bytes = ncap, buffers = nb }
+                if reused >= 0 && reused < 1048576 {
+                    reused += 1
+                }
+            } else {
+                let sid = slots.len()
+                slots.push(
+                    BufferPoolSlot {
+                        slot_id = ArenaSlotId.from(sid),
+                        arena_offset = 0,
+                        capacity_bytes = lt.aligned_bytes,
+                        buffers = [lt.name]
+                    }
+                )
+            }
         }
-    }
-    GraphMemoryPlan {
-        lifetimes = lts,
-        slots = final_slots,
-        naive_bytes = naive,
-        pooled_arena_bytes = offset,
-        reused_buffer_count = reused
+
+        var offset = 0
+        var final_slots List[BufferPoolSlot] = []
+        for sl in slots {
+            final_slots.push(BufferPoolSlot { ..sl, arena_offset = offset })
+            if offset >= 0 && offset <= 1073741824 && sl.capacity_bytes >= 0 && sl.capacity_bytes <= 1073742080 {
+                offset += sl.capacity_bytes
+            }
+        }
+        GraphMemoryPlan {
+            lifetimes = lts,
+            slots = final_slots,
+            naive_bytes = naive,
+            pooled_arena_bytes = offset,
+            reused_buffer_count = reused
+        }
     }
 }

@@ -1,0 +1,133 @@
+// packages/taut-compiler/driver/pkg_kbc_stubs.taut
+// Package KBC cache directory resolution & AST signature stub formatters
+// (split from `pkg_kbc_cache.taut` per H15/S062 modularity).
+
+import std.os.env
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+
+impl PkgKbcCache {
+    /// Resolves active `codegen-obj` KBC store directory (empty string disables disk caching).
+    pub fn resolve_cache_dir(opts CompileOptions) Text
+        ensures (opts.no_cache && opts.cache_dir.len() == 0) => result.len() == 0
+    {
+        let sdir = opts.store_dir
+        let cdir = opts.cache_dir
+        var out = ""
+        if !opts.no_cache {
+            if !sdir.is_empty() {
+                out = loader.PathUtil.join(loader.PathUtil.normalize(sdir), "domains/codegen-obj/kbc")
+            } else {
+                let store_env = (env.Env.get("TAUT_STORE_DIR") ?? "").trim()
+                if !store_env.is_empty() {
+                    out = loader.PathUtil.join(loader.PathUtil.normalize(store_env), "domains/codegen-obj/kbc")
+                } else if !cdir.is_empty() {
+                    out = loader.PathUtil.join(loader.PathUtil.normalize(cdir), "pkg-kbc-v1")
+                } else {
+                    let env_dir = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+                    if !env_dir.is_empty() {
+                        out = loader.PathUtil.join(loader.PathUtil.normalize(env_dir), "pkg-kbc-v1")
+                    } else {
+                        let home = (env.Env.get("HOME") ?? "").trim()
+                        if !home.is_empty() {
+                            out = loader.PathUtil.join(loader.PathUtil.normalize(home), ".taut/store/domains/codegen-obj/kbc")
+                        }
+                    }
+                }
+            }
+        }
+        if opts.no_cache {
+            if opts.cache_dir.len() == 0 { opts.cache_dir } else { "" }
+        } else {
+            out
+        }
+    }
+
+    pure fn safe_span_slice(src Text, sp syntax.Span) Text {
+        let n = src.len()
+        let s = sp.start.raw()
+        let e = sp.end.raw()
+        if s >= 0 && e > s && e <= n { src[s..e].trim() } else { "" }
+    }
+
+    /// Formats a bodyless function stub (`pub [pure] fn name(params) RetTy {}`) preserving exact
+    /// parameter names, types, `inout` flags, defaults, and return type for downstream MIR lowering.
+    pure fn format_fn_stub(arena syntax.AstArena, src Text, d syntax.DeclNode, owner_ty Text) Text {
+        let b = text.TextBuilder.new()
+        if d.vis.tag() == syntax.VisKind.VisPub.tag() { b.push("pub ") }
+        if d.is_pure { b.push("pure ") }
+        b.push("fn ")
+        b.push(d.name)
+        b.push("(")
+        var pi = 0
+        while pi < d.params.len() {
+            if pi > 0 { b.push(", ") }
+            let p = d.params[pi]
+            if p.is_inout { b.push("inout ") }
+            b.push(p.name)
+            if p.ty.is_some() {
+                let tidx = p.ty.raw() - 1
+                if tidx >= 0 && tidx < arena.types.len() {
+                    let ts = PkgKbcCache.safe_span_slice(src, arena.types[tidx].span)
+                    if !ts.is_empty() {
+                        b.push(" ")
+                        b.push(ts)
+                    } else if !arena.types[tidx].name.is_empty() {
+                        b.push(" ")
+                        b.push(arena.types[tidx].name)
+                    }
+                }
+            } else if p.name != "self" && !owner_ty.is_empty() {
+                b.push(" ")
+                b.push(owner_ty)
+            }
+            pi = d_inc(pi)
+        }
+        b.push(")")
+        if d.ret_ty.is_some() {
+            let ridx = d.ret_ty.raw() - 1
+            if ridx >= 0 && ridx < arena.types.len() {
+                let rs = PkgKbcCache.safe_span_slice(src, arena.types[ridx].span)
+                if !rs.is_empty() {
+                    b.push(" ")
+                    b.push(rs)
+                } else if !arena.types[ridx].name.is_empty() {
+                    b.push(" ")
+                    b.push(arena.types[ridx].name)
+                }
+            }
+        }
+        b.push(" {}")
+        b.finish()
+    }
+
+    pure fn attrs_has_any_path(attrs List[syntax.AttrNode], p Text) Bool {
+        var i = 0
+        while i < attrs.len() {
+            if attrs[i].path == p { return true }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn enum_has_name_derive(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
+        var i = 0
+        while i < attrs.len() {
+            if attrs[i].path == "derive" {
+                var ai = 0
+                while ai < attrs[i].args.len() {
+                    let eid = attrs[i].args[ai].raw()
+                    if eid > 0 && eid <= arena.exprs.len() {
+                        if arena.exprs[eid - 1].text.match("EnumName" | "Name") {
+                            return true
+                        }
+                    }
+                    ai = d_inc(ai)
+                }
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+}

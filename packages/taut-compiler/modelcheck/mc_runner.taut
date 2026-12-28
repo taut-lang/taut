@@ -2,7 +2,7 @@
 // Public Pure-Taut model-checker facade (`ModelChecker`), paired `baseline`/`fault_action`
 // negative-control enforcement, human-readable CLI reporter, and canonical `taut-modelcheck-v1` JSON emitter.
 
-import std.collections as collections
+import std.collections
 import std.encoding.json
 import std.os.fs
 import std.text

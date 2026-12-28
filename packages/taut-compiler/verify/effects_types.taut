@@ -294,12 +294,12 @@ impl FnEffectSummary {
     }
 
     pub pure fn is_polymorphic_hof(self) Bool {
-        len(self.effect_params) > 0 || len(self.invoked_param_idxs) > 0
+        self.effect_params.len() > 0 || self.invoked_param_idxs.len() > 0
     }
 
     pure fn param_idx_by_name(self, name Text) Int {
         var i = 0
-        while i < len(self.fn_param_names) && i < len(self.fn_param_idxs) {
+        while i < self.fn_param_names.len() && i < self.fn_param_idxs.len() {
             if self.fn_param_names[i] == name {
                 return self.fn_param_idxs[i]
             }
@@ -313,7 +313,7 @@ impl FnEffectSummary {
             return false
         }
         var i = 0
-        while i < len(self.invoked_param_idxs) {
+        while i < self.invoked_param_idxs.len() {
             if self.invoked_param_idxs[i] == pidx {
                 return false
             }
@@ -328,7 +328,7 @@ impl FnEffectSummary {
             return false
         }
         var i = 0
-        while i < len(self.escaped_param_idxs) {
+        while i < self.escaped_param_idxs.len() {
             if self.escaped_param_idxs[i] == pidx {
                 return false
             }
@@ -369,12 +369,12 @@ impl ExprEffectRes {
     pure fn merge_with(inout self, other ExprEffectRes) {
         discard self.mask.union_with(other.mask)
         var i = 0
-        while i < len(other.used_params) {
+        while i < other.used_params.len() {
             self.add_param(other.used_params[i])
             i = v_inc(i)
         }
         var ei = 0
-        while ei < len(other.escaped_params) {
+        while ei < other.escaped_params.len() {
             self.add_escaped_param(other.escaped_params[ei])
             ei = v_inc(ei)
         }
@@ -494,7 +494,7 @@ impl EffectEnv {
     }
 
     pure fn lookup_var_ty(self, name Text) Text {
-        var i = len(self.var_tys)
+        var i = self.var_tys.len()
         while i > 0 {
             let idx = v_dec(i)
             if self.var_tys[idx].var_name == name {
@@ -510,7 +510,7 @@ impl EffectEnv {
             return
         }
         var i = 0
-        while i < len(self.var_tys) {
+        while i < self.var_tys.len() {
             if self.var_tys[i].var_name == name {
                 self.var_tys[i] = VarTyEntry { var_name = name, ty_name = ty_name }
                 return
@@ -559,7 +559,7 @@ pure fn effect_absorb_alias_into_choice(
     inout mask EffectMask
 ) {
     var mi = 0
-    while mi < len(al.lambda_mutated) {
+    while mi < al.lambda_mutated.len() {
         if !list_has_text(mutated, al.lambda_mutated[mi]) {
             mutated.push(al.lambda_mutated[mi])
         }
@@ -579,7 +579,7 @@ pure fn effect_absorb_alias_into_choice(
         AliasKind.AliasLambda => {
             discard mask.union_with(al.lambda_effects)
             var i = 0
-            while i < len(al.lambda_used_params) {
+            while i < al.lambda_used_params.len() {
                 if !effect_int_list_has(params, al.lambda_used_params[i]) {
                     params.push(al.lambda_used_params[i])
                 }
@@ -589,14 +589,14 @@ pure fn effect_absorb_alias_into_choice(
         AliasKind.AliasChoice => {
             discard mask.union_with(al.lambda_effects)
             var fi = 0
-            while fi < len(al.target_fns) {
+            while fi < al.target_fns.len() {
                 if !list_has_text(fns, al.target_fns[fi]) {
                     fns.push(al.target_fns[fi])
                 }
                 fi = v_inc(fi)
             }
             var pi = 0
-            while pi < len(al.lambda_used_params) {
+            while pi < al.lambda_used_params.len() {
                 if !effect_int_list_has(params, al.lambda_used_params[pi]) {
                     params.push(al.lambda_used_params[pi])
                 }
@@ -620,7 +620,7 @@ pure fn effect_shadow_pat(
         return
     }
     let idx = pid.raw() - 1
-    if idx < 0 || idx >= len(arena.pats) {
+    if idx < 0 || idx >= arena.pats.len() {
         return
     }
     let p = arena.pats[idx]
@@ -631,14 +631,14 @@ pure fn effect_shadow_pat(
         syntax.PatKind.PatBind => {
             env.shadow_name(p.name, local_decls)
             var i = 0
-            while i < len(p.sub_pats) {
+            while i < p.sub_pats.len() {
                 effect_shadow_pat(arena, p.sub_pats[i], env, local_decls, v_inc(depth))
                 i = v_inc(i)
             }
         }
         syntax.PatKind.PatTuple | syntax.PatKind.PatVariant | syntax.PatKind.PatRecord | syntax.PatKind.PatOr => {
             var i = 0
-            while i < len(p.sub_pats) {
+            while i < p.sub_pats.len() {
                 effect_shadow_pat(arena, p.sub_pats[i], env, local_decls, v_inc(depth))
                 i = v_inc(i)
             }
@@ -810,13 +810,13 @@ pure fn effect_extract_lambda_header(src Text, start_off Int) LambdaHeaderInfo {
     var params List[Text] = []
     var inout_idxs List[Int] = []
     var ti = 0
-    while ti < len(toks) && !toks[ti].is_kind(syntax.TokKind.Pipe) {
+    while ti < toks.len() && !toks[ti].is_kind(syntax.TokKind.Pipe) {
         if toks[ti].is_kind(syntax.TokKind.PipePipe) {
             return empty
         }
         ti = v_inc(ti)
     }
-    if ti >= len(toks) {
+    if ti >= toks.len() {
         return empty
     }
     ti = v_inc(ti)
@@ -825,7 +825,7 @@ pure fn effect_extract_lambda_header(src Text, start_off Int) LambdaHeaderInfo {
     var expect_name = true
     var cur_inout = false
     var pidx = 0
-    while ti < len(toks) {
+    while ti < toks.len() {
         let tok = toks[ti]
         if tok.is_kind(syntax.TokKind.Newline) || tok.is_kind(syntax.TokKind.Eof) {
             ti = v_inc(ti)
@@ -878,7 +878,7 @@ pure fn effect_lambda_captures_outer(
     outer_scope List[Text],
     depth Int
 ) Bool {
-    if len(outer_scope) == 0 || depth > 32 {
+    if outer_scope.len() == 0 || depth > 32 {
         return false
     }
     var bound = effect_clone_texts(lam_params)
@@ -896,7 +896,7 @@ pure fn effect_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout 
         return
     }
     let idx = pid.raw() - 1
-    if idx < 0 || idx >= len(arena.pats) {
+    if idx < 0 || idx >= arena.pats.len() {
         return
     }
     let p = arena.pats[idx]
@@ -907,14 +907,14 @@ pure fn effect_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout 
         syntax.PatKind.PatBind => {
             if !p.name.is_empty() && p.name != "_" && !list_has_text(dst, p.name) { dst.push(p.name) }
             var i = 0
-            while i < len(p.sub_pats) {
+            while i < p.sub_pats.len() {
                 effect_collect_pat_names(arena, p.sub_pats[i], dst, v_inc(depth))
                 i = v_inc(i)
             }
         }
         syntax.PatKind.PatTuple | syntax.PatKind.PatVariant | syntax.PatKind.PatRecord | syntax.PatKind.PatOr => {
             var i = 0
-            while i < len(p.sub_pats) {
+            while i < p.sub_pats.len() {
                 effect_collect_pat_names(arena, p.sub_pats[i], dst, v_inc(depth))
                 i = v_inc(i)
             }
@@ -938,7 +938,7 @@ pure fn effect_stmts_capture(
     var cur_bound = effect_clone_texts(bound)
     let nd = v_inc(depth)
     var i = 0
-    while i < len(stmts) {
+    while i < stmts.len() {
         match arena_get_stmt(arena, stmts[i]) {
             Some(st) => {
                 if st.kind.tag() == syntax.StmtKind.StGhost.tag() || st.kind.tag() == syntax.StmtKind.StProof.tag() {
@@ -965,8 +965,11 @@ pure fn effect_stmts_capture(
                 if st.kind.tag() == syntax.StmtKind.StFor.tag() && !st.name.is_empty() {
                     effect_add_for_names(st.name, sub_b)
                 }
-                if len(st.body) > 0 && effect_stmts_capture(arena, src, st.body, sub_b, outer_scope, nd) { return true }
-                if len(st.else_body) > 0 && effect_stmts_capture(arena, src, st.else_body, cur_bound, outer_scope, nd) {
+                if st.body.len() > 0 && effect_stmts_capture(arena, src, st.body, sub_b, outer_scope, nd) {
+                    return true
+                }
+                if st.else_body.len() > 0
+                    && effect_stmts_capture(arena, src, st.else_body, cur_bound, outer_scope, nd) {
                     return true
                 }
             }
@@ -1003,7 +1006,7 @@ pure fn effect_expr_captures(
         var inner_b = effect_clone_texts(bound)
         let inner_ps = effect_extract_lambda_params(src, en.span.start.raw())
         var pi = 0
-        while pi < len(inner_ps) {
+        while pi < inner_ps.len() {
             if !list_has_text(inner_b, inner_ps[pi]) {
                 inner_b.push(inner_ps[pi])
             }
@@ -1017,17 +1020,17 @@ pure fn effect_expr_captures(
     if en.rhs.is_some() && effect_expr_captures(arena, src, en.rhs, bound, outer_scope, nd) { return true }
     if en.cond.is_some() && effect_expr_captures(arena, src, en.cond, bound, outer_scope, nd) { return true }
     var ai = 0
-    while ai < len(en.args) {
+    while ai < en.args.len() {
         if effect_expr_captures(arena, src, en.args[ai], bound, outer_scope, nd) { return true }
         ai = v_inc(ai)
     }
-    if len(en.stmts) > 0 {
+    if en.stmts.len() > 0 {
         var sb = effect_clone_texts(bound)
         if en.pat.is_some() { effect_collect_pat_names(arena, en.pat, sb, 0) }
         if effect_stmts_capture(arena, src, en.stmts, sb, outer_scope, nd) { return true }
     }
     var ami = 0
-    while ami < len(en.arms) {
+    while ami < en.arms.len() {
         var ab = effect_clone_texts(bound)
         effect_collect_pat_names(arena, en.arms[ami].pat, ab, 0)
         if en.arms[ami].guard.is_some() && effect_expr_captures(arena, src, en.arms[ami].guard, ab, outer_scope, nd) {
@@ -1050,11 +1053,11 @@ pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_dec
         dst.next_binding_id = branch.next_binding_id
     }
     var mi = 0
-    while mi < len(branch.mutated) {
+    while mi < branch.mutated.len() {
         let mname = branch.mutated[mi]
         dst.record_outer_mutation(mname, outer_decls)
         var i = 0
-        while i < len(dst.aliases) {
+        while i < dst.aliases.len() {
             if dst.aliases[i].var_name == mname {
                 var unk = LocalFnAlias.unknown(mname)
                 unk.is_mut = dst.aliases[i].is_mut
@@ -1066,11 +1069,11 @@ pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_dec
         mi = v_inc(mi)
     }
     var bi = 0
-    while bi < len(branch.mutated_ids) {
+    while bi < branch.mutated_ids.len() {
         let bid = branch.mutated_ids[bi]
         dst.record_mutated_binding(bid)
         var i = 0
-        while i < len(dst.aliases) {
+        while i < dst.aliases.len() {
             if dst.aliases[i].binding_id == bid {
                 var unk = LocalFnAlias.unknown(dst.aliases[i].var_name)
                 unk.is_mut = dst.aliases[i].is_mut
@@ -1082,13 +1085,13 @@ pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_dec
         bi = v_inc(bi)
     }
     var ci = 0
-    while ci < len(branch.captured_mutated) {
+    while ci < branch.captured_mutated.len() {
         let cm = branch.captured_mutated[ci]
         if !cm.is_empty() && !list_has_text(dst.captured_mutated, cm) {
             dst.captured_mutated.push(cm)
         }
         var i = 0
-        while i < len(dst.aliases) {
+        while i < dst.aliases.len() {
             if dst.aliases[i].var_name == cm {
                 var unk = LocalFnAlias.unknown(cm)
                 unk.is_mut = dst.aliases[i].is_mut
@@ -1106,7 +1109,7 @@ pure fn effect_merge_branch_env(inout dst EffectEnv, branch EffectEnv, outer_dec
 /// AND invalidates matching `env.aliases[nm]`.
 pure fn effect_invalidate_captured_vars(names List[Text], inout env EffectEnv) {
     var ni = 0
-    while ni < len(names) {
+    while ni < names.len() {
         let nm = names[ni]
         if !nm.is_empty() {
             if !list_has_text(env.captured_mutated, nm) {
@@ -1117,7 +1120,7 @@ pure fn effect_invalidate_captured_vars(names List[Text], inout env EffectEnv) {
             }
         }
         var i = 0
-        while i < len(env.aliases) {
+        while i < env.aliases.len() {
             if env.aliases[i].var_name == nm {
                 var unk = LocalFnAlias.unknown(nm)
                 unk.is_mut = env.aliases[i].is_mut
@@ -1135,8 +1138,8 @@ pure fn effect_defer_mark_binding(inout defers List[DeferredEntry], bid Int) {
         return
     }
     var i = 0
-    let n_def = len(defers)
-    while i < n_def && i < len(defers) {
+    let n_def = defers.len()
+    while i < n_def && i < defers.len() {
         if !effect_int_list_has(defers[i].mutated_bindings, bid) {
             defers[i].mutated_bindings.push(bid)
         }
@@ -1149,8 +1152,8 @@ pure fn effect_defer_mark_captured(inout defers List[DeferredEntry], name Text) 
         return
     }
     var i = 0
-    let n_def = len(defers)
-    while i < n_def && i < len(defers) {
+    let n_def = defers.len()
+    while i < n_def && i < defers.len() {
         if !list_has_text(defers[i].mutated_captured, name) {
             defers[i].mutated_captured.push(name)
         }
@@ -1165,7 +1168,7 @@ pure fn effect_invalidate_mut_arg_idents(
     outer_decls List[Text]
 ) {
     var ai = 0
-    while ai < len(call_args) {
+    while ai < call_args.len() {
         match arena_get_expr(arena, call_args[ai]) {
             Some(an) => {
                 if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -1197,12 +1200,12 @@ pure fn effect_resolve_call_arg(
     pidx Int,
     has_self Bool
 ) Option[syntax.ExprId] {
-    if pidx < 0 || pidx >= len(param_names) {
+    if pidx < 0 || pidx >= param_names.len() {
         return None
     }
     let pname = param_names[pidx]
     var ai = 0
-    while ai < len(call_args) && ai < len(call_arg_names) {
+    while ai < call_args.len() && ai < call_arg_names.len() {
         if call_arg_names[ai] == pname {
             return Some(call_args[ai])
         }
@@ -1212,8 +1215,8 @@ pure fn effect_resolve_call_arg(
     if has_self && pidx == 0 {
         return None
     }
-    if pos >= 0 && pos < len(call_args) {
-        let slot_named = pos < len(call_arg_names) && !call_arg_names[pos].is_empty()
+    if pos >= 0 && pos < call_args.len() {
+        let slot_named = pos < call_arg_names.len() && !call_arg_names[pos].is_empty()
         if !slot_named {
             return Some(call_args[pos])
         }
@@ -1226,7 +1229,7 @@ pure fn effect_type_is_fn(arena syntax.AstArena, tid syntax.TypeId) Bool {
         return false
     }
     let idx = tid.raw() - 1
-    idx >= 0 && idx < len(arena.types) && arena.types[idx].kind.tag() == syntax.TypeKind.TyFn.tag()
+    idx >= 0 && idx < arena.types.len() && arena.types[idx].kind.tag() == syntax.TypeKind.TyFn.tag()
 }
 
 pure fn effect_type_first_effect(arena syntax.AstArena, tid syntax.TypeId) Text {
@@ -1234,7 +1237,7 @@ pure fn effect_type_first_effect(arena syntax.AstArena, tid syntax.TypeId) Text 
         return ""
     }
     let idx = tid.raw() - 1
-    if idx >= 0 && idx < len(arena.types) && len(arena.types[idx].effects) > 0 {
+    if idx >= 0 && idx < arena.types.len() && arena.types[idx].effects.len() > 0 {
         arena.types[idx].effects[0]
     } else {
         ""
@@ -1246,7 +1249,7 @@ pure fn effect_type_head_name(arena syntax.AstArena, tid syntax.TypeId) Text {
         return ""
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return ""
     }
     let tn = arena.types[idx]
@@ -1266,11 +1269,11 @@ pure fn effect_expr_is_num_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
 }
 
 pure fn effect_aliases_equal(a List[LocalFnAlias], b List[LocalFnAlias]) Bool {
-    if len(a) != len(b) {
+    if a.len() != b.len() {
         return false
     }
     var i = 0
-    while i < len(a) && i < len(b) {
+    while i < a.len() && i < b.len() {
         if !a[i].equals(b[i]) {
             return false
         }
@@ -1280,11 +1283,11 @@ pure fn effect_aliases_equal(a List[LocalFnAlias], b List[LocalFnAlias]) Bool {
 }
 
 pure fn effect_int_lists_equal(a List[Int], b List[Int]) Bool {
-    if len(a) != len(b) {
+    if a.len() != b.len() {
         return false
     }
     var i = 0
-    while i < len(a) && i < len(b) {
+    while i < a.len() && i < b.len() {
         if a[i] != b[i] {
             return false
         }
@@ -1294,11 +1297,11 @@ pure fn effect_int_lists_equal(a List[Int], b List[Int]) Bool {
 }
 
 pure fn effect_text_lists_equal(a List[Text], b List[Text]) Bool {
-    if len(a) != len(b) {
+    if a.len() != b.len() {
         return false
     }
     var i = 0
-    while i < len(a) && i < len(b) {
+    while i < a.len() && i < b.len() {
         if a[i] != b[i] {
             return false
         }
@@ -1309,7 +1312,7 @@ pure fn effect_text_lists_equal(a List[Text], b List[Text]) Bool {
 
 pure fn effect_int_list_has(xs List[Int], v Int) Bool {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == v { return true }
         i = v_inc(i)
     }
@@ -1322,7 +1325,7 @@ pure fn effect_decl_impl_owner(arena syntax.AstArena, d syntax.DeclNode) Text {
     }
     if d.ret_ty.is_some() {
         let idx = d.ret_ty.raw() - 1
-        if idx >= 0 && idx < len(arena.types) {
+        if idx >= 0 && idx < arena.types.len() {
             return arena.types[idx].name
         }
     }
@@ -1332,7 +1335,7 @@ pure fn effect_decl_impl_owner(arena syntax.AstArena, d syntax.DeclNode) Text {
 pure fn effect_clone_aliases(src List[LocalFnAlias]) List[LocalFnAlias] {
     var out List[LocalFnAlias] = []
     var i = 0
-    while i < len(src) {
+    while i < src.len() {
         out.push(src[i])
         i = v_inc(i)
     }
@@ -1342,7 +1345,7 @@ pure fn effect_clone_aliases(src List[LocalFnAlias]) List[LocalFnAlias] {
 pure fn effect_clone_var_tys(src List[VarTyEntry]) List[VarTyEntry] {
     var out List[VarTyEntry] = []
     var i = 0
-    while i < len(src) {
+    while i < src.len() {
         out.push(src[i])
         i = v_inc(i)
     }
@@ -1352,7 +1355,7 @@ pure fn effect_clone_var_tys(src List[VarTyEntry]) List[VarTyEntry] {
 pure fn effect_clone_texts(src List[Text]) List[Text] {
     var out List[Text] = []
     var i = 0
-    while i < len(src) {
+    while i < src.len() {
         out.push(src[i])
         i = v_inc(i)
     }
@@ -1388,7 +1391,7 @@ pure fn effect_is_no_heap_prim_type_id(
         return false
     }
     let idx = tid.raw() - 1
-    if idx < 0 || idx >= len(arena.types) {
+    if idx < 0 || idx >= arena.types.len() {
         return false
     }
     let tn = arena.types[idx]
@@ -1401,13 +1404,13 @@ pure fn effect_is_no_heap_prim_type_id(
         return true
     }
     let bnm = strip_mod_qual_name(tn.name)
-    if bnm.match("NonNegative" | "Positive" | "NonZero" | "Finite") && len(tn.args) >= 1 {
+    if bnm.match("NonNegative" | "Positive" | "NonZero" | "Finite") && tn.args.len() >= 1 {
         return effect_is_no_heap_prim_type_id(aliases, arena, tn.args[0], v_inc(depth))
     }
     var ai = 0
-    while ai < len(aliases) {
+    while ai < aliases.len() {
         if aliases[ai].alias_name == tn.name {
-            if len(aliases[ai].type_params) > 0 {
+            if aliases[ai].type_params.len() > 0 {
                 return false
             }
             return effect_is_no_heap_prim_type_id(aliases, arena, aliases[ai].target_ty, v_inc(depth))
@@ -1415,25 +1418,4 @@ pure fn effect_is_no_heap_prim_type_id(
         ai = v_inc(ai)
     }
     false
-}
-
-pure fn effect_is_pure_builtin_method(mname Text) Bool {
-    mname.match("len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "tag" | "raw" | "byte_at" |
-        "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |
-        "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "total_cmp" |
-        "get" | "pop" | "abs" | "min" | "max" | "clear" | "trim" | "as" | "as?" | "match" | "is_valid" | "is_dummy" |
-        "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq" | "to_int" | "to_text" | "name" | "read" |
-        "read_volatile" | "write" | "write_volatile" | "as_ptr")
-}
-
-pure fn effect_is_upper_ascii(b Int) Bool {
-    b >= 65 && b <= 90
-}
-
-pure fn effect_is_ident_start(b Int) Bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == b'_'
-}
-
-pure fn effect_is_ident_cont(b Int) Bool {
-    effect_is_ident_start(b) || (b >= 48 && b <= 57)
 }

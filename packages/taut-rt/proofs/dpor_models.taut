@@ -65,12 +65,14 @@ pub pure fn inv_rc_zero_uaf_and_double_free(s RcImmortalState) Bool {
     s.uaf_count == 0 && s.double_free_count == 0
 }
 
-pub pure fn inv_rc_exact_conservation(s RcImmortalState) Bool {
+pub pure fn inv_rc_exact_conservation(s RcImmortalState) Bool
+    ensures (s.alloc_state == 0 || s.alloc_state == 3) => (result == (s.rc == 0 && !s.t1_has_ref && !s.t2_has_ref))
+{
     let refs = (if s.t1_has_ref { 1 } else { 0 }) + (if s.t2_has_ref { 1 } else { 0 })
     if s.alloc_state == 1 {
         s.rc == refs && s.rc >= 1
     } else if s.alloc_state == 0 || s.alloc_state == 3 {
-        s.rc == 0 && refs == 0
+        s.rc == 0 && !s.t1_has_ref && !s.t2_has_ref
     } else {
         true
     }
@@ -205,9 +207,10 @@ pub pure fn mutex_events(s MutexFutexState) List[MutexEvent] {
     [T1TryLock, T2TryLock, T1Unlock, T2Unlock, T1WakeAcquire, T2WakeAcquire, T1TimedOut, T2TimedOut]
 }
 
-pub pure fn inv_mutex_exclusion(s MutexFutexState) Bool {
-    let holders = (if s.t1 == 2 { 1 } else { 0 }) + (if s.t2 == 2 { 1 } else { 0 })
-    holders <= 1
+pub pure fn inv_mutex_exclusion(s MutexFutexState) Bool
+    ensures result == !(s.t1 == 2 && s.t2 == 2)
+{
+    !(s.t1 == 2 && s.t2 == 2)
 }
 
 pub pure fn inv_mutex_owner_consistent(s MutexFutexState) Bool {
@@ -216,7 +219,9 @@ pub pure fn inv_mutex_owner_consistent(s MutexFutexState) Bool {
         && (s.lock_owner != 0 || (s.t1 != 2 && s.t2 != 2))
 }
 
-pub pure fn inv_mutex_no_orphaned_waiter(s MutexFutexState) Bool {
+pub pure fn inv_mutex_no_orphaned_waiter(s MutexFutexState) Bool
+    ensures result == (s.lock_owner != 0 || (s.t1 != 1 && s.t2 != 1) || (s.t1 == 1 && s.woken1) || (s.t2 == 1 && s.woken2))
+{
     s.lock_owner != 0
         || (s.t1 != 1 && s.t2 != 1)
         || (s.t1 == 1 && s.woken1)
@@ -330,7 +335,9 @@ pub pure fn chan_sel_events(s ChanSelectState) List[ChanSelEvent] {
     [SendA, SendB, SelectPark, SelectConsumeA, SelectConsumeB, CloseA, CloseB, SelectReturnClosed, ResetRound]
 }
 
-pub pure fn inv_chan_cap_and_fifo(s ChanSelectState) Bool {
+pub pure fn inv_chan_cap_and_fifo(s ChanSelectState) Bool
+    ensures result == (0 <= s.len_a && s.len_a <= 2 && 0 <= s.len_b && s.len_b <= 1 && s.fifo_ok)
+{
     0 <= s.len_a && s.len_a <= 2 && 0 <= s.len_b && s.len_b <= 1 && s.fifo_ok
 }
 

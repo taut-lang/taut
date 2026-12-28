@@ -4,6 +4,7 @@
 
 import std.ffi
 import std.text
+import std.verify
 
 // =========================================================================
 // 1. Nominal `@distinct` Domain Types & `@ffi.repr(UInt8)` Tag Enums
@@ -369,7 +370,12 @@ impl SemVer {
     }
 
     /// Parses strict SemVer 2.0.0 (`MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`).
-    pub pure fn parse(raw Text) Result[SemVer, Text] {
+    pub pure fn parse(raw Text) Result[SemVer, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty SemVer string")
+        }
         let s = raw.trim()
         if s.is_empty() {
             return Err("empty SemVer string")
@@ -430,7 +436,12 @@ impl SemVer {
     }
 
     /// Parses relaxed toolchain/API versions (`0.7`, `v0.7.2`, `taut0.7.2`, `taut-0.7.2`).
-    pub pure fn parse_toolchain(raw Text) Result[SemVer, Text] {
+    pub pure fn parse_toolchain(raw Text) Result[SemVer, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty toolchain version string")
+        }
         var s = raw.trim()
         match s.strip_prefix("taut-") {
             Some(r) => { s = r }
@@ -444,9 +455,15 @@ impl SemVer {
         }
         let parts = sv_split_dots(s)
         if parts.len() == 2 {
-            return SemVer.parse(parts[0] ++ "." ++ parts[1] ++ ".0")
+            match SemVer.parse(parts[0] ++ "." ++ parts[1] ++ ".0") {
+                Ok(v) => { return Ok(v) }
+                Err(e) => { return Err(e) }
+            }
         }
-        SemVer.parse(s)
+        match SemVer.parse(s) {
+            Ok(v) => Ok(v)
+            Err(e) => Err(e)
+        }
     }
 
     /// SemVer 2.0.0 total precedence comparison (`-1`, `0`, `1`; ignores build metadata per §10).
@@ -615,6 +632,7 @@ pure fn sv_parse_single_pred(raw Text) Result[VersionPredicate, Text] {
 }
 
 impl VersionPredicate {
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_version_predicate_matches_contract")
     pub pure fn matches(self, v SemVer) Bool {
         let lo = self.version
         let maj = lo.major.raw()
@@ -688,7 +706,12 @@ impl VersionPredicate {
 
 impl VersionReq {
     /// Parses a comma-separated AND version requirement (e.g. `">=1.2.0, <2.0.0"`, `"^0.6.1"`, `"*"`).
-    pub pure fn parse(raw Text) Result[VersionReq, Text] {
+    pub pure fn parse(raw Text) Result[VersionReq, Text]
+        ensures match result { Ok(_) => raw.len() > 0, Err(_) => true }
+    {
+        if raw.len() == 0 {
+            return Err("empty version requirement")
+        }
         let s = raw.trim()
         if s.is_empty() {
             return Err("empty version requirement")
@@ -700,29 +723,41 @@ impl VersionReq {
         while i < n {
             if s.byte_at(i) == b',' {
                 if start <= i {
-                    let p = sv_parse_single_pred(s[start..i])?
-                    preds.push(p)
+                    match sv_parse_single_pred(s[start..i]) {
+                        Ok(p) => { preds.push(p) }
+                        Err(e) => { return Err(e) }
+                    }
                 }
                 start = i + 1
             }
             i += 1
         }
         if start <= n {
-            let p = sv_parse_single_pred(s[start..n])?
-            preds.push(p)
-        }
-        if preds.len() == 0 {
-            return Err("version requirement contains no predicates")
-        }
-        Ok(VersionReq { raw = s, predicates = preds })
-    }
-
-    pub pure fn matches(self, v SemVer) Bool {
-        for p in self.predicates {
-            if !p.matches(v) {
-                return false
+            match sv_parse_single_pred(s[start..n]) {
+                Ok(p) => { preds.push(p) }
+                Err(e) => { return Err(e) }
             }
         }
-        true
+        if preds.len() > 0 {
+            Ok(VersionReq { raw = s, predicates = preds })
+        } else {
+            Err("version requirement contains no predicates")
+        }
+    }
+
+    pub pure fn matches(self, v SemVer) Bool
+        ensures self.predicates.len() == 0 => result
+    {
+        if self.predicates.len() == 0 {
+            true
+        } else {
+            var ok = true
+            for p in self.predicates {
+                if !p.matches(v) {
+                    ok = false
+                }
+            }
+            ok
+        }
     }
 }

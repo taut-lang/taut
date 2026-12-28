@@ -16,40 +16,45 @@ pub record MatchBinding {
     pub value Text
 }
 
-pure fn sh_match_pattern(
+pure fn sh_match_pattern_d(
     mv MatchValue,
     pat json.JsonValue,
     inout conds List[Text],
-    inout bindings List[MatchBinding]
+    inout bindings List[MatchBinding],
+    depth Int
 ) {
-    let pk = match pat.get_str("k") { Some(s) => s, None => "wild" }
+    if depth >= 64 {
+        return
+    }
+    let nd = depth + 1
+    let pk = pat.get_str("k") ?? "wild"
     if pk == "wild" {
         return
     }
     match mv {
         MvScalar(name, ty) => {
             if pk == "ident" {
-                let bn = match pat.get_str("n") { Some(s) => s, None => "" }
+                let bn = pat.get_str("n") ?? ""
                 bindings.push(MatchBinding { name = bn, ty, value = name })
             } else if pk == "int" {
-                let v = match pat.get_int("v") { Some(n) => n, None => 0 }
+                let v = pat.get_int("v") ?? 0
                 conds.push("(" ++ name ++ " == " ++ v.to_text() ++ ")")
             } else if pk == "bool" {
-                let bv = match pat.get_bool("v") { Some(v) => v, None => false }
+                let bv = pat.get_bool("v") ?? false
                 let bs = if bv { "true" } else { "false" }
                 conds.push("(" ++ name ++ " == " ++ bs ++ ")")
             } else if pk == "range" {
-                let s = match pat.get_int("s") { Some(n) => n, None => 0 }
-                let e = match pat.get_int("e") { Some(n) => n, None => 0 }
-                let inc = match pat.get_bool("inc") { Some(v) => v, None => false }
+                let s = pat.get_int("s") ?? 0
+                let e = pat.get_int("e") ?? 0
+                let inc = pat.get_bool("inc") ?? false
                 let op = if inc { "<=" } else { "<" }
                 conds.push("((" ++ name ++ " >= " ++ s.to_text() ++ ") && (" ++ name ++ " " ++ op ++ " " ++ e.to_text() ++ "))")
             } else if pk == "bind" {
                 match pat.get("p") {
-                    Some(inner) => sh_match_pattern(MvScalar(name, ty), inner, conds, bindings)
+                    Some(inner) => sh_match_pattern_d(MvScalar(name, ty), inner, conds, bindings, nd)
                     None => {}
                 }
-                let bn = match pat.get_str("n") { Some(s) => s, None => "" }
+                let bn = pat.get_str("n") ?? ""
                 if bn != "_" && !bn.is_empty() {
                     bindings.push(MatchBinding { name = bn, ty, value = name })
                 }
@@ -62,7 +67,7 @@ pure fn sh_match_pattern(
                         if vals.len() == ps.len() {
                             var i = 0
                             while i < vals.len() {
-                                sh_match_pattern(vals[i], ps[i], conds, bindings)
+                                sh_match_pattern_d(vals[i], ps[i], conds, bindings, nd)
                                 i += 1
                             }
                         }
@@ -74,18 +79,27 @@ pure fn sh_match_pattern(
     }
 }
 
+pure fn sh_match_pattern(
+    mv MatchValue,
+    pat json.JsonValue,
+    inout conds List[Text],
+    inout bindings List[MatchBinding]
+) {
+    sh_match_pattern_d(mv, pat, conds, bindings, 0)
+}
+
 pure fn sh_is_value_builtin_call(expr json.JsonValue) Bool {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    let k = expr.get_str("k") ?? ""
     if k != "call" {
         return false
     }
     match expr.get("c") {
         Some(c) => {
-            let ck = match c.get_str("k") { Some(s) => s, None => "" }
+            let ck = c.get_str("k") ?? ""
             if ck != "ident" {
                 return false
             }
-            let f = match c.get_str("n") { Some(s) => s, None => "" }
+            let f = c.get_str("n") ?? ""
             f == "gpu_global_id_x" || f == "gpu_global_id_y" || f == "gpu_global_id_z"
                 || f == "gpu_local_id_x" || f == "gpu_local_id_y" || f == "gpu_local_id_z"
                 || f == "gpu_group_id_x" || f == "gpu_group_id_y" || f == "gpu_group_id_z"
@@ -101,13 +115,29 @@ pure fn sh_is_value_builtin_call(expr json.JsonValue) Bool {
 }
 
 impl ShaderEmitCtx {
-    pub pure fn snapshot_match_value(
+    pure fn snapshot_match_value(
         inout self,
         expr json.JsonValue,
         indent Int,
         b text.TextBuilder
     ) MatchValue {
-        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        if self.sh_depth >= 64 {
+            return MvScalar("0", "int")
+        }
+        let saved = self.sh_depth
+        self.sh_depth = saved + 1
+        let res = self.snapshot_match_value_inner(expr, indent, b)
+        self.sh_depth = saved
+        res
+    }
+
+    pure fn snapshot_match_value_inner(
+        inout self,
+        expr json.JsonValue,
+        indent Int,
+        b text.TextBuilder
+    ) MatchValue {
+        let k = expr.get_str("k") ?? ""
         if k == "tuple" {
             var elems List[MatchValue] = []
             match expr.get("es") {
@@ -126,7 +156,7 @@ impl ShaderEmitCtx {
         MvScalar(nm, ty)
     }
 
-    pub pure fn emit_block_value_into(
+    pure fn emit_block_value_into(
         inout self,
         blk json.JsonValue,
         indent Int,
@@ -162,7 +192,7 @@ impl ShaderEmitCtx {
         self.visible_names = saved_visible
     }
 
-    pub pure fn emit_expr_value_into(
+    pure fn emit_expr_value_into(
         inout self,
         expr json.JsonValue,
         indent Int,
@@ -170,7 +200,24 @@ impl ShaderEmitCtx {
         dst Text,
         b text.TextBuilder
     ) {
-        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        if self.sh_depth >= 64 {
+            return
+        }
+        let saved = self.sh_depth
+        self.sh_depth = saved + 1
+        self.emit_expr_value_into_inner(expr, indent, cty, dst, b)
+        self.sh_depth = saved
+    }
+
+    pure fn emit_expr_value_into_inner(
+        inout self,
+        expr json.JsonValue,
+        indent Int,
+        cty Text,
+        dst Text,
+        b text.TextBuilder
+    ) {
+        let k = expr.get_str("k") ?? ""
         if k == "block" {
             match expr.get("b") {
                 Some(blk) => self.emit_block_value_into(blk, indent, cty, dst, b)
@@ -204,7 +251,7 @@ impl ShaderEmitCtx {
         b.push_line(pad ++ dst ++ " = " ++ ev ++ ";")
     }
 
-    pub pure fn emit_match_body(
+    pure fn emit_match_body(
         inout self,
         scrutinee json.JsonValue,
         arms List[json.JsonValue],
@@ -285,7 +332,7 @@ impl ShaderEmitCtx {
         }
     }
 
-    pub pure fn emit_if_stmt(
+    pure fn emit_if_stmt(
         inout self,
         cond json.JsonValue,
         then_block json.JsonValue,
@@ -301,7 +348,22 @@ impl ShaderEmitCtx {
         self.emit_else_tail(else_branch, indent, b)
     }
 
-    pub pure fn emit_else_tail(
+    pure fn emit_else_tail(
+        inout self,
+        else_branch Option[json.JsonValue],
+        indent Int,
+        b text.TextBuilder
+    ) {
+        if self.sh_depth >= 64 {
+            return
+        }
+        let saved = self.sh_depth
+        self.sh_depth = saved + 1
+        self.emit_else_tail_inner(else_branch, indent, b)
+        self.sh_depth = saved
+    }
+
+    pure fn emit_else_tail_inner(
         inout self,
         else_branch Option[json.JsonValue],
         indent Int,
@@ -311,7 +373,7 @@ impl ShaderEmitCtx {
         let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
         match else_branch {
             Some(eb) => {
-                let ek = match eb.get_str("k") { Some(s) => s, None => "" }
+                let ek = eb.get_str("k") ?? ""
                 if ek == "block" {
                     b.push_line(pad ++ "} else {")
                     match eb.get("b") {
@@ -345,9 +407,19 @@ impl ShaderEmitCtx {
         }
     }
 
-    pub pure fn emit_expr_stmt(inout self, expr json.JsonValue, indent Int, b text.TextBuilder) {
+    pure fn emit_expr_stmt(inout self, expr json.JsonValue, indent Int, b text.TextBuilder) {
+        if self.sh_depth >= 64 {
+            return
+        }
+        let saved = self.sh_depth
+        self.sh_depth = saved + 1
+        self.emit_expr_stmt_inner(expr, indent, b)
+        self.sh_depth = saved
+    }
+
+    pure fn emit_expr_stmt_inner(inout self, expr json.JsonValue, indent Int, b text.TextBuilder) {
         let pad = sh_indent_pad(indent)
-        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        let k = expr.get_str("k") ?? ""
         if k == "if" {
             match (expr.get("c"), expr.get("t")) {
                 (Some(cond), Some(tb)) => self.emit_if_stmt(cond, tb, expr.get("e"), indent, b)
@@ -390,10 +462,10 @@ impl ShaderEmitCtx {
 
     pure fn emit_let_stmt(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
         let pad = sh_indent_pad(indent)
-        let name = match stmt.get_str("n") { Some(s) => s, None => "_" }
-        let is_mut = match stmt.get_bool("m") { Some(v) => v, None => false }
+        let name = stmt.get_str("n") ?? "_"
+        let is_mut = stmt.get_bool("m") ?? false
         let msl = self.target.is_msl()
-        let val = match stmt.get("v") { Some(v) => v, None => json.JsonValue.object() }
+        let val = stmt.get("v") ?? json.JsonValue.object()
 
         match sh_shared_decl_from_call(name, val) {
             Some(sh) => {
@@ -419,11 +491,11 @@ impl ShaderEmitCtx {
             self.emit_expr_stmt(val, indent, b)
             return
         }
-        let vk = match val.get_str("k") { Some(s) => s, None => "" }
+        let vk = val.get_str("k") ?? ""
         if vk == "arr_rep" {
-            let raw_len = match val.get_int("len") { Some(n) => n, None => 1 }
+            let raw_len = val.get_int("len") ?? 1
             let count = if raw_len >= 1 && raw_len <= 16384 { raw_len } else { 1 }
-            let init_expr = match val.get("v") { Some(v) => v, None => json.JsonValue.object() }
+            let init_expr = val.get("v") ?? json.JsonValue.object()
             let elem_cty = match stmt.get_str("arr_elem") {
                 Some(ae) => sh_map_type_str(ae, self.target)
                 None => self.infer_expr_type(init_expr)
@@ -504,10 +576,7 @@ impl ShaderEmitCtx {
             None => None
         }
         let rhs = self.emit_expr(val, indent, decl_cty, b)
-        let inferred_cty = match decl_cty {
-            Some(ct) => ct
-            None => self.infer_expr_type(val)
-        }
+        let inferred_cty = decl_cty ?? self.infer_expr_type(val)
         let emit_name = self.bind_local(name, inferred_cty)
         if msl {
             let qual = if is_mut { "" } else { "const " }
@@ -523,10 +592,10 @@ impl ShaderEmitCtx {
 
     pure fn emit_assign_stmt(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
         let pad = sh_indent_pad(indent)
-        let op_s = match stmt.get_str("op") { Some(s) => s, None => "=" }
-        let lhs = match stmt.get("t") { Some(v) => v, None => json.JsonValue.object() }
-        let val = match stmt.get("v") { Some(v) => v, None => json.JsonValue.object() }
-        let lk = match lhs.get_str("k") { Some(s) => s, None => "" }
+        let op_s = stmt.get_str("op") ?? "="
+        let lhs = stmt.get("t") ?? json.JsonValue.object()
+        let val = stmt.get("v") ?? json.JsonValue.object()
+        let lk = lhs.get_str("k") ?? ""
         if lk == "index" {
             match (lhs.get("t"), lhs.get("i")) {
                 (Some(arr), Some(idx)) => {
@@ -539,13 +608,10 @@ impl ShaderEmitCtx {
                     let elem_ty = self.infer_expr_type(lhs)
                     let val_s = self.emit_expr(val, indent, Some(elem_ty), b)
                     if self.target.is_wgsl() {
-                        let ak = match arr.get_str("k") { Some(s) => s, None => "" }
+                        let ak = arr.get_str("k") ?? ""
                         if ak == "ident" {
-                            let bname = match arr.get_str("n") { Some(s) => s, None => "" }
-                            let is_io_bf16 = match self.find_bf16_buf(bname) {
-                                Some(io) => io
-                                None => false
-                            }
+                            let bname = arr.get_str("n") ?? ""
+                            let is_io_bf16 = self.find_bf16_buf(bname) ?? false
                             if is_io_bf16 {
                                 let bf_i = self.fresh_tmp("bfi")
                                 let bf_w = self.fresh_tmp("bfw")
@@ -593,10 +659,20 @@ impl ShaderEmitCtx {
         b.push_line(pad ++ lhs_s ++ " " ++ op_s ++ " " ++ val_s ++ ";")
     }
 
-    pub pure fn emit_stmt(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
+    pure fn emit_stmt(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
+        if self.sh_depth >= 64 {
+            return
+        }
+        let saved = self.sh_depth
+        self.sh_depth = saved + 1
+        self.emit_stmt_inner(stmt, indent, b)
+        self.sh_depth = saved
+    }
+
+    pure fn emit_stmt_inner(inout self, stmt json.JsonValue, indent Int, b text.TextBuilder) {
         let pad = sh_indent_pad(indent)
         let inner_ind = if indent >= 0 && indent < 240 { indent + 4 } else { indent }
-        let k = match stmt.get_str("k") { Some(s) => s, None => "nop" }
+        let k = stmt.get_str("k") ?? "nop"
         if k == "let" {
             self.emit_let_stmt(stmt, indent, b)
         } else if k == "assign" {
@@ -622,7 +698,7 @@ impl ShaderEmitCtx {
                 _ => {}
             }
         } else if k == "for" {
-            let vname = match stmt.get_str("v") { Some(s) => s, None => "i" }
+            let vname = stmt.get_str("v") ?? "i"
             match (stmt.get("s"), stmt.get("e"), stmt.get("b")) {
                 (Some(start_e), Some(end_e), Some(body)) => {
                     let int_ty = sh_map_scalar("Int32", self.target)
@@ -682,7 +758,7 @@ impl ShaderEmitCtx {
         }
     }
 
-    pub pure fn emit_block_scoped(inout self, blk json.JsonValue, indent Int, b text.TextBuilder) {
+    pure fn emit_block_scoped(inout self, blk json.JsonValue, indent Int, b text.TextBuilder) {
         let saved_types = self.var_types
         let saved_rename = self.rename_env
         let saved_visible = self.visible_names
@@ -692,7 +768,7 @@ impl ShaderEmitCtx {
         self.visible_names = saved_visible
     }
 
-    pub pure fn emit_block_inline(inout self, blk json.JsonValue, indent Int, b text.TextBuilder) {
+    pure fn emit_block_inline(inout self, blk json.JsonValue, indent Int, b text.TextBuilder) {
         match blk.get("s") {
             Some(json.JArr(stmts)) => {
                 for stmt in stmts {

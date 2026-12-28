@@ -1,6 +1,6 @@
 name = "taut_proofs"
 version = "0.1.0"
-defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory"]
+defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness"]
 
 [[lean_lib]]
 name = "CoreTautSoundness"
@@ -16,3 +16,12 @@ name = "MvsCowRefinement"
 
 [[lean_lib]]
 name = "AlgebraicNumsMetatheory"
+
+[[lean_lib]]
+name = "TautRtRuntimeSoundness"
+
+[[lean_lib]]
+name = "Tier2PackagesSoundness"
+
+[[lean_lib]]
+name = "Tier2AiGpuNnSoundness"

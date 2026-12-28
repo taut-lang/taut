@@ -124,6 +124,7 @@ pub enum DriverCmd {
     CmdApi = 14
     CmdModelCheck = 15
     CmdSkill = 16
+    CmdCache = 17
 }
 
 impl DriverCmd {
@@ -158,6 +159,8 @@ impl DriverCmd {
             DriverCmd.CmdModelCheck
         } else if word == "skill" {
             DriverCmd.CmdSkill
+        } else if word == "cache" {
+            DriverCmd.CmdCache
         } else if word == "--self-test" || word == "self-test" {
             DriverCmd.CmdSelfTest
         } else {
@@ -197,11 +200,12 @@ pub enum OptLevel {
     OptO2 = 2
     OptO3 = 3
     OptOz = 4
+    OptOs = 5
 }
 
 impl OptLevel {
     pub pure fn is_valid_str(s Text) Bool {
-        s.match("O0" | "-O0" | "O1" | "-O1" | "O2" | "-O2" | "O3" | "-O3" | "Oz" | "-Oz")
+        s.match("O0" | "-O0" | "O1" | "-O1" | "O2" | "-O2" | "O3" | "-O3" | "Os" | "-Os" | "Oz" | "-Oz")
     }
 
     pub pure fn parse(s Text) OptLevel {
@@ -211,10 +215,20 @@ impl OptLevel {
             OptLevel.OptO1
         } else if s.match("O3" | "-O3") {
             OptLevel.OptO3
+        } else if s.match("Os" | "-Os") {
+            OptLevel.OptOs
         } else if s.match("Oz" | "-Oz") {
             OptLevel.OptOz
         } else {
             OptLevel.OptO2
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_size_opt(self) Bool {
+        match self {
+            OptOs | OptOz => true
+            OptO0 | OptO1 | OptO2 | OptO3 => false
         }
     }
 
@@ -225,7 +239,7 @@ impl OptLevel {
             OptO1 => "-O1"
             OptO2 => "-O2"
             OptO3 => "-O3"
-            OptOz => "-Oz"
+            OptOs | OptOz => "-Oz"
         }
     }
 
@@ -236,6 +250,7 @@ impl OptLevel {
             OptO1 => "O1"
             OptO2 => "O2"
             OptO3 => "O3"
+            OptOs => "Os"
             OptOz => "Oz"
         }
     }
@@ -247,6 +262,7 @@ impl OptLevel {
             OptO1 => "-O1"
             OptO2 => "-O2"
             OptO3 => "-O3"
+            OptOs => "-Os"
             OptOz => "-Oz"
         }
     }

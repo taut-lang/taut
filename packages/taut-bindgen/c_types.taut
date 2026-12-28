@@ -3,6 +3,7 @@
 // Formally Verified Pointer-Width & Alignment Contracts, and `taut fmt`-Compliant Taut FFI Emitter.
 
 import std.text
+import std.verify
 
 /// Canonical C scalar type kinds mapped via `C_TO_TAUT_SCALAR_TABLE`.
 pub enum CScalarKind {
@@ -259,8 +260,13 @@ pub ghost pure fn theorem_c_fixed_width_target_invariant() Bool
 impl CType {
     pub pure fn from_scalar(kind CScalarKind, is_const Bool, ptr_bits Int) CType
         requires ptr_bits == 32 || ptr_bits == 64
+        ensures result.ptr_depth == 0 && result.array_len == -1 && result.is_const == is_const
     {
-        let tname = c_scalar_to_taut(kind, ptr_bits)
+        let tname = if ptr_bits == 32 {
+            c_scalar_to_taut(kind, 32)
+        } else {
+            c_scalar_to_taut(kind, 64)
+        }
         let cname = c_scalar_canonical_c(kind)
         let is_void = match kind { CScalarKind.CVoid => true, _ => false }
         let is_char = match kind { CScalarKind.CChar => true, _ => false }
@@ -277,7 +283,9 @@ impl CType {
         }
     }
 
-    pub pure fn named(name Text, c_repr Text, is_const Bool) CType {
+    pub pure fn named(name Text, c_repr Text, is_const Bool) CType
+        ensures result.ptr_depth == 0 && result.array_len == -1 && result.is_const == is_const
+    {
         let repr = if is_const && !c_repr.starts_with("const ") {
             "const " ++ c_repr
         } else {
@@ -379,7 +387,9 @@ impl CType {
         }
     }
 
-    pub pure fn with_const(self) CType {
+    pub pure fn with_const(self) CType
+        ensures result.is_const && result.ptr_depth == self.ptr_depth && result.array_len == self.array_len
+    {
         CType {
             taut_type = self.taut_type,
             c_repr = if self.c_repr.starts_with("const ") { self.c_repr } else { "const " ++ self.c_repr },
@@ -394,7 +404,9 @@ impl CType {
 }
 
 impl CImportOptions {
-    pub pure fn default(header_name Text) CImportOptions {
+    pub pure fn default(header_name Text) CImportOptions
+        ensures result.ptr_width_bits == 64 && !result.use_cstr
+    {
         let stem = derive_module_from_header(header_name)
         CImportOptions {
             module_name = stem,
@@ -406,60 +418,124 @@ impl CImportOptions {
         }
     }
 
-    pub pure fn with_module(self, name Text) CImportOptions {
-        CImportOptions {
-            module_name = name,
-            header_name = self.header_name,
-            link_lib = self.link_lib,
-            c_src = self.c_src,
-            ptr_width_bits = self.ptr_width_bits,
-            use_cstr = self.use_cstr,
+    pub pure fn with_module(self, name Text) CImportOptions
+        ensures result.ptr_width_bits >= 32 && result.ptr_width_bits <= 64
+    {
+        if self.ptr_width_bits == 32 {
+            CImportOptions {
+                module_name = name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = self.c_src,
+                ptr_width_bits = 32,
+                use_cstr = self.use_cstr,
+            }
+        } else {
+            CImportOptions {
+                module_name = name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = self.c_src,
+                ptr_width_bits = 64,
+                use_cstr = self.use_cstr,
+            }
         }
     }
 
-    pub pure fn with_link_lib(self, lib Text) CImportOptions {
-        CImportOptions {
-            module_name = self.module_name,
-            header_name = self.header_name,
-            link_lib = lib,
-            c_src = self.c_src,
-            ptr_width_bits = self.ptr_width_bits,
-            use_cstr = self.use_cstr,
+    pub pure fn with_link_lib(self, lib Text) CImportOptions
+        ensures result.ptr_width_bits >= 32 && result.ptr_width_bits <= 64
+    {
+        if self.ptr_width_bits == 32 {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = lib,
+                c_src = self.c_src,
+                ptr_width_bits = 32,
+                use_cstr = self.use_cstr,
+            }
+        } else {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = lib,
+                c_src = self.c_src,
+                ptr_width_bits = 64,
+                use_cstr = self.use_cstr,
+            }
         }
     }
 
-    pub pure fn with_c_src(self, path Text) CImportOptions {
-        CImportOptions {
-            module_name = self.module_name,
-            header_name = self.header_name,
-            link_lib = self.link_lib,
-            c_src = path,
-            ptr_width_bits = self.ptr_width_bits,
-            use_cstr = self.use_cstr,
+    pub pure fn with_c_src(self, path Text) CImportOptions
+        ensures result.ptr_width_bits >= 32 && result.ptr_width_bits <= 64
+    {
+        if self.ptr_width_bits == 32 {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = path,
+                ptr_width_bits = 32,
+                use_cstr = self.use_cstr,
+            }
+        } else {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = path,
+                ptr_width_bits = 64,
+                use_cstr = self.use_cstr,
+            }
         }
     }
 
     pub pure fn with_ptr_width(self, bits Int) CImportOptions
         requires bits == 32 || bits == 64
+        ensures result.ptr_width_bits >= 32 && result.ptr_width_bits <= 64
     {
-        CImportOptions {
-            module_name = self.module_name,
-            header_name = self.header_name,
-            link_lib = self.link_lib,
-            c_src = self.c_src,
-            ptr_width_bits = bits,
-            use_cstr = self.use_cstr,
+        if bits == 32 {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = self.c_src,
+                ptr_width_bits = 32,
+                use_cstr = self.use_cstr,
+            }
+        } else {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = self.c_src,
+                ptr_width_bits = 64,
+                use_cstr = self.use_cstr,
+            }
         }
     }
 
-    pub pure fn with_cstr(self, enabled Bool) CImportOptions {
-        CImportOptions {
-            module_name = self.module_name,
-            header_name = self.header_name,
-            link_lib = self.link_lib,
-            c_src = self.c_src,
-            ptr_width_bits = self.ptr_width_bits,
-            use_cstr = enabled,
+    pub pure fn with_cstr(self, enabled Bool) CImportOptions
+        ensures result.use_cstr == enabled
+    {
+        if self.ptr_width_bits == 32 {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = self.c_src,
+                ptr_width_bits = 32,
+                use_cstr = enabled,
+            }
+        } else {
+            CImportOptions {
+                module_name = self.module_name,
+                header_name = self.header_name,
+                link_lib = self.link_lib,
+                c_src = self.c_src,
+                ptr_width_bits = 64,
+                use_cstr = enabled,
+            }
         }
     }
 }
@@ -468,6 +544,7 @@ impl CImportOptions {
 // 2. Identifier Sanitization & Naming Helpers
 // =========================================================================
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_is_taut_keyword_contract")
 pub pure fn is_taut_keyword(name Text) Bool {
     name == "fn" || name == "pure" || name == "ghost" || name == "let" || name == "var"
         || name == "if" || name == "else" || name == "match" || name == "while" || name == "for"
@@ -484,10 +561,11 @@ pub pure fn is_taut_keyword(name Text) Bool {
         || name == "dyn"
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_sanitize_ident_contract")
 pub pure fn sanitize_c_param_name(raw Text, idx Int) Text
     requires idx >= 0
 {
-    if len(raw) == 0 {
+    if raw.len() == 0 {
         return "arg" ++ idx.to_text()
     }
     if is_taut_keyword(raw) {
@@ -496,10 +574,11 @@ pub pure fn sanitize_c_param_name(raw Text, idx Int) Text
     raw
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_sanitize_ident_contract")
 pub pure fn sanitize_c_field_name(raw Text, idx Int) Text
     requires idx >= 0
 {
-    if len(raw) == 0 {
+    if raw.len() == 0 {
         return "field_" ++ idx.to_text()
     }
     if is_taut_keyword(raw) {
@@ -509,8 +588,9 @@ pub pure fn sanitize_c_field_name(raw Text, idx Int) Text
 }
 
 /// Extracts a clean Taut module stem from a header path (e.g. `include/sample_api.h` -> `sample_api`).
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_derive_module_contract")
 pub pure fn derive_module_from_header(header_path Text) Text {
-    let n = len(header_path)
+    let n = header_path.len()
     if n == 0 {
         return "c_bindings"
     }
@@ -527,7 +607,7 @@ pub pure fn derive_module_from_header(header_path Text) Text {
         i += 1
     }
     let base = header_path[slash + 1..n]
-    let bn = len(base)
+    let bn = base.len()
     var dot = bn
     var j = 0
     while j < bn
@@ -541,7 +621,7 @@ pub pure fn derive_module_from_header(header_path Text) Text {
         j += 1
     }
     let stem = lower_pkg_ident(base[0..dot])
-    if len(stem) == 0 { "c_bindings" } else { stem }
+    if stem.len() == 0 { "c_bindings" } else { stem }
 }
 
 // =========================================================================
@@ -549,7 +629,7 @@ pub pure fn derive_module_from_header(header_path Text) Text {
 // =========================================================================
 
 pub pure fn has_error_diagnostics(diags List[CImportDiagnostic]) Bool {
-    let n = len(diags)
+    let n = diags.len()
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
@@ -570,14 +650,14 @@ impl CHeaderModule {
     pub pure fn const_count(self) Int
         ensures result >= 0
     {
-        var total = len(self.defines)
-        let ne = len(self.enums)
+        var total = self.defines.len()
+        let ne = self.enums.len()
         var i = 0
         while i < ne
             invariant 0 <= i && i <= ne
             invariant total >= 0
         {
-            total += len(self.enums[i].values)
+            total += self.enums[i].values.len()
             i += 1
         }
         total
@@ -586,14 +666,14 @@ impl CHeaderModule {
     /// Emits deterministic, `taut fmt --check`-compliant Taut FFI bindings for this C header.
     pub pure fn emit_taut(self, opts CImportOptions) Text {
         let b = text.TextBuilder.new()
-        let hdr = if len(self.header_name) > 0 { self.header_name } else { "header.h" }
+        let hdr = if self.header_name.len() > 0 { self.header_name } else { "header.h" }
         b.push_line("// Auto-generated by `taut-bindgen import-c` (100% pure Taut) from `" ++ hdr ++ "`")
         b.push_line("// Module: " ++ self.module_name ++ " | Pointer width: " ++ opts.ptr_width_bits.to_text() ++ "-bit")
         b.push_line("")
         b.push_line("import std.ffi")
 
-        let nd = len(self.defines)
-        let ne = len(self.enums)
+        let nd = self.defines.len()
+        let ne = self.enums.len()
         if nd > 0 || ne > 0 {
             b.push_line("")
             b.push_line("// Constants (#define & enum)")
@@ -610,10 +690,10 @@ impl CHeaderModule {
                 invariant 0 <= ei && ei <= ne
             {
                 let en = self.enums[ei]
-                if len(en.name) > 0 {
+                if en.name.len() > 0 {
                     b.push_line("// enum " ++ en.name)
                 }
-                let nv = len(en.values)
+                let nv = en.values.len()
                 var vi = 0
                 while vi < nv
                     invariant 0 <= vi && vi <= nv
@@ -626,7 +706,7 @@ impl CHeaderModule {
             }
         }
 
-        let ntd = len(self.typedefs)
+        let ntd = self.typedefs.len()
         if ntd > 0 {
             b.push_line("")
             b.push_line("// Type Aliases")
@@ -643,7 +723,7 @@ impl CHeaderModule {
             }
         }
 
-        let ns = len(self.structs)
+        let ns = self.structs.len()
         if ns > 0 {
             var si = 0
             while si < ns
@@ -659,7 +739,7 @@ impl CHeaderModule {
                     b.push_line("@ffi.packed")
                 }
                 b.push_line("pub record " ++ st.name ++ " {")
-                let nf = len(st.fields)
+                let nf = st.fields.len()
                 var fi = 0
                 while fi < nf
                     invariant 0 <= fi && fi <= nf
@@ -670,7 +750,7 @@ impl CHeaderModule {
                     }
                     if f.bit_width > 0 {
                         b.push_line("    " ++ f.name ++ " " ++ f.ty.taut_type ++ " : " ++ f.bit_width.to_text())
-                    } else if f.name != f.c_name && len(f.c_name) > 0 {
+                    } else if f.name != f.c_name && f.c_name.len() > 0 {
                         b.push_line("    " ++ f.name ++ " " ++ f.ty.taut_type ++ " // C field: " ++ f.c_name)
                     } else {
                         b.push_line("    " ++ f.name ++ " " ++ f.ty.taut_type)
@@ -682,7 +762,7 @@ impl CHeaderModule {
             }
         }
 
-        let nu = len(self.unions)
+        let nu = self.unions.len()
         if nu > 0 {
             var ui = 0
             while ui < nu
@@ -691,7 +771,7 @@ impl CHeaderModule {
                 let un = self.unions[ui]
                 b.push_line("")
                 b.push_line("pub union " ++ un.name ++ " {")
-                let nf = len(un.fields)
+                let nf = un.fields.len()
                 var fi = 0
                 while fi < nf
                     invariant 0 <= fi && fi <= nf
@@ -708,7 +788,7 @@ impl CHeaderModule {
             }
         }
 
-        let nfn = len(self.funcs)
+        let nfn = self.funcs.len()
         if nfn > 0 {
             b.push_line("")
             b.push_line("// Foreign C Functions")
@@ -720,7 +800,7 @@ impl CHeaderModule {
                 if f.is_variadic {
                     b.push_line("/// Note: C variadic function (`...`).")
                 }
-                let np = len(f.params)
+                let np = f.params.len()
                 var pi = 0
                 while pi < np
                     invariant 0 <= pi && pi <= np
@@ -731,10 +811,10 @@ impl CHeaderModule {
                     }
                     pi += 1
                 }
-                if len(opts.link_lib) > 0 {
+                if opts.link_lib.len() > 0 {
                     b.push_line("@ffi.link(\"" ++ opts.link_lib ++ "\")")
                 }
-                if len(opts.c_src) > 0 {
+                if opts.c_src.len() > 0 {
                     b.push_line("@ffi.c_src(\"" ++ opts.c_src ++ "\")")
                 }
                 b.push("pub extern \"C\" fn " ++ f.name ++ "(")
@@ -774,6 +854,7 @@ impl CImporter {
     }
 
     /// Parses a C99/C11 header and emits Taut FFI bindings, failing closed if any diagnostic error occurs.
+    @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_import_header_contract")
     pub pure fn import_header(self, src Text) CImportResult {
         let empty_mod = CHeaderModule {
             module_name = self.options.module_name,
@@ -827,7 +908,7 @@ pub record CAttrOut {
 }
 
 pub pure fn tok_at(toks List[CToken], pos Int) CToken {
-    let n = len(toks)
+    let n = toks.len()
     if n == 0 {
         return CToken { kind = CTokenKind.TokEof, text = "", int_val = 0, line = 1 }
     }
@@ -846,6 +927,7 @@ pub pure fn is_ident_text(toks List[CToken], pos Int, expected Text) Bool {
     c_token_kind_eq(t.kind, CTokenKind.TokIdent) && t.text == expected
 }
 
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_is_c_qualifier_kw_contract")
 pub pure fn is_c_qualifier_kw(w Text) Bool {
     w == "const" || w == "__const" || w == "volatile" || w == "__volatile"
         || w == "restrict" || w == "__restrict" || w == "__restrict__"
@@ -879,8 +961,10 @@ pub pure fn is_unsupported_c_scalar(name Text) Bool {
 
 /// Skips zero or more `__attribute__((...))`, `__declspec(...)`, or `_Alignas(...)` annotations,
 /// returning whether `packed` / `__packed__` was observed.
-pub pure fn parse_c_attributes(toks List[CToken], start Int) CAttrOut {
-    let n = len(toks)
+pub pure fn parse_c_attributes(toks List[CToken], start Int) CAttrOut
+    ensures 0 <= result.next_pos && result.next_pos <= toks.len()
+{
+    let n = toks.len()
     var pos = clamp_pos(start, n)
     var is_packed = false
     while pos < n
@@ -925,14 +1009,15 @@ pub pure fn parse_c_attributes(toks List[CToken], start Int) CAttrOut {
         }
         break
     }
-    CAttrOut { is_packed, next_pos = pos }
+    let final_pos = clamp_pos(pos, n)
+    CAttrOut { is_packed, next_pos = final_pos }
 }
 
 /// Skips balanced `{ ... }` block (starting on `{`).
 pub pure fn skip_balanced_braces(toks List[CToken], start Int) Int
-    ensures 0 <= result && result <= len(toks)
+    ensures 0 <= result && result <= toks.len()
 {
-    let n = len(toks)
+    let n = toks.len()
     let p0 = clamp_pos(start, n)
     if p0 >= n || !c_token_kind_eq(toks[p0].kind, CTokenKind.TokLBrace) {
         return p0
@@ -964,9 +1049,9 @@ pub pure fn skip_balanced_braces(toks List[CToken], start Int) Int
 
 /// Advances to the next top-level `;` or `}` for fail-closed error recovery.
 pub pure fn skip_to_sync(toks List[CToken], start Int) Int
-    ensures 0 <= result && result <= len(toks)
+    ensures 0 <= result && result <= toks.len()
 {
-    let n = len(toks)
+    let n = toks.len()
     var pos = clamp_pos(start, n)
     var brace_depth = 0
     while pos < n
@@ -975,7 +1060,7 @@ pub pure fn skip_to_sync(toks List[CToken], start Int) Int
     {
         let k = toks[pos].kind
         if c_token_kind_eq(k, CTokenKind.TokEof) {
-            return pos
+            break
         }
         if c_token_kind_eq(k, CTokenKind.TokLBrace) {
             brace_depth += 1
@@ -988,10 +1073,12 @@ pub pure fn skip_to_sync(toks List[CToken], start Int) Int
                 pos += 1
                 continue
             }
-            return pos + 1
+            pos += 1
+            break
         }
         if c_token_kind_eq(k, CTokenKind.TokSemi) && brace_depth == 0 {
-            return pos + 1
+            pos += 1
+            break
         }
         pos += 1
     }
@@ -1000,9 +1087,9 @@ pub pure fn skip_to_sync(toks List[CToken], start Int) Int
 
 /// Finds the end token index of a constant expression terminated by `,`, `}`, `]`, or `;` at paren depth 0.
 pub pure fn scan_const_expr_end(toks List[CToken], start Int) Int
-    ensures 0 <= result && result <= len(toks)
+    ensures 0 <= result && result <= toks.len()
 {
-    let n = len(toks)
+    let n = toks.len()
     var pos = clamp_pos(start, n)
     var pdepth = 0
     while pos < n

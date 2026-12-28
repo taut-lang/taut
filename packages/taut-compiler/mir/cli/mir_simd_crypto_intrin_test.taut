@@ -1,0 +1,887 @@
+// packages/taut-compiler/mir/cli/mir_simd_crypto_intrin_test.taut
+// FTDD positive & negative-control E2E test suite for Pure-Taut MIR/KBC `std.simd`
+// and hardware AES-CE/AES-NI + CLMUL/PMULL (`K_OP_INTRIN` / `K_TY_V128`) lowering:
+//   1. `Bytes`/`Text` `cmpeq_mask16`/`cmplt_mask16`/`cmpgt_mask16` + `ctz`/`clz`/`popcnt`,
+//      proved-BCE trap elision vs fail-closed unproved OOB traps (incl. negative & INT64_MAX offsets)
+//   2. `Float32x4`, `Float64x2`, `Int32x4`, `Int64x2`, `UInt8x16` exact IEEE-754 parity (single-rounding FMA),
+//      first-class vector operators, CoW-guarded `store_v128`, and dynamic OOB lane traps
+//   3. Full FIPS-197 Appendix B & C.1 AES-128 encrypt/decrypt (`aes_enc`, `aes_enc_last`, `aes_imc`,
+//      `aes_dec`, `aes_dec_last`) + NIST SP 800-38D Test Case 2 AES-128-GCM GHASH (`clmul_lo`, `clmul_hi`)
+//      with live ARM64 `objdump -d` hardware instruction verification (`aese`/`aesmc`/`aesd`/`aesimc`/`pmull`)
+//   4. Freestanding `--no-runtime` zero-heap 64-bit AES/CLMUL emission + 32-bit MCU fail-closed rejection
+//   5. Fail-closed `mir_verify.taut` negative controls on forged `OpIntrin` MIR modules.
+
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+
+pure fn collect_simd_bounds_expr_ids(arena syntax.AstArena) List[mir.MirProvedSiteHint] {
+    var out List[mir.MirProvedSiteHint] = []
+    var ei = 0
+    while ei < arena.exprs.len() {
+        let en = arena.exprs[ei]
+        let is_simd_m = en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+            && en.text.match("cmpeq_mask16" | "cmplt_mask16" | "cmpgt_mask16" | "load" | "load_bytes" | "load_text" |
+            "store_v128")
+        let is_simd_c = en.kind.tag() == syntax.ExprKind.ExCall.tag()
+        if is_simd_m || is_simd_c {
+            out.push(mir.MirProvedSiteHint {
+                    expr_id = syntax.ExprId.from(ei + 1)
+                    flags = mir.MirProvedFlag.MpfBounds.bit()
+            })
+        }
+        ei += 1
+    }
+    out
+}
+
+fn compile_kbc_and_disasm_arm64(tag Text, kbc Bytes) Text {
+    let kova = find_kova_for_mir_test()
+    assert kova == "kova" || fs.is_file(kova)
+    let kbc_p = "/tmp/taut_mir_dis_" ++ tag ++ ".kbc"
+    let obj_p = "/tmp/taut_mir_dis_" ++ tag ++ ".o"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let comp = process.Process.spawn_capture(kova, ["compile", kbc_p, "aarch64", obj_p, "-O2"])
+    discard fs.remove_file(kbc_p)
+    if !comp.is_ok() {
+        io.println("kova compile failed for " ++ tag ++ ": " ++ comp.stderr ++ comp.stdout)
+    }
+    assert comp.is_ok()
+    let dis = process.Process.spawn_capture("objdump", ["-d", obj_p])
+    discard fs.remove_file(obj_p)
+    if !dis.is_ok() {
+        return ""
+    }
+    dis.stdout
+}
+
+@test
+fn test_simd_bytes_text_masks_and_oob_trap_vs_proved_bce() {
+    let src = """
+pub fn scan_json_mask(buf Bytes, off Int) Int {
+    let m_q = buf.cmpeq_mask16(off, 34)
+    let m_bs = buf.cmpeq_mask16(off, 92)
+    let m_ctrl = buf.cmplt_mask16(off, 32)
+    m_q | m_bs | m_ctrl
+}
+
+pub fn scan_dynamic(buf Bytes, off Int, ch Int) Int {
+    buf.cmpeq_mask16(off, ch)
+}
+
+pub fn main() Int {
+    // 20-byte buffer: tests aligned (off=0), unaligned (off=1, off=3), and exact tail (off=4)
+    var b = Bytes.from_text("012345\"789\\bcdefABCD")
+    // Byte 6 is '"'(34), byte 10 is '\\'(92)
+    let m0 = b.cmpeq_mask16(0, 34)
+    if m0 != (1 << 6) { return 1 }
+    if m0.ctz() != 6 { return 2 }
+    if m0.popcnt() != 1 { return 3 }
+    let m1 = b.cmpeq_mask16(1, 34)
+    if m1 != (1 << 5) { return 4 }
+    let m3 = b.cmpeq_mask16(3, 92)
+    if m3 != (1 << 7) { return 5 }
+    // Exact tail off = len - 16 = 4 -> 'D' at index 19 -> lane 15
+    let mt = b.cmpeq_mask16(4, 68)
+    if mt != (1 << 15) { return 6 }
+
+    // Dynamic target byte & out-of-byte-range (> 255 / < 0) MUST return 0!
+    if scan_dynamic(b, 0, 34) != (1 << 6) { return 7 }
+    if scan_dynamic(b, 0, 256) != 0 { return 8 }
+    if scan_dynamic(b, 0, -1) != 0 { return 9 }
+
+    // Text receiver cmpeq/cmplt/cmpgt
+    let s = "012345\"789\\bcdef"
+    if s.cmpeq_mask16(0, 34) != (1 << 6) { return 10 }
+    if s.cmpeq_mask16(0, 92) != (1 << 10) { return 11 }
+
+    // Full edge-bound sweep for cmplt_mask16 & cmpgt_mask16 (0, 1, 32, 127, 128, 254, 255, 256, -1)
+    var edge = Bytes.new()
+    edge.push(0u8)
+    edge.push(1u8)
+    edge.push(31u8)
+    edge.push(32u8)
+    edge.push(127u8)
+    edge.push(128u8)
+    edge.push(200u8)
+    edge.push(254u8)
+    edge.push(255u8)
+    edge.push(10u8)
+    edge.push(128u8)
+    edge.push(127u8)
+    edge.push(0u8)
+    edge.push(255u8)
+    edge.push(64u8)
+    edge.push(192u8)
+    // < 0 -> 0; < 1 -> lanes 0,12; < 32 -> lanes 0,1,2,9,12; < 128 -> lanes 0,1,2,3,4,9,11,12,14; < 256 -> 65535
+    if edge.cmplt_mask16(0, 0) != 0 { return 12 }
+    if edge.cmplt_mask16(0, -5) != 0 { return 13 }
+    if edge.cmplt_mask16(0, 1) != ((1 << 0) | (1 << 12)) { return 14 }
+    if edge.cmplt_mask16(0, 32) != ((1 << 0) | (1 << 1) | (1 << 2) | (1 << 9) | (1 << 12)) { return 15 }
+    let exp_lt128 = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 9) | (1 << 11) | (1 << 12) | (1 << 14)
+    if edge.cmplt_mask16(0, 128) != exp_lt128 { return 16 }
+    if edge.cmplt_mask16(0, 255) != (65535 ^ (1 << 8) ^ (1 << 13)) { return 17 }
+    if edge.cmplt_mask16(0, 256) != 65535 { return 18 }
+
+    // > -1 -> 65535; > 0 -> all except 0,12; > 127 -> complement of exp_lt128; > 254 -> 8,13; > 255 -> 0
+    if edge.cmpgt_mask16(0, -1) != 65535 { return 19 }
+    if edge.cmpgt_mask16(0, 0) != (65535 ^ (1 << 0) ^ (1 << 12)) { return 20 }
+    if edge.cmpgt_mask16(0, 127) != (65535 ^ exp_lt128) { return 21 }
+    if edge.cmpgt_mask16(0, 254) != ((1 << 8) | (1 << 13)) { return 22 }
+    if edge.cmpgt_mask16(0, 255) != 0 { return 23 }
+    if edge.cmpgt_mask16(0, 300) != 0 { return 24 }
+
+    // Combined JSON structural scan + scalar bitops (clz, bswap, rotl, rotr)
+    let jmask = scan_json_mask(b, 0)
+    if jmask != ((1 << 6) | (1 << 10)) { return 25 }
+    if (1).clz() != 63 { return 26 }
+    let sw = (0x0102030405060708u64).bswap()
+    if sw != 0x0807060504030201u64 { return 27 }
+    let rl = (0x8000000000000001u64).rotl(1u64)
+    if rl != 3u64 { return 28 }
+    if rl.rotr(1u64) != 0x8000000000000001u64 { return 29 }
+    0
+}
+"""
+    // 1. Unproved build: MUST emit bounds checks (`trap`) AND execute cleanly with exact parity
+    var m = match mir.AstLowerer.lower_source("simd_bytes_pos", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("simd_bytes_pos", kbc)
+    let k_scan = extract_kir_fn_body(kir, "scan_json_mask")
+    assert k_scan.contains("v128_cmpeq_mask16")
+    assert k_scan.contains("trap")
+    let (rc, _) = run_kbc_native_for_test("simd_bytes_pos", kbc)
+    assert rc == 0
+
+    // 2. Proved-BCE build (`MpfBounds`): MUST elide `trap` from `scan_json_mask`!
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var cfg = mir.MirLowerConfig.default()
+    cfg.has_hir = true
+    cfg.proved_sites = collect_simd_bounds_expr_ids(parsed.arena)
+    var m_bce = match mir.AstLowerer.lower_program_with_config("simd_bytes_bce", parsed.arena, parsed.program, cfg) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert m_bce.dump().contains("OpIntrin.proved")
+    assert planner.run_module(m_bce).is_ok()
+    let kbc_bce = match emitter.emit_module(m_bce) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kir_bce = decode_kbc_for_perf_test("simd_bytes_bce", kbc_bce)
+    let k_scan_bce = extract_kir_fn_body(kir_bce, "scan_json_mask")
+    assert k_scan_bce.contains("v128_cmpeq_mask16")
+    assert !k_scan_bce.contains("trap")
+    let (rc_bce, _) = run_kbc_native_for_test("simd_bytes_bce", kbc_bce)
+    assert rc_bce == 0
+
+    // 3. Free-function `simd_bytes_cmpeq_mask16` + Negative controls: unproved OOB MUST trap (never OOB read!)
+    let oob_src_1 = "pub fn main() Int {\n"
+        ++ "    let b = Bytes.from_text(\"0123456789abcdef\")\n"
+        ++ "    " ++ "simd_" ++ "bytes_cmpeq_mask16(b, 1, 97)\n"
+        ++ "}\n"
+    var m_oob1 = match mir.AstLowerer.lower_source("simd_oob_1", oob_src_1) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert planner.run_module(m_oob1).is_ok()
+    let kbc_oob1 = match emitter.emit_module(m_oob1) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert decode_kbc_for_perf_test("simd_oob_1", kbc_oob1).contains("trap")
+    let (rc_oob1, _) = run_kbc_native_for_test("simd_oob_1", kbc_oob1)
+    assert rc_oob1 != 0
+
+    // Negative control: short buffer (< 16 bytes) MUST trap!
+    let oob_src_short = """
+pub fn main() Int {
+    let b = Bytes.from_text("short")
+    b.cmpeq_mask16(0, 115)
+}
+"""
+    var m_short = match mir.AstLowerer.lower_source("simd_oob_short", oob_src_short) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert planner.run_module(m_short).is_ok()
+    let kbc_short = match emitter.emit_module(m_short) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc_short, _) = run_kbc_native_for_test("simd_oob_short", kbc_short)
+    assert rc_short != 0
+
+    // Negative control: negative offset AND INT64_MAX - 5 overflow offset MUST trap!
+    let oob_src_neg = """
+pub fn main() Int {
+    let b = Bytes.from_text("0123456789abcdef0123456789abcdef")
+    b.cmplt_mask16(-1, 64)
+}
+"""
+    var m_neg = match mir.AstLowerer.lower_source("simd_oob_neg", oob_src_neg) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert planner.run_module(m_neg).is_ok()
+    let kbc_neg = match emitter.emit_module(m_neg) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc_neg, _) = run_kbc_native_for_test("simd_oob_neg", kbc_neg)
+    assert rc_neg != 0
+
+    let oob_src_ovf = """
+pub fn main() Int {
+    let b = Bytes.from_text("0123456789abcdef0123456789abcdef")
+    b.cmpgt_mask16(9223372036854775800, 64)
+}
+"""
+    var m_ovf = match mir.AstLowerer.lower_source("simd_oob_ovf", oob_src_ovf) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert planner.run_module(m_ovf).is_ok()
+    let kbc_ovf = match emitter.emit_module(m_ovf) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc_ovf, _) = run_kbc_native_for_test("simd_oob_ovf", kbc_ovf)
+    assert rc_ovf != 0
+}
+
+@test
+fn test_simd_f32x4_f64x2_i32x4_i64x2_u8x16_ieee754_parity() {
+    let src = """
+pub fn f32x4_dot_loop(a List[Float32], b List[Float32], n Int) Float32 {
+    var acc = Float32x4.splat(0.0f32)
+    var i = 0
+    while i + 4 <= n {
+        let va = Float32x4.load(a, i)
+        let vb = Float32x4.load(b, i)
+        acc = va.fma(vb, acc)
+        i += 4
+    }
+    acc.reduce_sum()
+}
+
+pub fn main() Int {
+    // 1. Float32x4 new/splat/add/sub/mul/div/min/max/fma/select/lane/reduce_sum/dot + operators
+    let a = Float32x4.new(1.0f32, 2.0f32, 3.0f32, 4.0f32)
+    let b = Float32x4.new(5.0f32, 6.0f32, 7.0f32, 8.0f32)
+    let two = Float32x4.splat(2.0f32)
+    let c = (a + b) * two - a
+    // lanes: 11, 14, 17, 20 -> sum = 62.0
+    if !(c.lane(0) == 11.0f32 && c.lane(1) == 14.0f32 && c.lane(2) == 17.0f32 && c.lane(3) == 20.0f32) { return 1 }
+    if !(c.reduce_sum() == 62.0f32) { return 2 }
+    // Dynamic lane extraction
+    var dyn_i = 2
+    if !(c.lane(dyn_i) == 17.0f32) { return 3 }
+
+    let q = Float32x4.new(10.0f32, 18.0f32, 28.0f32, 40.0f32) / two
+    if !(q.lane(0) == 5.0f32 && q.lane(3) == 20.0f32) { return 4 }
+    let mn = a.min(Float32x4.new(3.0f32, 1.0f32, 5.0f32, 2.0f32))
+    let mx = a.max(Float32x4.new(3.0f32, 1.0f32, 5.0f32, 2.0f32))
+    if !(mn.reduce_sum() == 7.0f32 && mx.reduce_sum() == 14.0f32) { return 5 }
+
+    // IEEE-754 single-rounding FMA proof (MUST use hardware FMLA, NOT unfused mul+add!):
+    // x = 1.0 + 2^-12 (1.000244140625), x*x = 1 + 2^-11 + 2^-24 (exact in 25 bits, rounds to 1+2^-11 in f32!)
+    // Unfused (x*x) - (1 + 2^-11) == 0.0f32; TRUE single-rounding FMA(x, x, -(1 + 2^-11)) == 2^-24 != 0.0f32!
+    let x_fma = Float32.from_bits(0x3F800800)
+    let neg_cancel = Float32.from_bits(0xBF801000)
+    let fma_v = Float32x4.splat(x_fma).fma(Float32x4.splat(x_fma), Float32x4.splat(neg_cancel))
+    let expected_eps = Float32.from_bits(0x33800000)
+    if !(fma_v.lane(0) == expected_eps && fma_v.lane(3) == expected_eps) { return 6 }
+
+    // Select: mask 0b0101 (5) picks lanes 0,2 from a and 1,3 from b -> [1, 6, 3, 8] -> sum 18
+    let sel = a.select(5, b)
+    if !(sel.lane(0) == 1.0f32 && sel.lane(1) == 6.0f32 && sel.lane(2) == 3.0f32 && sel.lane(3) == 8.0f32) { return 7 }
+    if !(a.dot(b) == 70.0f32) { return 8 }
+
+    // Float32x4.load + loop-carried FMA dot product (exercises Kova loop_v128_rmw!)
+    let xs = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32]
+    let ys = [8.0f32, 7.0f32, 6.0f32, 5.0f32, 4.0f32, 3.0f32, 2.0f32, 1.0f32]
+    // 8+14+18+20+20+18+14+8 = 120.0
+    if !(f32x4_dot_loop(xs, ys, 8) == 120.0f32) { return 9 }
+
+    // 2. Float64x2 full parity
+    let d0 = Float64x2.new(1.5, 2.5)
+    let d1 = Float64x2.splat(4.0)
+    let d2 = d0.fma(d1, Float64x2.new(0.5, -0.5))
+    // [6.5, 9.5] -> sum 16.0
+    if !(d2.lane(0) == 6.5 && d2.lane(1) == 9.5 && d2.reduce_sum() == 16.0) { return 10 }
+    let dxs = [10.0, 20.0, 30.0, 40.0]
+    let dl = Float64x2.load(dxs, 1)
+    if !(dl.lane(0) == 20.0 && dl.lane(1) == 30.0 && dl.dot(Float64x2.new(2.0, 3.0)) == 130.0) { return 11 }
+    if !((d2 - d0).min(Float64x2.splat(6.0)).reduce_sum() == 11.0) { return 12 }
+
+    // 3. Int32x4 & Int64x2 parity
+    let i0 = Int32x4.new(1i32, 2i32, 3i32, 4i32)
+    let i1 = Int32x4.splat(3i32)
+    let ir = i0 * i1 + i1 - Int32x4.splat(1i32)
+    // [5, 8, 11, 14] -> sum = 38
+    if ir.reduce_sum() != 38i32 || ir.lane(2) != 11i32 { return 13 }
+    if i0.min(i1).reduce_sum() != 9i32 || i0.max(i1).reduce_sum() != 13i32 { return 14 }
+
+    let l0 = Int64x2.new(100, 200)
+    let l1 = Int64x2.splat(7)
+    let lr = (l0 - l1) * l1 + Int64x2.new(1, 2)
+    // [93*7+1=652, 193*7+2=1353] -> sum = 2005
+    if lr.lane(0) != 652 || lr.lane(1) != 1353 || lr.reduce_sum() != 2005 { return 15 }
+
+    // 4. UInt8x16 + CoW-guarded `store_v128` preserving MVS value independence!
+    let u1 = UInt8x16.splat(0xAAu8)
+    let u2 = UInt8x16.splat(0x55u8)
+    let ux = u1 ^ u2
+    if ux.reduce_sum() != 16 * 255 { return 16 }
+    let u_s = UInt8x16.load_text("012345\"789\\bcdef", 0)
+    if u_s.cmpeq_mask(34) != (1 << 6) || u_s.lane(6) != 34u8 { return 17 }
+    let u_mod = u_s.with_lane(0, 65u8)
+    if u_mod.lane(0) != 65u8 || u_s.lane(0) != 48u8 { return 18 }
+
+    var dst = Bytes.from_text("0000000000000000")
+    let snap = dst
+    dst.store_v128(0, u_mod)
+    if dst[0] != 65u8 || snap[0] != 48u8 { return 19 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("simd_vecs_pos", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("simd_vecs_pos", kbc)
+    assert kir.contains("v128.add.f32")
+    assert kir.contains("v128_fma_f32")
+    assert kir.contains("v128_mul_f32")
+    assert kir.contains("v128_fma_f64")
+    assert kir.contains("v128.add.i32")
+    assert kir.contains("v128.mul.i32")
+    assert kir.contains("v128_usum_u8_i64")
+    let (rc, _) = run_kbc_native_for_test("simd_vecs_pos", kbc)
+    assert rc == 0
+
+    // Negative control: dynamic OOB lane index MUST trap cleanly!
+    let lane_oob = """
+pub fn read_lane(i Int) Float32 {
+    let v = Float32x4.splat(1.0f32)
+    v.lane(i)
+}
+pub fn main() Int {
+    let x = read_lane(4)
+    if x == 0.0f32 { 0 } else { 0 }
+}
+"""
+    var m_loob = match mir.AstLowerer.lower_source("simd_lane_oob", lane_oob) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert planner.run_module(m_loob).is_ok()
+    let kbc_loob = match emitter.emit_module(m_loob) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (rc_loob, _) = run_kbc_native_for_test("simd_lane_oob", kbc_loob)
+    assert rc_loob != 0
+}
+
+@test
+fn test_hw_aes128_fips197_encrypt_decrypt_and_nist_ghash_clmul_native() {
+    let src = """
+extern "C" {
+    fn __mir_aes_enc(state V128, rkey V128) V128
+    fn __mir_aes_enc_last(state V128, rkey V128) V128
+    fn __mir_aes_dec(state V128, rkey V128) V128
+    fn __mir_aes_dec_last(state V128, rkey V128) V128
+    fn __mir_aes_imc(key V128) V128
+    fn __mir_clmul_lo(a UInt64, b UInt64) UInt64
+    fn __mir_clmul_hi(a UInt64, b UInt64) UInt64
+    fn __mir_bitrev64(x UInt64) UInt64
+    fn __mir_v128_from_u64x2(lo UInt64, hi UInt64) V128
+    fn __mir_v128_lane_u64(v V128, lane Int) UInt64
+    fn __mir_v128_xor(a V128, b V128) V128
+}
+
+// Compute FIPS-197 AES S-Box byte via GF(2^8) inversion (used ONLY for key expansion!)
+pure fn gf256_mul(a_in Int, b_in Int) Int {
+    var a = a_in & 255
+    var b = b_in & 255
+    var p = 0
+    var i = 0
+    while i < 8 {
+        if (b & 1) != 0 { p = p ^ a }
+        let hi = a & 0x80
+        a = (a << 1) & 255
+        if hi != 0 { a = a ^ 0x1b }
+        b = b >> 1
+        i += 1
+    }
+    p & 255
+}
+
+pure fn sbox_byte(x Int) Int {
+    let a = x & 255
+    var r = 0
+    if a != 0 {
+        r = 1
+        var base = a
+        var exp = 254
+        while exp > 0 {
+            if (exp & 1) != 0 { r = gf256_mul(r, base) }
+            base = gf256_mul(base, base)
+            exp = exp >> 1
+        }
+    }
+    let y = r & 255
+    let r1 = ((y << 1) | (y >> 7)) & 255
+    let r2 = ((y << 2) | (y >> 6)) & 255
+    let r3 = ((y << 3) | (y >> 5)) & 255
+    let r4 = ((y << 4) | (y >> 4)) & 255
+    (y ^ r1 ^ r2 ^ r3 ^ r4 ^ 0x63) & 255
+}
+
+pure fn sub_rot_word(w Int, rcon Int) Int {
+    let b0 = sbox_byte((w >> 8) & 255) ^ rcon
+    let b1 = sbox_byte((w >> 16) & 255)
+    let b2 = sbox_byte((w >> 24) & 255)
+    let b3 = sbox_byte(w & 255)
+    b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+// Expand 128-bit AES key (lo64, hi64 in little-endian memory order) into 44 32-bit words
+pure fn aes128_expand_words(k_lo UInt64, k_hi UInt64) List[Int] {
+    var w = List.filled(44, 0)
+    w[0] = (k_lo & 0xFFFFFFFFu64).as(Int)
+    w[1] = ((k_lo >> 32u64) & 0xFFFFFFFFu64).as(Int)
+    w[2] = (k_hi & 0xFFFFFFFFu64).as(Int)
+    w[3] = ((k_hi >> 32u64) & 0xFFFFFFFFu64).as(Int)
+    var rcon = 1
+    var i = 4
+    while i < 44 {
+        var tmp = w[i - 1]
+        if (i & 3) == 0 {
+            tmp = sub_rot_word(tmp, rcon)
+            rcon = gf256_mul(rcon, 2)
+        }
+        w[i] = (w[i - 4] ^ tmp) & 0xFFFFFFFF
+        i += 1
+    }
+    w
+}
+
+pure fn rk_vec(w List[Int], r Int) V128 {
+    let base = r * 4
+    let lo = (w[base].wrapping_as(UInt64) & 0xFFFFFFFFu64) | ((w[base + 1].wrapping_as(UInt64) & 0xFFFFFFFFu64) << 32u64)
+    let hi = (w[base + 2].wrapping_as(UInt64) & 0xFFFFFFFFu64) | ((w[base + 3].wrapping_as(UInt64) & 0xFFFFFFFFu64) << 32u64)
+    __mir_v128_from_u64x2(lo, hi)
+}
+
+// Full 10-round Hardware AES-128 block encryption (`aese` + `aesmc` / `aesenc` + `aesenclast`)
+pub fn aes128_encrypt_hw(pt V128, w List[Int]) V128 {
+    var s = __mir_v128_xor(pt, rk_vec(w, 0))
+    s = __mir_aes_enc(s, rk_vec(w, 1))
+    s = __mir_aes_enc(s, rk_vec(w, 2))
+    s = __mir_aes_enc(s, rk_vec(w, 3))
+    s = __mir_aes_enc(s, rk_vec(w, 4))
+    s = __mir_aes_enc(s, rk_vec(w, 5))
+    s = __mir_aes_enc(s, rk_vec(w, 6))
+    s = __mir_aes_enc(s, rk_vec(w, 7))
+    s = __mir_aes_enc(s, rk_vec(w, 8))
+    s = __mir_aes_enc(s, rk_vec(w, 9))
+    __mir_aes_enc_last(s, rk_vec(w, 10))
+}
+
+// Full 10-round Hardware AES-128 block decryption (`aesimc` + `aesd` + `aesimc` / `aesdec` + `aesdeclast`)
+pub fn aes128_decrypt_hw(ct V128, w List[Int]) V128 {
+    var s = __mir_v128_xor(ct, rk_vec(w, 10))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 9)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 8)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 7)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 6)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 5)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 4)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 3)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 2)))
+    s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 1)))
+    __mir_aes_dec_last(s, rk_vec(w, 0))
+}
+
+// Hardware NIST SP 800-38D GHASH GF(2^128) multiply via ARMv8 `pmull` / x86 `pclmulqdq`
+pub fn ghash_mul_hw(x_hi UInt64, x_lo UInt64, y_hi UInt64, y_lo UInt64) (UInt64, UInt64) {
+    let a0 = __mir_bitrev64(x_hi)
+    let a1 = __mir_bitrev64(x_lo)
+    let b0 = __mir_bitrev64(y_hi)
+    let b1 = __mir_bitrev64(y_lo)
+    let p0_lo = __mir_clmul_lo(a0, b0)
+    let p0_hi = __mir_clmul_hi(a0, b0)
+    let p1_lo = __mir_clmul_lo(a1, b1)
+    let p1_hi = __mir_clmul_hi(a1, b1)
+    let xa = a0 ^ a1
+    let xb = b0 ^ b1
+    let pm_lo = __mir_clmul_lo(xa, xb)
+    let pm_hi = __mir_clmul_hi(xa, xb)
+    let m_lo = pm_lo ^ p0_lo ^ p1_lo
+    let m_hi = pm_hi ^ p0_hi ^ p1_hi
+    var c0 = p0_lo
+    var c1 = p0_hi ^ m_lo
+    var c2 = p1_lo ^ m_hi
+    let c3 = p1_hi
+    let poly = 0x87u64
+    c1 = c1 ^ __mir_clmul_lo(c3, poly)
+    c2 = c2 ^ __mir_clmul_hi(c3, poly)
+    c0 = c0 ^ __mir_clmul_lo(c2, poly)
+    c1 = c1 ^ __mir_clmul_hi(c2, poly)
+    (__mir_bitrev64(c0), __mir_bitrev64(c1))
+}
+
+pub fn main() Int {
+    // 1. FIPS-197 Appendix C.1 AES-128:
+    //    Key = 000102030405060708090a0b0c0d0e0f
+    //    PT  = 00112233445566778899aabbccddeeff
+    //    CT  = 69c4e0d86a7b0430d8cdb78070b4c55a
+    let w_c1 = aes128_expand_words(0x0706050403020100u64, 0x0f0e0d0c0b0a0908u64)
+    let pt_c1 = __mir_v128_from_u64x2(0x7766554433221100u64, 0xffeeddccbbaa9988u64)
+    let ct_c1 = aes128_encrypt_hw(pt_c1, w_c1)
+    let ct_c1_lo = __mir_v128_lane_u64(ct_c1, 0)
+    let ct_c1_hi = __mir_v128_lane_u64(ct_c1, 1)
+    if ct_c1_lo != 0x30047b6ad8e0c469u64 || ct_c1_hi != 0x5ac5b47080b7cdd8u64 { return 1 }
+    // Decrypt roundtrip MUST recover exact PT!
+    let dec_c1 = aes128_decrypt_hw(ct_c1, w_c1)
+    if __mir_v128_lane_u64(dec_c1, 0) != 0x7766554433221100u64 { return 2 }
+    if __mir_v128_lane_u64(dec_c1, 1) != 0xffeeddccbbaa9988u64 { return 3 }
+
+    // 2. FIPS-197 Appendix B AES-128:
+    //    Key = 2b7e151628aed2a6abf7158809cf4f3c
+    //    PT  = 3243f6a8885a308d313198a2e0370734
+    //    CT  = 3925841d02dc09fbdc118597196a0b32
+    let w_b = aes128_expand_words(0xa6d2ae2816157e2bu64, 0x3c4fcf098815f7abu64)
+    let pt_b = __mir_v128_from_u64x2(0x8d305a88a8f64332u64, 0x340737e0a2983131u64)
+    let ct_b = aes128_encrypt_hw(pt_b, w_b)
+    if __mir_v128_lane_u64(ct_b, 0) != 0xfb09dc021d842539u64 { return 4 }
+    if __mir_v128_lane_u64(ct_b, 1) != 0x320b6a19978511dcu64 { return 5 }
+    let dec_b = aes128_decrypt_hw(ct_b, w_b)
+    if __mir_v128_lane_u64(dec_b, 0) != 0x8d305a88a8f64332u64 { return 6 }
+    if __mir_v128_lane_u64(dec_b, 1) != 0x340737e0a2983131u64 { return 7 }
+
+    // 3. NIST SP 800-38D Test Case 2 AES-128-GCM (Key = 0^128, IV = 0^96, PT = 0^128):
+    //    H   = AES_0(0^128) = 66e94bd4ef8a2c3b_884cfa59ca342b2e
+    //    CT  = AES_0(0^96 || 00000002) = 0388dace60b6a392_f328c2b971b2fe78
+    //    E0  = AES_0(0^96 || 00000001) = 58e2fccefa7e3061_367f1d57a4e7455a
+    //    Tag = GHASH(H, {}, CT) ^ E0   = ab6e47d42cec13bd_f53a67b21257bddf
+    let w_z = aes128_expand_words(0u64, 0u64)
+    let h_v = aes128_encrypt_hw(__mir_v128_from_u64x2(0u64, 0u64), w_z)
+    let h_hi = __mir_v128_lane_u64(h_v, 0).bswap()
+    let h_lo = __mir_v128_lane_u64(h_v, 1).bswap()
+    if h_hi != 0x66e94bd4ef8a2c3bu64 || h_lo != 0x884cfa59ca342b2eu64 { return 8 }
+
+    let ctr2 = __mir_v128_from_u64x2(0u64, 0x0200000000000000u64)
+    let ct2_v = aes128_encrypt_hw(ctr2, w_z)
+    let ct2_hi = __mir_v128_lane_u64(ct2_v, 0).bswap()
+    let ct2_lo = __mir_v128_lane_u64(ct2_v, 1).bswap()
+    if ct2_hi != 0x0388dace60b6a392u64 || ct2_lo != 0xf328c2b971b2fe78u64 { return 9 }
+
+    let (z1_hi, z1_lo) = ghash_mul_hw(ct2_hi, ct2_lo, h_hi, h_lo)
+    if z1_hi != 0x5e2ec74691706288u64 || z1_lo != 0x2c85b0685353deb7u64 { return 10 }
+    let (gh_hi, gh_lo) = ghash_mul_hw(z1_hi, z1_lo ^ 0x80u64, h_hi, h_lo)
+    if gh_hi != 0xf38cbb1ad69223dcu64 || gh_lo != 0xc3457ae5b6b0f885u64 { return 11 }
+
+    let ctr1 = __mir_v128_from_u64x2(0u64, 0x0100000000000000u64)
+    let e0_v = aes128_encrypt_hw(ctr1, w_z)
+    let tag_hi = gh_hi ^ __mir_v128_lane_u64(e0_v, 0).bswap()
+    let tag_lo = gh_lo ^ __mir_v128_lane_u64(e0_v, 1).bswap()
+    if tag_hi != 0xab6e47d42cec13bdu64 || tag_lo != 0xf53a67b21257bddfu64 { return 12 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("hw_aes_ghash", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kir = decode_kbc_for_perf_test("hw_aes_ghash", kbc)
+    assert kir.contains("intrin.aes_enc")
+    assert kir.contains("intrin.aes_enc_last")
+    assert kir.contains("intrin.aes_dec")
+    assert kir.contains("intrin.aes_dec_last")
+    assert kir.contains("intrin.aes_imc")
+    assert kir.contains("intrin.clmul_lo")
+    assert kir.contains("intrin.clmul_hi")
+    let (rc, _) = run_kbc_native_for_test("hw_aes_ghash", kbc)
+    assert rc == 0
+
+    // Verify LIVE native ARM64 disassembly contains real hardware crypto instructions!
+    let asm = compile_kbc_and_disasm_arm64("hw_aes_ghash", kbc)
+    if !asm.is_empty() {
+        assert asm.contains("aese")
+        assert asm.contains("aesmc")
+        assert asm.contains("aesd")
+        assert asm.contains("aesimc")
+        assert asm.contains("pmull")
+    }
+}
+
+@test
+fn test_hw_aes_clmul_freestanding_no_runtime_zero_heap() {
+    let src = """
+extern "C" {
+    fn __mir_aes_enc(state V128, rkey V128) V128
+    fn __mir_clmul_lo(a UInt64, b UInt64) UInt64
+}
+
+pub fn aes_step(s V128, k V128) V128 {
+    __mir_aes_enc(s, k)
+}
+
+pub fn clmul_step(a UInt64, b UInt64) UInt64 {
+    __mir_clmul_lo(a, b)
+}
+"""
+    var m = match mir.AstLowerer.lower_source("fs_aes_clmul", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    // 64-bit freestanding: MUST succeed with ZERO libc/runtime helper functions!
+    let emitter = mir.KbcEmitter.new()
+    let opts64 = mir.KbcEmitOptions.freestanding_lib("")
+    let kbc = match emitter.emit_module_with_options(m, opts64) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("freestanding64 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let hdr = match mir.KbcEmitter.validate_header(kbc) {
+        Ok(h) => h
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert hdr.fn_count == 2
+    let kir = decode_kbc_for_perf_test("fs_aes_clmul", kbc)
+    assert kir.contains("intrin.aes_enc")
+    assert kir.contains("intrin.clmul_lo")
+
+    // Negative control: 32-bit MCU target MUST reject V128 / AES / CLMUL fail-closed!
+    let opts32 = mir.KbcEmitOptions.freestanding_mcu32("riscv32-unknown-none")
+    assert emitter.emit_module_with_options(m, opts32).is_err()
+}
+
+@test
+fn test_mir_verify_op_intrin_fail_closed_negative_controls() {
+    let emitter = mir.KbcEmitter.new()
+
+    // 1. Unknown MirIntrinKind id (999)
+    var m1 = mir.MirModule.new("forged_unknown_intrin")
+    var f1 = mir.MirFunc.new(mir.MirFuncId.zero(), "main", mir.MirType.int64(), false)
+    let eb1 = mir.MirBlockId.entry()
+    let c1 = f1.alloc_val()
+    var ci1 = mir.MirInst.make(c1, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    ci1.imm_int = 1
+    f1.push_inst(eb1, ci1)
+    let d1 = f1.alloc_val()
+    var bad1 = mir.MirInst.make(d1, mir.MirOpKind.OpIntrin, mir.MirType.int64())
+    bad1.imm_int = 999
+    bad1.args = [c1]
+    f1.push_inst(eb1, bad1)
+    f1.set_term(eb1, mir.MirTerm.ret(d1))
+    m1.funcs.push(f1)
+    assert m1.validate_ssa().is_err()
+    assert emitter.emit_module(m1).is_err()
+
+    // 2. Arity mismatch (`MiAesEnc` expects 2 args, given 1)
+    var m2 = mir.MirModule.new("forged_arity_intrin")
+    var f2 = mir.MirFunc.new(mir.MirFuncId.zero(), "f", mir.MirType.v128(), false)
+    let p2 = f2.alloc_val()
+    f2.params.push(mir.MirParam { name = "v", ty = mir.MirType.v128(), val = p2, is_inout = false })
+    let eb2 = mir.MirBlockId.entry()
+    let d2 = f2.alloc_val()
+    var bad2 = mir.MirInst.make(d2, mir.MirOpKind.OpIntrin, mir.MirType.v128())
+    bad2.imm_int = mir.MirIntrinKind.MiAesEnc.tag().as(Int)
+    bad2.args = [p2]
+    f2.push_inst(eb2, bad2)
+    f2.set_term(eb2, mir.MirTerm.ret(d2))
+    m2.funcs.push(f2)
+    assert m2.validate_ssa().is_err()
+    assert emitter.emit_module(m2).is_err()
+
+    // 3. Operand type mismatch (`MiAesEnc` given Int operands instead of V128)
+    var m3 = mir.MirModule.new("forged_opty_intrin")
+    var f3 = mir.MirFunc.new(mir.MirFuncId.zero(), "f", mir.MirType.v128(), false)
+    let eb3 = mir.MirBlockId.entry()
+    let c3 = f3.alloc_val()
+    var ci3 = mir.MirInst.make(c3, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    ci3.imm_int = 7
+    f3.push_inst(eb3, ci3)
+    let d3 = f3.alloc_val()
+    var bad3 = mir.MirInst.make(d3, mir.MirOpKind.OpIntrin, mir.MirType.v128())
+    bad3.imm_int = mir.MirIntrinKind.MiAesEnc.tag().as(Int)
+    bad3.args = [c3, c3]
+    f3.push_inst(eb3, bad3)
+    f3.set_term(eb3, mir.MirTerm.ret(d3))
+    m3.funcs.push(f3)
+    assert m3.validate_ssa().is_err()
+    assert emitter.emit_module(m3).is_err()
+
+    // 4. Result type mismatch (`MiSimdF32x4Add` declaring Int instead of Float32x4)
+    var m4 = mir.MirModule.new("forged_resty_intrin")
+    var f4 = mir.MirFunc.new(mir.MirFuncId.zero(), "f", mir.MirType.int64(), false)
+    let p4 = f4.alloc_val()
+    f4.params.push(mir.MirParam { name = "v", ty = mir.MirType.f32x4(), val = p4, is_inout = false })
+    let eb4 = mir.MirBlockId.entry()
+    let d4 = f4.alloc_val()
+    var bad4 = mir.MirInst.make(d4, mir.MirOpKind.OpIntrin, mir.MirType.int64())
+    bad4.imm_int = mir.MirIntrinKind.MiSimdF32x4Add.tag().as(Int)
+    bad4.args = [p4, p4]
+    f4.push_inst(eb4, bad4)
+    f4.set_term(eb4, mir.MirTerm.ret(d4))
+    m4.funcs.push(f4)
+    assert m4.validate_ssa().is_err()
+    assert emitter.emit_module(m4).is_err()
+
+    // 5. Unguarded `MiSimdU8x16StoreBytes` without `OpCowEnsureUnique` CoW guard!
+    var m5 = mir.MirModule.new("forged_unguarded_v128_store")
+    var f5 = mir.MirFunc.new(mir.MirFuncId.zero(), "f", mir.MirType.unit(), false)
+    let p5_b = f5.alloc_val()
+    let p5_v = f5.alloc_val()
+    f5.params.push(mir.MirParam { name = "b", ty = mir.MirType.bytes_ty(), val = p5_b, is_inout = false })
+    f5.params.push(mir.MirParam { name = "v", ty = mir.MirType.u8x16(), val = p5_v, is_inout = false })
+    let eb5 = mir.MirBlockId.entry()
+    let c5 = f5.alloc_val()
+    var ci5 = mir.MirInst.make(c5, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    ci5.imm_int = 0
+    f5.push_inst(eb5, ci5)
+    var bad5 = mir.MirInst.make_guarded(
+        mir.MirValId.none(),
+        mir.MirOpKind.OpIntrin,
+        mir.MirType.unit(),
+        mir.MirCowGuard.CgUnguarded
+    )
+    bad5.imm_int = mir.MirIntrinKind.MiSimdU8x16StoreBytes.tag().as(Int)
+    bad5.args = [p5_b, c5, p5_v]
+    f5.push_inst(eb5, bad5)
+    f5.set_term(eb5, mir.MirTerm.ret(mir.MirValId.none()))
+    m5.funcs.push(f5)
+    assert m5.validate_ssa().is_err()
+    assert emitter.emit_module(m5).is_err()
+
+    // 6. Non-uniform `ins.a0` populated on `OpIntrin`
+    var m6 = mir.MirModule.new("forged_a0_intrin")
+    var f6 = mir.MirFunc.new(mir.MirFuncId.zero(), "f", mir.MirType.int64(), false)
+    let eb6 = mir.MirBlockId.entry()
+    let c6 = f6.alloc_val()
+    var ci6 = mir.MirInst.make(c6, mir.MirOpKind.OpConstInt, mir.MirType.int64())
+    ci6.imm_int = 42
+    f6.push_inst(eb6, ci6)
+    let d6 = f6.alloc_val()
+    var bad6 = mir.MirInst.make(d6, mir.MirOpKind.OpIntrin, mir.MirType.int64())
+    bad6.imm_int = mir.MirIntrinKind.MiBitCtz.tag().as(Int)
+    bad6.a0 = c6
+    bad6.args = [c6]
+    f6.push_inst(eb6, bad6)
+    f6.set_term(eb6, mir.MirTerm.ret(d6))
+    m6.funcs.push(f6)
+    assert m6.validate_ssa().is_err()
+    assert emitter.emit_module(m6).is_err()
+}

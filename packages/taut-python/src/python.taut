@@ -24,6 +24,7 @@ impl GilGuard {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_raii_handle_lifecycle")
     pub fn is_held(self) Bool {
         self.held.load(sync.ORDER_ACQUIRE) != 0
     }
@@ -52,6 +53,7 @@ pub record PyObject {
 
 impl PyObject {
     /// Wraps a newly created (owned) CPython `PyObject*` handle.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_raii_handle_lifecycle")
     pub fn from_owned_ptr(p Ptr[UInt8]) PyObject {
         let addr = p.as(Int)
         let init_own = if addr != 0 { 1 } else { 0 }
@@ -116,8 +118,13 @@ impl PyObject {
         PyObject.from_owned_ptr(unsafe { tpy_dict_new() })
     }
 
-    pub fn is_valid(self) Bool {
-        self.raw != 0 && self.owned.load(sync.ORDER_ACQUIRE) != 0
+    pub fn is_valid(self) Bool
+        ensures self.raw == 0 => !result
+    {
+        if self.raw == 0 {
+            return false
+        }
+        self.owned.load(sync.ORDER_ACQUIRE) != 0
     }
 
     pub pure fn raw_addr(self) Int {
@@ -143,6 +150,7 @@ impl PyObject {
 
     /// Transfers CPython reference ownership out of Taut (prevents `Py_DecRef` on `ops.Drop`).
     /// Used when returning an owned `PyObject*` from a Taut-exported Python function.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_raii_handle_lifecycle")
     pub fn into_raw_ptr(self) Ptr[UInt8] {
         discard self.owned.swap(0, sync.ORDER_ACQ_REL)
         self.raw.as(Ptr[UInt8])
@@ -373,7 +381,7 @@ impl PyObject {
         if self.raw == 0 {
             return Err("cannot call_args() on null PyObject")
         }
-        let n = len(args)
+        let n = args.len()
         var raw_args List[Int] = []
         var i = 0
         while i < n
@@ -398,6 +406,7 @@ impl PyObject {
     }
 
     /// Acquires a zero-copy `PyBufferView` over this object (`bytes`, `bytearray`, `memoryview`, `array`, NumPy).
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_ffi_result_bridge")
     pub fn buffer(self, writable Bool = false) Result[PyBufferView, Text] {
         PyBufferView.acquire(self, writable)
     }
@@ -447,6 +456,7 @@ impl Python {
     }
 
     /// Acquires an RAII `GilGuard` for safe CPython API access.
+    @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_raii_handle_lifecycle")
     pub fn gil() GilGuard {
         GilGuard.acquire()
     }

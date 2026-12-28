@@ -1,0 +1,663 @@
+// packages/taut-compiler/verify/overload_variadic.taut
+// Sound variadic value-parameter `List[T]` typing and static/instance/free-function
+// overload selection for `Resolver` and `L0Verifier`.
+//   - Binds variadic parameter `...rest T` as `List[T]` inside the callee body while
+//     validating every packed call-site argument against element type `T` (`E0205`).
+//   - Resolves overloaded methods/functions (`Console.print(Text|Int|Float|Bool|Text, ...Text)`)
+//     by arity + argument-type compatibility, preferring exact non-variadic matches and
+//     failing closed with `E0205`/`E0202` when no overload matches.
+// Zero closed-enum `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+impl Resolver {
+    /// Checks whether a candidate overload (`decl_id`, `param_names`, `param_tys`, `offset`)
+    /// binds `(arg_count, arg_names)` cleanly and is type-compatible with every explicit & packed arg.
+    /// Returns `(ok, is_variadic)` so exact non-variadic matches beat variadic fallbacks.
+    pure fn overload_candidate_matches(
+        self,
+        arena syntax.AstArena,
+        decl_id syntax.DeclId,
+        param_names List[Text],
+        param_tys List[SemTypeId],
+        offset Int,
+        arg_count Int,
+        arg_names List[Text],
+        arg_tys List[SemTypeId]
+    ) (Bool, Bool) {
+        let plan = match bind_callee_call_args(arena, decl_id, param_names, offset, arg_count, arg_names) {
+            Ok(p) => p
+            Err(_) => { return (false, false) }
+        }
+        var is_var = false
+        var si = 0
+        while si < plan.slots.len() {
+            let sl = plan.slots[si]
+            let pi = offset + si
+            match sl.source {
+                syntax.SlotSourceKind.SrcExplicit => {
+                    if sl.arg_index >= 0 && sl.arg_index < arg_tys.len()
+                        && pi >= 0 && pi < param_tys.len() {
+                        if !self.types_compatible(param_tys[pi], arg_tys[sl.arg_index]) {
+                            return (false, false)
+                        }
+                    }
+                }
+                syntax.SlotSourceKind.SrcPack => {
+                    is_var = true
+                    if pi >= 0 && pi < param_tys.len() {
+                        var pk = 0
+                        while pk < sl.pack_indices.len() {
+                            let ai = sl.pack_indices[pk]
+                            if ai >= 0 && ai < arg_tys.len()
+                                && !self.types_compatible(param_tys[pi], arg_tys[ai]) {
+                                return (false, false)
+                            }
+                            pk = v_inc(pk)
+                        }
+                    }
+                }
+                syntax.SlotSourceKind.SrcDefault | syntax.SlotSourceKind.SrcUnbound => {}
+            }
+            si = v_inc(si)
+        }
+        (true, is_var)
+    }
+
+    /// Selects the best matching method overload on `owner` with name `mname` and receiver kind
+    /// `want_self`. Fast-paths O(1) when the indexed first method already matches non-variadically;
+    /// falls back to the first method on total mismatch so `check_bound_call_target` fails closed!
+    pure fn find_method_overload(
+        self,
+        arena syntax.AstArena,
+        owner Text,
+        mname Text,
+        want_self Bool,
+        arg_count Int,
+        arg_names List[Text],
+        arg_tys List[SemTypeId]
+    ) Option[MethodInfo] {
+        let first = match self.types.find_method(owner, mname) {
+            Some(m) => m
+            None => { return None }
+        }
+        let off = if want_self { 1 } else { 0 }
+        if first.has_self == want_self {
+            let (ok0, var0) = self.overload_candidate_matches(
+                arena, first.decl_id, first.param_names, first.param_tys, off, arg_count, arg_names, arg_tys
+            )
+            if ok0 && !var0 {
+                return Some(first)
+            }
+        }
+        let base_owner = if owner.contains("[") { strip_generic_inst_args(owner) } else { owner }
+        var best_var Option[MethodInfo] = None
+        var i = 0
+        while i < self.types.methods.len() {
+            let m = self.types.methods[i]
+            if (m.owner == owner || m.owner == base_owner) && m.name == mname && m.has_self == want_self {
+                let (ok_m, var_m) = self.overload_candidate_matches(
+                    arena, m.decl_id, m.param_names, m.param_tys, off, arg_count, arg_names, arg_tys
+                )
+                if ok_m {
+                    if !var_m {
+                        return Some(m)
+                    }
+                    if best_var.is_none() {
+                        best_var = Some(m)
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+        match best_var {
+            Some(vm) => Some(vm)
+            None => Some(first)
+        }
+    }
+
+    /// Shorthand overload selector taking the call `ExprNode` directly.
+    pure fn find_method_ov(
+        self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        want_self Bool,
+        arg_tys List[SemTypeId]
+    ) Option[MethodInfo] {
+        self.find_method_overload(arena, owner, en.text, want_self, en.args.len(), en.arg_names, arg_tys)
+    }
+
+    /// Selects the best matching free-function overload named `fname`, preferring exact
+    /// non-variadic matches and falling back to the first signature so errors still fail closed!
+    pure fn find_fn_overload(
+        self,
+        arena syntax.AstArena,
+        fname Text,
+        arg_count Int,
+        arg_names List[Text],
+        arg_tys List[SemTypeId]
+    ) Option[FnSigInfo] {
+        let first = match self.types.find_fn(fname) {
+            Some(f) => f
+            None => { return None }
+        }
+        let (ok0, var0) = self.overload_candidate_matches(
+            arena, first.decl_id, first.param_names, first.param_tys, 0, arg_count, arg_names, arg_tys
+        )
+        if ok0 && !var0 {
+            return Some(first)
+        }
+        var best_var Option[FnSigInfo] = None
+        var i = 0
+        while i < self.types.fns.len() {
+            let f = self.types.fns[i]
+            if f.name == fname {
+                let (ok_f, var_f) = self.overload_candidate_matches(
+                    arena, f.decl_id, f.param_names, f.param_tys, 0, arg_count, arg_names, arg_tys
+                )
+                if ok_f {
+                    if !var_f {
+                        return Some(f)
+                    }
+                    if best_var.is_none() {
+                        best_var = Some(f)
+                    }
+                }
+            }
+            i = v_inc(i)
+        }
+        match best_var {
+            Some(vf) => Some(vf)
+            None => Some(first)
+        }
+    }
+
+    /// Validates all call-site arguments packed into a variadic `SrcPack` parameter slot (`...rest T`)
+    /// against element type `elem_ty`, emitting fail-closed `E0205` on any type mismatch.
+    pure fn check_variadic_pack_arg_tys(
+        inout self,
+        callee_name Text,
+        param_name Text,
+        elem_ty SemTypeId,
+        pack_indices List[Int],
+        arg_tys List[SemTypeId],
+        sp syntax.Span
+    ) {
+        var pk = 0
+        while pk < pack_indices.len() {
+            let ai = pack_indices[pk]
+            if ai >= 0 && ai < arg_tys.len() && !self.types_compatible(elem_ty, arg_tys[ai]) {
+                if !self.emit_alg_mismatch_if_needed(
+                    elem_ty,
+                    arg_tys[ai],
+                    "variadic argument `" ++ param_name ++ "` of `" ++ callee_name ++ "`",
+                    sp
+                ) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "argument `" ++ param_name ++ "` of `" ++ callee_name ++ "` expects `"
+                        ++ self.types.get(elem_ty).display_name() ++ "`, found `"
+                        ++ self.types.get(arg_tys[ai]).display_name() ++ "`",
+                        "",
+                        sp
+                    )
+                }
+            }
+            pk = v_inc(pk)
+        }
+    }
+}
+
+/// L0 overload fallback: when the first method/fn with `(owner, name)` fails arity/named binding
+/// (e.g. `Console.print(a, b)` hitting `Console.print(s Text)` before `Console.print(first, ...rest)`),
+/// returns an arity-binding overload if one exists (still returning `None` on genuine mismatch).
+pure fn find_arity_matching_method_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    owner Text,
+    mname Text,
+    off Int,
+    arg_count Int,
+    arg_names List[Text]
+) Option[MethodInfo] {
+    let base_owner = if owner.contains("[") { strip_generic_inst_args(owner) } else { owner }
+    var i = 0
+    while i < types.methods.len() {
+        let m = types.methods[i]
+        if (m.owner == owner || m.owner == base_owner) && m.name == mname
+            && bind_callee_call_args(arena, m.decl_id, m.param_names, off, arg_count, arg_names).is_ok() {
+            return Some(m)
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn find_arity_matching_fn_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    fname Text,
+    arg_count Int,
+    arg_names List[Text]
+) Option[FnSigInfo] {
+    var i = 0
+    while i < types.fns.len() {
+        let f = types.fns[i]
+        if f.name == fname
+            && bind_callee_call_args(arena, f.decl_id, f.param_names, 0, arg_count, arg_names).is_ok() {
+            return Some(f)
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn resolve_l0_method_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    owner Text,
+    mname Text,
+    arg_count Int,
+    arg_names List[Text]
+) Option[MethodInfo] {
+    let first = match types.find_method(owner, mname) { Some(m) => m, None => { return None } }
+    let off0 = if first.has_self { 1 } else { 0 }
+    if bind_callee_call_args(arena, first.decl_id, first.param_names, off0, arg_count, arg_names).is_ok() {
+        return Some(first)
+    }
+    match find_arity_matching_method_overload(arena, types, owner, mname, off0, arg_count, arg_names) {
+        Some(ov) => Some(ov)
+        None => Some(first)
+    }
+}
+
+pure fn resolve_l0_fn_overload(
+    arena syntax.AstArena,
+    types TypeTable,
+    fname Text,
+    arg_count Int,
+    arg_names List[Text]
+) Option[FnSigInfo] {
+    let first = match types.find_fn(fname) { Some(f) => f, None => { return None } }
+    if bind_callee_call_args(arena, first.decl_id, first.param_names, 0, arg_count, arg_names).is_ok() {
+        return Some(first)
+    }
+    match find_arity_matching_fn_overload(arena, types, fname, arg_count, arg_names) {
+        Some(ov) => Some(ov)
+        None => Some(first)
+    }
+}
+
+impl Resolver {
+    /// Resolves one function parameter type, wrapping `...rest T` variadic parameters as `List[T]`.
+    pub pure fn resolve_fn_param_ty_with_variadic(
+        inout self,
+        arena syntax.AstArena,
+        p syntax.ParamNode,
+        owner Text
+    ) SemTypeId
+        ensures result.raw() >= 0
+    {
+        let base_pty = if p.name == "self" && !owner.is_empty() {
+            self.types.lookup_named_type(owner)
+        } else {
+            self.resolve_ast_type_in_resolver(arena, p.ty)
+        }
+        if p.is_var && p.name != "..." {
+            self.types.intern_compound(TyKind.TyList, "List", base_pty, self.types.ty_unknown())
+        } else {
+            base_pty
+        }
+    }
+
+    /// Checks one bound call slot (explicit argument OR variadic pack) against its expected parameter type.
+    pub pure fn check_bound_slot_arg_ty(
+        inout self,
+        callee_name Text,
+        sl syntax.SlotBinding,
+        pi Int,
+        param_names List[Text],
+        param_tys List[SemTypeId],
+        arg_tys List[SemTypeId],
+        sp syntax.Span
+    )
+        ensures pi < 0 => self.diagnostics.len() == old(self.diagnostics.len())
+    {
+        if pi < 0 || pi >= param_tys.len() || pi >= param_names.len() { return }
+        if sl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
+            && sl.arg_index >= 0 && sl.arg_index < arg_tys.len() {
+            if !self.types_compatible(param_tys[pi], arg_tys[sl.arg_index]) {
+                if !self.emit_alg_mismatch_if_needed(
+                    param_tys[pi], arg_tys[sl.arg_index],
+                    "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "`", sp
+                ) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
+                        ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
+                        ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
+                        "",
+                        sp
+                    )
+                }
+            }
+        } else if sl.source.tag() == syntax.SlotSourceKind.SrcPack.tag() {
+            self.check_variadic_pack_arg_tys(
+                callee_name, param_names[pi], param_tys[pi], sl.pack_indices, arg_tys, sp
+            )
+        }
+    }
+
+    /// Resolves built-in SIMD vector static constructors (`Float32x4.splat`/`new`/`load`,
+    /// `Int32x4.new`/`splat`, `Float64x2`/`Float64x4`/`Float32x8`/`Int64x2`/`Int64x4`/`UInt8x16`/`V128`).
+    /// Unknown associated methods return `None` so callers fail closed with `E0207`.
+    pure fn resolve_builtin_simd_static_call(
+        inout self,
+        eid syntax.ExprId,
+        type_qual_name Text,
+        method_name Text,
+        argc Int
+    ) Option[SemTypeId] {
+        let ok = if type_qual_name == "Float32x4" {
+            (method_name == "new" && argc == 4) || (method_name == "splat" && argc == 1)
+                || (method_name == "load" && argc == 2)
+        } else if type_qual_name == "Float32x8" {
+            (method_name == "splat" && argc == 1)
+                || (method_name.match("from_halves" | "load") && argc == 2)
+        } else if type_qual_name == "Float64x2" {
+            (method_name == "splat" && argc == 1)
+                || (method_name.match("new" | "load") && argc == 2)
+        } else if type_qual_name == "Float64x4" {
+            (method_name == "new" && argc == 4) || (method_name == "splat" && argc == 1)
+                || (method_name == "load" && argc == 2)
+        } else if type_qual_name == "Int32x4" || type_qual_name == "Int64x4" {
+            (method_name == "new" && argc == 4) || (method_name == "splat" && argc == 1)
+        } else if type_qual_name == "Int64x2" {
+            (method_name == "new" && argc == 2) || (method_name == "splat" && argc == 1)
+        } else if type_qual_name == "UInt8x16" {
+            (method_name == "splat" && argc == 1)
+                || (method_name.match("load_bytes" | "load_text") && argc == 2)
+        } else if type_qual_name == "V128" {
+            (method_name == "load" && argc == 1)
+                || (method_name.match("store" | "load_bytes" | "load_text" | "from_u64x2") && argc == 2)
+        } else {
+            false
+        }
+        if !ok { return None }
+        self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, method_name, type_qual_name)
+        if type_qual_name == "V128" && method_name == "store" {
+            return Some(self.types.ty_unit())
+        }
+        Some(self.types.lookup_named_type(type_qual_name))
+    }
+
+    /// Resolves built-in SIMD vector instance methods to their exact vector/lane/scalar return types.
+    pure fn resolve_builtin_simd_instance_call(
+        inout self,
+        eid syntax.ExprId,
+        recv_id SemTypeId,
+        recv_name Text,
+        method_name Text,
+        argc Int
+    ) Option[SemTypeId] {
+        if !effect_is_simd_vec_ty(recv_name) { return None }
+        var rty_opt Option[SemTypeId] = None
+        if recv_name.match("Float32x4" | "Float32x8") {
+            let f32_t = self.types.lookup_named_type("Float32")
+            if (method_name == "lane" && argc == 1) || (method_name == "reduce_sum" && argc == 0)
+                || (method_name == "dot" && argc == 1) {
+                rty_opt = Some(f32_t)
+            } else if (method_name.match("add" | "sub" | "mul" | "div" | "min" | "max") && argc == 1)
+                || (method_name.match("fma" | "select") && argc == 2) {
+                rty_opt = Some(recv_id)
+            }
+        } else if recv_name.match("Float64x2" | "Float64x4") {
+            let f64_t = self.types.ty_float()
+            if (method_name == "lane" && argc == 1) || (method_name == "reduce_sum" && argc == 0)
+                || (method_name == "dot" && argc == 1) {
+                rty_opt = Some(f64_t)
+            } else if (method_name.match("add" | "sub" | "mul" | "div" | "min" | "max") && argc == 1)
+                || (method_name.match("fma" | "select") && argc == 2) {
+                rty_opt = Some(recv_id)
+            }
+        } else if recv_name == "Int32x4" {
+            let i32_t = self.types.lookup_named_type("Int32")
+            if (method_name == "lane" && argc == 1) || (method_name == "reduce_sum" && argc == 0) {
+                rty_opt = Some(i32_t)
+            } else if method_name.match("add" | "sub" | "mul" | "min" | "max") && argc == 1 {
+                rty_opt = Some(recv_id)
+            }
+        } else if recv_name.match("Int64x2" | "Int64x4") {
+            if (method_name == "lane" && argc == 1) || (method_name == "reduce_sum" && argc == 0) {
+                rty_opt = Some(self.types.ty_int())
+            } else if method_name.match("add" | "sub" | "mul") && argc == 1 {
+                rty_opt = Some(recv_id)
+            }
+        } else if recv_name == "UInt8x16" {
+            if method_name == "lane" && argc == 1 {
+                rty_opt = Some(self.types.lookup_named_type("UInt8"))
+            } else if method_name == "set_lane" && argc == 2 {
+                rty_opt = Some(self.types.ty_unit())
+            } else if (method_name == "with_lane" && argc == 2)
+                || (method_name.match("add" | "sub" | "xor" | "shuffle" | "and" | "or") && argc == 1) {
+                rty_opt = Some(recv_id)
+            } else if (method_name.match("cmpeq_mask" | "cmpeq_vec_mask" | "cmplt_mask") && argc == 1)
+                || (method_name == "reduce_sum" && argc == 0) {
+                rty_opt = Some(self.types.ty_int())
+            }
+        } else if recv_name == "V128" {
+            if method_name == "lane_u64" && argc == 1 {
+                rty_opt = Some(self.types.lookup_named_type("UInt64"))
+            } else if (method_name.match("and" | "or" | "xor" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last")
+                && argc == 1) || (method_name == "aes_imc" && argc == 0) {
+                rty_opt = Some(recv_id)
+            }
+        }
+        if rty_opt.is_some() {
+            self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, method_name, recv_name)
+        }
+        rty_opt
+    }
+
+    pure fn is_imported_mod_prefix(self, qual_prefix Text) Bool {
+        if qual_prefix.is_empty() { return false }
+        list_has_text(self.imported_mods, qual_prefix)
+            || list_has_text(self.imported_mods, self.pat_short_variant(qual_prefix))
+    }
+
+    pure fn lookup_const_sym_ty(self, name Text) SemTypeId {
+        var i = self.syms.entries.len()
+        while i > 0
+            invariant i >= 0 && i <= self.syms.entries.len()
+        {
+            i = v_dec(i)
+            if i < self.syms.entries.len() {
+                let e = self.syms.entries[i]
+                if e.name == name && e.kind.tag() == SymKind.SymConst.tag() {
+                    return e.ty
+                }
+            }
+        }
+        self.types.ty_unknown()
+    }
+
+    /// Resolves a constant pattern (`K_ADD` or module-qualified `m.REAL_CONST` / `target.M_ADD`)
+    /// to its declared `SemTypeId`, returning `None` when unresolved or enum-qualified.
+    pure fn resolve_const_pat_ty(self, name Text, qual_prefix Text, short_v Text) Option[SemTypeId] {
+        if self.find_const_init(name).is_some() {
+            return Some(self.lookup_const_sym_ty(name))
+        }
+        if !qual_prefix.is_empty()
+            && self.types.find_enum(qual_prefix).is_none()
+            && self.types.find_enum(self.pat_short_variant(qual_prefix)).is_none()
+            && self.is_imported_mod_prefix(qual_prefix)
+            && self.find_const_init(short_v).is_some() {
+            return Some(self.lookup_const_sym_ty(short_v))
+        }
+        None
+    }
+
+    /// Fail-closed pattern validation for `PatIdent | PatVariant` (`DEF-123`, `DEF-306`, `D-76`):
+    /// validates enum variant ownership, built-in `Option`/`Result` scrutinees, and qualified or
+    /// unqualified `const` patterns (rejecting missing constants, payload sub-patterns, or type
+    /// mismatches on non-enum scrutinees with `E0205`).
+    pure fn check_match_ident_or_variant_pat(
+        inout self,
+        arena syntax.AstArena,
+        sc ScopeId,
+        pid syntax.PatId,
+        pn syntax.PatNode,
+        scrut_id SemTypeId,
+        scrut_t Ty,
+        sp syntax.Span,
+        inout covered List[Text],
+        inout has_wild Bool
+    ) {
+        let short_v = self.pat_short_variant(pn.name)
+        let qual_prefix = self.pat_qual_prefix(pn.name)
+        let scrut_owns_short = scrut_t.kind.tag() == TyKind.TyEnum.tag()
+            && self.enum_has_variant(scrut_t.name, short_v)
+            && (qual_prefix.is_empty() || qual_prefix == scrut_t.name
+            || qual_prefix.ends_with("." ++ scrut_t.name))
+        let is_builtin_res = !scrut_owns_short && (short_v == "Ok" || short_v == "Err")
+            && (qual_prefix.is_empty() || qual_prefix == "Result" || qual_prefix.ends_with(".Result"))
+        let is_builtin_opt = !scrut_owns_short && (short_v == "Some" || short_v == "None")
+            && (qual_prefix.is_empty() || qual_prefix == "Option" || qual_prefix.ends_with(".Option"))
+        let const_ty_opt = if !scrut_owns_short && !is_builtin_res && !is_builtin_opt {
+            self.resolve_const_pat_ty(pn.name, qual_prefix, short_v)
+        } else {
+            None
+        }
+        match const_ty_opt {
+            Some(cty) => {
+                // Named immutable `const` pattern (`D-76`: `op.match(m.REAL_CONST | K_B)` / `match op { ... }`)
+                if pn.sub_pats.len() > 0 {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "constant pattern `" ++ pn.name ++ "` cannot have sub-patterns",
+                        "remove pattern arguments or match against an enum variant",
+                        sp
+                    )
+                } else if cty.raw() != 0
+                    && scrut_t.kind.tag() != TyKind.TyUnknown.tag()
+                    && scrut_t.kind.tag() != TyKind.TyError.tag()
+                    && !self.types_compatible(scrut_id, cty) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "constant pattern `" ++ pn.name ++ "` of type `" ++ self.types.get(cty).display_name()
+                        ++ "` cannot match scrutinee type `" ++ scrut_t.display_name() ++ "`",
+                        "",
+                        sp
+                    )
+                }
+                return
+            }
+            None => {}
+        }
+        let is_var_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag()
+            || is_builtin_res || is_builtin_opt || self.find_variant_owner_enum(short_v).is_some()
+        if !is_var_pat {
+            has_wild = true
+            discard self.syms.insert(sc, SymKind.SymVar, pn.name, scrut_id, false, false)
+            return
+        }
+        if is_builtin_res {
+            if scrut_t.kind.tag() != TyKind.TyResult.tag() && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "pattern `" ++ pn.name ++ "` expects `Result[T, E]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
+                    "match variants that belong to the scrutinee's type",
+                    sp
+                )
+            }
+        } else if is_builtin_opt {
+            if scrut_t.kind.tag() != TyKind.TyOption.tag() && scrut_t.kind.tag() != TyKind.TyUnknown.tag() {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "pattern `" ++ pn.name ++ "` expects `Option[T]`, but scrutinee has type `" ++ scrut_t.display_name() ++ "`",
+                    "match variants that belong to the scrutinee's type",
+                    sp
+                )
+            }
+        } else if scrut_t.kind.tag() == TyKind.TyEnum.tag() {
+            let base_enum = strip_generic_inst_args(scrut_t.name)
+            let qual_matches = qual_prefix.is_empty()
+                || qual_prefix == scrut_t.name
+                || qual_prefix == base_enum
+                || qual_prefix.ends_with("." ++ scrut_t.name)
+                || qual_prefix.ends_with("." ++ base_enum)
+            if !qual_matches || !self.enum_has_variant(base_enum, short_v) {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "variant `" ++ pn.name ++ "` does not belong to enum `" ++ scrut_t.name ++ "`",
+                    "",
+                    sp
+                )
+            }
+        } else if scrut_t.kind.tag() != TyKind.TyUnknown.tag() && scrut_t.kind.tag() != TyKind.TyError.tag() {
+            let msg = if self.is_imported_mod_prefix(qual_prefix) {
+                "unknown constant or variant pattern `" ++ pn.name ++ "` for non-enum type `" ++ scrut_t.display_name() ++ "`"
+            } else {
+                "variant pattern `" ++ pn.name ++ "` cannot match non-enum type `" ++ scrut_t.display_name() ++ "`"
+            }
+            self.add_diag(DiagCode.E0205, msg, "", sp)
+        }
+        var all_irref = true
+        var spi = 0
+        while spi < pn.sub_pats.len() {
+            if !pat_is_irrefutable(arena, pn.sub_pats[spi], 0) {
+                all_irref = false
+                break
+            }
+            spi = v_inc(spi)
+        }
+        if all_irref {
+            covered.push(short_v)
+        }
+        self.bind_pattern(arena, sc, pid, scrut_id, 0)
+    }
+
+    pure fn resolve_index_expr_ty(
+        self,
+        arena syntax.AstArena,
+        tgt_id SemTypeId,
+        rhs_eid syntax.ExprId
+    ) SemTypeId {
+        let tgt_t = self.types.get(tgt_id)
+        let is_range_idx = match arena_get_expr(arena, rhs_eid) {
+            Some(rn) => rn.kind.tag() == syntax.ExprKind.ExRange.tag()
+            None => false
+        }
+        if is_range_idx
+            && (tgt_t.kind.tag() == TyKind.TyList.tag()
+            || tgt_t.kind.tag() == TyKind.TyBytes.tag()
+            || tgt_t.kind.tag() == TyKind.TyText.tag()) {
+            tgt_id
+        } else if tgt_t.kind.tag() == TyKind.TyList.tag() {
+            tgt_t.elem
+        } else if tgt_t.kind.tag() == TyKind.TyBytes.tag() {
+            self.types.lookup_named_type("UInt8")
+        } else if tgt_t.name == "Span" || tgt_t.name.starts_with("Span[")
+            || tgt_t.name == "MutSpan" || tgt_t.name.starts_with("MutSpan[") {
+            if tgt_t.elem.raw() > 0 { tgt_t.elem } else { self.types.lookup_named_type("UInt8") }
+        } else {
+            self.types.ty_unknown()
+        }
+    }
+}
+
+impl TypeTable {
+    pure fn init_builtin_simd_types(inout self) {
+        let simds = [
+            "Float32x4", "Float32x8", "Float64x2", "Float64x4",
+            "Int32x4", "Int64x2", "Int64x4", "UInt8x16", "V128"
+        ]
+        var si = 0
+        while si < simds.len() {
+            discard self.intern_prim(TyKind.TyRecord, simds[si])
+            si = v_inc(si)
+        }
+    }
+}

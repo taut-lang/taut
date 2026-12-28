@@ -1,7 +1,10 @@
 // packages/taut-math-proofs/sequences_and_order.taut
 // Verified Inductive Sequences, Closed-Form Summations, Exponential Laws & Classical Inequalities.
 
+import std.verify
+
 /// Recursive sum `0 + 1 + ... + n`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sum_to_contract")
 pub pure fn sum_to(n Int) Int
     requires n >= 0
     ensures result >= 0
@@ -24,6 +27,7 @@ pub ghost pure fn lemma_gauss_sum(n Int)
 }
 
 /// Recursive sum of the first `n` odd integers: `1 + 3 + ... + (2*n - 1)`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_sum_odds_contract")
 pub pure fn sum_odds(n Int) Int
     requires n >= 0
     ensures result >= 0
@@ -46,6 +50,7 @@ pub ghost pure fn lemma_sum_odds_eq_square(n Int)
 }
 
 /// Recursive power of two `2^n`.
+@verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pow2_contract")
 pub pure fn pow2(n Int) Int
     requires n >= 0
     ensures result >= 1

@@ -1,0 +1,1188 @@
+// packages/taut-compiler/driver/cache_cmd.taut
+// Centralized `tautc cache` Subcommand, `CacheStore` & Global CoW Shared Build Store (`CowStore`):
+//   tautc cache status [--json] [--cache-dir <dir>] [--store-dir <dir>]
+//   tautc cache du [--json] [--cache-dir <dir>] [--store-dir <dir>]
+//   tautc cache doctor [--fix|--quarantine] [--json] [--cache-dir <dir>] [--store-dir <dir>]
+//   tautc cache gc [--max-mb <N>] [--json] [--cache-dir <dir>] [--store-dir <dir>]
+//   tautc cache limit <MB> [--json] [--cache-dir <dir>] [--store-dir <dir>]
+//   tautc cache clear [--json] [--cache-dir <dir>] [--store-dir <dir>]
+//
+// Manages both local cache buckets (`verify-v2`/`tautmeta`/`fns`, `pkg-kbc-v1`, `test-v1`)
+// and the path- & DFS-order-independent Global CoW Store (`~/.taut/store` / `TAUT_STORE_DIR`)
+// with OS zero-copy cloning (`cp -c` APFS clonefile, `cp --reflink=auto`, atomic temp-rename fallback),
+// paired `.kbc`/`.o` LRU eviction, corrupt-artifact quarantine, and active lock protection.
+
+import std.crypto
+import std.encoding.json
+import std.ffi
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_verify_pure as tv
+
+pub const CACHE_CONFIG_SCHEMA Text = "taut-cache-config-v1"
+pub const CACHE_STATUS_SCHEMA Text = "taut-cache-status-v1"
+pub const CACHE_GC_SCHEMA Text = "taut-cache-gc-v1"
+pub const CACHE_LIMIT_SCHEMA Text = "taut-cache-limit-v1"
+pub const CACHE_CLEAR_SCHEMA Text = "taut-cache-clear-v1"
+pub const CACHE_CONFIG_FILENAME Text = "cache-config.json"
+pub const DEFAULT_CACHE_BUDGET_MB Int = 2048
+const BYTES_PER_MB Int = 1048576
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum CacheAction {
+    CacheStatus = 0
+    CacheGc     = 1
+    CacheLimit  = 2
+    CacheClear  = 3
+    CacheHelp   = 4
+    CacheDu     = 5
+    CacheDoctor = 6
+}
+
+pub record CacheCliConfig {
+    pub action      CacheAction
+    pub cache_dir   Text
+    pub store_dir   Text
+    pub max_mb      Option[CacheBudgetMb]
+    pub limit_mb    Option[CacheBudgetMb]
+    pub as_json     Bool
+    pub fix_corrupt Bool
+}
+
+pub record CacheBucketSummary {
+    pub name        Text
+    pub entry_count CacheEntryCount
+    pub total_bytes CacheBytes
+}
+
+pub record CacheStatusReport {
+    pub root_dir         Text
+    pub total_bytes      CacheBytes
+    pub total_entries    CacheEntryCount
+    pub configured_limit Option[CacheBudgetMb]
+    pub effective_limit  CacheBudgetMb
+    pub buckets          List[CacheBucketSummary]
+}
+
+impl CacheStatusReport {
+    pub pure fn format_human(self) Text {
+        self.format_human_impl()
+    }
+
+    pure fn format_human_impl(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("Cache root: ")
+        b.push_line(self.root_dir)
+        b.push("Total size: ")
+        b.push(CacheStore.format_bytes_human(self.total_bytes))
+        b.push(" (")
+        b.push_int(self.total_bytes.raw())
+        b.push(" B across ")
+        b.push_int(self.total_entries.raw())
+        b.push_line(" entry(ies))")
+        b.push("Soft limit: ")
+        b.push_int(self.effective_limit.raw())
+        match self.configured_limit {
+            Some(_) => b.push_line(" MB (configured)")
+            None => b.push_line(" MB (default)")
+        }
+        var i = 0
+        while i < self.buckets.len() {
+            let bk = self.buckets[i]
+            b.push("  ")
+            b.push(bk.name)
+            b.push(": ")
+            b.push(CacheStore.format_bytes_human(bk.total_bytes))
+            b.push(" (")
+            b.push_int(bk.entry_count.raw())
+            b.push_line(" entries)")
+            i = d_inc(i)
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        var barr List[json.JsonValue] = []
+        var i = 0
+        while i < self.buckets.len() {
+            let bk = self.buckets[i]
+            barr.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(bk.name))
+                .set("entries", json.JInt(bk.entry_count.raw()))
+                .set("bytes", json.JInt(bk.total_bytes.raw()))
+            )
+            i = d_inc(i)
+        }
+        let cfg_jv = match self.configured_limit {
+            Some(lim) => json.JInt(lim.raw())
+            None => json.JNull
+        }
+        json.JsonValue.object()
+        .set("schema", json.JStr(CACHE_STATUS_SCHEMA))
+        .set("root_dir", json.JStr(self.root_dir))
+        .set("total_bytes", json.JInt(self.total_bytes.raw()))
+        .set("total_entries", json.JInt(self.total_entries.raw()))
+        .set("configured_limit_mb", cfg_jv)
+        .set("effective_limit_mb", json.JInt(self.effective_limit.raw()))
+        .set("buckets", json.JArr(barr))
+        .stringify()
+    }
+}
+
+pub record CacheGcReport {
+    pub root_dir          Text
+    pub target_bytes      CacheBytes
+    pub before_bytes      CacheBytes
+    pub after_bytes       CacheBytes
+    pub freed_bytes       CacheBytes
+    pub entries_before    CacheEntryCount
+    pub entries_evicted   CacheEntryCount
+    pub entries_remaining CacheEntryCount
+}
+
+impl CacheGcReport {
+    pub pure fn format_human(self) Text {
+        self.format_human_impl()
+    }
+
+    pure fn format_human_impl(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("CACHE GC OK: root=")
+        b.push(self.root_dir)
+        b.push(" | evicted=")
+        b.push_int(self.entries_evicted.raw())
+        b.push("/")
+        b.push_int(self.entries_before.raw())
+        b.push(" entries | freed=")
+        b.push(CacheStore.format_bytes_human(self.freed_bytes))
+        b.push(" | remaining=")
+        b.push(CacheStore.format_bytes_human(self.after_bytes))
+        b.push(" (budget=")
+        b.push(CacheStore.format_bytes_human(self.target_bytes))
+        b.push_line(")")
+        b.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("schema", json.JStr(CACHE_GC_SCHEMA))
+        .set("root_dir", json.JStr(self.root_dir))
+        .set("target_bytes", json.JInt(self.target_bytes.raw()))
+        .set("before_bytes", json.JInt(self.before_bytes.raw()))
+        .set("after_bytes", json.JInt(self.after_bytes.raw()))
+        .set("freed_bytes", json.JInt(self.freed_bytes.raw()))
+        .set("entries_before", json.JInt(self.entries_before.raw()))
+        .set("entries_evicted", json.JInt(self.entries_evicted.raw()))
+        .set("entries_remaining", json.JInt(self.entries_remaining.raw()))
+        .stringify()
+    }
+}
+
+pub record CacheLimitReport {
+    pub root_dir    Text
+    pub config_path Text
+    pub limit_mb    CacheBudgetMb
+}
+
+impl CacheLimitReport {
+    pub pure fn format_human(self) Text {
+        "CACHE LIMIT SET: " ++ text.from_int(self.limit_mb.raw())
+            ++ " MB (saved to `" ++ self.config_path ++ "`)\n"
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("schema", json.JStr(CACHE_LIMIT_SCHEMA))
+        .set("root_dir", json.JStr(self.root_dir))
+        .set("config_path", json.JStr(self.config_path))
+        .set("limit_mb", json.JInt(self.limit_mb.raw()))
+        .stringify()
+    }
+}
+
+pub record CacheClearReport {
+    pub root_dir        Text
+    pub freed_bytes     CacheBytes
+    pub entries_removed CacheEntryCount
+}
+
+impl CacheClearReport {
+    pub pure fn format_human(self) Text {
+        self.format_human_impl()
+    }
+
+    pure fn format_human_impl(self) Text {
+        "CACHE CLEAR OK: root=" ++ self.root_dir
+            ++ " | removed=" ++ text.from_int(self.entries_removed.raw())
+            ++ " entries | freed=" ++ CacheStore.format_bytes_human(self.freed_bytes) ++ "\n"
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("schema", json.JStr(CACHE_CLEAR_SCHEMA))
+        .set("root_dir", json.JStr(self.root_dir))
+        .set("freed_bytes", json.JInt(self.freed_bytes.raw()))
+        .set("entries_removed", json.JInt(self.entries_removed.raw()))
+        .stringify()
+    }
+}
+
+record ScannedCacheFile {
+    path       Text
+    bucket     Text
+    size_bytes Int
+    mtime_ns   Int
+}
+
+record GcEntryUnit {
+    primary_path Text
+    files        List[Text]
+    size_bytes   Int
+    mtime_ns     Int
+}
+
+/// Centralized OOP cache store over `<cache_root>` (honoring `--cache-dir`, `TAUT_CACHE_DIR`, `$HOME/.cache/taut`).
+pub record CacheStore {
+    root Text
+}
+
+impl CacheStore {
+    /// Resolves the canonical cache root directory without mutating disk.
+    pub fn resolve_root(dir_override Text) Result[Text, Text]
+        ensures match result { Ok(_) => dir_override.len() <= 65536, Err(_) => true }
+    {
+        if dir_override.len() > 65536 {
+            return Err("error: cache directory path exceeds maximum length")
+        }
+        let ov = dir_override.trim()
+        if !ov.is_empty() {
+            return Ok(loader.PathUtil.normalize(ov))
+        }
+        let env_dir = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+        if !env_dir.is_empty() {
+            return Ok(loader.PathUtil.normalize(env_dir))
+        }
+        let home = (env.Env.get("HOME") ?? "").trim()
+        if !home.is_empty() {
+            return Ok(loader.PathUtil.join(loader.PathUtil.normalize(home), ".cache/taut"))
+        }
+        Err("error: cannot resolve cache directory (set `TAUT_CACHE_DIR`, `HOME`, or pass `--cache-dir <dir>`)")
+    }
+
+    /// Opens a `CacheStore` anchored at `dir_override` (or `TAUT_CACHE_DIR` / `$HOME/.cache/taut`).
+    pub fn open(dir_override Text) Result[CacheStore, Text]
+        ensures match result { Ok(_) => dir_override.len() <= 65536, Err(_) => true }
+    {
+        if dir_override.len() > 65536 {
+            return Err("error: cache directory path exceeds maximum length")
+        }
+        let r = CacheStore.resolve_root(dir_override)?
+        Ok(CacheStore { root = r })
+    }
+
+    pub pure fn root_dir(self) Text {
+        self.root
+    }
+
+    pub pure fn config_path(self) Text {
+        self.config_path_impl()
+    }
+
+    pure fn config_path_impl(self) Text {
+        loader.PathUtil.join(self.root, CACHE_CONFIG_FILENAME)
+    }
+
+    /// Updates a cache entry's access/modification timestamp to now for accurate LRU eviction.
+    pub fn touch_lru(path Text) Bool
+        ensures path.len() == 0 => !result
+    {
+        var ok = false
+        if path.len() > 0 && fs.is_file(path) {
+            discard fs.utimensat(fs.AT_FDCWD, path, fs.UTIME_NOW, fs.UTIME_NOW, 0)
+            ok = true
+        }
+        path.len() > 0 && ok
+    }
+
+    pub pure fn format_bytes_human(bytes CacheBytes) Text {
+        CacheStore.format_bytes_human_impl(bytes)
+    }
+
+    pure fn format_bytes_human_impl(bytes CacheBytes) Text {
+        let n = bytes.raw()
+        if n < 1024 {
+            return text.from_int(n) ++ " B"
+        }
+        if n < BYTES_PER_MB {
+            let kb = n / 1024
+            let tenths = ((n % 1024) * 10) / 1024
+            return text.from_int(kb) ++ "." ++ text.from_int(tenths) ++ " KB"
+        }
+        let mb = n / BYTES_PER_MB
+        let tenths = ((n % BYTES_PER_MB) * 10) / BYTES_PER_MB
+        text.from_int(mb) ++ "." ++ text.from_int(tenths) ++ " MB"
+    }
+
+    pure fn classify_bucket(rel_top Text) Text {
+        if rel_top.match("verify-v2" | "tautc-verify-v2" | "tautmeta" | "fns" | "verify-meta") {
+            "verify"
+        } else if rel_top.match("pkg-kbc-v1" | "tautc-pkg-kbc-v1" | "codegen-obj" | "kbc" | "obj") {
+            "pkg-kbc"
+        } else if rel_top.match("test-v1" | "tautc-test-v1" | "test-results") {
+            "test"
+        } else {
+            "other"
+        }
+    }
+
+    fn file_mtime_ns(path Text) Int
+        ensures result >= 0
+    {
+        var out = 0
+        match fs.stat_posix(path) {
+            Ok(ps) => {
+                let ns = ps.mtime_ns
+                if ns > 0 { out = ns }
+            }
+            // @allow(silent_err_swallow: fallback to portable fs.stat mtime_ms on non-POSIX hosts)
+            Err(_) => {
+                let st = fs.stat(path)
+                let ms = st.mtime_ms
+                if ms > 0 && ms <= 9000000000000 { out = ms * 1000000 }
+            }
+        }
+        if out >= 0 { out } else { 0 }
+    }
+
+    fn scan_dir_rec(
+        cur_dir Text,
+        bucket Text,
+        depth Int,
+        inout out List[ScannedCacheFile]
+    ) Int
+        ensures result >= 0
+    {
+        if depth > 8 || out.len() >= 65536 || !fs.is_dir(cur_dir) {
+            return 0
+        }
+        let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var added = 0
+        var i = 0
+        while i < ents.len() && out.len() < 65536
+            invariant added >= 0 && i >= 0
+        {
+            let nm = ents[i]
+            if depth == 0 && (nm.match(CACHE_CONFIG_FILENAME | "z3-pool" | "jobserver") || nm.starts_with(".")) {
+                i = d_inc(i)
+                continue
+            }
+            let full = loader.PathUtil.join(cur_dir, nm)
+            if fs.is_dir(full) {
+                let next_bucket = if depth == 0 { CacheStore.classify_bucket(nm) } else { bucket }
+                let sub = CacheStore.scan_dir_rec(full, next_bucket, d_inc(depth), out)
+                added = d_add(added, sub)
+            } else if fs.is_file(full) {
+                let st = fs.stat(full)
+                let sz = if st.size > 0 { st.size } else { 0 }
+                let mt = CacheStore.file_mtime_ns(full)
+                let eff_bucket = if depth == 0 { "other" } else { bucket }
+                out.push(ScannedCacheFile { path = full, bucket = eff_bucket, size_bytes = sz, mtime_ns = mt })
+                added = d_inc(added)
+            }
+            i = d_inc(i)
+        }
+        added
+    }
+
+    fn scan_files(self) List[ScannedCacheFile]
+        ensures self.root.len() == 0 => result.len() == 0
+    {
+        if self.root.len() == 0 {
+            []
+        } else {
+            var out List[ScannedCacheFile] = []
+            if fs.is_dir(self.root) {
+                discard CacheStore.scan_dir_rec(self.root, "other", 0, out)
+            }
+            out
+        }
+    }
+
+    /// Reads persisted soft budget (`limit_mb`) from `cache-config.json`, returning `None` if absent/invalid.
+    pub fn read_configured_limit(self) Option[CacheBudgetMb]
+        ensures match result { Some(_) => self.root.len() > 0, None => true }
+    {
+        if self.root.len() == 0 {
+            return None
+        }
+        let cfg_p = self.config_path()
+        if !fs.is_file(cfg_p) {
+            return None
+        }
+        let raw = match fs.read(cfg_p) {
+            Ok(s) => s
+            // @allow(silent_err_swallow: unreadable cache config falls back to default budget)
+            Err(_) => { return None }
+        }
+        let jv = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            // @allow(silent_err_swallow: malformed cache config falls back to default budget)
+            Err(_) => { return None }
+        }
+        if (jv.get_str("schema") ?? "") != CACHE_CONFIG_SCHEMA {
+            return None
+        }
+        let mb = jv.get_int("limit_mb") ?? return None
+        match CacheBudgetMb.try_from(mb) {
+            Some(b) => { return Some(b) }
+            None => {}
+        }
+        None
+    }
+
+    pub fn effective_budget_mb(self) CacheBudgetMb
+        ensures self.root.len() == 0 => result.raw() == DEFAULT_CACHE_BUDGET_MB
+    {
+        if self.root.len() == 0 {
+            return CacheBudgetMb.from(DEFAULT_CACHE_BUDGET_MB)
+        }
+        let s_arg = self
+        let chosen = s_arg.read_configured_limit() ?? CacheBudgetMb.from(DEFAULT_CACHE_BUDGET_MB)
+        let raw = chosen.raw()
+        let lo = if raw < 1 { 1 } else { raw }
+        let clamped = if lo > 1048576 { 1048576 } else { lo }
+        CacheBudgetMb.from(clamped)
+    }
+
+    /// Persists a soft budget (`1..=1048576` MB) atomically into `<cache_root>/cache-config.json`.
+    pub fn set_limit(self, budget CacheBudgetMb) Result[CacheLimitReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
+        if !fs.is_dir(self.root) && !fs.mkdir_all(self.root) {
+            return Err("error: failed to create cache root `" ++ self.root ++ "`")
+        }
+        let payload = json.JsonValue.object()
+        .set("schema", json.JStr(CACHE_CONFIG_SCHEMA))
+        .set("limit_mb", json.JInt(budget.raw()))
+        .stringify()
+        let dst = self.config_path()
+        let nonce = match crypto.random_bytes(6) {
+            Ok(bs) => crypto.crypto_bytes_to_hex(bs)
+            // @allow(silent_err_swallow: static suffix fallback for atomic config write)
+            Err(_) => "tmp"
+        }
+        let tmp = dst ++ "." ++ nonce ++ ".tmp"
+        match fs.write(tmp, payload ++ "\n") {
+            Ok(_) => {}
+            Err(e) => { return Err("error: failed to write cache config `" ++ tmp ++ "`: " ++ e.message()) }
+        }
+        if !fs.rename(tmp, dst) {
+            discard fs.remove_file(tmp)
+            match fs.write(dst, payload ++ "\n") {
+                Ok(_) => {}
+                Err(e) => { return Err("error: failed to save cache config `" ++ dst ++ "`: " ++ e.message()) }
+            }
+        }
+        Ok(CacheLimitReport { root_dir = self.root, config_path = dst, limit_mb = budget })
+    }
+
+    /// Builds a structured status report across all cache buckets under `self.root`.
+    pub fn status(self) CacheStatusReport
+        ensures result.buckets.len() >= 3
+    {
+        let files = self.scan_files()
+        var v_cnt = 0
+        var v_bytes = 0
+        var k_cnt = 0
+        var k_bytes = 0
+        var t_cnt = 0
+        var t_bytes = 0
+        var o_cnt = 0
+        var o_bytes = 0
+        var i = 0
+        while i < files.len()
+            invariant i >= 0
+            invariant v_cnt >= 0 && v_bytes >= 0
+            invariant k_cnt >= 0 && k_bytes >= 0
+            invariant t_cnt >= 0 && t_bytes >= 0
+            invariant o_cnt >= 0 && o_bytes >= 0
+        {
+            let f = files[i]
+            if f.bucket == "verify" {
+                v_cnt = d_inc(v_cnt)
+                v_bytes = d_add(v_bytes, f.size_bytes)
+            } else if f.bucket == "pkg-kbc" {
+                k_cnt = d_inc(k_cnt)
+                k_bytes = d_add(k_bytes, f.size_bytes)
+            } else if f.bucket == "test" {
+                t_cnt = d_inc(t_cnt)
+                t_bytes = d_add(t_bytes, f.size_bytes)
+            } else {
+                o_cnt = d_inc(o_cnt)
+                o_bytes = d_add(o_bytes, f.size_bytes)
+            }
+            i = d_inc(i)
+        }
+        let tot_b = d_add(d_add(v_bytes, k_bytes), d_add(t_bytes, o_bytes))
+        let tot_e = d_add(d_add(v_cnt, k_cnt), d_add(t_cnt, o_cnt))
+        var buckets List[CacheBucketSummary] = [
+            CacheBucketSummary { name = "verify", entry_count = CacheEntryCount.from(v_cnt), total_bytes = CacheBytes.from(v_bytes) },
+            CacheBucketSummary { name = "pkg-kbc", entry_count = CacheEntryCount.from(k_cnt), total_bytes = CacheBytes.from(k_bytes) },
+            CacheBucketSummary { name = "test", entry_count = CacheEntryCount.from(t_cnt), total_bytes = CacheBytes.from(t_bytes) },
+        ]
+        if o_cnt > 0 {
+            buckets.push(CacheBucketSummary {
+                    name = "other"
+                    entry_count = CacheEntryCount.from(o_cnt)
+                    total_bytes = CacheBytes.from(o_bytes)
+            })
+        }
+        let cfg_lim = self.read_configured_limit()
+        let eff_lim = cfg_lim ?? CacheBudgetMb.from(DEFAULT_CACHE_BUDGET_MB)
+        CacheStatusReport {
+            root_dir = self.root
+            total_bytes = CacheBytes.from(tot_b)
+            total_entries = CacheEntryCount.from(tot_e)
+            configured_limit = cfg_lim
+            effective_limit = eff_lim
+            buckets = buckets
+        }
+    }
+
+    pure fn logical_group_key(path Text) Text {
+        match path.strip_suffix(".kbcmeta.json") {
+            Some(stem) => stem ++ ".kbc"
+            None => match path.strip_suffix(".objmeta.json") {
+                Some(stem) => stem ++ ".o"
+                None => path
+            }
+        }
+    }
+
+    pure fn build_gc_units(files List[ScannedCacheFile]) List[GcEntryUnit] {
+        var units List[GcEntryUnit] = []
+        var key_idx = tv.StrIndex.with_capacity(if files.len() > 16 { files.len() } else { 16 })
+        var i = 0
+        while i < files.len() {
+            let f = files[i]
+            let gkey = CacheStore.logical_group_key(f.path)
+            let slot = key_idx.get(gkey)
+            if slot >= 0 && slot < units.len() {
+                var u = units[slot]
+                u.files.push(f.path)
+                u.size_bytes = d_add(u.size_bytes, f.size_bytes)
+                if f.mtime_ns > u.mtime_ns {
+                    u.mtime_ns = f.mtime_ns
+                }
+                units[slot] = u
+            } else {
+                let nslot = units.len()
+                key_idx.insert_if_absent(gkey, nslot)
+                units.push(GcEntryUnit {
+                        primary_path = gkey
+                        files = [f.path]
+                        size_bytes = f.size_bytes
+                        mtime_ns = f.mtime_ns
+                })
+            }
+            i = d_inc(i)
+        }
+        // Sort ascending by `mtime_ns` (oldest = least recently used first), tie-break by path.
+        var j = 1
+        while j < units.len()
+            invariant j >= 1
+        {
+            let key = units[j]
+            var k = j
+            while k > 0 && k < units.len()
+                invariant k >= 0 && k <= units.len()
+            {
+                let prev = units[k - 1]
+                let older = key.mtime_ns < prev.mtime_ns
+                    || (key.mtime_ns == prev.mtime_ns && key.primary_path < prev.primary_path)
+                if !older {
+                    break
+                }
+                units[k] = prev
+                k = d_dec(k)
+            }
+            if k >= 0 && k < units.len() {
+                units[k] = key
+            }
+            j = d_inc(j)
+        }
+        units
+    }
+
+    /// Runs LRU garbage collection down to `max_bytes`, keeping the most-recently-used entries.
+    pub fn gc_to_bytes(self, max_bytes CacheBytes) Result[CacheGcReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
+        let files = self.scan_files()
+        let units = CacheStore.build_gc_units(files)
+        var total_b = 0
+        var i = 0
+        while i < units.len()
+            invariant i >= 0 && total_b >= 0
+        {
+            total_b = d_add(total_b, units[i].size_bytes)
+            i = d_inc(i)
+        }
+        var rem_b = total_b
+        var freed_b = 0
+        var evicted_entries = 0
+        let total_entries = units.len()
+        i = 0
+        while i < units.len() && rem_b > max_bytes.raw()
+            invariant i >= 0 && rem_b >= 0 && freed_b >= 0 && evicted_entries >= 0
+        {
+            let u = units[i]
+            var all_ok = true
+            var fi = 0
+            while fi < u.files.len()
+                invariant fi >= 0
+            {
+                if fs.is_file(u.files[fi]) && !fs.remove_file(u.files[fi]) {
+                    all_ok = false
+                }
+                fi = d_inc(fi)
+            }
+            if all_ok {
+                evicted_entries = d_inc(evicted_entries)
+                freed_b = d_add(freed_b, u.size_bytes)
+                rem_b = if rem_b > u.size_bytes { rem_b - u.size_bytes } else { 0 }
+            }
+            i = d_inc(i)
+        }
+        let rem_entries = if total_entries > evicted_entries { total_entries - evicted_entries } else { 0 }
+        Ok(CacheGcReport {
+                root_dir = self.root
+                target_bytes = max_bytes
+                before_bytes = CacheBytes.from(total_b)
+                after_bytes = CacheBytes.from(rem_b)
+                freed_bytes = CacheBytes.from(freed_b)
+                entries_before = CacheEntryCount.from(total_entries)
+                entries_evicted = CacheEntryCount.from(evicted_entries)
+                entries_remaining = CacheEntryCount.from(rem_entries)
+        })
+    }
+
+    /// Runs LRU garbage collection honoring explicit `--max-mb`, persisted `limit_mb`, or default `2048 MB`.
+    pub fn gc(self, max_mb_opt Option[CacheBudgetMb]) Result[CacheGcReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
+        let budget = max_mb_opt ?? self.effective_budget_mb()
+        let target_b = budget.raw() * BYTES_PER_MB
+        let safe_target_b = if target_b >= 0 { target_b } else { 0 }
+        let rep = self.gc_to_bytes(CacheBytes.from(safe_target_b))?
+        Ok(rep)
+    }
+
+    /// Clears all evictable cache artifacts across all buckets while preserving `cache-config.json` & `z3-pool/`.
+    pub fn clear(self) Result[CacheClearReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
+        let files = self.scan_files()
+        var freed_b = 0
+        var removed = 0
+        var i = 0
+        while i < files.len()
+            invariant i >= 0 && freed_b >= 0 && removed >= 0
+        {
+            let f = files[i]
+            if fs.is_file(f.path) && fs.remove_file(f.path) {
+                freed_b = d_add(freed_b, f.size_bytes)
+                removed = d_inc(removed)
+            }
+            i = d_inc(i)
+        }
+        Ok(CacheClearReport {
+                root_dir = self.root
+                freed_bytes = CacheBytes.from(freed_b)
+                entries_removed = CacheEntryCount.from(removed)
+        })
+    }
+}
+
+/// Global Content-Addressed CoW Shared Build Store (`~/.taut/store` / `TAUT_STORE_DIR` / `--store-dir`).
+/// Uses OS zero-copy cloning (`cp -c` APFS clonefile on macOS, `cp --reflink=auto` on Linux,
+/// safe atomic temp-rename copy fallback elsewhere) for zero extra disk blocks across worktrees.
+pub record CowStore {
+    root Text
+}
+
+impl CowStore {
+    /// Resolves the canonical Global CoW Store root:
+    ///   1. `--store-dir` override
+    ///   2. `TAUT_STORE_DIR` env var
+    ///   3. `--cache-dir` override -> `<cache_dir>/store`
+    ///   4. `TAUT_CACHE_DIR` env var -> `<TAUT_CACHE_DIR>/store`
+    ///   5. `$HOME/.taut/store`
+    pub fn resolve_root(store_override Text, cache_override Text) Result[Text, Text]
+        ensures match result { Ok(_) => store_override.len() <= 65536 && cache_override.len() <= 65536, Err(_) => true }
+    {
+        if store_override.len() > 65536 || cache_override.len() > 65536 {
+            return Err("error: CoW store directory path exceeds maximum length")
+        }
+        let sov = store_override.trim()
+        if !sov.is_empty() {
+            return Ok(loader.PathUtil.normalize(sov))
+        }
+        let env_s = (env.Env.get("TAUT_STORE_DIR") ?? "").trim()
+        if !env_s.is_empty() {
+            return Ok(loader.PathUtil.normalize(env_s))
+        }
+        let cov = cache_override.trim()
+        if !cov.is_empty() {
+            return Ok(loader.PathUtil.join(loader.PathUtil.normalize(cov), "store"))
+        }
+        let env_c = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+        if !env_c.is_empty() {
+            return Ok(loader.PathUtil.join(loader.PathUtil.normalize(env_c), "store"))
+        }
+        let home = (env.Env.get("HOME") ?? "").trim()
+        if !home.is_empty() {
+            return Ok(loader.PathUtil.join(loader.PathUtil.normalize(home), ".taut/store"))
+        }
+        Err("error: cannot resolve CoW store directory (set `TAUT_STORE_DIR`, `HOME`, or pass `--store-dir <dir>`)")
+    }
+
+    pub fn open(store_override Text, cache_override Text) Result[CowStore, Text]
+        ensures match result { Ok(_) => store_override.len() <= 65536 && cache_override.len() <= 65536, Err(_) => true }
+    {
+        if store_override.len() > 65536 || cache_override.len() > 65536 {
+            return Err("error: CoW store directory path exceeds maximum length")
+        }
+        let r = CowStore.resolve_root(store_override, cache_override)?
+        Ok(CowStore { root = r })
+    }
+
+    pub fn open_for_opts(opts CompileOptions) Result[CowStore, Text]
+        ensures match result { Ok(_) => opts.store_dir.len() <= 65536 && opts.cache_dir.len() <= 65536, Err(_) => true }
+    {
+        if opts.store_dir.len() > 65536 || opts.cache_dir.len() > 65536 {
+            return Err("error: CoW store directory path exceeds maximum length")
+        }
+        let s = CowStore.open(opts.store_dir, opts.cache_dir)?
+        Ok(s)
+    }
+
+    pub pure fn root_dir(self) Text {
+        self.root
+    }
+
+    pub pure fn verify_meta_dir(self) Text { self.verify_meta_dir_impl() }
+    pure fn verify_meta_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/verify-meta") }
+
+    pub pure fn codegen_kbc_dir(self) Text { self.codegen_kbc_dir_impl() }
+    pure fn codegen_kbc_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/codegen-obj/kbc") }
+
+    pub pure fn codegen_obj_dir(self) Text { self.codegen_obj_dir_impl() }
+    pure fn codegen_obj_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/codegen-obj/obj") }
+
+    pub pure fn test_results_dir(self) Text { self.test_results_dir_impl() }
+    pure fn test_results_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/test-results") }
+
+    pub pure fn quarantine_dir(self) Text { self.quarantine_dir_impl() }
+    pure fn quarantine_dir_impl(self) Text { loader.PathUtil.join(self.root, "quarantine") }
+
+    fn make_nonce(fallback Text = "tmp0") Text
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        let out = match crypto.random_bytes(6) {
+            Ok(bs) => crypto.crypto_bytes_to_hex(bs)
+            // @allow(silent_err_swallow: deterministic fallback suffix if CSPRNG fails)
+            Err(_) => fallback
+        }
+        if out.len() >= 1 || fallback.len() == 0 { out } else { fallback }
+    }
+
+    /// Crash-safe atomic write of `content` via sibling temp file + `fs.rename`.
+    pub fn write_text_atomic(dst Text, content Text) Result[Bool, Text]
+        ensures match result { Ok(_) => dst.len() > 0, Err(_) => true }
+    {
+        if dst.len() == 0 {
+            return Err("error: empty atomic write path")
+        }
+        let pdir = loader.PathUtil.parent_dir(dst)
+        if !pdir.is_empty() && !fs.is_dir(pdir) && !fs.mkdir_all(pdir) {
+            return Err("error: failed to create parent dir `" ++ pdir ++ "`")
+        }
+        let tmp = dst ++ "." ++ CowStore.make_nonce() ++ ".tmp"
+        match fs.write(tmp, content) {
+            Ok(_) => {}
+            Err(e) => { return Err("error: failed to write `" ++ tmp ++ "`: " ++ e.message()) }
+        }
+        if !fs.rename(tmp, dst) {
+            discard fs.remove_file(tmp)
+            match fs.write(dst, content) {
+                Ok(_) => {}
+                Err(e) => { return Err("error: failed to save `" ++ dst ++ "`: " ++ e.message()) }
+            }
+        }
+        Ok(true)
+    }
+
+    /// Crash-safe OS zero-copy CoW file clone (`cp -c` APFS clonefile -> `cp --reflink=auto` ->
+    /// atomic byte copy) into a unique sibling temp file followed by atomic `fs.rename(tmp, dst)`.
+    pub fn cow_copy_atomic(src Text, dst Text) Result[CowCopyMode, Text]
+        ensures match result { Ok(_) => src.len() > 0 && dst.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 || dst.len() == 0 {
+            return Err("error: empty CoW copy path")
+        }
+        if !fs.is_file(src) {
+            return Err("error: CoW copy source not found: `" ++ src ++ "`")
+        }
+        let pdir = loader.PathUtil.parent_dir(dst)
+        if !pdir.is_empty() && !fs.is_dir(pdir) && !fs.mkdir_all(pdir) {
+            return Err("error: failed to create CoW destination dir `" ++ pdir ++ "`")
+        }
+        let tmp = dst ++ ".cow." ++ CowStore.make_nonce() ++ ".tmp"
+        var mode = CowCopyMode.CowAtomicCopy
+        var cloned = false
+        let apfs = process.Process.spawn_capture("cp", ["-c", src, tmp])
+        if apfs.is_ok() && fs.is_file(tmp) {
+            mode = CowCopyMode.CowApfsClone
+            cloned = true
+        } else {
+            if fs.is_file(tmp) { discard fs.remove_file(tmp) }
+            let refl = process.Process.spawn_capture("cp", ["--reflink=auto", src, tmp])
+            if refl.is_ok() && fs.is_file(tmp) {
+                mode = CowCopyMode.CowReflink
+                cloned = true
+            } else {
+                if fs.is_file(tmp) { discard fs.remove_file(tmp) }
+                let bs = match fs.read_bytes(src) {
+                    Ok(b) => b
+                    Err(e) => { return Err("error: CoW fallback read failed for `" ++ src ++ "`: " ++ e.message()) }
+                }
+                match fs.write_bytes(tmp, bs) {
+                    Ok(_) => {
+                        mode = CowCopyMode.CowAtomicCopy
+                        cloned = true
+                    }
+                    Err(e) => {
+                        discard fs.remove_file(tmp)
+                        return Err("error: CoW fallback write failed for `" ++ tmp ++ "`: " ++ e.message())
+                    }
+                }
+            }
+        }
+        if !cloned || !fs.rename(tmp, dst) {
+            discard fs.remove_file(tmp)
+            return Err("error: atomic rename failed during CoW store transfer to `" ++ dst ++ "`")
+        }
+        Ok(mode)
+    }
+
+    /// Probes the CoW filesystem capability on `self.root` cleanly without leaving probe files.
+    pub fn probe_cow_mode(self) CowCopyMode
+        ensures self.root.len() == 0 => result.tag() == CowCopyMode.CowAtomicCopy.tag()
+    {
+        if self.root.len() == 0 {
+            CowCopyMode.CowAtomicCopy
+        } else if !fs.is_dir(self.root) && !fs.mkdir_all(self.root) {
+            CowCopyMode.CowAtomicCopy
+        } else {
+            let nonce = CowStore.make_nonce()
+            let p_src = loader.PathUtil.join(self.root, ".cow_probe_src_" ++ nonce)
+            let p_dst = loader.PathUtil.join(self.root, ".cow_probe_dst_" ++ nonce)
+            let mode = match fs.write(p_src, "taut-cow-probe-v1\n") {
+                Ok(_) => match CowStore.cow_copy_atomic(p_src, p_dst) {
+                    Ok(m) => m
+                    // @allow(silent_err_swallow: fallback to atomic copy mode if CoW probe fails)
+                    Err(_) => CowCopyMode.CowAtomicCopy
+                }
+                // @allow(silent_err_swallow: unwritable root defaults to atomic copy mode)
+                Err(_) => CowCopyMode.CowAtomicCopy
+            }
+            if fs.is_file(p_src) { discard fs.remove_file(p_src) }
+            if fs.is_file(p_dst) { discard fs.remove_file(p_dst) }
+            mode
+        }
+    }
+
+    /// Atomically moves a corrupt store/cache artifact into `<store_root>/quarantine/`.
+    pub fn quarantine_file(self, bad_path Text) Result[Text, Text]
+        ensures match result { Ok(_) => bad_path.len() > 0, Err(_) => true }
+    {
+        if bad_path.len() == 0 {
+            return Err("error: empty quarantine path")
+        }
+        let qdir = self.quarantine_dir()
+        if !fs.is_dir(qdir) && !fs.mkdir_all(qdir) {
+            return Err("error: failed to create quarantine dir `" ++ qdir ++ "`")
+        }
+        let dst = loader.PathUtil.join(qdir, CowStore.make_nonce() ++ "_" ++ loader.PathUtil.file_name(bad_path))
+        if fs.rename(bad_path, dst) {
+            return Ok(dst)
+        }
+        match CowStore.cow_copy_atomic(bad_path, dst) {
+            Ok(_) => {
+                discard fs.remove_file(bad_path)
+                Ok(dst)
+            }
+            Err(e) => Err(e)
+        }
+    }
+}
+
+pub record CacheCmd {}
+
+impl CacheCmd {
+    pub pure fn usage() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("tautc cache — Inspect, audit, budget, GC (LRU), or clear compiler cache & CoW store")
+        b.push_line("")
+        b.push_line("Usage:")
+        b.push_line("  tautc cache status [--json] [--cache-dir <dir>] [--store-dir <dir>]")
+        b.push_line("  tautc cache du [--json] [--cache-dir <dir>] [--store-dir <dir>]")
+        b.push_line("  tautc cache doctor [--fix|--quarantine] [--json] [--cache-dir <dir>] [--store-dir <dir>]")
+        b.push_line("  tautc cache gc [--max-mb <N>] [--json] [--cache-dir <dir>] [--store-dir <dir>]")
+        b.push_line("  tautc cache limit <MB> [--json] [--cache-dir <dir>] [--store-dir <dir>]")
+        b.push_line("  tautc cache clear [--json] [--cache-dir <dir>] [--store-dir <dir>]")
+        b.push_line("  tautc cache --help")
+        b.finish()
+    }
+
+    pure fn parse_budget_mb(flag_name Text, raw Text) Result[CacheBudgetMb, Text] {
+        match raw.trim().parse_int() {
+            Ok(n) => match CacheBudgetMb.try_from(n) {
+                Some(b) => Ok(b)
+                None => Err("error: `" ++ flag_name ++ "` must be an integer in 1..=1048576 (MB), got `" ++ raw ++ "`")
+            }
+            Err(_) => Err("error: `" ++ flag_name ++ "` expects a positive integer (MB), got `" ++ raw ++ "`")
+        }
+    }
+
+    pub pure fn parse_args(tail List[Text]) Result[CacheCliConfig, Text]
+        ensures match result { Ok(_) => true, Err(_) => tail.len() > 0 }
+    {
+        if tail.len() == 0 {
+            return Ok(CacheCliConfig {
+                    action = CacheAction.CacheHelp
+                    cache_dir = ""
+                    store_dir = ""
+                    max_mb = None
+                    limit_mb = None
+                    as_json = false
+                    fix_corrupt = false
+            })
+        }
+        var subcmd = ""
+        var cache_dir = ""
+        var store_dir = ""
+        var max_mb Option[CacheBudgetMb] = None
+        var limit_mb Option[CacheBudgetMb] = None
+        var as_json = false
+        var fix_corrupt = false
+        var want_help = false
+
+        var i = 0
+        while i < tail.len()
+            invariant i >= 0
+        {
+            let a = tail[i]
+            if a.match("-h" | "--help" | "help") {
+                want_help = true
+            } else if a == "--json" {
+                as_json = true
+            } else if a.match("--fix" | "--quarantine") {
+                fix_corrupt = true
+            } else if a.starts_with("--cache-dir=") {
+                cache_dir = a[12..a.len()].trim()
+                if cache_dir.is_empty() {
+                    return Err("error: `--cache-dir=` requires a non-empty directory path")
+                }
+            } else if a.starts_with("--store-dir=") {
+                store_dir = a[12..a.len()].trim()
+                if store_dir.is_empty() {
+                    return Err("error: `--store-dir=` requires a non-empty directory path")
+                }
+            } else if a.starts_with("--dir=") {
+                cache_dir = a[6..a.len()].trim()
+                if cache_dir.is_empty() {
+                    return Err("error: `--dir=` requires a non-empty directory path")
+                }
+            } else if a.starts_with("--max-mb=") {
+                max_mb = Some(CacheCmd.parse_budget_mb("--max-mb", a[9..a.len()])?)
+            } else if a.match("--cache-dir" | "--store-dir" | "--dir" | "--max-mb") {
+                let nxt = d_inc(i)
+                if nxt >= tail.len() {
+                    return Err("error: option `" ++ a ++ "` requires a value")
+                }
+                let val = tail[nxt]
+                if val.is_empty() || val.starts_with("-") {
+                    return Err("error: option `" ++ a ++ "` requires a non-flag value, got `" ++ val ++ "`")
+                }
+                i = nxt
+                if a == "--max-mb" {
+                    max_mb = Some(CacheCmd.parse_budget_mb("--max-mb", val)?)
+                } else if a == "--store-dir" {
+                    store_dir = val
+                } else {
+                    cache_dir = val
+                }
+            } else if a.starts_with("-") {
+                return Err("error: unknown `cache` option `" ++ a ++ "` (run `tautc cache --help`)")
+            } else if subcmd.is_empty() {
+                subcmd = a
+            } else if subcmd == "limit" && limit_mb.is_none() {
+                limit_mb = Some(CacheCmd.parse_budget_mb("limit", a)?)
+            } else {
+                return Err("error: unexpected positional argument `" ++ a ++ "`")
+            }
+            i = d_inc(i)
+        }
+
+        if want_help || subcmd.is_empty() {
+            return Ok(CacheCliConfig {
+                    action = CacheAction.CacheHelp
+                    cache_dir = cache_dir
+                    store_dir = store_dir
+                    max_mb = None
+                    limit_mb = None
+                    as_json = as_json
+                    fix_corrupt = fix_corrupt
+            })
+        }
+        let act = if subcmd == "status" {
+            CacheAction.CacheStatus
+        } else if subcmd == "du" {
+            CacheAction.CacheDu
+        } else if subcmd == "doctor" {
+            CacheAction.CacheDoctor
+        } else if subcmd == "gc" {
+            CacheAction.CacheGc
+        } else if subcmd == "limit" {
+            if limit_mb.is_none() {
+                return Err("error: `tautc cache limit` requires `<MB>` (integer >= 1)")
+            }
+            CacheAction.CacheLimit
+        } else if subcmd.match("clear" | "clean") {
+            CacheAction.CacheClear
+        } else {
+            return Err("error: unknown `cache` subcommand `" ++ subcmd ++ "` (expected `status`, `du`, `doctor`, `gc`, `limit`, or `clear`)")
+        }
+        Ok(CacheCliConfig {
+                action = act
+                cache_dir = cache_dir
+                store_dir = store_dir
+                max_mb = max_mb
+                limit_mb = limit_mb
+                as_json = as_json
+                fix_corrupt = fix_corrupt
+        })
+    }
+
+    pub fn run_argv(tail List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
+        let cfg = match CacheCmd.parse_args(tail) {
+            Ok(c) => c
+            Err(e) => {
+                io.eprintln(e)
+                return 2
+            }
+        }
+        if cfg.action == CacheAction.CacheHelp {
+            io.print(CacheCmd.usage())
+            return 0
+        }
+        let store = match CacheStore.open(cfg.cache_dir) {
+            Ok(s) => s
+            Err(e) => {
+                io.eprintln(e)
+                return 1
+            }
+        }
+        match cfg.action {
+            CacheAction.CacheHelp => {
+                io.print(CacheCmd.usage())
+                0
+            }
+            CacheAction.CacheStatus => {
+                let rep = store.status()
+                if cfg.as_json { io.println(rep.to_json()) } else { io.print(rep.format_human()) }
+                0
+            }
+            CacheAction.CacheDu => match CowStore.open(cfg.store_dir, cfg.cache_dir) {
+                Ok(cstore) => {
+                    let rep = cstore.du_report(store)
+                    if cfg.as_json { io.println(rep.to_json()) } else { io.print(rep.format_human()) }
+                    0
+                }
+                Err(e) => {
+                    io.eprintln(e)
+                    1
+                }
+            }
+            CacheAction.CacheDoctor => match CowStore.open(cfg.store_dir, cfg.cache_dir) {
+                Ok(cstore) => {
+                    let rep = cstore.doctor(store, cfg.fix_corrupt)
+                    if cfg.as_json { io.println(rep.to_json()) } else { io.print(rep.format_human()) }
+                    if rep.health == DoctorHealth.HealthCorrupt { 1 } else { 0 }
+                }
+                Err(e) => {
+                    io.eprintln(e)
+                    1
+                }
+            }
+            CacheAction.CacheGc => match store.gc(cfg.max_mb) {
+                Ok(rep) => {
+                    if cfg.as_json { io.println(rep.to_json()) } else { io.print(rep.format_human()) }
+                    0
+                }
+                Err(e) => {
+                    io.eprintln(e)
+                    1
+                }
+            }
+            CacheAction.CacheLimit => match cfg.limit_mb {
+                Some(lim) => match store.set_limit(lim) {
+                    Ok(rep) => {
+                        if cfg.as_json { io.println(rep.to_json()) } else { io.print(rep.format_human()) }
+                        0
+                    }
+                    Err(e) => {
+                        io.eprintln(e)
+                        1
+                    }
+                }
+                None => {
+                    io.eprintln("error: `tautc cache limit` requires `<MB>`")
+                    2
+                }
+            }
+            CacheAction.CacheClear => match store.clear() {
+                Ok(rep) => {
+                    if cfg.as_json { io.println(rep.to_json()) } else { io.print(rep.format_human()) }
+                    0
+                }
+                Err(e) => {
+                    io.eprintln(e)
+                    1
+                }
+            }
+        }
+    }
+}

@@ -5,6 +5,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 // =========================================================================
 // 1. Mutex Runtime (6 exports)
@@ -213,7 +214,7 @@ pub fn rt_drop_channel_handle(raw SyncAddr, is_rc Int32) {
 
 @mem.no_heap
 fn rt_chan_alloc_inner(cap Int, elem_is_rc Int) Int {
-    let ch = SyncAddr.from(unsafe { calloc(1usize, CH_SIZE.as(USize)).as(Int) })
+    let ch = SyncAddr.from(unsafe { calloc(1usize, 72usize).as(Int) })
     if ch.is_null() { return 0 }
     ch.offset(CH_OFF_MU).wr(unsafe { taut_os_mu_alloc() }.raw())
     ch.offset(CH_OFF_CV_NE).wr(unsafe { taut_os_cv_alloc() }.raw())
@@ -227,12 +228,14 @@ fn rt_chan_alloc_inner(cap Int, elem_is_rc Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_chan_new")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
 pub fn rt_chan_new(elem_is_rc Int) Int {
     rt_chan_alloc_inner(0, elem_is_rc)
 }
 
 @mem.no_heap
 @ffi.export("taut_chan_bounded")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
 pub fn rt_chan_bounded(cap Int, elem_is_rc Int) Int {
     rt_chan_alloc_inner(sync_bounded_cap(cap), elem_is_rc)
 }
@@ -255,7 +258,7 @@ pub fn rt_chan_send(ch_obj SyncObjPtr, val Int) Int {
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
     // Pre-allocate node & promote RC value strictly outside `ch->mu` (A-08 zero alloc/RC traversal under lock).
-    let node = SyncAddr.from(unsafe { malloc(CN_SIZE.as(USize)).as(Int) })
+    let node = SyncAddr.from(unsafe { malloc(16usize).as(Int) })
     if node.is_null() { return 0 }
     node.offset(CN_OFF_VAL).wr(val)
     node.offset(CN_OFF_NEXT).wr(0)
@@ -308,7 +311,7 @@ pub fn rt_chan_try_send(ch_obj SyncObjPtr, val Int) Int {
     let ch = SyncAddr.from(ch_obj.read_slot(0))
     let is_rc = ch_obj.read_slot(1) != 0
     // Pre-allocate node & promote RC value strictly outside `ch->mu` (A-08 zero alloc/RC traversal under lock).
-    let node = SyncAddr.from(unsafe { malloc(CN_SIZE.as(USize)).as(Int) })
+    let node = SyncAddr.from(unsafe { malloc(16usize).as(Int) })
     if node.is_null() { return 0 }
     node.offset(CN_OFF_VAL).wr(val)
     node.offset(CN_OFF_NEXT).wr(0)
@@ -486,8 +489,8 @@ pub fn rt_chan_select2_timeout(ch_a SyncObjPtr, ch_b SyncObjPtr, timeout_ms Int,
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
     let sig_box = SyncAddr.from(unsafe { calloc(1usize, 8usize).as(Int) })
-    let wa = SyncAddr.from(unsafe { calloc(1usize, CW_SIZE.as(USize)).as(Int) })
-    let wb = SyncAddr.from(unsafe { calloc(1usize, CW_SIZE.as(USize)).as(Int) })
+    let wa = SyncAddr.from(unsafe { calloc(1usize, 32usize).as(Int) })
+    let wb = SyncAddr.from(unsafe { calloc(1usize, 32usize).as(Int) })
     wa.offset(CW_OFF_MU).wr(sel_mu.raw())
     wa.offset(CW_OFF_CV).wr(sel_cv.raw())
     wa.offset(CW_OFF_SIG).wr(sig_box.raw())
@@ -582,7 +585,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
     let sig_box = SyncAddr.from(unsafe { calloc(1usize, 8usize).as(Int) })
-    let waiters = SyncAddr.from(unsafe { calloc(n.as(USize), CW_SIZE.as(USize)).as(Int) })
+    let waiters = SyncAddr.from(unsafe { calloc(n.as(USize), 32usize).as(Int) })
     let inners = SyncAddr.from(unsafe { calloc(n.as(USize), 8usize).as(Int) })
     var n_unique = 0
     var i = 0
