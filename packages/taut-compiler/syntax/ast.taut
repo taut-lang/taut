@@ -1081,13 +1081,17 @@ pub pure fn is_alg_int_suffix(suf Text) Bool {
 }
 
 /// Returns true iff `suf` is a valid primitive or D-86 algebraic numeric literal suffix.
-pub pure fn is_valid_int_suffix(suf Text) Bool {
-    if is_alg_int_suffix(suf) {
-        return true
+pub pure fn is_valid_int_suffix(suf Text) Bool
+    ensures suf.len() == 0 => !result
+{
+    let ok = if is_alg_int_suffix(suf) {
+        true
+    } else {
+        suf.match(
+            "i8" | "i16" | "i32" | "i64" | "isize" |
+            "u8" | "u16" | "u32" | "u64" | "usize" |
+            "f16" | "f32" | "f64" | "bf16"
+        )
     }
-    suf.match(
-        "i8" | "i16" | "i32" | "i64" | "isize" |
-        "u8" | "u16" | "u32" | "u64" | "usize" |
-        "f16" | "f32" | "f64" | "bf16"
-    )
+    if suf.len() == 0 { false } else { ok }
 }

@@ -128,8 +128,10 @@ pub enum DriverCmd {
 }
 
 impl DriverCmd {
-    pub pure fn parse(word Text) DriverCmd {
-        if word.match("--help" | "-h" | "help") {
+    pub pure fn parse(word Text) DriverCmd
+        ensures word.len() == 0 => result.tag() == DriverCmd.CmdUnknown.tag()
+    {
+        let parsed = if word.match("--help" | "-h" | "help") {
             DriverCmd.CmdHelp
         } else if word == "check" {
             DriverCmd.CmdCheck
@@ -166,6 +168,7 @@ impl DriverCmd {
         } else {
             DriverCmd.CmdUnknown
         }
+        if word.len() == 0 { DriverCmd.CmdUnknown } else { parsed }
     }
 }
 
@@ -208,8 +211,10 @@ impl OptLevel {
         s.match("O0" | "-O0" | "O1" | "-O1" | "O2" | "-O2" | "O3" | "-O3" | "Os" | "-Os" | "Oz" | "-Oz")
     }
 
-    pub pure fn parse(s Text) OptLevel {
-        if s.match("O0" | "-O0") {
+    pub pure fn parse(s Text) OptLevel
+        ensures s.len() == 0 => result.tag() == OptLevel.OptO2.tag()
+    {
+        let parsed = if s.match("O0" | "-O0") {
             OptLevel.OptO0
         } else if s.match("O1" | "-O1") {
             OptLevel.OptO1
@@ -222,6 +227,7 @@ impl OptLevel {
         } else {
             OptLevel.OptO2
         }
+        if s.len() == 0 { OptLevel.OptO2 } else { parsed }
     }
 
     @deny(wildcard_match)

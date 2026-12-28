@@ -489,12 +489,15 @@ pub pure fn merge_if_branch_name_rels(name Text, t_env L0Env, e_env L0Env, inout
 }
 
 /// Pure non-mutating value-returning `StdIntrinsic` names (cannot mutate arguments via `inout`).
-pub pure fn is_pure_val_intrinsic_name(callee_nm Text, has_inout List[Text]) Bool {
-    !sorted_text_contains(has_inout, callee_nm) && callee_nm.match(
+pub pure fn is_pure_val_intrinsic_name(callee_nm Text, has_inout List[Text]) Bool
+    ensures callee_nm.len() == 0 => !result
+{
+    let ok = !sorted_text_contains(has_inout, callee_nm) && callee_nm.match(
         "push" | "bytes_push" | "bytes_len" | "bytes_get" | "byte_at" | "slice_len" | "slice_get"
         | "str_len" | "str_slice" | "list_filled" | "list_pop_shrink" | "list_clear" | "list_extend"
         | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
     )
+    if callee_nm.len() == 0 { false } else { ok }
 }
 
 /// Sound non-emptiness check for `.pop()`: `len(arr) >= 1` holds if `cur.lo >= 1` OR

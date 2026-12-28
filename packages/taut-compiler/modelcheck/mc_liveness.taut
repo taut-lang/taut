@@ -66,7 +66,9 @@ impl BadReachability {
         bad_parent List[Option[Int]],
         bad_edge List[Option[EdgeId]],
         stem_len List[Int]
-    ) BadReachability {
+    ) BadReachability
+        ensures result.nodes.len() == nodes.len()
+    {
         BadReachability {
             nodes = nodes
             in_bad = in_bad
@@ -177,7 +179,12 @@ impl McLivenessChecker {
         self,
         active_nodes List[Int],
         in_subset List[Bool]
-    ) List[List[Int]] {
+    ) List[List[Int]]
+        ensures active_nodes.len() == 0 => result.len() == 0
+    {
+        if active_nodes.len() == 0 {
+            return []
+        }
         let n = len(self.graph.states)
         var disc = McLivenessChecker.make_opt_int_vec(n)
         var low = McLivenessChecker.make_int_vec(n, 0)
@@ -189,7 +196,9 @@ impl McLivenessChecker {
         var sccs List[List[Int]] = []
 
         var ai = 0
-        while ai < len(active_nodes) {
+        while ai < active_nodes.len()
+            invariant ai >= 0 && timer >= 0
+        {
             let start = active_nodes[ai]
             ai = mc_step_inc(ai)
             if start < 0 || start >= n
@@ -205,7 +214,9 @@ impl McLivenessChecker {
             dfs_nodes.push(start)
             dfs_edge_pos.push(0)
 
-            while len(dfs_nodes) > 0 && len(dfs_edge_pos) > 0 {
+            while dfs_nodes.len() > 0 && dfs_edge_pos.len() > 0
+                invariant timer >= 0
+            {
                 let top = len(dfs_nodes) - 1
                 if top >= len(dfs_edge_pos) {
                     break
@@ -250,7 +261,9 @@ impl McLivenessChecker {
                         Some(du) => {
                             if McLivenessChecker.int_at(low, u, -1) == du {
                                 var comp List[Int] = []
-                                while len(tarjan_stack) > 0 {
+                                while tarjan_stack.len() > 0
+                                    invariant timer >= 0
+                                {
                                     match tarjan_stack.pop() {
                                         Some(w) => {
                                             McLivenessChecker.set_bool(on_stack, w, false)
@@ -372,7 +385,9 @@ impl McLivenessChecker {
             let u = comp[ci]
             let outs = self.out_edges_of(u)
             var ei = 0
-            while ei < len(outs) {
+            while ei < outs.len()
+                invariant ei >= 0
+            {
                 let eid = outs[ei]
                 let eidx = eid.raw()
                 if eidx >= 0 && eidx < len(self.graph.edges) {
@@ -544,7 +559,9 @@ impl McLivenessChecker {
         dst Int,
         in_scc List[Bool],
         require_non_empty Bool
-    ) List[EdgeId] {
+    ) List[EdgeId]
+        ensures (src == dst && !require_non_empty) => result.len() == 0
+    {
         if src == dst && !require_non_empty {
             return []
         }
@@ -554,16 +571,22 @@ impl McLivenessChecker {
         var parent_e = McLivenessChecker.make_opt_edge_vec(n)
         var queue List[Int] = []
         var qh = 0
+        var found = false
 
         if require_non_empty && src == dst {
             let outs = self.out_edges_of(src)
             var i = 0
-            while i < len(outs) {
+            while i < outs.len()
+                invariant i >= 0 && require_non_empty
+            {
                 let eid = outs[i]
                 let v = self.edge_dst_raw(eid)
                 if McLivenessChecker.bool_at(in_scc, v) {
                     if v == dst {
-                        return [eid]
+                        McLivenessChecker.set_opt_int(parent_s, v, Some(src))
+                        McLivenessChecker.set_opt_edge(parent_e, v, Some(eid))
+                        found = true
+                        break
                     }
                     if !McLivenessChecker.bool_at(visited, v) {
                         McLivenessChecker.set_bool(visited, v, true)
@@ -579,8 +602,9 @@ impl McLivenessChecker {
             queue.push(src)
         }
 
-        var found = false
-        while qh < len(queue) {
+        while !found && qh < queue.len()
+            invariant qh >= 0
+        {
             let u = queue[qh]
             qh = mc_step_inc(qh)
             let outs = self.out_edges_of(u)
@@ -716,23 +740,38 @@ impl McLivenessChecker {
         self,
         seeds List[Int],
         allowed List[Bool]
-    ) BadReachability {
+    ) BadReachability
+        ensures seeds.len() == 0 => result.nodes.len() == 0
+    {
         let n = len(self.graph.states)
         var in_bad = McLivenessChecker.make_bool_vec(n, false)
         var bad_parent = McLivenessChecker.make_opt_int_vec(n)
         var bad_edge = McLivenessChecker.make_opt_edge_vec(n)
         var stem_len = McLivenessChecker.make_int_vec(n, MAX_MC_INT)
+        if seeds.len() == 0 {
+            return BadReachability {
+                nodes = []
+                in_bad = in_bad
+                bad_parent = bad_parent
+                bad_edge = bad_edge
+                stem_len = stem_len
+            }
+        }
         var nodes List[Int] = []
         var queue List[Int] = []
 
         // Sort seeds by shortest depth from `Init` so minimal stems are explored first
         var ordered_seeds = seeds
         var j = 1
-        while j < len(ordered_seeds) {
+        while j < ordered_seeds.len()
+            invariant j >= 1
+        {
             let cur = ordered_seeds[j]
             let cur_d = self.state_depth_of(cur)
             var k = j
-            while k > 0 && cur_d < self.state_depth_of(ordered_seeds[k - 1]) {
+            while k > 0 && cur_d < self.state_depth_of(ordered_seeds[k - 1])
+                invariant k >= 0
+            {
                 ordered_seeds[k] = ordered_seeds[k - 1]
                 k = mc_step_dec(k)
             }
@@ -741,7 +780,9 @@ impl McLivenessChecker {
         }
 
         var si = 0
-        while si < len(ordered_seeds) {
+        while si < ordered_seeds.len()
+            invariant si >= 0
+        {
             let s = ordered_seeds[si]
             if s >= 0 && s < n && McLivenessChecker.bool_at(allowed, s)
                 && !McLivenessChecker.bool_at(in_bad, s) {
@@ -754,12 +795,16 @@ impl McLivenessChecker {
         }
 
         var qh = 0
-        while qh < len(queue) {
+        while qh < queue.len()
+            invariant qh >= 0
+        {
             let u = queue[qh]
             qh = mc_step_inc(qh)
             let outs = self.out_edges_of(u)
             var ei = 0
-            while ei < len(outs) {
+            while ei < outs.len()
+                invariant ei >= 0
+            {
                 let eid = outs[ei]
                 let v = self.edge_dst_raw(eid)
                 if v >= 0 && v < n && McLivenessChecker.bool_at(allowed, v)
@@ -877,9 +922,11 @@ impl McLivenessChecker {
         reason Text,
         reach BadReachability,
         fairness List[McFairAction]
-    ) Option[McExploreViolation] {
+    ) Option[McExploreViolation]
+        ensures match result { None => true, Some(_) => violated_name.len() > 0 }
+    {
         let n = len(self.graph.states)
-        if len(reach.nodes) == 0 {
+        if violated_name.len() <= 0 || reach.nodes.len() == 0 {
             return None
         }
 
@@ -905,7 +952,11 @@ impl McLivenessChecker {
         var best_cycle_edges List[EdgeId] = []
 
         var worklist List[List[Int]] = [reach.nodes]
-        while len(worklist) > 0 {
+        var work_steps = 0
+        while worklist.len() > 0
+            invariant work_steps >= 0
+        {
+            work_steps = mc_step_inc(work_steps)
             let subset = match worklist.pop() {
                 Some(xs) => xs
                 None => { break }
@@ -946,7 +997,7 @@ impl McLivenessChecker {
                             }
                             m = mc_step_inc(m)
                         }
-                        if entry_len < best_cycle_len {
+                        if entry_len >= 0 && entry_len < best_cycle_len {
                             let cyc = self.extract_fair_cycle(entry, in_scc, fev.req_edges, fev.req_states)
                             if len(cyc) > 0 {
                                 best_cycle_entry = Some(entry)

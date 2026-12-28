@@ -1,0 +1,449 @@
+// packages/taut-compiler/verify/ffi_boundary_audit_test.taut
+// FTDD positive & adversarial negative-control suite for `--audit-ffi-boundary` (Rules B1-B5, `live=0`).
+
+import std.os.env
+import std.os.fs
+import std.testing
+
+pure fn ffi_test_parent_dir(p Text) Text {
+    match p.rfind("/") {
+        Some(idx) => if idx > 0 { p[0..idx] } else { "/" }
+        None => ""
+    }
+}
+
+fn find_repo_root_for_ffi_audit() Text {
+    var cur = env.Env.cwd().replace_all("\\", "/")
+    var step = 0
+    while step < 8 {
+        if fs.is_file(cur ++ "/AGENTS.md") {
+            return cur
+        }
+        let par = ffi_test_parent_dir(cur)
+        if par.is_empty() || par == cur {
+            break
+        }
+        cur = par
+        step += 1
+    }
+    "."
+}
+
+@test
+fn test_ffi_boundary_formal_decision_kernels() {
+    // B1: typed ABI & no raw handle/sentinel
+    testing.assert_true(ffi_b1_abi_ok(false, false), "B1: typed handle + non-sentinel passes")
+    testing.assert_true(!ffi_b1_abi_ok(true, false), "B1: bare Int handle fails closed")
+    testing.assert_true(!ffi_b1_abi_ok(false, true), "B1: raw sentinel return fails closed")
+    testing.assert_true(!ffi_b1_abi_ok(true, true), "B1: both bare handle and sentinel fail closed")
+
+    // B2: public FFI wrapper formal contract completeness
+    testing.assert_true(ffi_b2_wrapper_contract_ok(true, true, true), "B2: contracted public wrapper passes")
+    testing.assert_true(!ffi_b2_wrapper_contract_ok(true, true, false), "B2: uncontracted public wrapper fails closed")
+    testing.assert_true(ffi_b2_wrapper_contract_ok(true, false, false), "B2: private helper exempt from B2")
+    testing.assert_true(ffi_b2_wrapper_contract_ok(false, true, false), "B2: non-FFI pub fn exempt from B2")
+
+    // B3: checked C return discipline
+    testing.assert_true(ffi_b3_return_checked_ok(true, false), "B3: checked C return passes")
+    testing.assert_true(!ffi_b3_return_checked_ok(true, true), "B3: dropped/unchecked value return fails closed")
+    testing.assert_true(ffi_b3_return_checked_ok(false, true), "B3: Unit C fn has no return to drop")
+
+    // B4: async blocking & @ffi.nonblocking callback/I/O safety
+    testing.assert_true(ffi_b4_async_call_ok(true, true, false), "B4a: @ffi.nonblocking pure leaf in async passes")
+    testing.assert_true(!ffi_b4_async_call_ok(true, false, false), "B4a: unannotated extern in async fails closed")
+    testing.assert_true(!ffi_b4_async_call_ok(true, true, true), "B4a: known blocking C fn in async fails closed")
+    testing.assert_true(ffi_b4_nonblocking_attr_ok(true, false, false), "B4b: valid @ffi.nonblocking passes")
+    testing.assert_true(!ffi_b4_nonblocking_attr_ok(true, true, false), "B4b: @ffi.nonblocking + callback fails closed")
+    testing.assert_true(!ffi_b4_nonblocking_attr_ok(true, false, true), "B4b: @ffi.nonblocking + blocking I/O fails closed")
+
+    // B5: resource ownership & cleanup discipline
+    testing.assert_true(ffi_b5_resource_cleanup_ok(true, true, true, false), "B5: Drop impl passes")
+    testing.assert_true(ffi_b5_resource_cleanup_ok(true, true, false, true), "B5: @linear passes")
+    testing.assert_true(!ffi_b5_resource_cleanup_ok(true, true, false, false), "B5: unmanaged pub handle record fails closed")
+
+    // Aggregate fail-closed verdict
+    testing.assert_true(ffi_audit_all_rules_pass(0, 0, 0, 0, 0), "aggregate passes iff all 5 counts are 0")
+    testing.assert_true(!ffi_audit_all_rules_pass(1, 0, 0, 0, 0), "aggregate rejects B1 > 0")
+    testing.assert_true(!ffi_audit_all_rules_pass(0, 1, 0, 0, 0), "aggregate rejects B2 > 0")
+    testing.assert_true(!ffi_audit_all_rules_pass(0, 0, 1, 0, 0), "aggregate rejects B3 > 0")
+    testing.assert_true(!ffi_audit_all_rules_pass(0, 0, 0, 1, 0), "aggregate rejects B4 > 0")
+    testing.assert_true(!ffi_audit_all_rules_pass(0, 0, 0, 0, 1), "aggregate rejects B5 > 0")
+}
+
+@test
+fn test_ffi_boundary_positive_formalized_sqlite_wrapper() {
+    let src = """
+import std.core as ops
+import std.ffi
+
+@ffi.link("sqlite3")
+extern "C" fn sqlite3_open(filename CStr, pp_db MutPtr[MutPtr[CVoid]]) CInt
+
+@ffi.link("sqlite3")
+extern "C" fn sqlite3_exec(
+    db MutPtr[CVoid],
+    sql CStr,
+    cb Ptr[CVoid],
+    arg MutPtr[CVoid],
+    err_out MutPtr[MutPtr[UInt8]]
+) CInt
+
+@ffi.link("sqlite3")
+extern "C" fn sqlite3_close(db MutPtr[CVoid]) CInt
+
+@ffi.link("sqlite3")
+@ffi.nonblocking
+extern "C" fn sqlite3_changes(db MutPtr[CVoid]) CInt
+
+pub record SafeSqliteDb {
+    raw  MutPtr[CVoid]
+    open Bool
+}
+
+impl ops.Drop for SafeSqliteDb {
+    fn drop(inout self) {
+        if self.open {
+            unsafe {
+                let rc = sqlite3_close(self.raw)
+                if rc == 0 {
+                    self.open = false
+                }
+            }
+        }
+    }
+}
+
+impl SafeSqliteDb {
+    pub fn open(path Text) Result[SafeSqliteDb, Text]
+        requires path.len() > 0
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        unsafe {
+            let slot = raw_alloc(8).as(MutPtr[MutPtr[CVoid]])
+            let rc = sqlite3_open(text_cstr(path), slot)
+            let db = ptr_read(slot)
+            raw_free(slot.as(MutPtr[UInt8]), 8)
+            if rc != 0 {
+                return Err("sqlite3_open failed")
+            }
+            Ok(SafeSqliteDb { raw = db, open = true })
+        }
+    }
+
+    pub fn exec(self, sql Text) Result[Int, Text]
+        requires sql.len() > 0
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
+        unsafe {
+            let rc = sqlite3_exec(self.raw, text_cstr(sql), null_ptr[CVoid]().as(Ptr[CVoid]), null_ptr[CVoid](), null_ptr[MutPtr[UInt8]]())
+            if rc != 0 {
+                return Err("sqlite3_exec failed")
+            }
+            let ch = sqlite3_changes(self.raw).as(Int)
+            Ok(if ch >= 0 { ch } else { 0 })
+        }
+    }
+
+    pub async fn recent_changes(self) Int
+        ensures result >= 0
+    {
+        unsafe {
+            let n = sqlite3_changes(self.raw).as(Int)
+            if n >= 0 { n } else { 0 }
+        }
+    }
+}
+"""
+    let rep = match FfiBoundaryAuditor.audit_source("safe_sqlite.taut", src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "unexpected parse error: " ++ e)
+            return
+        }
+    }
+    testing.assert_true(rep.ok, "properly formalized SQLite wrapper MUST PASS with 0 violations: " ++ rep.format_human())
+    testing.assert_eq_int(rep.findings.len(), 0, "0 findings expected")
+    testing.assert_eq_int(rep.extern_fns_checked, 4, "4 extern fns checked")
+    testing.assert_eq_int(rep.wrappers_checked, 4, "4 wrapper methods (drop + open + exec + recent_changes) checked")
+    testing.assert_eq_int(rep.handle_records_checked, 1, "1 handle record checked")
+    testing.assert_eq_int(rep.rule_summaries.len(), 5, "all 5 B1-B5 rule summaries present")
+    let human = rep.format_human()
+    testing.assert_true(human.contains("PASS") && human.contains("FFI-B1") && human.contains("FFI-B5"), "human report formatted")
+    let js = rep.to_json()
+    testing.assert_true(js.contains("\"format\":\"taut-ffi-boundary-audit-v1\"") && js.contains("\"ok\":true"), "JSON report formatted")
+    let ai = rep.to_ai_json()
+    testing.assert_true(ai.contains("\"format\":\"taut-ai-diag-v1\"") && ai.contains("\"ok\":true"), "AI JSON report formatted")
+}
+
+@test
+fn test_ffi_boundary_positive_linear_handle_and_refined_types() {
+    let src = """
+import std.ffi
+
+pub type ValidFd = Int where self >= 0
+
+@ffi.nonblocking
+extern "C" fn c_fd_dup(src_fd CInt) CInt
+
+@linear
+pub record LinearToken {
+    raw MutPtr[CVoid]
+}
+
+pub fn dup_fd(fd ValidFd) Result[ValidFd, Text] {
+    unsafe {
+        let rc = c_fd_dup(fd.raw().as(CInt)).as(Int)
+        if rc < 0 {
+            return Err("dup failed")
+        }
+        Ok(ValidFd.from(rc))
+    }
+}
+"""
+    let rep = match FfiBoundaryAuditor.audit_source("linear_ok.taut", src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "unexpected error: " ++ e)
+            return
+        }
+    }
+    testing.assert_true(rep.ok, "@linear handle + where-refined nominal type MUST PASS: " ++ rep.format_human())
+    testing.assert_eq_int(rep.findings.len(), 0, "0 findings")
+}
+
+@test
+fn test_ffi_boundary_negative_b1_bare_int_handle_and_sentinel() {
+    let src = """
+extern "C" fn raw_db_open(path Int) Int
+extern "C" fn raw_db_close(handle Int) CInt
+
+pub fn open_db(path Text) Int
+    requires path.len() > 0
+{
+    unsafe {
+        let h = raw_db_open(0)
+        if h == 0 {
+            return -1
+        }
+        h
+    }
+}
+
+pub fn close_db(handle Int) Result[Unit, Text]
+    requires handle > 0
+{
+    unsafe {
+        let rc = raw_db_close(handle)
+        if rc != 0 {
+            return Err("close failed")
+        }
+        Ok(())
+    }
+}
+"""
+    let rep = match FfiBoundaryAuditor.audit_source("neg_b1.taut", src) {
+        Ok(r) => r
+        Err(_) => {
+            testing.assert_true(false, "should parse")
+            return
+        }
+    }
+    testing.assert_true(!rep.ok, "NEG-B1 MUST FAIL CLOSED")
+    testing.assert_true(rep.has_rule_failure(FfiBoundaryRule.RuleB1TypedAbi), "NEG-B1 must emit FFI-B1")
+    testing.assert_true(rep.count_rule_failures(FfiBoundaryRule.RuleB1TypedAbi) >= 4, "must catch extern bare Int param, extern handle ret, wrapper -1 sentinel, and wrapper bare Int handle param")
+}
+
+@test
+fn test_ffi_boundary_negative_b2_missing_and_vacuous_contracts() {
+    let src = """
+import std.ffi
+
+extern "C" fn sqlite3_exec(db MutPtr[CVoid], sql CStr) CInt
+
+pub fn exec_no_contract(db MutPtr[CVoid], sql Text) Result[Unit, Text] {
+    unsafe {
+        let rc = sqlite3_exec(db, text_cstr(sql))
+        if rc != 0 { return Err("exec failed") }
+        Ok(())
+    }
+}
+
+pub fn exec_vacuous_contract(db MutPtr[CVoid], sql Text) Result[Unit, Text]
+    ensures true
+{
+    unsafe {
+        let rc = sqlite3_exec(db, text_cstr(sql))
+        if rc != 0 { return Err("exec failed") }
+        Ok(())
+    }
+}
+"""
+    let rep = match FfiBoundaryAuditor.audit_source("neg_b2.taut", src) {
+        Ok(r) => r
+        Err(_) => {
+            testing.assert_true(false, "should parse")
+            return
+        }
+    }
+    testing.assert_true(!rep.ok, "NEG-B2 MUST FAIL CLOSED")
+    testing.assert_true(rep.has_rule_failure(FfiBoundaryRule.RuleB2WrapperContract), "NEG-B2 must emit FFI-B2")
+    testing.assert_eq_int(
+        rep.count_rule_failures(FfiBoundaryRule.RuleB2WrapperContract),
+        2,
+        "must catch BOTH missing contract AND vacuous ensures true"
+    )
+}
+
+@test
+fn test_ffi_boundary_negative_b3_discard_and_unchecked_return() {
+    let src = """
+import std.ffi
+
+extern "C" fn sqlite3_step(stmt MutPtr[CVoid]) CInt
+extern "C" fn sqlite3_finalize(stmt MutPtr[CVoid]) CInt
+
+pub fn bad_discard(stmt MutPtr[CVoid]) Unit
+    requires !ptr_is_null(stmt)
+{
+    unsafe {
+        discard sqlite3_step(stmt)
+        sqlite3_finalize(stmt)
+    }
+}
+
+pub fn bad_unread_rc(stmt MutPtr[CVoid]) Int
+    requires !ptr_is_null(stmt)
+    ensures result >= 0
+{
+    unsafe {
+        let rc = sqlite3_step(stmt)
+        0
+    }
+}
+"""
+    let rep = match FfiBoundaryAuditor.audit_source("neg_b3.taut", src) {
+        Ok(r) => r
+        Err(_) => {
+            testing.assert_true(false, "should parse")
+            return
+        }
+    }
+    testing.assert_true(!rep.ok, "NEG-B3 MUST FAIL CLOSED")
+    testing.assert_true(rep.has_rule_failure(FfiBoundaryRule.RuleB3UncheckedReturn), "NEG-B3 must emit FFI-B3")
+    testing.assert_eq_int(
+        rep.count_rule_failures(FfiBoundaryRule.RuleB3UncheckedReturn),
+        3,
+        "must catch discard, bare ignored stmt, and unread let rc"
+    )
+}
+
+@test
+fn test_ffi_boundary_negative_b4_async_blocking_and_nonblocking_callback() {
+    let src = """
+import std.ffi
+
+extern "C" fn sqlite3_open(filename CStr, pp_db MutPtr[MutPtr[CVoid]]) CInt
+
+@ffi.nonblocking
+extern "C" fn qsort(base MutPtr[CVoid], nmemb USize, size USize, compar fn(Ptr[CVoid], Ptr[CVoid]) CInt)
+
+@ffi.nonblocking
+extern "C" fn sqlite3_exec(db MutPtr[CVoid], sql CStr) CInt
+
+pub async fn open_in_async(path Text) Result[Unit, Text]
+    requires path.len() > 0
+{
+    unsafe {
+        let rc = sqlite3_open(text_cstr(path), null_ptr[MutPtr[CVoid]]())
+        if rc != 0 { return Err("open failed") }
+        Ok(())
+    }
+}
+"""
+    let rep = match FfiBoundaryAuditor.audit_source("neg_b4.taut", src) {
+        Ok(r) => r
+        Err(_) => {
+            testing.assert_true(false, "should parse")
+            return
+        }
+    }
+    testing.assert_true(!rep.ok, "NEG-B4 MUST FAIL CLOSED")
+    testing.assert_true(rep.has_rule_failure(FfiBoundaryRule.RuleB4AsyncBlockingCallback), "NEG-B4 must emit FFI-B4")
+    testing.assert_eq_int(
+        rep.count_rule_failures(FfiBoundaryRule.RuleB4AsyncBlockingCallback),
+        3,
+        "must catch qsort callback @ffi.nonblocking, sqlite3_exec blocking @ffi.nonblocking, and sqlite3_open inside async fn"
+    )
+}
+
+@test
+fn test_ffi_boundary_negative_b5_missing_drop_and_linear() {
+    let src = """
+import std.ffi
+
+pub record LeakyDbHandle {
+    raw MutPtr[CVoid]
+}
+"""
+    let rep = match FfiBoundaryAuditor.audit_source("neg_b5.taut", src) {
+        Ok(r) => r
+        Err(_) => {
+            testing.assert_true(false, "should parse")
+            return
+        }
+    }
+    testing.assert_true(!rep.ok, "NEG-B5 MUST FAIL CLOSED")
+    testing.assert_true(rep.has_rule_failure(FfiBoundaryRule.RuleB5ResourceCleanup), "NEG-B5 must emit FFI-B5")
+    testing.assert_eq_int(
+        rep.count_rule_failures(FfiBoundaryRule.RuleB5ResourceCleanup),
+        1,
+        "must catch LeakyDbHandle missing Drop/@linear"
+    )
+}
+
+@test
+fn test_ffi_boundary_real_taut_db_sqlite_audit() {
+    let root = find_repo_root_for_ffi_audit()
+    let sqlite_path = root ++ "/packages/taut-db/sqlite/sqlite.taut"
+    testing.assert_true(fs.is_file(sqlite_path), "packages/taut-db/sqlite/sqlite.taut must exist")
+    let src = match fs.read(sqlite_path) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "failed to read sqlite.taut: " ++ e.message())
+            return
+        }
+    }
+    let rep = match FfiBoundaryAuditor.audit_source("packages/taut-db/sqlite/sqlite.taut", src) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "failed to audit sqlite.taut: " ++ e)
+            return
+        }
+    }
+    testing.assert_eq_int(rep.extern_fns_checked, 9, "taut-db/sqlite declares 9 extern C sqlite3_* functions")
+    testing.assert_eq_int(rep.handle_records_checked, 1, "taut-db/sqlite declares 1 handle record (SqliteDb)")
+    testing.assert_eq_int(
+        rep.count_rule_failures(FfiBoundaryRule.RuleB1TypedAbi),
+        0,
+        "taut-db/sqlite passes B1 (all Ptr/MutPtr/CVoid/CInt typed)"
+    )
+    testing.assert_eq_int(
+        rep.count_rule_failures(FfiBoundaryRule.RuleB4AsyncBlockingCallback),
+        0,
+        "taut-db/sqlite passes B4"
+    )
+    testing.assert_eq_int(
+        rep.count_rule_failures(FfiBoundaryRule.RuleB5ResourceCleanup),
+        0,
+        "taut-db/sqlite passes B5 (SqliteDb implements ops.Drop)"
+    )
+    testing.assert_true(rep.count_rule_failures(FfiBoundaryRule.RuleB2WrapperContract) >= 1, "taut-db/sqlite exposes real B2 wrapper-contract gaps")
+    testing.assert_true(rep.count_rule_failures(FfiBoundaryRule.RuleB3UncheckedReturn) >= 1, "taut-db/sqlite exposes real B3 unchecked sqlite3_close/finalize returns")
+    testing.assert_true(!rep.ok, "real taut-db/sqlite audit fails closed until B2/B3 gaps are formalized")
+}
+
+@test
+fn test_ffi_boundary_fail_closed_parse_and_empty_label() {
+    testing.assert_true(FfiBoundaryAuditor.audit_source("", "pub fn x() Int { 0 }").is_err(), "empty label rejected")
+    testing.assert_true(FfiBoundaryAuditor.audit_source("bad.taut", "extern \"C\" fn broken(").is_err(), "syntax error rejected fail-closed")
+}

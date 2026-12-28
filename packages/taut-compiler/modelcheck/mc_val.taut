@@ -589,7 +589,9 @@ impl McValArena {
                     var ekeys List[Text] = []
                     var ei = 0
                     while ei < len(elem_list) {
-                        ekeys.push(self.canonical_key(elem_list[ei]))
+                        let etb = text.TextBuilder.new()
+                        self.write_canonical_key(elem_list[ei], etb, mc_step_inc(depth))
+                        ekeys.push(etb.finish())
                         ei = mc_step_inc(ei)
                     }
                     let ord = sorted_text_indices(ekeys)
@@ -613,7 +615,9 @@ impl McValArena {
                     var kkeys List[Text] = []
                     var ki = 0
                     while ki < cnt && ki < len(klist) {
-                        kkeys.push(self.canonical_key(klist[ki]))
+                        let ktb = text.TextBuilder.new()
+                        self.write_canonical_key(klist[ki], ktb, mc_step_inc(depth))
+                        kkeys.push(ktb.finish())
                         ki = mc_step_inc(ki)
                     }
                     let ord = sorted_text_indices(kkeys)
@@ -724,7 +728,9 @@ impl McValArena {
                     var ekeys List[Text] = []
                     var ei = 0
                     while ei < len(elem_list) {
-                        ekeys.push(self.canonical_key(elem_list[ei]))
+                        let etb = text.TextBuilder.new()
+                        self.write_canonical_key(elem_list[ei], etb, mc_step_inc(depth))
+                        ekeys.push(etb.finish())
                         ei = mc_step_inc(ei)
                     }
                     let ord = sorted_text_indices(ekeys)
@@ -748,7 +754,9 @@ impl McValArena {
                     var kkeys List[Text] = []
                     var ki = 0
                     while ki < cnt && ki < len(klist) {
-                        kkeys.push(self.canonical_key(klist[ki]))
+                        let ktb = text.TextBuilder.new()
+                        self.write_canonical_key(klist[ki], ktb, mc_step_inc(depth))
+                        kkeys.push(ktb.finish())
                         ki = mc_step_inc(ki)
                     }
                     let ord = sorted_text_indices(kkeys)

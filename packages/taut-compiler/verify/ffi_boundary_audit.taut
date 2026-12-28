@@ -1,0 +1,898 @@
+// packages/taut-compiler/verify/ffi_boundary_audit.taut
+// Fail-Closed FFI Boundary Formal Verification Audit (`tautc check --audit-ffi-boundary`):
+// Audits `extern "C"` declarations, public Taut wrappers calling `extern "C"`, and public
+// FFI handle records against Rules B1-B5 (`proofs/lean4/FfiBoundaryAuditSoundness.lean`).
+
+import std.encoding.json
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const FFI_AUDIT_FORMAT Text = "taut-ffi-boundary-audit-v1"
+pub const FFI_AUDIT_AI_FORMAT Text = "taut-ai-diag-v1"
+
+// 1. Formal Decision Kernels (1:1 Mirror of `FfiBoundaryAuditSoundness.lean`)
+
+pub pure fn ffi_b1_abi_ok(is_bare_int_handle Bool, is_raw_sentinel_ret Bool) Bool
+    ensures result == (!is_bare_int_handle && !is_raw_sentinel_ret)
+{
+    !is_bare_int_handle && !is_raw_sentinel_ret
+}
+
+pub pure fn ffi_b2_wrapper_contract_ok(calls_extern Bool, is_pub Bool, has_nonvac_contract Bool) Bool
+    ensures result == (!(calls_extern && is_pub) || has_nonvac_contract)
+{
+    !(calls_extern && is_pub) || has_nonvac_contract
+}
+
+pub pure fn ffi_b3_return_checked_ok(returns_value Bool, is_dropped_or_unchecked Bool) Bool
+    ensures result == (!returns_value || !is_dropped_or_unchecked)
+{
+    !returns_value || !is_dropped_or_unchecked
+}
+
+pub pure fn ffi_b4_async_call_ok(in_async_fn Bool, is_nonblocking Bool, is_known_blocking Bool) Bool
+    ensures result == (!in_async_fn || (is_nonblocking && !is_known_blocking))
+{
+    !in_async_fn || (is_nonblocking && !is_known_blocking)
+}
+
+pub pure fn ffi_b4_nonblocking_attr_ok(has_nonblocking Bool, has_callback_param Bool, is_known_blocking Bool) Bool
+    ensures result == (!has_nonblocking || (!has_callback_param && !is_known_blocking))
+{
+    !has_nonblocking || (!has_callback_param && !is_known_blocking)
+}
+
+pub pure fn ffi_b5_resource_cleanup_ok(holds_raw_handle Bool, is_pub Bool, has_drop_impl Bool, is_linear Bool) Bool
+    ensures result == (!(holds_raw_handle && is_pub) || (has_drop_impl || is_linear))
+{
+    !(holds_raw_handle && is_pub) || (has_drop_impl || is_linear)
+}
+
+pub pure fn ffi_audit_all_rules_pass(b1 Int, b2 Int, b3 Int, b4 Int, b5 Int) Bool
+    ensures result == (b1 == 0 && b2 == 0 && b3 == 0 && b4 == 0 && b5 == 0)
+{
+    b1 == 0 && b2 == 0 && b3 == 0 && b4 == 0 && b5 == 0
+}
+
+// 2. Closed `@ffi.repr(UInt8)` Rule Tag & Structured Audit Report Types
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum FfiBoundaryRule {
+    RuleB1TypedAbi = 1
+    RuleB2WrapperContract = 2
+    RuleB3UncheckedReturn = 3
+    RuleB4AsyncBlockingCallback = 4
+    RuleB5ResourceCleanup = 5
+}
+
+impl FfiBoundaryRule {
+    @deny(wildcard_match)
+    pub pure fn code(self) Text {
+        match self {
+            RuleB1TypedAbi => "FFI-B1"
+            RuleB2WrapperContract => "FFI-B2"
+            RuleB3UncheckedReturn => "FFI-B3"
+            RuleB4AsyncBlockingCallback => "FFI-B4"
+            RuleB5ResourceCleanup => "FFI-B5"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            RuleB1TypedAbi => "typed_abi"
+            RuleB2WrapperContract => "wrapper_contract"
+            RuleB3UncheckedReturn => "unchecked_return"
+            RuleB4AsyncBlockingCallback => "async_blocking_callback"
+            RuleB5ResourceCleanup => "resource_cleanup"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn default_hint(self) Text {
+        match self {
+            RuleB1TypedAbi => "use Ptr/MutPtr/CStr/CVoid, nominal type with where, or Result/Option"
+            RuleB2WrapperContract => "add non-vacuous requires/ensures or where-refined param/return types"
+            RuleB3UncheckedReturn => "bind and check the C return value instead of discarding or ignoring it"
+            RuleB4AsyncBlockingCallback => "use spawn_blocking for blocking C calls; never mark callbacks/I/O @ffi.nonblocking"
+            RuleB5ResourceCleanup => "implement ops.Drop for this handle record or mark it @linear"
+        }
+    }
+}
+
+pub record FfiBoundaryFinding {
+    pub rule   FfiBoundaryRule
+    pub file   Text
+    pub line   Int
+    pub col    Int
+    pub symbol Text
+    pub detail Text
+    pub hint   Text
+}
+
+impl FfiBoundaryFinding {
+    pub pure fn new(
+        rule FfiBoundaryRule,
+        file Text,
+        line Int,
+        col Int,
+        symbol Text,
+        detail Text,
+        hint Text
+    ) FfiBoundaryFinding
+        ensures result.line >= 1 && result.col >= 1
+    {
+        let ln = if line < 1 { 1 } else { line }
+        let cl = if col < 1 { 1 } else { col }
+        let ht = if hint.is_empty() { rule.default_hint() } else { hint }
+        FfiBoundaryFinding { rule = rule, file = file, line = ln, col = cl, symbol = symbol, detail = detail, hint = ht }
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("rule", json.JStr(self.rule.code()))
+        .set("slug", json.JStr(self.rule.slug()))
+        .set("file", json.JStr(self.file))
+        .set("line", json.JInt(self.line))
+        .set("col", json.JInt(self.col))
+        .set("symbol", json.JStr(self.symbol))
+        .set("detail", json.JStr(self.detail))
+        .set("hint", json.JStr(self.hint))
+    }
+
+    pub pure fn to_ai_diag_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("file", json.JStr(self.file))
+        .set("line", json.JInt(self.line))
+        .set("col", json.JInt(self.col))
+        .set("code", json.JStr(self.rule.code()))
+        .set("fn", json.JStr(self.symbol))
+        .set("kind", json.JStr(self.rule.slug()))
+        .set("obligation", json.JStr(self.detail))
+        .set("hint", json.JStr(self.hint))
+    }
+}
+
+pub record FfiRuleSummary {
+    pub rule    FfiBoundaryRule
+    pub checked Int
+    pub failed  Int
+    pub passed  Bool
+}
+
+impl FfiRuleSummary {
+    pub pure fn new(rule FfiBoundaryRule, checked Int, failed Int) FfiRuleSummary
+        ensures result.checked >= 0 && result.failed >= 0
+    {
+        let c = if checked < 0 { 0 } else { checked }
+        let f = if failed < 0 { 0 } else { failed }
+        FfiRuleSummary { rule = rule, checked = c, failed = f, passed = f == 0 }
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("rule", json.JStr(self.rule.code()))
+        .set("slug", json.JStr(self.rule.slug()))
+        .set("checked", json.JInt(self.checked))
+        .set("failed", json.JInt(self.failed))
+        .set("passed", json.JBool(self.passed))
+    }
+}
+
+pub record FfiBoundaryAuditReport {
+    pub format                 Text
+    pub target                 Text
+    pub ok                     Bool
+    pub extern_fns_checked     Int
+    pub wrappers_checked       Int
+    pub handle_records_checked Int
+    pub rule_summaries         List[FfiRuleSummary]
+    pub findings               List[FfiBoundaryFinding]
+}
+
+impl FfiBoundaryAuditReport {
+    pub pure fn count_rule_failures(self, rule FfiBoundaryRule) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.findings.len()
+            invariant i >= 0 && cnt >= 0
+        {
+            if self.findings[i].rule.tag() == rule.tag() { cnt = v_inc(cnt) }
+            i = v_inc(i)
+        }
+        cnt
+    }
+
+    pub pure fn has_rule_failure(self, rule FfiBoundaryRule) Bool
+        ensures self.findings.len() == 0 => !result
+    {
+        if self.findings.len() == 0 {
+            false
+        } else {
+            self.count_rule_failures(rule) > 0
+        }
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        let v = if self.ok { "PASS" } else { "FAIL" }
+        b.push("FFI Boundary Formal Audit (" ++ self.target ++ "): " ++ v ++ " (extern_fns=" ++ text.from_int(self.extern_fns_checked) ++ ", wrappers=" ++ text.from_int(self.wrappers_checked) ++ ", handle_records=" ++ text.from_int(self.handle_records_checked) ++ ", findings=" ++ text.from_int(self.findings.len()) ++ ")\n")
+        var ri = 0
+        while ri < self.rule_summaries.len() {
+            let rs = self.rule_summaries[ri]
+            let rv = if rs.passed { "PASS" } else { "FAIL" }
+            b.push("  [" ++ rv ++ "] " ++ rs.rule.code() ++ " (" ++ rs.rule.slug() ++ "): checked=" ++ text.from_int(rs.checked) ++ ", failed=" ++ text.from_int(rs.failed) ++ "\n")
+            ri = v_inc(ri)
+        }
+        var fi = 0
+        while fi < self.findings.len() {
+            let f = self.findings[fi]
+            b.push("  " ++ f.file ++ ":" ++ text.from_int(f.line) ++ ":" ++ text.from_int(f.col) ++ ": error[" ++ f.rule.code() ++ "] `" ++ f.symbol ++ "`: " ++ f.detail ++ " (hint: " ++ f.hint ++ ")\n")
+            fi = v_inc(fi)
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        var r_arr List[json.JsonValue] = []
+        var ri = 0
+        while ri < self.rule_summaries.len() {
+            r_arr.push(self.rule_summaries[ri].to_json_value())
+            ri = v_inc(ri)
+        }
+        var f_arr List[json.JsonValue] = []
+        var fi = 0
+        while fi < self.findings.len() {
+            f_arr.push(self.findings[fi].to_json_value())
+            fi = v_inc(fi)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(self.format))
+        .set("target", json.JStr(self.target))
+        .set("ok", json.JBool(self.ok))
+        .set("extern_fns_checked", json.JInt(self.extern_fns_checked))
+        .set("wrappers_checked", json.JInt(self.wrappers_checked))
+        .set("handle_records_checked", json.JInt(self.handle_records_checked))
+        .set("rules", json.JArr(r_arr))
+        .set("findings", json.JArr(f_arr))
+        .stringify()
+    }
+
+    pub pure fn to_ai_json(self) Text {
+        var arr List[json.JsonValue] = []
+        var fi = 0
+        while fi < self.findings.len() {
+            arr.push(self.findings[fi].to_ai_diag_json_value())
+            fi = v_inc(fi)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(FFI_AUDIT_AI_FORMAT))
+        .set("ok", json.JBool(self.ok))
+        .set("diags", json.JArr(arr))
+        .stringify()
+    }
+}
+
+// 3. Internal Audit State & `FfiBoundaryAuditor` Pass
+
+record FfiExternMeta {
+    name               Text
+    returns_value      Bool
+    returns_int_status Bool
+    is_nonblocking     Bool
+    is_known_blocking  Bool
+    has_callback_param Bool
+}
+
+record FfiScanCtx {
+    fn_name         Text
+    is_async        Bool
+    fn_returns_unit Bool
+    saw_extern      Bool
+    saw_neg1        Bool
+}
+
+record FfiAuditState {
+    file           Text
+    externs        List[FfiExternMeta]
+    refined_types  List[Text]
+    drop_records   List[Text]
+    linear_records List[Text]
+    handle_records List[Text]
+    b1_checked     Int
+    b2_checked     Int
+    b3_checked     Int
+    b4_checked     Int
+    b5_checked     Int
+    wrappers_seen  Int
+    findings       List[FfiBoundaryFinding]
+}
+
+impl FfiAuditState {
+    pure fn add_err(inout self, rule FfiBoundaryRule, sp syntax.Span, sym Text, msg Text) {
+        self.findings.push(FfiBoundaryFinding.new(rule, self.file, sp.line, sp.col, sym, msg, ""))
+    }
+
+    pure fn get_ty(a syntax.AstArena, tid syntax.TypeId) Option[syntax.TypeNode] {
+        if !tid.is_some() { return None }
+        let idx = tid.raw() - 1
+        if idx >= 0 && idx < a.types.len() { Some(a.types[idx]) } else { None }
+    }
+
+    pure fn base_ty(raw Text) Text {
+        match raw.rfind(".") {
+            Some(dot) => {
+                let nxt = v_inc(dot)
+                if nxt < raw.len() { raw[nxt..raw.len()] } else { raw }
+            }
+            None => raw
+        }
+    }
+
+    pure fn is_bare_int(nm Text) Bool {
+        FfiAuditState.base_ty(nm).match("Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CInt" | "Int32" | "UInt32")
+    }
+
+    pure fn is_c_fd_param(nm Text, ty Text) Bool {
+        FfiAuditState.base_ty(ty).match("CInt" | "Int32") && (nm.match("fd" | "sock") || nm.ends_with("_fd"))
+    }
+
+    pure fn is_raw_ptr(a syntax.AstArena, tid syntax.TypeId, d Int) Bool {
+        if d > 12 || !tid.is_some() { return false }
+        let Some(tn) = FfiAuditState.get_ty(a, tid) else { return false }
+        let b = FfiAuditState.base_ty(tn.name)
+        if b.match("Ptr" | "MutPtr" | "CVoid" | "CStr") { return true }
+        if b.match("Option" | "Result") {
+            var i = 0
+            while i < tn.args.len() {
+                if FfiAuditState.is_raw_ptr(a, tn.args[i], v_inc(d)) { return true }
+                i = v_inc(i)
+            }
+        }
+        false
+    }
+
+    pure fn is_refined(self, a syntax.AstArena, tid syntax.TypeId) Bool {
+        let Some(tn) = FfiAuditState.get_ty(a, tid) else { return false }
+        let b = FfiAuditState.base_ty(tn.name)
+        b.match("NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval")
+            || list_has_text(self.refined_types, tn.name) || list_has_text(self.refined_types, b)
+    }
+
+    pure fn is_handle_ident(nm Text) Bool {
+        nm.match(
+            "ptr" | "p" | "raw" | "handle" | "hdl" | "db" | "stmt" | "conn" | "ctx" | "fd" | "sock"
+            | "buf" | "buffer" | "str" | "cstr" | "path" | "sql" | "filename" | "cb" | "callback"
+            | "userdata" | "arg" | "out" | "err" | "session" | "client" | "stream"
+        )
+            || nm.starts_with("pp_") || nm.starts_with("p_") || nm.ends_with("_ptr")
+            || nm.ends_with("_handle") || nm.ends_with("_hdl") || nm.ends_with("_fd")
+            || nm.ends_with("_buf") || nm.ends_with("_str") || nm.ends_with("_cstr")
+            || nm.ends_with("_db") || nm.ends_with("_stmt") || nm.ends_with("_ctx") || nm.ends_with("_conn")
+    }
+
+    pure fn is_handle_ctor(nm Text) Bool {
+        nm.ends_with("_open") || nm.ends_with("_open_v2") || nm.ends_with("_new") || nm.ends_with("_init")
+            || nm.ends_with("_alloc") || nm.ends_with("_create") || nm.ends_with("_connect")
+            || nm.ends_with("_prepare") || nm.ends_with("_ptr") || nm.ends_with("_handle") || nm.starts_with("open_")
+    }
+
+    pure fn is_cb_param(a syntax.AstArena, p syntax.ParamNode) Bool {
+        if p.name.match("cb" | "callback" | "cmp" | "compar" | "compare" | "handler" | "fn_ptr" | "hook" | "visitor" |
+            "xCallback" | "xcallback")
+            || p.name.ends_with("_cb") || p.name.ends_with("_callback") || p.name.ends_with("_fn") {
+            return true
+        }
+        let Some(tn) = FfiAuditState.get_ty(a, p.ty) else { return false }
+        tn.kind.tag() == syntax.TypeKind.TyFn.tag() || tn.name.contains("Callback") || tn.name.contains("Handler")
+    }
+
+    pure fn is_blocking_sym(nm Text) Bool {
+        nm.match(
+            "sqlite3_open" | "sqlite3_open_v2" | "sqlite3_open16" | "sqlite3_close" | "sqlite3_close_v2"
+            | "sqlite3_exec" | "sqlite3_prepare" | "sqlite3_prepare_v2" | "sqlite3_prepare_v3"
+            | "sqlite3_step" | "sqlite3_finalize" | "sqlite3_backup_step"
+            | "PQconnectdb" | "PQconnectStart" | "PQexec" | "PQexecParams" | "PQprepare" | "PQfinish"
+            | "open" | "openat" | "close" | "read" | "write" | "pread" | "pwrite" | "fsync" | "fdatasync"
+            | "connect" | "accept" | "accept4" | "recv" | "send" | "recvfrom" | "sendto"
+            | "poll" | "ppoll" | "select" | "pselect" | "sleep" | "usleep" | "nanosleep"
+            | "getaddrinfo" | "gethostbyname" | "fopen" | "fread" | "fwrite" | "fclose" | "fflush"
+            | "fgets" | "fputs" | "system" | "popen" | "pclose" | "waitpid" | "wait" | "flock"
+            | "pthread_mutex_lock" | "pthread_cond_wait" | "pthread_join" | "sem_wait"
+            | "curl_easy_perform" | "SSL_read" | "SSL_write" | "SSL_connect"
+        )
+    }
+
+    pure fn is_taut_expr(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
+        if d > 10 || !eid.is_some() { return false }
+        let Some(en) = arena_get_expr(a, eid) else { return false }
+        if en.kind.tag() == syntax.ExprKind.ExBool.tag() { return en.text == "true" }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return false }
+        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            return FfiAuditState.is_taut_expr(a, en.lhs, v_inc(d)) && FfiAuditState.is_taut_expr(a, en.rhs, v_inc(d))
+        }
+        if en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+            return FfiAuditState.is_taut_expr(a, en.lhs, v_inc(d)) || FfiAuditState.is_taut_expr(a, en.rhs, v_inc(d))
+        }
+        if en.bin_op.match(syntax.BinOpKind.BinEq | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGe) {
+            let Some(l) = arena_get_expr(a, en.lhs) else { return false }
+            let Some(r) = arena_get_expr(a, en.rhs) else { return false }
+            return (l.kind.is_pure_literal() && r.kind.is_pure_literal() && l.text == r.text)
+                || (l.kind.tag() == syntax.ExprKind.ExIdent.tag() && r.kind.tag() == syntax.ExprKind.ExIdent.tag() && l.text == r.text)
+        }
+        false
+    }
+
+    pure fn has_contract(self, a syntax.AstArena, d syntax.DeclNode) Bool {
+        var ci = 0
+        while ci < d.clauses.len() && ci < d.clause_kinds.len() {
+            if d.clause_kinds[ci].match("requires" | "ensures") && !FfiAuditState.is_taut_expr(a, d.clauses[ci], 0) {
+                return true
+            }
+            ci = v_inc(ci)
+        }
+        var pi = 0
+        while pi < d.params.len() {
+            if d.params[pi].where_expr.is_some() || self.is_refined(a, d.params[pi].ty) { return true }
+            pi = v_inc(pi)
+        }
+        self.is_refined(a, d.ret_ty)
+    }
+
+    pure fn is_neg1(a syntax.AstArena, eid syntax.ExprId, d Int) Bool {
+        if d > 6 || !eid.is_some() { return false }
+        let Some(en) = arena_get_expr(a, eid) else { return false }
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() && en.text == "-1" { return true }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+            let Some(lit) = arena_get_expr(a, en.lhs) else { return false }
+            return lit.kind.tag() == syntax.ExprKind.ExInt.tag() && lit.text == "1"
+        }
+        en.kind.tag() == syntax.ExprKind.ExCast.tag() && FfiAuditState.is_neg1(a, en.lhs, v_inc(d))
+    }
+
+    pure fn refs_ident(
+        a syntax.AstArena,
+        eid syntax.ExprId,
+        stmts List[syntax.StmtId],
+        start Int,
+        tgt Text,
+        d Int
+    ) Bool {
+        if d > 32 || tgt.is_empty() { return false }
+        let nd = v_inc(d)
+        let no_e = syntax.ExprId.none()
+        let no_s List[syntax.StmtId] = []
+        if eid.is_some() {
+            let Some(en) = arena_get_expr(a, eid) else { return false }
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == tgt { return true }
+            if FfiAuditState.refs_ident(a, en.lhs, no_s, 0, tgt, nd)
+                || FfiAuditState.refs_ident(a, en.rhs, no_s, 0, tgt, nd)
+                || FfiAuditState.refs_ident(a, en.cond, no_s, 0, tgt, nd) { return true }
+            var ai = 0
+            while ai < en.args.len() {
+                if FfiAuditState.refs_ident(a, en.args[ai], no_s, 0, tgt, nd) { return true }
+                ai = v_inc(ai)
+            }
+            if en.stmts.len() > 0 && FfiAuditState.refs_ident(a, no_e, en.stmts, 0, tgt, nd) { return true }
+            var mi = 0
+            while mi < en.arms.len() {
+                if FfiAuditState.refs_ident(a, en.arms[mi].guard, no_s, 0, tgt, nd)
+                    || FfiAuditState.refs_ident(a, en.arms[mi].body, no_s, 0, tgt, nd) { return true }
+                mi = v_inc(mi)
+            }
+        }
+        var si = if start < 0 { 0 } else { start }
+        while si < stmts.len() {
+            match arena_get_stmt(a, stmts[si]) {
+                Some(sn) => if FfiAuditState.refs_ident(a, sn.lhs, no_s, 0, tgt, nd)
+                    || FfiAuditState.refs_ident(a, sn.expr, no_s, 0, tgt, nd)
+                    || (sn.body.len() > 0 && FfiAuditState.refs_ident(a, no_e, sn.body, 0, tgt, nd))
+                    || (sn.else_body.len() > 0 && FfiAuditState.refs_ident(a, no_e, sn.else_body, 0, tgt, nd)) {
+                    return true
+                }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+        false
+    }
+
+    pure fn find_extern(self, name Text) Option[FfiExternMeta] {
+        var i = 0
+        while i < self.externs.len() {
+            if self.externs[i].name == name { return Some(self.externs[i]) }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn direct_extern(self, a syntax.AstArena, eid syntax.ExprId, d Int) Option[FfiExternMeta] {
+        if d > 8 || !eid.is_some() { return None }
+        let Some(en) = arena_get_expr(a, eid) else { return None }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() { return self.direct_extern(a, en.lhs, v_inc(d)) }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            let Some(cal) = arena_get_expr(a, en.lhs) else { return None }
+            if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() { return self.find_extern(cal.text) }
+        }
+        None
+    }
+
+    pure fn check_drop_ret(inout self, a syntax.AstArena, expr syntax.ExprId, sp syntax.Span, sym Text, why Text) {
+        let Some(em) = self.direct_extern(a, expr, 0) else { return }
+        self.b3_checked = v_inc(self.b3_checked)
+        if !ffi_b3_return_checked_ok(em.returns_value, true) {
+            self.add_err(FfiBoundaryRule.RuleB3UncheckedReturn, sp, sym, "`" ++ em.name ++ "(...)` " ++ why)
+        }
+    }
+
+    pure fn scan_ast(
+        inout self,
+        a syntax.AstArena,
+        eid syntax.ExprId,
+        stmts List[syntax.StmtId],
+        inout ctx FfiScanCtx,
+        d Int
+    ) {
+        if d > 40 { return }
+        let nd = v_inc(d)
+        let no_e = syntax.ExprId.none()
+        let no_s List[syntax.StmtId] = []
+        if eid.is_some() {
+            match arena_get_expr(a, eid) {
+                None => {}
+                Some(en) => {
+                    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                        match self.direct_extern(a, eid, 0) {
+                            Some(em) => {
+                                ctx.saw_extern = true
+                                if ctx.is_async {
+                                    self.b4_checked = v_inc(self.b4_checked)
+                                    if !ffi_b4_async_call_ok(true, em.is_nonblocking, em.is_known_blocking) {
+                                        let why = if em.is_known_blocking {
+                                            "blocking C/OS/DB `" ++ em.name ++ "` called in `async fn`"
+                                        } else {
+                                            "unannotated `extern \"C\"` `" ++ em.name ++ "` called in `async fn`"
+                                        }
+                                        self.add_err(
+                                            FfiBoundaryRule.RuleB4AsyncBlockingCallback,
+                                            en.span,
+                                            ctx.fn_name,
+                                            why
+                                        )
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    self.scan_ast(a, en.lhs, no_s, ctx, nd)
+                    self.scan_ast(a, en.rhs, no_s, ctx, nd)
+                    self.scan_ast(a, en.cond, no_s, ctx, nd)
+                    var ai = 0
+                    while ai < en.args.len() {
+                        self.scan_ast(a, en.args[ai], no_s, ctx, nd)
+                        ai = v_inc(ai)
+                    }
+                    if en.stmts.len() > 0 { self.scan_ast(a, no_e, en.stmts, ctx, nd) }
+                    var mi = 0
+                    while mi < en.arms.len() {
+                        self.scan_ast(a, en.arms[mi].guard, no_s, ctx, nd)
+                        self.scan_ast(a, en.arms[mi].body, no_s, ctx, nd)
+                        mi = v_inc(mi)
+                    }
+                }
+            }
+        }
+        var i = 0
+        while i < stmts.len() {
+            match arena_get_stmt(a, stmts[i]) {
+                None => {}
+                Some(sn) => {
+                    let is_last = v_inc(i) == stmts.len()
+                    if sn.kind.tag() == syntax.StmtKind.StReturn.tag() && FfiAuditState.is_neg1(a, sn.expr, 0) {
+                        ctx.saw_neg1 = true
+                    }
+                    if sn.kind.tag() == syntax.StmtKind.StDiscard.tag() {
+                        self.check_drop_ret(a, sn.expr, sn.span, ctx.fn_name, "silently dropped via `discard`")
+                    } else if sn.kind.tag() == syntax.StmtKind.StExpr.tag() && (!is_last || ctx.fn_returns_unit) {
+                        self.check_drop_ret(a, sn.expr, sn.span, ctx.fn_name, "unchecked C return ignored")
+                    } else if sn.kind.match(syntax.StmtKind.StLet | syntax.StmtKind.StVar) {
+                        match self.direct_extern(a, sn.expr, 0) {
+                            Some(em) => if em.returns_int_status {
+                                self.b3_checked = v_inc(self.b3_checked)
+                                let unchk = sn.name.is_empty() || sn.name == "_"
+                                    || !FfiAuditState.refs_ident(a, no_e, stmts, v_inc(i), sn.name, 0)
+                                if !ffi_b3_return_checked_ok(em.returns_value, unchk) {
+                                    let msg = "C return `" ++ sn.name ++ "` from `" ++ em.name ++ "` unchecked"
+                                    self.add_err(FfiBoundaryRule.RuleB3UncheckedReturn, sn.span, ctx.fn_name, msg)
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    self.scan_ast(a, sn.lhs, no_s, ctx, nd)
+                    self.scan_ast(a, sn.expr, no_s, ctx, nd)
+                    if sn.body.len() > 0 { self.scan_ast(a, no_e, sn.body, ctx, nd) }
+                    if sn.else_body.len() > 0 { self.scan_ast(a, no_e, sn.else_body, ctx, nd) }
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn audit_extern(inout self, a syntax.AstArena, ext_d syntax.DeclNode) {
+        var mi = 0
+        while mi < ext_d.methods.len() {
+            match arena_get_decl(a, ext_d.methods[mi]) {
+                None => {}
+                Some(ef) => {
+                    let is_nb = attrs_has(ext_d.attrs, "ffi.nonblocking") || attrs_has(ef.attrs, "ffi.nonblocking")
+                        || attrs_has(ext_d.attrs, "ffi.no_block") || attrs_has(ef.attrs, "ffi.no_block")
+                    let is_blk = FfiAuditState.is_blocking_sym(ef.name)
+                    var has_cb = false
+                    var pi = 0
+                    while pi < ef.params.len() {
+                        let p = ef.params[pi]
+                        if FfiAuditState.is_cb_param(a, p) { has_cb = true }
+                        match FfiAuditState.get_ty(a, p.ty) {
+                            Some(ptn) => {
+                                self.b1_checked = v_inc(self.b1_checked)
+                                let bad_p = FfiAuditState.is_bare_int(ptn.name) && FfiAuditState.is_handle_ident(p.name)
+                                    && !FfiAuditState.is_c_fd_param(p.name, ptn.name)
+                                if !ffi_b1_abi_ok(bad_p, false) {
+                                    let msg = "extern param `" ++ p.name ++ " " ++ ptn.name ++ "` uses bare int handle"
+                                    self.add_err(FfiBoundaryRule.RuleB1TypedAbi, p.span, ef.name, msg)
+                                }
+                            }
+                            None => {}
+                        }
+                        pi = v_inc(pi)
+                    }
+                    var ret_val = false
+                    var ret_int = false
+                    match FfiAuditState.get_ty(a, ef.ret_ty) {
+                        Some(rtn) => {
+                            let rbase = FfiAuditState.base_ty(rtn.name)
+                            ret_val = !rbase.match("Unit" | "CVoid" | "()" | "")
+                            ret_int = FfiAuditState.is_bare_int(rtn.name)
+                            self.b1_checked = v_inc(self.b1_checked)
+                            if !ffi_b1_abi_ok(rbase == "Int" && FfiAuditState.is_handle_ctor(ef.name), false) {
+                                let msg = "extern handle ctor `" ++ ef.name ++ "` returns bare `Int`"
+                                self.add_err(FfiBoundaryRule.RuleB1TypedAbi, ef.span, ef.name, msg)
+                            }
+                        }
+                        None => {}
+                    }
+                    if is_nb {
+                        self.b4_checked = v_inc(self.b4_checked)
+                        if !ffi_b4_nonblocking_attr_ok(true, has_cb, is_blk) {
+                            let why = if has_cb {
+                                "`@ffi.nonblocking` on `" ++ ef.name ++ "` with callback param"
+                            } else {
+                                "`@ffi.nonblocking` on blocking C/POSIX/DB symbol `" ++ ef.name ++ "`"
+                            }
+                            self.add_err(FfiBoundaryRule.RuleB4AsyncBlockingCallback, ef.span, ef.name, why)
+                        }
+                    }
+                    self.externs.push(FfiExternMeta { name = ef.name, returns_value = ret_val, returns_int_status = ret_int, is_nonblocking = is_nb, is_known_blocking = is_blk, has_callback_param = has_cb })
+                }
+            }
+            mi = v_inc(mi)
+        }
+    }
+
+    pure fn audit_wrapper(inout self, a syntax.AstArena, d syntax.DeclNode, qn Text, in_drop Bool) {
+        if d.is_ghost || d.is_proof || attrs_has(d.attrs, "test") { return }
+        var ret_unit = !d.ret_ty.is_some()
+        var ret_name = ""
+        match FfiAuditState.get_ty(a, d.ret_ty) {
+            Some(rtn) => {
+                ret_name = FfiAuditState.base_ty(rtn.name)
+                ret_unit = ret_name.match("Unit" | "()" | "")
+            }
+            None => {}
+        }
+        var ctx = FfiScanCtx { fn_name = qn, is_async = d.is_async, fn_returns_unit = ret_unit, saw_extern = false, saw_neg1 = false }
+        self.scan_ast(a, syntax.ExprId.none(), d.body, ctx, 0)
+        if !ctx.saw_extern { return }
+        self.wrappers_seen = v_inc(self.wrappers_seen)
+        if d.vis.tag() != syntax.VisKind.VisPub.tag() || in_drop || d.name == "main" { return }
+        var pi = 0
+        while pi < d.params.len() {
+            let p = d.params[pi]
+            if p.name != "self" {
+                match FfiAuditState.get_ty(a, p.ty) {
+                    Some(ptn) => {
+                        self.b1_checked = v_inc(self.b1_checked)
+                        let bad = FfiAuditState.is_bare_int(ptn.name) && FfiAuditState.is_handle_ident(p.name)
+                            && !self.is_refined(a, p.ty)
+                        if !ffi_b1_abi_ok(bad, false) {
+                            let msg = "public wrapper takes bare int handle `" ++ p.name ++ " " ++ ptn.name ++ "`"
+                            self.add_err(FfiBoundaryRule.RuleB1TypedAbi, p.span, qn, msg)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            pi = v_inc(pi)
+        }
+        if !ret_unit {
+            self.b1_checked = v_inc(self.b1_checked)
+            let bare = FfiAuditState.is_bare_int(ret_name) && !self.is_refined(a, d.ret_ty)
+            let bad_s = bare && ctx.saw_neg1
+            let bad_h = bare && FfiAuditState.is_handle_ctor(d.name)
+            if !ffi_b1_abi_ok(bad_h, bad_s) {
+                let msg = if bad_s {
+                    "public wrapper `" ++ qn ++ "` returns bare `" ++ ret_name ++ "` with `-1` sentinel"
+                } else {
+                    "public wrapper `" ++ qn ++ "` returns bare `" ++ ret_name ++ "` handle"
+                }
+                self.add_err(FfiBoundaryRule.RuleB1TypedAbi, d.span, qn, msg)
+            }
+        }
+        self.b2_checked = v_inc(self.b2_checked)
+        if !ffi_b2_wrapper_contract_ok(true, true, self.has_contract(a, d)) {
+            let msg = "public FFI wrapper `" ++ qn ++ "` lacks non-vacuous `requires`/`ensures` or `where`-refined types"
+            self.add_err(FfiBoundaryRule.RuleB2WrapperContract, d.span, qn, msg)
+        }
+    }
+
+    pure fn audit_handle_record(inout self, a syntax.AstArena, d syntax.DeclNode) {
+        if d.is_ghost || d.vis.tag() != syntax.VisKind.VisPub.tag() { return }
+        var raw_f = ""
+        var fi = 0
+        while fi < d.fields.len() {
+            if !d.fields[fi].is_ghost && FfiAuditState.is_raw_ptr(a, d.fields[fi].ty, 0) {
+                raw_f = d.fields[fi].name
+                break
+            }
+            fi = v_inc(fi)
+        }
+        if raw_f.is_empty() { return }
+        self.handle_records.push(d.name)
+        self.b5_checked = v_inc(self.b5_checked)
+        if !ffi_b5_resource_cleanup_ok(true, true, list_has_text(self.drop_records, d.name), list_has_text(self.linear_records, d.name)) {
+            let msg = "public record `" ++ d.name ++ "` holds raw handle `" ++ raw_f ++ "` without `ops.Drop` or `@linear`"
+            self.add_err(FfiBoundaryRule.RuleB5ResourceCleanup, d.span, d.name, msg)
+        }
+    }
+
+    @deny(wildcard_match)
+    pure fn count_rule(rule FfiBoundaryRule, inout f1 Int, inout f2 Int, inout f3 Int, inout f4 Int, inout f5 Int) {
+        match rule {
+            RuleB1TypedAbi => { f1 = v_inc(f1) }
+            RuleB2WrapperContract => { f2 = v_inc(f2) }
+            RuleB3UncheckedReturn => { f3 = v_inc(f3) }
+            RuleB4AsyncBlockingCallback => { f4 = v_inc(f4) }
+            RuleB5ResourceCleanup => { f5 = v_inc(f5) }
+        }
+    }
+}
+
+pub record FfiBoundaryAuditor {}
+
+impl FfiBoundaryAuditor {
+    /// Audits an already-parsed program for FFI boundary formalization across Rules B1-B5.
+    pub pure fn audit_parsed(file Text, arena syntax.AstArena, prog syntax.ProgramNode) FfiBoundaryAuditReport
+        ensures result.rule_summaries.len() == 5
+        ensures result.extern_fns_checked >= 0 && result.wrappers_checked >= 0 && result.handle_records_checked >= 0
+    {
+        var st = FfiAuditState {
+            file = file
+            externs = []
+            refined_types = []
+            drop_records = []
+            linear_records = []
+            handle_records = []
+            b1_checked = 0
+            b2_checked = 0
+            b3_checked = 0
+            b4_checked = 0
+            b5_checked = 0
+            wrappers_seen = 0
+            findings = []
+        }
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                None => {}
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkExtern.tag() {
+                        st.audit_extern(arena, d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
+                        if d.is_distinct || d.clauses.len() > 0 { st.refined_types.push(d.name) }
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        if d.target_name == "Drop" || d.target_name.ends_with(".Drop") { st.drop_records.push(d.name) }
+                    } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_ghost
+                        && attrs_has(d.attrs, "linear") {
+                        st.linear_records.push(d.name)
+                    }
+                }
+            }
+            di = v_inc(di)
+        }
+        di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                None => {}
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        st.audit_wrapper(arena, d, d.name, false)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let is_drop = d.target_name == "Drop" || d.target_name.ends_with(".Drop")
+                        var mi = 0
+                        while mi < d.methods.len()
+                            invariant mi >= 0
+                        {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => st.audit_wrapper(arena, md, if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }, is_drop)
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+                        st.audit_handle_record(arena, d)
+                    }
+                }
+            }
+            di = v_inc(di)
+        }
+        var f1 = 0
+        var f2 = 0
+        var f3 = 0
+        var f4 = 0
+        var f5 = 0
+        var fi = 0
+        while fi < st.findings.len()
+            invariant fi >= 0
+        {
+            FfiAuditState.count_rule(st.findings[fi].rule, f1, f2, f3, f4, f5)
+            fi = v_inc(fi)
+        }
+        let summaries = [
+            FfiRuleSummary.new(FfiBoundaryRule.RuleB1TypedAbi, st.b1_checked, f1),
+            FfiRuleSummary.new(FfiBoundaryRule.RuleB2WrapperContract, st.b2_checked, f2),
+            FfiRuleSummary.new(FfiBoundaryRule.RuleB3UncheckedReturn, st.b3_checked, f3),
+            FfiRuleSummary.new(FfiBoundaryRule.RuleB4AsyncBlockingCallback, st.b4_checked, f4),
+            FfiRuleSummary.new(FfiBoundaryRule.RuleB5ResourceCleanup, st.b5_checked, f5)
+        ]
+        let ok_flag = st.findings.len() == 0 && ffi_audit_all_rules_pass(f1, f2, f3, f4, f5)
+        FfiBoundaryAuditReport {
+            format = FFI_AUDIT_FORMAT
+            target = file
+            ok = ok_flag
+            extern_fns_checked = st.externs.len()
+            wrappers_checked = if st.wrappers_seen >= 0 { st.wrappers_seen } else { 0 }
+            handle_records_checked = st.handle_records.len()
+            rule_summaries = summaries
+            findings = st.findings
+        }
+    }
+
+    /// Parses `src` and runs the full B1-B5 FFI boundary formal audit (fail-closed on parse errors).
+    pub pure fn audit_source(file Text, src Text) Result[FfiBoundaryAuditReport, Text]
+        ensures match result { Ok(_) => file.len() > 0, Err(_) => true }
+    {
+        if file.len() == 0 {
+            Err("FFI boundary audit requires a non-empty file label")
+        } else {
+            let f_arg = file
+            match syntax.Parser.parse_source(src) {
+                Err(se) => Err("FFI boundary audit parse failed: " ++ se.format(f_arg))
+                Ok(p) => if p.errors.len() > 0 {
+                    Err("FFI boundary audit parse failed: " ++ p.errors[0].format(f_arg))
+                } else {
+                    Ok(FfiBoundaryAuditor.audit_parsed(f_arg, p.arena, p.program))
+                }
+            }
+        }
+    }
+}
