@@ -1977,6 +1977,17 @@ fn test_layer3_p1_requires_as_binder_fmt_and_e0454_negatives() {
         Ok(_) => { assert false }
         Err(e) => { assert e.code == "E0454" }
     }
+    // 6. Negative Controls: PascalCase user type cast (`requires x as Score`) & lambda cast MUST fail with `E0454`!
+    let bad_user_ty = "pub pure fn bad_trail3(x Int) Int\n    requires x as Score\n{\n    x\n}\n"
+    match syntax.Parser.parse_source(bad_user_ty) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
+    let bad_lam_as = "pub pure fn bad_trail4(x Int) Int\n    requires |v| v as h\n{\n    x\n}\n"
+    match syntax.Parser.parse_source(bad_lam_as) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.code == "E0454" }
+    }
 }
 
 @test

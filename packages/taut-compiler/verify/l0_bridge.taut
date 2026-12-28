@@ -1212,11 +1212,12 @@ impl DepElabState {
         }
 
         // Build self-contained SHA-256-sealed `taut-dep-kernel-cert-v1` bundle AND replay it
-        // OFFLINE in a brand-new empty `DepKernel` via `DepBundleCodec.audit_bundle` (zero Lean)!
+        // OFFLINE in a brand-new empty `DepKernel` via `DepBundleCodec.audit_bundle_binding` (zero Lean),
+        // binding the theorem declaration and every actually-used proof dependency!
         let bundle_val = tk.DepBundleCodec.build_sealed_bundle(self.decls_json)
         let bundle_sha = bundle_val.get_str("bundle_sha256") ?? ""
         let bundle_str = bundle_val.stringify()
-        let audit_res = tk.DepBundleCodec.audit_bundle(bundle_val)
+        let audit_res = tk.DepBundleCodec.audit_bundle_binding(bundle_val, d.name, used_deps)
         if !audit_res.result.is_verified() {
             rep.certs.push(DepKernelCertRecord {
                     fn_name = d.name

@@ -529,8 +529,16 @@ fn test_layer3_p1_cursor_proof_goals_match_arms_requires_as_and_sorry() {
     assert r_arm2[0].contains("\"status\":\"unfinished\"")
 
     // 2. Named `requires a > 0 && b > 0 as h` surfaces hypothesis `h` bound to full conjunction!
+    //    AND syntax-only fallback NEVER emits fake `"verified-spec"` (reports `"goal_open"` + `"verifierBacked":false`)!
     let r_req = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/layer3_p1_goals.taut\"},\"position\":{\"line\":17,\"character\":5}}}")
     assert r_req.len() == 1
     assert r_req[0].contains("\"name\":\"h\"")
     assert r_req[0].contains("((a > 0) && (b > 0))")
+    assert !r_req[0].contains("verified-spec")
+    assert r_req[0].contains("\"verifierBacked\":false")
+    assert r_req[0].contains("\"status\":\"goal_open\"")
+
+    // 3. `DocAnalyzer.proof_goals_from_verifier_json` passes through verifier-backed state intact!
+    let vj = DocAnalyzer.proof_goals_from_verifier_json("{\"inProof\":true,\"verifierBacked\":true,\"status\":\"proved\",\"goals\":[]}")
+    assert (vj.get_bool("verifierBacked") ?? false) && (vj.get_str("status") ?? "") == "proved"
 }

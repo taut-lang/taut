@@ -674,4 +674,186 @@ impl DepBundleCodec {
         }
         Ok(DepBundleCodec.build_sealed_bundle(kept).stringify())
     }
+
+    pure fn collect_term_const_refs(v json.JsonValue, inout out List[Text], depth Int) {
+        if depth > 128 {
+            return
+        }
+        match v.get("Const") {
+            Some(cv) => match json_as_array(cv) {
+                Some(arr) => if arr.len() >= 1 {
+                    match arr[0].as_str() {
+                        Some(nm) => if nm.len() > 0 && !text_list_contains(out, nm) {
+                            out.push(nm)
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("App") {
+            Some(av) => match json_as_array(av) {
+                Some(arr) => if arr.len() == 2 {
+                    DepBundleCodec.collect_term_const_refs(arr[0], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Lam") {
+            Some(lv) => match json_as_array(lv) {
+                Some(arr) => if arr.len() == 3 {
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Pi") {
+            Some(pv) => match json_as_array(pv) {
+                Some(arr) => if arr.len() == 3 {
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Let") {
+            Some(lv) => match json_as_array(lv) {
+                Some(arr) => if arr.len() == 4 {
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[3], out, step_inc(depth))
+                }
+                None => {}
+            }
+            None => {}
+        }
+        match v.get("Fix") {
+            Some(fv) => {
+                match fv.get("ty") {
+                    Some(tj) => DepBundleCodec.collect_term_const_refs(tj, out, step_inc(depth))
+                    None => {}
+                }
+                match fv.get("body") {
+                    Some(bj) => DepBundleCodec.collect_term_const_refs(bj, out, step_inc(depth))
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Replays a sealed `taut-dep-kernel-cert-v1` bundle offline in a fresh `DepKernel` (zero Lean)
+    /// AND verifies strict declaration/dependency binding:
+    ///   1. `target_decl` exists in `decls` as a verified `Def` with `is_theorem == true`,
+    ///   2. Every `dep` in `expected_deps` is declared strictly BEFORE `target_decl`, AND
+    ///   3. Every `dep` in `expected_deps` is actually referenced as a `Const` in `target_decl`'s proof term!
+    pub pure fn audit_bundle_binding(
+        root json.JsonValue,
+        target_decl Text,
+        expected_deps List[Text]
+    ) AuditReport
+        ensures result.total >= 0 && result.verified >= 0
+    {
+        let base = DepBundleCodec.audit_bundle(root)
+        if !base.result.is_verified() {
+            return base
+        }
+        if target_decl.len() == 0 {
+            return AuditReport.fail(
+                base.format,
+                base.total,
+                0,
+                CheckResult.rejected(InvalidFormat, "target declaration name cannot be empty")
+            )
+        }
+        let decls_val = root.get("decls") ?? return AuditReport.fail(
+            base.format,
+            base.total,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+        )
+        let decls = json_as_array(decls_val) ?? return AuditReport.fail(
+            base.format,
+            base.total,
+            0,
+            CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
+        )
+        var prior_decls List[Text] = []
+        var found_target = false
+        var val_refs List[Text] = []
+        var i = 0
+        while i < decls.len() {
+            let dn = DepBundleCodec.decl_json_name(decls[i])
+            if dn == target_decl {
+                match decls[i].get("Def") {
+                    Some(df) => {
+                        let is_thm = df.get_bool("is_theorem") ?? false
+                        if !is_thm {
+                            return AuditReport.fail(
+                                base.format,
+                                base.total,
+                                0,
+                                CheckResult.rejected(InvalidFormat, "bound target `" ++ target_decl ++ "` is not a theorem Def")
+                            )
+                        }
+                        match df.get("val") {
+                            Some(vj) => DepBundleCodec.collect_term_const_refs(vj, val_refs, 0)
+                            None => {}
+                        }
+                        found_target = true
+                        break
+                    }
+                    None => {
+                        return AuditReport.fail(
+                            base.format,
+                            base.total,
+                            0,
+                            CheckResult.rejected(InvalidFormat, "bound target `" ++ target_decl ++ "` is not a Def")
+                        )
+                    }
+                }
+            }
+            if dn.len() > 0 && !text_list_contains(prior_decls, dn) {
+                prior_decls.push(dn)
+            }
+            i = step_inc(i)
+        }
+        if !found_target {
+            return AuditReport.fail(
+                base.format,
+                base.total,
+                0,
+                CheckResult.rejected(UnknownConst, "bound theorem `" ++ target_decl ++ "` missing from replayed bundle")
+            )
+        }
+        var di = 0
+        while di < expected_deps.len() {
+            let dep = expected_deps[di]
+            if !text_list_contains(prior_decls, dep) {
+                return AuditReport.fail(
+                    base.format,
+                    base.total,
+                    0,
+                    CheckResult.rejected(UnknownConst, "bound dependency `" ++ dep ++ "` not declared before `" ++ target_decl ++ "`")
+                )
+            }
+            if !text_list_contains(val_refs, dep) {
+                return AuditReport.fail(
+                    base.format,
+                    base.total,
+                    0,
+                    CheckResult.rejected(UnknownConst, "bound dependency `" ++ dep ++ "` not referenced by proof term of `" ++ target_decl ++ "`")
+                )
+            }
+            di = step_inc(di)
+        }
+        base
+    }
 }

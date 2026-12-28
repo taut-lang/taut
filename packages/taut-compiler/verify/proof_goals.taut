@@ -91,7 +91,7 @@ impl CursorProofGoals {
         let b = text.TextBuilder.new()
         b.push("{\"inProof\":")
         b.push(if self.in_proof { "true" } else { "false" })
-        b.push(",\"theorem\":")
+        b.push(",\"verifierBacked\":true,\"theorem\":")
         CursorProofGoals.push_jstr(b, self.theorem)
         b.push(",\"declKind\":")
         CursorProofGoals.push_jstr(b, self.decl_kind)
@@ -388,6 +388,18 @@ impl VerifierGoalEngine {
         false
     }
 
+    pure fn decl_has_verifier_diag(rep VerifyReport, fn_name Text) Bool {
+        let marker = "`" ++ fn_name ++ "`"
+        var i = 0
+        while i < rep.diagnostics.len() {
+            if rep.diagnostics[i].message.contains(marker) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
     pure fn find_arm_failure_reason(rep VerifyReport, fn_name Text, arm_idx Int) Text {
         var i = 0
         while i < rep.dep_arm_failures.len() {
@@ -614,18 +626,44 @@ impl VerifierGoalEngine {
             bpi = v_inc(bpi)
         }
 
+        // Synthesize an explicit outstanding goal when a branch or declaration contains `sorry()`
+        // even if no `ensures` / `proof { ... }` clause was attached to the declaration!
+        if (ctx.cursor_in_sorry_branch || is_tainted) && outstanding.len() == 0 {
+            let blbl = ctx.active_branch_label()
+            let stgt = if !blbl.is_empty() { blbl } else { "complete proof of `" ++ fn_name ++ "`" }
+            let sreason = if ctx.cursor_in_sorry_branch {
+                "unfinished branch contains `sorry()` hole"
+            } else if is_direct_sorry {
+                "declaration contains `sorry()` hole"
+            } else {
+                "transitively tainted by `sorry()`: " ++ SorryTaintReport.format_chain(tchain)
+            }
+            let s_item = ProofGoalItem {
+                id = gid
+                kind = if ctx.cursor_in_sorry_branch { "unfinished_branch" } else { "sorry_taint" }
+                target = stgt
+                specialized_target = stgt
+                status = "unfinished"
+                reason = sreason
+            }
+            goals.push(s_item)
+            outstanding.push(s_item)
+            gid = v_inc(gid)
+        }
+
+        let fn_has_diag = VerifierGoalEngine.decl_has_verifier_diag(rep, fn_name)
         let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || ctx.clauses_summary.len() > 0
-            || ctx.body_proof_goals.len() > 0 || is_direct_sorry
-        let overall = if !ctx.pin_target.is_empty() {
-            "pinned"
-        } else if outstanding.len() > 0 {
+            || ctx.body_proof_goals.len() > 0 || is_direct_sorry || is_tainted
+        let overall = if outstanding.len() > 0 {
             if any_refuted && !ctx.cursor_in_sorry_branch && !is_tainted { "refuted" } else { "unfinished" }
+        } else if !ctx.pin_target.is_empty() {
+            "pinned"
         } else if dep_ok {
             "proved"
-        } else if has_spec && any_proved && !any_refuted && !any_unsup && !is_tainted {
+        } else if has_spec && !any_refuted && !any_unsup && !is_tainted && !fn_has_diag && (any_proved || rep.ok) {
             "proved"
         } else if has_spec {
-            "verified-spec"
+            "goal_open"
         } else {
             "none"
         }

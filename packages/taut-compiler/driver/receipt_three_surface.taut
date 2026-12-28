@@ -486,7 +486,7 @@ impl ThreeSurfaceReceiptEmitter {
             ThreeSurfaceReceiptEmitter.push_unique_str(backends_exec, "TautKernel")
         }
         let sa_axioms List[Text] = []
-        let sa_zero_sorry = true
+        let sa_zero_sorry = !rep.sorry_taint.has_any_taint() && !base_res.receipt_json.contains("\"has_sorry\":true")
         let sa_expected = if pcc_ok && !l0_green {
             pcc_theorems
         } else {
@@ -501,12 +501,12 @@ impl ThreeSurfaceReceiptEmitter {
         let sa_unproved = receipt_clamp_nonneg(if sa_expected > d_add(sa_accepted, sa_failed) {
                 sa_expected - d_add(sa_accepted, sa_failed)
             } else { 0 })
-        let sa_verdict = if sa_failed > 0 {
+        let sa_verdict = if sa_failed > 0 || !sa_zero_sorry {
             taut_kernel.CoverageVerdict.Failed
         } else {
             taut_kernel.classify_coverage_verdict(sa_expected, sa_accepted, sa_unproved)
         }
-        let sa_all_green = sa_verdict == taut_kernel.CoverageVerdict.Covered
+        let sa_all_green = sa_zero_sorry && sa_verdict == taut_kernel.CoverageVerdict.Covered
             && sa_expected > 0 && sa_accepted >= sa_expected && sa_failed == 0 && sa_unproved == 0
 
         // --- Surface B: Explicit Per-Obligation Spec Bindings ---
@@ -536,7 +536,7 @@ impl ThreeSurfaceReceiptEmitter {
                 co.detail
             }
             let l0_acc = co.status.tag() == tv.ClauseStatus.Proved.tag()
-            let accepted = l0_acc || pcc_ok
+            let accepted = (l0_acc || pcc_ok) && !rep.sorry_taint.is_tainted(co.fn_name)
             let clayer = if l0_acc {
                 if co.detail.contains("Farkas") || co.detail.contains("farkas") {
                     taut_kernel.CheckerLayerKind.KernelFarkas

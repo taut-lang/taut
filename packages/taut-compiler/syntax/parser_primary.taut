@@ -422,7 +422,11 @@ impl Parser {
             }
         }
         self.skip_newlines()
-        let body = self.parse_expr()?
+        let prev_req_as = self.allow_top_requires_as
+        self.allow_top_requires_as = false
+        let body_res = self.parse_expr()
+        self.allow_top_requires_as = prev_req_as
+        let body = body_res?
         let nid = self.arena.alloc_node_id()
         var node = ExprNode.make(nid, ExprKind.ExLambda, "lambda", start_sp)
         node.lhs = body

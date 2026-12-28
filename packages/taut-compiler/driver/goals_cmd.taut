@@ -271,10 +271,7 @@ impl DriverLspSession {
     }
 
     pure fn build_rpc_ok(id_val json.JsonValue, result_json_text Text) Text {
-        let res_val = match json.JsonValue.parse(result_json_text) {
-            Ok(v) => v
-            Err(_) => json.JsonValue.object()
-        }
+        let res_val = lsp.DocAnalyzer.proof_goals_from_verifier_json(result_json_text)
         var obj = json.JsonValue.object()
         obj.put("jsonrpc", json.JStr("2.0"))
         obj.put("id", id_val)

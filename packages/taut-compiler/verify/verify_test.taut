@@ -9106,6 +9106,72 @@ pub pure fn bounded_add(a Int, b Int) Int
     let leak_src = "import std.proof\npub pure fn bad_h(a Int, b Int) Bool\n    requires a > 0 && b > 0 as h\n{\n    h\n}\n"
     let r_lk = PureVerifier.check_source(leak_src, false)
     testing.assert_true(!r_lk.ok && r_lk.has_code(DiagCode.E0703), "runtime use of requires binder h MUST emit E0703")
+
+    // 4. Runtime assignment `h = true` MUST also emit `E0703`, while local `let h = 1; h` shadows cleanly!
+    let assign_leak = "import std.proof\npub pure fn bad_h_assign(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n{\n    h = false\n    a\n}\n"
+    let r_alk = PureVerifier.check_source(assign_leak, false)
+    testing.assert_true(!r_alk.ok && r_alk.has_code(DiagCode.E0703), "assigning to requires binder h MUST emit E0703")
+
+    let shadow_ok = "import std.proof\npub pure fn shadow_h(a Int, b Int) Int\n    requires a > 0 && b > 0 as h\n    ensures result == 1\n{\n    let h = 1\n    h\n}\n"
+    let r_sh_ok = PureVerifier.check_source(shadow_ok, false)
+    testing.assert_true(r_sh_ok.ok, "local let h shadowing requires binder MUST pass cleanly")
+
+    // 5. Bare `sorry()` WITHOUT `import std.proof` MUST fail closed with `E0750` (opt-in Layer-3 gate),
+    //    while ordinary packages defining their own `fn sorry()` remain unaffected!
+    let bare_sorry_no_import = "pub pure fn sneak(x Int) Int\n    requires x >= 1\n{\n    sorry()\n    x\n}\n"
+    let r_no_imp = PureVerifier.check_source(bare_sorry_no_import, false)
+    testing.assert_true(!r_no_imp.ok && r_no_imp.has_code(DiagCode.E0750), "sorry() without import std.proof MUST fail closed with E0750")
+
+    let user_sorry_ok = "pub pure fn sorry() Int\n    ensures result == 1\n{\n    1\n}\npub pure fn use_local() Int\n    ensures result == 1\n{\n    sorry()\n}\n"
+    let r_usr_s = PureVerifier.check_source(user_sorry_ok, false)
+    testing.assert_true(r_usr_s.ok, "ordinary package with local fn sorry() MUST remain unaffected: " ++ PureVerifier.format_human(r_usr_s))
+    testing.assert_true(!r_usr_s.sorry_taint.has_any_taint(), "local fn sorry() without import std.proof MUST NOT produce sorry taint")
+    testing.assert_true(EffectAnalyzer.fn_is_nounwind(r_usr_s.hir.effects, "use_local"), "local fn sorry() without import std.proof MUST remain nounwind")
+
+    // 6. Editor/checker continues analyzing subsequent declarations AFTER a `sorry()` hole AND
+    //    raw-tactic `proof { apply lemma_hole }` propagates transitive taint & revokes `fn_safety`!
+    let cont_src = """
+import std.proof
+
+pub pure fn hole_first(x Int) Int
+    requires x >= 1 && x <= 100
+    ensures result >= 1
+{
+    sorry()
+}
+
+pub pure fn uses_hole_in_raw_proof(x Int) Int
+    requires x >= 1 && x <= 100
+    ensures result >= 1
+{
+    proof {
+        apply hole_first
+    }
+    100 / x
+}
+
+pub pure fn buggy_after_hole(x Int) Int
+    requires x >= 0 && x <= 10
+    ensures result >= 100
+{
+    x + 1
+}
+"""
+    let r_cont = PureVerifier.check_source(cont_src, true)
+    testing.assert_true(!r_cont.ok && r_cont.has_code(DiagCode.E0751), "cont_src MUST report E0751")
+    testing.assert_true(r_cont.has_code(DiagCode.E0414) || r_cont.has_code(DiagCode.E0411), "checker MUST continue analyzing buggy_after_hole after sorry()")
+    testing.assert_true(r_cont.sorry_taint.is_direct("hole_first"), "hole_first must be direct sorry")
+    testing.assert_true(r_cont.sorry_taint.is_tainted("uses_hole_in_raw_proof"), "raw proof reference to hole_first MUST transitively taint uses_hole_in_raw_proof")
+    testing.assert_true(!EffectAnalyzer.fn_is_nounwind(r_cont.hir.effects, "uses_hole_in_raw_proof"), "transitively tainted fn MUST NOT be nounwind")
+    var sf_revoked = false
+    var sfi = 0
+    while sfi < r_cont.hir.fn_safety.len() {
+        if r_cont.hir.fn_safety[sfi].fn_name == "uses_hole_in_raw_proof" {
+            sf_revoked = !r_cont.hir.fn_safety[sfi].has_safety_proof
+        }
+        sfi = sfi + 1
+    }
+    testing.assert_true(sf_revoked, "fn_safety_summaries MUST revoke has_safety_proof on tainted fn")
 }
 
 @test

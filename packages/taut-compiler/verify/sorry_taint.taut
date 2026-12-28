@@ -22,6 +22,8 @@ pub record SorryTaintChain {
     pub fn_name       Text
     pub root_sorry_fn Text
     pub chain         List[Text]
+    pub line          Int
+    pub col           Int
 }
 
 pub record SorryTaintReport {
@@ -217,6 +219,43 @@ impl SorryTaintAnalyzer {
         }
     }
 
+    pure fn is_ident_byte_sorry(b Int) Bool {
+        (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
+            || (b >= b'0' && b <= b'9') || b == b'_'
+    }
+
+    pure fn collect_raw_tactic_callees(raw Text, inout callees List[Text]) {
+        let n = raw.len()
+        var i = 0
+        while i < n {
+            let b = raw.byte_at(i)
+            if (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_' {
+                let start = i
+                i = v_inc(i)
+                while i < n && (SorryTaintAnalyzer.is_ident_byte_sorry(raw.byte_at(i)) || raw.byte_at(i) == b'.') {
+                    i = v_inc(i)
+                }
+                let tok = if start >= 0 && i > start && i <= n { raw.slice(start, i) } else { "" }
+                if !tok.is_empty()
+                    && !tok.match("intro" | "rfl" | "refl" | "rw" | "rewrite" | "omega" | "bv" | "exact" | "apply" |
+                    "induction" | "sorry" | "trivial") {
+                    SorryTaintAnalyzer.push_unique_name(callees, tok)
+                    match tok.find(".") {
+                        Some(dot_i) => {
+                            let next_i = v_inc(dot_i)
+                            if dot_i >= 0 && next_i < tok.len() {
+                                SorryTaintAnalyzer.push_unique_name(callees, tok.slice(next_i, tok.len()))
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            } else {
+                i = v_inc(i)
+            }
+        }
+    }
+
     pure fn collect_stmts_sorry_and_calls(
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
@@ -233,15 +272,17 @@ impl SorryTaintAnalyzer {
         while i < stmts.len() {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
-                    if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.body.len() == 0
-                        && syntax.CursorContextExtractor.text_contains_sorry_token(st.name) {
-                        has_sorry = true
-                        sites.push(SorrySite {
-                                fn_name = fn_name
-                                line = st.span.line
-                                col = st.span.col
-                                span = st.span
-                        })
+                    if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.body.len() == 0 {
+                        if syntax.CursorContextExtractor.text_contains_sorry_token(st.name) {
+                            has_sorry = true
+                            sites.push(SorrySite {
+                                    fn_name = fn_name
+                                    line = st.span.line
+                                    col = st.span.col
+                                    span = st.span
+                            })
+                        }
+                        SorryTaintAnalyzer.collect_raw_tactic_callees(st.name, callees)
                     }
                     if st.lhs.is_some() {
                         SorryTaintAnalyzer.collect_expr_sorry_and_calls(
@@ -276,6 +317,9 @@ impl SorryTaintAnalyzer {
                 arena, d.clauses[ci], d.name, sites, callees, found, 0
             )
             ci = v_inc(ci)
+        }
+        if d.expr.is_some() {
+            SorryTaintAnalyzer.collect_expr_sorry_and_calls(arena, d.expr, d.name, sites, callees, found, 0)
         }
         SorryTaintAnalyzer.collect_stmts_sorry_and_calls(arena, d.body, d.name, sites, callees, found, 0)
         found
@@ -358,7 +402,13 @@ impl SorryTaintAnalyzer {
                 let qn = entries[ei].qname
                 SorryTaintAnalyzer.push_unique_name(direct_fns, qn)
                 SorryTaintAnalyzer.push_unique_name(tainted_fns, qn)
-                chains.push(SorryTaintChain { fn_name = qn, root_sorry_fn = qn, chain = [qn] })
+                chains.push(SorryTaintChain {
+                        fn_name = qn
+                        root_sorry_fn = qn
+                        chain = [qn]
+                        line = entries[ei].line
+                        col = entries[ei].col
+                })
             }
             ei = v_inc(ei)
         }
@@ -381,7 +431,7 @@ impl SorryTaintAnalyzer {
                             var ti = 0
                             while ti < chains.len() {
                                 let tfn = chains[ti].fn_name
-                                if tfn == callee || tfn.ends_with("." ++ callee) {
+                                if tfn == callee || tfn.ends_with("." ++ callee) || callee.ends_with("." ++ tfn) {
                                     matched_idx = ti
                                     break
                                 }
@@ -400,6 +450,8 @@ impl SorryTaintAnalyzer {
                                         fn_name = fe.qname
                                         root_sorry_fn = tgt.root_sorry_fn
                                         chain = new_chain
+                                        line = fe.line
+                                        col = fe.col
                                 })
                                 changed = true
                                 break
@@ -558,6 +610,16 @@ impl SorryTaintAnalyzer {
             ci = v_inc(ci)
         }
 
+        // 3b. Revoke safety-proof status on `fn_safety_summaries` for every tainted declaration
+        var fsi = 0
+        while fsi < l0.fn_safety_summaries.len() {
+            if taint.is_tainted(l0.fn_safety_summaries[fsi].fn_name) {
+                l0.fn_safety_summaries[fsi].has_safety_proof = false
+                l0.fn_safety_summaries[fsi].has_diag = true
+            }
+            fsi = v_inc(fsi)
+        }
+
         // 4. Emit fail-closed `E0751` diagnostics for direct `sorry()` holes and transitive dependents
         var si = 0
         while si < taint.sites.len() {
@@ -582,8 +644,8 @@ impl SorryTaintAnalyzer {
                         message = "transitively tainted by `sorry()` hole in `" ++ ch.root_sorry_fn
                         ++ "` (dependency chain: " ++ SorryTaintReport.format_chain(ch.chain) ++ ")"
                         hint = "complete the unfinished proof in `" ++ ch.root_sorry_fn ++ "`"
-                        line = 1
-                        col = 1
+                        line = if ch.line > 0 { ch.line } else { 1 }
+                        col = if ch.col > 0 { ch.col } else { 1 }
                     }
                 )
             }
@@ -664,30 +726,59 @@ impl SorryTaintAnalyzer {
         inout diags List[Diag],
         depth Int
     ) {
-        if depth > 32 {
+        if depth > 32 || binders.len() == 0 {
             return
         }
+        var active = binders
         var i = 0
-        while i < stmts.len() {
+        while i < stmts.len() && active.len() > 0 {
             match arena_get_stmt(arena, stmts[i]) {
                 Some(st) => {
                     match st.kind {
                         syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert => {}
-                        syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
-                            | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
-                            | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
-                            | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard | syntax.StmtKind.StPhase
-                            | syntax.StmtKind.StDecl => {
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
                             if st.expr.is_some() {
                                 SorryTaintAnalyzer.scan_runtime_expr_for_binders(
-                                    arena, st.expr, binders, fn_name, diags, v_inc(depth)
+                                    arena, st.expr, active, fn_name, diags, v_inc(depth)
+                                )
+                            }
+                            if !st.name.is_empty() && list_has_text(active, st.name) {
+                                var next_active List[Text] = []
+                                var bi = 0
+                                while bi < active.len() {
+                                    if active[bi] != st.name {
+                                        next_active.push(active[bi])
+                                    }
+                                    bi = v_inc(bi)
+                                }
+                                active = next_active
+                            }
+                            SorryTaintAnalyzer.scan_runtime_stmts_for_binders(
+                                arena, st.body, active, fn_name, diags, v_inc(depth)
+                            )
+                            SorryTaintAnalyzer.scan_runtime_stmts_for_binders(
+                                arena, st.else_body, active, fn_name, diags, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StAssign | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn
+                            | syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
+                            | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
+                            | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                            if st.lhs.is_some() {
+                                SorryTaintAnalyzer.scan_runtime_expr_for_binders(
+                                    arena, st.lhs, active, fn_name, diags, v_inc(depth)
+                                )
+                            }
+                            if st.expr.is_some() {
+                                SorryTaintAnalyzer.scan_runtime_expr_for_binders(
+                                    arena, st.expr, active, fn_name, diags, v_inc(depth)
                                 )
                             }
                             SorryTaintAnalyzer.scan_runtime_stmts_for_binders(
-                                arena, st.body, binders, fn_name, diags, v_inc(depth)
+                                arena, st.body, active, fn_name, diags, v_inc(depth)
                             )
                             SorryTaintAnalyzer.scan_runtime_stmts_for_binders(
-                                arena, st.else_body, binders, fn_name, diags, v_inc(depth)
+                                arena, st.else_body, active, fn_name, diags, v_inc(depth)
                             )
                         }
                     }
@@ -759,6 +850,68 @@ impl SorryTaintAnalyzer {
                 )
             }
             mi = v_inc(mi)
+        }
+    }
+
+    /// Fails closed with `E0750` if bare proof-mode `sorry()` appears without `import std.proof`
+    /// and without a user-defined `fn sorry(...)` in scope (Layer-3 strict isolation).
+    pub pure fn check_ungated_sorry(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) {
+        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+            return
+        }
+        var si = 0
+        while si < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[si]) {
+                Some(sd) => {
+                    if sd.kind.tag() == syntax.DeclKind.DkFn.tag() && sd.name == "sorry" {
+                        return
+                    }
+                }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+        var sites List[SorrySite] = []
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                        discard SorryTaintAnalyzer.scan_decl_entry(arena, d, "", sites)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        discard SorryTaintAnalyzer.scan_decl_entry(arena, md, d.name, sites)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        var k = 0
+        while k < sites.len() {
+            diags.push(Diag.new(
+                    DiagCode.E0750,
+                    "proof-mode `sorry()` requires `import std.proof`",
+                    "add `import std.proof` at the top of this file or replace `sorry()` with a proof",
+                    sites[k].span
+            ))
+            k = v_inc(k)
         }
     }
 }

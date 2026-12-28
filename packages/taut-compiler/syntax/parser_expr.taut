@@ -287,18 +287,15 @@ impl Parser {
 
     /// Returns `true` iff `self` sits at the optional top-level `as <ident>` proof-local
     /// hypothesis binder at the very end of a `requires` contract clause (`requires P as h`).
-    /// Never fires inside parenthesized/nested expressions (`requires (x as Int) > 0` -> `E0454`)
+    /// Never fires inside parenthesized/nested expressions (`requires (x as Int) > 0` -> `E0454`),
+    /// on PascalCase type casts (`requires x as Int` / `requires x as Score` -> `E0454`),
     /// or before continuing operators (`requires x as Int > 0` -> `E0454`).
     pub pure fn at_top_requires_as_binder(self) Bool {
         if !self.allow_top_requires_as || self.paren_depth != 0 || !self.at(TokKind.KwAs) {
             return false
         }
         let t1 = self.peek_offset(1)
-        if !t1.is_kind(TokKind.Ident) || t1.text.match(
-            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-            | "Bool" | "Text" | "Bytes" | "Byte" | "Unit"
-        ) {
+        if !t1.is_kind(TokKind.Ident) || is_upper_ident(t1.text) {
             return false
         }
         let t2 = self.peek_offset(2)

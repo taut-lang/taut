@@ -924,7 +924,7 @@ impl L0Verifier {
                 Interval.top()
             }
             ExCall => {
-                if syntax.CursorContextExtractor.expr_is_sorry_call(arena, eid) {
+                if self.proof_state.has_std_proof && syntax.CursorContextExtractor.expr_is_sorry_call(arena, eid) {
                     self.active_may_trap = true
                     return Interval.top()
                 }

@@ -1041,7 +1041,7 @@ impl L0Verifier {
                 })
             }
         } else if !self.active_in_test && fn_clean && !attrs_has(d.attrs, "proof.axiom")
-            && !SorryTaintAnalyzer.decl_has_direct_sorry(arena, d) {
+            && !(self.proof_state.has_std_proof && SorryTaintAnalyzer.decl_has_direct_sorry(arena, d)) {
             self.mark_verified_ensures(qualified_fn)
         }
 

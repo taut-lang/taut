@@ -172,7 +172,7 @@ impl ProofStepGate {
     }
 
     /// Fails closed with `E0750` if any Layer-3 proof construct (`proof fn`, `proof { ... }`,
-    /// `calc { ... }`, or proof-tactic `assert P by { ... }`) is used without `import std.proof`.
+    /// `calc { ... }`, proof-tactic `assert P by { ... }`, or `sorry()`) is used without `import std.proof`.
     pub pure fn check_std_proof_gate(
         arena syntax.AstArena,
         prog syntax.ProgramNode,
@@ -181,6 +181,7 @@ impl ProofStepGate {
         if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
             return
         }
+        SorryTaintAnalyzer.check_ungated_sorry(arena, prog, diags)
         var di = 0
         while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
@@ -195,7 +196,8 @@ impl ProofStepGate {
                             ))
                         }
                         ProofStepGate.check_stmts_proof_gate(arena, d.body, diags, 0)
-                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkTrait.tag() {
                         var mi = 0
                         while mi < d.methods.len() {
                             match arena_get_decl(arena, d.methods[mi]) {

@@ -128,6 +128,28 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     }
     testing.assert_true(found_thm, "D1 theorem_irev_involutive cert missing")
     testing.assert_true(thm_deps.len() == 1 && thm_deps[0] == "lemma_irev_append", "D1 used_deps mismatch")
+    // Verify strict DepBundleCodec.audit_bundle_binding positive & phantom-dep negative control on real irev cert!
+    match json.JsonValue.parse(thm_bundle) {
+        Ok(tj) => {
+            testing.assert_true(
+                tk.DepBundleCodec.audit_bundle_binding(
+                    tj,
+                    "theorem_irev_involutive",
+                    ["lemma_irev_append"]
+                ).result.is_verified(),
+                "D1 audit_bundle_binding must pass on theorem_irev_involutive + lemma_irev_append"
+            )
+            testing.assert_true(
+                !tk.DepBundleCodec.audit_bundle_binding(
+                    tj,
+                    "theorem_irev_involutive",
+                    ["lemma_iappend_nil"]
+                ).result.is_verified(),
+                "D1 audit_bundle_binding must reject non-direct phantom dep on theorem_irev_involutive"
+            )
+        }
+        Err(_) => { assert false }
+    }
 
     // Verify receipt records ONLY live replayed `dep_kernel_certs == 4` (never hardcoded!)
     let rec = ReceiptEmitter.emit_parsed_receipt(
@@ -376,7 +398,44 @@ fn test_p1_deliverable2_cursor_local_proof_goals_shared_lsp_and_cli() {
     let req_disk = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"" ++ disk_uri ++ "\"},\"position\":{\"line\":" ++ text.from_int(arm2_line - 1) ++ ",\"character\":" ++ text.from_int(arm2_col - 1) ++ "}}}"
     let resp_disk = lsp_sess.handle_message(req_disk)
     testing.assert_true(resp_disk.len() == 1 && resp_disk[0].contains(disk_cli_g.to_json_text()), "D2 disk LSP vs CLI mismatch")
+    testing.assert_true(resp_disk[0].contains("\"verifierBacked\":true"), "D2 disk LSP missing verifierBacked:true")
+    testing.assert_true(!resp_disk[0].contains("verified-spec"), "D2 disk LSP must never emit AST heuristic verified-spec")
     discard process.Process.spawn_capture("rm", ["-rf", gtmp])
+
+    // 5. Minimum P1 acceptance: 2-branch `match` WITH `requires a > 0 && b > 0 as h` AND an unfinished `sorry()`
+    //    branch (even WITHOUT `ensures`!) -> distinct branch assumptions + `h` bound + unfinished status!
+    let two_br_src = "import std.proof\n"
+        ++ "pub enum Choice { Left(Int)\n Right(Int) }\n"
+        ++ "pub pure fn branch_goal_demo(c Choice, a Int, b Int) Int\n"
+        ++ "    requires a > 0 && b > 0 as h\n"
+        ++ "{\n"
+        ++ "    match c {\n"
+        ++ "        Choice.Left(x) => x\n"
+        ++ "        Choice.Right(y) => sorry()\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let (l_left, c_left) = find_line_col_of(two_br_src, "=> x")
+    let (l_right, c_right) = find_line_col_of(two_br_src, "sorry()")
+    let gl = match GoalsCliRunner.query_source_goals(two_br_src, l_left, c_left + 3, false) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let gr = match GoalsCliRunner.query_source_goals(two_br_src, l_right, c_right + 1, false) {
+        Ok(g) => g
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    testing.assert_true(gl.branch_assumptions.len() == 1 && gl.branch_assumptions[0] == "c == Choice.Left(x)", "D2 two-branch Left mismatch: " ++ gl.to_json_text())
+    testing.assert_true(gr.branch_assumptions.len() == 1 && gr.branch_assumptions[0] == "c == Choice.Right(y)", "D2 two-branch Right mismatch: " ++ gr.to_json_text())
+    testing.assert_true(gl.to_json_text().contains("\"name\":\"h\"") && gl.to_json_text().contains("((a > 0) && (b > 0))"), "D2 Left missing requires-as h")
+    testing.assert_true(gr.to_json_text().contains("\"name\":\"h\"") && gr.to_json_text().contains("((a > 0) && (b > 0))"), "D2 Right missing requires-as h")
+    testing.assert_true(gr.status == "unfinished" && gr.has_sorry && gr.outstanding_goals.len() >= 1, "D2 Right sorry branch without ensures MUST report unfinished + outstanding goal: " ++ gr.to_json_text())
+    testing.assert_true(!gr.to_json_text().contains("verified-spec") && gr.to_json_text().contains("\"verifierBacked\":true"), "D2 Right must be verifierBacked and never verified-spec")
 }
 
 @test
@@ -464,6 +523,10 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     assert rep_warm1.hir.has_sorry_taint
     assert rep_warm1.hir.proved_sites.len() == 0
     assert rep_warm1.hir.float_sites.len() == 0
+    let mir_cfg_tainted = CompilerPipeline.build_mir_lower_config(rep_warm1.hir, 64)
+    testing.assert_true(mir_cfg_tainted.proved_sites.len() == 0, "D3 MIR config must receive 0 proved_sites on sorry taint")
+    testing.assert_true(!tv.EffectAnalyzer.fn_is_nounwind(rep_warm1.hir.effects, "use_a_safe_div"), "D3 sorry-tainted use_a_safe_div must keep may_trap (!nounwind)")
+    testing.assert_true(CompilerPipeline.compile_source_to_kbc("lib_b_sorry", bp_bad.source, true, false).is_err(), "D3 compile_source_to_kbc must fail closed on sorry-tainted lib_b")
     // Security Invariant (a): Receipt MUST NOT be PROVED_CLEAN and MUST expose explicit sorry taint flags!
     let rec_warm1 = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_warm1, false, false, false

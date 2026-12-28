@@ -784,7 +784,26 @@ impl DocAnalyzer {
         None
     }
 
-    /// Handles `taut/proofGoals` returning cursor-local proof/contract/branch/hypothesis state.
+    /// Parses verifier-backed `CursorProofGoals` JSON emitted by `taut_verify_pure.VerifierGoalEngine`
+    /// so LSP `taut/proofGoals` and CLI `tautc goals` share identical verifier-backed state.
+    pub pure fn proof_goals_from_verifier_json(verifier_json Text) json.JsonValue {
+        match json.JsonValue.parse(verifier_json) {
+            Ok(v) => v
+            Err(_) => {
+                var empty = json.JsonValue.object()
+                empty.put("inProof", json.JBool(false))
+                empty.put("verifierBacked", json.JBool(false))
+                empty.put("status", json.JStr("none"))
+                empty.put("goals", json.JsonValue.array())
+                empty.put("outstandingGoals", json.JsonValue.array())
+                empty
+            }
+        }
+    }
+
+    /// Handles syntax-only fallback `taut/proofGoals` when invoked outside a verifier-backed session:
+    /// NEVER claims `"verified-spec"` without verifier proof — open goals report `"goal_open"`
+    /// (or `"unfinished"` on `sorry()`) and `"verifierBacked": false`.
     pure fn proof_goals_json(doc OpenDoc, pos LspPos) json.JsonValue {
         let off = doc.mapper.pos_to_offset(pos)
         let arena = doc.parsed.arena
@@ -792,6 +811,8 @@ impl DocAnalyzer {
         if !ctx.found_decl {
             var out = json.JsonValue.object()
             out.put("inProof", json.JBool(false))
+            out.put("verifierBacked", json.JBool(false))
+            out.put("status", json.JStr("none"))
             out.put("branch", json.JStr(""))
             out.put("branchAssumptions", json.JsonValue.array())
             out.put("hypotheses", json.JsonValue.array())
@@ -857,12 +878,20 @@ impl DocAnalyzer {
                 g.put("id", json.JInt(gid))
                 g.put("kind", json.JStr(ckind))
                 g.put("target", json.JStr(cdisp))
-                g.put("status", json.JStr(if !ctx.pin_target.is_empty() { "pinned" } else { "verified-spec" }))
+                let ck_st = if ckind.match("requires" | "param_where") {
+                    "assumption"
+                } else if !ctx.pin_target.is_empty() {
+                    "pinned"
+                } else {
+                    "goal_open"
+                }
+                g.put("status", json.JStr(ck_st))
                 goals.append(g)
                 gid = loader.sat_inc(gid)
             }
             ci = loader.sat_inc(ci)
         }
+        let has_sorry_any = ctx.cursor_in_sorry_branch || ctx.decl_has_sorry
         var ei = 0
         while ei < ctx.ensures_targets.len() {
             let etxt = ctx.ensures_targets[ei]
@@ -876,17 +905,19 @@ impl DocAnalyzer {
             g.put("kind", json.JStr("ensures"))
             g.put("target", json.JStr(etxt))
             g.put("specializedTarget", json.JStr(stxt))
-            let unfinished = ctx.cursor_in_sorry_branch || ctx.decl_has_sorry
-            let st_lbl = if unfinished {
+            let st_lbl = if has_sorry_any {
                 "unfinished"
             } else if !ctx.pin_target.is_empty() {
                 "pinned"
             } else {
-                "verified-spec"
+                "goal_open"
             }
             g.put("status", json.JStr(st_lbl))
-            if unfinished {
+            if has_sorry_any {
                 g.put("reason", json.JStr("unfinished branch contains `sorry()` hole"))
+                outstanding.append(g)
+            } else if st_lbl == "goal_open" {
+                g.put("reason", json.JStr("awaiting verifier check"))
                 outstanding.append(g)
             }
             goals.append(g)
@@ -900,28 +931,40 @@ impl DocAnalyzer {
             g.put("id", json.JInt(gid))
             g.put("kind", json.JStr(bp.kind))
             g.put("target", json.JStr(bp.target))
-            let bp_st = if ctx.cursor_in_sorry_branch || ctx.decl_has_sorry { "unfinished" } else { "verified-spec" }
+            let bp_st = if has_sorry_any { "unfinished" } else { "goal_open" }
             g.put("status", json.JStr(bp_st))
-            if bp_st == "unfinished" {
-                outstanding.append(g)
-            }
+            outstanding.append(g)
             goals.append(g)
             gid = loader.sat_inc(gid)
             bpi = loader.sat_inc(bpi)
         }
+        if has_sorry_any && outstanding.len() == 0 {
+            let blbl = ctx.active_branch_label()
+            let stgt = if !blbl.is_empty() { blbl } else { "complete proof of `" ++ ctx.decl_name ++ "`" }
+            var sg = json.JsonValue.object()
+            sg.put("id", json.JInt(gid))
+            sg.put("kind", json.JStr("unfinished_branch"))
+            sg.put("target", json.JStr(stgt))
+            sg.put("specializedTarget", json.JStr(stgt))
+            sg.put("status", json.JStr("unfinished"))
+            sg.put("reason", json.JStr("unfinished branch contains `sorry()` hole"))
+            goals.append(sg)
+            outstanding.append(sg)
+        }
         let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || ctx.clauses_summary.len() > 0
             || ctx.ensures_targets.len() > 0 || ctx.body_proof_goals.len() > 0 || ctx.decl_has_sorry
-        let status = if ctx.cursor_in_sorry_branch || ctx.decl_has_sorry {
+        let status = if has_sorry_any {
             "unfinished"
         } else if !ctx.pin_target.is_empty() {
             "pinned"
         } else if has_spec {
-            "verified-spec"
+            "goal_open"
         } else {
             "none"
         }
         var out = json.JsonValue.object()
         out.put("inProof", json.JBool(has_spec))
+        out.put("verifierBacked", json.JBool(false))
         out.put("theorem", json.JStr(ctx.decl_name))
         out.put("declKind", json.JStr(ctx.decl_kind))
         out.put("pinTarget", json.JStr(ctx.pin_target))
@@ -932,7 +975,7 @@ impl DocAnalyzer {
         out.put("goals", goals)
         out.put("outstandingGoals", outstanding)
         out.put("status", json.JStr(status))
-        out.put("hasSorry", json.JBool(ctx.cursor_in_sorry_branch || ctx.decl_has_sorry))
+        out.put("hasSorry", json.JBool(has_sorry_any))
         out.put("cursorLine", json.JInt(ctx.cursor_line))
         out.put("cursorCol", json.JInt(ctx.cursor_col))
         out

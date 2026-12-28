@@ -1650,3 +1650,56 @@ fn test_p5a_lean_pkg_audit_and_receipt_lean_pkg_bindings() {
     let rep_bad_clean = aud.audit_json_strict(bad_clean_rec.stringify())
     testing.assert_true(!rep_bad_clean.result.is_verified(), "PROVED_CLEAN with propext lean_pkg_binding must fail closed")
 }
+
+@test
+fn test_p1_dep_bundle_binding_audit_positive_and_negatives() {
+    var k = DepKernel.new()
+    var decls List[json.JsonValue] = []
+    var inds List[Text] = []
+    assert DepP1Prelude.init(k, decls, inds).is_ok()
+
+    // Register lemma_zero_eq : Eq Nat Nat.zero Nat.zero := Eq.refl Nat Nat.zero
+    let lv0 = k.levels.zero()
+    let nat_c = k.terms.mk_c("Nat")
+    let zero_c = k.terms.mk_c("Nat.zero")
+    let eq0 = k.terms.mk_const("Eq", [lv0])
+    let refl0 = k.terms.mk_const("Eq.refl", [lv0])
+    let lem_ty = k.terms.mk_apps(eq0, [nat_c, zero_c, zero_c])
+    let lem_val = k.terms.mk_apps(refl0, [nat_c, zero_c])
+    let lem_def = DepDefInput.new("lemma_zero_eq", [], lem_ty, lem_val, true)
+    assert k.add_def(lem_def).is_ok()
+    decls.push(DepBundleCodec.encode_def(k.levels, k.terms, lem_def))
+
+    // Register thm_uses_lem : Eq Nat Nat.zero Nat.zero := Eq.symm Nat Nat.zero Nat.zero lemma_zero_eq
+    let symm_c = k.terms.mk_c("Eq.symm")
+    let lem_ref = k.terms.mk_c("lemma_zero_eq")
+    let thm_val = k.terms.mk_apps(symm_c, [nat_c, zero_c, zero_c, lem_ref])
+    let thm_def = DepDefInput.new("thm_uses_lem", [], lem_ty, thm_val, true)
+    assert k.add_def(thm_def).is_ok()
+    decls.push(DepBundleCodec.encode_def(k.levels, k.terms, thm_def))
+
+    let sealed = DepBundleCodec.build_sealed_bundle(decls)
+    // Positive: bound theorem + actually-used dependency passes offline audit_bundle_binding!
+    let ok_bind = DepBundleCodec.audit_bundle_binding(sealed, "thm_uses_lem", ["lemma_zero_eq"])
+    testing.assert_true(ok_bind.result.is_verified(), "valid bound theorem + used dep must verify")
+
+    // Negative 1: phantom dependency NOT referenced in thm_uses_lem's proof term -> REJECTED!
+    let bad_phantom = DepBundleCodec.audit_bundle_binding(sealed, "thm_uses_lem", ["Eq.trans"])
+    testing.assert_true(!bad_phantom.result.is_verified(), "unreferenced phantom dep must fail closed")
+
+    // Negative 2: wrong target declaration name -> REJECTED!
+    let bad_target = DepBundleCodec.audit_bundle_binding(sealed, "nonexistent_thm", ["lemma_zero_eq"])
+    testing.assert_true(!bad_target.result.is_verified(), "missing target theorem must fail closed")
+
+    // Negative 3: removing used dependency and re-sealing SHA-256 -> REJECTED!
+    match DepBundleCodec.remove_decl_and_reseal(sealed.stringify(), "lemma_zero_eq") {
+        Err(_) => { assert false }
+        Ok(mut_s) => match json.JsonValue.parse(mut_s) {
+            Err(_) => { assert false }
+            Ok(mut_j) => {
+                let bad_rem = DepBundleCodec.audit_bundle_binding(mut_j, "thm_uses_lem", ["lemma_zero_eq"])
+                testing.assert_true(!bad_rem.result.is_verified(), "removed used dep must fail replay closed")
+            }
+        }
+    }
+}
