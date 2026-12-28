@@ -334,7 +334,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -471,7 +471,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -504,8 +504,10 @@ jobs:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
           restore-keys: |
+            taut-cache-v4-linux-pure-compiler-cli-s2-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
             taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
             taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-cli-s2-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
             taut-cache-v4-linux-pure-compiler-${{ steps.stage0.outputs.stage0-cache-key }}-
       - name: Build Stage-1 Production `tautc` (-O2) & Self-Test
@@ -522,7 +524,7 @@ jobs:
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
-      - name: True Production CLI (`cli.taut`) S1->S2->S3 Bit-Exact Self-Rebuild & File/Package Parity
+      - name: True Production CLI (`cli.taut`) S1->S2 Build & Self-Test
         shell: bash
         run: |
           set -euo pipefail
@@ -530,7 +532,17 @@ jobs:
             --emit-kbc "$RUNNER_TEMP/cli_s2.kbc" --emit-obj "$RUNNER_TEMP/cli_s2.o" \
             packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-s2"
           "$RUNNER_TEMP/tautc-s2" --self-test
-
+      - name: Save warm `verify-v3` `TAUT_CACHE_DIR` checkpoint after S1->S2
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-pure-compiler-cli-s2-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+      - name: True Production CLI (`cli.taut`) S2->S3 Bit-Exact Self-Rebuild & File/Package Parity
+        shell: bash
+        run: |
+          set -euo pipefail
           # Parallel on 4-vCPU / 16GB runner:
           #   Branch 1: S2 builds S3 (`cli.taut`) + S3 --self-test + bit-exact cmp(S2, S3)
           #   Branch 2: S2 verifies package-entry parity (`driver`) — mathematically equivalent to S3 once cmp(S2.o, S3.o) == 0
@@ -565,12 +577,6 @@ jobs:
             receipt_canon receipt_coverage receipt_seal receipt_surfaces receipt_types \
             spec_mutate spec_mutate_score trust_report types \
           | xargs -P 4 -I {} "$RUNNER_TEMP/tautc-s3" check --proof-coverage "packages/taut-kernel/{}.taut"
-      - name: Enforce Rule A-12 Per-Package 100% Proof-Coverage Lock & Shrink-Only Allowlist Ratchet (via S3)
-        shell: bash
-        run: |
-          set -euo pipefail
-          "$RUNNER_TEMP/tautc-s3" --version >/dev/null 2>&1 || "$RUNNER_TEMP/tautc-s3" --help >/dev/null 2>&1
-          python3 scripts/audit_proof_coverage_ratchet.py --tautc "$RUNNER_TEMP/tautc-s3" --cache-dir "$TAUT_CACHE_DIR" --jobs 4 --self-test --check-ratchet --verify-live
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -578,6 +584,65 @@ jobs:
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+
+  pure-taut-a12-ratchet-linux:
+    name: Rule A-12 Per-Package 100% Proof-Coverage Lock & Shrink-Only Ratchet Live Gate (ubuntu-latest)
+    needs: [changes]
+    if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.ecosystem == 'true' || needs.changes.outputs.stdlib == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 20
+    env:
+      TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified, zero local builds)
+        id: stage0
+        uses: ./.github/actions/setup-stage0
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+      - name: Restore `TAUT_CACHE_DIR` (Rule A-12 live ratchet cache, Stage-0 scoped)
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-a12-ratchet-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'verify/proof_coverage_allowlist.txt') }}
+          restore-keys: |
+            taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-rt/**/*.taut') }}
+            taut-cache-v4-linux-a12-ratchet-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-cli-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v4-linux-pure-compiler-cli-warm-${{ steps.stage0.outputs.stage0-cache-key }}-
+      - name: Build Production `tautc` (-O2) & Enforce Rule A-12 Live Proof-Coverage Ratchet (All Tracked Packages)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/release/taut build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          "$RUNNER_TEMP/tautc" --self-test
+          python3 scripts/audit_proof_coverage_ratchet.py --tautc "$RUNNER_TEMP/tautc" --cache-dir "$TAUT_CACHE_DIR" --jobs 4 --self-test --check-ratchet --verify-live
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v4-linux-a12-ratchet-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'verify/proof_coverage_allowlist.txt') }}
 
   gpu-and-targets-linux:
     name: GPU Shaders, Proofs, Targets & Shims (ubuntu-latest)
