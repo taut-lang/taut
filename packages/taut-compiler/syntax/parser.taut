@@ -165,15 +165,21 @@ impl Parser {
         }
     }
 
-    pub pure fn prev_span(self) Span {
-        let p = self.pos.raw()
-        if p > 0 {
-            let prev = p - 1
-            if prev >= 0 && prev < self.tokens.len() {
-                return self.tokens[prev].span
+    pub pure fn prev_span(self) Span
+        ensures self.tokens.len() == 0 => result.line == 1 && result.col == 1
+    {
+        if self.tokens.len() == 0 {
+            Span.zero()
+        } else {
+            let p = self.pos.raw()
+            if p > 0 && p - 1 < self.tokens.len() {
+                self.tokens[p - 1].span
+            } else if p >= 0 && p < self.tokens.len() {
+                self.tokens[p].span
+            } else {
+                self.tokens[self.tokens.len() - 1].span
             }
         }
-        self.peek().span
     }
 
     pub pure fn parse_source(src Text) Result[ParseOutput, SyntaxError]

@@ -70,7 +70,9 @@ impl AstLowerer {
         let n = raw.len()
         var lit_buf = text.TextBuilder.new()
         var i = 0
-        while i < n {
+        var steps = 0
+        while i < n && steps < n {
+            steps = mir_inc(steps)
             let ch = raw.byte_at(i)
             if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
                 lit_buf.push("{")

@@ -193,6 +193,9 @@ def check_ratchet_hygiene(
 
     # Enforce mandatory core LOCKED_100 invariants (never silently dropped even on first commit).
     mandatory_locked = (
+        "packages/taut-compiler/syntax",
+        "packages/taut-compiler/loader",
+        "packages/taut-compiler/mir",
         "packages/taut-compiler/driver",
         "packages/taut-compiler/driver/spec",
         "packages/taut-compiler/lsp",

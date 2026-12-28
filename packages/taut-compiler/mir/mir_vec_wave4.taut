@@ -339,7 +339,10 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds Li
     var inv_splat = List.filled(orig_cap, 0)
     var inv_splat_is_i32 = List.filled(orig_cap, false)
     var dep_chg = true
-    while dep_chg {
+    var dep_it = 0
+    let max_dep = mir_inc(body_end)
+    while dep_chg && dep_it < max_dep {
+        dep_it = mir_inc(dep_it)
         dep_chg = false
         var di0 = 0
         while di0 < body_end {
@@ -495,8 +498,9 @@ pure fn mir_vectorize_dynamic_f32_loops(inout f MirFunc) {
     while round < 16 {
         let preds = mir_count_block_preds(f)
         var did = false
+        let n_blk = f.blocks.len()
         var bi = 1
-        while bi < f.blocks.len() {
+        while bi < n_blk && bi < f.blocks.len() {
             if vec_int_at(preds, bi, 0) == 2 && mir_try_vectorize_dynamic_f32_loop(f, bi, preds) {
                 did = true
                 break

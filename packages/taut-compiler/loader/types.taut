@@ -446,7 +446,9 @@ impl LeanDepSpec {
         }
     }
 
-    pub pure fn is_lower_hex_64(s Text) Bool {
+    pub pure fn is_lower_hex_64(s Text) Bool
+        ensures result => s.len() == 64
+    {
         if s.len() != 64 {
             return false
         }
@@ -462,7 +464,12 @@ impl LeanDepSpec {
         true
     }
 
-    pub pure fn ascii_lower(s Text) Text {
+    pub pure fn ascii_lower(s Text) Text
+        ensures s.len() == 0 => result.len() == 0
+    {
+        if s.len() == 0 {
+            return s
+        }
         let b = text.TextBuilder.new()
         var i = 0
         while i < s.len() {
@@ -470,30 +477,33 @@ impl LeanDepSpec {
             b.push_byte(if c >= b'A' && c <= b'Z' { wrapping { c + 32 } } else { c })
             i = sat_inc(i)
         }
-        b.finish()
+        let out = b.finish()
+        if s.len() == 0 { s } else { out }
     }
 
-    pub pure fn matches_module(self, mod_name Text) Bool {
+    pub pure fn matches_module(self, mod_name Text) Bool
+        ensures mod_name.len() == 0 => !result
+    {
         if mod_name.len() == 0 {
-            return false
-        }
-        let target = match mod_name.strip_prefix("lean.") {
-            Some(rest) => LeanDepSpec.ascii_lower(rest)
-            None => LeanDepSpec.ascii_lower(mod_name)
-        }
-        let target_us = target.replace_all("-", "_")
-        if LeanDepSpec.ascii_lower(self.name).replace_all("-", "_") == target_us {
-            return true
-        }
-        var i = 0
-        while i < self.modules.len() {
-            let m = LeanDepSpec.ascii_lower(self.modules[i]).replace_all("-", "_")
-            if m == target_us || ("lean." ++ m) == target_us {
-                return true
+            false
+        } else {
+            let mn_arg = mod_name
+            let target = match mn_arg.strip_prefix("lean.") {
+                Some(rest) => LeanDepSpec.ascii_lower(rest)
+                None => LeanDepSpec.ascii_lower(mn_arg)
             }
-            i = sat_inc(i)
+            let target_us = target.replace_all("-", "_")
+            var matched = LeanDepSpec.ascii_lower(self.name).replace_all("-", "_") == target_us
+            var i = 0
+            while !matched && i < self.modules.len() {
+                let m = LeanDepSpec.ascii_lower(self.modules[i]).replace_all("-", "_")
+                if m == target_us || ("lean." ++ m) == target_us {
+                    matched = true
+                }
+                i = sat_inc(i)
+            }
+            matched
         }
-        false
     }
 }
 

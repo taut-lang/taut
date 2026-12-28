@@ -1,13 +1,7 @@
 // packages/taut-compiler/mir/borrow_edge.taut
-// Milestone 1: Full-Path `@mem.view` / `@mem.borrows` -> Perceus RC `BorrowEdge` Wiring.
-// Wires ALL 5 paths into `BorrowEdge { child, parent }` & `perceus_extend_liveness` (`DEF-134`):
-//   1. Cross-module & local `@mem.borrows(param)` `OpCall` results
-//   2. Local-slot `OpLocalStore` / `OpLocalLoad` borrow propagation (connecting owner alloc -> view reads)
-//   3. Aggregate `@mem.view` struct construction (`OpAllocRecord`) & field loads (`OpFieldGet`)
-//   4. `Option`/`Result` payloads (`OpEnumNew`, `OpEnumPayload`)
-//   5. CFG branch merges (`TermJump` / `TermBranch` block arguments -> target `blk.params`)
-// Ensures `@mem.view` values & locals incur ZERO `OpRcInc`/`OpRcDec`/`OpRcDropLocal` while keeping
-// the owning buffer alive (`effective_last_use(owner) >= last_use(all derived views)`).
+// Full-Path `@mem.view` / `@mem.borrows` -> Perceus RC `BorrowEdge` Wiring (`DEF-134`):
+// connects cross-module `@mem.borrows`, local slots, aggregate `@mem.view` records,
+// `Option`/`Result` payloads, and CFG merges with zero RC traffic while keeping owners live.
 
 import std.text
 import taut_compiler.syntax
@@ -81,33 +75,31 @@ impl MirModule {
         }
     }
 
-    /// True iff `ty` is a closed zero-payload unit enum whose every variant tag lies in `0..255`
-    /// (always lowered to an immortal static `.rodata` singleton with `rc = -1`; zero heap allocs).
-    pub pure fn is_immortal_unit_enum_ty(self, ty MirType) Bool {
-        if ty.kind.tag() != MirTypeKind.MtEnum.tag() || ty.name.is_empty() {
-            return false
-        }
-        let eidx = self.find_enum(ty.name)
-        if eidx < 0 || eidx >= self.enums.len() {
-            return false
-        }
-        let ed = self.enums[eidx]
-        if ed.variant_tags.len() == 0 || ed.variant_tags.len() != ed.has_payload.len() {
-            return false
-        }
-        var i = 0
-        while i < ed.variant_tags.len() {
-            if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 {
-                return false
+    /// True iff `ty` is a closed zero-payload unit enum whose every variant tag lies in `0..255`.
+    pub pure fn is_immortal_unit_enum_ty(self, ty MirType) Bool
+        ensures !result || ty.kind.tag() == MirTypeKind.MtEnum.tag()
+    {
+        if ty.kind.tag() != MirTypeKind.MtEnum.tag() || ty.name.is_empty() { false } else {
+            let eidx = self.find_enum(ty.name)
+            if eidx < 0 || eidx >= self.enums.len() { false } else {
+                let ed = self.enums[eidx]
+                if ed.variant_tags.len() == 0 || ed.variant_tags.len() != ed.has_payload.len() { false } else {
+                    var i = 0; var ok = true
+                    while i < ed.variant_tags.len() {
+                        if ed.has_payload[i] || ed.variant_tags[i] < 0 || ed.variant_tags[i] >= 256 { ok = false }
+                        i = mir_inc(i)
+                    }
+                    ok
+                }
             }
-            i = mir_inc(i)
         }
-        true
     }
 
     /// True iff `ty` requires zero Perceus RC traffic (`@mem.view` or immortal static unit enum).
-    pub pure fn is_zero_rc_managed_ty(self, ty MirType) Bool {
-        self.is_view_type(ty) || self.is_immortal_unit_enum_ty(ty)
+    pub pure fn is_zero_rc_managed_ty(self, ty MirType) Bool
+        ensures !result || ty.kind.tag() == MirTypeKind.MtRecord.tag() || ty.kind.tag() == MirTypeKind.MtEnum.tag()
+    {
+        if ty.kind.tag() == MirTypeKind.MtRecord.tag() { self.is_view_type(ty) } else if ty.kind.tag() == MirTypeKind.MtEnum.tag() { self.is_immortal_unit_enum_ty(ty) } else { false }
     }
 
     /// Resolves `@mem.borrows(param)` argument index (`>= 0`, or `-1` if non-borrowing) for `fn_name`.
@@ -489,39 +481,45 @@ impl PerceusPlanner {
     }
 }
 
-// ============================================================================
 // Wave 2: Interprocedural Inout Uniqueness, Type Disjointness, Copy Prop,
 // Borrowed-Param Local Elimination & Callee-Unique (`__uniq`) Specialization
-// ============================================================================
 
 impl MirFunc {
-    pub pure fn has_any_unique_inout(self) Bool {
-        var i = 0
-        while i < self.unique_inout_params.len() {
-            if self.unique_inout_params[i] { return true }
-            i = mir_inc(i)
-        }
-        false
-    }
-
-    pub pure fn param_is_unique_inout(self, pi Int) Bool {
-        pi >= 0 && pi < self.unique_inout_params.len() && pi < self.params.len()
-            && self.unique_inout_params[pi] && self.params[pi].is_inout
-    }
-
-    pub pure fn local_is_unique_inout(self, lid Int) Bool {
-        if lid < 0 || lid >= self.locals.len() || !self.locals[lid].is_inout || !self.has_any_unique_inout() {
-            return false
-        }
-        let nm = self.locals[lid].name
-        var pi = 0
-        while pi < self.params.len() && pi < self.unique_inout_params.len() {
-            if self.params[pi].is_inout && self.params[pi].name == nm {
-                return self.unique_inout_params[pi]
+    pub pure fn has_any_unique_inout(self) Bool
+        ensures self.unique_inout_params.len() == 0 => !result
+    {
+        if self.unique_inout_params.len() == 0 { false } else {
+            var i = 0; var found = false
+            while i < self.unique_inout_params.len() {
+                if self.unique_inout_params[i] { found = true }
+                i = mir_inc(i)
             }
-            pi = mir_inc(pi)
+            found
         }
-        false
+    }
+
+    pub pure fn param_is_unique_inout(self, pi Int) Bool
+        ensures pi < 0 => !result
+    {
+        if pi < 0 { false } else {
+            pi < self.unique_inout_params.len() && pi < self.params.len() && self.unique_inout_params[pi]
+                && self.params[pi].is_inout
+        }
+    }
+
+    pub pure fn local_is_unique_inout(self, lid Int) Bool
+        ensures lid < 0 => !result
+    {
+        if lid < 0 || lid >= self.locals.len() || !self.locals[lid].is_inout
+            || !self.has_any_unique_inout() { false } else {
+            let nm = self.locals[lid].name
+            var pi = 0; var found = false
+            while pi < self.params.len() && pi < self.unique_inout_params.len() {
+                if self.params[pi].is_inout && self.params[pi].name == nm { found = self.unique_inout_params[pi] }
+                pi = mir_inc(pi)
+            }
+            found
+        }
     }
 }
 
@@ -1028,8 +1026,8 @@ pure fn mir_elim_readonly_param_locals(m MirModule, inout f MirFunc) {
     }
     if !any { return }
     var repl = List.filled(cap, MirValId.none())
-    bi = 0
-    while bi < f.blocks.len() {
+    let n_blk = f.blocks.len(); bi = 0
+    while bi < n_blk && bi < f.blocks.len() {
         var blk = f.blocks[bi]
         var ninsts List[MirInst] = []
         var ii = 0
@@ -1057,10 +1055,11 @@ pure fn mir_elim_readonly_param_locals(m MirModule, inout f MirFunc) {
         bi = mir_inc(bi)
     }
     bi = 0
-    while bi < f.blocks.len() {
+    while bi < n_blk && bi < f.blocks.len() {
         var blk = f.blocks[bi]
         var ii = 0
-        while ii < blk.insts.len() {
+        let n_ins = blk.insts.len()
+        while ii < n_ins && ii < blk.insts.len() {
             var ins = blk.insts[ii]
             ins.a0 = mir_map_val_id(repl, ins.a0)
             ins.a1 = mir_map_val_id(repl, ins.a1)

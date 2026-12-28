@@ -290,15 +290,21 @@ impl Parser {
     /// Never fires inside parenthesized/nested expressions (`requires (x as Int) > 0` -> `E0454`),
     /// on PascalCase type casts (`requires x as Int` / `requires x as Score` -> `E0454`),
     /// or before continuing operators (`requires x as Int > 0` -> `E0454`).
-    pub pure fn at_top_requires_as_binder(self) Bool {
-        if !self.allow_top_requires_as || self.paren_depth != 0 || !self.at(TokKind.KwAs) {
+    pub pure fn at_top_requires_as_binder(self) Bool
+        ensures (!self.allow_top_requires_as || self.paren_depth != 0) => !result
+    {
+        if !self.allow_top_requires_as || self.paren_depth != 0 {
             return false
         }
-        let t1 = self.peek_offset(1)
+        let p_arg = self
+        if !p_arg.at(TokKind.KwAs) {
+            return false
+        }
+        let t1 = p_arg.peek_offset(1)
         if !t1.is_kind(TokKind.Ident) || is_upper_ident(t1.text) {
             return false
         }
-        let t2 = self.peek_offset(2)
+        let t2 = p_arg.peek_offset(2)
         t2.is_kind(TokKind.Newline) || t2.is_kind(TokKind.LBrace) || t2.is_kind(TokKind.Semi)
             || t2.is_kind(TokKind.Eof) || t2.is_kind(TokKind.KwWhere)
             || (t2.is_kind(TokKind.Ident) && t2.text.match("requires" | "ensures" | "decreases"))

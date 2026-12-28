@@ -226,7 +226,10 @@ pure fn mir_try_hoist_one_v128_loop(inout f MirFunc, hdr_bi Int, preds List[Int]
             ii = mir_inc(ii)
         }
         var chg = true
-        while chg {
+        var chg_it = 0
+        let max_chg = mir_inc(bn)
+        while chg && chg_it < max_chg {
+            chg_it = mir_inc(chg_it)
             chg = false
             ii = 0
             while ii < bn {
@@ -390,8 +393,9 @@ pure fn mir_hoist_loop_v128_loads_and_accums(inout f MirFunc) {
     while round < 16 {
         let preds = mir_count_block_preds(f)
         var did = false
+        let n_blk = f.blocks.len()
         var bi = 1
-        while bi < f.blocks.len() {
+        while bi < n_blk && bi < f.blocks.len() {
             if vec_int_at(preds, bi, 0) == 2 && mir_try_hoist_one_v128_loop(f, bi, preds) {
                 did = true
                 break
@@ -948,8 +952,10 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi Int, preds List[I
         base_ld.dst = base_v
         u_insts.push(base_ld)
         var cur_v = v_init
-        var ck = c_start
-        while ck < c_end {
+        let ck_n = if c_end > c_start { c_end - c_start } else { 0 }
+        var ck_i = 0
+        while ck_i < ck_n {
+            let ck = c_start + ck_i
             let ci_v = mir_emit_offset_idx(f, u_insts, MirValId.none(), ck)
             let sc_k = f.alloc_val()
             var g_sc = MirInst.make(sc_k, MirOpKind.OpListGet, MirType.float32())
@@ -983,7 +989,7 @@ pure fn mir_try_slp_one_f32_accum_loop(inout f MirFunc, hdr_bi Int, preds List[I
                 )
             )
             cur_v = vadd_k
-            ck = mir_inc(ck)
+            ck_i = mir_inc(ck_i)
         }
         let end_cv = mir_emit_offset_idx(f, u_insts, MirValId.none(), c_end)
         var end_st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
@@ -1171,8 +1177,9 @@ pure fn mir_slp_4lane_f32_accum_loops(inout f MirFunc) {
     while round < 16 {
         let preds = mir_count_block_preds(f)
         var did = false
+        let n_blk = f.blocks.len()
         var bi = 1
-        while bi < f.blocks.len() {
+        while bi < n_blk && bi < f.blocks.len() {
             if vec_int_at(preds, bi, 0) == 2 && mir_try_slp_one_f32_accum_loop(f, bi, preds) {
                 did = true
                 break

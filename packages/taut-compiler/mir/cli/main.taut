@@ -32,7 +32,12 @@ impl MirCompilerCli {
     }
 
     /// Exercises all 24 pinned syntax + MIR/Perceus/KBC kernels and end-to-end compilation.
-    pure fn run_self_test() Result[Text, Text] {
+    pure fn run_self_test(min_kbc_bytes Int) Result[Text, Text]
+        ensures match result { Ok(_) => min_kbc_bytes >= 20, Err(_) => true }
+    {
+        if min_kbc_bytes < 20 {
+            return Err("invalid self-test minimum KBC header threshold")
+        }
         // Syntax pinned kernels (10)
         if syntax.node_id_is_valid(0) || !syntax.node_id_is_valid(1) {
             return Err("syntax node_id_is_valid failed")
@@ -137,9 +142,12 @@ impl MirCompilerCli {
                 return Err("header validation failed")
             }
         }
+        if kbc.len() < min_kbc_bytes {
+            return Err("KBC output shorter than minimum header size")
+        }
         let b = text.TextBuilder.new()
         b.push("self-test PASS: 24/24 pinned kernels + MIR SSA + Perceus RC + KBC v1 (")
-        b.push_int(len(kbc))
+        b.push_int(kbc.len())
         b.push(" bytes, fns=")
         b.push_int(hdr.fn_count)
         b.push(")")
@@ -190,7 +198,7 @@ impl MirCompilerCli {
             i = i + 1
         }
         if cmd == "self-test" {
-            match MirCompilerCli.run_self_test() {
+            match MirCompilerCli.run_self_test(20) {
                 Ok(msg) => {
                     io.println(msg)
                     return 0

@@ -367,9 +367,9 @@ impl KbcFnBuf {
             return
         }
         let ts = self.push_pool(targs)
-        let fs = self.push_pool(fargs)
+        let f_off = self.push_pool(fargs)
         if !kbc_fits_i32(tbb) || !kbc_fits_i32(ts) || !kbc_fits_i32(targs.len())
-            || !kbc_fits_i32(fbb) || !kbc_fits_i32(fs) || !kbc_fits_i32(fargs.len()) {
+            || !kbc_fits_i32(fbb) || !kbc_fits_i32(f_off) || !kbc_fits_i32(fargs.len()) {
             if self.encode_err.is_empty() {
                 self.encode_err = "KBC buf fail-closed: emit_br descriptor overflows Int32"
             }
@@ -381,7 +381,7 @@ impl KbcFnBuf {
                 tstart = ts.as!(Int32)
                 tcnt = targs.len().as!(Int32)
                 fbb = fbb.as!(Int32)
-                fstart = fs.as!(Int32)
+                fstart = f_off.as!(Int32)
                 fcnt = fargs.len().as!(Int32)
         })
         discard self.emit(K_OP_BR, K_FLAG_NONE, K_TY_VOID, 0, cond, di, MK_BR)

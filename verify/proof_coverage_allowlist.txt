@@ -16,8 +16,11 @@
 LOCKED_100 packages/taut-compiler/comptime (ffi_max=0)
 LOCKED_100 packages/taut-compiler/driver (ffi_max=0)
 LOCKED_100 packages/taut-compiler/driver/spec (ffi_max=0)
+LOCKED_100 packages/taut-compiler/loader (ffi_max=0)
 LOCKED_100 packages/taut-compiler/lsp (ffi_max=0)
+LOCKED_100 packages/taut-compiler/mir (ffi_max=0)
 LOCKED_100 packages/taut-compiler/playground (ffi_max=0)
+LOCKED_100 packages/taut-compiler/syntax (ffi_max=0)
 LOCKED_100 packages/taut-kernel (ffi_max=0)
 LOCKED_100 packages/taut-rt-core (ffi_max=0)
 LOCKED_100 packages/taut-rt/proofs (ffi_max=0)
@@ -31,29 +34,6 @@ LOCKED_100 packages/taut-rt/sync/rt_sync_abi.taut (ffi_max=41)
 # ============================================================================
 # Section 2: Shrink-Only Explicit Allowlist for Remaining <100% Packages
 # ============================================================================
-
-# packages/taut-compiler/syntax (allowlisted_safe=12, ffi_max=0)
-FFI_MAX packages/taut-compiler/syntax 0
-ALLOWLIST packages/taut-compiler/syntax CursorContext.active_arm_index
-ALLOWLIST packages/taut-compiler/syntax CursorContextExtractor.collect_pat_bound_vars
-ALLOWLIST packages/taut-compiler/syntax CursorContextExtractor.expr_is_sorry_call
-ALLOWLIST packages/taut-compiler/syntax CursorContextExtractor.extract
-ALLOWLIST packages/taut-compiler/syntax CursorContextExtractor.line_col_1based_to_offset
-ALLOWLIST packages/taut-compiler/syntax CursorContextExtractor.program_imports_std_proof
-ALLOWLIST packages/taut-compiler/syntax CursorContextExtractor.text_contains_sorry_token
-ALLOWLIST packages/taut-compiler/syntax Parser.at_top_requires_as_binder
-ALLOWLIST packages/taut-compiler/syntax Parser.prev_span
-ALLOWLIST packages/taut-compiler/syntax SyntaxFmt.fmt_calc_stmt
-ALLOWLIST packages/taut-compiler/syntax SyntaxFmt.fmt_fn_clauses
-ALLOWLIST packages/taut-compiler/syntax SyntaxFmt.format_source
-
-# packages/taut-compiler/loader (allowlisted_safe=5, ffi_max=0)
-FFI_MAX packages/taut-compiler/loader 0
-ALLOWLIST packages/taut-compiler/loader LeanDepSpec.ascii_lower
-ALLOWLIST packages/taut-compiler/loader LeanDepSpec.is_lower_hex_64
-ALLOWLIST packages/taut-compiler/loader LeanDepSpec.matches_module
-ALLOWLIST packages/taut-compiler/loader ManifestParser.check_file_enclosing_policies
-ALLOWLIST packages/taut-compiler/loader ManifestParser.check_file_enclosing_policies_path
 
 # packages/taut-compiler/verify (allowlisted_safe=325, ffi_max=0)
 FFI_MAX packages/taut-compiler/verify 0
@@ -382,98 +362,6 @@ ALLOWLIST packages/taut-compiler/verify try_reduce_bilinear_pair
 ALLOWLIST packages/taut-compiler/verify type_has_custom_len
 ALLOWLIST packages/taut-compiler/verify verify_unit_enum_match_ensures
 ALLOWLIST packages/taut-compiler/verify where_expr_to_prefixed_scaled_lin
-
-# packages/taut-compiler/mir (allowlisted_safe=89, ffi_max=0)
-FFI_MAX packages/taut-compiler/mir 0
-ALLOWLIST packages/taut-compiler/mir AstLowerer.ensure_place_unique
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_assign_stmt
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_binary_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_block_stmts_val
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_bound_call_args_for_func
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_call_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_cast_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_closure_call
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_coalesce_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_const_binding
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_expr_list
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_field_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_for_container_stmt
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_for_stmt
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_fstr_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_ident_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_if_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_index_assign
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_index_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_inout_place_addr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_lambda_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_let_var_stmt
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_list_lit_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_match_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_method_call_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_positional_call_args_fast
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_record_lit_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_short_circuit
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_slice_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_stmt
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_try_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_tuple_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_tuple_idx_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_unary_expr
-ALLOWLIST packages/taut-compiler/mir AstLowerer.lower_while_stmt
-ALLOWLIST packages/taut-compiler/mir AstLowerer.try_lower_alg_method_call
-ALLOWLIST packages/taut-compiler/mir AstLowerer.try_lower_alg_unary
-ALLOWLIST packages/taut-compiler/mir AstLowerer.try_lower_bitfield_lit
-ALLOWLIST packages/taut-compiler/mir AstLowerer.try_lower_embed_index
-ALLOWLIST packages/taut-compiler/mir AstLowerer.try_lower_math_qual_call
-ALLOWLIST packages/taut-compiler/mir AstLowerer.try_lower_simd_or_hw_call
-ALLOWLIST packages/taut-compiler/mir KbcEmitter.emit_func
-ALLOWLIST packages/taut-compiler/mir KbcEmitter.emit_inst
-ALLOWLIST packages/taut-compiler/mir KbcEmitter.emit_inst_with_stack
-ALLOWLIST packages/taut-compiler/mir KbcFnBuf.emit_inst_32
-ALLOWLIST packages/taut-compiler/mir KbcPkgMerger.merge_units
-ALLOWLIST packages/taut-compiler/mir MirCompilerCli.run_self_test
-ALLOWLIST packages/taut-compiler/mir MirFunc.has_any_unique_inout
-ALLOWLIST packages/taut-compiler/mir MirFunc.kbc_normalize_ffi_narrow_params
-ALLOWLIST packages/taut-compiler/mir MirFunc.local_is_unique_inout
-ALLOWLIST packages/taut-compiler/mir MirFunc.param_is_unique_inout
-ALLOWLIST packages/taut-compiler/mir MirModule.analyze_escape_promotion_report
-ALLOWLIST packages/taut-compiler/mir MirModule.analyze_hosted_stack_promo_plan
-ALLOWLIST packages/taut-compiler/mir MirModule.find_trait
-ALLOWLIST packages/taut-compiler/mir MirModule.find_vtable
-ALLOWLIST packages/taut-compiler/mir MirModule.is_immortal_unit_enum_ty
-ALLOWLIST packages/taut-compiler/mir MirModule.is_zero_rc_managed_ty
-ALLOWLIST packages/taut-compiler/mir MirModule.run_inline_and_spec_pass
-ALLOWLIST packages/taut-compiler/mir PerceusPlanner.hoist_loop_cow_unique
-ALLOWLIST packages/taut-compiler/mir emit_freestanding_func
-ALLOWLIST packages/taut-compiler/mir emit_freestanding_inst
-ALLOWLIST packages/taut-compiler/mir emit_freestanding_module_ext
-ALLOWLIST packages/taut-compiler/mir kbc_build_simd_ext_probe
-ALLOWLIST packages/taut-compiler/mir kbc_is_hosted_cli_target
-ALLOWLIST packages/taut-compiler/mir mir_build_unique_inout_clone
-ALLOWLIST packages/taut-compiler/mir mir_compute_cow_unique_region
-ALLOWLIST packages/taut-compiler/mir mir_compute_cycle_blocks
-ALLOWLIST packages/taut-compiler/mir mir_compute_reaching_region
-ALLOWLIST packages/taut-compiler/mir mir_copy_escape_hint_for_clone
-ALLOWLIST packages/taut-compiler/mir mir_dedup_block_cow_unique
-ALLOWLIST packages/taut-compiler/mir mir_detect_recursive_fns
-ALLOWLIST packages/taut-compiler/mir mir_elim_readonly_param_locals
-ALLOWLIST packages/taut-compiler/mir mir_find_natural_loops
-ALLOWLIST packages/taut-compiler/mir mir_fold_const_branches_round
-ALLOWLIST packages/taut-compiler/mir mir_hoist_loop_v128_loads_and_accums
-ALLOWLIST packages/taut-compiler/mir mir_inline_small_calls_in_fn
-ALLOWLIST packages/taut-compiler/mir mir_opt_outer_v128_loops
-ALLOWLIST packages/taut-compiler/mir mir_pair_v128_loads_in_fn
-ALLOWLIST packages/taut-compiler/mir mir_peephole_f32x4_ops
-ALLOWLIST packages/taut-compiler/mir mir_slp_4lane_f32_accum_loops
-ALLOWLIST packages/taut-compiler/mir mir_sroa_pod_records
-ALLOWLIST packages/taut-compiler/mir mir_try_hoist_one_v128_loop
-ALLOWLIST packages/taut-compiler/mir mir_try_opt_one_outer_v128_loop
-ALLOWLIST packages/taut-compiler/mir mir_try_slp_one_f32_accum_loop
-ALLOWLIST packages/taut-compiler/mir mir_try_vectorize_dynamic_f32_loop
-ALLOWLIST packages/taut-compiler/mir mir_try_vectorize_one_f32_loop
-ALLOWLIST packages/taut-compiler/mir mir_vectorize_dynamic_f32_loops
-ALLOWLIST packages/taut-compiler/mir mir_vectorize_f32_unit_loops
 
 # packages/taut-rt/alloc (allowlisted_safe=36, ffi_max=30)
 FFI_MAX packages/taut-rt/alloc 30

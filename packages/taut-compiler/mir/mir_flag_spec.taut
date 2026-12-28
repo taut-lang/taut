@@ -383,11 +383,13 @@ pure fn mir_fold_const_branches_round(inout f MirFunc) (Bool, Int) {
     var folded = 0
     var pass = 0
     while pass < 3 {
+        let n_blk_f = f.blocks.len()
         bi = 0
-        while bi < f.blocks.len() {
+        while bi < n_blk_f && bi < f.blocks.len() {
             var blk = f.blocks[bi]
+            let n_ins = blk.insts.len()
             var ii = 0
-            while ii < blk.insts.len() {
+            while ii < n_ins && ii < blk.insts.len() {
                 if mir_fold_const_branches_inst(blk, bi, ii, cap, ss_ok, ss_val, ss_bb, ss_ii, idom, st) {
                     changed = true
                 }
@@ -618,8 +620,9 @@ pure fn mir_build_specialized_clone(
 }
 
 pure fn mir_copy_escape_hint_for_clone(inout m MirModule, orig_name Text, clone_name Text) {
+    let nh = m.fn_escape_hints.len()
     var i = 0
-    while i < m.fn_escape_hints.len() {
+    while i < nh && i < m.fn_escape_hints.len() {
         if m.fn_escape_hints[i].fn_name == orig_name {
             m.fn_escape_hints.push(MirFnEscapeHint {
                     fn_name = clone_name
@@ -1198,8 +1201,9 @@ pure fn mir_dedup_block_cow_unique(inout f MirFunc) {
     }
     var repl_old List[MirValId] = []
     var repl_new List[MirValId] = []
+    let n_blk_d = f.blocks.len()
     bi = 0
-    while bi < f.blocks.len() {
+    while bi < n_blk_d && bi < f.blocks.len() {
         var active_cow = List.filled(nloc, -1)
         var blk_addr_lid = List.filled(cap, -1)
         var ninsts List[MirInst] = []
@@ -1262,11 +1266,13 @@ pure fn mir_dedup_block_cow_unique(inout f MirFunc) {
     while ri < repl_old.len() && ri < repl_new.len() {
         let ov = repl_old[ri]
         let nv = repl_new[ri]
+        let n_blk_r = f.blocks.len()
         bi = 0
-        while bi < f.blocks.len() {
+        while bi < n_blk_r && bi < f.blocks.len() {
             var blk = f.blocks[bi]
+            let n_ir = blk.insts.len()
             var ii = 0
-            while ii < blk.insts.len() {
+            while ii < n_ir && ii < blk.insts.len() {
                 blk.insts[ii] = mir_replace_val_in_inst(blk.insts[ii], ov, nv)
                 ii = mir_inc(ii)
             }

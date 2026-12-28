@@ -74,9 +74,13 @@ impl MirType {
 
 impl MirModule {
     /// Finds a registered trait descriptor by name, returning its index or `-1`.
-    pub pure fn find_trait(self, name Text) Int {
+    pub pure fn find_trait(self, name Text) Int
+        ensures result >= -1 && result < self.traits.len()
+    {
         var i = 0
-        while i < self.traits.len() {
+        while i < self.traits.len()
+            invariant i >= 0 && i <= self.traits.len()
+        {
             if self.traits[i].name == name {
                 return i
             }
@@ -86,9 +90,13 @@ impl MirModule {
     }
 
     /// Finds a registered `(trait_name, concrete_type)` vtable descriptor, returning its index or `-1`.
-    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) Int {
+    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) Int
+        ensures result >= -1 && result < self.vtables.len()
+    {
         var i = 0
-        while i < self.vtables.len() {
+        while i < self.vtables.len()
+            invariant i >= 0 && i <= self.vtables.len()
+        {
             if self.vtables[i].trait_name == trait_name && self.vtables[i].concrete_type == concrete_type {
                 return i
             }
@@ -139,12 +147,18 @@ impl MirModule {
     }
 
     /// Returns a deterministic audit report of stack-promotion decisions for every alloc site in `mf`.
-    pub pure fn analyze_escape_promotion_report(self, mf MirFunc) List[MirEscapePromoEntry] {
-        let promo = self.analyze_hosted_stack_promotable(mf)
+    pub pure fn analyze_escape_promotion_report(self, mf MirFunc) List[MirEscapePromoEntry]
+        ensures mf.blocks.len() == 0 => result.len() == 0
+    {
+        if mf.blocks.len() == 0 {
+            return []
+        }
+        let mf_arg = mf
+        let promo = self.analyze_hosted_stack_promotable(mf_arg)
         var out List[MirEscapePromoEntry] = []
         var bi = 0
-        while bi < mf.blocks.len() {
-            let blk = mf.blocks[bi]
+        while bi < mf_arg.blocks.len() {
+            let blk = mf_arg.blocks[bi]
             var ii = 0
             while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
@@ -568,7 +582,7 @@ impl AstLowerer {
             let nm = free_ids[fi]
             let lid = self.find_local(nm)
             if lid >= 0 && lid < self.cur_fn.locals.len() {
-                let cv = self.lower_ident_expr(nm)?
+                let cv = self.lower_ident_expr(nm, depth)?
                 cap_names.push(nm)
                 cap_vals.push(cv)
                 cap_tys.push(self.cur_fn.locals[lid].ty)

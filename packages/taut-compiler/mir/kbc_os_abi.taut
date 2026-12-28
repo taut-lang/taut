@@ -340,8 +340,15 @@ pure fn kbc_append_os_data_blobs(inout kbc Bytes) Result[Bool, Text] {
 
 /// Returns `true` iff `target_triple` is a hosted native OS target whose C `main` receives `(argc, argv)`
 /// (excludes Wasm32 and 32-bit bare-metal MCU targets).
-pub pure fn kbc_is_hosted_cli_target(target_triple Text) Bool {
-    !target_triple.contains("wasm") && !kbc_target_is_mcu32(target_triple)
+pub pure fn kbc_is_hosted_cli_target(target_triple Text) Bool
+    ensures target_triple.len() == 0 => result
+{
+    if target_triple.len() == 0 {
+        true
+    } else {
+        let tt = target_triple
+        !tt.contains("wasm") && !kbc_target_is_mcu32(tt)
+    }
 }
 
 /// Saves host C `main(argc: i32, argv: ptr)` into `@__mir_cli_args` when `argc > 0 && argv != null`

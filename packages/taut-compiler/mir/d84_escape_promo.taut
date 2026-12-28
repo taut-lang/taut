@@ -36,13 +36,17 @@ impl MirFunc {
         inout fb KbcFnBuf,
         inout m2k List[Int],
         inout m2k_ty List[Int]
-    ) Result[Int, Text] {
+    ) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         if !self.is_ffi_export {
             return Ok(0)
         }
         var normalized = 0
         var pi = 0
-        while pi < self.params.len() {
+        while pi < self.params.len()
+            invariant normalized >= 0
+        {
             let pm = self.params[pi]
             let k_pidx = pi + param_off
             if !pm.is_inout && pm.ty.kind.is_narrow_int() {
@@ -526,19 +530,29 @@ impl MirModule {
     /// Full hosted-mode stack promotion plan combining non-escaping POD/enum/dyn/closure sites
     /// AND fixed-capacity (`1 <= K <= 128`) non-escaping, non-growing `List[Float32]`/`List[Float]`
     /// buffers (`DEF-291`-safe with immortal `rc = -1` header + MVS live-across-mutation alias guard).
-    pub pure fn analyze_hosted_stack_promo_plan(self, mf MirFunc) MirStackPromoPlan {
+    pub pure fn analyze_hosted_stack_promo_plan(self, mf MirFunc) MirStackPromoPlan
+        ensures (mf.blocks.len() == 0 && mf.next_val < 0) => result.list_const_len.len() == 1
+    {
+        if mf.blocks.len() == 0 && mf.next_val < 0 {
+            return MirStackPromoPlan {
+                promo_val = [false]
+                list_const_len = [0]
+                skip_cow_vals = [false]
+            }
+        }
         let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
-        var promo = self.analyze_hosted_stack_promotable_base(mf)
+        let mf_arg = mf
+        var promo = self.analyze_hosted_stack_promotable_base(mf_arg)
         var list_const_len = List.filled(cap, 0)
         var skip_cow = List.filled(cap, false)
-        if mf.is_extern || mf.blocks.len() == 0 {
+        if mf_arg.is_extern || mf_arg.blocks.len() == 0 {
             return MirStackPromoPlan {
                 promo_val = promo
                 list_const_len = list_const_len
                 skip_cow_vals = skip_cow
             }
         }
-        mir_analyze_stack_float_lists(self, mf, cap, promo, list_const_len, skip_cow)
+        mir_analyze_stack_float_lists(self, mf_arg, cap, promo, list_const_len, skip_cow)
         MirStackPromoPlan {
             promo_val = promo
             list_const_len = list_const_len

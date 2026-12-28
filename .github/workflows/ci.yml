@@ -557,6 +557,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          "$RUNNER_TEMP/tautc-s3" --version >/dev/null 2>&1 || "$RUNNER_TEMP/tautc-s3" --help >/dev/null 2>&1
           python3 scripts/audit_proof_coverage_ratchet.py --tautc "$RUNNER_TEMP/tautc-s3" --cache-dir "$TAUT_CACHE_DIR" --jobs 4 --self-test --check-ratchet --verify-live
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'

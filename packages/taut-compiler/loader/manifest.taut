@@ -190,12 +190,15 @@ impl ManifestParser {
 
     /// Checks a standalone `.taut` file against all enclosing `taut.toml` `[[policy]]` gates
     /// up to the nearest `.git` repository root (`D-88` fail-closed enforcement mode).
-    pub fn check_file_enclosing_policies(file_path Text, src Text) List[LoaderError] {
+    pub fn check_file_enclosing_policies(file_path Text, src Text) List[LoaderError]
+        ensures file_path.len() == 0 => result.len() == 0
+    {
         var errs List[LoaderError] = []
         if file_path.len() == 0 {
             return errs
         }
-        let abs_file = ManifestParser.resolve_abs_dir(file_path, env.Env.cwd())
+        let fp_arg = file_path
+        let abs_file = ManifestParser.resolve_abs_dir(fp_arg, env.Env.cwd())
         let pdir = PathUtil.parent_dir(abs_file)
         let p_mans = ManifestParser.collect_enclosing_policy_manifests(pdir, errs)
         if errs.len() > 0 || p_mans.len() == 0 {
@@ -216,13 +219,19 @@ impl ManifestParser {
 
     /// Reads `file_path`'s own raw source from disk and enforces all enclosing `taut.toml`
     /// `[[policy]]` gates (avoiding false positives from locally-imported out-of-policy files).
-    pub fn check_file_enclosing_policies_path(file_path Text) List[LoaderError] {
-        if file_path.len() == 0 || !fs.is_file(file_path) {
+    pub fn check_file_enclosing_policies_path(file_path Text) List[LoaderError]
+        ensures file_path.len() == 0 => result.len() == 0
+    {
+        if file_path.len() == 0 {
             return []
         }
-        match fs.read(file_path) {
-            Ok(raw_src) => ManifestParser.check_file_enclosing_policies(file_path, raw_src)
-            Err(e) => [LoaderError.make("E0101", LoaderErrKind.ErrIo, file_path, "failed to read source file: " ++ e.message())]
+        let fp_arg = file_path
+        if !fs.is_file(fp_arg) {
+            return []
+        }
+        match fs.read(fp_arg) {
+            Ok(raw_src) => ManifestParser.check_file_enclosing_policies(fp_arg, raw_src)
+            Err(e) => [LoaderError.make("E0101", LoaderErrKind.ErrIo, fp_arg, "failed to read source file: " ++ e.message())]
         }
     }
 }

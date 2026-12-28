@@ -528,10 +528,14 @@ impl KbcPkgMerger {
             discard kbc_push_lp_checked(out, ub.out_name, "merged blob name")?
             discard kbc_push_u32_le_checked(out, ub.align_val, "merged blob align")?
             discard kbc_push_u32_le_checked(out, dlen, "merged blob len")?
-            var di = if ub.data_start < 0 { 0 } else { ub.data_start }
-            while di >= 0 && di < ub.data_end && di < src_buf.len() {
-                out.push(src_buf[di])
-                di = mir_inc(di)
+            let dstart = if ub.data_start < 0 { 0 } else { ub.data_start }
+            let dcnt = if ub.data_end > dstart { ub.data_end - dstart } else { 0 }
+            var dk = 0
+            while dk < dcnt && dstart + dk < src_buf.len()
+                invariant dk >= 0
+            {
+                out.push(src_buf[dstart + dk])
+                dk = mir_inc(dk)
             }
             ubi = mir_inc(ubi)
         }

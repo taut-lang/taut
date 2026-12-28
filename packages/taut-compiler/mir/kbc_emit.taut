@@ -34,7 +34,13 @@ impl KbcEmitter {
         rt KbcRtSyms,
         target_triple Text,
         simd_ext_level Int
-    ) Result[KbcFnBuf, Text] {
+    ) Result[KbcFnBuf, Text]
+        ensures match result { Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: invalid MIR ptr_bits")
+        }
+        let m_arg = m
         var ptys List[Int] = []
         var pi = 0
         while pi < mf.params.len() {
@@ -598,10 +604,13 @@ impl KbcEmitter {
         m2k_mty List[MirType],
         loc_slots List[Int],
         rt KbcRtSyms
-    ) Result[Int, Text] {
-        KbcEmitter.emit_inst_with_stack(
+    ) Result[Int, Text]
+        ensures match result { Ok(v) => v >= -1, Err(_) => true }
+    {
+        let rv = KbcEmitter.emit_inst_with_stack(
             fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, [], [], [], [], [], [], KbcListAddrHints.empty(), rt, 0
-        )
+        )?
+        if rv >= -1 { Ok(rv) } else { Err("KBC emit fail-closed: invalid value id") }
     }
 
     pure fn emit_inst_with_stack(
@@ -621,7 +630,9 @@ impl KbcEmitter {
         addr_hints KbcListAddrHints,
         rt KbcRtSyms,
         simd_ext_level Int
-    ) Result[Int, Text] {
+    ) Result[Int, Text]
+        ensures match result { Ok(v) => v >= -1, Err(_) => true }
+    {
         let kty = kbc_type_of_mir(ins.ty)
         let a0 = kbc_map_v(m2k, ins.a0.raw())
         let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())
@@ -629,7 +640,7 @@ impl KbcEmitter {
         let a1 = kbc_map_v(m2k, ins.a1.raw())
         let a1_ty = kbc_map_v(m2k_ty, ins.a1.raw())
         let a1_mty = kbc_map_mty(m2k_mty, ins.a1.raw())
-        let res_vid = match ins.op {
+        let res_vid Int = match ins.op {
             MirOpKind.OpConstInt => {
                 let cty = kbc_width_ty(ins.int_meta.width, "OpConstInt")?
                 discard kbc_sign_is_signed(ins.int_meta.sign, "OpConstInt")?
@@ -1264,6 +1275,9 @@ impl KbcEmitter {
                 )?
             }
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc => 0
+        }
+        if res_vid < -1 {
+            return Err("KBC emit fail-closed: invalid value id")
         }
         Ok(res_vid)
     }

@@ -398,7 +398,12 @@ pure fn kbc_emit_v128_f32_reduce_max_gt_ext(inout fb KbcFnBuf, v0 Int, simd_ext_
 /// Builds a tiny valid `.kbc` v1 binary probing Kova's support for Wave 4 SIMD extensions:
 ///   - `level == 1`: verifies intrinsics `106..113, 117..120` (`kova >= 90993af`)
 ///   - `level >= 2`: additionally verifies intrinsics `125..127` (`kova` Wave 4)
-pub pure fn kbc_build_simd_ext_probe(level Int) Result[Bytes, Text] {
+pub pure fn kbc_build_simd_ext_probe(level Int) Result[Bytes, Text]
+    ensures match result { Ok(_) => level >= 1, Err(_) => true }
+{
+    if level <= 0 {
+        return Err("SIMD ext probe level must be >= 1")
+    }
     var fb = KbcFnBuf.new_defined("probe_simd_ext", [K_TY_F32, K_TY_F32, K_TY_F64], [K_TY_F32])
     let v0 = fb.emit_intrin(KbcIntrinId.V128SplatF32, K_TY_V128, [0])
     let v1 = fb.emit_intrin(KbcIntrinId.V128SplatF32, K_TY_V128, [1])
@@ -736,7 +741,10 @@ pure fn mir_try_opt_one_outer_v128_loop(inout f MirFunc, hdr_bi Int, preds List[
             ii = mir_inc(ii)
         }
         var chg = true
-        while chg {
+        var chg_it = 0
+        let max_chg = mir_inc(bn)
+        while chg && chg_it < max_chg {
+            chg_it = mir_inc(chg_it)
             chg = false
             ii = 0
             while ii < bn {
@@ -904,8 +912,9 @@ pure fn mir_opt_outer_v128_loops(inout f MirFunc) {
     while round < 16 {
         let preds = mir_count_block_preds(f)
         var did = false
+        let n_blk = f.blocks.len()
         var bi = 1
-        while bi < f.blocks.len() {
+        while bi < n_blk && bi < f.blocks.len() {
             if vec_int_at(preds, bi, 0) == 2 && mir_try_opt_one_outer_v128_loop(f, bi, preds) {
                 did = true
                 break

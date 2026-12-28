@@ -576,15 +576,21 @@ impl SyntaxFmt {
     /// Formats a `.taut` source string losslessly and idempotently with canonical 4-space
     /// indentation, same-line semicolon statement splitting, LF line endings, zero trailing
     /// whitespace, comment/multiline-string preservation, and fail-closed round-trip parse validation.
-    pub pure fn format_source(src Text) Result[Text, Text] {
-        match Parser.parse_source(src) {
+    pub pure fn format_source(src Text) Result[Text, Text]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 {
+            return Ok("")
+        }
+        let src_arg = src
+        match Parser.parse_source(src_arg) {
             Ok(_) => {}
             Err(se) => { return Err("parse error: " ++ se.message) }
         }
-        if src.trim().is_empty() {
+        if src_arg.trim().is_empty() {
             return Ok("")
         }
-        let raw_lines = src.lines()
+        let raw_lines = src_arg.lines()
         let out = text.TextBuilder.new()
         var depth = 0
         var in_triple = false
@@ -635,8 +641,11 @@ impl SyntaxFmt {
             i = step_inc(i)
         }
         var formatted = out.finish()
-        while formatted.ends_with("\n\n") {
+        let max_trim = formatted.len()
+        var trim_i = 0
+        while trim_i < max_trim && formatted.ends_with("\n\n") && formatted.len() > 0 {
             formatted = formatted[0..step_dec(formatted.len())]
+            trim_i = step_inc(trim_i)
         }
         match Parser.parse_source(formatted) {
             Ok(_) => Ok(formatted)

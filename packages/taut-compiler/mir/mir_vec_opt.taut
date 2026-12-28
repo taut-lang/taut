@@ -1050,7 +1050,10 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi Int) Bool {
     var inv_splat = List.filled(orig_cap, 0)
     var inv_splat_is_i32 = List.filled(orig_cap, false)
     var dep_chg = true
-    while dep_chg {
+    var dep_it = 0
+    let max_dep = mir_inc(body_end)
+    while dep_chg && dep_it < max_dep {
+        dep_it = mir_inc(dep_it)
         dep_chg = false
         var di0 = 0
         while di0 < body_end && di0 < bblk.insts.len() {
@@ -1185,8 +1188,9 @@ pure fn mir_vectorize_f32_unit_loops(inout f MirFunc) {
     while d_round < 24 {
         let preds = mir_count_block_preds(f)
         var did_d = false
+        let n_blk_d = f.blocks.len()
         var bi = 0
-        while bi < f.blocks.len() {
+        while bi < n_blk_d && bi < f.blocks.len() {
             if mir_try_flatten_f32_gt_diamond(f, bi, preds) {
                 did_d = true
                 break
@@ -1201,8 +1205,9 @@ pure fn mir_vectorize_f32_unit_loops(inout f MirFunc) {
     while round < 32 {
         let preds = mir_count_block_preds(f)
         var did = false
+        let n_blk = f.blocks.len()
         var bi = 1
-        while bi < f.blocks.len() {
+        while bi < n_blk && bi < f.blocks.len() {
             if vec_int_at(preds, bi, 0) == 2 && mir_try_vectorize_one_f32_loop(f, bi) {
                 did = true
                 break

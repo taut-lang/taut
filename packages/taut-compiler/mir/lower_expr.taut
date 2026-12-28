@@ -42,7 +42,7 @@ impl AstLowerer {
                 Ok(dst)
             }
             syntax.ExprKind.ExIdent => {
-                self.lower_ident_expr(e.text)
+                self.lower_ident_expr(e.text, depth)
             }
             syntax.ExprKind.ExUnary => {
                 self.lower_unary_expr(eid, e, depth)
@@ -126,7 +126,7 @@ impl AstLowerer {
         }
     }
 
-    pure fn lower_ident_expr(inout self, name Text) Result[MirValId, Text] {
+    pure fn lower_ident_expr(inout self, name Text, depth Int) Result[MirValId, Text] {
         let loc_i = self.find_local(name)
         if loc_i >= 0 && loc_i < self.cur_fn.locals.len() {
             let lty = self.cur_fn.locals[loc_i].ty
@@ -140,7 +140,7 @@ impl AstLowerer {
         let cidx = self.find_const(name)
         if cidx >= 0 && cidx < self.consts.len() {
             let cb = self.consts[cidx]
-            return self.lower_const_binding(cb, 0)
+            return self.lower_const_binding(cb, mir_inc(depth))
         }
         self.lower_unqualified_unit_enum_or_err(name)
     }
@@ -1041,7 +1041,7 @@ impl AstLowerer {
             let cloc = self.find_local(cname)
             if cloc >= 0 && cloc < self.cur_fn.locals.len()
                 && self.cur_fn.locals[cloc].ty.kind.tag() == MirTypeKind.MtClosure.tag() {
-                let cv = self.lower_ident_expr(cname)?
+                let cv = self.lower_ident_expr(cname, depth)?
                 return self.lower_closure_call(cv, e.args, depth)
             }
             let call_args = self.lower_bound_call_args_for_func(eid, cname, e.args, e.arg_names, 0, None, depth)?

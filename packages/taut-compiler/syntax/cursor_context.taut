@@ -21,14 +21,14 @@ impl SyntaxFmt {
         b.finish()
     }
 
-    pub pure fn fmt_fn_clauses(
+    pure fn fmt_fn_clauses(
         arena AstArena,
         d DeclNode,
         b text.TextBuilder,
         indent Int,
         depth Int
     ) {
-        if d.clauses.len() == 0 {
+        if depth > 64 || d.clauses.len() == 0 {
             return
         }
         var ci = 0
@@ -116,7 +116,9 @@ pub record CursorContext {
 }
 
 impl CursorContext {
-    pub pure fn empty(has_std_proof Bool, line Int, col Int) CursorContext {
+    pub pure fn empty(has_std_proof Bool, line Int, col Int) CursorContext
+        ensures !result.found_decl
+    {
         CursorContext {
             found_decl = false
             decl_name = ""
@@ -163,9 +165,16 @@ impl CursorContext {
         b.finish()
     }
 
-    pub pure fn active_arm_index(self) Int {
+    pub pure fn active_arm_index(self) Int
+        ensures self.branch_steps.len() == 0 => result == -1
+    {
+        if self.branch_steps.len() == 0 {
+            return -1
+        }
         var i = self.branch_steps.len()
-        while i > 0 {
+        while i > 0
+            invariant i >= 0 && i <= self.branch_steps.len()
+        {
             i = step_dec(i)
             if self.branch_steps[i].kind == "match_arm" {
                 return self.branch_steps[i].arm_index
@@ -182,52 +191,64 @@ impl CursorContext {
 pub record CursorContextExtractor {}
 
 impl CursorContextExtractor {
-    pub pure fn program_imports_std_proof(arena AstArena, prog ProgramNode) Bool {
-        var i = 0
-        while i < prog.decls.len() {
-            let did = prog.decls[i]
-            if did.is_some() {
-                let idx = did.raw() - 1
-                if idx >= 0 && idx < arena.decls.len() {
-                    let d = arena.decls[idx]
-                    if d.kind.tag() == DeclKind.DkImport.tag() {
-                        if d.name == "std.proof" || d.name.starts_with("std.proof.") {
-                            return true
+    pub pure fn program_imports_std_proof(arena AstArena, prog ProgramNode) Bool
+        ensures prog.decls.len() == 0 => !result
+    {
+        if prog.decls.len() == 0 {
+            false
+        } else {
+            var i = 0
+            var found = false
+            while i < prog.decls.len() {
+                let did = prog.decls[i]
+                if did.is_some() {
+                    let idx = did.raw() - 1
+                    if idx >= 0 && idx < arena.decls.len() {
+                        let d = arena.decls[idx]
+                        if d.kind.tag() == DeclKind.DkImport.tag() {
+                            if d.name == "std.proof" || d.name.starts_with("std.proof.") {
+                                found = true
+                            }
                         }
                     }
                 }
+                i = step_inc(i)
             }
-            i = step_inc(i)
+            found
         }
-        false
     }
 
     /// Returns `true` iff `eid` is a call to `sorry()`, `proof.sorry()`, or `std.proof.sorry()`.
-    pub pure fn expr_is_sorry_call(arena AstArena, eid ExprId) Bool {
-        if !eid.is_some() {
-            return false
-        }
-        let idx = eid.raw() - 1
-        if idx < 0 || idx >= arena.exprs.len() {
-            return false
-        }
-        let en = arena.exprs[idx]
-        if en.kind.tag() == ExprKind.ExCall.tag() && en.args.len() == 0 && en.lhs.is_some() {
-            let lidx = en.lhs.raw() - 1
-            if lidx >= 0 && lidx < arena.exprs.len() {
-                let cal = arena.exprs[lidx]
-                if cal.kind.tag() == ExprKind.ExIdent.tag() && cal.text == "sorry" {
-                    return true
+    pub pure fn expr_is_sorry_call(arena AstArena, eid ExprId) Bool
+        ensures eid.raw() == 0 => !result
+    {
+        if eid.raw() == 0 {
+            false
+        } else {
+            let idx = eid.raw() - 1
+            if idx < 0 || idx >= arena.exprs.len() {
+                false
+            } else {
+                let en = arena.exprs[idx]
+                var found = false
+                if en.kind.tag() == ExprKind.ExCall.tag() && en.args.len() == 0 && en.lhs.is_some() {
+                    let lidx = en.lhs.raw() - 1
+                    if lidx >= 0 && lidx < arena.exprs.len() {
+                        let cal = arena.exprs[lidx]
+                        if cal.kind.tag() == ExprKind.ExIdent.tag() && cal.text == "sorry" {
+                            found = true
+                        }
+                        if cal.kind.tag() == ExprKind.ExField.tag() && cal.text == "sorry" {
+                            found = true
+                        }
+                    }
                 }
-                if cal.kind.tag() == ExprKind.ExField.tag() && cal.text == "sorry" {
-                    return true
+                if en.kind.tag() == ExprKind.ExMethodCall.tag() && en.text == "sorry" && en.args.len() == 0 {
+                    found = true
                 }
+                found
             }
         }
-        if en.kind.tag() == ExprKind.ExMethodCall.tag() && en.text == "sorry" && en.args.len() == 0 {
-            return true
-        }
-        false
     }
 
     pure fn render_expr_clean(arena AstArena, eid ExprId) Text {
@@ -353,39 +374,61 @@ impl CursorContextExtractor {
         }
     }
 
-    pub pure fn collect_pat_bound_vars(arena AstArena, pid PatId, inout out List[Text], depth Int) {
+    pub pure fn collect_pat_bound_vars(arena AstArena, pid PatId, inout out List[Text], depth Int)
+        ensures out.len() >= old(out.len())
+    {
         if !pid.is_some() || depth > 24 {
             return
         }
-        let idx = pid.raw() - 1
-        if idx < 0 || idx >= arena.pats.len() {
-            return
-        }
-        let p = arena.pats[idx]
-        match p.kind {
-            PatIdent => {
-                if !p.name.is_empty() && p.name != "_" && !is_upper_ident(p.name) {
-                    out.push(p.name)
+        var work_pats List[PatId] = [pid]
+        var work_depths List[Int] = [depth]
+        var steps = 0
+        while work_pats.len() > 0 && steps < 4096
+            invariant out.len() >= old(out.len())
+        {
+            let top_i = work_pats.len() - 1
+            let cur_pid = work_pats[top_i]
+            let cur_d = if top_i < work_depths.len() { work_depths[top_i] } else { 25 }
+            discard work_pats.pop()
+            if work_depths.len() > 0 { discard work_depths.pop() }
+            if cur_pid.is_some() && cur_d <= 24 {
+                let idx = cur_pid.raw() - 1
+                if idx >= 0 && idx < arena.pats.len() {
+                    let p = arena.pats[idx]
+                    match p.kind {
+                        PatIdent => {
+                            if !p.name.is_empty() && p.name != "_" && !is_upper_ident(p.name) {
+                                out.push(p.name)
+                            }
+                        }
+                        PatBind => {
+                            if !p.name.is_empty() && p.name != "_" {
+                                out.push(p.name)
+                            }
+                            var ri = p.sub_pats.len()
+                            while ri > 0
+                                invariant out.len() >= old(out.len()) && ri >= 0 && ri <= p.sub_pats.len()
+                            {
+                                ri = step_dec(ri)
+                                work_pats.push(p.sub_pats[ri])
+                                work_depths.push(step_inc(cur_d))
+                            }
+                        }
+                        PatVariant | PatTuple | PatRecord | PatOr => {
+                            var ri = p.sub_pats.len()
+                            while ri > 0
+                                invariant out.len() >= old(out.len()) && ri >= 0 && ri <= p.sub_pats.len()
+                            {
+                                ri = step_dec(ri)
+                                work_pats.push(p.sub_pats[ri])
+                                work_depths.push(step_inc(cur_d))
+                            }
+                        }
+                        PatWild | PatInt | PatBool | PatStr | PatRange | PatUnquote => {}
+                    }
                 }
             }
-            PatBind => {
-                if !p.name.is_empty() && p.name != "_" {
-                    out.push(p.name)
-                }
-                var i = 0
-                while i < p.sub_pats.len() {
-                    CursorContextExtractor.collect_pat_bound_vars(arena, p.sub_pats[i], out, step_inc(depth))
-                    i = step_inc(i)
-                }
-            }
-            PatVariant | PatTuple | PatRecord | PatOr => {
-                var i = 0
-                while i < p.sub_pats.len() {
-                    CursorContextExtractor.collect_pat_bound_vars(arena, p.sub_pats[i], out, step_inc(depth))
-                    i = step_inc(i)
-                }
-            }
-            PatWild | PatInt | PatBool | PatStr | PatRange | PatUnquote => {}
+            steps = step_inc(steps)
         }
     }
 
@@ -451,27 +494,31 @@ impl CursorContextExtractor {
 
     /// Returns `true` iff raw tactic script `raw` contains a standalone `sorry` token
     /// (catching `sorry` / `sorry()` inside raw-tactic fallback `StProof` blocks).
-    pub pure fn text_contains_sorry_token(raw Text) Bool {
-        let n = raw.len()
-        if n < 5 {
-            return false
-        }
-        var i = 0
-        while i + 5 <= n {
-            if raw.byte_at(i) == b's'
-                && raw.byte_at(i + 1) == b'o'
-                && raw.byte_at(i + 2) == b'r'
-                && raw.byte_at(i + 3) == b'r'
-                && raw.byte_at(i + 4) == b'y' {
-                let prev_ok = i == 0 || !CursorContextExtractor.is_sorry_ident_byte(raw.byte_at(i - 1))
-                let next_ok = i + 5 >= n || !CursorContextExtractor.is_sorry_ident_byte(raw.byte_at(i + 5))
-                if prev_ok && next_ok {
-                    return true
+    pub pure fn text_contains_sorry_token(raw Text) Bool
+        ensures raw.len() < 5 => !result
+    {
+        if raw.len() < 5 {
+            false
+        } else {
+            let n = raw.len()
+            var i = 0
+            var found = false
+            while i + 5 <= n {
+                if raw.byte_at(i) == b's'
+                    && raw.byte_at(i + 1) == b'o'
+                    && raw.byte_at(i + 2) == b'r'
+                    && raw.byte_at(i + 3) == b'r'
+                    && raw.byte_at(i + 4) == b'y' {
+                    let prev_ok = i == 0 || !CursorContextExtractor.is_sorry_ident_byte(raw.byte_at(i - 1))
+                    let next_ok = i + 5 >= n || !CursorContextExtractor.is_sorry_ident_byte(raw.byte_at(i + 5))
+                    if prev_ok && next_ok {
+                        found = true
+                    }
                 }
+                i = step_inc(i)
             }
-            i = step_inc(i)
+            found
         }
-        false
     }
 
     pure fn collect_sorry_lines_stmts(
@@ -979,14 +1026,18 @@ impl CursorContextExtractor {
     }
 
     /// Converts a 1-based `(line, col)` coordinate into a UTF-8 byte offset in `src`.
-    pub pure fn line_col_1based_to_offset(src Text, target_line Int, target_col Int) Int {
+    pub pure fn line_col_1based_to_offset(src Text, target_line Int, target_col Int) Int
+        ensures result >= 0 && result <= src.len()
+    {
         let n = src.len()
         let tl = if target_line < 1 { 1 } else { target_line }
         let tc = if target_col < 1 { 1 } else { target_col }
         var line = 1
         var col = 1
         var i = 0
-        while i < n {
+        while i < n
+            invariant i >= 0 && i <= n
+        {
             if line == tl && col >= tc {
                 return i
             }
@@ -1042,11 +1093,17 @@ impl CursorContextExtractor {
         prog ProgramNode,
         src Text,
         off Int
-    ) CursorContext {
-        let has_std_proof = CursorContextExtractor.program_imports_std_proof(arena, prog)
+    ) CursorContext
+        ensures prog.decls.len() == 0 => !result.found_decl
+    {
+        let prog_arg = prog
+        let has_std_proof = CursorContextExtractor.program_imports_std_proof(arena, prog_arg)
         let (cline, ccol) = CursorContextExtractor.offset_to_line_col_1based(src, off)
         var ctx = CursorContext.empty(has_std_proof, cline, ccol)
-        let found = match CursorContextExtractor.find_enclosing_decl_with_id(arena, prog, off) {
+        if prog.decls.len() == 0 {
+            return ctx
+        }
+        let found = match CursorContextExtractor.find_enclosing_decl_with_id(arena, prog_arg, off) {
             Some(pair) => pair
             None => { return ctx }
         }

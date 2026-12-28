@@ -456,7 +456,12 @@ impl KbcFnBuf {
         fn_sret_slots List[Int],
         fn_to_kbc List[Int],
         rt KbcRtSyms
-    ) Result[(Int, Int), Text] {
+    ) Result[(Int, Int), Text]
+        ensures match result { Ok(_) => !mf.is_extern, Err(_) => true }
+    {
+        if mf.is_extern {
+            return Err("KBC32 emit fail-closed: cannot emit instruction for extern `" ++ mf.name ++ "`")
+        }
         let kty = kbc_type_of_mir(ins.ty)
         let a0 = kbc_map_v(m2k, ins.a0.raw())
         let a0_ty = kbc_map_v(m2k_ty, ins.a0.raw())

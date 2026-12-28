@@ -267,8 +267,9 @@ pure fn mir_sroa_pod_records(m MirModule, inout f MirFunc) {
         // Sub-pass A: SSA `OpFieldGet(immutable OpAllocRecord, fi)` -> `args[fi]`
         var vmap = List.filled(cap, 0)
         var any_fwd = false
+        let n_blk_a = f.blocks.len()
         bi = 0
-        while bi < f.blocks.len() {
+        while bi < n_blk_a && bi < f.blocks.len() {
             var blk = f.blocks[bi]
             var ninsts List[MirInst] = []
             var ii = 0
@@ -388,8 +389,9 @@ pure fn mir_sroa_pod_records(m MirModule, inout f MirFunc) {
                                 flids.push(new_lid)
                                 fi = mir_inc(fi)
                             }
+                            let n_blk_b = f.blocks.len()
                             bi2 = 0
-                            while bi2 < f.blocks.len() {
+                            while bi2 < n_blk_b && bi2 < f.blocks.len() {
                                 var blk2 = f.blocks[bi2]
                                 var ninsts List[MirInst] = []
                                 var ii2 = 0
@@ -469,8 +471,9 @@ pure fn mir_sroa_pod_records(m MirModule, inout f MirFunc) {
         // Sub-pass C: Dead pure POD `OpAllocRecord` & dead `OpCopy` elimination
         let uses = mir_count_val_uses(f)
         var any_dce = false
+        let n_blk_c = f.blocks.len()
         bi = 0
-        while bi < f.blocks.len() {
+        while bi < n_blk_c && bi < f.blocks.len() {
             var blk = f.blocks[bi]
             var ninsts List[MirInst] = []
             var ii = 0
@@ -665,8 +668,9 @@ pure fn mir_peephole_f32x4_ops(inout f MirFunc) {
     let (const_has, const_vals) = mir_collect_const_ints(f)
     let (def_b, def_i) = mir_collect_def_inst_locs(f)
     var changed = false
+    let n_blk_p = f.blocks.len()
     var bi = 0
-    while bi < f.blocks.len() {
+    while bi < n_blk_p && bi < f.blocks.len() {
         var blk = f.blocks[bi]
         let n = blk.insts.len()
         // Pass 1: Collapse 4 contiguous `OpListSet(dst, base+0..3, v.lane(0..3))` -> `MiSimdF32x4Store`

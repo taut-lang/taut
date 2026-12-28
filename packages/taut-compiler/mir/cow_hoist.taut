@@ -105,7 +105,7 @@ pure fn mir_find_natural_loops(
                             wl.push(u)
                         }
                         var wi = 0
-                        while wi < wl.len() {
+                        while wi < nb && wi < wl.len() {
                             let cur = wl[wi]
                             wi = mir_inc(wi)
                             if cur >= 0 && cur < preds.len() {
@@ -176,8 +176,9 @@ impl PerceusPlanner {
                 }
                 let pre_bb = mir_find_loop_preheader(f, hdr, in_loop, preds)
                 if pre_bb >= 0 {
+                    let n_loc = f.locals.len()
                     var lid = 0
-                    while lid < f.locals.len() {
+                    while lid < n_loc && lid < f.locals.len() {
                         let loc = f.locals[lid]
                         if mir_is_cow_hoistable_container_ty(loc.ty) {
                             PerceusPlanner.hoist_local_container_in_loop(
@@ -903,7 +904,7 @@ pure fn mir_compute_cow_unique_region(
         bi = mir_inc(bi)
     }
     var wi = 0
-    while wi < wl.len() {
+    while wi < nb && wi < wl.len() {
         let cur = wl[wi]
         wi = mir_inc(wi)
         if cur >= 0 && cur < preds.len() {

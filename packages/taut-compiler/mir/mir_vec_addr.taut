@@ -1165,8 +1165,9 @@ pure fn mir_body_may_write_list(
 /// whenever no store/call intervenes, enabling Kova ARM64 `ldp q` pairing automatically.
 pure fn mir_pair_v128_loads_in_fn(inout f MirFunc) {
     let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    let n_blk = f.blocks.len()
     var bi = 0
-    while bi < f.blocks.len() {
+    while bi < n_blk && bi < f.blocks.len() {
         var blk = f.blocks[bi]
         let n = blk.insts.len()
         if n < 6 {
