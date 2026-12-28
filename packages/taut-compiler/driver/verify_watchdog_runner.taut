@@ -76,7 +76,12 @@ impl VerifyWatchdogRunner {
     }
 
     /// Acquires a bounded Z3/verification worker slot from `Z3SlotPool` (`TAUT_Z3_JOBS` / `--z3-jobs`).
-    pub fn acquire_z3_slot(opts CompileOptions) Option[Z3SlotLease] {
+    pub fn acquire_z3_slot(opts CompileOptions) Option[Z3SlotLease]
+        ensures match result { Some(_) => opts.cache_dir.len() <= 65536, None => true }
+    {
+        if opts.cache_dir.len() > 65536 {
+            return None
+        }
         let pool = match Z3SlotPool.open_for_opts(opts) {
             Ok(p) => p
             // @allow(silent_err_swallow: best-effort pool open when cache root is unavailable)
@@ -84,32 +89,48 @@ impl VerifyWatchdogRunner {
         }
         let timeout = if opts.verify_timeout_ms > 0 { opts.verify_timeout_ms } else { DEFAULT_Z3_ACQUIRE_TIMEOUT_MS }
         match pool.acquire(timeout) {
-            Ok(lease) => Some(lease)
+            Ok(lease) => { return Some(lease) }
             // @allow(silent_err_swallow: fail-open slot acquire only on unexpected OS lock error)
-            Err(_) => None
+            Err(_) => {}
         }
+        None
     }
 
     /// Releases a previously acquired Z3 worker slot lease if active.
-    pub fn release_z3_slot(inout lease_opt Option[Z3SlotLease]) {
+    pub fn release_z3_slot(inout lease_opt Option[Z3SlotLease]) Int
+        ensures result >= 0 && result <= 1
+    {
         match lease_opt {
             Some(l) => {
                 var active = l
                 discard active.release()
                 lease_opt = None
+                1
             }
-            None => {}
+            None => 0
         }
     }
 
     /// Lazily probes `z3 --version` on the host PATH. Never fails the build if `z3` is absent.
-    pub fn probe_z3_version() tv.Z3VersionInfo {
+    pub fn probe_z3_version() tv.Z3VersionInfo
+        ensures result.major >= 0
+    {
         let res = process.Process.spawn_capture("z3", ["--version"])
-        if !res.is_ok() {
-            return tv.Z3VersionInfo.unknown()
+        let info = if !res.is_ok() {
+            tv.Z3VersionInfo.unknown()
+        } else {
+            let combined = if !res.stdout.trim().is_empty() { res.stdout } else { res.stderr }
+            tv.Z3VersionInfo.parse(combined)
         }
-        let combined = if !res.stdout.trim().is_empty() { res.stdout } else { res.stderr }
-        tv.Z3VersionInfo.parse(combined)
+        let maj_raw = info.major
+        let safe_maj = if maj_raw >= 0 { maj_raw } else { 0 }
+        tv.Z3VersionInfo {
+            raw_banner = info.raw_banner
+            parsed_ok = info.parsed_ok
+            major = safe_maj
+            minor = info.minor
+            patch = info.patch
+        }
     }
 
     /// Emits a flushed stderr progress heartbeat when `total_elapsed_ms >= next_heartbeat_ms`.
@@ -118,15 +139,20 @@ impl VerifyWatchdogRunner {
         total_elapsed_ms Int,
         current_fn Text,
         suppress_stderr Bool
-    ) {
+    ) Bool
+        ensures suppress_stderr => !result
+    {
+        var emitted = false
         match wd.poll_heartbeat(total_elapsed_ms, current_fn) {
             Some(line) => {
                 if !suppress_stderr {
                     io.eprintln(line)
+                    emitted = true
                 }
             }
             None => {}
         }
+        !suppress_stderr && emitted
     }
 
     /// Finalizes watchdog telemetry at the end of a verification run.
@@ -134,19 +160,67 @@ impl VerifyWatchdogRunner {
     pub fn finalize_report(
         inout wd tv.VerifyWatchdog,
         total_elapsed_ms Int,
-        opts CompileOptions
-    ) Text {
-        if !wd.config.enabled {
-            return ""
+        opts CompileOptions,
+        disabled_msg Text = ""
+    ) Text
+        ensures (!opts.watchdog_enabled && disabled_msg.len() == 0) => result.len() == 0
+    {
+        if !opts.watchdog_enabled || !wd.config.enabled {
+            disabled_msg
+        } else {
+            if total_elapsed_ms > wd.total_elapsed_ms.raw() {
+                wd.total_elapsed_ms = tv.WatchdogMs.from(total_elapsed_ms)
+            }
+            if !wd.z3_version.parsed_ok && (wd.total_smt_activity() > 0 || opts.z3_rlimit > 0) {
+                wd.set_z3_version(VerifyWatchdogRunner.probe_z3_version())
+            }
+            wd.format_advisory_report(10)
         }
-        if total_elapsed_ms > wd.total_elapsed_ms.raw() {
-            wd.total_elapsed_ms = tv.WatchdogMs.from(total_elapsed_ms)
-        }
-        if !wd.z3_version.parsed_ok && (wd.total_smt_activity() > 0 || opts.z3_rlimit > 0) {
-            wd.set_z3_version(VerifyWatchdogRunner.probe_z3_version())
-        }
-        wd.format_advisory_report(10)
     }
+}
+
+pub record CachedVerifyOutcome {
+    pub report       tv.VerifyReport
+    pub stats        VerifyFineCacheStats
+    pub profile      VerifyProfileReport
+    pub fns_verified Int
+}
+
+record Tier2IncrOutcome {
+    rep        tv.VerifyReport
+    seeds      List[tv.CachedFnProofSeed]
+    mods       List[Text]
+    seed_count Int
+}
+
+pub record PolicyFileCheckOutcome {
+    pub summary      CheckSummary
+    pub cov          Option[ProofCoverageReport]
+    pub warn         Text
+    pub stats        VerifyFineCacheStats
+    pub profile      VerifyProfileReport
+    pub fns_verified Int
+}
+
+pub record PolicyWorkspaceCheckOutcome {
+    pub summary       CheckSummary
+    pub warn          Text
+    pub stats         VerifyFineCacheStats
+    pub profile       VerifyProfileReport
+    pub files_checked Int
+}
+
+pub record SimplePolicyFileOutcome {
+    pub summary       CheckSummary
+    pub cov           Option[ProofCoverageReport]
+    pub warn          Text
+    pub files_checked Int
+}
+
+pub record SimplePolicyWorkspaceOutcome {
+    pub summary       CheckSummary
+    pub warn          Text
+    pub files_checked Int
 }
 
 impl VerifyFineCache {
@@ -154,21 +228,29 @@ impl VerifyFineCache {
     pub fn check_workspace_or_package_with_policy_and_profile(
         dir Text,
         opts CompileOptions
-    ) (CheckSummary, Text, VerifyFineCacheStats, VerifyProfileReport) {
+    ) PolicyWorkspaceCheckOutcome
+        ensures result.files_checked >= 0
+    {
         let norm_dir = loader.PathUtil.normalize(dir)
         var agg_stats = VerifyFineCacheStats.empty(false, "target=any")
         var agg_prof = VerifyProfileReport.empty(norm_dir, "target=any", false)
         let man = match loader.ManifestParser.load_dir(norm_dir) {
             Ok(m) => m
             Err(e) => {
-                return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "", agg_stats, agg_prof)
+                var cs = CompilerPipeline.check_summary_from_comptime_err(e.display())
+                if cs.files_checked < 0 { cs.files_checked = 0 }
+                if cs.modules_loaded < 0 { cs.modules_loaded = 0 }
+                return PolicyWorkspaceCheckOutcome { summary = cs, warn = "", stats = agg_stats, profile = agg_prof, files_checked = 0 }
             }
         }
         let target_dirs = if man.members.len() > 0 {
             match loader.ProjectLoader.expand_workspace_member_dirs(norm_dir, man.members) {
                 Ok(ds) => ds
                 Err(e) => {
-                    return (CompilerPipeline.check_summary_from_comptime_err(e.display()), "", agg_stats, agg_prof)
+                    var cs = CompilerPipeline.check_summary_from_comptime_err(e.display())
+                    if cs.files_checked < 0 { cs.files_checked = 0 }
+                    if cs.modules_loaded < 0 { cs.modules_loaded = 0 }
+                    return PolicyWorkspaceCheckOutcome { summary = cs, warn = "", stats = agg_stats, profile = agg_prof, files_checked = 0 }
                 }
             }
         } else {
@@ -189,9 +271,15 @@ impl VerifyFineCache {
         var has_warn = false
         var first_stats = true
         var mi = 0
-        while mi < target_dirs.len() {
+        while mi < target_dirs.len()
+            invariant total_files >= 0 && total_mods >= 0
+        {
             let mdir = target_dirs[mi]
-            let (msum, _, mwarn, mstats, mprof) = VerifyFineCache.check_file_with_policy_and_profile(mdir, opts)
+            let mres = VerifyFineCache.check_file_with_policy_and_profile(mdir, opts)
+            let msum = mres.summary
+            let mwarn = mres.warn
+            let mstats = mres.stats
+            let mprof = mres.profile
             if first_stats {
                 agg_stats = mstats
                 agg_prof = mprof
@@ -205,8 +293,8 @@ impl VerifyFineCache {
                 wb.push(mwarn)
                 has_warn = true
             }
-            total_files = d_add(total_files, msum.files_checked)
-            total_mods = d_add(total_mods, msum.modules_loaded)
+            if msum.files_checked > 0 { total_files = d_add(total_files, msum.files_checked) }
+            if msum.modules_loaded > 0 { total_mods = d_add(total_mods, msum.modules_loaded) }
             total_l0 = d_add(total_l0, msum.l0_proofs.raw())
             total_fk = d_add(total_fk, msum.farkas_certified.raw())
             total_bv = d_add(total_bv, msum.bv_certified.raw())
@@ -246,7 +334,7 @@ impl VerifyFineCache {
             messages = all_msgs
             json_body = jb
         }
-        (out_sum, wb.finish(), agg_stats, agg_prof)
+        PolicyWorkspaceCheckOutcome { summary = out_sum, warn = wb.finish(), stats = agg_stats, profile = agg_prof, files_checked = total_files }
     }
 }
 
@@ -266,6 +354,10 @@ pub record CacheDuReport {
 
 impl CacheDuReport {
     pub pure fn format_human(self) Text {
+        self.format_human_impl()
+    }
+
+    pure fn format_human_impl(self) Text {
         let b = text.TextBuilder.new()
         b.push("Cache root:  "); b.push_line(self.cache_root)
         b.push("CoW store:   "); b.push_line(self.store_root)
@@ -389,63 +481,67 @@ impl CacheDoctorReport {
 }
 
 impl CowStore {
-    fn scan_subtree_stats(dir Text, depth Int, inout cnt Int, inout bytes Int) {
+    fn scan_subtree_stats(dir Text, depth Int, inout cnt Int, inout bytes Int) Int
+        ensures result >= 0
+    {
         if depth > 8 || !fs.is_dir(dir) {
-            return
+            return 0
         }
         let ents = loader.PathUtil.sort_texts(fs.read_dir(dir))
+        var scanned = 0
         var i = 0
-        while i < ents.len() {
+        while i < ents.len()
+            invariant scanned >= 0 && i >= 0
+        {
             let full = loader.PathUtil.join(dir, ents[i])
             if fs.is_dir(full) {
-                CowStore.scan_subtree_stats(full, d_inc(depth), cnt, bytes)
+                let sub = CowStore.scan_subtree_stats(full, d_inc(depth), cnt, bytes)
+                scanned = d_add(scanned, sub)
             } else if fs.is_file(full) {
                 let st = fs.stat(full)
                 cnt = d_inc(cnt)
+                scanned = d_inc(scanned)
                 if st.size > 0 { bytes = d_add(bytes, st.size) }
             }
             i = d_inc(i)
         }
+        scanned
+    }
+
+    fn scan_domain_bucket(name Text, dir Text) CacheBucketSummary
+        ensures result.entry_count.raw() >= 0 && result.total_bytes.raw() >= 0
+    {
+        var dc = 0
+        var db = 0
+        discard CowStore.scan_subtree_stats(dir, 0, dc, db)
+        let c_dc = if dc >= 0 { dc } else { 0 }
+        let c_db = if db >= 0 { db } else { 0 }
+        CacheBucketSummary {
+            name = name
+            entry_count = CacheEntryCount.from(c_dc)
+            total_bytes = CacheBytes.from(c_db)
+        }
     }
 
     /// Computes domain-by-domain disk usage across both `cache_store` and `self` (`tautc cache du`).
-    pub fn du_report(self, cache_store CacheStore) CacheDuReport {
+    pub fn du_report(self, cache_store CacheStore) CacheDuReport
+        ensures result.domains.len() >= 5
+    {
         let c_st = cache_store.status()
-        var doms List[CacheBucketSummary] = []
-        let dom_names = [
-            "store/verify-meta",
-            "store/codegen-obj/kbc",
-            "store/codegen-obj/obj",
-            "store/test-results",
-            "store/quarantine",
-        ]
-        let dom_dirs = [
-            self.verify_meta_dir(),
-            self.codegen_kbc_dir(),
-            self.codegen_obj_dir(),
-            self.test_results_dir(),
-            self.quarantine_dir(),
-        ]
-        var s_bytes = 0
-        var s_entries = 0
-        var i = 0
-        while i < dom_names.len() && i < dom_dirs.len()
-            invariant i >= 0 && s_bytes >= 0 && s_entries >= 0
-        {
-            var dc = 0
-            var db = 0
-            CowStore.scan_subtree_stats(dom_dirs[i], 0, dc, db)
-            let c_dc = if dc >= 0 { dc } else { 0 }
-            let c_db = if db >= 0 { db } else { 0 }
-            s_bytes = d_add(s_bytes, c_db)
-            s_entries = d_add(s_entries, c_dc)
-            doms.push(CacheBucketSummary {
-                    name = dom_names[i]
-                    entry_count = CacheEntryCount.from(c_dc)
-                    total_bytes = CacheBytes.from(c_db)
-            })
-            i = d_inc(i)
-        }
+        let d0 = CowStore.scan_domain_bucket("store/verify-meta", self.verify_meta_dir())
+        let d1 = CowStore.scan_domain_bucket("store/codegen-obj/kbc", self.codegen_kbc_dir())
+        let d2 = CowStore.scan_domain_bucket("store/codegen-obj/obj", self.codegen_obj_dir())
+        let d3 = CowStore.scan_domain_bucket("store/test-results", self.test_results_dir())
+        let d4 = CowStore.scan_domain_bucket("store/quarantine", self.quarantine_dir())
+        var doms List[CacheBucketSummary] = [d0, d1, d2, d3, d4]
+        let s_bytes = d_add(
+            d_add(d_add(d0.total_bytes.raw(), d1.total_bytes.raw()), d_add(d2.total_bytes.raw(), d3.total_bytes.raw())),
+            d4.total_bytes.raw()
+        )
+        let s_entries = d_add(
+            d_add(d_add(d0.entry_count.raw(), d1.entry_count.raw()), d_add(d2.entry_count.raw(), d3.entry_count.raw())),
+            d4.entry_count.raw()
+        )
         let same_tree = self.root == cache_store.root_dir()
             || self.root.starts_with(cache_store.root_dir() ++ "/")
         var c_extra_bytes = 0
@@ -453,7 +549,7 @@ impl CowStore {
         if !same_tree {
             var bi = 0
             while bi < c_st.buckets.len()
-                invariant bi >= 0 && c_extra_bytes >= 0 && c_extra_entries >= 0
+                invariant bi >= 0 && c_extra_bytes >= 0 && c_extra_entries >= 0 && doms.len() >= 5
             {
                 let bk = c_st.buckets[bi]
                 doms.push(CacheBucketSummary {
@@ -466,18 +562,25 @@ impl CowStore {
                 bi = d_inc(bi)
             }
         }
+        let tot_b_raw = d_add(s_bytes, c_extra_bytes)
+        let tot_e_raw = d_add(s_entries, c_extra_entries)
         CacheDuReport {
             cache_root = cache_store.root_dir()
             store_root = self.root
             cache_bytes = CacheBytes.try_from(c_extra_bytes) ?? CacheBytes.from(0)
             store_bytes = StoreBytes.try_from(s_bytes) ?? StoreBytes.from(0)
-            total_bytes = CacheBytes.from(d_add(s_bytes, c_extra_bytes))
-            total_entries = CacheEntryCount.from(d_add(s_entries, c_extra_entries))
+            total_bytes = CacheBytes.from(if tot_b_raw >= 0 { tot_b_raw } else { 0 })
+            total_entries = CacheEntryCount.from(if tot_e_raw >= 0 { tot_e_raw } else { 0 })
             domains = doms
         }
     }
 
-    fn verify_artifact_file(path Text) Result[Bool, Text] {
+    fn verify_artifact_file(path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty artifact path")
+        }
         if path.ends_with(".tmp") {
             return Err("stray temporary file left from interrupted write")
         }
@@ -602,13 +705,18 @@ impl CowStore {
         inout corrupt Int,
         inout quarantined Int,
         inout issues List[CacheDoctorIssue]
-    ) {
+    ) Int
+        ensures result >= 0
+    {
         if depth > 8 || !fs.is_dir(dir) {
-            return
+            return 0
         }
         let ents = loader.PathUtil.sort_texts(fs.read_dir(dir))
+        var scanned = 0
         var i = 0
-        while i < ents.len() {
+        while i < ents.len()
+            invariant scanned >= 0 && i >= 0
+        {
             let nm = ents[i]
             if nm.match("quarantine" | "jobserver" | "z3-pool" | CACHE_CONFIG_FILENAME) {
                 i = d_inc(i)
@@ -616,9 +724,11 @@ impl CowStore {
             }
             let full = loader.PathUtil.join(dir, nm)
             if fs.is_dir(full) {
-                self.doctor_scan_dir(full, d_inc(depth), fix_corrupt, checked, corrupt, quarantined, issues)
+                let sub = self.doctor_scan_dir(full, d_inc(depth), fix_corrupt, checked, corrupt, quarantined, issues)
+                scanned = d_add(scanned, sub)
             } else if fs.is_file(full) {
                 checked = d_inc(checked)
+                scanned = d_inc(scanned)
                 match CowStore.verify_artifact_file(full) {
                     Ok(_) => {}
                     Err(reason) => {
@@ -649,10 +759,13 @@ impl CowStore {
             }
             i = d_inc(i)
         }
+        scanned
     }
 
     /// Audits configuration, CoW capability, artifact seals, and jobserver locks (`tautc cache doctor`).
-    pub fn doctor(self, cache_store CacheStore, fix_corrupt Bool) CacheDoctorReport {
+    pub fn doctor(self, cache_store CacheStore, fix_corrupt Bool) CacheDoctorReport
+        ensures result.checked_files >= 0 && result.corrupt_files >= 0 && result.quarantined_files >= 0
+    {
         var issues List[CacheDoctorIssue] = []
         var cfg_ok = true
         let noop_raw = env.Env.get("TAUT_FAST_NOOP") ?? ""
@@ -692,11 +805,11 @@ impl CowStore {
         var checked = 0
         var corrupt = 0
         var quarantined = 0
-        self.doctor_scan_dir(self.root, 0, fix_corrupt, checked, corrupt, quarantined, issues)
+        discard self.doctor_scan_dir(self.root, 0, fix_corrupt, checked, corrupt, quarantined, issues)
         let same_tree = self.root == cache_store.root_dir()
             || self.root.starts_with(cache_store.root_dir() ++ "/")
         if !same_tree && fs.is_dir(cache_store.root_dir()) {
-            self.doctor_scan_dir(cache_store.root_dir(), 0, fix_corrupt, checked, corrupt, quarantined, issues)
+            discard self.doctor_scan_dir(cache_store.root_dir(), 0, fix_corrupt, checked, corrupt, quarantined, issues)
         }
 
         var stale_found = 0
@@ -749,14 +862,17 @@ impl CowStore {
         } else {
             DoctorHealth.HealthOk
         }
+        let c_chk = if checked >= 0 { checked } else { 0 }
+        let c_cor = if corrupt >= 0 { corrupt } else { 0 }
+        let c_qua = if quarantined >= 0 { quarantined } else { 0 }
         CacheDoctorReport {
             health = health
             cache_root = cache_store.root_dir()
             store_root = self.root
             cow_mode = cow_mode
-            checked_files = checked
-            corrupt_files = corrupt
-            quarantined_files = quarantined
+            checked_files = c_chk
+            corrupt_files = c_cor
+            quarantined_files = c_qua
             stale_locks_found = stale_found
             stale_locks_fixed = stale_fixed
             config_ok = cfg_ok
@@ -779,13 +895,19 @@ impl CompilerPipeline {
         target Text,
         is_lib_mode Bool,
         opts CompileOptions
-    ) Result[KbcCompileOutput, Text] {
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => in_path.len() > 0 && mod_name.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 || mod_name.len() == 0 {
+            return Err("empty build path or module name")
+        }
         let enable_mir_opt = opts.opt_level.tag() != spec.OptLevel.OptO0.tag()
         if opts.no_cache || opts.skip_verify {
-            return CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt(
+            let out = CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt(
                 mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
                 opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, enable_mir_opt
-            )
+            )?
+            return Ok(out)
         }
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
             mod_name, bp.source, target
@@ -794,9 +916,11 @@ impl CompilerPipeline {
             Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
         }
         let ptr_bits = mir.MirType.target_ptr_bits(target)
-        let (rep, vstats, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        let vres = VerifyFineCache.check_parsed_cached_and_profiled(
             in_path, mod_name, bp.source, expanded_src, parsed, bp.embeds, [], opts
         )
+        let rep = vres.report
+        let vstats = vres.stats
         if !vstats.watchdog_advisory.is_empty() { io.eprintln(vstats.watchdog_advisory) }
         let summary = CompilerPipeline.summary_from_report(rep)
         let clauses_ok = spec.verify_gate_all_clauses_proved(
@@ -892,27 +1016,33 @@ impl CompilerPipeline {
         obj_sha Text,
         target Text,
         obj_path Text
-    ) Text {
-        let full_cert = stage.cov_mode_label == "FullCertified"
-        let ometa_kbc = ObjMetaRecord {
-            obj_key = kbc_obj_key, verify_meta_key = stage.kbc_sha, kbc_sha256 = stage.kbc_sha,
-            obj_sha256 = obj_sha, target = target, opt_level = opts.opt_level.cli_name(),
-            backend = opts.backend.label(), is_test_mode = false, fn_count = stage.fn_count,
-            rc_plans = stage.rc_plans, gate_tag = stage.gate.tag().as(Int),
-            coverage_mode = stage.cov_mode_label, full_coverage_certified = full_cert,
-            exported_syms = stage.exported_syms
+    ) Text
+        ensures (opts.no_cache && obj_path.len() == 0) => result.len() == 0
+    {
+        if opts.no_cache || obj_path.len() == 0 {
+            if obj_path.len() == 0 { obj_path } else { "" }
+        } else {
+            let full_cert = stage.cov_mode_label == "FullCertified"
+            let ometa_kbc = ObjMetaRecord {
+                obj_key = kbc_obj_key, verify_meta_key = stage.kbc_sha, kbc_sha256 = stage.kbc_sha,
+                obj_sha256 = obj_sha, target = target, opt_level = opts.opt_level.cli_name(),
+                backend = opts.backend.label(), is_test_mode = false, fn_count = stage.fn_count,
+                rc_plans = stage.rc_plans, gate_tag = stage.gate.tag().as(Int),
+                coverage_mode = stage.cov_mode_label, full_coverage_certified = full_cert,
+                exported_syms = stage.exported_syms
+            }
+            var lbl = ""
+            match ObjCowCache.store_obj(opts, ometa_kbc, obj_path) {
+                Some(cm) => { lbl = cm.label() }
+                None => {}
+            }
+            if !pre_obj_key.is_empty() && pre_obj_key != kbc_obj_key {
+                var ometa_pre = ometa_kbc
+                ometa_pre.obj_key = pre_obj_key
+                discard ObjCowCache.store_obj(opts, ometa_pre, obj_path)
+            }
+            lbl
         }
-        var lbl = ""
-        match ObjCowCache.store_obj(opts, ometa_kbc, obj_path) {
-            Some(cm) => { lbl = cm.label() }
-            None => {}
-        }
-        if !pre_obj_key.is_empty() && pre_obj_key != kbc_obj_key {
-            var ometa_pre = ometa_kbc
-            ometa_pre.obj_key = pre_obj_key
-            discard ObjCowCache.store_obj(opts, ometa_pre, obj_path)
-        }
-        lbl
     }
 
     fn compute_pre_obj_key(
@@ -921,7 +1051,9 @@ impl CompilerPipeline {
         target Text,
         is_lib_mode Bool,
         opts CompileOptions
-    ) Text {
+    ) Text
+        ensures in_path.len() >= 1 => result.len() >= 1
+    {
         let ext_dep = CacheDepHasher.compute_transitive_dep_digest(
             in_path, bp.source, opts.std_override, opts.view_iface_path
         )
@@ -932,22 +1064,29 @@ impl CompilerPipeline {
         let vmeta_key = VerifyFineCache.pkg_tautmeta_key(
             tkey, opts.strict_overflow, opts.max_z3_per_fn, ext_dep, emb_sha, src_sha
         )
-        ObjCowCache.obj_cache_key(
+        let k = ObjCowCache.obj_cache_key(
             vmeta_key, bp.pkg_name, target, mir.MirType.target_ptr_bits(target),
             opts.opt_level, opts.backend.label(), is_lib_mode, false, opts.debug_info,
             opts.no_runtime, ext_dep, emb_sha
         )
+        if k.len() >= 1 || in_path.len() == 0 { k } else { in_path }
     }
 
     /// Top-level native compilation entrypoint integrating:
     ///   1. 30ms-class No-Op Build Seal (`TAUT_FAST_NOOP=1|shadow|0`)
     ///   2. Global path-/DFS-independent CoW `.o` Store (Level-A pre-KBC & Level-B post-KBC)
     ///   3. Cross-process CPU Jobserver (`TAUT_JOBSERVER_DIR` / `TAUT_MAX_JOBS`) around `kova compile`.
-    pub fn compile_file_to_native_with_store(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
+    pub fn compile_file_to_native_with_store(in_path Text, opts CompileOptions) Result[BuildArtifact, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
+        let src_path = in_path
         let noop_mode = NoopBuildSeal.resolve_mode(opts)?
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
         if noop_mode.is_enabled() && !opts.no_cache && !opts.out_path.is_empty() {
-            match NoopBuildSeal.try_verify_build_seal(in_path, target, opts) {
+            match NoopBuildSeal.try_verify_build_seal(src_path, target, opts) {
                 Some(hit) => {
                     if !noop_mode.is_shadow() {
                         return Ok(hit.artifact)
@@ -967,7 +1106,7 @@ impl CompilerPipeline {
                     if !sh_opts.emit_obj_path.is_empty() {
                         sh_opts.emit_obj_path = loader.PathUtil.join(sh_dir, "shadow.o")
                     }
-                    let fresh = match CompilerPipeline.compile_file_to_native_core(in_path, target, sh_opts, "") {
+                    let fresh = match CompilerPipeline.compile_file_to_native_core(src_path, target, sh_opts, "") {
                         Ok(f) => f
                         Err(e) => {
                             remove_temp_dir_best_effort(sh_dir)
@@ -995,13 +1134,13 @@ impl CompilerPipeline {
             && !opts.strict_coverage
         var pre_obj_key = ""
         if pre_eligible {
-            match CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false) {
+            match CompilerPipeline.bundle_entry_path(src_path, opts.std_override, false) {
                 Ok(bp) => {
                     // Multi-package builds validate & reuse per-package `.kbc` units in `PkgKbcCache`
                     // (catching any corrupted `.kbc` fail-closed!) and then hit Level-B `ObjCowCache`
                     // (0 `kova compile`). Single-package builds can hit Level-A `ObjCowCache` directly!
                     if bp.modules_loaded <= 1 {
-                        pre_obj_key = CompilerPipeline.compute_pre_obj_key(in_path, bp, target, is_lib_mode, opts)
+                        pre_obj_key = CompilerPipeline.compute_pre_obj_key(src_path, bp, target, is_lib_mode, opts)
                         let work_dir = make_unique_temp_dir("tautc_cowhit")?
                         let keep_work = opts.out_path.is_empty() && !(opts.no_runtime && !opts.emit_obj_path.is_empty())
                         let obj_path = if !opts.emit_obj_path.is_empty() {
@@ -1027,8 +1166,9 @@ impl CompilerPipeline {
                                     loader.PathUtil.join(work_dir, bp.pkg_name ++ "_bin")
                                 }
                                 let obj_len = fs.stat(obj_path).size
+                                let safe_obj_len = if obj_len > 0 { obj_len } else { 0 }
                                 let link_out = match LibArtifactLinker.finalize_artifact(
-                                    in_path, obj_path, out_bin, target, opts, ometa.exported_syms, work_dir
+                                    src_path, obj_path, out_bin, target, opts, ometa.exported_syms, work_dir
                                 ) {
                                     Ok(lo) => lo
                                     Err(e) => {
@@ -1044,7 +1184,7 @@ impl CompilerPipeline {
                                 let hit_art = BuildArtifact {
                                     out_path = link_out.out_path
                                     kbc_bytes = ArtifactBytes.from(0)
-                                    obj_bytes = ArtifactBytes.from(if obj_len > 0 { obj_len } else { 0 })
+                                    obj_bytes = ArtifactBytes.try_from(safe_obj_len) ?? ArtifactBytes.from(0)
                                     kbc_sha256 = ometa.kbc_sha256
                                     obj_sha256 = ometa.obj_sha256
                                     fn_count = ometa.fn_count
@@ -1065,7 +1205,7 @@ impl CompilerPipeline {
                                     cow_copy_mode = cmode.label()
                                 }
                                 if NoopBuildSeal.should_write_seal(opts) {
-                                    discard NoopBuildSeal.write_build_seal(in_path, target, opts, hit_art)
+                                    discard NoopBuildSeal.write_build_seal(src_path, target, opts, hit_art)
                                 }
                                 return Ok(hit_art)
                             }
@@ -1078,9 +1218,9 @@ impl CompilerPipeline {
             }
         }
 
-        let art = CompilerPipeline.compile_file_to_native_core(in_path, target, opts, pre_obj_key)?
+        let art = CompilerPipeline.compile_file_to_native_core(src_path, target, opts, pre_obj_key)?
         if NoopBuildSeal.should_write_seal(opts) {
-            discard NoopBuildSeal.write_build_seal(in_path, target, opts, art)
+            discard NoopBuildSeal.write_build_seal(src_path, target, opts, art)
         }
         Ok(art)
     }
@@ -1126,12 +1266,23 @@ impl CompilerPipeline {
     }
 
     /// Independently audits a Taut JSON proof receipt using `taut_kernel.ReceiptAuditor`.
-    pub fn verify_receipt_file(path Text) Result[taut_kernel.AuditReport, Text] {
-        CompilerPipeline.verify_receipt_file_with_mode(path, false)
+    pub fn verify_receipt_file(path Text) Result[taut_kernel.AuditReport, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty receipt path")
+        }
+        let rep = CompilerPipeline.verify_receipt_file_with_mode(path, false)?
+        Ok(rep)
     }
 
     /// Independently audits a Taut JSON proof receipt with optional `--strict-coverage` enforcement.
-    pub fn verify_receipt_file_with_mode(path Text, strict_coverage Bool) Result[taut_kernel.AuditReport, Text] {
+    pub fn verify_receipt_file_with_mode(path Text, strict_coverage Bool) Result[taut_kernel.AuditReport, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty receipt path")
+        }
         let raw = match fs.read(path) {
             Ok(s) => s
             Err(e) => { return Err("failed to read receipt `" ++ path ++ "`: " ++ e.message()) }

@@ -148,9 +148,10 @@ pub pure fn slab_class_for_bytes(bytes Int) Option[SlabClassIdx]
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_slab_page_blocks_fit")
 pub pure fn slab_blocks_per_page(block_size Int) Int
     requires 16 <= block_size && block_size <= 2048
-    ensures 31 <= result && result <= 4088
+    ensures result >= 31 && result <= 4088
     ensures 128 + result * block_size <= 65536
 {
     (SLAB_PAGE_BYTES - SLAB_PAGE_HDR_BYTES) / block_size

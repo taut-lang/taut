@@ -129,7 +129,7 @@ pure fn is_forbidden_lean_token(tok Text) Bool {
 
 pure fn lean_text_list_contains(xs List[Text], target Text) Bool {
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if xs[i] == target {
             return true
         }
@@ -155,12 +155,19 @@ impl LeanStaticAuditor {
     /// Single canonical Lean 4 tokenizer stripping `--` line comments and nested `/- ... -/`
     /// block comments, handling `"..."` string literals and `'...'` char literals (including `'"'`
     /// and `'\''`), and honoring Unicode identifier boundaries (e.g. `foo_α` vs `foo`, `¬sorry`).
-    pub pure fn tokenize(src Text) Result[List[LeanLexTok], Text] {
+    pub pure fn tokenize(src Text) Result[List[LeanLexTok], Text]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
         let n = src.len()
+        if n == 0 {
+            return Ok([])
+        }
         var toks List[LeanLexTok] = []
         var i = 0
         var block_depth = 0
-        while i < n {
+        while i < n
+            invariant i >= 0 && block_depth >= 0
+        {
             let b = src.byte_at(i)
             if block_depth > 0 {
                 if b == b'/' && d_inc(i) < n && src.byte_at(d_inc(i)) == b'-' {
@@ -183,7 +190,9 @@ impl LeanStaticAuditor {
             // Line comment `-- ...`
             if b == b'-' && d_inc(i) < n && src.byte_at(d_inc(i)) == b'-' {
                 i = d_add(i, 2)
-                while i < n && src.byte_at(i) != b'\n' {
+                while i < n && src.byte_at(i) != b'\n'
+                    invariant i >= 0
+                {
                     i = d_inc(i)
                 }
                 continue
@@ -200,7 +209,9 @@ impl LeanStaticAuditor {
                 i = d_inc(i)
                 var escaped = false
                 var closed = false
-                while i < n {
+                while i < n
+                    invariant i >= 0
+                {
                     let sb = src.byte_at(i)
                     if escaped {
                         escaped = false
@@ -252,7 +263,9 @@ impl LeanStaticAuditor {
                             if i < n && src.byte_at(i) == b'{' {
                                 i = d_inc(i)
                                 var hd = 0
-                                while i < n && hd < 6 && lean_is_hex_digit(src.byte_at(i)) {
+                                while i < n && hd < 6 && lean_is_hex_digit(src.byte_at(i))
+                                    invariant i >= 0 && hd >= 0
+                                {
                                     i = d_inc(i)
                                     hd = d_inc(hd)
                                 }
@@ -291,7 +304,9 @@ impl LeanStaticAuditor {
             if lean_is_ident_cp_start(cp) {
                 let start = i
                 i = d_add(i, cplen)
-                while i < n {
+                while i < n
+                    invariant i >= 0
+                {
                     let (ncp, nlen) = utf8_decode_cp(src, i)
                     if !lean_is_ident_cp_cont(ncp) {
                         break
@@ -305,7 +320,9 @@ impl LeanStaticAuditor {
             if b >= b'0' && b <= b'9' {
                 let start = i
                 i = d_inc(i)
-                while i < n {
+                while i < n
+                    invariant i >= 0
+                {
                     let nb = src.byte_at(i)
                     if (nb >= b'0' && nb <= b'9') || (nb >= b'a' && nb <= b'f')
                         || (nb >= b'A' && nb <= b'F') || nb.match(b'x' | b'X' | b'_') {
@@ -360,7 +377,7 @@ impl LeanStaticAuditor {
     /// Audits an already-tokenized Lean 4 stream for forbidden constructs.
     pure fn scan_forbidden_tokens(toks List[LeanLexTok]) Option[Text] {
         var i = 0
-        while i < len(toks) {
+        while i < toks.len() {
             if toks[i].is_ident && is_forbidden_lean_token(toks[i].text) {
                 return Some("forbidden Lean 4 construct `" ++ toks[i].text ++ "` rejected fail-closed")
             }
@@ -371,10 +388,18 @@ impl LeanStaticAuditor {
 
     /// Scans Lean 4 source via the unified tokenizer, returning `Some(reason)` on ANY
     /// forbidden construct or unclosed comment/string/char literal.
-    pub pure fn scan_forbidden_constructs(src Text) Option[Text] {
+    pub pure fn scan_forbidden_constructs(src Text) Option[Text]
+        ensures match result { Some(_) => src.len() > 0, None => true }
+    {
+        if src.len() == 0 {
+            return None
+        }
         match LeanStaticAuditor.tokenize(src) {
             Err(e) => Some(e)
-            Ok(toks) => LeanStaticAuditor.scan_forbidden_tokens(toks)
+            Ok(toks) => match LeanStaticAuditor.scan_forbidden_tokens(toks) {
+                Some(b) => Some(b)
+                None => None
+            }
         }
     }
 
@@ -385,23 +410,29 @@ impl LeanStaticAuditor {
     pub pure fn extract_theorem_prop_from_tokens(
         toks List[LeanLexTok],
         thm_name Text
-    ) Result[Text, Text] {
-        if thm_name.is_empty() {
+    ) Result[Text, Text]
+        ensures match result { Ok(_) => thm_name.len() > 0, Err(_) => true }
+    {
+        if thm_name.len() == 0 {
             return Err("empty theorem name")
         }
         var found_prop = ""
         var count = 0
         var i = 0
-        while i < len(toks) {
+        while i < toks.len()
+            invariant i >= 0 && count >= 0
+        {
             if toks[i].is_ident && (toks[i].text == "theorem" || toks[i].text == "lemma") {
                 let ni = d_inc(i)
-                if ni < len(toks) && toks[ni].is_ident && toks[ni].text == thm_name {
+                if ni < toks.len() && toks[ni].is_ident && toks[ni].text == thm_name {
                     let b = text.TextBuilder.new()
                     var j = d_inc(ni)
                     var saw_assign = false
                     var depth = 0
                     var pending_let = 0
-                    while j < len(toks) {
+                    while j < toks.len()
+                        invariant j >= 0 && depth >= 0 && pending_let >= 0
+                    {
                         let tj = toks[j]
                         if !tj.is_ident && tj.text.match("(" | "[" | "{") {
                             depth = d_inc(depth)
@@ -454,7 +485,7 @@ impl LeanStaticAuditor {
         var out List[Text] = []
         var depth = 0
         var i = 0
-        while i < len(toks) {
+        while i < toks.len() {
             let ti = toks[i]
             if !ti.is_ident && ti.text.match("(" | "[" | "{") {
                 depth = d_inc(depth)
@@ -464,7 +495,7 @@ impl LeanStaticAuditor {
                 }
             } else if depth == 0 && ti.is_ident && (ti.text == "theorem" || ti.text == "lemma") {
                 let ni = d_inc(i)
-                if ni < len(toks) && toks[ni].is_ident {
+                if ni < toks.len() && toks[ni].is_ident {
                     out.push(toks[ni].text)
                 }
             }
@@ -481,21 +512,21 @@ impl LeanStaticAuditor {
         file_label Text
     ) Result[Bool, Text] {
         let decls = LeanStaticAuditor.collect_declared_theorem_names(toks)
-        if len(decls) != len(expected) {
+        if decls.len() != expected.len() {
             return Err(
                 file_label ++ ": declared theorem root count mismatch (expected "
-                ++ text.from_int(len(expected)) ++ ", found " ++ text.from_int(len(decls)) ++ ")"
+                ++ text.from_int(expected.len()) ++ ", found " ++ text.from_int(decls.len()) ++ ")"
             )
         }
         var di = 0
-        while di < len(decls) {
+        while di < decls.len() {
             if !lean_text_list_contains(expected, decls[di]) {
                 return Err(file_label ++ ": unexpected surplus theorem root `" ++ decls[di] ++ "`")
             }
             di = d_inc(di)
         }
         var ei = 0
-        while ei < len(expected) {
+        while ei < expected.len() {
             if !lean_text_list_contains(decls, expected[ei]) {
                 return Err(file_label ++ ": missing expected theorem root `" ++ expected[ei] ++ "`")
             }
@@ -505,7 +536,12 @@ impl LeanStaticAuditor {
     }
 
     /// Convenience wrapper checking theorem declaration via the unified tokenizer.
-    pub pure fn file_declares_theorem(src Text, thm_name Text) Bool {
+    pub pure fn file_declares_theorem(src Text, thm_name Text) Bool
+        ensures thm_name.len() == 0 => !result
+    {
+        if thm_name.len() == 0 {
+            return false
+        }
         match LeanStaticAuditor.tokenize(src) {
             Err(_) => false
             Ok(toks) => LeanStaticAuditor.extract_theorem_prop_from_tokens(toks, thm_name).is_ok()
@@ -553,8 +589,8 @@ pure fn compute_lean_manifest_seal(
     b.push(":")
     b.push_line(receipt_sha256)
     var i = 0
-    while i < len(obl_ids) && i < len(obl_fns) && i < len(obl_thms)
-        && i < len(obl_files) && i < len(obl_shas) && i < len(obl_prop_shas) {
+    while i < obl_ids.len() && i < obl_fns.len() && i < obl_thms.len()
+        && i < obl_files.len() && i < obl_shas.len() && i < obl_prop_shas.len() {
         b.push("obl=")
         b.push(obl_ids[i])
         b.push("|")
@@ -570,7 +606,7 @@ pure fn compute_lean_manifest_seal(
         i = d_inc(i)
     }
     var fi = 0
-    while fi < len(file_paths) && fi < len(file_shas) {
+    while fi < file_paths.len() && fi < file_shas.len() {
         b.push("file=")
         b.push(file_paths[fi])
         b.push("|")
@@ -625,23 +661,23 @@ pure fn build_signed_kernel_cert_bundle(
     obl_shas List[Text],
     obl_prop_shas List[Text]
 ) Result[Text, Text] {
-    if len(obls) != len(obl_shas) || len(obls) != len(obl_prop_shas) {
+    if obls.len() != obl_shas.len() || obls.len() != obl_prop_shas.len() {
         return Err("FAIL-CLOSED: obligation/digest vector length mismatch building kernel_certs.json")
     }
     var certs List[json.JsonValue] = []
     var i = 0
-    while i < len(obls) {
+    while i < obls.len() {
         var steps List[json.JsonValue] = []
         match json.JsonValue.parse(obls[i].kernel_steps_json) {
             Ok(json.JArr(ms)) => {
-                if len(ms) == 0 {
+                if ms.len() == 0 {
                     return Err(
                         "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
                         ++ "` produced 0 mathematical kernel proof steps"
                     )
                 }
                 var mi = 0
-                while mi < len(ms) {
+                while mi < ms.len() {
                     if !is_real_math_kernel_rule(ms[mi]) {
                         return Err(
                             "FAIL-CLOSED: obligation `" ++ obls[i].theorem_name
@@ -682,14 +718,14 @@ pure fn build_signed_kernel_cert_bundle(
 /// `unknown constant` / any non-standard axiom, AND requires EVERY expected theorem name in
 /// `expected_thms` to appear explicitly with clean standard axioms (no truncated/partial pass!).
 pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) Bool {
-    if len(expected_thms) == 0 || stdout.contains("sorryAx")
+    if expected_thms.len() == 0 || stdout.contains("sorryAx")
         || stdout.contains("unknown constant") || stdout.contains("error:") {
         return false
     }
     let lines = stdout.lines()
     var verified_thms List[Text] = []
     var i = 0
-    while i < len(lines) {
+    while i < lines.len() {
         let t = lines[i].trim()
         if t.starts_with("'") && t.len() > 2 {
             let tail = t[1..t.len()]
@@ -707,7 +743,7 @@ pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) B
                         let parts = inner.split(",")
                         var all_std = true
                         var pi = 0
-                        while pi < len(parts) {
+                        while pi < parts.len() {
                             let ax = parts[pi].trim()
                             if !ax.is_empty() && !ax.match("propext" | "Classical.choice" | "Quot.sound") {
                                 all_std = false
@@ -728,7 +764,7 @@ pure fn lean4_axioms_output_matches_all(stdout Text, expected_thms List[Text]) B
         i = d_inc(i)
     }
     var ei = 0
-    while ei < len(expected_thms) {
+    while ei < expected_thms.len() {
         if !lean_text_list_contains(verified_thms, expected_thms[ei]) {
             return false
         }
@@ -754,19 +790,19 @@ pure fn validate_manifest_files_table(
     var exp_paths List[Text] = [spec_file, kernel_file, receipt_file]
     var exp_shas List[Text] = [spec_sha, kernel_sha, receipt_sha]
     var oi = 0
-    while oi < len(obl_files) && oi < len(obl_shas) {
+    while oi < obl_files.len() && oi < obl_shas.len() {
         exp_paths.push(obl_files[oi])
         exp_shas.push(obl_shas[oi])
         oi = d_inc(oi)
     }
-    if len(file_paths) != len(exp_paths) {
+    if file_paths.len() != exp_paths.len() {
         return Err("manifest.json `files` array length mismatch")
     }
     var ei = 0
-    while ei < len(exp_paths) && ei < len(exp_shas) {
+    while ei < exp_paths.len() && ei < exp_shas.len() {
         var matched = false
         var fi = 0
-        while fi < len(file_paths) && fi < len(file_shas) {
+        while fi < file_paths.len() && fi < file_shas.len() {
             if file_paths[fi] == exp_paths[ei] {
                 if file_shas[fi] != exp_shas[ei] {
                     return Err("manifest.json `files` SHA-256 mismatch for `" ++ exp_paths[ei] ++ "`")
@@ -813,7 +849,7 @@ pure fn verify_receipt_provenance(
     match rjv.get("spec_surface") {
         Some(json.JArr(entries)) => {
             var ei = 0
-            while ei < len(entries) {
+            while ei < entries.len() {
                 let sym = entries[ei].get_str("symbol") ?? ""
                 if !sym.is_empty() {
                     surface_syms.push(sym)
@@ -826,7 +862,7 @@ pure fn verify_receipt_provenance(
         }
     }
     var oi = 0
-    while oi < len(obl_fns) && oi < len(obl_thms) {
+    while oi < obl_fns.len() && oi < obl_thms.len() {
         // Non-frame contract obligations (`fn_name != theorem_name`) must appear in `spec_surface`
         if obl_fns[oi] != obl_thms[oi] && !lean_text_list_contains(surface_syms, obl_fns[oi]) {
             return Err("receipt.json `spec_surface` missing exported contract fn `" ++ obl_fns[oi] ++ "`")
@@ -856,7 +892,7 @@ pure fn check_taut_lean_json_output(
                 Some(json.JArr(xs)) => {
                     var ok_a = true
                     var ai = 0
-                    while ai < len(xs) {
+                    while ai < xs.len() {
                         let an = xs[ai].as_str() ?? ""
                         if !an.match("propext" | "Classical.choice" | "Quot.sound") {
                             ok_a = false
@@ -906,14 +942,14 @@ impl LeanStaticAuditor {
     ) ProofStrength {
         var binds_spec = false
         var i = 0
-        while i < len(toks) {
+        while i < toks.len() {
             let ni = d_inc(i)
-            if toks[i].is_ident && toks[i].text == "import" && ni < len(toks)
+            if toks[i].is_ident && toks[i].text == "import" && ni < toks.len()
                 && toks[ni].text == "TautSpecDefs" {
                 binds_spec = true
                 break
             }
-            if toks[i].is_ident && toks[i].text == "def" && ni < len(toks)
+            if toks[i].is_ident && toks[i].text == "def" && ni < toks.len()
                 && toks[ni].text == fn_name {
                 binds_spec = true
                 break
@@ -933,7 +969,7 @@ impl LeanStaticAuditor {
         var depth = 0
         var colon_idx = -1
         var ti = 0
-        while ti < len(ptoks) {
+        while ti < ptoks.len() {
             let tx = ptoks[ti].text
             if tx.match("(" | "[" | "{") {
                 depth = d_inc(depth)
@@ -945,14 +981,14 @@ impl LeanStaticAuditor {
             }
             ti = d_inc(ti)
         }
-        if colon_idx < 0 || d_inc(colon_idx) >= len(ptoks) {
+        if colon_idx < 0 || d_inc(colon_idx) >= ptoks.len() {
             return ProofStrength.ExternalLeanWeakened
         }
         var fn_in_concl = false
         var has_iff = false
         var has_specialized_arg = false
         var ci = d_inc(colon_idx)
-        while ci < len(ptoks) {
+        while ci < ptoks.len() {
             let tk = ptoks[ci]
             if tk.text == "↔" || (tk.is_ident && tk.text == "Iff") {
                 has_iff = true
@@ -960,7 +996,7 @@ impl LeanStaticAuditor {
             if tk.is_ident && tk.text == fn_name {
                 fn_in_concl = true
                 var ai = d_inc(ci)
-                while ai < len(ptoks) {
+                while ai < ptoks.len() {
                     let at = ptoks[ai]
                     if at.text.match("=" | "↔" | "→" | "->" | "∧" | "∨" | "≤" | "≥" | "<" | ">" | "<=" |
                         ">=" | ")" | "]" | "}") {
@@ -984,7 +1020,7 @@ impl LeanStaticAuditor {
         }
         var fn_in_hyp = false
         var hi = 0
-        while hi < colon_idx && hi < len(ptoks) {
+        while hi < colon_idx && hi < ptoks.len() {
             if ptoks[hi].is_ident && ptoks[hi].text == fn_name {
                 fn_in_hyp = true
                 break

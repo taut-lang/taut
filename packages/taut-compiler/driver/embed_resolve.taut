@@ -20,14 +20,19 @@ impl EmbedAssetResolver {
         file_path Text,
         arena syntax.AstArena,
         prog syntax.ProgramNode
-    ) Result[List[mir.MirEmbedBlob], Text] {
+    ) Result[List[mir.MirEmbedBlob], Text]
+        ensures match result { Ok(_) => true, Err(_) => prog.decls.len() > 0 }
+    {
         var out List[mir.MirEmbedBlob] = []
+        if prog.decls.len() == 0 {
+            return Ok(out)
+        }
         let norm_file = loader.PathUtil.normalize(file_path)
         let file_dir = loader.PathUtil.parent_dir(norm_file)
         var i = 0
-        while i < len(prog.decls) {
+        while i < prog.decls.len() {
             let did = prog.decls[i].raw()
-            if did > 0 && did <= len(arena.decls) {
+            if did > 0 && did <= arena.decls.len() {
                 let d = arena.decls[did - 1]
                 if d.kind.tag() == syntax.DeclKind.DkConst.tag() {
                     match mir.mir_extract_embed_attr_path(arena, d.attrs)? {
@@ -54,10 +59,10 @@ impl EmbedAssetResolver {
                                     )
                                 }
                             }
-                            if len(raw_bytes) > MAX_EMBED_ASSET_BYTES {
+                            if raw_bytes.len() > MAX_EMBED_ASSET_BYTES {
                                 return Err(
                                     "error[E0908]: `@embed(\"" ++ rel_p ++ "\")` exceeds 16 MiB limit ("
-                                    ++ text.from_int(len(raw_bytes)) ++ " bytes)"
+                                    ++ text.from_int(raw_bytes.len()) ++ " bytes)"
                                 )
                             }
                             let sec = mir.mir_extract_link_section_attr(arena, d.attrs)
@@ -73,12 +78,17 @@ impl EmbedAssetResolver {
     }
 
     /// Fast-path helper collecting `@embed` assets from a raw source file (skips parse when `@embed` absent).
-    pub fn collect_from_source(file_path Text, src Text) Result[List[mir.MirEmbedBlob], Text] {
-        if !src.contains("@embed") {
+    pub fn collect_from_source(file_path Text, src Text) Result[List[mir.MirEmbedBlob], Text]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 || !src.contains("@embed") {
             return Ok([])
         }
         let parsed = syntax.Parser.parse_source_with_recovery(src)
-        EmbedAssetResolver.collect_from_file(file_path, parsed.arena, parsed.program)
+        match EmbedAssetResolver.collect_from_file(file_path, parsed.arena, parsed.program) {
+            Ok(bs) => Ok(bs)
+            Err(e) => Err(e)
+        }
     }
 
     /// Merges `extra` into `dst`, deduplicating identical entries and rejecting conflicting redefinitions.
@@ -87,13 +97,13 @@ impl EmbedAssetResolver {
         extra List[mir.MirEmbedBlob]
     ) Result[Bool, Text] {
         var i = 0
-        while i < len(extra) {
+        while i < extra.len() {
             let nb = extra[i]
             var found = false
             var j = 0
-            while j < len(dst) {
+            while j < dst.len() {
                 if dst[j].const_name == nb.const_name {
-                    if dst[j].rel_path != nb.rel_path || len(dst[j].bytes) != len(nb.bytes) {
+                    if dst[j].rel_path != nb.rel_path || dst[j].bytes.len() != nb.bytes.len() {
                         return Err(
                             "error[E0908]: conflicting `@embed` declarations for constant `"
                             ++ nb.const_name ++ "` (`" ++ dst[j].rel_path ++ "` vs `" ++ nb.rel_path ++ "`)"
@@ -116,10 +126,10 @@ impl EmbedAssetResolver {
     pure fn to_verify_lens(blobs List[mir.MirEmbedBlob]) List[taut_verify_pure.EmbedLenEntry] {
         var out List[taut_verify_pure.EmbedLenEntry] = []
         var i = 0
-        while i < len(blobs) {
+        while i < blobs.len() {
             out.push(taut_verify_pure.EmbedLenEntry {
                     name = blobs[i].const_name
-                    byte_len = len(blobs[i].bytes)
+                    byte_len = blobs[i].bytes.len()
             })
             i = d_inc(i)
         }

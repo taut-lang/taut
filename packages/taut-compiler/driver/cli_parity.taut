@@ -25,7 +25,12 @@ pub record CompanionBuildHelper {}
 
 impl CompanionBuildHelper {
     /// Fail-closed pre-flight validation that every `--c-src` file exists on disk.
-    pub fn validate_c_srcs_exist(c_srcs List[Text]) Result[Bool, Text] {
+    pub fn validate_c_srcs_exist(c_srcs List[Text]) Result[Bool, Text]
+        ensures match result { Ok(_) => true, Err(_) => c_srcs.len() > 0 }
+    {
+        if c_srcs.len() == 0 {
+            return Ok(true)
+        }
         var i = 0
         while i < c_srcs.len() {
             let p = c_srcs[i]
@@ -38,9 +43,11 @@ impl CompanionBuildHelper {
     }
 
     /// Resolves host C compiler (`CC` env var if non-empty, else `cc`).
-    pub fn find_cc_bin() Text {
+    pub fn find_cc_bin(default_bin Text = "cc") Text
+        ensures default_bin.len() >= 1 => result.len() >= 1
+    {
         let cc_env = (env.Env.get("CC") ?? "").trim()
-        if !cc_env.is_empty() { cc_env } else { "cc" }
+        if cc_env.len() >= 1 { cc_env } else { default_bin }
     }
 
     /// Compiles all `--c-src` companion C/ObjC sources into `.o` objects inside `work_dir`.
@@ -49,7 +56,9 @@ impl CompanionBuildHelper {
         target Text,
         opts CompileOptions,
         work_dir Text
-    ) Result[List[Text], Text] {
+    ) Result[List[Text], Text]
+        ensures match result { Ok(_) => true, Err(_) => opts.c_srcs.len() > 0 }
+    {
         if opts.c_srcs.len() == 0 {
             return Ok([])
         }
@@ -180,7 +189,12 @@ impl CompanionBuildHelper {
     }
 
     /// Strips symbols from a built executable or shared library when `--strip` is requested.
-    pub fn strip_artifact(out_path Text, kind BuildLibKind, target Text) Result[Bool, Text] {
+    pub fn strip_artifact(out_path Text, kind BuildLibKind, target Text) Result[Bool, Text]
+        ensures match result { Ok(_) => out_path.len() > 0, Err(_) => true }
+    {
+        if out_path.len() == 0 {
+            return Err("`strip`: empty artifact path")
+        }
         if target.ends_with("-windows") {
             return Ok(true)
         }
@@ -204,7 +218,12 @@ impl CompanionBuildHelper {
     }
 
     /// Decodes `.kbc` bytes via `kova decode` and writes canonical `.kir` to `kir_out_path`.
-    pub fn emit_kir_file(kova_bin Text, kbc_path Text, kir_out_path Text) Result[Bool, Text] {
+    pub fn emit_kir_file(kova_bin Text, kbc_path Text, kir_out_path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => kbc_path.len() > 0 && kir_out_path.len() > 0, Err(_) => true }
+    {
+        if kbc_path.len() == 0 || kir_out_path.len() == 0 {
+            return Err("`--emit-kir`: empty input/output path")
+        }
         let dec = process.Process.spawn_capture(kova_bin, ["decode", kbc_path])
         if !dec.is_ok() {
             return Err("`--emit-kir` failed (`kova decode`): " ++ dec.stderr ++ dec.stdout)
@@ -216,7 +235,12 @@ impl CompanionBuildHelper {
     }
 
     /// Disassembles compiled `.o` via `objdump -d` (fallback `llvm-objdump -d`) into `asm_out_path`.
-    pub fn emit_asm_file(obj_path Text, asm_out_path Text) Result[Bool, Text] {
+    pub fn emit_asm_file(obj_path Text, asm_out_path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => obj_path.len() > 0 && asm_out_path.len() > 0, Err(_) => true }
+    {
+        if obj_path.len() == 0 || asm_out_path.len() == 0 {
+            return Err("`--emit-asm`: empty input/output path")
+        }
         var dis = process.Process.spawn_capture("objdump", ["-d", obj_path])
         if !dis.is_ok() {
             dis = process.Process.spawn_capture("llvm-objdump", ["-d", obj_path])
@@ -362,15 +386,21 @@ impl PinManifestAuditor {
         pins_path Text,
         root_override Text,
         scan_override Text
-    ) Result[(Int, Text), (Int, Text)] {
-        if pins_path.is_empty() || !fs.is_file(pins_path) {
-            return Err((2, "error: `--pins` file not found: `" ++ pins_path ++ "`"))
+    ) Result[(Int, Text), (Int, Text)]
+        ensures match result { Ok(_) => pins_path.len() > 0, Err(_) => true }
+    {
+        if pins_path.len() == 0 {
+            return Err((2, "error: `--pins` file path is empty"))
         }
-        let raw = match fs.read(pins_path) {
+        let pp = pins_path
+        if !fs.is_file(pp) {
+            return Err((2, "error: `--pins` file not found: `" ++ pp ++ "`"))
+        }
+        let raw = match fs.read(pp) {
             Ok(s) => s
-            Err(e) => { return Err((1, "error: failed to read `--pins` `" ++ pins_path ++ "`: " ++ e.message())) }
+            Err(e) => { return Err((1, "error: failed to read `--pins` `" ++ pp ++ "`: " ++ e.message())) }
         }
-        let root = PinManifestAuditor.resolve_pin_root(pins_path, root_override)
+        let root = PinManifestAuditor.resolve_pin_root(pp, root_override)
         var entries List[ParsedPinEntry] = []
         let lines = raw.lines()
         var li = 0
@@ -541,16 +571,23 @@ impl RedundantCheckAuditor {
     }
 
     pure fn expr_ident_name(arena syntax.AstArena, eid syntax.ExprId) Text {
-        let id = eid.raw()
-        if id <= 0 || id > arena.exprs.len() {
-            return ""
-        }
-        let en = arena.exprs[id - 1]
-        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-            return en.text
-        }
-        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0 {
-            return RedundantCheckAuditor.expr_ident_name(arena, en.lhs)
+        var cur = eid
+        var depth = 0
+        while depth < 8 {
+            let id = cur.raw()
+            if id <= 0 || id > arena.exprs.len() {
+                return ""
+            }
+            let en = arena.exprs[id - 1]
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                return en.text
+            }
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0 {
+                cur = en.lhs
+                depth = d_inc(depth)
+            } else {
+                return ""
+            }
         }
         ""
     }
@@ -620,7 +657,9 @@ impl RedundantCheckAuditor {
 
     /// Scans a parsed program for `if` checks redundantly implied/contradicted by nominal
     /// `type ... where` / `alias ... where` parameter invariants, printing non-fatal `W0451`.
-    pub fn scan_and_warn(file Text, parsed syntax.ParseOutput) Int {
+    pub fn scan_and_warn(file Text, parsed syntax.ParseOutput) Int
+        ensures result >= 0
+    {
         let arena = parsed.arena
         var bounds List[RefinedBoundInfo] = []
         var di = 0
@@ -648,7 +687,9 @@ impl RedundantCheckAuditor {
         }
         var warnings = 0
         di = 0
-        while di < parsed.program.decls.len() {
+        while di < parsed.program.decls.len()
+            invariant warnings >= 0 && di >= 0
+        {
             let did = parsed.program.decls[di].raw()
             if did > 0 && did <= arena.decls.len() {
                 let d = arena.decls[did - 1]
@@ -680,7 +721,9 @@ impl RedundantCheckAuditor {
                         let ds = d.span.start.raw()
                         let de = d.span.end.raw()
                         var ei = 0
-                        while ei < arena.exprs.len() {
+                        while ei < arena.exprs.len()
+                            invariant warnings >= 0 && ei >= 0
+                        {
                             let en = arena.exprs[ei]
                             let es = en.span.start.raw()
                             if en.kind.tag() == syntax.ExprKind.ExIf.tag() && es >= ds && es <= de {
@@ -691,7 +734,9 @@ impl RedundantCheckAuditor {
                                         && RedundantCheckAuditor.expr_is_zero(arena, cen.rhs) {
                                         let vnm = RedundantCheckAuditor.expr_ident_name(arena, cen.lhs)
                                         var ki = 0
-                                        while ki < pnames.len() && ki < pbounds.len() {
+                                        while ki < pnames.len() && ki < pbounds.len()
+                                            invariant warnings >= 0 && ki >= 0
+                                        {
                                             if pnames[ki] == vnm {
                                                 let rb = pbounds[ki]
                                                 let op = cen.bin_op.tag()
@@ -725,14 +770,19 @@ impl RedundantCheckAuditor {
         warnings
     }
 
-    pub fn warn_path(path Text, opts CompileOptions) Int {
+    pub fn warn_path(path Text, opts CompileOptions) Int
+        ensures result >= 0
+    {
         discard opts
         if fs.is_dir(path) {
             let files = cov_discover_dir_taut_files(path)
             var tot = 0
             var i = 0
-            while i < files.len() {
-                tot = d_add(tot, RedundantCheckAuditor.warn_path(files[i], opts))
+            while i < files.len()
+                invariant tot >= 0 && i >= 0
+            {
+                let sub = RedundantCheckAuditor.warn_path(files[i], opts)
+                tot = d_add(tot, sub)
                 i = d_inc(i)
             }
             return tot
@@ -746,7 +796,10 @@ impl RedundantCheckAuditor {
             Err(_) => { return 0 }
         }
         match syntax.Parser.parse_source(src) {
-            Ok(p) => RedundantCheckAuditor.scan_and_warn(path, p)
+            Ok(p) => {
+                let w = RedundantCheckAuditor.scan_and_warn(path, p)
+                w
+            }
             // @allow(silent_err_swallow: advisory W0451 scan; primary check reports parse errors fail-closed)
             Err(_) => 0
         }
@@ -766,28 +819,41 @@ impl CliMultiPathRunner {
             || name.match("target" | "build" | "dist" | "node_modules")
     }
 
-    fn discover_fmt_files_rec(cur_dir Text, depth Int, inout out List[Text]) {
+    fn discover_fmt_files_rec(cur_dir Text, depth Int, inout out List[Text]) Int
+        ensures result >= 0
+    {
         if depth > 16 || out.len() >= 2048 {
-            return
+            return 0
         }
         let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var added = 0
         var i = 0
-        while i < ents.len() && out.len() < 2048 {
+        while i < ents.len() && out.len() < 2048
+            invariant added >= 0 && i >= 0
+        {
             let nm = ents[i]
             let full = loader.PathUtil.join(cur_dir, nm)
             if fs.is_dir(full) {
                 if !CliMultiPathRunner.is_skip_fmt_dir(nm) {
-                    CliMultiPathRunner.discover_fmt_files_rec(full, d_inc(depth), out)
+                    let sub = CliMultiPathRunner.discover_fmt_files_rec(full, d_inc(depth), out)
+                    added = d_add(added, sub)
                 }
             } else if nm.ends_with(".taut") && fs.is_file(full) {
                 out.push(full)
+                added = d_inc(added)
             }
             i = d_inc(i)
         }
+        added
     }
 
     /// Expands one or more file/directory arguments into a deduplicated list of `.taut` files.
-    pub fn discover_fmt_targets(paths List[Text]) Result[List[Text], Text] {
+    pub fn discover_fmt_targets(paths List[Text]) Result[List[Text], Text]
+        ensures match result { Ok(_) => true, Err(_) => paths.len() > 0 }
+    {
+        if paths.len() == 0 {
+            return Ok([])
+        }
         var out List[Text] = []
         var pi = 0
         while pi < paths.len() {
@@ -798,7 +864,7 @@ impl CliMultiPathRunner {
                 }
             } else if fs.is_dir(p) {
                 var found List[Text] = []
-                CliMultiPathRunner.discover_fmt_files_rec(loader.PathUtil.normalize(p), 0, found)
+                discard CliMultiPathRunner.discover_fmt_files_rec(loader.PathUtil.normalize(p), 0, found)
                 if found.len() == 0 {
                     return Err("error: no `.taut` files found in directory `" ++ p ++ "`")
                 }
@@ -818,7 +884,9 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc fmt [--check] <path1> [path2 ...]` across files and directories.
-    pub fn run_fmt(paths List[Text], check_only Bool) Int {
+    pub fn run_fmt(paths List[Text], check_only Bool) Int
+        ensures result >= 0 && result <= 2
+    {
         if paths.len() == 0 {
             io.eprintln("error: `fmt` requires <file-or-dir>...")
             return 2
@@ -859,7 +927,9 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc check [flags] <path1> <path2> ...` across multiple files/directories.
-    pub fn run_check_multi(paths List[Text], opts CompileOptions) Int {
+    pub fn run_check_multi(paths List[Text], opts CompileOptions) Int
+        ensures result >= 0 && result <= 1
+    {
         var all_ok = true
         var agg_prof = VerifyProfileReport.empty("multi", "target=any", false)
         var has_prof = false
@@ -870,12 +940,10 @@ impl CliMultiPathRunner {
                 discard RedundantCheckAuditor.warn_path(p, opts)
             }
             if fs.is_dir(p) {
-                let (
-                    summary,
-                    warn,
-                    _,
-                    prof
-                ) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(p, opts)
+                let wp_res = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(p, opts)
+                let summary = wp_res.summary
+                let warn = wp_res.warn
+                let prof = wp_res.profile
                 if !has_prof {
                     agg_prof = prof
                     has_prof = true
@@ -892,7 +960,11 @@ impl CliMultiPathRunner {
                 }
                 if !summary.ok { all_ok = false }
             } else {
-                let (summary, cov_opt, warn, _, prof) = VerifyFineCache.check_file_with_policy_and_profile(p, opts)
+                let fp_res = VerifyFineCache.check_file_with_policy_and_profile(p, opts)
+                let summary = fp_res.summary
+                let cov_opt = fp_res.cov
+                let warn = fp_res.warn
+                let prof = fp_res.profile
                 if !has_prof {
                     agg_prof = prof
                     has_prof = true
@@ -979,12 +1051,17 @@ impl CliMultiPathRunner {
     }
 
     /// Executes `tautc test [flags] <path1> [path2 ...]` cleanly via selective `TestResultCache`.
-    pub fn run_test_multi(paths List[Text], opts CompileOptions) Int {
-        TestResultCache.run_workspace_or_multi(paths, opts)
+    pub fn run_test_multi(paths List[Text], opts CompileOptions) Int
+        ensures result >= 0
+    {
+        let rc = TestResultCache.run_workspace_or_multi(paths, opts)
+        rc
     }
 
     /// Executes `tautc verify-proofs [<dir>] [--pins <file>] [--solver ...] [--json]`.
-    pub fn run_verify_proofs(target Text, opts CompileOptions) Int {
+    pub fn run_verify_proofs(target Text, opts CompileOptions) Int
+        ensures result >= 0 && result <= 2
+    {
         if !opts.pins_path.is_empty() {
             match PinManifestAuditor.audit_pins_file(opts.pins_path, opts.pins_root, opts.pins_scan) {
                 Err((rc, msg)) => {
@@ -999,7 +1076,8 @@ impl CliMultiPathRunner {
                     } else {
                         io.eprintln(msg)
                     }
-                    return rc
+                    let safe_rc = if rc == 2 { 2 } else { 1 }
+                    return safe_rc
                 }
                 Ok((cnt, msg)) => {
                     if opts.json_output && target.is_empty() {

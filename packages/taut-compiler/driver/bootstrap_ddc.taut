@@ -17,7 +17,12 @@ impl CompilerPipeline {
     ///         (NEVER `DdcBitExact`, proved by Lean 4 `thm_same_driver_never_bit_exact`).
     ///       * With `opts.peer_compiler`: invokes the independent peer compiler (`PeerDriverComparison`)
     ///         and yields `DdcBitExact` ONLY if `S1 == peer`, `S2A == S2B`, AND native exec passes.
-    pub fn bootstrap_check_target(target_path Text, opts CompileOptions) Result[DdcReport, Text] {
+    pub fn bootstrap_check_target(target_path Text, opts CompileOptions) Result[DdcReport, Text]
+        ensures match result { Ok(_) => target_path.len() > 0, Err(_) => true }
+    {
+        if target_path.len() == 0 {
+            return Err("bootstrap_check_target fail-closed: empty target path")
+        }
         var stage = StageId.s0()
         stage = stage.next()
         let ddc_dir = make_unique_temp_dir("tautc_ddc")?
@@ -153,9 +158,15 @@ impl CompilerPipeline {
         s2_compiler_bin Text,
         target_path Text,
         opts CompileOptions
-    ) Result[DdcReport, Text] {
-        if s2_compiler_bin.is_empty() || !fs.is_file(s2_compiler_bin) {
-            return Err("bootstrap_s2_to_s3 fail-closed: S2 compiler binary not found at `" ++ s2_compiler_bin ++ "`")
+    ) Result[DdcReport, Text]
+        ensures match result { Ok(_) => s2_compiler_bin.len() > 0, Err(_) => true }
+    {
+        if s2_compiler_bin.len() == 0 {
+            return Err("bootstrap_s2_to_s3 fail-closed: empty S2 compiler binary path")
+        }
+        let s2_bin = s2_compiler_bin
+        if !fs.is_file(s2_bin) {
+            return Err("bootstrap_s2_to_s3 fail-closed: S2 compiler binary not found at `" ++ s2_bin ++ "`")
         }
         var stage = StageId.s0()
         stage = stage.next()
@@ -207,7 +218,7 @@ impl CompilerPipeline {
             s2_args.push("--std")
             s2_args.push(opts.std_override)
         }
-        let s3_build = process.Process.spawn_capture(s2_compiler_bin, s2_args)
+        let s3_build = process.Process.spawn_capture(s2_bin, s2_args)
         stage = stage.next()
 
         var s3_kbc_sha = ""

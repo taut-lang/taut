@@ -3,7 +3,12 @@
 // for `packages/taut-rt/{core,sync,alloc,sync/native,zero_c}` (167 roots audited at both `-O0` & `-O2`).
 
 /// Audit `packages/taut-rt/core/` KIR (`-O0` or `-O2`): 36 roots + universal CFG lock audit.
-pub pure fn audit_rt_core_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+pub pure fn audit_rt_core_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text]
+    ensures match result {
+    Ok(s) => s.total_roots == 36 && s.color0 == 17 && s.color1 == 11 && s.color2 == 2 && s.color3 == 0 && s.color4 == 6
+    Err(_) => true
+}
+{
     let cg = KirCallGraph.parse(kir_text)?
     let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
     let c0_roots = [
@@ -35,10 +40,10 @@ pub pure fn audit_rt_core_5color(kir_text Text, opt_tag Text) Result[RtColorSumm
     for _, r in c4_alloc { discard cg.audit_color4("core", opt_tag, r, true, false)? }
     discard cg.audit_color4("core", opt_tag, "taut_rc_freeze_immortal", true, true)?
 
-    let c0 = len(c0_roots)
-    let c1 = len(c1_seq_cst) + 3
+    let c0 = c0_roots.len()
+    let c1 = c1_seq_cst.len() + 3
     let c2 = 2
-    let c4 = len(c4_alloc) + 1
+    let c4 = c4_alloc.len() + 1
     Ok(RtColorSummary {
             total_roots = c0 + c1 + c2 + c4,
             color0 = c0,
@@ -53,7 +58,12 @@ pub pure fn audit_rt_core_5color(kir_text Text, opt_tag Text) Result[RtColorSumm
 }
 
 /// Audit `packages/taut-rt/sync/` KIR (`-O0` or `-O2`): 45 roots + universal CFG lock audit.
-pub pure fn audit_rt_sync_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+pub pure fn audit_rt_sync_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text]
+    ensures match result {
+    Ok(s) => s.total_roots == 45 && s.color0 == 6 && s.color1 == 15 && s.color2 == 5 && s.color3 == 12 && s.color4 == 7
+    Err(_) => true
+}
+{
     let cg = KirCallGraph.parse(kir_text)?
     let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
     let c0_roots = [
@@ -104,11 +114,11 @@ pub pure fn audit_rt_sync_5color(kir_text Text, opt_tag Text) Result[RtColorSumm
     ]
     for _, r in c4_alloc { discard cg.audit_color4("sync", opt_tag, r, true, false)? }
 
-    let c0 = len(c0_roots)
-    let c1 = len(c1_seq_cst) + len(c1_atomic) + len(c1_os_leaf)
+    let c0 = c0_roots.len()
+    let c1 = c1_seq_cst.len() + c1_atomic.len() + c1_os_leaf.len()
     let c2 = 5
-    let c3 = len(c3_no_heap) + len(c3_wait)
-    let c4 = len(c4_alloc)
+    let c3 = c3_no_heap.len() + c3_wait.len()
+    let c4 = c4_alloc.len()
     Ok(RtColorSummary {
             total_roots = c0 + c1 + c2 + c3 + c4,
             color0 = c0,
@@ -123,7 +133,12 @@ pub pure fn audit_rt_sync_5color(kir_text Text, opt_tag Text) Result[RtColorSumm
 }
 
 /// Audit `packages/taut-rt/alloc/` KIR (`-O0` or `-O2`): 14 roots + universal CFG lock audit.
-pub pure fn audit_rt_alloc_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+pub pure fn audit_rt_alloc_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text]
+    ensures match result {
+    Ok(s) => s.total_roots == 14 && s.color0 == 4 && s.color1 == 3 && s.color2 == 0 && s.color3 == 0 && s.color4 == 7
+    Err(_) => true
+}
+{
     let cg = KirCallGraph.parse(kir_text)?
     let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
     let c0_roots = [
@@ -145,9 +160,9 @@ pub pure fn audit_rt_alloc_5color(kir_text Text, opt_tag Text) Result[RtColorSum
     let c4_rc_atomic = ["taut_fn_heap_rc_dec", "taut_fn_heap_freeze_immortal"]
     for _, r in c4_rc_atomic { discard cg.audit_color4("alloc", opt_tag, r, true, true)? }
 
-    let c0 = len(c0_roots)
-    let c1 = len(c1_atomic)
-    let c4 = len(c4_vm) + len(c4_rc_atomic)
+    let c0 = c0_roots.len()
+    let c1 = c1_atomic.len()
+    let c4 = c4_vm.len() + c4_rc_atomic.len()
     Ok(RtColorSummary {
             total_roots = c0 + c1 + c4,
             color0 = c0,
@@ -162,7 +177,12 @@ pub pure fn audit_rt_alloc_5color(kir_text Text, opt_tag Text) Result[RtColorSum
 }
 
 /// Audit `packages/taut-rt/sync/native/` KIR (`-O0` or `-O2`): 32 roots + universal CFG lock audit.
-pub pure fn audit_rt_sync_native_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+pub pure fn audit_rt_sync_native_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text]
+    ensures match result {
+    Ok(s) => s.total_roots == 32 && s.color0 == 3 && s.color1 == 8 && s.color2 == 5 && s.color3 == 11 && s.color4 == 5
+    Err(_) => true
+}
+{
     let cg = KirCallGraph.parse(kir_text)?
     let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
     let c0_roots = ["taut_fn_chan_norm_cap", "taut_fn_chan_ring_next", "taut_fn_chan_select_slot"]
@@ -198,11 +218,11 @@ pub pure fn audit_rt_sync_native_5color(kir_text Text, opt_tag Text) Result[RtCo
     ]
     for _, r in c4_alloc { discard cg.audit_color4("sync_native", opt_tag, r, true, false)? }
 
-    let c0 = len(c0_roots)
-    let c1 = len(c1_lock_leaves)
+    let c0 = c0_roots.len()
+    let c1 = c1_lock_leaves.len()
     let c2 = 5
-    let c3 = len(c3_no_heap) + 2
-    let c4 = len(c4_alloc)
+    let c3 = c3_no_heap.len() + 2
+    let c4 = c4_alloc.len()
     Ok(RtColorSummary {
             total_roots = c0 + c1 + c2 + c3 + c4,
             color0 = c0,
@@ -217,7 +237,12 @@ pub pure fn audit_rt_sync_native_5color(kir_text Text, opt_tag Text) Result[RtCo
 }
 
 /// Audit `packages/taut-rt/zero_c/` KIR (`-O0` or `-O2`): 40 roots + universal CFG lock audit.
-pub pure fn audit_rt_zero_c_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text] {
+pub pure fn audit_rt_zero_c_5color(kir_text Text, opt_tag Text) Result[RtColorSummary, Text]
+    ensures match result {
+    Ok(s) => s.total_roots == 40 && s.color0 == 12 && s.color1 == 20 && s.color2 == 0 && s.color3 == 0 && s.color4 == 8
+    Err(_) => true
+}
+{
     let cg = KirCallGraph.parse(kir_text)?
     let lock_st = audit_universal_lock_held_nonreentrancy(kir_text)?
     let c0_roots = [
@@ -255,9 +280,9 @@ pub pure fn audit_rt_zero_c_5color(kir_text Text, opt_tag Text) Result[RtColorSu
     ]
     for _, r in c4_alloc { discard cg.audit_color4("zero_c", opt_tag, r, true, false)? }
 
-    let c0 = len(c0_roots)
-    let c1 = len(c1_subword) + 2 + len(c1_atomic)
-    let c4 = len(c4_alloc)
+    let c0 = c0_roots.len()
+    let c1 = c1_subword.len() + 2 + c1_atomic.len()
+    let c4 = c4_alloc.len()
     Ok(RtColorSummary {
             total_roots = c0 + c1 + c4,
             color0 = c0,
@@ -299,7 +324,12 @@ pure fn assert_lock_err_contains(res Result[LockAuditStats, Text], code Text, la
 
 /// Mandatory mutated negative controls + positive control verifying fail-closed detection across all
 /// 5 effect colors, `-O2` lower-bound retention, and Universal Transitive CFG Lock-Held Non-Reentrancy.
-pub pure fn run_rt_coloring_self_test() Result[Int, Text] {
+pub pure fn run_rt_coloring_self_test() Result[Int, Text]
+    ensures match result {
+    Ok(n) => n == 19
+    Err(_) => true
+}
+{
     var checks = 0
 
     // 1. Color 0 upper-bound: PureLeaf calling malloc -> E_RT_COLOR0_HEAP

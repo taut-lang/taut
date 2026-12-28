@@ -481,9 +481,10 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
             return
         }
     }
-    let (rep_clean, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+    let r_clean = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_clean.source, exp_c, parsed_c, bp_clean.embeds, [], opts
     )
+    let rep_clean = r_clean.report
     assert rep_clean.ok
     assert !rep_clean.hir.has_sorry_taint
     assert rep_clean.hir.proved_sites.len() > 0
@@ -510,9 +511,10 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     }
 
     // Run A (warm cache populated from clean run!)
-    let (rep_warm1, st_warm1, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+    let r_warm1 = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], opts
     )
+    let rep_warm1 = r_warm1.report; let st_warm1 = r_warm1.stats
     assert !rep_warm1.ok
     assert rep_warm1.has_code(tv.DiagCode.E0751)
     assert rep_warm1.sorry_taint.is_direct("lemma_a")
@@ -540,9 +542,10 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     testing.assert_true(DepCertCliHelper.write_dep_cert_out(base ++ "/should_not_exist.json", rep_warm1, true).is_err(), "D3 write_dep_cert_out should reject sorry")
 
     // Run B (second warm-cache run after sorry run — MUST STILL reject and NEVER cache!)
-    let (rep_warm2, st_warm2, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+    let r_warm2 = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], opts
     )
+    let rep_warm2 = r_warm2.report; let st_warm2 = r_warm2.stats
     testing.assert_true(!rep_warm2.ok, "D3 rep_warm2 unexpectedly ok")
     testing.assert_true(rep_warm2.has_code(tv.DiagCode.E0751), "D3 rep_warm2 missing E0751")
     testing.assert_true(!st_warm2.pkg_tautmeta_hit, "D3 rep_warm2 hit tautmeta")
@@ -564,9 +567,10 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     var cold_opts = opts
     cold_opts.cache_dir = base ++ "/vcache_cold"
     discard fs.mkdir_all(cold_opts.cache_dir)
-    let (rep_cold, st_cold, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+    let r_cold = VerifyFineCache.check_parsed_cached_and_profiled(
         lib_b_dir ++ "/main.taut", "lib_b", bp_bad.source, exp_b, parsed_b, bp_bad.embeds, [], cold_opts
     )
+    let rep_cold = r_cold.report; let st_cold = r_cold.stats
     testing.assert_true(!rep_cold.ok, "D3 rep_cold unexpectedly ok")
     testing.assert_true(rep_cold.has_code(tv.DiagCode.E0751), "D3 rep_cold missing E0751")
     testing.assert_true(!st_cold.pkg_tautmeta_hit, "D3 rep_cold hit tautmeta")

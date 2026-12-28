@@ -1,0 +1,222 @@
+// packages/taut-rt/proofs/rt_coloring_audit.taut
+// Universal Transitive CFG Lock-Held Non-Reentrancy Audit driver (split from `rt_coloring.taut`).
+
+import std.collections
+
+/// Universal Transitive CFG Lock-Held Non-Reentrancy Audit across EVERY lock-acquiring function in KIR.
+pub pure fn audit_universal_lock_held_nonreentrancy(kir_text Text) Result[LockAuditStats, Text]
+    ensures match result {
+    Ok(st) => st.total_lock_fns >= 0 && st.spin_lock_fns >= 0 && st.mutex_lock_fns >= 0
+    Err(_) => true
+}
+{
+    let cg = KirCallGraph.parse(kir_text)?
+    var total_lock = 0
+    var spin_lock = 0
+    var mutex_lock = 0
+
+    var cur_fn = ""
+    var has_spin_acq = false
+    var has_mu_acq = false
+    var b_labels List[Text] = []
+    var b_calls List[List[Text]] = []
+    var b_succs List[List[Text]] = []
+    var b_br_cond List[Text] = []
+    var b_br_true List[Text] = []
+    var b_br_false List[Text] = []
+    var b_param List[Text] = []
+    var b_mu_arg List[Text] = []
+    var b_cas_zero_dst List[Text] = []
+    var zero_vars = collections.Map[Text, Bool].new()
+    var const_i64 = collections.Map[Text, Int].new()
+    var raw_icmp_eq List[(Text, Text, Text)] = []
+    var raw_bitcasts List[(Text, Text)] = []
+    var edge_args = collections.Map[Text, Text].new()
+    var edge_multi = collections.Map[Text, Bool].new()
+    var cur_blk = -1
+
+    for _, raw_ln in kir_text.split("\n") {
+        if raw_ln.starts_with("fn @") {
+            var e = 4
+            let n = raw_ln.len()
+            while e < n && is_kir_ident_byte(raw_ln.byte_at(e).as(Int))
+                invariant e >= 4
+            { e += 1 }
+            cur_fn = if e > 4 { raw_ln[4..e] } else { "" }
+            has_spin_acq = false
+            has_mu_acq = false
+            b_labels = []
+            b_calls = []
+            b_succs = []
+            b_br_cond = []
+            b_br_true = []
+            b_br_false = []
+            b_param = []
+            b_mu_arg = []
+            b_cas_zero_dst = []
+            zero_vars = collections.Map[Text, Bool].new()
+            const_i64 = collections.Map[Text, Int].new()
+            raw_icmp_eq = []
+            raw_bitcasts = []
+            edge_args = collections.Map[Text, Text].new()
+            edge_multi = collections.Map[Text, Bool].new()
+            cur_blk = -1
+            continue
+        }
+        if raw_ln == "}" {
+            if !cur_fn.is_empty() && (has_spin_acq || has_mu_acq) {
+                if total_lock < 1000000000 { total_lock += 1 }
+                if has_spin_acq && spin_lock < 1000000000 { spin_lock += 1 }
+                if has_mu_acq && mutex_lock < 1000000000 { mutex_lock += 1 }
+                if !is_lock_wrapper_leaf(cur_fn) {
+                    var copy_of = collections.Map[Text, Text].new()
+                    for _, bc_pair in raw_bitcasts {
+                        copy_of.set(bc_pair.0, bc_pair.1)
+                    }
+                    var bi = 0
+                    while bi < b_labels.len() && bi < b_param.len()
+                        invariant bi >= 0
+                    {
+                        let pv = b_param[bi]
+                        if !pv.is_empty() && !edge_multi.contains_key(b_labels[bi]) {
+                            match edge_args.get(b_labels[bi]) {
+                                Some(av) => { copy_of.set(pv, av) }
+                                None => {}
+                            }
+                        }
+                        bi += 1
+                    }
+                    var null_check_of = collections.Map[Text, Text].new()
+                    for _, tri in raw_icmp_eq {
+                        let dst = tri.0
+                        let lhs = tri.1
+                        let rhs = tri.2
+                        if zero_vars.contains_key(lhs) {
+                            null_check_of.set(dst, canonical_ssa_var(rhs, copy_of))
+                        } else if zero_vars.contains_key(rhs) {
+                            null_check_of.set(dst, canonical_ssa_var(lhs, copy_of))
+                        }
+                    }
+                    var b_mu_arg_canon List[Text] = []
+                    for _, raw_a in b_mu_arg {
+                        b_mu_arg_canon.push(if raw_a.is_empty() { "" } else { canonical_ssa_var(raw_a, copy_of) })
+                    }
+                    let b_calls_resolved = annotate_inlined_linux_futex_unlocks(
+                        b_labels, b_calls, b_succs, b_br_cond, b_br_true,
+                        b_cas_zero_dst, raw_icmp_eq, const_i64
+                    )
+                    discard audit_single_fn_lock_cfg(
+                        cg, cur_fn, b_labels, b_calls_resolved, b_mu_arg_canon,
+                        b_succs, b_br_cond, b_br_true, b_br_false, null_check_of
+                    )?
+                }
+            }
+            cur_fn = ""
+            has_spin_acq = false
+            has_mu_acq = false
+            cur_blk = -1
+            continue
+        }
+        if cur_fn.is_empty() { continue }
+        let ln = raw_ln.trim()
+        if ln.is_empty() || ln.starts_with(";") { continue }
+        if ln.ends_with(":") && !ln.contains("=") {
+            var le = 0
+            while le < ln.len() && ln.byte_at(le).as(Int) != 40 && ln.byte_at(le).as(Int) != 58
+                invariant le >= 0
+            {
+                le += 1
+            }
+            cur_blk = b_labels.len()
+            b_labels.push(ln[0..le])
+            b_calls.push([])
+            b_succs.push([])
+            b_br_cond.push("")
+            b_br_true.push("")
+            b_br_false.push("")
+            b_param.push(parse_single_block_param(ln) ?? "")
+            b_mu_arg.push("")
+            b_cas_zero_dst.push("")
+            continue
+        }
+        if cur_blk < 0 { continue }
+
+        // Track `%v = const.i64 N` (including `0` for SSA null-guard resolution and Linux syscall numbers)
+        const_i64 = record_kir_const_i64(ln, const_i64)
+        match parse_cas_zero_dst(ln, const_i64) {
+            Some(cv) => { b_cas_zero_dst[cur_blk] = cv }
+            None => {}
+        }
+        if ln.contains("= const.i64 0") && ln.ends_with(" 0") {
+            let eq = find_idx(ln, "=")
+            if eq > 0 {
+                zero_vars.set(ln[0..eq].trim(), true)
+            }
+        } else if ln.contains("= bitcast.ptr<as0> ") {
+            let eq = find_idx(ln, "=")
+            let kw = find_idx(ln, "bitcast.ptr<as0> ")
+            if eq > 0 && kw > eq {
+                let dst = ln[0..eq].trim()
+                let src = ln[kw + 17..ln.len()].trim()
+                if dst.starts_with("%") && src.starts_with("%") {
+                    raw_bitcasts.push((dst, src))
+                }
+            }
+        } else if ln.contains("= icmp.eq.i1 ") {
+            let eq = find_idx(ln, "=")
+            let kw = find_idx(ln, "icmp.eq.i1 ")
+            if eq > 0 && kw > eq {
+                let dst = ln[0..eq].trim()
+                let args = ln[kw + 11..ln.len()].trim()
+                let cm = find_idx(args, ",")
+                if cm > 0 {
+                    raw_icmp_eq.push((dst, args[0..cm].trim(), args[cm + 1..args.len()].trim()))
+                }
+            }
+        }
+
+        if ln.contains("call_indirect") {
+            var cs0 = b_calls[cur_blk]
+            cs0.push("__CALL_INDIRECT__")
+            b_calls[cur_blk] = cs0
+        }
+        let calls = extract_kir_call_targets(ln)
+        let sc_tag = classify_linux_syscall_call(ln, cur_fn, const_i64)
+        if calls.len() > 0 || !sc_tag.is_empty() {
+            var cs = b_calls[cur_blk]
+            for _, c in calls {
+                if is_spinlock_acquire_sym(c) { has_spin_acq = true }
+                if is_mutex_acquire_sym(c) {
+                    has_mu_acq = true
+                    if b_mu_arg[cur_blk].is_empty() {
+                        b_mu_arg[cur_blk] = parse_first_call_arg(ln, c)
+                    }
+                }
+                cs.push(c)
+            }
+            if !sc_tag.is_empty() { cs.push(sc_tag) }
+            b_calls[cur_blk] = cs
+        }
+        let succs = extract_kir_succ_blocks(ln)
+        if succs.len() > 0 {
+            var ss = b_succs[cur_blk]
+            for _, s in succs { ss.push(s) }
+            b_succs[cur_blk] = ss
+            let ea_pair = record_single_edge_args(ln, edge_args, edge_multi)
+            edge_args = ea_pair.0
+            edge_multi = ea_pair.1
+            match parse_kir_br_triple(ln) {
+                Some(tri) => {
+                    b_br_cond[cur_blk] = tri.0
+                    b_br_true[cur_blk] = tri.1
+                    b_br_false[cur_blk] = tri.2
+                }
+                None => {}
+            }
+        }
+    }
+    let out_total = if total_lock >= 0 { total_lock } else { 0 }
+    let out_spin = if spin_lock >= 0 { spin_lock } else { 0 }
+    let out_mutex = if mutex_lock >= 0 { mutex_lock } else { 0 }
+    Ok(LockAuditStats { total_lock_fns = out_total, spin_lock_fns = out_spin, mutex_lock_fns = out_mutex })
+}

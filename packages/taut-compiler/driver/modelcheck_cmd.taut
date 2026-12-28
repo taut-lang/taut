@@ -17,7 +17,7 @@ pub record ModelCheckCliRunner {}
 impl ModelCheckCliRunner {
     pure fn has_text(xs List[Text], needle Text) Bool {
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             if xs[i] == needle {
                 return true
             }
@@ -39,7 +39,12 @@ impl ModelCheckCliRunner {
         entry_path Text,
         entry_src Text,
         std_override Text
-    ) List[ct.ModuleSource] {
+    ) List[ct.ModuleSource]
+        ensures entry_src.len() == 0 => result.len() == 0
+    {
+        if entry_src.len() == 0 {
+            return []
+        }
         let norm_entry = loader.PathUtil.normalize(entry_path)
         let entry_dir = loader.PathUtil.parent_dir(norm_entry)
         let std_root = loader.StdDiscovery.find_std_root(entry_dir, std_override) ?? ""
@@ -50,7 +55,7 @@ impl ModelCheckCliRunner {
         let entry_parsed = syntax.Parser.parse_source_with_recovery(entry_src)
         let entry_imps = loader.ImportNormalizer.extract_imports(entry_parsed.arena, entry_parsed.program)
         var ii = 0
-        while ii < len(entry_imps) {
+        while ii < entry_imps.len() {
             let mk = entry_imps[ii].module_key
             if mk.starts_with("std.") && !ModelCheckCliRunner.should_skip_std_pkg(mk)
                 && !ModelCheckCliRunner.has_text(queue, mk) {
@@ -60,7 +65,9 @@ impl ModelCheckCliRunner {
         }
 
         var head = 0
-        while head < len(queue) && len(visited) < 32 {
+        while head < queue.len() && visited.len() < 32
+            invariant head >= 0
+        {
             let pkg = queue[head]
             head = d_inc(head)
             if ModelCheckCliRunner.has_text(visited, pkg) || ModelCheckCliRunner.should_skip_std_pkg(pkg) {
@@ -77,7 +84,7 @@ impl ModelCheckCliRunner {
             }
             let entries = loader.PathUtil.sort_texts(fs.read_dir(pkg_dir))
             var ei = 0
-            while ei < len(entries) {
+            while ei < entries.len() {
                 let nm = entries[ei]
                 if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
                     let fpath = loader.PathUtil.join(pkg_dir, nm)
@@ -88,7 +95,7 @@ impl ModelCheckCliRunner {
                                 let fp = syntax.Parser.parse_source_with_recovery(fsrc)
                                 let fimps = loader.ImportNormalizer.extract_imports(fp.arena, fp.program)
                                 var fi = 0
-                                while fi < len(fimps) {
+                                while fi < fimps.len() {
                                     let sub_mk = fimps[fi].module_key
                                     if sub_mk.starts_with("std.")
                                         && !ModelCheckCliRunner.should_skip_std_pkg(sub_mk)
@@ -110,7 +117,9 @@ impl ModelCheckCliRunner {
     }
 
     /// Runs `tautc modelcheck [--json] [--std <dir>] <file.taut>` directly via `taut_modelcheck_pure`.
-    pub fn run_file(target Text, opts CompileOptions) Int {
+    pub fn run_file(target Text, opts CompileOptions) Int
+        ensures result >= 0 && result <= 2
+    {
         if target.is_empty() {
             io.eprintln("error: `modelcheck` requires <file.taut>")
             return 2

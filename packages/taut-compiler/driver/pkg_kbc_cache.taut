@@ -92,119 +92,6 @@ pub record IncrementalKbcResult {
 pub record PkgKbcCache {}
 
 impl PkgKbcCache {
-    /// Resolves active `codegen-obj` KBC store directory (empty string disables disk caching).
-    pub fn resolve_cache_dir(opts CompileOptions) Text {
-        if opts.no_cache {
-            return ""
-        }
-        if !opts.store_dir.is_empty() {
-            return loader.PathUtil.join(loader.PathUtil.normalize(opts.store_dir), "domains/codegen-obj/kbc")
-        }
-        let store_env = (env.Env.get("TAUT_STORE_DIR") ?? "").trim()
-        if !store_env.is_empty() {
-            return loader.PathUtil.join(loader.PathUtil.normalize(store_env), "domains/codegen-obj/kbc")
-        }
-        if !opts.cache_dir.is_empty() {
-            return loader.PathUtil.join(loader.PathUtil.normalize(opts.cache_dir), "pkg-kbc-v1")
-        }
-        let env_dir = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
-        if !env_dir.is_empty() {
-            return loader.PathUtil.join(loader.PathUtil.normalize(env_dir), "pkg-kbc-v1")
-        }
-        let home = (env.Env.get("HOME") ?? "").trim()
-        if !home.is_empty() {
-            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".taut/store/domains/codegen-obj/kbc")
-        }
-        ""
-    }
-
-    pure fn safe_span_slice(src Text, sp syntax.Span) Text {
-        let n = src.len()
-        let s = sp.start.raw()
-        let e = sp.end.raw()
-        if s >= 0 && e > s && e <= n { src[s..e].trim() } else { "" }
-    }
-
-    /// Formats a bodyless function stub (`pub [pure] fn name(params) RetTy {}`) preserving exact
-    /// parameter names, types, `inout` flags, defaults, and return type for downstream MIR lowering.
-    pure fn format_fn_stub(arena syntax.AstArena, src Text, d syntax.DeclNode, owner_ty Text) Text {
-        let b = text.TextBuilder.new()
-        if d.vis.tag() == syntax.VisKind.VisPub.tag() { b.push("pub ") }
-        if d.is_pure { b.push("pure ") }
-        b.push("fn ")
-        b.push(d.name)
-        b.push("(")
-        var pi = 0
-        while pi < d.params.len() {
-            if pi > 0 { b.push(", ") }
-            let p = d.params[pi]
-            if p.is_inout { b.push("inout ") }
-            b.push(p.name)
-            if p.ty.is_some() {
-                let tidx = p.ty.raw() - 1
-                if tidx >= 0 && tidx < arena.types.len() {
-                    let ts = PkgKbcCache.safe_span_slice(src, arena.types[tidx].span)
-                    if !ts.is_empty() {
-                        b.push(" ")
-                        b.push(ts)
-                    } else if !arena.types[tidx].name.is_empty() {
-                        b.push(" ")
-                        b.push(arena.types[tidx].name)
-                    }
-                }
-            } else if p.name != "self" && !owner_ty.is_empty() {
-                b.push(" ")
-                b.push(owner_ty)
-            }
-            pi = d_inc(pi)
-        }
-        b.push(")")
-        if d.ret_ty.is_some() {
-            let ridx = d.ret_ty.raw() - 1
-            if ridx >= 0 && ridx < arena.types.len() {
-                let rs = PkgKbcCache.safe_span_slice(src, arena.types[ridx].span)
-                if !rs.is_empty() {
-                    b.push(" ")
-                    b.push(rs)
-                } else if !arena.types[ridx].name.is_empty() {
-                    b.push(" ")
-                    b.push(arena.types[ridx].name)
-                }
-            }
-        }
-        b.push(" {}")
-        b.finish()
-    }
-
-    pure fn attrs_has_any_path(attrs List[syntax.AttrNode], p Text) Bool {
-        var i = 0
-        while i < attrs.len() {
-            if attrs[i].path == p { return true }
-            i = d_inc(i)
-        }
-        false
-    }
-
-    pure fn enum_has_name_derive(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
-        var i = 0
-        while i < attrs.len() {
-            if attrs[i].path == "derive" {
-                var ai = 0
-                while ai < attrs[i].args.len() {
-                    let eid = attrs[i].args[ai].raw()
-                    if eid > 0 && eid <= arena.exprs.len() {
-                        if arena.exprs[eid - 1].text.match("EnumName" | "Name") {
-                            return true
-                        }
-                    }
-                    ai = d_inc(ai)
-                }
-            }
-            i = d_inc(i)
-        }
-        false
-    }
-
     /// Extracts a compact interface stub (records, enums, types, consts, and empty-body fn/method
     /// signatures) + `extern_fn_names` for a non-entry dependency package.
     /// Returns `eligible = false` fail-closed on cross-package generics, macros, async fns, or Wave7 sections.
@@ -463,7 +350,12 @@ impl PkgKbcCache {
         strict_overflow Bool,
         cache_dir Text,
         simd_ext Int
-    ) Result[Option[PkgUnitOutcome], Text] {
+    ) Result[Option[PkgUnitOutcome], Text]
+        ensures match result { Ok(_) => pkg.mod_key.len() > 0, Err(_) => true }
+    {
+        if pkg.mod_key.len() == 0 {
+            return Err("empty package module key")
+        }
         let pkg_src_sha = crypto.crypto_sha256_hex(pkg.rewritten_src)
         let embed_sha = VerifyFineCache.embed_lens_digest(pkg.embeds)
         let key = PkgKbcCache.pkg_kbc_cache_key(
@@ -665,7 +557,12 @@ impl PkgKbcCache {
         std_override Text,
         include_tests Bool,
         extra_entry_tail Text
-    ) Result[(Option[(Text, List[PreparedPkgSource], Text, List[mir.MirEmbedBlob], List[FnModuleBinding])], Option[BundledPackage]), Text] {
+    ) Result[(Option[(Text, List[PreparedPkgSource], Text, List[mir.MirEmbedBlob], List[FnModuleBinding])], Option[BundledPackage]), Text]
+        ensures match result { Ok(_) => pkg_dir.len() > 0, Err(_) => true }
+    {
+        if pkg_dir.len() == 0 {
+            return Err("empty package directory")
+        }
         let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, include_tests)
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
@@ -852,7 +749,12 @@ impl PkgKbcCache {
         opts CompileOptions,
         include_tests Bool,
         extra_entry_tail Text
-    ) Result[Option[IncrementalKbcResult], Text] {
+    ) Result[Option[IncrementalKbcResult], Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
         let (inc_opt, _) = PkgKbcCache.try_compile_incremental_kbc_or_bundle(
             in_path, target, opts, include_tests, extra_entry_tail
         )?
@@ -867,8 +769,23 @@ impl PkgKbcCache {
         opts CompileOptions,
         include_tests Bool,
         extra_entry_tail Text
-    ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text] {
-        PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(in_path, target, opts, include_tests, extra_entry_tail, 0)
+    ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
+        match PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(
+            in_path,
+            target,
+            opts,
+            include_tests,
+            extra_entry_tail,
+            0
+        ) {
+            Ok(v) => Ok(v)
+            Err(e) => Err(e)
+        }
     }
 
     pub fn try_compile_incremental_kbc_or_bundle_ext(
@@ -878,7 +795,12 @@ impl PkgKbcCache {
         include_tests Bool,
         extra_entry_tail Text,
         simd_ext Int
-    ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text] {
+    ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
         if opts.no_runtime || opts.lib_kind.is_lib() || opts.no_cache {
             return Ok((None, None))
         }
@@ -952,9 +874,11 @@ impl PkgKbcCache {
             )?
             expanded_src = exp_s
             parsed = p_out
-            let (rep, vstats, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+            let vres = VerifyFineCache.check_parsed_cached_and_profiled(
                 in_path, mod_name, full_raw_src, expanded_src, parsed, all_embeds, fn_mods, opts
             )
+            let rep = vres.report
+            let vstats = vres.stats
             if !vstats.watchdog_advisory.is_empty() {
                 io.eprintln(vstats.watchdog_advisory)
             }
@@ -1127,7 +1051,12 @@ impl PkgKbcCache {
     pub fn run_test_path_with_stats(
         path Text,
         opts CompileOptions
-    ) Result[(Int, Int, Text, Text, PkgKbcCacheStats), Text] {
+    ) Result[(Int, Int, Text, Text, PkgKbcCacheStats), Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty test path")
+        }
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, true)?
         let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
@@ -1262,7 +1191,9 @@ impl PkgKbcCache {
 impl CompilerPipeline {
     /// Detects Kova SIMD capability (`0` = `<= 105`, `1` = `106..120`, `2` = Wave 4 `125..127`).
     /// Honors `TAUT_KOVA_SIMD_EXT=0|1|2`, otherwise probes `kova_bin check` with tiny `.kbc` payloads.
-    pub fn detect_kova_simd_ext(kova_bin Text) Int {
+    pub fn detect_kova_simd_ext(kova_bin Text) Int
+        ensures result >= 0 && result <= 2
+    {
         match env.Env.get("TAUT_KOVA_SIMD_EXT") {
             Some(raw) => {
                 let s = raw.trim()
@@ -1279,7 +1210,9 @@ impl CompilerPipeline {
         }
         var detected = 0
         var lvl = 2
-        while lvl >= 1 && detected == 0 {
+        while lvl >= 1 && detected == 0
+            invariant detected >= 0 && detected <= 2 && lvl >= 0 && lvl <= 2
+        {
             let p_path = loader.PathUtil.join(pdir, "probe" ++ text.from_int(lvl) ++ ".kbc")
             match mir.kbc_build_simd_ext_probe(lvl) {
                 Ok(bs) => {

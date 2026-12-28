@@ -72,31 +72,6 @@ record ReceiptTraitMethodMeta {
 pub record ReceiptEmitter {}
 
 impl ReceiptEmitter {
-    @deny(wildcard_match)
-    pub pure fn canonical_layer_label(layer taut_kernel.CanonicalLayer) Text {
-        match layer {
-            taut_kernel.CanonicalLayer.FrontendSmt => "frontend_smt"
-            taut_kernel.CanonicalLayer.Lean4Replay => "lean4_replay"
-            taut_kernel.CanonicalLayer.TautLeanReplay => "taut_lean_replay"
-            taut_kernel.CanonicalLayer.DepKernelReplay => "dep_kernel_replay"
-            taut_kernel.CanonicalLayer.Lean4Export => "lean4_export"
-            taut_kernel.CanonicalLayer.KovaMirKirTv => "kova_mir_kir_tv"
-            taut_kernel.CanonicalLayer.LlvmMirIrTv => "llvm_mir_ir_tv"
-            taut_kernel.CanonicalLayer.MachineCodeLeafTv => "machine_code_leaf_tv"
-        }
-    }
-
-    @deny(wildcard_match)
-    pub pure fn receipt_verdict_label(v taut_kernel.ReceiptVerdict) Text {
-        match v {
-            taut_kernel.ReceiptVerdict.ProvedClean => "PROVED_CLEAN"
-            taut_kernel.ReceiptVerdict.ProvedWithAssumptions => "PROVED_WITH_ASSUMPTIONS"
-            taut_kernel.ReceiptVerdict.ProvedWithAxioms => "PROVED_WITH_AXIOMS"
-            taut_kernel.ReceiptVerdict.Tainted => "TAINTED"
-            taut_kernel.ReceiptVerdict.Failed => "FAILED"
-        }
-    }
-
     /// Builds and cryptographically seals a canonical `taut-receipt-v1` JSON receipt from
     /// a Pure-Taut verification run (`VerifyReport`), enforcing non-vacuity (`NoObligations`
     /// when `expected == 0`), split safety/lowering vs functional-spec endpoints, closed 8-layer
@@ -109,7 +84,9 @@ impl ReceiptEmitter {
         mir_verified Bool,
         strict_coverage Bool,
         skip_verify Bool
-    ) DriverReceiptResult {
+    ) DriverReceiptResult
+        ensures result.expected_obligations >= 0 && result.verified_obligations >= 0
+    {
         let parsed = syntax.Parser.parse_source_with_recovery(src)
         ReceiptEmitter.emit_parsed_receipt(target, src, parsed, rep, mir_verified, strict_coverage, skip_verify)
     }
@@ -118,7 +95,9 @@ impl ReceiptEmitter {
     pure fn emit_parsed_receipt(
         target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
         mir_verified Bool, strict_coverage Bool, skip_verify Bool
-    ) DriverReceiptResult {
+    ) DriverReceiptResult
+        ensures result.expected_obligations >= 0 && result.verified_obligations >= 0
+    {
         ReceiptEmitter.emit_parsed_receipt_stamped(
             target, src, parsed, rep, mir_verified, strict_coverage, skip_verify, ReceiptCoverageStamp.none()
         )
@@ -128,7 +107,9 @@ impl ReceiptEmitter {
     pure fn emit_parsed_receipt_stamped(
         target Text, src Text, parsed syntax.ParseOutput, rep taut_verify_pure.VerifyReport,
         mir_verified Bool, strict_coverage Bool, skip_verify Bool, cov_stamp ReceiptCoverageStamp
-    ) DriverReceiptResult {
+    ) DriverReceiptResult
+        ensures result.expected_obligations >= 0 && result.verified_obligations >= 0
+    {
         var syms List[ReceiptSymInfo] = []
         var direct_assumps List[ReceiptAssumpRec] = []
         var unspec_pub_fns List[Text] = []

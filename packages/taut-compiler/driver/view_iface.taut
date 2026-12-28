@@ -26,7 +26,12 @@ impl ViewInterfaceEmitter {
         mod_name Text,
         lib_src Text,
         artifact_bytes Bytes
-    ) Result[tv.ViewInterfaceManifest, Text] {
+    ) Result[tv.ViewInterfaceManifest, Text]
+        ensures match result { Ok(_) => lib_src.len() > 0, Err(_) => true }
+    {
+        if lib_src.len() == 0 {
+            return Err("empty library source for view interface")
+        }
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(mod_name, lib_src)?
         let rep = tv.PureVerifier.check_parsed(parsed, expanded, false)
         let summary = CompilerPipeline.summary_from_report(rep)
@@ -203,7 +208,12 @@ impl ViewInterfaceEmitter {
         }
     }
 
-    pub fn emit_from_file(in_path Text, out_json_path Text) Result[tv.ViewInterfaceManifest, Text] {
+    pub fn emit_from_file(in_path Text, out_json_path Text) Result[tv.ViewInterfaceManifest, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path for view interface")
+        }
         let src = match fs.read(in_path) {
             Ok(s) => s
             Err(e) => { return Err("error[E0101]: failed to read `" ++ in_path ++ "`: " ++ e.message()) }
@@ -351,7 +361,9 @@ impl ViewInterfaceLoader {
         raw_iface_jsons List[Text],
         expected_artifact_shas List[Text],
         strict_overflow Bool
-    ) tv.VerifyReport {
+    ) tv.VerifyReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
         var verified List[tv.ViewInterfaceManifest] = []
         var iface_diags List[tv.Diag] = []
         var i = 0
@@ -444,7 +456,12 @@ impl ViewInterfaceLoader {
         mod_name Text,
         caller_src Text,
         verified_ifaces List[tv.ViewInterfaceManifest]
-    ) Result[(mir.MirModule, List[mir.RcPlan]), Text] {
+    ) Result[(mir.MirModule, List[mir.RcPlan]), Text]
+        ensures match result { Ok(_) => caller_src.len() > 0, Err(_) => true }
+    {
+        if caller_src.len() == 0 {
+            return Err("empty caller source for MIR planning")
+        }
         let stubs = ViewInterfaceLoader.synthesize_body_free_stubs(verified_ifaces)
         let combined = if stubs.is_empty() { caller_src } else { stubs ++ "\n" ++ caller_src }
         var v_recs List[Text] = []
@@ -481,7 +498,12 @@ impl ViewInterfaceLoader {
         caller_path Text,
         iface_path Text,
         strict_overflow Bool
-    ) Result[tv.VerifyReport, Text] {
+    ) Result[tv.VerifyReport, Text]
+        ensures match result { Ok(_) => caller_path.len() > 0, Err(_) => true }
+    {
+        if caller_path.len() == 0 {
+            return Err("empty caller path")
+        }
         let caller_src = match fs.read(caller_path) {
             Ok(s) => s
             Err(e) => { return Err("error[E0101]: failed to read `" ++ caller_path ++ "`: " ++ e.message()) }

@@ -166,6 +166,7 @@ fn imm_roots_record(hp VmRawPtr, obj_p ObjHandle) {
 @mem.no_heap
 pub pure fn obj_slot_is_rc(tag Int, mask Int, slot_idx Int) Bool
     requires 0 <= slot_idx
+    ensures (tag == TAG_CSTRUCT || tag == TAG_CSTRUCT_ALIGNED) => !result
 {
     if tag == TAG_CSTRUCT || tag == TAG_CSTRUCT_ALIGNED {
         false
@@ -181,9 +182,10 @@ pub pure fn obj_slot_is_rc(tag Int, mask Int, slot_idx Int) Bool
 @mem.no_heap
 pub fn obj_get_field(obj ObjHandle, idx Int) Int
     requires 0 <= idx && idx < 1048576
+    ensures obj == NULL_OBJ => result == 0
 {
+    if obj == NULL_OBJ { return 0 }
     let p = VmRawPtr.from_raw(obj.raw())
-    if p.is_null() { return 0 }
     vm_rd64(p.add(OBJ_OFF_FIELDS + idx * 8))
 }
 
@@ -225,9 +227,11 @@ pub fn obj_is_unique(obj ObjHandle) Bool {
 
 /// Returns the properly aligned payload pointer for both standard and `DEF-59` over-aligned cstructs!
 @mem.no_heap
-pub fn obj_cstruct_data_ptr(obj ObjHandle) Int {
+pub fn obj_cstruct_data_ptr(obj ObjHandle) Int
+    ensures obj == NULL_OBJ => result == 0
+{
+    if obj == NULL_OBJ { return 0 }
     let p = VmRawPtr.from_raw(obj.raw())
-    if p.is_null() { return 0 }
     let tag = vm_rd64(p.add(OBJ_OFF_TAG))
     let base = p.add(OBJ_OFF_FIELDS)
     if tag == TAG_CSTRUCT_ALIGNED {
@@ -303,15 +307,19 @@ pub fn heap_immortal_objects(id HeapId) Int {
     unsafe { atomic_load_raw(hp.add(HP_OFF_IMM).as_mut_i64(), 1) }
 }
 
-pub fn heap_reuse_hits(id HeapId) Int {
+pub fn heap_reuse_hits(id HeapId) Int
+    ensures id == NULL_HEAP => result == 0
+{
+    if id == NULL_HEAP { return 0 }
     let hp = VmRawPtr.from_raw(id.raw())
-    if hp.is_null() { return 0 }
     vm_rd64(hp.add(HP_OFF_HITS))
 }
 
-pub fn heap_freelist_len(id HeapId, cap AllocCap) Int {
+pub fn heap_freelist_len(id HeapId, cap AllocCap) Int
+    ensures id == NULL_HEAP => result == 0
+{
+    if id == NULL_HEAP { return 0 }
     let hp = VmRawPtr.from_raw(id.raw())
-    if hp.is_null() { return 0 }
     let c = cap.raw()
     vm_rd64(hp.add(HP_OFF_BLEN + c * 8))
 }

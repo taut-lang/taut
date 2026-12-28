@@ -461,8 +461,12 @@ pub fn zc_cov_reset() {
 }
 
 @ffi.export("taut_zc_cov_max_site")
-pub fn zc_cov_max_site() Int {
-    cov_max_site_raw()
+pub fn zc_cov_max_site() Int
+    ensures result >= 0 && result <= COV_MAX_SITES
+{
+    let v = cov_max_site_raw()
+    let c0 = if v < 0 { 0 } else { v }
+    if c0 > COV_MAX_SITES { COV_MAX_SITES } else { c0 }
 }
 
 @ffi.export("taut_zc_cov_get")
@@ -471,11 +475,15 @@ pub fn zc_cov_get(site_id Int) UInt64 {
 }
 
 @ffi.export("taut_zc_cov_flush_path")
-pub fn zc_cov_flush_path(path CStr) Int {
+pub fn zc_cov_flush_path(path CStr) Int
+    ensures result == 0 || result == 1
+{
     if cov_flush_path_raw(path) { 1 } else { 0 }
 }
 
 @ffi.export("taut_zc_cov_flush_env")
-pub fn zc_cov_flush_env() Int {
+pub fn zc_cov_flush_env() Int
+    ensures result == 0 || result == 1
+{
     if cov_flush_env_raw() { 1 } else { 0 }
 }

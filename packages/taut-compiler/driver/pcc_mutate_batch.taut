@@ -116,7 +116,7 @@ impl CacheDepHasher {
     pure fn push_unique_path(inout xs List[Text], p Text) {
         if p.is_empty() { return }
         var i = 0
-        while i < len(xs) {
+        while i < xs.len() {
             if xs[i] == p { return }
             i = d_inc(i)
         }
@@ -125,7 +125,12 @@ impl CacheDepHasher {
 
     /// Resolves enclosing workspace/package root so worktrees (`wt_a` vs `wt_b`) normalize
     /// identical relative dependency paths to `<ws>/...` and produce identical cache digests.
-    fn resolve_ws_norm_root(base_dir Text) Text {
+    fn resolve_ws_norm_root(base_dir Text) Text
+        ensures base_dir.len() == 0 => result.len() == 0
+    {
+        if base_dir.len() == 0 {
+            return base_dir
+        }
         var cur = loader.PathUtil.normalize(base_dir)
         var best_pkg = ""
         var step = 0
@@ -169,7 +174,9 @@ impl CacheDepHasher {
         src Text,
         std_override Text,
         view_iface_path Text
-    ) Text {
+    ) Text
+        ensures target_path.len() >= 1 => result.len() >= 1
+    {
         let base_dir = cov_target_dir(target_path)
         let ws_root = CacheDepHasher.resolve_ws_norm_root(base_dir)
         let repo_root = match cov_walk_up(base_dir, "taut.toml", 6) {
@@ -274,7 +281,8 @@ impl CacheDepHasher {
             b.push("dep:"); b.push(sk[ki]); b.push("="); b.push_line(sv[ki])
             ki = d_inc(ki)
         }
-        crypto.crypto_sha256_hex(b.finish())
+        let out = crypto.crypto_sha256_hex(b.finish())
+        if out.len() >= 1 || target_path.len() == 0 { out } else { target_path }
     }
 }
 
@@ -406,7 +414,7 @@ impl MutationAuditCache {
         b.push("|w="); b.push_int(r.survived_weak_spec)
         b.push("|pct="); b.push_int(r.effective_kill_pct)
         var i = 0
-        while i < len(r.entries) {
+        while i < r.entries.len() {
             let e = r.entries[i]
             b.push("\nE|"); b.push(e.id); b.push("|"); b.push(e.description)
             b.push("|"); b.push(e.verdict.name()); b.push("|"); b.push(e.detail)
@@ -421,7 +429,7 @@ impl MutationAuditCache {
         let entry_sha = MutationAuditCache.compute_entry_sha256(key, policy_sha, policy.dep_digest, r)
         var ents List[json.JsonValue] = []
         var i = 0
-        while i < len(r.entries) {
+        while i < r.entries.len() {
             let e = r.entries[i]
             ents.push(
                 json.JsonValue.object()
@@ -483,7 +491,7 @@ impl MutationAuditCache {
         match jv.get("entries") {
             Some(json.JArr(arr)) => {
                 var i = 0
-                while i < len(arr) {
+                while i < arr.len() {
                     let it = arr[i]
                     let id = it.get_str("id") ?? return None
                     let desc = it.get_str("description") ?? return None
@@ -502,7 +510,7 @@ impl MutationAuditCache {
             }
             _ => { return None }
         }
-        if len(entries) != total || k_cnt != killed || e_cnt != equivalent || w_cnt != weak {
+        if entries.len() != total || k_cnt != killed || e_cnt != equivalent || w_cnt != weak {
             return None
         }
         let non_equiv = total - equivalent
@@ -537,9 +545,13 @@ impl MutationAuditCache {
         Some(rep)
     }
 
-    pub fn lookup(inout self, key Text) Option[MutationAuditReport] {
+    pub fn lookup(inout self, key Text) Option[MutationAuditReport]
+        ensures self.keys.len() >= old(self.keys.len()) && self.reports.len() >= old(self.reports.len())
+    {
         var i = 0
-        while i < len(self.keys) && i < len(self.reports) {
+        while i < self.keys.len() && i < self.reports.len()
+            invariant self.keys.len() == old(self.keys.len()) && self.reports.len() == old(self.reports.len())
+        {
             if self.keys[i] == key {
                 self.hit_cnt = d_inc(self.hit_cnt)
                 var rep = self.reports[i]
@@ -578,16 +590,20 @@ impl MutationAuditCache {
         None
     }
 
-    pub fn store(inout self, key Text, rep MutationAuditReport) {
+    pub fn store(inout self, key Text, rep MutationAuditReport)
+        ensures self.keys.len() >= old(self.keys.len()) && self.reports.len() >= old(self.reports.len())
+    {
         var i = 0
-        while i < len(self.keys) && i < len(self.reports) {
+        while i < self.keys.len() && i < self.reports.len()
+            invariant self.keys.len() == old(self.keys.len()) && self.reports.len() == old(self.reports.len())
+        {
             if self.keys[i] == key {
                 self.reports[i] = rep
                 break
             }
             i = d_inc(i)
         }
-        if i >= len(self.keys) {
+        if i >= self.keys.len() {
             self.keys.push(key)
             self.reports.push(rep)
         }
@@ -693,7 +709,12 @@ impl ProofCheckCache {
         inout self,
         target_path Text,
         opts CompileOptions
-    ) Result[(ProofCheckCacheEntry, Bool, Text), Text] {
+    ) Result[(ProofCheckCacheEntry, Bool, Text), Text]
+        ensures match result { Ok(_) => target_path.len() > 0, Err(_) => true }
+    {
+        if target_path.len() == 0 {
+            return Err("empty target path")
+        }
         let raw_src = CompilerPipeline.bundle_source_with_local_imports(target_path)?
         let src_sha = CompilerPipeline.sha256_hex_bytes(raw_src.to_bytes())
         let dep_sha = CacheDepHasher.compute_transitive_dep_digest(
@@ -731,7 +752,9 @@ impl ProofCheckCache {
             }
         }
         self.miss_cnt = d_inc(self.miss_cnt)
-        let (summary, cov_opt, _) = CompilerPipeline.check_file_with_policy(target_path, opts)
+        let pol_res = CompilerPipeline.check_file_with_policy(target_path, opts)
+        let summary = pol_res.summary
+        let cov_opt = pol_res.cov
         let cov = cov_opt ?? ProofCoverageReporter.analyze_file(target_path, opts)?
         let eff_ok = summary.ok
             && (opts.coverage_policy != CoveragePolicy.FullRequired || cov.full_coverage_ok)
@@ -795,6 +818,11 @@ pub record BatchMutOutcome {
     pub fail_thm Text
 }
 
+pub record CombinedBatchResult {
+    pub outcomes List[BatchMutOutcome]
+    pub calls    Int
+}
+
 pub record PccMutateBatch {}
 
 impl PccMutateBatch {
@@ -803,7 +831,7 @@ impl PccMutateBatch {
         let b = text.TextBuilder.new()
         var cap = false
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             if ln.starts_with(def_prefix) {
                 cap = true
@@ -827,7 +855,7 @@ impl PccMutateBatch {
         let b = text.TextBuilder.new()
         var cap = false
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             if ln.starts_with("def " ++ tag ++ "_" ++ lfn ++ " ")
                 || ln.starts_with("theorem " ++ tag ++ "_" ++ lfn ++ "_") {
@@ -857,7 +885,7 @@ impl PccMutateBatch {
         var rec_fields List[Text] = []
         if item.is_inout && !item.inout_rec.is_empty() {
             let ridx = orig_bundle.mir_module.find_record(item.inout_rec)
-            if ridx >= 0 && ridx < len(orig_bundle.mir_module.records) {
+            if ridx >= 0 && ridx < orig_bundle.mir_module.records.len() {
                 rec_fields = orig_bundle.mir_module.records[ridx].field_names
             } else {
                 return false
@@ -871,9 +899,9 @@ impl PccMutateBatch {
         b.push_int(item_idx)
         let args_b = text.TextBuilder.new()
         var ai = 0
-        while ai < len(item.param_names) {
+        while ai < item.param_names.len() {
             let pname = item.param_names[ai]
-            let pty = if ai < len(item.param_tys) { item.param_tys[ai] } else { mir.MirType.int64() }
+            let pty = if ai < item.param_tys.len() { item.param_tys[ai] } else { mir.MirType.int64() }
             if pty.kind.tag() == mir.MirTypeKind.MtList.tag() {
                 b.push(" ("); b.push(pname); b.push("_len : Int) (_h_"); b.push(pname); b.push("_len : ")
                 b.push(pname); b.push("_len >= (0 : Int)) ("); b.push(pname); b.push("_at : Int -> Int)")
@@ -901,16 +929,16 @@ impl PccMutateBatch {
             ai = d_inc(ai)
         }
         var ri = 0
-        while ri < len(item.req_props) {
+        while ri < item.req_props.len() {
             b.push(" (_h_req_"); b.push_int(ri); b.push(" : "); b.push(item.req_props[ri]); b.push(")")
             ri = d_inc(ri)
         }
         let args_s = args_b.finish()
         b.push(" :\n    ")
         let mut_fn = tag ++ "_" ++ lfn
-        if item.is_inout && len(rec_fields) > 0 && item.returns_unit {
+        if item.is_inout && rec_fields.len() > 0 && item.returns_unit {
             var rfi = 0
-            while rfi < len(rec_fields) {
+            while rfi < rec_fields.len() {
                 if rfi > 0 { b.push(" ∧ ") }
                 b.push("(("); b.push(lfn); b.push(" "); b.push(args_s); b.push(").")
                 b.push(rec_fields[rfi]); b.push(" = ("); b.push(mut_fn); b.push(" "); b.push(args_s)
@@ -962,7 +990,7 @@ impl PccMutateBatch {
         let b = text.TextBuilder.new()
         var skipping = false
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             if ln.starts_with("theorem taut_int_tdiv_") {
                 skipping = true
@@ -986,8 +1014,10 @@ impl PccMutateBatch {
     pub fn run_combined_batch(
         orig_bundle mir.HighMirPccBundle,
         items List[BatchMutItem]
-    ) (List[BatchMutOutcome], Int) {
-        let n = len(items)
+    ) CombinedBatchResult
+        ensures result.calls >= 0
+    {
+        let n = items.len()
         var out List[BatchMutOutcome] = []
         var active_v List[Bool] = []
         var active_eq List[Bool] = []
@@ -1010,13 +1040,15 @@ impl PccMutateBatch {
             i = d_inc(i)
         }
         if n == 0 {
-            return (out, 0)
+            return CombinedBatchResult { outcomes = out, calls = 0 }
         }
 
         var calls = 0
         // Handle loop items individually (rare; loop VCs have distinct step theorems)
         i = 0
-        while i < n {
+        while i < n
+            invariant calls >= 0
+        {
             if items[i].has_loop {
                 let v = PccKernelGate.verify_bundle_taut_lean(items[i].mut_bundle, false)
                 calls = d_inc(calls)
@@ -1028,11 +1060,13 @@ impl PccMutateBatch {
         // Combined single-invocation loop for all non-loop items (typically exits in 1 call!)
         var guard_iters = 0
         let max_iters = d_add(d_add(n, n), 2)
-        while guard_iters < max_iters {
+        while guard_iters < max_iters
+            invariant calls >= 0
+        {
             guard_iters = d_inc(guard_iters)
             var any_active = false
             var ai = 0
-            while ai < n && ai < len(active_v) && ai < len(active_eq) {
+            while ai < n && ai < active_v.len() && ai < active_eq.len() {
                 if active_v[ai] || active_eq[ai] {
                     any_active = true
                     break
@@ -1045,7 +1079,7 @@ impl PccMutateBatch {
             let fb = text.TextBuilder.new()
             var any_need_tdiv = false
             var tdi = 0
-            while tdi < n && tdi < len(active_v) && tdi < len(active_eq) && tdi < len(items) {
+            while tdi < n && tdi < active_v.len() && tdi < active_eq.len() && tdi < items.len() {
                 if (active_v[tdi] || active_eq[tdi]) && items[tdi].mut_bundle.has_tdiv {
                     any_need_tdiv = true
                     break
@@ -1056,7 +1090,8 @@ impl PccMutateBatch {
             fb.push(PccMutateBatch.strip_unused_tdiv_preamble(orig_bundle.eval_lean_source, any_need_tdiv))
             fb.push_line("")
             var ki = 0
-            while ki < n && ki < len(active_v) && ki < len(active_eq) && ki < len(renamed_blocks) && ki < len(items) {
+            while ki < n && ki < active_v.len() && ki < active_eq.len() && ki < renamed_blocks.len()
+                && ki < items.len() {
                 if active_v[ki] || active_eq[ki] {
                     let tag = "pm" ++ text.from_int(ki)
                     if active_v[ki] {
@@ -1085,7 +1120,7 @@ impl PccMutateBatch {
                 Ok((passed, _, raw_out)) => {
                     if passed {
                         var si = 0
-                        while si < n && si < len(active_v) && si < len(active_eq) && si < len(out) {
+                        while si < n && si < active_v.len() && si < active_eq.len() && si < out.len() {
                             if active_v[si] {
                                 out[si].survived = true
                             }
@@ -1099,7 +1134,8 @@ impl PccMutateBatch {
                     } else {
                         var handled = false
                         var ci = 0
-                        while ci < n && ci < len(active_v) && ci < len(active_eq) && ci < len(items) && ci < len(out) {
+                        while ci < n && ci < active_v.len() && ci < active_eq.len() && ci < items.len()
+                            && ci < out.len() {
                             if active_v[ci] {
                                 let pfx = "pm" ++ text.from_int(ci) ++ "_" ++ items[ci].lean_fn ++ "_"
                                 if raw_out.contains(pfx) {
@@ -1127,8 +1163,10 @@ impl PccMutateBatch {
                         if !handled {
                             // Conservative per-item fallback if error message lacked theorem tag
                             var fi = 0
-                            while fi < n && fi < len(active_v) && fi < len(active_eq) && fi < len(items)
-                                && fi < len(out) {
+                            while fi < n && fi < active_v.len() && fi < active_eq.len() && fi < items.len()
+                                && fi < out.len()
+                                invariant calls >= 0
+                            {
                                 if active_v[fi] {
                                     let v = PccKernelGate.verify_bundle_taut_lean(items[fi].mut_bundle, false)
                                     calls = d_inc(calls)
@@ -1145,6 +1183,6 @@ impl PccMutateBatch {
                 Err(_) => { break }
             }
         }
-        (out, calls)
+        CombinedBatchResult { outcomes = out, calls = calls }
     }
 }

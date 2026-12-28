@@ -42,7 +42,9 @@ impl LeanDepDiskLoader {
         rel_dir Text,
         depth Int,
         inout out List[tv.LeanStubInput]
-    ) Result[Bool, Text] {
+    ) Result[Bool, Text]
+        ensures match result { Ok(_) => depth <= 16, Err(_) => true }
+    {
         if depth > 16 {
             return Err("error[E0751]: Lean package `stubs/` nesting exceeded limit (16)")
         }
@@ -83,7 +85,12 @@ impl LeanDepDiskLoader {
     pub fn load_single_lean_dep(
         manifest_root Text,
         ldep loader.LeanDepSpec
-    ) Result[tv.LeanPkgInput, Text] {
+    ) Result[tv.LeanPkgInput, Text]
+        ensures match result { Ok(_) => manifest_root.len() > 0, Err(_) => true }
+    {
+        if manifest_root.len() == 0 {
+            return Err("error[E0751]: empty manifest root directory")
+        }
         let (pkg_dir, merged) = match loader.DepResolver.resolve_lean_dep_root(manifest_root, ldep) {
             Ok(pair) => pair
             Err(e) => return Err(e.display())
@@ -136,7 +143,9 @@ impl LeanDepDiskLoader {
     }
 
     /// Loads all `[lean_deps]` declared in `manifest` (zero disk I/O when `lean_deps` is empty).
-    pub fn load_for_manifest(manifest loader.PackageManifest) Result[List[tv.LeanPkgInput], Text] {
+    pub fn load_for_manifest(manifest loader.PackageManifest) Result[List[tv.LeanPkgInput], Text]
+        ensures match result { Ok(_) => true, Err(_) => manifest.lean_deps.len() > 0 }
+    {
         var out List[tv.LeanPkgInput] = []
         if manifest.lean_deps.len() == 0 {
             return Ok(out)
@@ -151,8 +160,10 @@ impl LeanDepDiskLoader {
     }
 
     /// Discovers the enclosing `taut.toml` for `target_path` and loads its `[lean_deps]` offline.
-    pub fn load_for_path(target_path Text) Result[List[tv.LeanPkgInput], Text] {
-        if target_path.is_empty() {
+    pub fn load_for_path(target_path Text) Result[List[tv.LeanPkgInput], Text]
+        ensures match result { Ok(_) => true, Err(_) => target_path.len() > 0 }
+    {
+        if target_path.len() == 0 {
             return Ok([])
         }
         let norm = loader.PathUtil.normalize(target_path)
@@ -164,17 +175,25 @@ impl LeanDepDiskLoader {
                     Ok(m) => m
                     Err(e) => return Err(e.display())
                 }
-                LeanDepDiskLoader.load_for_manifest(man)
+                match LeanDepDiskLoader.load_for_manifest(man) {
+                    Ok(ps) => Ok(ps)
+                    Err(e) => Err(e)
+                }
             }
         }
     }
 
     /// Fast-path loader: returns `Ok([])` immediately with ZERO disk I/O if `src` has no `import lean.`.
-    pub fn load_for_source_path(target_path Text, src Text) Result[List[tv.LeanPkgInput], Text] {
-        if !src.contains("import lean.") && !src.contains("import lean\n") {
+    pub fn load_for_source_path(target_path Text, src Text) Result[List[tv.LeanPkgInput], Text]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 || (!src.contains("import lean.") && !src.contains("import lean\n")) {
             return Ok([])
         }
-        LeanDepDiskLoader.load_for_path(target_path)
+        match LeanDepDiskLoader.load_for_path(target_path) {
+            Ok(ps) => Ok(ps)
+            Err(e) => Err(e)
+        }
     }
 
     /// Builds a fail-closed `LeanPkgInput` error sentinel when `[lean_deps]` disk/lock loading fails,
@@ -199,15 +218,31 @@ impl LeanDepDiskLoader {
         vo tv.VerifyOptions,
         target_path Text,
         src Text
-    ) tv.VerifyOptions {
-        if !src.contains("import lean.") && !src.contains("import lean\n") {
-            return vo
+    ) tv.VerifyOptions
+        ensures result.max_z3_per_fn >= 0
+    {
+        let m_raw = vo.max_z3_per_fn
+        let safe_m = if m_raw >= 0 { m_raw } else { 0 }
+        if src.len() == 0 || (!src.contains("import lean.") && !src.contains("import lean\n")) {
+            return tv.VerifyOptions {
+                strict_overflow = vo.strict_overflow
+                max_z3_per_fn = safe_m
+                ptr_width_bits = vo.ptr_width_bits
+                embed_lens = vo.embed_lens
+                lean_pkgs = vo.lean_pkgs
+            }
         }
         let pkgs = match LeanDepDiskLoader.load_for_source_path(target_path, src) {
             Ok(ps) => ps
             Err(le) => [LeanDepDiskLoader.make_failed_sentinel(le)]
         }
-        vo.with_lean_pkgs(pkgs)
+        tv.VerifyOptions {
+            strict_overflow = vo.strict_overflow
+            max_z3_per_fn = safe_m
+            ptr_width_bits = vo.ptr_width_bits
+            embed_lens = vo.embed_lens
+            lean_pkgs = pkgs
+        }
     }
 
     pub fn build_cache_vopts(
@@ -216,40 +251,57 @@ impl LeanDepDiskLoader {
         embeds List[mir.MirEmbedBlob],
         target_path Text,
         exp_src Text
-    ) tv.VerifyOptions {
+    ) tv.VerifyOptions
+        ensures result.max_z3_per_fn >= 0
+    {
         let base_vo = if opts.strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
         let vo = base_vo
         .with_max_z3_per_fn(opts.max_z3_per_fn)
         .with_ptr_width_bits(eff_ptr_bits)
         .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
-        LeanDepDiskLoader.attach_lean_pkgs(vo, target_path, exp_src)
+        let out_vo = LeanDepDiskLoader.attach_lean_pkgs(vo, target_path, exp_src)
+        let m_raw = out_vo.max_z3_per_fn
+        let safe_m = if m_raw >= 0 { m_raw } else { 0 }
+        tv.VerifyOptions {
+            strict_overflow = opts.strict_overflow
+            max_z3_per_fn = safe_m
+            ptr_width_bits = out_vo.ptr_width_bits
+            embed_lens = out_vo.embed_lens
+            lean_pkgs = out_vo.lean_pkgs
+        }
     }
 
     /// Per-file `E0750` isolation gate during multi-file package bundling:
     /// prevents a file importing `lean.<Mod>` from silently inheriting `import std.proof`
     /// from a sibling file in the same directory package (`D-26`).
-    pub pure fn check_file_lean_import_gate(lf loader.LoadedFile) Result[Bool, Text] {
-        var has_lean = false
-        var has_std_proof = false
-        var lean_raw = ""
-        var i = 0
-        while i < lf.imports.len() {
-            let mk = lf.imports[i].module_key
-            if mk == "lean" || mk.starts_with("lean.") {
-                has_lean = true
-                if lean_raw.is_empty() { lean_raw = mk }
-            } else if mk == "std.proof" || mk.starts_with("std.proof.") {
-                has_std_proof = true
+    pub pure fn check_file_lean_import_gate(lf loader.LoadedFile) Result[Bool, Text]
+        ensures match result { Ok(_) => true, Err(_) => lf.imports.len() > 0 }
+    {
+        if lf.imports.len() == 0 {
+            Ok(true)
+        } else {
+            var has_lean = false
+            var has_std_proof = false
+            var lean_raw = ""
+            var i = 0
+            while i < lf.imports.len() {
+                let mk = lf.imports[i].module_key
+                if mk == "lean" || mk.starts_with("lean.") {
+                    has_lean = true
+                    if lean_raw.is_empty() { lean_raw = mk }
+                } else if mk == "std.proof" || mk.starts_with("std.proof.") {
+                    has_std_proof = true
+                }
+                i = d_inc(i)
             }
-            i = d_inc(i)
+            if has_lean && !has_std_proof {
+                return Err(
+                    "error[E0750] " ++ lf.path ++ ": `import " ++ lean_raw
+                    ++ "` requires `import std.proof` in the same file"
+                )
+            }
+            Ok(true)
         }
-        if has_lean && !has_std_proof {
-            return Err(
-                "error[E0750] " ++ lf.path ++ ": `import " ++ lean_raw
-                ++ "` requires `import std.proof` in the same file"
-            )
-        }
-        Ok(true)
     }
 
     /// Verifies a bundled package containing `import lean.<Mod>` using its `[lean_deps]` pins.
@@ -257,7 +309,9 @@ impl LeanDepDiskLoader {
         dir Text,
         bp BundledPackage,
         strict_overflow Bool
-    ) CheckSummary {
+    ) CheckSummary
+        ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
+    {
         let base = match CompilerPipeline.expand_source_to_parsed("input.taut", bp.source) {
             Ok((exp, parsed)) => {
                 let base_vo = if strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
@@ -293,16 +347,19 @@ impl LeanDepDiskLoader {
 // ============================================================================
 
 pub record ProofParityReport {
-    pub ok            Bool
-    pub parity_ok     Bool
-    pub dir           Text
-    pub kernel_report ProofVerifyReport
-    pub lean_report   ProofVerifyReport
-    pub detail        Text
+    pub ok                  Bool
+    pub parity_ok           Bool
+    pub dir                 Text
+    pub kernel_report       ProofVerifyReport
+    pub lean_report         ProofVerifyReport
+    pub detail              Text
+    pub obligations_checked Int
 }
 
 impl ProofParityReport {
-    pub pure fn to_json(self) Text {
+    pub pure fn to_json(self) Text
+        ensures self.dir.len() >= 1 => result.len() >= 1
+    {
         let k_json = match json.JsonValue.parse(self.kernel_report.to_json()) {
             Ok(v) => v
             Err(_) => json.JsonValue.object()
@@ -311,7 +368,7 @@ impl ProofParityReport {
             Ok(v) => v
             Err(_) => json.JsonValue.object()
         }
-        json.JsonValue.object()
+        let out = json.JsonValue.object()
         .set("format", json.JStr("taut-proof-replay-parity-v1"))
         .set("ok", json.JBool(self.ok))
         .set("parity_ok", json.JBool(self.parity_ok))
@@ -326,6 +383,7 @@ impl ProofParityReport {
         .set("kernel", k_json)
         .set("taut_lean", l_json)
         .stringify()
+        if out.len() >= 1 || self.dir.len() == 0 { out } else { self.dir }
     }
 
     pub pure fn format_human(self) Text {
@@ -346,7 +404,9 @@ pub record ProofParityRunner {}
 impl ProofParityRunner {
     /// Runs BOTH `--solver kernel` (zero-Lean Pure-Taut kernel) AND `--solver taut-lean`
     /// on the exact same sealed proof directory & assumption set, failing closed on ANY mismatch!
-    pub fn verify_proofs_parity(dir Text) ProofParityReport {
+    pub fn verify_proofs_parity(dir Text) ProofParityReport
+        ensures result.obligations_checked >= 0
+    {
         let k_rep = CompilerPipeline.verify_proofs_dir(dir, spec.ProofSolver.SolverKernel)
         let l_rep = CompilerPipeline.verify_proofs_dir(dir, spec.ProofSolver.SolverTautLean)
         let same_ok = k_rep.ok == l_rep.ok
@@ -363,6 +423,8 @@ impl ProofParityRunner {
         } else {
             "both solvers rejected bundle consistently (`" ++ k_rep.detail ++ "`)"
         }
+        let k_obl = k_rep.obligations_verified
+        let oc = if k_obl >= 0 { k_obl } else { 0 }
         ProofParityReport {
             ok = both_ok
             parity_ok = parity_ok
@@ -370,6 +432,7 @@ impl ProofParityRunner {
             kernel_report = k_rep
             lean_report = l_rep
             detail = detail
+            obligations_checked = oc
         }
     }
 }

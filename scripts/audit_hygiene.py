@@ -1291,6 +1291,16 @@ def check_selfhost_fixture_completeness(errors: list[str]) -> None:
             )
 
 
+def check_proof_coverage_ratchet(errors: list[str]) -> None:
+    """H26 (Rule A-12): Enforce per-package 100% proof-coverage lock & shrink-only allowlist ratchet."""
+    script_dir = str(ROOT / "scripts")
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import audit_proof_coverage_ratchet  # noqa: PLC0415
+
+    audit_proof_coverage_ratchet.check_ratchet_hygiene(errors)
+
+
 def check_skills_single_source(errors: list[str]) -> None:
     """Enforce Single-Source-of-Truth sync between `skills/*/SKILL.md` and `skill_data.taut`."""
     script_dir = str(ROOT / "scripts")
@@ -1330,6 +1340,7 @@ def main() -> int:
     check_zero_rust_pure_taut_repo(errors)
     check_arch_dag_policy(errors)
     check_selfhost_fixture_completeness(errors)
+    check_proof_coverage_ratchet(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -1347,7 +1358,8 @@ def main() -> int:
         "H21 0 undeclared stdlib ghost @-attributes, H22 3-tier closed compiler enum exhaustiveness in verify/ & mir/, "
         "H23 zero-Rust Pure-Taut repo invariant [0 crates/, 0 Cargo.toml/lock, 0 *.rs], "
         "H24 declarative arch_dag.txt 1-way module layering DAG [0 upward leaks, 0 import cycles], "
-        "H25 compiler_selfhost_main.taut production module completeness sync)"
+        "H25 compiler_selfhost_main.taut production module completeness sync, "
+        "H26 A-12 per-package 100% proof-coverage lock & shrink-only allowlist ratchet)"
     )
     return 0
 

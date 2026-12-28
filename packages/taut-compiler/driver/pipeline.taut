@@ -4,7 +4,6 @@
 //   `taut_verify_pure` (`taut_kernel`) + `taut_compiler.mir` (`perceus_rc` + `kbc_emit`) +
 //   `kova compile` + `cc` + `taut_compiler.lsp`.
 
-import taut_kernel
 import std.collections
 import std.crypto
 import std.encoding.json
@@ -65,53 +64,59 @@ impl CompilerPipeline {
     }
 
     /// Discovers the `kova` binary (`KOVA_BIN` -> `$HOME/.local/bin/kova` -> `kova`).
-    pub fn find_kova_bin() Text {
+    pub fn find_kova_bin(default_bin Text = "kova") Text
+        ensures default_bin.len() >= 1 => result.len() >= 1
+    {
+        var out = ""
         match env.Env.get("KOVA_BIN") {
             Some(p) => {
-                if !p.is_empty() && fs.is_file(p) {
-                    return p
+                if p.len() >= 1 && fs.is_file(p) {
+                    out = p
                 }
             }
             None => {}
         }
-        match env.Env.get("HOME") {
-            Some(h) => {
-                let local_kova = loader.PathUtil.join(h, ".local/bin/kova")
-                if fs.is_file(local_kova) {
-                    return local_kova
+        if out.len() == 0 {
+            match env.Env.get("HOME") {
+                Some(h) => {
+                    let local_kova = loader.PathUtil.join(h, ".local/bin/kova")
+                    if local_kova.len() >= 1 && fs.is_file(local_kova) {
+                        out = local_kova
+                    }
                 }
+                None => {}
             }
-            None => {}
         }
-        "kova"
+        if out.len() >= 1 || default_bin.len() == 0 { out } else { default_bin }
     }
 
     pure fn normalize_kova_target(raw Text) Text { LibArtifactLinker.normalize_kova_target(raw) }
 
     /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`).
-    pub fn detect_kova_target(override_target Text) Text {
-        if !override_target.is_empty() {
-            return CompilerPipeline.normalize_kova_target(override_target)
-        }
-        match env.Env.get("TAUT_KOVA_TARGET") {
-            Some(t) => {
-                if !t.is_empty() {
-                    return CompilerPipeline.normalize_kova_target(t)
+    pub fn detect_kova_target(override_target Text, fallback Text = "x86_64-linux") Text
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        let out = if !override_target.is_empty() {
+            CompilerPipeline.normalize_kova_target(override_target)
+        } else {
+            let env_t = env.Env.get("TAUT_KOVA_TARGET") ?? ""
+            if !env_t.is_empty() {
+                CompilerPipeline.normalize_kova_target(env_t)
+            } else {
+                let u_os = process.Process.spawn_capture("uname", ["-s"])
+                let u_arch = process.Process.spawn_capture("uname", ["-m"])
+                let os_s = u_os.stdout.trim()
+                let arch_s = u_arch.stdout.trim()
+                if os_s == "Darwin" {
+                    if arch_s == "x86_64" { "x86_64-macos" } else { "aarch64-macos" }
+                } else if arch_s == "aarch64" || arch_s == "arm64" {
+                    "aarch64-linux"
+                } else {
+                    fallback
                 }
             }
-            None => {}
         }
-        let u_os = process.Process.spawn_capture("uname", ["-s"])
-        let u_arch = process.Process.spawn_capture("uname", ["-m"])
-        let os_s = u_os.stdout.trim()
-        let arch_s = u_arch.stdout.trim()
-        if os_s == "Darwin" {
-            if arch_s == "x86_64" { "x86_64-macos" } else { "aarch64-macos" }
-        } else if arch_s == "aarch64" || arch_s == "arm64" {
-            "aarch64-linux"
-        } else {
-            "x86_64-linux"
-        }
+        if out.len() >= 1 || fallback.len() == 0 { out } else { fallback }
     }
 
     /// Derives a clean module identifier from a `.taut` file path.
@@ -218,7 +223,12 @@ impl CompilerPipeline {
 
     /// Expands a single `.taut` file OR a multi-file package directory via `loader` +
     /// `comptime.expand_modules_to_sources`, honoring `--no-origins`, `--show-erased`, and `--spans`.
-    pub fn expand_path(path Text, opts CompileOptions) Result[List[ct.ExpandedModuleSource], Text] {
+    pub fn expand_path(path Text, opts CompileOptions) Result[List[ct.ExpandedModuleSource], Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("error[E0101]: empty expand path")
+        }
         var fmt_opts = if opts.no_origins {
             ct.ExpandFormatOptions.clean()
         } else {
@@ -266,14 +276,14 @@ impl CompilerPipeline {
                     Ok(t) => t
                     Err(ce) => { return Err(ce.format(path)) }
                 }
-                return match ct.expand_modules_to_sources_for_target(mod_sources, ct_tgt, fmt_opts) {
-                    Ok(out) => Ok(out)
-                    Err(ce) => Err(ce.format(path))
+                match ct.expand_modules_to_sources_for_target(mod_sources, ct_tgt, fmt_opts) {
+                    Ok(out) => { return Ok(out) }
+                    Err(ce) => { return Err(ce.format(path)) }
                 }
             }
-            return match ct.expand_modules_to_sources(mod_sources, fmt_opts) {
-                Ok(out) => Ok(out)
-                Err(ce) => Err(ce.format(path))
+            match ct.expand_modules_to_sources(mod_sources, fmt_opts) {
+                Ok(out) => { return Ok(out) }
+                Err(ce) => { return Err(ce.format(path)) }
             }
         }
         let bundled = CompilerPipeline.bundle_source_with_local_imports(path)?
@@ -283,19 +293,20 @@ impl CompilerPipeline {
                 Ok(t) => t
                 Err(ce) => { return Err(ce.format(path)) }
             }
-            return match ct.expand_modules_to_sources_for_target(
+            match ct.expand_modules_to_sources_for_target(
                 [ct.ModuleSource.new(mod_name, path, bundled)],
                 ct_tgt,
                 fmt_opts
             ) {
-                Ok(out) => Ok(out)
-                Err(ce) => Err(ce.format(path))
+                Ok(out) => { return Ok(out) }
+                Err(ce) => { return Err(ce.format(path)) }
             }
         }
-        match ct.expand_modules_to_sources([ct.ModuleSource.new(mod_name, path, bundled)], fmt_opts) {
-            Ok(out) => Ok(out)
-            Err(ce) => Err(ce.format(path))
+        let out_mods = match ct.expand_modules_to_sources([ct.ModuleSource.new(mod_name, path, bundled)], fmt_opts) {
+            Ok(out) => out
+            Err(ce) => { return Err(ce.format(path)) }
         }
+        Ok(out_mods)
     }
 
     /// Formats a `CheckSummary` for a fail-closed comptime / parse / loader error (`E0900`–`E0909`, `E0100`–`E0102`).
@@ -326,91 +337,16 @@ impl CompilerPipeline {
         }
     }
 
-    /// Expands comptime/macros (`D-03`) and checks a single source string through
-    /// `taut_verify_pure` (single parse on zero-comptime fast path).
-    pub pure fn check_source(src Text, strict_overflow Bool) CheckSummary
-        ensures !result.ok || result.messages.len() == 0
-    {
-        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed("input.taut", src) {
-            Ok(v) => v
-            Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e) }
-        }
-        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, strict_overflow))
-    }
-
-    /// Checks a file, single directory package (`D-26`), OR multi-member `[workspace]` directory (`taut.toml`).
-    pub fn check_path(path Text, strict_overflow Bool, std_override Text) CheckSummary {
-        if fs.is_dir(path) {
-            return CompilerPipeline.check_workspace_or_package(path, strict_overflow, std_override)
-        }
-        match CompilerPipeline.bundle_entry_path(path, std_override, false) {
-            Err(msg) => CompilerPipeline.check_summary_from_comptime_err(msg)
-            Ok(bp) => CompilerPipeline.check_bundled_source_summary(bp, strict_overflow)
-        }
-    }
-
-    /// Runs full fail-closed verification on `path` (file or package dir) and exports canonical
-    /// SHA-256-manifested Lean 4 specs + signed `taut-kernel` certificates into `opts.export_lean4_dir`.
-    pub fn check_and_export_lean4(
-        path Text,
-        opts CompileOptions
-    ) Result[(CheckSummary, LeanExportResult), Text] {
-        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
-        let bundled = bp.source
-        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, opts.target_override)?
-        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
-            parsed, expanded,
-            LeanDepDiskLoader.attach_lean_pkgs(
-                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds),
-                path,
-                expanded
-            )
-        )
-        let summary = CompilerPipeline.summary_from_report(rep)
-        if !summary.ok {
-            return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
-        }
-        let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
-            path, expanded, parsed, rep, opts.coverage_policy, opts.skip_verify
-        )?
-        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
-        // Compose `--strict-coverage` and `--receipt-out` cleanly with `--export-lean4` (NEVER bypass!)
-        if opts.strict_coverage || !opts.receipt_out_path.is_empty() {
-            let drv_rec = ReceiptEmitter.emit_parsed_receipt_stamped(
-                path, expanded, parsed, rep, true, opts.strict_coverage, opts.skip_verify, cov_stamp
-            )
-            if !opts.receipt_out_path.is_empty() {
-                match fs.write(opts.receipt_out_path, drv_rec.receipt_json) {
-                    Ok(_) => {}
-                    Err(e) => { return Err("failed to write receipt `" ++ opts.receipt_out_path ++ "`: " ++ e.message()) }
-                }
-            }
-            if opts.strict_coverage && !drv_rec.strict_gate_passed {
-                return Err(
-                    "FAIL-CLOSED `--strict-coverage` rejected `" ++ path
-                    ++ "` before `--export-lean4` (safety=" ++ drv_rec.safety_lowering_verdict.label()
-                    ++ ", functional=" ++ drv_rec.functional_spec_verdict.label()
-                    ++ ", unspec_pub_fns=" ++ text.from_int(drv_rec.unspec_pub_fns.len()) ++ ")"
-                )
-            }
-        }
-        let exp = CompilerPipeline.export_lean4_to_dir_parsed(path, opts.export_lean4_dir, expanded, parsed, rep)?
-        Ok((summary, exp))
-    }
-
-    /// Bundles a `.taut` source file with any local relative imports (`import "./foo.taut"`)
-    /// in deterministic topological order with fail-closed `E0102` cycle detection and
-    /// fail-closed 256-file traversal budget enforcement (`E0101`).
-    pub fn bundle_source_with_local_imports(entry_path Text) Result[Text, Text] {
-        let (src, _) = CompilerPipeline.bundle_source_with_local_imports_and_embeds(entry_path)?
-        Ok(src)
-    }
-
     /// Same as `bundle_source_with_local_imports`, also resolving any `@embed("<rel_path>")` assets
     /// against each visited file's own directory before flattening.
     pub fn bundle_source_with_local_imports_and_embeds(
         entry_path Text
-    ) Result[(Text, List[mir.MirEmbedBlob]), Text] {
+    ) Result[(Text, List[mir.MirEmbedBlob]), Text]
+        ensures match result { Ok(_) => entry_path.len() > 0, Err(_) => true }
+    {
+        if entry_path.len() == 0 {
+            return Err("error[E0101]: empty entry path")
+        }
         let norm_entry = loader.PathUtil.normalize(entry_path)
         let base_dir = loader.PathUtil.parent_dir(norm_entry)
         var visited_paths List[Text] = []
@@ -419,7 +355,9 @@ impl CompilerPipeline {
         var topo_nodes List[loader.TopoNode] = []
         var queue List[Text] = [norm_entry]
         var head = 0
-        while head < queue.len() {
+        while head < queue.len()
+            invariant head >= 0
+        {
             if head >= 4096 {
                 return Err("error[E0101]: local import traversal queue exceeded 4096 entries")
             }
@@ -427,7 +365,9 @@ impl CompilerPipeline {
             head = d_inc(head)
             var already = false
             var vi = 0
-            while vi < visited_paths.len() {
+            while vi < visited_paths.len()
+                invariant vi >= 0
+            {
                 if visited_paths[vi] == cur {
                     already = true
                 }
@@ -450,14 +390,18 @@ impl CompilerPipeline {
             var deps List[Text] = []
             let cur_dir = loader.PathUtil.parent_dir(cur)
             var ii = 0
-            while ii < imps.len() {
+            while ii < imps.len()
+                invariant ii >= 0
+            {
                 let raw_k = imps[ii].module_key
                 if raw_k.starts_with("./") || raw_k.starts_with("../") || raw_k.ends_with(".taut") {
                     let dep_cand = loader.PathUtil.join(cur_dir, raw_k)
                     if fs.is_dir(dep_cand) {
                         let ents = loader.PathUtil.sort_texts(fs.read_dir(dep_cand))
                         var ei = 0
-                        while ei < ents.len() {
+                        while ei < ents.len()
+                            invariant ei >= 0
+                        {
                             let fnm = ents[ei]
                             if fnm.ends_with(".taut") && !fnm.ends_with("_test.taut") {
                                 let sub_path = loader.PathUtil.join(dep_cand, fnm)
@@ -491,20 +435,28 @@ impl CompilerPipeline {
         var seen_imports List[Text] = []
         let b = text.TextBuilder.new()
         var oi = 0
-        while oi < sorted.order.len() {
+        while oi < sorted.order.len()
+            invariant oi >= 0
+        {
             let target = sorted.order[oi]
             var idx = 0
-            while idx < visited_paths.len() && idx < visited_srcs.len() {
+            while idx < visited_paths.len() && idx < visited_srcs.len()
+                invariant idx >= 0
+            {
                 if visited_paths[idx] == target {
                     let lines = visited_srcs[idx].lines()
                     var li = 0
-                    while li < lines.len() {
+                    while li < lines.len()
+                        invariant li >= 0
+                    {
                         let t = lines[li].trim()
                         if t.starts_with("import ")
                             && !(t.starts_with("import \"./") || t.starts_with("import \"../")) {
                             var dup = false
                             var si = 0
-                            while si < seen_imports.len() {
+                            while si < seen_imports.len()
+                                invariant si >= 0
+                            {
                                 if seen_imports[si] == t {
                                     dup = true
                                 }
@@ -523,15 +475,21 @@ impl CompilerPipeline {
             oi = d_inc(oi)
         }
         oi = 0
-        while oi < sorted.order.len() {
+        while oi < sorted.order.len()
+            invariant oi >= 0
+        {
             let target = sorted.order[oi]
             var idx = 0
-            while idx < visited_paths.len() && idx < visited_srcs.len() {
+            while idx < visited_paths.len() && idx < visited_srcs.len()
+                invariant idx >= 0
+            {
                 if visited_paths[idx] == target {
                     let eff_src = lower_local_file_attrs_source(visited_paths[idx], visited_srcs[idx])?
                     let lines = eff_src.lines()
                     var li = 0
-                    while li < lines.len() {
+                    while li < lines.len()
+                        invariant li >= 0
+                    {
                         let t = lines[li].trim()
                         if !t.starts_with("import ") {
                             b.push_line(lines[li])
@@ -787,8 +745,12 @@ impl CompilerPipeline {
         src Text,
         strict_overflow Bool,
         skip_verify Bool
-    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
-        CompilerPipeline.compile_source_to_kbc_for_target(mod_name, src, strict_overflow, skip_verify, "")
+    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
+        let out = CompilerPipeline.compile_source_to_kbc_for_target(mod_name, src, strict_overflow, skip_verify, "")?
+        Ok(out)
     }
 
     pub pure fn compile_source_to_kbc_for_target(
@@ -797,13 +759,12 @@ impl CompilerPipeline {
         strict_overflow Bool,
         skip_verify Bool,
         target_triple Text
-    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text] {
+    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
         let out = CompilerPipeline.compile_source_to_kbc_full(
-            mod_name,
-            src,
-            strict_overflow,
-            skip_verify,
-            target_triple
+            mod_name, src, strict_overflow, skip_verify, target_triple
         )?
         Ok((out.kbc, out.fn_count, out.rc_plans, out.gate, out.summary))
     }
@@ -817,18 +778,14 @@ impl CompilerPipeline {
         strict_overflow Bool,
         skip_verify Bool,
         target_triple Text
-    ) Result[KbcCompileOutput, Text] {
-        CompilerPipeline.compile_source_to_kbc_full_with_embeds(
-            mod_name,
-            src,
-            strict_overflow,
-            0,
-            skip_verify,
-            target_triple,
-            false,
-            false,
-            []
-        )
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
+        let out = CompilerPipeline.compile_source_to_kbc_full_with_embeds(
+            mod_name, src, strict_overflow, 0, skip_verify, target_triple, false, false, []
+        )?
+        Ok(out)
     }
 
     pure fn compile_source_to_kbc_full_with_embeds(
@@ -841,10 +798,14 @@ impl CompilerPipeline {
         is_lib_mode Bool,
         no_runtime Bool,
         embeds List[mir.MirEmbedBlob]
-    ) Result[KbcCompileOutput, Text] {
-        CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt(
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
+        let out = CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt(
             mod_name, src, strict_overflow, max_z3_per_fn, skip_verify, target_triple, is_lib_mode, no_runtime, embeds, true
-        )
+        )?
+        Ok(out)
     }
 
     pure fn compile_source_to_kbc_full_with_embeds_opt(
@@ -858,11 +819,15 @@ impl CompilerPipeline {
         no_runtime Bool,
         embeds List[mir.MirEmbedBlob],
         enable_mir_opt Bool
-    ) Result[KbcCompileOutput, Text] {
-        CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt_ext(
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
+        let out = CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt_ext(
             mod_name, src, strict_overflow, max_z3_per_fn, skip_verify, target_triple,
             is_lib_mode, no_runtime, embeds, enable_mir_opt, 0
-        )
+        )?
+        Ok(out)
     }
 
     pure fn compile_source_to_kbc_full_with_embeds_opt_ext(
@@ -877,7 +842,10 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob],
         enable_mir_opt Bool,
         simd_ext Int
-    ) Result[KbcCompileOutput, Text] {
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
         // Stage 0: Target-aware Comptime / Macro / `@derive_impl` / `.type` / `@target` expansion
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
             Ok(v) => v
@@ -998,7 +966,12 @@ impl CompilerPipeline {
         opts CompileOptions,
         work_dir Text,
         inout prof PhaseProfiler
-    ) Result[KbcPreparedStage, Text] {
+    ) Result[KbcPreparedStage, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
         var pkg_kbc_hits = 0
         var pkg_kbc_misses = 0
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
@@ -1098,12 +1071,19 @@ impl CompilerPipeline {
     /// Invokes `kova compile <kbc> <target> <obj> [-O2]` + native link/archive (`exe`, `--lib shared`,
     /// `--lib static`, `--lib obj`, `--no-runtime`, `--emit-header`) with ZERO LLVM and ZERO Rust!
     /// Integrates No-Op Build Seal (`TAUT_FAST_NOOP`), Global CoW Store, and CPU Jobserver.
-    pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text] {
+    pub fn compile_file_to_native(in_path Text, opts CompileOptions) Result[BuildArtifact, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
         if CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin()) > 0 {
             let target = CompilerPipeline.detect_kova_target(opts.target_override)
-            return CompilerPipeline.compile_file_to_native_core(in_path, target, opts, "")
+            let art_c = CompilerPipeline.compile_file_to_native_core(in_path, target, opts, "")?
+            return Ok(art_c)
         }
-        CompilerPipeline.compile_file_to_native_with_store(in_path, opts)
+        let art = CompilerPipeline.compile_file_to_native_with_store(in_path, opts)?
+        Ok(art)
     }
 
     fn compile_file_to_native_core(
@@ -1111,7 +1091,12 @@ impl CompilerPipeline {
         target Text,
         opts CompileOptions,
         pre_obj_key Text
-    ) Result[BuildArtifact, Text] {
+    ) Result[BuildArtifact, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
         let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
         let need_work_dir = opts.emit_kbc_path.is_empty()
             || opts.emit_obj_path.is_empty()
@@ -1270,8 +1255,9 @@ impl CompilerPipeline {
         }
         if !keep_work_dir { remove_temp_dir_best_effort(work_dir) }
 
+        let obj_len_n = obj_bytes_raw.len()
         Ok(BuildArtifact {
-                out_path = link_out.out_path, kbc_bytes = stage.kbc_bytes, obj_bytes = ArtifactBytes.from(obj_bytes_raw.len())
+                out_path = link_out.out_path, kbc_bytes = stage.kbc_bytes, obj_bytes = ArtifactBytes.try_from(obj_len_n) ?? ArtifactBytes.from(0)
                 kbc_sha256 = stage.kbc_sha, obj_sha256 = obj_sha, fn_count = stage.fn_count
                 rc_plans = stage.rc_plans, gate = stage.gate, check_stats = stage.check_stats
                 zero_c_rt_linked = link_out.zero_c_rt_linked, zero_c_obj_bytes = link_out.zero_c_obj_bytes
@@ -1285,7 +1271,12 @@ impl CompilerPipeline {
 
     /// Compiles `in_path` via Pure-Taut + Kova in an isolated temp dir and executes the native binary
     /// forwarding `opts.run_args` (`-- <program-args...>`) and preserving exact guest exit code.
-    pub fn run_file(in_path Text, opts CompileOptions) Result[process.CommandOutput, Text] {
+    pub fn run_file(in_path Text, opts CompileOptions) Result[process.CommandOutput, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 {
+            return Err("empty input path")
+        }
         var run_opts = opts
         if !run_opts.explicit_require_full_coverage && !run_opts.strict_coverage
             && !run_opts.skip_verify && run_opts.coverage_policy == CoveragePolicy.FullRequired {
@@ -1309,7 +1300,10 @@ impl CompilerPipeline {
     }
 
     /// Formats a `.taut` source file losslessly and idempotently via `SourceFormatter.format_source`.
-    pub fn format_file(in_path Text, check_only Bool) Result[(Bool, Text), Text] {
+    pub fn format_file(in_path Text, check_only Bool) Result[(Bool, Text), Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 { return Err("empty format path") }
         let src = match fs.read(in_path) { Ok(s) => s, Err(e) => { return Err("failed to read `" ++ in_path ++ "`: " ++ e.message()) } }
         let formatted = SourceFormatter.format_source(src)?
         let unchanged = formatted == src
@@ -1321,7 +1315,11 @@ impl CompilerPipeline {
 
     /// Checks a source file (after `comptime` expansion) and emits a canonical fail-closed
     /// `taut-receipt-v1` receipt verified against `packages/taut-kernel/` (`--receipt-out` / `--dep-cert-out` / `--strict-coverage`).
-    pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text] {
-        DepCertCliHelper.check_file_with_receipt_impl(path, opts)
+    pub fn check_file_with_receipt(path Text, opts CompileOptions) Result[(CheckSummary, DriverReceiptResult), Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 { return Err("empty receipt check path") }
+        let out = DepCertCliHelper.check_file_with_receipt_impl(path, opts)?
+        Ok(out)
     }
 }

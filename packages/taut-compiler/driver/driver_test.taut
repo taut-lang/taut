@@ -2060,7 +2060,8 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     var opts_fast = CompileOptions.default()
     opts_fast.coverage_policy = CoveragePolicy.PartialAllowed
     opts_fast.no_cache = true
-    let (s_fast, _, _, st_fast, _) = VerifyFineCache.check_file_with_policy_and_profile(fast_f, opts_fast)
+    let r_fast = VerifyFineCache.check_file_with_policy_and_profile(fast_f, opts_fast)
+    let s_fast = r_fast.summary; let st_fast = r_fast.stats
     assert s_fast.ok
     assert st_fast.watchdog_flagged_fns == 0
     assert !st_fast.watchdog_budget_exceeded
@@ -2077,7 +2078,8 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     opts_wd.coverage_policy = CoveragePolicy.PartialAllowed
     opts_wd.no_cache = true
     opts_wd.z3_rlimit = 200000
-    let (s_hard, _, warn_hard, st_hard, _) = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_wd)
+    let r_hard = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_wd)
+    let s_hard = r_hard.summary; let warn_hard = r_hard.warn; let st_hard = r_hard.stats
     assert !s_hard.ok
     assert st_hard.watchdog_flagged_fns >= 1
     assert st_hard.watchdog_advisory.contains("[verify-watchdog] ADVISORY:")
@@ -2090,7 +2092,8 @@ fn test_arch1b_watchdog_cli_flags_and_driver_advisory() {
     // 4. Negative control: `--no-verify-watchdog` suppresses advisory cleanly!
     var opts_off = opts_wd
     opts_off.watchdog_enabled = false
-    let (s_off, _, warn_off, st_off, _) = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_off)
+    let r_off = VerifyFineCache.check_file_with_policy_and_profile(hard_f, opts_off)
+    let s_off = r_off.summary; let warn_off = r_off.warn; let st_off = r_off.stats
     assert !s_off.ok
     assert st_off.watchdog_flagged_fns == 0
     assert st_off.watchdog_advisory.is_empty()
@@ -2124,7 +2127,8 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
     var opts = CompileOptions.default()
     opts.coverage_policy = CoveragePolicy.PartialAllowed
     opts.no_cache = true
-    let (s_iso, _, _, _, _) = VerifyFineCache.check_file_with_policy_and_profile(file_b, opts)
+    let r_iso = VerifyFineCache.check_file_with_policy_and_profile(file_b, opts)
+    let s_iso = r_iso.summary
     assert s_iso.ok
 
     // Verify bundled File B still keeps `a_ok` marked `is_no_heap` and `b_alloc` NOT marked `is_no_heap`!
@@ -2152,7 +2156,8 @@ fn test_d88_multifile_isolation_lean4_dot_len_and_fmt_semi_splitting_e2e() {
         file_c,
         "@file(mem.no_heap)\nimport \"./b_helper.taut\"\npub fn c_calls_heap() List[Int] {\n    b_make()\n}\n"
     ).is_ok()
-    let (s_bad_c, _, _, _, _) = VerifyFineCache.check_file_with_policy_and_profile(file_c, opts)
+    let r_bad_c = VerifyFineCache.check_file_with_policy_and_profile(file_c, opts)
+    let s_bad_c = r_bad_c.summary
     assert !s_bad_c.ok
 
     // 3. Multi-file scoping isolation (same package directory): `pkg/a.taut` (`@file(mem.no_heap)`) + `pkg/b.taut` (heap alloc)

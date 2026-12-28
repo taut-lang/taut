@@ -184,7 +184,9 @@ fn test_forge_p0_cross_worktree_cow_store_du_and_doctor() {
     )
 
     // 1c. Verify `check` in Worktree B hits 100% of `verify-meta` populated by Worktree A (0 re-verify!)
-    let (chk_b, _, st_b, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_b, opts_b)
+    let chk_b_res = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_b, opts_b)
+    let chk_b = chk_b_res.summary
+    let st_b = chk_b_res.stats
     testing.assert_true(chk_b.ok, "wt_b check must pass")
     testing.assert_true(st_b.pkg_tautmeta_hit && st_b.fns_verified == 0, "wt_b check must hit verify-meta with 0 re-verify!")
 
@@ -307,7 +309,9 @@ fn test_forge_p0_domain_isolation_check_build_test_zero_eviction() {
     opts.fast_noop = Some(NoopMode.NoopOff)
 
     // Step 1: `check` populates `verify-meta` domain (cold verify of 2 pure fns + main)
-    let (s_chk, _, st_chk, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_dir, opts)
+    let chk1_res = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_dir, opts)
+    let s_chk = chk1_res.summary
+    let st_chk = chk1_res.stats
     testing.assert_true(s_chk.ok && st_chk.fns_verified >= 2 && st_chk.fn_cache_hits == 0, "step1 check must populate verify-meta")
     let meta_after_chk = forge_count_files_with_suffix(
         loader.PathUtil.join(cstore.verify_meta_dir(), "tautmeta"),
@@ -361,7 +365,9 @@ fn test_forge_p0_domain_isolation_check_build_test_zero_eviction() {
     testing.assert_true(art_b2.obj_sha256 == art_b1.obj_sha256, "step4 build .o hash must match step2")
 
     // Step 5: `check` after `build` + `test` still hits 100% `verify-meta` with 0 re-verify!
-    let (s_chk2, _, st_chk2, _) = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_dir, opts)
+    let chk2_res = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(app_dir, opts)
+    let s_chk2 = chk2_res.summary
+    let st_chk2 = chk2_res.stats
     testing.assert_true(s_chk2.ok && st_chk2.pkg_tautmeta_hit && st_chk2.fns_verified == 0, "step5 check must still hit verify-meta with 0 re-verify")
 
     // Step 6: switching `--opt O0` then back to `--opt O2` never evicts `-O2`!

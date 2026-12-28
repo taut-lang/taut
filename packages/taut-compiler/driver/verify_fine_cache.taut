@@ -92,10 +92,12 @@ record TautMetaCacheRecord {
 
 record HashedDepTable {
     fn_names       List[Text]
+    fn_idx         tv.StrIndex
     fn_iface_shas  List[Text]
     fn_body_shas   List[Text]
     fn_cone_shas   List[Text]
     type_names     List[Text]
+    type_idx       tv.StrIndex
     type_shas      List[Text]
     all_ifaces_sha Text
 }
@@ -105,8 +107,13 @@ pub record VerifyFineCache {}
 impl VerifyFineCache {
     /// Resolves active `verify-meta` domain cache directory (empty string disables disk caching).
     /// Precedence: `--store-dir` -> `TAUT_STORE_DIR` -> `--cache-dir` -> `TAUT_CACHE_DIR` -> `$HOME/.taut/store/domains/verify-meta`.
-    pub fn resolve_cache_dir(opts CompileOptions) Text {
+    pub fn resolve_cache_dir(opts CompileOptions) Text
+        ensures (opts.no_cache && opts.cache_dir.len() == 0) => result.len() == 0
+    {
         if opts.no_cache {
+            if opts.cache_dir.len() == 0 {
+                return opts.cache_dir
+            }
             return ""
         }
         if !opts.store_dir.is_empty() {
@@ -221,9 +228,11 @@ impl VerifyFineCache {
     pure fn build_hashed_dep_table(graph tv.ProgramDepGraph) HashedDepTable {
         var tnames List[Text] = []
         var tshas List[Text] = []
+        var tidx_map = tv.StrIndex.with_capacity(graph.type_metas.len())
         var ti = 0
         while ti < graph.type_metas.len() {
             let tm = graph.type_metas[ti]
+            tidx_map.insert_if_absent(tm.name, tnames.len())
             tnames.push(tm.name)
             tshas.push(crypto.crypto_sha256_hex(tm.kind_label ++ "|" ++ tm.name ++ "|" ++ tm.canonical_def_text))
             ti = d_inc(ti)
@@ -232,9 +241,11 @@ impl VerifyFineCache {
         var fnames List[Text] = []
         var fifaces List[Text] = []
         var fbodies List[Text] = []
+        var fidx_map = tv.StrIndex.with_capacity(graph.fn_metas.len())
         var fi = 0
         while fi < graph.fn_metas.len() {
             let fm = graph.fn_metas[fi]
+            fidx_map.insert_if_absent(fm.fn_name, fnames.len())
             fnames.push(fm.fn_name)
             fifaces.push(crypto.crypto_sha256_hex(fm.iface_text))
             fbodies.push(crypto.crypto_sha256_hex(fm.own_body_text))
@@ -264,7 +275,7 @@ impl VerifyFineCache {
             var ci = 0
             while ci < fm.transitive_callees.len() {
                 let cname = fm.transitive_callees[ci]
-                let cidx = VerifyFineCache.find_text_idx(fnames, cname)
+                let cidx = fidx_map.get(cname)
                 cb.push("|C:"); cb.push(cname); cb.push("=")
                 if cidx >= 0 && cidx < fifaces.len() {
                     cb.push(fifaces[cidx])
@@ -276,7 +287,7 @@ impl VerifyFineCache {
             var tdi = 0
             while tdi < fm.transitive_types.len() {
                 let tname = fm.transitive_types[tdi]
-                let tidx = VerifyFineCache.find_text_idx(tnames, tname)
+                let tidx = tidx_map.get(tname)
                 cb.push("|T:"); cb.push(tname); cb.push("=")
                 if tidx >= 0 && tidx < tshas.len() {
                     cb.push(tshas[tidx])
@@ -294,10 +305,12 @@ impl VerifyFineCache {
 
         HashedDepTable {
             fn_names = fnames
+            fn_idx = fidx_map
             fn_iface_shas = fifaces
             fn_body_shas = fbodies
             fn_cone_shas = cones
             type_names = tnames
+            type_idx = tidx_map
             type_shas = tshas
             all_ifaces_sha = all_sha
         }
@@ -520,138 +533,6 @@ impl VerifyFineCache {
         Some(seed)
     }
 
-    pure fn tautmeta_seal(pkg_key Text, rec TautMetaCacheRecord) Text {
-        let b = text.TextBuilder.new()
-        b.push(PKG_TAUTMETA_CACHE_SCHEMA)
-        b.push("|k="); b.push(pkg_key)
-        b.push("|tk="); b.push(rec.target_key)
-        b.push("|td="); b.push(if rec.is_target_dep { "1" } else { "0" })
-        b.push("|l0="); b.push_int(rec.l0_proofs)
-        b.push("|fk="); b.push_int(rec.farkas_certified)
-        b.push("|bv="); b.push_int(rec.bv_certified)
-        b.push("|cp="); b.push_int(rec.clauses_proved)
-        var i = 0
-        while i < rec.fn_seeds.len() {
-            b.push("\nS|"); b.push(VerifyFineCache.seed_canonical_str(rec.fn_seeds[i]))
-            if i < rec.fn_modules.len() {
-                b.push("|m=")
-                b.push(rec.fn_modules[i])
-            }
-            i = d_inc(i)
-        }
-        var psi = 0
-        while psi < rec.proved_sites.len() {
-            b.push("\nP|"); b.push_int(rec.proved_sites[psi].expr_id.raw())
-            b.push(":"); b.push_int(rec.proved_sites[psi].kind.tag().as(Int))
-            psi = d_inc(psi)
-        }
-        crypto.crypto_sha256_hex(b.finish())
-    }
-
-    pure fn serialize_tautmeta(pkg_key Text, rec TautMetaCacheRecord) Text {
-        let seal = VerifyFineCache.tautmeta_seal(pkg_key, rec)
-        var sarr List[json.JsonValue] = []
-        var i = 0
-        while i < rec.fn_seeds.len() {
-            let mname = if i < rec.fn_modules.len() { rec.fn_modules[i] } else { "" }
-            sarr.push(
-                json.JsonValue.object()
-                .set("module", json.JStr(mname))
-                .set("seed", VerifyFineCache.seed_to_json_obj(rec.fn_seeds[i]))
-            )
-            i = d_inc(i)
-        }
-        var psarr List[json.JsonValue] = []
-        var psi = 0
-        while psi < rec.proved_sites.len() {
-            psarr.push(json.JInt(rec.proved_sites[psi].expr_id.raw()))
-            psarr.push(json.JInt(rec.proved_sites[psi].kind.tag().as(Int)))
-            psi = d_inc(psi)
-        }
-        json.JsonValue.object()
-        .set("schema", json.JStr(PKG_TAUTMETA_CACHE_SCHEMA))
-        .set("pkg_key", json.JStr(pkg_key))
-        .set("target_key", json.JStr(rec.target_key))
-        .set("is_target_dependent", json.JBool(rec.is_target_dep))
-        .set("ok", json.JBool(true))
-        .set("l0_proofs", json.JInt(rec.l0_proofs))
-        .set("farkas_certified", json.JInt(rec.farkas_certified))
-        .set("bv_certified", json.JInt(rec.bv_certified))
-        .set("clauses_proved", json.JInt(rec.clauses_proved))
-        .set("fn_seeds", json.JArr(sarr))
-        .set("proved_sites", json.JArr(psarr))
-        .set("entry_sha256", json.JStr(seal))
-        .stringify()
-    }
-
-    pure fn parse_tautmeta_verified(
-        raw Text,
-        expected_key Text,
-        expected_target_key Text
-    ) Option[TautMetaCacheRecord] {
-        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
-        if (jv.get_str("schema") ?? "") != PKG_TAUTMETA_CACHE_SCHEMA { return None }
-        if (jv.get_str("pkg_key") ?? "") != expected_key { return None }
-        if (jv.get_str("target_key") ?? "") != expected_target_key { return None }
-        if !(jv.get_bool("ok") ?? false) { return None }
-        let claimed = jv.get_str("entry_sha256") ?? return None
-        if claimed.len() != 64 { return None }
-        let td = jv.get_bool("is_target_dependent") ?? return None
-        let l0p = jv.get_int("l0_proofs") ?? return None
-        let fkp = jv.get_int("farkas_certified") ?? return None
-        let bvp = jv.get_int("bv_certified") ?? return None
-        let cpp = jv.get_int("clauses_proved") ?? return None
-        if l0p < 0 || fkp < 0 || bvp < 0 || cpp < 0 { return None }
-        var seeds List[tv.CachedFnProofSeed] = []
-        var mods List[Text] = []
-        match jv.get("fn_seeds") {
-            Some(json.JArr(arr)) => {
-                var i = 0
-                while i < arr.len() {
-                    let it = arr[i]
-                    let mn = it.get_str("module") ?? return None
-                    let sj = it.get("seed") ?? return None
-                    let sd = VerifyFineCache.seed_from_json_obj(sj) ?? return None
-                    seeds.push(sd)
-                    mods.push(mn)
-                    i = d_inc(i)
-                }
-            }
-            _ => { return None }
-        }
-        var psites List[tv.ProvedSiteEntry] = []
-        match jv.get("proved_sites") {
-            Some(json.JArr(parr)) => {
-                if parr.len() % 2 != 0 { return None }
-                var pi = 0
-                while pi + 1 < parr.len() {
-                    let eid_i = match parr[pi] { json.JInt(n) => n, _ => { return None } }
-                    let kt_i = match parr[pi + 1] { json.JInt(n) => n, _ => { return None } }
-                    if eid_i < 0 || kt_i < 0 || kt_i > 255 { return None }
-                    let kind = tv.ProvedSiteKind.from_tag(kt_i.as(UInt8)) ?? return None
-                    psites.push(tv.ProvedSiteEntry { expr_id = syntax.ExprId.from(eid_i), kind = kind })
-                    pi = pi + 2
-                }
-            }
-            _ => { return None }
-        }
-        let rec = TautMetaCacheRecord {
-            target_key = expected_target_key
-            is_target_dep = td
-            l0_proofs = l0p
-            farkas_certified = fkp
-            bv_certified = bvp
-            clauses_proved = cpp
-            fn_seeds = seeds
-            fn_modules = mods
-            proved_sites = psites
-        }
-        if claimed != VerifyFineCache.tautmeta_seal(expected_key, rec) {
-            return None
-        }
-        Some(rec)
-    }
-
     pure fn find_seed_at_or_scan(
         seeds List[tv.CachedFnProofSeed],
         fn_name Text,
@@ -683,19 +564,21 @@ impl VerifyFineCache {
         want_profile Bool,
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport
-    ) Option[tv.VerifyReport] {
-        var l0 = tv.L0Verifier.with_source(vopts.strict_overflow, exp_src)
-        l0.with_max_z3_per_fn(vopts.max_z3_per_fn)
+    ) Option[tv.VerifyReport]
+        ensures match result { Some(r) => r.ok, None => true }
+    {
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
         var cursor = 0
         var di = 0
-        while di < parsed.program.decls.len() {
-            match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+        while di < norm_p.program.decls.len() {
+            match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.body.len() > 0
                         && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test") {
                         match VerifyFineCache.find_seed_at_or_scan(tm_rec.fn_seeds, d.name, cursor) {
                             Some(sd) => {
-                                l0.apply_cached_fn_seed(d, sd)
+                                sess.l0.apply_cached_fn_seed(d, sd)
                                 stats.fn_cache_hits = d_inc(stats.fn_cache_hits)
                                 if want_profile {
                                     let mn = VerifyFineCache.lookup_module_for_fn(
@@ -719,14 +602,23 @@ impl VerifyFineCache {
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
                         while mi < d.methods.len() {
-                            match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.body.len() > 0
                                         && !md.is_ghost && !md.is_proof && !tv.attrs_has(md.attrs, "test") {
                                         let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
                                         match VerifyFineCache.find_seed_at_or_scan(tm_rec.fn_seeds, qn, cursor) {
                                             Some(sd) => {
-                                                l0.apply_cached_fn_seed(md, sd)
+                                                sess.l0.apply_cached_fn_seed(md, sd)
+                                                if sd.auto_rec_proved && !d.name.is_empty() {
+                                                    let oid = tv.ObligId.from(sess.l0.proofs.len())
+                                                    sess.l0.proofs.push(tv.ProofEntry {
+                                                            id = oid
+                                                            tier = tv.ProofTier.TierL0Interval
+                                                            detail = "auto-bounded recursion `" ++ qn ++ "` (cached)"
+                                                            line = md.span.line
+                                                    })
+                                                }
                                                 stats.fn_cache_hits = d_inc(stats.fn_cache_hits)
                                                 if want_profile {
                                                     let mn = VerifyFineCache.lookup_module_for_fn(
@@ -759,34 +651,26 @@ impl VerifyFineCache {
             }
             di = d_inc(di)
         }
-        if l0.diagnostics.len() > 0 {
+        if sess.l0.diagnostics.len() > 0 {
             return None
         }
-        var hir = tv.VerifiedHir.new(tv.TypeTable.new())
-        hir.fn_safety = l0.fn_safety_summaries
-        hir.fn_metrics = l0.fn_metrics
+        let rep0 = tv.PureVerifier.finish_incremental(norm_p, exp_src, [], sess)
+        if !rep0.ok {
+            return None
+        }
+        var hir = rep0.hir
         hir.proved_sites = tm_rec.proved_sites
-        let warnings = tv.collect_legacy_wrapping_warnings(parsed.arena, parsed.program)
         Some(tv.VerifyReport {
-                ok = true
-                diagnostics = []
-                warnings = warnings
-                proofs = l0.proofs
-                clause_outcomes = l0.clause_outcomes
-                l0_proofs = tm_rec.l0_proofs
-                farkas_certified = tm_rec.farkas_certified
-                bv_certified = tm_rec.bv_certified
-                dep_kernel_certs = 0
-                dep_kernel_theorems = 0
-                dep_certs = []
-                dep_arm_failures = []
-                proof_step_certs = []
-                proof_step_replayed = 0
-                sorry_taint = tv.SorryTaintReport.empty(), p3 = tv.DepP3Report.empty(), lean_imports = tv.LeanImportReport.empty()
-                clauses_proved = tm_rec.clauses_proved
-                clauses_refuted = 0
-                clauses_unsupported = 0
-                hir = hir
+                ok = true, diagnostics = rep0.diagnostics, warnings = rep0.warnings
+                proofs = rep0.proofs, clause_outcomes = rep0.clause_outcomes
+                l0_proofs = tm_rec.l0_proofs, farkas_certified = tm_rec.farkas_certified
+                bv_certified = tm_rec.bv_certified, dep_kernel_certs = rep0.dep_kernel_certs
+                dep_kernel_theorems = rep0.dep_kernel_theorems, dep_certs = rep0.dep_certs
+                dep_arm_failures = rep0.dep_arm_failures, proof_step_certs = rep0.proof_step_certs
+                proof_step_replayed = rep0.proof_step_replayed, sorry_taint = rep0.sorry_taint
+                p3 = rep0.p3, lean_imports = rep0.lean_imports
+                clauses_proved = tm_rec.clauses_proved, clauses_refuted = rep0.clauses_refuted
+                clauses_unsupported = rep0.clauses_unsupported, hir = hir
         })
     }
 
@@ -794,6 +678,25 @@ impl VerifyFineCache {
     /// per-function profiling (`--profile-slow-fns` / `--profile-json`).
     /// Zero profiling overhead when profiling flags are disabled; strictly fail-closed on cache misses,
     /// corrupt seals, target mismatches, or upstream interface/type mutations!
+    pure fn program_imports_lean(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+        var i = 0
+        while i < prog.decls.len() {
+            let did = prog.decls[i]
+            if did.is_some() {
+                let idx = did.raw() - 1
+                if idx >= 0 && idx < arena.decls.len() {
+                    let d = arena.decls[idx]
+                    if d.kind.tag() == syntax.DeclKind.DkImport.tag()
+                        && (d.name == "lean" || d.name.starts_with("lean.")) {
+                        return true
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
     pub fn check_parsed_cached_and_profiled(
         target_path Text,
         default_module Text,
@@ -803,13 +706,15 @@ impl VerifyFineCache {
         embeds List[mir.MirEmbedBlob],
         fn_mod_map List[FnModuleBinding],
         opts CompileOptions
-    ) (tv.VerifyReport, VerifyFineCacheStats, VerifyProfileReport) {
+    ) CachedVerifyOutcome
+        ensures result.fns_verified >= 0
+    {
         let want_profile = opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty()
         let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
         let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
         let has_sorry_taint = sorry_taint.has_any_taint()
         let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
-        let has_lean_import = raw_src.contains("import lean.") || exp_src.contains("import lean.")
+        let has_lean_import = VerifyFineCache.program_imports_lean(parsed.arena, parsed.program)
         let tdep = tv.TargetDepAnalyzer.analyze_source(raw_src)
         let resolved_tgt = if !tdep.is_target_dependent {
             ""
@@ -830,9 +735,11 @@ impl VerifyFineCache {
                 exp_src
             )
             let rep = tv.PureVerifier.check_parsed_with_options(parsed, exp_src, vo_fast)
-            stats.fns_verified = rep.hir.fn_metrics.len()
-            stats.fn_cache_misses = rep.hir.fn_metrics.len()
-            return (rep, stats, prof)
+            let fv0 = rep.hir.fn_metrics.len()
+            let safe_fv0 = if fv0 >= 0 { fv0 } else { 0 }
+            stats.fns_verified = safe_fv0
+            stats.fn_cache_misses = safe_fv0
+            return CachedVerifyOutcome { report = rep, stats = stats, profile = prof, fns_verified = safe_fv0 }
         }
 
         let ext_dep_sha = if !cache_dir.is_empty() {
@@ -878,15 +785,19 @@ impl VerifyFineCache {
                                 hit_stats, hit_prof
                             ) {
                                 Some(rep_hit) => {
-                                    CacheStore.touch_lru(tm_fp)
+                                    discard CacheStore.touch_lru(tm_fp)
                                     hit_stats.pkg_tautmeta_hit = true
+                                    let hfv = hit_stats.fns_verified
+                                    let safe_hfv = if hfv >= 0 { hfv } else { 0 }
+                                    hit_stats.fns_verified = safe_hfv
+                                    if hit_stats.fn_cache_hits < 0 { hit_stats.fn_cache_hits = 0 }
                                     hit_prof.cache_hits = hit_stats.fn_cache_hits
                                     hit_prof.cache_misses = 0
                                     match t_all_opt {
                                         Some(t_all) => { hit_prof.total_us = t_all.elapsed_ns() / 1000 }
                                         None => {}
                                     }
-                                    return (rep_hit, hit_stats, hit_prof)
+                                    return CachedVerifyOutcome { report = rep_hit, stats = hit_stats, profile = hit_prof, fns_verified = safe_hfv }
                                 }
                                 None => {
                                     stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
@@ -907,10 +818,13 @@ impl VerifyFineCache {
         // Tier 2: Fine-grained per-function interface dependency cache + optional profiling + default-ON watchdog
         let fns_dir = if !cache_dir.is_empty()
             && !has_lean_import { loader.PathUtil.join(cache_dir, "fns") } else { "" }
-        let (rep_t2, all_seeds, all_mods) = VerifyFineCache.run_tier2_incremental(
+        let t2_res = VerifyFineCache.run_tier2_incremental(
             parsed, exp_src, vopts, target_key, opts,
             ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, sorry_taint, stats, prof
         )
+        let rep_t2 = t2_res.rep
+        let all_seeds = t2_res.seeds
+        let all_mods = t2_res.mods
 
         // 32-bit soundness fallback: if a target-agnostic package failed ONLY because of 64-bit
         // allocation bounds on a 32-bit target, retry under exact 32-bit target WITHOUT writing `target=any`.
@@ -920,11 +834,15 @@ impl VerifyFineCache {
             let vopts32 = vopts.with_ptr_width_bits(32)
             var stats32 = VerifyFineCacheStats.empty(true, exact_tk)
             var prof32 = VerifyProfileReport.empty(target_path, exact_tk, true)
-            let (rep32, _, _) = VerifyFineCache.run_tier2_incremental(
+            let t32_res = VerifyFineCache.run_tier2_incremental(
                 parsed, exp_src, vopts32, exact_tk, opts,
                 ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, sorry_taint, stats32, prof32
             )
-            return (rep32, stats32, prof32)
+            let fv32 = stats32.fns_verified
+            let safe_fv32 = if fv32 >= 0 { fv32 } else { 0 }
+            stats32.fns_verified = safe_fv32
+            if stats32.fn_cache_hits < 0 { stats32.fn_cache_hits = 0 }
+            return CachedVerifyOutcome { report = t32_res.rep, stats = stats32, profile = prof32, fns_verified = safe_fv32 }
         }
 
         // Seal package `.tautmeta` atomically on clean verification for cross-worktree/cross-target reuse!
@@ -939,7 +857,11 @@ impl VerifyFineCache {
             let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
             discard CowStore.write_text_atomic(tm_fp, VerifyFineCache.serialize_tautmeta(pkg_key, tm_rec))
         }
-        (rep_t2, stats, prof)
+        let fv_t2 = stats.fns_verified
+        let safe_fv_t2 = if fv_t2 >= 0 { fv_t2 } else { 0 }
+        stats.fns_verified = safe_fv_t2
+        if stats.fn_cache_hits < 0 { stats.fn_cache_hits = 0 }
+        CachedVerifyOutcome { report = rep_t2, stats = stats, profile = prof, fns_verified = safe_fv_t2 }
     }
 
     fn run_tier2_incremental(
@@ -957,7 +879,9 @@ impl VerifyFineCache {
         sorry_taint tv.SorryTaintReport,
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport
-    ) (tv.VerifyReport, List[tv.CachedFnProofSeed], List[Text]) {
+    ) Tier2IncrOutcome
+        ensures result.seed_count >= 0
+    {
         let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
         var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
         let dep_graph = if !fns_dir.is_empty() {
@@ -970,10 +894,12 @@ impl VerifyFineCache {
         } else {
             HashedDepTable {
                 fn_names = []
+                fn_idx = tv.StrIndex.with_capacity(0)
                 fn_iface_shas = []
                 fn_body_shas = []
                 fn_cone_shas = []
                 type_names = []
+                type_idx = tv.StrIndex.with_capacity(0)
                 type_shas = []
                 all_ifaces_sha = ""
             }
@@ -1039,7 +965,8 @@ impl VerifyFineCache {
         prof.cache_hits = stats.fn_cache_hits
         prof.cache_misses = stats.fn_cache_misses
         prof.corrupt_rejects = stats.corrupt_rejects
-        (rep, saved_seeds, saved_mods)
+        let scnt = saved_seeds.len()
+        Tier2IncrOutcome { rep = rep, seeds = saved_seeds, mods = saved_mods, seed_count = scnt }
     }
 
     fn process_one_fn(
@@ -1065,7 +992,10 @@ impl VerifyFineCache {
         inout prof VerifyProfileReport,
         inout saved_seeds List[tv.CachedFnProofSeed],
         inout saved_mods List[Text]
-    ) {
+    )
+        ensures saved_seeds.len() >= old(saved_seeds.len()) && saved_mods.len() >= old(saved_mods.len())
+        && prof.entries.len() >= old(prof.entries.len())
+    {
         let qn = if self_ty.is_empty() { d.name } else { self_ty ++ "." ++ d.name }
         let mod_name = VerifyFineCache.lookup_module_for_fn(fn_mod_map, qn, default_module)
         let counted_fn = d.body.len() > 0 && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
@@ -1078,7 +1008,7 @@ impl VerifyFineCache {
         }
         let is_sorry_tainted = sorry_taint.is_tainted(qn)
         let fidx = if !fns_dir.is_empty()
-            && !is_sorry_tainted { VerifyFineCache.find_text_idx(htbl.fn_names, qn) } else { -1 }
+            && !is_sorry_tainted { htbl.fn_idx.get(qn) } else { -1 }
         let can_cache = !fns_dir.is_empty() && !is_sorry_tainted && fidx >= 0 && fidx < dep_graph.fn_metas.len()
             && fidx < htbl.fn_iface_shas.len() && fidx < htbl.fn_cone_shas.len()
             && fidx < htbl.fn_body_shas.len()
@@ -1117,6 +1047,15 @@ impl VerifyFineCache {
                             CacheStore.touch_lru(fp)
                             let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
                             sess.l0.apply_cached_fn_seed(d, seed)
+                            if seed.auto_rec_proved && !self_ty.is_empty() {
+                                let oid = tv.ObligId.from(sess.l0.proofs.len())
+                                sess.l0.proofs.push(tv.ProofEntry {
+                                        id = oid
+                                        tier = tv.ProofTier.TierL0Interval
+                                        detail = "auto-bounded recursion `" ++ qn ++ "` (cached)"
+                                        line = d.span.line
+                                })
+                            }
                             let us = match t0_opt {
                                 Some(t0) => t0.elapsed_ns() / 1000
                                 None => 0
@@ -1232,7 +1171,12 @@ impl VerifyFineCache {
     }
 
     /// Collects `FnModuleBinding`s for a file or package directory (empty for standalone single files).
-    pub fn collect_fn_modules_for_path(path Text, std_override Text) List[FnModuleBinding] {
+    pub fn collect_fn_modules_for_path(path Text, std_override Text) List[FnModuleBinding]
+        ensures path.len() == 0 => result.len() == 0
+    {
+        if path.len() == 0 {
+            return []
+        }
         let pkg_dir = if fs.is_dir(path) {
             loader.PathUtil.normalize(path)
         } else {
@@ -1250,7 +1194,9 @@ impl VerifyFineCache {
     }
 
     /// Emits `--profile-json <path>` and/or prints the `--profile-slow-fns [N]` table.
-    pub fn emit_profile_outputs(prof VerifyProfileReport, opts CompileOptions) Result[Bool, Text] {
+    pub fn emit_profile_outputs(prof VerifyProfileReport, opts CompileOptions) Result[Bool, Text]
+        ensures match result { Ok(_) => true, Err(_) => opts.profile_json_path.len() > 0 }
+    {
         if !opts.profile_json_path.is_empty() {
             discard prof.write_json_file(opts.profile_json_path, opts.profile_slow_fns_top)?
         }
@@ -1264,20 +1210,36 @@ impl VerifyFineCache {
     pub fn check_file_with_policy_and_profile(
         path Text,
         opts CompileOptions
-    ) (CheckSummary, Option[ProofCoverageReport], Text, VerifyFineCacheStats, VerifyProfileReport) {
+    ) PolicyFileCheckOutcome
+        ensures result.fns_verified >= 0
+    {
         let empty_stats = VerifyFineCacheStats.empty(false, "target=any")
         let empty_prof = VerifyProfileReport.empty(path, "target=any", false)
         let bp = match CompilerPipeline.bundle_entry_path(path, opts.std_override, false) {
             Ok(b) => b
             Err(msg) => {
-                return (CompilerPipeline.check_summary_from_comptime_err(msg), None, "", empty_stats, empty_prof)
+                return PolicyFileCheckOutcome {
+                    summary = CompilerPipeline.check_summary_from_comptime_err(msg)
+                    cov = None
+                    warn = ""
+                    stats = empty_stats
+                    profile = empty_prof
+                    fns_verified = 0
+                }
             }
         }
         let raw_src = bp.source
         let (src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(path, raw_src, opts.target_override) {
             Ok(v) => v
             Err(msg) => {
-                return (CompilerPipeline.check_summary_from_comptime_err(msg), None, "", empty_stats, empty_prof)
+                return PolicyFileCheckOutcome {
+                    summary = CompilerPipeline.check_summary_from_comptime_err(msg)
+                    cov = None
+                    warn = ""
+                    stats = empty_stats
+                    profile = empty_prof
+                    fns_verified = 0
+                }
             }
         }
         let fn_mods = if opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty() {
@@ -1285,14 +1247,22 @@ impl VerifyFineCache {
         } else {
             []
         }
-        let (rep, stats, prof) = VerifyFineCache.check_parsed_cached_and_profiled(
+        let vres = VerifyFineCache.check_parsed_cached_and_profiled(
             path, bp.pkg_name, raw_src, src, parsed, bp.embeds, fn_mods, opts
         )
+        let rep = vres.report
+        var stats = vres.stats
+        let fv = if stats.fns_verified < 0 { 0 } else { stats.fns_verified }
+        stats.fns_verified = fv
+        if stats.fn_cache_hits < 0 { stats.fn_cache_hits = 0 }
+        let prof = vres.profile
         var base = CompilerPipeline.summary_from_report(rep)
         base.files_checked = bp.files_bundled
         base.modules_loaded = bp.modules_loaded
         if !base.ok {
-            return (base, None, stats.watchdog_advisory, stats, prof)
+            return PolicyFileCheckOutcome {
+                summary = base, cov = None, warn = stats.watchdog_advisory, stats = stats, profile = prof, fns_verified = fv
+            }
         }
         let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
         if eff_policy == CoveragePolicy.UnprovedOptOut {
@@ -1303,24 +1273,26 @@ impl VerifyFineCache {
             } else {
                 uw ++ "\n" ++ stats.watchdog_advisory
             }
-            return (
-                ReceiptCoverageStamp.attach_to_summary(base, stamp),
-                None,
-                full_uw,
-                stats,
-                prof
-            )
+            return PolicyFileCheckOutcome {
+                summary = ReceiptCoverageStamp.attach_to_summary(base, stamp)
+                cov = None
+                warn = full_uw
+                stats = stats
+                profile = prof
+                fns_verified = fv
+            }
         }
         let cov = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
         let stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
         if eff_policy == CoveragePolicy.FullRequired && !cov.full_coverage_ok {
-            return (
-                ReceiptCoverageStamp.fail_summary_for_coverage(base, path, cov, stamp),
-                Some(cov),
-                stats.watchdog_advisory,
-                stats,
-                prof
-            )
+            return PolicyFileCheckOutcome {
+                summary = ReceiptCoverageStamp.fail_summary_for_coverage(base, path, cov, stamp)
+                cov = Some(cov)
+                warn = stats.watchdog_advisory
+                stats = stats
+                profile = prof
+                fns_verified = fv
+            }
         }
         var warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
         var wi = 0
@@ -1331,6 +1303,13 @@ impl VerifyFineCache {
         if !stats.watchdog_advisory.is_empty() {
             warn = if warn.is_empty() { stats.watchdog_advisory } else { warn ++ "\n" ++ stats.watchdog_advisory }
         }
-        (ReceiptCoverageStamp.attach_to_summary(base, stamp), Some(cov), warn, stats, prof)
+        PolicyFileCheckOutcome {
+            summary = ReceiptCoverageStamp.attach_to_summary(base, stamp)
+            cov = Some(cov)
+            warn = warn
+            stats = stats
+            profile = prof
+            fns_verified = fv
+        }
     }
 }

@@ -325,7 +325,12 @@ impl ThreeSurfaceReceiptEmitter {
         target Text,
         src Text,
         opts ThreeSurfaceOptions
-    ) Result[ThreeSurfaceReceiptResult, Text] {
+    ) Result[ThreeSurfaceReceiptResult, Text]
+        ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 {
+            return Err("empty source for three-surface receipt")
+        }
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(target, src)?
         let rep = tv.PureVerifier.check_parsed(parsed, expanded, false)
 
@@ -913,7 +918,17 @@ impl ThreeSurfaceReceiptEmitter {
     }
 
     /// Fail-closed verification of any Three-Surface receipt via `taut_kernel.ReceiptAuditor`.
-    pub pure fn verify_receipt(receipt_json Text, strict Bool) taut_kernel.AuditReport {
+    pub pure fn verify_receipt(receipt_json Text, strict Bool) taut_kernel.AuditReport
+        ensures receipt_json.len() == 0 => result.total == 0
+    {
+        if receipt_json.len() == 0 {
+            return taut_kernel.AuditReport.fail(
+                "taut-receipt-v1",
+                0,
+                0,
+                taut_kernel.CheckResult.rejected(taut_kernel.KernelErrCode.InvalidInput, "empty receipt JSON")
+            )
+        }
         let aud = taut_kernel.ReceiptAuditor.new()
         if strict {
             aud.audit_json_strict(receipt_json)
@@ -923,7 +938,9 @@ impl ThreeSurfaceReceiptEmitter {
     }
 
     /// CLI helper for `tautc check --three-surface-receipt [--lock-specs <lock>] [--receipt-out <out>] <file>`.
-    pub fn run_cli(path Text, opts CompileOptions) PccCliResult {
+    pub fn run_cli(path Text, opts CompileOptions) PccCliResult
+        ensures result.exit_code >= 0 && result.exit_code <= 1
+    {
         let src = match CompilerPipeline.bundle_source_with_local_imports(path) {
             Ok(s) => s
             Err(e) => { return PccCliResult.fail(e, PccCliRunner.err_json(taut_kernel.THREE_SURFACE_SCHEMA, path, "error", e)) }

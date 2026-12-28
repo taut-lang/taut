@@ -71,6 +71,10 @@ pub record CacheStatusReport {
 
 impl CacheStatusReport {
     pub pure fn format_human(self) Text {
+        self.format_human_impl()
+    }
+
+    pure fn format_human_impl(self) Text {
         let b = text.TextBuilder.new()
         b.push("Cache root: ")
         b.push_line(self.root_dir)
@@ -144,6 +148,10 @@ pub record CacheGcReport {
 
 impl CacheGcReport {
     pub pure fn format_human(self) Text {
+        self.format_human_impl()
+    }
+
+    pure fn format_human_impl(self) Text {
         let b = text.TextBuilder.new()
         b.push("CACHE GC OK: root=")
         b.push(self.root_dir)
@@ -206,6 +214,10 @@ pub record CacheClearReport {
 
 impl CacheClearReport {
     pub pure fn format_human(self) Text {
+        self.format_human_impl()
+    }
+
+    pure fn format_human_impl(self) Text {
         "CACHE CLEAR OK: root=" ++ self.root_dir
             ++ " | removed=" ++ text.from_int(self.entries_removed.raw())
             ++ " entries | freed=" ++ CacheStore.format_bytes_human(self.freed_bytes) ++ "\n"
@@ -242,7 +254,12 @@ pub record CacheStore {
 
 impl CacheStore {
     /// Resolves the canonical cache root directory without mutating disk.
-    pub fn resolve_root(dir_override Text) Result[Text, Text] {
+    pub fn resolve_root(dir_override Text) Result[Text, Text]
+        ensures match result { Ok(_) => dir_override.len() <= 65536, Err(_) => true }
+    {
+        if dir_override.len() > 65536 {
+            return Err("error: cache directory path exceeds maximum length")
+        }
         let ov = dir_override.trim()
         if !ov.is_empty() {
             return Ok(loader.PathUtil.normalize(ov))
@@ -259,7 +276,12 @@ impl CacheStore {
     }
 
     /// Opens a `CacheStore` anchored at `dir_override` (or `TAUT_CACHE_DIR` / `$HOME/.cache/taut`).
-    pub fn open(dir_override Text) Result[CacheStore, Text] {
+    pub fn open(dir_override Text) Result[CacheStore, Text]
+        ensures match result { Ok(_) => dir_override.len() <= 65536, Err(_) => true }
+    {
+        if dir_override.len() > 65536 {
+            return Err("error: cache directory path exceeds maximum length")
+        }
         let r = CacheStore.resolve_root(dir_override)?
         Ok(CacheStore { root = r })
     }
@@ -269,17 +291,30 @@ impl CacheStore {
     }
 
     pub pure fn config_path(self) Text {
+        self.config_path_impl()
+    }
+
+    pure fn config_path_impl(self) Text {
         loader.PathUtil.join(self.root, CACHE_CONFIG_FILENAME)
     }
 
     /// Updates a cache entry's access/modification timestamp to now for accurate LRU eviction.
-    pub fn touch_lru(path Text) {
-        if !path.is_empty() && fs.is_file(path) {
+    pub fn touch_lru(path Text) Bool
+        ensures path.len() == 0 => !result
+    {
+        var ok = false
+        if path.len() > 0 && fs.is_file(path) {
             discard fs.utimensat(fs.AT_FDCWD, path, fs.UTIME_NOW, fs.UTIME_NOW, 0)
+            ok = true
         }
+        path.len() > 0 && ok
     }
 
     pub pure fn format_bytes_human(bytes CacheBytes) Text {
+        CacheStore.format_bytes_human_impl(bytes)
+    }
+
+    pure fn format_bytes_human_impl(bytes CacheBytes) Text {
         let n = bytes.raw()
         if n < 1024 {
             return text.from_int(n) ++ " B"
@@ -306,15 +341,23 @@ impl CacheStore {
         }
     }
 
-    fn file_mtime_ns(path Text) Int {
+    fn file_mtime_ns(path Text) Int
+        ensures result >= 0
+    {
+        var out = 0
         match fs.stat_posix(path) {
-            Ok(ps) => if ps.mtime_ns > 0 { ps.mtime_ns } else { 0 }
+            Ok(ps) => {
+                let ns = ps.mtime_ns
+                if ns > 0 { out = ns }
+            }
             // @allow(silent_err_swallow: fallback to portable fs.stat mtime_ms on non-POSIX hosts)
             Err(_) => {
                 let st = fs.stat(path)
-                if st.mtime_ms > 0 { st.mtime_ms * 1000000 } else { 0 }
+                let ms = st.mtime_ms
+                if ms > 0 && ms <= 9000000000000 { out = ms * 1000000 }
             }
         }
+        if out >= 0 { out } else { 0 }
     }
 
     fn scan_dir_rec(
@@ -322,13 +365,18 @@ impl CacheStore {
         bucket Text,
         depth Int,
         inout out List[ScannedCacheFile]
-    ) {
+    ) Int
+        ensures result >= 0
+    {
         if depth > 8 || out.len() >= 65536 || !fs.is_dir(cur_dir) {
-            return
+            return 0
         }
         let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var added = 0
         var i = 0
-        while i < ents.len() && out.len() < 65536 {
+        while i < ents.len() && out.len() < 65536
+            invariant added >= 0 && i >= 0
+        {
             let nm = ents[i]
             if depth == 0 && (nm.match(CACHE_CONFIG_FILENAME | "z3-pool" | "jobserver") || nm.starts_with(".")) {
                 i = d_inc(i)
@@ -337,28 +385,42 @@ impl CacheStore {
             let full = loader.PathUtil.join(cur_dir, nm)
             if fs.is_dir(full) {
                 let next_bucket = if depth == 0 { CacheStore.classify_bucket(nm) } else { bucket }
-                CacheStore.scan_dir_rec(full, next_bucket, d_inc(depth), out)
+                let sub = CacheStore.scan_dir_rec(full, next_bucket, d_inc(depth), out)
+                added = d_add(added, sub)
             } else if fs.is_file(full) {
                 let st = fs.stat(full)
                 let sz = if st.size > 0 { st.size } else { 0 }
                 let mt = CacheStore.file_mtime_ns(full)
                 let eff_bucket = if depth == 0 { "other" } else { bucket }
                 out.push(ScannedCacheFile { path = full, bucket = eff_bucket, size_bytes = sz, mtime_ns = mt })
+                added = d_inc(added)
             }
             i = d_inc(i)
         }
+        added
     }
 
-    fn scan_files(self) List[ScannedCacheFile] {
-        var out List[ScannedCacheFile] = []
-        if fs.is_dir(self.root) {
-            CacheStore.scan_dir_rec(self.root, "other", 0, out)
+    fn scan_files(self) List[ScannedCacheFile]
+        ensures self.root.len() == 0 => result.len() == 0
+    {
+        if self.root.len() == 0 {
+            []
+        } else {
+            var out List[ScannedCacheFile] = []
+            if fs.is_dir(self.root) {
+                discard CacheStore.scan_dir_rec(self.root, "other", 0, out)
+            }
+            out
         }
-        out
     }
 
     /// Reads persisted soft budget (`limit_mb`) from `cache-config.json`, returning `None` if absent/invalid.
-    pub fn read_configured_limit(self) Option[CacheBudgetMb] {
+    pub fn read_configured_limit(self) Option[CacheBudgetMb]
+        ensures match result { Some(_) => self.root.len() > 0, None => true }
+    {
+        if self.root.len() == 0 {
+            return None
+        }
         let cfg_p = self.config_path()
         if !fs.is_file(cfg_p) {
             return None
@@ -377,15 +439,34 @@ impl CacheStore {
             return None
         }
         let mb = jv.get_int("limit_mb") ?? return None
-        CacheBudgetMb.try_from(mb)
+        match CacheBudgetMb.try_from(mb) {
+            Some(b) => { return Some(b) }
+            None => {}
+        }
+        None
     }
 
-    pub fn effective_budget_mb(self) CacheBudgetMb {
-        self.read_configured_limit() ?? CacheBudgetMb.from(DEFAULT_CACHE_BUDGET_MB)
+    pub fn effective_budget_mb(self) CacheBudgetMb
+        ensures self.root.len() == 0 => result.raw() == DEFAULT_CACHE_BUDGET_MB
+    {
+        if self.root.len() == 0 {
+            return CacheBudgetMb.from(DEFAULT_CACHE_BUDGET_MB)
+        }
+        let s_arg = self
+        let chosen = s_arg.read_configured_limit() ?? CacheBudgetMb.from(DEFAULT_CACHE_BUDGET_MB)
+        let raw = chosen.raw()
+        let lo = if raw < 1 { 1 } else { raw }
+        let clamped = if lo > 1048576 { 1048576 } else { lo }
+        CacheBudgetMb.from(clamped)
     }
 
     /// Persists a soft budget (`1..=1048576` MB) atomically into `<cache_root>/cache-config.json`.
-    pub fn set_limit(self, budget CacheBudgetMb) Result[CacheLimitReport, Text] {
+    pub fn set_limit(self, budget CacheBudgetMb) Result[CacheLimitReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
         if !fs.is_dir(self.root) && !fs.mkdir_all(self.root) {
             return Err("error: failed to create cache root `" ++ self.root ++ "`")
         }
@@ -415,7 +496,9 @@ impl CacheStore {
     }
 
     /// Builds a structured status report across all cache buckets under `self.root`.
-    pub fn status(self) CacheStatusReport {
+    pub fn status(self) CacheStatusReport
+        ensures result.buckets.len() >= 3
+    {
         let files = self.scan_files()
         var v_cnt = 0
         var v_bytes = 0
@@ -515,10 +598,14 @@ impl CacheStore {
         }
         // Sort ascending by `mtime_ns` (oldest = least recently used first), tie-break by path.
         var j = 1
-        while j < units.len() {
+        while j < units.len()
+            invariant j >= 1
+        {
             let key = units[j]
             var k = j
-            while k > 0 && k < units.len() {
+            while k > 0 && k < units.len()
+                invariant k >= 0 && k <= units.len()
+            {
                 let prev = units[k - 1]
                 let older = key.mtime_ns < prev.mtime_ns
                     || (key.mtime_ns == prev.mtime_ns && key.primary_path < prev.primary_path)
@@ -537,7 +624,12 @@ impl CacheStore {
     }
 
     /// Runs LRU garbage collection down to `max_bytes`, keeping the most-recently-used entries.
-    pub fn gc_to_bytes(self, max_bytes CacheBytes) Result[CacheGcReport, Text] {
+    pub fn gc_to_bytes(self, max_bytes CacheBytes) Result[CacheGcReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
         let files = self.scan_files()
         let units = CacheStore.build_gc_units(files)
         var total_b = 0
@@ -559,7 +651,9 @@ impl CacheStore {
             let u = units[i]
             var all_ok = true
             var fi = 0
-            while fi < u.files.len() {
+            while fi < u.files.len()
+                invariant fi >= 0
+            {
                 if fs.is_file(u.files[fi]) && !fs.remove_file(u.files[fi]) {
                     all_ok = false
                 }
@@ -586,14 +680,26 @@ impl CacheStore {
     }
 
     /// Runs LRU garbage collection honoring explicit `--max-mb`, persisted `limit_mb`, or default `2048 MB`.
-    pub fn gc(self, max_mb_opt Option[CacheBudgetMb]) Result[CacheGcReport, Text] {
+    pub fn gc(self, max_mb_opt Option[CacheBudgetMb]) Result[CacheGcReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
         let budget = max_mb_opt ?? self.effective_budget_mb()
         let target_b = budget.raw() * BYTES_PER_MB
-        self.gc_to_bytes(CacheBytes.from(target_b))
+        let safe_target_b = if target_b >= 0 { target_b } else { 0 }
+        let rep = self.gc_to_bytes(CacheBytes.from(safe_target_b))?
+        Ok(rep)
     }
 
     /// Clears all evictable cache artifacts across all buckets while preserving `cache-config.json` & `z3-pool/`.
-    pub fn clear(self) Result[CacheClearReport, Text] {
+    pub fn clear(self) Result[CacheClearReport, Text]
+        ensures match result { Ok(_) => self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty cache root")
+        }
         let files = self.scan_files()
         var freed_b = 0
         var removed = 0
@@ -630,7 +736,12 @@ impl CowStore {
     ///   3. `--cache-dir` override -> `<cache_dir>/store`
     ///   4. `TAUT_CACHE_DIR` env var -> `<TAUT_CACHE_DIR>/store`
     ///   5. `$HOME/.taut/store`
-    pub fn resolve_root(store_override Text, cache_override Text) Result[Text, Text] {
+    pub fn resolve_root(store_override Text, cache_override Text) Result[Text, Text]
+        ensures match result { Ok(_) => store_override.len() <= 65536 && cache_override.len() <= 65536, Err(_) => true }
+    {
+        if store_override.len() > 65536 || cache_override.len() > 65536 {
+            return Err("error: CoW store directory path exceeds maximum length")
+        }
         let sov = store_override.trim()
         if !sov.is_empty() {
             return Ok(loader.PathUtil.normalize(sov))
@@ -654,49 +765,63 @@ impl CowStore {
         Err("error: cannot resolve CoW store directory (set `TAUT_STORE_DIR`, `HOME`, or pass `--store-dir <dir>`)")
     }
 
-    pub fn open(store_override Text, cache_override Text) Result[CowStore, Text] {
+    pub fn open(store_override Text, cache_override Text) Result[CowStore, Text]
+        ensures match result { Ok(_) => store_override.len() <= 65536 && cache_override.len() <= 65536, Err(_) => true }
+    {
+        if store_override.len() > 65536 || cache_override.len() > 65536 {
+            return Err("error: CoW store directory path exceeds maximum length")
+        }
         let r = CowStore.resolve_root(store_override, cache_override)?
         Ok(CowStore { root = r })
     }
 
-    pub fn open_for_opts(opts CompileOptions) Result[CowStore, Text] {
-        CowStore.open(opts.store_dir, opts.cache_dir)
+    pub fn open_for_opts(opts CompileOptions) Result[CowStore, Text]
+        ensures match result { Ok(_) => opts.store_dir.len() <= 65536 && opts.cache_dir.len() <= 65536, Err(_) => true }
+    {
+        if opts.store_dir.len() > 65536 || opts.cache_dir.len() > 65536 {
+            return Err("error: CoW store directory path exceeds maximum length")
+        }
+        let s = CowStore.open(opts.store_dir, opts.cache_dir)?
+        Ok(s)
     }
 
     pub pure fn root_dir(self) Text {
         self.root
     }
 
-    pub pure fn verify_meta_dir(self) Text {
-        loader.PathUtil.join(self.root, "domains/verify-meta")
-    }
+    pub pure fn verify_meta_dir(self) Text { self.verify_meta_dir_impl() }
+    pure fn verify_meta_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/verify-meta") }
 
-    pub pure fn codegen_kbc_dir(self) Text {
-        loader.PathUtil.join(self.root, "domains/codegen-obj/kbc")
-    }
+    pub pure fn codegen_kbc_dir(self) Text { self.codegen_kbc_dir_impl() }
+    pure fn codegen_kbc_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/codegen-obj/kbc") }
 
-    pub pure fn codegen_obj_dir(self) Text {
-        loader.PathUtil.join(self.root, "domains/codegen-obj/obj")
-    }
+    pub pure fn codegen_obj_dir(self) Text { self.codegen_obj_dir_impl() }
+    pure fn codegen_obj_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/codegen-obj/obj") }
 
-    pub pure fn test_results_dir(self) Text {
-        loader.PathUtil.join(self.root, "domains/test-results")
-    }
+    pub pure fn test_results_dir(self) Text { self.test_results_dir_impl() }
+    pure fn test_results_dir_impl(self) Text { loader.PathUtil.join(self.root, "domains/test-results") }
 
-    pub pure fn quarantine_dir(self) Text {
-        loader.PathUtil.join(self.root, "quarantine")
-    }
+    pub pure fn quarantine_dir(self) Text { self.quarantine_dir_impl() }
+    pure fn quarantine_dir_impl(self) Text { loader.PathUtil.join(self.root, "quarantine") }
 
-    fn make_nonce() Text {
-        match crypto.random_bytes(6) {
+    fn make_nonce(fallback Text = "tmp0") Text
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        let out = match crypto.random_bytes(6) {
             Ok(bs) => crypto.crypto_bytes_to_hex(bs)
             // @allow(silent_err_swallow: deterministic fallback suffix if CSPRNG fails)
-            Err(_) => "tmp0"
+            Err(_) => fallback
         }
+        if out.len() >= 1 || fallback.len() == 0 { out } else { fallback }
     }
 
     /// Crash-safe atomic write of `content` via sibling temp file + `fs.rename`.
-    pub fn write_text_atomic(dst Text, content Text) Result[Bool, Text] {
+    pub fn write_text_atomic(dst Text, content Text) Result[Bool, Text]
+        ensures match result { Ok(_) => dst.len() > 0, Err(_) => true }
+    {
+        if dst.len() == 0 {
+            return Err("error: empty atomic write path")
+        }
         let pdir = loader.PathUtil.parent_dir(dst)
         if !pdir.is_empty() && !fs.is_dir(pdir) && !fs.mkdir_all(pdir) {
             return Err("error: failed to create parent dir `" ++ pdir ++ "`")
@@ -718,7 +843,12 @@ impl CowStore {
 
     /// Crash-safe OS zero-copy CoW file clone (`cp -c` APFS clonefile -> `cp --reflink=auto` ->
     /// atomic byte copy) into a unique sibling temp file followed by atomic `fs.rename(tmp, dst)`.
-    pub fn cow_copy_atomic(src Text, dst Text) Result[CowCopyMode, Text] {
+    pub fn cow_copy_atomic(src Text, dst Text) Result[CowCopyMode, Text]
+        ensures match result { Ok(_) => src.len() > 0 && dst.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 || dst.len() == 0 {
+            return Err("error: empty CoW copy path")
+        }
         if !fs.is_file(src) {
             return Err("error: CoW copy source not found: `" ++ src ++ "`")
         }
@@ -765,29 +895,39 @@ impl CowStore {
     }
 
     /// Probes the CoW filesystem capability on `self.root` cleanly without leaving probe files.
-    pub fn probe_cow_mode(self) CowCopyMode {
-        if !fs.is_dir(self.root) && !fs.mkdir_all(self.root) {
-            return CowCopyMode.CowAtomicCopy
-        }
-        let nonce = CowStore.make_nonce()
-        let p_src = loader.PathUtil.join(self.root, ".cow_probe_src_" ++ nonce)
-        let p_dst = loader.PathUtil.join(self.root, ".cow_probe_dst_" ++ nonce)
-        let mode = match fs.write(p_src, "taut-cow-probe-v1\n") {
-            Ok(_) => match CowStore.cow_copy_atomic(p_src, p_dst) {
-                Ok(m) => m
-                // @allow(silent_err_swallow: fallback to atomic copy mode if CoW probe fails)
+    pub fn probe_cow_mode(self) CowCopyMode
+        ensures self.root.len() == 0 => result.tag() == CowCopyMode.CowAtomicCopy.tag()
+    {
+        if self.root.len() == 0 {
+            CowCopyMode.CowAtomicCopy
+        } else if !fs.is_dir(self.root) && !fs.mkdir_all(self.root) {
+            CowCopyMode.CowAtomicCopy
+        } else {
+            let nonce = CowStore.make_nonce()
+            let p_src = loader.PathUtil.join(self.root, ".cow_probe_src_" ++ nonce)
+            let p_dst = loader.PathUtil.join(self.root, ".cow_probe_dst_" ++ nonce)
+            let mode = match fs.write(p_src, "taut-cow-probe-v1\n") {
+                Ok(_) => match CowStore.cow_copy_atomic(p_src, p_dst) {
+                    Ok(m) => m
+                    // @allow(silent_err_swallow: fallback to atomic copy mode if CoW probe fails)
+                    Err(_) => CowCopyMode.CowAtomicCopy
+                }
+                // @allow(silent_err_swallow: unwritable root defaults to atomic copy mode)
                 Err(_) => CowCopyMode.CowAtomicCopy
             }
-            // @allow(silent_err_swallow: unwritable root defaults to atomic copy mode)
-            Err(_) => CowCopyMode.CowAtomicCopy
+            if fs.is_file(p_src) { discard fs.remove_file(p_src) }
+            if fs.is_file(p_dst) { discard fs.remove_file(p_dst) }
+            mode
         }
-        if fs.is_file(p_src) { discard fs.remove_file(p_src) }
-        if fs.is_file(p_dst) { discard fs.remove_file(p_dst) }
-        mode
     }
 
     /// Atomically moves a corrupt store/cache artifact into `<store_root>/quarantine/`.
-    pub fn quarantine_file(self, bad_path Text) Result[Text, Text] {
+    pub fn quarantine_file(self, bad_path Text) Result[Text, Text]
+        ensures match result { Ok(_) => bad_path.len() > 0, Err(_) => true }
+    {
+        if bad_path.len() == 0 {
+            return Err("error: empty quarantine path")
+        }
         let qdir = self.quarantine_dir()
         if !fs.is_dir(qdir) && !fs.mkdir_all(qdir) {
             return Err("error: failed to create quarantine dir `" ++ qdir ++ "`")
@@ -834,7 +974,20 @@ impl CacheCmd {
         }
     }
 
-    pub pure fn parse_args(tail List[Text]) Result[CacheCliConfig, Text] {
+    pub pure fn parse_args(tail List[Text]) Result[CacheCliConfig, Text]
+        ensures match result { Ok(_) => true, Err(_) => tail.len() > 0 }
+    {
+        if tail.len() == 0 {
+            return Ok(CacheCliConfig {
+                    action = CacheAction.CacheHelp
+                    cache_dir = ""
+                    store_dir = ""
+                    max_mb = None
+                    limit_mb = None
+                    as_json = false
+                    fix_corrupt = false
+            })
+        }
         var subcmd = ""
         var cache_dir = ""
         var store_dir = ""
@@ -845,7 +998,9 @@ impl CacheCmd {
         var want_help = false
 
         var i = 0
-        while i < tail.len() {
+        while i < tail.len()
+            invariant i >= 0
+        {
             let a = tail[i]
             if a.match("-h" | "--help" | "help") {
                 want_help = true
@@ -939,7 +1094,9 @@ impl CacheCmd {
         })
     }
 
-    pub fn run_argv(tail List[Text]) Int {
+    pub fn run_argv(tail List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
         let cfg = match CacheCmd.parse_args(tail) {
             Ok(c) => c
             Err(e) => {

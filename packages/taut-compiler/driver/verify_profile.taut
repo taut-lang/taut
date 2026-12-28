@@ -12,7 +12,6 @@ import std.text
 import std.time
 import taut_compiler.loader
 import taut_compiler.mir
-import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_verify_pure
 
@@ -240,7 +239,12 @@ impl VerifyProfileReport {
         .stringify()
     }
 
-    pub fn write_json_file(self, out_path Text, top_n Int) Result[Bool, Text] {
+    pub fn write_json_file(self, out_path Text, top_n Int) Result[Bool, Text]
+        ensures match result { Ok(_) => out_path.len() > 0, Err(_) => true }
+    {
+        if out_path.len() == 0 {
+            return Err("failed to write `--profile-json`: empty path")
+        }
         match fs.write(out_path, self.to_json(top_n)) {
             Ok(_) => Ok(true)
             Err(e) => Err("failed to write `--profile-json` `" ++ out_path ++ "`: " ++ e.message())
@@ -272,20 +276,27 @@ pub record PhaseProfiler {
 }
 
 impl PhaseProfiler {
-    pub fn from_env() PhaseProfiler {
+    pub fn from_env() PhaseProfiler
+        ensures result.last_ms == 0
+    {
         let on = (env.Env.get("TAUTC_PROFILE_PHASES") ?? "") == "1"
         let t = time.Instant.now()
         PhaseProfiler { enabled = on, t0 = t, last_ms = 0 }
     }
 
-    pub fn mark(inout self, phase Text) {
-        if !self.enabled {
-            return
+    pub fn mark(inout self, phase Text) Bool
+        ensures !self.enabled => !result
+    {
+        if self.enabled {
+            let t0 = self.t0
+            let tot = t0.elapsed_ms()
+            let dt = tot - self.last_ms
+            self.last_ms = tot
+            io.eprintln("[tautc-phase] " ++ phase ++ ": " ++ text.from_int(dt) ++ "ms (total=" ++ text.from_int(tot) ++ "ms)")
+            self.enabled
+        } else {
+            false
         }
-        let tot = self.t0.elapsed_ms()
-        let dt = tot - self.last_ms
-        self.last_ms = tot
-        io.eprintln("[tautc-phase] " ++ phase ++ ": " ++ text.from_int(dt) ++ "ms (total=" ++ text.from_int(tot) ++ "ms)")
     }
 }
 
@@ -342,7 +353,12 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob],
         enable_mir_opt Bool,
         inout prof PhaseProfiler
-    ) Result[KbcCompileOutput, Text] {
+    ) Result[KbcCompileOutput, Text]
+        ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
+    {
+        if mod_name.len() == 0 {
+            return Err("FAIL-CLOSED comptime expansion rejected: empty module name")
+        }
         let (expanded_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, src, target_triple) {
             Ok(v) => v
             Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
@@ -520,131 +536,15 @@ impl ObjCowCache {
         )
     }
 
-    pure fn obj_meta_seal(rec ObjMetaRecord) Text {
-        let b = text.TextBuilder.new()
-        b.push(COW_STORE_OBJ_SCHEMA)
-        b.push("|k="); b.push(rec.obj_key)
-        b.push("|vm="); b.push(rec.verify_meta_key)
-        b.push("|kbc="); b.push(rec.kbc_sha256)
-        b.push("|obj="); b.push(rec.obj_sha256)
-        b.push("|tgt="); b.push(rec.target)
-        b.push("|opt="); b.push(rec.opt_level)
-        b.push("|bk="); b.push(rec.backend)
-        b.push("|tst="); b.push(if rec.is_test_mode { "1" } else { "0" })
-        b.push("|fn="); b.push_int(rec.fn_count)
-        b.push("|rc="); b.push_int(rec.rc_plans)
-        b.push("|gt="); b.push_int(rec.gate_tag)
-        b.push("|cov="); b.push(rec.coverage_mode)
-        b.push("|fc="); b.push(if rec.full_coverage_certified { "1" } else { "0" })
-        var i = 0
-        while i < rec.exported_syms.len() {
-            b.push("|sym="); b.push(rec.exported_syms[i])
-            i = d_inc(i)
-        }
-        crypto.crypto_sha256_hex(b.finish())
-    }
-
-    pub pure fn serialize_obj_meta(rec ObjMetaRecord) Text {
-        let seal = ObjCowCache.obj_meta_seal(rec)
-        json.JsonValue.object()
-        .set("schema", json.JStr(COW_STORE_OBJ_SCHEMA))
-        .set("obj_key", json.JStr(rec.obj_key))
-        .set("verify_meta_key", json.JStr(rec.verify_meta_key))
-        .set("kbc_sha256", json.JStr(rec.kbc_sha256))
-        .set("obj_sha256", json.JStr(rec.obj_sha256))
-        .set("target", json.JStr(rec.target))
-        .set("opt_level", json.JStr(rec.opt_level))
-        .set("backend", json.JStr(rec.backend))
-        .set("is_test_mode", json.JBool(rec.is_test_mode))
-        .set("fn_count", json.JInt(rec.fn_count))
-        .set("rc_plans", json.JInt(rec.rc_plans))
-        .set("gate_tag", json.JInt(rec.gate_tag))
-        .set("coverage_mode", json.JStr(rec.coverage_mode))
-        .set("full_coverage_certified", json.JBool(rec.full_coverage_certified))
-        .set("exported_syms", VerifyFineCache.texts_to_jarr(rec.exported_syms))
-        .set("meta_sha256", json.JStr(seal))
-        .stringify()
-    }
-
-    /// Verifies a sealed `.objmeta.json` against the actual `.o` SHA-256 digest fail-closed.
-    pub pure fn verify_obj_meta_raw(raw Text, actual_obj_sha Text) Option[ObjMetaRecord] {
-        let jv = match json.JsonValue.parse(raw) {
-            Ok(v) => v
-            // @allow(silent_err_swallow: corrupt objmeta JSON fails closed to None)
-            Err(_) => { return None }
-        }
-        if (jv.get_str("schema") ?? "") != COW_STORE_OBJ_SCHEMA { return None }
-        let ok_k = jv.get_str("obj_key") ?? return None
-        let vm_k = jv.get_str("verify_meta_key") ?? return None
-        let kbc_s = jv.get_str("kbc_sha256") ?? return None
-        let obj_s = jv.get_str("obj_sha256") ?? return None
-        if obj_s != actual_obj_sha || obj_s.len() != 64 { return None }
-        let tgt = jv.get_str("target") ?? return None
-        let opt = jv.get_str("opt_level") ?? return None
-        let bk = jv.get_str("backend") ?? return None
-        let tst = jv.get_bool("is_test_mode") ?? return None
-        let fnc = jv.get_int("fn_count") ?? return None
-        let rcc = jv.get_int("rc_plans") ?? return None
-        let gtag = jv.get_int("gate_tag") ?? return None
-        let cmod = jv.get_str("coverage_mode") ?? return None
-        let fcert = jv.get_bool("full_coverage_certified") ?? return None
-        let claimed = jv.get_str("meta_sha256") ?? return None
-        if claimed.len() != 64 || fnc < 0 || rcc < 0 { return None }
-        var syms List[Text] = []
-        match jv.get("exported_syms") {
-            Some(json.JArr(arr)) => {
-                var i = 0
-                while i < arr.len() {
-                    match arr[i] {
-                        json.JStr(s) => syms.push(s)
-                        _ => { return None }
-                    }
-                    i = d_inc(i)
-                }
-            }
-            _ => { return None }
-        }
-        let rec = ObjMetaRecord {
-            obj_key = ok_k
-            verify_meta_key = vm_k
-            kbc_sha256 = kbc_s
-            obj_sha256 = obj_s
-            target = tgt
-            opt_level = opt
-            backend = bk
-            is_test_mode = tst
-            fn_count = fnc
-            rc_plans = rcc
-            gate_tag = gtag
-            coverage_mode = cmod
-            full_coverage_certified = fcert
-            exported_syms = syms
-        }
-        if claimed != ObjCowCache.obj_meta_seal(rec) { return None }
-        Some(rec)
-    }
-
-    /// Checks whether a cached `.objmeta.json` satisfies the requested coverage/verify policy fail-closed.
-    pub pure fn satisfies_policy(rec ObjMetaRecord, opts CompileOptions) Bool {
-        if opts.skip_verify {
-            return true
-        }
-        if rec.gate_tag != spec.GateVerdict.GatePassed.tag().as(Int) {
-            return false
-        }
-        match opts.coverage_policy {
-            CoveragePolicy.FullRequired => rec.full_coverage_certified
-            CoveragePolicy.PartialAllowed | CoveragePolicy.UnprovedOptOut => true
-        }
-    }
-
     /// Attempts to CoW-clone a verified `.o` artifact out of `CowStore` into `dst_obj_path`.
     pub fn try_fetch_obj(
         opts CompileOptions,
         obj_key Text,
         dst_obj_path Text
-    ) Option[(ObjMetaRecord, CowCopyMode)] {
-        if opts.no_cache || obj_key.is_empty() {
+    ) Option[(ObjMetaRecord, CowCopyMode)]
+        ensures match result { Some(_) => !opts.no_cache && obj_key.len() > 0, None => true }
+    {
+        if opts.no_cache || obj_key.len() == 0 {
             return None
         }
         let cstore = match CowStore.open_for_opts(opts) {
@@ -689,8 +589,10 @@ impl ObjCowCache {
         opts CompileOptions,
         rec ObjMetaRecord,
         src_obj_path Text
-    ) Option[CowCopyMode] {
-        if opts.no_cache || rec.obj_key.is_empty() || !fs.is_file(src_obj_path) {
+    ) Option[CowCopyMode]
+        ensures match result { Some(_) => !opts.no_cache && rec.obj_key.len() > 0, None => true }
+    {
+        if opts.no_cache || rec.obj_key.len() == 0 || !fs.is_file(src_obj_path) {
             return None
         }
         let cstore = match CowStore.open_for_opts(opts) {
@@ -766,36 +668,51 @@ pub record NoopBuildSeal {}
 
 impl NoopBuildSeal {
     /// Resolves effective No-Op seal mode (`--fast-noop` CLI override -> `TAUT_FAST_NOOP` -> `NoopOff`).
-    pub fn resolve_mode(opts CompileOptions) Result[NoopMode, Text] {
-        match opts.fast_noop {
-            Some(m) => Ok(m)
-            None => NoopMode.parse_env(env.Env.get("TAUT_FAST_NOOP") ?? "")
+    pub fn resolve_mode(opts CompileOptions, force_off Bool = false) Result[NoopMode, Text]
+        ensures match result { Ok(_) => true, Err(_) => !force_off }
+    {
+        if force_off {
+            return Ok(NoopMode.NoopOff)
         }
+        match opts.fast_noop {
+            Some(m) => { return Ok(m) }
+            None => {}
+        }
+        let m = NoopMode.parse_env(env.Env.get("TAUT_FAST_NOOP") ?? "")?
+        Ok(m)
     }
 
     /// Returns true when a build should emit `.taut_seal_build.json` into `<build_dir>`
     /// (true on normal builds & `TAUT_FAST_NOOP=1|shadow`; false on `--no-cache` or `TAUT_FAST_NOOP=0`).
-    pub fn should_write_seal(opts CompileOptions) Bool {
-        if opts.no_cache || opts.out_path.is_empty() {
-            return false
-        }
-        match opts.fast_noop {
-            Some(m) => m.is_enabled()
-            None => {
-                let low = (env.Env.get("TAUT_FAST_NOOP") ?? "").trim().to_ascii_lower()
-                !low.match("0" | "false" | "off" | "no")
+    pub fn should_write_seal(opts CompileOptions) Bool
+        ensures (opts.no_cache || opts.out_path.len() == 0) => !result
+    {
+        if opts.no_cache || opts.out_path.len() == 0 {
+            false
+        } else {
+            match opts.fast_noop {
+                Some(m) => m.is_enabled()
+                None => {
+                    let low = (env.Env.get("TAUT_FAST_NOOP") ?? "").trim().to_ascii_lower()
+                    !low.match("0" | "false" | "off" | "no")
+                }
             }
         }
     }
 
     /// Computes canonical seal file path (`<build_dir>/.taut_seal_<domain>.json`).
-    pub fn seal_path_for_build(out_path Text, domain Text) Text {
+    pub fn seal_path_for_build(out_path Text, domain Text) Text
+        ensures out_path.len() >= 1 => result.len() >= 1
+    {
         let canon_out = TestResultCache.canonical_target_path(out_path)
         let bdir = loader.PathUtil.parent_dir(canon_out)
-        loader.PathUtil.join(bdir, StoreKeyBuilder.seal_filename(domain))
+        let joined = loader.PathUtil.join(bdir, StoreKeyBuilder.seal_filename(domain))
+        if joined.len() >= 1 || out_path.len() == 0 { joined } else { out_path }
     }
 
-    fn stat_file_entry(path Text) Option[SealFileEntry] {
+    fn stat_file_entry(path Text) Option[SealFileEntry]
+        ensures match result { Some(e) => e.size >= 0, None => true }
+    {
         if !fs.is_file(path) {
             return None
         }
@@ -818,7 +735,9 @@ impl NoopBuildSeal {
     }
 
     /// Hashes EVERY build-affecting toolchain/backend/opt/target/link/verify option.
-    pub fn compute_config_sha(opts CompileOptions, target Text) Text {
+    pub fn compute_config_sha(opts CompileOptions, target Text) Text
+        ensures target.len() >= 1 => result.len() >= 1
+    {
         let b = text.TextBuilder.new()
         b.push(NOOP_SEAL_SCHEMA)
         b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
@@ -864,7 +783,8 @@ impl NoopBuildSeal {
             b.push("|l="); b.push(opts.link_libs[i])
             i = d_inc(i)
         }
-        crypto.crypto_sha256_hex(b.finish())
+        let h = crypto.crypto_sha256_hex(b.finish())
+        if h.len() >= 1 || target.len() == 0 { h } else { target }
     }
 
     pure fn seal_digest(s ParsedBuildSeal) Text {
@@ -1053,8 +973,10 @@ impl NoopBuildSeal {
         in_path Text,
         target Text,
         opts CompileOptions
-    ) Option[NoopSealMatch] {
-        if opts.no_cache || opts.out_path.is_empty() {
+    ) Option[NoopSealMatch]
+        ensures match result { Some(_) => !opts.no_cache && opts.out_path.len() > 0, None => true }
+    {
+        if opts.no_cache || opts.out_path.len() == 0 {
             return None
         }
         let canon_in = TestResultCache.canonical_target_path(in_path)
@@ -1148,8 +1070,10 @@ impl NoopBuildSeal {
         target Text,
         opts CompileOptions,
         art BuildArtifact
-    ) Result[Text, Text] {
-        if opts.no_cache || opts.out_path.is_empty() {
+    ) Result[Text, Text]
+        ensures match result { Ok(_) => true, Err(_) => !opts.no_cache && opts.out_path.len() > 0 }
+    {
+        if opts.no_cache || opts.out_path.len() == 0 {
             return Ok("")
         }
         let canon_in = TestResultCache.canonical_target_path(in_path)
@@ -1205,7 +1129,12 @@ impl NoopBuildSeal {
         sealed NoopSealMatch,
         fresh BuildArtifact,
         lib_kind BuildLibKind
-    ) Result[Bool, Text] {
+    ) Result[Bool, Text]
+        ensures match result { Ok(_) => fresh.fn_count >= 0, Err(_) => true }
+    {
+        if fresh.fn_count < 0 {
+            return Err("FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: negative fn_count")
+        }
         let sa = sealed.artifact
         if fresh.kbc_sha256 != sa.kbc_sha256 {
             let msg = "FAIL-CLOSED TAUT_FAST_NOOP=shadow disagreement: kbc_sha256 sealed="

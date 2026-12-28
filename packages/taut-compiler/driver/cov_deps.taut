@@ -33,9 +33,9 @@ pure fn cov_strip_imports_preserve_lines(
 ) Text {
     var edits List[WsByteEdit] = []
     var di = 0
-    while di < len(parsed.program.decls) {
+    while di < parsed.program.decls.len() {
         let did = parsed.program.decls[di].raw()
-        if did > 0 && did <= len(parsed.arena.decls) {
+        if did > 0 && did <= parsed.arena.decls.len() {
             let d = parsed.arena.decls[did - 1]
             if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
                 let s = d.span.start.raw()
@@ -62,14 +62,41 @@ pure fn cov_strip_imports_preserve_lines(
         }
         di = d_inc(di)
     }
-    if len(edits) == 0 {
+    if edits.len() == 0 {
         return src
     }
     ws_apply_byte_edits(src, edits)
 }
 
+record CovImportFiles {
+    files  List[Text]
+    is_ext Bool
+}
+
+record CovDepStripped {
+    src  Text
+    imps List[loader.ImportRef]
+}
+
+pub record CovPkgDepImports {
+    pub dep_srcs       List[Text]
+    pub per_file_quals List[List[Text]]
+    pub embed_lens     List[taut_verify_pure.EmbedLenEntry]
+}
+
+pub record CovSingleFileComb {
+    pub comb_src   Text
+    pub line_off   Int
+    pub embed_lens List[taut_verify_pure.EmbedLenEntry]
+}
+
 /// Loads the enclosing package `taut.toml` for `pdir` (bounded safely at repo `.git` root).
-pub fn cov_find_enclosing_manifest(pdir Text) Option[loader.PackageManifest] {
+pub fn cov_find_enclosing_manifest(pdir Text) Option[loader.PackageManifest]
+    ensures match result { Some(_) => pdir.len() > 0, None => true }
+{
+    if pdir.len() == 0 {
+        return None
+    }
     let norm = loader.PathUtil.normalize(pdir)
     if fs.is_file(loader.PathUtil.join(norm, "taut.toml")) {
         match loader.ManifestParser.load_dir(norm) {
@@ -87,48 +114,66 @@ pub fn cov_find_enclosing_manifest(pdir Text) Option[loader.PackageManifest] {
 }
 
 /// Probes a directory or single `.taut` file for `tail_rel` under `base_dir`.
-fn cov_probe_module_files(base_dir Text, tail_rel Text) List[Text] {
+fn cov_probe_module_files(base_dir Text, tail_rel Text) List[Text]
+    ensures base_dir.len() == 0 => result.len() == 0
+{
     var out List[Text] = []
-    let target = if tail_rel.is_empty() { base_dir } else { loader.PathUtil.join(base_dir, tail_rel) }
-    if fs.is_dir(target) {
-        let ents = loader.PathUtil.sort_texts(fs.read_dir(target))
-        var i = 0
-        while i < len(ents) {
-            let nm = ents[i]
-            if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
-                let fp = loader.PathUtil.join(target, nm)
-                if fs.is_file(fp) { out.push(fp) }
+    if base_dir.len() > 0 {
+        let target = if tail_rel.is_empty() { base_dir } else { loader.PathUtil.join(base_dir, tail_rel) }
+        if fs.is_dir(target) {
+            let ents = loader.PathUtil.sort_texts(fs.read_dir(target))
+            var has_non_main = false
+            var ci = 0
+            while ci < ents.len() {
+                let cnm = ents[ci]
+                if cnm.ends_with(".taut") && !cnm.ends_with("_test.taut") && cnm != "main.taut" {
+                    has_non_main = true
+                    break
+                }
+                ci = d_inc(ci)
             }
-            i = d_inc(i)
-        }
-        if len(out) > 0 { return out }
-    }
-    let file_cand = target ++ ".taut"
-    if !tail_rel.is_empty() && fs.is_file(file_cand) {
-        return [file_cand]
-    }
-    let src_dir = loader.PathUtil.join(base_dir, "src")
-    if fs.is_dir(src_dir) {
-        let st = if tail_rel.is_empty() { src_dir } else { loader.PathUtil.join(src_dir, tail_rel) }
-        if fs.is_dir(st) {
-            let ents = loader.PathUtil.sort_texts(fs.read_dir(st))
             var i = 0
-            while i < len(ents) {
+            while i < ents.len() {
                 let nm = ents[i]
-                if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
-                    let fp = loader.PathUtil.join(st, nm)
+                if nm.ends_with(".taut") && !nm.ends_with("_test.taut") && (!has_non_main || nm != "main.taut") {
+                    let fp = loader.PathUtil.join(target, nm)
                     if fs.is_file(fp) { out.push(fp) }
                 }
                 i = d_inc(i)
             }
-            if len(out) > 0 { return out }
         }
-        let sfile = st ++ ".taut"
-        if !tail_rel.is_empty() && fs.is_file(sfile) {
-            return [sfile]
+        if out.len() == 0 {
+            let file_cand = target ++ ".taut"
+            if !tail_rel.is_empty() && fs.is_file(file_cand) {
+                out.push(file_cand)
+            }
+        }
+        if out.len() == 0 {
+            let src_dir = loader.PathUtil.join(base_dir, "src")
+            if fs.is_dir(src_dir) {
+                let st = if tail_rel.is_empty() { src_dir } else { loader.PathUtil.join(src_dir, tail_rel) }
+                if fs.is_dir(st) {
+                    let ents = loader.PathUtil.sort_texts(fs.read_dir(st))
+                    var i = 0
+                    while i < ents.len() {
+                        let nm = ents[i]
+                        if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+                            let fp = loader.PathUtil.join(st, nm)
+                            if fs.is_file(fp) { out.push(fp) }
+                        }
+                        i = d_inc(i)
+                    }
+                }
+                if out.len() == 0 {
+                    let sfile = st ++ ".taut"
+                    if !tail_rel.is_empty() && fs.is_file(sfile) {
+                        out.push(sfile)
+                    }
+                }
+            }
         }
     }
-    out
+    if base_dir.len() == 0 { [] } else { out }
 }
 
 /// Resolves an import `mod_path` to `(files, is_external_dep)` using:
@@ -140,82 +185,108 @@ fn cov_resolve_import_files_ext(
     man_opt Option[loader.PackageManifest],
     repo_root Text,
     mod_path Text
-) (List[Text], Bool) {
-    if mod_path.is_empty() || mod_path.starts_with("std.") || mod_path == "std"
-        || mod_path.starts_with("\"") || mod_path.starts_with("./") || mod_path.starts_with("../") {
-        return ([], false)
-    }
-    let (head, tail_rel) = match mod_path.find(".") {
-        Some(dot) => (
-            mod_path[0..dot],
-            if d_inc(dot) < mod_path.len() { mod_path[d_inc(dot)..mod_path.len()].replace_all(".", "/") } else { "" }
-        )
-        None => (mod_path, "")
-    }
-    match man_opt {
-        Some(man) => {
-            var di = 0
-            while di < len(man.deps) {
-                let dep = man.deps[di]
-                let norm_dep = dep.name.replace_all("-", "_")
-                if head == dep.name || head == norm_dep {
-                    match loader.DepResolver.resolve_dep_root(man.root_dir, dep) {
-                        Ok(dep_root) => {
-                            let fs_dep = cov_probe_module_files(dep_root, tail_rel)
-                            if len(fs_dep) > 0 { return (fs_dep, true) }
+) CovImportFiles
+    ensures mod_path.len() == 0 => !result.is_ext
+{
+    var res = CovImportFiles { files = [], is_ext = false }
+    if mod_path.len() > 0 && !mod_path.starts_with("std.") && mod_path != "std"
+        && !mod_path.starts_with("\"") && !mod_path.starts_with("./") && !mod_path.starts_with("../") {
+        let (head, tail_rel) = match mod_path.find(".") {
+            Some(dot) => (
+                mod_path[0..dot],
+                if d_inc(dot) < mod_path.len() { mod_path[d_inc(dot)..mod_path.len()].replace_all(".", "/") } else { "" }
+            )
+            None => (mod_path, "")
+        }
+        var found = false
+        match man_opt {
+            Some(man) => {
+                var di = 0
+                while di < man.deps.len() && !found {
+                    let dep = man.deps[di]
+                    let norm_dep = dep.name.replace_all("-", "_")
+                    if head == dep.name || head == norm_dep {
+                        match loader.DepResolver.resolve_dep_root(man.root_dir, dep) {
+                            Ok(dep_root) => {
+                                let fs_dep = cov_probe_module_files(dep_root, tail_rel)
+                                if fs_dep.len() > 0 {
+                                    res = CovImportFiles { files = fs_dep, is_ext = true }
+                                    found = true
+                                }
+                            }
+                            Err(_) => {}
                         }
-                        Err(_) => {}
+                    }
+                    di = d_inc(di)
+                }
+                if !found {
+                    let pkg_norm = man.name.replace_all("-", "_")
+                    if (head == man.name || head == pkg_norm) && !tail_rel.is_empty() {
+                        let fs_self = cov_probe_module_files(man.root_dir, tail_rel)
+                        if fs_self.len() > 0 {
+                            res = CovImportFiles { files = fs_self, is_ext = false }
+                            found = true
+                        }
                     }
                 }
-                di = d_inc(di)
+                if !found {
+                    let fs_root = cov_probe_module_files(man.root_dir, mod_path.replace_all(".", "/"))
+                    if fs_root.len() > 0 {
+                        res = CovImportFiles { files = fs_root, is_ext = false }
+                        found = true
+                    }
+                }
             }
-            // Same-package `pkg_name.submod` import
-            let pkg_norm = man.name.replace_all("-", "_")
-            if (head == man.name || head == pkg_norm) && !tail_rel.is_empty() {
-                let fs_self = cov_probe_module_files(man.root_dir, tail_rel)
-                if len(fs_self) > 0 { return (fs_self, false) }
+            None => {}
+        }
+        if !found && mod_path.contains(".") {
+            let last_seg = module_key_default_alias(mod_path)
+            let sub_cand = loader.PathUtil.join(pdir, last_seg)
+            if sub_cand != pdir {
+                let fs_sub = cov_probe_module_files(pdir, last_seg)
+                if fs_sub.len() > 0 {
+                    res = CovImportFiles { files = fs_sub, is_ext = false }
+                    found = true
+                }
             }
-            let fs_root = cov_probe_module_files(man.root_dir, mod_path.replace_all(".", "/"))
-            if len(fs_root) > 0 { return (fs_root, false) }
         }
-        None => {}
-    }
-    let last_seg = module_key_default_alias(mod_path)
-    if mod_path.contains(".") {
-        let sub_cand = loader.PathUtil.join(pdir, last_seg)
-        if sub_cand != pdir {
-            let fs_sub = cov_probe_module_files(pdir, last_seg)
-            if len(fs_sub) > 0 { return (fs_sub, false) }
+        if !found && !repo_root.is_empty() {
+            let fs_repo = cov_probe_module_files(repo_root, mod_path.replace_all(".", "/"))
+            if fs_repo.len() > 0 {
+                res = CovImportFiles { files = fs_repo, is_ext = false }
+            }
         }
     }
-    if !repo_root.is_empty() {
-        let fs_repo = cov_probe_module_files(repo_root, mod_path.replace_all(".", "/"))
-        if len(fs_repo) > 0 { return (fs_repo, false) }
-    }
-    ([], false)
+    if mod_path.len() == 0 { CovImportFiles { files = [], is_ext = false } } else { res }
 }
 
 /// Memory-bounded helper loading one dep file, immediately stripping its imports & dropping its AST arena!
 fn cov_load_one_dep_stripped(
     df Text,
     inout embed_blobs List[mir.MirEmbedBlob]
-) (Text, List[loader.ImportRef]) {
-    match fs.read(df) {
-        Ok(raw_d) => {
-            let (exp_d, parsed_d) = match CompilerPipeline.expand_source_to_parsed(df, raw_d) {
-                Ok(v) => v
-                Err(_) => (raw_d, syntax.Parser.parse_source_with_recovery(raw_d))
+) CovDepStripped
+    ensures df.len() == 0 => result.imps.len() == 0
+{
+    if df.len() == 0 {
+        CovDepStripped { src = "", imps = [] }
+    } else {
+        match fs.read(df) {
+            Ok(raw_d) => {
+                let (exp_d, parsed_d) = match CompilerPipeline.expand_source_to_parsed(df, raw_d) {
+                    Ok(v) => v
+                    Err(_) => (raw_d, syntax.Parser.parse_source_with_recovery(raw_d))
+                }
+                match EmbedAssetResolver.collect_from_file(df, parsed_d.arena, parsed_d.program) {
+                    Ok(bs) => { discard EmbedAssetResolver.merge_unique(embed_blobs, bs) }
+                    Err(_) => {}
+                }
+                let imps = loader.ImportNormalizer.extract_imports(parsed_d.arena, parsed_d.program)
+                var dummy_imps List[Text] = []
+                let no_imp = cov_strip_imports_preserve_lines(exp_d, parsed_d, dummy_imps)
+                CovDepStripped { src = no_imp, imps = imps }
             }
-            match EmbedAssetResolver.collect_from_file(df, parsed_d.arena, parsed_d.program) {
-                Ok(bs) => { discard EmbedAssetResolver.merge_unique(embed_blobs, bs) }
-                Err(_) => {}
-            }
-            let imps = loader.ImportNormalizer.extract_imports(parsed_d.arena, parsed_d.program)
-            var dummy_imps List[Text] = []
-            let no_imp = cov_strip_imports_preserve_lines(exp_d, parsed_d, dummy_imps)
-            (no_imp, imps)
+            Err(_) => CovDepStripped { src = "", imps = [] }
         }
-        Err(_) => ("", [])
     }
 }
 
@@ -227,12 +298,19 @@ pub fn cov_collect_pkg_dep_imports(
     parsed_list List[syntax.ParseOutput],
     man_opt Option[loader.PackageManifest],
     repo_root Text
-) (List[Text], List[List[Text]], List[taut_verify_pure.EmbedLenEntry]) {
-    let max_dep_files = 96
-    let max_dep_bytes = 2097152
+) CovPkgDepImports
+    ensures pfiles.len() == 0 => result.per_file_quals.len() == 0
+{
+    if pfiles.len() == 0 {
+        return CovPkgDepImports { dep_srcs = [], per_file_quals = [], embed_lens = [] }
+    }
+    let max_dep_files = 384
+    let max_dep_bytes = 16777216
     var skip_paths List[Text] = []
     var fi = 0
-    while fi < len(pfiles) {
+    while fi < pfiles.len()
+        invariant fi >= 0
+    {
         skip_paths.push(loader.PathUtil.normalize(pfiles[fi]))
         fi = d_inc(fi)
     }
@@ -249,18 +327,28 @@ pub fn cov_collect_pkg_dep_imports(
     // Pass 0: Prioritize same-package / local sub-modules (`!is_ext`, e.g. `driver.spec`)
     // before large external dependencies so local constants/types are never truncated!
     fi = 0
-    while fi < len(pfiles) && fi < len(parsed_list) {
+    while fi < pfiles.len() && fi < parsed_list.len()
+        invariant fi >= 0
+    {
         let imps0 = loader.ImportNormalizer.extract_imports(parsed_list[fi].arena, parsed_list[fi].program)
         var ii0 = 0
-        while ii0 < len(imps0) {
-            let (rfiles0, is_ext0) = cov_resolve_import_files_ext(pdir, man_opt, repo_root, imps0[ii0].module_key)
-            if !is_ext0 && len(rfiles0) > 0 {
+        while ii0 < imps0.len()
+            invariant ii0 >= 0
+        {
+            let rres0 = cov_resolve_import_files_ext(pdir, man_opt, repo_root, imps0[ii0].module_key)
+            let rfiles0 = rres0.files
+            let is_ext0 = rres0.is_ext
+            if !is_ext0 && rfiles0.len() > 0 {
                 var rfi0 = 0
-                while rfi0 < len(rfiles0) {
+                while rfi0 < rfiles0.len()
+                    invariant rfi0 >= 0
+                {
                     let df0 = loader.PathUtil.normalize(rfiles0[rfi0])
                     if !cov_has_text(skip_paths, df0) && !cov_has_text(dep_paths, df0)
-                        && len(dep_paths) < max_dep_files && dep_bytes < max_dep_bytes {
-                        let (no_imp0, dimps0) = cov_load_one_dep_stripped(df0, embed_blobs)
+                        && dep_paths.len() < max_dep_files && dep_bytes < max_dep_bytes {
+                        let dep_s0 = cov_load_one_dep_stripped(df0, embed_blobs)
+                        let no_imp0 = dep_s0.src
+                        let dimps0 = dep_s0.imps
                         if !no_imp0.is_empty() && d_add(dep_bytes, no_imp0.len()) <= max_dep_bytes {
                             dep_paths.push(df0)
                             dep_srcs.push(no_imp0)
@@ -279,30 +367,41 @@ pub fn cov_collect_pkg_dep_imports(
     }
 
     fi = 0
-    while fi < len(pfiles) && fi < len(parsed_list) {
-        match EmbedAssetResolver.collect_from_file(pfiles[fi], parsed_list[fi].arena, parsed_list[fi].program) {
+    while fi < pfiles.len() && fi < parsed_list.len()
+        invariant fi >= 0
+    {
+        let pf_i = pfiles[fi]
+        match EmbedAssetResolver.collect_from_file(pf_i, parsed_list[fi].arena, parsed_list[fi].program) {
             Ok(bs) => { discard EmbedAssetResolver.merge_unique(embed_blobs, bs) }
             Err(_) => {}
         }
         var fquals List[Text] = []
         let imps = loader.ImportNormalizer.extract_imports(parsed_list[fi].arena, parsed_list[fi].program)
         var ii = 0
-        while ii < len(imps) {
+        while ii < imps.len()
+            invariant ii >= 0
+        {
             let imp = imps[ii]
             let mk = imp.module_key
-            let (rfiles, is_ext) = cov_resolve_import_files_ext(pdir, man_opt, repo_root, mk)
-            if len(rfiles) > 0 {
+            let rres = cov_resolve_import_files_ext(pdir, man_opt, repo_root, mk)
+            let rfiles = rres.files
+            let is_ext = rres.is_ext
+            if rfiles.len() > 0 {
                 let is_sel = imp.raw_path.contains("{") || imp.raw_path.contains(".*")
                 let qual = if !imp.alias.is_empty() { imp.alias } else if !is_sel { module_key_default_alias(mk) } else { "" }
                 if !qual.is_empty() && !cov_has_text(fquals, qual) {
                     fquals.push(qual)
                 }
                 var rfi = 0
-                while rfi < len(rfiles) {
+                while rfi < rfiles.len()
+                    invariant rfi >= 0
+                {
                     let df = loader.PathUtil.normalize(rfiles[rfi])
                     if !cov_has_text(skip_paths, df) && !cov_has_text(dep_paths, df)
-                        && len(dep_paths) < max_dep_files && dep_bytes < max_dep_bytes {
-                        let (no_imp, dimps) = cov_load_one_dep_stripped(df, embed_blobs)
+                        && dep_paths.len() < max_dep_files && dep_bytes < max_dep_bytes {
+                        let dep_s1 = cov_load_one_dep_stripped(df, embed_blobs)
+                        let no_imp = dep_s1.src
+                        let dimps = dep_s1.imps
                         if !no_imp.is_empty() && d_add(dep_bytes, no_imp.len()) <= max_dep_bytes {
                             dep_paths.push(df)
                             dep_srcs.push(no_imp)
@@ -323,9 +422,11 @@ pub fn cov_collect_pkg_dep_imports(
 
     // One bounded transitive hop ONLY for external `[dependencies]` (e.g. `taut_lean.formal_core` -> `formal_base`)
     var cursor = 0
-    while cursor < len(dep_paths) && cursor < len(dep_is_ext)
-        && cursor < len(dep_imps) && cursor < len(dep_quals)
-        && len(dep_paths) < max_dep_files && dep_bytes < max_dep_bytes {
+    while cursor < dep_paths.len() && cursor < dep_is_ext.len()
+        && cursor < dep_imps.len() && cursor < dep_quals.len()
+        && dep_paths.len() < max_dep_files && dep_bytes < max_dep_bytes
+        invariant cursor >= 0
+    {
         if dep_is_ext[cursor] {
             let cur_dir = loader.PathUtil.parent_dir(dep_paths[cursor])
             let cur_man = match cov_find_enclosing_manifest(cur_dir) {
@@ -335,22 +436,29 @@ pub fn cov_collect_pkg_dep_imports(
             var dq List[Text] = []
             let dimps = dep_imps[cursor]
             var ii = 0
-            while ii < len(dimps) {
+            while ii < dimps.len()
+                invariant ii >= 0
+            {
                 let imp = dimps[ii]
                 let mk = imp.module_key
-                let (rfiles, _) = cov_resolve_import_files_ext(cur_dir, cur_man, repo_root, mk)
-                if len(rfiles) > 0 {
+                let rres_t = cov_resolve_import_files_ext(cur_dir, cur_man, repo_root, mk)
+                let rfiles = rres_t.files
+                if rfiles.len() > 0 {
                     let is_sel = imp.raw_path.contains("{") || imp.raw_path.contains(".*")
                     let qual = if !imp.alias.is_empty() { imp.alias } else if !is_sel { module_key_default_alias(mk) } else { "" }
                     if !qual.is_empty() && !cov_has_text(dq, qual) {
                         dq.push(qual)
                     }
                     var rfi = 0
-                    while rfi < len(rfiles) {
+                    while rfi < rfiles.len()
+                        invariant rfi >= 0
+                    {
                         let df = loader.PathUtil.normalize(rfiles[rfi])
                         if !cov_has_text(skip_paths, df) && !cov_has_text(dep_paths, df)
-                            && len(dep_paths) < max_dep_files && dep_bytes < max_dep_bytes {
-                            let (no_imp, sub_imps) = cov_load_one_dep_stripped(df, embed_blobs)
+                            && dep_paths.len() < max_dep_files && dep_bytes < max_dep_bytes {
+                            let dep_s2 = cov_load_one_dep_stripped(df, embed_blobs)
+                            let no_imp = dep_s2.src
+                            let sub_imps = dep_s2.imps
                             if !no_imp.is_empty() && d_add(dep_bytes, no_imp.len()) <= max_dep_bytes {
                                 dep_paths.push(df)
                                 dep_srcs.push(no_imp)
@@ -372,11 +480,13 @@ pub fn cov_collect_pkg_dep_imports(
 
     // Reverse dep order so transitive foundations (e.g. `formal_base`) precede dependents (`formal_core`)
     var ordered_deps List[Text] = []
-    var rem = len(dep_srcs)
-    while rem > 0 {
+    var rem = dep_srcs.len()
+    while rem > 0
+        invariant rem >= 0
+    {
         rem = d_dec(rem)
-        if rem < len(dep_srcs) {
-            let stripped = if rem < len(dep_quals) && len(dep_quals[rem]) > 0 {
+        if rem < dep_srcs.len() {
+            let stripped = if rem < dep_quals.len() && dep_quals[rem].len() > 0 {
                 cov_strip_quals(dep_srcs[rem], dep_quals[rem])
             } else {
                 dep_srcs[rem]
@@ -384,12 +494,21 @@ pub fn cov_collect_pkg_dep_imports(
             ordered_deps.push(stripped)
         }
     }
-    (ordered_deps, per_file_quals, EmbedAssetResolver.to_verify_lens(embed_blobs))
+    CovPkgDepImports {
+        dep_srcs = ordered_deps
+        per_file_quals = per_file_quals
+        embed_lens = EmbedAssetResolver.to_verify_lens(embed_blobs)
+    }
 }
 
 /// Checks if a nested `.taut` file (no sibling `taut.toml`) sits inside an enclosing package
 /// (`taut.toml` with `[package]` and no `[workspace]` members) AND imports package/dep modules.
-pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[Bool, Text] {
+pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[Bool, Text]
+    ensures match result { Ok(_) => true, Err(_) => norm_p.len() > 0 && pdir.len() > 0 }
+{
+    if norm_p.len() == 0 || pdir.len() == 0 {
+        return Ok(false)
+    }
     match loader.ManifestParser.find_enclosing_package_manifest(pdir) {
         Ok(Some(_)) => {}
         Ok(None) => { return Ok(false) }
@@ -402,7 +521,7 @@ pub fn ws_entry_uses_enclosing_package(norm_p Text, pdir Text) Result[Bool, Text
     let parsed = syntax.Parser.parse_source_with_recovery(src)
     let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
     var i = 0
-    while i < len(imps) {
+    while i < imps.len() {
         let mk = imps[i].module_key
         if !mk.is_empty() && !mk.starts_with("std.") && mk != "std"
             && !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
@@ -430,7 +549,7 @@ pure fn ws_extract_selective_names(raw_path Text) List[Text] {
     let inner = raw_path[d_inc(lb)..rb]
     let parts = inner.split(",")
     var i = 0
-    while i < len(parts) {
+    while i < parts.len() {
         let item = parts[i].trim()
         if !item.is_empty() {
             let sym = match item.find(" as ") {
@@ -456,16 +575,16 @@ pure fn ws_validate_selective_import(
     all_syms List[ModSymEntry]
 ) Result[Bool, Text] {
     let names = ws_extract_selective_names(raw_path)
-    if len(names) == 0 {
+    if names.len() == 0 {
         return Err(
             "error[E0104]: empty or malformed selective import `" ++ raw_path ++ "` in `" ++ lf_path ++ "`"
         )
     }
     var i = 0
-    while i < len(names) {
+    while i < names.len() {
         let sym = names[i]
         let sidx = ws_find_sym_in_mod(all_syms, target_mod, sym)
-        if sidx < 0 || sidx >= len(all_syms) {
+        if sidx < 0 || sidx >= all_syms.len() {
             return Err(
                 "error[E0104]: selective import `" ++ target_mod ++ "." ++ sym
                 ++ "` not found in `" ++ target_mod ++ "` (from `" ++ lf_path ++ "`)"
@@ -489,7 +608,9 @@ pub fn cov_build_single_file_comb(
     src Text,
     parsed syntax.ParseOutput,
     need_siblings Bool
-) (Text, Int, List[taut_verify_pure.EmbedLenEntry]) {
+) CovSingleFileComb
+    ensures result.line_off >= 0
+{
     let fdir = cov_target_dir(path)
     let man_opt = cov_find_enclosing_manifest(fdir)
     let repo_root = match man_opt {
@@ -499,9 +620,12 @@ pub fn cov_build_single_file_comb(
             None => ""
         }
     }
-    let (dep_srcs, per_file_quals, embed_lens) = cov_collect_pkg_dep_imports(
+    let dep_res = cov_collect_pkg_dep_imports(
         fdir, [path], [parsed], man_opt, repo_root
     )
+    let dep_srcs = dep_res.dep_srcs
+    let per_file_quals = dep_res.per_file_quals
+    let embed_lens = dep_res.embed_lens
     var sib_srcs List[Text] = []
     if need_siblings {
         let self_bn = loader.PathUtil.file_name(path)
@@ -514,7 +638,7 @@ pub fn cov_build_single_file_comb(
         }
         let pkg_ents = loader.PathUtil.sort_texts(fs.read_dir(fdir))
         var pei = 0
-        while pei < len(pkg_ents) {
+        while pei < pkg_ents.len() {
             let pnm = pkg_ents[pei]
             if pnm.ends_with(".taut") && !pnm.ends_with("_test.taut")
                 && pnm != self_bn && pnm != "types.taut" && pnm != "main.taut" {
@@ -526,49 +650,49 @@ pub fn cov_build_single_file_comb(
             pei = d_inc(pei)
         }
     }
-    if len(dep_srcs) == 0 && len(sib_srcs) == 0 {
-        return ("", 0, embed_lens)
+    if dep_srcs.len() == 0 && sib_srcs.len() == 0 {
+        return CovSingleFileComb { comb_src = "", line_off = 0, embed_lens = embed_lens }
     }
     var imp_lines List[Text] = []
     let pb = text.TextBuilder.new()
     var di = 0
-    while di < len(dep_srcs) {
+    while di < dep_srcs.len() {
         pb.push(dep_srcs[di])
         pb.push("\n\n\n\n\n\n")
         di = d_inc(di)
     }
     var si = 0
-    while si < len(sib_srcs) {
+    while si < sib_srcs.len() {
         let sp = syntax.Parser.parse_source_with_recovery(sib_srcs[si])
         pb.push(cov_strip_imports_preserve_lines(sib_srcs[si], sp, imp_lines))
         pb.push("\n\n\n\n\n\n")
         si = d_inc(si)
     }
-    let fquals = if len(per_file_quals) > 0 { per_file_quals[0] } else { [] }
+    let fquals = if per_file_quals.len() > 0 { per_file_quals[0] } else { [] }
     let no_imp = cov_strip_imports_preserve_lines(src, parsed, imp_lines)
-    let stripped_main = if len(fquals) > 0 { cov_strip_quals(no_imp, fquals) } else { no_imp }
+    let stripped_main = if fquals.len() > 0 { cov_strip_quals(no_imp, fquals) } else { no_imp }
     let hb = text.TextBuilder.new()
     var ii = 0
-    while ii < len(imp_lines) {
+    while ii < imp_lines.len() {
         hb.push_line(imp_lines[ii])
         ii = d_inc(ii)
     }
     let pref = hb.finish() ++ pb.finish()
-    (pref ++ stripped_main, len(pref.lines()), embed_lens)
+    CovSingleFileComb { comb_src = pref ++ stripped_main, line_off = pref.lines().len(), embed_lens = embed_lens }
 }
 
 /// Discovers all 0-parameter `@test` function names in a parsed program in source order.
 pure fn discover_test_fn_names(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
     var out List[Text] = []
     var i = 0
-    while i < len(prog.decls) {
+    while i < prog.decls.len() {
         let did = prog.decls[i].raw()
-        if did > 0 && did <= len(arena.decls) {
+        if did > 0 && did <= arena.decls.len() {
             let d = arena.decls[did - 1]
-            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && len(d.params) == 0 {
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.params.len() == 0 {
                 var has_test = false
                 var ai = 0
-                while ai < len(d.attrs) {
+                while ai < d.attrs.len() {
                     if d.attrs[ai].path == "test" { has_test = true }
                     ai = d_inc(ai)
                 }
@@ -591,9 +715,9 @@ pure fn strip_top_level_main_fn(src Text) Text {
     var main_start = -1
     var main_end = -1
     var i = 0
-    while i < len(parsed.program.decls) {
+    while i < parsed.program.decls.len() {
         let did = parsed.program.decls[i].raw()
-        if did > 0 && did <= len(parsed.arena.decls) {
+        if did > 0 && did <= parsed.arena.decls.len() {
             let d = parsed.arena.decls[did - 1]
             if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main" {
                 main_start = d.span.start.raw()
@@ -628,7 +752,7 @@ fn cov_resolve_workspace_lean_pin(root Text, pin Text) Result[Text, Text]
     var found List[Text] = []
     let lvl1 = loader.PathUtil.sort_texts(fs.read_dir(pkgs_dir))
     var i = 0
-    while i < len(lvl1) {
+    while i < lvl1.len() {
         let d1 = loader.PathUtil.join(pkgs_dir, lvl1[i])
         if fs.is_dir(d1) {
             let c1 = loader.PathUtil.join(d1, pin)
@@ -637,7 +761,7 @@ fn cov_resolve_workspace_lean_pin(root Text, pin Text) Result[Text, Text]
             }
             let lvl2 = loader.PathUtil.sort_texts(fs.read_dir(d1))
             var j = 0
-            while j < len(lvl2) {
+            while j < lvl2.len() {
                 let d2 = loader.PathUtil.join(d1, lvl2[j])
                 if fs.is_dir(d2) {
                     let c2 = loader.PathUtil.join(d2, pin)
@@ -650,9 +774,9 @@ fn cov_resolve_workspace_lean_pin(root Text, pin Text) Result[Text, Text]
         }
         i = d_inc(i)
     }
-    if len(found) == 1 {
+    if found.len() == 1 {
         Ok(found[0])
-    } else if len(found) > 1 {
+    } else if found.len() > 1 {
         Err("ambiguous external Lean file `" ++ pin ++ "` matched multiple workspace packages")
     } else {
         Err("missing external Lean file `" ++ pin ++ "`")
@@ -677,7 +801,7 @@ pure fn cov_render_markdown_impl(rep ProofCoverageReport) Text {
     b.push_line("- `--require-full-coverage`: " ++ rep.gate_detail ++ "\n")
     b.push_line("| Root | Bucket | Strength | Function | Line | Endpoint / Gap | Solvers / Detail |\n|---|---|---|---|---|---|---|")
     var i = 0
-    while i < len(rep.entries) {
+    while i < rep.entries.len() {
         let e = rep.entries[i]
         let ep = if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() { e.gap_reason.slug() } else { e.endpoint }
         let pre = if e.bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag() { e.solvers ++ " — " } else { "" }
@@ -685,4 +809,194 @@ pure fn cov_render_markdown_impl(rep ProofCoverageReport) Text {
         i = d_inc(i)
     }
     b.finish()
+}
+
+pure fn cov_range_has_collision_diag(rep taut_verify_pure.VerifyReport, start_ln Int, end_ln Int) Bool {
+    var i = 0
+    while i < rep.diagnostics.len() {
+        let d = rep.diagnostics[i]
+        if d.line >= start_ln && d.line <= end_ln && (
+            d.code.tag() == taut_verify_pure.DiagCode.E0001.tag()
+            || d.code.tag() == taut_verify_pure.DiagCode.E0201.tag()
+            || d.code.tag() == taut_verify_pure.DiagCode.E0202.tag()
+            || d.code.tag() == taut_verify_pure.DiagCode.E0205.tag()
+            || d.code.tag() == taut_verify_pure.DiagCode.E0206.tag()
+            || d.code.tag() == taut_verify_pure.DiagCode.E0207.tag()
+        ) {
+            return true
+        }
+        i = d_inc(i)
+    }
+    false
+}
+
+pure fn cov_slice_auto_loops_abs(all_loops List[Int], off Int, line_cnt Int) List[Int] {
+    var out List[Int] = []
+    let hi = d_add(off, line_cnt)
+    var i = 0
+    while i < all_loops.len() {
+        let ln = all_loops[i]
+        if ln > off && (line_cnt <= 0 || ln <= hi) {
+            out.push(ln)
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn cov_strip_pkg_rename_prefix(fn_name Text, pkg_prefix Text) Text {
+    if !pkg_prefix.is_empty() && fn_name.starts_with(pkg_prefix) && fn_name.len() > pkg_prefix.len() {
+        fn_name[pkg_prefix.len()..fn_name.len()]
+    } else {
+        fn_name
+    }
+}
+
+fn cov_try_analyze_pkg_unit_bundled(
+    pdir Text,
+    pfiles List[Text],
+    audit_root Text,
+    opts CompileOptions
+) Option[List[ProofCoverageEntry]]
+    ensures match result { Some(_) => pdir.len() > 0 && pfiles.len() > 0, None => true }
+{
+    if pdir.len() == 0 || pfiles.len() == 0 { return None }
+    let bp = match CompilerPipeline.bundle_package_dir_with_entry(pdir, "", opts.std_override, false) {
+        Ok(v) => v
+        Err(_) => { return None }
+    }
+    if bp.file_spans.len() == 0 { return None }
+    var span_for_pfile List[Int] = []
+    var pi = 0
+    while pi < pfiles.len() {
+        let base_pf = loader.PathUtil.file_name(pfiles[pi])
+        var found = -1
+        var si = 0
+        while si < bp.file_spans.len() {
+            if loader.PathUtil.file_name(bp.file_spans[si].path) == base_pf {
+                found = si
+                break
+            }
+            si = d_inc(si)
+        }
+        if found < 0 { return None }
+        span_for_pfile.push(found)
+        pi = d_inc(pi)
+    }
+    let first_b = bp.file_spans[0].start_byte
+    if first_b < 0 || first_b > bp.source.len() { return None }
+    let exp_b = text.TextBuilder.new()
+    let dep_raw = bp.source[0..first_b]
+    let dep_exp = match CompilerPipeline.expand_source_to_parsed_for_target(
+        pdir, dep_raw, opts.target_override
+    ) {
+        Ok((es, _)) => es
+        Err(_) => { return None }
+    }
+    exp_b.push(dep_exp)
+    var cur_off = ws_count_newlines(dep_exp)
+    var exp_spans List[CovFileSpan] = []
+    var esi = 0
+    while esi < bp.file_spans.len() {
+        let fsp0 = bp.file_spans[esi]
+        if fsp0.start_byte < 0 || fsp0.end_byte < fsp0.start_byte || fsp0.end_byte > bp.source.len() {
+            return None
+        }
+        let fraw = bp.source[fsp0.start_byte..fsp0.end_byte]
+        let fexp = match CompilerPipeline.expand_source_to_parsed_for_target(
+            fsp0.path, fraw, opts.target_override
+        ) {
+            Ok((es, _)) => es
+            Err(_) => { return None }
+        }
+        let fnl = ws_count_newlines(fexp)
+        exp_spans.push(CovFileSpan {
+                path = fsp0.path
+                start_off = cur_off
+                line_cnt = fnl
+                start_byte = 0
+                end_byte = 0
+        })
+        exp_b.push(fexp)
+        cur_off = d_add(cur_off, fnl)
+        esi = d_inc(esi)
+    }
+    let comb_src = exp_b.finish()
+    let comb_parsed = match syntax.Parser.parse_source(comb_src) {
+        Ok(p) => p
+        Err(_) => { return None }
+    }
+    let comb_rep = if !opts.no_cache && !VerifyFineCache.resolve_cache_dir(opts).is_empty() {
+        var cov_opts = opts
+        cov_opts.watchdog_enabled = false
+        cov_opts.profile_slow_fns_enabled = false
+        cov_opts.profile_json_path = ""
+        let cov_vr = VerifyFineCache.check_parsed_cached_and_profiled(
+            pdir, pdir, comb_src, comb_src, comb_parsed, bp.embeds, [], cov_opts
+        )
+        cov_vr.report
+    } else {
+        let vopts = CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+        taut_verify_pure.PureVerifier.check_parsed_with_options(comb_parsed, comb_src, vopts)
+    }
+    let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(comb_rep, false, false, false)
+    let comb_vidx = CovVerifyIdx.build(comb_rep, comb_eps)
+    let comb_auto_loops = cov_collect_auto_loops(comb_rep, 0)
+    let comb_auto_recs = cov_collect_auto_recs(comb_rep)
+    let pkg_pfns = ProofCoverageReporter.collect_proved_fns(
+        comb_parsed.arena, comb_parsed.program.decls, comb_rep, comb_eps, comb_vidx,
+        audit_root, pdir, 0, comb_auto_loops, comb_auto_recs
+    )
+    let pkg_pfx = bp.pkg_name ++ "__"
+    var out_entries List[ProofCoverageEntry] = []
+    pi = 0
+    while pi < pfiles.len() && pi < span_for_pfile.len() {
+        let sidx = span_for_pfile[pi]
+        if sidx >= 0 && sidx < exp_spans.len() {
+            let fsp = exp_spans[sidx]
+            let lo_ln = d_inc(fsp.start_off)
+            let hi_ln = d_add(fsp.start_off, fsp.line_cnt)
+            var f_decls List[syntax.DeclId] = []
+            var di = 0
+            while di < comb_parsed.program.decls.len() {
+                let did = comb_parsed.program.decls[di]
+                match taut_verify_pure.arena_get_decl(comb_parsed.arena, did) {
+                    Some(dn) => if dn.span.line >= lo_ln && dn.span.line <= hi_ln {
+                        f_decls.push(did)
+                    }
+                    None => {}
+                }
+                di = d_inc(di)
+            }
+            let f_rep = ProofCoverageReporter.analyze_ctx(
+                CovCtx {
+                    target = pfiles[pi]
+                    src = comb_src
+                    arena = comb_parsed.arena
+                    rep = comb_rep
+                    eps = comb_eps
+                    vidx = comb_vidx
+                    auto_loops = cov_slice_auto_loops_abs(comb_auto_loops, fsp.start_off, fsp.line_cnt)
+                    auto_recs = comb_auto_recs
+                    proved_fns = pkg_pfns
+                    root = audit_root
+                    fdir = pdir
+                    off = 0
+                },
+                f_decls
+            )
+            var ei = 0
+            while ei < f_rep.entries.len() {
+                var ent = f_rep.entries[ei]
+                if ent.line > fsp.start_off {
+                    ent.line = ent.line - fsp.start_off
+                }
+                ent.fn_name = cov_strip_pkg_rename_prefix(ent.fn_name, pkg_pfx)
+                out_entries.push(ent)
+                ei = d_inc(ei)
+            }
+        }
+        pi = d_inc(pi)
+    }
+    Some(out_entries)
 }

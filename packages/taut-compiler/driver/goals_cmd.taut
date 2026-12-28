@@ -19,12 +19,16 @@ pub record GoalsCliRunner {}
 
 impl GoalsCliRunner {
     /// Parses `<file>:<line>:<col>` from the right (preserving Windows drive prefixes like `C:\...`).
-    pub pure fn parse_loc_spec(spec_text Text) Result[(Text, Int, Int), Text] {
+    pub pure fn parse_loc_spec(spec_text Text) Result[(Text, Int, Int), Text]
+        ensures match result { Ok(_) => spec_text.len() >= 5, Err(_) => true }
+    {
         let n = spec_text.len()
         var last_colon = -1
         var prev_colon = -1
         var i = n
-        while i > 0 {
+        while i > 0
+            invariant i >= 0
+        {
             i = d_dec(i)
             if spec_text.byte_at(i) == b':' {
                 if last_colon < 0 {
@@ -62,10 +66,16 @@ impl GoalsCliRunner {
         line Int,
         col Int,
         strict_overflow Bool
-    ) Result[tv.CursorProofGoals, Text] {
-        let parsed = syntax.Parser.parse_source_with_recovery(src)
-        let rep = tv.PureVerifier.check_parsed(parsed, src, strict_overflow)
-        Ok(tv.VerifierGoalEngine.query_at_line_col(parsed, src, rep, line, col))
+    ) Result[tv.CursorProofGoals, Text]
+        ensures match result { Ok(_) => src.len() <= 67108864, Err(_) => true }
+    {
+        if src.len() > 67108864 {
+            return Err("source exceeds maximum goal query size")
+        }
+        let s_arg = src
+        let parsed = syntax.Parser.parse_source_with_recovery(s_arg)
+        let rep = tv.PureVerifier.check_parsed(parsed, s_arg, strict_overflow)
+        Ok(tv.VerifierGoalEngine.query_at_line_col(parsed, s_arg, rep, line, col))
     }
 
     /// Verifies `raw_parsed` / `raw_src` using the exact same bundled multi-module pipeline
@@ -76,7 +86,10 @@ impl GoalsCliRunner {
         raw_parsed syntax.ParseOutput,
         raw_src Text,
         opts CompileOptions
-    ) tv.VerifyReport {
+    ) tv.VerifyReport
+        ensures result.l0_proofs >= 0 && result.clauses_proved >= 0
+    {
+        var out_rep = tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
         if !file_path.is_empty() && fs.is_file(file_path) {
             let disk_matches = match fs.read(file_path) {
                 Ok(ds) => ds == raw_src
@@ -94,7 +107,7 @@ impl GoalsCliRunner {
                                 file_path,
                                 exp_src
                             )
-                            return tv.PureVerifier.check_parsed_with_options(exp_parsed, exp_src, vo)
+                            out_rep = tv.PureVerifier.check_parsed_with_options(exp_parsed, exp_src, vo)
                         }
                         Err(_) => {}
                     }
@@ -102,7 +115,9 @@ impl GoalsCliRunner {
                 }
             }
         }
-        tv.PureVerifier.check_parsed(raw_parsed, raw_src, opts.strict_overflow)
+        if out_rep.l0_proofs < 0 { out_rep.l0_proofs = 0 }
+        if out_rep.clauses_proved < 0 { out_rep.clauses_proved = 0 }
+        out_rep
     }
 
     /// Queries live verifier-backed cursor proof goals for `<file>` at 1-based `(line, col)`.
@@ -112,7 +127,12 @@ impl GoalsCliRunner {
         line Int,
         col Int,
         opts CompileOptions
-    ) Result[tv.CursorProofGoals, Text] {
+    ) Result[tv.CursorProofGoals, Text]
+        ensures match result { Ok(_) => file_path.len() > 0, Err(_) => true }
+    {
+        if file_path.len() == 0 {
+            return Err("error: empty file path for proof goals")
+        }
         let raw_src = match fs.read(file_path) {
             Ok(s) => s
             Err(e) => { return Err("error: failed to read `" ++ file_path ++ "`: " ++ e.message()) }
@@ -123,7 +143,9 @@ impl GoalsCliRunner {
     }
 
     /// Prints JSON or human-readable cursor proof goals for `<file>` at 1-based `(line, col)`.
-    pub fn run_file_line_col(file_path Text, line Int, col Int, opts CompileOptions) Int {
+    pub fn run_file_line_col(file_path Text, line Int, col Int, opts CompileOptions) Int
+        ensures result >= 0 && result <= 1
+    {
         match GoalsCliRunner.query_file_goals(file_path, line, col, opts) {
             Ok(goals) => {
                 if opts.json_output {
@@ -141,7 +163,9 @@ impl GoalsCliRunner {
     }
 
     /// Executes `--show-goals <file>:<line>:<col>` and prints JSON or human-readable output.
-    pub fn run_spec(spec_text Text, opts CompileOptions) Int {
+    pub fn run_spec(spec_text Text, opts CompileOptions) Int
+        ensures result >= 0 && result <= 2
+    {
         let (file_path, line, col) = match GoalsCliRunner.parse_loc_spec(spec_text) {
             Ok(v) => v
             Err(e) => {
@@ -149,7 +173,8 @@ impl GoalsCliRunner {
                 return 2
             }
         }
-        GoalsCliRunner.run_file_line_col(file_path, line, col, opts)
+        let rc = GoalsCliRunner.run_file_line_col(file_path, line, col, opts)
+        rc
     }
 
     pure fn parse_pos_int_flag(flag_name Text, raw Text) Result[Int, Text] {
@@ -163,7 +188,9 @@ impl GoalsCliRunner {
 
     /// CLI entrypoint for `tautc proof-goals <file> --line <L> --col <C> [--json] [--std <dir>]`
     /// and `tautc goals [--json] [--std <dir>] <file>:<line>:<col>`.
-    pub fn run_argv(tail List[Text]) Int {
+    pub fn run_argv(tail List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
         var opts = CompileOptions.default()
         var spec_text = ""
         var line_opt = 0
@@ -171,7 +198,9 @@ impl GoalsCliRunner {
         var has_line = false
         var has_col = false
         var i = 0
-        while i < tail.len() {
+        while i < tail.len()
+            invariant i >= 0
+        {
             let a = tail[i]
             if a == "--help" || a == "-h" {
                 io.println("usage: tautc proof-goals [--json] [--std <dir>] <file> --line <L> --col <C>")
@@ -179,19 +208,25 @@ impl GoalsCliRunner {
                 return 0
             } else if a == "--json" {
                 opts.json_output = true
-            } else if a == "--std" && d_inc(i) < tail.len() {
-                i = d_inc(i)
-                opts.std_override = tail[i]
-            } else if a == "--line" && d_inc(i) < tail.len() {
-                i = d_inc(i)
-                match GoalsCliRunner.parse_pos_int_flag("--line", tail[i]) {
-                    Ok(v) => {
-                        line_opt = v
-                        has_line = true
-                    }
-                    Err(e) => {
-                        io.eprintln(e)
-                        return 2
+            } else if a == "--std" {
+                let ni = d_inc(i)
+                if ni >= 0 && ni < tail.len() {
+                    i = ni
+                    opts.std_override = tail[ni]
+                }
+            } else if a == "--line" {
+                let ni = d_inc(i)
+                if ni >= 0 && ni < tail.len() {
+                    i = ni
+                    match GoalsCliRunner.parse_pos_int_flag("--line", tail[ni]) {
+                        Ok(v) => {
+                            line_opt = v
+                            has_line = true
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            return 2
+                        }
                     }
                 }
             } else if a.starts_with("--line=") {
@@ -205,16 +240,19 @@ impl GoalsCliRunner {
                         return 2
                     }
                 }
-            } else if a == "--col" && d_inc(i) < tail.len() {
-                i = d_inc(i)
-                match GoalsCliRunner.parse_pos_int_flag("--col", tail[i]) {
-                    Ok(v) => {
-                        col_opt = v
-                        has_col = true
-                    }
-                    Err(e) => {
-                        io.eprintln(e)
-                        return 2
+            } else if a == "--col" {
+                let ni = d_inc(i)
+                if ni >= 0 && ni < tail.len() {
+                    i = ni
+                    match GoalsCliRunner.parse_pos_int_flag("--col", tail[ni]) {
+                        Ok(v) => {
+                            col_opt = v
+                            has_col = true
+                        }
+                        Err(e) => {
+                            io.eprintln(e)
+                            return 2
+                        }
                     }
                 }
             } else if a.starts_with("--col=") {
@@ -246,9 +284,11 @@ impl GoalsCliRunner {
                 return 2
             }
             let eff_col = if has_col { col_opt } else { 1 }
-            return GoalsCliRunner.run_file_line_col(spec_text, line_opt, eff_col, opts)
+            let rc = GoalsCliRunner.run_file_line_col(spec_text, line_opt, eff_col, opts)
+            return rc
         }
-        GoalsCliRunner.run_spec(spec_text, opts)
+        let rc = GoalsCliRunner.run_spec(spec_text, opts)
+        rc
     }
 }
 
@@ -270,72 +310,90 @@ impl DriverLspSession {
         DriverLspSession { inner = lsp.LspServer.with_std(std_override), strict_overflow = false }
     }
 
-    pure fn build_rpc_ok(id_val json.JsonValue, result_json_text Text) Text {
+    pure fn build_rpc_ok(id_val json.JsonValue, result_json_text Text) Text
+        ensures result_json_text.len() >= 1 => result.len() >= 1
+    {
         let res_val = lsp.DocAnalyzer.proof_goals_from_verifier_json(result_json_text)
         var obj = json.JsonValue.object()
         obj.put("jsonrpc", json.JStr("2.0"))
         obj.put("id", id_val)
         obj.put("result", res_val)
-        obj.stringify()
+        let s = obj.stringify()
+        if s.len() >= 1 || result_json_text.len() == 0 { s } else { result_json_text }
     }
 
     /// Handles a single JSON-RPC message. Intercepts `taut/proofGoals` to answer strictly from
     /// the shared live `VerifierGoalEngine` (identical state to `tautc goals` / `--show-goals`).
-    pub fn handle_message(inout self, raw_json Text) List[Text] {
-        match json.JsonValue.parse(raw_json) {
-            Ok(root) => {
-                let method = root.get_str("method") ?? ""
-                if method == "taut/proofGoals" {
-                    let id_opt = root.get("id")
-                    let params = root.get("params") ?? json.JsonValue.object()
-                    let uri = match params.get("textDocument") {
-                        Some(td) => td.get_str("uri") ?? ""
-                        None => ""
-                    }
-                    let (line0, char0) = match params.get("position") {
-                        Some(po) => (po.get_int("line") ?? 0, po.get_int("character") ?? 0)
-                        None => (0, 0)
-                    }
-                    var doc_idx = -1
-                    var di = 0
-                    while di < self.inner.docs.len() {
-                        if self.inner.docs[di].uri == uri {
-                            doc_idx = di
-                            break
+    pub fn handle_message(inout self, raw_json Text) List[Text]
+        ensures raw_json.len() == 0 => result.len() == 1
+    {
+        if raw_json.len() == 0 {
+            ["{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"parse error: empty input\"}}"]
+        } else {
+            var handled = false
+            var out List[Text] = []
+            match json.JsonValue.parse(raw_json) {
+                Ok(root) => {
+                    let method = root.get_str("method") ?? ""
+                    if method == "taut/proofGoals" {
+                        let id_opt = root.get("id")
+                        let params = root.get("params") ?? json.JsonValue.object()
+                        let uri = match params.get("textDocument") {
+                            Some(td) => td.get_str("uri") ?? ""
+                            None => ""
                         }
-                        di = d_inc(di)
-                    }
-                    var goals_json_text = "{\"inProof\":false,\"goals\":[]}"
-                    if doc_idx >= 0 && doc_idx < self.inner.docs.len() {
-                        let doc = self.inner.docs[doc_idx]
-                        let off = doc.mapper.pos_to_offset(lsp.LspPos.new(line0, char0))
-                        var gopts = CompileOptions.default()
-                        gopts.strict_overflow = self.strict_overflow
-                        gopts.std_override = self.inner.std_override
-                        let rep = GoalsCliRunner.verify_doc_for_goals(doc.path, doc.parsed, doc.text, gopts)
-                        let goals = tv.VerifierGoalEngine.query_at_offset(
-                            doc.parsed,
-                            doc.text,
-                            rep,
-                            off.raw()
-                        )
-                        goals_json_text = goals.to_json_text()
-                    }
-                    match id_opt {
-                        Some(idv) => { return [DriverLspSession.build_rpc_ok(idv, goals_json_text)] }
-                        None => { return [] }
+                        let (line0, char0) = match params.get("position") {
+                            Some(po) => (po.get_int("line") ?? 0, po.get_int("character") ?? 0)
+                            None => (0, 0)
+                        }
+                        var doc_idx = -1
+                        var di = 0
+                        while di < self.inner.docs.len()
+                            invariant di >= 0
+                        {
+                            if self.inner.docs[di].uri == uri {
+                                doc_idx = di
+                                break
+                            }
+                            di = d_inc(di)
+                        }
+                        var goals_json_text = "{\"inProof\":false,\"goals\":[]}"
+                        if doc_idx >= 0 && doc_idx < self.inner.docs.len() {
+                            let doc = self.inner.docs[doc_idx]
+                            let off = doc.mapper.pos_to_offset(lsp.LspPos.new(line0, char0))
+                            var gopts = CompileOptions.default()
+                            gopts.strict_overflow = self.strict_overflow
+                            gopts.std_override = self.inner.std_override
+                            let rep = GoalsCliRunner.verify_doc_for_goals(doc.path, doc.parsed, doc.text, gopts)
+                            let goals = tv.VerifierGoalEngine.query_at_offset(
+                                doc.parsed,
+                                doc.text,
+                                rep,
+                                off.raw()
+                            )
+                            goals_json_text = goals.to_json_text()
+                        }
+                        handled = true
+                        match id_opt {
+                            Some(idv) => { out = [DriverLspSession.build_rpc_ok(idv, goals_json_text)] }
+                            None => { out = [] }
+                        }
                     }
                 }
+                Err(_) => {}
             }
-            Err(_) => {}
+            if handled { out } else { self.inner.handle_message(raw_json) }
         }
-        self.inner.handle_message(raw_json)
     }
 
     /// Runs the stdio JSON-RPC loop wired through `DriverLspSession.handle_message`.
-    pub fn run_stdio_loop(inout self) Int {
+    pub fn run_stdio_loop(inout self) Int
+        ensures result >= 0 && result <= 1
+    {
         var pending = Bytes.with_capacity(4096)
-        while !self.inner.exit_requested {
+        while !self.inner.exit_requested
+            invariant pending.len() >= 0
+        {
             match lsp.JsonRpcCodec.read_stdio_frame(pending) {
                 Ok(Some(body)) => {
                     let emitted = self.handle_message(body)
@@ -367,6 +425,14 @@ impl Layer3ReceiptHelper {
         prog syntax.ProgramNode,
         rep tv.VerifyReport
     ) tv.SorryTaintReport {
+        Layer3ReceiptHelper.effective_sorry_taint_impl(arena, prog, rep)
+    }
+
+    pure fn effective_sorry_taint_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        rep tv.VerifyReport
+    ) tv.SorryTaintReport {
         if rep.sorry_taint.has_any_taint() {
             return rep.sorry_taint
         }
@@ -376,6 +442,14 @@ impl Layer3ReceiptHelper {
     /// Returns strictly live `(dep_kernel_certs, dep_kernel_theorems)` from actual kernel replay:
     /// NEVER hardcoded, ALWAYS `(0, 0)` if `skip_verify` or any `sorry()` taint exists!
     pub pure fn live_dep_kernel_counts(
+        rep tv.VerifyReport,
+        skip_verify Bool,
+        has_sorry Bool
+    ) (Int, Int) {
+        Layer3ReceiptHelper.live_dep_kernel_counts_impl(rep, skip_verify, has_sorry)
+    }
+
+    pure fn live_dep_kernel_counts_impl(
         rep tv.VerifyReport,
         skip_verify Bool,
         has_sorry Bool
@@ -394,23 +468,32 @@ impl Layer3ReceiptHelper {
         rep tv.VerifyReport,
         skip_verify Bool,
         has_sorry Bool
-    ) Int {
+    ) Int
+        ensures result >= 0 && ((skip_verify || has_sorry) => result == 0)
+    {
         if skip_verify || has_sorry {
-            return 0
+            0
+        } else if rep.proof_step_replayed > 0 {
+            rep.proof_step_replayed
+        } else {
+            0
         }
-        if rep.proof_step_replayed > 0 { rep.proof_step_replayed } else { 0 }
     }
 
     /// Appends explicit `sorry()` hole / transitive taint assumptions into `assumps`.
     pub pure fn append_sorry_assumptions(
         taint tv.SorryTaintReport,
         inout assumps List[json.JsonValue]
-    ) {
+    )
+        ensures assumps.len() >= old(assumps.len())
+    {
         if !taint.has_any_taint() {
             return
         }
         var ci = 0
-        while ci < taint.chains.len() {
+        while ci < taint.chains.len()
+            invariant ci >= 0 && assumps.len() >= old(assumps.len())
+        {
             let ch = taint.chains[ci]
             let is_trans = !taint.is_direct(ch.fn_name)
             let detail = if is_trans {
@@ -430,6 +513,13 @@ impl Layer3ReceiptHelper {
     /// `@proof.axiom`, enum `: Prop`/`: Type[...]`, and `import std.proof`) prior to MIR lowering
     /// so runtime KBC output is guaranteed bit-exact 0-byte / 0-symbol erased (`D-79` / P3).
     pub pure fn erase_proof_decls_for_mir(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) syntax.ProgramNode {
+        Layer3ReceiptHelper.erase_proof_decls_for_mir_impl(arena, prog)
+    }
+
+    pure fn erase_proof_decls_for_mir_impl(
         arena syntax.AstArena,
         prog syntax.ProgramNode
     ) syntax.ProgramNode {
@@ -473,6 +563,14 @@ impl Layer3ReceiptHelper {
         prog syntax.ProgramNode,
         rep tv.VerifyReport
     ) (List[Text], List[tv.DepP3AxiomDep]) {
+        Layer3ReceiptHelper.effective_axioms_impl(arena, prog, rep)
+    }
+
+    pure fn effective_axioms_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        rep tv.VerifyReport
+    ) (List[Text], List[tv.DepP3AxiomDep]) {
         var out = rep.p3.all_axioms()
         var deps = rep.p3.axiom_deps
         let (decl_ast, trans_ast, deps_ast) = tv.DepP3NatBridge.collect_transitive_axioms(arena, prog)
@@ -503,9 +601,13 @@ impl Layer3ReceiptHelper {
         ax_names List[Text],
         ax_deps List[tv.DepP3AxiomDep],
         inout assumps List[json.JsonValue]
-    ) {
+    )
+        ensures assumps.len() >= old(assumps.len())
+    {
         var di = 0
-        while di < ax_deps.len() {
+        while di < ax_deps.len()
+            invariant di >= 0 && assumps.len() >= old(assumps.len())
+        {
             let d = ax_deps[di]
             let detail = if d.transitive {
                 "transitively depends on proof axiom `" ++ d.axiom_name ++ "`"
@@ -518,11 +620,15 @@ impl Layer3ReceiptHelper {
             di = d_inc(di)
         }
         var ai = 0
-        while ai < ax_names.len() {
+        while ai < ax_names.len()
+            invariant ai >= 0 && assumps.len() >= old(assumps.len())
+        {
             let ax = ax_names[ai]
             var covered = false
             var j = 0
-            while j < ax_deps.len() {
+            while j < ax_deps.len()
+                invariant j >= 0
+            {
                 if ax_deps[j].axiom_name == ax {
                     covered = true
                     break
@@ -558,6 +664,10 @@ impl Layer3ReceiptHelper {
     /// `ax_names` is a verified standard Lean axiom (`propext`/`Classical.choice`/`Quot.sound`)
     /// sourced from verified `lean_imports` (otherwise `[]` fail-closed).
     pub pure fn approved_lean_axioms(ax_names List[Text], rep tv.VerifyReport) List[Text] {
+        Layer3ReceiptHelper.approved_lean_axioms_impl(ax_names, rep)
+    }
+
+    pure fn approved_lean_axioms_impl(ax_names List[Text], rep tv.VerifyReport) List[Text] {
         if ax_names.len() == 0 || !rep.lean_imports.ok || rep.lean_imports.transitive_axioms.len() == 0 {
             return []
         }
@@ -575,10 +685,18 @@ impl Layer3ReceiptHelper {
 
     /// Stamps `axiom_policy_status`, `transitive_axioms`, and `approved_axiom_policy` onto a layer JSON object.
     pub pure fn stamp_layer_axioms(layer_j json.JsonValue, ax_names List[Text]) json.JsonValue {
-        Layer3ReceiptHelper.stamp_layer_axioms_with_policy(layer_j, ax_names, [])
+        Layer3ReceiptHelper.stamp_layer_axioms_with_policy_impl(layer_j, ax_names, [])
     }
 
     pub pure fn stamp_layer_axioms_with_policy(
+        layer_j json.JsonValue,
+        ax_names List[Text],
+        approved List[Text]
+    ) json.JsonValue {
+        Layer3ReceiptHelper.stamp_layer_axioms_with_policy_impl(layer_j, ax_names, approved)
+    }
+
+    pure fn stamp_layer_axioms_with_policy_impl(
         layer_j json.JsonValue,
         ax_names List[Text],
         approved List[Text]

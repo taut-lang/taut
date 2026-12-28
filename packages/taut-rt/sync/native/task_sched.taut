@@ -208,19 +208,26 @@ pub fn rt_task_abort(tid TaskId) Bool {
     true
 }
 
-pub fn rt_task_exec_count(tid TaskId) Int {
+pub fn rt_task_exec_count(tid TaskId) Int
+    ensures tid == NULL_TASK => result == 0
+{
+    if tid == NULL_TASK { return 0 }
     let p = SyncRawPtr.from_raw(tid.raw())
-    if p.is_null() { return 0 }
     sync_rd64(p.add(TK_OFF_EXEC))
 }
 
-pub fn rt_task_join_and_free(tid TaskId) Int {
+pub fn rt_task_join_and_free(tid TaskId) Int
+    ensures tid == NULL_TASK => result == 0
+{
+    if tid == NULL_TASK { return 0 }
     let p = SyncRawPtr.from_raw(tid.raw())
-    if p.is_null() { return 0 }
     let mu = OsMuHandle.from_raw(sync_rd64(p.add(TK_OFF_MU)))
     let cv = OsCvHandle.from_raw(sync_rd64(p.add(TK_OFF_CV)))
+    let done_tag = TaskState.Done.tag().as(Int)
     os_mu_lock(mu)
-    while sync_rd64(p.add(TK_OFF_STATE)) < TaskState.Done.tag().as(Int) {
+    while sync_rd64(p.add(TK_OFF_STATE)) < done_tag
+        invariant done_tag >= 0
+    {
         os_cv_wait(cv, mu)
     }
     let res = sync_rd64(p.add(TK_OFF_RES))

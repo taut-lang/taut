@@ -496,12 +496,14 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
     let p_sorry = match syntax.Parser.parse_source(sorry_src) { Ok(p) => p, Err(_) => { remove_temp_dir_best_effort(tmp_dir); assert false; return } }
     var copts = CompileOptions.default()
     copts.cache_dir = cache_dir
-    let (rep_cold, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+    let r_cold = VerifyFineCache.check_parsed_cached_and_profiled(
         src_path, "sorry_calc", sorry_src, sorry_src, p_sorry, [], [], copts
     )
-    let (rep_warm, _, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+    let rep_cold = r_cold.report
+    let r_warm = VerifyFineCache.check_parsed_cached_and_profiled(
         src_path, "sorry_calc", sorry_src, sorry_src, p_sorry, [], [], copts
     )
+    let rep_warm = r_warm.report
     let rec_cold = ReceiptEmitter.emit_parsed_receipt(src_path, sorry_src, p_sorry, rep_cold, false, false, false)
     let rec_warm = ReceiptEmitter.emit_parsed_receipt(src_path, sorry_src, p_sorry, rep_warm, false, false, false)
     remove_temp_dir_best_effort(tmp_dir)

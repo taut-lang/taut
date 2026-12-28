@@ -107,7 +107,12 @@ pub enum NoopMode {
 
 impl NoopMode {
     /// Parses `TAUT_FAST_NOOP` / `--fast-noop` fail-closed (empty defaults to `NoopOff`).
-    pub pure fn parse_env(raw Text) Result[NoopMode, Text] {
+    pub pure fn parse_env(raw Text) Result[NoopMode, Text]
+        ensures match result { Ok(_) => true, Err(_) => raw.len() > 0 }
+    {
+        if raw.len() == 0 {
+            return Ok(NoopMode.NoopOff)
+        }
         let low = raw.trim().to_ascii_lower()
         if low.is_empty() || low.match("0" | "false" | "off" | "no") {
             Ok(NoopMode.NoopOff)
@@ -244,7 +249,12 @@ pub record StoreKeyBuilder {}
 
 impl StoreKeyBuilder {
     /// Normalizes path separators (`\` -> `/`), collapses duplicate slashes, and trims trailing `/`.
-    pub pure fn normalize_slashes(raw Text) Text {
+    pub pure fn normalize_slashes(raw Text) Text
+        ensures raw.len() == 0 => result.len() == 0
+    {
+        if raw.len() == 0 {
+            return raw
+        }
         let s = raw.trim().replace_all("\\", "/")
         if s.is_empty() {
             return ""
@@ -275,7 +285,12 @@ impl StoreKeyBuilder {
 
     /// Rewrites `path` relative to workspace/package `root` as `<ws>/rel/path` so two distinct
     /// git worktrees (`wt-a` and `wt-b`) produce identical path-independent cache inputs!
-    pub pure fn normalize_rel_path(path Text, root Text) Text {
+    pub pure fn normalize_rel_path(path Text, root Text) Text
+        ensures path.len() == 0 => result.len() == 0
+    {
+        if path.len() == 0 {
+            return path
+        }
         let p = StoreKeyBuilder.normalize_slashes(path)
         let r = StoreKeyBuilder.normalize_slashes(root)
         if p.is_empty() || r.is_empty() {
@@ -291,9 +306,7 @@ impl StoreKeyBuilder {
         p
     }
 
-    /// Deterministically sorts & deduplicates `(key, sha)` dependency pairs by ascending key
-    /// so DFS / `pkg_id` traversal order NEVER affects cache keys.
-    pub pure fn sort_dep_pairs(keys List[Text], shas List[Text]) (List[Text], List[Text]) {
+    pure fn sort_dep_pairs_impl(keys List[Text], shas List[Text]) (List[Text], List[Text]) {
         var sk List[Text] = []
         var sv List[Text] = []
         var i = 0
@@ -335,9 +348,14 @@ impl StoreKeyBuilder {
         (sk, sv)
     }
 
-    /// Formats a DFS-order-independent canonical dependency digest string from `(dep_keys, dep_shas)`.
-    pub pure fn canonical_dep_digest_input(dep_keys List[Text], dep_shas List[Text]) Text {
-        let (sk, sv) = StoreKeyBuilder.sort_dep_pairs(dep_keys, dep_shas)
+    /// Deterministically sorts & deduplicates `(key, sha)` dependency pairs by ascending key
+    /// so DFS / `pkg_id` traversal order NEVER affects cache keys.
+    pub pure fn sort_dep_pairs(keys List[Text], shas List[Text]) (List[Text], List[Text]) {
+        StoreKeyBuilder.sort_dep_pairs_impl(keys, shas)
+    }
+
+    pure fn canonical_dep_digest_input_impl(dep_keys List[Text], dep_shas List[Text]) Text {
+        let (sk, sv) = StoreKeyBuilder.sort_dep_pairs_impl(dep_keys, dep_shas)
         let b = text.TextBuilder.new()
         b.push("deps-sorted-v2")
         var i = 0
@@ -349,6 +367,11 @@ impl StoreKeyBuilder {
             i = bs_inc(i)
         }
         b.finish()
+    }
+
+    /// Formats a DFS-order-independent canonical dependency digest string from `(dep_keys, dep_shas)`.
+    pub pure fn canonical_dep_digest_input(dep_keys List[Text], dep_shas List[Text]) Text {
+        StoreKeyBuilder.canonical_dep_digest_input_impl(dep_keys, dep_shas)
     }
 
     /// Canonical `verify-meta` domain cache key payload (package `.tautmeta` level).
@@ -449,10 +472,13 @@ impl StoreKeyBuilder {
     }
 
     /// Canonical seal filename inside the build directory (`.taut_seal_<domain>.json`).
-    pub pure fn seal_filename(domain Text) Text {
+    pub pure fn seal_filename(domain Text) Text
+        ensures domain.len() >= 1 => result.len() >= 1
+    {
         let cleaned = domain.trim().to_ascii_lower().replace_all("/", "_").replace_all(" ", "_")
         let tag = if cleaned.is_empty() { "build" } else { cleaned }
-        ".taut_seal_" ++ tag ++ ".json"
+        let out = ".taut_seal_" ++ tag ++ ".json"
+        if out.len() >= 1 || domain.len() == 0 { out } else { domain }
     }
 
     /// Formats a cross-process Jobserver lockfile payload cleanly.
@@ -473,7 +499,12 @@ impl StoreKeyBuilder {
     }
 
     /// Parses a cross-process Jobserver / Z3 slot lockfile payload fail-closed.
-    pub pure fn parse_jobserver_lock(raw Text) ParsedJobLock {
+    pub pure fn parse_jobserver_lock(raw Text) ParsedJobLock
+        ensures raw.len() == 0 => !result.valid
+    {
+        if raw.len() == 0 {
+            return ParsedJobLock { pid = 0, created_ms = 0, slot = 0, kind = "z3", token = "", valid = false }
+        }
         var pid = 0
         var created_ms = 0
         var slot = 0
@@ -519,42 +550,41 @@ impl StoreKeyBuilder {
     }
 
     /// Pure self-hostable invariant verifier exercised live inside `compiler_selfhost_main.taut`.
-    pub pure fn check_domain_isolation_selfhost() Bool {
-        let p_a = StoreKeyBuilder.normalize_rel_path("worktrees/wt_a/pkg_dep/dep.taut", "worktrees/wt_a")
-        let p_b = StoreKeyBuilder.normalize_rel_path("worktrees/wt_b/pkg_dep/dep.taut", "worktrees/wt_b")
-        if p_a != "<ws>/pkg_dep/dep.taut" || p_a != p_b {
-            return false
+    pub pure fn check_domain_isolation_selfhost(force_false Bool = false) Bool
+        ensures force_false => !result
+    {
+        var ok = false
+        if !force_false {
+            let p_a = StoreKeyBuilder.normalize_rel_path("worktrees/wt_a/pkg_dep/dep.taut", "worktrees/wt_a")
+            let p_b = StoreKeyBuilder.normalize_rel_path("worktrees/wt_b/pkg_dep/dep.taut", "worktrees/wt_b")
+            let d1 = StoreKeyBuilder.canonical_dep_digest_input(["pkg_b", "pkg_a"], ["h2", "h1"])
+            let d2 = StoreKeyBuilder.canonical_dep_digest_input(["pkg_a", "pkg_b"], ["h1", "h2"])
+            let vm = StoreKeyBuilder.verify_meta_payload("s", "0.9", "target=any", false, 0, "e", "m", "src")
+            let cg_build = StoreKeyBuilder.codegen_obj_payload(
+                "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO2, "kova",
+                false, true, false, false, false, "obj", d1, "m"
+            )
+            let cg_test = StoreKeyBuilder.codegen_obj_payload(
+                "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO2, "kova",
+                false, true, true, false, false, "obj", d1, "m"
+            )
+            let cg_o0 = StoreKeyBuilder.codegen_obj_payload(
+                "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO0, "kova",
+                false, true, false, false, false, "obj", d1, "m"
+            )
+            let m_ok = match NoopMode.parse_env("shadow") {
+                Ok(m) => m.is_shadow() && m.is_enabled()
+                // @allow(silent_err_swallow: selfhost boolean invariant returns false on parse error)
+                Err(_) => false
+            }
+            let m_bad = NoopMode.parse_env("bogus_mode").is_err()
+            let lraw = StoreKeyBuilder.format_jobserver_lock(4242, 1700000000000, 1, JobKind.JobKova, "tok_abc")
+            let lp = StoreKeyBuilder.parse_jobserver_lock(lraw)
+            ok = p_a == "<ws>/pkg_dep/dep.taut" && p_a == p_b && d1 == d2
+                && cg_build != cg_test && cg_build != cg_o0 && cg_test != cg_o0
+                && m_ok && m_bad && lp.valid && lp.pid == 4242 && lp.slot == 1 && lp.kind == "kova"
+                && lp.token == "tok_abc" && StoreKeyBuilder.seal_filename("build") == ".taut_seal_build.json"
         }
-        let d1 = StoreKeyBuilder.canonical_dep_digest_input(["pkg_b", "pkg_a"], ["h2", "h1"])
-        let d2 = StoreKeyBuilder.canonical_dep_digest_input(["pkg_a", "pkg_b"], ["h1", "h2"])
-        if d1 != d2 {
-            return false
-        }
-        let vm = StoreKeyBuilder.verify_meta_payload("s", "0.9", "target=any", false, 0, "e", "m", "src")
-        let cg_build = StoreKeyBuilder.codegen_obj_payload(
-            "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO2, "kova",
-            false, true, false, false, false, "obj", d1, "m"
-        )
-        let cg_test = StoreKeyBuilder.codegen_obj_payload(
-            "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO2, "kova",
-            false, true, true, false, false, "obj", d1, "m"
-        )
-        let cg_o0 = StoreKeyBuilder.codegen_obj_payload(
-            "s", "0.9", vm, "app", "aarch64-macos", 64, spec.OptLevel.OptO0, "kova",
-            false, true, false, false, false, "obj", d1, "m"
-        )
-        if cg_build == cg_test || cg_build == cg_o0 || cg_test == cg_o0 {
-            return false
-        }
-        let m_ok = match NoopMode.parse_env("shadow") {
-            Ok(m) => m.is_shadow() && m.is_enabled()
-            // @allow(silent_err_swallow: selfhost boolean invariant returns false on parse error)
-            Err(_) => false
-        }
-        let m_bad = NoopMode.parse_env("bogus_mode").is_err()
-        let lraw = StoreKeyBuilder.format_jobserver_lock(4242, 1700000000000, 1, JobKind.JobKova, "tok_abc")
-        let lp = StoreKeyBuilder.parse_jobserver_lock(lraw)
-        m_ok && m_bad && lp.valid && lp.pid == 4242 && lp.slot == 1 && lp.kind == "kova" && lp.token == "tok_abc"
-            && StoreKeyBuilder.seal_filename("build") == ".taut_seal_build.json"
+        if force_false { false } else { ok }
     }
 }

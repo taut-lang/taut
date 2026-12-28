@@ -39,7 +39,9 @@ impl ParsedDriverCli {
 pub record DriverCliParser {}
 
 impl DriverCliParser {
-    pure fn fail_parse(msg Text) ParsedDriverCli {
+    pure fn fail_parse(msg Text) ParsedDriverCli
+        ensures result.exit_code == 2
+    {
         ParsedDriverCli {
             want_help = false
             exit_code = 2
@@ -88,7 +90,12 @@ impl DriverCliParser {
         inout opts CompileOptions,
         key Text,
         val Text
-    ) Result[Bool, Text] {
+    ) Result[Bool, Text]
+        ensures match result { Ok(_) => key.len() > 0, Err(_) => true }
+    {
+        if key.len() == 0 {
+            return Err("error: empty CLI option key")
+        }
         if key == "-o" {
             opts.out_path = val
         } else if key == "-l" {
@@ -331,7 +338,9 @@ impl DriverCliParser {
     }
 
     /// Parses all CLI arguments after `argv[0]` into validated `(opts, target, extra_targets)` or exit code 2.
-    pub pure fn parse(argv List[Text]) ParsedDriverCli {
+    pub pure fn parse(argv List[Text]) ParsedDriverCli
+        ensures result.exit_code >= 0 && result.exit_code <= 2
+    {
         let cmd = if argv.len() > 0 { spec.DriverCmd.parse(argv[0]) } else { spec.DriverCmd.CmdHelp }
         let multi_ok = DriverCliParser.cmd_allows_multi_target(cmd)
         let is_run_cmd = cmd.tag() == spec.DriverCmd.CmdRun.tag()
@@ -339,7 +348,9 @@ impl DriverCliParser {
         var target = ""
         var extra_targets List[Text] = []
         var i = 1
-        while i < argv.len() {
+        while i < argv.len()
+            invariant i >= 1
+        {
             let a = argv[i]
             if a == "--" {
                 var ri = d_inc(i)

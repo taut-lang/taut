@@ -8,7 +8,15 @@ pub record SourceFormatter {}
 
 impl SourceFormatter {
     /// Formats a `.taut` source string losslessly and idempotently via `syntax.SyntaxFmt.format_source`.
-    pub pure fn format_source(src Text) Result[Text, Text] {
-        syntax.SyntaxFmt.format_source(src)
+    pub pure fn format_source(src Text) Result[Text, Text]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 {
+            return Ok(src)
+        }
+        match syntax.SyntaxFmt.format_source(src) {
+            Ok(s) => Ok(s)
+            Err(e) => Err(e)
+        }
     }
 }

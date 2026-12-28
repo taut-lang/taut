@@ -1,0 +1,415 @@
+// packages/taut-compiler/driver/verify_tautmeta.taut
+// Sealed `.tautmeta.json` / `.objmeta.json` cache codecs, kernel certificate binding entrypoint,
+// and receipt verdict/layer label helpers (split per H15/S062 modularity).
+
+import std.crypto
+import std.encoding.json
+import std.text
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_kernel
+import taut_verify_pure as tv
+
+impl VerifyFineCache {
+    pure fn tautmeta_seal(pkg_key Text, rec TautMetaCacheRecord) Text {
+        let b = text.TextBuilder.new()
+        b.push(PKG_TAUTMETA_CACHE_SCHEMA)
+        b.push("|k="); b.push(pkg_key)
+        b.push("|tk="); b.push(rec.target_key)
+        b.push("|td="); b.push(if rec.is_target_dep { "1" } else { "0" })
+        b.push("|l0="); b.push_int(rec.l0_proofs)
+        b.push("|fk="); b.push_int(rec.farkas_certified)
+        b.push("|bv="); b.push_int(rec.bv_certified)
+        b.push("|cp="); b.push_int(rec.clauses_proved)
+        var i = 0
+        while i < rec.fn_seeds.len() {
+            b.push("\nS|"); b.push(VerifyFineCache.seed_canonical_str(rec.fn_seeds[i]))
+            if i < rec.fn_modules.len() {
+                b.push("|m=")
+                b.push(rec.fn_modules[i])
+            }
+            i = d_inc(i)
+        }
+        var psi = 0
+        while psi < rec.proved_sites.len() {
+            b.push("\nP|"); b.push_int(rec.proved_sites[psi].expr_id.raw())
+            b.push(":"); b.push_int(rec.proved_sites[psi].kind.tag().as(Int))
+            psi = d_inc(psi)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pure fn serialize_tautmeta(pkg_key Text, rec TautMetaCacheRecord) Text {
+        let seal = VerifyFineCache.tautmeta_seal(pkg_key, rec)
+        var sarr List[json.JsonValue] = []
+        var i = 0
+        while i < rec.fn_seeds.len() {
+            let mname = if i < rec.fn_modules.len() { rec.fn_modules[i] } else { "" }
+            sarr.push(
+                json.JsonValue.object()
+                .set("module", json.JStr(mname))
+                .set("seed", VerifyFineCache.seed_to_json_obj(rec.fn_seeds[i]))
+            )
+            i = d_inc(i)
+        }
+        var psarr List[json.JsonValue] = []
+        var psi = 0
+        while psi < rec.proved_sites.len() {
+            psarr.push(json.JInt(rec.proved_sites[psi].expr_id.raw()))
+            psarr.push(json.JInt(rec.proved_sites[psi].kind.tag().as(Int)))
+            psi = d_inc(psi)
+        }
+        json.JsonValue.object()
+        .set("schema", json.JStr(PKG_TAUTMETA_CACHE_SCHEMA))
+        .set("pkg_key", json.JStr(pkg_key))
+        .set("target_key", json.JStr(rec.target_key))
+        .set("is_target_dependent", json.JBool(rec.is_target_dep))
+        .set("ok", json.JBool(true))
+        .set("l0_proofs", json.JInt(rec.l0_proofs))
+        .set("farkas_certified", json.JInt(rec.farkas_certified))
+        .set("bv_certified", json.JInt(rec.bv_certified))
+        .set("clauses_proved", json.JInt(rec.clauses_proved))
+        .set("fn_seeds", json.JArr(sarr))
+        .set("proved_sites", json.JArr(psarr))
+        .set("entry_sha256", json.JStr(seal))
+        .stringify()
+    }
+
+    pure fn parse_tautmeta_verified(
+        raw Text,
+        expected_key Text,
+        expected_target_key Text
+    ) Option[TautMetaCacheRecord] {
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != PKG_TAUTMETA_CACHE_SCHEMA { return None }
+        if (jv.get_str("pkg_key") ?? "") != expected_key { return None }
+        if (jv.get_str("target_key") ?? "") != expected_target_key { return None }
+        if !(jv.get_bool("ok") ?? false) { return None }
+        let claimed = jv.get_str("entry_sha256") ?? return None
+        if claimed.len() != 64 { return None }
+        let td = jv.get_bool("is_target_dependent") ?? return None
+        let l0p = jv.get_int("l0_proofs") ?? return None
+        let fkp = jv.get_int("farkas_certified") ?? return None
+        let bvp = jv.get_int("bv_certified") ?? return None
+        let cpp = jv.get_int("clauses_proved") ?? return None
+        if l0p < 0 || fkp < 0 || bvp < 0 || cpp < 0 { return None }
+        var seeds List[tv.CachedFnProofSeed] = []
+        var mods List[Text] = []
+        match jv.get("fn_seeds") {
+            Some(json.JArr(arr)) => {
+                var i = 0
+                while i < arr.len() {
+                    let it = arr[i]
+                    let mn = it.get_str("module") ?? return None
+                    let sj = it.get("seed") ?? return None
+                    let sd = VerifyFineCache.seed_from_json_obj(sj) ?? return None
+                    seeds.push(sd)
+                    mods.push(mn)
+                    i = d_inc(i)
+                }
+            }
+            _ => { return None }
+        }
+        var psites List[tv.ProvedSiteEntry] = []
+        match jv.get("proved_sites") {
+            Some(json.JArr(parr)) => {
+                if parr.len() % 2 != 0 { return None }
+                var pi = 0
+                while pi >= 0 && pi < parr.len()
+                    invariant pi >= 0
+                {
+                    let pi1 = pi + 1
+                    if pi1 >= parr.len() { return None }
+                    let eid_i = match parr[pi] { json.JInt(n) => n, _ => { return None } }
+                    let kt_i = match parr[pi1] { json.JInt(n) => n, _ => { return None } }
+                    let eid = syntax.ExprId.try_from(eid_i) ?? return None
+                    let kt_u8 = kt_i.as?(UInt8) ?? return None
+                    let kind = tv.ProvedSiteKind.from_tag(kt_u8) ?? return None
+                    psites.push(tv.ProvedSiteEntry { expr_id = eid, kind = kind })
+                    pi = pi + 2
+                }
+            }
+            _ => { return None }
+        }
+        let rec = TautMetaCacheRecord {
+            target_key = expected_target_key
+            is_target_dep = td
+            l0_proofs = l0p
+            farkas_certified = fkp
+            bv_certified = bvp
+            clauses_proved = cpp
+            fn_seeds = seeds
+            fn_modules = mods
+            proved_sites = psites
+        }
+        if claimed != VerifyFineCache.tautmeta_seal(expected_key, rec) {
+            return None
+        }
+        Some(rec)
+    }
+}
+
+impl ObjCowCache {
+    pure fn obj_meta_seal(rec ObjMetaRecord) Text {
+        let b = text.TextBuilder.new()
+        b.push(COW_STORE_OBJ_SCHEMA)
+        b.push("|k="); b.push(rec.obj_key)
+        b.push("|vm="); b.push(rec.verify_meta_key)
+        b.push("|kbc="); b.push(rec.kbc_sha256)
+        b.push("|obj="); b.push(rec.obj_sha256)
+        b.push("|tgt="); b.push(rec.target)
+        b.push("|opt="); b.push(rec.opt_level)
+        b.push("|bk="); b.push(rec.backend)
+        b.push("|tst="); b.push(if rec.is_test_mode { "1" } else { "0" })
+        b.push("|fn="); b.push_int(rec.fn_count)
+        b.push("|rc="); b.push_int(rec.rc_plans)
+        b.push("|gt="); b.push_int(rec.gate_tag)
+        b.push("|cov="); b.push(rec.coverage_mode)
+        b.push("|fc="); b.push(if rec.full_coverage_certified { "1" } else { "0" })
+        var i = 0
+        while i < rec.exported_syms.len() {
+            b.push("|sym="); b.push(rec.exported_syms[i])
+            i = d_inc(i)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pub pure fn serialize_obj_meta(rec ObjMetaRecord) Text {
+        let seal = ObjCowCache.obj_meta_seal(rec)
+        json.JsonValue.object()
+        .set("schema", json.JStr(COW_STORE_OBJ_SCHEMA))
+        .set("obj_key", json.JStr(rec.obj_key))
+        .set("verify_meta_key", json.JStr(rec.verify_meta_key))
+        .set("kbc_sha256", json.JStr(rec.kbc_sha256))
+        .set("obj_sha256", json.JStr(rec.obj_sha256))
+        .set("target", json.JStr(rec.target))
+        .set("opt_level", json.JStr(rec.opt_level))
+        .set("backend", json.JStr(rec.backend))
+        .set("is_test_mode", json.JBool(rec.is_test_mode))
+        .set("fn_count", json.JInt(rec.fn_count))
+        .set("rc_plans", json.JInt(rec.rc_plans))
+        .set("gate_tag", json.JInt(rec.gate_tag))
+        .set("coverage_mode", json.JStr(rec.coverage_mode))
+        .set("full_coverage_certified", json.JBool(rec.full_coverage_certified))
+        .set("exported_syms", VerifyFineCache.texts_to_jarr(rec.exported_syms))
+        .set("meta_sha256", json.JStr(seal))
+        .stringify()
+    }
+
+    /// Verifies a sealed `.objmeta.json` against the actual `.o` SHA-256 digest fail-closed.
+    pub pure fn verify_obj_meta_raw(raw Text, actual_obj_sha Text) Option[ObjMetaRecord]
+        ensures match result { Some(_) => actual_obj_sha.len() == 64 && raw.len() > 0, None => true }
+    {
+        if raw.len() == 0 { return None }
+        if actual_obj_sha.len() != 64 { return None }
+        let raw_arg = raw
+        let sha_arg = actual_obj_sha
+        let jv = match json.JsonValue.parse(raw_arg) {
+            Ok(v) => v
+            // @allow(silent_err_swallow: corrupt objmeta JSON fails closed to None)
+            Err(_) => { return None }
+        }
+        if (jv.get_str("schema") ?? "") != COW_STORE_OBJ_SCHEMA { return None }
+        let ok_k = jv.get_str("obj_key") ?? return None
+        let vm_k = jv.get_str("verify_meta_key") ?? return None
+        let kbc_s = jv.get_str("kbc_sha256") ?? return None
+        let obj_s = jv.get_str("obj_sha256") ?? return None
+        if obj_s != sha_arg || obj_s.len() != 64 { return None }
+        let tgt = jv.get_str("target") ?? return None
+        let opt = jv.get_str("opt_level") ?? return None
+        let bk = jv.get_str("backend") ?? return None
+        let tst = jv.get_bool("is_test_mode") ?? return None
+        let fnc = jv.get_int("fn_count") ?? return None
+        let rcc = jv.get_int("rc_plans") ?? return None
+        let gtag = jv.get_int("gate_tag") ?? return None
+        let cmod = jv.get_str("coverage_mode") ?? return None
+        let fcert = jv.get_bool("full_coverage_certified") ?? return None
+        let claimed = jv.get_str("meta_sha256") ?? return None
+        if claimed.len() != 64 { return None }
+        if fnc < 0 { return None }
+        if rcc < 0 { return None }
+        var syms List[Text] = []
+        match jv.get("exported_syms") {
+            Some(json.JArr(arr)) => {
+                var i = 0
+                while i < arr.len()
+                    invariant i >= 0
+                {
+                    match arr[i] {
+                        json.JStr(s) => syms.push(s)
+                        _ => { return None }
+                    }
+                    i = d_inc(i)
+                }
+            }
+            _ => { return None }
+        }
+        let rec = ObjMetaRecord {
+            obj_key = ok_k
+            verify_meta_key = vm_k
+            kbc_sha256 = kbc_s
+            obj_sha256 = obj_s
+            target = tgt
+            opt_level = opt
+            backend = bk
+            is_test_mode = tst
+            fn_count = fnc
+            rc_plans = rcc
+            gate_tag = gtag
+            coverage_mode = cmod
+            full_coverage_certified = fcert
+            exported_syms = syms
+        }
+        if claimed != ObjCowCache.obj_meta_seal(rec) { return None }
+        let safe_fnc = if fnc >= 0 { fnc } else { 0 }
+        let safe_rcc = if rcc >= 0 { rcc } else { 0 }
+        Some(ObjMetaRecord {
+                obj_key = ok_k
+                verify_meta_key = vm_k
+                kbc_sha256 = kbc_s
+                obj_sha256 = obj_s
+                target = tgt
+                opt_level = opt
+                backend = bk
+                is_test_mode = tst
+                fn_count = safe_fnc
+                rc_plans = safe_rcc
+                gate_tag = gtag
+                coverage_mode = cmod
+                full_coverage_certified = fcert
+                exported_syms = syms
+        })
+    }
+
+    /// Checks whether a cached `.objmeta.json` satisfies the requested coverage/verify policy fail-closed.
+    pub pure fn satisfies_policy(rec ObjMetaRecord, opts CompileOptions) Bool
+        ensures opts.skip_verify => result
+    {
+        if opts.skip_verify {
+            true
+        } else if rec.gate_tag != spec.GateVerdict.GatePassed.tag().as(Int) {
+            false
+        } else {
+            match opts.coverage_policy {
+                CoveragePolicy.FullRequired => rec.full_coverage_certified
+                CoveragePolicy.PartialAllowed | CoveragePolicy.UnprovedOptOut => true
+            }
+        }
+    }
+}
+
+impl ReceiptEmitter {
+    @deny(wildcard_match)
+    pub pure fn canonical_layer_label(layer taut_kernel.CanonicalLayer) Text {
+        match layer {
+            taut_kernel.CanonicalLayer.FrontendSmt => "frontend_smt"
+            taut_kernel.CanonicalLayer.Lean4Replay => "lean4_replay"
+            taut_kernel.CanonicalLayer.TautLeanReplay => "taut_lean_replay"
+            taut_kernel.CanonicalLayer.DepKernelReplay => "dep_kernel_replay"
+            taut_kernel.CanonicalLayer.Lean4Export => "lean4_export"
+            taut_kernel.CanonicalLayer.KovaMirKirTv => "kova_mir_kir_tv"
+            taut_kernel.CanonicalLayer.LlvmMirIrTv => "llvm_mir_ir_tv"
+            taut_kernel.CanonicalLayer.MachineCodeLeafTv => "machine_code_leaf_tv"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn receipt_verdict_label(v taut_kernel.ReceiptVerdict) Text {
+        match v {
+            taut_kernel.ReceiptVerdict.ProvedClean => "PROVED_CLEAN"
+            taut_kernel.ReceiptVerdict.ProvedWithAssumptions => "PROVED_WITH_ASSUMPTIONS"
+            taut_kernel.ReceiptVerdict.ProvedWithAxioms => "PROVED_WITH_AXIOMS"
+            taut_kernel.ReceiptVerdict.Tainted => "TAINTED"
+            taut_kernel.ReceiptVerdict.Failed => "FAILED"
+        }
+    }
+}
+
+/// Strictly cross-verifies `kernel_certs.json` against manifest obligations AND audited `.lean`
+/// token streams: exact count, exact `obligation_id` + `proposition_sha256` + `smt_file` + `sha256`,
+/// >= 1 real mathematical rule (zero `smt_cert_integrity`-only placeholders), AND full semantic
+/// re-derivation of every equality/Farkas/RUP step from the audited `.lean` files!
+pub pure fn verify_kernel_certs_semantic_binding(
+    kernel_src Text,
+    obl_ids List[Text],
+    obl_thms List[Text],
+    obl_files List[Text],
+    obl_shas List[Text],
+    obl_prop_shas List[Text],
+    obl_toks List[List[LeanLexTok]]
+) Result[Bool, Text]
+    ensures match result { Ok(_) => kernel_src.len() > 0, Err(_) => true }
+{
+    if kernel_src.len() == 0 {
+        return Err("empty kernel_certs.json")
+    }
+    let root = match json.JsonValue.parse(kernel_src) {
+        Ok(v) => v
+        Err(_) => { return Err("invalid JSON in kernel_certs.json") }
+    }
+    let certs = match root.get("certificates") {
+        Some(json.JArr(xs)) => xs
+        Some(_) => { return Err("`certificates` in kernel_certs.json is not an array") }
+        None => { return Err("missing `certificates` in kernel_certs.json") }
+    }
+    if certs.len() != obl_thms.len() {
+        return Err(
+            "kernel_certs.json certificate count mismatch: expected "
+            ++ text.from_int(obl_thms.len()) ++ ", got " ++ text.from_int(certs.len())
+        )
+    }
+    var i = 0
+    while i < obl_ids.len() && i < obl_thms.len() && i < obl_files.len()
+        && i < obl_shas.len() && i < obl_prop_shas.len() && i < obl_toks.len() && i < certs.len() {
+        let c = certs[i]
+        let ob = c.get_str("obligation") ?? ""
+        if ob != obl_thms[i] {
+            return Err(
+                "kernel_certs.json cert #" ++ text.from_int(i)
+                ++ " obligation mismatch: expected `" ++ obl_thms[i] ++ "`, got `" ++ ob ++ "`"
+            )
+        }
+        let steps = match c.get("steps") {
+            Some(json.JArr(ss)) => ss
+            Some(_) => { return Err("kernel_certs.json cert #" ++ text.from_int(i) ++ " `steps` is not an array") }
+            None => { return Err("kernel_certs.json cert #" ++ text.from_int(i) ++ " missing `steps`") }
+        }
+        var has_real_math = false
+        var bound = false
+        var si = 0
+        while si < steps.len() {
+            let st = steps[si]
+            if is_real_math_kernel_rule(st) {
+                has_real_math = true
+            }
+            let r = st.get_str("rule") ?? ""
+            if r == "smt_cert_integrity" {
+                let sf = st.get_str("smt_file") ?? ""
+                let sh = st.get_str("sha256") ?? ""
+                let oid = st.get_str("obligation_id") ?? ""
+                let psh = st.get_str("proposition_sha256") ?? ""
+                if sf == obl_files[i] && sh == obl_shas[i]
+                    && oid == obl_ids[i] && psh == obl_prop_shas[i] {
+                    bound = true
+                }
+            }
+            si = d_inc(si)
+        }
+        if !has_real_math {
+            return Err(
+                "kernel_certs.json cert #" ++ text.from_int(i)
+                ++ " is `smt_cert_integrity`-only (missing real mathematical kernel proof step)"
+            )
+        }
+        if !bound {
+            return Err(
+                "kernel_certs.json cert #" ++ text.from_int(i)
+                ++ " lacks matching SmtCertIntegrity binding (smt_file/sha256/obligation_id/proposition_sha256) for `"
+                ++ obl_files[i] ++ "`"
+            )
+        }
+        discard verify_single_cert_semantic_steps(i, obl_thms[i], steps, obl_toks[i])?
+        i = d_inc(i)
+    }
+    Ok(true)
+}

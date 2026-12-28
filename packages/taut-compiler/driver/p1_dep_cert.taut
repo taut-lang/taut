@@ -29,7 +29,7 @@ impl DepCertCliHelper {
 
     /// Applies Layer-3 P1 fields (`has_sorry`, `tainted_by_sorry`, and live `dep_kernel_bindings`)
     /// onto an unsealed `taut-receipt-v1` JSON object before `ReceiptSealVerifier.seal_verification_receipt`.
-    pub pure fn apply_p1_receipt_fields(
+    pure fn apply_p1_receipt_fields(
         raw_doc json.JsonValue,
         rep tv.VerifyReport,
         skip_verify Bool,
@@ -112,7 +112,9 @@ impl DepCertCliHelper {
         out_path Text,
         rep tv.VerifyReport,
         has_sorry Bool
-    ) Result[Int, Text] {
+    ) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 1 && !has_sorry && rep.ok, Err(_) => true }
+    {
         if has_sorry || rep.sorry_taint.has_any_taint() {
             return Err("FAIL-CLOSED `--dep-cert-out`: refusing to emit certificate for `sorry()`-tainted program")
         }
@@ -170,13 +172,20 @@ impl DepCertCliHelper {
     pub fn check_file_with_receipt_impl(
         path Text,
         opts CompileOptions
-    ) Result[(CheckSummary, DriverReceiptResult), Text] {
+    ) Result[(CheckSummary, DriverReceiptResult), Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty path for receipt check")
+        }
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
         let raw_src = bp.source
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, raw_src, opts.target_override)?
-        let (rep_raw, vstats, _) = VerifyFineCache.check_parsed_cached_and_profiled(
+        let vres = VerifyFineCache.check_parsed_cached_and_profiled(
             path, bp.pkg_name, raw_src, src, parsed, bp.embeds, [], opts
         )
+        let rep_raw = vres.report
+        let vstats = vres.stats
         if !vstats.watchdog_advisory.is_empty() { io.eprintln(vstats.watchdog_advisory) }
         var rep = rep_raw
         if vstats.pkg_tautmeta_hit

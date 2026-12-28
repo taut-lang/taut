@@ -220,4 +220,8 @@ pub pure fn sync_sched_poll_budget_next(budget Int) Int
     budget - 1
 }
 
-pub fn rt_sync_abi_version() Int { 44 }
+pub pure fn rt_sync_abi_version() Int
+    ensures result == 44
+{
+    44
+}

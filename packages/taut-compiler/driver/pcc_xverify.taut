@@ -117,7 +117,12 @@ impl PccMutationAuditor {
         src Text,
         fn_name Text,
         inout cache MutationAuditCache
-    ) Result[MutationAuditReport, Text] {
+    ) Result[MutationAuditReport, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-MUTATE]: empty function name")
+        }
         let t0 = time.Instant.now()
         // Stage 1: Isolate `fn_name` + its helper callees/types so untouched siblings are never re-checked!
         let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
@@ -245,10 +250,14 @@ impl PccMutationAuditor {
 
         // Stage 3: ONE combined `taut-lean --strict` invocation verifies ALL surviving mutants AND
         // proves equivalence for ALL Stage-2-indistinguishable survivors simultaneously!
-        let (outcomes, b_calls) = PccMutateBatch.run_combined_batch(scoped_bundle, batch_items)
+        let bres = PccMutateBatch.run_combined_batch(scoped_bundle, batch_items)
+        let outcomes = bres.outcomes
+        let b_calls = bres.calls
         lean_calls = d_add(lean_calls, b_calls)
         var bi = 0
-        while bi < batch_items.len() && bi < outcomes.len() {
+        while bi < batch_items.len() && bi < outcomes.len()
+            invariant bi >= 0
+        {
             let orig_i = batch_items[bi].mut_idx
             let oc = outcomes[bi]
             if orig_i >= 0 && orig_i < verdicts.len() && orig_i < details.len() && orig_i < witnesses.len() {
@@ -319,9 +328,15 @@ impl PccMutationAuditor {
         orig_bundle mir.HighMirPccBundle,
         src Text,
         fn_name Text
-    ) Result[MutationAuditReport, Text] {
+    ) Result[MutationAuditReport, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-MUTATE]: empty function name")
+        }
         var cache = MutationAuditCache.new()
-        PccMutationAuditor.audit_bundle_fn_cached(orig_bundle, src, fn_name, cache)
+        let rep = PccMutationAuditor.audit_bundle_fn_cached(orig_bundle, src, fn_name, cache)?
+        Ok(rep)
     }
 
     /// L0 (`PureVerifier`) + Concrete `List[Int]` MIR fallback for container functions using
@@ -330,7 +345,12 @@ impl PccMutationAuditor {
         src Text,
         fn_name Text,
         inout cache MutationAuditCache
-    ) Result[MutationAuditReport, Text] {
+    ) Result[MutationAuditReport, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-MUTATE]: empty function name")
+        }
         let t0 = time.Instant.now()
         let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
         let ckey = cache.key_for_solver(fn_name, "l0", scoped_src)
@@ -418,14 +438,20 @@ impl PccMutationAuditor {
         Ok(rep)
     }
 
-    fn verify_baseline_for_policy(bundle mir.HighMirPccBundle, policy CachePolicyContext) PccVerifyVerdict {
-        let sm = policy.solver_mode
-        if sm.starts_with("both") {
-            PccKernelGate.verify_bundle_dual(bundle, false)
-        } else if sm.starts_with("lean4") {
-            PccKernelGate.verify_bundle_lean4(bundle, false)
+    fn verify_baseline_for_policy(bundle mir.HighMirPccBundle, policy CachePolicyContext) PccVerifyVerdict
+        ensures bundle.theorems.len() == 0 => !result.ok
+    {
+        if bundle.theorems.len() == 0 {
+            PccVerifyVerdict.failed("FAIL-CLOSED: empty PCC theorem bundle", "")
         } else {
-            PccKernelGate.verify_bundle_taut_lean(bundle, false)
+            let sm = policy.solver_mode
+            if sm.starts_with("both") {
+                PccKernelGate.verify_bundle_dual(bundle, false)
+            } else if sm.starts_with("lean4") {
+                PccKernelGate.verify_bundle_lean4(bundle, false)
+            } else {
+                PccKernelGate.verify_bundle_taut_lean(bundle, false)
+            }
         }
     }
 
@@ -433,7 +459,12 @@ impl PccMutationAuditor {
         src Text,
         fn_name Text,
         inout cache MutationAuditCache
-    ) Result[MutationAuditReport, Text] {
+    ) Result[MutationAuditReport, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-MUTATE]: empty function name")
+        }
         let scoped_src = PccMutateFast.extract_scoped_source(src, fn_name)
         let ckey = cache.key_for(fn_name, scoped_src)
         match cache.lookup(ckey) {
@@ -446,21 +477,33 @@ impl PccMutationAuditor {
                 if !base_v.ok {
                     return Err("baseline `" ++ fn_name ++ "` failed PCC before mutation audit: " ++ base_v.source_diagnostic)
                 }
-                PccMutationAuditor.audit_bundle_fn_cached(orig_bundle, scoped_src, fn_name, cache)
+                match PccMutationAuditor.audit_bundle_fn_cached(orig_bundle, scoped_src, fn_name, cache) {
+                    Ok(r) => Ok(r)
+                    Err(e) => Err(e)
+                }
             }
             Err(e) => {
                 if e.message.contains("OpListSet") || e.message.contains("OpListNew")
                     || e.message.contains("OpListPush") {
-                    return PccMutationAuditor.audit_fn_l0_container(src, fn_name, cache)
+                    match PccMutationAuditor.audit_fn_l0_container(src, fn_name, cache) {
+                        Ok(r) => { return Ok(r) }
+                        Err(le) => { return Err(le) }
+                    }
                 }
                 Err(e.format_human())
             }
         }
     }
 
-    pub fn audit_source(src Text, fn_name Text) Result[MutationAuditReport, Text] {
+    pub fn audit_source(src Text, fn_name Text) Result[MutationAuditReport, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-MUTATE]: empty function name")
+        }
         var cache = MutationAuditCache.new()
-        PccMutationAuditor.audit_source_cached(src, fn_name, cache)
+        let rep = PccMutationAuditor.audit_source_cached(src, fn_name, cache)?
+        Ok(rep)
     }
 
     /// Audits all contracted functions (or a specific `filter_fn`) in `src` fail-closed with
@@ -469,7 +512,12 @@ impl PccMutationAuditor {
         src Text,
         filter_fn Text,
         inout cache MutationAuditCache
-    ) Result[List[MutationAuditReport], Text] {
+    ) Result[List[MutationAuditReport], Text]
+        ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 {
+            return Err("error[PCC-MUTATE]: empty source")
+        }
         let t_all = time.Instant.now()
         let orig_bundle = match mir.HighMirPccExporter.export_source("spec_mutate", src) {
             Ok(b) => b
@@ -571,7 +619,9 @@ impl PccMutationAuditor {
         ti = 0
         while ti < n_fns && ti < is_cached.len() && ti < target_fns.len()
             && ti < fn_mut_ids.len() && ti < fn_mut_descs.len()
-            && ti < fn_verdicts.len() && ti < fn_details.len() && ti < fn_witnesses.len() && ti < fn_ckills.len() {
+            && ti < fn_verdicts.len() && ti < fn_details.len() && ti < fn_witnesses.len() && ti < fn_ckills.len()
+            invariant ti >= 0
+        {
             if !is_cached[ti] {
                 let tfn = target_fns[ti]
                 let scoped = PccMutateFast.extract_scoped_source(src, tfn)
@@ -658,9 +708,13 @@ impl PccMutationAuditor {
         }
 
         // ONE single cross-function `taut-lean --strict` invocation for ALL uncached functions!
-        let (outcomes, total_lean_calls) = PccMutateBatch.run_combined_batch(orig_bundle, all_batch)
+        let all_bres = PccMutateBatch.run_combined_batch(orig_bundle, all_batch)
+        let outcomes = all_bres.outcomes
+        let total_lean_calls = all_bres.calls
         var bi = 0
-        while bi < all_batch.len() && bi < outcomes.len() {
+        while bi < all_batch.len() && bi < outcomes.len()
+            invariant bi >= 0
+        {
             let it = all_batch[bi]
             let oc = outcomes[bi]
             let f_i = it.fn_idx
@@ -694,14 +748,18 @@ impl PccMutationAuditor {
         ti = 0
         while ti < n_fns && ti < is_cached.len() && ti < fn_mut_ids.len() && ti < fn_mut_descs.len()
             && ti < fn_verdicts.len() && ti < fn_details.len() && ti < fn_witnesses.len()
-            && ti < target_fns.len() && ti < fn_ckills.len() && ti < reports.len() && ti < fn_ckeys.len() {
+            && ti < target_fns.len() && ti < fn_ckills.len() && ti < reports.len() && ti < fn_ckeys.len()
+            invariant ti >= 0
+        {
             if !is_cached[ti] {
                 let n_m = fn_mut_ids[ti].len()
                 var ents List[MutantEntry] = []
                 var k_cnt = 0; var e_cnt = 0; var w_cnt = 0; var cw_cnt = 0
                 var mi = 0
                 while mi < n_m && mi < fn_mut_descs[ti].len() && mi < fn_verdicts[ti].len()
-                    && mi < fn_details[ti].len() && mi < fn_witnesses[ti].len() {
+                    && mi < fn_details[ti].len() && mi < fn_witnesses[ti].len()
+                    invariant mi >= 0
+                {
                     let vd = fn_verdicts[ti][mi]
                     match vd {
                         MutVerdict.MutKilled => { k_cnt = d_inc(k_cnt) }
@@ -749,9 +807,15 @@ impl PccMutationAuditor {
     pub fn audit_all_contracted(
         src Text,
         filter_fn Text
-    ) Result[List[MutationAuditReport], Text] {
+    ) Result[List[MutationAuditReport], Text]
+        ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 {
+            return Err("error[PCC-MUTATE]: empty source")
+        }
         var cache = MutationAuditCache.new()
-        PccMutationAuditor.audit_all_contracted_cached(src, filter_fn, cache)
+        let reps = PccMutationAuditor.audit_all_contracted_cached(src, filter_fn, cache)?
+        Ok(reps)
     }
 }
 
@@ -780,16 +844,23 @@ impl PccDiffOracle {
         kova_o2 List[Text],
         llvm_o0 List[Text],
         llvm_o2 List[Text]
-    ) DiffOracleReport {
+    ) DiffOracleReport
+        ensures result.cases_checked == lean_out.len()
+    {
         let n = lean_out.len()
+        var ok_flag = true
         var mismatch = ""
         if n == 0 || kova_o0.len() != n || kova_o2.len() != n || llvm_o0.len() != n || llvm_o2.len() != n {
+            ok_flag = false
             mismatch = "P0_MISMATCH: oracle vector length mismatch across backends"
         } else {
             var i = 0
-            while i < n {
+            while i < n
+                invariant i >= 0
+            {
                 let ref_v = lean_out[i]
                 if kova_o0[i] != ref_v || kova_o2[i] != ref_v || llvm_o0[i] != ref_v || llvm_o2[i] != ref_v {
+                    ok_flag = false
                     mismatch = "P0_MISMATCH at case #" ++ text.from_int(i)
                         ++ ": lean=" ++ ref_v ++ " kova_O0=" ++ kova_o0[i]
                         ++ " kova_O2=" ++ kova_o2[i] ++ " llvm_O0=" ++ llvm_o0[i] ++ " llvm_O2=" ++ llvm_o2[i]
@@ -799,7 +870,7 @@ impl PccDiffOracle {
             }
         }
         DiffOracleReport {
-            ok = mismatch.is_empty()
+            ok = ok_flag
             cases_checked = n
             lean_outputs = lean_out
             kova_o0_outputs = kova_o0
@@ -832,14 +903,24 @@ impl PccDiffOracle {
         bin_p Text,
         backend Text,
         opt Text
-    ) Result[List[Text], Text] {
+    ) Result[List[Text], Text]
+        ensures match result { Ok(_) => taut_p.len() > 0 && bin_p.len() > 0, Err(_) => true }
+    {
+        if taut_p.len() == 0 {
+            return Err("empty backend taut path")
+        }
+        if bin_p.len() == 0 {
+            return Err("empty backend binary path")
+        }
+        let taut_arg = taut_p
+        let bin_arg = bin_p
         let bres = process.Process.spawn_capture(
-            taut_bin, ["build", "--backend", backend, "--opt", opt, taut_p, "-o", bin_p]
+            taut_bin, ["build", "--backend", backend, "--opt", opt, taut_arg, "-o", bin_arg]
         )
         if !bres.is_ok() {
             return Err("build failed (" ++ backend ++ "/" ++ opt ++ "): " ++ bres.stderr ++ bres.stdout)
         }
-        let rres = process.Process.spawn_capture(bin_p, [])
+        let rres = process.Process.spawn_capture(bin_arg, [])
         if !rres.is_ok() {
             return Err("exec failed (" ++ backend ++ "/" ++ opt ++ "): " ++ rres.stderr ++ rres.stdout)
         }
@@ -850,7 +931,12 @@ impl PccDiffOracle {
     pub fn run_5way_oracle(
         taut_harness_src Text,
         lean_eval_src Text
-    ) Result[DiffOracleReport, Text] {
+    ) Result[DiffOracleReport, Text]
+        ensures match result { Ok(_) => taut_harness_src.len() > 0 && lean_eval_src.len() > 0, Err(_) => true }
+    {
+        if taut_harness_src.len() == 0 || lean_eval_src.len() == 0 {
+            return Err("empty oracle source")
+        }
         let tmp_dir = make_unique_temp_dir("tautc_pcc_diff")?
         let taut_p = loader.PathUtil.join(tmp_dir, "diff_harness.taut")
         let lean_p = loader.PathUtil.join(tmp_dir, "diff_eval.lean")
@@ -896,6 +982,15 @@ impl PccCexTestSynth {
     /// Projects `(MirValId, Int)` bindings through `MirHighProvenance.var_map` (`MirVar -> SrcVar`)
     /// and synthesizes a complete runnable Taut `@test` snippet reproducing the contract failure!
     pub pure fn synthesize_cex_test(
+        prov mir.MirHighProvenance,
+        fn_name Text,
+        mir_bindings List[(mir.MirValId, Int)],
+        ensures_expr Text
+    ) (List[(Text, Text)], Text) {
+        PccCexTestSynth.synthesize_cex_test_impl(prov, fn_name, mir_bindings, ensures_expr)
+    }
+
+    pure fn synthesize_cex_test_impl(
         prov mir.MirHighProvenance,
         fn_name Text,
         mir_bindings List[(mir.MirValId, Int)],
@@ -1013,7 +1108,12 @@ impl PccCexTestSynth {
     }
 
     /// Runs a synthesized `@test` appended to `fn_src` via `taut test --backend kova`; returns exit code.
-    pub fn run_synthesized_test(fn_src Text, test_snippet Text) Result[Int, Text] {
+    pub fn run_synthesized_test(fn_src Text, test_snippet Text) Result[Int, Text]
+        ensures match result { Ok(_) => fn_src.len() > 0 || test_snippet.len() > 0, Err(_) => true }
+    {
+        if fn_src.len() == 0 && test_snippet.len() == 0 {
+            return Err("empty synthesized test")
+        }
         let tmp_dir = make_unique_temp_dir("tautc_pcc_cex")?
         let tp = loader.PathUtil.join(tmp_dir, "cex_repro_test.taut")
         if fs.write(tp, fn_src ++ "\n" ++ test_snippet ++ "\n").is_err() {

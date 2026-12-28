@@ -1,7 +1,6 @@
 // packages/taut-compiler/driver/proof_coverage_test.taut
 // Focused positive, negative-control, CLI-flag, and 8-module empirical tests for PR-B.
 
-import std.encoding.json
 import std.os.env
 import std.os.fs
 import std.os.io
@@ -527,7 +526,8 @@ pub fn main() Int {
 
     // Default-ON `check` fails closed with actionable fn + line diagnostics
     assert TautcDriver.run_argv(["check", neg_file]) == 1
-    let (neg_sum, neg_cov_opt, _) = CompilerPipeline.check_file_with_policy(neg_file, CompileOptions.default())
+    let neg_res = CompilerPipeline.check_file_with_policy(neg_file, CompileOptions.default())
+    let neg_sum = neg_res.summary; let neg_cov_opt = neg_res.cov
     assert !neg_sum.ok && neg_sum.json_body.contains("\"full_coverage_failed\":true")
     let neg_human = neg_sum.format_human()
     assert neg_human.contains("E0791") && neg_human.contains("uncontracted_step")
@@ -550,7 +550,8 @@ pub fn main() Int {
 
     var part_opts = CompileOptions.default()
     part_opts.coverage_policy = CoveragePolicy.PartialAllowed
-    let (part_sum, _, part_warn) = CompilerPipeline.check_file_with_policy(neg_file, part_opts)
+    let part_res = CompilerPipeline.check_file_with_policy(neg_file, part_opts)
+    let part_sum = part_res.summary; let part_warn = part_res.warn
     assert part_sum.ok && part_warn.contains("WARNING [PartialCoverage]")
         && part_warn.contains("uncontracted_step") && part_warn.contains("unverified_loop")
         && part_sum.json_body.contains("\"coverage_mode\":\"PartialCoverage\"")
@@ -593,7 +594,8 @@ pub fn main() Int {
 
     var unp_opts = CompileOptions.default()
     unp_opts.coverage_policy = CoveragePolicy.UnprovedOptOut
-    let (unp_sum, _, unp_warn) = CompilerPipeline.check_file_with_policy(neg_file, unp_opts)
+    let unp_res = CompilerPipeline.check_file_with_policy(neg_file, unp_opts)
+    let unp_sum = unp_res.summary; let unp_warn = unp_res.warn
     assert unp_sum.ok && unp_warn.contains("WARNING [Unproved]")
         && unp_sum.json_body.contains("\"coverage_mode\":\"Unproved\"")
         && unp_sum.json_body.contains("\"full_coverage_certified\":false")
@@ -1430,4 +1432,109 @@ pure fn bad_priv_unproved(buf Bytes, start Int) Int {
         && cov.entries[6].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
     assert cov.entries[7].fn_name == "bad_priv_unproved"
         && cov.entries[7].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+}
+
+@test
+fn test_tier1_driver_lsp_playground_rt_negative_controls() {
+    let root = cov_test_repo_root()
+    // Positive controls (5) vs mutated-boundary negative controls (5) proving ZERO vacuous specs
+    // across `driver`, `lsp`, `playground`, and `taut-rt` contracts!
+    let src = """
+pub record LockClass { pub state Int }
+
+// POS 1 (`taut-rt/pal_types.taut` PalSockFd.as_cint safe Int32 clamp)
+pub pure fn pos_sock_as_cint(v Int) Int32
+    requires v >= 0
+    ensures result >= 0i32
+{
+    if v <= 2147483647 { v.as(Int32) } else { 2147483647i32 }
+}
+
+// POS 2 (`taut-rt/core/bitops_core.taut` rt_clz 0..=64 clamp)
+pub pure fn pos_bitops_clamp(n Int) Int
+    ensures result >= 0 && result <= 64
+{
+    let c0 = if n < 0 { 0 } else { n }
+    if c0 > 64 { 64 } else { c0 }
+}
+
+// POS 3 (`driver/cli.taut` clamp_nonneg_exit)
+pub pure fn pos_clamp_exit(code Int) Int
+    ensures result >= 0
+{
+    if code >= 0 { code } else { 1 }
+}
+
+// POS 4 (`driver`/`lsp`/`playground` non-empty path guard)
+pub pure fn pos_guarded_path(path Text) Result[Int, Text]
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+{
+    if path.len() == 0 { return Err("empty") }
+    Ok(1)
+}
+
+// POS 5 (`driver/z3_pool.taut` LockClass.state 0..=2)
+pub pure fn pos_lock_state(is_empty Bool, is_stale Bool) LockClass
+    ensures result.state >= 0 && result.state <= 2
+{
+    let st = if is_empty { 2 } else if is_stale { 1 } else { 0 }
+    LockClass { state = st }
+}
+
+// NEG 1 (mutated Int32 upper bound -> E0413 narrowing violation!)
+pub pure fn neg_sock_as_cint(v Int) Int32
+    requires v >= 0
+    ensures result >= 0i32
+{
+    if v <= 2147483648 { v.as(Int32) } else { 2147483647i32 }
+}
+
+// NEG 2 (mutated bitops upper bound 65 -> violates ensures result <= 64!)
+pub pure fn neg_bitops_clamp(n Int) Int
+    ensures result >= 0 && result <= 64
+{
+    let c0 = if n < 0 { 0 } else { n }
+    if c0 > 65 { 65 } else { c0 }
+}
+
+// NEG 3 (mutated exit clamp allows -1 -> violates ensures result >= 0!)
+pub pure fn neg_clamp_exit(code Int) Int
+    ensures result >= 0
+{
+    if code >= -1 { code } else { 1 }
+}
+
+// NEG 4 (removed empty-path guard -> violates ensures Ok(_) => path.len() > 0!)
+pub pure fn neg_unguarded_path(path Text) Result[Int, Text]
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+{
+    Ok(1)
+}
+
+// NEG 5 (mutated LockClass.state = 3 -> violates ensures result.state <= 2!)
+pub pure fn neg_lock_state(is_empty Bool) LockClass
+    ensures result.state >= 0 && result.state <= 2
+{
+    let st = if is_empty { 3 } else { 0 }
+    LockClass { state = st }
+}
+"""
+    let cov = match ProofCoverageReporter.analyze_source("tier1_neg_controls.taut", src, root, true) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !cov.full_coverage_ok && cov.require_full_coverage().is_err()
+    assert cov.total_fns == 10 && cov.auto_proved == 5 && cov.needs_proof == 5
+    var i = 0
+    while i < 5 {
+        assert cov.entries[i].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag()
+        i = d_inc(i)
+    }
+    while i < 10 {
+        assert cov.entries[i].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+        i = d_inc(i)
+    }
 }

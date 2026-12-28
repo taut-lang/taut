@@ -45,6 +45,7 @@ impl SubwordWidth {
     @mem.no_heap
     @verify.checkfree
     pub pure fn bytes(self) Int
+        ensures result >= 1 && result <= 4
         ensures result == 1 || result == 2 || result == 4
     {
         match self {
@@ -107,6 +108,7 @@ impl VolatileAccessKind {
     @mem.no_heap
     @verify.checkfree
     pub pure fn byte_width(self) Int
+        ensures result >= 1 && result <= 8
         ensures result == 1 || result == 2 || result == 4 || result == 8
     {
         match self {
@@ -125,6 +127,7 @@ impl VolatileAccessKind {
 impl VirtAddr {
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_subword_no_boundary_cross")
     pub pure fn is_subword_aligned(self, width SubwordWidth) Bool {
         let raw = self.raw().wrapping_as(UInt64)
         let align_mask = (width.bytes() - 1).wrapping_as(UInt64)
@@ -133,6 +136,7 @@ impl VirtAddr {
 
     @mem.no_heap
     @verify.checkfree
+    @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_subword_aligned_base_decomp")
     pub pure fn aligned_word_base_64(self) VirtAddr {
         let mask = 7usize
         VirtAddr.from(self.raw() & (~mask))
@@ -141,7 +145,7 @@ impl VirtAddr {
     @mem.no_heap
     @verify.checkfree
     pub pure fn word_byte_offset_64(self) Int
-        ensures 0 <= result && result <= 7
+        ensures result >= 0 && result <= 7
     {
         let lo = (self.raw().wrapping_as(UInt64) & 7u64).wrapping_as(Int)
         if lo < 0 { 0 } else if lo > 7 { 7 } else { lo }
@@ -151,11 +155,12 @@ impl VirtAddr {
 /// Proves no 64-bit word boundary crossing for any aligned 1/2/4-byte sub-word access.
 @mem.no_heap
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_subword_bit_range_within_64")
 pub pure fn subword_bit_shift(byte_off Int, width Int) Int
     requires width == 1 || width == 2 || width == 4
     requires 0 <= byte_off && byte_off <= 7
     requires byte_off % width == 0
-    ensures 0 <= result && result <= 56
+    ensures result >= 0 && result <= 56
     ensures result == byte_off * 8
     ensures result + width * 8 <= 64
 {
@@ -164,6 +169,7 @@ pub pure fn subword_bit_shift(byte_off Int, width Int) Int
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_subword_mask_preserve_outside")
 pub pure fn subword_shifted_mask(byte_off Int, width SubwordWidth) UInt64
     requires 0 <= byte_off && byte_off <= 7
     requires byte_off % width.bytes() == 0
@@ -174,6 +180,7 @@ pub pure fn subword_shifted_mask(byte_off Int, width SubwordWidth) UInt64
 
 @mem.no_heap
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_subword_read_after_write")
 pub pure fn subword_extract_u64(word UInt64, byte_off Int, width SubwordWidth) UInt64
     requires 0 <= byte_off && byte_off <= 7
     requires byte_off % width.bytes() == 0
@@ -186,6 +193,7 @@ pub pure fn subword_extract_u64(word UInt64, byte_off Int, width SubwordWidth) U
 /// `thm_subword_adjacent_bit_preserved`, `thm_subword_read_after_write`).
 @mem.no_heap
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_subword_adjacent_bit_preserved")
 pub pure fn subword_insert_u64(word UInt64, byte_off Int, width SubwordWidth, val UInt64) UInt64
     requires 0 <= byte_off && byte_off <= 7
     requires byte_off % width.bytes() == 0

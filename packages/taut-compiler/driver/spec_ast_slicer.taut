@@ -76,14 +76,14 @@ impl SpecAstSlicer {
     }
 
     pub pure fn list_has_text(xs List[Text], s Text) Bool
-        ensures len(xs) == 0 => !result
+        ensures xs.len() == 0 => !result
     {
-        if len(xs) == 0 {
+        if xs.len() == 0 {
             false
         } else {
             var found = false
             var i = 0
-            while i < len(xs) {
+            while i < xs.len() {
                 if xs[i] == s {
                     found = true
                     break
@@ -113,14 +113,18 @@ impl SpecAstSlicer {
         let b1 = if d_inc(pos) < limit { src.byte_at(d_inc(pos)) } else { -1 }
         if b == b'/' && b1 == b'/' {
             var p = d_inc(d_inc(pos))
-            while p < limit && src.byte_at(p) != b'\n' {
+            while p < limit && src.byte_at(p) != b'\n'
+                invariant p >= 0
+            {
                 p = d_inc(p)
             }
             return p
         }
         if b == b'/' && b1 == b'*' {
             var p = d_inc(d_inc(pos))
-            while p + 1 < limit {
+            while p + 1 < limit
+                invariant p >= 0
+            {
                 if src.byte_at(p) == b'*' && src.byte_at(d_inc(p)) == b'/' {
                     return d_inc(d_inc(p))
                 }
@@ -179,12 +183,12 @@ impl SpecAstSlicer {
         var out List[Text] = []
         if rec_name.is_empty() { return out }
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rec_name {
                         var fi = 0
-                        while fi < len(d.fields) {
+                        while fi < d.fields.len() {
                             out.push(d.fields[fi].name)
                             fi = d_inc(fi)
                         }
@@ -200,7 +204,7 @@ impl SpecAstSlicer {
 
     pure fn find_fn_decl_parsed(parsed syntax.ParseOutput, fn_name Text) Option[syntax.DeclNode] {
         var di = 0
-        while di < len(parsed.program.decls) {
+        while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
                     if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
@@ -208,7 +212,7 @@ impl SpecAstSlicer {
                     }
                     if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         var mi = 0
-                        while mi < len(d.methods) {
+                        while mi < d.methods.len() {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
@@ -244,13 +248,13 @@ impl SpecAstSlicer {
         var search_from = d_start
         if d.ret_ty.is_some() {
             let ridx = d.ret_ty.raw() - 1
-            if ridx >= 0 && ridx < len(parsed.arena.types) {
+            if ridx >= 0 && ridx < parsed.arena.types.len() {
                 let re = parsed.arena.types[ridx].span.end.raw()
                 if re > search_from && re < d_end { search_from = re }
             }
         }
         var ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             match tv.arena_get_expr(parsed.arena, d.clauses[ci]) {
                 Some(ce) => {
                     let cend = ce.span.end.raw()
@@ -261,7 +265,7 @@ impl SpecAstSlicer {
             ci = d_inc(ci)
         }
         // Find body opening `{` (skipping comments/strings) before the first body statement or `d_end`.
-        let stmt0_lim = if len(d.body) > 0 {
+        let stmt0_lim = if d.body.len() > 0 {
             match tv.arena_get_stmt(parsed.arena, d.body[0]) {
                 Some(st0) => {
                     let s0 = st0.span.start.raw()
@@ -299,7 +303,7 @@ impl SpecAstSlicer {
         var ret_is_list = false
         if d.ret_ty.is_some() {
             let ridx = d.ret_ty.raw() - 1
-            if ridx >= 0 && ridx < len(parsed.arena.types) {
+            if ridx >= 0 && ridx < parsed.arena.types.len() {
                 let rtn = parsed.arena.types[ridx].name
                 if rtn.is_empty() || rtn == "Unit" {
                     is_unit = true
@@ -316,12 +320,12 @@ impl SpecAstSlicer {
         var list_pname = ""
         var pnames List[Text] = []
         var pi = 0
-        while pi < len(d.params) {
+        while pi < d.params.len() {
             let pm = d.params[pi]
             pnames.push(pm.name)
             if pm.ty.is_some() {
                 let tidx0 = pm.ty.raw() - 1
-                if tidx0 >= 0 && tidx0 < len(parsed.arena.types)
+                if tidx0 >= 0 && tidx0 < parsed.arena.types.len()
                     && parsed.arena.types[tidx0].name == "List" && list_pname.is_empty() {
                     list_pname = pm.name
                 }
@@ -331,7 +335,7 @@ impl SpecAstSlicer {
                 io_pname = pm.name
                 if pm.ty.is_some() {
                     let tidx = pm.ty.raw() - 1
-                    if tidx >= 0 && tidx < len(parsed.arena.types) {
+                    if tidx >= 0 && tidx < parsed.arena.types.len() {
                         let tn = parsed.arena.types[tidx].name
                         if tn == "List" {
                             io_is_list = true
@@ -348,7 +352,7 @@ impl SpecAstSlicer {
         var reqs List[Text] = []
         var enss List[Text] = []
         ci = 0
-        while ci < len(d.clauses) {
+        while ci < d.clauses.len() {
             let cid = d.clauses[ci]
             let tb = text.TextBuilder.new()
             tb.push(syntax.SyntaxFmt.expr_to_text(parsed.arena, cid))
@@ -382,7 +386,7 @@ impl SpecAstSlicer {
                 param_names = pnames
                 requires_texts = reqs
                 ensures_texts = enss
-                body_is_empty = len(d.body) == 0
+                body_is_empty = d.body.len() == 0
                 header_text = src[0..b_open_next]
                 body_text = src[b_open_next..body_close]
                 trailer_text = src[body_close..src.len()]
@@ -404,7 +408,7 @@ impl SpecAstSlicer {
             Ok(p) => p
             Err(_) => { return src }
         }
-        let n_decls = len(parsed.program.decls)
+        let n_decls = parsed.program.decls.len()
         if n_decls <= 1 {
             return src
         }
@@ -427,7 +431,7 @@ impl SpecAstSlicer {
             }
             di = d_inc(di)
         }
-        if len(fn_decls) <= 1 {
+        if fn_decls.len() <= 1 {
             return src
         }
         var keep_names List[Text] = [fn_name]
@@ -437,13 +441,13 @@ impl SpecAstSlicer {
             changed = false
             hops = d_inc(hops)
             var i = 0
-            while i < len(fn_decls) && i < len(fn_spans) {
+            while i < fn_decls.len() && i < fn_spans.len() {
                 let fd = fn_decls[i]
                 if SpecAstSlicer.list_has_text(keep_names, fd.name) {
                     let (st, en) = fn_spans[i]
                     let ftxt = src[st..en]
                     var j = 0
-                    while j < len(fn_decls) {
+                    while j < fn_decls.len() {
                         let cand = fn_decls[j].name
                         if !SpecAstSlicer.list_has_text(keep_names, cand)
                             && SpecAstSlicer.text_has_ident(ftxt, cand) {
@@ -458,11 +462,11 @@ impl SpecAstSlicer {
         }
         var cuts List[ByteCut] = []
         var fi = 0
-        while fi < len(fn_decls) && fi < len(fn_spans) {
+        while fi < fn_decls.len() && fi < fn_spans.len() {
             if !SpecAstSlicer.list_has_text(keep_names, fn_decls[fi].name) {
                 let (st0, en0) = fn_spans[fi]
                 var st = st0
-                if len(fn_decls[fi].attrs) > 0 {
+                if fn_decls[fi].attrs.len() > 0 {
                     let ast = fn_decls[fi].attrs[0].span.start.raw()
                     if ast >= 0 && ast < st { st = ast }
                 }
@@ -470,7 +474,7 @@ impl SpecAstSlicer {
             }
             fi = d_inc(fi)
         }
-        if len(cuts) == 0 {
+        if cuts.len() == 0 {
             return src
         }
         let sliced = ws_apply_byte_cuts(src, cuts)
@@ -493,7 +497,7 @@ impl SpecAstSlicer {
     pure fn rebuild_lines_with(lines List[Text], target_idx Int, repl_line Text, delete_line Bool) Text {
         let b = text.TextBuilder.new()
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             if i == target_idx {
                 if !delete_line {
                     b.push(repl_line)
@@ -501,7 +505,7 @@ impl SpecAstSlicer {
             } else {
                 b.push(lines[i])
             }
-            if d_inc(i) < len(lines) {
+            if d_inc(i) < lines.len() {
                 b.push("\n")
             }
             i = d_inc(i)
@@ -518,7 +522,7 @@ impl SpecAstSlicer {
         let lines = body.lines()
         var ghost_depth = 0
         var i = 0
-        while i < len(lines) {
+        while i < lines.len() {
             let ln = lines[i]
             let tr = ln.trim()
             if tr.starts_with("ghost ") || tr.starts_with("ghost{") || tr.starts_with("proof ") {
@@ -586,7 +590,7 @@ impl SpecAstSlicer {
         var count = 0
         var ghost_depth = 0
         var i = 0
-        while i < len(lines) && count < 3 {
+        while i < lines.len() && count < 3 {
             let ln = lines[i]
             let tr = ln.trim()
             if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
@@ -644,7 +648,7 @@ impl SpecAstSlicer {
         var count = 0
         var ghost_depth = 0
         var i = 0
-        while i < len(lines) && count < 4 {
+        while i < lines.len() && count < 4 {
             let ln = lines[i]
             let tr = ln.trim()
             if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
@@ -695,7 +699,7 @@ impl SpecAstSlicer {
         var count = 0
         var ghost_depth = 0
         var i = 0
-        while i < len(lines) && count < 4 {
+        while i < lines.len() && count < 4 {
             let ln = lines[i]
             let tr = ln.trim()
             if tr.starts_with("ghost ") || tr.starts_with("ghost{") {
@@ -845,7 +849,7 @@ impl SpecAstSlicer {
             ("arith_div_to_rem", "arith_op_flip", "flip `/` to `%`", " / ", " % "),
         ]
         var oi = 0
-        while oi < len(ops) {
+        while oi < ops.len() {
             let (id, op_k, desc, from_s, to_s) = ops[oi]
             match SpecAstSlicer.replace_first_non_spec_loc(sl.body_text, sl.body_start_line, from_s, to_s) {
                 Some((mb, abs_ln, orig_l, mut_l)) => {
@@ -926,7 +930,7 @@ impl SpecAstSlicer {
 
     pure fn infer_fixed_list_len(reqs List[Text], pname Text) Int {
         var i = 0
-        while i < len(reqs) {
+        while i < reqs.len() {
             let r = reqs[i]
             if r.contains(pname ++ ".len() == 3") || r.contains("len(" ++ pname ++ ") == 3") { return 3 }
             if r.contains(pname ++ ".len() == 2") || r.contains("len(" ++ pname ++ ") == 2") { return 2 }
@@ -1020,11 +1024,11 @@ impl SpecAstSlicer {
         }
         let pn = sl.inout_param_name
         // Case A: `inout` record container (e.g. `Arr2 { a0, a1, length }`)
-        if !sl.inout_rec_name.is_empty() && len(sl.inout_rec_fields) >= 2 {
+        if !sl.inout_rec_name.is_empty() && sl.inout_rec_fields.len() >= 2 {
             var elem_fields List[Text] = []
             var len_field = ""
             var fi = 0
-            while fi < len(sl.inout_rec_fields) {
+            while fi < sl.inout_rec_fields.len() {
                 let f = sl.inout_rec_fields[fi]
                 if SpecAstSlicer.is_len_field(f) {
                     if len_field.is_empty() { len_field = f }
@@ -1033,12 +1037,12 @@ impl SpecAstSlicer {
                 }
                 fi = d_inc(fi)
             }
-            if len(elem_fields) >= 2 {
+            if elem_fields.len() >= 2 {
                 // Probe 1: `all_zeros_fill` (`a.a0 = 0; a.a1 = 0; ...`)
                 let zb = text.TextBuilder.new()
                 let zdesc = text.TextBuilder.new()
                 var ei = 0
-                while ei < len(elem_fields) {
+                while ei < elem_fields.len() {
                     zb.push("\n    "); zb.push(pn); zb.push("."); zb.push(elem_fields[ei]); zb.push(" = 0")
                     if ei > 0 { zdesc.push("; ") }
                     zdesc.push(pn); zdesc.push("."); zdesc.push(elem_fields[ei]); zdesc.push(" = 0")
@@ -1063,7 +1067,7 @@ impl SpecAstSlicer {
                 let sb = text.TextBuilder.new()
                 let sdesc = text.TextBuilder.new()
                 ei = 1
-                while ei < len(elem_fields) {
+                while ei < elem_fields.len() {
                     sb.push("\n    "); sb.push(pn); sb.push("."); sb.push(elem_fields[ei]); sb.push(" = ")
                     sb.push(pn); sb.push("."); sb.push(first_f)
                     if ei > 1 { sdesc.push("; ") }

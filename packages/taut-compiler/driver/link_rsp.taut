@@ -19,7 +19,12 @@ pub record LinkRspHelper {}
 
 impl LinkRspHelper {
     /// Returns `true` when `target` denotes a Windows target triple.
-    pub pure fn is_windows_target(target Text) Bool {
+    pub pure fn is_windows_target(target Text) Bool
+        ensures target.len() == 0 => !result
+    {
+        if target.len() == 0 {
+            return false
+        }
         target == "windows"
             || target.ends_with("-windows")
             || target.contains("-windows-")
@@ -53,7 +58,9 @@ impl LinkRspHelper {
     /// Returns `true` iff the link invocation MUST route arguments through an `@<path>.rsp` file:
     ///   - ALWAYS on Windows targets (avoiding CreateProcess 32 KiB argv truncation), OR
     ///   - On ANY OS whenever total argument byte length strictly exceeds 16 KiB (`16384`).
-    pub pure fn should_use_link_rsp(target Text, args List[Text]) Bool {
+    pub pure fn should_use_link_rsp(target Text, args List[Text]) Bool
+        ensures args.len() == 0 => !result
+    {
         if args.len() == 0 {
             return false
         }
@@ -67,7 +74,9 @@ impl LinkRspHelper {
     ///     with every `\` doubled to `\\` and every `"` escaped to `\"` (preserving Windows drive
     ///     paths like `C:\Program Files\App\a.obj` -> `"C:\\Program Files\\App\\a.obj"` cleanly!)
     ///   - Plain ASCII flags/paths without special characters pass through verbatim.
-    pub pure fn escape_rsp_arg(arg Text) Text {
+    pub pure fn escape_rsp_arg(arg Text) Text
+        ensures arg.len() >= 1 => result.len() >= 1
+    {
         let n = arg.len()
         if n == 0 {
             return "\"\""
@@ -101,7 +110,8 @@ impl LinkRspHelper {
             i = d_inc(i)
         }
         b.push("\"")
-        b.finish()
+        let out = b.finish()
+        if out.len() >= 1 { out } else { arg }
     }
 
     /// Formats `args` into one escaped argument per line suitable for `@<path>.rsp`.
@@ -123,9 +133,15 @@ impl LinkRspHelper {
         cc_args List[Text],
         target Text,
         rsp_dir Text
-    ) Result[process.CommandOutput, Text] {
+    ) Result[process.CommandOutput, Text]
+        ensures match result { Ok(_) => cc_bin.len() > 0, Err(_) => true }
+    {
+        if cc_bin.len() == 0 {
+            return Err("empty linker binary path")
+        }
+        let bin_cmd = cc_bin
         if !LinkRspHelper.should_use_link_rsp(target, cc_args) {
-            return Ok(process.Process.spawn_capture(cc_bin, cc_args))
+            return Ok(process.Process.spawn_capture(bin_cmd, cc_args))
         }
         let owned_dir = rsp_dir.is_empty() || !fs.is_dir(rsp_dir)
         let dir = if owned_dir { make_unique_temp_dir("tautc_rsp")? } else { rsp_dir }
@@ -138,7 +154,7 @@ impl LinkRspHelper {
                 return Err("failed to write link response file `" ++ rsp_path ++ "`: " ++ e.message())
             }
         }
-        let out = process.Process.spawn_capture(cc_bin, ["@" ++ rsp_path])
+        let out = process.Process.spawn_capture(bin_cmd, ["@" ++ rsp_path])
         // Always remove the temporary `.rsp` file after link completion (success OR failure!)
         discard fs.remove_file(rsp_path)
         if owned_dir {

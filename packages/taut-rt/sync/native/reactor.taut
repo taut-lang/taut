@@ -30,7 +30,13 @@ pub enum ReactorSlotCode {
 impl ReactorSlotCode {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) Int
+        ensures result == -1
+    {
+        match self {
+            ReactorSlotCode.None => -1
+        }
+    }
 }
 
 @ffi.repr(UInt8)
@@ -329,7 +335,7 @@ pub record RtReactor {
 }
 
 fn rx_find_slot_locked(slots SyncRawPtr, fd ReactorFd) Int
-    ensures -1 <= result && result < 64
+    ensures result >= -1 && result < 64
 {
     var i = 0
     while i < REACTOR_MAX_SLOTS
@@ -341,11 +347,11 @@ fn rx_find_slot_locked(slots SyncRawPtr, fd ReactorFd) Int
         }
         i = i + 1
     }
-    ReactorSlotCode.None.code()
+    -1
 }
 
 fn rx_find_free_slot_locked(slots SyncRawPtr) Int
-    ensures -1 <= result && result < 64
+    ensures result >= -1 && result < 64
 {
     var i = 0
     while i < REACTOR_MAX_SLOTS
@@ -357,7 +363,7 @@ fn rx_find_free_slot_locked(slots SyncRawPtr) Int
         }
         i = i + 1
     }
-    ReactorSlotCode.None.code()
+    -1
 }
 
 fn rx_decode_state(raw Int) ReactorFdState {

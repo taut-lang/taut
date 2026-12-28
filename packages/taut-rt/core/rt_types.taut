@@ -165,7 +165,7 @@ impl ObjPtr {
     @inline
     @mem.no_heap
     pub pure fn slot_addr(self, idx Int) RawAddr {
-        RawAddr.from(self.raw() + OFF_FIELDS + idx * 8)
+        RawAddr.from(wrapping { self.raw() + wrapping { OFF_FIELDS + wrapping { idx * 8 } } })
     }
 
     @inline
@@ -453,7 +453,7 @@ impl ArenaStatePtr {
     @inline
     @mem.no_heap
     pub pure fn mark_addr(self, idx Int) RawAddr {
-        RawAddr.from(self.raw() + 16 + idx * 16)
+        RawAddr.from(wrapping { self.raw() + wrapping { 16 + wrapping { idx * 16 } } })
     }
 
     @inline

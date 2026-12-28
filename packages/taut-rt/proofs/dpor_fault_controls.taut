@@ -122,8 +122,10 @@ pub pure fn fault_mutex_events(s FaultMutexState) List[FaultMutexEvent] {
     [FMutexT1Lock, FMutexT2Lock, FMutexT1UnlockNoWake, FMutexT2WakeAcquire, FMutexT2Unlock]
 }
 
-pub pure fn inv_fault_mutex_exclusion(s FaultMutexState) Bool {
-    (if s.t1 == 2 { 1 } else { 0 }) + (if s.t2 == 2 { 1 } else { 0 }) <= 1
+pub pure fn inv_fault_mutex_exclusion(s FaultMutexState) Bool
+    ensures result == !(s.t1 == 2 && s.t2 == 2)
+{
+    !(s.t1 == 2 && s.t2 == 2)
 }
 
 @verify.model_check(

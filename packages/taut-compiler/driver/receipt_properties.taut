@@ -18,36 +18,51 @@ impl ReceiptPropertyBuilder {
         var out List[taut_kernel.PropertyEndpoint] = []
         if skip { return out }
         let g_err = rep.has_code(taut_verify_pure.DiagCode.E0821) || rep.has_code(taut_verify_pure.DiagCode.E0763)
-        var efns List[Text] = []; var ecnts List[Int] = []; var ci = 0
+        var seen_rids = taut_verify_pure.StrIndex.with_capacity(
+            d_add(rep.clause_outcomes.len(), d_add(rep.hir.fn_safety.len(), rep.hir.frames.len()))
+        )
+        var efn_idx = taut_verify_pure.StrIndex.with_capacity(rep.clause_outcomes.len())
+        var ecnts List[Int] = []
+        var ci = 0
         while ci < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[ci]
             if co.kind.tag() == taut_verify_pure.ClauseKind.ClauseEnsures.tag() {
-                let rid = co.fn_name ++ "::ensures::" ++ text.from_int(next_ord(efns, ecnts, co.fn_name))
+                let ord = next_ord_idx(efn_idx, ecnts, co.fn_name)
+                let rid = co.fn_name ++ "::ensures::" ++ text.from_int(ord)
                 let sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else if co.detail.contains("DepKernel") { taut_kernel.PropertySolverKind.DepKernel } else if co.detail.contains("Farkas")
                     || co.detail.contains("farkas") { taut_kernel.PropertySolverKind.KernelFarkas } else { taut_kernel.PropertySolverKind.L0Interval }
                 let ep = if co.status.tag() == taut_verify_pure.ClauseStatus.Proved.tag()
                     && !rep.sorry_taint.is_tainted(co.fn_name) { mk_p(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec, taut_kernel.ProofEndpoint.Hir, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec) }
-                push_uniq_prop(out, ep)
+                push_uniq_prop_idx(out, seen_rids, ep)
             }
             ci = d_inc(ci)
+        }
+        var fs_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
+        var fsi = 0
+        while fsi < rep.hir.fn_safety.len() {
+            fs_idx.insert_if_absent(rep.hir.fn_safety[fsi].fn_name, fsi)
+            fsi = d_inc(fsi)
         }
         let fr_sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else { taut_kernel.PropertySolverKind.L0Interval }
         var fi = 0
         while fi < rep.hir.frames.len() {
             let fm = rep.hir.frames[fi]
-            match rep.hir.find_fn_safety(fm.fn_name) {
-                Some(fs) => {
-                    var pi = 0
-                    while pi < fm.params.len() {
-                        let pf = fm.params[pi]
-                        if pf.is_inout && !pf.writes.is_all {
-                            let rid = fm.fn_name ++ "::frame::" ++ pf.param_name
-                            push_uniq_prop(out, if !fs.has_diag { mk_p(rid, fm.fn_name, taut_kernel.PropertyKind.Frame, taut_kernel.ProofEndpoint.Hir, fr_sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fm.fn_name, taut_kernel.PropertyKind.Frame) })
-                        }
-                        pi = d_inc(pi)
+            let s_pos = fs_idx.get(fm.fn_name)
+            if s_pos >= 0 && s_pos < rep.hir.fn_safety.len() {
+                let fs = rep.hir.fn_safety[s_pos]
+                var pi = 0
+                while pi < fm.params.len() {
+                    let pf = fm.params[pi]
+                    if pf.is_inout && !pf.writes.is_all {
+                        let rid = fm.fn_name ++ "::frame::" ++ pf.param_name
+                        push_uniq_prop_idx(
+                            out,
+                            seen_rids,
+                            if !fs.has_diag { mk_p(rid, fm.fn_name, taut_kernel.PropertyKind.Frame, taut_kernel.ProofEndpoint.Hir, fr_sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fm.fn_name, taut_kernel.PropertyKind.Frame) }
+                        )
                     }
+                    pi = d_inc(pi)
                 }
-                None => {}
             }
             fi = d_inc(fi)
         }
@@ -58,7 +73,12 @@ impl ReceiptPropertyBuilder {
             if fs.has_safety_proof || fs.has_safety_diag {
                 let rid = fs.fn_name ++ "::safety::arith_bounds"
                 let sk = if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierDepKernel.tag() { taut_kernel.PropertySolverKind.DepKernel } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelFarkas.tag() { taut_kernel.PropertySolverKind.KernelFarkas } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelBvBounds.tag() { taut_kernel.PropertySolverKind.KernelBvBounds } else { taut_kernel.PropertySolverKind.L0Interval }
-                push_uniq_prop(out, if !fs.has_safety_diag && !g_err && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) })
+                push_uniq_prop_idx(
+                    out,
+                    seen_rids,
+                    if !fs.has_safety_diag && !g_err
+                    && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) }
+                )
             }
             si = d_inc(si)
         }
@@ -73,7 +93,10 @@ impl ReceiptPropertyBuilder {
         json.JArr(arr)
     }
     /// Fail-closed consumer query API: verifies SHA-256 seals & layer ceilings FIRST via `ReceiptAuditor`.
-    pub pure fn query_sealed_receipt(receipt_json Text, root_id Text) Result[Option[taut_kernel.PropertyEndpoint], Text] {
+    pub pure fn query_sealed_receipt(receipt_json Text, root_id Text) Result[Option[taut_kernel.PropertyEndpoint], Text]
+        ensures match result { Ok(_) => receipt_json.len() > 0, Err(_) => true }
+    {
+        if receipt_json.len() == 0 { return Err("FAIL-CLOSED: empty receipt JSON") }
         let rep = taut_kernel.ReceiptAuditor.new().audit_json(receipt_json)
         if !rep.result.is_verified() { return Err("FAIL-CLOSED: " ++ rep.result.err_message()) }
         let root = match json.JsonValue.parse(receipt_json) { Ok(v) => v, Err(e) => { return Err(e.message) } }
@@ -224,13 +247,243 @@ pure fn next_ord(inout fns List[Text], inout cnts List[Int], fnm Text) Int {
     }
     fns.push(fnm); cnts.push(1); 0
 }
-pure fn push_uniq_prop(inout dst List[taut_kernel.PropertyEndpoint], e taut_kernel.PropertyEndpoint) {
-    var i = 0
-    while i < dst.len() {
-        if dst[i].root_id == e.root_id { return }
-        i = d_inc(i)
+pure fn next_ord_idx(inout fns taut_verify_pure.StrIndex, inout cnts List[Int], fnm Text) Int {
+    let slot = fns.get(fnm)
+    if slot >= 0 && slot < cnts.len() {
+        let c = cnts[slot]
+        cnts[slot] = d_inc(c)
+        return c
     }
+    let idx = cnts.len()
+    fns.insert_if_absent(fnm, idx)
+    cnts.push(1)
+    0
+}
+pure fn push_uniq_prop_idx(
+    inout dst List[taut_kernel.PropertyEndpoint],
+    inout seen taut_verify_pure.StrIndex,
+    e taut_kernel.PropertyEndpoint
+) {
+    if seen.get(e.root_id) >= 0 { return }
+    seen.insert_if_absent(e.root_id, dst.len())
     dst.push(e)
+}
+
+/// O(N) precomputed hash index over `VerifyReport` + `PropertyEndpoint`s so per-function
+/// proof-coverage classification runs in O(1) per function instead of O(N^2) on large packages.
+pub record CovVerifyIdx {
+    pub bad_sf_ep_idx   taut_verify_pure.StrIndex
+    pub best_spec_idx   taut_verify_pure.StrIndex
+    pub fn_safety_idx   taut_verify_pure.StrIndex
+    pub effect_idx      taut_verify_pure.StrIndex
+    pub priv_elig_q     taut_verify_pure.StrIndex
+    pub priv_rec_q      taut_verify_pure.StrIndex
+    pub priv_elig_b     taut_verify_pure.StrIndex
+    pub priv_rec_b      taut_verify_pure.StrIndex
+    pub clause_bk       taut_verify_pure.StrIndex
+    pub clause_head     List[Int]
+    pub clause_next     List[Int]
+}
+
+impl CovVerifyIdx {
+    pub pure fn build(
+        rep taut_verify_pure.VerifyReport,
+        eps List[taut_kernel.PropertyEndpoint]
+    ) CovVerifyIdx
+        ensures result.clause_next.len() == rep.clause_outcomes.len()
+    {
+        var bad_sf = taut_verify_pure.StrIndex.with_capacity(eps.len())
+        var best_sp = taut_verify_pure.StrIndex.with_capacity(eps.len())
+        var ei = 0
+        while ei < eps.len() {
+            let ep = eps[ei]
+            if ep.kind.tag() == taut_kernel.PropertyKind.FunctionalSpec.tag() {
+                if ep.is_proved() {
+                    best_sp.insert_if_absent(ep.fn_name, ei)
+                }
+            } else if !ep.is_proved() {
+                bad_sf.insert_if_absent(ep.fn_name, 1)
+            }
+            ei = d_inc(ei)
+        }
+        var fs_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
+        var fsi = 0
+        while fsi < rep.hir.fn_safety.len() {
+            fs_idx.insert_if_absent(rep.hir.fn_safety[fsi].fn_name, fsi)
+            fsi = d_inc(fsi)
+        }
+        var ef_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.effects.len())
+        var efi = 0
+        while efi < rep.hir.effects.len() {
+            ef_idx.insert_if_absent(rep.hir.effects[efi].fn_name, efi)
+            efi = d_inc(efi)
+        }
+        var peq = taut_verify_pure.StrIndex.with_capacity(rep.hir.private_summaries.len())
+        var prq = taut_verify_pure.StrIndex.with_capacity(rep.hir.private_summaries.len())
+        var peb = taut_verify_pure.StrIndex.with_capacity(rep.hir.private_summaries.len())
+        var prb = taut_verify_pure.StrIndex.with_capacity(rep.hir.private_summaries.len())
+        var pi = 0
+        while pi < rep.hir.private_summaries.len() {
+            let ps = rep.hir.private_summaries[pi]
+            if !ps.qualified_name.is_empty() {
+                if ps.is_eligible { peq.insert_if_absent(ps.qualified_name, 1) }
+                if ps.is_recursive { prq.insert_if_absent(ps.qualified_name, 1) }
+            } else {
+                if ps.is_eligible { peb.insert_if_absent(ps.fn_name, 1) }
+                if ps.is_recursive { prb.insert_if_absent(ps.fn_name, 1) }
+            }
+            pi = d_inc(pi)
+        }
+        let cn = rep.clause_outcomes.len()
+        var cbk = taut_verify_pure.StrIndex.with_capacity(cn)
+        var chead List[Int] = []
+        var ctail List[Int] = []
+        var cnext = List.filled(cn, -1)
+        var ci = 0
+        while ci < cn {
+            let fnm = rep.clause_outcomes[ci].fn_name
+            let bid = cbk.get(fnm)
+            if bid >= 0 && bid < ctail.len() {
+                let prev = ctail[bid]
+                if prev >= 0 && prev < cnext.len() {
+                    cnext[prev] = ci
+                }
+                ctail[bid] = ci
+            } else {
+                let nbid = chead.len()
+                cbk.insert_if_absent(fnm, nbid)
+                chead.push(ci)
+                ctail.push(ci)
+            }
+            ci = d_inc(ci)
+        }
+        CovVerifyIdx {
+            bad_sf_ep_idx = bad_sf
+            best_spec_idx = best_sp
+            fn_safety_idx = fs_idx
+            effect_idx = ef_idx
+            priv_elig_q = peq
+            priv_rec_q = prq
+            priv_elig_b = peb
+            priv_rec_b = prb
+            clause_bk = cbk
+            clause_head = chead
+            clause_next = cnext
+        }
+    }
+
+    pure fn scan_clause_bucket(
+        self,
+        rep taut_verify_pure.VerifyReport,
+        key Text,
+        match_exact Bool,
+        lo Int,
+        hi Int,
+        inout ok_cl Int,
+        inout bad_cl Int,
+        inout refuted_cl Int,
+        inout unsup_cl Int
+    ) {
+        let bid = self.clause_bk.get(key)
+        if bid < 0 || bid >= self.clause_head.len() {
+            return
+        }
+        var cur = self.clause_head[bid]
+        var steps = 0
+        let lim = rep.clause_outcomes.len()
+        while cur >= 0 && cur < lim && cur < self.clause_next.len() && steps < lim {
+            let co = rep.clause_outcomes[cur]
+            if match_exact || (co.line >= lo && co.line <= hi) || co.line == 0 {
+                if co.status.tag() != taut_verify_pure.ClauseStatus.Proved.tag() {
+                    bad_cl = d_inc(bad_cl)
+                    if co.status.tag() == taut_verify_pure.ClauseStatus.Refuted.tag() {
+                        refuted_cl = d_inc(refuted_cl)
+                    } else {
+                        unsup_cl = d_inc(unsup_cl)
+                    }
+                } else if co.kind.tag() == taut_verify_pure.ClauseKind.ClauseEnsures.tag() {
+                    ok_cl = d_inc(ok_cl)
+                }
+            }
+            cur = self.clause_next[cur]
+            steps = d_inc(steps)
+        }
+    }
+
+    pure fn best_spec_endpoint(
+        self,
+        eps List[taut_kernel.PropertyEndpoint],
+        qname Text,
+        bare_name Text
+    ) Option[taut_kernel.PropertyEndpoint] {
+        let qi = self.best_spec_idx.get(qname)
+        if qi >= 0 && qi < eps.len() {
+            return Some(eps[qi])
+        }
+        let bi = self.best_spec_idx.get(bare_name)
+        if bi >= 0 && bi < eps.len() {
+            return Some(eps[bi])
+        }
+        None
+    }
+
+    pure fn fn_verify_status(
+        self,
+        rep taut_verify_pure.VerifyReport,
+        qn Text,
+        bare Text,
+        start_ln Int,
+        end_ln Int,
+        off Int
+    ) FnVerifyStatus {
+        var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0
+        let lo = d_add(start_ln, off); let hi = d_add(end_ln, off)
+        self.scan_clause_bucket(rep, qn, true, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
+        if bare != qn {
+            self.scan_clause_bucket(rep, bare, false, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
+        }
+        let fsi = self.fn_safety_idx.get(qn)
+        let fs_bad = if fsi >= 0 && fsi < rep.hir.fn_safety.len() {
+            rep.hir.fn_safety[fsi].has_diag || rep.hir.fn_safety[fsi].has_safety_diag
+        } else {
+            false
+        }
+        var has_diag = self.bad_sf_ep_idx.get(qn) >= 0 || fs_bad
+        var has_refuted_diag = false
+        var has_hard_safety_diag = false
+        var di = 0
+        while di < rep.diagnostics.len() {
+            if rep.diagnostics[di].line >= lo && rep.diagnostics[di].line <= hi {
+                has_diag = true
+                let dc = rep.diagnostics[di].code
+                if dc.tag() == taut_verify_pure.DiagCode.E0414.tag() {
+                    has_refuted_diag = true
+                } else if dc.match(
+                    taut_verify_pure.DiagCode.E0701 | taut_verify_pure.DiagCode.E0703
+                    | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
+                    | taut_verify_pure.DiagCode.E0823
+                ) {
+                    has_hard_safety_diag = true
+                }
+            }
+            di = d_inc(di)
+        }
+        let synth_priv = self.priv_elig_q.get(qn) >= 0 || self.priv_elig_b.get(bare) >= 0
+        let is_rec_cycle = self.priv_rec_q.get(qn) >= 0 || self.priv_rec_b.get(bare) >= 0
+        let eqi = self.effect_idx.get(qn)
+        let ebi = if eqi >= 0 { eqi } else { self.effect_idx.get(bare) }
+        let has_io = if ebi >= 0 && ebi < rep.hir.effects.len() {
+            rep.hir.effects[ebi].total_effects.io
+        } else {
+            false
+        }
+        let direct_has_io = if ebi >= 0 && ebi < rep.hir.effects.len() {
+            rep.hir.effects[ebi].direct_effects.io
+        } else {
+            false
+        }
+        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io, direct_has_io, is_rec_cycle }
+    }
 }
 
 // ============================================================================

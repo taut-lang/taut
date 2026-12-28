@@ -52,19 +52,25 @@ pub fn rt_float_to_int(bits Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_float_is_nan")
-pub fn rt_float_is_nan(bits Int) Int {
+pub pure fn rt_float_is_nan(bits Int) Int
+    ensures result >= 0 && result <= 1
+{
     if (bits & F64_EXP_MASK) == F64_EXP_MASK && (bits & F64_FRAC_MASK) != 0 { 1 } else { 0 }
 }
 
 @mem.no_heap
 @ffi.export("taut_float_is_finite")
-pub fn rt_float_is_finite(bits Int) Int {
+pub pure fn rt_float_is_finite(bits Int) Int
+    ensures result >= 0 && result <= 1
+{
     if (bits & F64_EXP_MASK) != F64_EXP_MASK { 1 } else { 0 }
 }
 
 @mem.no_heap
 @ffi.export("taut_float_bits")
-pub fn rt_float_bits(bits Int) Int {
+pub pure fn rt_float_bits(bits Int) Int
+    ensures bits == F64_SIGN_BIT => result == 0
+{
     // Normalize -0.0 (0x8000_0000_0000_0000) to +0.0 (0) matching `u.d == 0.0 ? 0 : u.i`.
     if bits == F64_SIGN_BIT { 0 } else { bits }
 }

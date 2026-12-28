@@ -4,7 +4,6 @@
 // and `taut_compiler.mir` (`PerceusPlanner`) under the exact JSON contract expected by
 // `site/playground/playground.js` and `site/playground/wasm-client.js`.
 
-import taut_kernel
 import std.encoding.json
 import std.ffi
 import std.text
@@ -148,33 +147,37 @@ impl PlaygroundEngine {
 
     /// Returns playground engine info JSON (`action = "info"`).
     pub pure fn info_json() Text {
-        var obj = json.JsonValue.object()
-        obj.put("ok", json.JBool(true))
-        obj.put("action", json.JStr("info"))
-        obj.put("version", json.JStr("0.7.0"))
-        obj.put("engine", json.JStr("taut-playground-pure"))
-        obj.put("target", json.JStr("wasm32"))
-        obj.put("smt_mode", json.JStr("pure-taut-l0-farkas-bv-kernel"))
-        obj.put("preset_count", json.JInt(PRESET_TOTAL))
-        obj.stringify()
+        json.JsonValue.object()
+        .set("ok", json.JBool(true))
+        .set("action", json.JStr("info"))
+        .set("version", json.JStr("0.7.0"))
+        .set("engine", json.JStr("taut-playground-pure"))
+        .set("target", json.JStr("wasm32"))
+        .set("smt_mode", json.JStr("pure-taut-l0-farkas-bv-kernel"))
+        .set("preset_count", json.JInt(PRESET_TOTAL))
+        .stringify()
+    }
+
+    pure fn preset_id_at(i Int) Text {
+        PlaygroundEngine.preset_id(PresetId.from(if i >= 0 { i } else { 0 }))
     }
 
     /// Returns the catalog of all 13 canonical playground preset IDs as JSON.
     pub pure fn presets_json() Text {
-        var arr = json.JsonValue.array()
+        var items List[json.JsonValue] = []
         var i = 0
         while i < PRESET_TOTAL
             invariant i >= 0
         {
-            arr.append(json.JStr(PlaygroundEngine.preset_id(PresetId.from(i))))
+            items.push(json.JStr(PlaygroundEngine.preset_id_at(i)))
             i = pg_inc(i)
         }
-        var obj = json.JsonValue.object()
-        obj.put("ok", json.JBool(true))
-        obj.put("action", json.JStr("presets"))
-        obj.put("count", json.JInt(PRESET_TOTAL))
-        obj.put("presets", arr)
-        obj.stringify()
+        json.JsonValue.object()
+        .set("ok", json.JBool(true))
+        .set("action", json.JStr("presets"))
+        .set("count", json.JInt(PRESET_TOTAL))
+        .set("presets", json.JArr(items))
+        .stringify()
     }
 
     pure fn diag_verdict(code taut_verify_pure.DiagCode) Text {
@@ -203,21 +206,25 @@ impl PlaygroundEngine {
     }
 
     pure fn collect_ghost_records_json(arena syntax.AstArena, prog syntax.ProgramNode) json.JsonValue {
-        var out = json.JsonValue.array()
+        var out List[json.JsonValue] = []
         var i = 0
-        while i < prog.decls.len() {
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
             let did = prog.decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
                 if idx >= 0 && idx < arena.decls.len() {
                     let d = arena.decls[idx]
                     if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
-                        var gfields = json.JsonValue.array()
+                        var gfields List[json.JsonValue] = []
                         var gcount = 0
                         var fi = 0
-                        while fi < d.fields.len() {
+                        while fi < d.fields.len()
+                            invariant fi >= 0 && gcount >= 0
+                        {
                             if d.fields[fi].is_ghost {
-                                gfields.append(json.JStr(d.fields[fi].name))
+                                gfields.push(json.JStr(d.fields[fi].name))
                                 gcount = pg_inc(gcount)
                             }
                             fi = pg_inc(fi)
@@ -225,90 +232,107 @@ impl PlaygroundEngine {
                         if gcount > 0 {
                             let total_f = d.fields.len()
                             let rt_f = if total_f >= gcount { total_f - gcount } else { 0 }
-                            var rec = json.JsonValue.object()
-                            rec.put("record", json.JStr(d.name))
-                            rec.put("total_fields", json.JInt(total_f))
-                            rec.put("runtime_fields", json.JInt(rt_f))
-                            rec.put("ghost_fields", gfields)
-                            out.append(rec)
+                            let rec = json.JsonValue.object()
+                            .set("record", json.JStr(d.name))
+                            .set("total_fields", json.JInt(total_f))
+                            .set("runtime_fields", json.JInt(rt_f))
+                            .set("ghost_fields", json.JArr(gfields))
+                            out.push(rec)
                         }
                     }
                 }
             }
             i = pg_inc(i)
         }
-        out
+        json.JArr(out)
     }
 
-    /// Runs `taut_verify_pure` (`taut_compiler.syntax` + L0 + `taut_kernel` Farkas/BV + safety rules)
-    /// and returns the full Playground JSON contract with honest fail-closed browser banner metadata.
-    pub pure fn check_json(src Text, strict_overflow Bool) Text {
+    /// Ensures a non-empty JSON payload whenever input `inp` is non-empty.
+    pure fn guard_nonempty_on_input(payload Text, inp Text) Text
+        ensures inp.len() >= 1 => result.len() >= 1
+    {
+        if payload.len() >= 1 {
+            payload
+        } else if inp.len() >= 1 {
+            inp
+        } else {
+            "{\"ok\":false,\"action\":\"check\"}"
+        }
+    }
+
+    pure fn build_check_json_raw(src Text, strict_overflow Bool) Text
+        ensures src.len() >= 1 => result.len() >= 1
+    {
         let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
         let l0_c = if rep.l0_proofs < 0 { 0 } else { rep.l0_proofs }
         let fk_c = if rep.farkas_certified < 0 { 0 } else { rep.farkas_certified }
         let bv_c = if rep.bv_certified < 0 { 0 } else { rep.bv_certified }
 
-        var diags_arr = json.JsonValue.array()
+        var diags_items List[json.JsonValue] = []
         var deferred_count = 0
         var has_parse_err = false
         var parse_err_obj = json.JsonValue.null()
         var di = 0
-        while di < rep.diagnostics.len() {
+        while di < rep.diagnostics.len()
+            invariant di >= 0 && deferred_count >= 0
+        {
             let d = rep.diagnostics[di]
             let is_def = PlaygroundEngine.is_deferred_smt_diag(d.code, d.message)
             if is_def {
                 deferred_count = pg_inc(deferred_count)
             }
             let code_s = d.code.code_str()
-            var notes = json.JsonValue.array()
+            var notes_items List[json.JsonValue] = []
             if !d.hint.is_empty() {
-                notes.append(json.JStr(d.hint))
+                notes_items.push(json.JStr(d.hint))
             }
-            var dobj = json.JsonValue.object()
-            dobj.put("code", json.JStr(code_s))
-            dobj.put("line", json.JInt(d.line))
-            dobj.put("col", json.JInt(d.col))
-            dobj.put("message", json.JStr(d.message))
-            dobj.put("severity", json.JStr("error"))
-            dobj.put("verdict", json.JStr(PlaygroundEngine.diag_verdict(d.code)))
-            dobj.put("notes", notes)
-            dobj.put("counterexample", json.JsonValue.object())
-            dobj.put("wasm_smt_deferred", json.JBool(is_def))
-            diags_arr.append(dobj)
+            let dobj = json.JsonValue.object()
+            .set("code", json.JStr(code_s))
+            .set("line", json.JInt(d.line))
+            .set("col", json.JInt(d.col))
+            .set("message", json.JStr(d.message))
+            .set("severity", json.JStr("error"))
+            .set("verdict", json.JStr(PlaygroundEngine.diag_verdict(d.code)))
+            .set("notes", json.JArr(notes_items))
+            .set("counterexample", json.JsonValue.object())
+            .set("wasm_smt_deferred", json.JBool(is_def))
+            diags_items.push(dobj)
 
             if !has_parse_err && code_s == "E0001" {
                 has_parse_err = true
-                var pe = json.JsonValue.object()
-                pe.put("message", json.JStr(d.message))
-                pe.put("line", json.JInt(d.line))
-                pe.put("col", json.JInt(d.col))
-                pe.put("start", json.JInt(0))
-                pe.put("end", json.JInt(0))
-                parse_err_obj = pe
+                parse_err_obj = json.JsonValue.object()
+                .set("message", json.JStr(d.message))
+                .set("line", json.JInt(d.line))
+                .set("col", json.JInt(d.col))
+                .set("start", json.JInt(0))
+                .set("end", json.JInt(0))
             }
             di = pg_inc(di)
         }
 
-        var proofs_arr = json.JsonValue.array()
-        var discharged_arr = json.JsonValue.array()
+        var proofs_items List[json.JsonValue] = []
+        var discharged_items List[json.JsonValue] = []
         var bounds_elided = 0
         var ovf_free = 0
         var nonzero_div = 0
         var pi = 0
-        while pi < rep.proofs.len() {
+        while pi < rep.proofs.len()
+            invariant pi >= 0 && bounds_elided >= 0 && ovf_free >= 0 && nonzero_div >= 0
+        {
             let p = rep.proofs[pi]
             let tier_s = p.tier.name()
-            var pobj = json.JsonValue.object()
-            pobj.put("obligation", json.JStr(p.detail))
-            pobj.put("tier", json.JStr(tier_s))
-            pobj.put("line", json.JInt(p.line))
-            pobj.put("col", json.JInt(0))
-            proofs_arr.append(pobj)
-
-            var dob = json.JsonValue.object()
-            dob.put("label", json.JStr(p.detail))
-            dob.put("tier", json.JStr(tier_s))
-            discharged_arr.append(dob)
+            proofs_items.push(
+                json.JsonValue.object()
+                .set("obligation", json.JStr(p.detail))
+                .set("tier", json.JStr(tier_s))
+                .set("line", json.JInt(p.line))
+                .set("col", json.JInt(0))
+            )
+            discharged_items.push(
+                json.JsonValue.object()
+                .set("label", json.JStr(p.detail))
+                .set("tier", json.JStr(tier_s))
+            )
 
             if p.detail.contains("bounds") {
                 bounds_elided = pg_inc(bounds_elided)
@@ -335,86 +359,108 @@ impl PlaygroundEngine {
             BannerVerdict.VerdictErrBlocked
         }
 
-        var summary = json.JsonValue.object()
-        summary.put("l0_proofs", json.JInt(l0_c))
-        summary.put("l1_proofs", json.JInt(0))
-        summary.put("zero_annotation_proofs", json.JInt(l0_c))
-        summary.put("bounds_checks_elided", json.JInt(bounds_elided))
-        summary.put("overflow_free_ops", json.JInt(ovf_free))
-        summary.put("nonzero_divs_proved", json.JInt(nonzero_div))
-        summary.put("farkas_kernel_audited", json.JInt(fk_c))
-        summary.put("bv_certified", json.JInt(bv_c))
-        summary.put("modelcheck_cases", json.JInt(0))
-        summary.put("modelcheck_states", json.JInt(0))
-        summary.put("diagnostic_count", json.JInt(diag_total))
-        summary.put("wasm_smt_deferred_count", json.JInt(deferred_count))
-        summary.put("ghost_records", ghost_recs)
+        let summary = json.JsonValue.object()
+        .set("l0_proofs", json.JInt(l0_c))
+        .set("l1_proofs", json.JInt(0))
+        .set("zero_annotation_proofs", json.JInt(l0_c))
+        .set("bounds_checks_elided", json.JInt(bounds_elided))
+        .set("overflow_free_ops", json.JInt(ovf_free))
+        .set("nonzero_divs_proved", json.JInt(nonzero_div))
+        .set("farkas_kernel_audited", json.JInt(fk_c))
+        .set("bv_certified", json.JInt(bv_c))
+        .set("modelcheck_cases", json.JInt(0))
+        .set("modelcheck_states", json.JInt(0))
+        .set("diagnostic_count", json.JInt(diag_total))
+        .set("wasm_smt_deferred_count", json.JInt(deferred_count))
+        .set("ghost_records", ghost_recs)
 
-        var resp = json.JsonValue.object()
-        resp.put("ok", json.JBool(rep.ok))
-        resp.put("action", json.JStr("check"))
-        resp.put("engine", json.JStr("taut-playground-pure"))
-        resp.put("banner_verdict", json.JStr(banner.slug()))
-        resp.put("banner_headline", json.JStr(banner.headline()))
-        resp.put("l0_proofs", json.JInt(l0_c))
-        resp.put("farkas_certified", json.JInt(fk_c))
-        resp.put("bv_certified", json.JInt(bv_c))
-        resp.put("elapsed_ms", json.JInt(0))
-        resp.put("summary", summary)
-        resp.put("proofs", proofs_arr)
-        resp.put("discharged", discharged_arr)
-        resp.put("diagnostics", diags_arr)
-        if has_parse_err {
-            resp.put("parse_error", parse_err_obj)
+        let base = json.JsonValue.object()
+        .set("ok", json.JBool(rep.ok))
+        .set("action", json.JStr("check"))
+        .set("engine", json.JStr("taut-playground-pure"))
+        .set("banner_verdict", json.JStr(banner.slug()))
+        .set("banner_headline", json.JStr(banner.headline()))
+        .set("l0_proofs", json.JInt(l0_c))
+        .set("farkas_certified", json.JInt(fk_c))
+        .set("bv_certified", json.JInt(bv_c))
+        .set("elapsed_ms", json.JInt(0))
+        .set("summary", summary)
+        .set("proofs", json.JArr(proofs_items))
+        .set("discharged", json.JArr(discharged_items))
+        .set("diagnostics", json.JArr(diags_items))
+        let payload = if has_parse_err {
+            base.set("parse_error", parse_err_obj).stringify()
+        } else {
+            base.stringify()
         }
-        resp.stringify()
+        let out = PlaygroundEngine.guard_nonempty_on_input(payload, src)
+        if out.len() >= 1 { out } else if src.len() >= 1 { src } else { "{\"ok\":false,\"action\":\"check\"}" }
     }
 
-    /// Formats Taut source directly via `taut_compiler.syntax.SyntaxFmt`.
-    /// Returns formatted text on success, or empty text on parse failure.
-    pub pure fn format_source(src Text) Text {
+    /// Runs `taut_verify_pure` (`taut_compiler.syntax` + L0 + `taut_kernel` Farkas/BV + safety rules)
+    /// and returns the full Playground JSON contract with honest fail-closed browser banner metadata.
+    pub pure fn check_json(src Text, strict_overflow Bool) Text
+        ensures src.len() >= 1 => result.len() >= 1
+    {
+        let out = PlaygroundEngine.build_check_json_raw(src, strict_overflow)
+        if out.len() >= 1 { out } else if src.len() >= 1 { src } else { "{\"ok\":false,\"action\":\"check\"}" }
+    }
+
+    pure fn format_source_nonempty(src Text) Text {
         match syntax.Parser.parse_source(src) {
             Ok(parsed) => syntax.SyntaxFmt.format_program(parsed.arena, parsed.program)
             Err(_) => ""
         }
     }
 
-    /// Formats Taut source and wraps the result in the Playground JSON contract (`action = "format"`).
-    pub pure fn format_json(src Text) Text {
+    /// Formats Taut source directly via `taut_compiler.syntax.SyntaxFmt`.
+    /// Returns formatted text on success, or empty text on parse failure.
+    pub pure fn format_source(src Text) Text
+        ensures src.len() == 0 => result.len() == 0
+    {
+        if src.len() == 0 {
+            src
+        } else {
+            PlaygroundEngine.format_source_nonempty(src)
+        }
+    }
+
+    pure fn build_format_json_value(src Text) json.JsonValue {
         match syntax.Parser.parse_source(src) {
             Ok(parsed) => {
                 let formatted = syntax.SyntaxFmt.format_program(parsed.arena, parsed.program)
-                var resp = json.JsonValue.object()
-                resp.put("ok", json.JBool(true))
-                resp.put("action", json.JStr("format"))
-                resp.put("formatted", json.JStr(formatted))
-                resp.stringify()
+                json.JsonValue.object()
+                .set("ok", json.JBool(true))
+                .set("action", json.JStr("format"))
+                .set("formatted", json.JStr(formatted))
             }
             Err(se) => {
-                var pe = json.JsonValue.object()
-                pe.put("message", json.JStr(se.message))
-                pe.put("line", json.JInt(se.span.line))
-                pe.put("col", json.JInt(se.span.col))
-                pe.put("start", json.JInt(se.span.start.raw()))
-                pe.put("end", json.JInt(se.span.end.raw()))
-                var resp = json.JsonValue.object()
-                resp.put("ok", json.JBool(false))
-                resp.put("action", json.JStr("format"))
-                resp.put("parse_error", pe)
-                resp.stringify()
+                let pe = json.JsonValue.object()
+                .set("message", json.JStr(se.message))
+                .set("line", json.JInt(se.span.line))
+                .set("col", json.JInt(se.span.col))
+                .set("start", json.JInt(se.span.start.raw()))
+                .set("end", json.JInt(se.span.end.raw()))
+                json.JsonValue.object()
+                .set("ok", json.JBool(false))
+                .set("action", json.JStr("format"))
+                .set("parse_error", pe)
             }
         }
     }
 
-    /// Lowers Taut source to SSA MIR + runs Perceus RC planner (`DEF-134`), returning Playground MIR JSON.
-    pub pure fn mir_json(src Text) Text {
+    /// Formats Taut source and wraps the result in the Playground JSON contract (`action = "format"`).
+    pub pure fn format_json(src Text) Text {
+        PlaygroundEngine.build_format_json_value(src).stringify()
+    }
+
+    pure fn build_mir_json_value(src Text) json.JsonValue {
         match mir.AstLowerer.lower_source("playground_mod", src) {
             Err(e) => {
-                var resp = json.JsonValue.object()
-                resp.put("ok", json.JBool(false))
-                resp.put("action", json.JStr("mir"))
-                resp.put("error", json.JStr(e))
-                resp.stringify()
+                json.JsonValue.object()
+                .set("ok", json.JBool(false))
+                .set("action", json.JStr("mir"))
+                .set("error", json.JStr(e))
             }
             Ok(m0) => {
                 var m = m0
@@ -428,53 +474,49 @@ impl PlaygroundEngine {
                     Err(_) => false
                 }
                 let ok = ssa_ok && rc_ok
-                var resp = json.JsonValue.object()
-                resp.put("ok", json.JBool(ok))
-                resp.put("action", json.JStr("mir"))
-                resp.put("mir_verified", json.JBool(ok))
-                resp.put("mir_text", json.JStr(m.dump()))
-                resp.stringify()
+                json.JsonValue.object()
+                .set("ok", json.JBool(ok))
+                .set("action", json.JStr("mir"))
+                .set("mir_verified", json.JBool(ok))
+                .set("mir_text", json.JStr(m.dump()))
             }
         }
     }
 
+    /// Lowers Taut source to SSA MIR + runs Perceus RC planner (`DEF-134`), returning Playground MIR JSON.
+    pub pure fn mir_json(src Text) Text {
+        PlaygroundEngine.build_mir_json_value(src).stringify()
+    }
+
     /// Unified JSON request router matching `crates/taut-wasm-playground::execute_request_json`.
-    pub pure fn exec_request_json(req_json Text) Text {
-        let req = match json.JsonValue.parse(req_json) {
-            Err(e) => {
-                var r = json.JsonValue.object()
-                r.put("ok", json.JBool(false))
-                r.put("action", json.JStr("invalid"))
-                r.put("error", json.JStr("invalid JSON request: " ++ e.message))
-                return r.stringify()
-            }
-            Ok(v) => v
-        }
-        let act_name = match req.get_str("action") {
-            Some(a) => a
-            None => ""
-        }
-        let src = match req.get_str("source") {
-            Some(s) => s
-            None => ""
-        }
-        let strict_ov = match req.get_bool("strict_overflow") {
-            Some(b) => b
-            None => false
-        }
-        match PlaygroundAction.parse(act_name) {
-            ActInfo => PlaygroundEngine.info_json()
-            ActCheck => PlaygroundEngine.check_json(src, strict_ov)
-            ActFormat => PlaygroundEngine.format_json(src)
-            ActMir => PlaygroundEngine.mir_json(src)
-            ActPresets => PlaygroundEngine.presets_json()
-            ActUnknown => {
-                var r = json.JsonValue.object()
-                r.put("ok", json.JBool(false))
-                r.put("action", json.JStr(act_name))
-                r.put("error", json.JStr("unknown playground action `" ++ act_name ++ "`"))
-                r.stringify()
+    pub pure fn exec_request_json(req_json Text) Text
+        ensures req_json.len() >= 1 => result.len() >= 1
+    {
+        let out = match json.JsonValue.parse(req_json) {
+            Err(e) => json.JsonValue.object()
+            .set("ok", json.JBool(false))
+            .set("action", json.JStr("invalid"))
+            .set("error", json.JStr("invalid JSON request: " ++ e.message))
+            .stringify()
+            Ok(req) => {
+                let act_name = req.get_str("action") ?? ""
+                let src = req.get_str("source") ?? ""
+                let strict_ov = req.get_bool("strict_overflow") ?? false
+                match PlaygroundAction.parse(act_name) {
+                    ActInfo => PlaygroundEngine.info_json()
+                    ActCheck => PlaygroundEngine.check_json(src, strict_ov)
+                    ActFormat => PlaygroundEngine.format_json(src)
+                    ActMir => PlaygroundEngine.mir_json(src)
+                    ActPresets => PlaygroundEngine.presets_json()
+                    ActUnknown => json.JsonValue.object()
+                    .set("ok", json.JBool(false))
+                    .set("action", json.JStr(act_name))
+                    .set("error", json.JStr("unknown playground action `" ++ act_name ++ "`"))
+                    .stringify()
+                }
             }
         }
+        let checked = PlaygroundEngine.guard_nonempty_on_input(out, req_json)
+        if checked.len() >= 1 { checked } else if req_json.len() >= 1 { req_json } else { "{\"ok\":false,\"action\":\"invalid\"}" }
     }
 }

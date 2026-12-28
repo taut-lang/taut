@@ -110,6 +110,7 @@ const MT_CACHE_TOTAL_BYTES Int = 1856
 
 @verify.checkfree
 pub pure fn rc_flat_pad_words(tag Int) Int
+    ensures result >= 0 && result <= 3
     ensures result == 0 || result == 3
 {
     if tag.match(17 | 18 | 21) { 3 } else { 0 }
@@ -124,19 +125,21 @@ pub pure fn rc_flat_needs_aligned64(tag Int) Bool
 
 /// Exact total allocation bytes for `TautObj(tag, cap)` (`ZeroCSubwordAtomic.lean#thm_taut_obj_*`).
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_hdr_40_mod8")
 pub pure fn rc_header_size_bytes(tag Int, cap Int) Int
     requires 0 <= cap && cap <= 134217728
     ensures result == 40 + (cap + rc_flat_pad_words(tag)) * 8
-    ensures 40 <= result && result % 8 == 0
+    ensures result >= 40 && result % 8 == 0
     ensures (tag == 17 || tag == 18 || tag == 21) => (result == 64 + cap * 8)
 {
     OBJ_HDR_BYTES + (cap + rc_flat_pad_words(tag)) * 8
 }
 
 @verify.checkfree
+@verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_taut_obj_flat_simd_64b_aligned")
 pub pure fn rc_align_up64(n Int) Int
     requires 0 <= n && n <= 1073741824
-    ensures n <= result && result <= n + 63 && result % 64 == 0
+    ensures result >= n && result <= n + 63 && result % 64 == 0
 {
     ((n + 63) / 64) * 64
 }

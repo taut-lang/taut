@@ -335,41 +335,49 @@ impl DocAnalyzer {
 
     /// Emits LSP `publishDiagnostics` diagnostics array for syntax errors + import cycle errors.
     pure fn diagnostics_json(doc OpenDoc) json.JsonValue {
-        var arr = json.JsonValue.array()
+        var items List[json.JsonValue] = []
         var i = 0
-        while i < doc.parsed.errors.len() {
+        while i < doc.parsed.errors.len()
+            invariant i >= 0
+        {
             let err = doc.parsed.errors[i]
-            var d = json.JsonValue.object()
-            d.put("range", doc.mapper.span_to_range(err.span).to_json())
-            d.put("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
-            d.put("code", json.JStr(err.code))
-            d.put("source", json.JStr("taut-lsp-pure"))
-            d.put("message", json.JStr(err.message))
-            arr.append(d)
+            items.push(
+                json.JsonValue.object()
+                .set("range", doc.mapper.span_to_range(err.span).to_json())
+                .set("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
+                .set("code", json.JStr(err.code))
+                .set("source", json.JStr("taut-lsp-pure"))
+                .set("message", json.JStr(err.message))
+            )
             i = loader.sat_inc(i)
         }
         var ci = 0
-        while ci < doc.cycle_errors.len() {
+        while ci < doc.cycle_errors.len()
+            invariant ci >= 0
+        {
             let cerr = doc.cycle_errors[ci]
-            var d = json.JsonValue.object()
-            d.put("range", LspRange.new(LspPos.new(0, 0), LspPos.new(0, 1)).to_json())
-            d.put("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
-            d.put("code", json.JStr(cerr.code))
-            d.put("source", json.JStr("taut-loader-pure"))
-            d.put("message", json.JStr(cerr.message))
-            arr.append(d)
+            items.push(
+                json.JsonValue.object()
+                .set("range", LspRange.new(LspPos.new(0, 0), LspPos.new(0, 1)).to_json())
+                .set("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
+                .set("code", json.JStr(cerr.code))
+                .set("source", json.JStr("taut-loader-pure"))
+                .set("message", json.JStr(cerr.message))
+            )
             ci = loader.sat_inc(ci)
         }
-        arr
+        json.JArr(items)
     }
 
     /// Emits hierarchical LSP `DocumentSymbol[]` for all declarations and impl/trait methods.
     pure fn document_symbols_json(doc OpenDoc) json.JsonValue {
         let arena = doc.parsed.arena
         let prog = doc.parsed.program
-        var arr = json.JsonValue.array()
+        var items List[json.JsonValue] = []
         var i = 0
-        while i < prog.decls.len() {
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
             let did = prog.decls[i]
             if did.is_some() {
                 let idx = did.raw() - 1
@@ -377,7 +385,6 @@ impl DocAnalyzer {
                     let d = arena.decls[idx]
                     if d.kind.tag() != syntax.DeclKind.DkImport.tag() {
                         let range_j = doc.mapper.span_to_range(d.span).to_json()
-                        var sym = json.JsonValue.object()
                         let disp_name = if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && !d.target_name.is_empty() {
                             "impl " ++ d.target_name ++ " for " ++ d.name
                         } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
@@ -385,39 +392,43 @@ impl DocAnalyzer {
                         } else {
                             d.name
                         }
-                        sym.put("name", json.JStr(disp_name))
-                        sym.put("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag().as(Int)))
-                        sym.put("range", range_j)
-                        sym.put("selectionRange", range_j)
+                        var sym = json.JsonValue.object()
+                        .set("name", json.JStr(disp_name))
+                        .set("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag().as(Int)))
+                        .set("range", range_j)
+                        .set("selectionRange", range_j)
                         if d.methods.len() > 0 {
-                            var children = json.JsonValue.array()
+                            var children List[json.JsonValue] = []
                             var mi = 0
-                            while mi < d.methods.len() {
+                            while mi < d.methods.len()
+                                invariant mi >= 0
+                            {
                                 let mdid = d.methods[mi]
                                 if mdid.is_some() {
                                     let midx = mdid.raw() - 1
                                     if midx >= 0 && midx < arena.decls.len() {
                                         let m = arena.decls[midx]
                                         let mr = doc.mapper.span_to_range(m.span).to_json()
-                                        var msym = json.JsonValue.object()
-                                        msym.put("name", json.JStr(m.name))
-                                        msym.put("kind", json.JInt(SymbolKindTag.SkMethod.tag().as(Int)))
-                                        msym.put("range", mr)
-                                        msym.put("selectionRange", mr)
-                                        children.append(msym)
+                                        children.push(
+                                            json.JsonValue.object()
+                                            .set("name", json.JStr(m.name))
+                                            .set("kind", json.JInt(SymbolKindTag.SkMethod.tag().as(Int)))
+                                            .set("range", mr)
+                                            .set("selectionRange", mr)
+                                        )
                                     }
                                 }
                                 mi = loader.sat_inc(mi)
                             }
-                            sym.put("children", children)
+                            sym = sym.set("children", json.JArr(children))
                         }
-                        arr.append(sym)
+                        items.push(sym)
                     }
                 }
             }
             i = loader.sat_inc(i)
         }
-        arr
+        json.JArr(items)
     }
 
     /// Searches a single parsed AST for a top-level declaration or method matching `(qual, name)`.
@@ -529,12 +540,10 @@ impl DocAnalyzer {
         match DocAnalyzer.lookup_symbol(doc, sym.0, sym.1, open_docs, ws) {
             Some(hit) => {
                 let md = DocAnalyzer.format_hover_markdown(hit.2, hit.3, hit.4)
-                var contents = json.JsonValue.object()
-                contents.put("kind", json.JStr("markdown"))
-                contents.put("value", json.JStr(md))
-                var res = json.JsonValue.object()
-                res.put("contents", contents)
-                res
+                let contents = json.JsonValue.object()
+                .set("kind", json.JStr("markdown"))
+                .set("value", json.JStr(md))
+                json.JsonValue.object().set("contents", contents)
             }
             None => json.JsonValue.null()
         }
@@ -551,10 +560,9 @@ impl DocAnalyzer {
         let sym = DocAnalyzer.symbol_at_offset(doc.text, off.raw())
         match DocAnalyzer.lookup_symbol(doc, sym.0, sym.1, open_docs, ws) {
             Some(hit) => {
-                var loc = json.JsonValue.object()
-                loc.put("uri", json.JStr(hit.0))
-                loc.put("range", hit.1.span_to_range(hit.3.span).to_json())
-                loc
+                json.JsonValue.object()
+                .set("uri", json.JStr(hit.0))
+                .set("range", hit.1.span_to_range(hit.3.span).to_json())
             }
             None => json.JsonValue.null()
         }
@@ -651,24 +659,23 @@ impl DocAnalyzer {
                 }
                 let sig_label = DocAnalyzer.format_fn_signature(hit.2, d, hit.4)
                 let skip_self = !call.0.is_empty() && d.params.len() > 0 && d.params[0].name == "self"
-                var params_arr = json.JsonValue.array()
+                var params_items List[json.JsonValue] = []
                 var pi = if skip_self { 1 } else { 0 }
-                while pi < d.params.len() {
-                    var pinfo = json.JsonValue.object()
-                    pinfo.put("label", json.JStr(DocAnalyzer.format_param_sig(hit.2, d.params[pi])))
-                    params_arr.append(pinfo)
+                while pi < d.params.len()
+                    invariant pi >= 0
+                {
+                    params_items.push(
+                        json.JsonValue.object().set("label", json.JStr(DocAnalyzer.format_param_sig(hit.2, d.params[pi])))
+                    )
                     pi = loader.sat_inc(pi)
                 }
-                var sig_obj = json.JsonValue.object()
-                sig_obj.put("label", json.JStr(sig_label))
-                sig_obj.put("parameters", params_arr)
-                var sigs = json.JsonValue.array()
-                sigs.append(sig_obj)
-                var res = json.JsonValue.object()
-                res.put("signatures", sigs)
-                res.put("activeSignature", json.JInt(0))
-                res.put("activeParameter", json.JInt(call.2))
-                res
+                let sig_obj = json.JsonValue.object()
+                .set("label", json.JStr(sig_label))
+                .set("parameters", json.JArr(params_items))
+                json.JsonValue.object()
+                .set("signatures", json.JArr([sig_obj]))
+                .set("activeSignature", json.JInt(0))
+                .set("activeParameter", json.JInt(call.2))
             }
             None => json.JsonValue.null()
         }
@@ -678,16 +685,20 @@ impl DocAnalyzer {
     pure fn collect_body_proof_goals(
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        inout goals json.JsonValue,
+        inout goals List[json.JsonValue],
         inout gid Int,
         depth Int
-    ) Bool {
+    ) Bool
+        ensures depth > 16 => !result
+    {
         if depth > 16 {
             return false
         }
         var found = false
         var i = 0
-        while i < stmts.len() {
+        while i < stmts.len()
+            invariant i >= 0
+        {
             let sid = stmts[i]
             let sidx = sid.raw() - 1
             if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
@@ -700,11 +711,12 @@ impl DocAnalyzer {
                         } else {
                             pb.push(s.name.trim())
                         }
-                        var g = json.JsonValue.object()
-                        g.put("id", json.JInt(gid))
-                        g.put("kind", json.JStr("proof"))
-                        g.put("target", json.JStr(pb.finish()))
-                        goals.append(g)
+                        goals.push(
+                            json.JsonValue.object()
+                            .set("id", json.JInt(gid))
+                            .set("kind", json.JStr("proof"))
+                            .set("target", json.JStr(pb.finish()))
+                        )
                         gid = loader.sat_inc(gid)
                         found = true
                     }
@@ -713,11 +725,12 @@ impl DocAnalyzer {
                             let bidx = s.body[0].raw() - 1
                             if bidx >= 0 && bidx < arena.stmts.len()
                                 && arena.stmts[bidx].kind.tag() == syntax.StmtKind.StProof.tag() {
-                                var g = json.JsonValue.object()
-                                g.put("id", json.JInt(gid))
-                                g.put("kind", json.JStr("assert_by"))
-                                g.put("target", json.JStr(DocAnalyzer.render_expr_short(arena, s.expr, 0)))
-                                goals.append(g)
+                                goals.push(
+                                    json.JsonValue.object()
+                                    .set("id", json.JInt(gid))
+                                    .set("kind", json.JStr("assert_by"))
+                                    .set("target", json.JStr(DocAnalyzer.render_expr_short(arena, s.expr, 0)))
+                                )
                                 gid = loader.sat_inc(gid)
                                 found = true
                             }
@@ -742,12 +755,10 @@ impl DocAnalyzer {
             return json.JsonValue.array()
         }
         let formatted = syntax.SyntaxFmt.format_program(doc.parsed.arena, doc.parsed.program)
-        var edit = json.JsonValue.object()
-        edit.put("range", doc.mapper.full_range().to_json())
-        edit.put("newText", json.JStr(formatted))
-        var arr = json.JsonValue.array()
-        arr.append(edit)
-        arr
+        let edit = json.JsonValue.object()
+        .set("range", doc.mapper.full_range().to_json())
+        .set("newText", json.JStr(formatted))
+        json.JArr([edit])
     }
 
     /// Finds the enclosing declaration (or method) containing byte offset `off`.
@@ -790,13 +801,12 @@ impl DocAnalyzer {
         match json.JsonValue.parse(verifier_json) {
             Ok(v) => v
             Err(_) => {
-                var empty = json.JsonValue.object()
-                empty.put("inProof", json.JBool(false))
-                empty.put("verifierBacked", json.JBool(false))
-                empty.put("status", json.JStr("none"))
-                empty.put("goals", json.JsonValue.array())
-                empty.put("outstandingGoals", json.JsonValue.array())
-                empty
+                json.JsonValue.object()
+                .set("inProof", json.JBool(false))
+                .set("verifierBacked", json.JBool(false))
+                .set("status", json.JStr("none"))
+                .set("goals", json.JsonValue.array())
+                .set("outstandingGoals", json.JsonValue.array())
             }
         }
     }
@@ -809,57 +819,64 @@ impl DocAnalyzer {
         let arena = doc.parsed.arena
         let ctx = syntax.CursorContextExtractor.extract(arena, doc.parsed.program, doc.text, off.raw())
         if !ctx.found_decl {
-            var out = json.JsonValue.object()
-            out.put("inProof", json.JBool(false))
-            out.put("verifierBacked", json.JBool(false))
-            out.put("status", json.JStr("none"))
-            out.put("branch", json.JStr(""))
-            out.put("branchAssumptions", json.JsonValue.array())
-            out.put("hypotheses", json.JsonValue.array())
-            out.put("goals", json.JsonValue.array())
-            out.put("outstandingGoals", json.JsonValue.array())
-            out.put("hasSorry", json.JBool(false))
-            out.put("cursorLine", json.JInt(ctx.cursor_line))
-            out.put("cursorCol", json.JInt(ctx.cursor_col))
-            return out
+            return json.JsonValue.object()
+            .set("inProof", json.JBool(false))
+            .set("verifierBacked", json.JBool(false))
+            .set("status", json.JStr("none"))
+            .set("branch", json.JStr(""))
+            .set("branchAssumptions", json.JsonValue.array())
+            .set("hypotheses", json.JsonValue.array())
+            .set("goals", json.JsonValue.array())
+            .set("outstandingGoals", json.JsonValue.array())
+            .set("hasSorry", json.JBool(false))
+            .set("cursorLine", json.JInt(ctx.cursor_line))
+            .set("cursorCol", json.JInt(ctx.cursor_col))
         }
-        var goals = json.JsonValue.array()
-        var clauses = json.JsonValue.array()
-        var outstanding = json.JsonValue.array()
-        var hyps = json.JsonValue.array()
-        var bassumps = json.JsonValue.array()
+        var goals List[json.JsonValue] = []
+        var clauses List[json.JsonValue] = []
+        var outstanding List[json.JsonValue] = []
+        var hyps List[json.JsonValue] = []
+        var bassumps List[json.JsonValue] = []
         var gid = 0
         if !ctx.pin_target.is_empty() {
-            var g = json.JsonValue.object()
-            g.put("id", json.JInt(gid))
-            g.put("kind", json.JStr("verify.lean"))
-            g.put("target", json.JStr(ctx.pin_target))
-            g.put("status", json.JStr("pinned"))
-            goals.append(g)
+            goals.push(
+                json.JsonValue.object()
+                .set("id", json.JInt(gid))
+                .set("kind", json.JStr("verify.lean"))
+                .set("target", json.JStr(ctx.pin_target))
+                .set("status", json.JStr("pinned"))
+            )
             gid = loader.sat_inc(gid)
         }
         var hi = 0
-        while hi < ctx.hypotheses.len() {
+        while hi < ctx.hypotheses.len()
+            invariant hi >= 0
+        {
             let h = ctx.hypotheses[hi]
-            var ho = json.JsonValue.object()
-            ho.put("name", json.JStr(h.name))
-            ho.put("kind", json.JStr(h.kind))
-            ho.put("prop", json.JStr(h.prop))
-            ho.put("predicate", json.JStr(h.prop))
-            ho.put("line", json.JInt(h.line))
-            hyps.append(ho)
+            hyps.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(h.name))
+                .set("kind", json.JStr(h.kind))
+                .set("prop", json.JStr(h.prop))
+                .set("predicate", json.JStr(h.prop))
+                .set("line", json.JInt(h.line))
+            )
             hi = loader.sat_inc(hi)
         }
         var bi = 0
-        while bi < ctx.branch_steps.len() {
+        while bi < ctx.branch_steps.len()
+            invariant bi >= 0
+        {
             let bs = ctx.branch_steps[bi]
-            bassumps.append(json.JStr(bs.assumption))
+            bassumps.push(json.JStr(bs.assumption))
             bi = loader.sat_inc(bi)
         }
         var ci = 0
-        while ci < ctx.clauses_summary.len() {
+        while ci < ctx.clauses_summary.len()
+            invariant ci >= 0
+        {
             let cdisp = ctx.clauses_summary[ci]
-            clauses.append(json.JStr(cdisp))
+            clauses.push(json.JStr(cdisp))
             let ckind = if cdisp.starts_with("requires ") {
                 "requires"
             } else if cdisp.starts_with("ensures ") {
@@ -874,10 +891,6 @@ impl DocAnalyzer {
                 "contract"
             }
             if ckind != "ensures" {
-                var g = json.JsonValue.object()
-                g.put("id", json.JInt(gid))
-                g.put("kind", json.JStr(ckind))
-                g.put("target", json.JStr(cdisp))
                 let ck_st = if ckind.match("requires" | "param_where") {
                     "assumption"
                 } else if !ctx.pin_target.is_empty() {
@@ -885,26 +898,28 @@ impl DocAnalyzer {
                 } else {
                     "goal_open"
                 }
-                g.put("status", json.JStr(ck_st))
-                goals.append(g)
+                goals.push(
+                    json.JsonValue.object()
+                    .set("id", json.JInt(gid))
+                    .set("kind", json.JStr(ckind))
+                    .set("target", json.JStr(cdisp))
+                    .set("status", json.JStr(ck_st))
+                )
                 gid = loader.sat_inc(gid)
             }
             ci = loader.sat_inc(ci)
         }
         let has_sorry_any = ctx.cursor_in_sorry_branch || ctx.decl_has_sorry
         var ei = 0
-        while ei < ctx.ensures_targets.len() {
+        while ei < ctx.ensures_targets.len()
+            invariant ei >= 0
+        {
             let etxt = ctx.ensures_targets[ei]
             let stxt = if ei < ctx.specialized_targets.len() && !ctx.specialized_targets[ei].is_empty() {
                 ctx.specialized_targets[ei]
             } else {
                 etxt
             }
-            var g = json.JsonValue.object()
-            g.put("id", json.JInt(gid))
-            g.put("kind", json.JStr("ensures"))
-            g.put("target", json.JStr(etxt))
-            g.put("specializedTarget", json.JStr(stxt))
             let st_lbl = if has_sorry_any {
                 "unfinished"
             } else if !ctx.pin_target.is_empty() {
@@ -912,44 +927,51 @@ impl DocAnalyzer {
             } else {
                 "goal_open"
             }
-            g.put("status", json.JStr(st_lbl))
+            var g = json.JsonValue.object()
+            .set("id", json.JInt(gid))
+            .set("kind", json.JStr("ensures"))
+            .set("target", json.JStr(etxt))
+            .set("specializedTarget", json.JStr(stxt))
+            .set("status", json.JStr(st_lbl))
             if has_sorry_any {
-                g.put("reason", json.JStr("unfinished branch contains `sorry()` hole"))
-                outstanding.append(g)
+                g = g.set("reason", json.JStr("unfinished branch contains `sorry()` hole"))
+                outstanding.push(g)
             } else if st_lbl == "goal_open" {
-                g.put("reason", json.JStr("awaiting verifier check"))
-                outstanding.append(g)
+                g = g.set("reason", json.JStr("awaiting verifier check"))
+                outstanding.push(g)
             }
-            goals.append(g)
+            goals.push(g)
             gid = loader.sat_inc(gid)
             ei = loader.sat_inc(ei)
         }
         var bpi = 0
-        while bpi < ctx.body_proof_goals.len() {
+        while bpi < ctx.body_proof_goals.len()
+            invariant bpi >= 0
+        {
             let bp = ctx.body_proof_goals[bpi]
-            var g = json.JsonValue.object()
-            g.put("id", json.JInt(gid))
-            g.put("kind", json.JStr(bp.kind))
-            g.put("target", json.JStr(bp.target))
             let bp_st = if has_sorry_any { "unfinished" } else { "goal_open" }
-            g.put("status", json.JStr(bp_st))
-            outstanding.append(g)
-            goals.append(g)
+            let g = json.JsonValue.object()
+            .set("id", json.JInt(gid))
+            .set("kind", json.JStr(bp.kind))
+            .set("target", json.JStr(bp.target))
+            .set("status", json.JStr(bp_st))
+            outstanding.push(g)
+            goals.push(g)
             gid = loader.sat_inc(gid)
             bpi = loader.sat_inc(bpi)
         }
         if has_sorry_any && outstanding.len() == 0 {
             let blbl = ctx.active_branch_label()
             let stgt = if !blbl.is_empty() { blbl } else { "complete proof of `" ++ ctx.decl_name ++ "`" }
-            var sg = json.JsonValue.object()
-            sg.put("id", json.JInt(gid))
-            sg.put("kind", json.JStr("unfinished_branch"))
-            sg.put("target", json.JStr(stgt))
-            sg.put("specializedTarget", json.JStr(stgt))
-            sg.put("status", json.JStr("unfinished"))
-            sg.put("reason", json.JStr("unfinished branch contains `sorry()` hole"))
-            goals.append(sg)
-            outstanding.append(sg)
+            let sg = json.JsonValue.object()
+            .set("id", json.JInt(gid))
+            .set("kind", json.JStr("unfinished_branch"))
+            .set("target", json.JStr(stgt))
+            .set("specializedTarget", json.JStr(stgt))
+            .set("status", json.JStr("unfinished"))
+            .set("reason", json.JStr("unfinished branch contains `sorry()` hole"))
+            goals.push(sg)
+            outstanding.push(sg)
         }
         let has_spec = ctx.is_proof_decl || !ctx.pin_target.is_empty() || ctx.clauses_summary.len() > 0
             || ctx.ensures_targets.len() > 0 || ctx.body_proof_goals.len() > 0 || ctx.decl_has_sorry
@@ -962,22 +984,21 @@ impl DocAnalyzer {
         } else {
             "none"
         }
-        var out = json.JsonValue.object()
-        out.put("inProof", json.JBool(has_spec))
-        out.put("verifierBacked", json.JBool(false))
-        out.put("theorem", json.JStr(ctx.decl_name))
-        out.put("declKind", json.JStr(ctx.decl_kind))
-        out.put("pinTarget", json.JStr(ctx.pin_target))
-        out.put("branch", json.JStr(ctx.active_branch_label()))
-        out.put("branchAssumptions", bassumps)
-        out.put("hypotheses", hyps)
-        out.put("clauses", clauses)
-        out.put("goals", goals)
-        out.put("outstandingGoals", outstanding)
-        out.put("status", json.JStr(status))
-        out.put("hasSorry", json.JBool(has_sorry_any))
-        out.put("cursorLine", json.JInt(ctx.cursor_line))
-        out.put("cursorCol", json.JInt(ctx.cursor_col))
-        out
+        json.JsonValue.object()
+        .set("inProof", json.JBool(has_spec))
+        .set("verifierBacked", json.JBool(false))
+        .set("theorem", json.JStr(ctx.decl_name))
+        .set("declKind", json.JStr(ctx.decl_kind))
+        .set("pinTarget", json.JStr(ctx.pin_target))
+        .set("branch", json.JStr(ctx.active_branch_label()))
+        .set("branchAssumptions", json.JArr(bassumps))
+        .set("hypotheses", json.JArr(hyps))
+        .set("clauses", json.JArr(clauses))
+        .set("goals", json.JArr(goals))
+        .set("outstandingGoals", json.JArr(outstanding))
+        .set("status", json.JStr(status))
+        .set("hasSorry", json.JBool(has_sorry_any))
+        .set("cursorLine", json.JInt(ctx.cursor_line))
+        .set("cursorCol", json.JInt(ctx.cursor_col))
     }
 }

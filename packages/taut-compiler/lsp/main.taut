@@ -13,6 +13,8 @@ import std.text
 import taut_compiler.loader
 import taut_compiler.syntax
 
+pub const LSP_SELF_TEST_PASS_MSG Text = "SELF-TEST PASS: 20/20 pinned kernels wired | DAG+E0102 ok | UTF-16 CJK/emoji ok | LSP 8/8 responses ok"
+
 pub record LspCli {
     pub version Text
 }
@@ -35,26 +37,23 @@ impl LspCli {
     }
 
     pure fn build_request(id Int, method Text, params json.JsonValue) Text {
-        var obj = json.JsonValue.object()
-        obj.put("jsonrpc", json.JStr("2.0"))
-        obj.put("id", json.JInt(id))
-        obj.put("method", json.JStr(method))
-        obj.put("params", params)
+        let obj = json.JsonValue.object()
+        .set("jsonrpc", json.JStr("2.0"))
+        .set("id", json.JInt(id))
+        .set("method", json.JStr(method))
+        .set("params", params)
         JsonRpcCodec.encode_frame(obj.stringify())
     }
 
     pure fn build_notif(method Text, params json.JsonValue) Text {
-        var obj = json.JsonValue.object()
-        obj.put("jsonrpc", json.JStr("2.0"))
-        obj.put("method", json.JStr(method))
-        obj.put("params", params)
+        let obj = json.JsonValue.object()
+        .set("jsonrpc", json.JStr("2.0"))
+        .set("method", json.JStr(method))
+        .set("params", params)
         JsonRpcCodec.encode_frame(obj.stringify())
     }
 
-    /// Exercises all 20 pinned pure kernels (10 syntax + 5 loader + 5 LSP),
-    /// pure DAG + E0102 cycle checks, UTF-16 CJK/emoji PosMapper roundtrip,
-    /// and a full end-to-end framed LSP session replay.
-    pub fn run_self_test() Result[Text, Text] {
+    pure fn run_self_test_impl() Result[Text, Text] {
         // 1. Wire all 10 syntax pinned kernels on the live path
         if syntax.node_id_is_valid(0) || !syntax.node_id_is_valid(1) {
             return Err("syntax.node_id_is_valid failed")
@@ -112,7 +111,7 @@ impl LspCli {
                 loader.TopoNode.new("mid", ["core"]),
                 loader.TopoNode.new("core", []),
         ])
-        if !dag_res.ok || len(dag_res.order) != 3 || dag_res.order[0] != "core" || dag_res.order[2] != "app" {
+        if !dag_res.ok || dag_res.order.len() != 3 || dag_res.order[0] != "core" || dag_res.order[2] != "app" {
             return Err("DAG topological order failed")
         }
         let cyc_res = loader.TopoSorter.sort([
@@ -120,7 +119,7 @@ impl LspCli {
                 loader.TopoNode.new("b", ["c"]),
                 loader.TopoNode.new("c", ["a"]),
         ])
-        if cyc_res.ok || len(cyc_res.cycle) < 3 {
+        if cyc_res.ok || cyc_res.cycle.len() < 3 {
             return Err("E0102 cycle detection failed")
         }
 
@@ -141,34 +140,30 @@ impl LspCli {
         b.push(LspCli.build_request(1, "initialize", json.JsonValue.object()))
         b.push(LspCli.build_notif("initialized", json.JsonValue.object()))
 
-        var td_open = json.JsonValue.object()
-        td_open.put("uri", json.JStr(sample_uri))
-        td_open.put("languageId", json.JStr("taut"))
-        td_open.put("version", json.JInt(1))
-        td_open.put("text", json.JStr(sample_src))
-        var open_p = json.JsonValue.object()
-        open_p.put("textDocument", td_open)
+        let td_open = json.JsonValue.object()
+        .set("uri", json.JStr(sample_uri))
+        .set("languageId", json.JStr("taut"))
+        .set("version", json.JInt(1))
+        .set("text", json.JStr(sample_src))
+        let open_p = json.JsonValue.object().set("textDocument", td_open)
         b.push(LspCli.build_notif("textDocument/didOpen", open_p))
 
-        var td_ref = json.JsonValue.object()
-        td_ref.put("uri", json.JStr(sample_uri))
-        var sym_p = json.JsonValue.object()
-        sym_p.put("textDocument", td_ref)
+        let td_ref = json.JsonValue.object().set("uri", json.JStr(sample_uri))
+        let sym_p = json.JsonValue.object().set("textDocument", td_ref)
         b.push(LspCli.build_request(2, "textDocument/documentSymbol", sym_p))
 
-        var hov_p = json.JsonValue.object()
-        hov_p.put("textDocument", td_ref)
-        hov_p.put("position", LspPos.new(12, 6).to_json())
+        let hov_p = json.JsonValue.object()
+        .set("textDocument", td_ref)
+        .set("position", LspPos.new(12, 6).to_json())
         b.push(LspCli.build_request(3, "textDocument/hover", hov_p))
         b.push(LspCli.build_request(4, "textDocument/definition", hov_p))
 
-        var fmt_p = json.JsonValue.object()
-        fmt_p.put("textDocument", td_ref)
+        let fmt_p = json.JsonValue.object().set("textDocument", td_ref)
         b.push(LspCli.build_request(5, "textDocument/formatting", fmt_p))
 
-        var pg_p = json.JsonValue.object()
-        pg_p.put("textDocument", td_ref)
-        pg_p.put("position", LspPos.new(5, 4).to_json())
+        let pg_p = json.JsonValue.object()
+        .set("textDocument", td_ref)
+        .set("position", LspPos.new(5, 4).to_json())
         b.push(LspCli.build_request(6, "taut/proofGoals", pg_p))
 
         b.push(LspCli.build_request(7, "shutdown", json.JsonValue.object()))
@@ -176,23 +171,32 @@ impl LspCli {
 
         var srv = LspServer.new()
         let stream = b.finish()
-        let out = match srv.handle_framed_stream(stream) {
+        let out = match srv.handle_framed_stream_pure(stream) {
             Ok(msgs) => msgs
             Err(e) => { return Err("LSP stream replay failed: " ++ e) }
         }
         // Expected 8 outgoing messages: init, publishDiagnostics, documentSymbol, hover, definition, formatting, proofGoals, shutdown
-        if len(out) != 8 || !srv.shutdown_requested || !srv.exit_requested {
+        if out.len() != 8 || !srv.shutdown_requested || !srv.exit_requested {
             return Err("unexpected LSP replay message count")
         }
         if !out[2].contains("inc_score") || !out[3].contains("@verify.lean") || !out[4].contains(sample_uri)
             || !out[5].contains("newText") || !out[6].contains("pinned") {
             return Err("LSP replay response payload mismatch")
         }
-        Ok("SELF-TEST PASS: 20/20 pinned kernels wired | DAG+E0102 ok | UTF-16 CJK/emoji ok | LSP 8/8 responses ok")
+        Ok(LSP_SELF_TEST_PASS_MSG)
     }
 
-    pub fn run_argv(argv List[Text]) Int {
-        if len(argv) == 0 {
+    /// Exercises all 20 pinned pure kernels (10 syntax + 5 loader + 5 LSP),
+    /// pure DAG + E0102 cycle checks, UTF-16 CJK/emoji PosMapper roundtrip,
+    /// and a full end-to-end framed LSP session replay.
+    pub pure fn run_self_test() Result[Text, Text] {
+        LspCli.run_self_test_impl()
+    }
+
+    pub fn run_argv(argv List[Text]) Int
+        ensures result == 0 || result == 1
+    {
+        if argv.len() == 0 {
             var srv = LspServer.new()
             return srv.run_stdio_loop()
         }
@@ -202,7 +206,9 @@ impl LspCli {
         var include_tests = false
 
         var i = 0
-        while i < len(argv) {
+        while i < argv.len()
+            invariant i >= 0
+        {
             let a = argv[i]
             if a == "--help" || a == "-h" {
                 io.print(LspCli.usage())
@@ -216,13 +222,13 @@ impl LspCli {
             } else if a == "--check-graph" {
                 mode = "check-graph"
                 let ni = loader.sat_inc(i)
-                if ni >= 0 && ni < len(argv) {
+                if ni >= 0 && ni < argv.len() {
                     i = ni
                     target_dir = argv[ni]
                 }
             } else if a == "--std" {
                 let ni = loader.sat_inc(i)
-                if ni >= 0 && ni < len(argv) {
+                if ni >= 0 && ni < argv.len() {
                     i = ni
                     std_override = argv[ni]
                 }
