@@ -698,7 +698,10 @@ pure fn verify_unit_enum_match_ensures(
         var alts List[Text] = []
         if collect_lean_pat_alts(arena, re.arms[ai].pat, enums, alts, 0) {
             var pi = 0
-            while pi < alts.len() {
+            let n_alts = alts.len()
+            while pi < n_alts && pi < alts.len()
+                invariant pi >= 0 && pi <= alts.len()
+            {
                 match alts[pi].find(".") {
                     Some(dot) => {
                         if dot > 0 {

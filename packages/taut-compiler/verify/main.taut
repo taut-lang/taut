@@ -221,7 +221,7 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
-        PureVerifier.build_verify_report(
+        build_verify_report_impl(
             diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
         )
     }
@@ -232,8 +232,12 @@ impl PureVerifier {
         prog syntax.ProgramNode,
         lean_pkgs List[LeanPkgInput],
         inout diags List[Diag]
-    ) LeanImportEnv {
-        let (has_proof, reqs) = LeanImportGate.check_std_proof_gate(arena, prog, diags)
+    ) LeanImportEnv
+        ensures prog.decls.len() == 0 => !result.active && result.ok
+    {
+        if prog.decls.len() == 0 { return LeanImportEnv.empty() }
+        let prog_arg = prog
+        let (has_proof, reqs) = LeanImportGate.check_std_proof_gate(arena, prog_arg, diags)
         if reqs.len() == 0 { return LeanImportEnv.empty() }
         if !has_proof {
             var blocked = LeanImportEnv.empty()
@@ -279,48 +283,6 @@ impl PureVerifier {
         LeanImportGate.build_env(reqs, bridges, diags)
     }
 
-    pure fn build_verify_report(
-        diags List[Diag],
-        warnings List[Text],
-        all_clauses_ok Bool,
-        l0 L0Verifier,
-        dep_rep DepElabReport,
-        p2_certs List[ProofStepCertRecord],
-        p2_replayed Int,
-        sorry_taint SorryTaintReport,
-        p3_rep DepP3Report,
-        hir VerifiedHir
-    ) VerifyReport
-        ensures !result.ok || result.diagnostics.len() == 0
-    {
-        let lean_rep = l0.lean_import_env.to_report()
-        if diags.len() == 0 && all_clauses_ok && !sorry_taint.has_any_taint() && p3_rep.ok && lean_rep.ok {
-            VerifyReport {
-                ok = true, diagnostics = [], warnings = warnings,
-                proofs = l0.proofs, clause_outcomes = l0.clause_outcomes,
-                l0_proofs = l0.l0_proofs, farkas_certified = l0.farkas_certified, bv_certified = l0.bv_certified,
-                dep_kernel_certs = dep_rep.replayed_certs, dep_kernel_theorems = dep_rep.replayed_theorems,
-                dep_certs = dep_rep.certs, dep_arm_failures = dep_rep.arm_failures,
-                proof_step_certs = p2_certs, proof_step_replayed = p2_replayed,
-                sorry_taint = sorry_taint, p3 = p3_rep, lean_imports = lean_rep,
-                clauses_proved = l0.clauses_proved, clauses_refuted = l0.clauses_refuted,
-                clauses_unsupported = l0.clauses_unsupported, hir = hir
-            }
-        } else {
-            VerifyReport {
-                ok = false, diagnostics = diags, warnings = warnings,
-                proofs = l0.proofs, clause_outcomes = l0.clause_outcomes,
-                l0_proofs = l0.l0_proofs, farkas_certified = l0.farkas_certified, bv_certified = l0.bv_certified,
-                dep_kernel_certs = dep_rep.replayed_certs, dep_kernel_theorems = dep_rep.replayed_theorems,
-                dep_certs = dep_rep.certs, dep_arm_failures = dep_rep.arm_failures,
-                proof_step_certs = p2_certs, proof_step_replayed = p2_replayed,
-                sorry_taint = sorry_taint, p3 = p3_rep, lean_imports = lean_rep,
-                clauses_proved = l0.clauses_proved, clauses_refuted = l0.clauses_refuted,
-                clauses_unsupported = l0.clauses_unsupported, hir = hir
-            }
-        }
-    }
-
     /// Runs Layer-3 P1, P2 & P3 finalization (`E0750`, `sorry()`, P1/P2/P3 `taut-kernel` replay).
     pure fn finalize_layer3_p1(
         parsed syntax.ParseOutput,
@@ -328,7 +290,9 @@ impl PureVerifier {
         inout l0 L0Verifier,
         inout hir VerifiedHir,
         inout diags List[Diag]
-    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int, DepP3Report) {
+    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int, DepP3Report)
+        ensures result.3 >= 0
+    {
         ProofStepGate.check_std_proof_gate(parsed.arena, parsed.program, diags)
         DepP3NatBridge.check_p3_std_proof_gate(parsed.arena, parsed.program, diags)
         DepP3NatBridge.check_nat_d08_bridge(parsed.arena, parsed.program, diags)
@@ -343,7 +307,8 @@ impl PureVerifier {
             if cert.replayed_ok && !sorry_taint.is_tainted(cert.fn_name) {
                 var upgraded = false
                 var coi = 0
-                while coi < l0.clause_outcomes.len() {
+                let n_co = l0.clause_outcomes.len()
+                while coi < n_co && coi < l0.clause_outcomes.len() {
                     let co = l0.clause_outcomes[coi]
                     if co.fn_name == cert.fn_name
                         && co.kind.tag() == ClauseKind.ClauseEnsures.tag()
@@ -451,7 +416,8 @@ impl PureVerifier {
             p3_rep = pr
             if bump_cert { dep_rep.replayed_certs = v_inc(dep_rep.replayed_certs) }
         }
-        (sorry_taint, dep_rep, p2_certs, p2_replayed, p3_rep)
+        let rep_cnt = if p2_replayed >= 0 { p2_replayed } else { 0 }
+        (sorry_taint, dep_rep, p2_certs, rep_cnt, p3_rep)
     }
 
     /// Replays every P2 checked proof step & `calc` certificate offline through `taut-kernel`
@@ -461,12 +427,16 @@ impl PureVerifier {
         sorry_taint SorryTaintReport,
         dep_rep DepElabReport,
         inout diags List[Diag]
-    ) (List[ProofStepCertRecord], Int) {
+    ) (List[ProofStepCertRecord], Int)
+        ensures result.1 >= 0
+    {
         let auditor = tk.ReceiptAuditor.new()
         var out List[ProofStepCertRecord] = []
         var replayed = 0
         var i = 0
-        while i < l0.proof_state.certs.len() {
+        while i < l0.proof_state.certs.len()
+            invariant replayed >= 0
+        {
             var c = l0.proof_state.certs[i]
             if sorry_taint.is_tainted(c.fn_name) {
                 c.replayed_ok = false
@@ -559,9 +529,11 @@ impl PureVerifier {
     }
 
     /// Replays a serialized `taut-kernel-proof-cert-v1` JSON proof-step bundle offline with ZERO Lean.
-    pub pure fn replay_proof_step_bundle_offline(bundle_json Text) Result[Int, Text] {
+    pub pure fn replay_proof_step_bundle_offline(bundle_json Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         let aud = tk.ReceiptAuditor.new().audit_json_strict(bundle_json)
-        if aud.result.is_verified() {
+        if aud.result.is_verified() && aud.verified >= 0 {
             Ok(aud.verified)
         } else {
             Err("offline taut-kernel proof-step replay rejected: " ++ aud.result.err_message())
@@ -765,7 +737,7 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
-        PureVerifier.build_verify_report(
+        build_verify_report_impl(
             diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
         )
     }
@@ -789,7 +761,9 @@ impl PureVerifier {
         src Text,
         strict_overflow Bool,
         sig_verified_impls List[SigImplWitnessKey]
-    ) VerifyReport {
+    ) VerifyReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
         PureVerifier.check_source_with_sig_witnesses_and_fns(src, strict_overflow, sig_verified_impls, [], false)
     }
 
@@ -845,36 +819,37 @@ impl PureVerifier {
     }
 }
 
-pure fn run_builtin_self_test() Bool {
+pure fn run_builtin_self_test() Int
+    ensures result >= 0 && result <= 4
+{
     // 1. Positive L0 + Farkas relational bounds + BV overflow + non-zero divisor test
     let ok_src = "pub pure fn safe_op(xs List[Int], i Int, d Int) Int\n    requires i >= 0\n    requires i <= 10000\n    requires i < len(xs)\n    requires d >= 1\n    requires d <= 100\n{\n    let v = xs[i]\n    let q = i / d\n    q + 1\n}\n"
     let r_ok = PureVerifier.check_source(ok_src, true)
     if !r_ok.ok || r_ok.farkas_certified < 1 || r_ok.bv_certified < 1 {
-        return false
+        return 0
     }
 
     // 2. Negative E0414 concrete counterexample probe
     let bad_sub = "pub pure fn remaining(x Int) Int\n    requires x >= 0\n    requires x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
     let r_ce = PureVerifier.check_source(bad_sub, false)
     if r_ce.ok || !r_ce.has_code(DiagCode.E0414) {
-        return false
+        return 1
     }
 
     // 3. Negative E0763 gate dominance
     let bad_gate = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn run_admin(u Int) Int { u }\npub fn bad_entry(u Int) Int { run_admin(u) }\n"
     let r_gate = PureVerifier.check_source(bad_gate, false)
     if r_gate.ok || !r_gate.has_code(DiagCode.E0763) {
-        return false
+        return 2
     }
 
     // 4. Negative E0821 linear double-consume
     let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn consume(t Tok) Int { t.v }\npub fn dbl(t Tok) Int {\n    let a = consume(t)\n    let b = consume(t)\n    a + b\n}\n"
     let r_lin = PureVerifier.check_source(bad_lin, false)
     if r_lin.ok || !r_lin.has_code(DiagCode.E0821) {
-        return false
+        return 3
     }
-
-    true
+    4
 }
 
 pub fn main() Int {
@@ -1005,7 +980,7 @@ pub fn main() Int {
         }
     }
     if cmd == "--self-test" {
-        if run_builtin_self_test() {
+        if run_builtin_self_test() == 4 {
             io.println("taut-verify-pure: self-test PASS (4/4 core verifier checks + taut_kernel Farkas/BV)")
             return 0
         }
@@ -1236,10 +1211,13 @@ impl DepKernelElabReplayer {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         sorry_taint SorryTaintReport
-    ) DepElabReport {
+    ) DepElabReport
+        ensures !sorry_taint.has_std_proof => result.replayed_certs == 0 && result.replayed_theorems == 0
+    {
         if !sorry_taint.has_std_proof {
             return DepElabReport.empty()
         }
+        let st_arg = sorry_taint
         var st = match DepElabState.init_prelude() {
             Ok(s) => s
             Err(_) => { return DepElabReport.empty() }
@@ -1252,7 +1230,7 @@ impl DepKernelElabReplayer {
                     if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
                         discard st.try_elab_enum(arena, d)
                     } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                        if !sorry_taint.is_tainted(d.name) {
+                        if !st_arg.is_tainted(d.name) {
                             if !st.try_elab_pure_rec_fn(arena, d) {
                                 st.try_elab_and_replay_theorem(arena, d, rep)
                             }
@@ -1268,13 +1246,15 @@ impl DepKernelElabReplayer {
 
     /// Replays a recorded `taut-dep-kernel-cert-v1` JSON certificate completely offline
     /// in a brand-new empty `taut-kernel` `DepKernel` (zero Lean binary, zero proof search).
-    pub pure fn replay_bundle_offline(bundle_json Text) Result[Int, Text] {
+    pub pure fn replay_bundle_offline(bundle_json Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         let root = match json.JsonValue.parse(bundle_json) {
             Ok(v) => v
             Err(e) => { return Err("invalid dep-kernel bundle JSON: " ++ e.message) }
         }
         let aud = tk.DepBundleCodec.audit_bundle(root)
-        if aud.result.is_verified() {
+        if aud.result.is_verified() && aud.verified >= 0 {
             Ok(aud.verified)
         } else {
             Err("offline DepKernel replay rejected: " ++ aud.result.err_message())
@@ -1283,11 +1263,18 @@ impl DepKernelElabReplayer {
 
     /// Negative Control B helper: removes `dep_name` from a recorded certificate, re-seals SHA-256,
     /// and attempts offline replay (MUST fail closed with `UnknownConst` if `dep_name` was used!).
-    pub pure fn remove_dep_and_replay(bundle_json Text, dep_name Text) Result[Int, Text] {
+    pub pure fn remove_dep_and_replay(bundle_json Text, dep_name Text) Result[Int, Text]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         let mutated = match tk.DepBundleCodec.remove_decl_and_reseal(bundle_json, dep_name) {
             Ok(s) => s
             Err(e) => { return Err(e.detail) }
         }
-        DepKernelElabReplayer.replay_bundle_offline(mutated)
+        let n = DepKernelElabReplayer.replay_bundle_offline(mutated)?
+        if n >= 0 {
+            Ok(n)
+        } else {
+            Err("negative verified declaration count")
+        }
     }
 }

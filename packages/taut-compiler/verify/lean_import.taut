@@ -228,7 +228,10 @@ impl LeanImportEnv {
         false
     }
 
-    pub pure fn unqual_names(self) List[Text] {
+    pub pure fn unqual_names(self) List[Text]
+        ensures self.theorems.len() == 0 => result.len() == 0
+    {
+        if self.theorems.len() == 0 { return [] }
         var out List[Text] = []
         var i = 0
         while i < self.theorems.len() {
@@ -264,10 +267,19 @@ impl LeanImportEnv {
         None
     }
 
-    pub pure fn lookup_call(self, call_name Text) Option[VerifiedLeanTheorem] {
-        if !self.active || call_name.is_empty() {
+    pub pure fn lookup_call(self, call_name Text) Option[VerifiedLeanTheorem]
+        ensures match result { Some(_) => call_name.len() > 0, None => true }
+    {
+        if !self.active || call_name.len() == 0 {
             return None
         }
+        match self.lookup_call_impl(call_name) {
+            Some(v) => Some(v)
+            None => None
+        }
+    }
+
+    pure fn lookup_call_impl(self, call_name Text) Option[VerifiedLeanTheorem] {
         match call_name.find(".") {
             Some(dot) => {
                 if dot > 0 && v_inc(dot) < call_name.len() {
@@ -281,7 +293,9 @@ impl LeanImportEnv {
         }
     }
 
-    pub pure fn record_usage(inout self, thm VerifiedLeanTheorem, caller_fn Text) {
+    pub pure fn record_usage(inout self, thm VerifiedLeanTheorem, caller_fn Text)
+        ensures self.usages.len() >= 1
+    {
         let caller = if caller_fn.is_empty() { "<top>" } else { caller_fn }
         var ai = 0
         while ai < thm.axioms.len() {
@@ -290,15 +304,23 @@ impl LeanImportEnv {
             }
             ai = v_inc(ai)
         }
+        var hit_idx = -1
         var i = 0
-        while i < self.usages.len() {
+        let n_u = self.usages.len()
+        while i < n_u && i < self.usages.len() {
             if self.usages[i].pkg_name == thm.pkg_name && self.usages[i].lean_name == thm.lean_name {
-                if !list_has_text(self.usages[i].used_by, caller) {
-                    self.usages[i].used_by.push(caller)
-                }
-                return
+                hit_idx = i
+                break
             }
             i = v_inc(i)
+        }
+        if hit_idx >= 0 && hit_idx < self.usages.len() {
+            var u = self.usages[hit_idx]
+            if !list_has_text(u.used_by, caller) {
+                u.used_by.push(caller)
+            }
+            self.usages[hit_idx] = u
+            return
         }
         self.usages.push(LeanPkgUsageBinding {
                 pkg_name = thm.pkg_name
@@ -333,7 +355,7 @@ impl VerifyOptions {
 }
 
 impl L0Verifier {
-    pub pure fn with_lean_import_env(inout self, env LeanImportEnv) {
+    pure fn with_lean_import_env(inout self, env LeanImportEnv) {
         self.lean_import_env = env
     }
 }
@@ -394,7 +416,10 @@ pub record LeanImportGate {}
 
 impl LeanImportGate {
     /// Collects all `import lean.*` declarations from `prog` (zero work when none exist).
-    pub pure fn collect_lean_imports(arena syntax.AstArena, prog syntax.ProgramNode) List[LeanImportReq] {
+    pub pure fn collect_lean_imports(arena syntax.AstArena, prog syntax.ProgramNode) List[LeanImportReq]
+        ensures prog.decls.len() == 0 => result.len() == 0
+    {
+        if prog.decls.len() == 0 { return [] }
         var out List[LeanImportReq] = []
         var i = 0
         while i < prog.decls.len() {
@@ -464,7 +489,9 @@ impl LeanImportGate {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         inout diags List[Diag]
-    ) (Bool, List[LeanImportReq]) {
+    ) (Bool, List[LeanImportReq])
+        ensures diags.len() >= old(diags.len())
+    {
         let reqs = LeanImportGate.collect_lean_imports(arena, prog)
         if reqs.len() == 0 {
             return (syntax.CursorContextExtractor.program_imports_std_proof(arena, prog), reqs)
@@ -472,7 +499,9 @@ impl LeanImportGate {
         let has_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
         if !has_proof {
             var i = 0
-            while i < reqs.len() {
+            while i < reqs.len()
+                invariant i >= 0 && i <= reqs.len() && diags.len() >= old(diags.len())
+            {
                 diags.push(Diag.new(
                         DiagCode.E0750,
                         "`import " ++ reqs[i].raw_path ++ "` requires `import std.proof` (Layer-3 Lean library imports are strictly isolated behind `import std.proof`)",
@@ -490,7 +519,16 @@ impl LeanImportGate {
     pub pure fn parse_theorem_sig(
         taut_sig Text
     ) (Bool, syntax.AstArena, List[Text], List[Text], List[syntax.ExprId], List[syntax.ExprId]) {
+        LeanImportGate.parse_theorem_sig_impl(taut_sig)
+    }
+
+    pure fn parse_theorem_sig_impl(
+        taut_sig Text
+    ) (Bool, syntax.AstArena, List[Text], List[Text], List[syntax.ExprId], List[syntax.ExprId]) {
         let empty_a = syntax.AstArena.new()
+        if taut_sig.len() == 0 {
+            return (false, empty_a, [], [], [], [])
+        }
         let sig = taut_sig.trim()
         if sig.is_empty() || !sig.contains("fn ") {
             return (false, empty_a, [], [], [], [])
@@ -543,9 +581,13 @@ impl LeanImportGate {
         reqs List[LeanImportReq],
         bridges List[LeanVerifiedPkgBridge],
         inout diags List[Diag]
-    ) LeanImportEnv {
+    ) LeanImportEnv
+        ensures reqs.len() == 0 => !result.active && result.ok
+    {
         var env = LeanImportEnv.empty()
         if reqs.len() == 0 {
+            env.active = false
+            env.ok = true
             return env
         }
         env.active = true
@@ -1006,7 +1048,9 @@ impl LeanImportChecker {
         hir VerifiedHir,
         lean_env LeanImportEnv,
         inout diags List[Diag]
-    ) {
+    )
+        ensures !lean_env.active => diags.len() == old(diags.len())
+    {
         if !lean_env.active {
             return
         }
@@ -1115,7 +1159,7 @@ impl L0Verifier {
     }
 
     /// Instantiates an imported Lean theorem's equality `ensures` clause for `by { ... }` / `rw(...)` / `calc { ... }`.
-    pub pure fn p2_resolve_imported_lean_eq(
+    pure fn p2_resolve_imported_lean_eq(
         inout self,
         arena syntax.AstArena,
         cname Text,
@@ -1161,7 +1205,7 @@ impl L0Verifier {
 
     /// Evaluates a direct statement-level call to an imported Lean theorem inside a `proof fn` / `ghost fn`
     /// body, checking preconditions and projecting its instantiated `ensures` facts into `proof_state` & `env`.
-    pub pure fn try_eval_imported_lean_call_stmt(
+    pure fn try_eval_imported_lean_call_stmt(
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,

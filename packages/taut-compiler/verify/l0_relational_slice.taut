@@ -22,7 +22,7 @@ pub pure fn make_mul_sym_key(a Text, b Text) Text {
 }
 
 /// Splits a `#mul:<a>*<b>` symbolic term into `(true, a, b)`; returns `(false, "", "")` otherwise.
-pub pure fn split_mul_sym_key(k Text) (Bool, Text, Text) {
+pure fn split_mul_sym_key(k Text) (Bool, Text, Text) {
     if !k.starts_with("#mul:") || k.len() <= 7 {
         return (false, "", "")
     }
@@ -41,13 +41,18 @@ pub pure fn split_mul_sym_key(k Text) (Bool, Text, Text) {
 }
 
 /// Evaluates the interval of `#mul:<a>*<b>` under `env` fail-closed (overflow -> `Interval.top()`).
-pub pure fn eval_mul_sym_interval(k Text, env L0Env) Interval {
+pure fn eval_mul_sym_interval(k Text, env L0Env) Interval {
+    eval_mul_sym_interval_d(k, env, 0)
+}
+
+pure fn eval_mul_sym_interval_d(k Text, env L0Env, depth Int) Interval {
+    if depth > 16 { return Interval.top() }
     let (ok, a, b) = split_mul_sym_key(k)
     if !ok {
         return Interval.top()
     }
-    let a_iv = LinExpr.eval_term_interval(a, env)
-    let b_iv = LinExpr.eval_term_interval(b, env)
+    let a_iv = LinExpr.eval_term_interval_d(a, env, v_inc(depth))
+    let b_iv = LinExpr.eval_term_interval_d(b, env, v_inc(depth))
     let pr = a_iv.mul(b_iv)
     if pr.overflow_ok { pr.iv } else { Interval.top() }
 }
@@ -55,7 +60,7 @@ pub pure fn eval_mul_sym_interval(k Text, env L0Env) Interval {
 /// Extracts a pure integer expression into a `LinExpr` admitting constant-scaled terms (`c * e`,
 /// `e * c`), `#len:<arr>`, AND canonicalized bilinear products (`a * b` -> `#mul:<a>*<b>`).
 /// Strictly fails closed (`None`) on `wrapping`, floats (`non_int_vars`), or coefficient overflow.
-pub pure fn expr_to_rel_slice_lin(
+pure fn expr_to_rel_slice_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -182,7 +187,7 @@ impl LinExpr {
     ///   - Constant * linear -> exact scaled `LinExpr`
     ///   - `(c1*v + k1) * (c2*w + k2)` (small bilinear product of non-`#mul:` variables) ->
     ///     expands into exact linear + `#mul:<v>*<w>` terms (overflow-checked, fail-closed on cubic).
-    pub pure fn lin_mul_with_bilinear(self, b LinExpr, env L0Env) Option[LinExpr] {
+    pure fn lin_mul_with_bilinear(self, b LinExpr, env L0Env) Option[LinExpr] {
         let a = self
         if a.is_const() {
             return b.scale(a.const_val)
@@ -262,7 +267,7 @@ impl LinExpr {
 /// Refines `env` from comparisons involving `len(arr)` and affine/scaled/bilinear expressions
 /// (e.g. `len(lm_head) == n_strips * 64`, `off + K <= len(xs)`, `w_off + nout * nin <= len(w)`).
 /// Fails closed if either side contains `wrapping { ... }`.
-pub pure fn refine_len_scaled_lin_cond(
+pure fn refine_len_scaled_lin_cond(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
@@ -398,7 +403,7 @@ pure fn tighten_nonneg_lin_terms_ub(sum_lin LinExpr, hi_limit Int, inout env L0E
 }
 
 impl LinExpr {
-    pub pure fn record_lin_cmp_facts(self, rl LinExpr, op_tag UInt8, inout env L0Env) {
+    pure fn record_lin_cmp_facts(self, rl LinExpr, op_tag UInt8, inout env L0Env) {
         let ll = self
         if op_tag == syntax.BinOpKind.BinEq.tag() {
             match ll.sub(rl) {
@@ -463,7 +468,7 @@ impl LinExpr {
 }
 
 /// Fail-closed check: returns `true` iff `eid` contains any `ExWrapping` sub-expression.
-pub pure fn expr_contains_wrapping_node(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_contains_wrapping_node(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
     if depth > 18 || !eid.is_some() {
         return false
     }

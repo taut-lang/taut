@@ -8,7 +8,7 @@ import taut_compiler.syntax
 
 impl LinExpr {
     /// True iff any term of `self` is invalidated by `clear_for_key(target, ...)`.
-    pub pure fn hit_by_clear(
+    pure fn hit_by_clear(
         self,
         target Text,
         reset_own_binding Bool,
@@ -37,9 +37,14 @@ impl LinExpr {
 
     /// Evaluates the interval of one linear term name in `env`, intersecting `#len:arr` with
     /// `env.get_len(arr)` and every `eq_len(idx, arr)` scalar variable.
-    pub pure fn eval_term_interval(name Text, env L0Env) Interval {
+    pure fn eval_term_interval(name Text, env L0Env) Interval {
+        LinExpr.eval_term_interval_d(name, env, 0)
+    }
+
+    pure fn eval_term_interval_d(name Text, env L0Env, depth Int) Interval {
+        if depth > 16 { return Interval.top() }
         if name.starts_with("#mul:") {
-            return eval_mul_sym_interval(name, env)
+            return eval_mul_sym_interval_d(name, env, v_inc(depth))
         }
         var v_iv = env.get(name)
         if name.starts_with("#len:") && name.len() > 5 {
@@ -56,7 +61,7 @@ impl LinExpr {
         v_iv
     }
     /// Normalizes `old(x)` -> `x` inside `self` ONLY for terms whose root is unmutated in `env`.
-    pub pure fn normalize_unmut_old_terms(self, env L0Env) LinExpr {
+    pure fn normalize_unmut_old_terms(self, env L0Env) LinExpr {
         var acc = LinExpr.constant(self.const_val)
         var i = 0
         while i < self.terms.len() {
@@ -78,7 +83,7 @@ impl LinExpr {
 
     /// True iff `self` mentions ANY mutated parameter (by-value OR `inout`, since `expr_to_lin`
     /// maps `old(p)` to bare `"p"`), NEVER returning true for mutated local containers (`#len:out`)!
-    pub pure fn mentions_mutated_byval_param(
+    pure fn mentions_mutated_byval_param(
         self,
         lin_env L0Env,
         all_params List[Text],
@@ -161,13 +166,13 @@ pub pure fn record_span_len_field(dst_key Text, iv Interval, sl_opt Option[LinEx
 
 impl L0Env {
     /// True iff `self` records `key` as non-int OR (`key` is not tagged int-scalar AND `root` is non-int).
-    pub pure fn field_is_non_int(self, key Text, root Text) Bool {
+    pure fn field_is_non_int(self, key Text, root Text) Bool {
         list_has_text(self.ext.non_int_vars, key)
             || (!list_has_text(self.ext.int_scalar_vars, key) && list_has_text(self.ext.non_int_vars, root))
     }
 
     /// Copies a prefixed field binding `src_key -> dst_key` together with its `int_scalar_vars`/`i64_vars` tags.
-    pub pure fn copy_field_binding_with_tags(
+    pure fn copy_field_binding_with_tags(
         self,
         src_key Text,
         dst_key Text,
@@ -185,7 +190,7 @@ impl L0Env {
 
     /// Detects contradictory difference cycles `a - b <= d1 /\ b - a <= d2` (`d1 + d2 < 0`)
     /// across `rel_le ∪ local_rel_le` (up to 3-hop paths, bridging unmutated `x` <-> `old(x)`) and `lin_le_facts`.
-    pub pure fn check_local_rel_le_contradiction(inout self) {
+    pure fn check_local_rel_le_contradiction(inout self) {
         if self.is_unreachable() { return }
         self.check_lin_le_facts_sat()
         if self.is_unreachable() { return }
@@ -217,7 +222,7 @@ impl L0Env {
     }
 
     /// Discharges linear difference `diff op 0` on a pure let-chain leaf, normalizing unmutated `old(...)` terms.
-    pub pure fn sym_exec_leaf_diff_cmp(
+    pure fn sym_exec_leaf_diff_cmp(
         self,
         diff LinExpr,
         op_tag UInt8
@@ -257,7 +262,7 @@ impl L0Env {
 
     /// Proves a 2-variable difference comparison `dp.lhs - dp.rhs + dp.offset <op> 0` via 3-hop
     /// `rel_le ∪ local_rel_le` (plus `eq_len` target substitution).
-    pub pure fn check_rel_diff_pair_3hop(self, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
+    pure fn check_rel_diff_pair_3hop(self, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
         let le_ok = match best_rel_le_3hop_eq_len(self, dp.lhs, dp.rhs) {
             Some(d) => match v_checked_add(d, dp.offset) { Some(s) => s <= 0, None => false }
             None => false
@@ -296,7 +301,7 @@ impl L0Env {
 /// Bridges `Span`/`MutSpan` `.len` bindings (`empty`, `from_bytes`, `subspan`, and `full.len()`),
 /// recording `Int` scalar tags, `eq_len`, and bidirectional `local_rel_le` links for both normal and
 /// pure let-chain symbolic verification.
-pub pure fn seed_pure_let_span_len_bridge(
+pure fn seed_pure_let_span_len_bridge(
     arena syntax.AstArena,
     var_nm Text,
     val_eid syntax.ExprId,
@@ -382,7 +387,7 @@ pub pure fn leaf_expr_to_lin_with_len(
 /// keeps live mutated local vars (`total_body`, `i`, `pos`) and live mutated container lengths
 /// (`#len:out`) as current-state terms because `lin_le_facts` and `local_rel_le` are atomically
 /// scrubbed by `clear_for_key` on every mutation. Strictly fails closed (`None`) on `non_int_vars`!
-pub pure fn expr_to_cur_state_lin(
+pure fn expr_to_cur_state_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
@@ -508,7 +513,7 @@ pure fn lin_has_mutated_scalar_term(lin LinExpr, env L0Env) Bool {
 /// 3-tier linear extractor for contract expressions (`expr_to_lin` -> `expr_to_lin_with_len_ex` -> `expr_to_cur_state_lin`).
 /// Under `allow_result == true` (`ensures`), fails closed on any mutated scalar/field term so shadowed or
 /// mutated parameters can NEVER be conflated with `active_entry_env` bindings!
-pub pure fn expr_to_lin_for_contract(
+pure fn expr_to_lin_for_contract(
     arena syntax.AstArena,
     eid syntax.ExprId,
     lin_env L0Env,
@@ -528,7 +533,7 @@ pub pure fn expr_to_lin_for_contract(
 }
 
 /// Seeds `name == len(aname)` into `eq_len`, bidirectional `local_rel_le`, and `lin_le_facts`.
-pub pure fn seed_eq_len_with_lin_facts(name Text, aname Text, inout env L0Env) {
+pure fn seed_eq_len_with_lin_facts(name Text, aname Text, inout env L0Env) {
     env.add_eq_len(name, aname)
     if name.is_empty() || aname.is_empty() || name.starts_with("#") { return }
     let lk = "#len:" ++ aname
@@ -617,7 +622,7 @@ pure fn best_rel_le_3hop_eq_len(env L0Env, lhs Text, rhs Text) Option[Int] {
 
 /// Verifies linear comparison `diff op 0` against `env.ext.lin_le_facts` & 3-hop `local_rel_le`
 /// (normalizing unmutated `old(...)`, rewriting `#len:result[.field]`, and checking 2-fact Farkas sums).
-pub pure fn check_lin_fact_cmp(
+pure fn check_lin_fact_cmp(
     arena syntax.AstArena,
     ret_eid syntax.ExprId,
     allow_result Bool,
@@ -695,10 +700,11 @@ pure fn len_pair_fact_key(a Text, b Text) Text {
 }
 
 /// Records `lname != len(aname)` AND bridges `eq_len(lname, other)` => `len(other) != len(aname)`.
-pub pure fn refine_idx_ne_len_bridge(aname Text, lname Text, inout env L0Env) {
+pure fn refine_idx_ne_len_bridge(aname Text, lname Text, inout env L0Env) {
     refine_idx_ne_len(aname, lname, env)
     var i = 0
-    while i < env.eq_len.len() {
+    let n_eq = env.eq_len.len()
+    while i < n_eq && i < env.eq_len.len() {
         if env.eq_len[i].idx_var == lname && env.eq_len[i].arr_var != aname
             && !env.eq_len[i].arr_var.is_empty() {
             env.set_bool_fact(len_pair_fact_key(env.eq_len[i].arr_var, aname), false)
@@ -709,7 +715,7 @@ pub pure fn refine_idx_ne_len_bridge(aname Text, lname Text, inout env L0Env) {
 
 /// Refines `env` from a proven-integer linear comparison using current-state terms (for empty subst)
 /// or capture-avoiding substituted terms (for helper unfolding).
-pub pure fn refine_subst_or_cur_lin_cmp(
+pure fn refine_subst_or_cur_lin_cmp(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
@@ -794,7 +800,7 @@ pub pure fn check_len_pair_ne_pred(
 }
 
 /// Collects free variable dependencies of `forall k in lo..hi { body }`, filtering out bound `k`.
-pub pure fn collect_forall_var_deps(
+pure fn collect_forall_var_deps(
     arena syntax.AstArena,
     en syntax.ExprNode,
     inout out List[Text],
@@ -816,7 +822,7 @@ pub pure fn collect_forall_var_deps(
 
 impl L0Verifier {
     /// Checks `result.<field>` linear comparisons via pure let-chain symbolic execution.
-    pub pure fn try_check_result_let_chain(
+    pure fn try_check_result_let_chain(
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,

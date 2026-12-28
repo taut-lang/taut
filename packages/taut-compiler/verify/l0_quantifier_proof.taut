@@ -95,7 +95,7 @@ impl QuantRangeState {
         self.elem_bounds.push(cand)
     }
 
-    pub pure fn add_nondec_step(inout self, arr Text, idx_var Text) {
+    pure fn add_nondec_step(inout self, arr Text, idx_var Text) {
         if self.nondec_steps.len() >= 16 || arr.is_empty() || idx_var.is_empty() { return }
         var i = 0
         while i < self.nondec_steps.len() {
@@ -105,7 +105,7 @@ impl QuantRangeState {
         self.nondec_steps.push(QuantNonDecStepFact { arr, idx_var })
     }
 
-    pub pure fn has_nondec_step(self, arr Text, idx_var Text) Bool {
+    pure fn has_nondec_step(self, arr Text, idx_var Text) Bool {
         var i = 0
         while i < self.nondec_steps.len() {
             if self.nondec_steps[i].arr == arr && self.nondec_steps[i].idx_var == idx_var { return true }
@@ -116,7 +116,7 @@ impl QuantRangeState {
 
     /// Atomically scrubs every quantifier fact overlapping `target` (element writes ALWAYS scrub
     /// facts on `arr` unless explicitly re-proved by `preserve_qrange_on_index_assign`!).
-    pub pure fn clear_for_key(
+    pure fn clear_for_key(
         inout self,
         target Text,
         reset_own_binding Bool,
@@ -165,7 +165,7 @@ impl QuantRangeState {
         }
     }
 
-    pub pure fn join(self, other QuantRangeState, mutated List[Text]) QuantRangeState {
+    pure fn join(self, other QuantRangeState, mutated List[Text]) QuantRangeState {
         if !self.has_any() || !other.has_any() { return QuantRangeState.new() }
         var out_rf List[QuantRangeFact] = []
         var i = 0
@@ -217,7 +217,7 @@ impl QuantRangeState {
         QuantRangeState { range_facts = out_rf, elem_bounds = out_eb, nondec_steps = out_nd }
     }
 
-    pub pure fn commit_from_block(
+    pure fn commit_from_block(
         inout self,
         child QuantRangeState,
         local_decls List[Text],
@@ -777,7 +777,7 @@ pure fn split_ascending_unit_step_body(
 
 /// Checks whether `eid` is a pure scalar/container-length/byte-element comparison operand
 /// safe for biconditional `result == (...)` decomposition (`bytes_len(a)`, `bytes_get(a, k)`).
-pub pure fn expr_is_pure_bool_operand(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+pure fn expr_is_pure_bool_operand(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
     expr_is_pure_subst_arg(arena, eid, env, 0)
         || extract_len_target_name(arena, eid).is_some()
         || extract_array_elem_key_ext(arena, eid, env).is_some()
@@ -1005,7 +1005,7 @@ impl L0Verifier {
 
     /// Checks whether a bounded `ExForall` (`forall k in lo..hi { body }`) is a pure boolean expression
     /// safe for biconditional `result == (...)` decomposition (enables `_bytes_eq_verified`).
-    pub pure fn expr_forall_is_pure_bool(
+    pure fn expr_forall_is_pure_bool(
         self,
         arena syntax.AstArena,
         en syntax.ExprNode,
@@ -1026,7 +1026,7 @@ impl L0Verifier {
 }
 
 /// Pure call helper for `expr_is_pure_subst_arg` (supports `len`/`bytes_len` and `bytes_get`/`byte_at`).
-pub pure fn expr_call_is_pure_subst_arg(
+pure fn expr_call_is_pure_subst_arg(
     arena syntax.AstArena,
     en syntax.ExprNode,
     env L0Env,

@@ -13,7 +13,7 @@ import taut_compiler.syntax
 
 /// Returns `true` iff `tn` names a builtin container whose `.len()` is guaranteed to be
 /// the non-negative builtin container length (`>= 0`).
-pub pure fn is_builtin_len_container_name(tn Text) Bool {
+pure fn is_builtin_len_container_name(tn Text) Bool {
     tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan" | "Deque" | "Ring" | "Str")
         || tn.starts_with("List[") || tn.starts_with("Map[") || tn.starts_with("Set[")
         || tn.starts_with("Span[") || tn.starts_with("MutSpan[") || tn.starts_with("Deque[")
@@ -21,7 +21,7 @@ pub pure fn is_builtin_len_container_name(tn Text) Bool {
 
 /// Returns `true` iff `owner_tn` is a user-defined non-container type that defines a custom
 /// `len(self)` method (e.g. `record BadLen { ... } impl BadLen { pub pure fn len(self) Int { -1 } }`).
-pub pure fn type_has_custom_len(owner_tn Text, types TypeTable) Bool {
+pure fn type_has_custom_len(owner_tn Text, types TypeTable) Bool {
     !owner_tn.is_empty()
         && !is_builtin_len_container_name(owner_tn)
         && types.find_method(owner_tn, "len").is_some()
@@ -30,6 +30,13 @@ pub pure fn type_has_custom_len(owner_tn Text, types TypeTable) Bool {
 /// Sound guard: returns `true` ONLY when `recv.len()` refers to a builtin container length
 /// and NOT a user-defined custom `len(self)` method on a record/enum in `env`.
 pub pure fn env_allows_builtin_len(arena syntax.AstArena, recv syntax.ExprId, env L0Env) Bool {
+    env_allows_builtin_len_d(arena, recv, env, 0)
+}
+
+pure fn env_allows_builtin_len_d(arena syntax.AstArena, recv syntax.ExprId, env L0Env, depth Int) Bool {
+    if depth > 8 || !recv.is_some() {
+        return false
+    }
     let rn = match arena_get_expr(arena, recv) {
         Some(n) => n
         None => { return false }
@@ -40,7 +47,7 @@ pub pure fn env_allows_builtin_len(arena syntax.AstArena, recv syntax.ExprId, en
     if env.ext.custom_len_vars.len() == 0 && env.ext.custom_len_elem_vars.len() == 0 {
         return true
     }
-    match expr_arr_key_in_env(arena, recv, env) {
+    match expr_arr_key_env_d(arena, recv, env, v_inc(depth)) {
         Some(k) => if list_has_text(env.ext.custom_len_vars, k) {
             return false
         }
@@ -53,7 +60,7 @@ pub pure fn env_allows_builtin_len(arena syntax.AstArena, recv syntax.ExprId, en
         None => {}
     }
     if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() && env.ext.custom_len_elem_vars.len() > 0 {
-        match expr_arr_key_in_env(arena, rn.lhs, env) {
+        match expr_arr_key_env_d(arena, rn.lhs, env, v_inc(depth)) {
             Some(bk) => if list_has_text(env.ext.custom_len_elem_vars, bk) {
                 return false
             }
@@ -71,7 +78,7 @@ pub pure fn env_allows_builtin_len(arena syntax.AstArena, recv syntax.ExprId, en
 
 /// Env-aware canonical container-length target extractor (`len(arr)` AND builtin `arr.len()`).
 /// Rejects `.len()` on any receiver tracked in `env.ext.custom_len_vars` / `custom_len_elem_vars`.
-pub pure fn extract_len_target_name_in_env(
+pure fn extract_len_target_name_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env
@@ -642,7 +649,12 @@ pure fn lean_emit_builtin_len_opt(
 
 /// Parses a Lean 4 typed container-length cast `((xs).length : Int)` / `(xs).length : Int` into
 /// canonical Farkas variable `#len:xs` (shared by `lean_cert_synth` and `lean_cert_bind`).
-pub pure fn parse_lean_len_var_name(raw Text) Option[Text] {
+pub pure fn parse_lean_len_var_name(raw Text) Option[Text]
+    ensures match result { Some(_) => raw.len() > 0, None => true }
+{
+    if raw.len() == 0 {
+        return None
+    }
     let s = strip_outer_parens_lean(raw)
     if !s.ends_with(" : Int") {
         return None
@@ -667,7 +679,8 @@ pure fn refine_record_where_eq_and_or(
     op_tag UInt8,
     prefix Text,
     rec_fields List[Text],
-    inout env L0Env
+    inout env L0Env,
+    depth Int
 ) {
     if op_tag == syntax.BinOpKind.BinEq.tag() {
         match extract_len_target_name(arena, lhs) {
@@ -741,9 +754,9 @@ pure fn refine_record_where_eq_and_or(
     }
     if op_tag == syntax.BinOpKind.BinOr.tag() {
         var check_l = env.clone_env()
-        refine_env_from_record_where(arena, lhs, prefix, rec_fields, check_l, 1)
+        refine_env_from_record_where(arena, lhs, prefix, rec_fields, check_l, v_inc(depth))
         if check_l.is_unreachable() {
-            refine_env_from_record_where(arena, rhs, prefix, rec_fields, env, 1)
+            refine_env_from_record_where(arena, rhs, prefix, rec_fields, env, v_inc(depth))
         }
     }
 }

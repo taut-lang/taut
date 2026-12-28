@@ -292,8 +292,11 @@ impl ClosureTierAnalyzer {
         prog syntax.ProgramNode,
         escape_summaries List[FnEscapeSummary],
         inout diags List[Diag]
-    ) List[ClosureSiteSummary] {
+    ) List[ClosureSiteSummary]
+        ensures arena.exprs.len() == 0 => result.len() == 0
+    {
         var out List[ClosureSiteSummary] = []
+        if arena.exprs.len() == 0 { return out }
         var has_lambda = false
         var ei = 0
         while ei < arena.exprs.len() {
@@ -400,7 +403,7 @@ pure fn extract_ident_or_raw_in_env_d(
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         return Some(en.text)
     }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() || en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+    if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex) {
         return expr_arr_key_env_d(arena, eid, env, v_inc(depth))
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0

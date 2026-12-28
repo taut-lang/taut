@@ -29,7 +29,9 @@ impl DepP3NatBridge {
         )
     }
 
-    pub pure fn machine_int_max_i64(ty_name Text) Int {
+    pub pure fn machine_int_max_i64(ty_name Text) Int
+        ensures result >= 127
+    {
         if ty_name == "Int8" { 127 }
         else if ty_name == "UInt8" || ty_name == "Byte" { 255 }
         else if ty_name == "Int16" { 32767 }
@@ -60,8 +62,14 @@ impl DepP3NatBridge {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         inout diags List[Diag]
-    ) {
-        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+    )
+        ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
+    {
+        if prog.decls.len() == 0 {
+            return
+        }
+        let prog_arg = prog
+        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
             return
         }
         var di = 0
@@ -103,7 +111,17 @@ impl DepP3NatBridge {
     }
 
     /// Returns true iff the file declares its own user `Nat` type (e.g., P1 custom ADT tests).
-    pub pure fn program_declares_user_nat(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+    pub pure fn program_declares_user_nat(arena syntax.AstArena, prog syntax.ProgramNode) Bool
+        ensures prog.decls.len() == 0 => !result
+    {
+        if prog.decls.len() == 0 {
+            false
+        } else {
+            DepP3NatBridge.program_declares_user_nat_impl(arena, prog)
+        }
+    }
+
+    pure fn program_declares_user_nat_impl(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
         var i = 0
         while i < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[i]) {
@@ -464,11 +482,17 @@ impl DepP3NatBridge {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         inout diags List[Diag]
-    ) {
-        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+    )
+        ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
+    {
+        if prog.decls.len() == 0 {
             return
         }
-        if DepP3NatBridge.program_declares_user_nat(arena, prog) {
+        let prog_arg = prog
+        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
+            return
+        }
+        if DepP3NatBridge.program_declares_user_nat(arena, prog_arg) {
             return
         }
         var di = 0
@@ -768,9 +792,15 @@ impl DepP3NatBridge {
     pub pure fn check_proof_fn_termination(
         arena syntax.AstArena,
         prog syntax.ProgramNode
-    ) List[DepP3WfCheck] {
+    ) List[DepP3WfCheck]
+        ensures prog.decls.len() == 0 => result.len() == 0
+    {
         var out List[DepP3WfCheck] = []
-        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+        if prog.decls.len() == 0 {
+            return out
+        }
+        let prog_arg = prog
+        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
             return out
         }
         var di = 0
@@ -909,6 +939,16 @@ impl DepP3NatBridge {
         arena syntax.AstArena,
         prog syntax.ProgramNode
     ) (List[Text], List[Text], List[DepP3AxiomDep]) {
+        DepP3NatBridge.collect_transitive_axioms_impl(arena, prog)
+    }
+
+    pure fn collect_transitive_axioms_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) (List[Text], List[Text], List[DepP3AxiomDep]) {
+        if prog.decls.len() == 0 {
+            return ([], [], [])
+        }
         var declared List[Text] = []
         var fn_names List[Text] = []
         var di = 0
@@ -969,7 +1009,8 @@ impl DepP3NatBridge {
                 var queue List[Text] = [start_fn]
                 var parents List[Text] = [""]
                 var qh = 0
-                while qh < queue.len() {
+                let max_q = v_inc(fn_names.len())
+                while qh < max_q && qh < queue.len() {
                     let cur = queue[qh]
                     // Find cur index in fn_names
                     var cidx = -1
@@ -1111,7 +1152,9 @@ impl DepP3NatBridge {
         let b = text.TextBuilder.new()
         let n = src.len()
         var i = 0
-        while i < n {
+        var i_steps = 0
+        while i < n && i_steps < n {
+            i_steps = v_inc(i_steps)
             let ch = src.byte_at(i)
             let is_id = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_'
             if is_id {
@@ -1140,9 +1183,14 @@ impl DepP3NatBridge {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         ctx syntax.CursorContext
-    ) List[Text] {
+    ) List[Text]
+        ensures !ctx.found_decl => result.len() == 0
+    {
         var out List[Text] = []
-        if !ctx.found_decl || !ctx.decl_id.is_some() || ctx.branch_steps.len() == 0 {
+        if !ctx.found_decl {
+            return out
+        }
+        if !ctx.decl_id.is_some() || ctx.branch_steps.len() == 0 {
             return out
         }
         let fn_d = match arena_get_decl(arena, ctx.decl_id) {

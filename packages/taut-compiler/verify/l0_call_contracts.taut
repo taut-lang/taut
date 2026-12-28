@@ -139,7 +139,7 @@ pure fn resolve_subst_arr_key(
         }
         return None
     }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+    if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
         match resolve_subst_arr_key(arena, en.lhs, snames, sexprs, env, v_inc(depth)) {
             Some(bk) => { return Some(bk ++ "." ++ en.text) }
             None => { return None }

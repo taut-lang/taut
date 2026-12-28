@@ -681,7 +681,7 @@ pure fn refine_env_from_record_where(
         }
         None => {}
     }
-    refine_record_where_linear_len(arena, en.lhs, en.rhs, op_tag, prefix, rec_fields, env)
+    refine_record_where_linear_len(arena, en.lhs, en.rhs, op_tag, prefix, rec_fields, env, depth)
     let lkey_opt = resolve_where_field_key(arena, en.lhs, prefix, rec_fields)
     let rkey_opt = resolve_where_field_key(arena, en.rhs, prefix, rec_fields)
     match lkey_opt {
@@ -810,7 +810,7 @@ pure fn eval_const_int_in_env(
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || en.kind.tag() == syntax.ExprKind.ExCast.tag() {
         if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0
-            && env_allows_builtin_len(arena, en.lhs, env) {
+            && env_allows_builtin_len_d(arena, en.lhs, env, v_inc(depth)) {
             match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
                 Some(ak) => {
                     let liv = env.get_len(ak)
@@ -888,7 +888,7 @@ pure fn expr_arr_key_env_d(arena syntax.AstArena, eid syntax.ExprId, env L0Env, 
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         return Some(en.text)
     }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+    if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
         match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
             Some(base) => { return Some(base ++ "." ++ en.text) }
             None => { return None }
@@ -975,7 +975,7 @@ pure fn expr_arr_key_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Opti
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         return Some(en.text)
     }
-    if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+    if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
         match expr_arr_key_d(arena, en.lhs, v_inc(depth)) {
             Some(base) => { return Some(base ++ "." ++ en.text) }
             None => { return None }

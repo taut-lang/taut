@@ -38,13 +38,13 @@ impl FieldFrameSet {
     }
 
     pure fn from_paths(raw List[Text]) FieldFrameSet {
-        var fs = FieldFrameSet.empty()
+        var fset = FieldFrameSet.empty()
         var i = 0
         while i < len(raw) {
-            discard fs.insert(raw[i])
+            discard fset.insert(raw[i])
             i = v_inc(i)
         }
-        fs
+        fset
     }
 
     pub pure fn is_empty(self) Bool {

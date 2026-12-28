@@ -9526,3 +9526,84 @@ pub pure fn bad(a Float32) Float32x4 {
     let r_ar = PureVerifier.check_source(neg_arity, false)
     testing.assert_true(!r_ar.ok && r_ar.has_code(DiagCode.E0207), "SIMD NEG-B: Float32x4.new(a) wrong arity MUST fail closed with E0207")
 }
+
+@test
+pub fn test_verify_100pct_ftdd_regressions() {
+    // 1. Spurious `fs` local-variable IO effect shadowing fix (`effects_calls.taut`) + negative control
+    let pos_fs = """
+pub pure fn collect_fields(n Int) List[Int]
+    requires n >= 0 && n <= 16
+    ensures result.len() == n
+{
+    var fs List[Int] = []
+    var i = 0
+    while i < n
+        invariant i >= 0 && i <= n && fs.len() == i
+    {
+        fs.push(i)
+        i = i + 1
+    }
+    fs
+}
+"""
+    let r_pos_fs = PureVerifier.check_source(pos_fs, false)
+    let fs_has_io = match r_pos_fs.hir.find_effect("collect_fields") {
+        Some(ef) => ef.total_effects.io
+        None => true
+    }
+    testing.assert_true(r_pos_fs.ok && !fs_has_io, "FTDD POS1: local `var fs List[Int]` calling `fs.push` MUST have has_io=false")
+
+    let neg_fs = """
+import std.os.fs
+pub fn real_io(p Text) Result[Text, fs.FsError] {
+    fs.read(p)
+}
+"""
+    let r_neg_fs = PureVerifier.check_source(neg_fs, false)
+    let real_has_io = match r_neg_fs.hir.find_effect("real_io") {
+        Some(ef) => ef.total_effects.io
+        None => false
+    }
+    testing.assert_true(real_has_io, "FTDD NEG1: unshadowed `fs.read` MUST still infer has_io=true")
+
+    // 2. Tuple return bool & container-length `ensures` (`seed_ret_tuple_elems` + `ExTupleIdx`) + negative control
+    let pos_tup = """
+pub pure fn parse_pair(xs List[Int]) (Bool, List[Int])
+    ensures xs.len() == 0 => !result.0 && result.1.len() == 0
+{
+    if xs.len() == 0 {
+        return (false, [])
+    }
+    (true, xs)
+}
+"""
+    let r_pt = PureVerifier.check_source(pos_tup, false)
+    testing.assert_true(r_pt.ok && r_pt.all_clauses_proved(), "FTDD POS2: tuple return bool + len ensures must prove cleanly")
+
+    let neg_tup = """
+pub pure fn bad_pair(xs List[Int]) (Bool, List[Int])
+    ensures xs.len() == 0 => !result.0 && result.1.len() == 0
+{
+    if xs.len() == 0 {
+        return (true, [1])
+    }
+    (true, xs)
+}
+"""
+    let r_nt = PureVerifier.check_source(neg_tup, false)
+    testing.assert_true(!r_nt.ok, "FTDD NEG2: false tuple return bool/len ensures MUST fail closed")
+
+    // 3. Depth-bounded record `where` `||` disjunction + nested `.len()` index lookup (no stack overflow)
+    let pos_or_where = """
+pub record BoundedOr {
+    pub cap Int
+    pub head Int
+    where cap == 0 || cap == 1 || cap == 2 || head < cap
+}
+pub pure fn mk_or() BoundedOr {
+    BoundedOr { cap = 0, head = 0 }
+}
+"""
+    let r_ow = PureVerifier.check_source(pos_or_where, false)
+    testing.assert_true(r_ow.ok, "FTDD POS3: chained `||` record where clauses must verify cleanly with threaded depth")
+}

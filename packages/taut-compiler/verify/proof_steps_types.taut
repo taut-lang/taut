@@ -373,9 +373,12 @@ impl ProofStepState {
         }
     }
 
-    pub pure fn reset_for_fn(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+    pub pure fn reset_for_fn(inout self, arena syntax.AstArena, d syntax.DeclNode)
+        ensures d.clauses.len() == 0 => self.active_eqs.len() == 0 && self.named_premises.len() == 0
+    {
         self.active_eqs = []
         self.named_premises = []
+        if d.clauses.len() == 0 { return }
         var ci = 0
         while ci < d.clauses.len() {
             let ck = if ci < d.clause_kinds.len() { d.clause_kinds[ci] } else { "" }
@@ -390,9 +393,16 @@ impl ProofStepState {
         }
     }
 
-    pub pure fn find_named_premise(self, name Text) Option[Text] {
+    pub pure fn find_named_premise(self, name Text) Option[Text]
+        ensures match result { Some(_) => self.named_premises.len() > 0, None => true }
+    {
+        if self.named_premises.len() == 0 {
+            return None
+        }
         var i = self.named_premises.len()
-        while i > 0 {
+        while i > 0
+            invariant i >= 0 && i <= self.named_premises.len() && self.named_premises.len() > 0
+        {
             i = v_dec(i)
             if self.named_premises[i].0 == name {
                 return Some(self.named_premises[i].1)
@@ -408,7 +418,9 @@ impl ProofStepState {
         hname Text,
         dep_name Text,
         depth Int
-    ) {
+    )
+        ensures depth > 12 => self.active_eqs.len() == old(self.active_eqs.len())
+    {
         if !eid.is_some() || depth > 12 {
             return
         }
@@ -483,7 +495,7 @@ impl ProofStepState {
 
 /// Sanitizes an arbitrary token into a valid `taut-kernel` `EufChecker` identifier symbol
 /// (restricted to `[A-Za-z0-9_.$:]` so `EufChecker` never fails with `MalformedTerm`).
-pub pure fn p2_sanitize_euf_sym(raw Text) Text {
+pure fn p2_sanitize_euf_sym(raw Text) Text {
     let n = raw.len()
     let b = text.TextBuilder.new()
     var i = 0
@@ -538,13 +550,13 @@ pure fn p2_unop_euf_sym(op syntax.UnOpKind) Text {
 }
 
 /// Encodes any AST expression into a canonical ground term accepted by `taut-kernel.EufChecker`.
-pub pure fn p2_expr_to_euf(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn p2_expr_to_euf(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
     p2_expr_to_euf_with_subst(arena, eid, [], [], depth)
 }
 
 /// Encodes an AST expression into canonical `EufChecker` term syntax with optional parameter
 /// substitution `(sub_names[k] -> sub_eufs[k])` for pure function unfolding & lemma instantiation.
-pub pure fn p2_expr_to_euf_with_subst(
+pure fn p2_expr_to_euf_with_subst(
     arena syntax.AstArena,
     eid syntax.ExprId,
     sub_names List[Text],
@@ -727,7 +739,7 @@ pub pure fn p2_expr_to_euf_with_subst(
 }
 
 /// Renders an AST expression to display text with identifier substitution `(sub_names -> sub_texts)`.
-pub pure fn p2_expr_to_text_with_subst(
+pure fn p2_expr_to_text_with_subst(
     arena syntax.AstArena,
     eid syntax.ExprId,
     sub_names List[Text],
@@ -811,7 +823,7 @@ pub pure fn p2_expr_to_text_with_subst(
 
 /// Checks whether `hay` contains `needle` as a whole EUF subterm (not as part of a longer identifier),
 /// and if so returns `Some(replaced)` matching `taut-kernel.EqualSubst` exact `replace_all` semantics!
-pub pure fn p2_euf_try_replace(hay Text, old_sub Text, new_sub Text) Option[Text] {
+pure fn p2_euf_try_replace(hay Text, old_sub Text, new_sub Text) Option[Text] {
     if old_sub.is_empty() || old_sub == new_sub || !hay.contains(old_sub) {
         return None
     }
@@ -825,7 +837,9 @@ pub pure fn p2_euf_try_replace(hay Text, old_sub Text, new_sub Text) Option[Text
         let hlen = hay.len()
         let olen = old_sub.len()
         var pos = 0
-        while pos + olen <= hlen {
+        var steps = 0
+        while steps <= hlen && pos + olen <= hlen {
+            steps = v_inc(steps)
             let tail = hay[pos..hlen]
             match tail.find(old_sub) {
                 None => { break }
@@ -906,7 +920,7 @@ pub pure fn p2_collect_rules(steps List[KernelStepSpec]) List[Text] {
     out
 }
 
-pub pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
+pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
     if !eid.is_some() || depth > 24 {
         return false
     }

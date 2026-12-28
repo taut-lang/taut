@@ -61,9 +61,16 @@ impl DynSummary {
         None
     }
 
-    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) Option[DynVtableEntry] {
+    pub pure fn find_vtable(self, trait_name Text, concrete_type Text) Option[DynVtableEntry]
+        ensures match result { Some(_) => self.vtables.len() > 0, None => true }
+    {
+        if self.vtables.len() == 0 {
+            return None
+        }
         var i = 0
-        while i < self.vtables.len() {
+        while i < self.vtables.len()
+            invariant i >= 0 && i <= self.vtables.len() && self.vtables.len() > 0
+        {
             if self.vtables[i].trait_name == trait_name && self.vtables[i].concrete_type == concrete_type {
                 return Some(self.vtables[i])
             }
@@ -619,7 +626,13 @@ impl DynTraitChecker {
         hir VerifiedHir,
         escape_summaries List[FnEscapeSummary],
         inout diags List[Diag]
-    ) DynSummary {
+    ) DynSummary
+        ensures prog.decls.len() == 0 => result.traits.len() == 0 && result.vtables.len() == 0
+        && result.coercions.len() == 0
+    {
+        if prog.decls.len() == 0 {
+            return DynSummary { traits = [], vtables = [], coercions = [] }
+        }
         var traits List[DynTraitInfo] = []
         var di = 0
         while di < prog.decls.len() {

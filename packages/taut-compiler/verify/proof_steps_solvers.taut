@@ -177,11 +177,17 @@ impl ProofStepGate {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         inout diags List[Diag]
-    ) {
-        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+    )
+        ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
+    {
+        if prog.decls.len() == 0 {
             return
         }
-        SorryTaintAnalyzer.check_ungated_sorry(arena, prog, diags)
+        let prog_arg = prog
+        if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
+            return
+        }
+        SorryTaintAnalyzer.check_ungated_sorry(arena, prog_arg, diags)
         var di = 0
         while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
@@ -777,7 +783,8 @@ impl L0Verifier {
         while elim_round < 8 {
             var eliminated_any = false
             var ci = 0
-            while ci < cur_vars.len() && ci < cur_coeffs.len() {
+            let n_cv = cur_vars.len()
+            while ci < n_cv && ci < cur_vars.len() && ci < cur_coeffs.len() {
                 match L0Verifier.p2_eliminate_one_lin_eq_var(
                     ci,
                     eq_defs,
@@ -1000,6 +1007,25 @@ impl L0Verifier {
     /// Discharges supported bitvector/bitwise obligations (`&`, `|`, `<<`, `>>`, bounded `+`/`-`/`*`)
     /// into real `BvBoundsUnsat` kernel certificate specs verified offline by `taut-kernel.BvBoundsChecker`.
     pure fn p2_try_bv(
+        inout self,
+        arena syntax.AstArena,
+        goal_eid syntax.ExprId,
+        bctx P2ByContext,
+        types TypeTable,
+        inout out_steps List[KernelStepSpec],
+        depth Int
+    ) Result[Bool, Text] {
+        if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
+            return Err("bitvector proof recursion depth limit exceeded")
+        }
+        let saved = self.eval_rec_depth
+        self.eval_rec_depth = v_inc(saved)
+        let res = self.p2_try_bv_inner(arena, goal_eid, bctx, types, out_steps, depth)
+        self.eval_rec_depth = saved
+        res
+    }
+
+    pure fn p2_try_bv_inner(
         inout self,
         arena syntax.AstArena,
         goal_eid syntax.ExprId,

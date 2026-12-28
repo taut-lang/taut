@@ -765,7 +765,11 @@ impl L0Verifier {
 /// Checks whether `eid` is a strict structural subterm of one of `sub_binds`:
 /// `bind`, `bind[idx]`, or `bind[idx].field` (finite inductive enum payload projection).
 pure fn expr_is_struct_subterm_of(a syntax.AstArena, eid syntax.ExprId, sub_binds List[Text]) Bool {
-    if sub_binds.len() == 0 || !eid.is_some() { return false }
+    expr_is_struct_subterm_of_d(a, eid, sub_binds, 0)
+}
+
+pure fn expr_is_struct_subterm_of_d(a syntax.AstArena, eid syntax.ExprId, sub_binds List[Text], d Int) Bool {
+    if d > 16 || sub_binds.len() == 0 || !eid.is_some() { return false }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
         return list_has_text(sub_binds, en.text)
@@ -777,7 +781,7 @@ pure fn expr_is_struct_subterm_of(a syntax.AstArena, eid syntax.ExprId, sub_bind
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-        return expr_is_struct_subterm_of(a, en.lhs, sub_binds)
+        return expr_is_struct_subterm_of_d(a, en.lhs, sub_binds, v_inc(d))
     }
     false
 }

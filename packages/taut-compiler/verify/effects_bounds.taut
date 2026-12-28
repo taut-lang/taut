@@ -1105,3 +1105,12 @@ impl Resolver {
         None
     }
 }
+
+/// Returns `true` iff `name` refers to a built-in IO stdlib module (`io`/`fs`/`net`/`os`/`process`)
+/// and is NOT shadowed by a local variable, outer declaration, or typed binding in scope.
+pure fn effect_is_unshadowed_io_mod(name Text, env EffectEnv, outer_decls List[Text]) Bool {
+    name.match("io" | "fs" | "net" | "os" | "process")
+        && !list_has_text(env.scope_vars, name)
+        && !list_has_text(outer_decls, name)
+        && env.lookup_var_ty(name).is_empty()
+}

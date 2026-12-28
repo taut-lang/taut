@@ -797,7 +797,7 @@ impl L0Verifier {
                 }
             }
         }
-        if en.kind.tag() == syntax.ExprKind.ExField.tag() {
+        if en.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
             match expr_arr_key(arena, eid) {
                 Some(fk) => {
                     var chk_env = env.clone_env()

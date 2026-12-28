@@ -18,7 +18,9 @@ impl DepP3PlanBuilder {
         while i + 5 < n {
             if p3_v_slice(s, i, i + 5) == "Type[" || p3_v_slice(s, i, i + 5) == "Sort[" {
                 var j = i + 5
-                while j < n && s.byte_at(j) != b']' {
+                var j_steps = 0
+                while j < n && j_steps < n && s.byte_at(j) != b']' {
+                    j_steps = v_inc(j_steps)
                     let ch = s.byte_at(j)
                     let is_low = (ch >= b'a' && ch <= b'z') || ch == b'_'
                     if is_low {
@@ -44,7 +46,11 @@ impl DepP3PlanBuilder {
     }
 
     pure fn render_type_for_kernel(arena syntax.AstArena, tid syntax.TypeId) Text {
-        if !tid.is_some() { return "" }
+        DepP3PlanBuilder.render_type_for_kernel_d(arena, tid, 0)
+    }
+
+    pure fn render_type_for_kernel_d(arena syntax.AstArena, tid syntax.TypeId, depth Int) Text {
+        if depth > 32 || !tid.is_some() { return "" }
         let idx = tid.raw() - 1
         if idx < 0 || idx >= arena.types.len() { return "" }
         let tn = arena.types[idx]
@@ -52,11 +58,11 @@ impl DepP3PlanBuilder {
             let b = text.TextBuilder.new()
             var i = 0
             while i < tn.args.len() {
-                b.push(DepP3PlanBuilder.render_type_for_kernel(arena, tn.args[i]))
+                b.push(DepP3PlanBuilder.render_type_for_kernel_d(arena, tn.args[i], v_inc(depth)))
                 b.push(" -> ")
                 i = v_inc(i)
             }
-            b.push(DepP3PlanBuilder.render_type_for_kernel(arena, tn.ret_ty))
+            b.push(DepP3PlanBuilder.render_type_for_kernel_d(arena, tn.ret_ty, v_inc(depth)))
             return b.finish()
         }
         syntax.SyntaxFmt.type_to_text(arena, tid)
@@ -683,7 +689,20 @@ impl DepP3PlanBuilder {
         wf_checks List[DepP3WfCheck],
         sorry_taint SorryTaintReport
     ) (Text, Bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
-        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog) {
+        DepP3PlanBuilder.build_plan_json_impl(arena, prog, wf_checks, sorry_taint)
+    }
+
+    pure fn build_plan_json_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        wf_checks List[DepP3WfCheck],
+        sorry_taint SorryTaintReport
+    ) (Text, Bool, List[DepP3InductiveRecord], List[DepP3OmittedWitnessRecord]) {
+        if prog.decls.len() == 0 {
+            return ("", false, [], [])
+        }
+        let prog_arg = prog
+        if !syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
             return ("", false, [], [])
         }
         let user_nat = DepP3NatBridge.program_declares_user_nat(arena, prog)

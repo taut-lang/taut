@@ -44,11 +44,22 @@ pure fn term_preserved_by_self_ensures(
     saved_sc_paths List[Text],
     saved_paths List[Text]
 ) Bool {
+    term_preserved_by_self_ensures_d(raw_t, base_key, saved_sc_paths, saved_paths, 0)
+}
+
+pure fn term_preserved_by_self_ensures_d(
+    raw_t Text,
+    base_key Text,
+    saved_sc_paths List[Text],
+    saved_paths List[Text],
+    depth Int
+) Bool {
+    if depth > 16 { return false }
     if raw_t.starts_with("#old_len:") { return true }
     let (is_mul, ma, mb) = split_mul_sym_key(raw_t)
     if is_mul {
-        return term_preserved_by_self_ensures(ma, base_key, saved_sc_paths, saved_paths)
-            && term_preserved_by_self_ensures(mb, base_key, saved_sc_paths, saved_paths)
+        return term_preserved_by_self_ensures_d(ma, base_key, saved_sc_paths, saved_paths, v_inc(depth))
+            && term_preserved_by_self_ensures_d(mb, base_key, saved_sc_paths, saved_paths, v_inc(depth))
     }
     if raw_t.starts_with("#len:") && raw_t.len() > 5 {
         let arr = raw_t[5..raw_t.len()]
@@ -64,7 +75,7 @@ impl L0Env {
     /// Transfers symbolic container lengths (`eq_len`, `sym_len_lin`), symbolic field equalities
     /// (`result.wq == l.layers` -> `p.wq == l.layers`), `rel_le`/`local_rel_le` on `src_var.*`,
     /// and `lin_le_facts` referencing `src_var` / `src_var.*` / `#len:src_var` onto `target_var`.
-    pub pure fn transfer_callee_sym_len_facts(
+    pure fn transfer_callee_sym_len_facts(
         self,
         src_var Text,
         target_var Text,
@@ -151,7 +162,7 @@ impl L0Env {
     /// Restores relational facts (`local_rel_le`, `rel_le`, `sym_len_lin`, `lin_le_facts`) from
     /// `self` (the pre-call env) after an `inout self` call for fields explicitly guaranteed
     /// preserved by callee `ensures`.
-    pub pure fn restore_ensured_self_relational_facts(
+    pure fn restore_ensured_self_relational_facts(
         self,
         base_key Text,
         saved_sc_paths List[Text],
@@ -230,7 +241,7 @@ impl L0Env {
 
 /// Refines `req_env` from every non-`old(...)` `&&` conjunct of an `ensures` clause
 /// (so `result >= 0 && result < self.vocab && self.vocab == old(self.vocab)` still yields `result >= 0`).
-pub pure fn refine_ensures_non_old_conjuncts(
+pure fn refine_ensures_non_old_conjuncts(
     arena syntax.AstArena,
     cid syntax.ExprId,
     inout req_env L0Env,
@@ -252,7 +263,7 @@ pub pure fn refine_ensures_non_old_conjuncts(
 }
 
 /// Capture-avoiding version of `refine_ensures_non_old_conjuncts` for `apply_verified_callee_ensures_to_var`.
-pub pure fn refine_ensures_non_old_conjuncts_subst(
+pure fn refine_ensures_non_old_conjuncts_subst(
     arena syntax.AstArena,
     cid syntax.ExprId,
     post_n List[Text],
@@ -277,7 +288,7 @@ pub pure fn refine_ensures_non_old_conjuncts_subst(
 
 /// Copies dotted fields & container lengths of receiver `recv_eid` into `req_env` for
 /// `refine_method_call_ret_iv_and_lin` (e.g. `tok.vocab_size()` referencing `len(self.chars)`).
-pub pure fn seed_method_ret_req_env_fields(
+pure fn seed_method_ret_req_env_fields(
     arena syntax.AstArena,
     recv_eid syntax.ExprId,
     env L0Env,
@@ -302,7 +313,7 @@ pub pure fn seed_method_ret_req_env_fields(
 
 /// Copies non-`#` `eq_len`, `sym_len_lin`, and `#len:` `local_rel_le` facts from container `src_k`
 /// onto freshly bound copy `dst_name` (e.g. `var grads = self.grads` inherits `len(grads) == l.total`).
-pub pure fn copy_container_alias_sym_lens(src_k Text, dst_name Text, inout env L0Env) {
+pure fn copy_container_alias_sym_lens(src_k Text, dst_name Text, inout env L0Env) {
     if src_k.is_empty() || dst_name.is_empty() || src_k == dst_name { return }
     var cp_eq List[Text] = []
     var eqi = 0
@@ -330,7 +341,7 @@ pub pure fn copy_container_alias_sym_lens(src_k Text, dst_name Text, inout env L
 impl L0Verifier {
     /// Seeds `int_scalar_vars` / record field type tags for `"result"` on `tmp_env` before
     /// applying callee `ensures` (so `result.wq == self.layers` passes `subst_expr_is_proven_int`).
-    pub pure fn seed_callee_result_type_tags(
+    pure fn seed_callee_result_type_tags(
         self,
         arena syntax.AstArena,
         md syntax.DeclNode,

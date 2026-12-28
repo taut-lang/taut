@@ -297,7 +297,9 @@ impl Resolver {
         arena syntax.AstArena,
         p syntax.ParamNode,
         owner Text
-    ) SemTypeId {
+    ) SemTypeId
+        ensures result.raw() >= 0
+    {
         let base_pty = if p.name == "self" && !owner.is_empty() {
             self.types.lookup_named_type(owner)
         } else {
@@ -320,7 +322,9 @@ impl Resolver {
         param_tys List[SemTypeId],
         arg_tys List[SemTypeId],
         sp syntax.Span
-    ) {
+    )
+        ensures pi < 0 => self.diagnostics.len() == old(self.diagnostics.len())
+    {
         if pi < 0 || pi >= param_tys.len() || pi >= param_names.len() { return }
         if sl.source.tag() == syntax.SlotSourceKind.SrcExplicit.tag()
             && sl.arg_index >= 0 && sl.arg_index < arg_tys.len() {

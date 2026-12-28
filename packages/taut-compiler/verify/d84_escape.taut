@@ -705,7 +705,10 @@ impl EscapeAnalyzer {
     pub pure fn analyze_program(
         arena syntax.AstArena,
         prog syntax.ProgramNode
-    ) List[FnEscapeSummary] {
+    ) List[FnEscapeSummary]
+        ensures prog.decls.len() == 0 => result.len() == 0
+    {
+        if prog.decls.len() == 0 { return [] }
         var fn_names List[Text] = []
         var fn_decls List[syntax.DeclNode] = []
         var fn_opaque List[Bool] = []

@@ -201,6 +201,7 @@ def check_ratchet_hygiene(
         "packages/taut-compiler/lsp",
         "packages/taut-compiler/playground",
         "packages/taut-compiler/comptime",
+        "packages/taut-compiler/verify",
         "packages/taut-kernel",
         "packages/taut-rt-core",
         "packages/taut-rt/proofs",

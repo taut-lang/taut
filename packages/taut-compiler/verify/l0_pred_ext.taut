@@ -174,7 +174,7 @@ pure fn refine_env_from_cond_subst(
         if next.empty { env.unreachable = true }
         return
     }
-    if cn.kind.tag() == syntax.ExprKind.ExField.tag() {
+    if cn.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx) {
         match resolve_subst_arr_key(arena, eff_eid, eff_snames, eff_sexprs, env, 0) {
             Some(fk) => {
                 match env.get_bool_fact(fk) {

@@ -441,7 +441,7 @@ impl EffectAnalyzer {
                     if effect_is_pure_math_mod_call(recv.text, mname) {
                         return res
                     }
-                    if recv.text.match("io" | "fs" | "net" | "os" | "process") {
+                    if effect_is_unshadowed_io_mod(recv.text, env, outer_decls) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -1044,7 +1044,7 @@ impl EffectAnalyzer {
                     if base.kind.tag() == syntax.ExprKind.ExIdent.tag()
                         && EffectAnalyzer.lookup_alias(env.aliases, base.text).is_none() {
                         res.merge_with(self.analyze_call_args(arena, en.args, fn_idx, has_l0, in_wrapping, env, outer_decls, depth))
-                        if base.text.match("io" | "fs" | "net" | "os" | "process") {
+                        if effect_is_unshadowed_io_mod(base.text, env, outer_decls) {
                             self.propagate_arg_closure_mutations(
                                 arena,
                                 en.args,

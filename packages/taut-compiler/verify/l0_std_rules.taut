@@ -212,6 +212,38 @@ impl L0Verifier {
         types TypeTable,
         depth Int
     ) AtomicCheckRes {
+        if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
+            return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
+        }
+        let saved = self.eval_rec_depth
+        self.eval_rec_depth = v_inc(saved)
+        let res = self.verify_record_where_split_unmutated_inner(
+            arena,
+            pfx,
+            rec_fields,
+            wexpr,
+            post_env,
+            w_env,
+            entry_w_env,
+            types,
+            depth
+        )
+        self.eval_rec_depth = saved
+        res
+    }
+
+    pure fn verify_record_where_split_unmutated_inner(
+        inout self,
+        arena syntax.AstArena,
+        pfx Text,
+        rec_fields List[Text],
+        wexpr syntax.ExprId,
+        post_env L0Env,
+        w_env L0Env,
+        entry_w_env L0Env,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
         if depth > 24 || !wexpr.is_some() {
             return self.verify_record_where_conjunct(arena, pfx, wexpr, w_env, entry_w_env, types, 0)
         }
@@ -619,11 +651,16 @@ pure fn check_lin_le_3term_monotone(lin_env L0Env, diff LinExpr, op_tag UInt8) O
 
 /// Extracts unqualified type head name from static receiver `T`, `mod.T`, or generic `mod.T[A]` (`ExIndex`).
 pure fn expr_type_head_name(arena syntax.AstArena, eid syntax.ExprId) Text {
+    expr_type_head_name_d(arena, eid, 0)
+}
+
+pure fn expr_type_head_name_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    if depth > 16 || !eid.is_some() { return "" }
     match arena_get_expr(arena, eid) {
         Some(rn) => if rn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
             strip_mod_qual_name(rn.text)
         } else if rn.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-            expr_type_head_name(arena, rn.lhs)
+            expr_type_head_name_d(arena, rn.lhs, v_inc(depth))
         } else { "" }
         None => ""
     }

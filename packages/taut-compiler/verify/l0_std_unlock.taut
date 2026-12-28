@@ -1018,12 +1018,22 @@ pure fn snapshot_std_unlock_ret_lengths(
 
 /// Recognizes `bytes_get(a, idx)` (and `bytes_get(a, idx).as(Int)`) identically to `a[idx]` for `forall` proofs.
 pure fn extract_array_elem_key_ext(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Option[(Text, Text)] {
+    extract_array_elem_key_ext_d(arena, eid, env, 0)
+}
+
+pure fn extract_array_elem_key_ext_d(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    depth Int
+) Option[(Text, Text)] {
+    if depth > 16 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return None }
     }
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text == ".as" && !en.flag {
-        return extract_array_elem_key_ext(arena, en.lhs, env)
+        return extract_array_elem_key_ext_d(arena, en.lhs, env, v_inc(depth))
     }
     if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 2 {
         match arena_get_expr(arena, en.lhs) {

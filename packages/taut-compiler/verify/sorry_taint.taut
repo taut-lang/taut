@@ -227,7 +227,9 @@ impl SorryTaintAnalyzer {
     pure fn collect_raw_tactic_callees(raw Text, inout callees List[Text]) {
         let n = raw.len()
         var i = 0
-        while i < n {
+        var steps = 0
+        while i < n && steps < n {
+            steps = v_inc(steps)
             let b = raw.byte_at(i)
             if (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_' {
                 let start = i
@@ -355,13 +357,18 @@ impl SorryTaintAnalyzer {
     }
 
     /// Computes exact direct + transitive `sorry()` taint closure across all declarations in `prog`.
-    pub pure fn analyze_program(arena syntax.AstArena, prog syntax.ProgramNode) SorryTaintReport {
+    pub pure fn analyze_program(arena syntax.AstArena, prog syntax.ProgramNode) SorryTaintReport
+        ensures !result.has_std_proof => result.sites.len() == 0 && result.tainted_fns.len() == 0
+    {
         let has_proof = syntax.CursorContextExtractor.program_imports_std_proof(arena, prog)
         var rep = SorryTaintReport.empty()
-        rep.has_std_proof = has_proof
         if !has_proof {
+            rep.has_std_proof = false
+            rep.sites = []
+            rep.tainted_fns = []
             return rep
         }
+        rep.has_std_proof = true
         var entries List[SorryFnScanEntry] = []
         var sites List[SorrySite] = []
         var di = 0
@@ -464,6 +471,7 @@ impl SorryTaintAnalyzer {
                 iter = v_inc(iter)
             }
         }
+        rep.has_std_proof = true
         rep.direct_fns = direct_fns
         rep.tainted_fns = tainted_fns
         rep.chains = chains
@@ -532,7 +540,12 @@ impl SorryTaintAnalyzer {
         taint SorryTaintReport,
         inout l0 L0Verifier,
         inout diags List[Diag]
-    ) {
+    )
+        ensures taint.tainted_fns.len() == 0 && taint.sites.len() == 0 => diags.len() == old(diags.len())
+    {
+        if taint.tainted_fns.len() == 0 && taint.sites.len() == 0 {
+            return
+        }
         if !taint.has_any_taint() {
             return
         }

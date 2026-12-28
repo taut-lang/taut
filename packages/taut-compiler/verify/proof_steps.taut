@@ -19,6 +19,26 @@ impl L0Verifier {
         inout bctx P2ByContext,
         types TypeTable
     ) Result[Bool, Text] {
+        if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
+            return Err("proof block recursion depth limit exceeded")
+        }
+        let saved = self.eval_rec_depth
+        self.eval_rec_depth = v_inc(saved)
+        let res = self.p2_run_proof_stmts_inner(arena, stmts, goal_eid, eq_lhs_eid, eq_rhs_eid, bctx, types)
+        self.eval_rec_depth = saved
+        res
+    }
+
+    pure fn p2_run_proof_stmts_inner(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        goal_eid syntax.ExprId,
+        eq_lhs_eid syntax.ExprId,
+        eq_rhs_eid syntax.ExprId,
+        inout bctx P2ByContext,
+        types TypeTable
+    ) Result[Bool, Text] {
         let is_eq_goal = eq_lhs_eid.is_some() && eq_rhs_eid.is_some()
         let orig_lhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_lhs_eid, 0) } else { "" }
         let orig_rhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_rhs_eid, 0) } else { "" }

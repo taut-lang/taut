@@ -104,6 +104,10 @@ impl DepP3Report {
 /// Pure JSON encoder for P2 `KernelStepSpec` (moved out of `verify/main.taut` for `H15` modularity).
 impl KernelStepSpec {
     pub pure fn to_json_value(self) json.JsonValue {
+        self.to_json_value_impl()
+    }
+
+    pure fn to_json_value_impl(self) json.JsonValue {
         let sp = self
         match sp.kind {
             KernelStepSpecKind.SpecFarkas => {
@@ -176,7 +180,7 @@ impl KernelStepSpec {
 }
 
 /// Bounds-clamped safe `Text.slice` helper for verified P3 string parsing.
-pub pure fn p3_v_slice(s Text, start Int, end Int) Text {
+pure fn p3_v_slice(s Text, start Int, end Int) Text {
     let n = s.len()
     let lo = if start < 0 { 0 } else if start > n { n } else { start }
     let hi = if end < lo { lo } else if end > n { n } else { end }
@@ -184,7 +188,7 @@ pub pure fn p3_v_slice(s Text, start Int, end Int) Text {
 }
 
 /// Converts a UTF-8 byte offset in `src` to 1-based `(line, col)`.
-pub pure fn p3_offset_to_line_col(src Text, off Int) (Int, Int) {
+pure fn p3_offset_to_line_col(src Text, off Int) (Int, Int) {
     let n = src.len()
     let limit = if off < 0 { 0 } else if off > n { n } else { off }
     var line = 1
@@ -204,7 +208,7 @@ pub pure fn p3_offset_to_line_col(src Text, off Int) (Int, Int) {
 
 /// Upgrades verified `Nat` theorem clauses in `l0` and removes stale `E0411`/`E0412` diagnostics
 /// for functions discharged by `DepP3KernelExecutor` offline replay.
-pub pure fn p3_upgrade_verified_nat_clauses(
+pure fn p3_upgrade_verified_nat_clauses(
     verified_nat_fns List[Text],
     verified_nat_certs List[Text],
     sorry_taint SorryTaintReport,
@@ -218,7 +222,8 @@ pub pure fn p3_upgrade_verified_nat_clauses(
         if !fn_nm.is_empty() && !sorry_taint.is_tainted(fn_nm) {
             var upgraded = false
             var coi = 0
-            while coi < l0.clause_outcomes.len() {
+            let n_co = l0.clause_outcomes.len()
+            while coi < n_co && coi < l0.clause_outcomes.len() {
                 let co = l0.clause_outcomes[coi]
                 if co.fn_name == fn_nm && co.kind.tag() == ClauseKind.ClauseEnsures.tag()
                     && co.status.tag() != ClauseStatus.Proved.tag() {
@@ -267,7 +272,7 @@ pub pure fn p3_upgrade_verified_nat_clauses(
 }
 
 /// Pure helper consolidating P3 verified items & errors into `DepP3Report` + `Diag`s.
-pub pure fn p3_apply_exec_summary(
+pure fn p3_apply_exec_summary(
     src Text,
     ok Bool,
     item_kinds List[Text],

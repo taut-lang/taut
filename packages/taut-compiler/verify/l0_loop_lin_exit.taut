@@ -14,18 +14,30 @@ import taut_compiler.syntax
 /// Precise invalidation predicate for extended keys (`#len:...`, `#old_len:...`, scalars, paths)
 /// respecting `reset_own_binding`, `reset_own_len`, and `reset_nested` (prevents length-preserving
 /// element writes `arr[i] = v` from wiping `#len:arr` in `local_rel_le` / `lin_le_facts`).
-pub pure fn ext_key_hit_by_clear(
+pure fn ext_key_hit_by_clear(
     k Text,
     target Text,
     reset_own_binding Bool,
     reset_own_len Bool,
     reset_nested Bool
 ) Bool {
+    ext_key_hit_by_clear_d(k, target, reset_own_binding, reset_own_len, reset_nested, 0)
+}
+
+pure fn ext_key_hit_by_clear_d(
+    k Text,
+    target Text,
+    reset_own_binding Bool,
+    reset_own_len Bool,
+    reset_nested Bool,
+    depth Int
+) Bool {
+    if depth > 16 { return true }
     if k.starts_with("#old_len:") { return false }
     let (is_mul, ma, mb) = split_mul_sym_key(k)
     if is_mul {
-        return ext_key_hit_by_clear(ma, target, reset_own_binding, reset_own_len, reset_nested)
-            || ext_key_hit_by_clear(mb, target, reset_own_binding, reset_own_len, reset_nested)
+        return ext_key_hit_by_clear_d(ma, target, reset_own_binding, reset_own_len, reset_nested, v_inc(depth))
+            || ext_key_hit_by_clear_d(mb, target, reset_own_binding, reset_own_len, reset_nested, v_inc(depth))
     }
     if k.starts_with("#len:") && k.len() > 5 {
         let inner = k[5..k.len()]
@@ -185,7 +197,7 @@ impl L0EnvExt {
 /// Exact affine substitution of `term_name -> term_name - delta` into `pre_facts` after a
 /// proved non-overflowing update `term_name_new = term_name_old + delta` (`delta != 0`).
 /// Mathematically: `c * t_old + rest + k <= 0` becomes `c * t_new + rest + (k - c * delta) <= 0`.
-pub pure fn shift_lin_le_facts_on_delta(
+pure fn shift_lin_le_facts_on_delta(
     pre_facts List[LinLeFact],
     term_name Text,
     delta Int,
@@ -249,7 +261,7 @@ pub pure fn shift_local_rel_le_on_delta(
 }
 
 /// Applies `.push()` length & `lin_le_facts` `+1` shift cleanly.
-pub pure fn record_push_len_and_lin(
+pure fn record_push_len_and_lin(
     arr_key Text,
     pre_lrel List[RelDiffBound],
     pre_lin_le List[LinLeFact],
@@ -261,7 +273,7 @@ pub pure fn record_push_len_and_lin(
 }
 
 /// Captures pre-mutation facts and applies `.pop()` length & `lin_le_facts` `-1` shift in one call.
-pub pure fn apply_pop_len_and_lin(
+pure fn apply_pop_len_and_lin(
     arr_key Text,
     cur Interval,
     pre_lrel List[RelDiffBound],
@@ -279,7 +291,7 @@ pub pure fn apply_pop_len_and_lin(
 /// General sound sum-bound tightening on `lhs_name += rhs_eid`:
 /// matches BOTH raw `lhs_name + rv` AND `sym_lin`-expanded `lhs_name + expr_to_lin(rhs_eid)` against
 /// `pre_env.ext.lin_le_facts` (`f <= 0` with `sum_lin - f == const cap` proves `lhs + rhs <= cap`!).
-pub pure fn tighten_add_assign_general(
+pure fn tighten_add_assign_general(
     arena syntax.AstArena,
     pre_env L0Env,
     lhs_name Text,
@@ -344,7 +356,7 @@ pub pure fn tighten_add_assign_general(
 }
 
 /// Bridges `env.eq_len` inside `env_proves_idx_lt_len_lin` (e.g. `let n = len(xs); i < n - 1` => `xs[i + 1]` safe).
-pub pure fn env_proves_idx_lt_len_via_eq_len(
+pure fn env_proves_idx_lt_len_via_eq_len(
     arena syntax.AstArena,
     idx_eid syntax.ExprId,
     idx_p1 LinExpr,
@@ -385,7 +397,7 @@ pub pure fn env_proves_idx_lt_len_via_eq_len(
 }
 
 /// Combined extended linear index check (`slice_idx` + `eq_len` bridge) for `env_proves_idx_lt_len_lin`.
-pub pure fn env_proves_idx_lt_len_ext(
+pure fn env_proves_idx_lt_len_ext(
     arena syntax.AstArena,
     idx_eid syntax.ExprId,
     idx_p1 LinExpr,
@@ -397,7 +409,7 @@ pub pure fn env_proves_idx_lt_len_ext(
 }
 
 /// True iff `callee_nm` is a pure builtin constructor, 1-arg `len`, or pure value-returning `StdIntrinsic`.
-pub pure fn is_pure_val_call_or_ctor(callee_nm Text, arg_count Int, has_inout List[Text]) Bool {
+pure fn is_pure_val_call_or_ctor(callee_nm Text, arg_count Int, has_inout List[Text]) Bool {
     if callee_nm == "len" && arg_count == 1 { return true }
     if callee_nm.is_empty() || sorted_text_contains(has_inout, callee_nm) { return false }
     let is_ctor = (callee_nm.byte_at(0) >= b'A' && callee_nm.byte_at(0) <= b'Z')
@@ -427,7 +439,7 @@ pub pure fn clear_elem_write_preserving_qrange(
 
 impl L0Env {
     /// Applies exact affine `lin_le_facts` & `local_rel_le` shifts after a proved non-overflowing `name += delta`.
-    pub pure fn shift_add_assign_facts(
+    pure fn shift_add_assign_facts(
         self,
         name Text,
         rhs_iv Interval,
@@ -487,7 +499,7 @@ pub pure fn is_pure_val_intrinsic_name(callee_nm Text, has_inout List[Text]) Boo
 
 /// Sound non-emptiness check for `.pop()`: `len(arr) >= 1` holds if `cur.lo >= 1` OR
 /// any `eq_len`/`le_len` variable has `lo >= 1` OR any `lt_len` variable has `lo >= 0`.
-pub pure fn env_proves_arr_nonempty(arr_key Text, cur Interval, env L0Env) Bool {
+pure fn env_proves_arr_nonempty(arr_key Text, cur Interval, env L0Env) Bool {
     if !cur.empty && cur.lo >= 1 { return true }
     var i = 0
     while i < env.eq_len.len() {
@@ -519,7 +531,7 @@ pub pure fn env_proves_arr_nonempty(arr_key Text, cur Interval, env L0Env) Bool 
 impl L0Env {
     /// Restores unmutated `self.ext.lin_le_facts` onto `loop_env` when NONE of the fact's term roots
     /// are written or mutated by the loop body (e.g. `Slice`'s `self.start + self.count <= len(self.owner)`).
-    pub pure fn preserve_unmutated_loop_lin_facts(
+    pure fn preserve_unmutated_loop_lin_facts(
         self,
         body_writes List[Text],
         body_eff AstEffectSummary,
@@ -670,7 +682,7 @@ pure fn seed_name_var_offset_rels_composed(name Text, v Text, k Int, inout env L
 
 /// Extends `seed_if_binding_rels` leaf branch with `v - k` / `v + k` linear difference relations
 /// and 1-hop `rel_le` composition (plus AST-verified non-negative clamp identity when `arg >= 0`).
-pub pure fn seed_if_branch_linear_rel_le(
+pure fn seed_if_branch_linear_rel_le(
     arena syntax.AstArena,
     name Text,
     eff_eid syntax.ExprId,
@@ -720,7 +732,7 @@ pub pure fn seed_if_branch_linear_rel_le(
 
 /// Exact constant-branch relational seeding: if `name == c`, records `b - name <= b.iv.hi - c`
 /// (when `b.iv.hi <= c`) and `name - b <= c - b.iv.lo` (when `b.iv.lo >= c`).
-pub pure fn seed_const_branch_rel_le_exact(name Text, inout env L0Env) {
+pure fn seed_const_branch_rel_le_exact(name Text, inout env L0Env) {
     let niv = env.get(name)
     if !niv.is_point() { return }
     let c = niv.lo
@@ -754,7 +766,7 @@ pub pure fn seed_const_branch_rel_le_exact(name Text, inout env L0Env) {
 }
 
 /// Copies `src_fk`'s length interval and `#len:` equality/linear relations onto record field `fkey`.
-pub pure fn seed_record_field_len_lin_facts(
+pure fn seed_record_field_len_lin_facts(
     fkey Text,
     src_fk Text,
     pre_env L0Env,
@@ -813,7 +825,7 @@ pub pure fn expr_is_result_or_field(arena syntax.AstArena, eid syntax.ExprId) Bo
 impl LinExpr {
     /// Records `#len:` AND non-zero-offset / mutated integer 2-term linear facts in `refine_env_from_cond_subst`
     /// (e.g. `len(out) <= i`, `len(out) == kept`, and `i < n - 1` => `i - n <= -2`!).
-    pub pure fn refine_len_diff_pair_facts(self, op_tag UInt8, inout env L0Env) {
+    pure fn refine_len_diff_pair_facts(self, op_tag UInt8, inout env L0Env) {
         var has_len = false
         var i = 0
         while i < self.terms.len() {
@@ -881,7 +893,7 @@ impl LinExpr {
 
 /// At normal (break-free) exit of `while cond`, adds `cond == false` linear facts (`i >= hi` => `hi - i <= 0`)
 /// into `post_env.ext.lin_le_facts` so 2-fact Farkas combines `len(out) == i - lo` + `i == hi` -> `len(out) == hi - lo`!
-pub pure fn seed_loop_exit_negated_cmp_lin_facts(
+pure fn seed_loop_exit_negated_cmp_lin_facts(
     arena syntax.AstArena,
     cond_eid syntax.ExprId,
     inout post_env L0Env
@@ -916,7 +928,7 @@ impl L0Verifier {
     /// Fail-closed concrete type inference for `ExMatch` expressions (`match self.index.get(key) { ... }`):
     /// returns the concrete `SemTypeId` ONLY when >= 1 non-diverging arm exists AND EVERY non-diverging arm
     /// resolves to the exact same non-`Any` type (strictly preserving `Float` vs `Int` NaN soundness!).
-    pub pure fn infer_match_expr_ty_id(
+    pure fn infer_match_expr_ty_id(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -980,7 +992,7 @@ impl L0Verifier {
     /// Simultaneous Hoare-logic induction over all non-`ExForall` clauses of `st.invariants`:
     /// verifies ALL clauses at `entry_env`, assumes ALL clauses simultaneously on `cand`,
     /// runs 1 step, and verifies ALL clauses on `step.1`. Returns `true` iff ALL clauses proved together!
-    pub pure fn try_verify_simultaneous_while_invariants(
+    pure fn try_verify_simultaneous_while_invariants(
         inout self,
         arena syntax.AstArena,
         st syntax.StmtNode,
@@ -1040,7 +1052,7 @@ impl L0Verifier {
 
     /// Soundly records `name - #len:arr == k` when `let name = v + k` (checked non-wrapping)
     /// and `eq_len(v, arr)` holds (enables `FixedVec.pop`'s `last_idx = self.count - 1`).
-    pub pure fn seed_var_offset_eq_len_rels(
+    pure fn seed_var_offset_eq_len_rels(
         self,
         arena syntax.AstArena,
         name Text,
@@ -1056,7 +1068,8 @@ impl L0Verifier {
                         env.add_local_rel_le(name, v, k)
                         env.add_local_rel_le(v, name, nk)
                         var ei = 0
-                        while ei < env.eq_len.len() {
+                        let n_eq = env.eq_len.len()
+                        while ei < n_eq && ei < env.eq_len.len() {
                             if env.eq_len[ei].idx_var == v {
                                 let lk = "#len:" ++ env.eq_len[ei].arr_var
                                 env.add_local_rel_le(name, lk, k)
@@ -1074,7 +1087,7 @@ impl L0Verifier {
 
     /// Checks whether verified `inout self` method `(owner_tn, method_name)` declares
     /// `ensures len(self) == old(len(self)) + 1` with zero `requires` (e.g. `List.push` inside `std/core`).
-    pub pure fn method_ensures_self_len_inc(
+    pure fn method_ensures_self_len_inc(
         self,
         arena syntax.AstArena,
         owner_tn Text,
@@ -1109,7 +1122,7 @@ impl L0Verifier {
 
     /// Applies an `inout self` method frame AND preserves exact `+1` length & `lin_le_facts` shift
     /// whenever the callee's verified `ensures len(self) == old(len(self)) + 1` holds!
-    pub pure fn apply_method_self_frame_with_inc(
+    pure fn apply_method_self_frame_with_inc(
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -1145,7 +1158,7 @@ impl L0Verifier {
 /// Sound monotone assignment theorem: if `dst = src` where `pre_env` proves `dst <= src`,
 /// then every pre-assignment lower bound `v <= dst` is preserved (`v <= old_dst <= new_dst`);
 /// symmetrically if `src <= dst`, every upper bound `dst <= v` is preserved (`Store.remove` `max_gen`).
-pub pure fn preserve_monotone_assign_rel_le(
+pure fn preserve_monotone_assign_rel_le(
     arena syntax.AstArena,
     dst Text,
     rhs_eid syntax.ExprId,
@@ -1183,7 +1196,7 @@ pub pure fn preserve_monotone_assign_rel_le(
 }
 
 /// Shifts `lin_le_facts` on functional self-push (`arr = push(arr, elem)` / `bytes_push`) by `+1`.
-pub pure fn shift_self_push_intrinsic_lin(
+pure fn shift_self_push_intrinsic_lin(
     arena syntax.AstArena,
     target_key Text,
     rhs_eid syntax.ExprId,

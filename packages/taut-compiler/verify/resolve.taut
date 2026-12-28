@@ -49,7 +49,9 @@ impl Resolver {
         }
     }
 
-    pub pure fn with_lean_unqual_syms(inout self, names List[Text]) {
+    pub pure fn with_lean_unqual_syms(inout self, names List[Text])
+        ensures self.lean_unqual_syms.len() == names.len()
+    {
         self.lean_unqual_syms = names
     }
 
@@ -300,7 +302,8 @@ impl Resolver {
         // Pass 1b: resolve record field types, top-level fn signatures, consts, and impl methods
         let root_scope = self.syms.enter_scope()
         var lui = 0
-        while lui < self.lean_unqual_syms.len() {
+        let n_lu = self.lean_unqual_syms.len()
+        while lui < n_lu && lui < self.lean_unqual_syms.len() {
             discard self.syms.insert(
                 root_scope,
                 SymKind.SymFn,
@@ -334,12 +337,12 @@ impl Resolver {
                             self.imported_mods.push(alias)
                         }
                     } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
-                        var fs List[SemFieldInfo] = []
+                        var field_infos List[SemFieldInfo] = []
                         var fi = 0
                         while fi < d.fields.len() {
                             let f = d.fields[fi]
                             let fty = self.resolve_ast_type_in_resolver(arena, f.ty)
-                            fs.push(SemFieldInfo {
+                            field_infos.push(SemFieldInfo {
                                     name = f.name
                                     ty = fty
                                     vis = f.vis
@@ -348,7 +351,7 @@ impl Resolver {
                             })
                             fi = v_inc(fi)
                         }
-                        self.update_record_fields(d.name, fs)
+                        self.update_record_fields(d.name, field_infos)
                         self.register_record_derived_methods(arena, d)
                     } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
                         self.register_enum_derived_methods(arena, d)

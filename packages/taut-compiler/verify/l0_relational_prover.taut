@@ -29,7 +29,7 @@ pure fn lin_is_opaque_len_ref(sl LinExpr) Bool {
 impl LinExpr {
     /// Substitutes unmutated `sym_lin`, `local_sym_lin`, `sym_len_lin`, and `eq_len` aliases
     /// inside `self` (bounded to 8 rounds) to expose cancellations like `64*s - 64*n_strips`.
-    pub pure fn expand_lin_aliases(self, env L0Env) LinExpr {
+    pure fn expand_lin_aliases(self, env L0Env) LinExpr {
         var cur = self.normalize_unmut_old_terms(env)
         var round = 0
         while round < 8 {
@@ -180,7 +180,7 @@ impl LinExpr {
     /// Soundly bounds `self` from above using pairwise `rel_le` / `local_rel_le` cancellation
     /// (including scaled pairs `c*u - c*v <= c*d` and bilinear pairs `#mul:x*y - #mul:u*y <= d*y`
     /// when `y >= 0`) plus exact upper-bound evaluation on remaining terms. Returns `true` iff `self <= 0` proved!
-    pub pure fn prove_lin_le_zero_reduced(self, env L0Env) Bool {
+    pure fn prove_lin_le_zero_reduced(self, env L0Env) Bool {
         var cur = self
         var step = 0
         while step < 8 {
@@ -189,11 +189,12 @@ impl LinExpr {
             }
             var paired = false
             var i = 0
-            while i < cur.terms.len() && !paired {
+            let n_t = cur.terms.len()
+            while i < n_t && i < cur.terms.len() && !paired {
                 let ti = cur.terms[i]
                 if ti.coeff > 0 && !ti.name.starts_with("#mul:") {
                     var j = 0
-                    while j < cur.terms.len() && !paired {
+                    while j < n_t && j < cur.terms.len() && !paired {
                         let tj = cur.terms[j]
                         if tj.coeff < 0 && !tj.name.starts_with("#mul:") {
                             let neg_cj = v_checked_sub(0, tj.coeff) ?? 0
@@ -320,12 +321,13 @@ pure fn best_rel_le_with_len_bridge(lhs Text, rhs Text, env L0Env) Option[Int] {
 /// Applies one sound bilinear monotonicity reduction step on `cur` (`<= 0` goal), mutating `cur` iff reduced.
 pure fn try_reduce_bilinear_pair(inout cur LinExpr, env L0Env) Bool {
     var i = 0
-    while i < cur.terms.len() {
+    let n_t = cur.terms.len()
+    while i < n_t && i < cur.terms.len() {
         let ti = cur.terms[i]
         let (ok_i, ia, ib) = split_mul_sym_key(ti.name)
         if ok_i && ti.coeff > 0 {
             var j = 0
-            while j < cur.terms.len() {
+            while j < n_t && j < cur.terms.len() {
                 let tj = cur.terms[j]
                 let (ok_j, ja, jb) = split_mul_sym_key(tj.name)
                 if ok_j && tj.coeff < 0 {
@@ -500,7 +502,7 @@ impl LinExpr {
     ///   1. Direct reduction of `self` (both raw and alias-expanded) via `rel_le`, bilinear monotonicity & intervals
     ///   2. Farkas combination `self - f <= 0` (and scaled `self - k*f <= 0`) against every `f <= 0` in `env.ext.lin_le_facts`
     ///   3. Exact `eq_len(idx_var, arr)` substitution for any `#len:arr` term in `self`!
-    pub pure fn prove_relational_lin_le_zero(self, env L0Env) Bool {
+    pure fn prove_relational_lin_le_zero(self, env L0Env) Bool {
         if prove_relational_lin_le_zero_core(self, env) {
             return true
         }
@@ -557,7 +559,7 @@ pure fn find_matching_pos_scale(goal LinExpr, fact LinExpr) Int {
 /// Proves relational slice/strided index `0 <= idx_eid < len(arr_name)` fail-closed:
 ///   - Caller MUST already verify `!idx_iv.empty && idx_iv.lo >= 0` and `!self.in_wrapping`.
 ///   - Rejects any index expression containing `wrapping { ... }` or signed 64-bit overflow!
-pub pure fn prove_relational_slice_index(
+pure fn prove_relational_slice_index(
     arena syntax.AstArena,
     idx_eid syntax.ExprId,
     arr_name Text,
@@ -652,7 +654,7 @@ pure fn prove_var_eq_const_div_rel(
 }
 
 /// Proves a relational/bilinear contract comparison (`lhs op rhs`) for `requires`/`ensures`/`where`.
-pub pure fn prove_relational_contract_cmp(
+pure fn prove_relational_contract_cmp(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
@@ -706,7 +708,7 @@ pub pure fn prove_relational_contract_cmp(
 /// Joins `local_sym_lin` across CFG merges/loops: preserves every `(name, lin)` identically present
 /// in BOTH branches (even if a referenced variable was mutated in an enclosing outer loop, because
 /// `clear_for_key` atomically scrubs `local_sym_lin` on any mutation inside either branch).
-pub pure fn merge_local_sym_lins(a List[SymLinBinding], b List[SymLinBinding]) List[SymLinBinding] {
+pure fn merge_local_sym_lins(a List[SymLinBinding], b List[SymLinBinding]) List[SymLinBinding] {
     var out List[SymLinBinding] = []
     var i = 0
     while i < a.len() {
@@ -727,7 +729,7 @@ pub pure fn merge_local_sym_lins(a List[SymLinBinding], b List[SymLinBinding]) L
 /// Records `local_sym_lin` (even when RHS mentions mutated loop variables!) and positive-const
 /// Euclidean `div_fact` (`let n_strips = (vocab + 3) / 4`) for a `let`/`var` binding.
 /// Strictly scrubbed by `clear_for_key` on any subsequent mutation of any referenced term.
-pub pure fn seed_let_rel_slice_lin(
+pure fn seed_let_rel_slice_lin(
     arena syntax.AstArena,
     target Text,
     init_eid syntax.ExprId,
@@ -844,7 +846,7 @@ pub pure fn seed_let_rel_slice_lin(
 
 /// Tightens the interval of `lhs - rhs` using relational difference bounds on `var + const`
 /// (e.g. `(n - 1) - back` with `back <= n - 1` -> `[0, n.hi - 1]`).
-pub pure fn tighten_sub_interval_rel(
+pure fn tighten_sub_interval_rel(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
@@ -928,7 +930,7 @@ pure fn preserve_rel_list_on_unit_dec(
 /// Seeds sound upper-bound relations `target < hi_var` (diff `-1`) or `target <= hi_var` (diff `0`)
 /// when `target` is initialized by a clamped `if` expression (e.g. `if x >= 0 && x < hi { x } else { 0 }`).
 /// Supports mutated `hi_var` and dotted field bounds (`l.vocab`) safely via `local_rel_le`.
-pub pure fn seed_if_clamp_rel_bounds(
+pure fn seed_if_clamp_rel_bounds(
     arena syntax.AstArena,
     target Text,
     init_eid syntax.ExprId,

@@ -690,8 +690,10 @@ impl DepElabState {
             var or_i = other_fvs.len()
             while or_i > 0 {
                 or_i = v_dec(or_i)
-                let dom = self.kernel.terms.mk_c(other_ty_names[or_i])
-                minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
+                if or_i < other_ty_names.len() && or_i < other_names.len() {
+                    let dom = self.kernel.terms.mk_c(other_ty_names[or_i])
+                    minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
+                }
             }
             var ir_i = ih_fvs.len()
             while ir_i > 0 {
@@ -701,9 +703,11 @@ impl DepElabState {
             var fr_i = field_fvs.len()
             while fr_i > 0 {
                 fr_i = v_dec(fr_i)
-                let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
-                let fnm = if fr_i < bnames.len() { bnames[fr_i] } else { "f" }
-                minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
+                if fr_i < ctor.field_tys.len() {
+                    let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
+                    let fnm = if fr_i < bnames.len() { bnames[fr_i] } else { "f" }
+                    minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
+                }
             }
             minors.push(minor)
             ci = v_inc(ci)
@@ -724,6 +728,10 @@ impl DepElabState {
             rec_args.push(minors[mi])
             mi = v_inc(mi)
         }
+        if rec_idx < 0 || rec_idx >= param_fvs.len() {
+            discard self.fns.pop()
+            return false
+        }
         rec_args.push(self.kernel.terms.mk_fvar(param_fvs[rec_idx]))
         pi = 0
         while pi < param_fvs.len() {
@@ -737,9 +745,11 @@ impl DepElabState {
         var pr = param_fvs.len()
         while pr > 0 {
             pr = v_dec(pr)
-            let dom = self.kernel.terms.mk_c(ptys[pr])
-            f_val = self.mk_lam_fv(param_fvs[pr], pnames[pr], dom, f_val)
-            f_ty = self.mk_pi_fv(param_fvs[pr], pnames[pr], dom, f_ty)
+            if pr < ptys.len() && pr < pnames.len() {
+                let dom = self.kernel.terms.mk_c(ptys[pr])
+                f_val = self.mk_lam_fv(param_fvs[pr], pnames[pr], dom, f_val)
+                f_ty = self.mk_pi_fv(param_fvs[pr], pnames[pr], dom, f_ty)
+            }
         }
 
         let empty_lp List[Text] = []
@@ -880,7 +890,9 @@ impl DepElabState {
         arena syntax.AstArena,
         d syntax.DeclNode,
         inout rep DepElabReport
-    ) {
+    )
+        ensures d.params.len() == 0 => rep.certs.len() == old(rep.certs.len())
+    {
         if d.type_params.len() > 0 || d.params.len() == 0 || d.clauses.len() == 0 {
             return
         }
@@ -937,12 +949,13 @@ impl DepElabState {
         var param_fvs List[tk.FVarId] = []
         var goal_locals List[DepLocalBind] = []
         pi = 0
-        while pi < pnames.len() {
+        while pi < pnames.len() && pi < ptys.len() {
             let fv = self.kernel.fresh_fvar()
             param_fvs.push(fv)
             goal_locals.push(DepLocalBind { name = pnames[pi], fv = fv, ty = ptys[pi] })
             pi = v_inc(pi)
         }
+        if rec_idx < 0 || rec_idx >= param_fvs.len() || rec_idx >= pnames.len() { return }
         let lhs_res = self.elab_expr(arena, ens_node.lhs, goal_locals, "", -1, [], 0)
         let rhs_res = self.elab_expr(arena, ens_node.rhs, goal_locals, "", -1, [], 0)
         let (glhs, eq_ty_name) = match lhs_res { Ok(v) => v, Err(_) => { return } }
@@ -959,7 +972,7 @@ impl DepElabState {
         var oi = param_fvs.len()
         while oi > 0 {
             oi = v_dec(oi)
-            if oi != rec_idx {
+            if oi != rec_idx && oi < ptys.len() && oi < pnames.len() {
                 let dom = self.kernel.terms.mk_c(ptys[oi])
                 motive_inner = self.mk_pi_fv(param_fvs[oi], pnames[oi], dom, motive_inner)
             }
@@ -972,8 +985,10 @@ impl DepElabState {
         var pr = param_fvs.len()
         while pr > 0 {
             pr = v_dec(pr)
-            let dom = self.kernel.terms.mk_c(ptys[pr])
-            full_goal_ty = self.mk_pi_fv(param_fvs[pr], pnames[pr], dom, full_goal_ty)
+            if pr < ptys.len() && pr < pnames.len() {
+                let dom = self.kernel.terms.mk_c(ptys[pr])
+                full_goal_ty = self.mk_pi_fv(param_fvs[pr], pnames[pr], dom, full_goal_ty)
+            }
         }
 
         // Elaborate each match arm into a kernel-checked minor proof term
@@ -1030,16 +1045,18 @@ impl DepElabState {
             var rpi = 0
             while rpi < ctor.rec_positions.len() {
                 let fpos = ctor.rec_positions[rpi]
-                let ifv = self.kernel.fresh_fvar()
-                let rf_t = field_terms[fpos]
-                let ih_ty_raw = self.kernel.terms.mk_app(motive, rf_t)
-                let ih_ty = match self.kernel.whnf(ctx, ih_ty_raw, fuel) { Ok(w) => w, Err(_) => ih_ty_raw }
-                ctx.push_var(ifv, "ih", ih_ty)
-                ih_fvs.push(ifv)
-                ih_tys.push(ih_ty)
-                let bnm = if fpos >= 0 && fpos < bnames.len() { bnames[fpos] } else { "_" }
-                if !bnm.is_empty() && bnm != "_" {
-                    recs.push(DepRecBind { field_name = bnm, ih_fv = ifv })
+                if fpos >= 0 && fpos < field_terms.len() {
+                    let ifv = self.kernel.fresh_fvar()
+                    let rf_t = field_terms[fpos]
+                    let ih_ty_raw = self.kernel.terms.mk_app(motive, rf_t)
+                    let ih_ty = match self.kernel.whnf(ctx, ih_ty_raw, fuel) { Ok(w) => w, Err(_) => ih_ty_raw }
+                    ctx.push_var(ifv, "ih", ih_ty)
+                    ih_fvs.push(ifv)
+                    ih_tys.push(ih_ty)
+                    let bnm = if fpos < bnames.len() { bnames[fpos] } else { "_" }
+                    if !bnm.is_empty() && bnm != "_" {
+                        recs.push(DepRecBind { field_name = bnm, ih_fv = ifv })
+                    }
                 }
                 rpi = v_inc(rpi)
             }
@@ -1049,7 +1066,7 @@ impl DepElabState {
             var other_names List[Text] = []
             var other_tys List[Text] = []
             var opi = 0
-            while opi < pnames.len() {
+            while opi < pnames.len() && opi < ptys.len() {
                 if opi != rec_idx {
                     let ofv = self.kernel.fresh_fvar()
                     let odom = self.kernel.terms.mk_c(ptys[opi])
@@ -1131,20 +1148,26 @@ impl DepElabState {
             var or_i = other_fvs.len()
             while or_i > 0 {
                 or_i = v_dec(or_i)
-                let dom = self.kernel.terms.mk_c(other_tys[or_i])
-                minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
+                if or_i < other_tys.len() && or_i < other_names.len() {
+                    let dom = self.kernel.terms.mk_c(other_tys[or_i])
+                    minor = self.mk_lam_fv(other_fvs[or_i], other_names[or_i], dom, minor)
+                }
             }
             var ir_i = ih_fvs.len()
             while ir_i > 0 {
                 ir_i = v_dec(ir_i)
-                minor = self.mk_lam_fv(ih_fvs[ir_i], "ih", ih_tys[ir_i], minor)
+                if ir_i < ih_tys.len() {
+                    minor = self.mk_lam_fv(ih_fvs[ir_i], "ih", ih_tys[ir_i], minor)
+                }
             }
             var fr_i = field_fvs.len()
             while fr_i > 0 {
                 fr_i = v_dec(fr_i)
-                let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
-                let fnm = if fr_i < bnames.len() { bnames[fr_i] } else { "f" }
-                minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
+                if fr_i < ctor.field_tys.len() {
+                    let dom = self.kernel.terms.mk_c(ctor.field_tys[fr_i])
+                    let fnm = if fr_i < bnames.len() { bnames[fr_i] } else { "f" }
+                    minor = self.mk_lam_fv(field_fvs[fr_i], fnm, dom, minor)
+                }
             }
             minors.push(minor)
             ci_k = v_inc(ci_k)
@@ -1188,8 +1211,10 @@ impl DepElabState {
         var pr2 = param_fvs.len()
         while pr2 > 0 {
             pr2 = v_dec(pr2)
-            let dom = self.kernel.terms.mk_c(ptys[pr2])
-            thm_val = self.mk_lam_fv(param_fvs[pr2], pnames[pr2], dom, thm_val)
+            if pr2 < ptys.len() && pr2 < pnames.len() {
+                let dom = self.kernel.terms.mk_c(ptys[pr2])
+                thm_val = self.mk_lam_fv(param_fvs[pr2], pnames[pr2], dom, thm_val)
+            }
         }
 
         let empty_lp List[Text] = []

@@ -418,8 +418,40 @@ impl VerifierGoalEngine {
         src Text,
         rep VerifyReport,
         off Int
-    ) CursorProofGoals {
-        let ctx = syntax.CursorContextExtractor.extract(parsed.arena, parsed.program, src, off)
+    ) CursorProofGoals
+        ensures parsed.program.decls.len() == 0 => !result.in_proof
+    {
+        if parsed.program.decls.len() == 0 {
+            let ctx0 = syntax.CursorContextExtractor.extract(parsed.arena, parsed.program, src, off)
+            return CursorProofGoals {
+                in_proof = false
+                theorem = ""
+                decl_kind = ""
+                status = "none"
+                pin_target = ""
+                branch = ""
+                branch_assumptions = []
+                clauses = []
+                hypotheses = []
+                goals = []
+                outstanding_goals = []
+                has_sorry = false
+                transitively_tainted = false
+                taint_chain = []
+                dep_kernel_replayed = false
+                active_step_index = -1
+                step_tactic = ""
+                step_goal_before = ""
+                step_goal_after = ""
+                step_history = []
+                calc_edges = []
+                exposed_tactics = CheckedTacticKind.exposed_tactic_names()
+                cursor_line = ctx0.cursor_line
+                cursor_col = ctx0.cursor_col
+            }
+        }
+        let parsed_arg = parsed
+        let ctx = syntax.CursorContextExtractor.extract(parsed_arg.arena, parsed_arg.program, src, off)
         if !ctx.found_decl {
             return CursorProofGoals {
                 in_proof = false
@@ -746,7 +778,9 @@ impl VerifierGoalEngine {
         rep VerifyReport,
         line_1based Int,
         col_1based Int
-    ) CursorProofGoals {
+    ) CursorProofGoals
+        ensures parsed.program.decls.len() == 0 => !result.in_proof
+    {
         let off = syntax.CursorContextExtractor.line_col_1based_to_offset(src, line_1based, col_1based)
         VerifierGoalEngine.query_at_offset(parsed, src, rep, off)
     }

@@ -14,7 +14,7 @@ import taut_compiler.syntax
 
 /// Converts a record `where` sub-expression over fields and `len(field)` into a prefixed `LinExpr`
 /// supporting `+`, `-`, unary `-`, constant-scaled `*`, and bilinear field products.
-pub pure fn where_expr_to_prefixed_scaled_lin(
+pure fn where_expr_to_prefixed_scaled_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     prefix Text,
@@ -254,7 +254,7 @@ pure fn prefix_arg_lin_and_seed_ivs(lin LinExpr, src_env L0Env, inout dst_env L0
 
 /// Copies symbolic container lengths (`sym_len_lin`), linear aliases (`local_sym_lin`), and
 /// Euclidean `div_facts` for record literal field `fnm` (`sfn = "self." ++ fnm`) into `lit_env`.
-pub pure fn seed_record_lit_scaled_facts(
+pure fn seed_record_lit_scaled_facts(
     arena syntax.AstArena,
     fnm Text,
     sfn Text,
@@ -331,14 +331,26 @@ pure fn map_call_req_term_key(
     pnames List[Text],
     env L0Env
 ) Text {
+    map_call_req_term_key_d(raw_key, self_key, arg_keys, pnames, env, 0)
+}
+
+pure fn map_call_req_term_key_d(
+    raw_key Text,
+    self_key Text,
+    arg_keys List[Text],
+    pnames List[Text],
+    env L0Env,
+    depth Int
+) Text {
+    if depth > 16 { return "" }
     if raw_key.starts_with("#len:") && raw_key.len() > 5 {
-        let inner = map_call_req_term_key(raw_key[5..raw_key.len()], self_key, arg_keys, pnames, env)
+        let inner = map_call_req_term_key_d(raw_key[5..raw_key.len()], self_key, arg_keys, pnames, env, v_inc(depth))
         return if inner.is_empty() { "" } else { "#len:" ++ inner }
     }
     let (is_mul, ma, mb) = split_mul_sym_key(raw_key)
     if is_mul {
-        let mma = map_call_req_term_key(ma, self_key, arg_keys, pnames, env)
-        let mmb = map_call_req_term_key(mb, self_key, arg_keys, pnames, env)
+        let mma = map_call_req_term_key_d(ma, self_key, arg_keys, pnames, env, v_inc(depth))
+        let mmb = map_call_req_term_key_d(mb, self_key, arg_keys, pnames, env, v_inc(depth))
         return if mma.is_empty() || mmb.is_empty() { "" } else { make_mul_sym_key(mma, mmb) }
     }
     let k = strip_old_wrapper(raw_key)
@@ -396,7 +408,7 @@ pure fn map_lin_to_call_env(
 
 /// Projects dotted container lengths, `eq_len`, `lt_len`, `local_rel_le`, `sym_len_lin`, and
 /// `lin_le_facts` from caller `env` into `call_env` for callee `requires` checking.
-pub pure fn project_relational_facts_to_call_env(
+pure fn project_relational_facts_to_call_env(
     arena syntax.AstArena,
     self_key Text,
     arg_keys List[Text],
@@ -607,7 +619,7 @@ pure fn eval_subst_rel_slice_lin(
 
 /// Proves a callee `requires` clause (recursing across `&&` conjuncts) directly in caller `env`
 /// using capture-avoiding substitution `P[args/params, self_eid/self]` + `prove_relational_lin_le_zero`.
-pub pure fn prove_callee_requires_in_caller_env(
+pure fn prove_callee_requires_in_caller_env(
     arena syntax.AstArena,
     cid syntax.ExprId,
     pnames List[Text],
@@ -631,7 +643,7 @@ pub pure fn prove_callee_requires_in_caller_env(
     prove_subst_req_conjunct(arena, cid, snames, sexprs, env, 0)
 }
 
-pub pure fn prove_subst_req_conjunct(
+pure fn prove_subst_req_conjunct(
     arena syntax.AstArena,
     cid syntax.ExprId,
     snames List[Text],
@@ -697,7 +709,10 @@ pub record VerifyOrderEntry {
 pub pure fn compute_callee_first_verify_order(
     arena syntax.AstArena,
     prog syntax.ProgramNode
-) List[VerifyOrderEntry] {
+) List[VerifyOrderEntry]
+    ensures prog.decls.len() == 0 => result.len() == 0
+{
+    if prog.decls.len() == 0 { return [] }
     var entries List[VerifyOrderEntry] = []
     var name_idx = StrIndex.with_capacity(64)
     var short_counts = StrIndex.with_capacity(64)
@@ -967,5 +982,48 @@ pure fn collect_verify_order_callees_expr(
             )
         }
         ami = v_inc(ami)
+    }
+}
+
+impl L0Verifier {
+    /// Seeds `result.0`, `result.1`, ... element intervals/tags when returning a tuple literal `(e0, e1, ...)`.
+    pure fn seed_ret_tuple_elems(
+        inout self,
+        arena syntax.AstArena,
+        var_name Text,
+        rn syntax.ExprNode,
+        pre_env L0Env,
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) {
+        var ti = 0
+        while ti < rn.args.len() {
+            let ek = var_name ++ "." ++ text.from_int(ti)
+            let eiv = self.eval_expr_silent(arena, rn.args[ti], pre_env, types)
+            if !eiv.empty { env.set(ek, eiv) }
+            let liv = eval_expr_len_iv(arena, rn.args[ti], pre_env, 0)
+            if !liv.empty && !liv.is_top() { env.set_len(ek, liv) }
+            match arena_get_expr(arena, rn.args[ti]) {
+                Some(fe) => if fe.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                    env.set_bool_fact(ek, fe.text == "true")
+                } else if fe.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    match pre_env.get_bool_fact(fe.text) {
+                        Some(bv) => { env.set_bool_fact(ek, bv) }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            let is_int = expr_is_proven_int_in_env(arena, rn.args[ti], pre_env, 0)
+            let is_i64 = expr_is_proven_i64_in_env(arena, rn.args[ti], pre_env, 0)
+            if is_int || is_i64 { env.record_var_type_tags(ek, is_int, is_i64, false, false) }
+            match extract_ident_or_raw_in_env(arena, rn.args[ti], pre_env) {
+                Some(sk) => if list_has_text(pre_env.nominal_raw_vars, sk) { env.add_nominal_raw_var(ek) }
+                None => {}
+            }
+            self.seed_ret_record_fields(arena, ek, rn.args[ti], pre_env, env, types, v_inc(depth))
+            ti = v_inc(ti)
+        }
     }
 }

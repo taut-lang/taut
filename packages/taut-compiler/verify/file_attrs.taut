@@ -347,6 +347,16 @@ impl FileAttrNormalizer {
         arena syntax.AstArena,
         prog syntax.ProgramNode
     ) (List[syntax.AttrNode], List[Diag]) {
+        FileAttrNormalizer.collect_and_validate_file_attrs_impl(arena, prog)
+    }
+
+    pure fn collect_and_validate_file_attrs_impl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) (List[syntax.AttrNode], List[Diag]) {
+        if prog.decls.len() == 0 {
+            return ([], [])
+        }
         var file_attrs List[syntax.AttrNode] = []
         var diags List[Diag] = []
         var saw_non_file = false
@@ -412,15 +422,23 @@ impl FileAttrNormalizer {
     /// and expands effective attributes onto every function and `impl` method in the returned
     /// `ParseOutput` so every downstream pass observes identical attributes with zero duplication.
     pub pure fn normalize_parsed(parsed syntax.ParseOutput) (syntax.ParseOutput, List[Diag]) {
+        FileAttrNormalizer.normalize_parsed_impl(parsed)
+    }
+
+    pure fn normalize_parsed_impl(parsed syntax.ParseOutput) (syntax.ParseOutput, List[Diag]) {
+        if parsed.program.decls.len() == 0 {
+            return (parsed, [])
+        }
+        let parsed_arg = parsed
         let (file_attrs, init_diags) = FileAttrNormalizer.collect_and_validate_file_attrs(
-            parsed.arena,
-            parsed.program
+            parsed_arg.arena,
+            parsed_arg.program
         )
         var diags = init_diags
-        var norm_arena = parsed.arena
+        var norm_arena = parsed_arg.arena
         var di = 0
-        while di < parsed.program.decls.len() {
-            let did = parsed.program.decls[di]
+        while di < parsed_arg.program.decls.len() {
+            let did = parsed_arg.program.decls[di]
             let idx = did.raw() - 1
             if idx >= 0 && idx < norm_arena.decls.len() {
                 let d = norm_arena.decls[idx]
@@ -496,8 +514,8 @@ impl FileAttrNormalizer {
         }
         let norm_parsed = syntax.ParseOutput {
             arena = norm_arena
-            program = parsed.program
-            errors = parsed.errors
+            program = parsed_arg.program
+            errors = parsed_arg.errors
         }
         (norm_parsed, diags)
     }
@@ -658,7 +676,10 @@ impl FileAttrNormalizer {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         inout diags List[Diag]
-    ) {
+    )
+        ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
+    {
+        if prog.decls.len() == 0 { return }
         var di = 0
         while di < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[di]) {
@@ -726,6 +747,23 @@ impl FileAttrNormalizer {
     /// delete the `@file(...)` headers and lower them strictly onto THIS file's own declarations
     /// (preventing any cross-file `@file(...)` leakage during multi-file package bundling!).
     pub pure fn lower_file_attrs_for_bundle(
+        fpath Text,
+        src Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode
+    ) Result[List[FileAttrSourceEdit], Text]
+        ensures match result { Ok(_) => true, Err(_) => prog.decls.len() > 0 }
+    {
+        if prog.decls.len() == 0 {
+            return Ok([])
+        }
+        match FileAttrNormalizer.lower_file_attrs_for_bundle_impl(fpath, src, arena, prog) {
+            Ok(es) => Ok(es)
+            Err(e) => Err(e)
+        }
+    }
+
+    pure fn lower_file_attrs_for_bundle_impl(
         fpath Text,
         src Text,
         arena syntax.AstArena,
