@@ -531,7 +531,8 @@ impl EffectAnalyzer {
                     if !list_has_text(env.scope_vars, recv.text)
                         && env.lookup_var_ty(recv.text).is_empty()
                         && self.find_idx(recv.text) < 0
-                        && effect_is_pure_syntax_parser_call("syntax", recv.text, mname) {
+                        && (effect_is_pure_syntax_parser_call("syntax", recv.text, mname)
+                        || (recv.text == "AtomicInt" && mname == "new")) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -552,7 +553,7 @@ impl EffectAnalyzer {
                         && ((((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
                             || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
                         || (recv.text.match("Wrapping" | "Saturating" | "ModInt") && mname.match("new" | "from_bits" | "try_from"))
-                        || (recv.text.match("Ptr" | "MutPtr") && mname.match("of" | "null"))
+                        || (recv.text.match("Ptr" | "MutPtr") && mname.match("of" | "null" | "from_int"))
                         || (recv.text.match("types" | "core")
                             && effect_is_pure_std_zero_heap_intrinsic(mname))) {
                         self.propagate_arg_closure_mutations(
@@ -869,6 +870,7 @@ impl EffectAnalyzer {
                 return res
             }
             if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
+                || effect_is_atomic_instance_method(short_head, mname)
                 || (recv_head.match("Wrapping" | "Saturating" | "ModInt")
                 && mname.match("new" | "from_bits" | "try_from" | "rotate_left" | "rotate_right" | "pow" | "inv"))
                 || (mname == "name" && en.args.len() == 0 && list_has_text(self.enum_name_types, short_head))
@@ -989,9 +991,10 @@ impl EffectAnalyzer {
         if effect_is_text_builder_method(mname) {
             res.mask.heap_alloc = true; return res
         }
-        if mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
+        if effect_is_ptr_instance_extra(recv_ty, mname)
+            || (mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
             && recv_ty.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" |
-            "UInt64" | "USize") {
+                "UInt64" | "USize")) {
             return res
         }
         discard res.mask.union_with(EffectMask.all())

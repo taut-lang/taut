@@ -183,13 +183,15 @@ impl ProofCoverageReport {
 }
 
 record FnScan {
-    has_unsafe Bool, depth_exceeded Bool, has_loop Bool, has_unproved_loop Bool, unann_ln Option[Int]
-    has_mut_io_rec Bool, has_io_or_rec Bool, has_io_call Bool, local_vars List[Text]
+    has_unsafe Bool, has_extern_call Bool, depth_exceeded Bool, has_loop Bool, has_unproved_loop Bool
+    unann_ln Option[Int], has_mut_io_rec Bool, has_io_or_rec Bool, has_io_call Bool, has_self_rec Bool
+    local_vars List[Text]
 }
 record CovMeta { rid Text, qn Text, file Text, line Int }
 record CovCtx {
     target Text, src Text, arena sx.AstArena, rep tv.VerifyReport
-    eps List[tk.PropertyEndpoint], vidx CovVerifyIdx, auto_loops List[Int], auto_recs List[Text], proved_fns tv.StrIndex
+    eps List[tk.PropertyEndpoint], vidx CovVerifyIdx, auto_loops List[Int], auto_recs List[Text]
+    proved_fns tv.StrIndex, extern_fns tv.StrIndex
     root Text, fdir Text, off Int
 }
 
@@ -238,52 +240,6 @@ pure fn cov_has_int(xs List[Int], v Int) Bool {
     }
     false
 }
-pure fn cov_collect_auto_loops(rep tv.VerifyReport, off Int) List[Int] {
-    var out List[Int] = []
-    var i = 0
-    while i < rep.proofs.len() {
-        let p = rep.proofs[i]
-        if p.detail.starts_with("auto-counted loop ") {
-            let ln = if p.line >= off { p.line - off } else { p.line }
-            if !cov_has_int(out, ln) { out.push(ln) }
-        }
-        i = d_inc(i)
-    }
-    out
-}
-pure fn cov_slice_auto_loops(all_loops List[Int], off Int, line_cnt Int) List[Int] {
-    var out List[Int] = []
-    let hi = d_add(off, line_cnt)
-    var i = 0
-    while i < all_loops.len() {
-        let ln = all_loops[i]
-        if ln > off && (line_cnt <= 0 || ln <= hi) {
-            out.push(ln - off)
-        }
-        i = d_inc(i)
-    }
-    out
-}
-pure fn cov_collect_auto_recs(rep tv.VerifyReport) List[Text] {
-    var out List[Text] = []
-    let pfx = "auto-bounded recursion `"
-    var i = 0
-    while i < rep.proofs.len() {
-        let det = rep.proofs[i].detail
-        if det.starts_with(pfx) && det.len() > pfx.len() {
-            let rest = det[pfx.len()..det.len()]
-            match rest.find("`") {
-                Some(ep) => if ep > 0 {
-                    let nm = rest[0..ep]
-                    if !cov_has_text(out, nm) { out.push(nm) }
-                }
-                None => {}
-            }
-        }
-        i = d_inc(i)
-    }
-    out
-}
 pure fn cov_ek(en sx.ExprNode, k sx.ExprKind) Bool { en.kind.tag() == k.tag() }
 pure fn cov_ident(a sx.AstArena, eid sx.ExprId) Text {
     match tv.arena_get_expr(a, eid) { Some(c) => if cov_ek(c, sx.ExprKind.ExIdent) { c.text } else { "" }, None => "" }
@@ -306,7 +262,15 @@ pure fn cov_path(a sx.AstArena, eid sx.ExprId, d Int) Bool {
     match tv.arena_get_expr(a, eid) { Some(en) => cov_ek(en, sx.ExprKind.ExIdent) || (cov_ek(en, sx.ExprKind.ExField) && cov_path(a, en.lhs, d_inc(d))), None => false }
 }
 
-pure fn scan_expr(a sx.AstArena, eid sx.ExprId, nm Text, auto_loops List[Int], d Int, inout s FnScan) {
+pure fn scan_expr(
+    a sx.AstArena,
+    eid sx.ExprId,
+    nm Text,
+    auto_loops List[Int],
+    extern_fns tv.StrIndex,
+    d Int,
+    inout s FnScan
+) {
     if !eid.is_some() { return }
     if d > 64 { return cov_taint(s) }
     var cur_eid = eid
@@ -317,7 +281,7 @@ pure fn scan_expr(a sx.AstArena, eid sx.ExprId, nm Text, auto_loops List[Int], d
     while unwind < 512 {
         let cen = match tv.arena_get_expr(a, cur_eid) { Some(v) => v, None => { return } }
         if cov_ek(cen, sx.ExprKind.ExBinary) && cen.bin_op.tag() == sx.BinOpKind.BinConcat.tag() {
-            scan_expr(a, cen.rhs, nm, auto_loops, nd, s)
+            scan_expr(a, cen.rhs, nm, auto_loops, extern_fns, nd, s)
             cur_eid = cen.lhs
             unwind = d_inc(unwind)
         } else {
@@ -330,6 +294,10 @@ pure fn scan_expr(a sx.AstArena, eid sx.ExprId, nm Text, auto_loops List[Int], d
         s.has_mut_io_rec = true; s.has_io_or_rec = true; s.has_io_call = true
     }
     let h = cov_ident(a, en.lhs)
+    if cov_ek(en, sx.ExprKind.ExCall) && !h.is_empty() && extern_fns.get(h) >= 0
+        && !cov_has_text(s.local_vars, h) {
+        s.has_extern_call = true
+    }
     if (cov_ek(en, sx.ExprKind.ExCall) && h.match("print" | "println" | "eprint" | "eprintln"))
         || (cov_ek(en, sx.ExprKind.ExMethodCall) && h.match("io" | "fs" | "process" | "os" | "net" | "env")
         && !cov_has_text(s.local_vars, h)) {
@@ -337,22 +305,30 @@ pure fn scan_expr(a sx.AstArena, eid sx.ExprId, nm Text, auto_loops List[Int], d
     }
     if (cov_ek(en, sx.ExprKind.ExCall) && h == nm)
         || (cov_ek(en, sx.ExprKind.ExMethodCall) && h == "self" && en.text == nm) {
-        s.has_mut_io_rec = true; s.has_io_or_rec = true
+        s.has_mut_io_rec = true; s.has_io_or_rec = true; s.has_self_rec = true
     }
-    scan_expr(a, en.lhs, nm, auto_loops, nd, s); scan_expr(a, en.rhs, nm, auto_loops, nd, s)
-    scan_expr(a, en.cond, nm, auto_loops, nd, s); scan_stmts(a, en.stmts, nm, auto_loops, nd, s)
+    scan_expr(a, en.lhs, nm, auto_loops, extern_fns, nd, s); scan_expr(a, en.rhs, nm, auto_loops, extern_fns, nd, s)
+    scan_expr(a, en.cond, nm, auto_loops, extern_fns, nd, s); scan_stmts(a, en.stmts, nm, auto_loops, extern_fns, nd, s)
     var i = 0; while i < en.args.len() {
-        scan_expr(a, en.args[i], nm, auto_loops, nd, s)
+        scan_expr(a, en.args[i], nm, auto_loops, extern_fns, nd, s)
         i = d_inc(i)
     }
     var j = 0; while j < en.arms.len() {
-        scan_expr(a, en.arms[j].guard, nm, auto_loops, nd, s)
-        scan_expr(a, en.arms[j].body, nm, auto_loops, nd, s)
+        scan_expr(a, en.arms[j].guard, nm, auto_loops, extern_fns, nd, s)
+        scan_expr(a, en.arms[j].body, nm, auto_loops, extern_fns, nd, s)
         j = d_inc(j)
     }
 }
 
-pure fn scan_stmts(a sx.AstArena, stmts List[sx.StmtId], nm Text, auto_loops List[Int], d Int, inout s FnScan) {
+pure fn scan_stmts(
+    a sx.AstArena,
+    stmts List[sx.StmtId],
+    nm Text,
+    auto_loops List[Int],
+    extern_fns tv.StrIndex,
+    d Int,
+    inout s FnScan
+) {
     if stmts.len() == 0 { return }
     if d > 64 { return cov_taint(s) }
     let nd = d_inc(d); var i = 0
@@ -378,8 +354,8 @@ pure fn scan_stmts(a sx.AstArena, stmts List[sx.StmtId], nm Text, auto_loops Lis
                 s.has_io_call = true
             }
         }
-        scan_expr(a, st.lhs, nm, auto_loops, nd, s); scan_expr(a, st.expr, nm, auto_loops, nd, s)
-        scan_stmts(a, st.body, nm, auto_loops, nd, s); scan_stmts(a, st.else_body, nm, auto_loops, nd, s)
+        scan_expr(a, st.lhs, nm, auto_loops, extern_fns, nd, s); scan_expr(a, st.expr, nm, auto_loops, extern_fns, nd, s)
+        scan_stmts(a, st.body, nm, auto_loops, extern_fns, nd, s); scan_stmts(a, st.else_body, nm, auto_loops, extern_fns, nd, s)
         i = d_inc(i)
     }
 }
@@ -1036,9 +1012,9 @@ impl ProofCoverageReporter {
         }
         let m = CovMeta { rid = "root_" ++ text.from_int(ridx), qn = d.name, file = ctx.target, line = d.span.line }
         var sc = FnScan {
-            has_unsafe = d.is_unsafe, depth_exceeded = false, has_loop = false, has_unproved_loop = false
-            unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false, has_io_call = false
-            local_vars = []
+            has_unsafe = d.is_unsafe, has_extern_call = false, depth_exceeded = false, has_loop = false
+            has_unproved_loop = false, unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false
+            has_io_call = false, has_self_rec = false, local_vars = []
         }
         var pi = 0
         while pi < d.params.len() {
@@ -1048,7 +1024,7 @@ impl ProofCoverageReporter {
             }
             pi = d_inc(pi)
         }
-        scan_stmts(ctx.arena, d.body, d.name, ctx.auto_loops, 0, sc)
+        scan_stmts(ctx.arena, d.body, d.name, ctx.auto_loops, ctx.extern_fns, 0, sc)
         if sc.has_unsafe {
             let g1 = m.gap(CoverageGapReason.UnsafeOrExtern, "`unsafe` trust boundary in `main`")
             return Some(g1)
@@ -1097,9 +1073,9 @@ impl ProofCoverageReporter {
             return m.gap(CoverageGapReason.UnprovedObligation, "unfinished proof goal (`sorry()`) or transitive `sorry()` dependency")
         }
         var sc = FnScan {
-            has_unsafe = d.is_unsafe, depth_exceeded = false, has_loop = false, has_unproved_loop = false
-            unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false, has_io_call = false
-            local_vars = []
+            has_unsafe = d.is_unsafe, has_extern_call = false, depth_exceeded = false, has_loop = false
+            has_unproved_loop = false, unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false
+            has_io_call = false, has_self_rec = false, local_vars = []
         }
         var pi = 0; var has_inout = false; while pi < d.params.len() {
             if d.params[pi].is_inout { has_inout = true }
@@ -1107,7 +1083,7 @@ impl ProofCoverageReporter {
             if d.params[pi].has_def
                 && receipt_expr_has_unsafe(ctx.arena, d.params[pi].def_expr, 0) { sc.has_unsafe = true }; pi = d_inc(pi)
         }
-        scan_stmts(ctx.arena, d.body, d.name, ctx.auto_loops, 0, sc)
+        scan_stmts(ctx.arena, d.body, d.name, ctx.auto_loops, ctx.extern_fns, 0, sc)
         var ci = 0; var has_ens = false; var has_nonvac_ens = false; while ci < d.clauses.len() {
             if tv.classify_fn_clause(ctx.src, ctx.arena, d.clauses[ci]).tag() == tv.FnClauseKind.FnEnsures.tag() {
                 has_ens = true
@@ -1116,6 +1092,9 @@ impl ProofCoverageReporter {
             if receipt_expr_has_unsafe(ctx.arena, d.clauses[ci], 0) { sc.has_unsafe = true }; ci = d_inc(ci)
         }
         if sc.has_unsafe { return m.gap(CoverageGapReason.UnsafeOrExtern, "`unsafe` trust boundary") }
+        if sc.has_extern_call {
+            return m.gap(CoverageGapReason.UnsafeOrExtern, "direct `extern \"C\"` call trust boundary")
+        }
         if sc.depth_exceeded {
             return m.gap(CoverageGapReason.UnprovedObligation, "AST scan depth limit exceeded (fail-closed)")
         }
@@ -1237,18 +1216,28 @@ impl ProofCoverageReporter {
             if is_priv { return m.auto(tp, ts, true, "transparent_pure_def: private helper") }
             match cov_pub_transparent(ctx.arena, d, ctx.proved_fns) { Some(k) => { return m.auto(tp, ts, true, "transparent_pure_def: " ++ k) }, None => {} }
         }
-        if !is_priv && !is_rec {
-            let owner_nm = match qn.rfind(".") {
-                Some(dp) => {
-                    let pre = qn[0..dp]
-                    match pre.rfind("::") { Some(cp) => pre[cp + 2..pre.len()], None => pre }
-                }
-                None => ""
+        let owner_nm = match qn.rfind(".") {
+            Some(dp) => {
+                let pre = qn[0..dp]
+                match pre.rfind("::") { Some(cp) => pre[cp + 2..pre.len()], None => pre }
             }
+            None => ""
+        }
+        if !is_priv && !is_rec {
             match cov_pub_transparent_ext(ctx.arena, d, owner_nm, ctx.proved_fns, has_inout, vs, sc) {
                 Some(k) => { return m.auto(tp, ts, true, "transparent_pure_def: " ++ k) }
                 None => {}
             }
+        }
+        if cov_verified_unit_delegation(
+            ctx.arena, d, owner_nm, ctx.rep.hir.types, ctx.proved_fns, ctx.extern_fns, has_inout, vs, sc
+        ) {
+            return m.auto(
+                "VerifiedUnitDelegation",
+                "UnitDelegation+L0",
+                true,
+                "verified trap-free `Unit` delegation to proved callee(s)"
+            )
         }
         if !is_priv && d.is_pure && !vs.has_diag && vs.bad_cl == 0 && !tv.attrs_has(d.attrs, "verify.opaque")
             && !has_inout && !sc.has_unproved_loop && !is_rec && !vs.has_io

@@ -350,6 +350,77 @@ impl Resolver {
         }
     }
 
+    /// Resolves built-in `Ptr[T]`/`MutPtr[T]` and `AtomicInt` instance methods to exact return types.
+    pure fn resolve_builtin_ptr_or_atomic_instance_call(
+        inout self,
+        eid syntax.ExprId,
+        recv_id SemTypeId,
+        recv_t Ty,
+        recv_owner Text,
+        method_name Text,
+        argc Int
+    ) Option[SemTypeId] {
+        if recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[")
+            || recv_t.name.starts_with("MutPtr[") {
+            var rty_opt Option[SemTypeId] = None
+            if method_name.match("read" | "read_volatile") && argc == 0 {
+                if recv_t.elem.raw() > 0 {
+                    rty_opt = Some(recv_t.elem)
+                } else if recv_t.name.contains("[UInt8]") || recv_t.name.contains("[Byte]") {
+                    rty_opt = Some(self.types.lookup_named_type("UInt8"))
+                } else if recv_t.name.contains("[UInt32]") {
+                    rty_opt = Some(self.types.lookup_named_type("UInt32"))
+                } else if recv_t.name.contains("[UInt16]") {
+                    rty_opt = Some(self.types.lookup_named_type("UInt16"))
+                } else if recv_t.name.contains("[UInt64]") {
+                    rty_opt = Some(self.types.lookup_named_type("UInt64"))
+                } else {
+                    rty_opt = Some(self.types.ty_int())
+                }
+            } else if method_name.match("write" | "write_volatile") && argc == 1 {
+                rty_opt = Some(self.types.ty_unit())
+            } else if method_name.match("raw" | "addr") && argc == 0 {
+                rty_opt = Some(self.types.lookup_named_type("USize"))
+            } else if method_name == "as_int" && argc == 0 {
+                rty_opt = Some(self.types.ty_int())
+            } else if method_name == "is_null" && argc == 0 {
+                rty_opt = Some(self.types.ty_bool())
+            } else if method_name.match("offset" | "add" | "sub") && argc == 1 {
+                rty_opt = Some(recv_id)
+            } else if method_name == "as_ptr" && argc == 0 {
+                rty_opt = Some(self.types.intern_compound(
+                        TyKind.TyUnknown, "Ptr", recv_t.elem, self.types.ty_unknown()
+                ))
+            }
+            match rty_opt {
+                Some(rt) => {
+                    self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, method_name, recv_t.name)
+                    return Some(rt)
+                }
+                None => { return None }
+            }
+        }
+        if recv_owner != "AtomicInt" { return None }
+        var aty_opt Option[SemTypeId] = None
+        if method_name == "load" && (argc == 0 || argc == 1) {
+            aty_opt = Some(self.types.ty_int())
+        } else if method_name == "store" && (argc == 1 || argc == 2) {
+            aty_opt = Some(self.types.ty_unit())
+        } else if method_name.match("fetch_add" | "fetch_sub" | "swap") && (argc == 1 || argc == 2) {
+            aty_opt = Some(self.types.ty_int())
+        } else if (method_name == "cas" && (argc == 2 || argc == 3))
+            || (method_name == "compare_exchange" && argc.match(2 | 3 | 4)) {
+            aty_opt = Some(self.types.ty_bool())
+        }
+        match aty_opt {
+            Some(rt) => {
+                self.hir.record_resolved_call(eid, ResolvedCallKind.RcBuiltin, method_name, "AtomicInt")
+                Some(rt)
+            }
+            None => None
+        }
+    }
+
     /// Resolves built-in SIMD vector static constructors (`Float32x4.splat`/`new`/`load`,
     /// `Int32x4.new`/`splat`, `Float64x2`/`Float64x4`/`Float32x8`/`Int64x2`/`Int64x4`/`UInt8x16`/`V128`).
     /// Unknown associated methods return `None` so callers fail closed with `E0207`.
@@ -659,5 +730,76 @@ impl TypeTable {
             discard self.intern_prim(TyKind.TyRecord, simds[si])
             si = v_inc(si)
         }
+        discard self.intern_prim(TyKind.TyRecord, "AtomicInt")
+    }
+
+    pub pure fn find_enum(self, name Text) Option[EnumInfo]
+        ensures match result {
+        Some(_) => self.enums.len() > 0
+        None => true
+    }
+    {
+        if self.enums.len() == 0 { return None }
+        let hit = self.enum_idx.get(name)
+        if hit >= 0 && hit < self.enums.len() { return Some(self.enums[hit]) }
+        if self.enum_idx.indexed_len < self.enums.len() {
+            var i = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
+            while i < self.enums.len() {
+                if self.enums[i].name == name { return Some(self.enums[i]) }
+                i = v_inc(i)
+            }
+        }
+        if name.contains("[") {
+            let base = strip_generic_inst_args(name)
+            if base != name {
+                let hit2 = self.enum_idx.get(base)
+                if hit2 >= 0 && hit2 < self.enums.len() { return Some(self.enums[hit2]) }
+                if self.enum_idx.indexed_len < self.enums.len() {
+                    var j = if self.enum_idx.indexed_len > 0 { self.enum_idx.indexed_len } else { 0 }
+                    while j < self.enums.len() {
+                        if self.enums[j].name == base { return Some(self.enums[j]) }
+                        j = v_inc(j)
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub pure fn find_method(self, owner Text, mname Text) Option[MethodInfo]
+        ensures match result {
+        Some(_) => self.methods.len() > 0
+        None => true
+    }
+    {
+        if self.methods.len() == 0 { return None }
+        let hit = self.method_idx.get(owner, mname)
+        if hit >= 0 && hit < self.methods.len() { return Some(self.methods[hit]) }
+        if self.method_idx.indexed_len < self.methods.len() {
+            var i = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
+            while i < self.methods.len() {
+                if self.methods[i].owner == owner && self.methods[i].name == mname {
+                    return Some(self.methods[i])
+                }
+                i = v_inc(i)
+            }
+        }
+        if owner.contains("[") {
+            let base = strip_generic_inst_args(owner)
+            if base != owner {
+                let hit2 = self.method_idx.get(base, mname)
+                if hit2 >= 0 && hit2 < self.methods.len() { return Some(self.methods[hit2]) }
+                if self.method_idx.indexed_len < self.methods.len() {
+                    var j = if self.method_idx.indexed_len > 0 { self.method_idx.indexed_len } else { 0 }
+                    while j < self.methods.len() {
+                        if self.methods[j].owner == base && self.methods[j].name == mname {
+                            return Some(self.methods[j])
+                        }
+                        j = v_inc(j)
+                    }
+                }
+            }
+        }
+        None
     }
 }

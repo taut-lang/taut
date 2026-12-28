@@ -2227,8 +2227,372 @@ theorem thm_l0_partial_desync_unsound_counterexample :
   decide
 
 -- ============================================================================
--- Mandatory `#print axioms` Audit for ALL 105 New DEF-306 / SIMD / DEF-287 Theorems
+-- 8. Stage-3 Verifier Completeness & Soundness: `Ptr`/`MutPtr`, `AtomicInt`,
+--    and Verified Trap-Free `Unit`-Returning Delegation Adapters
 -- ============================================================================
+
+inductive PtrKindM where
+  | ptr
+  | mutPtr
+  deriving DecidableEq, BEq
+
+inductive PtrRetTyM where
+  | selfPtr (k : PtrKindM)
+  | constPtr
+  | elem
+  | usize
+  | int
+  | bool
+  | unit
+  deriving DecidableEq, BEq
+
+/-- Exact mirror of `resolve_builtin_ptr_or_int_static_call` (`effects_bounds.taut`) for `Ptr`/`MutPtr`. -/
+def resolvePtrStaticCallM (k : PtrKindM) (method : String) (argc : Nat) : Option PtrRetTyM :=
+  if (method == "of" && argc == 1)
+      || (method == "null" && argc == 0)
+      || (method == "from_int" && argc == 1) then
+    some (.selfPtr k)
+  else
+    none
+
+/-- Exact mirror of `resolve_builtin_ptr_instance_call` (`overload_variadic.taut`) + `read`/`write` (`resolve_expr.taut`). -/
+def resolvePtrInstanceCallM (k : PtrKindM) (method : String) (argc : Nat) : Option PtrRetTyM :=
+  if (method == "read" || method == "read_volatile") && argc == 0 then some .elem
+  else if (method == "write" || method == "write_volatile") && argc == 1 then some .unit
+  else if (method == "raw" || method == "addr") && argc == 0 then some .usize
+  else if method == "as_int" && argc == 0 then some .int
+  else if method == "is_null" && argc == 0 then some .bool
+  else if (method == "offset" || method == "add" || method == "sub") && argc == 1 then some (.selfPtr k)
+  else if method == "as_ptr" && argc == 0 then some .constPtr
+  else none
+
+inductive AtomicRetTyM where
+  | atomicInt
+  | int
+  | bool
+  | unit
+  deriving DecidableEq, BEq
+
+structure AtomicEffectM where
+  matched    : Bool
+  allocsHeap : Bool
+  hasIo      : Bool
+  mayTrap    : Bool
+  deriving DecidableEq, BEq
+
+/-- Exact mirror of `resolve_builtin_atomic_static_call` (`overload_variadic.taut`). -/
+def resolveAtomicStaticCallM (method : String) (argc : Nat) : Option AtomicRetTyM :=
+  if method == "new" && argc == 1 then some .atomicInt else none
+
+/-- Exact mirror of `resolve_builtin_atomic_instance_call` (`overload_variadic.taut`). -/
+def resolveAtomicInstanceCallM (method : String) (argc : Nat) : Option AtomicRetTyM :=
+  if method == "load" && (argc == 0 || argc == 1) then some .int
+  else if method == "store" && (argc == 1 || argc == 2) then some .unit
+  else if (method == "fetch_add" || method == "fetch_sub" || method == "swap") && (argc == 1 || argc == 2) then some .int
+  else if (method == "cas" && (argc == 2 || argc == 3))
+      || (method == "compare_exchange" && (argc == 2 || argc == 3 || argc == 4)) then some .bool
+  else none
+
+/-- Exact mirror of `AtomicInt` effect classification (`effects_calls.taut` / `effects_bounds.taut`). -/
+def classifyAtomicStaticEffectM (method : String) : AtomicEffectM :=
+  if method == "new" then
+    { matched := true, allocsHeap := true, hasIo := false, mayTrap := false }
+  else
+    { matched := false, allocsHeap := true, hasIo := true, mayTrap := true }
+
+def classifyAtomicInstanceEffectM (method : String) : AtomicEffectM :=
+  if method == "load" || method == "store" || method == "fetch_add" || method == "fetch_sub"
+      || method == "cas" || method == "compare_exchange" || method == "swap" then
+    { matched := true, allocsHeap := false, hasIo := false, mayTrap := false }
+  else
+    { matched := false, allocsHeap := true, hasIo := true, mayTrap := true }
+
+theorem thm_ptr_static_valid_calls :
+    resolvePtrStaticCallM .ptr "of" 1 = some (.selfPtr .ptr) ∧
+    resolvePtrStaticCallM .mutPtr "of" 1 = some (.selfPtr .mutPtr) ∧
+    resolvePtrStaticCallM .ptr "null" 0 = some (.selfPtr .ptr) ∧
+    resolvePtrStaticCallM .mutPtr "null" 0 = some (.selfPtr .mutPtr) ∧
+    resolvePtrStaticCallM .ptr "from_int" 1 = some (.selfPtr .ptr) ∧
+    resolvePtrStaticCallM .mutPtr "from_int" 1 = some (.selfPtr .mutPtr) := by
+  decide
+
+theorem thm_ptr_static_invalid_fails_closed (k : PtrKindM) (argc : Nat) :
+    resolvePtrStaticCallM k "bogus" argc = none ∧
+    resolvePtrStaticCallM k "of" 0 = none ∧
+    resolvePtrStaticCallM k "null" 1 = none ∧
+    resolvePtrStaticCallM k "from_int" 0 = none := by
+  cases k <;> simp [resolvePtrStaticCallM]
+
+theorem thm_ptr_instance_valid_calls (k : PtrKindM) :
+    resolvePtrInstanceCallM k "raw" 0 = some .usize ∧
+    resolvePtrInstanceCallM k "addr" 0 = some .usize ∧
+    resolvePtrInstanceCallM k "as_int" 0 = some .int ∧
+    resolvePtrInstanceCallM k "is_null" 0 = some .bool ∧
+    resolvePtrInstanceCallM k "offset" 1 = some (.selfPtr k) ∧
+    resolvePtrInstanceCallM k "add" 1 = some (.selfPtr k) ∧
+    resolvePtrInstanceCallM k "sub" 1 = some (.selfPtr k) ∧
+    resolvePtrInstanceCallM k "as_ptr" 0 = some .constPtr ∧
+    resolvePtrInstanceCallM k "read" 0 = some .elem ∧
+    resolvePtrInstanceCallM k "read_volatile" 0 = some .elem ∧
+    resolvePtrInstanceCallM k "write" 1 = some .unit ∧
+    resolvePtrInstanceCallM k "write_volatile" 1 = some .unit := by
+  cases k <;> decide
+
+theorem thm_ptr_instance_invalid_fails_closed (k : PtrKindM) (argc : Nat) :
+    resolvePtrInstanceCallM k "bogus_op" argc = none ∧
+    resolvePtrInstanceCallM k "offset" 0 = none ∧
+    resolvePtrInstanceCallM k "is_null" 1 = none := by
+  cases k <;> simp [resolvePtrInstanceCallM]
+
+theorem thm_atomic_new_resolves_and_allocs_heap :
+    resolveAtomicStaticCallM "new" 1 = some .atomicInt ∧
+    (classifyAtomicStaticEffectM "new").matched = true ∧
+    (classifyAtomicStaticEffectM "new").allocsHeap = true ∧
+    (classifyAtomicStaticEffectM "new").hasIo = false := by
+  decide
+
+theorem thm_atomic_static_unknown_or_wrong_arity_e0207 (argc : Nat) (hne : argc ≠ 1) :
+    resolveAtomicStaticCallM "bogus" argc = none ∧
+    resolveAtomicStaticCallM "new" argc = none := by
+  have h : (argc == 1) = false := beq_eq_false_iff_ne.mpr hne
+  simp [resolveAtomicStaticCallM, h]
+
+theorem thm_atomic_instance_methods_exact_types :
+    resolveAtomicInstanceCallM "load" 1 = some .int ∧
+    resolveAtomicInstanceCallM "load" 0 = some .int ∧
+    resolveAtomicInstanceCallM "store" 2 = some .unit ∧
+    resolveAtomicInstanceCallM "fetch_add" 2 = some .int ∧
+    resolveAtomicInstanceCallM "fetch_sub" 2 = some .int ∧
+    resolveAtomicInstanceCallM "cas" 3 = some .bool ∧
+    resolveAtomicInstanceCallM "compare_exchange" 3 = some .bool ∧
+    resolveAtomicInstanceCallM "swap" 2 = some .int := by
+  decide
+
+theorem thm_atomic_instance_zero_heap_non_io (m : String) (argc : Nat) (r : AtomicRetTyM)
+    (h : resolveAtomicInstanceCallM m argc = some r) :
+    (classifyAtomicInstanceEffectM m).matched = true ∧
+    (classifyAtomicInstanceEffectM m).allocsHeap = false ∧
+    (classifyAtomicInstanceEffectM m).hasIo = false ∧
+    (classifyAtomicInstanceEffectM m).mayTrap = false := by
+  unfold resolveAtomicInstanceCallM at h
+  split at h
+  · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; rcases hc with ⟨rfl, _⟩; decide
+  · split at h
+    · rename_i hc; simp only [Bool.and_eq_true, beq_iff_eq] at hc; rcases hc with ⟨rfl, _⟩; decide
+    · split at h
+      · rename_i hc
+        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hc
+        rcases hc.1 with (rfl | rfl) | rfl <;> decide
+      · split at h
+        · rename_i hc
+          simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hc
+          rcases hc with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> decide
+        · cases h
+
+theorem thm_atomic_instance_unknown_fails_closed (argc : Nat) :
+    resolveAtomicInstanceCallM "evil_io" argc = none ∧
+    (classifyAtomicInstanceEffectM "evil_io").matched = false ∧
+    (classifyAtomicInstanceEffectM "evil_io").hasIo = true := by
+  simp [resolveAtomicInstanceCallM, classifyAtomicInstanceEffectM]
+
+-- ============================================================================
+-- 8b. Sound Fail-Closed Verified `Unit`-Returning Delegation Adapter Model
+-- ============================================================================
+
+inductive CovBucketM where
+  | autoProvedByKernel
+  | externalLeanProved
+  | needsProofOrSpec
+  | ffiOrUnsafe
+  deriving DecidableEq, BEq
+
+def calleeVerifiedM : CovBucketM → Bool
+  | .autoProvedByKernel => true
+  | .externalLeanProved => true
+  | .needsProofOrSpec   => false
+  | .ffiOrUnsafe        => false
+
+structure UnitDelegInputM where
+  returnsUnit            : Bool
+  hasInout               : Bool
+  hasDiag                : Bool
+  hasUnsafe              : Bool
+  hasDirectExternCall    : Bool
+  hasUnprovedCheckOrTrap : Bool
+  hasUnprovedLoop        : Bool
+  hasIoCall              : Bool
+  isOpaque               : Bool
+  isRecursive            : Bool
+  bodyWellFormedDeleg    : Bool
+  callees                : List CovBucketM
+  deriving DecidableEq, BEq
+
+/-- Exact formal specification of `ProofCoverageReporter` verified `Unit`-returning delegation
+    classification (`cov_verified_unit_delegation` + `classify_impl_aware`). -/
+def classifyUnitDelegM (inp : UnitDelegInputM) : CovBucketM :=
+  if inp.hasUnsafe || inp.hasDirectExternCall then
+    .ffiOrUnsafe
+  else if inp.returnsUnit
+      && !inp.hasInout
+      && !inp.hasDiag
+      && !inp.hasUnprovedCheckOrTrap
+      && !inp.hasUnprovedLoop
+      && !inp.hasIoCall
+      && !inp.isOpaque
+      && !inp.isRecursive
+      && inp.bodyWellFormedDeleg
+      && inp.callees.all calleeVerifiedM then
+    .autoProvedByKernel
+  else
+    .needsProofOrSpec
+
+/-- Master Soundness Equivalence for Verified `Unit` Delegation Adapters:
+    `AutoProvedByKernel` holds iff ALL 11 fail-closed preconditions hold AND every callee is verified. -/
+theorem thm_unit_deleg_soundness_iff (inp : UnitDelegInputM) :
+    classifyUnitDelegM inp = .autoProvedByKernel ↔
+      (inp.hasUnsafe = false ∧
+       inp.hasDirectExternCall = false ∧
+       inp.returnsUnit = true ∧
+       inp.hasInout = false ∧
+       inp.hasDiag = false ∧
+       inp.hasUnprovedCheckOrTrap = false ∧
+       inp.hasUnprovedLoop = false ∧
+       inp.hasIoCall = false ∧
+       inp.isOpaque = false ∧
+       inp.isRecursive = false ∧
+       inp.bodyWellFormedDeleg = true ∧
+       (∀ c ∈ inp.callees, calleeVerifiedM c = true)) := by
+  unfold classifyUnitDelegM
+  cases hU : inp.hasUnsafe <;> cases hE : inp.hasDirectExternCall <;> simp [List.all_eq_true]
+
+/-- Positive control: thin `Unit` / `@ffi.export` wrapper calling only verified callees -> `AutoProvedByKernel`. -/
+theorem thm_unit_deleg_pos_proved_callees :
+    classifyUnitDelegM {
+      returnsUnit := true, hasInout := false, hasDiag := false,
+      hasUnsafe := false, hasDirectExternCall := false,
+      hasUnprovedCheckOrTrap := false, hasUnprovedLoop := false,
+      hasIoCall := false, isOpaque := false, isRecursive := false,
+      bodyWellFormedDeleg := true,
+      callees := [.autoProvedByKernel, .externalLeanProved]
+    } = .autoProvedByKernel := by
+  decide
+
+/-- Negative 1: `Unit` wrapper calling ANY `NeedsProofOrSpec` or `FfiOrUnsafe` callee MUST NOT be `AutoProvedByKernel`. -/
+theorem thm_unit_deleg_neg1_unproved_callee_rejected (inp : UnitDelegInputM) (c : CovBucketM)
+    (hmem : c ∈ inp.callees) (hbad : c = .needsProofOrSpec ∨ c = .ffiOrUnsafe) :
+    classifyUnitDelegM inp ≠ .autoProvedByKernel := by
+  intro hok
+  have h := (thm_unit_deleg_soundness_iff inp).mp hok
+  have hc := h.2.2.2.2.2.2.2.2.2.2.2 c hmem
+  rcases hbad with rfl | rfl <;> cases hc
+
+/-- Negative 2: `Unit` wrapper with an unproved trap/precondition MUST remain rejected. -/
+theorem thm_unit_deleg_neg2_unproved_trap_rejected (inp : UnitDelegInputM)
+    (htrap : inp.hasUnprovedCheckOrTrap = true) :
+    classifyUnitDelegM inp ≠ .autoProvedByKernel := by
+  intro hok
+  have h := (thm_unit_deleg_soundness_iff inp).mp hok
+  rw [htrap] at h
+  cases h.2.2.2.2.2.1
+
+/-- Negative 3: `Unit` wrapper with an unproved loop (`while true`) MUST remain rejected. -/
+theorem thm_unit_deleg_neg3_unproved_loop_rejected (inp : UnitDelegInputM)
+    (hloop : inp.hasUnprovedLoop = true) :
+    classifyUnitDelegM inp ≠ .autoProvedByKernel := by
+  intro hok
+  have h := (thm_unit_deleg_soundness_iff inp).mp hok
+  rw [hloop] at h
+  cases h.2.2.2.2.2.2.1
+
+/-- Negative 4: `Unit` wrapper with `unsafe { ... }` OR direct `extern "C"` call MUST ALWAYS stay `.ffiOrUnsafe`. -/
+theorem thm_unit_deleg_neg4_unsafe_or_extern_always_ffi (inp : UnitDelegInputM)
+    (hffi : inp.hasUnsafe = true ∨ inp.hasDirectExternCall = true) :
+    classifyUnitDelegM inp = .ffiOrUnsafe ∧ classifyUnitDelegM inp ≠ .autoProvedByKernel := by
+  unfold classifyUnitDelegM
+  rcases hffi with hu | he
+  · simp [hu]
+  · simp [he]
+
+/-- Negative 5: `Unit` wrapper with ANY verification diagnostic (`hasDiag = true`) MUST remain rejected. -/
+theorem thm_unit_deleg_neg5_diag_error_rejected (inp : UnitDelegInputM)
+    (hdiag : inp.hasDiag = true) :
+    classifyUnitDelegM inp ≠ .autoProvedByKernel := by
+  intro hok
+  have h := (thm_unit_deleg_soundness_iff inp).mp hok
+  rw [hdiag] at h
+  cases h.2.2.2.2.1
+
+/-- Negative 6: non-`Unit`, `inout`, `@verify.opaque`, recursive, or direct-IO wrappers NEVER bypass `NeedsProofOrSpec`. -/
+theorem thm_unit_deleg_neg6_structural_guards_rejected (inp : UnitDelegInputM)
+    (hbad : inp.returnsUnit = false ∨ inp.hasInout = true ∨ inp.hasIoCall = true
+            ∨ inp.isOpaque = true ∨ inp.isRecursive = true ∨ inp.bodyWellFormedDeleg = false) :
+    classifyUnitDelegM inp ≠ .autoProvedByKernel := by
+  intro hok
+  have h := (thm_unit_deleg_soundness_iff inp).mp hok
+  rcases hbad with h1 | h2 | h3 | h4 | h5 | h6
+  · rw [h1] at h; cases h.2.2.1
+  · rw [h2] at h; cases h.2.2.2.1
+  · rw [h3] at h; cases h.2.2.2.2.2.2.2.1
+  · rw [h4] at h; cases h.2.2.2.2.2.2.2.2.1
+  · rw [h5] at h; cases h.2.2.2.2.2.2.2.2.2.1
+  · rw [h6] at h; cases h.2.2.2.2.2.2.2.2.2.2.1
+
+/-- Inductive Call-Graph Fixpoint Soundness Theorem:
+    if every base verified callee in a module is trap-free & FFI-free (`baseSafe`), then every
+    `k`-step `Unit` delegation wrapper admitted by `classifyUnitDelegM` is transitively safe! -/
+def unitDelegStepSafe (baseSafe : Nat → Bool) : Nat → (Nat → UnitDelegInputM) → (Nat → List Nat) → Nat → Bool
+  | 0, _, _, f => baseSafe f
+  | k + 1, mkInp, deps, f =>
+    baseSafe f ||
+      (classifyUnitDelegM (mkInp f) == .autoProvedByKernel &&
+       (deps f).all (unitDelegStepSafe baseSafe k mkInp deps))
+
+theorem thm_unit_deleg_fixpoint_preserves_safety
+    (baseSafe : Nat → Bool)
+    (mkInp : Nat → UnitDelegInputM)
+    (deps : Nat → List Nat)
+    (isTrulySafe : Nat → Prop)
+    (hBase : ∀ f, baseSafe f = true → isTrulySafe f)
+    (hStep : ∀ f, classifyUnitDelegM (mkInp f) = .autoProvedByKernel →
+                  (∀ g ∈ deps f, isTrulySafe g) → isTrulySafe f) :
+    ∀ k f, unitDelegStepSafe baseSafe k mkInp deps f = true → isTrulySafe f := by
+  intro k
+  induction k with
+  | zero =>
+    intro f hf
+    exact hBase f hf
+  | succ k ih =>
+    intro f hf
+    unfold unitDelegStepSafe at hf
+    simp only [Bool.or_eq_true, Bool.and_eq_true, List.all_eq_true] at hf
+    rcases hf with hb | ⟨hcls, hdeps⟩
+    · exact hBase f hb
+    · have hcls' : classifyUnitDelegM (mkInp f) = .autoProvedByKernel := by
+        revert hcls
+        cases classifyUnitDelegM (mkInp f) <;> decide
+      exact hStep f hcls' (fun g hg => ih g (hdeps g hg))
+
+-- ============================================================================
+-- Mandatory `#print axioms` Audit for ALL 105 + 17 New Theorems
+-- ============================================================================
+#print axioms thm_ptr_static_valid_calls
+#print axioms thm_ptr_static_invalid_fails_closed
+#print axioms thm_ptr_instance_valid_calls
+#print axioms thm_ptr_instance_invalid_fails_closed
+#print axioms thm_atomic_new_resolves_and_allocs_heap
+#print axioms thm_atomic_static_unknown_or_wrong_arity_e0207
+#print axioms thm_atomic_instance_methods_exact_types
+#print axioms thm_atomic_instance_zero_heap_non_io
+#print axioms thm_atomic_instance_unknown_fails_closed
+#print axioms thm_unit_deleg_soundness_iff
+#print axioms thm_unit_deleg_pos_proved_callees
+#print axioms thm_unit_deleg_neg1_unproved_callee_rejected
+#print axioms thm_unit_deleg_neg2_unproved_trap_rejected
+#print axioms thm_unit_deleg_neg3_unproved_loop_rejected
+#print axioms thm_unit_deleg_neg4_unsafe_or_extern_always_ffi
+#print axioms thm_unit_deleg_neg5_diag_error_rejected
+#print axioms thm_unit_deleg_neg6_structural_guards_rejected
+#print axioms thm_unit_deleg_fixpoint_preserves_safety
 #print axioms thm_def306_v_dispatch_total
 #print axioms thm_def306_v_dispatch_deterministic
 #print axioms thm_def306_v_types_compatible_refl

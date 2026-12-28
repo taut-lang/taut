@@ -173,7 +173,8 @@ impl ProofCoverageReporter {
         let pfns = cov_collect_proved_fns_per_fn(
             pfn_arena, pfn_decls, rep, eps, vidx, root, fdir, 0, cov_collect_auto_loops(rep, 0), cov_collect_auto_recs(rep)
         )
-        let res = ProofCoverageReporter.analyze_ctx(CovCtx { target = p_arg, src, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, root, fdir, off }, parsed.program.decls)
+        let efns = cov_collect_extern_fns(pfn_arena)
+        let res = ProofCoverageReporter.analyze_ctx(CovCtx { target = p_arg, src, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, extern_fns = efns, root, fdir, off }, parsed.program.decls)
         Ok(res)
     }
 
@@ -206,7 +207,8 @@ impl ProofCoverageReporter {
             parsed.arena, parsed.program.decls, rep, eps, vidx, root, fdir, off,
             cov_collect_auto_loops(rep, off), cov_collect_auto_recs(rep)
         )
-        let r = ProofCoverageReporter.analyze_ctx(CovCtx { target, src, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, root, fdir, off }, parsed.program.decls)
+        let efns = cov_collect_extern_fns(parsed.arena)
+        let r = ProofCoverageReporter.analyze_ctx(CovCtx { target, src, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, extern_fns = efns, root, fdir, off }, parsed.program.decls)
         let tf_raw = r.total_fns
         let safe_tf = if tf_raw >= 0 { tf_raw } else { 0 }
         ProofCoverageReport { target = r.target, total_fns = safe_tf, auto_proved = r.auto_proved, exact_auto_contracts = r.exact_auto_contracts, transparent_pure_defs = r.transparent_pure_defs, external_lean = r.external_lean, external_lean_exact = r.external_lean_exact, external_lean_weakened = r.external_lean_weakened, needs_proof = r.needs_proof, entries = r.entries, full_coverage_ok = r.full_coverage_ok, gate_detail = r.gate_detail }
@@ -251,7 +253,8 @@ impl ProofCoverageReporter {
             parsed.arena, parsed.program.decls, rep, eps, vidx, root, fdir, 0,
             cov_collect_auto_loops(rep, 0), cov_collect_auto_recs(rep)
         )
-        let res = ProofCoverageReporter.analyze_ctx(CovCtx { target = t_arg, src = exp, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, 0), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, root, fdir, off = 0 }, parsed.program.decls)
+        let efns = cov_collect_extern_fns(parsed.arena)
+        let res = ProofCoverageReporter.analyze_ctx(CovCtx { target = t_arg, src = exp, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, 0), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, extern_fns = efns, root, fdir, off = 0 }, parsed.program.decls)
         Ok(res)
     }
 
@@ -520,6 +523,7 @@ impl ProofCoverageReporter {
                     comb_auto_loops,
                     comb_auto_recs
                 )
+                let pkg_efns = cov_collect_extern_fns(comb_parsed.arena)
                 var out_entries List[ProofCoverageEntry] = []
                 fi = 0
                 while fi < pfiles.len() && fi < exp_srcs.len() && fi < parsed_list.len() && fi < file_body_offs.len() {
@@ -536,6 +540,7 @@ impl ProofCoverageReporter {
                             auto_loops = cov_slice_auto_loops(comb_auto_loops, off_k, fl_cnt)
                             auto_recs = comb_auto_recs
                             proved_fns = pkg_pfns
+                            extern_fns = pkg_efns
                             root = audit_root
                             fdir = pdir
                             off = off_k
