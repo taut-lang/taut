@@ -145,6 +145,9 @@ pub fn tls_server_context() Result[TlsContext, Text] {
 
 impl TlsContext {
     pub fn enable_verify_peer(self) Result[Bool, Text] {
+        if !self.is_open() {
+            return Err("tls: context is closed")
+        }
         unsafe {
             let rc = SSL_CTX_set_default_verify_paths(self.raw)
             if rc != 1 {
@@ -164,6 +167,9 @@ impl TlsContext {
     {
         if cert_path.len() == 0 || key_path.len() == 0 {
             return Err("tls: empty certificate or key path")
+        }
+        if !self.is_open() {
+            return Err("tls: context is closed")
         }
         unsafe {
             let cp = text_cstr_ptr(cert_path)
@@ -188,12 +194,15 @@ impl TlsContext {
         if protos.len() == 0 {
             return Err("tls: empty ALPN protocol list")
         }
+        if !self.is_open() {
+            return Err("tls: context is closed")
+        }
         match tls_encode_alpn_wire(protos) {
             Err(e) => Err(e)
             Ok(wire) => {
                 let wlen = wire.len()
-                if wlen == 0 {
-                    return Err("tls: empty ALPN protocol list")
+                if wlen == 0 || wlen > 2147483647 {
+                    return Err("tls: invalid ALPN protocol list length")
                 }
                 unsafe {
                     let buf MutPtr[UInt8] = raw_alloc(wlen)
@@ -201,12 +210,14 @@ impl TlsContext {
                         return Err("tls: ALPN buffer allocation failed")
                     }
                     var i = 0
-                    while i < wlen {
+                    while i < wlen
+                        invariant 0 <= i && i <= wlen && wlen == wire.len()
+                    {
                         let p = ptr_add(buf, i)
                         ptr_write(p, bytes_get(wire, i))
                         i += 1
                     }
-                    let rc = SSL_CTX_set_alpn_protos(self.raw, buf.as(Ptr[UInt8]), wlen.as!(CUInt))
+                    let rc = SSL_CTX_set_alpn_protos(self.raw, buf.as(Ptr[UInt8]), wlen.as(CUInt))
                     raw_free(buf, wlen)
                     if rc != 0 {
                         Err("SSL_CTX_set_alpn_protos failed")
@@ -226,6 +237,9 @@ impl TlsContext {
     {
         if sock_fd < 0 || sock_fd > 2147483647 {
             return Err("invalid socket fd")
+        }
+        if !self.is_open() {
+            return Err("tls: context is closed")
         }
         unsafe {
             let ssl = SSL_new(self.raw)
@@ -270,6 +284,9 @@ impl TlsContext {
         if sock_fd < 0 || sock_fd > 2147483647 {
             return Err("invalid socket fd")
         }
+        if !self.is_open() {
+            return Err("tls: context is closed")
+        }
         unsafe {
             let ssl = SSL_new(self.raw)
             if ptr_is_null(ssl) {
@@ -286,6 +303,9 @@ impl TlsContext {
     }
 
     pub fn is_open(self) Bool {
+        if self.raw.is_null() {
+            return false
+        }
         atomic_load(self.open_state, 2) != 0
     }
 
@@ -315,6 +335,9 @@ impl ops.Drop for TlsContext {
 impl TlsStream {
     /// Returns the negotiated ALPN protocol string (e.g. `"h2"` or `"http/1.1"`), or `""` if none.
     pub fn selected_alpn(self) Text {
+        if !self.is_open() {
+            return ""
+        }
         unsafe {
             let data_slot MutPtr[Ptr[UInt8]] = raw_alloc(8).as(MutPtr[Ptr[UInt8]])
             let len_slot MutPtr[CUInt] = raw_alloc(4).as(MutPtr[CUInt])
@@ -339,7 +362,9 @@ impl TlsStream {
                 return ""
             }
             var i = 0
-            while i < n {
+            while i < n
+                invariant 0 <= i && i <= n
+            {
                 let src = ptr_add(p.as(MutPtr[UInt8]), i)
                 let dst = ptr_add(tmp, i)
                 ptr_write(dst, ptr_read(src))
@@ -359,7 +384,7 @@ impl TlsStream {
         if total == 0 {
             return 0
         }
-        if self.fd < 0 {
+        if !self.is_open() {
             return -1
         }
         let n = if total > 2147483647 { 2147483647 } else { total }
@@ -402,7 +427,10 @@ impl TlsStream {
     }
 
     pub fn read_text(self, max_bytes Int) Text {
-        let cap = if max_bytes < 1 { 1 } else if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
+        if max_bytes <= 0 || !self.is_open() {
+            return ""
+        }
+        let cap = if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
         let buf_len = cap + 1
         unsafe {
             let buf MutPtr[UInt8] = raw_alloc(buf_len)
@@ -424,7 +452,16 @@ impl TlsStream {
 
     /// Non-blocking TLS read integrated with OS `kqueue`/`epoll` Reactor (`SSL_ERROR_WANT_READ`/`WANT_WRITE`).
     pub fn read_reactor(self, max_bytes Int, rfd Int, timeout_ms Int) Result[Text, Text] {
-        let cap = if max_bytes < 1 { 1 } else if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
+        if max_bytes <= 0 {
+            return Ok("")
+        }
+        if !self.is_open() {
+            return Err("tls: stream is closed")
+        }
+        if rfd < 0 {
+            return Err("tls: invalid reactor fd")
+        }
+        let cap = if max_bytes > 1073741824 { 1073741824 } else { max_bytes }
         let buf_len = cap + 1
         unsafe {
             let buf MutPtr[UInt8] = raw_alloc(buf_len)
@@ -432,7 +469,9 @@ impl TlsStream {
                 return Err("raw_alloc failed")
             }
             var tries = 0
-            while tries < 32 {
+            while tries < 32
+                invariant 0 <= tries && tries <= 32
+            {
                 let rc = SSL_read(self.raw, buf, cap.as(CInt))
                 let n = rc.as(Int)
                 if n > 0 && n <= cap {
@@ -465,7 +504,7 @@ impl TlsStream {
     pub fn is_open(self) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 {
+        if self.fd < 0 || self.raw.is_null() {
             return false
         }
         atomic_load(self.open_state, 2) != 0

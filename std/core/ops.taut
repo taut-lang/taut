@@ -435,6 +435,7 @@ impl UnsignedInt for {ty} {{}}
                     let b = row.5
                     let a_v = if ty == "Float32" { "v.as(Float)" } else { "v" }
                     let ty_lim = if ty == "Float32" { "1000000.0f32" } else { "1e15" }
+                    let mul_lim = if ty == "Float32" { "1000.0f32" } else { "1000.0" }
                     let fin_chk = if ty == "Float32" { "self >= -3.4028235e38f32 && self <= 3.4028235e38f32" } else { "is_finite(self)" }
                     buf_push_str(out, f"""
 impl PartialEq for {ty} {{
@@ -478,7 +479,9 @@ impl Sub for {ty} {{
     {{ self - other }}
 }}
 impl Mul for {ty} {{
-    pub pure fn mul(self, other {ty}) {ty} {{ self * other }}
+    pub pure fn mul(self, other {ty}) {ty}
+        ensures !(self >= -{mul_lim} && self <= {mul_lim} && other >= -{mul_lim} && other <= {mul_lim}) || is_finite(result)
+    {{ self * other }}
 }}
 impl Div for {ty} {{
     pub pure fn div(self, other {ty}) {ty} {{ self / other }}

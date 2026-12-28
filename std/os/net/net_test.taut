@@ -364,4 +364,13 @@ fn test_read_text_and_udp_recv_guards() {
         }
         Err(_) => { assert false }
     }
+
+    assert match unix_listen("") {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
+    assert match unix_connect("") {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
 }

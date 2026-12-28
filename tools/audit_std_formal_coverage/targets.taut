@@ -3,8 +3,8 @@
 import std.encoding.json
 import std.text
 
-pub const AGGREGATE_MIN_PROVED Int = 2188
-pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1636
+pub const AGGREGATE_MIN_PROVED Int = 2495
+pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1762
 
 pub record CoverageTarget {
     pub path      Text
@@ -47,7 +47,9 @@ impl CoverageMetrics {
         }
     }
 
-    pub pure fn from_json(target Text, val json.JsonValue) CoverageMetrics {
+    pub pure fn from_json(target Text, val json.JsonValue) CoverageMetrics
+        ensures result.target.len() == target.len()
+    {
         let err_msg = val.get_str("error") ?? ""
         CoverageMetrics {
             target,
@@ -63,21 +65,16 @@ impl CoverageMetrics {
     }
 
     pub pure fn has_error(self) Bool
-        ensures result == !self.error.is_empty()
+        ensures result == (self.error.len() > 0)
     {
-        !self.error.is_empty()
+        self.error.len() > 0
     }
 
     pub pure fn proved(self) Int {
         wrapping { self.auto_proved + self.external_lean }
     }
 
-    pub pure fn certified_ok(self, rc Int, min_fns Int) Bool
-        ensures result == (
-        self.error.is_empty() && rc == 0 && self.full_coverage_ok && self.needs_proof == 0
-        && self.total_fns >= min_fns
-    )
-    {
+    pub pure fn certified_ok(self, rc Int, min_fns Int) Bool {
         self.error.is_empty() && rc == 0 && self.full_coverage_ok && self.needs_proof == 0
             && self.total_fns >= min_fns
     }
@@ -108,8 +105,9 @@ impl AggregateCounters {
         }
     }
 
-    pub pure fn add(inout self, m CoverageMetrics) {
-        self.populated = true
+    pub pure fn add(inout self, m CoverageMetrics)
+        ensures self.populated
+    {
         wrapping {
             self.total_fns += m.total_fns
             self.auto_proved += m.auto_proved
@@ -117,6 +115,7 @@ impl AggregateCounters {
             self.needs_proof += m.needs_proof
             self.exact_auto_contracts += m.exact_auto_contracts
         }
+        self.populated = true
     }
 
     pub pure fn proved(self) Int {
@@ -128,11 +127,11 @@ impl AggregateCounters {
             return json.JsonValue.object()
         }
         json.JsonValue.object()
-        .set("total_fns", json.JsonValue.JInt(self.total_fns))
-        .set("auto_proved", json.JsonValue.JInt(self.auto_proved))
-        .set("external_lean", json.JsonValue.JInt(self.external_lean))
-        .set("needs_proof", json.JsonValue.JInt(self.needs_proof))
-        .set("exact_auto_contracts", json.JsonValue.JInt(self.exact_auto_contracts))
+        .set("total_fns", json.JInt(self.total_fns))
+        .set("auto_proved", json.JInt(self.auto_proved))
+        .set("external_lean", json.JInt(self.external_lean))
+        .set("needs_proof", json.JInt(self.needs_proof))
+        .set("exact_auto_contracts", json.JInt(self.exact_auto_contracts))
     }
 }
 
@@ -144,11 +143,13 @@ pub record CoverageInventory {
 
 impl CoverageInventory {
     pub pure fn certified_100_packages() List[CoverageTarget]
-        ensures result.len() == 18
+        ensures result.len() == 25
     {
         var xs List[CoverageTarget] = []
         xs.push(CoverageTarget.new("std/prelude", 2))
         xs.push(CoverageTarget.new("std/net/sse", 3))
+        xs.push(CoverageTarget.new("std/encoding/dotenv", 4))
+        xs.push(CoverageTarget.new("std/net/ws", 6))
         xs.push(CoverageTarget.new("std/encoding/csv", 7))
         xs.push(CoverageTarget.new("std/encoding/url", 7))
         xs.push(CoverageTarget.new("std/math/linalg", 7))
@@ -161,61 +162,76 @@ impl CoverageInventory {
         xs.push(CoverageTarget.new("std/math/decimal", 22))
         xs.push(CoverageTarget.new("std/encoding/compress", 31))
         xs.push(CoverageTarget.new("std/net/http2", 37))
+        xs.push(CoverageTarget.new("std/encoding/serde", 41))
         xs.push(CoverageTarget.new("std/math/bigint", 46))
+        xs.push(CoverageTarget.new("std/encoding/wire", 47))
         xs.push(CoverageTarget.new("std/time", 58))
+        xs.push(CoverageTarget.new("std/encoding/toml", 63))
+        xs.push(CoverageTarget.new("std/text", 75))
         xs.push(CoverageTarget.new("std/crypto", 99))
+        xs.push(CoverageTarget.new("std/encoding/json", 135))
         xs.push(CoverageTarget.new("std/math", 147))
         xs
     }
 
     pub pure fn certified_100_modules() List[CoverageTarget]
-        ensures result.len() == 12
+        ensures result.len() == 29
     {
         var xs List[CoverageTarget] = []
         xs.push(CoverageTarget.new("std/net/http/http_hardened.taut", 2))
+        xs.push(CoverageTarget.new("std/net/http/http_wire_server.taut", 2))
+        xs.push(CoverageTarget.new("std/net/http/staged_close.taut", 6))
+        xs.push(CoverageTarget.new("std/core/view.taut", 8))
         xs.push(CoverageTarget.new("std/os/fs/dir_root.taut", 9))
+        xs.push(CoverageTarget.new("std/collections/algo_sort_by.taut", 10))
+        xs.push(CoverageTarget.new("std/collections/algo.taut", 11))
         xs.push(CoverageTarget.new("std/net/http/http_async.taut", 11))
-        xs.push(CoverageTarget.new("std/encoding/json/parser.taut", 12))
+        xs.push(CoverageTarget.new("std/net/http/http_wire_direct.taut", 12))
         xs.push(CoverageTarget.new("std/sync/topology.taut", 12))
         xs.push(CoverageTarget.new("std/net/http/http_server.taut", 13))
+        xs.push(CoverageTarget.new("std/collections/fixed_vec.taut", 14))
+        xs.push(CoverageTarget.new("std/collections/lru.taut", 14))
         xs.push(CoverageTarget.new("std/core/types.taut", 14))
         xs.push(CoverageTarget.new("std/testing/sim.taut", 14))
+        xs.push(CoverageTarget.new("std/collections/store.taut", 15))
+        xs.push(CoverageTarget.new("std/collections/algo_ops.taut", 16))
         xs.push(CoverageTarget.new("std/collections/cyclic_graph.taut", 16))
-        xs.push(CoverageTarget.new("std/encoding/json/f64_fmt.taut", 18))
+        xs.push(CoverageTarget.new("std/collections/typed_list.taut", 17))
+        xs.push(CoverageTarget.new("std/core/slice.taut", 17))
+        xs.push(CoverageTarget.new("std/collections/ordered_map.taut", 19))
+        xs.push(CoverageTarget.new("std/collections/ordered_set.taut", 19))
+        xs.push(CoverageTarget.new("std/net/http/http_wire.taut", 19))
+        xs.push(CoverageTarget.new("std/core/float_methods.taut", 21))
         xs.push(CoverageTarget.new("std/collections/bitvec.taut", 24))
         xs.push(CoverageTarget.new("std/collections/heap.taut", 26))
+        xs.push(CoverageTarget.new("std/net/http/http.taut", 39))
+        xs.push(CoverageTarget.new("std/collections/bytes.taut", 44))
+        xs.push(CoverageTarget.new("std/core/algebra.taut", 60))
         xs
     }
 
     pub pure fn package_proved_floors() List[CoverageTarget]
-        ensures result.len() == 25
+        ensures result.len() == 18
     {
         var xs List[CoverageTarget] = []
-        xs.push(CoverageTarget.new("std/core", 526))
-        xs.push(CoverageTarget.new("std/collections", 248))
-        xs.push(CoverageTarget.new("std/net/http", 174))
-        xs.push(CoverageTarget.new("std/encoding/json", 122))
-        xs.push(CoverageTarget.new("std/os/fs", 94))
-        xs.push(CoverageTarget.new("std/os/net", 72))
-        xs.push(CoverageTarget.new("std/encoding/toml", 58))
-        xs.push(CoverageTarget.new("std/text", 56))
-        xs.push(CoverageTarget.new("std/sync", 48))
-        xs.push(CoverageTarget.new("std/encoding/wire", 46))
-        xs.push(CoverageTarget.new("std/io", 33))
-        xs.push(CoverageTarget.new("std/net/async_net", 32))
+        xs.push(CoverageTarget.new("std/core", 590))
+        xs.push(CoverageTarget.new("std/collections", 340))
+        xs.push(CoverageTarget.new("std/net/http", 190))
+        xs.push(CoverageTarget.new("std/os/fs", 95))
+        xs.push(CoverageTarget.new("std/os/net", 74))
+        xs.push(CoverageTarget.new("std/sync", 54))
+        xs.push(CoverageTarget.new("std/io", 50))
+        xs.push(CoverageTarget.new("std/net/async_net", 34))
+        xs.push(CoverageTarget.new("std/mem", 25))
         xs.push(CoverageTarget.new("std/testing", 21))
-        xs.push(CoverageTarget.new("std/context", 20))
-        xs.push(CoverageTarget.new("std/freestanding", 17))
-        xs.push(CoverageTarget.new("std/mem", 17))
-        xs.push(CoverageTarget.new("std/os/vmem", 16))
+        xs.push(CoverageTarget.new("std/context", 21))
+        xs.push(CoverageTarget.new("std/os/vmem", 20))
+        xs.push(CoverageTarget.new("std/freestanding", 18))
         xs.push(CoverageTarget.new("std/net/reactor", 16))
+        xs.push(CoverageTarget.new("std/os/process", 9))
+        xs.push(CoverageTarget.new("std/os/args", 9))
         xs.push(CoverageTarget.new("std/os/io", 8))
-        xs.push(CoverageTarget.new("std/os/process", 8))
-        xs.push(CoverageTarget.new("std/log", 5))
-        xs.push(CoverageTarget.new("std/os/args", 4))
-        xs.push(CoverageTarget.new("std/net/ws", 4))
-        xs.push(CoverageTarget.new("std/encoding/dotenv", 2))
-        xs.push(CoverageTarget.new("std/encoding/serde", 1))
+        xs.push(CoverageTarget.new("std/log", 7))
         xs
     }
 

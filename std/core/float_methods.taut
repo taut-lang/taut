@@ -5,7 +5,16 @@
 // `ceil_as_int`, `round_as_int`).
 
 impl Float {
-    pub pure fn to_int(self) Int {
+    pub pure fn to_int(self) Int
+        ensures (self >= -4503599627370496.0 && self <= 4503599627370496.0) => (result >= -4503599627370496 && result <= 4503599627370496)
+    {
+        if self >= -4503599627370496.0 && self <= 4503599627370496.0 {
+            let v Int = self.as!(Int)
+            if v >= -4503599627370496 && v <= 4503599627370496 {
+                return v
+            }
+            return 0
+        }
         self.as!(Int)
     }
 

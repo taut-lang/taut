@@ -25,10 +25,16 @@ comptime fn _ffi_parse_pos_int(s Text) Int {
     if n == 0 { return -1 }
     var acc = 0
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && acc >= 0
+    {
         let b = byte_at(s, i) & 255
         if b < 48 || b > 57 { return -1 }
-        acc = acc * 10 + (b - 48)
+        let d = b - 48
+        if acc > 922337203685477580 || (acc == 922337203685477580 && d > 7) {
+            return -1
+        }
+        acc = acc * 10 + d
         i = i + 1
     }
     acc
@@ -183,7 +189,9 @@ pub fn with_list_i32_slice[R](xs List[Int32], f fn(Ptr[Int32], Int) R) R {
     }
     var buf = bytes_filled(n * 4, 0)
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && n == xs.len() && n <= 1073741823
+    {
         let v = xs[i].as(Int)
         let off = i * 4
         buf = bytes_set(buf, off, v & 255)
@@ -205,7 +213,9 @@ pub fn with_list_u32_slice[R](xs List[UInt32], f fn(Ptr[UInt32], Int) R) R {
     }
     var buf = bytes_filled(n * 4, 0)
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && n == xs.len() && n <= 1073741823
+    {
         let v = xs[i].as(Int)
         let off = i * 4
         buf = bytes_set(buf, off, v & 255)
@@ -227,7 +237,9 @@ pub fn with_list_f32_slice[R](xs List[Float32], f fn(Ptr[Float32], Int) R) R {
     }
     var buf = bytes_filled(n * 4, 0)
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && n == xs.len() && n <= 1073741823
+    {
         let v = f32_to_bits(xs[i])
         let off = i * 4
         buf = bytes_set(buf, off, v & 255)
