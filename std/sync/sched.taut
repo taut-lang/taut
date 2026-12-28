@@ -18,7 +18,12 @@ pub fn spawn_async(fut Future[Int]) Int {
     task_spawn_async(fut)
 }
 
-pub fn join(handle Int) Int {
+pub fn join(handle Int) Int
+    ensures handle != 0 || result == 0
+{
+    if handle == 0 {
+        return 0
+    }
     task_join(handle)
 }
 
@@ -26,16 +31,25 @@ pub fn yield_now() {
     task_yield()
 }
 
-pub fn workers() Int {
-    sched_workers()
+pub fn workers() Int
+    ensures result >= 1
+{
+    let w Int = sched_workers()
+    if w < 1 { 1 } else { w }
 }
 
-pub fn preemptions() Int {
-    sched_preemptions()
+pub fn preemptions() Int
+    ensures result >= 0
+{
+    let n Int = sched_preemptions()
+    if n < 0 { 0 } else { n }
 }
 
-pub fn detaches() Int {
-    sched_detaches()
+pub fn detaches() Int
+    ensures result >= 0
+{
+    let n Int = sched_detaches()
+    if n < 0 { 0 } else { n }
 }
 
 pub fn should_preempt() Bool {
@@ -50,12 +64,18 @@ pub fn exit_blocking() {
     discard sched_exit_blocking()
 }
 
-pub fn steals() Int {
-    sched_steals()
+pub fn steals() Int
+    ensures result >= 0
+{
+    let n Int = sched_steals()
+    if n < 0 { 0 } else { n }
 }
 
-pub fn tasks_completed() Int {
-    sched_tasks_completed()
+pub fn tasks_completed() Int
+    ensures result >= 0
+{
+    let n Int = sched_tasks_completed()
+    if n < 0 { 0 } else { n }
 }
 
 /// Offloads a blocking closure (C FFI, DNS, synchronous file/DB I/O) onto the bounded
@@ -63,7 +83,9 @@ pub fn tasks_completed() Int {
 pub async fn spawn_blocking(f fn() Int) Int {
     let req = blocking_spawn(f)
     let hint = (WAIT_KIND_BLOCKING_TAG << WAIT_TAG_SHIFT_BITS) | (req & WAIT_PAYLOAD_MASK)
-    while !blocking_is_done(req) {
+    while !blocking_is_done(req)
+        invariant hint >= 0
+    {
         yield_val(hint).await
     }
     blocking_take(req)
@@ -137,7 +159,9 @@ pub record AsyncBlockingPool {
 
 impl AsyncBlockingPool {
     /// Spawns a bounded FIFO blocking pool with `max_workers` OS threads and `max_queue` capacity.
-    pub fn new(max_workers BlockingPoolWorkers, max_queue BlockingQueueCap) AsyncBlockingPool {
+    pub fn new(max_workers BlockingPoolWorkers, max_queue BlockingQueueCap) AsyncBlockingPool
+        ensures result.max_workers == max_workers.raw() && result.max_queue == max_queue.raw()
+    {
         let jobs Channel[BlockingJob] = chan_bounded(max_queue.raw())
         let queued_cnt = atomic_new(0)
         let in_flight_cnt = atomic_new(0)
@@ -146,12 +170,17 @@ impl AsyncBlockingPool {
         let shutting_down = atomic_new(0)
         let joined = atomic_new(0)
         var threads List[Thread] = []
+        let nw = max_workers.raw()
         var wi = 0
-        while wi < max_workers.raw() {
+        while wi < nw
+            invariant 0 <= wi && wi <= nw && threads.len() == wi
+        {
             let th = thread_start(|| {
                     var done = 0
                     var running = true
-                    while running {
+                    while running
+                        invariant done >= 0
+                    {
                         match jobs.recv() {
                             Some(job) => {
                                 discard queued_cnt.fetch_sub(1, ORDER_SEQ_CST)
@@ -162,7 +191,9 @@ impl AsyncBlockingPool {
                                 job.reply_ch.close()
                                 discard in_flight_cnt.fetch_sub(1, ORDER_SEQ_CST)
                                 discard completed_cnt.fetch_add(1, ORDER_SEQ_CST)
-                                done = wrapping_add(done, 1)
+                                if done < 9223372036854775807 {
+                                    done += 1
+                                }
                             }
                             None => {
                                 running = false
@@ -175,7 +206,7 @@ impl AsyncBlockingPool {
             wi += 1
         }
         AsyncBlockingPool {
-            max_workers = max_workers.raw(),
+            max_workers = nw,
             max_queue = max_queue.raw(),
             jobs,
             threads,
@@ -232,9 +263,12 @@ impl AsyncBlockingPool {
     }
 
     /// Returns a live snapshot of queue depth, in-flight tasks, completed tasks, and shutdown state.
-    pub fn stats(self) BlockingPoolStats {
-        let q = self.queued_cnt.load(ORDER_SEQ_CST)
-        let infl = self.in_flight_cnt.load(ORDER_SEQ_CST)
+    pub fn stats(self) BlockingPoolStats
+        ensures result.queued >= 0 && result.in_flight >= 0 && result.max_workers == self.max_workers
+        && result.max_queue == self.max_queue
+    {
+        let q Int = self.queued_cnt.load(ORDER_SEQ_CST)
+        let infl Int = self.in_flight_cnt.load(ORDER_SEQ_CST)
         BlockingPoolStats {
             max_workers = self.max_workers,
             max_queue = self.max_queue,
@@ -253,9 +287,19 @@ impl AsyncBlockingPool {
     pub fn shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) Bool {
         self.shutting_down.store(1, ORDER_SEQ_CST)
         self.jobs.close()
-        let dl = time_now_ms() + timeout_ms.raw()
+        let now0 Int = time_now_ms()
+        let tmo = timeout_ms.raw()
+        let dl = if now0 >= 0 && now0 <= 9223372036854775807 - tmo {
+            now0 + tmo
+        } else if now0 < 0 {
+            now0 + tmo
+        } else {
+            9223372036854775807
+        }
         var drained_in_time = true
-        while self.queued_cnt.load(ORDER_SEQ_CST) > 0 || self.in_flight_cnt.load(ORDER_SEQ_CST) > 0 {
+        while self.queued_cnt.load(ORDER_SEQ_CST) > 0 || self.in_flight_cnt.load(ORDER_SEQ_CST) > 0
+            invariant drained_in_time
+        {
             if time_now_ms() >= dl {
                 drained_in_time = false
                 break
@@ -266,8 +310,11 @@ impl AsyncBlockingPool {
             && self.in_flight_cnt.load(ORDER_SEQ_CST) <= 0
         if clean {
             if self.joined.swap(1, ORDER_SEQ_CST) == 0 {
+                let nt = self.threads.len()
                 var i = 0
-                while i < len(self.threads) {
+                while i < nt
+                    invariant 0 <= i && i <= nt
+                {
                     discard self.threads[i].join()
                     i += 1
                 }

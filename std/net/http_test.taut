@@ -1795,3 +1795,33 @@ fn http_wire_rfc9110_rfc9112_compliance_edge_cases() {
     let exp_bad = Bytes.from_text("POST /spec HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nExpect: bogus-token\r\n\r\n")
     assert parse_http_wire_into_range(exp_bad, 0, exp_bad.len(), 8192, req, cb) == -4
 }
+
+@test
+fn track0d_verified_wire_and_chunked_edge_cases() {
+    // 1. Long leading-zero chunk size (verifies `has_digit` fix without overflow)
+    let wire_lz = "POST /lz HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n00000000000000000005\r\nhello\r\n0\r\n\r\n"
+    match parse_http_request_strict(wire_lz) {
+        Complete(req, consumed) => {
+            assert consumed == wire_lz.len()
+            assert req.body == "hello"
+        }
+        _ => { assert false }
+    }
+
+    // 2. Plain int wire encoders across negative, 1..4 digit, and >= 10000 paths (keep-alive & close)
+    var out = Bytes.new(256)
+    http_wire_write_plain_int_into(out, -42, true)
+    assert out.to_text().ends_with("Connection: keep-alive\r\n\r\n-42")
+    out.clear()
+    http_wire_write_plain_int_into(out, -42, false)
+    assert out.to_text().ends_with("Connection: close\r\n\r\n-42")
+    out.clear()
+    http_wire_write_plain_int_into(out, 12345, true)
+    assert out.to_text().ends_with("Content-Length: 5\r\nConnection: keep-alive\r\n\r\n12345")
+    out.clear()
+    http_wire_write_head_into(out, 200, "text/plain", 0, false)
+    assert out.to_text().ends_with("Connection: close\r\n\r\n")
+    out.clear()
+    http_wire_write_options_into(out, "GET, HEAD", true)
+    assert out.to_text().contains("Allow: GET, HEAD\r\n")
+}

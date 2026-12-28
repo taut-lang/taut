@@ -1,0 +1,513 @@
+// tools/audit_std_formal_coverage/runner.taut — Subprocess coverage runner, formatting & JSON summary.
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.os.process
+import std.text
+import std.time
+
+@target(os = "windows")
+pure fn path_list_sep() Text { ";" }
+
+@target(os = "macos")
+pure fn path_list_sep() Text { ":" }
+
+@target(os = "linux")
+pure fn path_list_sep() Text { ":" }
+
+@target(os = "windows")
+pure fn tautc_exe_name() Text { "tautc.exe" }
+
+@target(os = "macos")
+pure fn tautc_exe_name() Text { "tautc" }
+
+@target(os = "linux")
+pure fn tautc_exe_name() Text { "tautc" }
+
+@target(os = "windows")
+fn is_executable_file(p Text) Bool {
+    fs.is_file(p)
+}
+
+@target(os = "macos")
+fn is_executable_file(p Text) Bool {
+    if !fs.is_file(p) {
+        return false
+    }
+    match fs.stat_posix(p) {
+        Ok(st) => (st.mode & 73) != 0
+        Err(_) => fs.is_file(p)
+    }
+}
+
+@target(os = "linux")
+fn is_executable_file(p Text) Bool {
+    if !fs.is_file(p) {
+        return false
+    }
+    match fs.stat_posix(p) {
+        Ok(st) => (st.mode & 73) != 0
+        Err(_) => fs.is_file(p)
+    }
+}
+
+pub record FormatUtil {
+    pub unit Int
+}
+
+impl FormatUtil {
+    pub pure fn pad_left(s Text, width Int) Text {
+        if width <= 0 {
+            return s
+        }
+        s.pad_left(width, 32)
+    }
+
+    pub pure fn pad_right(s Text, width Int) Text {
+        if width <= 0 {
+            return s
+        }
+        s.pad_right(width, 32)
+    }
+
+    pub pure fn format_pct_1(num Int, den Int) Text {
+        if den <= 0 || num <= 0 {
+            return "0.0"
+        }
+        let denom2 = if den <= 4611686018427387903 { den * 2 } else { den }
+        let tenths = wrapping { (num * 2000 + den) / denom2 }
+        let whole = tenths / 10
+        let frac = tenths % 10
+        let f_ok = if frac < 0 { 0 } else { frac }
+        whole.to_text() ++ "." ++ f_ok.to_text()
+    }
+
+    pub pure fn format_pct_2(num Int, den Int) Text {
+        if den <= 0 || num <= 0 {
+            return "0.00"
+        }
+        let denom2 = if den <= 4611686018427387903 { den * 2 } else { den }
+        let hundredths = wrapping { (num * 20000 + den) / denom2 }
+        let whole = hundredths / 100
+        let frac = hundredths % 100
+        let f_ok = if frac < 0 { 0 } else { frac }
+        let f_str = if f_ok < 10 { "0" ++ f_ok.to_text() } else { f_ok.to_text() }
+        whole.to_text() ++ "." ++ f_str
+    }
+
+    pub pure fn extract_json_object(stdout Text) Result[json.JsonValue, Text] {
+        let trimmed = stdout.trim()
+        let start = match trimmed.find("{") {
+            Some(idx) => idx
+            None => {
+                return Err("no opening brace")
+            }
+        }
+        let end = match trimmed.rfind("}") {
+            Some(idx) => idx
+            None => {
+                return Err("no closing brace")
+            }
+        }
+        if end <= start || end >= trimmed.len() {
+            return Err("malformed JSON boundaries")
+        }
+        let slice = trimmed[start..end + 1]
+        match json.JsonValue.parse(slice) {
+            Ok(v) => Ok(v)
+            Err(e) => Err(e.message)
+        }
+    }
+
+    pure fn push_indent(b text.TextBuilder, depth Int) {
+        var i = 0
+        while i < depth
+            invariant 0 <= i
+        {
+            b.push("  ")
+            i += 1
+        }
+    }
+
+    pure fn write_pretty_json(b text.TextBuilder, v json.JsonValue, depth Int) {
+        match v {
+            json.JsonValue.JNull => { b.push("null") }
+            json.JsonValue.JBool(flag) => {
+                b.push(if flag { "true" } else { "false" })
+            }
+            json.JsonValue.JInt(n) => { b.push_int(n) }
+            json.JsonValue.JFloat(f) => { b.push(Text.from_float(f)) }
+            json.JsonValue.JStr(s) => {
+                b.push_byte(34)
+                b.push(json.escape_string(s))
+                b.push_byte(34)
+            }
+            json.JsonValue.JArr(items) => {
+                if items.len() == 0 {
+                    b.push("[]")
+                    return
+                }
+                b.push_line("[")
+                var i = 0
+                while i < items.len()
+                    invariant 0 <= i && i <= items.len()
+                {
+                    FormatUtil.push_indent(b, depth + 1)
+                    FormatUtil.write_pretty_json(b, items[i], depth + 1)
+                    if i + 1 < items.len() {
+                        b.push_line(",")
+                    } else {
+                        b.push_line("")
+                    }
+                    i += 1
+                }
+                FormatUtil.push_indent(b, depth)
+                b.push("]")
+            }
+            json.JsonValue.JObj(entries) => {
+                if entries.len() == 0 {
+                    b.push("{}")
+                    return
+                }
+                b.push_line("{")
+                var i = 0
+                while i < entries.len()
+                    invariant 0 <= i && i <= entries.len()
+                {
+                    FormatUtil.push_indent(b, depth + 1)
+                    b.push_byte(34)
+                    b.push(json.escape_string(entries[i].entry_key()))
+                    b.push("\": ")
+                    FormatUtil.write_pretty_json(b, entries[i].entry_val(), depth + 1)
+                    if i + 1 < entries.len() {
+                        b.push_line(",")
+                    } else {
+                        b.push_line("")
+                    }
+                    i += 1
+                }
+                FormatUtil.push_indent(b, depth)
+                b.push("}")
+            }
+        }
+    }
+
+    pub pure fn pretty_json(v json.JsonValue) Text {
+        let b = text.TextBuilder.new()
+        FormatUtil.write_pretty_json(b, v, 0)
+        b.push_line("")
+        b.finish()
+    }
+}
+
+pub record CoverageAuditor {
+    pub root_dir  Text
+    pub tautc_bin Text
+    pub std_dir   Text
+    pub cache_dir Text
+    pub inventory CoverageInventory
+}
+
+impl CoverageAuditor {
+    pub fn locate_tautc(root_dir Text, explicit Text) Result[Text, Text] {
+        if !explicit.is_empty() {
+            return Ok(explicit)
+        }
+        let exe = tautc_exe_name()
+        let cand1 = path.Path.join(path.Path.join(root_dir, "target/release"), exe)
+        if is_executable_file(cand1) {
+            return Ok(cand1)
+        }
+        let cand2 = path.Path.join(path.Path.join(root_dir, "target"), exe)
+        if is_executable_file(cand2) {
+            return Ok(cand2)
+        }
+        let env_path = env.Env.get("PATH") ?? ""
+        if !env_path.is_empty() {
+            let dirs = env_path.split(path_list_sep())
+            var i = 0
+            while i < dirs.len()
+                invariant 0 <= i && i <= dirs.len()
+            {
+                let d = dirs[i]
+                if !d.is_empty() {
+                    let cand = path.Path.join(d, exe)
+                    if is_executable_file(cand) {
+                        return Ok(cand)
+                    }
+                }
+                i += 1
+            }
+        }
+        Err("error: could not locate Pure-Taut `tautc` binary; pass `--tautc /path/to/tautc`")
+    }
+
+    pub pure fn new(root_dir Text, tautc_bin Text, std_dir Text, cache_dir Text) CoverageAuditor {
+        CoverageAuditor {
+            root_dir,
+            tautc_bin,
+            std_dir,
+            cache_dir,
+            inventory = CoverageInventory.canonical()
+        }
+    }
+
+    pub fn run_coverage_json(self, target Text, require_full Bool) (Int, CoverageMetrics) {
+        var cmd_args List[Text] = [
+            "check",
+            "--std",
+            self.std_dir,
+            "--cache-dir",
+            self.cache_dir,
+            "--proof-coverage-json"
+        ]
+        if require_full {
+            cmd_args.push("--require-full-coverage")
+        }
+        let resolved_target = if self.root_dir == "." {
+            target
+        } else {
+            path.Path.join(self.root_dir, target)
+        }
+        cmd_args.push(resolved_target)
+        let res = process.Process.spawn_capture(self.tautc_bin, cmd_args)
+        match FormatUtil.extract_json_object(res.stdout) {
+            Ok(val) => (res.exit_code, CoverageMetrics.from_json(target, val))
+            Err(_) => {
+                let err_trim = res.stderr.trim()
+                let snippet = if err_trim.len() > 300 { err_trim[..300] } else { err_trim }
+                let msg = "no JSON report (rc=" ++ res.exit_code.to_text() ++ "): " ++ snippet
+                (res.exit_code, CoverageMetrics.from_error(target, msg))
+            }
+        }
+    }
+
+    fn run_certified_section(
+        self,
+        targets List[CoverageTarget],
+        col_width Int,
+        inout report_list List[CoverageMetrics],
+        inout failures List[Text]
+    ) Int {
+        var cert_tot = 0
+        var i = 0
+        while i < targets.len()
+            invariant 0 <= i && i <= targets.len()
+        {
+            let tgt = targets[i]
+            let (rc, data) = self.run_coverage_json(tgt.path, true)
+            report_list.push(data)
+            if data.has_error() {
+                failures.push(tgt.path ++ ": " ++ data.error)
+                io.println("  FAIL  " ++ FormatUtil.pad_right(tgt.path, col_width) ++ " " ++ data.error)
+            } else {
+                let proved = data.proved()
+                let ok = data.certified_ok(rc, tgt.min_count)
+                wrapping { cert_tot += data.total_fns }
+                let status = if ok { "PASS" } else { "FAIL" }
+                io.println(
+                    "  " ++ status ++ "  " ++ FormatUtil.pad_right(tgt.path, col_width) ++ " "
+                    ++ FormatUtil.pad_left(proved.to_text(), 3) ++ "/"
+                    ++ FormatUtil.pad_right(data.total_fns.to_text(), 3)
+                    ++ " (100.0% req, needs=" ++ data.needs_proof.to_text() ++ ")"
+                )
+                if !ok {
+                    failures.push(
+                        tgt.path ++ ": rc=" ++ rc.to_text() ++ " proved=" ++ proved.to_text()
+                        ++ "/" ++ data.total_fns.to_text() ++ " (min_fns=" ++ tgt.min_count.to_text()
+                        ++ ") needs=" ++ data.needs_proof.to_text()
+                    )
+                }
+            }
+            i += 1
+        }
+        cert_tot
+    }
+
+    fn run_partial_section(
+        self,
+        inout report_pkgs List[CoverageMetrics],
+        inout agg AggregateCounters,
+        inout failures List[Text]
+    ) {
+        io.println("\n=== 3. Partially-Verifiable `std/` Package Non-Regression Floors ===")
+        var p = 0
+        while p < report_pkgs.len()
+            invariant 0 <= p && p <= report_pkgs.len()
+        {
+            agg.add(report_pkgs[p])
+            p += 1
+        }
+        let floors = self.inventory.partial_floors
+        var i = 0
+        while i < floors.len()
+            invariant 0 <= i && i <= floors.len()
+        {
+            let tgt = floors[i]
+            let (_, data) = self.run_coverage_json(tgt.path, false)
+            report_pkgs.push(data)
+            if data.has_error() {
+                failures.push(tgt.path ++ ": " ++ data.error)
+                io.println("  FAIL  " ++ FormatUtil.pad_right(tgt.path, 24) ++ " " ++ data.error)
+            } else {
+                let proved = data.proved()
+                let pct = FormatUtil.format_pct_1(proved, data.total_fns)
+                let ok = data.floor_ok(tgt.min_count)
+                let status = if ok { "PASS" } else { "FAIL" }
+                io.println(
+                    "  " ++ status ++ "  " ++ FormatUtil.pad_right(tgt.path, 24) ++ " "
+                    ++ FormatUtil.pad_left(proved.to_text(), 3) ++ "/"
+                    ++ FormatUtil.pad_right(data.total_fns.to_text(), 3)
+                    ++ " (" ++ FormatUtil.pad_left(pct, 5) ++ "%, floor>="
+                    ++ tgt.min_count.to_text() ++ ")"
+                )
+                if !ok {
+                    failures.push(
+                        tgt.path ++ ": proved=" ++ proved.to_text() ++ " < floor " ++ tgt.min_count.to_text()
+                    )
+                }
+                agg.add(data)
+            }
+            i += 1
+        }
+        let agg_proved = agg.proved()
+        let agg_exact = agg.exact_auto_contracts
+        let agg_den = if agg.total_fns > 0 { agg.total_fns } else { 1 }
+        let agg_pct = FormatUtil.format_pct_2(agg_proved, agg_den)
+        io.println(
+            "\n  -> Aggregate across checked packages: " ++ agg_proved.to_text() ++ "/"
+            ++ agg.total_fns.to_text() ++ " (" ++ agg_pct ++ "%), exact_auto_contracts="
+            ++ agg_exact.to_text()
+        )
+        if agg_proved < AGGREGATE_MIN_PROVED {
+            failures.push(
+                "aggregate proved " ++ agg_proved.to_text() ++ " < floor "
+                ++ AGGREGATE_MIN_PROVED.to_text()
+            )
+        }
+        if agg_exact < AGGREGATE_MIN_EXACT_CONTRACTS {
+            failures.push(
+                "aggregate exact_auto_contracts " ++ agg_exact.to_text() ++ " < floor "
+                ++ AGGREGATE_MIN_EXACT_CONTRACTS.to_text()
+            )
+        }
+    }
+
+    pure fn build_summary_json(
+        cert_pkg_count Int,
+        report_pkgs List[CoverageMetrics],
+        report_mods List[CoverageMetrics],
+        agg AggregateCounters,
+        failures List[Text]
+    ) json.JsonValue {
+        var cert_arr = json.JsonValue.array()
+        var all_arr = json.JsonValue.array()
+        var i = 0
+        while i < report_pkgs.len()
+            invariant 0 <= i && i <= report_pkgs.len()
+        {
+            let v = report_pkgs[i].raw_json
+            if i < cert_pkg_count {
+                cert_arr.append(v)
+            }
+            all_arr.append(v)
+            i += 1
+        }
+        var mods_arr = json.JsonValue.array()
+        var j = 0
+        while j < report_mods.len()
+            invariant 0 <= j && j <= report_mods.len()
+        {
+            mods_arr.append(report_mods[j].raw_json)
+            j += 1
+        }
+        var fail_arr = json.JsonValue.array()
+        var k = 0
+        while k < failures.len()
+            invariant 0 <= k && k <= failures.len()
+        {
+            fail_arr.append(json.JsonValue.JStr(failures[k]))
+            k += 1
+        }
+        json.JsonValue.object()
+        .set("certified_100_packages", cert_arr)
+        .set("certified_100_modules", mods_arr)
+        .set("all_packages", all_arr)
+        .set("aggregate", agg.to_json())
+        .set("failures", fail_arr)
+    }
+
+    pub fn run_gate(self, check_all Bool, json_out Text) Int {
+        var failures List[Text] = []
+        var report_pkgs List[CoverageMetrics] = []
+        var report_mods List[CoverageMetrics] = []
+
+        io.println("=== 1. Certified 100.0% `std/` Packages (`--require-full-coverage`) ===")
+        let cert_tot = self.run_certified_section(
+            self.inventory.certified_packages,
+            24,
+            report_pkgs,
+            failures
+        )
+        io.println(
+            "  -> Certified 100.0% packages: "
+            ++ self.inventory.certified_packages.len().to_text() ++ " pkgs, "
+            ++ cert_tot.to_text() ++ " fns"
+        )
+
+        io.println("\n=== 2. Certified 100.0% Standalone `std/` Modules (`--require-full-coverage`) ===")
+        discard self.run_certified_section(
+            self.inventory.certified_modules,
+            32,
+            report_mods,
+            failures
+        )
+
+        var agg = AggregateCounters.new()
+        if check_all {
+            self.run_partial_section(report_pkgs, agg, failures)
+        }
+
+        if !json_out.is_empty() {
+            let summary = CoverageAuditor.build_summary_json(
+                self.inventory.certified_packages.len(),
+                report_pkgs,
+                report_mods,
+                agg,
+                failures
+            )
+            match fs.write(json_out, FormatUtil.pretty_json(summary)) {
+                Ok(_) => {}
+                Err(e) => {
+                    failures.push("failed to write JSON report `" ++ json_out ++ "`: " ++ e.message())
+                }
+            }
+        }
+
+        if failures.len() > 0 {
+            io.println("\nFAIL: " ++ failures.len().to_text() ++ " formal coverage gate failure(s):")
+            var fi = 0
+            while fi < failures.len()
+                invariant 0 <= fi && fi <= failures.len()
+            {
+                io.println("  - " ++ failures[fi])
+                fi += 1
+            }
+            return 1
+        }
+        io.println("\nPASS: all `std/` formal verification coverage gates satisfied.")
+        0
+    }
+}
+
+pub fn make_temp_cache_dir() Result[Text, Text] {
+    let base = env.Env.get("TMPDIR") ?? (env.Env.get("TEMP") ?? (env.Env.get("TMP") ?? "."))
+    let dir = path.Path.join(base, "taut_std_cov_gate_" ++ time.monotonic_ns().to_text())
+    if !fs.mkdir_all(dir) {
+        return Err("failed to create temporary cache directory `" ++ dir ++ "`")
+    }
+    Ok(dir)
+}

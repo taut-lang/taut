@@ -70,9 +70,7 @@ impl CancelToken {
     pub fn new() CancelToken
         ensures len(result.flags) == 1
     {
-        var fs List[AtomicInt] = []
-        fs.push(AtomicInt.new(0))
-        CancelToken { flags = fs }
+        CancelToken { flags = [atomic_new(0)] }
     }
 
     /// Signals cancellation on this token and all tokens derived from it via `.child()`.
@@ -112,12 +110,12 @@ impl CancelToken {
         var fs List[AtomicInt] = []
         var i = 0
         while i < n
-            invariant 0 <= i && i <= n && len(fs) == i
+            invariant 0 <= i && i <= n && n == self.flags.len() && fs.len() == i
         {
             fs.push(self.flags[i])
             i += 1
         }
-        fs.push(AtomicInt.new(0))
+        fs.push(atomic_new(0))
         CancelToken { flags = fs }
     }
 }
@@ -227,7 +225,8 @@ impl Context {
         if diff_ns <= 0 {
             Some(0)
         } else {
-            Some(diff_ns / 1000000)
+            let ms = diff_ns / 1000000
+            if ms >= 0 { Some(ms) } else { Some(0) }
         }
     }
 
@@ -239,6 +238,9 @@ impl Context {
         None => true
     }
     {
+        if !self.has_deadline && self.tok.flags.len() == 0 {
+            return None
+        }
         if self.tok.is_cancelled() {
             return Some(ContextError.Cancelled)
         }

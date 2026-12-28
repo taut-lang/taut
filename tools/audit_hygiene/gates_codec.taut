@@ -1,0 +1,671 @@
+// tools/audit_hygiene/gates_codec.taut — Hygiene gates H1–H4, H6–H8, H11 (codecs, GPU HAL, perf hot-paths, BPE).
+
+pub record CodecGates {
+    pub unit Int
+}
+
+impl CodecGates {
+    /// H1: Zero duplicate CRC32 / Adler-32 / SHA-256 / Base64 implementations outside canonical `std/` modules.
+    pub fn check_h1_duplicate_codecs(inout walker RepoWalker, inout errors List[Text]) {
+        let files = walker.iter_taut_files(
+            ["std", "packages", "apps", "examples"],
+            ["examples/bootstrap/"]
+        )
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            let Some(txt) = walker.read_no_comments(f.abs_path, f.rel_path, "H1:duplicate-codec", errors) else {
+                i += 1
+                continue
+            }
+            let rel = f.rel_path
+            let has_hex = txt.contains("0x")
+            let lower = if has_hex { txt.to_ascii_lower() } else { "" }
+            if rel != "std/encoding/compress/compress.taut" && rel != "std/freestanding/freestanding.taut" {
+                let hit_crc = (has_hex && SourceScanner.contains_word(lower, "0xedb88320"))
+                    || SourceScanner.contains_word(txt, "3988292384")
+                if hit_crc {
+                    errors.push(
+                        "[H1:duplicate-codec] " ++ rel
+                        ++ ": duplicated CRC32 polynomial outside canonical ['std/encoding/compress/compress.taut', 'std/freestanding/freestanding.taut']"
+                    )
+                }
+            }
+            if rel != "std/encoding/compress/compress.taut" && SourceScanner.contains_word(txt, "65521") {
+                errors.push(
+                    "[H1:duplicate-codec] " ++ rel
+                    ++ ": duplicated Adler-32 modulus (65521) outside canonical ['std/encoding/compress/compress.taut']"
+                )
+            }
+            if rel != "std/crypto/crypto.taut" {
+                let hit_sha = (has_hex && (
+                        SourceScanner.contains_word(lower, "0x6a09e667")
+                        || SourceScanner.contains_word(lower, "0x428a2f98")
+                ))
+                    || SourceScanner.contains_word(txt, "1779033703")
+                    || SourceScanner.contains_word(txt, "1116352408")
+                if hit_sha {
+                    errors.push(
+                        "[H1:duplicate-codec] " ++ rel
+                        ++ ": duplicated SHA-256 constant (0x6a09e667 / 0x428a2f98) outside canonical ['std/crypto/crypto.taut']"
+                    )
+                }
+            }
+            if rel != "std/encoding/base64/base64.taut"
+                && txt.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+            {
+                errors.push(
+                    "[H1:duplicate-codec] " ++ rel
+                    ++ ": duplicated Base64 standard alphabet outside canonical ['std/encoding/base64/base64.taut']"
+                )
+            }
+            i += 1
+        }
+    }
+
+    /// H2: Zero raw `tn_gpu_dispatch(...)` calls outside `packages/taut-gpu/common/hal.taut`.
+    pub fn check_h2_raw_gpu_dispatch(inout walker RepoWalker, inout errors List[Text]) {
+        let empty_excl List[Text] = []
+        let files = walker.iter_taut_files(["std", "packages", "apps", "examples"], empty_excl)
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            if f.rel_path != "packages/taut-gpu/common/hal.taut" {
+                match walker.read_no_comments(f.abs_path, f.rel_path, "H2:raw-gpu-dispatch", errors) {
+                    Some(txt) => {
+                        match SourceScanner.find_word_call(txt, "tn_gpu_dispatch") {
+                            Some(_) => {
+                                errors.push(
+                                    "[H2:raw-gpu-dispatch] " ++ f.rel_path
+                                    ++ ": raw `tn_gpu_dispatch(...)` outside packages/taut-gpu/common/hal.taut"
+                                )
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+    }
+
+    pure fn parse_num_item(txt Text, start Int) Option[Int] {
+        let n = txt.len()
+        if start < 0 || start >= n {
+            return None
+        }
+        var j = start
+        if txt.byte_at(j) == b'-' {
+            j += 1
+        }
+        if j >= n {
+            return None
+        }
+        if txt.byte_at(j) == b'0' && n - j >= 2 && txt.byte_at(j + 1) == b'x' {
+            j += 2
+            let dstart = j
+            while j < n && (SourceScanner.is_hex_byte(txt.byte_at(j)) || txt.byte_at(j) == b'_') {
+                j += 1
+            }
+            if j == dstart {
+                return None
+            }
+        } else if SourceScanner.is_digit_byte(txt.byte_at(j)) {
+            j += 1
+            while j < n && (SourceScanner.is_digit_byte(txt.byte_at(j)) || txt.byte_at(j) == b'_') {
+                j += 1
+            }
+        } else {
+            return None
+        }
+        if j < n && (txt.byte_at(j) == b'i' || txt.byte_at(j) == b'u') {
+            if n - j >= 3 {
+                let s2 = txt[j + 1..j + 3]
+                if s2.match("16" | "32" | "64") {
+                    j += 3
+                } else if txt.byte_at(j + 1) == b'8' {
+                    j += 2
+                }
+            } else if n - j >= 2 && txt.byte_at(j + 1) == b'8' {
+                j += 2
+            }
+        }
+        Some(j)
+    }
+
+    pure fn count_bracket_nums(txt Text, start Int) Int {
+        let n = txt.len()
+        var cur = start
+        var count = 0
+        match CodecGates.parse_num_item(txt, cur) {
+            None => {
+                return 0
+            }
+            Some(nxt) => {
+                count = 1
+                cur = nxt
+            }
+        }
+        while cur >= 0 && cur < n {
+            while cur < n && SourceScanner.is_space_byte(txt.byte_at(cur)) {
+                cur += 1
+            }
+            if cur >= n {
+                return 0
+            }
+            let ch = txt.byte_at(cur)
+            if ch == b']' {
+                return count
+            }
+            if ch != b',' {
+                return 0
+            }
+            cur += 1
+            while cur < n && SourceScanner.is_space_byte(txt.byte_at(cur)) {
+                cur += 1
+            }
+            if cur < n && txt.byte_at(cur) == b']' {
+                return count
+            }
+            match CodecGates.parse_num_item(txt, cur) {
+                None => {
+                    return 0
+                }
+                Some(nxt) => {
+                    if count < 9223372036854775807 {
+                        count += 1
+                    }
+                    cur = nxt
+                }
+            }
+        }
+        0
+    }
+
+    pure fn scan_hot_const_tables(txt Text) List[Int] {
+        var hits List[Int] = []
+        if !txt.contains("[") {
+            return hits
+        }
+        let n = txt.len()
+        var line_start = 0
+        var lineno = 1
+        while line_start < n {
+            var line_end = line_start
+            while line_end < n && txt.byte_at(line_end) != 10 {
+                line_end += 1
+            }
+            var spaces = 0
+            while line_start + spaces < line_end && txt.byte_at(line_start + spaces) == 32 {
+                spaces += 1
+            }
+            if spaces >= 4 {
+                var p = line_start + spaces
+                while p < line_end {
+                    if txt.byte_at(p) == b'=' {
+                        var k = p + 1
+                        while k < n && SourceScanner.is_space_byte(txt.byte_at(k)) {
+                            k += 1
+                        }
+                        if k < n && txt.byte_at(k) == b'[' {
+                            k += 1
+                            while k < n && SourceScanner.is_space_byte(txt.byte_at(k)) {
+                                k += 1
+                            }
+                            if CodecGates.count_bracket_nums(txt, k) >= 16 {
+                                hits.push(lineno)
+                                break
+                            }
+                        }
+                    }
+                    p += 1
+                }
+            }
+            if line_end < n {
+                line_start = line_end + 1
+                if lineno < 9223372036854775807 {
+                    lineno += 1
+                }
+            } else {
+                break
+            }
+        }
+        hits
+    }
+
+    /// H3: Reject large (>= 16-element) all-integer list literals inside `fn` bodies in `std/`.
+    pub fn check_h3_hot_const_tables(inout walker RepoWalker, inout errors List[Text]) {
+        let empty_excl List[Text] = []
+        let files = walker.iter_taut_files(["std"], empty_excl)
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            if !f.rel_path.ends_with("_test.taut") {
+                match walker.read_no_comments(f.abs_path, f.rel_path, "H3:hot-const-table", errors) {
+                    Some(txt) => {
+                        let hits = CodecGates.scan_hot_const_tables(txt)
+                        var h = 0
+                        while h < hits.len()
+                            invariant 0 <= h && h <= hits.len()
+                        {
+                            errors.push(
+                                "[H3:hot-const-table] " ++ f.rel_path ++ ":" ++ hits[h].to_text()
+                                ++ ": large constant numeric list literal inside function; hoist to top-level `const` for .rodata"
+                            )
+                            h += 1
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+    }
+
+    pure fn match_loop_header(trimmed Text) Bool {
+        if trimmed.starts_with("while") {
+            let n = trimmed.len()
+            return n == 5 || !SourceScanner.is_word_byte(trimmed.byte_at(5))
+        }
+        if trimmed.starts_with("for") {
+            let n = trimmed.len()
+            return n == 3 || !SourceScanner.is_word_byte(trimmed.byte_at(3))
+        }
+        false
+    }
+
+    pure fn match_self_concat_var(trimmed Text) Option[Text] {
+        if !trimmed.contains("++") {
+            return None
+        }
+        let n = trimmed.len()
+        if n == 0 || !SourceScanner.is_ident_start(trimmed.byte_at(0)) {
+            return None
+        }
+        var j = 1
+        while j < n && SourceScanner.is_word_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        let lhs = trimmed[0..j]
+        while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        if j >= n || trimmed.byte_at(j) != b'=' {
+            return None
+        }
+        j += 1
+        while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        let rstart = j
+        if rstart >= n || !SourceScanner.is_ident_start(trimmed.byte_at(rstart)) {
+            return None
+        }
+        j += 1
+        while j < n && SourceScanner.is_word_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        if trimmed[rstart..j] != lhs {
+            return None
+        }
+        while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+            j += 1
+        }
+        if n - j >= 2 && trimmed.byte_at(j) == b'+' && trimmed.byte_at(j + 1) == b'+' {
+            return Some(lhs)
+        }
+        None
+    }
+
+    /// H4: Reject O(N^2) `var = var ++ ...` inside `while`/`for` loops in `std/` and `packages/`.
+    pub fn check_h4_quadratic_concat(inout walker RepoWalker, inout errors List[Text]) {
+        let empty_excl List[Text] = []
+        let files = walker.iter_taut_files(["std", "packages"], empty_excl)
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            if !f.rel_path.ends_with("_test.taut") && f.rel_path != "packages/taut-db/ddl/ddl.taut" {
+                match walker.read_raw(f.abs_path, f.rel_path, "H4:quadratic-concat", errors) {
+                    Some(raw) => {
+                        if raw.contains("++") {
+                            CodecGates.scan_h4_file(f.rel_path, raw, errors)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+    }
+
+    pure fn scan_h4_file(rel Text, raw Text, inout errors List[Text]) {
+        let n = raw.len()
+        var loop_indents List[Int] = []
+        var line_start = 0
+        var lineno = 1
+        while line_start < n {
+            var line_end = line_start
+            while line_end < n && raw.byte_at(line_end) != 10 {
+                line_end += 1
+            }
+            var code_end = line_end
+            if code_end > line_start && raw.byte_at(code_end - 1) == 13 {
+                code_end -= 1
+            }
+            var cp = line_start
+            while cp + 1 < code_end {
+                if raw.byte_at(cp) == b'/' && raw.byte_at(cp + 1) == b'/' {
+                    code_end = cp
+                    break
+                }
+                cp += 1
+            }
+            var lead = line_start
+            while lead < code_end && SourceScanner.is_space_byte(raw.byte_at(lead)) {
+                lead += 1
+            }
+            if lead < code_end {
+                var indent = 0
+                while line_start + indent < code_end && raw.byte_at(line_start + indent) == 32 {
+                    indent += 1
+                }
+                while loop_indents.len() > 0 && indent <= loop_indents[loop_indents.len() - 1] {
+                    discard loop_indents.pop()
+                }
+                let b0 = raw.byte_at(lead)
+                let rem = code_end - lead
+                let is_while = b0 == b'w' && rem >= 5
+                    && raw.byte_at(lead + 1) == b'h'
+                    && raw.byte_at(lead + 2) == b'i'
+                    && raw.byte_at(lead + 3) == b'l'
+                    && raw.byte_at(lead + 4) == b'e'
+                    && (rem == 5 || !SourceScanner.is_word_byte(raw.byte_at(lead + 5)))
+                let is_for = b0 == b'f' && rem >= 3
+                    && raw.byte_at(lead + 1) == b'o'
+                    && raw.byte_at(lead + 2) == b'r'
+                    && (rem == 3 || !SourceScanner.is_word_byte(raw.byte_at(lead + 3)))
+                if is_while || is_for {
+                    loop_indents.push(indent)
+                } else if loop_indents.len() > 0 && rem >= 5 && SourceScanner.is_ident_start(b0) {
+                    let trimmed = raw[lead..code_end].trim_end()
+                    match CodecGates.match_self_concat_var(trimmed) {
+                        Some(vname) => {
+                            errors.push(
+                                "[H4:quadratic-concat] " ++ rel ++ ":" ++ lineno.to_text()
+                                ++ ": O(N^2) string concat `" ++ vname ++ " = " ++ vname
+                                ++ " ++ ...` inside loop; use `buf_new`/`buf_push_str`/`buf_finish` or `TextBuilder`"
+                            )
+                        }
+                        None => {}
+                    }
+                }
+            }
+            if line_end < n {
+                line_start = line_end + 1
+                if lineno < 9223372036854775807 {
+                    lineno += 1
+                }
+            } else {
+                break
+            }
+        }
+    }
+
+    /// H6: Zero raw `list_pop_shrink(...)` calls outside `std/core/ops.taut`.
+    pub fn check_h6_legacy_list_pop_shrink(inout walker RepoWalker, inout errors List[Text]) {
+        let files = walker.iter_taut_files(
+            ["std", "packages", "apps", "examples"],
+            ["examples/bootstrap/"]
+        )
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            if f.rel_path != "std/core/ops.taut" {
+                match walker.read_no_comments(f.abs_path, f.rel_path, "H6:legacy-list-pop-shrink", errors) {
+                    Some(txt) => {
+                        match SourceScanner.find_word_call(txt, "list_pop_shrink") {
+                            Some(_) => {
+                                errors.push(
+                                    "[H6:legacy-list-pop-shrink] " ++ f.rel_path
+                                    ++ ": raw `list_pop_shrink(...)` outside std/core/ops.taut; use `.pop()`"
+                                )
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+    }
+
+    pure fn find_redundant_f32_lit_cast(txt Text) Option[Text] {
+        if !txt.contains("Float32") {
+            return None
+        }
+        let n = txt.len()
+        var i = 0
+        while i < n {
+            if SourceScanner.is_digit_byte(txt.byte_at(i)) {
+                let prev_ok = i == 0 || (
+                    !SourceScanner.is_word_byte(txt.byte_at(i - 1))
+                    && txt.byte_at(i - 1) != b'.'
+                    && txt.byte_at(i - 1) != b'"'
+                )
+                if prev_ok {
+                    var j = i + 1
+                    while j < n && SourceScanner.is_digit_byte(txt.byte_at(j)) {
+                        j += 1
+                    }
+                    if j < n && txt.byte_at(j) == b'.' {
+                        j += 1
+                        let fstart = j
+                        while j < n && SourceScanner.is_digit_byte(txt.byte_at(j)) {
+                            j += 1
+                        }
+                        if j > fstart {
+                            if j < n && (txt.byte_at(j) == b'e' || txt.byte_at(j) == b'E') {
+                                var e = j + 1
+                                if e < n && (txt.byte_at(e) == b'+' || txt.byte_at(e) == b'-') {
+                                    e += 1
+                                }
+                                let estart = e
+                                while e < n && SourceScanner.is_digit_byte(txt.byte_at(e)) {
+                                    e += 1
+                                }
+                                if e > estart {
+                                    j = e
+                                }
+                            }
+                            let ws1 = j
+                            while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                                j += 1
+                            }
+                            if j > ws1 && n - j >= 2 && txt[j..j + 2] == "as" {
+                                j += 2
+                                let ws2 = j
+                                while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                                    j += 1
+                                }
+                                if j > ws2 && n - j >= 7 && txt[j..j + 7] == "Float32" {
+                                    let end = j + 7
+                                    if end >= n || !SourceScanner.is_word_byte(txt.byte_at(end)) {
+                                        let ln = SourceScanner.line_number_at(txt, i)
+                                        return Some(ln.to_text() ++ ":" ++ txt[i..end])
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        None
+    }
+
+    /// H7: Zero redundant float-literal `as Float32` casts.
+    pub fn check_h7_redundant_f32_lit_cast(inout walker RepoWalker, inout errors List[Text]) {
+        let files = walker.iter_taut_files(
+            ["std", "packages", "apps", "examples"],
+            ["examples/bootstrap/"]
+        )
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            match walker.read_no_strings(f.abs_path, f.rel_path, "H7:redundant-f32-lit-cast", errors) {
+                Some(txt) => {
+                    match CodecGates.find_redundant_f32_lit_cast(txt) {
+                        Some(hit) => {
+                            let sep = hit.find(":") ?? 0
+                            let ln_s = hit[0..sep]
+                            let matched = if sep + 1 <= hit.len() { hit[sep + 1..] } else { "" }
+                            errors.push(
+                                "[H7:redundant-f32-lit-cast] " ++ f.rel_path ++ ":" ++ ln_s
+                                ++ ": redundant `" ++ matched
+                                ++ "`; narrow-float literals infer `Float32` bidirectionally"
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            i += 1
+        }
+    }
+
+    /// H8: Zero hardcoded `1179993927` GGUF magic outside `packages/taut-nn/gguf.taut`.
+    pub fn check_h8_hardcoded_gguf_magic(inout walker RepoWalker, inout errors List[Text]) {
+        let files = walker.iter_taut_files(
+            ["std", "packages", "apps", "examples"],
+            ["examples/bootstrap/"]
+        )
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            if f.rel_path != "packages/taut-nn/gguf.taut" {
+                match walker.read_no_comments(f.abs_path, f.rel_path, "H8:hardcoded-gguf-magic", errors) {
+                    Some(txt) => {
+                        if SourceScanner.contains_word(txt, "1179993927") {
+                            errors.push(
+                                "[H8:hardcoded-gguf-magic] " ++ f.rel_path
+                                ++ ": hardcoded `1179993927` outside packages/taut-nn/gguf.taut; use `GGUF_MAGIC_LE`"
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+    }
+
+    pure fn has_gpt2_byte_range(txt Text) Bool {
+        if !txt.contains("161") || !txt.contains("172") {
+            return false
+        }
+        let n = txt.len()
+        var i = 0
+        while i < n {
+            if txt.byte_at(i) == b'b' {
+                var j = i + 1
+                while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                    j += 1
+                }
+                if n - j >= 2 && txt[j..j + 2] == ">=" {
+                    j += 2
+                    while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                        j += 1
+                    }
+                    if n - j >= 3 && txt[j..j + 3] == "161" {
+                        j += 3
+                        while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                            j += 1
+                        }
+                        if n - j >= 2 && txt[j..j + 2] == "&&" {
+                            j += 2
+                            while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                                j += 1
+                            }
+                            if j < n && txt.byte_at(j) == b'b' {
+                                j += 1
+                                while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                                    j += 1
+                                }
+                                if n - j >= 2 && txt[j..j + 2] == "<=" {
+                                    j += 2
+                                    while j < n && SourceScanner.is_space_byte(txt.byte_at(j)) {
+                                        j += 1
+                                    }
+                                    if n - j >= 3 && txt[j..j + 3] == "172" {
+                                        return true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        false
+    }
+
+    /// H11: Zero duplicate FNV-1a / GPT-2 BPE tables outside canonical modules.
+    pub fn check_h11_duplicate_bpe(inout walker RepoWalker, inout errors List[Text]) {
+        let files = walker.iter_taut_files(["packages", "apps", "examples"], ["examples/bootstrap/"])
+        let n = files.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let f = files[i]
+            if f.rel_path != "packages/taut-ai/bpe/bpe.taut"
+                && f.rel_path != "packages/taut-nn/safetensors.taut"
+            {
+                match walker.read_no_comments(f.abs_path, f.rel_path, "H11:duplicate-bpe", errors) {
+                    Some(txt) => {
+                        if SourceScanner.contains_word(txt, "2166136261") {
+                            errors.push(
+                                "[H11:duplicate-bpe] " ++ f.rel_path
+                                ++ ": duplicated FNV-1a constant `2166136261` outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.fnv1a_text` / `fnv1a_bytes`"
+                            )
+                        }
+                        if CodecGates.has_gpt2_byte_range(txt) {
+                            errors.push(
+                                "[H11:duplicate-bpe] " ++ f.rel_path
+                                ++ ": duplicated GPT-2 byte-level table outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.gpt2_*`"
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+    }
+}

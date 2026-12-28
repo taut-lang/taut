@@ -35,9 +35,11 @@ pure fn dir_root_hex_val(c Int) Int
 
 /// Validates and decodes a relative path with a SINGLE percent-decode pass, returning
 /// strictly safe single-component path segments (never `.`, `..`, empty, absolute, NUL, or `\`).
-pure fn dir_root_validate_segments(rel_path Text) Result[List[Text], FsError] {
+pure fn dir_root_validate_segments(rel_path Text) Result[List[Text], FsError]
+    ensures match result { Ok(_) => rel_path.len() > 0, Err(_) => true }
+{
     let raw_len = len(rel_path)
-    if raw_len == 0 {
+    if rel_path.len() == 0 {
         return Err(IoFailure("confined path must not be empty"))
     }
     let first0 = byte_at(rel_path, 0)
@@ -47,7 +49,9 @@ pure fn dir_root_validate_segments(rel_path Text) Result[List[Text], FsError] {
     // Single-pass percent decode; reject NUL, backslash, drive-letter colon, and malformed `%XX`.
     var decoded_buf = buf_new()
     var i = 0
-    while i >= 0 && i < raw_len {
+    while i >= 0 && i < raw_len
+        invariant 0 <= i && i <= raw_len && rel_path.len() > 0
+    {
         let c = byte_at(rel_path, i)
         if c == 0 {
             discard buf_finish(decoded_buf)
@@ -92,26 +96,31 @@ pure fn dir_root_validate_segments(rel_path Text) Result[List[Text], FsError] {
     var segs List[Text] = []
     var seg_start = 0
     var pos = 0
-    while pos < clen {
+    while pos < clen
+        invariant 0 <= pos && pos <= clen && 0 <= seg_start && rel_path.len() > 0
+    {
         if byte_at(clean, pos) == b'/' {
             let seg = clean[seg_start..pos]
             if len(seg) == 0 || seg == "." || seg == ".." {
                 return Err(IoFailure("path traversal segment rejected in confined path"))
             }
-            segs = push(segs, seg)
-            seg_start = pos + 1
+            segs.push(seg)
+            seg_start = if pos + 1 <= clen { pos + 1 } else { clen }
         }
         pos += 1
+    }
+    if seg_start > clen {
+        return Err(IoFailure("confined path contains invalid segment boundary"))
     }
     let last_seg = clean[seg_start..clen]
     if len(last_seg) == 0 || last_seg == "." || last_seg == ".." {
         return Err(IoFailure("path traversal segment rejected in confined path"))
     }
-    segs = push(segs, last_seg)
-    if len(segs) == 0 {
-        return Err(IoFailure("confined path contains no valid segments"))
+    segs.push(last_seg)
+    if segs.len() > 0 && rel_path.len() > 0 {
+        return Ok(segs)
     }
-    Ok(segs)
+    Err(IoFailure("confined path contains no valid segments"))
 }
 
 /// Capability-confined directory handle preventing CWE-22 traversal and CWE-59 symlink escapes.
@@ -124,12 +133,17 @@ pub record DirRoot {
 impl DirRoot {
     /// Opens `root` as a confined directory capability.
     /// Rejects non-directories and symlink roots fail-closed.
-    pub fn open(root Text) Result[DirRoot, FsError] {
+    pub fn open(root Text) Result[DirRoot, FsError]
+        ensures match result { Ok(_) => root.len() > 0, Err(_) => true }
+    {
+        let rlen = root.len()
         if len(root) == 0 {
             return Err(IoFailure("DirRoot path must not be empty"))
         }
         var j = 0
-        while j < len(root) {
+        while j < rlen
+            invariant 0 <= j && j <= rlen && root.len() > 0
+        {
             if byte_at(root, j) == 0 {
                 return Err(IoFailure("DirRoot path must not contain NUL"))
             }
@@ -176,11 +190,21 @@ impl DirRoot {
         self.root_path
     }
 
-    pub fn is_open(self) Bool {
+    pub fn is_open(self) Bool
+        ensures !result || self.root_path.len() > 0
+    {
+        if self.root_path.len() == 0 {
+            return false
+        }
         atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn close(self) Bool {
+    pub fn close(self) Bool
+        ensures !result || self.root_path.len() > 0
+    {
+        if self.root_path.len() == 0 {
+            return false
+        }
         if atomic_swap(self.open_state, 0, 3) != 0 {
             if self.dir_fd.is_valid() {
                 discard close_fd(self.dir_fd.raw())
@@ -191,17 +215,24 @@ impl DirRoot {
     }
 
     /// Reads a regular file strictly confined inside this `DirRoot` (CWE-22 & CWE-59 safe).
-    pub fn read_confined(self, rel_path Text) Result[Bytes, FsError] {
-        if !self.is_open() {
+    pub fn read_confined(self, rel_path Text) Result[Bytes, FsError]
+        ensures match result { Ok(_) => rel_path.len() > 0, Err(_) => true }
+    {
+        if !self.is_open() || rel_path.len() == 0 {
             return Err(IoFailure("DirRoot handle is closed"))
         }
         let segs = dir_root_validate_segments(rel_path)?
         let n_segs = len(segs)
+        if n_segs == 0 {
+            return Err(IoFailure("confined path contains no valid segments"))
+        }
         if self.dir_fd.is_valid() {
             var cur_fd = self.dir_fd.raw()
             var owns_cur = false
             var idx = 0
-            while idx < n_segs - 1 {
+            while idx < n_segs - 1
+                invariant 0 <= idx && idx < n_segs && n_segs == segs.len() && rel_path.len() > 0
+            {
                 let next_res = openat(cur_fd, segs[idx], O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0)
                 if owns_cur {
                     discard close_fd(cur_fd)
@@ -250,7 +281,9 @@ impl DirRoot {
                 }
             }
             var out = bytes_new(0)
-            while true {
+            while true
+                invariant rel_path.len() > 0
+            {
                 match read_fd(file_fd, 65536) {
                     Ok(chunk) => {
                         let clen = chunk.len()
@@ -275,11 +308,15 @@ impl DirRoot {
         // Windows fallback: walk prefixes verifying no symlink component before reading.
         var wi = 0
         var final_full = self.root_path
-        while wi < n_segs {
+        while wi < n_segs
+            invariant 0 <= wi && wi <= n_segs && n_segs == segs.len() && rel_path.len() > 0
+        {
             let pb = buf_new()
             buf_push_str(pb, self.root_path)
             var pj = 0
-            while pj <= wi {
+            while pj <= wi
+                invariant 0 <= pj && pj <= wi + 1 && wi < segs.len() && rel_path.len() > 0
+            {
                 buf_push_byte(pb, b'/')
                 buf_push_str(pb, segs[pj])
                 pj += 1
@@ -307,22 +344,33 @@ impl DirRoot {
             final_full = cur_full
             wi += 1
         }
-        read_bytes(final_full)
+        match read_bytes(final_full) {
+            Ok(bs) => Ok(bs)
+            Err(e) => Err(e)
+        }
     }
 
     /// Reads a UTF-8 text file strictly confined inside this `DirRoot`.
-    pub fn read_text_confined(self, rel_path Text) Result[Text, FsError] {
+    pub fn read_text_confined(self, rel_path Text) Result[Text, FsError]
+        ensures match result { Ok(_) => rel_path.len() > 0, Err(_) => true }
+    {
+        if rel_path.len() == 0 {
+            return Err(IoFailure("confined path must not be empty"))
+        }
         let data = self.read_confined(rel_path)?
         Ok(bytes_to_text(data))
     }
 }
 
 impl ops.Drop for DirRoot {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.dir_fd.raw() == -1
+    {
         if atomic_swap(self.open_state, 0, 3) != 0 {
             if self.dir_fd.is_valid() {
                 discard close_fd(self.dir_fd.raw())
             }
         }
+        self.dir_fd = RawFd.from(-1)
     }
 }

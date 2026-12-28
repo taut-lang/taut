@@ -77,3 +77,118 @@ fn test_typed_list_distinct_keys_and_bounds() {
     vregs.clear()
     assert vregs.is_empty()
 }
+
+@test
+fn test_deque_from_list_and_in_place_rotate() {
+    var dq = Deque[Int].from_list([10, 20, 30])
+    assert dq.len() == 3
+    dq.rotate_left(1)
+    assert dq.to_list() == [20, 30, 10]
+    dq.rotate_left(4)
+    assert dq.to_list() == [30, 10, 20]
+    dq.rotate_right(2)
+    assert dq.to_list() == [10, 20, 30]
+
+    // Full-capacity wraparound (`count == cap == 4`)
+    dq.push_back(40)
+    assert dq.len() == 4
+    dq.rotate_left(1)
+    assert dq.to_list() == [20, 30, 40, 10]
+    dq.rotate_right(2)
+    assert dq.to_list() == [40, 10, 20, 30]
+    dq.rotate_left(0)
+    dq.rotate_right(0)
+    assert dq.to_list() == [40, 10, 20, 30]
+
+    // Empty / singleton deques stay intact
+    var empty = Deque[Int].new()
+    empty.rotate_left(3)
+    empty.rotate_right(3)
+    assert empty.is_empty()
+    var single = Deque[Int].from_list([7])
+    single.rotate_left(5)
+    single.rotate_right(5)
+    assert single.to_list() == [7]
+}
+
+@test
+fn test_store_dense_contracts() {
+    var st = Store[Text].new()
+    let h0 = st.insert("alpha")
+    let h1 = st.insert("beta")
+    assert st.len() == 2
+    let d0 = st.resolve_dense(h0)
+    let d1 = st.resolve_dense(h1)
+    assert d0 >= 0 && d1 >= 0
+    assert st.get_dense(d0) == "alpha"
+    assert st.get_dense(d1) == "beta"
+    assert st.remove(h0)
+    assert st.len() == 1
+    let d1_after = st.resolve_dense(h1)
+    assert d1_after == 0
+    assert st.get_dense(d1_after) == "beta"
+}
+
+@test
+fn test_lru_put_remove_contracts() {
+    var lru = LruCache[Text, Int].new(2)
+    let r1 = lru.put("k1", 1)
+    match r1 {
+        None => {}
+        Some(_) => { assert false }
+    }
+    let r2 = lru.put("k2", 2)
+    match r2 {
+        None => {}
+        Some(_) => { assert false }
+    }
+    assert lru.len() == 2
+    let r3 = lru.put("k3", 3)
+    match r3 {
+        Some((ek, ev)) => { assert ek == "k1" && ev == 1 }
+        None => { assert false }
+    }
+    let rm1 = lru.remove("k2")
+    assert rm1 == Some(2)
+    assert lru.len() == 1
+    let rm2 = lru.remove("missing")
+    assert rm2 == None
+    assert lru.len() == 1
+}
+
+@test
+fn test_maps_and_ordered_map_iter_contracts() {
+    var om = OrderedMap[Text, Int].new()
+    om.set("first", 10)
+    om.set("second", 20)
+    assert om.get_or("first", -1) == 10
+    assert om.get_or("absent", -1) == -1
+    var it = om.iter()
+    match it.next() {
+        Some((k, v)) => { assert k == "first" && v == 10 }
+        None => { assert false }
+    }
+    match it.next() {
+        Some((k, v)) => { assert k == "second" && v == 20 }
+        None => { assert false }
+    }
+    match it.next() {
+        None => {}
+        Some(_) => { assert false }
+    }
+
+    var m = Map[Text, Int].new()
+    m.set("x", 42)
+    assert m.get_or("x", 0) == 42
+    assert m.get_or("y", 99) == 99
+}
+
+@test
+fn test_sort_and_sort_by_contracts() {
+    var asc = [5, 1, 4, 2, 3]
+    sort(asc)
+    assert asc == [1, 2, 3, 4, 5]
+    var desc = [5, 1, 4, 2, 3]
+    sort_by(desc, |a, b| b - a)
+    assert desc == [5, 4, 3, 2, 1]
+}

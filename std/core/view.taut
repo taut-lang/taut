@@ -59,9 +59,11 @@ pub pure fn view_eq_text(v BytesView, s Text) Bool
 pub pure fn view_ends_with(v BytesView, suf Text) Bool
     ensures v.len >= len(suf) || !result
 {
+    if v.len < suf.len() {
+        return false
+    }
     let lp = len(suf)
-    if v.len < lp { return false }
-    bytes_eq_text_range(v.data, v.off + v.len - lp, lp, suf)
+    bytes_eq_text_range(v.data, v.off + (v.len - lp), lp, suf)
 }
 
 /// Materializes the `BytesView` into a new `Text` string via a single bulk copy.

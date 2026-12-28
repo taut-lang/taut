@@ -1,0 +1,5 @@
+[package]
+name = "sync_site"
+version = "0.8.0"
+edition = "2026"
+description = "Deterministic Pure-Taut auto-generator and CI drift guard for Taut's website & README."

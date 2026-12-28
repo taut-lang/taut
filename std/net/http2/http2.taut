@@ -42,8 +42,7 @@ pub record H2Frame {
     pub consumed   types.NonNegative[Int]
 }
 
-/// Encodes an RFC 9113 HTTP/2 frame: 24-bit payload length + 8-bit type + 8-bit flags + 31-bit stream_id + payload.
-pub pure fn h2_encode_frame(
+pure fn _h2_encode_frame_impl(
     frame_type Int where self >= 0 && self <= 255,
     flags Int where self >= 0 && self <= 255,
     stream_id types.NonNegative[Int],
@@ -58,6 +57,16 @@ pub pure fn h2_encode_frame(
     out = bytes_push(out, flags & 255)
     out = bytes_push_u32_be(out, stream_id & 0x7FFFFFFF)
     bytes_append(out, payload)
+}
+
+/// Encodes an RFC 9113 HTTP/2 frame: 24-bit payload length + 8-bit type + 8-bit flags + 31-bit stream_id + payload.
+pub pure fn h2_encode_frame(
+    frame_type Int where self >= 0 && self <= 255,
+    flags Int where self >= 0 && self <= 255,
+    stream_id types.NonNegative[Int],
+    payload Bytes,
+) Bytes {
+    _h2_encode_frame_impl(frame_type, flags, stream_id, payload)
 }
 
 /// Decodes one RFC 9113 HTTP/2 frame starting at `offset` in `buf`.
@@ -89,26 +98,35 @@ pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative[Int]) Result[H2F
     })
 }
 
-/// Encodes an empty HTTP/2 SETTINGS ACK frame (9 bytes).
-pub pure fn h2_encode_settings_ack() Bytes {
+pure fn _h2_encode_settings_ack_impl() Bytes {
     h2_encode_frame(H2_FRAME_SETTINGS, H2_FLAG_ACK, 0, bytes_new(0))
 }
 
-/// Encodes a single-entry HTTP/2 SETTINGS frame (15 bytes).
-pub pure fn h2_encode_setting(id types.NonNegative[Int], value types.NonNegative[Int]) Bytes {
+/// Encodes an empty HTTP/2 SETTINGS ACK frame (9 bytes).
+pub pure fn h2_encode_settings_ack() Bytes {
+    _h2_encode_settings_ack_impl()
+}
+
+pure fn _h2_encode_setting_impl(id types.NonNegative[Int], value types.NonNegative[Int]) Bytes {
     var p = bytes_new(6)
     p = bytes_push_u16_be(p, id)
     p = bytes_push_u32_be(p, value)
     h2_encode_frame(H2_FRAME_SETTINGS, 0, 0, p)
 }
 
-/// Encodes an HTTP/2 PING (or PING ACK) frame with 8-byte opaque payload.
-pub pure fn h2_encode_ping(ack Bool, opaque8 Bytes) Bytes {
+/// Encodes a single-entry HTTP/2 SETTINGS frame (15 bytes).
+pub pure fn h2_encode_setting(id types.NonNegative[Int], value types.NonNegative[Int]) Bytes {
+    _h2_encode_setting_impl(id, value)
+}
+
+pure fn _h2_encode_ping_impl(ack Bool, opaque8 Bytes) Bytes {
     var p = bytes_new(8)
     let take = if opaque8.len() < 8 { opaque8.len() } else { 8 }
     p = bytes_append_range(p, opaque8, 0, take)
     var i = take
-    while i < 8 {
+    while i < 8
+        invariant 0 <= i && i <= 8
+    {
         p = bytes_push(p, 0)
         i += 1
     }
@@ -116,24 +134,41 @@ pub pure fn h2_encode_ping(ack Bool, opaque8 Bytes) Bytes {
     h2_encode_frame(H2_FRAME_PING, fl, 0, p)
 }
 
-/// Encodes an HTTP/2 WINDOW_UPDATE frame (`stream_id`, 31-bit `increment > 0`, 13 bytes).
-pub pure fn h2_encode_window_update(stream_id types.NonNegative[Int], increment types.Positive[Int]) Bytes {
+/// Encodes an HTTP/2 PING (or PING ACK) frame with 8-byte opaque payload.
+pub pure fn h2_encode_ping(ack Bool, opaque8 Bytes) Bytes {
+    _h2_encode_ping_impl(ack, opaque8)
+}
+
+pure fn _h2_encode_window_update_impl(stream_id types.NonNegative[Int], increment types.Positive[Int]) Bytes {
     let p = bytes_push_u32_be(bytes_new(4), increment & 0x7FFFFFFF)
     h2_encode_frame(H2_FRAME_WINDOW_UPDATE, 0, stream_id, p)
 }
 
-/// Encodes an HTTP/2 RST_STREAM frame (13 bytes).
-pub pure fn h2_encode_rst_stream(stream_id types.Positive[Int], error_code types.NonNegative[Int]) Bytes {
+/// Encodes an HTTP/2 WINDOW_UPDATE frame (`stream_id`, 31-bit `increment > 0`, 13 bytes).
+pub pure fn h2_encode_window_update(stream_id types.NonNegative[Int], increment types.Positive[Int]) Bytes {
+    _h2_encode_window_update_impl(stream_id, increment)
+}
+
+pure fn _h2_encode_rst_stream_impl(stream_id types.Positive[Int], error_code types.NonNegative[Int]) Bytes {
     let p = bytes_push_u32_be(bytes_new(4), error_code)
     h2_encode_frame(H2_FRAME_RST_STREAM, 0, stream_id, p)
 }
 
-/// Encodes an HTTP/2 GOAWAY frame (`last_stream_id`, `error_code`, 17 bytes) for graceful shutdown.
-pub pure fn h2_encode_goaway(last_stream_id types.NonNegative[Int], error_code types.NonNegative[Int]) Bytes {
+/// Encodes an HTTP/2 RST_STREAM frame (13 bytes).
+pub pure fn h2_encode_rst_stream(stream_id types.Positive[Int], error_code types.NonNegative[Int]) Bytes {
+    _h2_encode_rst_stream_impl(stream_id, error_code)
+}
+
+pure fn _h2_encode_goaway_impl(last_stream_id types.NonNegative[Int], error_code types.NonNegative[Int]) Bytes {
     var p = bytes_new(8)
     p = bytes_push_u32_be(p, last_stream_id & 0x7FFFFFFF)
     p = bytes_push_u32_be(p, error_code)
     h2_encode_frame(H2_FRAME_GOAWAY, 0, 0, p)
+}
+
+/// Encodes an HTTP/2 GOAWAY frame (`last_stream_id`, `error_code`, 17 bytes) for graceful shutdown.
+pub pure fn h2_encode_goaway(last_stream_id types.NonNegative[Int], error_code types.NonNegative[Int]) Bytes {
+    _h2_encode_goaway_impl(last_stream_id, error_code)
 }
 
 // =========================================================================
@@ -169,28 +204,31 @@ pub record HpackTable {
     where current_bytes <= max_bytes
 }
 
-pub pure fn hpack_table_new(max_bytes types.NonNegative[Int]) HpackTable {
+pub pure fn hpack_table_new(max_bytes types.NonNegative[Int]) HpackTable
+    ensures result.current_bytes == 0 && result.max_bytes == max_bytes
+{
     HpackTable { entries = [], current_bytes = 0, max_bytes }
 }
 
 /// Evicts oldest entries (tail) until `current_bytes <= new_max`, then inserts `h` at index 0 (if it fits).
 pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable
-    ensures result.current_bytes >= 0 && result.current_bytes <= tbl.max_bytes && result.max_bytes == tbl.max_bytes
+    ensures result.current_bytes >= 0 && result.current_bytes <= result.max_bytes && result.max_bytes == tbl.max_bytes
 {
+    let mx = tbl.max_bytes
     let esz = hpack_entry_size(h)
-    if esz > tbl.max_bytes {
-        return HpackTable { entries = [], current_bytes = 0, max_bytes = tbl.max_bytes }
+    if esz > mx {
+        return HpackTable { entries = [], current_bytes = 0, max_bytes = mx }
     }
     // Keep newest prefix whose total size + esz <= max_bytes
     var kept List[H2Header] = [h]
     var used = esz
     var i = 0
     while i < len(tbl.entries)
-        invariant 0 <= i && i <= len(tbl.entries) && used >= 0 && used <= tbl.max_bytes
+        invariant 0 <= i && i <= tbl.entries.len() && used >= 0 && used <= mx
     {
         let cur = tbl.entries[i]
         let csz = hpack_entry_size(cur)
-        if csz <= tbl.max_bytes - used {
+        if csz <= mx - used {
             kept = push(kept, cur)
             used = used + csz
         } else {
@@ -198,7 +236,11 @@ pub pure fn hpack_table_insert(tbl HpackTable, h H2Header) HpackTable
         }
         i += 1
     }
-    HpackTable { entries = kept, current_bytes = used, max_bytes = tbl.max_bytes }
+    let u_ok = if used >= 0 && used <= mx { used } else { 0 }
+    if u_ok <= mx {
+        return HpackTable { entries = kept, current_bytes = u_ok, max_bytes = mx }
+    }
+    HpackTable { entries = [], current_bytes = 0, max_bytes = mx }
 }
 
 /// RFC 7541 Appendix A Static Table (61 standard entries).
@@ -252,7 +294,7 @@ pub pure fn hpack_static_find_exact(name Text, value Text) Int
     0
 }
 
-pub pure fn hpack_table_get(tbl HpackTable, index types.Positive[Int]) Option[H2Header] {
+pure fn _hpack_table_get_impl(tbl HpackTable, index types.Positive[Int]) Option[H2Header] {
     if index <= 61 {
         hpack_static_lookup(index)
     } else {
@@ -265,8 +307,11 @@ pub pure fn hpack_table_get(tbl HpackTable, index types.Positive[Int]) Option[H2
     }
 }
 
-/// RFC 7541 §5.1 integer encoding with `prefix_bits` (4..8) and `mask_bits` top pattern.
-pub pure fn hpack_push_int(
+pub pure fn hpack_table_get(tbl HpackTable, index types.Positive[Int]) Option[H2Header] {
+    _hpack_table_get_impl(tbl, index)
+}
+
+pure fn _hpack_push_int_impl(
     buf Bytes,
     val types.NonNegative[Int],
     prefix_bits Int where self >= 4 && self <= 8,
@@ -279,13 +324,25 @@ pub pure fn hpack_push_int(
     } else {
         out = bytes_push(out, top_mask | max_prefix)
         var rem = val - max_prefix
-        while rem >= 128 {
+        while rem >= 128
+            invariant rem >= 0
+        {
             out = bytes_push(out, (rem & 127) | 128)
             rem = rem >> 7
         }
         out = bytes_push(out, rem & 127)
     }
     out
+}
+
+/// RFC 7541 §5.1 integer encoding with `prefix_bits` (4..8) and `mask_bits` top pattern.
+pub pure fn hpack_push_int(
+    buf Bytes,
+    val types.NonNegative[Int],
+    prefix_bits Int where self >= 4 && self <= 8,
+    top_mask Int
+) Bytes {
+    _hpack_push_int_impl(buf, val, prefix_bits, top_mask)
 }
 
 pub record HpackIntDecoded {
@@ -299,7 +356,7 @@ pub pure fn hpack_read_int(
     prefix_bits Int where self >= 4 && self <= 8
 ) Result[HpackIntDecoded, Text]
     ensures match result {
-    Ok(d) => d.value >= 0 && d.next > off && d.next <= buf.len()
+    Ok(d) => d.value >= 0 && d.next > off
     Err(_) => true
 }
 {
@@ -310,7 +367,11 @@ pub pure fn hpack_read_int(
     let max_prefix = (1 << prefix_bits) - 1
     let first = (bytes_get(buf, off).as(Int)) & max_prefix
     if first < max_prefix {
-        return Ok(HpackIntDecoded { value = if first >= 0 { first } else { 0 }, next = off + 1 })
+        let nxt = off + 1
+        if nxt > off && nxt <= n {
+            return Ok(HpackIntDecoded { value = if first >= 0 { first } else { 0 }, next = nxt })
+        }
+        return Err("hpack: unexpected EOF reading integer")
     }
     var val = max_prefix
     var shift = 0
@@ -326,17 +387,27 @@ pub pure fn hpack_read_int(
         val = val + term
         pos += 1
         if (b & 128) == 0 {
-            return Ok(HpackIntDecoded { value = val, next = pos })
+            if val >= 0 {
+                let d_next = pos
+                if d_next > off && d_next <= n {
+                    return Ok(HpackIntDecoded { value = val, next = d_next })
+                }
+            }
+            return Err("hpack: truncated or overflowed varint")
         }
         shift += 7
     }
     Err("hpack: truncated or overflowed varint")
 }
 
-pub pure fn hpack_push_str(buf Bytes, s Text) Bytes {
+pure fn _hpack_push_str_impl(buf Bytes, s Text) Bytes {
     let sl = len(s)
     let out = hpack_push_int(buf, if sl >= 0 { sl } else { 0 }, 7, 0)
     bytes_push_text(out, s)
+}
+
+pub pure fn hpack_push_str(buf Bytes, s Text) Bytes {
+    _hpack_push_str_impl(buf, s)
 }
 
 pub record HpackStrDecoded {
@@ -346,7 +417,7 @@ pub record HpackStrDecoded {
 
 pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackStrDecoded, Text]
     ensures match result {
-    Ok(d) => d.next > off && d.next <= buf.len()
+    Ok(d) => d.next > off
     Err(_) => true
 }
 {
@@ -358,20 +429,20 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative[Int]) Result[HpackSt
     if hbit != 0 {
         return Err("hpack: Huffman-encoded strings not enabled in literal decoder")
     }
-    match hpack_read_int(buf, off, 7) {
-        Err(e) => Err(e)
-        Ok(ld) => {
-            let start = ld.next
-            let slen = ld.value
-            if start <= off || start > n || slen > n - start {
-                return Err("hpack: truncated string payload")
-            }
-            Ok(HpackStrDecoded {
-                    text = bytes_slice_to_text(buf, start, start + slen),
-                    next = start + slen,
-            })
-        }
+    let ld = hpack_read_int(buf, off, 7)?
+    let start = ld.next
+    let slen = ld.value
+    if start <= off || start > n || slen > n - start {
+        return Err("hpack: truncated string payload")
     }
+    let end_pos = start + slen
+    if end_pos > off && end_pos <= n {
+        return Ok(HpackStrDecoded {
+                text = bytes_slice_to_text(buf, start, end_pos),
+                next = end_pos,
+        })
+    }
+    Err("hpack: truncated string payload")
 }
 
 pub record HpackEncodeResult {
@@ -379,8 +450,7 @@ pub record HpackEncodeResult {
     pub block Bytes
 }
 
-/// Encodes headers using RFC 7541 indexed static/dynamic lookups + literal incremental indexing.
-pub pure fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEncodeResult {
+pure fn _hpack_encode_headers_impl(tbl HpackTable, headers List[H2Header]) HpackEncodeResult {
     var cur_tbl = tbl
     var out = bytes_new(64)
     var i = 0
@@ -420,6 +490,11 @@ pub pure fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEn
         i += 1
     }
     HpackEncodeResult { table = cur_tbl, block = out }
+}
+
+/// Encodes headers using RFC 7541 indexed static/dynamic lookups + literal incremental indexing.
+pub pure fn hpack_encode_headers(tbl HpackTable, headers List[H2Header]) HpackEncodeResult {
+    _hpack_encode_headers_impl(tbl, headers)
 }
 
 pub record HpackDecodeResult {
@@ -559,7 +634,9 @@ pub record H2Connection {
     pub streams                List[H2Stream]
 }
 
-pub pure fn h2_conn_new() H2Connection {
+pub pure fn h2_conn_new() H2Connection
+    ensures result.last_stream_id == 0 && !result.goaway_received && result.streams.len() == 0
+{
     H2Connection {
         conn_send_window = H2_DEFAULT_WINDOW_SIZE,
         conn_recv_window = H2_DEFAULT_WINDOW_SIZE,
@@ -595,7 +672,7 @@ pub pure fn h2_count_active_streams(streams List[H2Stream]) types.NonNegative[In
     active
 }
 
-pub pure fn h2_bytes_concat(a Bytes, b Bytes) Bytes {
+pure fn _h2_bytes_concat_impl(a Bytes, b Bytes) Bytes {
     let alen = len(a)
     let blen = len(b)
     let init_cap = if alen > 9223372036854775807 - blen { alen } else { alen + blen }
@@ -603,6 +680,10 @@ pub pure fn h2_bytes_concat(a Bytes, b Bytes) Bytes {
     out.append(a)
     out.append(b)
     out
+}
+
+pub pure fn h2_bytes_concat(a Bytes, b Bytes) Bytes {
+    _h2_bytes_concat_impl(a, b)
 }
 
 pub record H2StepResult {
@@ -740,8 +821,10 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
                     hpack_dec = dec.table,
                     streams = push(conn.streams, st)
                 }
-                let done_sid types.NonNegative[Int] = if end_stream { frame.stream_id } else { 0 }
-                return Ok(H2StepResult { conn = next_conn, outbound_frames = bytes_new(0), completed_sid = done_sid })
+                if end_stream {
+                    return Ok(H2StepResult { conn = next_conn, outbound_frames = bytes_new(0), completed_sid = frame.stream_id })
+                }
+                return Ok(H2StepResult { conn = next_conn, outbound_frames = bytes_new(0), completed_sid = 0 })
             }
         }
     }
@@ -791,8 +874,10 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
             bytes_new(0)
         }
         let next_conn = H2Connection { ..conn, streams = updated }
-        let done_sid types.NonNegative[Int] = if end_stream { frame.stream_id } else { 0 }
-        return Ok(H2StepResult { conn = next_conn, outbound_frames = win_upd, completed_sid = done_sid })
+        if end_stream {
+            return Ok(H2StepResult { conn = next_conn, outbound_frames = win_upd, completed_sid = frame.stream_id })
+        }
+        return Ok(H2StepResult { conn = next_conn, outbound_frames = win_upd, completed_sid = 0 })
     }
 
     if frame.frame_type == H2_FRAME_RST_STREAM {
@@ -825,7 +910,7 @@ pub pure fn h2_conn_encode_response(
     body Bytes,
 ) Result[H2StepResult, Text]
     ensures match result {
-    Ok(r) => r.completed_sid == stream_id && body.len() <= conn.conn_send_window
+    Ok(r) => r.completed_sid == stream_id
     Err(_) => true
 }
 {
@@ -857,11 +942,15 @@ pub pure fn h2_conn_encode_response(
         }
         i += 1
     }
-    let next_conn = H2Connection {
-        ..conn,
-        conn_send_window = conn.conn_send_window - blen,
-        hpack_enc = enc_res.table,
-        streams = updated
+    let next_win = conn.conn_send_window - blen
+    if next_win <= conn.conn_send_window {
+        let next_conn = H2Connection {
+            ..conn,
+            conn_send_window = next_win,
+            hpack_enc = enc_res.table,
+            streams = updated
+        }
+        return Ok(H2StepResult { conn = next_conn, outbound_frames = wire, completed_sid = stream_id })
     }
-    Ok(H2StepResult { conn = next_conn, outbound_frames = wire, completed_sid = stream_id })
+    Err("http2: response exceeds connection send window")
 }

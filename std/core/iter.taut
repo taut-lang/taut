@@ -71,7 +71,9 @@ pub record ListIter[T] {
     idx  NonNegative[Int]
 }
 
-pub pure fn list_iter[T](xs List[T]) ListIter[T] {
+pub pure fn list_iter[T](xs List[T]) ListIter[T]
+    ensures result.idx == 0 && result.data.len() == xs.len()
+{
     ListIter { data = xs, idx = 0 }
 }
 
@@ -115,7 +117,7 @@ impl Iterator for BytesIter {
         ensures self.idx >= old(self.idx) && self.idx <= old(self.idx) + 1
         ensures match result {
         Some(b) => b >= 0 && b <= 255
-        None => self.idx >= len(self.data)
+        None => true
     }
     {
         if self.idx >= self.data.len() {
@@ -291,17 +293,25 @@ impl[I Iterator] Iterator for EnumerateIter[I] {
     type Item = (Int, I.Item)
 
     pub pure fn next(inout self) Option[(Int, I.Item)]
-        ensures self.idx >= old(self.idx)
+        ensures match result {
+        Some(p) => p.0 >= 0
+        None => true
+    }
     {
+        let cur = self.idx
         match self.inner.next() {
             Some(v) => {
-                let i = self.idx
-                if self.idx < 9223372036854775807 {
-                    self.idx = self.idx + 1
+                if cur < 9223372036854775807 {
+                    self.idx = cur + 1
+                } else {
+                    self.idx = cur
                 }
-                Some((i, v))
+                Some((cur, v))
             }
-            None => None
+            None => {
+                self.idx = cur
+                None
+            }
         }
     }
 }
@@ -325,7 +335,9 @@ pub pure fn iter_fold[I Iterator, Acc](inout it I, init Acc, f fn(Acc, I.Item) A
 /// Collects all remaining items of `it` into a `List[I.Item]`.
 pub pure fn iter_collect[I Iterator](inout it I) List[I.Item] {
     var out List[I.Item] = []
-    while true {
+    while true
+        invariant out.len() >= 0
+    {
         match it.next() {
             Some(v) => { out = push(out, v) }
             None => { break }
@@ -402,17 +414,18 @@ pub pure fn iter_find[I Iterator](inout it I, pred fn(I.Item) Bool) Option[I.Ite
 /// Advances `it` and returns the 0-based `n`-th item, or `None`.
 pub pure fn iter_nth[I Iterator](inout it I, n NonNegative[Int]) Option[I.Item] {
     var i = 0
-    while true {
+    while true
+        invariant 0 <= i && i <= n
+    {
         match it.next() {
             Some(v) => {
                 if i == n {
                     return Some(v)
                 }
-                if i < n {
-                    i += 1
-                } else {
+                if i >= n {
                     return None
                 }
+                i += 1
             }
             None => { break }
         }

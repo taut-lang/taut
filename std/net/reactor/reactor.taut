@@ -86,27 +86,57 @@ impl Reactor {
         self.fd
     }
 
-    pub fn is_open(self) Bool {
-        self.fd.is_valid() && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
+        if self.fd.raw() < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn register(self, sock_fd Int, events Int, token Int) Bool {
+    pub fn register(self, sock_fd Int, events Int, token Int) Bool
+        ensures !result || (self.fd.raw() >= 0 && sock_fd >= 0)
+    {
+        if self.fd.raw() < 0 || sock_fd < 0 {
+            return false
+        }
         reactor_add(self.fd.raw(), sock_fd, events, token)
     }
 
-    pub fn register_socket(self, sock SocketFd, events Int, token Int) Bool {
+    pub fn register_socket(self, sock SocketFd, events Int, token Int) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
+        if self.fd.raw() < 0 {
+            return false
+        }
         reactor_add(self.fd.raw(), sock.raw(), events, token)
     }
 
-    pub fn unregister(self, sock_fd Int) Bool {
+    pub fn unregister(self, sock_fd Int) Bool
+        ensures !result || (self.fd.raw() >= 0 && sock_fd >= 0)
+    {
+        if self.fd.raw() < 0 || sock_fd < 0 {
+            return false
+        }
         reactor_del(self.fd.raw(), sock_fd)
     }
 
-    pub fn unregister_socket(self, sock SocketFd) Bool {
+    pub fn unregister_socket(self, sock SocketFd) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
+        if self.fd.raw() < 0 {
+            return false
+        }
         reactor_del(self.fd.raw(), sock.raw())
     }
 
-    pub fn wait(self, timeout_ms Int, max_events Int) List[Int] {
+    pub fn wait(self, timeout_ms Int, max_events Int) List[Int]
+        ensures (self.fd.raw() >= 0 && max_events > 0) || result.len() == 0
+    {
+        if self.fd.raw() < 0 || max_events <= 0 {
+            return []
+        }
         reactor_wait(self.fd.raw(), timeout_ms, max_events)
     }
 
@@ -118,7 +148,9 @@ impl Reactor {
 }
 
 impl ops.Drop for Reactor {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd.raw() == old(self.fd.raw())
+    {
         if self.fd.is_valid() && atomic_swap(self.open_state, 0, 3) != 0 {
             reactor_close(self.fd.raw())
         }

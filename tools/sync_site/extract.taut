@@ -1,0 +1,820 @@
+// tools/sync_site/extract.taut — Live source extractors from compiler, stdlib, CLI usage, error codes & ADRs.
+
+import std.collections
+import std.os.fs
+import std.os.path
+import std.text
+
+pub record LexerInventory {
+    pub keywords   List[Text]
+    pub multi_ops  List[Text]
+    pub single_ops List[Text]
+}
+
+impl LexerInventory {
+    pub pure fn new(keywords List[Text], multi_ops List[Text], single_ops List[Text]) LexerInventory {
+        LexerInventory { keywords, multi_ops, single_ops }
+    }
+}
+
+pub record StdModuleEntry {
+    pub label    Text
+    pub repo_rel Text
+    pub symbols  List[Text]
+}
+
+impl StdModuleEntry {
+    pub pure fn new(label Text, repo_rel Text, symbols List[Text]) StdModuleEntry {
+        StdModuleEntry { label, repo_rel, symbols }
+    }
+}
+
+pub record StdNamespaceEntry {
+    pub ns       Text
+    pub category Text
+    pub title    Text
+    pub summary  Text
+    pub modules  List[StdModuleEntry]
+    pub search   Text
+}
+
+impl StdNamespaceEntry {
+    pub pure fn new(
+        ns Text,
+        category Text,
+        title Text,
+        summary Text,
+        modules List[StdModuleEntry],
+        search Text
+    ) StdNamespaceEntry {
+        StdNamespaceEntry { ns, category, title, summary, modules, search }
+    }
+}
+
+pub record AttrDecl {
+    pub name Text
+    pub sig  Text
+}
+
+impl AttrDecl {
+    pub pure fn new(name Text, sig Text) AttrDecl {
+        AttrDecl { name, sig }
+    }
+}
+
+pub record DomainAttrGroup {
+    pub file        Text
+    pub prefix      Text
+    pub import_stmt Text
+    pub applies     Text
+    pub effect      Text
+    pub attrs       List[AttrDecl]
+}
+
+impl DomainAttrGroup {
+    pub pure fn new(
+        file Text,
+        prefix Text,
+        import_stmt Text,
+        applies Text,
+        effect Text,
+        attrs List[AttrDecl]
+    ) DomainAttrGroup {
+        DomainAttrGroup { file, prefix, import_stmt, applies, effect, attrs }
+    }
+}
+
+pub record CliCommand {
+    pub cmd   Text
+    pub flags Text
+    pub desc  Text
+}
+
+impl CliCommand {
+    pub pure fn new(cmd Text, flags Text, desc Text) CliCommand {
+        CliCommand { cmd, flags, desc }
+    }
+}
+
+pub record AdrEntry {
+    pub id    Text
+    pub file  Text
+    pub title Text
+}
+
+impl AdrEntry {
+    pub pure fn new(id Text, file Text, title Text) AdrEntry {
+        AdrEntry { id, file, title }
+    }
+}
+
+pub record SiteExtractor {
+    pub root Text
+}
+
+impl SiteExtractor {
+    pub pure fn new(root Text) SiteExtractor {
+        SiteExtractor { root }
+    }
+
+    pub fn read_rel(self, rel Text) Result[Text, Text] {
+        let abs_p = path.Path.join(self.root, rel)
+        match fs.read(abs_p) {
+            Ok(s) => Ok(s)
+            Err(e) => Err("failed to read `" ++ rel ++ "`: " ++ e.message())
+        }
+    }
+
+    /// 1. Extracts reserved keywords, multi-char ops, and single-char ops from `packages/taut-compiler/syntax/lexer.taut`.
+    pub fn extract_lexer_inventory(self) Result[LexerInventory, Text] {
+        let lexer_src = self.read_rel("packages/taut-compiler/syntax/lexer.taut")?
+        let kw_hdr = "pub pure fn keyword_kind(word Text) TokKind {"
+        let Some(kw_s) = lexer_src.find(kw_hdr) else {
+            return Err("Failed to parse keyword table in packages/taut-compiler/syntax/lexer.taut")
+        }
+        let Some(kw_e) = lexer_src.find_from("_ => TokKind.Ident", kw_s) else {
+            return Err("Failed to parse keyword table end in packages/taut-compiler/syntax/lexer.taut")
+        }
+        let kw_block = lexer_src[kw_s + kw_hdr.len()..kw_e]
+        let keywords = SiteExtractor.parse_lexer_keywords(kw_block)
+
+        let op_hdr = "pure fn lex_operator("
+        let Some(op_s) = lexer_src.find(op_hdr) else {
+            return Err("Failed to parse lex_operator() in packages/taut-compiler/syntax/lexer.taut")
+        }
+        let Some(op_e) = lexer_src.find_from("\n    }\n", op_s) else {
+            return Err("Failed to parse lex_operator() end in packages/taut-compiler/syntax/lexer.taut")
+        }
+        let op_block = lexer_src[op_s..op_e + 7]
+        var multi_ops List[Text] = []
+        var single_ops List[Text] = []
+        var seen = collections.Set[Text].new()
+        let raw_ops = SiteExtractor.parse_lexer_ops(op_block)
+        var i = 0
+        while i < raw_ops.len()
+            invariant 0 <= i && i <= raw_ops.len()
+        {
+            let op = raw_ops[i]
+            if seen.insert(op) {
+                if op.len() >= 2 {
+                    multi_ops.push(op)
+                } else if op.len() == 1 {
+                    single_ops.push(op)
+                }
+            }
+            i += 1
+        }
+        Ok(LexerInventory.new(keywords, multi_ops, single_ops))
+    }
+
+    pure fn parse_lexer_keywords(block Text) List[Text] {
+        var out List[Text] = []
+        let lines = block.lines()
+        var i = 0
+        while i < lines.len()
+            invariant 0 <= i && i <= lines.len()
+        {
+            let line = lines[i].trim()
+            if line.starts_with("\"") && line.contains("=> TokKind.") {
+                match line.find_from("\"", 1) {
+                    Some(q2) => {
+                        if q2 > 1 {
+                            let kw = line[1..q2]
+                            if SiteExtractor.is_lower_under(kw) {
+                                out.push(kw)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+        out
+    }
+
+    pure fn is_lower_under(s Text) Bool {
+        let n = s.len()
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let b = s.byte_at(i)
+            if !((b >= b'a' && b <= b'z') || b == b'_') {
+                return false
+            }
+            i += 1
+        }
+        true
+    }
+
+    pure fn parse_lexer_ops(block Text) List[Text] {
+        var out List[Text] = []
+        let needle = "Token.new(TokKind."
+        let n = block.len()
+        var pos = 0
+        while pos >= 0 && pos < n {
+            match block.find_from(needle, pos) {
+                None => {
+                    break
+                }
+                Some(idx) => {
+                    var j = idx + needle.len()
+                    while j < n && SiteFmt.is_word_byte(block.byte_at(j)) {
+                        j += 1
+                    }
+                    if j < n && block.byte_at(j) == b',' {
+                        j += 1
+                        while j < n && SiteFmt.is_space_byte(block.byte_at(j)) {
+                            j += 1
+                        }
+                        if j < n && block.byte_at(j) == b'"' {
+                            let sstart = j + 1
+                            var k = sstart
+                            while k < n && block.byte_at(k) != b'"' {
+                                k += 1
+                            }
+                            if k < n && k > sstart && k + 1 < n && block.byte_at(k + 1) == b',' {
+                                out.push(block[sstart..k])
+                            }
+                        }
+                    }
+                    pos = if idx < n { idx + 1 } else { n }
+                }
+            }
+        }
+        out
+    }
+
+    pure fn parse_pub_symbols(txt Text) List[Text] {
+        var sym_set = collections.Set[Text].new()
+        var syms List[Text] = []
+        let lines = txt.lines()
+        var i = 0
+        while i < lines.len()
+            invariant 0 <= i && i <= lines.len()
+        {
+            let line = lines[i].trim_start()
+            if line.starts_with("pub") && line.len() > 4 && SiteFmt.is_space_byte(line.byte_at(3)) {
+                match SiteExtractor.parse_pub_decl_ident(line) {
+                    Some(name) => {
+                        if sym_set.insert(name) {
+                            syms.push(name)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+        collections.sort(syms)
+        syms
+    }
+
+    pure fn parse_pub_decl_ident(line Text) Option[Text] {
+        let n = line.len()
+        var j = 3
+        while j < n {
+            while j < n && SiteFmt.is_space_byte(line.byte_at(j)) {
+                j += 1
+            }
+            if j >= n || !SiteFmt.is_ident_start(line.byte_at(j)) {
+                return None
+            }
+            let ws = j
+            j += 1
+            while j < n && SiteFmt.is_word_byte(line.byte_at(j)) {
+                j += 1
+            }
+            let word = line[ws..j]
+            if word.match("pure" | "async" | "unsafe" | "comptime" | "distinct") {
+                continue
+            }
+            if word.match("fn" | "record" | "enum" | "union" | "type" | "alias" | "trait" | "attr" | "const" |
+                "macro") {
+                let before_ws = j
+                while j < n && SiteFmt.is_space_byte(line.byte_at(j)) {
+                    j += 1
+                }
+                if j == before_ws || j >= n || !SiteFmt.is_ident_start(line.byte_at(j)) {
+                    return None
+                }
+                let ns = j
+                j += 1
+                while j < n && SiteFmt.is_word_byte(line.byte_at(j)) {
+                    j += 1
+                }
+                return Some(line[ns..j])
+            }
+            return None
+        }
+        None
+    }
+
+    pure fn extract_fallback_doc(txt Text) Text {
+        let lines = txt.lines()
+        let n = lines.len()
+        var i = 0
+        while i < n && i < 5
+            invariant 0 <= i && i <= n
+        {
+            let s = lines[i].trim()
+            if s.starts_with("//") && s.len() > 4 && !s.contains("Standard Library") {
+                var k = 0
+                while k < s.len() && s.byte_at(k) == b'/' {
+                    k += 1
+                }
+                return SiteFmt.esc(s[k..].trim())
+            }
+            i += 1
+        }
+        ""
+    }
+
+    /// 2. Extracts all `std/<ns>/` namespaces, modules, and public symbol search tokens.
+    pub fn extract_std_inventory(self) Result[List[StdNamespaceEntry], Text] {
+        let std_root = path.Path.join(self.root, "std")
+        var raw_entries = fs.read_dir(std_root)
+        collections.sort(raw_entries)
+        var dir_set = collections.Set[Text].new()
+        var dirs List[Text] = []
+        var i = 0
+        while i < raw_entries.len()
+            invariant 0 <= i && i <= raw_entries.len()
+        {
+            let name = raw_entries[i]
+            if name != "." && name != ".." && fs.is_dir(path.Path.join(std_root, name)) {
+                discard dir_set.insert(name)
+                dirs.push(name)
+            }
+            i += 1
+        }
+        let pref_order = SiteMetadata.namespace_order()
+        var ordered List[Text] = []
+        var ord_set = collections.Set[Text].new()
+        var oi = 0
+        while oi < pref_order.len()
+            invariant 0 <= oi && oi <= pref_order.len()
+        {
+            let ns = pref_order[oi]
+            if dir_set.contains(ns) && ord_set.insert(ns) {
+                ordered.push(ns)
+            }
+            oi += 1
+        }
+        var di = 0
+        while di < dirs.len()
+            invariant 0 <= di && di <= dirs.len()
+        {
+            let ns = dirs[di]
+            if ord_set.insert(ns) {
+                ordered.push(ns)
+            }
+            di += 1
+        }
+        var result List[StdNamespaceEntry] = []
+        var ni = 0
+        while ni < ordered.len()
+            invariant 0 <= ni && ni <= ordered.len()
+        {
+            let ns = ordered[ni]
+            let entry = self.build_std_namespace(ns)?
+            result.push(entry)
+            ni += 1
+        }
+        Ok(result)
+    }
+
+    fn build_std_namespace(self, ns Text) Result[StdNamespaceEntry, Text] {
+        let mods = SiteFmt.walk_rel_files(self.root, "std/" ++ ns, ".taut", true)
+        var mod_entries List[StdModuleEntry] = []
+        var search_tokens List[Text] = ["std/" ++ ns, ns]
+        var fallback_doc = ""
+        let ns_prefix = "std/" ++ ns ++ "/"
+        var mi = 0
+        while mi < mods.len()
+            invariant 0 <= mi && mi <= mods.len()
+        {
+            let repo_rel = mods[mi]
+            let rel_in_ns = repo_rel.strip_prefix(ns_prefix) ?? repo_rel
+            let label = rel_in_ns.strip_suffix(".taut") ?? rel_in_ns
+            let txt = self.read_rel(repo_rel)?
+            let syms = SiteExtractor.parse_pub_symbols(txt)
+            mod_entries.push(StdModuleEntry.new(label, repo_rel, syms))
+            search_tokens.push(label)
+            let sn = syms.len()
+            var si = 0
+            while si < sn && si < 24
+                invariant 0 <= si && si <= sn
+            {
+                search_tokens.push(syms[si])
+                si += 1
+            }
+            if fallback_doc.is_empty() {
+                fallback_doc = SiteExtractor.extract_fallback_doc(txt)
+            }
+            mi += 1
+        }
+        let meta = match SiteMetadata.stdlib_meta(ns) {
+            Some(m) => m
+            None => {
+                let sum = if !fallback_doc.is_empty() {
+                    fallback_doc
+                } else {
+                    "Standard library modules under <code>std/" ++ SiteFmt.esc(ns) ++ "</code>."
+                }
+                StdlibMetaEntry.new("core", "std/" ++ ns, sum)
+            }
+        }
+        var seen = collections.Set[Text].new()
+        var uniq List[Text] = []
+        var ti = 0
+        while ti < search_tokens.len()
+            invariant 0 <= ti && ti <= search_tokens.len()
+        {
+            let tok = search_tokens[ti]
+            if seen.insert(tok.to_ascii_lower()) {
+                uniq.push(tok)
+            }
+            ti += 1
+        }
+        Ok(StdNamespaceEntry.new(ns, meta.category, meta.title, meta.summary, mod_entries, text.join_text(uniq, " ")))
+    }
+
+    pure fn parse_pub_attrs(rel Text, txt Text, retired collections.Set[Text]) List[AttrDecl] {
+        var out List[AttrDecl] = []
+        let lines = txt.lines()
+        var i = 0
+        while i < lines.len()
+            invariant 0 <= i && i <= lines.len()
+        {
+            let line = lines[i].trim_start()
+            if line.starts_with("pub") && line.len() > 8 && SiteFmt.is_space_byte(line.byte_at(3)) {
+                var j = 4
+                let n = line.len()
+                while j < n && SiteFmt.is_space_byte(line.byte_at(j)) {
+                    j += 1
+                }
+                if n - j >= 5 && line[j..j + 4] == "attr" && SiteFmt.is_space_byte(line.byte_at(j + 4)) {
+                    j += 4
+                    while j < n && SiteFmt.is_space_byte(line.byte_at(j)) {
+                        j += 1
+                    }
+                    if j < n && SiteFmt.is_ident_start(line.byte_at(j)) {
+                        let ns = j
+                        j += 1
+                        while j < n && SiteFmt.is_word_byte(line.byte_at(j)) {
+                            j += 1
+                        }
+                        if j < n && line.byte_at(j) == b'(' {
+                            let name = line[ns..j]
+                            let sig_start = j + 1
+                            var k = sig_start
+                            while k < n && line.byte_at(k) != b')' {
+                                k += 1
+                            }
+                            if k < n && line.byte_at(k) == b')' {
+                                let key = rel ++ ":" ++ name
+                                if !retired.contains(key) {
+                                    out.push(AttrDecl.new(name, line[sig_start..k].trim()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        out
+    }
+
+    /// 3. Extracts all `pub attr` domain attribute declarations across `std/` and curated `packages/`.
+    pub fn extract_domain_attrs(self) Result[List[DomainAttrGroup], Text] {
+        let meta_list = SiteMetadata.attr_domain_meta_list()
+        var meta_map = collections.Map[Text, AttrDomainMetaEntry].new()
+        var mi = 0
+        while mi < meta_list.len()
+            invariant 0 <= mi && mi <= meta_list.len()
+        {
+            meta_map.set(meta_list[mi].file, meta_list[mi])
+            mi += 1
+        }
+        let std_files = SiteFmt.walk_rel_files(self.root, "std", ".taut", true)
+        var all_set = collections.Set[Text].new()
+        var all_files List[Text] = []
+        var si = 0
+        while si < std_files.len()
+            invariant 0 <= si && si <= std_files.len()
+        {
+            if all_set.insert(std_files[si]) {
+                all_files.push(std_files[si])
+            }
+            si += 1
+        }
+        var pi = 0
+        while pi < meta_list.len()
+            invariant 0 <= pi && pi <= meta_list.len()
+        {
+            let mf = meta_list[pi].file
+            if mf.starts_with("packages/") && fs.is_file(path.Path.join(self.root, mf)) {
+                if all_set.insert(mf) {
+                    all_files.push(mf)
+                }
+            }
+            pi += 1
+        }
+        var ordered List[Text] = []
+        var ord_set = collections.Set[Text].new()
+        var oi = 0
+        while oi < meta_list.len()
+            invariant 0 <= oi && oi <= meta_list.len()
+        {
+            let mf = meta_list[oi].file
+            if all_set.contains(mf) && ord_set.insert(mf) {
+                ordered.push(mf)
+            }
+            oi += 1
+        }
+        var ai = 0
+        while ai < all_files.len()
+            invariant 0 <= ai && ai <= all_files.len()
+        {
+            let af = all_files[ai]
+            if ord_set.insert(af) {
+                ordered.push(af)
+            }
+            ai += 1
+        }
+        let retired = SiteMetadata.retired_domain_attrs()
+        var groups List[DomainAttrGroup] = []
+        var gi = 0
+        while gi < ordered.len()
+            invariant 0 <= gi && gi <= ordered.len()
+        {
+            let rel = ordered[gi]
+            let txt = self.read_rel(rel)?
+            let found = SiteExtractor.parse_pub_attrs(rel, txt, retired)
+            if found.len() > 0 {
+                let parts = rel.split("/")
+                let default_prefix = if parts.len() >= 2 { parts[1] } else { rel }
+                let mod_prefix = match rel {
+                    "packages/taut-web/app.taut" => "web"
+                    "packages/taut-db/ddl/ddl.taut" => "ddl"
+                    "packages/taut-evolve/evolve/evolve.taut" => "evolve"
+                    "std/encoding/serde/serde.taut" => "serde"
+                    "std/sync/topology.taut" => "sync"
+                    "packages/taut-gpu/attr/attr.taut" => "gpu"
+                    _ => default_prefix
+                }
+                let pkg_dotted = path.Path.parent(rel).replace_all("/", ".")
+                let fallback = AttrDomainMetaEntry.new(
+                    rel,
+                    "import " ++ pkg_dotted,
+                    "<code>fn</code> / <code>record</code>",
+                    "Domain attributes declared in <code>" ++ rel ++ "</code>."
+                )
+                let meta = meta_map.get(rel) ?? fallback
+                groups.push(DomainAttrGroup.new(rel, mod_prefix, meta.import_stmt, meta.applies, meta.effect, found))
+            }
+            gi += 1
+        }
+        Ok(groups)
+    }
+
+    pure fn split_on_double_space(s Text) List[Text] {
+        let n = s.len()
+        var i = 0
+        while i + 1 < n {
+            if SiteFmt.is_space_byte(s.byte_at(i)) && SiteFmt.is_space_byte(s.byte_at(i + 1)) {
+                var j = i + 2
+                while j < n && SiteFmt.is_space_byte(s.byte_at(j)) {
+                    j += 1
+                }
+                return [s[0..i], s[j..]]
+            }
+            i += 1
+        }
+        [s]
+    }
+
+    /// 4. Extracts CLI commands & flags from `docs/cli-usage.txt`.
+    pub fn extract_cli_commands(self) Result[List[CliCommand], Text] {
+        let usage = self.read_rel("docs/cli-usage.txt")?
+        let lines = usage.lines()
+        var raw_cmds List[Text] = []
+        var raw_descs List[Text] = []
+        var cur_cmd_parts List[Text] = []
+        var cur_desc_parts List[Text] = []
+        var in_usage = false
+        var i = 0
+        while i < lines.len()
+            invariant 0 <= i && i <= lines.len()
+        {
+            let line = lines[i]
+            if line.trim() == "USAGE:" {
+                in_usage = true
+                i += 1
+                continue
+            }
+            if !in_usage || line.trim().is_empty() {
+                i += 1
+                continue
+            }
+            if line.starts_with("  taut ") {
+                if cur_cmd_parts.len() > 0 {
+                    raw_cmds.push(text.join_text(cur_cmd_parts, " ").trim())
+                    raw_descs.push(text.join_text(cur_desc_parts, " ").trim())
+                    cur_cmd_parts = []
+                    cur_desc_parts = []
+                }
+                let parts = SiteExtractor.split_on_double_space(line[2..].trim())
+                cur_cmd_parts.push(parts[0])
+                if parts.len() > 1 {
+                    cur_desc_parts.push(parts[1])
+                }
+            } else if line.starts_with("        ") {
+                let stripped = line.trim()
+                if stripped.starts_with("[") || stripped.starts_with("-") {
+                    cur_cmd_parts.push(stripped)
+                } else {
+                    cur_desc_parts.push(stripped)
+                }
+            }
+            i += 1
+        }
+        if cur_cmd_parts.len() > 0 {
+            raw_cmds.push(text.join_text(cur_cmd_parts, " ").trim())
+            raw_descs.push(text.join_text(cur_desc_parts, " ").trim())
+        }
+        var out List[CliCommand] = []
+        var k = 0
+        while k < raw_cmds.len() && k < raw_descs.len()
+            invariant 0 <= k && k <= raw_cmds.len()
+        {
+            let raw_cmd = raw_cmds[k]
+            let rlen = raw_cmd.len()
+            let p1 = raw_cmd.find("[--") ?? rlen
+            let p2 = raw_cmd.find("[-") ?? rlen
+            let split_at = if p1 < p2 { p1 } else { p2 }
+            let cmd_head = raw_cmd[0..split_at].trim()
+            let flags = raw_cmd[split_at..].trim()
+            out.push(CliCommand.new(cmd_head, flags, raw_descs[k]))
+            k += 1
+        }
+        Ok(out)
+    }
+
+    pure fn is_valid_diag_code(s Text) Bool {
+        if s.len() != 5 {
+            return false
+        }
+        let b0 = s.byte_at(0)
+        let b1 = s.byte_at(1)
+        let d2 = SiteFmt.is_digit_byte(s.byte_at(2))
+        let d3 = SiteFmt.is_digit_byte(s.byte_at(3))
+        let d4 = SiteFmt.is_digit_byte(s.byte_at(4))
+        if !d2 || !d3 || !d4 {
+            return false
+        }
+        if b0.match(b'E' | b'M' | b'W') && b1 == b'0' {
+            return true
+        }
+        b0 == b'P' && SiteFmt.is_digit_byte(b1)
+    }
+
+    pure fn scan_quoted_diag_codes(txt Text, inout code_set collections.Set[Text], inout codes List[Text]) {
+        let n = txt.len()
+        var i = 0
+        while n - i >= 7 {
+            if txt.byte_at(i) == b'"' && txt.byte_at(i + 6) == b'"' {
+                let b1 = txt.byte_at(i + 1)
+                if b1.match(b'E' | b'M' | b'W' | b'P') {
+                    let cand = txt[i + 1..i + 6]
+                    if SiteExtractor.is_valid_diag_code(cand) {
+                        if code_set.insert(cand) {
+                            codes.push(cand)
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+    }
+
+    /// 5. Extracts active diagnostic codes from `docs/diagnostic-codes.txt`, `packages/`, and `std/`.
+    pub fn extract_error_codes(self) Result[collections.Map[Text, List[Text]], Text] {
+        var code_set = collections.Set[Text].new()
+        var codes List[Text] = []
+        let diag_abs = path.Path.join(self.root, "docs/diagnostic-codes.txt")
+        if fs.is_file(diag_abs) {
+            let txt = self.read_rel("docs/diagnostic-codes.txt")?
+            let lines = txt.lines()
+            var li = 0
+            while li < lines.len()
+                invariant 0 <= li && li <= lines.len()
+            {
+                let s = lines[li].trim()
+                if !s.is_empty() && !s.starts_with("#") && SiteExtractor.is_valid_diag_code(s) {
+                    if code_set.insert(s) {
+                        codes.push(s)
+                    }
+                }
+                li += 1
+            }
+        }
+        let subs = ["packages", "std"]
+        var si = 0
+        while si < subs.len()
+            invariant 0 <= si && si <= subs.len()
+        {
+            let files = SiteFmt.walk_rel_files(self.root, subs[si], ".taut", true)
+            var fi = 0
+            while fi < files.len()
+                invariant 0 <= fi && fi <= files.len()
+            {
+                let txt = self.read_rel(files[fi])?
+                SiteExtractor.scan_quoted_diag_codes(txt, code_set, codes)
+                fi += 1
+            }
+            si += 1
+        }
+        collections.sort(codes)
+        var grouped = collections.Map[Text, List[Text]].new()
+        var ci = 0
+        while ci < codes.len()
+            invariant 0 <= ci && ci <= codes.len()
+        {
+            let code = codes[ci]
+            let pref = code[0..3]
+            var bucket = grouped.get(pref) ?? []
+            bucket.push(code)
+            grouped.set(pref, bucket)
+            ci += 1
+        }
+        Ok(grouped)
+    }
+
+    /// 6. Extracts Architecture Decision Records from `docs/adr/*.md`.
+    pub fn extract_adrs(self) Result[List[AdrEntry], Text] {
+        let adr_dir = path.Path.join(self.root, "docs/adr")
+        var entries = fs.read_dir(adr_dir)
+        collections.sort(entries)
+        var out List[AdrEntry] = []
+        var i = 0
+        while i < entries.len()
+            invariant 0 <= i && i <= entries.len()
+        {
+            let name = entries[i]
+            if name.ends_with(".md") {
+                let rel = "docs/adr/" ++ name
+                let txt = self.read_rel(rel)?
+                let lines = txt.lines()
+                let raw_first = if lines.len() > 0 { lines[0] } else { "" }
+                var h = 0
+                while h < raw_first.len() && raw_first.byte_at(h) == b'#' {
+                    h += 1
+                }
+                let first_line = raw_first[h..].trim()
+                let parsed = SiteExtractor.parse_adr_heading(first_line, path.Path.file_stem(name).to_ascii_upper())
+                out.push(AdrEntry.new(parsed[0], rel, parsed[1]))
+            }
+            i += 1
+        }
+        Ok(out)
+    }
+
+    pure fn parse_adr_heading(first_line Text, fallback_id Text) List[Text] {
+        let n = first_line.len()
+        let is_adr = n >= 8
+            && first_line.starts_with("ADR-")
+            && SiteFmt.is_digit_byte(first_line.byte_at(4))
+            && SiteFmt.is_digit_byte(first_line.byte_at(5))
+            && SiteFmt.is_digit_byte(first_line.byte_at(6))
+            && SiteFmt.is_digit_byte(first_line.byte_at(7))
+        if !is_adr {
+            return [fallback_id, first_line]
+        }
+        let adr_id = first_line[0..8]
+        var j = 8
+        while j < n {
+            let b = first_line.byte_at(j)
+            if b == b':' || SiteFmt.is_space_byte(b) {
+                j += 1
+            } else if n - j >= 3 && b == 239 && first_line.byte_at(j + 1) == 188 && first_line.byte_at(j + 2) == 154 {
+                // UTF-8 full-width colon `：` (U+FF1A)
+                j += 3
+            } else if n - j >= 3 && b == 227 && first_line.byte_at(j + 1) == 128 && first_line.byte_at(j + 2) == 128 {
+                // UTF-8 ideographic space `　` (U+3000)
+                j += 3
+            } else {
+                break
+            }
+        }
+        let title_raw = first_line[j..].trim()
+        let title = if title_raw.is_empty() { first_line } else { title_raw }
+        [adr_id, title]
+    }
+}

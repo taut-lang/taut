@@ -46,7 +46,11 @@ impl HttpTimerHeap {
     }
 
     pure fn swap_nodes(inout self, a Int, b Int) {
-        if a < 0 || b < 0 || a >= len(self.due_ns) || b >= len(self.due_ns) {
+        if a < 0 || b < 0 || a >= self.due_ns.len() || b >= self.due_ns.len()
+            || a >= self.fds.len() || b >= self.fds.len()
+            || a >= self.gens.len() || b >= self.gens.len()
+            || a >= self.wires.len() || b >= self.wires.len()
+            || a >= self.closes.len() || b >= self.closes.len() {
             return
         }
         let d = self.due_ns[a]
@@ -73,9 +77,11 @@ impl HttpTimerHeap {
         self.wires = push(self.wires, wire)
         self.closes = push(self.closes, close_after)
         var idx = len(self.due_ns) - 1
-        while idx > 0 {
+        while idx > 0
+            invariant idx >= 0
+        {
             let parent = (idx - 1) / 2
-            if self.due_ns[idx] < self.due_ns[parent] {
+            if idx < self.due_ns.len() && parent < self.due_ns.len() && self.due_ns[idx] < self.due_ns[parent] {
                 self.swap_nodes(idx, parent)
                 idx = parent
             } else {
@@ -85,12 +91,17 @@ impl HttpTimerHeap {
     }
 
     pure fn pop_min(inout self) (Int, Int, Bytes, Bool) {
+        if self.due_ns.len() == 0 || self.fds.len() == 0 || self.gens.len() == 0
+            || self.wires.len() == 0 || self.closes.len() == 0 {
+            return (-1, 0, bytes_new(0), false)
+        }
         let fd = self.fds[0]
         let gen = self.gens[0]
         let wire = self.wires[0]
         let close_after = self.closes[0]
         let last = len(self.due_ns) - 1
-        if last > 0 {
+        if last > 0 && last < self.due_ns.len() && last < self.fds.len() && last < self.gens.len()
+            && last < self.wires.len() && last < self.closes.len() {
             self.due_ns[0] = self.due_ns[last]
             self.fds[0] = self.fds[last]
             self.gens[0] = self.gens[last]
@@ -102,16 +113,21 @@ impl HttpTimerHeap {
         discard self.gens.pop()
         discard self.wires.pop()
         discard self.closes.pop()
-        let n = len(self.due_ns)
         var idx = 0
-        while true {
+        while idx >= 0 && idx < self.due_ns.len()
+            invariant idx >= 0
+        {
+            let n = self.due_ns.len()
+            if idx > (n - 1) / 2 {
+                break
+            }
             let l = idx * 2 + 1
             let r = l + 1
             var smallest = idx
-            if l < n && self.due_ns[l] < self.due_ns[smallest] {
+            if l >= 0 && l < n && self.due_ns[l] < self.due_ns[smallest] {
                 smallest = l
             }
-            if r < n && self.due_ns[r] < self.due_ns[smallest] {
+            if r >= 0 && r < n && self.due_ns[r] < self.due_ns[smallest] {
                 smallest = r
             }
             if smallest == idx {
@@ -161,15 +177,21 @@ fn http_async_close_slot(
     inout conn_wclose List[Bool],
     inout conn_gens List[Int],
     inout fd_slot List[Int]
-) {
+)
+    ensures fd_slot.len() == old(fd_slot.len())
+{
     reactor_del(wrfd, fd)
     if need_staged_close {
-        http_staged_close_fd(fd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
+        discard http_staged_close_fd(fd, HTTP_STAGED_CLOSE_MUX_WAIT_MS, HTTP_STAGED_CLOSE_DRAIN_BYTES)
     } else {
         discard net_close(fd)
     }
     let last = len(conn_fds) - 1
-    if slot < last {
+    if slot >= 0 && slot < last && last < conn_fds.len() && last < conn_bufs.len()
+        && last < conn_wbufs.len() && last < conn_woffs.len() && last < conn_wclose.len()
+        && last < conn_gens.len() && slot < conn_fds.len() && slot < conn_bufs.len()
+        && slot < conn_wbufs.len() && slot < conn_woffs.len() && slot < conn_wclose.len()
+        && slot < conn_gens.len() {
         let moved_fd = conn_fds[last]
         conn_fds[slot] = moved_fd
         conn_bufs[slot] = conn_bufs[last]
@@ -203,10 +225,15 @@ fn http_async_enqueue_or_write(
     inout conn_wbufs List[Bytes],
     inout conn_woffs List[Int],
     inout conn_wclose List[Bool]
-) Int {
+) Int
+    ensures result >= -1 && result <= 1
+{
     let wlen = wire.len()
     if wlen == 0 {
         return if close_after { 0 } else { 1 }
+    }
+    if slot < 0 || slot >= conn_wbufs.len() || slot >= conn_woffs.len() || slot >= conn_wclose.len() {
+        return -1
     }
     if conn_wbufs[slot].len() > conn_woffs[slot] {
         conn_wbufs[slot] = bytes_append(conn_wbufs[slot], wire)
@@ -216,11 +243,22 @@ fn http_async_enqueue_or_write(
         return 1
     }
     var sent = 0
-    while sent < wlen {
-        let slice = if sent == 0 { wire } else { wire[sent..wlen] }
-        let n = net_write(fd, slice)
+    while sent < wlen
+        invariant 0 <= sent && sent <= wlen && slot >= 0 && slot < conn_wbufs.len() && slot < conn_woffs.len()
+        && slot < conn_wclose.len()
+    {
+        let slice = if sent == 0 {
+            wire
+        } else {
+            bytes_append_range(bytes_new(wlen - sent), wire, sent, wlen - sent)
+        }
+        let n Int = net_write(fd, slice)
         if n > 0 {
-            sent += n
+            if n > wlen - sent {
+                sent = wlen
+            } else {
+                sent += n
+            }
         } else if n == 0 {
             return -1
         } else {
@@ -244,7 +282,9 @@ fn http_async_worker_loop(
     stop AtomicInt,
     total_served AtomicInt,
     handler fn(HttpRequest) HttpAction
-) Int {
+) Int
+    ensures result >= 0
+{
     if my_lfd >= 0 {
         reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
     }
@@ -259,11 +299,13 @@ fn http_async_worker_loop(
     var next_gen = 1
     var local_served = 0
 
-    while stop.load(sync.ORDER_RELAXED) == 0 {
+    while stop.load(sync.ORDER_RELAXED) == 0
+        invariant local_served >= 0
+    {
         let wait_ms = if timers.size() == 0 {
             15
         } else {
-            let now_wait = time_now_ns()
+            let now_wait Int = time_now_ns()
             if now_wait >= 0 {
                 http_async_wait_timeout_ms(timers.peek_due_ns(), now_wait)
             } else {
@@ -271,14 +313,19 @@ fn http_async_worker_loop(
             }
         }
         let evs = reactor_wait(wrfd, wait_ms, 512)
+        let nev = evs.len()
         var ei = 0
-        while ei < len(evs) {
+        while ei < nev
+            invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
+        {
             let packed = evs[ei]
-            let tok = reactor.event_token(packed)
+            let tok Int = reactor.event_token(packed)
             if tok < 0 && my_lfd >= 0 {
                 var accepting = true
-                while accepting {
-                    let cfd = net_tcp_accept(my_lfd)
+                while accepting
+                    invariant local_served >= 0
+                {
+                    let cfd Int = net_tcp_accept(my_lfd)
                     if cfd >= 0 {
                         net_set_nonblocking(cfd, true)
                         net_set_nodelay(cfd, true)
@@ -291,19 +338,25 @@ fn http_async_worker_loop(
                         conn_wclose = push(conn_wclose, false)
                         conn_gens = push(conn_gens, next_gen)
                         next_gen = wrapping_add(next_gen, 1)
-                        while len(fd_slot) <= cfd {
+                        while fd_slot.len() <= cfd
+                            invariant local_served >= 0
+                        {
                             fd_slot = push(fd_slot, -1)
                         }
-                        fd_slot[cfd] = slot_idx
+                        if cfd >= 0 && cfd < fd_slot.len() {
+                            fd_slot[cfd] = slot_idx
+                        }
                     } else {
                         accepting = false
                     }
                 }
             } else if tok >= 0 {
-                while len(fd_slot) <= tok {
+                while fd_slot.len() <= tok
+                    invariant local_served >= 0
+                {
                     fd_slot = push(fd_slot, -1)
                 }
-                var slot = fd_slot[tok]
+                var slot = if tok < fd_slot.len() { fd_slot[tok] } else { -1 }
                 if slot < 0 && my_lfd < 0 {
                     slot = len(conn_fds)
                     conn_fds = push(conn_fds, tok)
@@ -313,9 +366,12 @@ fn http_async_worker_loop(
                     conn_wclose = push(conn_wclose, false)
                     conn_gens = push(conn_gens, next_gen)
                     next_gen = wrapping_add(next_gen, 1)
-                    fd_slot[tok] = slot
+                    if tok < fd_slot.len() {
+                        fd_slot[tok] = slot
+                    }
                 }
-                if slot >= 0 && slot < len(conn_fds) {
+                if slot >= 0 && slot < conn_fds.len() && slot < conn_bufs.len() && slot < conn_wbufs.len()
+                    && slot < conn_woffs.len() && slot < conn_wclose.len() && slot < conn_gens.len() {
                     var should_close = false
                     var need_staged_close = false
 
@@ -324,11 +380,24 @@ fn http_async_worker_loop(
                         let wb = conn_wbufs[slot]
                         let wlen = wb.len()
                         var woff = conn_woffs[slot]
-                        while woff < wlen {
-                            let sl = if woff == 0 { wb } else { wb[woff..wlen] }
-                            let wn = net_write(tok, sl)
+                        if woff < 0 {
+                            woff = 0
+                        }
+                        while woff < wlen
+                            invariant 0 <= woff && local_served >= 0
+                        {
+                            let sl = if woff == 0 {
+                                wb
+                            } else {
+                                bytes_append_range(bytes_new(wlen - woff), wb, woff, wlen - woff)
+                            }
+                            let wn Int = net_write(tok, sl)
                             if wn > 0 {
-                                woff += wn
+                                if wn > wlen - woff {
+                                    woff = wlen
+                                } else {
+                                    woff += wn
+                                }
                             } else if wn == 0 {
                                 should_close = true
                                 break
@@ -339,7 +408,8 @@ fn http_async_worker_loop(
                                 break
                             }
                         }
-                        if !should_close {
+                        if !should_close && slot < conn_wbufs.len() && slot < conn_woffs.len()
+                            && slot < conn_wclose.len() {
                             if woff >= wlen {
                                 conn_wbufs[slot] = bytes_new(0)
                                 conn_woffs[slot] = 0
@@ -356,9 +426,12 @@ fn http_async_worker_loop(
                     }
 
                     // 2. Read & drain pipelined/Keep-Alive HTTP/1.1 requests on EVENT_READ
-                    if !should_close && (reactor.event_is_readable(packed) || reactor.event_is_eof(packed)) {
+                    if !should_close && (reactor.event_is_readable(packed) || reactor.event_is_eof(packed))
+                        && slot < conn_bufs.len() && slot < conn_gens.len() {
                         var reading = true
-                        while reading {
+                        while reading
+                            invariant local_served >= 0 && slot >= 0 && slot < conn_bufs.len()
+                        {
                             let chunk = net_read(tok, 16384)
                             let clen = chunk.len()
                             if clen > 0 {
@@ -382,7 +455,10 @@ fn http_async_worker_loop(
                         var out_batch = bytes_new(0)
                         var batch_close = false
                         let rbuf_ref = conn_bufs[slot]
-                        while draining && !should_close && cursor >= 0 {
+                        let cur_gen = conn_gens[slot]
+                        while draining && !should_close && cursor >= 0
+                            invariant local_served >= 0
+                        {
                             match parse_http_request_bytes_strict_from(rbuf_ref, cursor) {
                                 Complete(req, next_off) => {
                                     let req_ka = req.keep_alive
@@ -395,7 +471,9 @@ fn http_async_worker_loop(
                                                 res_in
                                             }
                                             out_batch = res.encode_into(out_batch)
-                                            local_served = wrapping_add(local_served, 1)
+                                            if local_served < 9223372036854775807 {
+                                                local_served += 1
+                                            }
                                             if !res.keep_alive {
                                                 batch_close = true
                                                 draining = false
@@ -409,16 +487,18 @@ fn http_async_worker_loop(
                                             }
                                             if delay_ms <= 0 {
                                                 out_batch = res.encode_into(out_batch)
-                                                local_served = wrapping_add(local_served, 1)
+                                                if local_served < 9223372036854775807 {
+                                                    local_served += 1
+                                                }
                                                 if !res.keep_alive {
                                                     batch_close = true
                                                     draining = false
                                                 }
                                             } else {
                                                 let clamped_ms = if delay_ms > 600000 { 600000 } else { delay_ms }
-                                                let due = time_now_ns() + clamped_ms * 1000000
+                                                let due = time_now_ns().wrapping_add(clamped_ms * 1000000)
                                                 let wire = encode_http_response_bytes(res)
-                                                timers.push_timer(due, tok, conn_gens[slot], wire, !res.keep_alive)
+                                                timers.push_timer(due, tok, cur_gen, wire, !res.keep_alive)
                                                 draining = false
                                             }
                                         }
@@ -446,7 +526,7 @@ fn http_async_worker_loop(
                                 should_close = true
                             }
                         }
-                        if !should_close && cursor > 0 {
+                        if !should_close && cursor > 0 && slot < conn_bufs.len() {
                             conn_bufs[slot] = http_bytes_tail(rbuf_ref, cursor)
                         }
                     }
@@ -466,27 +546,37 @@ fn http_async_worker_loop(
         // 3. Flush all expired timers whose monotonic nanosecond deadline has elapsed
         if timers.size() > 0 {
             let now_ns = time_now_ns()
-            while timers.size() > 0 && timers.peek_due_ns() <= now_ns {
+            while timers.size() > 0 && timers.peek_due_ns() <= now_ns
+                invariant local_served >= 0
+            {
                 let (tfd, tgen, twire, tclose) = timers.pop_min()
-                let tslot = if tfd >= 0 && tfd < len(fd_slot) { fd_slot[tfd] } else { -1 }
-                if tslot >= 0 && tslot < len(conn_fds) && conn_fds[tslot] == tfd && conn_gens[tslot] == tgen {
-                    local_served = wrapping_add(local_served, 1)
-                    let wr = http_async_enqueue_or_write(
-                        wrfd, tfd, tslot, twire, tclose,
-                        conn_wbufs, conn_woffs, conn_wclose
-                    )
-                    if wr < 0 {
-                        http_async_close_slot(
-                            wrfd, tfd, tslot, false,
-                            conn_fds, conn_bufs, conn_wbufs,
-                            conn_woffs, conn_wclose, conn_gens, fd_slot
+                let tfd_i Int = tfd
+                var tslot = -1
+                if tfd_i >= 0 && tfd_i < fd_slot.len() {
+                    tslot = fd_slot[tfd_i]
+                }
+                if tslot >= 0 && tslot < conn_fds.len() && tslot < conn_gens.len() {
+                    if conn_fds[tslot] == tfd && conn_gens[tslot] == tgen {
+                        if local_served < 9223372036854775807 {
+                            local_served += 1
+                        }
+                        let wr = http_async_enqueue_or_write(
+                            wrfd, tfd, tslot, twire, tclose,
+                            conn_wbufs, conn_woffs, conn_wclose
                         )
-                    } else if wr == 0 {
-                        http_async_close_slot(
-                            wrfd, tfd, tslot, true,
-                            conn_fds, conn_bufs, conn_wbufs,
-                            conn_woffs, conn_wclose, conn_gens, fd_slot
-                        )
+                        if wr < 0 {
+                            http_async_close_slot(
+                                wrfd, tfd, tslot, false,
+                                conn_fds, conn_bufs, conn_wbufs,
+                                conn_woffs, conn_wclose, conn_gens, fd_slot
+                            )
+                        } else if wr == 0 {
+                            http_async_close_slot(
+                                wrfd, tfd, tslot, true,
+                                conn_fds, conn_bufs, conn_wbufs,
+                                conn_woffs, conn_wclose, conn_gens, fd_slot
+                            )
+                        }
                     }
                 }
             }
@@ -494,7 +584,9 @@ fn http_async_worker_loop(
     }
 
     var ci = 0
-    while ci < len(conn_fds) {
+    while ci < conn_fds.len()
+        invariant ci >= 0 && local_served >= 0
+    {
         let cfd = conn_fds[ci]
         reactor_del(wrfd, cfd)
         net_close(cfd)
@@ -506,6 +598,9 @@ fn http_async_worker_loop(
     }
     reactor_close(wrfd)
     discard total_served.fetch_add(local_served, sync.ORDER_SEQ_CST)
+    if local_served < 0 {
+        return 0
+    }
     local_served
 }
 
@@ -517,7 +612,9 @@ pub fn http_serve_sharded_async(
     port_out AtomicInt,
     stop AtomicInt,
     handler fn(HttpRequest) HttpAction
-) Int {
+) Int
+    ensures result >= -1
+{
     let lfd = net_tcp_listen(addr)
     if lfd < 0 {
         port_out.store(-1, sync.ORDER_SEQ_CST)
@@ -534,7 +631,9 @@ pub fn http_serve_sharded_async(
         var reuse_lfds List[Int] = [lfd]
         var ok = true
         var li = 1
-        while li < nw {
+        while li < nw
+            invariant 1 <= li && li <= nw && reuse_lfds.len() >= 1
+        {
             let extra = net_tcp_listen(bind_addr)
             if extra < 0 {
                 ok = false
@@ -544,11 +643,13 @@ pub fn http_serve_sharded_async(
             reuse_lfds = push(reuse_lfds, extra)
             li += 1
         }
-        if ok {
+        if ok && reuse_lfds.len() >= nw {
             var threads List[sync.Thread] = []
             let total_served = atomic_new(0)
             var wi = 0
-            while wi < nw {
+            while wi < nw
+                invariant 0 <= wi && wi <= nw && reuse_lfds.len() >= nw
+            {
                 let my_lfd = reuse_lfds[wi]
                 let t = sync.thread_start(|| {
                         let wrfd = reactor_new()
@@ -558,15 +659,25 @@ pub fn http_serve_sharded_async(
                 wi += 1
             }
             port_out.store(port, sync.ORDER_SEQ_CST)
+            let nt = threads.len()
             var ti = 0
-            while ti < len(threads) {
+            while ti < nt
+                invariant 0 <= ti && ti <= nt && threads.len() == nt
+            {
                 threads[ti].join()
                 ti += 1
             }
-            return total_served.load(sync.ORDER_SEQ_CST)
+            let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+            if raw_srv >= 0 {
+                return raw_srv
+            }
+            return 0
         } else {
+            let nr = reuse_lfds.len()
             var ci = 1
-            while ci < len(reuse_lfds) {
+            while ci < nr
+                invariant 1 <= ci && ci <= nr && reuse_lfds.len() == nr
+            {
                 net_close(reuse_lfds[ci])
                 ci += 1
             }
@@ -577,7 +688,9 @@ pub fn http_serve_sharded_async(
     var threads List[sync.Thread] = []
     let total_served = atomic_new(0)
     var wi = 0
-    while wi < nw {
+    while wi < nw
+        invariant 0 <= wi && wi <= nw && worker_rfds.len() == wi
+    {
         let wrfd = reactor_new()
         worker_rfds = push(worker_rfds, wrfd)
         let t = sync.thread_start(|| http_async_worker_loop(wrfd, -1, stop, total_served, handler))
@@ -590,18 +703,25 @@ pub fn http_serve_sharded_async(
     var rr = 0
     port_out.store(port, sync.ORDER_SEQ_CST)
 
-    while stop.load(sync.ORDER_RELAXED) == 0 {
+    while stop.load(sync.ORDER_RELAXED) == 0
+        invariant 0 <= rr && rr < nw && worker_rfds.len() == nw
+    {
         let evs = reactor_wait(arfd, 15, 64)
         if len(evs) > 0 {
             var accepting = true
-            while accepting {
+            while accepting
+                invariant 0 <= rr && rr < nw && worker_rfds.len() == nw
+            {
                 let cfd = net_tcp_accept(lfd)
                 if cfd >= 0 {
                     net_set_nonblocking(cfd, true)
                     net_set_nodelay(cfd, true)
-                    let target_rfd = worker_rfds[rr % nw]
+                    let idx = rr % nw
+                    if idx >= 0 && idx < worker_rfds.len() {
+                        let target_rfd = worker_rfds[idx]
+                        reactor_add(target_rfd, cfd, reactor.EVENT_READ, cfd)
+                    }
                     rr = if rr < nw - 1 { rr + 1 } else { 0 }
-                    reactor_add(target_rfd, cfd, reactor.EVENT_READ, cfd)
                 } else {
                     accepting = false
                 }
@@ -609,13 +729,20 @@ pub fn http_serve_sharded_async(
         }
     }
 
+    let nt = threads.len()
     var ti = 0
-    while ti < len(threads) {
+    while ti < nt
+        invariant 0 <= ti && ti <= nt && threads.len() == nt
+    {
         threads[ti].join()
         ti += 1
     }
     reactor_del(arfd, lfd)
     reactor_close(arfd)
     net_close(lfd)
-    total_served.load(sync.ORDER_SEQ_CST)
+    let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+    if raw_srv >= 0 {
+        return raw_srv
+    }
+    0
 }

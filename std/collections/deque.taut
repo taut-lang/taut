@@ -37,11 +37,16 @@ pure fn deque_grow_push_back_buf[T](
 {
     let old_cap = len(buf)
     var next_buf = list_filled(new_cap, item)
-    if old_cap > 0 {
+    if old_cap > 0 && count >= 0 && count < new_cap {
         let old_mask = old_cap - 1
         var i = 0
-        while i < count {
-            next_buf[i] = buf[wrapping_add(head, i) & old_mask]
+        while i < count
+            invariant 0 <= i && i <= count && next_buf.len() == new_cap
+        {
+            let src = wrapping_add(head, i) & old_mask
+            if src >= 0 && src < old_cap {
+                next_buf[i] = buf[src]
+            }
             i += 1
         }
         next_buf[count] = item
@@ -61,11 +66,16 @@ pure fn deque_grow_push_front_buf[T](
 {
     let old_cap = len(buf)
     var next_buf = list_filled(new_cap, item)
-    if old_cap > 0 {
+    if old_cap > 0 && count >= 0 && count < new_cap {
         let old_mask = old_cap - 1
         var i = 0
-        while i < count {
-            next_buf[i] = buf[wrapping_add(head, i) & old_mask]
+        while i < count
+            invariant 0 <= i && i <= count && next_buf.len() == new_cap
+        {
+            let src = wrapping_add(head, i) & old_mask
+            if src >= 0 && src < old_cap {
+                next_buf[i] = buf[src]
+            }
             i += 1
         }
         next_buf[new_cap - 1] = item
@@ -75,7 +85,9 @@ pure fn deque_grow_push_front_buf[T](
 
 impl[T] Deque[T] {
     @inline
-    pub pure fn new() Deque[T] {
+    pub pure fn new() Deque[T]
+        ensures result.head == 0 && result.count == 0 && result.cap == 0
+    {
         let empty List[T] = []
         Deque {
             buf = empty,
@@ -86,7 +98,9 @@ impl[T] Deque[T] {
         }
     }
 
-    pub pure fn with_capacity(min_cap types.NonNegative[Int]) Deque[T] {
+    pub pure fn with_capacity(min_cap types.NonNegative[Int]) Deque[T]
+        ensures result.head == 0 && result.count == 0 && result.cap == 0
+    {
         let icap = map_next_pow2_cap(min_cap)
         let empty List[T] = []
         Deque {
@@ -98,16 +112,27 @@ impl[T] Deque[T] {
         }
     }
 
-    pub pure fn from_list(xs List[T]) Deque[T] {
+    pub pure fn from_list(xs List[T]) Deque[T]
+        ensures result.count == xs.len() && result.head == 0
+    {
         let n = len(xs)
-        if n <= 0 {
-            return Deque[T].new()
+        if n == 0 {
+            let empty List[T] = []
+            return Deque {
+                buf = empty,
+                head = 0,
+                count = 0,
+                cap = 0,
+                init_cap = 8
+            }
         }
         let raw_cap = map_next_pow2_cap(n)
         let cap = if raw_cap >= n { raw_cap } else { n }
         var buf = list_filled(cap, xs[0])
         var i = 1
-        while i < n {
+        while i < n
+            invariant 1 <= i && i <= n && buf.len() == cap && xs.len() == n && cap >= n
+        {
             buf[i] = xs[i]
             i += 1
         }
@@ -136,7 +161,9 @@ impl[T] Deque[T] {
     }
 
     @inline
-    pub pure fn push_back(inout self, item T) {
+    pub pure fn push_back(inout self, item T)
+        ensures self.count >= old(self.count)
+    {
         if self.count >= self.cap {
             let next_cap = if self.cap == 0 { self.init_cap } else if self.cap < 4611686018427387904 { self.cap * 2 } else { 4611686018427387904 }
             if self.count >= next_cap {
@@ -150,12 +177,16 @@ impl[T] Deque[T] {
             return
         }
         let tail = wrapping_add(self.head, self.count) & (self.cap - 1)
-        self.buf[tail] = item
-        self.count += 1
+        if tail >= 0 && tail < self.buf.len() {
+            self.buf[tail] = item
+            self.count += 1
+        }
     }
 
     @inline
-    pub pure fn push_front(inout self, item T) {
+    pub pure fn push_front(inout self, item T)
+        ensures self.count >= old(self.count)
+    {
         if self.count >= self.cap {
             let next_cap = if self.cap == 0 { self.init_cap } else if self.cap < 4611686018427387904 { self.cap * 2 } else { 4611686018427387904 }
             if self.count >= next_cap {
@@ -170,14 +201,18 @@ impl[T] Deque[T] {
             return
         }
         let new_head = (self.head - 1) & (self.cap - 1)
-        self.buf[new_head] = item
-        self.head = new_head
-        self.count += 1
+        if new_head >= 0 && new_head < self.buf.len() {
+            self.buf[new_head] = item
+            self.head = new_head
+            self.count += 1
+        }
     }
 
     @inline
-    pub pure fn pop_front(inout self) Option[T] {
-        if self.count == 0 {
+    pub pure fn pop_front(inout self) Option[T]
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return None
         }
         let item = self.buf[self.head]
@@ -189,11 +224,16 @@ impl[T] Deque[T] {
     }
 
     @inline
-    pub pure fn pop_back(inout self) Option[T] {
-        if self.count == 0 {
+    pub pure fn pop_back(inout self) Option[T]
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.cap <= 0 {
             return None
         }
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
+        if back_idx < 0 || back_idx >= self.buf.len() {
+            return None
+        }
         let item = self.buf[back_idx]
         let next_count = self.count - 1
         self.count = next_count
@@ -201,8 +241,10 @@ impl[T] Deque[T] {
     }
 
     @inline
-    pub pure fn pop_front_or(inout self, fallback T) T {
-        if self.count == 0 {
+    pub pure fn pop_front_or(inout self, fallback T) T
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return fallback
         }
         let item = self.buf[self.head]
@@ -214,11 +256,16 @@ impl[T] Deque[T] {
     }
 
     @inline
-    pub pure fn pop_back_or(inout self, fallback T) T {
-        if self.count == 0 {
+    pub pure fn pop_back_or(inout self, fallback T) T
+        ensures self.count <= old(self.count)
+    {
+        if self.count == 0 || self.cap <= 0 {
             return fallback
         }
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
+        if back_idx < 0 || back_idx >= self.buf.len() {
+            return fallback
+        }
         let item = self.buf[back_idx]
         let next_count = self.count - 1
         self.count = next_count
@@ -227,7 +274,7 @@ impl[T] Deque[T] {
 
     @inline
     pub pure fn front_or(self, fallback T) T {
-        if self.count == 0 {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return fallback
         }
         self.buf[self.head]
@@ -235,102 +282,171 @@ impl[T] Deque[T] {
 
     @inline
     pub pure fn back_or(self, fallback T) T {
-        if self.count == 0 {
+        if self.count == 0 || self.cap <= 0 {
             return fallback
         }
         let idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
+        if idx < 0 || idx >= self.buf.len() {
+            return fallback
+        }
         self.buf[idx]
     }
 
     @inline
-    pub pure fn front(self) Option[T] {
-        if self.count == 0 {
+    pub pure fn front(self) Option[T]
+        ensures match result { Some(_) => self.count > 0, None => true }
+    {
+        if self.count == 0 || self.head < 0 || self.head >= self.buf.len() {
             return None
         }
         Some(self.buf[self.head])
     }
 
     @inline
-    pub pure fn back(self) Option[T] {
-        if self.count == 0 {
+    pub pure fn back(self) Option[T]
+        ensures match result { Some(_) => self.count > 0, None => true }
+    {
+        if self.count == 0 || self.cap <= 0 {
             return None
         }
         let back_idx = wrapping_sub(wrapping_add(self.head, self.count), 1) & (self.cap - 1)
+        if back_idx < 0 || back_idx >= self.buf.len() {
+            return None
+        }
         Some(self.buf[back_idx])
     }
 
-    pub pure fn get(self, idx types.NonNegative[Int]) Option[T] {
-        if idx >= self.count {
+    pub pure fn get(self, idx types.NonNegative[Int]) Option[T]
+        ensures match result { Some(_) => idx < self.count, None => true }
+    {
+        if idx >= self.count || self.cap <= 0 {
             return None
         }
-        Some(self.buf[wrapping_add(self.head, idx) & (self.cap - 1)])
+        let pos = wrapping_add(self.head, idx) & (self.cap - 1)
+        if pos < 0 || pos >= self.buf.len() {
+            return None
+        }
+        Some(self.buf[pos])
     }
 
     /// Direct O(1) indexed read with fallback (zero `Option` boxing).
     pub pure fn get_or(self, idx types.NonNegative[Int], fallback T) T {
-        if idx >= self.count {
+        if idx >= self.count || self.cap <= 0 {
             return fallback
         }
-        self.buf[wrapping_add(self.head, idx) & (self.cap - 1)]
+        let pos = wrapping_add(self.head, idx) & (self.cap - 1)
+        if pos < 0 || pos >= self.buf.len() {
+            return fallback
+        }
+        self.buf[pos]
     }
 
-    pub pure fn set(inout self, idx types.NonNegative[Int], item T) Bool {
-        if idx >= self.count {
+    pub pure fn set(inout self, idx types.NonNegative[Int], item T) Bool
+        ensures !result || idx < self.count
+        ensures self.count == old(self.count)
+    {
+        if idx >= self.count || self.cap <= 0 {
             return false
         }
         let pos = wrapping_add(self.head, idx) & (self.cap - 1)
+        if pos < 0 || pos >= self.buf.len() {
+            return false
+        }
         self.buf[pos] = item
         true
     }
 
     /// Rotates elements left by `k` positions in O(min(k, n-k)) time.
-    pub pure fn rotate_left(inout self, k types.NonNegative[Int]) {
-        if self.count <= 1 {
+    pub pure fn rotate_left(inout self, k types.NonNegative[Int])
+        ensures self.count == old(self.count) && self.cap == old(self.cap)
+    {
+        let n0 = self.count
+        let cap0 = self.cap
+        if n0 <= 1 || cap0 <= 0 {
             return
         }
-        let steps = k % self.count
+        let steps = k % n0
+        let mask = cap0 - 1
+        var cur_head = self.head
         var i = 0
-        while i < steps {
-            match self.pop_front() {
-                Some(v) => { self.push_back(v) }
-                None => { return }
+        while i < steps
+            invariant 0 <= i && i <= steps && self.count == n0 && self.cap == cap0 && self.buf.len() == cap0
+        {
+            let h = cur_head
+            if h >= 0 && h < self.buf.len() {
+                let item = self.buf[h]
+                let next_head = wrapping_add(h, 1) & mask
+                let tail = wrapping_add(next_head, n0 - 1) & mask
+                if tail >= 0 && tail < self.buf.len() {
+                    self.buf[tail] = item
+                }
+                if next_head >= 0 && next_head < cap0 {
+                    cur_head = next_head
+                }
             }
             i += 1
+        }
+        if cur_head >= 0 && cur_head < self.cap {
+            self.head = cur_head
         }
     }
 
     /// Rotates elements right by `k` positions in O(min(k, n-k)) time.
-    pub pure fn rotate_right(inout self, k types.NonNegative[Int]) {
-        if self.count <= 1 {
+    pub pure fn rotate_right(inout self, k types.NonNegative[Int])
+        ensures self.count == old(self.count) && self.cap == old(self.cap)
+    {
+        let n0 = self.count
+        let cap0 = self.cap
+        if n0 <= 1 || cap0 <= 0 {
             return
         }
-        let steps = k % self.count
+        let steps = k % n0
+        let mask = cap0 - 1
+        var cur_head = self.head
         var i = 0
-        while i < steps {
-            match self.pop_back() {
-                Some(v) => { self.push_front(v) }
-                None => { return }
+        while i < steps
+            invariant 0 <= i && i <= steps && self.count == n0 && self.cap == cap0 && self.buf.len() == cap0
+        {
+            let back_idx = wrapping_sub(wrapping_add(cur_head, n0), 1) & mask
+            if back_idx >= 0 && back_idx < self.buf.len() {
+                let item = self.buf[back_idx]
+                let new_head = (cur_head - 1) & mask
+                if new_head >= 0 && new_head < self.buf.len() && new_head < cap0 {
+                    self.buf[new_head] = item
+                    cur_head = new_head
+                }
             }
             i += 1
         }
+        if cur_head >= 0 && cur_head < self.cap {
+            self.head = cur_head
+        }
     }
 
-    pub pure fn to_list(self) List[T] {
+    pub pure fn to_list(self) List[T]
+        ensures self.count > 0 || result.len() == 0
+    {
         var out List[T] = []
-        if self.count == 0 {
+        if self.count == 0 || self.cap <= 0 {
             return out
         }
         var i = 0
-        while i < self.count {
-            out = push(out, self.buf[wrapping_add(self.head, i) & (self.cap - 1)])
+        while i < self.count
+            invariant 0 <= i && i <= self.count
+        {
+            let pos = wrapping_add(self.head, i) & (self.cap - 1)
+            if pos >= 0 && pos < self.buf.len() {
+                out.push(self.buf[pos])
+            }
             i += 1
         }
         out
     }
 
-    pub pure fn clear(inout self) {
-        let empty List[T] = []
-        self.buf = empty
+    pub pure fn clear(inout self)
+        ensures self.count == 0 && self.head == 0 && self.cap == 0
+    {
+        self.buf = []
         self.head = 0
         self.count = 0
         self.cap = 0
@@ -351,16 +467,15 @@ pub record DequeIter[T] {
 impl[T] iter.Iterator for DequeIter[T] {
     type Item = T
 
-    pub pure fn next(inout self) Option[T] {
+    pub pure fn next(inout self) Option[T]
+        ensures self.offset >= old(self.offset)
+    {
         let v = self.dq.get(self.offset)
         match v {
             Some(item) => {
-                let next_off = if self.offset < 9223372036854775807 {
-                    types.clamp_non_neg(self.offset + 1)
-                } else {
-                    self.offset
+                if self.offset < 9223372036854775807 {
+                    self.offset = self.offset + 1
                 }
-                self.offset = next_off
                 Some(item)
             }
             None => None

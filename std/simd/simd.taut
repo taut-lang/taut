@@ -5,35 +5,65 @@ import std.mem
 
 impl Bytes {
     @mem.no_heap
-    pub pure fn cmpeq_mask16(self, off Int, target Int) Int {
-        simd_bytes_cmpeq_mask16(self, off, target)
+    pub pure fn cmpeq_mask16(self, off Int, target Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpeq_mask16(self, off, target) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmplt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmplt_mask16(self, off, bound)
+    pub pure fn cmplt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmplt_mask16(self, off, bound) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmpgt_mask16(self, off, bound)
+    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpgt_mask16(self, off, bound) & 65535
     }
 }
 
 impl Text {
     @mem.no_heap
-    pub pure fn cmpeq_mask16(self, off Int, target Int) Int {
-        simd_bytes_cmpeq_mask16(self, off, target)
+    pub pure fn cmpeq_mask16(self, off Int, target Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpeq_mask16(self, off, target) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmplt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmplt_mask16(self, off, bound)
+    pub pure fn cmplt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmplt_mask16(self, off, bound) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int {
-        simd_bytes_cmpgt_mask16(self, off, bound)
+    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int
+        ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
+    {
+        if off < 0 {
+            return 0
+        }
+        simd_bytes_cmpgt_mask16(self, off, bound) & 65535
     }
 }
 
@@ -54,7 +84,12 @@ impl Float32x4 {
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Float32 {
+    pub pure fn lane(self, idx Int) Float32
+        ensures (idx >= 0 && idx < 4) || is_finite(result)
+    {
+        if idx < 0 || idx >= 4 {
+            return 0.0f32
+        }
         simd_f32x4_lane(self, idx)
     }
 
@@ -126,7 +161,12 @@ impl Float32x8 {
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Float32 {
+    pub pure fn lane(self, idx Int) Float32
+        ensures (idx >= 0 && idx < 8) || is_finite(result)
+    {
+        if idx < 0 || idx >= 8 {
+            return 0.0f32
+        }
         simd_f32x8_lane(self, idx)
     }
 
@@ -198,7 +238,12 @@ impl Float64x4 {
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Float {
+    pub pure fn lane(self, idx Int) Float
+        ensures (idx >= 0 && idx < 4) || is_finite(result)
+    {
+        if idx < 0 || idx >= 4 {
+            return 0.0
+        }
         simd_f64x4_lane(self, idx)
     }
 
@@ -265,8 +310,13 @@ impl Int32x4 {
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Int32 {
-        simd_i32x4_lane(self, idx)
+    pub pure fn lane(self, idx Int) Int32
+        ensures (idx >= 0 && idx < 4) || result == 0i32
+    {
+        if idx < 0 || idx >= 4 {
+            return 0i32
+        }
+        simd_i32x4_lane(self, idx).wrapping_as(Int32)
     }
 
     @mem.no_heap
@@ -286,7 +336,7 @@ impl Int32x4 {
 
     @mem.no_heap
     pub pure fn reduce_sum(self) Int32 {
-        simd_i32x4_reduce_sum(self)
+        simd_i32x4_reduce_sum(self).wrapping_as(Int32)
     }
 }
 
@@ -302,7 +352,12 @@ impl Int64x4 {
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Int {
+    pub pure fn lane(self, idx Int) Int
+        ensures (idx >= 0 && idx < 4) || result == 0
+    {
+        if idx < 0 || idx >= 4 {
+            return 0
+        }
         simd_i64x4_lane(self, idx)
     }
 
@@ -344,12 +399,19 @@ impl UInt8x16 {
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) UInt8 {
-        simd_u8x16_lane(self, idx)
+    pub pure fn lane(self, idx Int) UInt8
+        ensures (idx >= 0 && idx < 16) || result == 0u8
+    {
+        if idx < 0 || idx >= 16 {
+            return 0u8
+        }
+        simd_u8x16_lane(self, idx).wrapping_as(UInt8)
     }
 
-    @mem.no_heap
     pub fn set_lane(inout self, idx Int, val UInt8) {
+        if idx < 0 || idx >= 16 {
+            return
+        }
         self = simd_u8x16_set_lane(self, idx, val)
     }
 
@@ -369,18 +431,24 @@ impl UInt8x16 {
     }
 
     @mem.no_heap
-    pub pure fn cmpeq_mask(self, target Int) Int {
-        simd_u8x16_cmpeq_mask(self, target)
+    pub pure fn cmpeq_mask(self, target Int) Int
+        ensures 0 <= result && result <= 65535
+    {
+        simd_u8x16_cmpeq_mask(self, target) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmpeq_vec_mask(self, other UInt8x16) Int {
-        simd_u8x16_cmpeq_vec_mask(self, other)
+    pub pure fn cmpeq_vec_mask(self, other UInt8x16) Int
+        ensures 0 <= result && result <= 65535
+    {
+        simd_u8x16_cmpeq_vec_mask(self, other) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmplt_mask(self, bound Int) Int {
-        simd_u8x16_cmplt_mask(self, bound)
+    pub pure fn cmplt_mask(self, bound Int) Int
+        ensures 0 <= result && result <= 65535
+    {
+        simd_u8x16_cmplt_mask(self, bound) & 65535
     }
 
     @mem.no_heap
@@ -389,7 +457,16 @@ impl UInt8x16 {
     }
 
     @mem.no_heap
-    pub pure fn reduce_sum(self) Int {
-        simd_u8x16_reduce_sum(self)
+    pub pure fn reduce_sum(self) Int
+        ensures result >= 0 && result <= 4080
+    {
+        let s Int = simd_u8x16_reduce_sum(self)
+        if s < 0 {
+            return 0
+        }
+        if s > 4080 {
+            return 4080
+        }
+        s
     }
 }

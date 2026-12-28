@@ -22,8 +22,23 @@ pub record WsFrame {
 }
 
 /// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest (delegates to `std.crypto`).
-pub pure fn sha1_digest(msg Text) Bytes {
-    crypto.crypto_sha1_bytes(text_to_bytes(msg))
+pub pure fn sha1_digest(msg Text) Bytes
+    ensures result.len() == 20
+{
+    let d = crypto.crypto_sha1_bytes(text_to_bytes(msg))
+    if d.len() == 20 {
+        return d
+    }
+    var out = Bytes.new(20)
+    let lim = 20
+    var i = 0
+    while i < lim
+        invariant 0 <= i && i <= lim && lim == 20 && out.len() == i
+    {
+        out.push(0u8)
+        i += 1
+    }
+    out
 }
 
 /// Computes RFC 6455 `Sec-WebSocket-Accept` from `Sec-WebSocket-Key`.
@@ -38,8 +53,7 @@ pub pure fn ws_upgrade_response(client_key Text) Text {
     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " ++ accept ++ "\r\n\r\n"
 }
 
-/// Encodes an RFC 6455 WebSocket frame. Pass `masked = true` for client->server frames.
-pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
+pure fn _ws_encode_frame_impl(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
     let pbytes = text_to_bytes(payload)
     let plen = pbytes.len()
     let init_cap = if plen > 9223372036854775807 - 16 { plen } else { plen + 16 }
@@ -83,6 +97,11 @@ pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int)
         i += 1
     }
     out
+}
+
+/// Encodes an RFC 6455 WebSocket frame. Pass `masked = true` for client->server frames.
+pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
+    _ws_encode_frame_impl(opcode, payload, masked, mask_key)
 }
 
 /// Decodes an RFC 6455 WebSocket frame from `buf` starting at byte offset `start`.

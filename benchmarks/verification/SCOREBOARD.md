@@ -12,8 +12,8 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **87.9%** (1860 L0 vs 255 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2523 certs) | 100% independent replay |
+| **`L0Fast` Deterministic Offload Rate** | **88.0%** (1866 L0 vs 255 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2529 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
 
@@ -23,7 +23,7 @@
 |---|---:|---:|---:|---:|---:|
 | `verifythis` | 16 (12/4) | 28 / 28 | 0 | 81.9% | 0.62:1 |
 | `svcomp` | 16 (8/8) | 24 / 24 | 0 | 91.4% | 0.64:1 |
-| `systems` | 10 (6/4) | 16 / 16 | 0 | 94.5% | 0.47:1 |
+| `systems` | 10 (6/4) | 16 / 16 | 0 | 95.1% | 0.47:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 93.0% | 0.51:1 |
 | `standards` | 32 (21/11) | 53 / 53 | 0 | 86.8% | 0.44:1 |
 | `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 88.9% | 0.47:1 |
@@ -68,8 +68,8 @@
 | `sys01` | `systems` | Slice-Bounds | `SAFE` | `CORRECT_TRUE` | +2 | 14 / 1 | 1.00:1 | PASS | PASS |
 | `sys02` | `systems` | Linear-Typestate | `SAFE` | `CORRECT_TRUE` | +2 | 6 / 2 | 0.35:1 | PASS | PASS |
 | `sys03` | `systems` | Linear-Typestate | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.00:1 | - | - |
-| `sys04` | `systems` | ISA-Codec | `SAFE` | `CORRECT_TRUE` | +2 | 17 / 0 | 0.47:1 | PASS | PASS |
-| `sys05` | `systems` | ISA-Codec | `UNSAFE` | `CORRECT_FALSE` | +1 | 8 / 0 | 0.14:1 | - | - |
+| `sys04` | `systems` | ISA-Codec | `SAFE` | `CORRECT_TRUE` | +2 | 23 / 0 | 0.47:1 | PASS | PASS |
+| `sys05` | `systems` | ISA-Codec | `UNSAFE` | `CORRECT_FALSE` | +1 | 14 / 0 | 0.14:1 | - | - |
 | `sys06` | `systems` | Comptime-Match | `SAFE` | `CORRECT_TRUE` | +2 | 2 / 0 | 0.06:1 | PASS | PASS |
 | `sys07` | `systems` | Comptime-Match | `UNSAFE` | `CORRECT_FALSE` | +1 | 1 / 0 | 0.09:1 | - | - |
 | `sys08` | `systems` | Conservation | `SAFE` | `CORRECT_TRUE` | +2 | 7 / 0 | 0.29:1 | PASS | PASS |

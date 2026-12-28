@@ -1,0 +1,131 @@
+// tools/sync_skills/sync_skills_test.taut — Unit, byte-exact parity & negative-control tests.
+
+import std.os.env
+import std.os.fs
+import std.os.path
+import std.text
+import std.time
+
+@test
+fn test_escape_taut_and_retired_flag_split() {
+    assert SkillGenerator.escape_taut("a\\b\"c\td") == "a\\\\b\\\"c\\td"
+    let b = text.TextBuilder.new()
+    let sample = "never use --strict-" ++ "overflow in v0.8"
+    SkillGenerator.emit_push_line(b, sample)
+    let out = b.finish()
+    assert out.contains("b.push(\"never use \")")
+    assert out.contains("b.push(\"--strict-\")")
+    assert out.contains("b.push(\"overflow\")")
+    assert out.contains("b.push_line(\" in v0.8\")")
+}
+
+@test
+fn test_registry_validation_missing_and_unregistered() {
+    let reg = SkillRegistry.canonical()
+    assert reg.count() == 7
+    let empty_dirs List[Text] = []
+    let miss_errs = reg.validate_against_dirs(empty_dirs)
+    assert miss_errs.len() == 7
+
+    var extra_dirs List[Text] = []
+    var i = 0
+    while i < reg.skills.len() {
+        extra_dirs.push(reg.skills[i].dir_name)
+        i += 1
+    }
+    extra_dirs.push("taut-unregistered-rogue")
+    let extra_errs = reg.validate_against_dirs(extra_dirs)
+    assert extra_errs.len() == 1
+    assert extra_errs[0].contains("taut-unregistered-rogue")
+}
+
+@test
+fn test_live_repo_byte_exact_parity() {
+    let gen = SkillGenerator.new(".")
+    let errs = gen.check_in_sync()
+    assert errs.len() == 0
+    let Ok(generated) = gen.generate() else {
+        assert false
+        return
+    }
+    let Ok(on_disk) = fs.read(OUT_REL_PATH) else {
+        assert false
+        return
+    }
+    assert generated == on_disk
+}
+
+@test
+fn test_negative_control_drift_detected_in_temp_workspace() {
+    let base_tmp = env.Env.get("TMPDIR") ?? "."
+    let td = path.Path.join(base_tmp, "taut_sync_skills_test_" ++ time.monotonic_ns().to_text())
+    let sk_dir = path.Path.join(td, "skills/taut-core")
+    let out_dir = path.Path.join(td, "packages/taut-compiler/driver")
+    assert fs.mkdir_all(sk_dir)
+    assert fs.mkdir_all(out_dir)
+
+    var mini_items List[SkillSpec] = []
+    mini_items.push(
+        SkillSpec.new("taut-core", "TopicCore", "taut_core", "core", "Core", "Core summary")
+    )
+    let reg = SkillRegistry { skills = mini_items }
+    let gen = SkillGenerator.with_registry(td, reg)
+
+    let md_path = path.Path.join(sk_dir, "SKILL.md")
+    let Ok(_) = fs.write(md_path, "# Core\nhello\n") else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    // Missing generated file must fail closed
+    assert gen.check_in_sync().len() == 1
+
+    // Sync to disk then check passes
+    let Ok(n_lines) = gen.sync_to_disk() else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    assert n_lines > 40
+    assert gen.check_in_sync().len() == 0
+
+    // Tamper 1 byte -> check MUST fail closed
+    let Ok(orig) = fs.read(gen.out_path()) else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    let Ok(_) = fs.write(gen.out_path(), orig ++ " ") else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    let drift_errs = gen.check_in_sync()
+    assert drift_errs.len() == 1
+    assert drift_errs[0].contains("drifted")
+
+    discard fs.remove_dir_all(td)
+}
+
+@test
+fn test_cli_parse_flags() {
+    let Ok(c1) = SyncSkillsCli.parse(["--check"]) else {
+        assert false
+        return
+    }
+    assert c1.check_only
+    assert !c1.show_help
+    assert c1.root_dir == "."
+
+    let Ok(c2) = SyncSkillsCli.parse(["--root", "custom_dir"]) else {
+        assert false
+        return
+    }
+    assert !c2.check_only
+    assert c2.root_dir == "custom_dir"
+
+    assert match SyncSkillsCli.parse(["--bogus"]) {
+        Ok(_) => false
+        Err(_) => true
+    }
+}

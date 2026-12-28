@@ -1,0 +1,225 @@
+// Taut Standard Library — Layer 0: std/core/float_methods.taut
+// Verified IEEE-754 inherent methods for `Float` (`Float64`) and `Float32`:
+// `to_int`, `to_text`, `abs`, `is_nan`, `is_infinite`, `is_finite`, `total_cmp`,
+// `parse`, and checked/total integer conversions (`trunc_as_int`, `floor_as_int`,
+// `ceil_as_int`, `round_as_int`).
+
+impl Float {
+    pub pure fn to_int(self) Int
+        ensures (self >= -4503599627370496.0 && self <= 4503599627370496.0) => (result >= -4503599627370496 && result <= 4503599627370496)
+    {
+        if self >= -4503599627370496.0 && self <= 4503599627370496.0 {
+            let v Int = self.as!(Int)
+            if v >= -4503599627370496 && v <= 4503599627370496 {
+                return v
+            }
+            return 0
+        }
+        self.as!(Int)
+    }
+
+    pub pure fn to_text(self) Text {
+        Text.from_float(self)
+    }
+
+    pub pure fn abs(self) Float
+        ensures !is_finite(self) || is_finite(result)
+    {
+        if self < 0.0 { return -self }
+        self
+    }
+
+    pub pure fn is_nan(self) Bool
+        ensures !is_finite(self) || !result
+    {
+        if is_finite(self) { return false }
+        float_is_nan(self)
+    }
+
+    pub pure fn is_infinite(self) Bool
+        ensures !is_finite(self) || !result
+    {
+        if is_finite(self) { return false }
+        !is_finite(self) && !float_is_nan(self)
+    }
+
+    pub pure fn is_finite(self) Bool
+        ensures result == is_finite(self)
+    {
+        is_finite(self)
+    }
+
+    /// IEEE-754 2008 `totalOrder` comparison (`-NaN < -Inf < -0.0 < +0.0 < +Inf < +NaN`).
+    pub pure fn total_cmp(self, other Float) Int
+        ensures result >= -1 && result <= 1
+    {
+        let ba = f64_to_bits(self)
+        let bb = f64_to_bits(other)
+        let ka = if ba < 0 { ba ^ 9223372036854775807 } else { ba }
+        let kb = if bb < 0 { bb ^ 9223372036854775807 } else { bb }
+        if ka < kb {
+            return -1
+        }
+        if ka > kb {
+            return 1
+        }
+        0
+    }
+
+    pub pure fn parse(s Text) Result[Float, Text]
+        ensures match result { Ok(_) => s.len() > 0, Err(_) => true }
+    {
+        if s.len() == 0 {
+            return Err("invalid float")
+        }
+        let v = parse_float(s)
+        if float_is_nan(v) {
+            return Err("invalid float")
+        }
+        Ok(v)
+    }
+
+    pub pure fn trunc_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
+        }
+        Some(float_to_int(self))
+    }
+
+    pub pure fn floor_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
+        }
+        let t = float_to_int(self)
+        if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+            let tf = int_to_float(t)
+            if self < tf {
+                return Some(wrapping { t - 1 })
+            }
+        }
+        Some(t)
+    }
+
+    pub pure fn ceil_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
+        }
+        let t = float_to_int(self)
+        if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+            let tf = int_to_float(t)
+            if self > tf {
+                return Some(wrapping { t + 1 })
+            }
+        }
+        Some(t)
+    }
+
+    pub pure fn round_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+            return None
+        }
+        let t = float_to_int(self)
+        if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+            let tf = int_to_float(t)
+            if self >= 0.0 {
+                if (self - tf) >= 0.5 {
+                    return Some(wrapping { t + 1 })
+                }
+            } else if (tf - self) >= 0.5 {
+                return Some(wrapping { t - 1 })
+            }
+        }
+        Some(t)
+    }
+}
+
+impl Float32 {
+    pub pure fn is_nan(self) Bool
+        ensures !is_finite(self) || !result
+    {
+        if self >= -3.4028235e38f32 && self <= 3.4028235e38f32 { return false }
+        float_is_nan(self.as(Float))
+    }
+
+    pub pure fn is_infinite(self) Bool
+        ensures !is_finite(self) || !result
+    {
+        if self >= -3.4028235e38f32 && self <= 3.4028235e38f32 { return false }
+        let f = self.as(Float)
+        !is_finite(f) && !float_is_nan(f)
+    }
+
+    pub pure fn is_finite(self) Bool
+        ensures result == is_finite(self.as(Float))
+    {
+        is_finite(self.as(Float))
+    }
+
+    /// IEEE-754 2008 `totalOrder` comparison over `Float32`.
+    pub pure fn total_cmp(self, other Float32) Int
+        ensures result >= -1 && result <= 1
+    {
+        self.as(Float).total_cmp(other.as(Float))
+    }
+
+    pub pure fn parse(s Text) Result[Float32, Text]
+        ensures match result { Ok(_) => s.len() > 0, Err(_) => true }
+    {
+        if s.len() == 0 {
+            return Err("invalid float32")
+        }
+        let v = parse_f32(s)
+        if float_is_nan(v.as(Float)) {
+            return Err("invalid float32")
+        }
+        Ok(v)
+    }
+
+    pub pure fn trunc_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
+        match self.as(Float).trunc_as_int() {
+            Some(v) => Some(v)
+            None => None
+        }
+    }
+
+    pub pure fn floor_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
+        match self.as(Float).floor_as_int() {
+            Some(v) => Some(v)
+            None => None
+        }
+    }
+
+    pub pure fn ceil_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
+        match self.as(Float).ceil_as_int() {
+            Some(v) => Some(v)
+            None => None
+        }
+    }
+
+    pub pure fn round_as_int(self) Option[Int]
+        ensures match result { Some(_) => is_finite(self), None => true }
+    {
+        if !(self >= -3.4028235e38f32 && self <= 3.4028235e38f32) { return None }
+        match self.as(Float).round_as_int() {
+            Some(v) => Some(v)
+            None => None
+        }
+    }
+}

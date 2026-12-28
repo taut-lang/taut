@@ -1,0 +1,880 @@
+// tools/sync_site/render_perf.taut — Renderers for SVG chart, site/index.html benchmark cards/tables & README blocks.
+
+import std.text
+
+pub record BarRowSpec {
+    pub label   Text
+    pub val_str Text
+    pub val     Float
+    pub cls     Text
+}
+
+impl BarRowSpec {
+    pub pure fn new(label Text, val_str Text, val Float, cls Text) BarRowSpec {
+        BarRowSpec { label, val_str, val, cls }
+    }
+}
+
+pub record IndexBenchBlocks {
+    pub intro      Text
+    pub cpu_cards  Text
+    pub c10k_panel Text
+    pub gpu_panel  Text
+    pub full_table Text
+}
+
+pub record ReadmeBlocks {
+    pub perf_md   Text
+    pub stdlib_md Text
+}
+
+pub record PerfRenderer {
+    pub unit Int
+}
+
+impl PerfRenderer {
+    pure fn bench_or_zero(perf PerfData, key Text) LangBenchMs {
+        perf.benches.get(key) ?? LangBenchMs { taut = 1.0, c = 1.0, rust = 1.0, go = 1.0 }
+    }
+
+    pure fn draw_svg_row(
+        b text.TextBuilder,
+        y_top Float,
+        label Text,
+        r_taut Float,
+        r_c Float,
+        r_rust Float,
+        r_go Float,
+        bold Bool
+    ) {
+        let x0 = 204.0
+        let scale = 122.0
+        let max_ratio_vis = 3.0
+        let fw = if bold { "750" } else { "600" }
+        b.push_line(
+            "<text x=\"196\" y=\"" ++ SiteFmt.fixed_1(y_top + 17.0)
+            ++ "\" text-anchor=\"end\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"10.8\" font-weight=\""
+            ++ fw ++ "\" fill=\"#20241d\">" ++ SiteFmt.esc(label) ++ "</text>"
+        )
+        PerfRenderer.draw_svg_bar(b, x0, scale, max_ratio_vis, y_top, r_taut, "#a9441d", true, "#a9441d")
+        PerfRenderer.draw_svg_bar(b, x0, scale, max_ratio_vis, y_top + 7.5, r_c, "#3d4a3a", false, "#50574a")
+        PerfRenderer.draw_svg_bar(b, x0, scale, max_ratio_vis, y_top + 15.0, r_rust, "#768471", false, "#50574a")
+        PerfRenderer.draw_svg_bar(b, x0, scale, max_ratio_vis, y_top + 22.5, r_go, "#b2baa9", r_go >= 1.35, "#50574a")
+    }
+
+    pure fn draw_svg_bar(
+        b text.TextBuilder,
+        x0 Float,
+        scale Float,
+        max_ratio_vis Float,
+        by Float,
+        ratio Float,
+        fill Text,
+        show_lbl Bool,
+        lbl_fill Text
+    ) {
+        let clamped = if ratio < max_ratio_vis { ratio } else { max_ratio_vis }
+        let raw_bw = clamped * scale
+        let bw = if raw_bw > 2.0 { raw_bw } else { 2.0 }
+        b.push_line(
+            "<rect x=\"204\" y=\"" ++ SiteFmt.fixed_1(by) ++ "\" width=\""
+            ++ SiteFmt.fixed_1(bw) ++ "\" height=\"6\" rx=\"1.8\" fill=\"" ++ fill ++ "\"/>"
+        )
+        if show_lbl {
+            let suffix = if ratio <= max_ratio_vis { "×" } else { "×▸" }
+            let tx = x0 + bw + 4.5
+            b.push_line(
+                "<text x=\"" ++ SiteFmt.fixed_1(tx) ++ "\" y=\"" ++ SiteFmt.fixed_1(by + 5.6)
+                ++ "\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"9.2\" font-weight=\"700\" fill=\""
+                ++ lbl_fill ++ "\">" ++ SiteFmt.fixed_2(ratio) ++ suffix ++ "</text>"
+            )
+        }
+    }
+
+    pure fn svg_log_bar(kb Float) Float {
+        let clamped_kb = if kb > 10.0 { kb } else { 10.0 }
+        let v = (SiteFmt.log10(clamped_kb) - SiteFmt.log10(10.0)) / (SiteFmt.log10(4500.0) - SiteFmt.log10(10.0))
+        let px = v * 282.0
+        if px < 12.0 {
+            12.0
+        } else if px > 282.0 {
+            282.0
+        } else {
+            px
+        }
+    }
+
+    pure fn push_svg_size_row(
+        b text.TextBuilder,
+        sy Int,
+        label Text,
+        val_txt Text,
+        kb_val Float,
+        bar_col Text,
+        txt_col Text
+    ) {
+        let bw = PerfRenderer.svg_log_bar(kb_val)
+        let sy_s = sy.to_text()
+        let ry_s = (sy + 6).to_text()
+        b.push_line(
+            "<text x=\"658\" y=\"" ++ sy_s
+            ++ "\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11.5\" font-weight=\"650\" fill=\"#20241d\">"
+            ++ SiteFmt.esc(label) ++ "</text>"
+        )
+        b.push_line(
+            "<text x=\"940\" y=\"" ++ sy_s
+            ++ "\" text-anchor=\"end\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"11.2\" font-weight=\"700\" fill=\""
+            ++ txt_col ++ "\">" ++ SiteFmt.esc(val_txt) ++ "</text>"
+        )
+        b.push_line("<rect x=\"658\" y=\"" ++ ry_s ++ "\" width=\"282\" height=\"15\" rx=\"3.5\" fill=\"#e8e9e1\"/>")
+        b.push_line(
+            "<rect x=\"658\" y=\"" ++ ry_s ++ "\" width=\"" ++ SiteFmt.fixed_1(bw)
+            ++ "\" height=\"15\" rx=\"3.5\" fill=\"" ++ bar_col ++ "\"/>"
+        )
+    }
+
+    pub pure fn render_bench_cpu_svg(perf PerfData) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 980 540\" width=\"980\" height=\"540\" role=\"img\" aria-label=\"Taut vs C, Rust, and Go 16-benchmark runtime and binary size comparison\">")
+        b.push_line("<rect x=\"0.5\" y=\"0.5\" width=\"979\" height=\"539\" rx=\"12\" fill=\"#f8f7f3\" stroke=\"#d9dbd1\"/>")
+        b.push_line(
+            "<text x=\"26\" y=\"34\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"17.5\" font-weight=\"750\" fill=\"#20241d\">Systems &amp; Stdlib Performance ("
+            ++ SiteFmt.esc(perf.cpu_brand) ++ ")</text>"
+        )
+        b.push_line(
+            "<text x=\"26\" y=\"54\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"12\" fill=\"#50574a\">LLVM 22 -O3 ThinLTO · 16 benchmarks · 0.00% annotations ("
+            ++ SiteFmt.comma_int(perf.fc_bench.zero_annotation_proofs)
+            ++ " auto-proved) · live_objects = 0 · commit " ++ SiteFmt.esc(perf.git_sha) ++ "</text>"
+        )
+        b.push_line("<rect x=\"540\" y=\"22\" width=\"11\" height=\"11\" rx=\"2.5\" fill=\"#a9441d\"/>")
+        b.push_line("<text x=\"556\" y=\"32\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11.5\" font-weight=\"600\" fill=\"#20241d\">Taut -O3</text>")
+        b.push_line("<rect x=\"648\" y=\"22\" width=\"11\" height=\"11\" rx=\"2.5\" fill=\"#3d4a3a\"/>")
+        b.push_line("<text x=\"664\" y=\"32\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11.5\" font-weight=\"600\" fill=\"#20241d\">C (clang -O3)</text>")
+        b.push_line("<rect x=\"756\" y=\"22\" width=\"11\" height=\"11\" rx=\"2.5\" fill=\"#768471\"/>")
+        b.push_line("<text x=\"772\" y=\"32\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11.5\" font-weight=\"600\" fill=\"#20241d\">Rust -O3</text>")
+        b.push_line("<rect x=\"864\" y=\"22\" width=\"11\" height=\"11\" rx=\"2.5\" fill=\"#b2baa9\"/>")
+        b.push_line("<text x=\"880\" y=\"32\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11.5\" font-weight=\"600\" fill=\"#20241d\">Go 1.27</text>")
+        b.push_line("<rect x=\"24\" y=\"72\" width=\"602\" height=\"444\" rx=\"8\" fill=\"#ffffff\" stroke=\"#d9dbd1\"/>")
+        b.push_line("<text x=\"40\" y=\"96\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"13.5\" font-weight=\"700\" fill=\"#20241d\">Execution Time Relative to C (1.00× = C -O3 · lower is faster)</text>")
+
+        let ticks = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0]
+        var ti = 0
+        while ti < ticks.len()
+            invariant 0 <= ti && ti <= ticks.len()
+        {
+            let tick = ticks[ti]
+            let gx = SiteFmt.fixed_1(204.0 + tick * 122.0)
+            if ti == 2 {
+                b.push_line("<line x1=\"" ++ gx ++ "\" y1=\"108\" x2=\"" ++ gx ++ "\" y2=\"488\" stroke=\"#c98b72\" stroke-width=\"1.4\"/>")
+            } else {
+                b.push_line("<line x1=\"" ++ gx ++ "\" y1=\"108\" x2=\"" ++ gx ++ "\" y2=\"488\" stroke=\"#e8e9e1\" stroke-width=\"1\" stroke-dasharray=\"3,3\"/>")
+            }
+            b.push_line(
+                "<text x=\"" ++ gx
+                ++ "\" y=\"504\" text-anchor=\"middle\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"10.5\" fill=\"#50574a\">"
+                ++ SiteFmt.fixed_1(tick) ++ "×</text>"
+            )
+            ti += 1
+        }
+        PerfRenderer.push_svg_bench_rows(b, perf)
+        PerfRenderer.push_svg_right_panel(b, perf)
+        b.push_line("</svg>")
+        b.finish()
+    }
+
+    pure fn push_svg_bench_rows(b text.TextBuilder, perf PerfData) {
+        let keys = [
+            "12_list_sort", "15_ordered_map", "14_binary_heap", "11_int_hashmap",
+            "04_hashmap", "17_cyclic_graph_churn", "09_mpmc_threads", "05_json"
+        ]
+        let labels = [
+            "12_list_sort (pdqsort)", "15_ordered_map (B-Tree)", "14_binary_heap (4-ary)",
+            "11_int_hashmap (Swiss)", "04_hashmap (50k Str)", "17_cyclic_graph (POD)",
+            "09_mpmc_threads (4T)", "05_json (5k nested)"
+        ]
+        var y = 114.0
+        var i = 0
+        while i < keys.len() && i < labels.len()
+            invariant 0 <= i && i <= keys.len()
+        {
+            let res = PerfRenderer.bench_or_zero(perf, keys[i])
+            PerfRenderer.draw_svg_row(
+                b,
+                y,
+                labels[i],
+                res.taut / res.c,
+                1.0,
+                res.rust / res.c,
+                res.go / res.c,
+                false
+            )
+            y = y + 37.5
+            i += 1
+        }
+        b.push_line(
+            "<line x1=\"36\" y1=\"" ++ SiteFmt.fixed_1(y - 2.0)
+            ++ "\" x2=\"612\" y2=\"" ++ SiteFmt.fixed_1(y - 2.0) ++ "\" stroke=\"#d9dbd1\" stroke-width=\"1\"/>"
+        )
+        y = y + 5.0
+        let c7 = perf.containers_6
+        PerfRenderer.draw_svg_row(
+            b,
+            y,
+            "Containers (" ++ c7.count.to_text() ++ ") Geo-Mean",
+            c7.taut_vs_c_geomean,
+            1.0,
+            c7.taut_vs_c_geomean / c7.taut_vs_rust_geomean,
+            c7.taut_vs_c_geomean / c7.taut_vs_go_geomean,
+            true
+        )
+        y = y + 37.5
+        let a16 = perf.all_15
+        PerfRenderer.draw_svg_row(
+            b,
+            y,
+            "All " ++ a16.count.to_text() ++ " Geo-Mean",
+            a16.taut_vs_c_geomean,
+            1.0,
+            a16.taut_vs_c_geomean / a16.taut_vs_rust_geomean,
+            a16.taut_vs_c_geomean / a16.taut_vs_go_geomean,
+            true
+        )
+    }
+
+    pure fn push_svg_right_panel(b text.TextBuilder, perf PerfData) {
+        let a16 = perf.all_15
+        let fc_b = perf.fc_bench
+        b.push_line("<rect x=\"642\" y=\"72\" width=\"314\" height=\"444\" rx=\"8\" fill=\"#ffffff\" stroke=\"#d9dbd1\"/>")
+        b.push_line("<text x=\"658\" y=\"96\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"13.5\" font-weight=\"700\" fill=\"#20241d\">Native Binary Size (lower is smaller)</text>")
+        b.push_line("<text x=\"658\" y=\"114\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11\" fill=\"#50574a\">Same 16 compute &amp; stdlib workloads (log-scaled)</text>")
+
+        PerfRenderer.push_svg_size_row(
+            b,
+            142,
+            "C (-O3)",
+            SiteFmt.fixed_1(perf.size_c.min_kb) ++ "–" ++ SiteFmt.fixed_1(perf.size_c.max_kb) ++ " KB",
+            perf.size_c.median_kb,
+            "#3d4a3a",
+            "#50574a"
+        )
+        PerfRenderer.push_svg_size_row(
+            b,
+            196,
+            "Taut (-O3 ThinLTO)",
+            SiteFmt.fixed_1(perf.size_taut.min_kb) ++ "–" ++ SiteFmt.fixed_1(perf.size_taut.max_kb) ++ " KB",
+            perf.size_taut.median_kb,
+            "#a9441d",
+            "#a9441d"
+        )
+        PerfRenderer.push_svg_size_row(
+            b,
+            250,
+            "Taut C10K HTTP Server",
+            SiteFmt.fixed_1(perf.http_rps_size_kb) ++ " KB",
+            perf.http_rps_size_kb,
+            "#c65c32",
+            "#50574a"
+        )
+        PerfRenderer.push_svg_size_row(
+            b,
+            304,
+            "Rust (-O3)",
+            SiteFmt.fixed_0(perf.size_rust.min_kb) ++ "–" ++ SiteFmt.fixed_0(perf.size_rust.max_kb) ++ " KB",
+            perf.size_rust.median_kb,
+            "#768471",
+            "#50574a"
+        )
+        PerfRenderer.push_svg_size_row(
+            b,
+            358,
+            "Go 1.27",
+            SiteFmt.fixed_2(perf.size_go.min_kb / 1024.0) ++ "–" ++ SiteFmt.fixed_2(perf.size_go.max_kb / 1024.0) ++ " MB",
+            perf.size_go.median_kb,
+            "#b2baa9",
+            "#50574a"
+        )
+
+        b.push_line("<rect x=\"658\" y=\"422\" width=\"282\" height=\"36\" rx=\"6\" fill=\"#fae9de\"/>")
+        b.push_line(
+            "<text x=\"799\" y=\"438\" text-anchor=\"middle\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11\" font-weight=\"700\" fill=\"#893613\">16 Benches: "
+            ++ SiteFmt.fixed_2(a16.taut_vs_c_geomean) ++ "× C · "
+            ++ SiteFmt.fixed_2(a16.taut_vs_rust_geomean) ++ "× Rust · "
+            ++ SiteFmt.fixed_2(a16.taut_vs_go_geomean) ++ "× Go</text>"
+        )
+        b.push_line(
+            "<text x=\"799\" y=\"452\" text-anchor=\"middle\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"10\" fill=\"#893613\">Median size "
+            ++ SiteFmt.fixed_1(perf.size_taut.median_kb) ++ " KB · 14× smaller than Rust · 70× than Go</text>"
+        )
+        b.push_line("<rect x=\"658\" y=\"466\" width=\"282\" height=\"36\" rx=\"6\" fill=\"#e6f2ea\"/>")
+        b.push_line("<text x=\"799\" y=\"482\" text-anchor=\"middle\" font-family=\"system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif\" font-size=\"11\" font-weight=\"700\" fill=\"#1d5430\">Zero-Annotation Formal Safety (0.00% annot)</text>")
+        b.push_line(
+            "<text x=\"799\" y=\"496\" text-anchor=\"middle\" font-family=\"ui-monospace, SFMono-Regular, Consolas, monospace\" font-size=\"10\" fill=\"#1d5430\">"
+            ++ SiteFmt.comma_int(fc_b.zero_annotation_proofs) ++ " auto proofs ("
+            ++ fc_b.bounds_checks_elided.to_text() ++ " bounds · "
+            ++ fc_b.overflow_free_ops.to_text() ++ " nsw · "
+            ++ fc_b.farkas_kernel_audited.to_text() ++ " Farkas)</text>"
+        )
+    }
+
+    pure fn render_bar_card(title_html Text, sub Text, rows List[BarRowSpec]) Text {
+        var mx = 0.0
+        var mi = 0
+        while mi < rows.len()
+            invariant 0 <= mi && mi <= rows.len()
+        {
+            if rows[mi].val > mx {
+                mx = rows[mi].val
+            }
+            mi += 1
+        }
+        if mx == 0.0 {
+            mx = 1.0
+        }
+        let b = text.TextBuilder.new()
+        b.push_line("              <div class=\"chart-card\">")
+        b.push_line("                <h3>" ++ title_html ++ "</h3>")
+        b.push_line("                <p class=\"chart-sub\">" ++ sub ++ "</p>")
+        b.push_line("                <div class=\"bar-list\">")
+        var i = 0
+        while i < rows.len()
+            invariant 0 <= i && i <= rows.len()
+        {
+            let r = rows[i]
+            let raw_pct = (r.val / mx) * 100.0
+            let pct = if raw_pct < 2.0 {
+                2.0
+            } else if raw_pct > 100.0 {
+                100.0
+            } else {
+                raw_pct
+            }
+            let c_attr = if r.cls.is_empty() { "" } else { " " ++ r.cls }
+            let lbl_tag = if r.cls == "is-taut" {
+                "<strong>" ++ r.label ++ "</strong>"
+            } else {
+                "<span>" ++ r.label ++ "</span>"
+            }
+            b.push_line(
+                "                  <div class=\"bar-row" ++ c_attr ++ "\"><div class=\"bar-meta\">"
+                ++ lbl_tag ++ "<span class=\"val\">" ++ r.val_str
+                ++ "</span></div><div class=\"bar-track\"><div class=\"bar-fill\" style=\"--pct:"
+                ++ SiteFmt.fixed_1(pct) ++ "%;\"></div></div></div>"
+            )
+            i += 1
+        }
+        b.push_line("                </div>")
+        b.push("              </div>")
+        b.finish()
+    }
+
+    pure fn render_index_intro(perf PerfData) Text {
+        let a16 = perf.all_15
+        "          <p>Measured on " ++ SiteFmt.esc(perf.cpu_brand) ++ " (commit <code>" ++ SiteFmt.esc(perf.git_sha)
+            ++ "</code>): <strong>" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_c_geomean)
+            ++ "&times; faster than C (<code>clang -O3</code>, " ++ SiteFmt.fixed_2(a16.taut_vs_c_geomean)
+            ++ "&times; runtime)</strong>, <strong>" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_rust_geomean)
+            ++ "&times; faster than Rust</strong>, and <strong>" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_go_geomean)
+            ++ "&times; faster than Go</strong> across all <strong>" ++ a16.count.to_text()
+            ++ " CPU &amp; stdlib benchmarks</strong> with <strong>"
+            ++ SiteFmt.fixed_1(perf.size_taut.min_kb) ++ "&ndash;" ++ SiteFmt.fixed_1(perf.size_taut.max_kb)
+            ++ " KB</strong> binaries, <strong>" ++ SiteFmt.comma_int(perf.fc_bench.zero_annotation_proofs)
+            ++ " zero-annotation auto proofs</strong>, <strong>" ++ SiteFmt.fixed_1(perf.gemm2k_pct_of_mps)
+            ++ "% of Apple MPS</strong> on compiler-generated Metal Tile-IR FP16 GEMM, and <strong>"
+            ++ SiteFmt.fixed_1(perf.py_1t_speedup) ++ "&times; / " ++ SiteFmt.fixed_2(perf.py_scale_8)
+            ++ "&times; 8T</strong> on Python 3.14t No-GIL. Live reproducible tracker: <a href=\""
+            ++ REPO_URL ++ "/blob/main/benchmarks/PERFORMANCE.md\"><code>benchmarks/PERFORMANCE.md</code></a> &middot; <a href=\""
+            ++ REPO_URL ++ "/issues/86\">Issue #86</a>.</p>"
+    }
+
+    pure fn render_index_cpu_cards(perf PerfData) Text {
+        let om = PerfRenderer.bench_or_zero(perf, "15_ordered_map")
+        let cg = PerfRenderer.bench_or_zero(perf, "17_cyclic_graph_churn")
+        let js = PerfRenderer.bench_or_zero(perf, "05_json")
+        let mp = PerfRenderer.bench_or_zero(perf, "09_mpmc_threads")
+
+        let b = text.TextBuilder.new()
+        b.push_line("            <div class=\"chart-grid\">")
+        b.push_line(PerfRenderer.render_bar_card(
+                "32-Way Flat-Arena B-Tree (<code>15_ordered_map</code>)",
+                "Insert/lookup/delete · ms (lower is faster)",
+                [
+                    BarRowSpec.new(
+                        "Taut (-O3 ThinLTO)",
+                        SiteFmt.fixed_2(om.taut) ++ " ms (" ++ SiteFmt.fixed_2(om.taut / om.c) ++ "&times; C)",
+                        om.taut,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new("Rust (-O3)", SiteFmt.fixed_2(om.rust) ++ " ms", om.rust, ""),
+                    BarRowSpec.new("C (clang -O3)", SiteFmt.fixed_2(om.c) ++ " ms", om.c, "is-c"),
+                    BarRowSpec.new("Go 1.27", SiteFmt.fixed_2(om.go) ++ " ms", om.go, "is-go")
+                ]
+        ))
+        b.push_line(PerfRenderer.render_bar_card(
+                "Zero-GC Dynamic Cyclic Graph (<code>17_cyclic_graph_churn</code>)",
+                "Flat-POD <code>Store</code>/<code>CyclicGraph</code> churn · ms (lower is faster)",
+                [
+                    BarRowSpec.new(
+                        "Taut (-O3 ThinLTO)",
+                        SiteFmt.fixed_2(cg.taut) ++ " ms (" ++ SiteFmt.fixed_1(cg.go / cg.taut) ++ "&times; faster than Go)",
+                        cg.taut,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new("C (clang -O3)", SiteFmt.fixed_2(cg.c) ++ " ms", cg.c, "is-c"),
+                    BarRowSpec.new("Rust (-O3)", SiteFmt.fixed_2(cg.rust) ++ " ms", cg.rust, ""),
+                    BarRowSpec.new("Go 1.27 (GC)", SiteFmt.fixed_2(cg.go) ++ " ms", cg.go, "is-go")
+                ]
+        ))
+        b.push_line(PerfRenderer.render_bar_card(
+                "JSON Parse + Mutate + Serialize (<code>05_json</code>)",
+                "SIMD scanner · 5,000 nested objects · ms (lower is faster)",
+                [
+                    BarRowSpec.new("Rust (-O3)", SiteFmt.fixed_2(js.rust) ++ " ms", js.rust, ""),
+                    BarRowSpec.new("C (clang -O3)", SiteFmt.fixed_2(js.c) ++ " ms", js.c, "is-c"),
+                    BarRowSpec.new(
+                        "Taut (-O3 ThinLTO)",
+                        SiteFmt.fixed_2(js.taut) ++ " ms (" ++ SiteFmt.fixed_2(js.taut / js.c) ++ "&times; C)",
+                        js.taut,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new("Go 1.27", SiteFmt.fixed_2(js.go) ++ " ms", js.go, "is-go")
+                ]
+        ))
+        b.push_line(PerfRenderer.render_bar_card(
+                "4-Thread MPMC Channel (<code>09_mpmc_threads</code>)",
+                "100M SplitMix64 iterations · ms (lower is faster)",
+                [
+                    BarRowSpec.new(
+                        "Taut (-O3 ThinLTO)",
+                        SiteFmt.fixed_2(mp.taut) ++ " ms (" ++ SiteFmt.fixed_2(mp.taut / mp.c) ++ "&times; C)",
+                        mp.taut,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new("C (clang -O3)", SiteFmt.fixed_2(mp.c) ++ " ms", mp.c, "is-c"),
+                    BarRowSpec.new("Rust (-O3)", SiteFmt.fixed_2(mp.rust) ++ " ms", mp.rust, ""),
+                    BarRowSpec.new("Go 1.27", SiteFmt.fixed_2(mp.go) ++ " ms", mp.go, "is-go")
+                ]
+        ))
+        b.push("            </div>")
+        b.finish()
+    }
+
+    pure fn render_index_gpu_panel(perf PerfData) Text {
+        let fc_b = perf.fc_bench
+        let fc_s = perf.fc_stdlib
+        let rms_pct = perf.rms_gbps / 546.0 * 100.0
+        let fa_pct = perf.fa128_tflops / perf.gemm2k_mps_tflops * 100.0
+        let b = text.TextBuilder.new()
+        b.push_line("            <div class=\"chart-grid\">")
+        b.push_line(PerfRenderer.render_bar_card(
+                "Apple M4 Max Metal Tile-IR Utilization (% Hardware Ceiling)",
+                "Compiler-generated <code>tile_*_generated.h</code> autotuned on hardware (higher is better)",
+                [
+                    BarRowSpec.new(
+                        "FP16 GEMM 2048&sup3; (14.70 TFLOPS)",
+                        SiteFmt.fixed_1(perf.gemm2k_pct_of_mps) ++ "% of Apple MPS",
+                        perf.gemm2k_pct_of_mps,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new(
+                        "Fused RMSNorm 4096&sup2; (473.1 GB/s)",
+                        SiteFmt.fixed_1(rms_pct) ++ "% of 546 GB/s BW",
+                        rms_pct,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new(
+                        "Causal FlashAttn-2 D=128 (10.09 TFLOPS)",
+                        SiteFmt.fixed_1(fa_pct) ++ "% of dense MPS peak",
+                        fa_pct,
+                        "is-c"
+                    ),
+                    BarRowSpec.new(
+                        "Q4_0 GEMV 8192&times;4096 (SLC-assisted)",
+                        SiteFmt.fixed_1(perf.q4_gbps) ++ " GB/s",
+                        100.0,
+                        "is-taut"
+                    )
+                ]
+        ))
+        b.push_line(PerfRenderer.render_bar_card(
+                "Python 3.14t Free-Threaded No-GIL Scaling (<code>--export python</code>)",
+                SiteFmt.fixed_1(perf.py_1t_speedup) ++ "&times; vs Pure Python (1T) · " ++ SiteFmt.fixed_1(perf.py_dot_speedup) ++ "&times; zero-copy dot · live_objects=0",
+                [
+                    BarRowSpec.new(
+                        "8 Threads (13,889 Mops/s)",
+                        SiteFmt.fixed_2(perf.py_scale_8) ++ "&times; linear",
+                        perf.py_scale_8,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new(
+                        "4 Threads (6,961 Mops/s)",
+                        SiteFmt.fixed_2(perf.py_scale_4) ++ "&times; linear",
+                        perf.py_scale_4,
+                        "is-c"
+                    ),
+                    BarRowSpec.new(
+                        "2 Threads (3,505 Mops/s)",
+                        SiteFmt.fixed_2(perf.py_scale_2) ++ "&times; linear",
+                        perf.py_scale_2,
+                        ""
+                    ),
+                    BarRowSpec.new("1 Thread (1,748 Mops/s)", "1.00&times; baseline", 1.0, "is-go")
+                ]
+        ))
+        b.push_line("            </div>")
+        b.push_line("            <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Zero-annotation formal verification and multi-vendor GPU receipts\" style=\"margin-top:1rem;\">")
+        b.push_line("              <table class=\"data-table stack-mobile\">")
+        b.push_line("                <thead>")
+        b.push_line("                  <tr><th>Dimension</th><th>Workload / Target</th><th class=\"num-col\">Annotations / Cost</th><th class=\"num-col\">Measured Result</th><th>Proof / Receipt</th></tr>")
+        b.push_line("                </thead>")
+        b.push_line("                <tbody>")
+        b.push_line(
+            "                  <tr class=\"highlight-row\"><td data-label=\"Dimension\"><strong>Zero-Annotation Formal</strong></td><td data-label=\"Workload\">All 16 CPU benchmarks ("
+            ++ fc_b.loc.to_text()
+            ++ " LOC)</td><td data-label=\"Annotations\" class=\"num-col\"><strong>0.00%</strong> (0 lines)</td><td data-label=\"Result\" class=\"num-col\"><strong>"
+            ++ SiteFmt.comma_int(fc_b.zero_annotation_proofs)
+            ++ " auto proofs</strong></td><td data-label=\"Receipt\">" ++ fc_b.bounds_checks_elided.to_text()
+            ++ " bounds elided · " ++ fc_b.overflow_free_ops.to_text() ++ " <code>nsw</code> · "
+            ++ fc_b.nonzero_divs_proved.to_text() ++ " div!=0 · " ++ fc_b.farkas_kernel_audited.to_text()
+            ++ " <code>FarkasUnsat</code></td></tr>"
+        )
+        b.push_line(
+            "                  <tr><td data-label=\"Dimension\"><strong>Stdlib Collections</strong></td><td data-label=\"Workload\">5 core modules ("
+            ++ SiteFmt.comma_int(fc_s.loc) ++ " LOC)</td><td data-label=\"Annotations\" class=\"num-col\">"
+            ++ SiteFmt.fixed_2(fc_s.annotation_density_pct) ++ "% (" ++ fc_s.annotation_lines.to_text()
+            ++ " lines)</td><td data-label=\"Result\" class=\"num-col\"><strong>"
+            ++ SiteFmt.comma_int(fc_s.zero_annotation_proofs) ++ " auto</strong> + "
+            ++ fc_s.contract_proofs.to_text() ++ " contract</td><td data-label=\"Receipt\">"
+            ++ fc_s.bounds_checks_elided.to_text() ++ " bounds elided · <strong>"
+            ++ fc_s.farkas_kernel_audited.to_text() ++ " <code>FarkasUnsat</code></strong> kernel-audited</td></tr>"
+        )
+        b.push_line("                  <tr><td data-label=\"Dimension\"><strong>CUDA Physical GPU</strong></td><td data-label=\"Workload\">Hosted 2-layer FP32 MLP (256&times;256)</td><td data-label=\"Annotations\" class=\"num-col\">Single-source <code>@gpu.graph</code></td><td data-label=\"Result\" class=\"num-col\"><strong>74.3&times;</strong> Blackwell · <strong>40.0&times;</strong> L4 · <strong>35.2&times;</strong> T4</td><td data-label=\"Receipt\"><code>0.369 ms</code> RTX PRO 6000 (SM120) · <code>1.118 ms</code> L4 · <code>1.200 ms</code> T4 · <code>live=0</code></td></tr>")
+        b.push_line(
+            "                  <tr><td data-label=\"Dimension\"><strong>Cold Compile Speed</strong></td><td data-label=\"Workload\">16 benchmarks median (<code>TAUT_NO_CACHE=1</code>)</td><td data-label=\"Annotations\" class=\"num-col\">Includes L0/L1 verify</td><td data-label=\"Result\" class=\"num-col\">check <strong>"
+            ++ SiteFmt.fixed_1(perf.comp_taut_check_ms) ++ " ms</strong> · AOT <strong>"
+            ++ SiteFmt.fixed_1(perf.comp_taut_ms) ++ " ms</strong></td><td data-label=\"Receipt\">vs C <code>"
+            ++ SiteFmt.fixed_1(perf.comp_c_ms) ++ " ms</code> · Rust <code>"
+            ++ SiteFmt.fixed_1(perf.comp_rust_ms) ++ " ms</code> · Go <code>"
+            ++ SiteFmt.fixed_1(perf.comp_go_ms) ++ " ms</code></td></tr>"
+        )
+        b.push_line("                </tbody>")
+        b.push_line("              </table>")
+        b.push("            </div>")
+        b.finish()
+    }
+
+    pure fn render_index_c10k_panel(c10k C10kData) Text {
+        if !c10k.present {
+            return ""
+        }
+        let ht = c10k.http_taut
+        let hg = c10k.http_go
+        let tt = c10k.tail_taut
+        let tg = c10k.tail_go
+        let pt = c10k.tasks_taut
+        let pg = c10k.tasks_go
+
+        let b = text.TextBuilder.new()
+        b.push_line("            <div class=\"chart-grid\">")
+        b.push_line(PerfRenderer.render_bar_card(
+                "C10K Live HTTP/1.1 Server Peak RSS (10,000 Live Conns)",
+                "MB resident memory (lower is smaller &middot; 0 errors on both servers)",
+                [
+                    BarRowSpec.new(
+                        "Taut Sharded Reactor (-O3)",
+                        SiteFmt.fixed_2(ht.peak_rss_mb) ++ " MB (" ++ SiteFmt.fixed_1(hg.peak_rss_mb / ht.peak_rss_mb) ++ "&times; lower than Go)",
+                        ht.peak_rss_mb,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new(
+                        "Taut Idle (0 conns)",
+                        SiteFmt.fixed_2(ht.idle_0_rss_mb) ++ " MB (" ++ SiteFmt.fixed_1(hg.idle_0_rss_mb / ht.idle_0_rss_mb) ++ "&times; lower)",
+                        ht.idle_0_rss_mb,
+                        "is-c"
+                    ),
+                    BarRowSpec.new(
+                        "Go 1.27 Idle (0 conns)",
+                        SiteFmt.fixed_2(hg.idle_0_rss_mb) ++ " MB",
+                        hg.idle_0_rss_mb,
+                        ""
+                    ),
+                    BarRowSpec.new(
+                        "Go 1.27 net/http (10k conns)",
+                        SiteFmt.fixed_2(hg.peak_rss_mb) ++ " MB",
+                        hg.peak_rss_mb,
+                        "is-go"
+                    )
+                ]
+        ))
+        b.push_line(PerfRenderer.render_bar_card(
+                "C10K Live-Heap Tail-Latency &amp; GC Spike (500k Live Objs, 1.2M Reqs)",
+                "Worst-case max latency spike in &micro;s (lower is tighter &middot; exact checksum)",
+                [
+                    BarRowSpec.new(
+                        "Taut P99.99 (Perceus RC)",
+                        SiteFmt.fixed_2(tt.p9999_ns / 1000.0) ++ " &micro;s (" ++ SiteFmt.fixed_1(tg.p9999_ns / tt.p9999_ns) ++ "&times; lower)",
+                        tt.p9999_ns / 1000.0,
+                        "is-taut"
+                    ),
+                    BarRowSpec.new(
+                        "Taut Max Spike",
+                        SiteFmt.fixed_1(tt.max_ns / 1000.0) ++ " &micro;s (" ++ SiteFmt.fixed_1(tg.max_ns / tt.max_ns) ++ "&times; lower)",
+                        tt.max_ns / 1000.0,
+                        "is-c"
+                    ),
+                    BarRowSpec.new(
+                        "Go 1.27 P99.99",
+                        SiteFmt.fixed_1(tg.p9999_ns / 1000.0) ++ " &micro;s",
+                        tg.p9999_ns / 1000.0,
+                        ""
+                    ),
+                    BarRowSpec.new(
+                        "Go 1.27 Max GC Spike",
+                        SiteFmt.fixed_1(tg.max_ns / 1000.0) ++ " &micro;s",
+                        tg.max_ns / 1000.0,
+                        "is-go"
+                    )
+                ]
+        ))
+        b.push_line("            </div>")
+        b.push_line("            <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Taut vs Go low-concurrency RSS, C10K HTTP, GC jitter and C50K parallel tasks\" style=\"margin-top:1rem;\">")
+        b.push_line("              <table class=\"data-table stack-mobile\">")
+        b.push_line("                <thead><tr><th>Workload</th><th class=\"num-col\">Taut (-O3)</th><th class=\"num-col\">Go 1.27</th><th>Taut Advantage</th></tr></thead>")
+        b.push_line("                <tbody>")
+        b.push_line(
+            "                  <tr class=\"highlight-row\"><td data-label=\"Workload\"><strong>HTTP Binary &amp; Low RSS (0 / 100 conns)</strong></td><td data-label=\"Taut\" class=\"num-col\"><strong>"
+            ++ SiteFmt.fixed_1(ht.binary_kb) ++ " KB</strong> &middot; " ++ SiteFmt.fixed_2(ht.idle_0_rss_mb)
+            ++ " / " ++ SiteFmt.fixed_2(ht.low_100_rss_mb) ++ " MB</td><td data-label=\"Go\" class=\"num-col\">"
+            ++ SiteFmt.fixed_1(hg.binary_kb) ++ " KB &middot; " ++ SiteFmt.fixed_2(hg.idle_0_rss_mb)
+            ++ " / " ++ SiteFmt.fixed_2(hg.low_100_rss_mb) ++ " MB</td><td data-label=\"Advantage\"><strong>"
+            ++ SiteFmt.fixed_0(hg.binary_kb / ht.binary_kb) ++ "&times; smaller</strong> &middot; <strong>"
+            ++ SiteFmt.fixed_1(hg.idle_0_rss_mb / ht.idle_0_rss_mb) ++ "&times;&ndash;"
+            ++ SiteFmt.fixed_1(hg.low_100_rss_mb / ht.low_100_rss_mb) ++ "&times; lower RSS</strong></td></tr>"
+        )
+        b.push_line(
+            "                  <tr class=\"highlight-row\"><td data-label=\"Workload\"><strong>C10K HTTP (10,000 live conns, 50k reqs)</strong></td><td data-label=\"Taut\" class=\"num-col\"><strong>"
+            ++ SiteFmt.fixed_2(ht.peak_rss_mb) ++ " MB</strong> &middot; <strong>" ++ SiteFmt.comma_0(ht.qps)
+            ++ " req/s</strong> &middot; P99 " ++ SiteFmt.fixed_1(ht.p99_us / 1000.0)
+            ++ " ms</td><td data-label=\"Go\" class=\"num-col\">" ++ SiteFmt.fixed_2(hg.peak_rss_mb)
+            ++ " MB &middot; " ++ SiteFmt.comma_0(hg.qps) ++ " req/s &middot; P99 "
+            ++ SiteFmt.fixed_1(hg.p99_us / 1000.0) ++ " ms</td><td data-label=\"Advantage\"><strong>"
+            ++ SiteFmt.fixed_1(hg.peak_rss_mb / ht.peak_rss_mb) ++ "&times; lower RSS</strong> &middot; <strong>"
+            ++ SiteFmt.fixed_2(ht.qps / hg.qps) ++ "&times; QPS</strong> &middot; <strong>"
+            ++ SiteFmt.fixed_1(hg.p99_us / ht.p99_us) ++ "&times; lower P99</strong></td></tr>"
+        )
+        b.push_line(
+            "                  <tr><td data-label=\"Workload\"><strong>C10K Live-Heap (500k objs, 1.2M reqs)</strong></td><td data-label=\"Taut\" class=\"num-col\">P99.99 <strong>"
+            ++ SiteFmt.fixed_2(tt.p9999_ns / 1000.0) ++ " &micro;s</strong> &middot; Max <strong>"
+            ++ SiteFmt.fixed_1(tt.max_ns / 1000.0) ++ " &micro;s</strong></td><td data-label=\"Go\" class=\"num-col\">P99.99 "
+            ++ SiteFmt.fixed_1(tg.p9999_ns / 1000.0) ++ " &micro;s &middot; Max "
+            ++ SiteFmt.fixed_1(tg.max_ns / 1000.0) ++ " &micro;s</td><td data-label=\"Advantage\"><strong>"
+            ++ SiteFmt.fixed_1(tg.p9999_ns / tt.p9999_ns) ++ "&times; lower P99.99</strong> &middot; <strong>"
+            ++ SiteFmt.fixed_1(tg.max_ns / tt.max_ns) ++ "&times; lower max GC spike</strong></td></tr>"
+        )
+        b.push_line(
+            "                  <tr><td data-label=\"Workload\"><strong>C50K Parallel Tasks (50,000 tasks)</strong></td><td data-label=\"Taut\" class=\"num-col\"><strong>"
+            ++ SiteFmt.fixed_2(pt.elapsed_us / 1000.0) ++ " ms</strong> &middot; <strong>"
+            ++ SiteFmt.fixed_2(pt.peak_rss_mb) ++ " MB</strong></td><td data-label=\"Go\" class=\"num-col\">"
+            ++ SiteFmt.fixed_2(pg.elapsed_us / 1000.0) ++ " ms &middot; " ++ SiteFmt.fixed_2(pg.peak_rss_mb)
+            ++ " MB</td><td data-label=\"Advantage\"><strong>" ++ SiteFmt.fixed_2(pg.elapsed_us / pt.elapsed_us)
+            ++ "&times; faster</strong> &middot; <strong>" ++ SiteFmt.fixed_2(pg.peak_rss_mb / pt.peak_rss_mb)
+            ++ "&times; lower RSS</strong></td></tr>"
+        )
+        b.push_line("                </tbody>")
+        b.push_line("              </table>")
+        b.push("            </div>")
+        b.finish()
+    }
+
+    pure fn render_index_full_table(perf PerfData) Text {
+        let a16 = perf.all_15
+        let c7 = perf.containers_6
+        let b = text.TextBuilder.new()
+        b.push_line("            <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Full systems, compiler, formal verification, GPU, Python and AI benchmarks\">")
+        b.push_line("              <table class=\"data-table stack-mobile\">")
+        b.push_line("                <thead>")
+        b.push_line("                  <tr>")
+        b.push_line("                    <th>Workload</th>")
+        b.push_line("                    <th>Model / Suite</th>")
+        b.push_line("                    <th>Parity / Verification</th>")
+        b.push_line("                    <th class=\"num-col\">Cold / Latency</th>")
+        b.push_line("                    <th class=\"num-col\">Warm Speed</th>")
+        b.push_line("                    <th class=\"num-col\">Peak RSS / Size</th>")
+        b.push_line("                    <th>Comparison</th>")
+        b.push_line("                  </tr>")
+        b.push_line("                </thead>")
+        b.push_line("                <tbody>")
+        b.push_line(
+            "                  <tr class=\"highlight-row\"><td data-label=\"Workload\"><strong>CPU + Stdlib (16x)</strong></td><td data-label=\"Model\"><code>benchmarks/</code> (Core 9 + 7 Containers)</td><td data-label=\"Parity\">Exact checksums · <strong>"
+            ++ SiteFmt.comma_int(perf.fc_bench.zero_annotation_proofs)
+            ++ "</strong> auto proofs · <code>live=0</code></td><td data-label=\"Cold\" class=\"num-col\">"
+            ++ SiteFmt.fixed_1(perf.comp_taut_check_ms)
+            ++ " ms check</td><td data-label=\"Warm\" class=\"num-col\"><strong>"
+            ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_c_geomean) ++ "&times; faster than C</strong> ("
+            ++ SiteFmt.fixed_2(1.0 / c7.taut_vs_c_geomean)
+            ++ "&times; containers)</td><td data-label=\"Size\" class=\"num-col\">"
+            ++ SiteFmt.fixed_1(perf.size_taut.min_kb) ++ "&ndash;" ++ SiteFmt.fixed_1(perf.size_taut.max_kb)
+            ++ " KB (med " ++ SiteFmt.fixed_1(perf.size_taut.median_kb)
+            ++ ")</td><td data-label=\"Comparison\"><strong>" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_rust_geomean)
+            ++ "&times; faster than Rust</strong> · <strong>" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_go_geomean)
+            ++ "&times; faster than Go</strong> · HTTP C10K " ++ SiteFmt.fixed_1(perf.http_rps_size_kb) ++ " KB</td></tr>"
+        )
+        if perf.c10k.present {
+            let ht = perf.c10k.http_taut
+            let hg = perf.c10k.http_go
+            let tt = perf.c10k.tail_taut
+            let tg = perf.c10k.tail_go
+            let pt = perf.c10k.tasks_taut
+            let pg = perf.c10k.tasks_go
+            b.push_line(
+                "                  <tr class=\"highlight-row\"><td data-label=\"Workload\"><strong>C10K+ vs Go (RSS &amp; Jitter)</strong></td><td data-label=\"Model\"><code>benchmarks/concurrency/</code> (10k conns / 50k tasks)</td><td data-label=\"Parity\">0 errors &middot; exact checksums &middot; <code>live=0</code></td><td data-label=\"Cold\" class=\"num-col\">"
+                ++ SiteFmt.fixed_2(tt.p9999_ns / 1000.0)
+                ++ " &micro;s P99.99</td><td data-label=\"Warm\" class=\"num-col\"><strong>"
+                ++ SiteFmt.comma_0(ht.qps) ++ " req/s</strong> (" ++ SiteFmt.fixed_2(ht.qps / hg.qps)
+                ++ "&times; Go)</td><td data-label=\"Size\" class=\"num-col\"><strong>"
+                ++ SiteFmt.fixed_2(ht.peak_rss_mb) ++ " MB</strong> (vs " ++ SiteFmt.fixed_1(hg.peak_rss_mb)
+                ++ " MB)</td><td data-label=\"Comparison\"><strong>"
+                ++ SiteFmt.fixed_1(hg.peak_rss_mb / ht.peak_rss_mb)
+                ++ "&times; lower C10K RSS</strong> &middot; <strong>"
+                ++ SiteFmt.fixed_1(tg.max_ns / tt.max_ns)
+                ++ "&times; lower GC spike</strong> &middot; <strong>"
+                ++ SiteFmt.fixed_2(pg.elapsed_us / pt.elapsed_us) ++ "&times; C50K</strong></td></tr>"
+            )
+        }
+        b.push_line(
+            "                  <tr class=\"highlight-row\"><td data-label=\"Workload\"><strong>Metal Tile-IR GPU</strong></td><td data-label=\"Model\"><code>tile_*_generated.h</code> (Apple M4 Max)</td><td data-label=\"Parity\">err <code>0.0000</code> GEMM / <code>0.00002</code> FlashAttn-2</td><td data-label=\"Cold\" class=\"num-col\">"
+            ++ SiteFmt.fixed_2(perf.gemm2k_taut_ms) ++ " ms (2048&sup3;)</td><td data-label=\"Warm\" class=\"num-col\"><strong>"
+            ++ SiteFmt.fixed_2(perf.gemm2k_taut_tflops) ++ " TFLOPS</strong> GEMM · <strong>"
+            ++ SiteFmt.fixed_2(perf.fa128_tflops) ++ "</strong> FlashAttn-2</td><td data-label=\"Size\" class=\"num-col\">"
+            ++ SiteFmt.fixed_1(perf.rms_gbps) ++ " / " ++ SiteFmt.fixed_1(perf.q4_gbps)
+            ++ " GB/s</td><td data-label=\"Comparison\"><strong>" ++ SiteFmt.fixed_1(perf.gemm2k_pct_of_mps)
+            ++ "% of Apple MPS</strong> · <strong>" ++ SiteFmt.fixed_1(perf.rms_gbps / 546.0 * 100.0)
+            ++ "% BW</strong> RMSNorm · CUDA SM89/90/120</td></tr>"
+        )
+        b.push_line(
+            "                  <tr><td data-label=\"Workload\"><strong>Python 3.14t No-GIL</strong></td><td data-label=\"Model\"><code>--export python</code> (PEP 703 + PEP 517)</td><td data-label=\"Parity\"><code>gil_not_used=True</code> · <code>live=0</code></td><td data-label=\"Cold\" class=\"num-col\">"
+            ++ SiteFmt.fixed_0(perf.py_build_ms) ++ " ms build</td><td data-label=\"Warm\" class=\"num-col\"><strong>"
+            ++ SiteFmt.fixed_1(perf.py_1t_speedup) ++ "&times;</strong> 1T · <strong>"
+            ++ SiteFmt.fixed_2(perf.py_scale_8) ++ "&times;</strong> 8T</td><td data-label=\"Size\" class=\"num-col\">"
+            ++ SiteFmt.fixed_1(perf.py_so_kb) ++ " KB <code>.so</code></td><td data-label=\"Comparison\"><strong>"
+            ++ SiteFmt.fixed_1(perf.py_dot_speedup)
+            ++ "&times;</strong> zero-copy dot · self-contained <code>pyproject.toml</code> wheel</td></tr>"
+        )
+        b.push_line("                  <tr><td data-label=\"Workload\"><strong>LLM Serving (B=16)</strong></td><td data-label=\"Model\"><code>Llama-3.2-1B-Q8</code> (Pure-Taut Metal)</td><td data-label=\"Parity\">100% char-identical SSE</td><td data-label=\"Cold\" class=\"num-col\">574 ms</td><td data-label=\"Warm\" class=\"num-col\"><strong>612.9 tok/s</strong> (415+ Q4_0 1-req)</td><td data-label=\"Size\" class=\"num-col\">315 MiB</td><td data-label=\"Comparison\"><strong>1.47&times; faster</strong> &amp; <strong>5.5&times; lower RSS</strong> than <code>llama.cpp</code></td></tr>")
+        b.push_line("                  <tr><td data-label=\"Workload\"><strong>Multimodal VLM</strong></td><td data-label=\"Model\"><code>SmolVLM2-500M</code></td><td data-label=\"Parity\">64/64 exact tokens, cos 0.999998</td><td data-label=\"Cold\" class=\"num-col\">556 ms</td><td data-label=\"Warm\" class=\"num-col\">260 tok/s (39.5 ms TTFT)</td><td data-label=\"Size\" class=\"num-col\">103.4 MiB</td><td data-label=\"Comparison\"><strong>14&times; lower RSS</strong> than MLX, <strong>32&times; lower</strong> &amp; <strong>5.1&times; faster</strong> than PyTorch MPS</td></tr>")
+        b.push_line("                  <tr><td data-label=\"Workload\"><strong>Speech TTS &amp; ASR</strong></td><td data-label=\"Model\"><code>Kokoro-82M</code> &amp; <code>Whisper-Tiny</code></td><td data-label=\"Parity\">Mel cos 0.999981 · 0% WER</td><td data-label=\"Cold\" class=\"num-col\">275–286 ms</td><td data-label=\"Warm\" class=\"num-col\">87.6&times; RT TTS · 102.4&times; RT ASR</td><td data-label=\"Size\" class=\"num-col\">148–486 MiB</td><td data-label=\"Comparison\"><strong>4.0&times; faster</strong> than PyTorch MPS (TTS) · <strong>3.2&times;</strong> than <code>whisper.cpp</code> (ASR)</td></tr>")
+        b.push_line("                  <tr><td data-label=\"Workload\"><strong>Formal Protocol</strong></td><td data-label=\"Model\"><code>EffectBudgetProtocol</code></td><td data-label=\"Parity\">1,846/1,846 states vs TLC 2.19</td><td data-label=\"Cold\" class=\"num-col\">&lt; 50 ms</td><td data-label=\"Warm\" class=\"num-col\">Shared-MIR BFS + Tarjan SCC</td><td data-label=\"Size\" class=\"num-col\">0 B ghost</td><td data-label=\"Comparison\">7 invariants + SF liveness + TLA+ / Quint export on prod MIR</td></tr>")
+        b.push_line("                  <tr class=\"highlight-row\"><td data-label=\"Workload\"><strong>Industry Formal Suite</strong></td><td data-label=\"Model\"><code>benchmarks/verification/</code> (7 tracks + Official SV-COMP)</td><td data-label=\"Parity\"><strong>0 WrongTrue</strong> · <strong>0 WrongFalse</strong> · 2,498 Dual-Kernel certs</td><td data-label=\"Cold\" class=\"num-col\">17.7 s (2,027 SV-COMP)</td><td data-label=\"Warm\" class=\"num-col\"><strong>253/253 (100%)</strong> · <strong>+254 Official</strong></td><td data-label=\"Size\" class=\"num-col\">71.5% L0Fast</td><td data-label=\"Comparison\">VerifyThis 2011&ndash;2025, CERT-C, CWE, Raft/WMM, 9-theorem 0-<code>sorry</code> Lean 4</td></tr>")
+        b.push_line("                  <tr><td data-label=\"Workload\"><strong>Pure-Taut Verified RT</strong></td><td data-label=\"Model\"><code>packages/taut-rt/</code> &amp; <code>taut-rt-core/</code> (176 C-ABI exports)</td><td data-label=\"Parity\">31/31 Lean 4 · ASan+UBSan+TSan · 65,536 F16/BF16</td><td data-label=\"Cold\" class=\"num-col\">ThinLTO inlined</td><td data-label=\"Warm\" class=\"num-col\"><strong>0.90&times;&ndash;0.97&times;</strong> C11 · <strong>2.16&times;</strong> F16</td><td data-label=\"Size\" class=\"num-col\">1.00&times;&ndash;1.01&times; size</td><td data-label=\"Comparison\">Direct macOS/Linux/Windows OS PAL + lock-free CAS FS + Perceus/List/Bytes</td></tr>")
+        b.push_line(
+            "                  <tr class=\"highlight-row\"><td data-label=\"Workload\"><strong>Compiler Scale (10.7k LOC)</strong></td><td data-label=\"Model\"><code>benchmarks/compiler_scale/</code> ("
+            ++ perf.scale_functions.to_text() ++ " fns)</td><td data-label=\"Parity\">"
+            ++ SiteFmt.comma_int(perf.scale_proofs) ++ " proofs verified</td><td data-label=\"Cold\" class=\"num-col\">"
+            ++ SiteFmt.fixed_1(perf.scale_cold_par_ms) ++ " ms par</td><td data-label=\"Warm\" class=\"num-col\"><strong>"
+            ++ SiteFmt.fixed_1(perf.scale_inc_1fn_ms) ++ " ms</strong> 1-fn · <strong>"
+            ++ SiteFmt.fixed_1(perf.scale_warm_ms) ++ " ms</strong> warm</td><td data-label=\"Size\" class=\"num-col\">"
+            ++ SiteFmt.fixed_1(perf.scale_fastbin_ms) ++ " ms O2</td><td data-label=\"Comparison\"><strong>"
+            ++ SiteFmt.fixed_2(perf.scale_sp_par) ++ "&times;</strong> par · <strong>"
+            ++ SiteFmt.fixed_1(perf.scale_sp_warm) ++ "&times;</strong> warm · <strong>"
+            ++ SiteFmt.fixed_1(perf.scale_sp_fastbin) ++ "&times;</strong> <code>fastbin_v1</code></td></tr>"
+        )
+        b.push_line(
+            "                  <tr><td data-label=\"Workload\"><strong>Stage-3 Self-Host</strong></td><td data-label=\"Model\"><code>verify_fixed_point.sh</code> (0% Rust)</td><td data-label=\"Parity\">SHA-256(Stage-3) == SHA-256(Stage-4)</td><td data-label=\"Cold\" class=\"num-col\">"
+            ++ SiteFmt.fixed_0(perf.stage3_wall_ms) ++ " ms</td><td data-label=\"Warm\" class=\"num-col\">Bit-exact fixed point</td><td data-label=\"Size\" class=\"num-col\">"
+            ++ SiteFmt.fixed_2(perf.compiler_bin_mb) ++ " MB <code>taut</code></td><td data-label=\"Comparison\">Full self-hosted compiler + CI fixed-point gate on Linux &amp; macOS</td></tr>"
+        )
+        b.push_line("                </tbody>")
+        b.push_line("              </table>")
+        b.push("            </div>")
+        b.finish()
+    }
+
+    pub pure fn render_index_benchmarks(perf PerfData) IndexBenchBlocks {
+        IndexBenchBlocks {
+            intro = PerfRenderer.render_index_intro(perf),
+            cpu_cards = PerfRenderer.render_index_cpu_cards(perf),
+            c10k_panel = PerfRenderer.render_index_c10k_panel(perf.c10k),
+            gpu_panel = PerfRenderer.render_index_gpu_panel(perf),
+            full_table = PerfRenderer.render_index_full_table(perf)
+        }
+    }
+
+    pub pure fn render_readme_blocks(perf PerfData, std_ns List[StdNamespaceEntry]) ReadmeBlocks {
+        let a16 = perf.all_15
+        let c7 = perf.containers_6
+        let fc_b = perf.fc_bench
+        let fc_s = perf.fc_stdlib
+        let b = text.TextBuilder.new()
+        b.push_line(
+            "- **Zero-Annotation Automatic Safety + Faster-than-C Performance ([`benchmarks/PERFORMANCE.md`](benchmarks/PERFORMANCE.md) · [Issue #86]("
+            ++ REPO_URL ++ "/issues/86))**: Geometric mean **" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_c_geomean)
+            ++ "× faster than C (`clang -O3`, " ++ SiteFmt.fixed_2(a16.taut_vs_c_geomean)
+            ++ "× runtime)**, **" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_rust_geomean)
+            ++ "× faster than Rust (`-O3`)**, and **" ++ SiteFmt.fixed_2(1.0 / a16.taut_vs_go_geomean)
+            ++ "× faster than Go** across **all " ++ a16.count.to_text()
+            ++ " CPU, stdlib container (`" ++ SiteFmt.fixed_2(1.0 / c7.taut_vs_c_geomean)
+            ++ "×` faster than C), and zero-GC cyclic-graph workloads** on Apple M4 Max with **"
+            ++ SiteFmt.fixed_1(perf.size_taut.min_kb) ++ "–" ++ SiteFmt.fixed_1(perf.size_taut.max_kb)
+            ++ " KB** native binaries (median `" ++ SiteFmt.fixed_1(perf.size_taut.median_kb)
+            ++ " KB`), `live_objects = 0`, and **" ++ SiteFmt.comma_int(fc_b.zero_annotation_proofs)
+            ++ " automatic safety proofs at `0.00%` annotations** (" ++ fc_b.bounds_checks_elided.to_text()
+            ++ " bounds checks elided, " ++ fc_b.overflow_free_ops.to_text()
+            ++ " `nsw` overflow-free ops, plus " ++ fc_s.farkas_kernel_audited.to_text()
+            ++ " in-process `FarkasUnsat` kernel-audited stdlib bounds)."
+        )
+        if perf.c10k.present {
+            let ht = perf.c10k.http_taut
+            let hg = perf.c10k.http_go
+            let tt = perf.c10k.tail_taut
+            let tg = perf.c10k.tail_go
+            let pt = perf.c10k.tasks_taut
+            let pg = perf.c10k.tasks_go
+            b.push_line(
+                "- **Low-Concurrency RSS & C10K+ Concurrency / Tail-Latency vs Go ([`benchmarks/concurrency/`](benchmarks/concurrency/README.md))**: **"
+                ++ SiteFmt.fixed_1(hg.idle_0_rss_mb / ht.idle_0_rss_mb) ++ "× lower Idle RSS** (`"
+                ++ SiteFmt.fixed_2(ht.idle_0_rss_mb) ++ " MB` vs Go `" ++ SiteFmt.fixed_2(hg.idle_0_rss_mb)
+                ++ " MB`), **" ++ SiteFmt.fixed_1(hg.peak_rss_mb / ht.peak_rss_mb)
+                ++ "× lower C10K Peak RSS** across 10,000 live Keep-Alive TCP sockets (`"
+                ++ SiteFmt.fixed_2(ht.peak_rss_mb) ++ " MB` vs Go `" ++ SiteFmt.fixed_2(hg.peak_rss_mb)
+                ++ " MB`) at **" ++ SiteFmt.fixed_2(ht.qps / hg.qps) ++ "× higher QPS** (`"
+                ++ SiteFmt.comma_0(ht.qps) ++ "` vs `" ++ SiteFmt.comma_0(hg.qps) ++ " req/s`) and **"
+                ++ SiteFmt.fixed_1(hg.p99_us / ht.p99_us) ++ "× lower P99**, **"
+                ++ SiteFmt.fixed_1(tg.p9999_ns / tt.p9999_ns) ++ "× lower live-heap P99.99** & **"
+                ++ SiteFmt.fixed_1(tg.max_ns / tt.max_ns) ++ "× lower worst-case GC spike** (`"
+                ++ SiteFmt.fixed_1(tt.max_ns / 1000.0) ++ " µs` vs `" ++ SiteFmt.fixed_1(tg.max_ns / 1000.0)
+                ++ " µs` over 500k live objs), and **" ++ SiteFmt.fixed_2(pg.elapsed_us / pt.elapsed_us)
+                ++ "× faster C50K parallel tasks** (`" ++ SiteFmt.fixed_2(pt.elapsed_us / 1000.0)
+                ++ " ms` vs `" ++ SiteFmt.fixed_2(pg.elapsed_us / 1000.0) ++ " ms`)."
+            )
+        }
+        b.push(
+            "- **Hardware-Ceiling GPU Tile-IR & PEP 703 Free-Threaded Python 3.14t**: Compiler-generated Metal Tile-IR achieves **"
+            ++ SiteFmt.fixed_2(perf.gemm2k_taut_tflops) ++ " TFLOPS FP16 GEMM ("
+            ++ SiteFmt.fixed_1(perf.gemm2k_pct_of_mps) ++ "% of Apple MPS)**, **"
+            ++ SiteFmt.fixed_2(perf.fa128_tflops) ++ " TFLOPS Causal FlashAttention-2**, and **"
+            ++ SiteFmt.fixed_1(perf.rms_gbps) ++ " GB/s fused RMSNorm ("
+            ++ SiteFmt.fixed_1(perf.rms_gbps / 546.0 * 100.0)
+            ++ "% BW)** alongside CUDA SM89/SM90/SM120 codegen & persistent hardware autotune cache; `taut build --export python` builds self-contained **PEP 517 wheels** and **PEP 703 No-GIL** extensions (**"
+            ++ SiteFmt.fixed_1(perf.py_1t_speedup) ++ "×** 1T vs Pure Python, **"
+            ++ SiteFmt.fixed_2(perf.py_scale_8) ++ "×** 8-thread scaling, **"
+            ++ SiteFmt.fixed_1(perf.py_dot_speedup) ++ "×** zero-copy dot)."
+        )
+
+        let total_mods = DocsRenderer.total_std_modules(std_ns)
+        let nb = text.TextBuilder.new()
+        var i = 0
+        while i < std_ns.len()
+            invariant 0 <= i && i <= std_ns.len()
+        {
+            if i > 0 {
+                nb.push(", ")
+            }
+            nb.push("`")
+            nb.push(std_ns[i].ns)
+            nb.push("`")
+            i += 1
+        }
+        let stdlib_md = "- **" ++ std_ns.len().to_text() ++ " Pure-Taut `std/` Namespaces ("
+            ++ total_mods.to_text() ++ " modules)**: " ++ nb.finish() ++ "."
+        ReadmeBlocks { perf_md = b.finish(), stdlib_md }
+    }
+}

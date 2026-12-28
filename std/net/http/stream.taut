@@ -32,11 +32,21 @@ impl HttpStream {
         self.handle.raw() != 0
     }
 
-    pub fn is_open(self) Bool {
-        self.handle.raw() != 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.handle.raw() != 0
+    {
+        if self.handle.raw() == 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn next_line(self) Option[Text] {
+    pub fn next_line(self) Option[Text]
+        ensures match result { Some(_) => self.handle.raw() != 0, None => true }
+    {
+        if self.handle.raw() == 0 {
+            return None
+        }
         if !self.is_open() {
             return None
         }
@@ -50,7 +60,9 @@ impl HttpStream {
         Some(line)
     }
 
-    pub fn close(self) Result[Int, Text] {
+    pub fn close(self) Result[Int, Text]
+        ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+    {
         if self.handle.raw() == 0 || atomic_swap(self.open_state, 0, 3) == 0 {
             return Ok(0)
         }
@@ -64,9 +76,12 @@ impl HttpStream {
 }
 
 impl ops.Drop for HttpStream {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.handle.raw() == 0
+    {
         if self.handle.raw() != 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             sys_http_sse_close(self.handle.raw())
         }
+        self.handle = HttpHandle.from(0)
     }
 }

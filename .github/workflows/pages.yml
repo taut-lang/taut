@@ -19,6 +19,7 @@ on:
       - "packages/taut-kernel/**"
       - "packages/taut-gpu/**"
       - "scripts/sync_site.py"
+      - "tools/sync_site/**"
       - "scripts/fetch_stage0.py"
       - "scripts/build_wasm_playground.sh"
       - "scripts/build_site_ai_demo.sh"
@@ -65,7 +66,9 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends z3 clang llvm lld binaryen
 
       - name: Verify synced site docs, stdlib, syntax, CLI, error codes, ADRs, and charts
-        run: python3 scripts/sync_site.py --check
+        run: |
+          ./target/release/taut build --backend llvm --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"
+          "$RUNNER_TEMP/sync_site" --check
 
       - name: Compile Browser AI Demo (Wasm32 + WGSL) fresh
         run: bash scripts/build_site_ai_demo.sh

@@ -534,7 +534,16 @@ pub pure fn align_up_page(size Int, pg Int) Int
     ensures result >= pg
 {
     let rem = size % pg
-    if rem == 0 { size } else { size + (pg - rem) }
+    if rem == 0 {
+        if size >= pg { return size }
+        return pg
+    }
+    let pad = pg - rem
+    let out = if pad > 0 { size + pad } else { size }
+    if out >= size && out >= pg {
+        return out
+    }
+    if size >= pg { size } else { pg }
 }
 
 // =========================================================================
@@ -564,6 +573,10 @@ impl WritableCodeMem {
     /// Allocates a page-aligned writable code memory region of at least `size` bytes.
     pub fn alloc(size Int) Result[WritableCodeMem, Int]
         requires size > 0
+        ensures match result {
+        Ok(m) => m.byte_len == size && m.mapped_len >= size
+        Err(e) => e < 0
+    }
     {
         if size <= 0 || size > 1099511627776 {
             return Err(ERR_INVALID_ARG)
@@ -571,6 +584,9 @@ impl WritableCodeMem {
         let pg = page_size()
         let safe_pg = if pg > 67108864 { 67108864 } else { pg }
         let mapped = align_up_page(size, safe_pg)
+        if mapped < size {
+            return Err(ERR_MAP_FAILED)
+        }
         let base = _vmem_alloc_code_raw(mapped)
         if base.is_null() {
             return Err(ERR_MAP_FAILED)
@@ -579,8 +595,13 @@ impl WritableCodeMem {
     }
 
     @mem.borrow
-    pub pure fn is_valid(self) Bool {
-        !self.base.is_null() && self.byte_len > 0 && self.mapped_len >= self.byte_len
+    pub pure fn is_valid(self) Bool
+        ensures !result || (self.byte_len > 0 && self.mapped_len >= self.byte_len)
+    {
+        if self.byte_len <= 0 || self.mapped_len < self.byte_len {
+            return false
+        }
+        !self.base.is_null()
     }
 
     @mem.borrow
@@ -653,7 +674,12 @@ impl WritableCodeMem {
 
     /// Transitions the region from writable to executable (RX), flushes instruction caches,
     /// and consumes `WritableCodeMem`. On OS failure, unmaps the memory before returning `Err`.
-    pub fn seal_exec(self) Result[ExecCodeMem, Int] {
+    pub fn seal_exec(self) Result[ExecCodeMem, Int]
+        ensures match result {
+        Ok(m) => m.byte_len == self.byte_len && m.mapped_len == self.mapped_len
+        Err(e) => e < 0
+    }
+    {
         if self.base.is_null() || self.mapped_len <= 0 {
             return Err(ERR_INVALID_ARG)
         }
@@ -675,8 +701,13 @@ impl WritableCodeMem {
 
 impl ExecCodeMem {
     @mem.borrow
-    pub pure fn is_valid(self) Bool {
-        !self.base.is_null() && self.byte_len > 0 && self.mapped_len >= self.byte_len
+    pub pure fn is_valid(self) Bool
+        ensures !result || (self.byte_len > 0 && self.mapped_len >= self.byte_len)
+    {
+        if self.byte_len <= 0 || self.mapped_len < self.byte_len {
+            return false
+        }
+        !self.base.is_null()
     }
 
     @mem.borrow
@@ -724,6 +755,10 @@ impl VirtualRegion {
     /// Reserves `size` bytes of `PROT_NONE` virtual address space (zero physical RAM committed).
     pub fn reserve(size Int) Result[VirtualRegion, Int]
         requires size > 0
+        ensures match result {
+        Ok(r) => r.byte_len == size && r.mapped_len >= size
+        Err(e) => e < 0
+    }
     {
         if size <= 0 || size > 1099511627776 {
             return Err(ERR_INVALID_ARG)
@@ -731,6 +766,9 @@ impl VirtualRegion {
         let pg = page_size()
         let safe_pg = if pg > 67108864 { 67108864 } else { pg }
         let mapped = align_up_page(size, safe_pg)
+        if mapped < size {
+            return Err(ERR_MAP_FAILED)
+        }
         let base = _vmem_reserve_raw(mapped)
         if base.is_null() {
             return Err(ERR_MAP_FAILED)
@@ -739,8 +777,13 @@ impl VirtualRegion {
     }
 
     @mem.borrow
-    pub pure fn is_valid(self) Bool {
-        !self.base.is_null() && self.byte_len > 0 && self.mapped_len >= self.byte_len
+    pub pure fn is_valid(self) Bool
+        ensures !result || (self.byte_len > 0 && self.mapped_len >= self.byte_len)
+    {
+        if self.byte_len <= 0 || self.mapped_len < self.byte_len {
+            return false
+        }
+        !self.base.is_null()
     }
 
     @mem.borrow
@@ -825,7 +868,9 @@ impl MappedFile {
         }
         // Reject embedded NUL bytes without copying `path` (`Text` is guaranteed NUL-terminated).
         var i = 0
-        while i < plen {
+        while i < plen
+            invariant 0 <= i && i <= plen && plen == path.len()
+        {
             if byte_at(path, i) == 0 {
                 return Err(ERR_INVALID_ARG)
             }

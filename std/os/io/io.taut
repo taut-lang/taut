@@ -27,18 +27,26 @@ pub record Stdout {
 }
 
 impl Stdout {
-    pub pure fn new() Stdout {
+    pub pure fn new() Stdout
+        ensures result.fd == 1
+    {
         Stdout { fd = 1 }
     }
 }
 
 impl ops.Writer for Stdout {
-    fn write_str(inout self, s Text) Int {
-        types.clamp_non_neg(sys_write_stdout(s))
+    fn write_str(inout self, s Text) Int
+        ensures result >= 0
+    {
+        let n Int = types.clamp_non_neg(sys_write_stdout(s))
+        if n >= 0 { n } else { 0 }
     }
 
-    fn write_byte(inout self, b types.ByteVal) Int {
-        types.clamp_non_neg(sys_write_stdout(Text.from_byte(b)))
+    fn write_byte(inout self, b types.ByteVal) Int
+        ensures result >= 0
+    {
+        let n Int = types.clamp_non_neg(sys_write_stdout(Text.from_byte(b)))
+        if n >= 0 { n } else { 0 }
     }
 }
 
@@ -47,18 +55,26 @@ pub record Stderr {
 }
 
 impl Stderr {
-    pub pure fn new() Stderr {
+    pub pure fn new() Stderr
+        ensures result.fd == 2
+    {
         Stderr { fd = 2 }
     }
 }
 
 impl ops.Writer for Stderr {
-    fn write_str(inout self, s Text) Int {
-        types.clamp_non_neg(sys_write_stderr(s))
+    fn write_str(inout self, s Text) Int
+        ensures result >= 0
+    {
+        let n Int = types.clamp_non_neg(sys_write_stderr(s))
+        if n >= 0 { n } else { 0 }
     }
 
-    fn write_byte(inout self, b types.ByteVal) Int {
-        types.clamp_non_neg(sys_write_stderr(Text.from_byte(b)))
+    fn write_byte(inout self, b types.ByteVal) Int
+        ensures result >= 0
+    {
+        let n Int = types.clamp_non_neg(sys_write_stderr(Text.from_byte(b)))
+        if n >= 0 { n } else { 0 }
     }
 }
 

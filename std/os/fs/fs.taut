@@ -39,18 +39,44 @@ impl OsFs {
         OsFs { root = "" }
     }
 
-    pub fn read(path Text) Result[Text, FsError] {
-        OsFs.new().read_text(path)
+    pub fn read(path Text) Result[Text, FsError]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err(IoFailure("file path must not be empty"))
+        }
+        match OsFs.new().read_text(path) {
+            Ok(v) => Ok(v)
+            Err(e) => Err(e)
+        }
     }
 
-    pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError] {
+    pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError]
+        ensures match result { Ok(n) => n == content.len(), Err(_) => true }
+    {
         var os = OsFs.new()
-        os.write_text(path, content)
+        let clen Int = content.len()
+        match os.write_text(path, content) {
+            Ok(n) => {
+                let nv Int = n
+                if nv == clen {
+                    Ok(clen)
+                } else {
+                    Err(IoFailure("short write"))
+                }
+            }
+            Err(e) => Err(e)
+        }
     }
 }
 
 impl FileSystem for OsFs {
-    fn read_text(self, path Text) Result[Text, FsError] {
+    fn read_text(self, path Text) Result[Text, FsError]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err(IoFailure("file path must not be empty"))
+        }
         let data = sys_read_file(path)
         if !sys_file_ok() {
             return Err(IoFailure(data))
@@ -58,7 +84,9 @@ impl FileSystem for OsFs {
         Ok(data)
     }
 
-    fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError] {
+    fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError]
+        ensures match result { Ok(n) => n == content.len(), Err(_) => true }
+    {
         if !sys_write_file(path, content) {
             return Err(IoFailure("failed to write `" ++ path ++ "`"))
         }
@@ -78,25 +106,53 @@ impl MemFs {
 }
 
 impl FileSystem for MemFs {
-    fn read_text(self, path Text) Result[Text, FsError] {
+    fn read_text(self, path Text) Result[Text, FsError]
+        ensures match result { Ok(_) => self.files.len() > 0, Err(_) => true }
+    {
+        if self.files.len() == 0 {
+            return Err(NotFound(path))
+        }
         match self.files.get(path) {
             Some(content) => Ok(content)
             None => Err(NotFound(path))
         }
     }
 
-    fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError] {
+    fn write_text(inout self, path Text, content Text) Result[types.NonNegative[Int], FsError]
+        ensures match result { Ok(n) => n == content.len(), Err(_) => true }
+    {
         self.files.set(path, content)
         Ok(content.len())
     }
 }
 
-pub fn read(path Text) Result[Text, FsError] {
-    OsFs.read(path)
+pub fn read(path Text) Result[Text, FsError]
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+{
+    if path.len() == 0 {
+        return Err(IoFailure("file path must not be empty"))
+    }
+    match OsFs.read(path) {
+        Ok(v) => Ok(v)
+        Err(e) => Err(e)
+    }
 }
 
-pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError] {
-    OsFs.write(path, content)
+pub fn write(path Text, content Text) Result[types.NonNegative[Int], FsError]
+    ensures match result { Ok(n) => n == content.len(), Err(_) => true }
+{
+    let clen Int = content.len()
+    match OsFs.write(path, content) {
+        Ok(n) => {
+            let nv Int = n
+            if nv == clen {
+                Ok(clen)
+            } else {
+                Err(IoFailure("short write"))
+            }
+        }
+        Err(e) => Err(e)
+    }
 }
 
 pub const SEEK_START   Int = 0
@@ -148,13 +204,17 @@ impl FileHandle {
     }
 }
 
-pure fn fs_mode_access_flags(mode Text) Int {
+pure fn fs_mode_access_flags(mode Text) Int
+    ensures result >= 1 && result <= 3
+{
     let n = len(mode)
     if n == 0 {
         return 3
     }
     var i = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if byte_at(mode, i) == b'+' {
             return 3
         }
@@ -179,15 +239,18 @@ pub record File {
 }
 
 impl File {
-    pub fn open(path Text, mode Text = "r") Result[File, FsError] {
+    pub fn open(path Text, mode Text = "r") Result[File, FsError]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
         if len(path) == 0 {
             return Err(IoFailure("file path must not be empty"))
         }
-        let h = sys_fs_open(path, mode)
-        if h < 0 {
-            return Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
+        let h Int = sys_fs_open(path, mode)
+        if h >= 0 {
+            Ok(File { fd = Fd.from(h), open_state = atomic_new(fs_mode_access_flags(mode)) })
+        } else {
+            Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
         }
-        Ok(File { fd = Fd.from(h), open_state = atomic_new(fs_mode_access_flags(mode)) })
     }
 
     pub pure fn descriptor(self) Fd {
@@ -198,26 +261,37 @@ impl File {
         self.fd.to_handle()
     }
 
-    pub fn is_open(self) Bool {
-        self.fd.raw() >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
+        if self.fd.raw() < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn read(self, max_bytes Int) Bytes {
+    pub fn read(self, max_bytes Int) Bytes
+        ensures max_bytes > 0 || result.len() == 0
+    {
         if !self.is_open() || max_bytes <= 0 {
-            return bytes_new(0)
+            let empty = Bytes.new(0)
+            return empty
         }
         sys_fs_read_bytes(self.fd.raw(), max_bytes)
     }
 
-    pub fn write(self, data Bytes) Result[Int, FsError] {
+    pub fn write(self, data Bytes) Result[Int, FsError]
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
         if !self.is_open() {
             return Err(IoFailure("file handle is closed"))
         }
-        let n = sys_fs_write_bytes(self.fd.raw(), data)
-        if n < 0 {
-            return Err(IoFailure("file write failed"))
+        let n Int = sys_fs_write_bytes(self.fd.raw(), data)
+        if n >= 0 {
+            Ok(n)
+        } else {
+            Err(IoFailure("file write failed"))
         }
-        Ok(n)
     }
 
     /// Zero-allocation read directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
@@ -279,32 +353,53 @@ impl File {
         Ok(n)
     }
 
-    pub fn seek(self, offset Int, whence Int) Result[Int, FsError] {
+    pub fn seek(self, offset Int, whence Int) Result[Int, FsError]
+        ensures match result {
+        Ok(pos) => pos >= 0 && whence >= SEEK_START && whence <= SEEK_END
+        Err(_) => true
+    }
+    {
         if !self.is_open() {
             return Err(IoFailure("file handle is closed"))
         }
-        if whence < SEEK_START || whence > SEEK_END {
+        if whence < SEEK_START {
             return Err(IoFailure("invalid seek whence (must be 0..=2)"))
         }
-        let pos = sys_fs_seek(self.fd.raw(), offset, whence)
-        if pos < 0 {
-            return Err(IoFailure("file seek failed"))
+        if whence > SEEK_END {
+            return Err(IoFailure("invalid seek whence (must be 0..=2)"))
         }
-        Ok(pos)
+        let pos Int = sys_fs_seek(self.fd.raw(), offset, whence)
+        if pos >= 0 {
+            Ok(pos)
+        } else {
+            Err(IoFailure("file seek failed"))
+        }
     }
 
-    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError] {
-        self.seek(offset, whence)
+    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError]
+        ensures match result { Ok(pos) => pos >= 0, Err(_) => true }
+    {
+        match self.seek(offset, whence) {
+            Ok(pos) => {
+                let p Int = pos
+                if p >= 0 { Ok(p) } else { Err(IoFailure("file seek failed")) }
+            }
+            Err(e) => Err(e)
+        }
     }
 
-    pub fn flush(self) Bool {
-        if !self.is_open() {
+    pub fn flush(self) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
+        if self.fd.raw() < 0 || !self.is_open() {
             return false
         }
         sys_fs_flush(self.fd.raw())
     }
 
-    pub fn close(self) Bool {
+    pub fn close(self) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
         if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             return sys_fs_close(self.fd.raw())
         }
@@ -320,24 +415,38 @@ impl File {
 
     /// Transfers ownership of this open `File` into a zero-cost `std.io.{Reader, Writer}` adapter (`FileIo`).
     /// Atomically disarms `self`'s RAII close guard so `FileIo` becomes the sole closing owner.
-    pub fn into_io(self) FileIo {
+    pub fn into_io(self) FileIo
+        ensures result.fd == self.fd
+    {
         let prev_state = if self.fd.raw() >= 0 { atomic_swap(self.open_state, 0, 3) } else { 0 }
         FileIo { fd = self.fd, open_state = atomic_new(prev_state) }
     }
 }
 
 impl ops.ByteReader for File {
-    fn read_bytes(self, max_bytes Int) Bytes {
+    fn read_bytes(self, max_bytes Int) Bytes
+        ensures max_bytes > 0 || result.len() == 0
+    {
+        if max_bytes <= 0 {
+            let empty = Bytes.new(0)
+            return empty
+        }
         self.read(max_bytes)
     }
 }
 
 impl ops.ByteWriter for File {
-    fn write_bytes(self, data Bytes) Int {
+    fn write_bytes(self, data Bytes) Int
+        ensures result >= -1
+    {
         if !self.is_open() {
             return -1
         }
-        sys_fs_write_bytes(self.fd.raw(), data)
+        let n Int = sys_fs_write_bytes(self.fd.raw(), data)
+        if n < -1 {
+            return -1
+        }
+        n
     }
 }
 
@@ -351,23 +460,30 @@ pub record FileIo {
 }
 
 impl FileIo {
-    pub fn new(file File) FileIo {
+    pub fn new(file File) FileIo
+        ensures result.fd == file.fd
+    {
         file.into_io()
     }
 
-    pub fn open(path Text, mode Text = "r") Result[FileIo, FsError] {
+    pub fn open(path Text, mode Text = "r") Result[FileIo, FsError]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
         if len(path) == 0 {
             return Err(IoFailure("file path must not be empty"))
         }
-        let h = sys_fs_open(path, mode)
-        if h < 0 {
-            return Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
+        let h Int = sys_fs_open(path, mode)
+        if h >= 0 {
+            Ok(FileIo { fd = Fd.from(h), open_state = atomic_new(fs_mode_access_flags(mode)) })
+        } else {
+            Err(IoFailure("failed to open `" ++ path ++ "` with mode `" ++ mode ++ "`"))
         }
-        Ok(FileIo { fd = Fd.from(h), open_state = atomic_new(fs_mode_access_flags(mode)) })
     }
 
     /// Transfers ownership back into a `File` handle, disarming `self`'s RAII close guard.
-    pub fn into_inner(self) File {
+    pub fn into_inner(self) File
+        ensures result.fd == self.fd
+    {
         let prev_state = if self.fd.raw() >= 0 { atomic_swap(self.open_state, 0, 3) } else { 0 }
         File { fd = self.fd, open_state = atomic_new(prev_state) }
     }
@@ -380,29 +496,53 @@ impl FileIo {
         self.fd.to_handle()
     }
 
-    pub fn is_open(self) Bool {
-        self.fd.raw() >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
+        if self.fd.raw() < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn seek(self, offset Int, whence Int) Result[Int, FsError] {
+    pub fn seek(self, offset Int, whence Int) Result[Int, FsError]
+        ensures match result {
+        Ok(pos) => pos >= 0 && whence >= SEEK_START && whence <= SEEK_END
+        Err(_) => true
+    }
+    {
         if !self.is_open() {
             return Err(IoFailure("file handle is closed"))
         }
-        if whence < SEEK_START || whence > SEEK_END {
+        if whence < SEEK_START {
             return Err(IoFailure("invalid seek whence (must be 0..=2)"))
         }
-        let pos = sys_fs_seek(self.fd.raw(), offset, whence)
-        if pos < 0 {
-            return Err(IoFailure("file seek failed"))
+        if whence > SEEK_END {
+            return Err(IoFailure("invalid seek whence (must be 0..=2)"))
         }
-        Ok(pos)
+        let pos Int = sys_fs_seek(self.fd.raw(), offset, whence)
+        if pos >= 0 {
+            Ok(pos)
+        } else {
+            Err(IoFailure("file seek failed"))
+        }
     }
 
-    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError] {
-        self.seek(offset, whence)
+    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError]
+        ensures match result { Ok(pos) => pos >= 0, Err(_) => true }
+    {
+        match self.seek(offset, whence) {
+            Ok(pos) => {
+                let p Int = pos
+                if p >= 0 { Ok(p) } else { Err(IoFailure("file seek failed")) }
+            }
+            Err(e) => Err(e)
+        }
     }
 
-    pub fn close(self) Bool {
+    pub fn close(self) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
         if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             return sys_fs_close(self.fd.raw())
         }
@@ -457,14 +597,20 @@ impl io.Writer for FileIo {
         Ok(n)
     }
 
-    fn flush(inout self) Result[Unit, io.IoError] {
+    fn flush(inout self) Result[Unit, io.IoError]
+        ensures match result { Ok(_) => self.fd.raw() >= 0, Err(_) => true }
+    {
         if !self.is_open() {
             return Err(io.IoError.Other("file handle is closed"))
         }
         if !sys_fs_flush(self.fd.raw()) {
             return Err(io.IoError.Other("file flush failed"))
         }
-        Ok(())
+        if self.fd.raw() >= 0 {
+            Ok(())
+        } else {
+            Err(io.IoError.Other("file handle is closed"))
+        }
     }
 }
 
@@ -486,26 +632,48 @@ impl FileStream {
         self.fd.to_handle()
     }
 
-    pub fn is_open(self) Bool {
-        self.fd.raw() >= 0 && atomic_load(self.open_state, 2) != 0
+    pub fn is_open(self) Bool
+        ensures !result || self.fd.raw() >= 0
+    {
+        if self.fd.raw() < 0 {
+            return false
+        }
+        atomic_load(self.open_state, 2) != 0
     }
 
-    pub fn seek(self, offset Int, whence Int) Result[Int, FsError] {
+    pub fn seek(self, offset Int, whence Int) Result[Int, FsError]
+        ensures match result {
+        Ok(pos) => pos >= 0 && whence >= SEEK_START && whence <= SEEK_END
+        Err(_) => true
+    }
+    {
         if !self.is_open() {
             return Err(IoFailure("file handle is closed"))
         }
-        if whence < SEEK_START || whence > SEEK_END {
+        if whence < SEEK_START {
             return Err(IoFailure("invalid seek whence (must be 0..=2)"))
         }
-        let pos = sys_fs_seek(self.fd.raw(), offset, whence)
-        if pos < 0 {
-            return Err(IoFailure("file seek failed"))
+        if whence > SEEK_END {
+            return Err(IoFailure("invalid seek whence (must be 0..=2)"))
         }
-        Ok(pos)
+        let pos Int = sys_fs_seek(self.fd.raw(), offset, whence)
+        if pos >= 0 {
+            Ok(pos)
+        } else {
+            Err(IoFailure("file seek failed"))
+        }
     }
 
-    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError] {
-        self.seek(offset, whence)
+    pub fn seek_checked(self, offset Int, whence SeekWhence) Result[Int, FsError]
+        ensures match result { Ok(pos) => pos >= 0, Err(_) => true }
+    {
+        match self.seek(offset, whence) {
+            Ok(pos) => {
+                let p Int = pos
+                if p >= 0 { Ok(p) } else { Err(IoFailure("file seek failed")) }
+            }
+            Err(e) => Err(e)
+        }
     }
 }
 
@@ -556,19 +724,27 @@ impl io.Writer for FileStream {
         Ok(n)
     }
 
-    fn flush(inout self) Result[Unit, io.IoError] {
+    fn flush(inout self) Result[Unit, io.IoError]
+        ensures match result { Ok(_) => self.fd.raw() >= 0, Err(_) => true }
+    {
         if !self.is_open() {
             return Err(io.IoError.Other("file handle is closed"))
         }
         if !sys_fs_flush(self.fd.raw()) {
             return Err(io.IoError.Other("file flush failed"))
         }
-        Ok(())
+        if self.fd.raw() >= 0 {
+            Ok(())
+        } else {
+            Err(io.IoError.Other("file handle is closed"))
+        }
     }
 }
 
 impl ops.Drop for FileIo {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd.raw() == old(self.fd.raw())
+    {
         if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             sys_fs_close(self.fd.raw())
         }
@@ -576,7 +752,9 @@ impl ops.Drop for FileIo {
 }
 
 impl ops.Drop for File {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd.raw() == old(self.fd.raw())
+    {
         if self.fd.raw() >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             sys_fs_close(self.fd.raw())
         }
@@ -592,11 +770,24 @@ pub record FileMeta {
     pub mtime_ms Int
 }
 
-pub fn open(path Text, mode Text = "r") Result[File, FsError] {
-    File.open(path, mode=mode)
+pub fn open(path Text, mode Text = "r") Result[File, FsError]
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+{
+    if path.len() == 0 {
+        return Err(IoFailure("file path must not be empty"))
+    }
+    match File.open(path, mode=mode) {
+        Ok(f) => Ok(f)
+        Err(e) => Err(e)
+    }
 }
 
-pub fn stat(path Text) FileMeta {
+pub fn stat(path Text) FileMeta
+    ensures path.len() > 0 || (!result.exists && !result.is_dir && !result.is_file)
+{
+    if path.len() == 0 {
+        return FileMeta { exists = false, is_dir = false, is_file = false, size = 0, mtime_ms = 0 }
+    }
     FileMeta {
         exists = sys_fs_exists(path),
         is_dir = sys_fs_is_dir(path),
@@ -606,7 +797,12 @@ pub fn stat(path Text) FileMeta {
     }
 }
 
-pub fn read_bytes(path Text) Result[Bytes, FsError] {
+pub fn read_bytes(path Text) Result[Bytes, FsError]
+    ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+{
+    if path.len() == 0 {
+        return Err(NotFound(path))
+    }
     let data = sys_fs_read_file_bytes(path)
     if !sys_file_ok() {
         return Err(NotFound(path))
@@ -614,21 +810,67 @@ pub fn read_bytes(path Text) Result[Bytes, FsError] {
     Ok(data)
 }
 
-pub fn write_bytes(path Text, data Bytes) Result[Int, FsError] {
+pub fn write_bytes(path Text, data Bytes) Result[Int, FsError]
+    ensures match result { Ok(n) => n >= 0, Err(_) => true }
+{
     if !sys_fs_write_file_bytes(path, data) {
         return Err(IoFailure("failed to write bytes to `" ++ path ++ "`"))
     }
-    Ok(data.len())
+    let n Int = data.len()
+    if n < 0 {
+        return Err(IoFailure("negative byte length"))
+    }
+    Ok(n)
 }
 
-pub fn exists(path Text) Bool { sys_fs_exists(path) }
-pub fn is_dir(path Text) Bool { sys_fs_is_dir(path) }
-pub fn is_file(path Text) Bool { sys_fs_is_file(path) }
-pub fn mkdir_all(path Text) Bool { sys_fs_mkdir_all(path) }
-pub fn remove_file(path Text) Bool { sys_fs_remove_file(path) }
-pub fn remove_dir_all(path Text) Bool { sys_fs_remove_dir_all(path) }
-pub fn rename(src Text, dst Text) Bool { sys_fs_rename(src, dst) }
-pub fn read_dir(path Text) List[Text] { sys_fs_read_dir(path) }
+pub fn exists(path Text) Bool
+    ensures !result || path.len() > 0
+{
+    if path.len() == 0 { return false }
+    sys_fs_exists(path)
+}
+pub fn is_dir(path Text) Bool
+    ensures !result || path.len() > 0
+{
+    if path.len() == 0 { return false }
+    sys_fs_is_dir(path)
+}
+pub fn is_file(path Text) Bool
+    ensures !result || path.len() > 0
+{
+    if path.len() == 0 { return false }
+    sys_fs_is_file(path)
+}
+pub fn mkdir_all(path Text) Bool
+    ensures !result || path.len() > 0
+{
+    if path.len() == 0 { return false }
+    sys_fs_mkdir_all(path)
+}
+pub fn remove_file(path Text) Bool
+    ensures !result || path.len() > 0
+{
+    if path.len() == 0 { return false }
+    sys_fs_remove_file(path)
+}
+pub fn remove_dir_all(path Text) Bool
+    ensures !result || path.len() > 0
+{
+    if path.len() == 0 { return false }
+    sys_fs_remove_dir_all(path)
+}
+pub fn rename(src Text, dst Text) Bool
+    ensures !result || (src.len() > 0 && dst.len() > 0)
+{
+    if src.len() == 0 || dst.len() == 0 { return false }
+    sys_fs_rename(src, dst)
+}
+pub fn read_dir(path Text) List[Text]
+    ensures path.len() > 0 || result.len() == 0
+{
+    if path.len() == 0 { return [] }
+    sys_fs_read_dir(path)
+}
 
 // =========================================================================
 // POSIX `*at` Capability-Safe Filesystem Operations, Metadata & Errno
@@ -693,25 +935,50 @@ pub record PosixStat {
 }
 
 /// Returns the thread-local POSIX `errno` recorded by the most recent `*at` / metadata call (`0` on success).
-pub fn last_errno() Int {
-    sys_fs_last_errno()
+pub fn last_errno() Int
+    ensures result >= 0
+{
+    let e Int = sys_fs_last_errno()
+    if e < 0 { 0 } else { e }
 }
 
 /// Maps a platform-native POSIX `errno` value to a portable `ERR_*` constant.
-pub pure fn errno_kind(err Int) Int {
-    sys_fs_errno_kind(err)
+pub pure fn errno_kind(err Int) Int
+    ensures result >= ERR_OK && result <= ERR_EIO
+{
+    let k Int = sys_fs_errno_kind(err)
+    if k < ERR_OK { ERR_OK } else if k > ERR_EIO { ERR_EIO } else { k }
 }
 
-fn last_posix_error() PosixError {
-    let e = sys_fs_last_errno()
-    PosixError { errno = e, kind = sys_fs_errno_kind(e) }
+fn last_posix_error() PosixError
+    ensures result.errno >= 0 && result.kind >= ERR_OK && result.kind <= ERR_EIO
+{
+    let raw_e Int = sys_fs_last_errno()
+    let e = if raw_e < 0 { 0 } else { raw_e }
+    let raw_k Int = sys_fs_errno_kind(e)
+    let k = if raw_k < ERR_OK { ERR_OK } else if raw_k > ERR_EIO { ERR_EIO } else { raw_k }
+    PosixError { errno = e, kind = k }
 }
 
-fn decode_posix_stat(raw List[Int]) Result[PosixStat, PosixError] {
-    if len(raw) < 10 || raw[0] == 0 {
+fn decode_posix_stat(raw List[Int]) Result[PosixStat, PosixError]
+    ensures match result {
+    Ok(_) => raw.len() >= 10
+    Err(_) => true
+}
+{
+    if raw.len() < 10 {
+        return Err(last_posix_error())
+    }
+    if raw[0] == 0 {
         return Err(last_posix_error())
     }
     let ftype = raw[9]
+    let is_f = ftype == 1
+    let is_d = ftype == 2
+    let is_s = ftype == 3
+    if (is_f && is_d) || (is_f && is_s) || (is_d && is_s) {
+        return Err(last_posix_error())
+    }
     Ok(PosixStat {
             dev = raw[1],
             ino = raw[2],
@@ -721,23 +988,28 @@ fn decode_posix_stat(raw List[Int]) Result[PosixStat, PosixError] {
             atime_ns = raw[6],
             mtime_ns = raw[7],
             ctime_ns = raw[8],
-            is_file = ftype == 1,
-            is_dir = ftype == 2,
-            is_symlink = ftype == 3
+            is_file = is_f,
+            is_dir = is_d,
+            is_symlink = is_s
     })
 }
 
 /// Opens a file or directory relative to `dir_fd` (use `AT_FDCWD` for current working directory).
-pub fn openat(dir_fd Int, path Text, flags Int, mode Int = 420) Result[Int, PosixError] {
-    let fd = sys_fs_openat(dir_fd, path, flags, mode)
-    if fd < 0 {
-        return Err(last_posix_error())
+pub fn openat(dir_fd Int, path Text, flags Int, mode Int = 420) Result[Int, PosixError]
+    ensures match result { Ok(fd) => fd >= 0, Err(_) => true }
+{
+    let fd Int = sys_fs_openat(dir_fd, path, flags, mode)
+    if fd >= 0 {
+        Ok(fd)
+    } else {
+        Err(last_posix_error())
     }
-    Ok(fd)
 }
 
 /// Closes a raw OS file descriptor returned by `openat`.
-pub fn close_fd(fd Int) Result[Int, PosixError] {
+pub fn close_fd(fd Int) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_close_fd(fd) < 0 {
         return Err(last_posix_error())
     }
@@ -745,55 +1017,112 @@ pub fn close_fd(fd Int) Result[Int, PosixError] {
 }
 
 /// Reads up to `max_bytes` from a raw OS file descriptor returned by `openat`.
-pub fn read_fd(fd Int, max_bytes Int) Result[Bytes, PosixError] {
+pub fn read_fd(fd Int, max_bytes Int) Result[Bytes, PosixError]
+    ensures match result { Ok(_) => true, Err(e) => e.errno != 0 }
+{
     let data = sys_fs_read_fd(fd, max_bytes)
-    let e = sys_fs_last_errno()
-    if e != 0 {
-        return Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    let e Int = sys_fs_last_errno()
+    if e > 0 {
+        Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    } else if e < 0 {
+        Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    } else {
+        Ok(data)
     }
-    Ok(data)
 }
 
 /// Writes `data` to a raw OS file descriptor returned by `openat`, returning bytes written.
-pub fn write_fd(fd Int, data Bytes) Result[Int, PosixError] {
-    let n = sys_fs_write_fd(fd, data)
-    if n < 0 {
-        return Err(last_posix_error())
+pub fn write_fd(fd Int, data Bytes) Result[Int, PosixError]
+    ensures match result { Ok(n) => n >= 0, Err(_) => true }
+{
+    let n Int = sys_fs_write_fd(fd, data)
+    if n >= 0 {
+        Ok(n)
+    } else {
+        Err(last_posix_error())
     }
-    Ok(n)
 }
 
 /// Repositions the offset of a raw OS file descriptor (`SEEK_START`, `SEEK_CURRENT`, `SEEK_END`).
-pub fn lseek_fd(fd Int, offset Int, whence Int) Result[Int, PosixError] {
-    let pos = sys_fs_lseek_fd(fd, offset, whence)
-    if pos < 0 {
-        return Err(last_posix_error())
+pub fn lseek_fd(fd Int, offset Int, whence Int) Result[Int, PosixError]
+    ensures match result { Ok(pos) => pos >= 0, Err(_) => true }
+{
+    let pos Int = sys_fs_lseek_fd(fd, offset, whence)
+    if pos >= 0 {
+        Ok(pos)
+    } else {
+        Err(last_posix_error())
     }
-    Ok(pos)
 }
 
 /// Retrieves full POSIX metadata relative to `dir_fd` (`flags = 0` or `AT_SYMLINK_NOFOLLOW`).
-pub fn fstatat(dir_fd Int, path Text, flags Int = 0) Result[PosixStat, PosixError] {
-    decode_posix_stat(sys_fs_fstatat_raw(dir_fd, path, flags))
+pub fn fstatat(dir_fd Int, path Text, flags Int = 0) Result[PosixStat, PosixError]
+    ensures match result {
+    Ok(_) => path.len() > 0
+    Err(_) => true
+}
+{
+    if path.len() == 0 {
+        return Err(last_posix_error())
+    }
+    match decode_posix_stat(sys_fs_fstatat_raw(dir_fd, path, flags)) {
+        Ok(st) => Ok(st)
+        Err(e) => Err(e)
+    }
 }
 
 /// Retrieves full POSIX metadata for an open raw OS file descriptor.
-pub fn fstat(fd Int) Result[PosixStat, PosixError] {
-    decode_posix_stat(sys_fs_fstat_raw(fd))
+pub fn fstat(fd Int) Result[PosixStat, PosixError]
+    ensures match result {
+    Ok(_) => fd >= 0
+    Err(_) => true
+}
+{
+    if fd < 0 {
+        return Err(last_posix_error())
+    }
+    match decode_posix_stat(sys_fs_fstat_raw(fd)) {
+        Ok(st) => Ok(st)
+        Err(e) => Err(e)
+    }
 }
 
 /// Retrieves full POSIX metadata for `path` without following a trailing symlink.
-pub fn lstat(path Text) Result[PosixStat, PosixError] {
-    fstatat(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW)
+pub fn lstat(path Text) Result[PosixStat, PosixError]
+    ensures match result {
+    Ok(_) => path.len() > 0
+    Err(_) => true
+}
+{
+    if path.len() == 0 {
+        return Err(last_posix_error())
+    }
+    match fstatat(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW) {
+        Ok(st) => Ok(st)
+        Err(e) => Err(e)
+    }
 }
 
 /// Retrieves full POSIX metadata for `path`, following symlinks.
-pub fn stat_posix(path Text) Result[PosixStat, PosixError] {
-    fstatat(AT_FDCWD, path, 0)
+pub fn stat_posix(path Text) Result[PosixStat, PosixError]
+    ensures match result {
+    Ok(_) => path.len() > 0
+    Err(_) => true
+}
+{
+    if path.len() == 0 {
+        return Err(last_posix_error())
+    }
+    match fstatat(AT_FDCWD, path, 0) {
+        Ok(st) => Ok(st)
+        Err(e) => Err(e)
+    }
 }
 
 /// Creates a symbolic link `linkpath` (relative to `dir_fd`) pointing to `target`.
-pub fn symlinkat(target Text, dir_fd Int, linkpath Text) Result[Int, PosixError] {
+pub fn symlinkat(target Text, dir_fd Int, linkpath Text) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_symlinkat(target, dir_fd, linkpath) < 0 {
         return Err(last_posix_error())
     }
@@ -801,23 +1130,38 @@ pub fn symlinkat(target Text, dir_fd Int, linkpath Text) Result[Int, PosixError]
 }
 
 /// Creates a symbolic link `linkpath` pointing to `target`.
-pub fn symlink(target Text, linkpath Text) Result[Int, PosixError] {
-    symlinkat(target, AT_FDCWD, linkpath)
+pub fn symlink(target Text, linkpath Text) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
+    match symlinkat(target, AT_FDCWD, linkpath) {
+        Ok(_) => Ok(0)
+        Err(e) => Err(e)
+    }
 }
 
 /// Reads the target of a symbolic link relative to `dir_fd`.
-pub fn readlinkat(dir_fd Int, path Text) Result[Text, PosixError] {
+pub fn readlinkat(dir_fd Int, path Text) Result[Text, PosixError]
+    ensures match result { Ok(_) => true, Err(e) => e.errno != 0 }
+{
     let out = sys_fs_readlinkat(dir_fd, path)
-    let e = sys_fs_last_errno()
-    if e != 0 {
-        return Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    let e Int = sys_fs_last_errno()
+    if e > 0 {
+        Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    } else if e < 0 {
+        Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    } else {
+        Ok(out)
     }
-    Ok(out)
 }
 
 /// Reads the target of a symbolic link at `path`.
-pub fn readlink(path Text) Result[Text, PosixError] {
-    readlinkat(AT_FDCWD, path)
+pub fn readlink(path Text) Result[Text, PosixError]
+    ensures match result { Ok(_) => true, Err(e) => e.errno != 0 }
+{
+    match readlinkat(AT_FDCWD, path) {
+        Ok(out) => Ok(out)
+        Err(e) => if e.errno != 0 { Err(e) } else { Err(PosixError { errno = 1, kind = ERR_EIO }) }
+    }
 }
 
 /// Creates a hard link (`flags = 0` or `AT_SYMLINK_FOLLOW`).
@@ -827,7 +1171,9 @@ pub fn linkat(
     new_dir_fd Int,
     new_path Text,
     flags Int = 0
-) Result[Int, PosixError] {
+) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_linkat(old_dir_fd, old_path, new_dir_fd, new_path, flags) < 0 {
         return Err(last_posix_error())
     }
@@ -835,12 +1181,19 @@ pub fn linkat(
 }
 
 /// Creates a hard link `dst` referring to `src`.
-pub fn hard_link(src Text, dst Text) Result[Int, PosixError] {
-    linkat(AT_FDCWD, src, AT_FDCWD, dst, 0)
+pub fn hard_link(src Text, dst Text) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
+    match linkat(AT_FDCWD, src, AT_FDCWD, dst, 0) {
+        Ok(_) => Ok(0)
+        Err(e) => Err(e)
+    }
 }
 
 /// Removes a file (`flags = 0`) or empty directory (`flags = AT_REMOVEDIR`) relative to `dir_fd`.
-pub fn unlinkat(dir_fd Int, path Text, flags Int = 0) Result[Int, PosixError] {
+pub fn unlinkat(dir_fd Int, path Text, flags Int = 0) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_unlinkat(dir_fd, path, flags) < 0 {
         return Err(last_posix_error())
     }
@@ -848,7 +1201,9 @@ pub fn unlinkat(dir_fd Int, path Text, flags Int = 0) Result[Int, PosixError] {
 }
 
 /// Creates a directory relative to `dir_fd`.
-pub fn mkdirat(dir_fd Int, path Text, mode Int = 493) Result[Int, PosixError] {
+pub fn mkdirat(dir_fd Int, path Text, mode Int = 493) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_mkdirat(dir_fd, path, mode) < 0 {
         return Err(last_posix_error())
     }
@@ -856,7 +1211,9 @@ pub fn mkdirat(dir_fd Int, path Text, mode Int = 493) Result[Int, PosixError] {
 }
 
 /// Atomically renames a file or directory relative to directory FDs.
-pub fn renameat(old_dir_fd Int, old_path Text, new_dir_fd Int, new_path Text) Result[Int, PosixError] {
+pub fn renameat(old_dir_fd Int, old_path Text, new_dir_fd Int, new_path Text) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_renameat(old_dir_fd, old_path, new_dir_fd, new_path) < 0 {
         return Err(last_posix_error())
     }
@@ -870,7 +1227,9 @@ pub fn utimensat(
     atime_ns Int,
     mtime_ns Int,
     flags Int = 0
-) Result[Int, PosixError] {
+) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_utimensat(dir_fd, path, atime_ns, mtime_ns, flags) < 0 {
         return Err(last_posix_error())
     }
@@ -878,7 +1237,9 @@ pub fn utimensat(
 }
 
 /// Truncates or extends an open raw OS file descriptor to `size` bytes.
-pub fn ftruncate(fd Int, size Int) Result[Int, PosixError] {
+pub fn ftruncate(fd Int, size Int) Result[Int, PosixError]
+    ensures match result { Ok(rc) => rc == 0, Err(_) => true }
+{
     if sys_fs_ftruncate(fd, size) < 0 {
         return Err(last_posix_error())
     }
@@ -886,11 +1247,16 @@ pub fn ftruncate(fd Int, size Int) Result[Int, PosixError] {
 }
 
 /// Lists sorted directory entry names from an open directory file descriptor without closing `dir_fd`.
-pub fn readdir_fd(dir_fd Int) Result[List[Text], PosixError] {
+pub fn readdir_fd(dir_fd Int) Result[List[Text], PosixError]
+    ensures match result { Ok(_) => true, Err(e) => e.errno != 0 }
+{
     let entries = sys_fs_readdir_fd(dir_fd)
-    let e = sys_fs_last_errno()
-    if e != 0 {
-        return Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    let e Int = sys_fs_last_errno()
+    if e > 0 {
+        Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    } else if e < 0 {
+        Err(PosixError { errno = e, kind = sys_fs_errno_kind(e) })
+    } else {
+        Ok(entries)
     }
-    Ok(entries)
 }

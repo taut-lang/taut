@@ -297,7 +297,9 @@ impl ScratchArena {
     }
 
     /// O(1) bulk reset retaining the allocated backing buffer for zero-malloc reuse.
-    pub fn reset(inout self) {
+    pub fn reset(inout self)
+        ensures self.used == 0 && self.cap == old(self.cap)
+    {
         self.used = 0
     }
 

@@ -343,3 +343,34 @@ fn test_shutdown_write_half_close_loopback() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_read_text_and_udp_recv_guards() {
+    let invalid = TcpStream.invalid()
+    assert invalid.read_text(64) == ""
+    assert invalid.read_text(0) == ""
+    assert invalid.read_text(-8) == ""
+    assert raw_read_text(-1, 64) == ""
+    assert raw_read_text(0, 0) == ""
+    assert raw_read_text(0, -16) == ""
+
+    match udp_bind("127.0.0.1:0") {
+        Ok(u) => {
+            let (pkt0, peer0) = u.recv_from(0)
+            assert pkt0.len() == 0 && peer0.len() == 0
+            let (pkt_neg, peer_neg) = u.recv_from(-10)
+            assert pkt_neg.len() == 0 && peer_neg.len() == 0
+            u.close()
+        }
+        Err(_) => { assert false }
+    }
+
+    assert match unix_listen("") {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
+    assert match unix_connect("") {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
+}

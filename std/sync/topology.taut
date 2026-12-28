@@ -20,9 +20,14 @@ pub attr preemptible()
 comptime fn _sync_named(entry AttrInfo, key Text) Text {
     let ks = entry.named_keys
     let vs = entry.named_vals
+    let nk = ks.len()
+    let nv = vs.len()
+    let n = if nk < nv { nk } else { nv }
     var i = 0
-    while i < len(ks) {
-        if ks[i] == key {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        if i < ks.len() && i < vs.len() && ks[i] == key {
             return vs[i]
         }
         i = i + 1
@@ -30,23 +35,42 @@ comptime fn _sync_named(entry AttrInfo, key Text) Text {
     ""
 }
 
-comptime fn _sync_has_named(entry AttrInfo, key Text) Bool {
+comptime fn _sync_has_named(entry AttrInfo, key Text) Bool
+    ensures !result || entry.named_keys.len() > 0
+{
     let ks = entry.named_keys
+    let n = ks.len()
+    if n == 0 {
+        return false
+    }
     var i = 0
-    while i < len(ks) {
+    while i < n
+        invariant 0 <= i && i <= n
+    {
         if ks[i] == key {
-            return true
+            if entry.named_keys.len() > 0 {
+                return true
+            }
+            return false
         }
         i = i + 1
     }
     false
 }
 
-comptime fn _sync_find_entry_idx(entries List[AttrInfo], target Text) Int {
+comptime fn _sync_find_entry_idx(entries List[AttrInfo], target Text) Int
+    ensures result >= -1 && result < entries.len()
+{
+    let n = entries.len()
     var i = 0
-    while i < len(entries) {
+    while i < n
+        invariant 0 <= i && i <= n && n == entries.len()
+    {
         if entries[i].name == target {
-            return i
+            if i < entries.len() {
+                return i
+            }
+            return -1
         }
         i = i + 1
     }
@@ -282,8 +306,12 @@ pub record SnapshotReplaceArchetype {
 
 impl SyncArchetype for SnapshotReplaceArchetype {
     pub pure fn archetype_name(self) Text { "SnapshotReplace" }
-    pub pure fn supports_bounded_reset(self) Bool { true }
-    pub pure fn requires_epoch_fence(self) Bool { false }
+    pub pure fn supports_bounded_reset(self) Bool
+        ensures result
+    { true }
+    pub pure fn requires_epoch_fence(self) Bool
+        ensures !result
+    { false }
 }
 
 pub record VolatilePrefixDeltaArchetype {
@@ -292,8 +320,12 @@ pub record VolatilePrefixDeltaArchetype {
 
 impl SyncArchetype for VolatilePrefixDeltaArchetype {
     pub pure fn archetype_name(self) Text { "VolatilePrefixDelta" }
-    pub pure fn supports_bounded_reset(self) Bool { true }
-    pub pure fn requires_epoch_fence(self) Bool { true }
+    pub pure fn supports_bounded_reset(self) Bool
+        ensures result
+    { true }
+    pub pure fn requires_epoch_fence(self) Bool
+        ensures result
+    { true }
 }
 
 pub record DigestRefBlobArchetype {
@@ -302,8 +334,12 @@ pub record DigestRefBlobArchetype {
 
 impl SyncArchetype for DigestRefBlobArchetype {
     pub pure fn archetype_name(self) Text { "DigestRefBlob" }
-    pub pure fn supports_bounded_reset(self) Bool { false }
-    pub pure fn requires_epoch_fence(self) Bool { false }
+    pub pure fn supports_bounded_reset(self) Bool
+        ensures !result
+    { false }
+    pub pure fn requires_epoch_fence(self) Bool
+        ensures !result
+    { false }
 }
 
 pub record FencedIncrementalArchetype {
@@ -312,6 +348,10 @@ pub record FencedIncrementalArchetype {
 
 impl SyncArchetype for FencedIncrementalArchetype {
     pub pure fn archetype_name(self) Text { "FencedIncremental" }
-    pub pure fn supports_bounded_reset(self) Bool { true }
-    pub pure fn requires_epoch_fence(self) Bool { true }
+    pub pure fn supports_bounded_reset(self) Bool
+        ensures result
+    { true }
+    pub pure fn requires_epoch_fence(self) Bool
+        ensures result
+    { true }
 }

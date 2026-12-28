@@ -1,0 +1,711 @@
+// tools/audit_hygiene/gate_exhaustiveness.taut — H22: 3-tier closed compiler enum exhaustiveness scanner.
+
+import std.collections
+import std.ffi
+
+@ffi.repr(UInt8)
+enum ScanTokKind {
+    Ident = 0
+    Num = 1
+    Str = 2
+    Char = 3
+    Arrow = 4
+    LBrace = 5
+    RBrace = 6
+    LParen = 7
+    RParen = 8
+    LBrack = 9
+    RBrack = 10
+    Comma = 11
+    Semi = 12
+    Pipe = 13
+    Dot = 14
+    Sym = 15
+}
+
+record ScanTok {
+    kind  ScanTokKind
+    start Int
+    end   Int
+    line  Int
+}
+
+impl ScanTok {
+    pure fn new(kind ScanTokKind, start Int, end Int, line Int) ScanTok {
+        ScanTok { kind, start, end, line }
+    }
+
+    pure fn text(self, raw Text) Text {
+        let n = raw.len()
+        if self.start >= 0 && self.start <= self.end && self.end <= n {
+            raw[self.start..self.end]
+        } else {
+            ""
+        }
+    }
+
+    pure fn is_ident_eq(self, raw Text, lit Text) Bool {
+        if self.kind.tag() != ScanTokKind.Ident.tag() {
+            return false
+        }
+        let m = lit.len()
+        if self.end - self.start != m || self.start < 0 || self.end > raw.len() {
+            return false
+        }
+        var k = 0
+        while k < m {
+            if raw.byte_at(self.start + k) != lit.byte_at(k) {
+                return false
+            }
+            k += 1
+        }
+        true
+    }
+}
+
+pub record ExhaustivenessGate {
+    pub unit Int
+}
+
+impl ExhaustivenessGate {
+    pure fn build_compiler_enum_set() collections.Set[Text] {
+        var s = collections.Set[Text].new()
+        let items = [
+            "ExprKind", "StmtKind", "TyKind", "DeclKind", "MirOpKind", "MirTermKind", "MirTypeKind",
+            "BinOpKind", "UnOpKind", "AssignOpKind", "PatKind", "TypeKind", "AliasKind", "CowMutMode",
+            "ClauseStatus", "ClauseKind", "FnClauseKind", "PrecondKind", "DiagCode", "ProofTier",
+            "SymKind", "LinearState", "GatePolarity", "L0BvOp"
+        ]
+        var i = 0
+        while i < items.len()
+            invariant 0 <= i && i <= items.len()
+        {
+            discard s.insert(items[i])
+            i += 1
+        }
+        s
+    }
+
+    pure fn is_unqual_compiler_variant(name Text) Bool {
+        let n = name.len()
+        if n < 3 {
+            return false
+        }
+        let b0 = name.byte_at(0)
+        if !(b0 >= b'A' && b0 <= b'Z') {
+            return false
+        }
+        let plen = if name.starts_with("Assign") || name.starts_with("Clause") {
+            6
+        } else if name.starts_with("Alias") {
+            5
+        } else if name.starts_with("Term") {
+            4
+        } else if name.starts_with("Bin") || name.starts_with("Pat") || name.starts_with("Cow")
+            || name.starts_with("Pre") || name.starts_with("Sym") || name.starts_with("Lin")
+        {
+            3
+        } else if name.starts_with("Ex") || name.starts_with("St") || name.starts_with("Ty")
+            || name.starts_with("Dk") || name.starts_with("Op") || name.starts_with("Mt")
+            || name.starts_with("Un") || name.starts_with("Fn") || name.starts_with("Bv")
+        {
+            2
+        } else {
+            0
+        }
+        if plen > 0 && n > plen {
+            let next_ch = name.byte_at(plen)
+            return next_ch >= b'A' && next_ch <= b'Z'
+        }
+        false
+    }
+
+    pure fn has_wildcard_allow_comment(line Text) Bool {
+        let Some(cpos) = line.find("//") else {
+            return false
+        }
+        let comment = line[cpos + 2..]
+        let n = comment.len()
+        var i = 0
+        while i < n && SourceScanner.is_space_byte(comment.byte_at(i)) {
+            i += 1
+        }
+        if n - i < 6 || comment[i..i + 6] != "@allow" {
+            return false
+        }
+        i += 6
+        while i < n && SourceScanner.is_space_byte(comment.byte_at(i)) {
+            i += 1
+        }
+        if i >= n || comment.byte_at(i) != b'(' {
+            return false
+        }
+        i += 1
+        while i < n && SourceScanner.is_space_byte(comment.byte_at(i)) {
+            i += 1
+        }
+        if n - i < 14 || comment[i..i + 14] != "wildcard_match" {
+            return false
+        }
+        i += 14
+        while i < n && SourceScanner.is_space_byte(comment.byte_at(i)) {
+            i += 1
+        }
+        if i >= n || comment.byte_at(i) != b':' {
+            return false
+        }
+        i += 1
+        while i < n && SourceScanner.is_space_byte(comment.byte_at(i)) {
+            i += 1
+        }
+        if i >= n || comment.byte_at(i) == b')' {
+            return false
+        }
+        while i < n && comment.byte_at(i) != b')' {
+            i += 1
+        }
+        i < n && comment.byte_at(i) == b')'
+    }
+
+    pure fn collect_enum_typed_vars(raw Text, enum_names collections.Set[Text]) collections.Set[Text] {
+        var vars = collections.Set[Text].new()
+        let n = raw.len()
+        var i = 0
+        while i < n {
+            if SourceScanner.is_ident_start(raw.byte_at(i)) {
+                let vstart = i
+                var j = i + 1
+                while j < n && SourceScanner.is_word_byte(raw.byte_at(j)) {
+                    j += 1
+                }
+                var k = j
+                while k < n && SourceScanner.is_space_byte(raw.byte_at(k)) {
+                    k += 1
+                }
+                if k < n && raw.byte_at(k) == b':' {
+                    k += 1
+                    while k < n && SourceScanner.is_space_byte(raw.byte_at(k)) {
+                        k += 1
+                    }
+                }
+                if k > j && k < n && SourceScanner.is_ident_start(raw.byte_at(k)) {
+                    let t1s = k
+                    k += 1
+                    while k < n && SourceScanner.is_word_byte(raw.byte_at(k)) {
+                        k += 1
+                    }
+                    var ty_start = t1s
+                    var ty_end = k
+                    if k < n && raw.byte_at(k) == b'.' && k + 1 < n
+                        && SourceScanner.is_ident_start(raw.byte_at(k + 1)) {
+                        ty_start = k + 1
+                        var m = ty_start + 1
+                        while m < n && SourceScanner.is_word_byte(raw.byte_at(m)) {
+                            m += 1
+                        }
+                        ty_end = m
+                    }
+                    let first_ty = raw.byte_at(ty_start)
+                    if first_ty >= b'A' && first_ty <= b'Z' && enum_names.contains(raw[ty_start..ty_end]) {
+                        discard vars.insert(raw[vstart..j])
+                    }
+                }
+                i = j
+            } else {
+                i += 1
+            }
+        }
+        vars
+    }
+
+    pure fn tokenize_source(raw Text) List[ScanTok] {
+        var toks List[ScanTok] = []
+        let n = raw.len()
+        var i = 0
+        var line = 1
+        while i < n {
+            let ch = raw.byte_at(i)
+            if ch == 10 {
+                if line < 9223372036854775807 {
+                    line += 1
+                }
+                i += 1
+                continue
+            }
+            if ch.match(32 | 9 | 13) {
+                i += 1
+                continue
+            }
+            if ch == b'/' && n - i >= 2 && raw.byte_at(i + 1) == b'/' {
+                i += 2
+                while i < n && raw.byte_at(i) != 10 {
+                    i += 1
+                }
+                continue
+            }
+            if ch == b'/' && n - i >= 2 && raw.byte_at(i + 1) == b'*' {
+                i += 2
+                while n - i >= 2 && !(raw.byte_at(i) == b'*' && raw.byte_at(i + 1) == b'/') {
+                    if raw.byte_at(i) == 10 && line < 9223372036854775807 {
+                        line += 1
+                    }
+                    i += 1
+                }
+                i = if n - i >= 2 { i + 2 } else { n }
+                continue
+            }
+            if ch == b'"' {
+                let start_ln = line
+                i = ExhaustivenessGate.skip_string_lit(raw, i, line)
+                toks.push(ScanTok.new(ScanTokKind.Str, 0, 0, start_ln))
+                continue
+            }
+            if ch == b'\'' {
+                let start_ln = line
+                i += 1
+                while i < n {
+                    let c2 = raw.byte_at(i)
+                    if c2 == b'\\' && n - i >= 2 {
+                        i += 2
+                        continue
+                    }
+                    i += 1
+                    if c2 == b'\'' {
+                        break
+                    }
+                }
+                toks.push(ScanTok.new(ScanTokKind.Char, 0, 0, start_ln))
+                continue
+            }
+            if ch == b'=' && n - i >= 2 && raw.byte_at(i + 1) == b'>' {
+                toks.push(ScanTok.new(ScanTokKind.Arrow, 0, 0, line))
+                i += 2
+                continue
+            }
+            if SourceScanner.is_ident_start(ch) {
+                let start = i
+                i += 1
+                while i < n && SourceScanner.is_word_byte(raw.byte_at(i)) {
+                    i += 1
+                }
+                toks.push(ScanTok.new(ScanTokKind.Ident, start, i, line))
+                continue
+            }
+            if SourceScanner.is_digit_byte(ch) {
+                i += 1
+                while i < n && SourceScanner.is_word_byte(raw.byte_at(i)) {
+                    i += 1
+                }
+                toks.push(ScanTok.new(ScanTokKind.Num, 0, 0, line))
+                continue
+            }
+            let pkind = ExhaustivenessGate.punct_kind(ch)
+            toks.push(ScanTok.new(pkind, 0, 0, line))
+            i += 1
+        }
+        toks
+    }
+
+    pub pure fn skip_string_lit(raw Text, start Int, inout line Int) Int {
+        let n = raw.len()
+        if start < 0 || start >= n {
+            return n
+        }
+        var i = start
+        if n - i >= 3 && raw[i..i + 3] == "\"\"\"" {
+            i += 3
+            while n - i >= 3 && raw[i..i + 3] != "\"\"\"" {
+                if raw.byte_at(i) == 10 && line < 9223372036854775807 {
+                    line += 1
+                }
+                i += 1
+            }
+            return if n - i >= 3 { i + 3 } else { n }
+        }
+        i += 1
+        while i < n {
+            let c2 = raw.byte_at(i)
+            if c2 == b'\\' && n - i >= 2 {
+                if raw.byte_at(i + 1) == 10 && line < 9223372036854775807 {
+                    line += 1
+                }
+                i += 2
+                continue
+            }
+            if c2 == 10 && line < 9223372036854775807 {
+                line += 1
+            }
+            i += 1
+            if c2 == b'"' {
+                break
+            }
+        }
+        i
+    }
+
+    pure fn punct_kind(ch Int) ScanTokKind {
+        match ch {
+            123 => ScanTokKind.LBrace
+            125 => ScanTokKind.RBrace
+            40 => ScanTokKind.LParen
+            41 => ScanTokKind.RParen
+            91 => ScanTokKind.LBrack
+            93 => ScanTokKind.RBrack
+            44 => ScanTokKind.Comma
+            59 => ScanTokKind.Semi
+            124 => ScanTokKind.Pipe
+            46 => ScanTokKind.Dot
+            _ => ScanTokKind.Sym
+        }
+    }
+
+    pure fn extract_arm_pattern(raw Text, toks List[ScanTok], seg_start Int, arrow_idx Int) List[ScanTok] {
+        let ntoks = toks.len()
+        var end = if arrow_idx > ntoks { ntoks } else { arrow_idx }
+        var pdepth = 0
+        var bdepth = 0
+        var k = if seg_start >= 0 { seg_start } else { 0 }
+        while k < end && k < ntoks {
+            let tk = toks[k]
+            if tk.kind.match(ScanTokKind.LParen | ScanTokKind.LBrack) {
+                pdepth += 1
+            } else if tk.kind.match(ScanTokKind.RParen | ScanTokKind.RBrack) && pdepth > 0 {
+                pdepth -= 1
+            } else if tk.kind.tag() == ScanTokKind.LBrace.tag() {
+                bdepth += 1
+            } else if tk.kind.tag() == ScanTokKind.RBrace.tag() && bdepth > 0 {
+                bdepth -= 1
+            } else if pdepth == 0 && bdepth == 0 && tk.is_ident_eq(raw, "if") {
+                end = k
+                break
+            }
+            k += 1
+        }
+        var rev List[ScanTok] = []
+        var idx = end - 1
+        var need_connector = false
+        let low = if seg_start >= 0 { seg_start } else { 0 }
+        while idx >= low && idx < ntoks {
+            let tk = toks[idx]
+            if tk.kind.match(ScanTokKind.Comma | ScanTokKind.Semi | ScanTokKind.LBrace | ScanTokKind.Arrow) {
+                break
+            }
+            if tk.kind.match(ScanTokKind.RParen | ScanTokKind.RBrack) {
+                if need_connector {
+                    break
+                }
+                let close_tag = tk.kind.tag()
+                let open_tag = if close_tag == ScanTokKind.RParen.tag() {
+                    ScanTokKind.LParen.tag()
+                } else {
+                    ScanTokKind.LBrack.tag()
+                }
+                var d = 1
+                rev.push(tk)
+                idx -= 1
+                while idx >= low && idx < ntoks && d > 0 {
+                    let cur = toks[idx]
+                    if cur.kind.tag() == close_tag {
+                        d += 1
+                    } else if cur.kind.tag() == open_tag {
+                        d -= 1
+                    }
+                    rev.push(cur)
+                    idx -= 1
+                }
+                need_connector = false
+                continue
+            }
+            if tk.kind.match(ScanTokKind.Pipe | ScanTokKind.Dot) {
+                rev.push(tk)
+                need_connector = false
+                idx -= 1
+                continue
+            }
+            if tk.kind.match(ScanTokKind.Ident | ScanTokKind.Num | ScanTokKind.Str | ScanTokKind.Char) {
+                if need_connector {
+                    break
+                }
+                rev.push(tk)
+                need_connector = true
+                idx -= 1
+                continue
+            }
+            break
+        }
+        var out List[ScanTok] = []
+        var r = rev.len() - 1
+        while r >= 0 && r < rev.len()
+            invariant -1 <= r && r < rev.len()
+        {
+            out.push(rev[r])
+            r -= 1
+        }
+        out
+    }
+
+    pure fn is_compiler_enum_match(
+        raw Text,
+        arms List[List[ScanTok]],
+        toks List[ScanTok],
+        scrut_start Int,
+        scrut_end Int,
+        enum_names collections.Set[Text],
+        enum_typed_vars collections.Set[Text]
+    ) Bool {
+        var ai = 0
+        while ai < arms.len()
+            invariant 0 <= ai && ai <= arms.len()
+        {
+            let pat = arms[ai]
+            var pi = 0
+            while pi < pat.len()
+                invariant 0 <= pi && pi <= pat.len()
+            {
+                let tk = pat[pi]
+                if tk.kind.tag() == ScanTokKind.Ident.tag() {
+                    let v = tk.text(raw)
+                    if enum_names.contains(v) || ExhaustivenessGate.is_unqual_compiler_variant(v) {
+                        return true
+                    }
+                } else if tk.kind.tag() == ScanTokKind.Dot.tag() && pi > 0
+                    && enum_names.contains(pat[pi - 1].text(raw))
+                {
+                    return true
+                }
+                pi += 1
+            }
+            ai += 1
+        }
+        if scrut_start < scrut_end && scrut_start >= 0 && scrut_end <= toks.len() {
+            var has_tag = false
+            var last_ident = ""
+            var si = scrut_start
+            while si < scrut_end
+                invariant 0 <= si && si <= scrut_end
+            {
+                if toks[si].kind.tag() == ScanTokKind.Ident.tag() {
+                    let v = toks[si].text(raw)
+                    if v == "tag" {
+                        has_tag = true
+                    }
+                    last_ident = v
+                }
+                si += 1
+            }
+            if !has_tag {
+                if scrut_end - scrut_start == 1 && toks[scrut_start].kind.tag() == ScanTokKind.Ident.tag() {
+                    if enum_typed_vars.contains(toks[scrut_start].text(raw)) {
+                        return true
+                    }
+                }
+                if last_ident.match("kind" | "bin_op" | "un_op" | "assign_op") {
+                    return true
+                }
+            }
+        }
+        false
+    }
+
+    pure fn find_match_brace(toks List[ScanTok], match_idx Int, is_postfix Bool) Int {
+        let ntoks = toks.len()
+        if match_idx < 0 || match_idx >= ntoks {
+            return -1
+        }
+        if is_postfix {
+            if match_idx + 1 < ntoks && toks[match_idx + 1].kind.tag() == ScanTokKind.LBrace.tag() {
+                return match_idx + 1
+            }
+            return -1
+        }
+        var k = match_idx + 1
+        var pd = 0
+        while k < ntoks {
+            let tk = toks[k].kind
+            if tk.match(ScanTokKind.LParen | ScanTokKind.LBrack) {
+                pd += 1
+            } else if tk.match(ScanTokKind.RParen | ScanTokKind.RBrack) && pd > 0 {
+                pd -= 1
+            } else if pd == 0 && tk.tag() == ScanTokKind.LBrace.tag() {
+                return k
+            } else if pd == 0 && tk.match(ScanTokKind.Semi | ScanTokKind.RBrace) {
+                return -1
+            }
+            k += 1
+        }
+        -1
+    }
+
+    pure fn collect_match_arms(raw Text, toks List[ScanTok], brace_idx Int) List[List[ScanTok]] {
+        var arms List[List[ScanTok]] = []
+        let ntoks = toks.len()
+        if brace_idx < 0 || brace_idx >= ntoks {
+            return arms
+        }
+        var depth = 0
+        var pdepth = 0
+        var pos = brace_idx
+        var seg_start = brace_idx + 1
+        while pos < ntoks {
+            let tk = toks[pos].kind
+            if tk.tag() == ScanTokKind.LBrace.tag() {
+                depth += 1
+            } else if tk.tag() == ScanTokKind.RBrace.tag() && depth > 0 {
+                depth -= 1
+                if depth == 0 {
+                    break
+                }
+            } else if depth == 1 {
+                if tk.match(ScanTokKind.LParen | ScanTokKind.LBrack) {
+                    pdepth += 1
+                } else if tk.match(ScanTokKind.RParen | ScanTokKind.RBrack) && pdepth > 0 {
+                    pdepth -= 1
+                } else if pdepth == 0 && tk.tag() == ScanTokKind.Arrow.tag() {
+                    arms.push(ExhaustivenessGate.extract_arm_pattern(raw, toks, seg_start, pos))
+                    seg_start = pos + 1
+                }
+            }
+            pos += 1
+        }
+        arms
+    }
+
+    pure fn audit_enum_arms(
+        raw Text,
+        rel Text,
+        lines List[Text],
+        arms List[List[ScanTok]],
+        allow_wildcard_files collections.Set[Text],
+        inout errors List[Text]
+    ) {
+        let nlines = lines.len()
+        var ai = 0
+        while ai < arms.len()
+            invariant 0 <= ai && ai <= arms.len()
+        {
+            let pat = arms[ai]
+            var pd = 0
+            var pi = 0
+            while pi < pat.len()
+                invariant 0 <= pi && pi <= pat.len() && pd >= 0
+            {
+                let tk = pat[pi]
+                if tk.kind.match(ScanTokKind.LParen | ScanTokKind.LBrack) {
+                    pd += 1
+                } else if tk.kind.match(ScanTokKind.RParen | ScanTokKind.RBrack) && pd > 0 {
+                    pd -= 1
+                } else if pd == 0 && tk.is_ident_eq(raw, "_") {
+                    let pln = tk.line
+                    let cur_line = if pln >= 1 && pln - 1 < nlines { lines[pln - 1] } else { "" }
+                    let prev_line = if pln >= 2 && pln - 2 < nlines { lines[pln - 2] } else { "" }
+                    let has_allow = ExhaustivenessGate.has_wildcard_allow_comment(cur_line)
+                        || ExhaustivenessGate.has_wildcard_allow_comment(prev_line)
+                    if !allow_wildcard_files.contains(rel) {
+                        errors.push(
+                            "[H22:compiler-enum-exhaustiveness] " ++ rel ++ ":" ++ pln.to_text()
+                            ++ ": forbidden `_ =>` wildcard on closed compiler enum in soundness-critical dispatcher (enumerate every variant explicitly)"
+                        )
+                    } else if !has_allow {
+                        errors.push(
+                            "[H22:compiler-enum-exhaustiveness] " ++ rel ++ ":" ++ pln.to_text()
+                            ++ ": unannotated `_ =>` wildcard on closed compiler enum (enumerate variants, use enum total helper / `.match(...)`, or annotate `// @allow(wildcard_match: <reason>)` for fail-closed fallback)"
+                        )
+                    }
+                    break
+                }
+                pi += 1
+            }
+            ai += 1
+        }
+    }
+
+    pure fn scan_file_content(
+        rel Text,
+        raw Text,
+        enum_names collections.Set[Text],
+        allow_wildcard_files collections.Set[Text],
+        inout errors List[Text]
+    ) {
+        if !raw.contains("match") || !raw.contains("=>") {
+            return
+        }
+        let lines = raw.lines()
+        let toks = ExhaustivenessGate.tokenize_source(raw)
+        let enum_typed_vars = ExhaustivenessGate.collect_enum_typed_vars(raw, enum_names)
+        let ntoks = toks.len()
+        var ti = 0
+        while ti < ntoks
+            invariant 0 <= ti && ti <= ntoks
+        {
+            if toks[ti].is_ident_eq(raw, "match") {
+                if ti + 1 < ntoks && toks[ti + 1].kind.tag() == ScanTokKind.LParen.tag() {
+                    ti += 1
+                    continue
+                }
+                let is_postfix = ti > 0 && toks[ti - 1].kind.tag() == ScanTokKind.Dot.tag()
+                let brace_idx = ExhaustivenessGate.find_match_brace(toks, ti, is_postfix)
+                if brace_idx < 0 || brace_idx >= ntoks {
+                    ti += 1
+                    continue
+                }
+                let scrut_start = if !is_postfix { ti + 1 } else if ti >= 4 { ti - 4 } else { 0 }
+                let scrut_end = if !is_postfix { brace_idx } else if ti >= 1 { ti - 1 } else { 0 }
+                let arms = ExhaustivenessGate.collect_match_arms(raw, toks, brace_idx)
+                if arms.len() > 0 && ExhaustivenessGate.is_compiler_enum_match(
+                    raw,
+                    arms,
+                    toks,
+                    scrut_start,
+                    scrut_end,
+                    enum_names,
+                    enum_typed_vars
+                ) {
+                    ExhaustivenessGate.audit_enum_arms(raw, rel, lines, arms, allow_wildcard_files, errors)
+                }
+            }
+            ti += 1
+        }
+    }
+
+    /// H22: Enforce 3-tier ergonomic exhaustiveness on closed compiler enums in `verify/` and `mir/`.
+    pub fn check_h22_compiler_enum_exhaustiveness(inout walker RepoWalker, inout errors List[Text]) {
+        let enum_names = ExhaustivenessGate.build_compiler_enum_set()
+        var allow_wildcard_files = collections.Set[Text].new()
+        discard allow_wildcard_files.insert("packages/taut-compiler/verify/l0_counterexample.taut")
+        discard allow_wildcard_files.insert("packages/taut-compiler/verify/l0_bridge.taut")
+        let subs = ["packages/taut-compiler/verify", "packages/taut-compiler/mir"]
+        var si = 0
+        while si < subs.len()
+            invariant 0 <= si && si <= subs.len()
+        {
+            let files = walker.iter_ext_files(subs[si], ".taut")
+            var fi = 0
+            while fi < files.len()
+                invariant 0 <= fi && fi <= files.len()
+            {
+                let f = files[fi]
+                if !f.rel_path.ends_with("_test.taut") && !f.rel_path.contains("/fixtures/") {
+                    match walker.read_raw(
+                        f.abs_path,
+                        f.rel_path,
+                        "H22:compiler-enum-exhaustiveness",
+                        errors
+                    ) {
+                        Some(raw) => {
+                            ExhaustivenessGate.scan_file_content(
+                                f.rel_path,
+                                raw,
+                                enum_names,
+                                allow_wildcard_files,
+                                errors
+                            )
+                        }
+                        None => {}
+                    }
+                }
+                fi += 1
+            }
+            si += 1
+        }
+    }
+}

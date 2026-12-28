@@ -1,0 +1,415 @@
+// tools/sync_site/perf_model.taut — Typed JSON parser for `benchmarks/latest_perf.json` & `taut_meta.json`.
+
+import std.collections
+import std.encoding.json
+
+pub record LangBenchMs {
+    pub taut Float
+    pub c    Float
+    pub rust Float
+    pub go   Float
+}
+
+pub record GeomeanGroup {
+    pub count               Int
+    pub taut_vs_c_geomean   Float
+    pub taut_vs_rust_geomean Float
+    pub taut_vs_go_geomean  Float
+}
+
+pub record SizeRangeKb {
+    pub min_kb    Float
+    pub median_kb Float
+    pub max_kb    Float
+}
+
+pub record FormalTotals {
+    pub loc                    Int
+    pub annotation_lines       Int
+    pub annotation_density_pct Float
+    pub zero_annotation_proofs Int
+    pub contract_proofs        Int
+    pub bounds_checks_elided   Int
+    pub overflow_free_ops      Int
+    pub nonzero_divs_proved    Int
+    pub farkas_kernel_audited  Int
+}
+
+pub record C10kHttpSide {
+    pub binary_kb     Float
+    pub idle_0_rss_mb Float
+    pub low_100_rss_mb Float
+    pub peak_rss_mb   Float
+    pub qps           Float
+    pub p99_us        Float
+}
+
+pub record C10kTailSide {
+    pub p9999_ns Float
+    pub max_ns   Float
+}
+
+pub record C50kTaskSide {
+    pub elapsed_us  Float
+    pub peak_rss_mb Float
+}
+
+pub record C10kData {
+    pub present     Bool
+    pub http_taut   C10kHttpSide
+    pub http_go     C10kHttpSide
+    pub tail_taut   C10kTailSide
+    pub tail_go     C10kTailSide
+    pub tasks_taut  C50kTaskSide
+    pub tasks_go    C50kTaskSide
+}
+
+pub record PerfData {
+    pub cpu_brand         Text
+    pub git_sha           Text
+    pub all_15            GeomeanGroup
+    pub containers_6      GeomeanGroup
+    pub size_c            SizeRangeKb
+    pub size_taut         SizeRangeKb
+    pub size_rust         SizeRangeKb
+    pub size_go           SizeRangeKb
+    pub http_rps_size_kb  Float
+    pub comp_taut_check_ms Float
+    pub comp_taut_ms      Float
+    pub comp_c_ms         Float
+    pub comp_rust_ms      Float
+    pub comp_go_ms        Float
+    pub fc_bench          FormalTotals
+    pub fc_stdlib         FormalTotals
+    pub gemm2k_taut_ms    Float
+    pub gemm2k_taut_tflops Float
+    pub gemm2k_mps_tflops Float
+    pub gemm2k_pct_of_mps Float
+    pub fa128_tflops      Float
+    pub rms_gbps          Float
+    pub q4_gbps           Float
+    pub py_build_ms       Float
+    pub py_so_kb          Float
+    pub py_1t_speedup     Float
+    pub py_dot_speedup    Float
+    pub py_scale_2        Float
+    pub py_scale_4        Float
+    pub py_scale_8        Float
+    pub scale_functions   Int
+    pub scale_proofs      Int
+    pub scale_cold_par_ms Float
+    pub scale_inc_1fn_ms  Float
+    pub scale_warm_ms     Float
+    pub scale_fastbin_ms  Float
+    pub scale_sp_par      Float
+    pub scale_sp_warm     Float
+    pub scale_sp_fastbin  Float
+    pub stage3_wall_ms    Float
+    pub compiler_bin_mb   Float
+    pub benches           collections.Map[Text, LangBenchMs]
+    pub c10k              C10kData
+}
+
+pub record PerfParser {
+    pub unit Int
+}
+
+impl PerfParser {
+    pure fn req_obj(v json.JsonValue, key Text) Result[json.JsonValue, Text] {
+        match v.get(key) {
+            Some(child) => Ok(child)
+            None => Err("missing JSON key `" ++ key ++ "`")
+        }
+    }
+
+    pure fn req_str(v json.JsonValue, key Text) Result[Text, Text] {
+        match v.get_str(key) {
+            Some(s) => Ok(s)
+            None => Err("missing string key `" ++ key ++ "`")
+        }
+    }
+
+    pure fn req_int(v json.JsonValue, key Text) Result[Int, Text] {
+        match v.get_int(key) {
+            Some(n) => Ok(n)
+            None => Err("missing integer key `" ++ key ++ "`")
+        }
+    }
+
+    pure fn req_float(v json.JsonValue, key Text) Result[Float, Text] {
+        match v.get_float(key) {
+            Some(x) => Ok(x)
+            None => Err("missing numeric key `" ++ key ++ "`")
+        }
+    }
+
+    pure fn parse_geomean(v json.JsonValue) Result[GeomeanGroup, Text] {
+        Ok(GeomeanGroup {
+                count = PerfParser.req_int(v, "count")?,
+                taut_vs_c_geomean = PerfParser.req_float(v, "taut_vs_c_geomean")?,
+                taut_vs_rust_geomean = PerfParser.req_float(v, "taut_vs_rust_geomean")?,
+                taut_vs_go_geomean = PerfParser.req_float(v, "taut_vs_go_geomean")?
+        })
+    }
+
+    pure fn parse_size_range(v json.JsonValue) Result[SizeRangeKb, Text] {
+        Ok(SizeRangeKb {
+                min_kb = PerfParser.req_float(v, "min_kb")?,
+                median_kb = PerfParser.req_float(v, "median_kb")?,
+                max_kb = PerfParser.req_float(v, "max_kb")?
+        })
+    }
+
+    pure fn parse_formal_totals(v json.JsonValue) Result[FormalTotals, Text] {
+        Ok(FormalTotals {
+                loc = PerfParser.req_int(v, "loc")?,
+                annotation_lines = PerfParser.req_int(v, "annotation_lines")?,
+                annotation_density_pct = PerfParser.req_float(v, "annotation_density_pct")?,
+                zero_annotation_proofs = PerfParser.req_int(v, "zero_annotation_proofs")?,
+                contract_proofs = PerfParser.req_int(v, "contract_proofs")?,
+                bounds_checks_elided = PerfParser.req_int(v, "bounds_checks_elided")?,
+                overflow_free_ops = PerfParser.req_int(v, "overflow_free_ops")?,
+                nonzero_divs_proved = PerfParser.req_int(v, "nonzero_divs_proved")?,
+                farkas_kernel_audited = PerfParser.req_int(v, "farkas_kernel_audited")?
+        })
+    }
+
+    pure fn parse_benches(root json.JsonValue) Result[collections.Map[Text, LangBenchMs], Text] {
+        let cas = PerfParser.req_obj(root, "cpu_and_size")?
+        let arr = PerfParser.req_obj(cas, "benchmarks")?
+        var out = collections.Map[Text, LangBenchMs].new()
+        let n = arr.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            match arr.at(i) {
+                Some(b) => {
+                    let name = PerfParser.req_str(b, "name")?
+                    let res = PerfParser.req_obj(b, "results")?
+                    let t_ms = PerfParser.req_float(PerfParser.req_obj(res, "taut")?, "cpu_median_ms")?
+                    let c_ms = PerfParser.req_float(PerfParser.req_obj(res, "c")?, "cpu_median_ms")?
+                    let r_ms = PerfParser.req_float(PerfParser.req_obj(res, "rust")?, "cpu_median_ms")?
+                    let g_ms = PerfParser.req_float(PerfParser.req_obj(res, "go")?, "cpu_median_ms")?
+                    out.set(name, LangBenchMs { taut = t_ms, c = c_ms, rust = r_ms, go = g_ms })
+                }
+                None => {}
+            }
+            i += 1
+        }
+        Ok(out)
+    }
+
+    pure fn parse_http_side(v json.JsonValue) Result[C10kHttpSide, Text] {
+        let c10k = PerfParser.req_obj(v, "c10k")?
+        Ok(C10kHttpSide {
+                binary_kb = PerfParser.req_float(v, "binary_kb")?,
+                idle_0_rss_mb = PerfParser.req_float(v, "idle_0_rss_mb")?,
+                low_100_rss_mb = PerfParser.req_float(v, "low_100_rss_mb")?,
+                peak_rss_mb = PerfParser.req_float(v, "peak_rss_mb")?,
+                qps = PerfParser.req_float(c10k, "qps")?,
+                p99_us = PerfParser.req_float(c10k, "p99_us")?
+        })
+    }
+
+    pure fn parse_c10k(root json.JsonValue) Result[C10kData, Text] {
+        let zero_http = C10kHttpSide { binary_kb = 0.0, idle_0_rss_mb = 0.0, low_100_rss_mb = 0.0, peak_rss_mb = 0.0, qps = 0.0, p99_us = 0.0 }
+        let zero_tail = C10kTailSide { p9999_ns = 0.0, max_ns = 0.0 }
+        let zero_tasks = C50kTaskSide { elapsed_us = 0.0, peak_rss_mb = 0.0 }
+        let Some(c10k_v) = root.get("c10k_vs_go") else {
+            return Ok(C10kData {
+                    present = false,
+                    http_taut = zero_http,
+                    http_go = zero_http,
+                    tail_taut = zero_tail,
+                    tail_go = zero_tail,
+                    tasks_taut = zero_tasks,
+                    tasks_go = zero_tasks
+            })
+        }
+        let Some(http_v) = c10k_v.get("http_c10k") else {
+            return Ok(C10kData {
+                    present = false,
+                    http_taut = zero_http,
+                    http_go = zero_http,
+                    tail_taut = zero_tail,
+                    tail_go = zero_tail,
+                    tasks_taut = zero_tasks,
+                    tasks_go = zero_tasks
+            })
+        }
+        let tail_v = PerfParser.req_obj(c10k_v, "live_heap_tail_latency")?
+        let tasks_v = PerfParser.req_obj(c10k_v, "c50k_parallel_tasks")?
+        let tt = PerfParser.req_obj(tail_v, "taut")?
+        let tg = PerfParser.req_obj(tail_v, "go")?
+        let pt = PerfParser.req_obj(tasks_v, "taut")?
+        let pg = PerfParser.req_obj(tasks_v, "go")?
+        Ok(C10kData {
+                present = true,
+                http_taut = PerfParser.parse_http_side(PerfParser.req_obj(http_v, "taut")?)?,
+                http_go = PerfParser.parse_http_side(PerfParser.req_obj(http_v, "go")?)?,
+                tail_taut = C10kTailSide {
+                    p9999_ns = PerfParser.req_float(tt, "p9999_ns")?,
+                    max_ns = PerfParser.req_float(tt, "max_ns")?
+                },
+                tail_go = C10kTailSide {
+                    p9999_ns = PerfParser.req_float(tg, "p9999_ns")?,
+                    max_ns = PerfParser.req_float(tg, "max_ns")?
+                },
+                tasks_taut = C50kTaskSide {
+                    elapsed_us = PerfParser.req_float(pt, "elapsed_us")?,
+                    peak_rss_mb = PerfParser.req_float(pt, "peak_rss_mb")?
+                },
+                tasks_go = C50kTaskSide {
+                    elapsed_us = PerfParser.req_float(pg, "elapsed_us")?,
+                    peak_rss_mb = PerfParser.req_float(pg, "peak_rss_mb")?
+                }
+        })
+    }
+
+    pure fn find_http_rps_size_kb(dev json.JsonValue) Result[Float, Text] {
+        let apps = PerfParser.req_obj(dev, "real_apps")?
+        let n = apps.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            match apps.at(i) {
+                Some(a) => {
+                    if (a.get_str("name") ?? "") == "http_rps_bench" {
+                        return PerfParser.req_float(a, "size_kb")
+                    }
+                }
+                None => {}
+            }
+            i += 1
+        }
+        Err("missing `http_rps_bench` entry in `dev_loop_and_artifacts.real_apps`")
+    }
+
+    pure fn find_gemm2k(gpu json.JsonValue) Result[json.JsonValue, Text] {
+        let arr = PerfParser.req_obj(gpu, "gemm_f16")?
+        let n = arr.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            match arr.at(i) {
+                Some(g) => {
+                    if (g.get_int("n") ?? 0) == 2048 {
+                        return Ok(g)
+                    }
+                }
+                None => {}
+            }
+            i += 1
+        }
+        Err("missing `n == 2048` entry in `gpu_mojo_parity.gemm_f16`")
+    }
+
+    pure fn find_fa128(gpu json.JsonValue) Result[json.JsonValue, Text] {
+        let arr = PerfParser.req_obj(gpu, "flash_attn_f16")?
+        let n = arr.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            match arr.at(i) {
+                Some(f) => {
+                    if (f.get_str("shape") ?? "").ends_with("128") {
+                        return Ok(f)
+                    }
+                }
+                None => {}
+            }
+            i += 1
+        }
+        Err("missing `*128` entry in `gpu_mojo_parity.flash_attn_f16`")
+    }
+
+    pub pure fn parse_ai_meta(raw Text) Result[AiDemoMeta, Text] {
+        let v = match json.JsonValue.parse(raw) {
+            Ok(val) => val
+            Err(e) => {
+                return Err("failed to parse `site/ai-demo/taut_meta.json`: " ++ e.message)
+            }
+        }
+        Ok(AiDemoMeta.new(
+                PerfParser.req_int(v, "wasm_bytes")?,
+                PerfParser.req_int(v, "wgsl_bytes")?,
+                PerfParser.req_int(v, "kernel_count")?,
+                PerfParser.req_int(v, "total_proofs")?
+        ))
+    }
+
+    pub pure fn parse_perf(raw Text) Result[PerfData, Text] {
+        let root = match json.JsonValue.parse(raw) {
+            Ok(val) => val
+            Err(e) => {
+                return Err("failed to parse `benchmarks/latest_perf.json`: " ++ e.message)
+            }
+        }
+        let meta = PerfParser.req_obj(root, "meta")?
+        let csum = PerfParser.req_obj(root, "cpu_summary")?
+        let bs = PerfParser.req_obj(csum, "binary_sizes_kb")?
+        let comp = PerfParser.req_obj(PerfParser.req_obj(root, "compile_summary")?, "per_lang_ms")?
+        let fc = PerfParser.req_obj(root, "formal_coverage")?
+        let gpu = PerfParser.req_obj(root, "gpu_mojo_parity")?
+        let gemm2k = PerfParser.find_gemm2k(gpu)?
+        let fa128 = PerfParser.find_fa128(gpu)?
+        let py = PerfParser.req_obj(root, "python_nogil")?
+        let py_sc = PerfParser.req_obj(py, "scaling_compute")?
+        let scale = PerfParser.req_obj(root, "compiler_scale")?
+        let sc_proj = PerfParser.req_obj(scale, "project")?
+        let sc_time = PerfParser.req_obj(scale, "timings_ms")?
+        let sc_sp = PerfParser.req_obj(scale, "speedups")?
+        let dev = PerfParser.req_obj(root, "dev_loop_and_artifacts")?
+        let s3 = PerfParser.req_obj(dev, "stage3_bootstrap")?
+
+        Ok(PerfData {
+                cpu_brand = PerfParser.req_str(meta, "cpu_brand")?,
+                git_sha = PerfParser.req_str(meta, "git_sha")?,
+                all_15 = PerfParser.parse_geomean(PerfParser.req_obj(csum, "all_15")?)?,
+                containers_6 = PerfParser.parse_geomean(PerfParser.req_obj(csum, "containers_6")?)?,
+                size_c = PerfParser.parse_size_range(PerfParser.req_obj(bs, "c")?)?,
+                size_taut = PerfParser.parse_size_range(PerfParser.req_obj(bs, "taut")?)?,
+                size_rust = PerfParser.parse_size_range(PerfParser.req_obj(bs, "rust")?)?,
+                size_go = PerfParser.parse_size_range(PerfParser.req_obj(bs, "go")?)?,
+                http_rps_size_kb = PerfParser.find_http_rps_size_kb(dev)?,
+                comp_taut_check_ms = PerfParser.req_float(PerfParser.req_obj(comp, "taut_check")?, "median_ms")?,
+                comp_taut_ms = PerfParser.req_float(PerfParser.req_obj(comp, "taut")?, "median_ms")?,
+                comp_c_ms = PerfParser.req_float(PerfParser.req_obj(comp, "c")?, "median_ms")?,
+                comp_rust_ms = PerfParser.req_float(PerfParser.req_obj(comp, "rust")?, "median_ms")?,
+                comp_go_ms = PerfParser.req_float(PerfParser.req_obj(comp, "go")?, "median_ms")?,
+                fc_bench = PerfParser.parse_formal_totals(PerfParser.req_obj(PerfParser.req_obj(fc, "benchmarks")?, "totals")?)?,
+                fc_stdlib = PerfParser.parse_formal_totals(PerfParser.req_obj(PerfParser.req_obj(fc, "stdlib_collections")?, "totals")?)?,
+                gemm2k_taut_ms = PerfParser.req_float(gemm2k, "taut_ms")?,
+                gemm2k_taut_tflops = PerfParser.req_float(gemm2k, "taut_tflops")?,
+                gemm2k_mps_tflops = PerfParser.req_float(gemm2k, "mps_tflops")?,
+                gemm2k_pct_of_mps = PerfParser.req_float(gemm2k, "pct_of_mps")?,
+                fa128_tflops = PerfParser.req_float(fa128, "tflops")?,
+                rms_gbps = PerfParser.req_float(PerfParser.req_obj(gpu, "rmsnorm_f32")?, "gbps")?,
+                q4_gbps = PerfParser.req_float(PerfParser.req_obj(gpu, "q4_0_gemv")?, "gbps")?,
+                py_build_ms = PerfParser.req_float(py, "extension_build_ms")?,
+                py_so_kb = PerfParser.req_float(py, "extension_so_kb")?,
+                py_1t_speedup = PerfParser.req_float(py, "compute_1t_speedup_vs_python")?,
+                py_dot_speedup = PerfParser.req_float(py, "dot_f64_speedup_vs_python")?,
+                py_scale_2 = PerfParser.req_float(PerfParser.req_obj(py_sc, "2")?, "scaling_vs_1t")?,
+                py_scale_4 = PerfParser.req_float(PerfParser.req_obj(py_sc, "4")?, "scaling_vs_1t")?,
+                py_scale_8 = PerfParser.req_float(PerfParser.req_obj(py_sc, "8")?, "scaling_vs_1t")?,
+                scale_functions = PerfParser.req_int(sc_proj, "functions")?,
+                scale_proofs = PerfParser.req_int(sc_proj, "proofs_verified")?,
+                scale_cold_par_ms = PerfParser.req_float(sc_time, "cold_parallel_check")?,
+                scale_inc_1fn_ms = PerfParser.req_float(sc_time, "incremental_1fn_edit_check")?,
+                scale_warm_ms = PerfParser.req_float(sc_time, "warm_unchanged_check_median")?,
+                scale_fastbin_ms = PerfParser.req_float(sc_time, "warm_fastbin_aot_build_o2_median")?,
+                scale_sp_par = PerfParser.req_float(sc_sp, "parallel_vs_serial_cold")?,
+                scale_sp_warm = PerfParser.req_float(sc_sp, "warm_vs_cold_serial")?,
+                scale_sp_fastbin = PerfParser.req_float(sc_sp, "fastbin_vs_cold_aot_build")?,
+                stage3_wall_ms = PerfParser.req_float(s3, "total_wall_ms")?,
+                compiler_bin_mb = PerfParser.req_float(dev, "compiler_binary_mb")?,
+                benches = PerfParser.parse_benches(root)?,
+                c10k = PerfParser.parse_c10k(root)?
+        })
+    }
+}

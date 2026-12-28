@@ -1,0 +1,150 @@
+// tools/bench_dev_loop/main.taut — Pure-Taut CLI for reproducible dev-loop latency benchmarks.
+
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.path
+
+pub record BenchCli {
+    pub trials    Int
+    pub taut_path Text
+    pub json_out  Text
+    pub root_dir  Text
+    pub show_help Bool
+}
+
+impl BenchCli {
+    pub pure fn parse(argv List[Text]) Result[BenchCli, Text] {
+        var trials = 5
+        var taut_path = ""
+        var json_out = ""
+        var root_dir = "."
+        var show_help = false
+        var i = 0
+        while i < argv.len()
+            invariant 0 <= i && i <= argv.len()
+        {
+            let tok = argv[i]
+            if tok == "-h" || tok == "--help" {
+                show_help = true
+            } else if tok == "--trials" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--trials` requires an integer argument")
+                }
+                i += 1
+                let n = argv[i].parse_int()?
+                if n < 1 {
+                    return Err("`--trials` must be >= 1")
+                }
+                trials = n
+            } else if tok.starts_with("--trials=") {
+                let n = tok[9..].parse_int()?
+                if n < 1 {
+                    return Err("`--trials` must be >= 1")
+                }
+                trials = n
+            } else if tok == "--taut" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--taut` requires a binary path argument")
+                }
+                i += 1
+                taut_path = argv[i]
+            } else if tok.starts_with("--taut=") {
+                taut_path = tok[7..]
+            } else if tok == "--json" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--json` requires a file path argument")
+                }
+                i += 1
+                json_out = argv[i]
+            } else if tok.starts_with("--json=") {
+                json_out = tok[7..]
+            } else if tok == "--root" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--root` requires a directory argument")
+                }
+                i += 1
+                root_dir = argv[i]
+            } else if tok.starts_with("--root=") {
+                root_dir = tok[7..]
+            } else {
+                return Err("unrecognized argument: " ++ tok)
+            }
+            i += 1
+        }
+        Ok(BenchCli { trials, taut_path, json_out, root_dir, show_help })
+    }
+
+    pub fn print_help() {
+        io.println("usage: bench_dev_loop [-h] [--trials TRIALS] [--taut TAUT] [--json JSON] [--root ROOT]")
+        io.println("")
+        io.println("Reproducible developer inner-loop latency & artifact footprint benchmark.")
+        io.println("")
+        io.println("options:")
+        io.println("  -h, --help       show this help message and exit")
+        io.println("  --trials TRIALS  Number of independent trials per path (default: 5)")
+        io.println("  --taut TAUT      Path to taut binary (default: ./target/release/taut)")
+        io.println("  --json JSON      Optional path to write JSON summary report")
+        io.println("  --root ROOT      Repository root directory (default: .)")
+    }
+
+    pure fn resolve_path(base Text, p Text) Text {
+        if path.Path.is_absolute(p) {
+            path.Path.normalize(p)
+        } else {
+            path.Path.normalize(path.Path.join(base, p))
+        }
+    }
+
+    pub fn run(self) Int {
+        if self.show_help {
+            BenchCli.print_help()
+            return 0
+        }
+        let cwd = env.Env.cwd()
+        let abs_root = BenchCli.resolve_path(cwd, self.root_dir)
+        let abs_taut = if self.taut_path.is_empty() {
+            path.Path.join(abs_root, "target/release/taut")
+        } else {
+            BenchCli.resolve_path(cwd, self.taut_path)
+        }
+        if !fs.is_file(abs_taut) {
+            io.eprintln("ERROR: taut binary not found at " ++ abs_taut)
+            return 1
+        }
+        let n_trials = if self.trials >= 1 { self.trials } else { 1 }
+        let runner = DevLoopRunner.new(abs_root, abs_taut, n_trials)
+        let report = match runner.run_all() {
+            Ok(r) => r
+            Err(msg) => {
+                io.eprintln("ERROR: " ++ msg)
+                return 1
+            }
+        }
+        io.print(report.render_table())
+        if !self.json_out.is_empty() {
+            match fs.write(self.json_out, report.render_json()) {
+                Ok(_) => {
+                    io.println("\nWrote JSON report -> " ++ self.json_out)
+                }
+                Err(e) => {
+                    io.eprintln("ERROR: failed to write JSON report: " ++ e.message())
+                    return 1
+                }
+            }
+        }
+        0
+    }
+}
+
+pub fn main() Int {
+    let cli = match BenchCli.parse(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln("ERROR: " ++ msg)
+            return 2
+        }
+    }
+    cli.run()
+}

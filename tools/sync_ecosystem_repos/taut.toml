@@ -1,0 +1,5 @@
+[package]
+name = "sync_ecosystem_repos"
+version = "0.8.0"
+edition = "2026"
+description = "Export, fail-closed lockfile-verify, test, and optionally publish standalone Taut ecosystem repositories."

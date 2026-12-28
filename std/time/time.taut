@@ -234,12 +234,18 @@ pub pure fn duration_from_secs_ms(secs Int, ms Int) Int
     wrapping { secs * 1000 + ms }
 }
 
-pub fn monotonic_ms() Int {
-    time_now_ms()
+pub fn monotonic_ms() Int
+    ensures result >= 0
+{
+    let v Int = time_now_ms()
+    if v < 0 { 0 } else { v }
 }
 
-pub fn monotonic_ns() Int {
-    time_now_ns()
+pub fn monotonic_ns() Int
+    ensures result >= 0
+{
+    let v Int = time_now_ns()
+    if v < 0 { 0 } else { v }
 }
 
 // ---------------------------------------------------------------------------
@@ -360,8 +366,11 @@ pub record Instant {
 }
 
 impl Instant {
-    pub fn now() Instant {
-        Instant { nanos = time_now_ns() }
+    pub fn now() Instant
+        ensures result.nanos >= 0
+    {
+        let v Int = time_now_ns()
+        Instant { nanos = if v < 0 { 0 } else { v } }
     }
 
     pub fn elapsed_ns(self) types.NonNegative[Int]
@@ -468,12 +477,30 @@ impl DateTime {
 // Wall Clock, TimeZones (UTC / FixedOffset / Local / IANA + DST) & ZonedDateTime
 // =========================================================================
 
-pub fn now_unix_secs() Int {
-    time_unix_secs()
+pub fn now_unix_secs() Int
+    ensures result >= -62167219200 && result <= 253402300799
+{
+    let ts Int = time_unix_secs()
+    if ts < -62167219200 {
+        -62167219200
+    } else if ts > 253402300799 {
+        253402300799
+    } else {
+        ts
+    }
 }
 
-pub fn local_offset_secs() Int {
-    time_local_offset_secs()
+pub fn local_offset_secs() Int
+    ensures result >= -86400 && result <= 86400
+{
+    let off Int = time_local_offset_secs()
+    if off < -86400 {
+        -86400
+    } else if off > 86400 {
+        86400
+    } else {
+        off
+    }
 }
 
 /// DST rule codes: 0 = fixed (no DST), 1 = US (2nd Sun Mar 02:00 .. 1st Sun Nov 02:00),

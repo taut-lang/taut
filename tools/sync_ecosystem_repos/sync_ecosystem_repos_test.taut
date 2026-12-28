@@ -1,0 +1,90 @@
+// tools/sync_ecosystem_repos/sync_ecosystem_repos_test.taut — Unit & template parity tests.
+
+import std.os.env
+import std.os.fs
+import std.os.path
+import std.time
+
+@test
+fn test_catalog_and_templates_parity() {
+    let pkgs = EcosystemPackage.catalog()
+    assert pkgs.len() == 4
+    assert pkgs[0].repo_name == "taut-ai"
+    assert pkgs[1].repo_name == "taut-web"
+    assert pkgs[2].repo_name == "taut-desktop"
+    assert pkgs[3].repo_name == "taut-game"
+
+    let ai_readme = pkgs[0].render_readme("taut-lang")
+    assert ai_readme.starts_with("# taut-ai\n\nFormally verified AI operators")
+    assert ai_readme.contains("[dependencies.taut_ai]")
+    assert ai_readme.contains("git = \"https://github.com/taut-lang/taut-ai.git\"")
+    assert ai_readme.contains("brew install taut-lang/tap/taut")
+    assert ai_readme.ends_with("MIT — see [LICENSE](LICENSE).\n")
+
+    let web_ci = pkgs[1].render_ci_workflow()
+    assert web_ci.starts_with("name: taut-web CI\n")
+    assert web_ci.contains("taut-lang/setup-taut@v1")
+    assert web_ci.contains("taut pkg verify .")
+    assert web_ci.contains("taut pkg audit .")
+    assert web_ci.contains("run: taut test .\n")
+}
+
+@test
+fn test_extract_test_summary_and_first_line() {
+    let sample = "running 3 test(s)\n  test a ... ok\ntest result: ok. 3 passed; 0 failed\n"
+    assert EcosystemSyncer.extract_test_summary(sample) == "test result: ok. 3 passed; 0 failed"
+    assert EcosystemSyncer.first_line_trimmed("  audit ok\nsecond line\n") == "audit ok"
+}
+
+@test
+fn test_prepare_package_metadata_hermetic() {
+    let base_tmp = env.Env.get("TMPDIR") ?? "."
+    let td = path.Path.join(base_tmp, "taut_sync_eco_test_" ++ time.monotonic_ns().to_text())
+    let pkg_dir = path.Path.join(td, "taut-web")
+    assert fs.mkdir_all(pkg_dir)
+
+    let pkgs = EcosystemPackage.catalog()
+    let Ok(_) = EcosystemSyncer.prepare_package_metadata(".", "custom-org", pkgs[1], pkg_dir) else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    assert fs.is_file(path.Path.join(pkg_dir, "LICENSE"))
+    let Ok(readme) = fs.read(path.Path.join(pkg_dir, "README.md")) else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    assert readme.contains("https://github.com/custom-org/taut-web.git")
+    let Ok(ci_yml) = fs.read(path.Path.join(pkg_dir, ".github/workflows/ci.yml")) else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    assert ci_yml.contains("name: taut-web CI")
+    discard fs.remove_dir_all(td)
+}
+
+@test
+fn test_cli_validation_and_missing_taut_exit_code() {
+    assert match SyncEcosystemCli.parse([]) {
+        Ok(_) => false
+        Err(m) => m.contains("--out")
+    }
+    let Ok(h) = SyncEcosystemCli.parse(["--help"]) else {
+        assert false
+        return
+    }
+    assert h.cfg.show_help
+
+    let Ok(parsed) = SyncEcosystemCli.parse(
+        ["--out", "exported", "--taut", "nonexistent_taut_bin_xyz", "--org", "my-org", "--publish"]
+    ) else {
+        assert false
+        return
+    }
+    assert parsed.cfg.out_dir == "exported"
+    assert parsed.cfg.org == "my-org"
+    assert parsed.cfg.publish
+    assert parsed.run() == 2
+}
