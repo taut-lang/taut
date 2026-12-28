@@ -1,0 +1,193 @@
+// tools/sync_skills/registry.taut — Canonical ordered skill registry & disk discovery.
+
+import std.collections
+import std.os.fs
+import std.os.path
+import std.text
+
+pub record SkillSpec {
+    pub dir_name      Text
+    pub enum_variant  Text
+    pub fn_suffix     Text
+    pub short_aliases Text
+    pub title         Text
+    pub summary       Text
+}
+
+impl SkillSpec {
+    pub pure fn new(
+        dir_name Text,
+        enum_variant Text,
+        fn_suffix Text,
+        short_aliases Text,
+        title Text,
+        summary Text
+    ) SkillSpec {
+        SkillSpec {
+            dir_name,
+            enum_variant,
+            fn_suffix,
+            short_aliases,
+            title,
+            summary
+        }
+    }
+
+    pub pure fn markdown_rel_path(self) Text {
+        "skills/" ++ self.dir_name ++ "/SKILL.md"
+    }
+}
+
+pub record SkillRegistry {
+    pub skills List[SkillSpec]
+}
+
+impl SkillRegistry {
+    pub pure fn canonical() SkillRegistry
+        ensures result.skills.len() == 7
+    {
+        var items List[SkillSpec] = []
+        items.push(
+            SkillSpec.new(
+                "taut-core",
+                "TopicCore",
+                "taut_core",
+                "core, syntax",
+                "Core Syntax, Idioms & Retired Legacy Table",
+                "v0.8.0 syntax (type vs alias, .as/.as?/.as!/.wrapping_as, .await, T.type.*, Wrapping/Saturating/ModInt, OOP impl) & retired legacy syntax table"
+            )
+        )
+        items.push(
+            SkillSpec.new(
+                "taut-vericoding",
+                "TopicVerify",
+                "taut_vericoding",
+                "verify, vericoding",
+                "100% Formal Coverage & Proof Effectiveness",
+                "L0->L3 ladder, non-vacuous specs, --proof-coverage, --spec-mutate, --three-surface-receipt, --lock-specs, --diff-oracle, @verify.law, @verify.model_check, Lean 4 & slow-verify watchdog"
+            )
+        )
+        items.push(
+            SkillSpec.new(
+                "taut-systems",
+                "TopicSystems",
+                "taut_systems",
+                "systems, ffi",
+                "Zero-Cost Systems, Typed FFI & Linear Typestates",
+                "Nominal type + where + try_from, typed FFI Ptr/MutPtr/CStr/CVoid/USize (0 bare Int ptrs), @ffi.repr enums, @linear typestates, c\"...\"/b\"...\", MVS/Span, @mem.no_heap & RAII Drop"
+            )
+        )
+        items.push(
+            SkillSpec.new(
+                "taut-perf",
+                "TopicPerf",
+                "taut_perf",
+                "perf, performance",
+                "Proof-Driven Performance & Multi-Target Parity",
+                "Check-free bounds/overflow/NaN elision, TextBuilder vs O(N^2) concat, @mem.no_cow hot loops, Kova -O3/Oz, TAUT_KOVA_JOBS, Wasm32 & 5-dim benchmarks"
+            )
+        )
+        items.push(
+            SkillSpec.new(
+                "taut-boundary-audit",
+                "TopicAudit",
+                "taut_boundary_audit",
+                "audit, boundary-audit",
+                "Three-Surface Bounded Human Review & Receipts",
+                "Spec-cone hashing, --three-surface-receipt, --write-spec-lock/--lock-specs, --spec-mutate, verify-receipt, verify-proofs & @verify.gate boundaries"
+            )
+        )
+        items.push(
+            SkillSpec.new(
+                "taut-metaprogramming",
+                "TopicMeta",
+                "taut_metaprogramming",
+                "meta, metaprogramming",
+                "Hygienic Macros, Comptime, pack_bits & Guards",
+                "quote expr/items/match_arms, unquote_ident, pack_bits L0Fast proofs, T.type.*, @derive_impl OOP norm, @comptime.check, tautc expand & emit-sig"
+            )
+        )
+        items.push(
+            SkillSpec.new(
+                "taut-pitfalls",
+                "TopicPitfalls",
+                "taut_pitfalls",
+                "pitfalls, errors",
+                "Top AI-Agent Pitfalls & Diagnostic Fix Guide",
+                "Marmot-style error-code lookup & verified fixes for bare Int ptrs, wrapping {}, x as T, await x, @distinct, S020 mirrors, O(N^2) concat, unannotated loops, sentinels & vacuous specs"
+            )
+        )
+        SkillRegistry { skills = items }
+    }
+
+    pub pure fn count(self) Int
+        ensures result == self.skills.len()
+    {
+        self.skills.len()
+    }
+
+    pub fn discover_skill_dirs(skills_dir Text) List[Text] {
+        var found List[Text] = []
+        if !fs.is_dir(skills_dir) {
+            return found
+        }
+        let entries = fs.read_dir(skills_dir)
+        var i = 0
+        while i < entries.len()
+            invariant 0 <= i && i <= entries.len()
+        {
+            let name = entries[i]
+            let sub_dir = path.Path.join(skills_dir, name)
+            let skill_md = path.Path.join(sub_dir, "SKILL.md")
+            if fs.is_dir(sub_dir) && fs.is_file(skill_md) {
+                found.push(name)
+            }
+            i += 1
+        }
+        collections.sort(found)
+        found
+    }
+
+    pub pure fn validate_against_dirs(self, disk_dirs List[Text]) List[Text] {
+        var errors List[Text] = []
+        var disk_set = collections.Set[Text].new()
+        var i = 0
+        while i < disk_dirs.len()
+            invariant 0 <= i && i <= disk_dirs.len()
+        {
+            disk_set.insert(disk_dirs[i])
+            i += 1
+        }
+        var reg_set = collections.Set[Text].new()
+        var j = 0
+        while j < self.skills.len()
+            invariant 0 <= j && j <= self.skills.len()
+        {
+            let d = self.skills[j].dir_name
+            reg_set.insert(d)
+            if !disk_set.contains(d) {
+                errors.push("registered skill `skills/" ++ d ++ "/SKILL.md` is missing on disk")
+            }
+            j += 1
+        }
+        var k = 0
+        while k < disk_dirs.len()
+            invariant 0 <= k && k <= disk_dirs.len()
+        {
+            let d = disk_dirs[k]
+            if !reg_set.contains(d) {
+                errors.push(
+                    "unregistered skill `skills/" ++ d
+                    ++ "/SKILL.md` found on disk (register it in tools/sync_skills/registry.taut)"
+                )
+            }
+            k += 1
+        }
+        errors
+    }
+
+    pub fn validate(self, skills_dir Text) List[Text] {
+        let disk_dirs = SkillRegistry.discover_skill_dirs(skills_dir)
+        self.validate_against_dirs(disk_dirs)
+    }
+}

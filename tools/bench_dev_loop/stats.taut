@@ -1,0 +1,312 @@
+// tools/bench_dev_loop/stats.taut — Benchmark modes, exact nanosecond statistics, table & JSON formatters.
+
+import std.collections
+import std.encoding.json
+import std.ffi
+import std.text
+
+@ffi.repr(UInt8)
+@derive(Eq, EnumName)
+pub enum BenchMode {
+    JitRun = 0
+    AotO0BuildAndRun = 1
+    Check = 2
+    RunAot = 3
+    RunMir = 4
+}
+
+impl BenchMode {
+    @deny(wildcard_match)
+    pub pure fn benchmark_name(self) Text {
+        match self {
+            BenchMode.JitRun => "fib_taut_run_jit"
+            BenchMode.AotO0BuildAndRun => "fib_taut_build_o0_and_run"
+            BenchMode.Check => "fib_taut_check"
+            BenchMode.RunAot => "fib_taut_run_aot"
+            BenchMode.RunMir => "fib_taut_run_mir"
+        }
+    }
+}
+
+pub record BenchResult {
+    pub name           Text
+    pub cold_median_ns Int
+    pub warm_median_ns Int
+    pub edit_median_ns Int
+    pub trials         Int
+}
+
+impl BenchResult {
+    pub pure fn new(
+        name Text,
+        cold_median_ns Int,
+        warm_median_ns Int,
+        edit_median_ns Int,
+        trials Int
+    ) BenchResult {
+        BenchResult {
+            name,
+            cold_median_ns,
+            warm_median_ns,
+            edit_median_ns,
+            trials
+        }
+    }
+
+    pub pure fn cold_ms_hundredths(self) Int {
+        BenchStats.ns_to_ms_hundredths(self.cold_median_ns)
+    }
+
+    pub pure fn warm_ms_hundredths(self) Int {
+        BenchStats.ns_to_ms_hundredths(self.warm_median_ns)
+    }
+
+    pub pure fn edit_ms_hundredths(self) Int {
+        BenchStats.ns_to_ms_hundredths(self.edit_median_ns)
+    }
+}
+
+pub record WasmArtifactSize {
+    pub label      Text
+    pub raw_bytes  Int
+    pub gzip_bytes Int
+}
+
+impl WasmArtifactSize {
+    pub pure fn new(label Text, raw_bytes Int, gzip_bytes Int) WasmArtifactSize {
+        WasmArtifactSize { label, raw_bytes, gzip_bytes }
+    }
+}
+
+pub record BenchStats {
+    pub unit Int
+}
+
+impl BenchStats {
+    pub pure fn median_ns(samples List[Int]) Int {
+        let n = samples.len()
+        if n == 0 {
+            return 0
+        }
+        var sorted List[Int] = []
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            sorted.push(samples[i])
+            i += 1
+        }
+        collections.sort(sorted)
+        let mid = n / 2
+        if (n % 2) == 1 {
+            sorted[mid]
+        } else {
+            let a = sorted[mid - 1]
+            let b = sorted[mid]
+            wrapping { a + (b - a) / 2 }
+        }
+    }
+
+    pub pure fn ns_to_ms_hundredths(ns Int) Int {
+        if ns <= 0 {
+            return 0
+        }
+        wrapping { (ns + 5000) / 10000 }
+    }
+
+    pub pure fn format_fixed_2(hundredths Int) Text {
+        let h = if hundredths < 0 { 0 } else { hundredths }
+        let whole = h / 100
+        let frac = h % 100
+        let f_str = if frac < 10 { "0" ++ frac.to_text() } else { frac.to_text() }
+        whole.to_text() ++ "." ++ f_str
+    }
+
+    pub pure fn format_json_ms(hundredths Int) Text {
+        let h = if hundredths < 0 { 0 } else { hundredths }
+        let whole = h / 100
+        let frac = h % 100
+        if frac == 0 {
+            return whole.to_text() ++ ".0"
+        }
+        if (frac % 10) == 0 {
+            let tenths = frac / 10
+            return whole.to_text() ++ "." ++ tenths.to_text()
+        }
+        let f_str = if frac < 10 { "0" ++ frac.to_text() } else { frac.to_text() }
+        whole.to_text() ++ "." ++ f_str
+    }
+
+    pub pure fn format_kib_1(byte_count Int) Text {
+        if byte_count <= 0 {
+            return "0.0"
+        }
+        let tenths = wrapping { (byte_count * 20 + 1024) / 2048 }
+        let whole = tenths / 10
+        let frac = tenths % 10
+        let f_ok = if frac < 0 { 0 } else { frac }
+        whole.to_text() ++ "." ++ f_ok.to_text()
+    }
+
+    pub pure fn format_commas(n Int) Text {
+        if n < 0 {
+            return "-" ++ BenchStats.format_commas(wrapping { -n })
+        }
+        let raw = n.to_text()
+        let rlen = raw.len()
+        if rlen <= 3 {
+            return raw
+        }
+        let b = text.TextBuilder.new()
+        let first_grp = rlen % 3
+        var i = 0
+        while i < rlen
+            invariant 0 <= i && i <= rlen
+        {
+            if i > 0 && ((i - first_grp) % 3) == 0 {
+                b.push_byte(44)
+            }
+            b.push_byte(raw.byte_at(i))
+            i += 1
+        }
+        b.finish()
+    }
+}
+
+pub record BenchReport {
+    pub commit         Text
+    pub compiler       Text
+    pub host           Text
+    pub trials         Int
+    pub benchmarks     List[BenchResult]
+    pub wasm_artifacts List[WasmArtifactSize]
+}
+
+impl BenchReport {
+    pub pure fn new(
+        commit Text,
+        compiler Text,
+        host Text,
+        trials Int,
+        benchmarks List[BenchResult],
+        wasm_artifacts List[WasmArtifactSize]
+    ) BenchReport {
+        BenchReport {
+            commit,
+            compiler,
+            host,
+            trials,
+            benchmarks,
+            wasm_artifacts
+        }
+    }
+
+    pub pure fn render_table(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line(
+            "Taut Dev-Loop Baseline (" ++ self.compiler ++ " @ " ++ self.commit ++ ", "
+            ++ self.host ++ ", " ++ self.trials.to_text() ++ " trials median):"
+        )
+        b.push_line(
+            "Path".pad_right(30, 32) ++ " " ++ "Cold (ms)".pad_left(10, 32) ++ " "
+            ++ "Warm (ms)".pad_left(10, 32) ++ " " ++ "Edit-1L (ms)".pad_left(13, 32)
+        )
+        b.push_line("-".repeat(66))
+        var i = 0
+        while i < self.benchmarks.len()
+            invariant 0 <= i && i <= self.benchmarks.len()
+        {
+            let r = self.benchmarks[i]
+            let c_str = BenchStats.format_fixed_2(r.cold_ms_hundredths())
+            let w_str = BenchStats.format_fixed_2(r.warm_ms_hundredths())
+            let e_str = BenchStats.format_fixed_2(r.edit_ms_hundredths())
+            b.push_line(
+                r.name.pad_right(30, 32) ++ " " ++ c_str.pad_left(10, 32) ++ " "
+                ++ w_str.pad_left(10, 32) ++ " " ++ e_str.pad_left(13, 32)
+            )
+            i += 1
+        }
+        if self.wasm_artifacts.len() > 0 {
+            b.push_line("")
+            b.push_line("Wasm Artifact Footprint:")
+            var j = 0
+            while j < self.wasm_artifacts.len()
+                invariant 0 <= j && j <= self.wasm_artifacts.len()
+            {
+                let a = self.wasm_artifacts[j]
+                b.push_line(
+                    "  " ++ a.label ++ ": " ++ BenchStats.format_commas(a.raw_bytes)
+                    ++ " B raw (" ++ BenchStats.format_kib_1(a.raw_bytes) ++ " KiB) | "
+                    ++ BenchStats.format_commas(a.gzip_bytes) ++ " B gzip ("
+                    ++ BenchStats.format_kib_1(a.gzip_bytes) ++ " KiB)"
+                )
+                j += 1
+            }
+        }
+        b.finish()
+    }
+
+    pub pure fn render_json(self) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("{")
+        b.push_line("  \"commit\": \"" ++ json.escape_string(self.commit) ++ "\",")
+        b.push_line("  \"compiler\": \"" ++ json.escape_string(self.compiler) ++ "\",")
+        b.push_line("  \"host\": \"" ++ json.escape_string(self.host) ++ "\",")
+        b.push_line("  \"trials\": " ++ self.trials.to_text() ++ ",")
+        if self.benchmarks.len() == 0 {
+            b.push_line("  \"benchmarks\": {},")
+        } else {
+            b.push_line("  \"benchmarks\": {")
+            var i = 0
+            while i < self.benchmarks.len()
+                invariant 0 <= i && i <= self.benchmarks.len()
+            {
+                let r = self.benchmarks[i]
+                b.push_line("    \"" ++ json.escape_string(r.name) ++ "\": {")
+                b.push_line(
+                    "      \"cold_median_ms\": "
+                    ++ BenchStats.format_json_ms(r.cold_ms_hundredths()) ++ ","
+                )
+                b.push_line(
+                    "      \"warm_median_ms\": "
+                    ++ BenchStats.format_json_ms(r.warm_ms_hundredths()) ++ ","
+                )
+                b.push_line(
+                    "      \"edit_median_ms\": "
+                    ++ BenchStats.format_json_ms(r.edit_ms_hundredths()) ++ ","
+                )
+                b.push_line("      \"trials\": " ++ r.trials.to_text())
+                if i + 1 < self.benchmarks.len() {
+                    b.push_line("    },")
+                } else {
+                    b.push_line("    }")
+                }
+                i += 1
+            }
+            b.push_line("  },")
+        }
+        if self.wasm_artifacts.len() == 0 {
+            b.push_line("  \"wasm_artifacts\": {}")
+        } else {
+            b.push_line("  \"wasm_artifacts\": {")
+            var j = 0
+            while j < self.wasm_artifacts.len()
+                invariant 0 <= j && j <= self.wasm_artifacts.len()
+            {
+                let a = self.wasm_artifacts[j]
+                b.push_line("    \"" ++ json.escape_string(a.label) ++ "\": {")
+                b.push_line("      \"raw_bytes\": " ++ a.raw_bytes.to_text() ++ ",")
+                b.push_line("      \"gzip_bytes\": " ++ a.gzip_bytes.to_text())
+                if j + 1 < self.wasm_artifacts.len() {
+                    b.push_line("    },")
+                } else {
+                    b.push_line("    }")
+                }
+                j += 1
+            }
+            b.push_line("  }")
+        }
+        b.push_line("}")
+        b.finish()
+    }
+}

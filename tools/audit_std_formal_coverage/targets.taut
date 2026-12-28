@@ -1,0 +1,229 @@
+// tools/audit_std_formal_coverage/targets.taut — Certified std/ targets, proved floors & coverage evaluation.
+
+import std.encoding.json
+import std.text
+
+pub const AGGREGATE_MIN_PROVED Int = 2188
+pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1636
+
+pub record CoverageTarget {
+    pub path      Text
+    pub min_count Int
+}
+
+impl CoverageTarget {
+    pub pure fn new(path Text, min_count Int) CoverageTarget {
+        CoverageTarget { path, min_count }
+    }
+}
+
+pub record CoverageMetrics {
+    pub target               Text
+    pub total_fns            Int
+    pub auto_proved          Int
+    pub external_lean        Int
+    pub needs_proof          Int
+    pub exact_auto_contracts Int
+    pub full_coverage_ok     Bool
+    pub error                Text
+    pub raw_json             json.JsonValue
+}
+
+impl CoverageMetrics {
+    pub pure fn from_error(target Text, err_msg Text) CoverageMetrics {
+        let obj = json.JsonValue.object()
+        .set("target", json.JsonValue.JStr(target))
+        .set("error", json.JsonValue.JStr(err_msg))
+        CoverageMetrics {
+            target,
+            total_fns = 0,
+            auto_proved = 0,
+            external_lean = 0,
+            needs_proof = 0,
+            exact_auto_contracts = 0,
+            full_coverage_ok = false,
+            error = err_msg,
+            raw_json = obj
+        }
+    }
+
+    pub pure fn from_json(target Text, val json.JsonValue) CoverageMetrics {
+        let err_msg = val.get_str("error") ?? ""
+        CoverageMetrics {
+            target,
+            total_fns = val.get_int("total_fns") ?? 0,
+            auto_proved = val.get_int("auto_proved") ?? 0,
+            external_lean = val.get_int("external_lean") ?? 0,
+            needs_proof = val.get_int("needs_proof") ?? 0,
+            exact_auto_contracts = val.get_int("exact_auto_contracts") ?? 0,
+            full_coverage_ok = val.get_bool("full_coverage_ok") ?? false,
+            error = err_msg,
+            raw_json = val
+        }
+    }
+
+    pub pure fn has_error(self) Bool
+        ensures result == !self.error.is_empty()
+    {
+        !self.error.is_empty()
+    }
+
+    pub pure fn proved(self) Int {
+        wrapping { self.auto_proved + self.external_lean }
+    }
+
+    pub pure fn certified_ok(self, rc Int, min_fns Int) Bool
+        ensures result == (
+        self.error.is_empty() && rc == 0 && self.full_coverage_ok && self.needs_proof == 0
+        && self.total_fns >= min_fns
+    )
+    {
+        self.error.is_empty() && rc == 0 && self.full_coverage_ok && self.needs_proof == 0
+            && self.total_fns >= min_fns
+    }
+
+    pub pure fn floor_ok(self, min_proved Int) Bool {
+        self.error.is_empty() && self.proved() >= min_proved
+    }
+}
+
+pub record AggregateCounters {
+    pub total_fns            Int
+    pub auto_proved          Int
+    pub external_lean        Int
+    pub needs_proof          Int
+    pub exact_auto_contracts Int
+    pub populated            Bool
+}
+
+impl AggregateCounters {
+    pub pure fn new() AggregateCounters {
+        AggregateCounters {
+            total_fns = 0,
+            auto_proved = 0,
+            external_lean = 0,
+            needs_proof = 0,
+            exact_auto_contracts = 0,
+            populated = false
+        }
+    }
+
+    pub pure fn add(inout self, m CoverageMetrics) {
+        self.populated = true
+        wrapping {
+            self.total_fns += m.total_fns
+            self.auto_proved += m.auto_proved
+            self.external_lean += m.external_lean
+            self.needs_proof += m.needs_proof
+            self.exact_auto_contracts += m.exact_auto_contracts
+        }
+    }
+
+    pub pure fn proved(self) Int {
+        wrapping { self.auto_proved + self.external_lean }
+    }
+
+    pub pure fn to_json(self) json.JsonValue {
+        if !self.populated {
+            return json.JsonValue.object()
+        }
+        json.JsonValue.object()
+        .set("total_fns", json.JsonValue.JInt(self.total_fns))
+        .set("auto_proved", json.JsonValue.JInt(self.auto_proved))
+        .set("external_lean", json.JsonValue.JInt(self.external_lean))
+        .set("needs_proof", json.JsonValue.JInt(self.needs_proof))
+        .set("exact_auto_contracts", json.JsonValue.JInt(self.exact_auto_contracts))
+    }
+}
+
+pub record CoverageInventory {
+    pub certified_packages List[CoverageTarget]
+    pub certified_modules  List[CoverageTarget]
+    pub partial_floors     List[CoverageTarget]
+}
+
+impl CoverageInventory {
+    pub pure fn certified_100_packages() List[CoverageTarget]
+        ensures result.len() == 18
+    {
+        var xs List[CoverageTarget] = []
+        xs.push(CoverageTarget.new("std/prelude", 2))
+        xs.push(CoverageTarget.new("std/net/sse", 3))
+        xs.push(CoverageTarget.new("std/encoding/csv", 7))
+        xs.push(CoverageTarget.new("std/encoding/url", 7))
+        xs.push(CoverageTarget.new("std/math/linalg", 7))
+        xs.push(CoverageTarget.new("std/random", 10))
+        xs.push(CoverageTarget.new("std/math/fft", 11))
+        xs.push(CoverageTarget.new("std/encoding/base64", 13))
+        xs.push(CoverageTarget.new("std/os/path", 13))
+        xs.push(CoverageTarget.new("std/math/numerics", 13))
+        xs.push(CoverageTarget.new("std/regex", 17))
+        xs.push(CoverageTarget.new("std/math/decimal", 22))
+        xs.push(CoverageTarget.new("std/encoding/compress", 31))
+        xs.push(CoverageTarget.new("std/net/http2", 37))
+        xs.push(CoverageTarget.new("std/math/bigint", 46))
+        xs.push(CoverageTarget.new("std/time", 58))
+        xs.push(CoverageTarget.new("std/crypto", 99))
+        xs.push(CoverageTarget.new("std/math", 147))
+        xs
+    }
+
+    pub pure fn certified_100_modules() List[CoverageTarget]
+        ensures result.len() == 12
+    {
+        var xs List[CoverageTarget] = []
+        xs.push(CoverageTarget.new("std/net/http/http_hardened.taut", 2))
+        xs.push(CoverageTarget.new("std/os/fs/dir_root.taut", 9))
+        xs.push(CoverageTarget.new("std/net/http/http_async.taut", 11))
+        xs.push(CoverageTarget.new("std/encoding/json/parser.taut", 12))
+        xs.push(CoverageTarget.new("std/sync/topology.taut", 12))
+        xs.push(CoverageTarget.new("std/net/http/http_server.taut", 13))
+        xs.push(CoverageTarget.new("std/core/types.taut", 14))
+        xs.push(CoverageTarget.new("std/testing/sim.taut", 14))
+        xs.push(CoverageTarget.new("std/collections/cyclic_graph.taut", 16))
+        xs.push(CoverageTarget.new("std/encoding/json/f64_fmt.taut", 18))
+        xs.push(CoverageTarget.new("std/collections/bitvec.taut", 24))
+        xs.push(CoverageTarget.new("std/collections/heap.taut", 26))
+        xs
+    }
+
+    pub pure fn package_proved_floors() List[CoverageTarget]
+        ensures result.len() == 25
+    {
+        var xs List[CoverageTarget] = []
+        xs.push(CoverageTarget.new("std/core", 526))
+        xs.push(CoverageTarget.new("std/collections", 248))
+        xs.push(CoverageTarget.new("std/net/http", 174))
+        xs.push(CoverageTarget.new("std/encoding/json", 122))
+        xs.push(CoverageTarget.new("std/os/fs", 94))
+        xs.push(CoverageTarget.new("std/os/net", 72))
+        xs.push(CoverageTarget.new("std/encoding/toml", 58))
+        xs.push(CoverageTarget.new("std/text", 56))
+        xs.push(CoverageTarget.new("std/sync", 48))
+        xs.push(CoverageTarget.new("std/encoding/wire", 46))
+        xs.push(CoverageTarget.new("std/io", 33))
+        xs.push(CoverageTarget.new("std/net/async_net", 32))
+        xs.push(CoverageTarget.new("std/testing", 21))
+        xs.push(CoverageTarget.new("std/context", 20))
+        xs.push(CoverageTarget.new("std/freestanding", 17))
+        xs.push(CoverageTarget.new("std/mem", 17))
+        xs.push(CoverageTarget.new("std/os/vmem", 16))
+        xs.push(CoverageTarget.new("std/net/reactor", 16))
+        xs.push(CoverageTarget.new("std/os/io", 8))
+        xs.push(CoverageTarget.new("std/os/process", 8))
+        xs.push(CoverageTarget.new("std/log", 5))
+        xs.push(CoverageTarget.new("std/os/args", 4))
+        xs.push(CoverageTarget.new("std/net/ws", 4))
+        xs.push(CoverageTarget.new("std/encoding/dotenv", 2))
+        xs.push(CoverageTarget.new("std/encoding/serde", 1))
+        xs
+    }
+
+    pub pure fn canonical() CoverageInventory {
+        CoverageInventory {
+            certified_packages = CoverageInventory.certified_100_packages(),
+            certified_modules = CoverageInventory.certified_100_modules(),
+            partial_floors = CoverageInventory.package_proved_floors()
+        }
+    }
+}

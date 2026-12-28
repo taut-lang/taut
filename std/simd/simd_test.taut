@@ -187,3 +187,22 @@ fn simd_text_find_byte_count_byte_and_json_roundtrip() {
         }
     }
 }
+
+@test
+fn simd_lane_and_set_lane_oob_contracts() {
+    let v_i32 = Int32x4.new(1i32, 2i32, 3i32, 4i32)
+    assert v_i32.lane(-1) == 0i32 && v_i32.lane(4) == 0i32 && v_i32.lane(2) == 3i32
+    let v_i64 = Int64x4.new(10, 20, 30, 40)
+    assert v_i64.lane(-1) == 0 && v_i64.lane(4) == 0 && v_i64.lane(1) == 20
+    var v_u8 = UInt8x16.splat(7u8)
+    assert v_u8.lane(-1) == 0u8 && v_u8.lane(16) == 0u8 && v_u8.lane(0) == 7u8
+    v_u8.set_lane(-1, 99u8)
+    v_u8.set_lane(16, 99u8)
+    assert v_u8.lane(0) == 7u8 && v_u8.lane(15) == 7u8
+    v_u8.set_lane(3, 42u8)
+    assert v_u8.lane(3) == 42u8
+    let v_f32 = Float32x4.splat(1.5f32)
+    assert v_f32.lane(-1).is_finite() && v_f32.lane(4).is_finite()
+    let v_f64 = Float64x4.splat(2.5)
+    assert v_f64.lane(-1).is_finite() && v_f64.lane(4).is_finite()
+}

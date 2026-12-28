@@ -276,7 +276,12 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError]
     }
 }
 
-pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, CryptoError] {
+pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, CryptoError]
+    ensures match result { Ok(_) => otk.len() == 32, Err(_) => true }
+{
+    if otk.len() != 32 {
+        return Err(CryptoError.InvalidKeyLength("Poly1305 one-time key must be exactly 32 bytes"))
+    }
     let alen = aad.len()
     let clen = ciphertext.len()
     let apad = (16 - (alen % 16)) % 16
@@ -300,7 +305,10 @@ pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, 
     }
     mac_in = bytes_push_u64_le(mac_in, alen)
     mac_in = bytes_push_u64_le(mac_in, clen)
-    poly1305_mac(otk, mac_in)
+    match poly1305_mac(otk, mac_in) {
+        Ok(tag) => Ok(tag)
+        Err(e) => Err(e)
+    }
 }
 
 /// RFC 8439 §2.8 ChaCha20-Poly1305 AEAD seal.

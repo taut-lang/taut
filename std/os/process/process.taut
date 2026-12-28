@@ -49,7 +49,12 @@ impl Process {
     {
         self.pid
     }
-    pub fn exec(cmd Text) ExecOutput {
+    pub fn exec(cmd Text) ExecOutput
+        ensures cmd.len() > 0 || result.exit_code == -1
+    {
+        if cmd.len() == 0 {
+            return ExecOutput { exit_code = -1, output = "" }
+        }
         let out = sys_exec(cmd)
         let code = sys_exec_exit_code()
         ExecOutput {
@@ -59,7 +64,12 @@ impl Process {
     }
 
     /// Directly executes `prog` with explicit `args` (no shell interpretation / injection).
-    pub fn spawn_capture(prog Text, args List[Text]) CommandOutput {
+    pub fn spawn_capture(prog Text, args List[Text]) CommandOutput
+        ensures prog.len() > 0 || result.exit_code == -1
+    {
+        if prog.len() == 0 {
+            return CommandOutput { exit_code = -1, stdout = "", stderr = "empty program name" }
+        }
         let out = sys_exec_args(prog, args)
         let err = sys_exec_stderr()
         let code = sys_exec_exit_code()
@@ -100,7 +110,12 @@ impl ShutdownSignals {
     }
 
     /// Returns `true` once a shutdown signal has been delivered to this process.
-    pub fn is_requested(self) Bool {
+    pub fn is_requested(self) Bool
+        ensures !result || self.installed
+    {
+        if !self.installed {
+            return false
+        }
         sys_shutdown_requested()
     }
 

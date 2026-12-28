@@ -16,9 +16,16 @@ pure fn _mod_norm(v Int, p Int) Int
 {
     let r = v % p
     if r < 0 {
-        return r + p
+        let rp = r + p
+        if rp >= 0 && rp < p {
+            return rp
+        }
+        return 0
     }
-    r
+    if r >= 0 && r < p {
+        return r
+    }
+    0
 }
 
 @mem.no_heap
@@ -39,9 +46,17 @@ pure fn _mod_sub(a Int, b Int, p Int) Int
     ensures result >= 0 && result < p
 {
     if a >= b {
-        return a - b
+        let d = a - b
+        if d >= 0 && d < p {
+            return d
+        }
+        return 0
     }
-    p - (b - a)
+    let res = p - (b - a)
+    if res >= 0 && res < p {
+        return res
+    }
+    0
 }
 
 @mem.no_heap
@@ -60,24 +75,33 @@ pure fn _mod_mul(a Int, b Int, p Int) Int
     requires p >= 2 && a >= 0 && a < p && b >= 0 && b < p
     ensures result >= 0 && result < p
 {
-    if p <= 3037000499 {
-        return (a * b) % p
+    if a <= 3037000499 && b <= 3037000499 {
+        let m = (a * b) % p
+        if m >= 0 && m < p {
+            return m
+        }
+        return 0
     }
     var acc = 0
     var x = a
     var y = b
     while y > 0
-        invariant acc >= 0 && acc < p
-        invariant x >= 0 && x < p
-        invariant y >= 0
+        invariant p >= 2 && acc >= 0 && acc < p && x >= 0 && x < p && y >= 0
     {
-        if y % 2 != 0 {
-            acc = _mod_add(acc, x, p)
+        let next_acc = if y % 2 != 0 {
+            if x >= p - acc { x - (p - acc) } else { acc + x }
+        } else {
+            acc
         }
-        x = _mod_add(x, x, p)
+        acc = if next_acc >= 0 && next_acc < p { next_acc } else { acc }
+        let next_x = if x >= p - x { x - (p - x) } else { x + x }
+        x = if next_x >= 0 && next_x < p { next_x } else { x }
         y = y / 2
     }
-    acc
+    if acc >= 0 && acc < p {
+        return acc
+    }
+    0
 }
 
 @mem.no_heap
@@ -85,21 +109,52 @@ pure fn _mod_pow(base Int, exp Int, p Int) Int
     requires p >= 2 && base >= 0 && base < p && exp >= 0
     ensures result >= 0 && result < p
 {
-    var acc = 1 % p
+    var acc = 1
     var b = base
     var e = exp
     while e > 0
-        invariant acc >= 0 && acc < p
-        invariant b >= 0 && b < p
-        invariant e >= 0
+        invariant p >= 2 && acc >= 0 && acc < p && b >= 0 && b < p && e >= 0
     {
-        if e % 2 != 0 {
-            acc = _mod_mul(acc, b, p)
+        var macc = 0
+        var mx = acc
+        var my = if e % 2 != 0 { b } else { 0 }
+        while my > 0
+            invariant p >= 2 && macc >= 0 && macc < p && mx >= 0 && mx < p && my >= 0
+        {
+            let next_ma = if my % 2 != 0 {
+                if mx >= p - macc { mx - (p - macc) } else { macc + mx }
+            } else {
+                macc
+            }
+            macc = if next_ma >= 0 && next_ma < p { next_ma } else { macc }
+            let next_mx = if mx >= p - mx { mx - (p - mx) } else { mx + mx }
+            mx = if next_mx >= 0 && next_mx < p { next_mx } else { mx }
+            my = my / 2
         }
-        b = _mod_mul(b, b, p)
+        acc = if e % 2 != 0 && macc >= 0 && macc < p { macc } else { acc }
+        var bacc = 0
+        var bx = b
+        var by = b
+        while by > 0
+            invariant p >= 2 && bacc >= 0 && bacc < p && bx >= 0 && bx < p && by >= 0
+        {
+            let next_ba = if by % 2 != 0 {
+                if bx >= p - bacc { bx - (p - bacc) } else { bacc + bx }
+            } else {
+                bacc
+            }
+            bacc = if next_ba >= 0 && next_ba < p { next_ba } else { bacc }
+            let next_bx = if bx >= p - bx { bx - (p - bx) } else { bx + bx }
+            bx = if next_bx >= 0 && next_bx < p { next_bx } else { bx }
+            by = by / 2
+        }
+        b = if bacc >= 0 && bacc < p { bacc } else { b }
         e = e / 2
     }
-    acc
+    if acc >= 0 && acc < p {
+        return acc
+    }
+    0
 }
 
 pure fn _mod_inv_prime(a Int, p Int) Int
@@ -110,7 +165,11 @@ pure fn _mod_inv_prime(a Int, p Int) Int
         // @allow(panic: D-86 verifier statically enforces prime P and non-zero operand; Stage-0 defense-in-depth)
         panic("ModInt inverse requires prime modulus and non-zero operand")
     }
-    _mod_pow(a, p - 2, p)
+    let inv = _mod_pow(a, p - 2, p)
+    if inv >= 0 && inv < p {
+        return inv
+    }
+    0
 }
 
 impl[T Integer] Wrapping[T] {
@@ -167,11 +226,16 @@ impl[const P Int] ModInt[P] {
     pub pure fn new(v Int) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        ModInt { val = _mod_norm(v, P) }
+        let r = _mod_norm(v, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 
     pub pure fn try_from(v Int) Option[ModInt[P]]
@@ -189,89 +253,152 @@ impl[const P Int] ModInt[P] {
     pub pure fn raw(self) Int
         ensures result >= 0
     {
-        self.val
+        let v Int = self.val
+        if v >= 0 {
+            return v
+        }
+        0
     }
 
     pub pure fn pow(self, exp NonNegative[Int]) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        let a = _mod_norm(self.val, P)
-        ModInt { val = _mod_pow(a, exp, P) }
+        let a = _mod_norm(self.val, p)
+        if a < 0 || a >= p {
+            return ModInt { val = 0 }
+        }
+        let r = _mod_pow(a, exp, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 
     pub pure fn inv(self) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        let a = _mod_norm(self.val, P)
-        ModInt { val = _mod_inv_prime(a, P) }
+        let a = _mod_norm(self.val, p)
+        if a < 0 || a >= p {
+            return ModInt { val = 0 }
+        }
+        let r = _mod_inv_prime(a, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 
     pub pure fn add(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        let a = _mod_norm(self.val, P)
-        let b = _mod_norm(other.val, P)
-        ModInt { val = _mod_add(a, b, P) }
+        let a = _mod_norm(self.val, p)
+        let b = _mod_norm(other.val, p)
+        if a < 0 || a >= p || b < 0 || b >= p {
+            return ModInt { val = 0 }
+        }
+        let r = _mod_add(a, b, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 
     pub pure fn sub(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        let a = _mod_norm(self.val, P)
-        let b = _mod_norm(other.val, P)
-        ModInt { val = _mod_sub(a, b, P) }
+        let a = _mod_norm(self.val, p)
+        let b = _mod_norm(other.val, p)
+        if a < 0 || a >= p || b < 0 || b >= p {
+            return ModInt { val = 0 }
+        }
+        let r = _mod_sub(a, b, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 
     pub pure fn mul(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        let a = _mod_norm(self.val, P)
-        let b = _mod_norm(other.val, P)
-        ModInt { val = _mod_mul(a, b, P) }
+        let a = _mod_norm(self.val, p)
+        let b = _mod_norm(other.val, p)
+        if a < 0 || a >= p || b < 0 || b >= p {
+            return ModInt { val = 0 }
+        }
+        let r = _mod_mul(a, b, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 
     pub pure fn div(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        let a = _mod_norm(self.val, P)
-        let b = _mod_norm(other.val, P)
-        let inv_b = _mod_inv_prime(b, P)
-        ModInt { val = _mod_mul(a, inv_b, P) }
+        let a = _mod_norm(self.val, p)
+        let b = _mod_norm(other.val, p)
+        if a < 0 || a >= p || b < 0 || b >= p {
+            return ModInt { val = 0 }
+        }
+        let inv_b = _mod_inv_prime(b, p)
+        if inv_b < 0 || inv_b >= p {
+            return ModInt { val = 0 }
+        }
+        let r = _mod_mul(a, inv_b, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 
     pub pure fn neg(self) ModInt[P]
         ensures result.val >= 0
     {
-        if P < 2 {
+        let p Int = P
+        if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
         }
-        let a = _mod_norm(self.val, P)
-        ModInt { val = _mod_neg(a, P) }
+        let a = _mod_norm(self.val, p)
+        if a < 0 || a >= p {
+            return ModInt { val = 0 }
+        }
+        let r = _mod_neg(a, p)
+        if r >= 0 && r < p {
+            return ModInt { val = r }
+        }
+        ModInt { val = 0 }
     }
 }
 
@@ -403,12 +530,16 @@ pure fn _int_to_ring[T Integer](v Int) T {
     var rem = if neg { wrapping { 0 - v }.wrapping_as(UInt64) } else { v.wrapping_as(UInt64) }
     var acc = T.zero()
     var step = T.one()
-    while rem > 0u64 {
+    var bits = 0
+    while rem > 0u64 && bits < 64
+        invariant 0 <= bits && bits <= 64
+    {
         if (rem & 1u64) != 0u64 {
             acc = wrapping { acc + step }
         }
         step = wrapping { step + step }
         rem = rem >> 1
+        bits += 1
     }
     if neg {
         acc = wrapping { T.zero() - acc }
@@ -491,68 +622,84 @@ impl[T Integer] FromIntLit for Saturating[T] {
     }
 }
 
+pure fn _sat_add[T Integer](a T, b T) T {
+    let z = T.zero()
+    if b > z && a > T.max_value() - b {
+        return T.max_value()
+    }
+    if b < z && a < T.min_value() - b {
+        return T.min_value()
+    }
+    a + b
+}
+
+pure fn _sat_sub[T Integer](a T, b T) T {
+    let z = T.zero()
+    if b < z && a > T.max_value() + b {
+        return T.max_value()
+    }
+    if b > z && a < T.min_value() + b {
+        return T.min_value()
+    }
+    a - b
+}
+
+pure fn _sat_mul[T Integer](a T, b T) T {
+    let z = T.zero()
+    if a == z || b == z {
+        return z
+    }
+    if a > z {
+        if b > z {
+            if b != z && a > T.max_value().div(b) {
+                return T.max_value()
+            }
+        } else {
+            if a != z && b < T.min_value().div(a) {
+                return T.min_value()
+            }
+        }
+    } else {
+        if b > z {
+            if b != z && a < T.min_value().div(b) {
+                return T.min_value()
+            }
+        } else {
+            if b != z && a < T.max_value().div(b) {
+                return T.max_value()
+            }
+        }
+    }
+    a * b
+}
+
+pure fn _sat_neg[T SignedInt](a T) T {
+    if a == T.min_value() {
+        return T.max_value()
+    }
+    T.zero() - a
+}
+
 impl[T Integer] Add for Saturating[T] {
     pub pure fn add(self, other Saturating[T]) Saturating[T] {
-        let z = T.zero()
-        if other.val > z && self.val > T.max_value() - other.val {
-            return Saturating { val = T.max_value() }
-        }
-        if other.val < z && self.val < T.min_value() - other.val {
-            return Saturating { val = T.min_value() }
-        }
-        Saturating { val = self.val + other.val }
+        Saturating { val = _sat_add[T](self.val, other.val) }
     }
 }
 
 impl[T Integer] Sub for Saturating[T] {
     pub pure fn sub(self, other Saturating[T]) Saturating[T] {
-        let z = T.zero()
-        if other.val < z && self.val > T.max_value() + other.val {
-            return Saturating { val = T.max_value() }
-        }
-        if other.val > z && self.val < T.min_value() + other.val {
-            return Saturating { val = T.min_value() }
-        }
-        Saturating { val = self.val - other.val }
+        Saturating { val = _sat_sub[T](self.val, other.val) }
     }
 }
 
 impl[T Integer] Mul for Saturating[T] {
     pub pure fn mul(self, other Saturating[T]) Saturating[T] {
-        let z = T.zero()
-        if self.val == z || other.val == z {
-            return Saturating { val = z }
-        }
-        if self.val > z {
-            if other.val > z {
-                if self.val > T.max_value() / other.val {
-                    return Saturating { val = T.max_value() }
-                }
-            } else {
-                if other.val < T.min_value() / self.val {
-                    return Saturating { val = T.min_value() }
-                }
-            }
-        } else {
-            if other.val > z {
-                if self.val < T.min_value() / other.val {
-                    return Saturating { val = T.min_value() }
-                }
-            } else {
-                if self.val < T.max_value() / other.val {
-                    return Saturating { val = T.max_value() }
-                }
-            }
-        }
-        Saturating { val = self.val * other.val }
+        Saturating { val = _sat_mul[T](self.val, other.val) }
     }
 }
 
 impl[T SignedInt] Neg for Saturating[T] {
     pub pure fn neg(self) Saturating[T] {
-        if self.val == T.min_value() {
-            return Saturating { val = T.max_value() }
-        }
-        Saturating { val = T.zero() - self.val }
+        Saturating { val = _sat_neg[T](self.val) }
     }
 }

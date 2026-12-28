@@ -1,0 +1,485 @@
+// std/net/http/framing.taut — RFC 9112 Framing, Header Folding & Message Readiness
+// Zero-allocation `@verify.checkfree` HTTP/1.1 start-line classification,
+// Transfer-Encoding / Content-Length smuggling guards, and `http_message_ready`.
+
+import std.verify
+
+enum HttpTransferEncodingFinal {
+    TeNone
+    TeChunked
+    TeOther
+}
+
+enum HttpContentLengthState {
+    ClNone
+    ClValid(Int)
+    ClInvalid
+}
+
+@verify.checkfree
+pure fn http_is_bodyless_status(status Int) Bool {
+    (status >= 100 && status < 200) || status.match(204 | 304)
+}
+
+enum HttpStartLineKind {
+    StartRequest
+    StartBodylessResponse
+    StartResponse
+}
+
+@verify.checkfree
+pure fn http_bytes_classify_start_line(b Bytes, line0_end Int) HttpStartLineKind {
+    let n = b.len()
+    let lim = if line0_end > n { n } else { line0_end }
+    // HTTP status line: `HTTP/<ver> <3*DIGIT>[ <reason>]`
+    if lim < 10 || n < 10 {
+        return StartRequest
+    }
+    if b[0] != b'H' || b[1] != b'T' || b[2] != b'T' || b[3] != b'P' || b[4] != b'/' {
+        return StartRequest
+    }
+    var sp1 = 5
+    while sp1 < lim && sp1 < b.len() && b[sp1] != b' '
+        invariant sp1 >= 5 && sp1 <= lim && lim <= b.len()
+        decreases lim - sp1
+    {
+        sp1 += 1
+    }
+    if sp1 == 5 || lim - sp1 < 4 {
+        return StartRequest
+    }
+    let i1 = sp1 + 1
+    let i2 = sp1 + 2
+    let i3 = sp1 + 3
+    if i1 < 0 || i1 >= b.len() || i2 < 0 || i2 >= b.len() || i3 < 0 || i3 >= b.len() {
+        return StartRequest
+    }
+    if lim - sp1 > 4 && sp1 + 4 < b.len() && b[sp1 + 4] != b' ' {
+        return StartRequest
+    }
+    let d0 = b[i1].as(Int)
+    let d1 = b[i2].as(Int)
+    let d2 = b[i3].as(Int)
+    if d0 < b'0' || d0 > b'9' || d1 < b'0' || d1 > b'9' || d2 < b'0' || d2 > b'9' {
+        return StartRequest
+    }
+    let status = (d0 - b'0') * 100 + (d1 - b'0') * 10 + (d2 - b'0')
+    if http_is_bodyless_status(status) { StartBodylessResponse } else { StartResponse }
+}
+
+@verify.checkfree
+pure fn http_bytes_find_crlf(b Bytes, start Int, limit Int) Int
+    ensures result >= 0 && result <= b.len()
+{
+    let n = b.len()
+    let lim = if limit < 0 { 0 } else if limit > n { n } else { limit }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    var p = st
+    while p < lim && p < b.len()
+        invariant p >= st && p <= lim && lim <= b.len() && st >= 0 && p <= b.len()
+        decreases lim - p
+    {
+        if b[p] == b'\r' && p + 1 < lim && p + 1 < b.len() && b[p + 1] == b'\n' {
+            return p
+        }
+        p += 1
+    }
+    lim
+}
+
+@verify.checkfree
+pure fn http_bytes_skip_ows_forward(b Bytes, start Int, limit Int) Int
+    ensures result >= 0 && result <= b.len()
+{
+    let n = b.len()
+    let lim = if limit < 0 { 0 } else if limit > n { n } else { limit }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    var a = st
+    while a < lim && a < b.len()
+        invariant a >= st && a <= lim && lim >= 0 && lim <= b.len() && st >= 0 && a <= b.len()
+        decreases lim - a
+    {
+        let step = if b[a].match(b' ' | b'\t') {
+            1
+        } else if lim - a > 2 && a + 2 < b.len() && b[a] == b'\r' && b[a + 1] == b'\n'
+            && b[a + 2].match(b' ' | b'\t') {
+            3
+        } else {
+            0
+        }
+        if step == 0 {
+            return a
+        }
+        if a + step > lim {
+            a = lim
+            break
+        }
+        a += step
+    }
+    if a < 0 || a > b.len() {
+        return 0
+    }
+    a
+}
+
+@verify.checkfree
+pure fn http_bytes_trim_ows_backward(b Bytes, floor Int, end Int) Int
+    ensures result >= 0 && result <= b.len()
+{
+    let n = b.len()
+    let lim = if end < 0 { 0 } else if end > n { n } else { end }
+    let fl = if floor < 0 { 0 } else if floor > lim { lim } else { floor }
+    var z = lim
+    while z > fl && z <= b.len()
+        invariant z >= fl && z <= lim && lim <= b.len() && fl >= 0 && z <= b.len()
+        decreases z - fl
+    {
+        if b[z - 1].match(b' ' | b'\t') {
+            var ws = z - 1
+            while ws > fl && ws <= b.len() && b[ws - 1].match(b' ' | b'\t')
+                invariant ws >= fl && ws < z && z <= lim && lim <= b.len() && fl >= 0 && ws <= b.len()
+                decreases ws - fl
+            {
+                ws -= 1
+            }
+            if ws - fl >= 2 && ws >= 2 && ws <= b.len() && b[ws - 2] == b'\r' && b[ws - 1] == b'\n' {
+                z = ws - 2
+            } else {
+                z = ws
+            }
+        } else {
+            return z
+        }
+    }
+    z
+}
+
+@verify.checkfree
+pure fn http_ascii_lower_byte(c Int) Int
+    requires c >= 0 && c <= 255
+    ensures result >= 0 && result <= 255
+{
+    if c >= b'A' && c <= b'Z' { c + 32 } else { c }
+}
+
+@verify.checkfree
+pure fn http_bytes_match_prefix_ci(b Bytes, pos Int, end Int, prefix Text) Bool {
+    let n = b.len()
+    let lim = if end < 0 { 0 } else if end > n { n } else { end }
+    let st = if pos < 0 { 0 } else if pos > lim { lim } else { pos }
+    let pb = text_to_bytes(prefix)
+    let plen = pb.len()
+    if lim - st < plen {
+        return false
+    }
+    var k = 0
+    while k < plen
+        invariant k >= 0 && k <= plen && st >= 0 && lim <= b.len() && st + plen <= lim && plen == pb.len()
+        decreases plen - k
+    {
+        let idx = st + k
+        if idx < 0 || idx >= b.len() {
+            return false
+        }
+        let actual = b[idx].as(Int)
+        let expect = pb[k].as(Int)
+        if actual < 0 || actual > 255 {
+            return false
+        }
+        if http_ascii_lower_byte(actual) != expect {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+/// Folds one `Transfer-Encoding` header value (`b[start..end]`) in order across all
+/// `Transfer-Encoding` headers per RFC 9112 §6.3 and RFC 9110 §5.6.1 / §5.6.4:
+/// - Respects quoted-string parameters (`\"`, `\\`) so commas inside `"a,chunked,b"` never split.
+/// - Tracks ONLY whether `chunked` is the **final** non-empty transfer-coding across all headers.
+@verify.checkfree
+pure fn http_bytes_fold_transfer_encoding(
+    b Bytes,
+    start Int,
+    end Int,
+    prev HttpTransferEncodingFinal
+) HttpTransferEncodingFinal {
+    let n = b.len()
+    let lim = if end < 0 { 0 } else if end > n { n } else { end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    var state = prev
+    var p = st
+    while p < lim
+        invariant p >= st && p <= lim && lim <= b.len() && st >= 0
+        decreases lim - p
+    {
+        var seg_end = p
+        var in_quote = false
+        var escaped = false
+        while seg_end < lim && seg_end < b.len()
+            invariant seg_end >= p && seg_end <= lim && lim <= b.len() && seg_end >= 0
+            decreases lim - seg_end
+        {
+            let ch = b[seg_end].as(Int)
+            if in_quote {
+                if escaped {
+                    escaped = false
+                } else if ch == b'\\' {
+                    escaped = true
+                } else if ch == b'"' {
+                    in_quote = false
+                }
+            } else if ch == b'"' {
+                in_quote = true
+            } else if ch == b',' {
+                break
+            }
+            seg_end += 1
+        }
+        if in_quote {
+            return TeOther
+        }
+        let a = http_bytes_skip_ows_forward(b, p, seg_end)
+        let z = http_bytes_trim_ows_backward(b, a, seg_end)
+        if z > a {
+            if z - a == 7 && http_bytes_match_prefix_ci(b, a, z, "chunked") {
+                state = TeChunked
+            } else {
+                state = TeOther
+            }
+        }
+        if seg_end < lim {
+            p = seg_end + 1
+        } else {
+            p = lim
+        }
+    }
+    state
+}
+
+pure fn http_text_fold_transfer_encoding(
+    s Text,
+    prev HttpTransferEncodingFinal
+) HttpTransferEncodingFinal {
+    let sb = text_to_bytes(s)
+    http_bytes_fold_transfer_encoding(sb, 0, sb.len(), prev)
+}
+
+/// Folds one `Content-Length` header value (`b[start..end]`) per RFC 9112 §6.3:
+/// - Accepts identical repeated/comma-separated decimal values (`5` + `5`, `5, 5`).
+/// - Rejects conflicting values (`1` + `0`, `5, 4`), empty/malformed values, or values > 1 GiB.
+@verify.checkfree
+pure fn http_bytes_fold_content_length(
+    b Bytes,
+    start Int,
+    end Int,
+    prev HttpContentLengthState
+) HttpContentLengthState {
+    let n = b.len()
+    let lim = if end < 0 { 0 } else if end > n { n } else { end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    var state = prev
+    match state {
+        ClInvalid => { return ClInvalid }
+        ClNone => {}
+        ClValid(_) => {}
+    }
+    var p = st
+    var saw_any = false
+    while p < lim
+        invariant p >= st && p <= lim && lim <= b.len() && st >= 0
+        decreases lim - p
+    {
+        var seg_end = p
+        while seg_end < lim && seg_end < b.len() && b[seg_end] != b','
+            invariant seg_end >= p && seg_end <= lim && lim <= b.len() && seg_end >= 0
+            decreases lim - seg_end
+        {
+            seg_end += 1
+        }
+        let a = http_bytes_skip_ows_forward(b, p, seg_end)
+        let z = http_bytes_trim_ows_backward(b, a, seg_end)
+        if z <= a || z > lim || a < 0 || z > b.len() {
+            return ClInvalid
+        }
+        var val = 0
+        var q = a
+        while q < z && q < b.len()
+            invariant q >= a && q <= z && z <= lim && lim <= b.len() && a >= 0 && q >= 0
+            invariant val >= 0 && val <= 1073741824
+            decreases z - q
+        {
+            let c = b[q].as(Int)
+            if c < b'0' || c > b'9' {
+                return ClInvalid
+            }
+            let d = c - b'0'
+            if val > 107374182 || (val == 107374182 && d > 4) {
+                return ClInvalid
+            }
+            val = val * 10 + d
+            q += 1
+        }
+        saw_any = true
+        state = match state {
+            ClNone => ClValid(val)
+            ClValid(prev_val) => if prev_val == val { ClValid(val) } else { ClInvalid }
+            ClInvalid => ClInvalid
+        }
+        match state {
+            ClInvalid => { return ClInvalid }
+            ClNone => {}
+            ClValid(_) => {}
+        }
+        if seg_end < lim {
+            // Trailing comma with nothing after it (`5,`) is invalid!
+            if seg_end + 1 == lim {
+                return ClInvalid
+            }
+            p = seg_end + 1
+        } else {
+            p = lim
+        }
+    }
+    if !saw_any {
+        return ClInvalid
+    }
+    state
+}
+
+pure fn http_text_fold_content_length(
+    s Text,
+    prev HttpContentLengthState
+) HttpContentLengthState {
+    let sb = text_to_bytes(s)
+    http_bytes_fold_content_length(sb, 0, sb.len(), prev)
+}
+
+/// Formally verified RFC 9112 §7.1 chunked transfer-coding completion check.
+/// Delegates directly to the single shared validator `http_scan_chunked_bytes_strict`,
+/// guaranteeing 100% parity with `decode_chunked_bytes_strict` and `decode_chunked_body_strict`.
+@verify.checkfree
+pure fn http_chunked_body_ready(b Bytes, body_start Int) Bool {
+    let n = b.len()
+    if body_start < 0 || body_start > n || n - body_start < 5 {
+        return false
+    }
+    http_scan_chunked_bytes_strict(b, body_start).complete
+}
+
+@verify.checkfree
+pure fn http_bytes_has_bare_lf_or_cr(b Bytes, start Int, end Int) Bool {
+    let n = b.len()
+    let lim = if end < 0 { 0 } else if end > n { n } else { end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    var i = st
+    while i < lim && i < b.len()
+        invariant i >= st && i <= lim && lim <= b.len() && st >= 0
+        decreases lim - i
+    {
+        let ch = b[i].as(Int)
+        if ch == b'\n' {
+            if i == st || i == 0 || b[i - 1] != b'\r' {
+                return true
+            }
+        } else if ch == b'\r' {
+            if i + 1 >= lim || i + 1 >= b.len() || b[i + 1] != b'\n' {
+                return true
+            }
+        } else if ch == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Fast check whether an accumulating HTTP/1.1 `Bytes` buffer has received `\r\n\r\n`
+/// and a complete body per RFC 9112 §5.2/§6.1/§6.3/§7.1 (1xx/204/304 bodyless precedence,
+/// response obs-fold unfolding, final `Transfer-Encoding: chunked` precedence, close-delimited
+/// wait-for-EOF safety, and conflicting `Content-Length` fail-closed).
+@verify.checkfree
+pub pure fn http_message_ready(b Bytes) Bool
+    ensures !result || b.len() >= 4
+{
+    let n = b.len()
+    if n < 4 { return false }
+    var found_hdr = false
+    var hdr_end = 0
+    var i = 0
+    while i >= 0 && i < n - 3 && i < b.len() && i + 3 < b.len()
+        invariant i >= 0 && i <= n && n == b.len() && n >= 4
+        invariant hdr_end >= 0 && hdr_end <= n
+        decreases n - i
+    {
+        let i1 = i + 1
+        let i2 = i + 2
+        let i3 = i + 3
+        if i >= 0 && i < b.len() && i1 >= 0 && i1 < b.len() && i2 >= 0 && i2 < b.len() && i3 >= 0 && i3 < b.len() {
+            if b[i] == b'\r' && b[i1] == b'\n' && b[i2] == b'\r' && b[i3] == b'\n' {
+                hdr_end = i
+                found_hdr = true
+                break
+            }
+        }
+        i += 1
+    }
+    if !found_hdr || n - hdr_end < 4 { return false }
+    // RFC 9110 §5.5 / RFC 9112 §2.2: reject bare CR, bare LF, or NUL anywhere in header section.
+    if http_bytes_has_bare_lf_or_cr(b, 0, hdr_end + 4) { return false }
+    // Scan start line first: RFC 9112 §6.3 Rule 1 — 1xx / 204 / 304 responses have NO body!
+    let line0_end = http_bytes_find_crlf(b, 0, hdr_end)
+    let start_kind = http_bytes_classify_start_line(b, line0_end)
+    let is_response = match start_kind {
+        StartBodylessResponse => { return true }
+        StartResponse => true
+        StartRequest => false
+    }
+    // Scan ALL logical header fields up to `hdr_end` (unfolding RFC 9112 §5.2 obs-fold lines).
+    var te_state = TeNone
+    var cl_state = ClNone
+    var pos = if hdr_end >= line0_end && hdr_end - line0_end >= 2 { line0_end + 2 } else { hdr_end }
+    while pos < hdr_end
+        invariant pos >= 0 && pos <= hdr_end && hdr_end <= n && n == b.len() && n >= 4
+        decreases hdr_end - pos
+    {
+        var line_end = http_bytes_find_crlf(b, pos, hdr_end)
+        if line_end < pos {
+            line_end = pos
+        } else if line_end > hdr_end {
+            line_end = hdr_end
+        }
+        var next_pos = if hdr_end - line_end >= 2 { line_end + 2 } else { hdr_end }
+        // RFC 9112 §5.2: include any following obs-fold continuation lines (leading SP/HTAB)
+        while next_pos < hdr_end && next_pos < b.len() && b[next_pos].match(b' ' | b'\t')
+            invariant next_pos > pos && next_pos <= hdr_end && hdr_end <= n && n == b.len() && n >= 4
+            invariant line_end >= pos && line_end <= hdr_end
+            decreases hdr_end - next_pos
+        {
+            let cend = http_bytes_find_crlf(b, next_pos, hdr_end)
+            let safe_cend = if cend < next_pos { next_pos } else if cend > hdr_end { hdr_end } else { cend }
+            line_end = safe_cend
+            next_pos = if hdr_end - safe_cend >= 2 { safe_cend + 2 } else { hdr_end }
+        }
+        if line_end - pos >= 18 && http_bytes_match_prefix_ci(b, pos, line_end, "transfer-encoding:") {
+            te_state = http_bytes_fold_transfer_encoding(b, pos + 18, line_end, te_state)
+        } else if line_end - pos >= 15 && http_bytes_match_prefix_ci(b, pos, line_end, "content-length:") {
+            cl_state = http_bytes_fold_content_length(b, pos + 15, line_end, cl_state)
+        }
+        if next_pos > pos {
+            pos = next_pos
+        } else {
+            break
+        }
+    }
+    match te_state {
+        TeChunked => http_chunked_body_ready(b, hdr_end + 4)
+        TeOther => false
+        TeNone => match cl_state {
+            ClInvalid => false
+            ClValid(cl) => (n - hdr_end - 4) >= cl
+            ClNone => !is_response
+        }
+    }
+}

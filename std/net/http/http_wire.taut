@@ -4,8 +4,6 @@
 // protection (bare CR/LF, NUL, obs-fold, CL+TE, duplicate/missing Host, header size cap -> 431).
 
 import std.ffi as ffi
-import std.sync
-import std.net.reactor
 import std.verify
 
 /// Strongly typed zero-cost HTTP/1.1 method tag (`@ffi.repr(UInt8)`).
@@ -41,7 +39,10 @@ pub record HttpWireRequest {
 
 impl HttpWireRequest {
     /// Returns a zero-initialized `HttpWireRequest` suitable for in-place worker reuse (`0` per-request allocs).
-    pub pure fn empty() HttpWireRequest {
+    pub pure fn empty() HttpWireRequest
+        ensures result.method_off == 0 && result.method_len == 0 && result.path_off == 0 && result.path_len == 0
+        && result.body_len == 0 && result.keep_alive && !result.is_chunked
+    {
         HttpWireRequest {
             method = HttpWireMethod.Other
             method_off = 0
@@ -60,49 +61,92 @@ impl HttpWireRequest {
     }
 
     /// Checks whether the request method equals ASCII literal `lit` with zero heap allocation.
-    pub pure fn method_eq(self, raw Bytes, lit Text) Bool {
+    pub pure fn method_eq(self, raw Bytes, lit Text) Bool
+        ensures !result || self.method_len == lit.len()
+    {
         let n = len(lit)
-        if self.method_len != n || self.method_off < 0 || self.method_off + n > raw.len() {
+        if self.method_len != n {
+            return false
+        }
+        let rlen = raw.len()
+        let off = self.method_off
+        if off < 0 || n > rlen || off > rlen - n {
             return false
         }
         var i = 0
-        while i < n {
-            if raw[self.method_off + i].as(Int) != byte_at(lit, i) {
+        while i < n
+            invariant 0 <= i && i <= n && off >= 0 && off + n <= raw.len() && self.method_len == lit.len()
+        {
+            let idx = off + i
+            if idx < 0 || idx >= raw.len() {
+                return false
+            }
+            if bytes_get(raw, idx).as(Int) != byte_at(lit, i) {
                 return false
             }
             i += 1
         }
-        true
+        self.method_len == lit.len()
     }
 
     /// Checks whether the request path equals ASCII literal `lit` with zero heap allocation.
-    pub pure fn path_eq(self, raw Bytes, lit Text) Bool {
+    pub pure fn path_eq(self, raw Bytes, lit Text) Bool
+        ensures !result || self.path_len == lit.len()
+    {
         let n = len(lit)
-        if self.path_len != n || self.path_off < 0 || self.path_off + n > raw.len() {
+        if self.path_len != n {
+            return false
+        }
+        let rlen = raw.len()
+        let off = self.path_off
+        if off < 0 || n > rlen || off > rlen - n {
             return false
         }
         var i = 0
-        while i < n {
-            if raw[self.path_off + i].as(Int) != byte_at(lit, i) {
+        while i < n
+            invariant 0 <= i && i <= n && off >= 0 && off + n <= raw.len() && self.path_len == lit.len()
+        {
+            let idx = off + i
+            if idx < 0 || idx >= raw.len() {
+                return false
+            }
+            if bytes_get(raw, idx).as(Int) != byte_at(lit, i) {
                 return false
             }
             i += 1
         }
-        true
+        self.path_len == lit.len()
     }
 
     /// Checks whether the request path starts with ASCII literal `prefix` with zero heap allocation.
-    pub pure fn path_starts_with(self, raw Bytes, prefix Text) Bool {
+    pub pure fn path_starts_with(self, raw Bytes, prefix Text) Bool
+        ensures !result || self.path_len >= prefix.len()
+    {
         let n = len(prefix)
-        if self.path_len < n || self.path_off < 0 || self.path_off + n > raw.len() {
+        if self.path_len < n {
+            return false
+        }
+        let rlen = raw.len()
+        let off = self.path_off
+        if off < 0 || n > rlen || off > rlen - n {
             return false
         }
         var i = 0
-        while i < n {
-            if raw[self.path_off + i].as(Int) != byte_at(prefix, i) {
+        while i < n
+            invariant 0 <= i && i <= n && n == prefix.len() && off >= 0 && rlen == raw.len() && n <= rlen && off <= rlen - n
+            && self.path_len >= n
+        {
+            let idx = off + i
+            if idx < 0 || idx >= raw.len() {
+                return false
+            }
+            if bytes_get(raw, idx).as(Int) != byte_at(prefix, i) {
                 return false
             }
             i += 1
+        }
+        if self.path_len < prefix.len() {
+            return false
         }
         true
     }
@@ -164,112 +208,130 @@ pub pure fn http_decimal_len(n Int) Int
 }
 
 /// Appends decimal ASCII representation of `n` directly onto `out` in-place (`rc == 1`, 0 CoW copies).
-pub pure fn http_bytes_push_int_into(inout out Bytes, n Int) {
+pub pure fn http_bytes_push_int_into(inout out Bytes, n Int)
+    ensures out.len() >= 1
+{
     if n >= 0 && n < 10 {
-        out = bytes_push(out, b'0' + n)
+        out.push((b'0' + n).wrapping_as(UInt8))
         return
     }
     if n >= 10 && n < 100 {
-        out = bytes_push(out, b'0' + n / 10)
-        out = bytes_push(out, b'0' + n % 10)
+        out.push((b'0' + n / 10).wrapping_as(UInt8))
+        out.push((b'0' + n % 10).wrapping_as(UInt8))
         return
     }
     if n >= 100 && n < 1000 {
-        out = bytes_push(out, b'0' + n / 100)
-        out = bytes_push(out, b'0' + (n / 10) % 10)
-        out = bytes_push(out, b'0' + n % 10)
+        out.push((b'0' + n / 100).wrapping_as(UInt8))
+        out.push((b'0' + (n / 10) % 10).wrapping_as(UInt8))
+        out.push((b'0' + n % 10).wrapping_as(UInt8))
         return
     }
     if n == -9223372036854775807 - 1 {
-        out = bytes_push_text(out, "-9223372036854775808")
+        out.push_text("-922337203685477580")
+        out.push(56u8)
         return
     }
     var x = n
     if x < 0 {
-        out = bytes_push(out, b'-')
+        out.push(45u8)
         x = -x
     }
     var div = 1
-    while div <= x / 10 {
+    while div <= x / 10
+        invariant div >= 1
+    {
         div = div * 10
     }
-    while div > 0 {
+    while div >= 10
+        invariant div >= 1
+    {
         let d = (x / div) % 10
-        out = bytes_push(out, b'0' + d)
+        out.push((b'0' + d).wrapping_as(UInt8))
         div = div / 10
     }
+    out.push((b'0' + (x % 10)).wrapping_as(UInt8))
 }
 
 /// Appends decimal ASCII representation of `n` directly onto `out` with zero `Text` allocation.
-pub pure fn http_bytes_push_int(out_in Bytes, n Int) Bytes {
+pub pure fn http_bytes_push_int(out_in Bytes, n Int) Bytes
+    ensures result.len() >= 1
+{
     var out = out_in
     http_bytes_push_int_into(out, n)
+    if out.len() == 0 {
+        out.push(48u8)
+    }
     out
 }
 
 /// Ultra-fast zero-allocation HTTP/1.1 `200 OK text/plain` decimal integer response writer.
-/// Fuses status + Content-Type + Content-Length + Connection header into one single `bytes_push_text`
+/// Fuses status + Content-Type + Content-Length + Connection header into one single `push_text`
 /// for common 1-to-4-digit integer bodies while staying 100% general for all `Int` values.
 pub pure fn http_wire_write_plain_int_into(
     inout out Bytes,
     val Int,
     keep_alive Bool
-) {
+)
+    ensures out.len() >= 1
+{
     if keep_alive {
         if val >= 0 && val < 10 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val).wrapping_as(UInt8))
             return
         }
         if val >= 10 && val < 100 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val / 10)
-            out = bytes_push(out, b'0' + val % 10)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val / 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
             return
         }
         if val >= 100 && val < 1000 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val / 100)
-            out = bytes_push(out, b'0' + (val / 10) % 10)
-            out = bytes_push(out, b'0' + val % 10)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val / 100).wrapping_as(UInt8))
+            out.push((b'0' + (val / 10) % 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
             return
         }
         if val >= 1000 && val < 10000 {
-            out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n")
-            out = bytes_push(out, b'0' + val / 1000)
-            out = bytes_push(out, b'0' + (val / 100) % 10)
-            out = bytes_push(out, b'0' + (val / 10) % 10)
-            out = bytes_push(out, b'0' + val % 10)
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\n")
+            out.push((b'0' + val / 1000).wrapping_as(UInt8))
+            out.push((b'0' + (val / 100) % 10).wrapping_as(UInt8))
+            out.push((b'0' + (val / 10) % 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
             return
         }
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
         http_bytes_push_int_into(out, http_decimal_len(val))
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r\n")
         http_bytes_push_int_into(out, val)
-        return
+    } else {
+        if val >= 0 && val < 10 {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: close\r\n\r\n")
+            out.push((b'0' + val).wrapping_as(UInt8))
+            return
+        }
+        if val >= 10 && val < 100 {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
+            out.push((b'0' + val / 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
+            return
+        }
+        if val >= 100 && val < 1000 {
+            out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
+            out.push((b'0' + val / 100).wrapping_as(UInt8))
+            out.push((b'0' + (val / 10) % 10).wrapping_as(UInt8))
+            out.push((b'0' + val % 10).wrapping_as(UInt8))
+            return
+        }
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        http_bytes_push_int_into(out, http_decimal_len(val))
+        out.push_text("\r\nConnection: close\r\n\r\n")
+        http_bytes_push_int_into(out, val)
     }
-    if val >= 0 && val < 10 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1\r\nConnection: close\r\n\r\n")
-        out = bytes_push(out, b'0' + val)
-        return
+    if out.len() == 0 {
+        out.push(48u8)
     }
-    if val >= 10 && val < 100 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\n")
-        out = bytes_push(out, b'0' + val / 10)
-        out = bytes_push(out, b'0' + val % 10)
-        return
-    }
-    if val >= 100 && val < 1000 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 3\r\nConnection: close\r\n\r\n")
-        out = bytes_push(out, b'0' + val / 100)
-        out = bytes_push(out, b'0' + (val / 10) % 10)
-        out = bytes_push(out, b'0' + val % 10)
-        return
-    }
-    out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
-    http_bytes_push_int_into(out, http_decimal_len(val))
-    out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
-    http_bytes_push_int_into(out, val)
 }
 
 /// Appends a complete HTTP/1.1 response with an integer decimal body directly into `out` in-place
@@ -280,29 +342,34 @@ pub pure fn http_wire_write_int_into(
     content_type Text,
     val Int,
     keep_alive Bool
-) {
+)
+    ensures out.len() >= 1
+{
     if status == 200 && content_type == "text/plain" {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
     } else if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     }
     http_bytes_push_int_into(out, http_decimal_len(val))
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r\n")
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r\n")
     }
     http_bytes_push_int_into(out, val)
+    if out.len() == 0 {
+        out.push(48u8)
+    }
 }
 
 /// Appends a complete HTTP/1.1 response with an integer decimal body directly into `out`.
@@ -312,9 +379,14 @@ pub pure fn http_wire_write_int(
     content_type Text,
     val Int,
     keep_alive Bool
-) Bytes {
+) Bytes
+    ensures result.len() >= 1
+{
     var out = out_in
     http_wire_write_int_into(out, status, content_type, val, keep_alive)
+    if out.len() == 0 {
+        out.push(48u8)
+    }
     out
 }
 
@@ -325,32 +397,39 @@ pub pure fn http_wire_write_text_into(
     content_type Text,
     body Text,
     keep_alive Bool
-) {
+)
+    ensures out.len() >= 1
+{
     if status == 200 && content_type == "application/json" {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ")
     } else if status == 200 && content_type == "text/plain" {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ")
     } else if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
-        out = bytes_push_text(out, content_type)
-        out = bytes_push_text(out, "\r\nContent-Length: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
+        out.push_text(content_type)
+        out.push_text("\r\nContent-Length: ")
     }
     http_bytes_push_int_into(out, len(body))
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
     if len(body) > 0 {
-        out = bytes_push_text(out, body)
+        out.push_text(body)
+    }
+    if out.len() == 0 {
+        out.push(10u8)
     }
 }
 
@@ -361,9 +440,14 @@ pub pure fn http_wire_write_text(
     content_type Text,
     body Text,
     keep_alive Bool
-) Bytes {
+) Bytes
+    ensures result.len() >= 1
+{
     var out = out_in
     http_wire_write_text_into(out, status, content_type, body, keep_alive)
+    if out.len() == 0 {
+        out.push(10u8)
+    }
     out
 }
 
@@ -374,26 +458,33 @@ pub pure fn http_wire_write_bytes_into(
     content_type Text,
     body Bytes,
     keep_alive Bool
-) {
+)
+    ensures out.len() >= 1
+{
     if status == 200 {
-        out = bytes_push_text(out, "HTTP/1.1 200 OK\r\nContent-Type: ")
+        out.push_text("HTTP/1.1 200 OK\r\nContent-Type: ")
     } else {
-        out = bytes_push_text(out, "HTTP/1.1 ")
+        out.push_text("HTTP/1.1 ")
         http_bytes_push_int_into(out, status)
-        out = bytes_push_text(out, " ")
-        out = bytes_push_text(out, http_status_reason(status))
-        out = bytes_push_text(out, "\r\nContent-Type: ")
+        out.push_text(" ")
+        out.push_text(http_status_reason(status))
+        out.push_text("\r\nContent-Type: ")
     }
-    out = bytes_push_text(out, content_type)
-    out = bytes_push_text(out, "\r\nContent-Length: ")
+    out.push_text(content_type)
+    out.push_text("\r\nContent-Length: ")
     http_bytes_push_int_into(out, body.len())
     if keep_alive {
-        out = bytes_push_text(out, "\r\nConnection: keep-alive\r\n\r\n")
+        out.push_text("\r\nConnection: keep-alive\r\n\r")
+        out.push(10u8)
     } else {
-        out = bytes_push_text(out, "\r\nConnection: close\r\n\r\n")
+        out.push_text("\r\nConnection: close\r\n\r")
+        out.push(10u8)
     }
     if body.len() > 0 {
-        out = bytes_append(out, body)
+        out.append(body)
+    }
+    if out.len() == 0 {
+        out.push(10u8)
     }
 }
 
@@ -404,22 +495,36 @@ pub pure fn http_wire_write_bytes(
     content_type Text,
     body Bytes,
     keep_alive Bool
-) Bytes {
+) Bytes
+    ensures result.len() >= 1
+{
     var out = out_in
     http_wire_write_bytes_into(out, status, content_type, body, keep_alive)
+    if out.len() == 0 {
+        out.push(10u8)
+    }
     out
 }
 
 pure fn wire_bytes_eq_ci(b Bytes, start Int, end Int, lit Text) Bool
-    requires start >= 0 && end >= start && end <= b.len()
+    ensures !result || b.len() >= lit.len()
 {
+    let blen = b.len()
+    let lim = if end < 0 { 0 } else if end > blen { blen } else { end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
     let n = len(lit)
-    if end - start != n {
+    if lim - st != n || blen < n {
         return false
     }
     var i = 0
-    while i < n {
-        if ascii_lower_byte(b[start + i].as(Int)) != ascii_lower_byte(byte_at(lit, i)) {
+    while i < n
+        invariant 0 <= i && i <= n && st >= 0 && lim <= b.len() && blen >= n && blen == b.len()
+    {
+        let idx = st + i
+        if idx < 0 || idx >= b.len() {
+            return false
+        }
+        if ascii_lower_byte(bytes_get(b, idx).as(Int)) != ascii_lower_byte(byte_at(lit, i)) {
             return false
         }
         i += 1
@@ -427,16 +532,19 @@ pure fn wire_bytes_eq_ci(b Bytes, start Int, end Int, lit Text) Bool
     true
 }
 
-pure fn wire_parse_strict_cl(b Bytes, start Int, end Int) Option[Int]
-    requires start >= 0 && end >= start && end <= b.len()
-{
-    let n = end - start
+pure fn wire_parse_strict_cl(b Bytes, start Int, end Int) Option[Int] {
+    let blen = b.len()
+    let lim = if end < 0 { 0 } else if end > blen { blen } else { end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    let n = lim - st
     if n <= 0 || n > 12 {
         return None
     }
     var acc = 0
-    var i = start
-    while i < end {
+    var i = st
+    while i < lim
+        invariant st <= i && i <= lim && lim <= b.len() && acc >= 0 && acc <= HTTP_MAX_CONTENT_LEN
+    {
         let ch = b[i].as(Int)
         if ch < b'0' || ch > b'9' {
             return None
@@ -452,10 +560,15 @@ pure fn wire_parse_strict_cl(b Bytes, start Int, end Int) Option[Int]
 }
 
 pure fn wire_find_crlf(b Bytes, start Int, end Int) Int
-    requires start >= 0 && end >= start && end <= b.len()
+    ensures result >= -1 && result < b.len()
 {
-    var i = start
-    while end - i > 1 {
+    let blen = b.len()
+    let lim = if end < 0 { 0 } else if end > blen { blen } else { end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    var i = st
+    while i + 1 < lim
+        invariant st <= i && i <= lim && lim <= b.len()
+    {
         if b[i] == b'\r' && b[i + 1] == b'\n' {
             return i
         }
@@ -480,6 +593,7 @@ pub pure fn parse_http_wire_into_range(
     inout chunked_body Option[Bytes]
 ) Int
     requires start >= 0 && end_limit >= 0
+    ensures result >= -5
 {
     let cap_len = raw.len()
     let raw_len = if end_limit < cap_len { end_limit } else { cap_len }
@@ -489,7 +603,9 @@ pub pure fn parse_http_wire_into_range(
 
     // 1. Method token up to SP (validating tchar on the fly)
     var sp1 = start
-    while sp1 < raw_len {
+    while sp1 < raw_len && sp1 < raw.len()
+        invariant start <= sp1 && sp1 <= raw_len && raw_len <= raw.len()
+    {
         let mb = raw[sp1].as(Int)
         if mb == b' ' {
             break
@@ -509,17 +625,22 @@ pub pure fn parse_http_wire_into_range(
         return -3
     }
     let mlen = sp1 - start
-    let method = if mlen == 3 && raw[start] == b'G' && raw[start + 1] == b'E' && raw[start + 2] == b'T' {
+    let method = if mlen == 3 && start + 2 < raw.len() && raw[start] == b'G' && raw[start + 1] == b'E'
+        && raw[start + 2] == b'T' {
         HttpWireMethod.Get
-    } else if mlen == 4 && raw[start] == b'P' && raw[start + 1] == b'O' && raw[start + 2] == b'S'
+    } else if mlen == 4 && start + 3 < raw.len() && raw[start] == b'P' && raw[start + 1] == b'O'
+        && raw[start + 2] == b'S'
         && raw[start + 3] == b'T' {
         HttpWireMethod.Post
-    } else if mlen == 3 && raw[start] == b'P' && raw[start + 1] == b'U' && raw[start + 2] == b'T' {
+    } else if mlen == 3 && start + 2 < raw.len() && raw[start] == b'P' && raw[start + 1] == b'U'
+        && raw[start + 2] == b'T' {
         HttpWireMethod.Put
-    } else if mlen == 4 && raw[start] == b'H' && raw[start + 1] == b'E' && raw[start + 2] == b'A'
+    } else if mlen == 4 && start + 3 < raw.len() && raw[start] == b'H' && raw[start + 1] == b'E'
+        && raw[start + 2] == b'A'
         && raw[start + 3] == b'D' {
         HttpWireMethod.Head
-    } else if mlen == 6 && raw[start] == b'D' && raw[start + 1] == b'E' && raw[start + 2] == b'L'
+    } else if mlen == 6 && start + 5 < raw.len() && raw[start] == b'D' && raw[start + 1] == b'E'
+        && raw[start + 2] == b'L'
         && raw[start + 3] == b'E' && raw[start + 4] == b'T' && raw[start + 5] == b'E' {
         HttpWireMethod.Delete
     } else {
@@ -530,7 +651,10 @@ pub pure fn parse_http_wire_into_range(
     let raw_target_off = sp1 + 1
     var sp2 = raw_target_off
     var qidx = -1
-    while sp2 < raw_len {
+    while sp2 < raw_len && sp2 < raw.len()
+        invariant raw_target_off <= sp2 && sp2 <= raw_len && raw_len <= raw.len()
+        invariant qidx == -1 || (qidx >= raw_target_off && qidx < sp2)
+    {
         let tb = raw[sp2].as(Int)
         if tb == b' ' {
             break
@@ -549,7 +673,7 @@ pub pure fn parse_http_wire_into_range(
     if sp2 >= raw_len {
         return -1
     }
-    if sp2 == raw_target_off {
+    if sp2 == raw_target_off || raw_target_off >= raw.len() {
         return -3
     }
     var path_off = raw_target_off
@@ -564,7 +688,9 @@ pub pure fn parse_http_wire_into_range(
             let auth_start = raw_target_off + 7
             let t_end = raw_target_off + path_len
             var slash = auth_start
-            while slash < t_end && raw[slash] != b'/' {
+            while slash < t_end && slash < raw.len() && raw[slash] != b'/'
+                invariant auth_start <= slash && slash <= t_end && t_end <= raw_len && raw_len <= raw.len()
+            {
                 if raw[slash] == b'@' {
                     return -3
                 }
@@ -589,9 +715,11 @@ pub pure fn parse_http_wire_into_range(
 
     // 3. HTTP version ("HTTP/1.1\r\n" or "HTTP/1.0\r\n")
     let voff = sp2 + 1
-    if raw_len - voff < 10 {
+    if voff + 10 > raw_len || voff + 9 >= raw.len() {
         var chk = voff
-        while chk < raw_len {
+        while chk < raw_len && chk < raw.len()
+            invariant voff <= chk && chk <= raw_len && raw_len <= raw.len()
+        {
             let cb = raw[chk].as(Int)
             if cb == 0 || cb == b'\n' {
                 return -3
@@ -622,8 +750,10 @@ pub pure fn parse_http_wire_into_range(
     var pos = hdr_off
     var body_start = -1
     var hend = hdr_off
-    while true {
-        if pos >= raw_len {
+    while true
+        invariant pos >= hdr_off && raw_len <= raw.len() && body_start <= raw_len && hdr_off >= 0
+    {
+        if pos >= raw_len || pos >= raw.len() {
             if max_header_bytes > 0 && raw_len - start > max_header_bytes {
                 return -2
             }
@@ -631,7 +761,7 @@ pub pure fn parse_http_wire_into_range(
         }
         let b0 = raw[pos].as(Int)
         if b0 == b'\r' {
-            if pos + 1 >= raw_len {
+            if pos + 1 >= raw_len || pos + 1 >= raw.len() {
                 return -1
             }
             if raw[pos + 1] != b'\n' {
@@ -648,7 +778,9 @@ pub pure fn parse_http_wire_into_range(
             return -3
         }
         var colon = pos
-        while colon < raw_len {
+        while colon < raw_len && colon < raw.len()
+            invariant pos <= colon && colon <= raw_len && raw_len <= raw.len() && pos >= 0
+        {
             let nb = raw[colon].as(Int)
             if nb == b':' {
                 break
@@ -668,8 +800,8 @@ pub pure fn parse_http_wire_into_range(
             return -3
         }
         var vs = colon + 1
-        while vs < raw_len && raw[vs].match(b' ' | b'\t')
-            invariant vs >= colon + 1 && vs <= raw_len
+        while vs < raw_len && vs < raw.len() && raw[vs].match(b' ' | b'\t')
+            invariant vs >= colon + 1 && vs <= raw_len && raw_len <= raw.len() && colon >= 0
             decreases raw_len - vs
         {
             vs += 1
@@ -679,8 +811,8 @@ pub pure fn parse_http_wire_into_range(
         }
         var vi = vs
         var ve = vs
-        while vi < raw_len
-            invariant vi >= vs && vi <= raw_len && ve >= vs && ve <= vi
+        while vi < raw_len && vi < raw.len()
+            invariant vi >= vs && vi <= raw_len && ve >= vs && ve <= vi && raw_len <= raw.len() && vs >= 0
             decreases raw_len - vi
         {
             let vb = raw[vi].as(Int)
@@ -698,7 +830,7 @@ pub pure fn parse_http_wire_into_range(
                 return -2
             }
         }
-        if vi >= raw_len || vi + 1 >= raw_len {
+        if vi >= raw_len || vi + 1 >= raw_len || vi + 1 >= raw.len() {
             return -1
         }
         if raw[vi + 1] != b'\n' {
@@ -745,7 +877,9 @@ pub pure fn parse_http_wire_into_range(
                 host_off = vs
                 host_len = ve - vs
                 var hi = vs
-                while hi < ve {
+                while hi < ve && hi < raw.len()
+                    invariant vs <= hi && hi <= ve && ve <= raw_len && raw_len <= raw.len() && vs >= 0
+                {
                     let hb = raw[hi].as(Int)
                     if hb.match(b' ' | b'\t' | b'/' | b'@') {
                         return -3
@@ -780,8 +914,17 @@ pub pure fn parse_http_wire_into_range(
             return -3
         }
         var ah = 0
-        while ah < abs_host_len {
-            if ascii_lower_byte(raw[abs_host_off + ah].as(Int)) != ascii_lower_byte(raw[host_off + ah].as(Int)) {
+        while ah < abs_host_len
+            invariant 0 <= ah && ah <= abs_host_len && abs_host_off >= 0 && host_off >= 0
+            invariant raw_len <= raw.len()
+        {
+            let a_idx = abs_host_off + ah
+            let h_idx = host_off + ah
+            if a_idx < 0 || a_idx >= raw_len || a_idx >= raw.len()
+                || h_idx < 0 || h_idx >= raw_len || h_idx >= raw.len() {
+                return -3
+            }
+            if ascii_lower_byte(raw[a_idx].as(Int)) != ascii_lower_byte(raw[h_idx].as(Int)) {
                 return -3
             }
             ah += 1
@@ -794,7 +937,10 @@ pub pure fn parse_http_wire_into_range(
         var ci = body_start
         var csz = 0
         var cdigits = 0
-        while ci < raw_len && cdigits < 8 {
+        while ci < raw_len && ci < raw.len() && cdigits < 8
+            invariant body_start <= ci && ci <= raw_len && raw_len <= raw.len()
+            invariant 0 <= cdigits && cdigits <= 8 && csz >= 0 && csz <= HTTP_MAX_CONTENT_LEN
+        {
             let hb = raw[ci].as(Int)
             let d = if hb >= b'0' && hb <= b'9' {
                 hb - b'0'
@@ -808,15 +954,18 @@ pub pure fn parse_http_wire_into_range(
             if d < 0 {
                 break
             }
+            if csz > (HTTP_MAX_CONTENT_LEN - d) / 16 {
+                break
+            }
             csz = csz * 16 + d
             cdigits += 1
             ci += 1
         }
-        if cdigits > 0 && csz > 0 && csz <= HTTP_MAX_CONTENT_LEN && ci + 1 < raw_len
+        if cdigits > 0 && csz > 0 && csz <= HTTP_MAX_CONTENT_LEN && ci + 1 < raw_len && ci + 1 < raw.len()
             && raw[ci] == b'\r' && raw[ci + 1] == b'\n' {
             let cdata_start = ci + 2
-            if raw_len - cdata_start >= csz + 7 {
-                let cend = cdata_start + csz
+            let cend = cdata_start + csz
+            if cend >= 0 && cend + 7 <= raw_len && cend + 6 < raw.len() {
                 if raw[cend] == b'\r' && raw[cend + 1] == b'\n'
                     && raw[cend + 2] == b'0' && raw[cend + 3] == b'\r'
                     && raw[cend + 4] == b'\n' && raw[cend + 5] == b'\r'
@@ -839,12 +988,15 @@ pub pure fn parse_http_wire_into_range(
                 }
             }
         }
-        let chunk_src = if raw_len == cap_len { raw } else { raw[0..raw_len] }
+        let chunk_src = if raw_len == cap_len { raw } else { bytes_append_range(bytes_new(raw_len), raw, 0, raw_len) }
         if body_start > chunk_src.len() {
             return -1
         }
-        return match decode_chunked_bytes_strict(chunk_src, body_start) {
+        let cres Int = match decode_chunked_bytes_strict(chunk_src, body_start) {
             ChunkBytesComplete(body_raw, consumed) => {
+                if consumed < 0 || consumed > raw_len {
+                    return -3
+                }
                 req.method = method
                 req.method_off = start
                 req.method_len = mlen
@@ -864,12 +1016,19 @@ pub pure fn parse_http_wire_into_range(
             ChunkBytesIncomplete => if expect_100 && raw_len == body_start { -5 } else { -1 }
             ChunkBytesBad(_) => -3
         }
+        if cres >= -5 {
+            return cres
+        }
+        return -3
     }
     if content_len < 0 || content_len > HTTP_MAX_CONTENT_LEN {
         return -3
     }
     if raw_len - body_start < content_len {
-        return if expect_100 && raw_len == body_start { -5 } else { -1 }
+        if expect_100 && raw_len == body_start {
+            return -5
+        }
+        return -1
     }
     let total_need = body_start + content_len
     req.method = method
@@ -886,7 +1045,10 @@ pub pure fn parse_http_wire_into_range(
     req.keep_alive = keep_alive
     req.is_chunked = false
     chunked_body = None
-    total_need
+    if total_need >= 0 {
+        return total_need
+    }
+    -3
 }
 
 /// Single-pass zero-allocation strict RFC 9112 HTTP/1.1 wire parser directly over `raw[start..]`.
@@ -897,447 +1059,20 @@ pub pure fn parse_http_wire_request_from(
 ) HttpWireParseResult
     requires start >= 0
 {
+    if raw.len() == 0 {
+        return HttpWireParseResult.WireIncomplete
+    }
     var req = HttpWireRequest.empty()
     var cb Option[Bytes] = None
     let res = parse_http_wire_into_range(raw, start, raw.len(), max_header_bytes, req, cb)
-    if res >= 0 {
-        HttpWireParseResult.WireComplete(req, cb, res)
-    } else if res == -1 {
-        HttpWireParseResult.WireIncomplete
-    } else if res == -2 {
-        HttpWireParseResult.WireHeaderTooLarge
-    } else {
-        HttpWireParseResult.WireBadRequest("malformed HTTP/1.1 request")
+    if res >= 0 && res <= raw.len() {
+        return HttpWireParseResult.WireComplete(req, cb, res)
     }
-}
-
-fn http_wire_worker_loop(
-    wrfd Int,
-    my_lfd Int,
-    stop AtomicInt,
-    total_served AtomicInt,
-    handler fn(HttpWireRequest, Bytes, Option[Bytes]) HttpWireAction
-) Int {
-    if my_lfd >= 0 {
-        reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
+    if res == -1 {
+        return HttpWireParseResult.WireIncomplete
     }
-    var conn_fds List[Int] = []
-    var conn_bufs List[Bytes] = []
-    var conn_wbufs List[Bytes] = []
-    var conn_woffs List[Int] = []
-    var conn_wclose List[Bool] = []
-    var conn_gens List[Int] = []
-    var fd_slot List[Int] = List.filled(256, -1)
-    var timers = HttpTimerHeap.new()
-    var next_gen = 1
-    var local_served = 0
-
-    while stop.load(sync.ORDER_RELAXED) == 0 {
-        let wait_ms = if timers.size() == 0 {
-            15
-        } else {
-            let now_wait = time_now_ns()
-            if now_wait >= 0 {
-                http_async_wait_timeout_ms(timers.peek_due_ns(), now_wait)
-            } else {
-                1
-            }
-        }
-        let evs = reactor_wait(wrfd, wait_ms, 512)
-        var ei = 0
-        while ei < len(evs) {
-            let packed = evs[ei]
-            let tok = reactor.event_token(packed)
-            if tok < 0 && my_lfd >= 0 {
-                var accepting = true
-                while accepting {
-                    let cfd = net_tcp_accept(my_lfd)
-                    if cfd >= 0 {
-                        net_set_nonblocking(cfd, true)
-                        net_set_nodelay(cfd, true)
-                        reactor_add(wrfd, cfd, reactor.EVENT_READ, cfd)
-                        let slot_idx = len(conn_fds)
-                        conn_fds = push(conn_fds, cfd)
-                        conn_bufs = push(conn_bufs, bytes_new(0))
-                        conn_wbufs = push(conn_wbufs, bytes_new(0))
-                        conn_woffs = push(conn_woffs, 0)
-                        conn_wclose = push(conn_wclose, false)
-                        conn_gens = push(conn_gens, next_gen)
-                        next_gen = wrapping_add(next_gen, 1)
-                        while len(fd_slot) <= cfd {
-                            fd_slot = push(fd_slot, -1)
-                        }
-                        fd_slot[cfd] = slot_idx
-                    } else {
-                        accepting = false
-                    }
-                }
-            } else if tok >= 0 {
-                while len(fd_slot) <= tok {
-                    fd_slot = push(fd_slot, -1)
-                }
-                var slot = fd_slot[tok]
-                if slot < 0 && my_lfd < 0 {
-                    slot = len(conn_fds)
-                    conn_fds = push(conn_fds, tok)
-                    conn_bufs = push(conn_bufs, bytes_new(0))
-                    conn_wbufs = push(conn_wbufs, bytes_new(0))
-                    conn_woffs = push(conn_woffs, 0)
-                    conn_wclose = push(conn_wclose, false)
-                    conn_gens = push(conn_gens, next_gen)
-                    next_gen = wrapping_add(next_gen, 1)
-                    fd_slot[tok] = slot
-                }
-                if slot >= 0 && slot < len(conn_fds) {
-                    var should_close = false
-                    var need_staged_close = false
-
-                    if reactor.event_is_writable(packed) && conn_wbufs[slot].len() > conn_woffs[slot] {
-                        let wb = conn_wbufs[slot]
-                        let wlen = wb.len()
-                        var woff = conn_woffs[slot]
-                        while woff < wlen {
-                            let sl = if woff == 0 { wb } else { wb[woff..wlen] }
-                            let wn = net_write(tok, sl)
-                            if wn > 0 {
-                                woff += wn
-                            } else if wn == 0 {
-                                should_close = true
-                                break
-                            } else {
-                                if !net_last_would_block() {
-                                    should_close = true
-                                }
-                                break
-                            }
-                        }
-                        if !should_close {
-                            if woff >= wlen {
-                                conn_wbufs[slot] = bytes_new(0)
-                                conn_woffs[slot] = 0
-                                if conn_wclose[slot] {
-                                    need_staged_close = true
-                                    should_close = true
-                                } else {
-                                    reactor_add(wrfd, tok, reactor.EVENT_READ, tok)
-                                }
-                            } else {
-                                conn_woffs[slot] = woff
-                            }
-                        }
-                    }
-
-                    if !should_close && (reactor.event_is_readable(packed) || reactor.event_is_eof(packed)) {
-                        var reading = true
-                        while reading {
-                            let chunk = net_read(tok, 16384)
-                            let clen = chunk.len()
-                            if clen > 0 {
-                                if conn_bufs[slot].len() == 0 {
-                                    conn_bufs[slot] = chunk
-                                } else {
-                                    conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
-                                }
-                                if clen < 16384 {
-                                    reading = false
-                                }
-                            } else {
-                                if !net_last_would_block() {
-                                    should_close = true
-                                }
-                                reading = false
-                            }
-                        }
-                        var draining = true
-                        var cursor = 0
-                        var out_batch = bytes_new(2048)
-                        var batch_close = false
-                        let rbuf_ref = conn_bufs[slot]
-                        while draining && !should_close && cursor >= 0 {
-                            match parse_http_wire_request_from(rbuf_ref, cursor, HTTP_WIRE_MAX_HEADER_BYTES) {
-                                WireComplete(req, chunked_body, next_off) => {
-                                    cursor = next_off
-                                    match handler(req, rbuf_ref, chunked_body) {
-                                        WireReplyInt(st, ct, val, close_now) => {
-                                            let ka = req.keep_alive && !close_now
-                                            http_wire_write_int_into(out_batch, st, ct, val, ka)
-                                            local_served = wrapping_add(local_served, 1)
-                                            if !ka {
-                                                batch_close = true
-                                                draining = false
-                                            }
-                                        }
-                                        WireReplyText(st, ct, body_t, close_now) => {
-                                            let ka = req.keep_alive && !close_now
-                                            http_wire_write_text_into(out_batch, st, ct, body_t, ka)
-                                            local_served = wrapping_add(local_served, 1)
-                                            if !ka {
-                                                batch_close = true
-                                                draining = false
-                                            }
-                                        }
-                                        WireReplyBytes(st, ct, body_b, close_now) => {
-                                            let ka = req.keep_alive && !close_now
-                                            http_wire_write_bytes_into(out_batch, st, ct, body_b, ka)
-                                            local_served = wrapping_add(local_served, 1)
-                                            if !ka {
-                                                batch_close = true
-                                                draining = false
-                                            }
-                                        }
-                                        WireDelayInt(delay_ms, st, ct, val, close_after) => {
-                                            let ka = req.keep_alive && !close_after
-                                            if delay_ms <= 0 {
-                                                http_wire_write_int_into(out_batch, st, ct, val, ka)
-                                                local_served = wrapping_add(local_served, 1)
-                                                if !ka {
-                                                    batch_close = true
-                                                    draining = false
-                                                }
-                                            } else {
-                                                let clamped_ms = if delay_ms > 600000 { 600000 } else { delay_ms }
-                                                let due = time_now_ns() + clamped_ms * 1000000
-                                                var wire = bytes_new(128)
-                                                http_wire_write_int_into(wire, st, ct, val, ka)
-                                                timers.push_timer(due, tok, conn_gens[slot], wire, !ka)
-                                                draining = false
-                                            }
-                                        }
-                                        WireDelayText(delay_ms, st, ct, body_t, close_after) => {
-                                            let ka = req.keep_alive && !close_after
-                                            if delay_ms <= 0 {
-                                                http_wire_write_text_into(out_batch, st, ct, body_t, ka)
-                                                local_served = wrapping_add(local_served, 1)
-                                                if !ka {
-                                                    batch_close = true
-                                                    draining = false
-                                                }
-                                            } else {
-                                                let clamped_ms = if delay_ms > 600000 { 600000 } else { delay_ms }
-                                                let due = time_now_ns() + clamped_ms * 1000000
-                                                var wire = bytes_new(len(body_t) + 128)
-                                                http_wire_write_text_into(wire, st, ct, body_t, ka)
-                                                timers.push_timer(due, tok, conn_gens[slot], wire, !ka)
-                                                draining = false
-                                            }
-                                        }
-                                        WireDelayBytes(delay_ms, st, ct, body_b, close_after) => {
-                                            let ka = req.keep_alive && !close_after
-                                            if delay_ms <= 0 {
-                                                http_wire_write_bytes_into(out_batch, st, ct, body_b, ka)
-                                                local_served = wrapping_add(local_served, 1)
-                                                if !ka {
-                                                    batch_close = true
-                                                    draining = false
-                                                }
-                                            } else {
-                                                let clamped_ms = if delay_ms > 600000 { 600000 } else { delay_ms }
-                                                let due = time_now_ns() + clamped_ms * 1000000
-                                                var wire = bytes_new(body_b.len() + 128)
-                                                http_wire_write_bytes_into(wire, st, ct, body_b, ka)
-                                                timers.push_timer(due, tok, conn_gens[slot], wire, !ka)
-                                                draining = false
-                                            }
-                                        }
-                                    }
-                                }
-                                WireHeaderTooLarge => {
-                                    out_batch = bytes_push_text(
-                                        out_batch,
-                                        "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 16\r\nConnection: close\r\n\r\nheader too large"
-                                    )
-                                    batch_close = true
-                                    draining = false
-                                }
-                                WireBadRequest(reason) => {
-                                    out_batch = bytes_push_text(out_batch, http_bad_request_wire(reason))
-                                    batch_close = true
-                                    draining = false
-                                }
-                                WireIncomplete => {
-                                    draining = false
-                                }
-                            }
-                        }
-                        if out_batch.len() > 0 {
-                            let wr = http_async_enqueue_or_write(
-                                wrfd, tok, slot, out_batch, batch_close,
-                                conn_wbufs, conn_woffs, conn_wclose
-                            )
-                            if wr < 0 {
-                                should_close = true
-                            } else if wr == 0 {
-                                need_staged_close = true
-                                should_close = true
-                            }
-                        }
-                        if !should_close && cursor > 0 {
-                            conn_bufs[slot] = http_bytes_tail(rbuf_ref, cursor)
-                        }
-                    }
-
-                    if should_close {
-                        http_async_close_slot(
-                            wrfd, tok, slot, need_staged_close,
-                            conn_fds, conn_bufs, conn_wbufs,
-                            conn_woffs, conn_wclose, conn_gens, fd_slot
-                        )
-                    }
-                }
-            }
-            ei += 1
-        }
-
-        if timers.size() > 0 {
-            let now_ns = time_now_ns()
-            while timers.size() > 0 && timers.peek_due_ns() <= now_ns {
-                let (tfd, tgen, twire, tclose) = timers.pop_min()
-                let tslot = if tfd >= 0 && tfd < len(fd_slot) { fd_slot[tfd] } else { -1 }
-                if tslot >= 0 && tslot < len(conn_fds) && conn_fds[tslot] == tfd && conn_gens[tslot] == tgen {
-                    local_served = wrapping_add(local_served, 1)
-                    let wr = http_async_enqueue_or_write(
-                        wrfd, tfd, tslot, twire, tclose,
-                        conn_wbufs, conn_woffs, conn_wclose
-                    )
-                    if wr < 0 {
-                        http_async_close_slot(
-                            wrfd, tfd, tslot, false,
-                            conn_fds, conn_bufs, conn_wbufs,
-                            conn_woffs, conn_wclose, conn_gens, fd_slot
-                        )
-                    } else if wr == 0 {
-                        http_async_close_slot(
-                            wrfd, tfd, tslot, true,
-                            conn_fds, conn_bufs, conn_wbufs,
-                            conn_woffs, conn_wclose, conn_gens, fd_slot
-                        )
-                    }
-                }
-            }
-        }
+    if res == -2 {
+        return HttpWireParseResult.WireHeaderTooLarge
     }
-
-    var ci = 0
-    while ci < len(conn_fds) {
-        let cfd = conn_fds[ci]
-        reactor_del(wrfd, cfd)
-        net_close(cfd)
-        ci += 1
-    }
-    if my_lfd >= 0 {
-        reactor_del(wrfd, my_lfd)
-        net_close(my_lfd)
-    }
-    reactor_close(wrfd)
-    discard total_served.fetch_add(local_served, sync.ORDER_SEQ_CST)
-    local_served
-}
-
-/// Multi-Core Zero-Allocation Sharded Wire HTTP/1.1 Server with Per-Worker Non-Blocking Timer Wheel.
-pub fn http_serve_sharded_wire(
-    addr Text,
-    workers Int,
-    port_out AtomicInt,
-    stop AtomicInt,
-    handler fn(HttpWireRequest, Bytes, Option[Bytes]) HttpWireAction
-) Int {
-    let lfd = net_tcp_listen(addr)
-    if lfd < 0 {
-        port_out.store(-1, sync.ORDER_SEQ_CST)
-        return -1
-    }
-    let port = net_tcp_local_port(lfd)
-    net_set_nonblocking(lfd, true)
-    let nw = if workers < 1 { 1 } else if workers > 64 { 64 } else { workers }
-
-    if nw > 1 && net_has_reuseport_lb() {
-        let host = http_addr_host_part(addr)
-        let bind_addr = f"{host}:{port}"
-        var reuse_lfds List[Int] = [lfd]
-        var ok = true
-        var li = 1
-        while li < nw {
-            let extra = net_tcp_listen(bind_addr)
-            if extra < 0 {
-                ok = false
-                break
-            }
-            net_set_nonblocking(extra, true)
-            reuse_lfds = push(reuse_lfds, extra)
-            li += 1
-        }
-        if ok {
-            var threads List[sync.Thread] = []
-            let total_served = atomic_new(0)
-            var wi = 0
-            while wi < nw {
-                let my_lfd = reuse_lfds[wi]
-                let t = sync.thread_start(|| {
-                        let wrfd = reactor_new()
-                        http_wire_worker_loop(wrfd, my_lfd, stop, total_served, handler)
-                })
-                threads = push(threads, t)
-                wi += 1
-            }
-            port_out.store(port, sync.ORDER_SEQ_CST)
-            var ti = 0
-            while ti < len(threads) {
-                threads[ti].join()
-                ti += 1
-            }
-            return total_served.load(sync.ORDER_SEQ_CST)
-        } else {
-            var ci = 1
-            while ci < len(reuse_lfds) {
-                net_close(reuse_lfds[ci])
-                ci += 1
-            }
-        }
-    }
-
-    var worker_rfds List[Int] = []
-    var threads List[sync.Thread] = []
-    let total_served = atomic_new(0)
-    var wi = 0
-    while wi < nw {
-        let wrfd = reactor_new()
-        worker_rfds = push(worker_rfds, wrfd)
-        let t = sync.thread_start(|| http_wire_worker_loop(wrfd, -1, stop, total_served, handler))
-        threads = push(threads, t)
-        wi += 1
-    }
-
-    let arfd = reactor_new()
-    reactor_add(arfd, lfd, reactor.EVENT_READ, 0)
-    var rr = 0
-    port_out.store(port, sync.ORDER_SEQ_CST)
-
-    while stop.load(sync.ORDER_RELAXED) == 0 {
-        let evs = reactor_wait(arfd, 15, 64)
-        if len(evs) > 0 {
-            var accepting = true
-            while accepting {
-                let cfd = net_tcp_accept(lfd)
-                if cfd >= 0 {
-                    net_set_nonblocking(cfd, true)
-                    net_set_nodelay(cfd, true)
-                    let target_rfd = worker_rfds[rr % nw]
-                    rr = if rr < nw - 1 { rr + 1 } else { 0 }
-                    reactor_add(target_rfd, cfd, reactor.EVENT_READ, cfd)
-                } else {
-                    accepting = false
-                }
-            }
-        }
-    }
-
-    var ti = 0
-    while ti < len(threads) {
-        threads[ti].join()
-        ti += 1
-    }
-    reactor_del(arfd, lfd)
-    reactor_close(arfd)
-    net_close(lfd)
-    total_served.load(sync.ORDER_SEQ_CST)
+    HttpWireParseResult.WireBadRequest("malformed HTTP/1.1 request")
 }

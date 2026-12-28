@@ -1,0 +1,109 @@
+// tools/sync_skills/main.taut — Pure-Taut CLI for `skills/*/SKILL.md` -> `skill_data.taut` sync & drift check.
+
+import std.os.args
+import std.os.io
+
+pub record SyncSkillsCli {
+    pub check_only Bool
+    pub show_help  Bool
+    pub root_dir   Text
+}
+
+impl SyncSkillsCli {
+    pub pure fn parse(argv List[Text]) Result[SyncSkillsCli, Text] {
+        var check_only = false
+        var show_help = false
+        var root_dir = "."
+        var i = 0
+        while i < argv.len()
+            invariant 0 <= i && i <= argv.len()
+        {
+            let tok = argv[i]
+            if tok == "--check" {
+                check_only = true
+            } else if tok == "-h" || tok == "--help" {
+                show_help = true
+            } else if tok == "--root" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--root` requires a directory argument")
+                }
+                i += 1
+                root_dir = argv[i]
+            } else if tok.starts_with("--root=") {
+                root_dir = tok[7..]
+            } else {
+                return Err("unrecognized argument: " ++ tok)
+            }
+            i += 1
+        }
+        Ok(SyncSkillsCli { check_only, show_help, root_dir })
+    }
+
+    pub fn print_help() {
+        io.println("usage: sync_skills [-h] [--check] [--root ROOT]")
+        io.println("")
+        io.println("Sync skills/*/SKILL.md into packages/taut-compiler/driver/skill_data.taut")
+        io.println("")
+        io.println("options:")
+        io.println("  -h, --help   show this help message and exit")
+        io.println("  --check      Fail non-zero if generated skill_data.taut has drifted")
+        io.println("  --root ROOT  Repository root directory (default: .)")
+    }
+
+    pub fn run(self) Int {
+        if self.show_help {
+            SyncSkillsCli.print_help()
+            return 0
+        }
+        let gen = SkillGenerator.new(self.root_dir)
+        let n_skills = gen.registry.count()
+        if self.check_only {
+            let errs = gen.check_in_sync()
+            if errs.len() > 0 {
+                var i = 0
+                while i < errs.len()
+                    invariant 0 <= i && i <= errs.len()
+                {
+                    io.eprintln("ERROR: " ++ errs[i])
+                    i += 1
+                }
+                return 1
+            }
+            io.println(
+                "Skills sync CHECK PASSED: " ++ n_skills.to_text()
+                ++ " skills in `skills/*/SKILL.md` match `" ++ OUT_REL_PATH ++ "` (0 drift)."
+            )
+            return 0
+        }
+        match gen.sync_to_disk() {
+            Ok(n_lines) => {
+                io.println(
+                    "  [SYNC] wrote " ++ OUT_REL_PATH ++ " (" ++ n_skills.to_text()
+                    ++ " skills, " ++ n_lines.to_text() ++ " lines)"
+                )
+                0
+            }
+            Err(errs) => {
+                var i = 0
+                while i < errs.len()
+                    invariant 0 <= i && i <= errs.len()
+                {
+                    io.eprintln("ERROR: " ++ errs[i])
+                    i += 1
+                }
+                1
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let cli = match SyncSkillsCli.parse(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln("ERROR: " ++ msg)
+            return 2
+        }
+    }
+    cli.run()
+}

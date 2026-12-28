@@ -1,0 +1,60 @@
+// Unit tests for `std.text.TextBuilder`, including `push_bytes_range` half-open `[start, end)`
+// semantics (regression test for the `off`/`count` vs `[start, end)` parameter-naming bug).
+
+@test
+fn test_push_bytes_range_nonzero_start() {
+    let src = "abcdefghij".to_bytes()
+    let tb = TextBuilder.new()
+    tb.push_bytes_range(src, 2, 5)
+    let out = tb.finish()
+    assert(out == "cde")
+}
+
+@test
+fn test_push_bytes_range_matches_push_slice() {
+    let s = "hello, world!"
+    let src = s.to_bytes()
+    let tb_bytes = TextBuilder.new()
+    tb_bytes.push_bytes_range(src, 7, 12)
+    let tb_slice = TextBuilder.new()
+    tb_slice.push_slice(s, 7, 12)
+    assert(tb_bytes.finish() == "world")
+    assert(tb_slice.finish() == "world")
+}
+
+@test
+fn test_push_bytes_range_empty_and_clamping() {
+    let src = "012345".to_bytes()
+    // Empty range (start == end)
+    let tb1 = TextBuilder.new()
+    tb1.push_bytes_range(src, 3, 3)
+    assert(tb1.finish() == "")
+
+    // Inverted range (start > end) produces empty output
+    let tb2 = TextBuilder.new()
+    tb2.push_bytes_range(src, 4, 2)
+    assert(tb2.finish() == "")
+
+    // Negative start & past-end clamp to [0, src.len()]
+    let tb3 = TextBuilder.new()
+    tb3.push_bytes_range(src, -5, 100)
+    assert(tb3.finish() == "012345")
+
+    // Multiple sequential chunks from non-zero offsets
+    let tb4 = TextBuilder.new()
+    tb4.push_bytes_range(src, 1, 3)
+    tb4.push_byte(45)
+    tb4.push_bytes_range(src, 4, 6)
+    assert(tb4.finish() == "12-45")
+}
+
+@test
+fn test_text_builder_basic_ops() {
+    let tb = TextBuilder.new()
+    tb.push("num=")
+    tb.push_int(42)
+    tb.push_line("!")
+    let n = tb.push_str("ok")
+    assert(n >= 2)
+    assert(tb.finish() == "num=42!\nok")
+}

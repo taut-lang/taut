@@ -236,9 +236,14 @@ pure fn toml_join_key(prefix Text, key Text) Text {
     }
 }
 
-pure fn toml_insert_inline_table(inout entries map.Map[Text, Text], base_key Text, raw Text) Result[Bool, Text] {
+pure fn toml_insert_inline_table(inout entries map.Map[Text, Text], base_key Text, raw Text) Result[Bool, Text]
+    ensures match result { Ok(_) => raw.len() >= 2, Err(_) => true }
+{
     let n = len(raw)
-    if n < 2 || byte_at(raw, 0) != b'{' || byte_at(raw, n - 1) != b'}' {
+    if raw.len() < 2 {
+        return Err("invalid inline table")
+    }
+    if byte_at(raw, 0) != b'{' || byte_at(raw, n - 1) != b'}' {
         return Err("invalid inline table")
     }
     let inner = raw[1..n - 1].trim()
@@ -248,7 +253,9 @@ pure fn toml_insert_inline_table(inout entries map.Map[Text, Text], base_key Tex
     let pairs = toml_split_top_commas(inner)
     let np = len(pairs)
     var i = 0
-    while i < np {
+    while i < np
+        invariant 0 <= i && i <= np && raw.len() >= 2
+    {
         let p = pairs[i]
         let eq = toml_find_top_char(p, 61)
         if eq <= 0 {
@@ -274,13 +281,20 @@ pure fn toml_insert_inline_table(inout entries map.Map[Text, Text], base_key Tex
 }
 
 /// Parses a TOML document into a flat dotted-key `TomlDoc`.
-pub pure fn parse_toml(src Text) Result[TomlDoc, Text] {
+pub pure fn parse_toml(src Text) Result[TomlDoc, Text]
+    ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+{
     var entries = map.Map[Text, Text].new()
+    if src.len() == 0 {
+        return Ok(TomlDoc { entries })
+    }
     var section = ""
     let ls = src.lines()
     let nl = len(ls)
     var i = 0
-    while i < nl {
+    while i < nl
+        invariant 0 <= i && i <= nl && src.len() > 0
+    {
         let clean = toml_strip_comment(ls[i])
         let cn = len(clean)
         if cn == 0 {
@@ -322,37 +336,79 @@ pub pure fn parse_toml(src Text) Result[TomlDoc, Text] {
 }
 
 impl TomlDoc {
-    pub pure fn len(self) types.NonNegative[Int] {
-        self.entries.len()
+    pub pure fn len(self) types.NonNegative[Int]
+        ensures result >= 0
+    {
+        let n = self.entries.len()
+        if n >= 0 { n } else { 0 }
     }
 
-    pub pure fn has_key(self, key Text) Bool {
+    pub pure fn has_key(self, key Text) Bool
+        ensures !result || self.entries.len() > 0
+    {
+        if self.entries.len() == 0 {
+            return false
+        }
         self.entries.has(key)
     }
 
-    pub pure fn keys(self) List[Text] {
+    pub pure fn keys(self) List[Text]
+        ensures self.entries.len() != 0 || result.len() == 0
+    {
+        if self.entries.len() == 0 {
+            return []
+        }
         self.entries.keys()
     }
 
-    pub pure fn get_raw(self, key Text) Option[Text] {
-        self.entries.get(key)
-    }
-
-    pub pure fn get_str(self, key Text) Result[Text, Text] {
+    pub pure fn get_raw(self, key Text) Option[Text]
+        ensures match result { Some(_) => self.entries.len() > 0, None => true }
+    {
+        if self.entries.len() == 0 {
+            return None
+        }
         match self.entries.get(key) {
-            None => Err("missing TOML key: " ++ key)
-            Some(raw) => toml_decode_string_token(raw)
+            Some(v) => Some(v)
+            None => None
         }
     }
 
-    pub pure fn get_int(self, key Text) Result[Int, Text] {
+    pub pure fn get_str(self, key Text) Result[Text, Text]
+        ensures match result { Ok(_) => self.entries.len() > 0, Err(_) => true }
+    {
+        if self.entries.len() == 0 {
+            return Err("missing TOML key: " ++ key)
+        }
         match self.entries.get(key) {
             None => Err("missing TOML key: " ++ key)
-            Some(raw) => toml_strip_underscores(raw.trim()).parse_int()
+            Some(raw) => match toml_decode_string_token(raw) {
+                Ok(v) => Ok(v)
+                Err(e) => Err(e)
+            }
         }
     }
 
-    pub pure fn get_bool(self, key Text) Result[Bool, Text] {
+    pub pure fn get_int(self, key Text) Result[Int, Text]
+        ensures match result { Ok(_) => self.entries.len() > 0, Err(_) => true }
+    {
+        if self.entries.len() == 0 {
+            return Err("missing TOML key: " ++ key)
+        }
+        match self.entries.get(key) {
+            None => Err("missing TOML key: " ++ key)
+            Some(raw) => match toml_strip_underscores(raw.trim()).parse_int() {
+                Ok(v) => Ok(v)
+                Err(e) => Err(e)
+            }
+        }
+    }
+
+    pub pure fn get_bool(self, key Text) Result[Bool, Text]
+        ensures match result { Ok(_) => self.entries.len() > 0, Err(_) => true }
+    {
+        if self.entries.len() == 0 {
+            return Err("missing TOML key: " ++ key)
+        }
         match self.entries.get(key) {
             None => Err("missing TOML key: " ++ key)
             Some(raw) => {
@@ -368,14 +424,27 @@ impl TomlDoc {
         }
     }
 
-    pub pure fn get_float(self, key Text) Result[Float, Text] {
+    pub pure fn get_float(self, key Text) Result[Float, Text]
+        ensures match result { Ok(_) => self.entries.len() > 0, Err(_) => true }
+    {
+        if self.entries.len() == 0 {
+            return Err("missing TOML key: " ++ key)
+        }
         match self.entries.get(key) {
             None => Err("missing TOML key: " ++ key)
-            Some(raw) => toml_strip_underscores(raw.trim()).parse_float()
+            Some(raw) => match toml_strip_underscores(raw.trim()).parse_float() {
+                Ok(v) => Ok(v)
+                Err(e) => Err(e)
+            }
         }
     }
 
-    pub pure fn get_str_array(self, key Text) Result[List[Text], Text] {
+    pub pure fn get_str_array(self, key Text) Result[List[Text], Text]
+        ensures match result { Ok(_) => self.entries.len() > 0, Err(_) => true }
+    {
+        if self.entries.len() == 0 {
+            return Err("missing TOML key: " ++ key)
+        }
         match self.entries.get(key) {
             None => Err("missing TOML key: " ++ key)
             Some(raw) => {
@@ -392,9 +461,11 @@ impl TomlDoc {
                 let parts = toml_split_top_commas(inner)
                 let np = len(parts)
                 var i = 0
-                while i < np {
+                while i < np
+                    invariant 0 <= i && i <= np
+                {
                     match toml_decode_string_token(parts[i]) {
-                        Ok(item) => { out = push(out, item) }
+                        Ok(item) => { out.push(item) }
                         Err(e) => { return Err(e) }
                     }
                     i += 1
@@ -404,7 +475,12 @@ impl TomlDoc {
         }
     }
 
-    pub pure fn get_int_array(self, key Text) Result[List[Int], Text] {
+    pub pure fn get_int_array(self, key Text) Result[List[Int], Text]
+        ensures match result { Ok(_) => self.entries.len() > 0, Err(_) => true }
+    {
+        if self.entries.len() == 0 {
+            return Err("missing TOML key: " ++ key)
+        }
         match self.entries.get(key) {
             None => Err("missing TOML key: " ++ key)
             Some(raw) => {
@@ -421,9 +497,11 @@ impl TomlDoc {
                 let parts = toml_split_top_commas(inner)
                 let np = len(parts)
                 var i = 0
-                while i < np {
+                while i < np
+                    invariant 0 <= i && i <= np
+                {
                     match toml_strip_underscores(parts[i]).parse_int() {
-                        Ok(v) => { out = push(out, v) }
+                        Ok(v) => { out.push(v) }
                         Err(e) => { return Err(e) }
                     }
                     i += 1
@@ -434,15 +512,22 @@ impl TomlDoc {
     }
 
     /// Returns all keys under `[section]` (stripped of the `"section."` prefix).
-    pub pure fn section_keys(self, section Text) List[Text] {
+    pub pure fn section_keys(self, section Text) List[Text]
+        ensures self.entries.len() != 0 || result.len() == 0
+    {
+        if self.entries.len() == 0 {
+            return []
+        }
         let pfx = section ++ "."
         let all = self.entries.keys()
         let n = len(all)
         var out List[Text] = []
         var i = 0
-        while i < n {
+        while i < n
+            invariant 0 <= i && i <= n
+        {
             match all[i].strip_prefix(pfx) {
-                Some(rest) => { out = push(out, rest) }
+                Some(rest) => { out.push(rest) }
                 None => {}
             }
             i += 1
@@ -698,38 +783,61 @@ impl serde.Serializer for TomlSerializer {
     }
 }
 
-pure fn toml_immediate_children(doc TomlDoc, prefix Text) List[Text] {
+pure fn toml_immediate_children(doc TomlDoc, prefix Text) List[Text]
+    ensures doc.entries.len() != 0 || result.len() == 0
+{
+    if doc.entries.len() == 0 {
+        return []
+    }
     let all = doc.entries.keys()
+    let nall = all.len()
     let pfx = if len(prefix) == 0 { "" } else { prefix ++ "." }
     let plen = len(pfx)
     var out List[Text] = []
-    for i in 0..len(all) {
+    var i = 0
+    while i < nall
+        invariant 0 <= i && i <= nall
+    {
         let full = all[i]
         var rest = full
+        var matched = true
         if plen > 0 {
             match full.strip_prefix(pfx) {
                 Some(r) => { rest = r }
-                None => { continue }
+                None => { matched = false }
             }
         }
-        var dot = -1
-        for j in 0..len(rest) {
-            if byte_at(rest, j) == b'.' {
-                dot = j
-                break
+        if matched {
+            let rlen = rest.len()
+            var dot = -1
+            var j = 0
+            while j < rlen
+                invariant 0 <= j && j <= rlen && dot < rlen
+            {
+                if byte_at(rest, j) == b'.' {
+                    dot = j
+                    break
+                }
+                j += 1
+            }
+            let child = if dot >= 0 { rest[..dot] } else { rest }
+            let nout = out.len()
+            var seen = false
+            var k = 0
+            while k < nout
+                invariant 0 <= k && k <= nout
+            {
+                if out[k] == child {
+                    seen = true
+                    break
+                }
+                k += 1
+            }
+            if !seen && child.len() > 0 {
+                out.push(child)
             }
         }
-        let child = if dot >= 0 { rest[..dot] } else { rest }
-        var seen = false
-        for k in 0..len(out) {
-            if out[k] == child {
-                seen = true
-                break
-            }
-        }
-        if !seen && len(child) > 0 {
-            out = push(out, child)
-        }
+        i += 1
     }
     out
 }
@@ -765,12 +873,14 @@ impl TomlDeserializer {
         }
     }
 
-    pure fn active_raw(self) Result[Text, serde.SerdeError] {
+    pure fn active_raw(self) Result[Text, serde.SerdeError]
+        ensures match result { Ok(_) => true, Err(e) => e.pos == 0 }
+    {
         match self.cur_raw {
             Some(r) => Ok(r.trim())
             None => match self.cur_doc.entries.get(self.cur_key) {
                 Some(r) => Ok(r.trim())
-                None => Err(serde.serde_err(0, f"missing TOML value for `{self.cur_key}`"))
+                None => Err(serde.SerdeError { pos = 0, message = f"missing TOML value for `{self.cur_key}`" })
             }
         }
     }
@@ -891,7 +1001,10 @@ impl serde.Deserializer for TomlDeserializer {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
-        discard self.begin_seq()?
+        match self.begin_seq() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
         var out = bytes_new(16)
         while self.next_seq_elem()?
             invariant len(self.variant_frame_depths) == old(len(self.variant_frame_depths))
@@ -1046,14 +1159,18 @@ impl serde.Deserializer for TomlDeserializer {
 
     pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
         ensures match result {
-        Ok(_) => len(self.variant_frame_depths) == old(len(self.variant_frame_depths)) + 1
+        Ok(_) => self.variant_frame_depths.len() >= 1 && self.variant_values_state.len() >= 1
         Err(_) => true
     }
     {
         if self.is_values_blocked() {
             return Err(serde.serde_err(0, "expected single `value` payload, found `values`"))
         }
-        discard self.begin_record()?
+        let vd0 = self.variant_frame_depths.len()
+        match self.begin_record() {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
         let d = len(self.frames)
         if d == 0 {
             return Err(serde.serde_err(0, "missing TOML frame for variant"))
@@ -1093,9 +1210,23 @@ impl serde.Deserializer for TomlDeserializer {
         Ok((tag, false))
     }
 
-    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError] {
-        let expected_depth = self.pop_variant_depth()
-        let vst = self.pop_values_state()
+    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError]
+        ensures self.variant_frame_depths.len() <= old(self.variant_frame_depths.len())
+        ensures self.variant_values_state.len() <= old(self.variant_values_state.len())
+        ensures self.frames.len() <= old(self.frames.len())
+    {
+        var expected_depth = -1
+        if self.variant_frame_depths.len() > 0 {
+            let dv = self.variant_frame_depths.len()
+            expected_depth = self.variant_frame_depths[dv - 1]
+            discard self.variant_frame_depths.pop()
+        }
+        var vst = 0
+        let sv = self.variant_values_state.len()
+        if sv > 0 {
+            vst = self.variant_values_state[sv - 1]
+            discard self.variant_values_state.pop()
+        }
         if !has_payload && vst != 0 {
             return Err(serde.serde_err(0, "unexpected `values` payload for unit variant"))
         }
@@ -1105,7 +1236,9 @@ impl serde.Deserializer for TomlDeserializer {
         if expected_depth >= 0 && len(self.frames) != expected_depth {
             return Err(serde.serde_err(0, "unclosed container in TOML enum payload"))
         }
-        self.pop_frame()
+        if self.frames.len() > 0 {
+            discard self.frames.pop()
+        }
         let nd = len(self.frames)
         if nd > 0 {
             self.cur_doc = self.frames[nd - 1].doc

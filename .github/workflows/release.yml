@@ -511,6 +511,10 @@ jobs:
           chmod +x packaging/fury/push_fury.sh
           packaging/fury/push_fury.sh dist
 
+      - name: Setup Prebuilt Kova Backend (for Pure-Taut ecosystem sync CLI)
+        if: steps.meta.outputs.prerelease == 'false'
+        uses: ./.github/actions/setup-kova
+
       - name: Sync standalone ecosystem repositories on stable releases
         if: steps.meta.outputs.prerelease == 'false'
         env:
@@ -526,7 +530,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/taut-bin"
           tar -xzf "dist/taut-${TAG}-x86_64-unknown-linux-gnu.tar.gz" -C "$RUNNER_TEMP/taut-bin"
           TAUT_REL="$RUNNER_TEMP/taut-bin/taut-${TAG}-x86_64-unknown-linux-gnu/bin/taut"
-          python3 scripts/sync_ecosystem_repos.py \
+          TAUT_STD_DIR="${PWD}/std" "${TAUT_REL}" build --backend kova --opt O2 \
+            tools/sync_ecosystem_repos/main.taut -o "$RUNNER_TEMP/sync_ecosystem_repos"
+          "$RUNNER_TEMP/sync_ecosystem_repos" \
             --out "$RUNNER_TEMP/exported-repos" \
             --taut "${TAUT_REL}" \
             --publish

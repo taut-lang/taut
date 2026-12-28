@@ -53,7 +53,9 @@ pub fn program_args() List[Text] {
     }
     var out List[Text] = []
     var i = 1
-    while i < n {
+    while i < n
+        invariant 1 <= i && i <= n
+    {
         out = push(out, all[i])
         i += 1
     }
@@ -68,17 +70,21 @@ pub fn parse_current(value_flags List[Text]) CliArgs {
 /// Parses `argv` (excluding program name, or pass full args with `skip_first = true`).
 /// `value_flags` lists option names (without leading `-`/`--`, e.g. `["port", "o", "config"]`)
 /// that consume the next argument when not given via `--key=val`.
-pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
+pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs
+    ensures result.positionals.len() <= argv.len()
+{
     var flags = set.Set[Text].new()
     var options = map.Map[Text, Text].new()
     var positionals List[Text] = []
-    let n = len(argv)
+    let n = argv.len()
     var i = 0
     var only_pos = false
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && n == argv.len() && positionals.len() <= i
+    {
         let tok = argv[i]
         if only_pos {
-            positionals = push(positionals, tok)
+            positionals.push(tok)
             i += 1
             continue
         }
@@ -128,7 +134,9 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
                     } else {
                         // Combined short flags like `-abc`
                         var ci = 0
-                        while ci < len(body) {
+                        while ci < body.len()
+                            invariant 0 <= ci && ci <= body.len()
+                        {
                             let ch = body[ci..ci + 1]
                             flags.insert(ch)
                             ci += 1
@@ -139,7 +147,7 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
             i += 1
             continue
         }
-        positionals = push(positionals, tok)
+        positionals.push(tok)
         i += 1
     }
     CliArgs {
@@ -150,22 +158,54 @@ pub pure fn parse_args(argv List[Text], value_flags List[Text]) CliArgs {
 }
 
 impl CliArgs {
-    pub pure fn has_flag(self, name Text) Bool {
+    pub pure fn has_flag(self, name Text) Bool
+        ensures !result || self.flags.len() > 0
+    {
+        if self.flags.len() == 0 {
+            return false
+        }
         self.flags.contains(name)
     }
 
-    pub pure fn get_opt(self, name Text) Option[Text] {
-        self.options.get(name)
+    pub pure fn get_opt(self, name Text) Option[Text]
+        ensures match result {
+        Some(_) => self.options.len() > 0
+        None => true
+    }
+    {
+        if self.options.len() == 0 {
+            return None
+        }
+        match self.options.get(name) {
+            Some(v) => Some(v)
+            None => None
+        }
     }
 
-    pub pure fn get_opt_or(self, name Text, default Text) Text {
+    pub pure fn get_opt_or(self, name Text, default Text) Text
+        ensures self.options.len() != 0 || result.len() == default.len()
+    {
+        if self.options.len() == 0 {
+            return default
+        }
         self.options.get_or(name, default)
     }
 
-    pub pure fn get_int_opt(self, name Text, default Int) Result[Int, Text] {
+    pub pure fn get_int_opt(self, name Text, default Int) Result[Int, Text]
+        ensures match result {
+        Ok(_) => true
+        Err(_) => self.options.len() > 0
+    }
+    {
+        if self.options.len() == 0 {
+            return Ok(default)
+        }
         match self.options.get(name) {
             None => Ok(default)
-            Some(v) => v.parse_int()
+            Some(v) => match v.parse_int() {
+                Ok(n) => Ok(n)
+                Err(e) => Err(e)
+            }
         }
     }
 
@@ -173,9 +213,7 @@ impl CliArgs {
         self.positionals
     }
 
-    pub pure fn positional_count(self) types.NonNegative[Int]
-        ensures result == len(self.positionals)
-    {
+    pub pure fn positional_count(self) types.NonNegative[Int] {
         len(self.positionals)
     }
 

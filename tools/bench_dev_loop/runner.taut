@@ -1,0 +1,404 @@
+// tools/bench_dev_loop/runner.taut — Monotonic-ns trial harness, fixtures & Wasm footprint collector.
+
+import std.encoding.compress
+import std.os.env
+import std.os.fs
+import std.os.path
+import std.os.process
+import std.text
+import std.time
+
+@target(os = "windows")
+fn detect_host_platform() Text {
+    "Windows AMD64"
+}
+
+@target(os = "macos")
+fn detect_host_platform() Text {
+    let sys_r = process.Process.spawn_capture("uname", ["-s"])
+    let mach_r = process.Process.spawn_capture("uname", ["-m"])
+    let s = sys_r.stdout.trim()
+    let m = mach_r.stdout.trim()
+    if s.is_empty() { "Darwin arm64" } else { s ++ " " ++ m }
+}
+
+@target(os = "linux")
+fn detect_host_platform() Text {
+    let sys_r = process.Process.spawn_capture("uname", ["-s"])
+    let mach_r = process.Process.spawn_capture("uname", ["-m"])
+    let s = sys_r.stdout.trim()
+    let m = mach_r.stdout.trim()
+    if s.is_empty() { "Linux x86_64" } else { s ++ " " ++ m }
+}
+
+@target(os = "windows")
+pure fn bin_ext() Text { ".exe" }
+
+@target(os = "macos")
+pure fn bin_ext() Text { "" }
+
+@target(os = "linux")
+pure fn bin_ext() Text { "" }
+
+pub record BenchFixtures {
+    pub unit Int
+}
+
+impl BenchFixtures {
+    pub pure fn fib_src_10() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("fn fib(n Int) Int {")
+        b.push_line("    if n <= 1 {")
+        b.push_line("        return n")
+        b.push_line("    }")
+        b.push_line("    return fib(n - 1) + fib(n - 2)")
+        b.push_line("}")
+        b.push_line("")
+        b.push_line("pub fn main() Int {")
+        b.push_line("    print(fib(10))")
+        b.push_line("    return 0")
+        b.push_line("}")
+        b.finish()
+    }
+
+    pub pure fn fib_src_11() Text {
+        BenchFixtures.fib_src_10().replace_first("fib(10)", "fib(11)")
+    }
+
+    pub pure fn multi_test_src_a() Text {
+        let b = text.TextBuilder.new()
+        b.push_line("fn add(a Int, b Int) Int { a + b }")
+        b.push_line("fn mul(a Int, b Int) Int { a * b }")
+        b.push_line("")
+        b.push_line("@test")
+        b.push_line("fn test_add_basic() { assert add(2, 3) == 5 }")
+        b.push_line("@test")
+        b.push_line("fn test_add_zero() { assert add(0, 7) == 7 }")
+        b.push_line("@test")
+        b.push_line("fn test_add_neg() { assert add(-4, 9) == 5 }")
+        b.push_line("@test")
+        b.push_line("fn test_mul_basic() { assert mul(3, 4) == 12 }")
+        b.push_line("@test")
+        b.push_line("fn test_mul_zero() { assert mul(0, 99) == 0 }")
+        b.push_line("@test")
+        b.push_line("fn test_mul_neg() { assert mul(-3, 5) == -15 }")
+        b.push_line("@test")
+        b.push_line("fn test_combo_1() { assert add(mul(2, 3), 4) == 10 }")
+        b.push_line("@test")
+        b.push_line("fn test_combo_2() { assert mul(add(1, 2), add(3, 4)) == 21 }")
+        b.finish()
+    }
+
+    pub pure fn multi_test_src_b() Text {
+        BenchFixtures.multi_test_src_a().replace_first("add(2, 3) == 5", "add(2, 4) == 6")
+    }
+}
+
+pub record DevLoopRunner {
+    pub root_dir Text
+    pub taut_bin Text
+    pub trials   Int where self >= 1
+}
+
+impl DevLoopRunner {
+    pub pure fn new(root_dir Text, taut_bin Text, trials Int where self >= 1) DevLoopRunner {
+        DevLoopRunner { root_dir, taut_bin, trials }
+    }
+
+    fn temp_base() Text {
+        env.Env.get("TMPDIR") ?? (env.Env.get("TEMP") ?? (env.Env.get("TMP") ?? "."))
+    }
+
+    fn make_trial_dir(prefix Text, trial_idx Int) Result[Text, Text] {
+        let dir = path.Path.join(
+            DevLoopRunner.temp_base(),
+            prefix ++ time.monotonic_ns().to_text() ++ "_" ++ trial_idx.to_text()
+        )
+        if !fs.mkdir_all(dir) {
+            return Err("failed to create trial dir `" ++ dir ++ "`")
+        }
+        Ok(dir)
+    }
+
+    fn run_timed(prog Text, argv List[Text]) Result[(Int, Text), Text] {
+        let t0 = time.Instant.now()
+        let res = process.Process.spawn_capture(prog, argv)
+        let elapsed_ns = t0.elapsed_ns()
+        if !res.is_ok() {
+            return Err(
+                "Command failed (" ++ res.exit_code.to_text() ++ "): " ++ prog ++ "\nstdout:\n"
+                ++ res.stdout ++ "\nstderr:\n" ++ res.stderr
+            )
+        }
+        Ok((elapsed_ns, res.stdout))
+    }
+
+    @deny(wildcard_match)
+    fn exec_fib_once(self, mode BenchMode, src Text, out_bin Text, expected_out Text) Result[Int, Text] {
+        match mode {
+            BenchMode.JitRun => {
+                let (dt, out) = DevLoopRunner.run_timed(self.taut_bin, ["run", src])?
+                if !out.contains(expected_out) {
+                    return Err("Unexpected stdout: `" ++ out ++ "`")
+                }
+                Ok(dt)
+            }
+            BenchMode.AotO0BuildAndRun => {
+                let t0 = time.Instant.now()
+                let r1 = process.Process.spawn_capture(
+                    self.taut_bin,
+                    ["build", "--opt", "O0", "-o", out_bin, src]
+                )
+                if !r1.is_ok() {
+                    return Err("build failed:\n" ++ r1.stdout ++ "\n" ++ r1.stderr)
+                }
+                let r2 = process.Process.spawn_capture(out_bin, [])
+                if !r2.is_ok() {
+                    return Err("run failed:\n" ++ r2.stdout ++ "\n" ++ r2.stderr)
+                }
+                let dt = t0.elapsed_ns()
+                if !r2.stdout.contains(expected_out) {
+                    return Err("Unexpected stdout: `" ++ r2.stdout ++ "`")
+                }
+                Ok(dt)
+            }
+            BenchMode.Check => {
+                let (dt, _) = DevLoopRunner.run_timed(self.taut_bin, ["check", src])?
+                Ok(dt)
+            }
+            BenchMode.RunAot => {
+                let (dt, out) = DevLoopRunner.run_timed(
+                    self.taut_bin,
+                    ["run", "--backend", "aot", src]
+                )?
+                if !out.contains(expected_out) {
+                    return Err("Unexpected stdout: `" ++ out ++ "`")
+                }
+                Ok(dt)
+            }
+            BenchMode.RunMir => {
+                let (dt, out) = DevLoopRunner.run_timed(
+                    self.taut_bin,
+                    ["run", "--backend", "mir", src]
+                )?
+                if !out.contains(expected_out) {
+                    return Err("Unexpected stdout: `" ++ out ++ "`")
+                }
+                Ok(dt)
+            }
+        }
+    }
+
+    fn bench_fib_cycle(self, mode BenchMode) Result[BenchResult, Text] {
+        var cold_ns List[Int] = []
+        var warm_ns List[Int] = []
+        var edit_ns List[Int] = []
+        let prev_cache = env.Env.get("TAUT_CACHE_DIR") ?? ""
+        var t = 0
+        while t < self.trials
+            invariant 0 <= t && t <= self.trials
+        {
+            let td = DevLoopRunner.make_trial_dir("taut_bench_", t)?
+            let src = path.Path.join(td, "fib.taut")
+            let out_bin = path.Path.join(td, "fib_bin" ++ bin_ext())
+            let cache_dir = path.Path.join(td, "cache")
+            discard env.Env.set("TAUT_CACHE_DIR", cache_dir)
+            match fs.write(src, BenchFixtures.fib_src_10()) {
+                Ok(_) => {}
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e.message())
+                }
+            }
+            let r1 = self.exec_fib_once(mode, src, out_bin, "55")
+            let c_dt = match r1 {
+                Ok(v) => v
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e)
+                }
+            }
+            let r2 = self.exec_fib_once(mode, src, out_bin, "55")
+            let w_dt = match r2 {
+                Ok(v) => v
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e)
+                }
+            }
+            match fs.write(src, BenchFixtures.fib_src_11()) {
+                Ok(_) => {}
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e.message())
+                }
+            }
+            let r3 = self.exec_fib_once(mode, src, out_bin, "89")
+            let e_dt = match r3 {
+                Ok(v) => v
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e)
+                }
+            }
+            discard fs.remove_dir_all(td)
+            cold_ns.push(c_dt)
+            warm_ns.push(w_dt)
+            edit_ns.push(e_dt)
+            t += 1
+        }
+        discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+        Ok(
+            BenchResult.new(
+                mode.benchmark_name(),
+                BenchStats.median_ns(cold_ns),
+                BenchStats.median_ns(warm_ns),
+                BenchStats.median_ns(edit_ns),
+                self.trials
+            )
+        )
+    }
+
+    fn bench_test_cycle(self, name Text, extra_args List[Text]) Result[BenchResult, Text] {
+        var cold_ns List[Int] = []
+        var warm_ns List[Int] = []
+        var edit_ns List[Int] = []
+        let prev_cache = env.Env.get("TAUT_CACHE_DIR") ?? ""
+        var t = 0
+        while t < self.trials
+            invariant 0 <= t && t <= self.trials
+        {
+            let td = DevLoopRunner.make_trial_dir("taut_bench_test_", t)?
+            let src = path.Path.join(td, "suite.taut")
+            let cache_dir = path.Path.join(td, "cache")
+            discard env.Env.set("TAUT_CACHE_DIR", cache_dir)
+            var argv List[Text] = ["test"]
+            var ei = 0
+            while ei < extra_args.len()
+                invariant 0 <= ei && ei <= extra_args.len()
+            {
+                argv.push(extra_args[ei])
+                ei += 1
+            }
+            argv.push(src)
+            match fs.write(src, BenchFixtures.multi_test_src_a()) {
+                Ok(_) => {}
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e.message())
+                }
+            }
+            let c_dt = match DevLoopRunner.run_timed(self.taut_bin, argv) {
+                Ok((dt, _)) => dt
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e)
+                }
+            }
+            let w_dt = match DevLoopRunner.run_timed(self.taut_bin, argv) {
+                Ok((dt, _)) => dt
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e)
+                }
+            }
+            match fs.write(src, BenchFixtures.multi_test_src_b()) {
+                Ok(_) => {}
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e.message())
+                }
+            }
+            let e_dt = match DevLoopRunner.run_timed(self.taut_bin, argv) {
+                Ok((dt, _)) => dt
+                Err(e) => {
+                    discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+                    discard fs.remove_dir_all(td)
+                    return Err(e)
+                }
+            }
+            discard fs.remove_dir_all(td)
+            cold_ns.push(c_dt)
+            warm_ns.push(w_dt)
+            edit_ns.push(e_dt)
+            t += 1
+        }
+        discard env.Env.set("TAUT_CACHE_DIR", prev_cache)
+        Ok(
+            BenchResult.new(
+                name,
+                BenchStats.median_ns(cold_ns),
+                BenchStats.median_ns(warm_ns),
+                BenchStats.median_ns(edit_ns),
+                self.trials
+            )
+        )
+    }
+
+    pub fn supports_backend_flag(self) Bool {
+        let r = process.Process.spawn_capture(self.taut_bin, ["run", "--help"])
+        (r.stdout ++ r.stderr).contains("--backend")
+    }
+
+    pub fn collect_wasm_sizes(root_dir Text) List[WasmArtifactSize] {
+        var out List[WasmArtifactSize] = []
+        let labels List[Text] = ["playground_wasm", "ai_demo_wasm"]
+        let rels List[Text] = [
+            "site/playground/taut_playground.wasm",
+            "site/ai-demo/taut_ai_engine.wasm"
+        ]
+        var i = 0
+        while i < labels.len() && i < rels.len()
+            invariant 0 <= i && i <= labels.len()
+        {
+            let full = path.Path.join(root_dir, rels[i])
+            if fs.is_file(full) {
+                match fs.read_bytes(full) {
+                    Ok(raw) => {
+                        let gz = compress.gzip_compress(raw)
+                        out.push(WasmArtifactSize.new(labels[i], raw.len(), gz.len()))
+                    }
+                    Err(e) => {
+                        discard e
+                    }
+                }
+            }
+            i += 1
+        }
+        out
+    }
+
+    pub fn run_all(self) Result[BenchReport, Text] {
+        let rev_r = process.Process.spawn_capture("git", ["-C", self.root_dir, "rev-parse", "--short", "HEAD"])
+        let rev = if rev_r.is_ok() { rev_r.stdout.trim() } else { "unknown" }
+        let ver_r = process.Process.spawn_capture(self.taut_bin, ["--version"])
+        let ver = if ver_r.is_ok() { ver_r.stdout.trim() } else { "unknown" }
+        let host = detect_host_platform()
+
+        var benches List[BenchResult] = []
+        let no_extra List[Text] = []
+        benches.push(self.bench_fib_cycle(BenchMode.JitRun)?)
+        benches.push(self.bench_fib_cycle(BenchMode.AotO0BuildAndRun)?)
+        benches.push(self.bench_fib_cycle(BenchMode.Check)?)
+        benches.push(self.bench_test_cycle("suite8_taut_test_jit", no_extra)?)
+
+        if self.supports_backend_flag() {
+            benches.push(self.bench_fib_cycle(BenchMode.RunAot)?)
+            benches.push(self.bench_fib_cycle(BenchMode.RunMir)?)
+            benches.push(self.bench_test_cycle("suite8_taut_test_aot", ["--backend", "aot"])?)
+            benches.push(self.bench_test_cycle("suite8_taut_test_mir", ["--backend", "mir"])?)
+        }
+
+        let wasm_arts = DevLoopRunner.collect_wasm_sizes(self.root_dir)
+        Ok(BenchReport.new(rev, ver, host, self.trials, benches, wasm_arts))
+    }
+}

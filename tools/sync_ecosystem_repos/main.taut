@@ -1,0 +1,130 @@
+// tools/sync_ecosystem_repos/main.taut — Pure-Taut CLI to export, verify & publish ecosystem repos.
+
+import std.os.args
+import std.os.io
+import std.text
+
+pub record SyncEcosystemCli {
+    pub cfg SyncConfig
+}
+
+impl SyncEcosystemCli {
+    pub pure fn parse(argv List[Text]) Result[SyncEcosystemCli, Text] {
+        var root_dir = "."
+        var out_dir = ""
+        var taut_bin = ""
+        var org = "taut-lang"
+        var publish = false
+        var show_help = false
+        var i = 0
+        while i < argv.len()
+            invariant 0 <= i && i <= argv.len()
+        {
+            let tok = argv[i]
+            if tok == "-h" || tok == "--help" {
+                show_help = true
+            } else if tok == "--publish" {
+                publish = true
+            } else if tok == "--out" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--out` requires a directory argument")
+                }
+                i += 1
+                out_dir = argv[i]
+            } else if tok.starts_with("--out=") {
+                out_dir = tok[6..]
+            } else if tok == "--taut" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--taut` requires a binary path argument")
+                }
+                i += 1
+                taut_bin = argv[i]
+            } else if tok.starts_with("--taut=") {
+                taut_bin = tok[7..]
+            } else if tok == "--org" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--org` requires an organization name argument")
+                }
+                i += 1
+                org = argv[i]
+            } else if tok.starts_with("--org=") {
+                org = tok[6..]
+            } else if tok == "--root" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--root` requires a directory argument")
+                }
+                i += 1
+                root_dir = argv[i]
+            } else if tok.starts_with("--root=") {
+                root_dir = tok[7..]
+            } else {
+                return Err("unrecognized argument: " ++ tok)
+            }
+            i += 1
+        }
+        if !show_help && out_dir.is_empty() {
+            return Err("the following arguments are required: --out")
+        }
+        Ok(
+            SyncEcosystemCli {
+                cfg = SyncConfig {
+                    root_dir,
+                    out_dir,
+                    taut_bin,
+                    org,
+                    publish,
+                    show_help
+                }
+            }
+        )
+    }
+
+    pub fn print_help() {
+        io.println("usage: sync_ecosystem_repos [-h] --out OUT [--taut TAUT] [--org ORG]")
+        io.println("                            [--publish] [--root ROOT]")
+        io.println("")
+        io.println("Export and sync standalone Taut ecosystem repos")
+        io.println("")
+        io.println("options:")
+        io.println("  -h, --help   show this help message and exit")
+        io.println("  --out OUT    Output directory for exported repos")
+        io.println("  --taut TAUT  Path to taut binary")
+        io.println("  --org ORG    GitHub organization (default: taut-lang)")
+        io.println("  --publish    Create (if missing) and push each standalone repo to GitHub")
+        io.println("  --root ROOT  Repository root directory (default: .)")
+    }
+
+    pub fn run(self) Int {
+        if self.cfg.show_help {
+            SyncEcosystemCli.print_help()
+            return 0
+        }
+        let syncer = EcosystemSyncer.new(self.cfg)
+        match syncer.sync_all() {
+            Ok(_) => 0
+            Err(msg) => {
+                match msg.strip_prefix("NOT_FOUND:") {
+                    Some(missing_path) => {
+                        io.eprintln("error: taut binary not found at `" ++ missing_path ++ "`")
+                        2
+                    }
+                    None => {
+                        io.eprintln("error: " ++ msg)
+                        1
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    let cli = match SyncEcosystemCli.parse(args.program_args()) {
+        Ok(c) => c
+        Err(msg) => {
+            io.eprintln("error: " ++ msg)
+            return 2
+        }
+    }
+    cli.run()
+}

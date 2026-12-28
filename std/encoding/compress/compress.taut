@@ -209,8 +209,7 @@ pure fn encode_dist_sym(dist Int) (Int, Int, Int)
     (k, DEFLATE_DIST_EXTRAS[k], diff)
 }
 
-/// Raw RFC 1951 Deflate compression using LZ77 + Fixed Huffman coding.
-pub pure fn deflate_compress(data Bytes) Bytes {
+pure fn _deflate_compress_impl(data Bytes) Bytes {
     let n = data.len()
     var bw = BitWriter.new()
     // BFINAL = 1, BTYPE = 01 (fixed Huffman)
@@ -268,6 +267,11 @@ pub pure fn deflate_compress(data Bytes) Bytes {
     // End-of-block symbol 256
     encode_fixed_lit(bw, 256)
     bw.finish()
+}
+
+/// Raw RFC 1951 Deflate compression using LZ77 + Fixed Huffman coding.
+pub pure fn deflate_compress(data Bytes) Bytes {
+    _deflate_compress_impl(data)
 }
 
 alias Bits24 = Int where self >= 0 && self <= 16777215
@@ -663,8 +667,7 @@ pub pure fn deflate_decompress(data Bytes) Result[Bytes, Text]
     Ok(out)
 }
 
-/// RFC 1952 GZIP compression (standard 10-byte header + deflate + CRC32 + ISIZE).
-pub pure fn gzip_compress(data Bytes) Bytes {
+pure fn _gzip_compress_impl(data Bytes) Bytes {
     let payload = deflate_compress(data)
     let checksum = crc32(data)
     let isize = data.len() & 0xFFFFFFFF
@@ -679,6 +682,11 @@ pub pure fn gzip_compress(data Bytes) Bytes {
     out = bytes_push_u32_le(out, checksum)
     out = bytes_push_u32_le(out, isize)
     out
+}
+
+/// RFC 1952 GZIP compression (standard 10-byte header + deflate + CRC32 + ISIZE).
+pub pure fn gzip_compress(data Bytes) Bytes {
+    _gzip_compress_impl(data)
 }
 
 /// RFC 1952 GZIP decompression (parses optional FEXTRA/FNAME/FCOMMENT/FHCRC + verifies CRC32 & ISIZE).
@@ -742,9 +750,7 @@ pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text]
     Ok(out)
 }
 
-/// RFC 1950 Zlib uncompressed stored-blocks framing (`0x78 0x01` + 64 KiB stored blocks + Adler32).
-/// Fast O(N) bulk copy suitable for PNG IDAT streams and uncompressed archives.
-pub pure fn zlib_store(data Bytes) Bytes {
+pure fn _zlib_store_impl(data Bytes) Bytes {
     let n = data.len()
     let overhead = (n / 65535 + 2) * 5 + 8
     let init_cap = if n > 9223372036854775807 - overhead { n } else { n + overhead }
@@ -773,8 +779,13 @@ pub pure fn zlib_store(data Bytes) Bytes {
     out
 }
 
-/// RFC 1950 Zlib compression (`0x78 0x9c` header + deflate + big-endian Adler32).
-pub pure fn zlib_compress(data Bytes) Bytes {
+/// RFC 1950 Zlib uncompressed stored-blocks framing (`0x78 0x01` + 64 KiB stored blocks + Adler32).
+/// Fast O(N) bulk copy suitable for PNG IDAT streams and uncompressed archives.
+pub pure fn zlib_store(data Bytes) Bytes {
+    _zlib_store_impl(data)
+}
+
+pure fn _zlib_compress_impl(data Bytes) Bytes {
     let payload = deflate_compress(data)
     let adl = adler32(data)
     let plen = payload.len()
@@ -784,6 +795,11 @@ pub pure fn zlib_compress(data Bytes) Bytes {
     out = bytes_append(out, payload)
     out = bytes_push_u32_be(out, adl)
     out
+}
+
+/// RFC 1950 Zlib compression (`0x78 0x9c` header + deflate + big-endian Adler32).
+pub pure fn zlib_compress(data Bytes) Bytes {
+    _zlib_compress_impl(data)
 }
 
 /// RFC 1950 Zlib decompression (validates CMF/FLG header & Adler32 trailer).

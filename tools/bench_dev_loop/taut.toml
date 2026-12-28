@@ -1,0 +1,5 @@
+[package]
+name = "bench_dev_loop"
+version = "0.8.0"
+edition = "2026"
+description = "Reproducible developer inner-loop latency (monotonic nanoseconds) and Wasm artifact footprint benchmark."

@@ -1,0 +1,64 @@
+// Taut Standard Library — Layer 1: std/collections/ordered_map_iter.taut
+// Lazy O(log_32 n)-space in-order iterator over `OrderedMap[K, V]`
+// (extracted from `ordered_map.taut` in package `std.collections`).
+
+import std.core as ops
+
+/// Lazy O(log_32 n)-space in-order iterator over `OrderedMap[K, V]`.
+pub record OrderedMapIter[K ops.Ord, V] {
+    map   OrderedMap[K, V]
+    stack List[Int]
+}
+
+impl[K ops.Ord, V] ops.Iterator for OrderedMapIter[K, V] {
+    type Item = (K, V)
+
+    pub pure fn next(inout self) Option[(K, V)]
+        ensures match result { Some(_) => self.map.root >= 0, None => true }
+    {
+        let n = self.stack.len()
+        if n == 0 || self.map.root < 0 {
+            return None
+        }
+        let frame = self.stack[n - 1]
+        discard self.stack.pop()
+        let u = frame >> 5
+        let idx = frame & 31
+        let raw_nm = self.map.meta.len()
+        let nmeta = if raw_nm > 288230376151711740 { 288230376151711740 } else { raw_nm }
+        if u < 0 || u >= nmeta {
+            return None
+        }
+        let m = self.map.meta[u].as(Int)
+        let nkeys = m & 31
+        let base = u * 32
+        let slot = base + idx
+        if idx < 0 || idx >= nkeys || slot < 0 || slot >= self.map.keys.len()
+            || slot >= self.map.vals.len() {
+            return None
+        }
+        let k = self.map.keys[slot]
+        let v = self.map.vals[slot]
+        if idx + 1 < nkeys {
+            self.stack.push((u << 5) | (idx + 1))
+        }
+        let cslot = slot + 1
+        if m < 32 && cslot >= 0 && cslot < self.map.children.len() {
+            var c = self.map.children[cslot].as(Int)
+            while c >= 0 && c < nmeta
+                invariant nmeta <= self.map.meta.len()
+            {
+                let cm = self.map.meta[c].as(Int)
+                if (cm & 31) > 0 {
+                    self.stack.push(c << 5)
+                }
+                let cc0 = c * 32
+                if cm >= 32 || cc0 < 0 || cc0 >= self.map.children.len() {
+                    break
+                }
+                c = self.map.children[cc0].as(Int)
+            }
+        }
+        Some((k, v))
+    }
+}

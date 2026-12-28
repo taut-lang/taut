@@ -1,0 +1,375 @@
+// tools/sync_site/metadata.taut — Curated static metadata tables for stdlib, domain attributes, errors & JS syntax.
+
+import std.collections
+
+pub const REPO_URL Text = "https://github.com/taut-lang/taut"
+
+pub record StdlibMetaEntry {
+    pub category Text
+    pub title    Text
+    pub summary  Text
+}
+
+impl StdlibMetaEntry {
+    pub pure fn new(category Text, title Text, summary Text) StdlibMetaEntry {
+        StdlibMetaEntry { category, title, summary }
+    }
+}
+
+pub record AttrDomainMetaEntry {
+    pub file        Text
+    pub import_stmt Text
+    pub applies     Text
+    pub effect      Text
+}
+
+impl AttrDomainMetaEntry {
+    pub pure fn new(file Text, import_stmt Text, applies Text, effect Text) AttrDomainMetaEntry {
+        AttrDomainMetaEntry { file, import_stmt, applies, effect }
+    }
+}
+
+pub record ErrorFamilyEntry {
+    pub prefix     Text
+    pub range_html Text
+    pub domain     Text
+    pub desc       Text
+}
+
+impl ErrorFamilyEntry {
+    pub pure fn new(prefix Text, range_html Text, domain Text, desc Text) ErrorFamilyEntry {
+        ErrorFamilyEntry { prefix, range_html, domain, desc }
+    }
+}
+
+pub record SiteMetadata {
+    pub unit Int
+}
+
+impl SiteMetadata {
+    pub pure fn namespace_order() List[Text] {
+        [
+            "core", "freestanding", "collections", "text", "math", "encoding", "regex", "time", "io", "random", "testing",
+            "verify", "proof", "lock", "mem", "ffi", "codegen",
+            "simd", "os", "net", "sync", "context", "crypto", "log"
+        ]
+    }
+
+    pub pure fn contextual_keywords() List[Text] {
+        [
+            "alias", "discard", "requires", "ensures", "decreases", "invariant",
+            "ghost", "macro", "attr", "quote", "unquote", "unquote_ident",
+            "pack_bits", "forall", "exists", "old", "self", "result",
+            "phase", "select", "io"
+        ]
+    }
+
+    pub pure fn builtin_types() List[Text] {
+        [
+            "Int", "Int8", "Int16", "Int32", "Int64",
+            "UInt8", "UInt16", "UInt32", "UInt64", "USize",
+            "Float", "Float16", "Float32", "Float64", "BFloat16",
+            "Float32x4", "Float32x8", "Float64x4", "Int32x4", "Int64x4", "UInt8x16",
+            "Bool", "Text", "Bytes", "Unit", "Any", "Self",
+            "List", "Map", "Set", "OrderedMap", "OrderedSet", "Deque", "Heap",
+            "Store", "Handle", "CyclicGraph",
+            "Option", "Result", "Future", "AsyncIterator", "Matrix", "Tensor",
+            "StateMachine", "Ptr", "MutPtr", "CVoid"
+        ]
+    }
+
+    pub pure fn retired_domain_attrs() collections.Set[Text] {
+        var s = collections.Set[Text].new()
+        discard s.insert("std/verify/verify.taut:induct")
+        discard s.insert("std/verify/verify.taut:gate_only_raw")
+        discard s.insert("std/verify/verify.taut:lemma")
+        discard s.insert("std/verify/verify.taut:pin")
+        discard s.insert("std/verify/verify.taut:strict_match")
+        s
+    }
+
+    pub pure fn stdlib_meta(ns Text) Option[StdlibMetaEntry] {
+        match ns {
+            "prelude" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Zero-OS Core Prelude & Derives",
+                    "Single source of truth for core traits (<code>Eq</code>, <code>Ord</code>, <code>PartialOrd</code>, <code>Hash</code>, <code>Display</code>, <code>Default</code>, <code>Zero</code>, <code>From</code>, <code>TryFrom</code>, <code>Drop</code>, <code>StateMachine</code>), <code>Span[T]</code>, <code>NonNegative</code>, and pure-Taut <code>@derive_impl</code>s (opt out with <code>@no_prelude</code>)."
+            ))
+            "core" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Core Primitives & Interfaces",
+                    "<code>Option</code>, <code>Result</code>, refined types (<code>Positive</code>, <code>NonNegative</code>), <code>Eq</code>/<code>Ord</code>/<code>Hash</code>, <code>StateMachine</code>, and iterators."
+            ))
+            "freestanding" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Freestanding & Zero-Heap Embedded",
+                    "<code>@mem.no_heap</code> ring buffer, bump arena allocator, CRC-16/CRC-32, and Q16.16 fixed-point arithmetic for bare-metal &amp; embedded targets."
+            ))
+            "collections" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Value-Semantic Collections & Cyclic Graph",
+                    "Zero-GC 16-way SwissTable <code>Map</code>, 32-way flat-arena B-Tree <code>OrderedMap</code>, 4-ary <code>Heap</code>, ring-buffer <code>Deque</code>, generational <code>Store</code>, and flat-POD <code>CyclicGraph</code>."
+            ))
+            "text" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Text, Builder & Unicode",
+                    "SIMD-accelerated scanning, linear-time string builder, UTF-8 rune utilities, splitting, trimming, and formatting."
+            ))
+            "math" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Math, Numerics, FFT & Linear Algebra",
+                    "Fixed-precision <code>Decimal</code>, IEEE-754 numerics, radix-2 FFT, verified square roots, and linear algebra kernels."
+            ))
+            "encoding" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Serialization & Compression",
+                    "Format-agnostic compile-time reflection <code>serde</code> (<code>@derive(Serialize, Deserialize)</code>), zero-AST streaming SIMD JSON, compact binary <code>wire</code>, TOML, CSV, Base64, URL encoding, <code>.env</code>, and lossless compression."
+            ))
+            "regex" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Regular Expressions",
+                    "Linear-time zero-backtracking regular expression matching and capture groups."
+            ))
+            "time" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Time, Clocks & Durations",
+                    "Monotonic and wall clocks, durations, RFC-3339 timestamps, and timezone helpers."
+            ))
+            "io" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Portable Zero-Copy Byte Streams",
+                    "Tier-0 <code>Reader</code> and <code>Writer</code> traits over <code>Span[UInt8]</code>/<code>MutSpan[UInt8]</code>, <code>Cursor</code>, <code>SpanCursor</code>, <code>BufWriter</code>, <code>LimitReader</code>, and bounded stream helpers."
+            ))
+            "random" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Deterministic PRNG",
+                    "Seedable SplitMix64 / Xoshiro256** random generators and distribution samplers."
+            ))
+            "testing" => Some(StdlibMetaEntry.new(
+                    "core",
+                    "Assertions & Test Harness",
+                    "Typed equality assertions, float tolerance checks, and stdlib regression helpers."
+            ))
+            "verify" => Some(StdlibMetaEntry.new(
+                    "verify",
+                    "Formal Verification Attributes",
+                    "Importable <code>@verify.law</code>, <code>@verify.model_check</code>, <code>@verify.lean</code>, <code>@verify.checkfree</code>, <code>@verify.opaque</code>, <code>@verify.trigger</code>, <code>@verify.gate</code>, <code>@verify.requires_gate</code>, and <code>@verify.unique_result</code> with compile-time validation."
+            ))
+            "proof" => Some(StdlibMetaEntry.new(
+                    "verify",
+                    "Layer-3 Dependent Proof Kernel",
+                    "Zero-Z3 De Bruijn dependent type kernel, LCF tactics (<code>intro</code>, <code>induction</code>, <code>rewrite</code>, <code>refl</code>), <code>@proof.inductive</code>, and 0-<code>sorry</code> Lean 4 export."
+            ))
+            "lock" => Some(StdlibMetaEntry.new(
+                    "verify",
+                    "Deadlock-Free Lock Lattice",
+                    "100% pure-Taut <code>@comptime.check</code> verifier for <code>@lock.lattice</code> and <code>@lock.acquires</code> catching direct and transitive lock inversions (<code>E0953</code>)."
+            ))
+            "mem" => Some(StdlibMetaEntry.new(
+                    "verify",
+                    "Memory & Reuse Contracts",
+                    "Importable <code>@mem.no_heap</code>, <code>@mem.arena</code>, <code>@mem.fip</code>, <code>@mem.borrow</code>, and <code>@mem.consume</code> static allocation, reuse, and linear-resource contracts."
+            ))
+            "ffi" => Some(StdlibMetaEntry.new(
+                    "verify",
+                    "C-ABI Layout & Linkage",
+                    "Importable <code>@ffi.repr(C|UIntN)</code>, <code>@ffi.packed</code>, <code>@ffi.align</code>, <code>@ffi.export</code>, <code>@ffi.link</code>, and <code>@ffi.c_src</code>."
+            ))
+            "codegen" => Some(StdlibMetaEntry.new(
+                    "verify",
+                    "Codegen Hints",
+                    "Importable <code>@codegen.musttail</code> guaranteed tail-call optimization attribute."
+            ))
+            "simd" => Some(StdlibMetaEntry.new(
+                    "systems",
+                    "First-Class Hardware SIMD",
+                    "Portable <code>Float32x4</code>, <code>Float32x8</code>, <code>Float64x4</code>, <code>Int32x4</code>, <code>Int64x4</code>, <code>UInt8x16</code> + 16B bitmask probes across LLVM AOT, Cranelift JIT, and Wasm32 <code>v128</code>."
+            ))
+            "os" => Some(StdlibMetaEntry.new(
+                    "systems",
+                    "OS, Filesystem, Process & Sockets",
+                    "Files, directories, paths, environment variables, CLI args, subprocesses, stdio, virtual memory, and blocking sockets."
+            ))
+            "net" => Some(StdlibMetaEntry.new(
+                    "systems",
+                    "Async Reactor, HTTP/1.1–2, TLS, WS & SSE",
+                    "Non-blocking OS reactor, Slowloris-hardened C10K HTTP/1.1 + host HTTP/SSE stream handle, HTTP/2 framing, TLS, WebSockets, and Server-Sent Events."
+            ))
+            "sync" => Some(StdlibMetaEntry.new(
+                    "systems",
+                    "Concurrency, Channels, Scheduler & Topology",
+                    "Mutexes, atomics, MPMC channels, N-way <code>select</code>, structured task scheduling, and pure-Taut <code>@sync.*</code> stream/view topology checks."
+            ))
+            "context" => Some(StdlibMetaEntry.new(
+                    "systems",
+                    "Cancellation & Deadline Propagation",
+                    "Thread-safe hierarchical <code>Context</code> and <code>CancelToken</code> backed by <code>AtomicInt</code> and monotonic <code>std.time</code> deadlines."
+            ))
+            "crypto" => Some(StdlibMetaEntry.new(
+                    "systems",
+                    "Modern Cryptography & Hashing",
+                    "Constant-time RFC 8032 Ed25519, RFC 7748 X25519, RFC 8439 ChaCha20-Poly1305, NIST SP 800-38D AES-256-GCM, RFC 5869 HKDF-SHA256, SHA-256/SHA-512, HMAC, OS CSPRNG, and hardened constant-time equality."
+            ))
+            "log" => Some(StdlibMetaEntry.new(
+                    "systems",
+                    "Structured Logging",
+                    "Zero-allocation leveled structured logging with key-value fields."
+            ))
+            _ => None
+        }
+    }
+
+    pub pure fn attr_domain_meta_list() List[AttrDomainMetaEntry] {
+        var out List[AttrDomainMetaEntry] = []
+        out.push(AttrDomainMetaEntry.new(
+                "std/verify/verify.taut",
+                "import std.verify",
+                "<code>fn</code> / <code>impl</code>",
+                "Shared-MIR BFS + Tarjan-SCC WF/SF liveness on <code>StateMachine</code>, unified Lean 4 theorem/tactic binding (<code>@verify.lean</code>), bounds/overflow check elimination, capability gates, and uniqueness proofs"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "packages/taut-gpu/attr/attr.taut",
+                "import taut_nn.gpu (or taut_gpu.attr)",
+                "<code>fn</code> / <code>record</code>",
+                "Static bounds, <code>E0842</code> barrier uniformity &amp; <code>E0843</code> disjoint-write proofs; compiles to Metal, CUDA, Vulkan SPIR-V, WGSL, ROCm, StableHLO &amp; MLIR"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "std/ffi/ffi.taut",
+                "import std.ffi",
+                "<code>record</code> / <code>union</code> / <code>fn</code>",
+                "Deterministic C-ABI layout (<code>T.type.size</code> / <code>T.type.offset_of(field)</code>), stack-promoted SROA on <code>@ffi.packed</code>, symbol export, and native library linking"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "std/mem/mem.taut",
+                "import std.mem",
+                "<code>fn</code>",
+                "Static zero-heap-allocation, arena-scoped, Functional-In-Place (<code>@mem.fip</code>), and <code>@linear</code> borrow/consume contracts"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "std/encoding/serde/serde.taut",
+                "import std.encoding.serde",
+                "<code>record</code> / <code>enum</code> / field",
+                "Wire-name overrides (<code>@serde.rename</code>, <code>@serde.rename_all</code>), field skipping (<code>@serde.skip</code>, <code>@serde.skip_if_none</code>), and enum tagging (<code>@serde.tag</code>, <code>@serde.untagged_str</code>) for derived serialization"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "std/lock/lock.taut",
+                "import std.lock",
+                "<code>enum</code> / <code>fn</code>",
+                "Pure-Taut <code>@comptime.check</code> deadlock-free lock lattice verifying direct &amp; transitive call-graph lock ordering (<code>E0953</code>)"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "packages/taut-evolve/evolve/evolve.taut",
+                "import taut_evolve.evolve",
+                "<code>record</code> / <code>pure fn</code>",
+                "SMT-verified bidirectional schema evolution lenses, capability compatibility gates, and zero-downtime Expand/Contract SQL generation"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "std/sync/topology.taut",
+                "import std.sync",
+                "<code>record</code> / <code>fn</code>",
+                "Pure-Taut <code>@comptime.check</code> topology solver (<code>P2014</code>/<code>P2019</code>), SyncKernel manifests, and cooperative M:N preemption (<code>@sync.preemptible</code>)"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "packages/taut-web/app.taut",
+                "import taut_web as web",
+                "<code>fn</code>",
+                "Declarative HTTP/1.1–2, WebSocket, and Server-Sent Event route registration verified at compile time"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "packages/taut-db/ddl/ddl.taut",
+                "import taut_db.ddl",
+                "<code>record</code> / field",
+                "Typed SQL table, column, primary-key, and uniqueness annotations for SQLite &amp; PostgreSQL migrations"
+        ))
+        out.push(AttrDomainMetaEntry.new(
+                "std/proof/proof.taut",
+                "import std.proof",
+                "<code>enum</code> / <code>fn</code>",
+                "Layer-3 De Bruijn dependent proof kernel inductive types (<code>@proof.inductive</code>), LCF tactics, and 0-<code>sorry</code> Lean 4 export"
+        ))
+        out
+    }
+
+    pub pure fn error_family_meta() List[ErrorFamilyEntry] {
+        var out List[ErrorFamilyEntry] = []
+        out.push(ErrorFamilyEntry.new(
+                "E00",
+                "E0001",
+                "Lexer &amp; Syntax",
+                "Lexical/token error or malformed syntax recovered by the parser"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E01",
+                "E0105&ndash;E0110",
+                "Imports &amp; Resolution",
+                "Private symbol access (<code>E0105</code>), missing package item (<code>E0106</code>), test-only dependency (<code>E0107</code>), unqualified imported symbol (<code>E0108</code>), legacy string-path import rejected (<code>E0109</code>), file-level import rejected under Directory-as-Package (<code>E0110</code>)"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E02",
+                "E0201&ndash;E0216",
+                "Name, Scope &amp; Attributes",
+                "Undefined symbol, duplicate declaration, immutable reassignment, unknown or unimported attribute (<code>E0216</code>)"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E03",
+                "E0301&ndash;E0302",
+                "Static Types &amp; Traits",
+                "Type mismatch, missing trait method, unsatisfiable trait bound"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E04",
+                "E0401&ndash;E0443",
+                "Refinements, Contracts &amp; Bounds",
+                "<code>E0410</code> refinement violation, <code>E0411</code>/<code>E0440</code> precondition <code>requires</code> (incl. tensor shape mismatch), <code>E0412</code> postcondition <code>ensures</code>, <code>E0416</code> disjoint cast, <code>E0420+</code> array bounds / div-by-zero / overflow, <code>E0430+</code> loop invariant / termination"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E05",
+                "E0500&ndash;E0506",
+                "Match &amp; Control Flow",
+                "Non-exhaustive <code>match</code>, wildcard forbidden under <code>@deny(wildcard_match)</code>, invalid <code>return</code> / <code>?</code> propagation"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E06",
+                "E0601&ndash;E0622",
+                "Purity, <code>io[Cap]</code> Effects &amp; Memory",
+                "Impure call in <code>pure fn</code>, missing <code>io[Cap]</code> capability, <code>@mem.no_heap</code> / <code>@mem.fip</code> / <code>@mem.arena</code> contract violation, <code>phase(store)</code> escape"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E07",
+                "E0701&ndash;E0704",
+                "Linear Tokens &amp; Ghost",
+                "<code>E0701</code>/<code>E0702</code> linear resource discipline, <strong><code>E0703</code> ghost field non-interference leak</strong>, <code>E0704</code> ghost misuse"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E08",
+                "E0800&ndash;E0863",
+                "GPU Kernels, Resources &amp; Sync",
+                "<code>E0821</code>/<code>E0822</code> <code>@linear</code> &amp; <code>@must_use</code> violations, <strong><code>E0842</code> GPU barrier uniformity</strong>, <strong><code>E0843</code> GPU disjoint-write race</strong>, <code>E0844</code> portable GPU Float64 rejection, <strong><code>E0845</code> GPU shared-memory race</strong>, <code>E0860+</code> capability/sandbox rules"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "E09",
+                "E0901&ndash;E0953",
+                "Evolution, Model Checking &amp; Locks",
+                "<code>E0901</code> schema lens law failure, <code>E0950</code> protocol invariant violated, <code>E0951</code> fail-closed <code>Unknown</code>, <code>E0952</code> negative control not triggered, <code>E0953</code> lock lattice inversion"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "M04",
+                "M0401&ndash;M0403",
+                "MIR Hybrid Verifier",
+                "<code>M0401</code> MIR-level static refutation (nested records, ADTs, lists, IEEE-754 floats, <code>inout</code>/<code>old</code>), <code>M0403</code> MIR contract unknown"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "P20",
+                "P2014&ndash;P2019",
+                "Pure-Taut Sync Topology",
+                "Emitted via <code>@comptime.check</code> in <code>std/sync/topology.taut</code> for offline recovery / dead-stream contradictions"
+        ))
+        out.push(ErrorFamilyEntry.new(
+                "W04",
+                "W0451, W0455",
+                "Warnings &amp; Migration",
+                "<code>W0451</code> opt-in redundant runtime check implied by <code>type</code> / <code>alias</code> refinement invariant (<code>--warn-redundant-checks</code>, suppressible via <code>@allow(redundant_check)</code>), <code>W0455</code> deprecated procedural <code>size_of</code>/<code>align_of</code>/<code>offset_of</code>/<code>type_name</code> pointing to <code>T.type.*</code> (suppressible via <code>@allow(legacy_type_info)</code>)"
+        ))
+        out
+    }
+}

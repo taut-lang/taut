@@ -1,0 +1,278 @@
+// tools/audit_hygiene/audit_hygiene_test.taut — Positive & negative-control tests for all H1–H25 gates.
+
+import std.os.env
+import std.os.fs
+import std.os.path
+import std.os.process
+import std.text
+import std.time
+
+fn make_temp_dir(tag Text) Text {
+    let base = env.Env.get("TMPDIR") ?? "."
+    let td = path.Path.join(base, "taut_hygiene_test_" ++ tag ++ "_" ++ time.monotonic_ns().to_text())
+    assert fs.mkdir_all(td)
+    td
+}
+
+fn write_fixture(root Text, rel Text, content Text) {
+    let abs_p = path.Path.join(root, rel)
+    let parent = path.Path.parent(abs_p)
+    if !parent.is_empty() {
+        assert fs.mkdir_all(parent)
+    }
+    let Ok(_) = fs.write(abs_p, content) else {
+        assert false
+        return
+    }
+}
+
+pure fn has_error_prefix(errors List[Text], prefix Text) Bool {
+    var i = 0
+    while i < errors.len()
+        invariant 0 <= i && i <= errors.len()
+    {
+        if errors[i].starts_with(prefix) {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+@test
+fn test_live_repo_passes_all_gates() {
+    let errs = HygieneAuditor.new(".").run_all()
+    assert errs.len() == 0
+}
+
+@test
+fn test_cli_parse_flags() {
+    let Ok(c1) = AuditHygieneCli.parse([]) else {
+        assert false
+        return
+    }
+    assert !c1.show_help
+    assert c1.root_dir == "."
+
+    let Ok(c2) = AuditHygieneCli.parse(["--root", "tmp_dir"]) else {
+        assert false
+        return
+    }
+    assert c2.root_dir == "tmp_dir"
+
+    let Ok(c3) = AuditHygieneCli.parse(["--root=alt_dir", "--help"]) else {
+        assert false
+        return
+    }
+    assert c3.show_help
+    assert c3.root_dir == "alt_dir"
+
+    assert match AuditHygieneCli.parse(["--unknown"]) {
+        Ok(_) => false
+        Err(_) => true
+    }
+}
+
+@test
+fn test_core_gates_h1_to_h11_negative_controls() {
+    let td = make_temp_dir("core")
+    write_fixture(
+        td,
+        "apps/bad_codec.taut",
+        "const A = 0xEDB88320\nconst B = 65521\nconst C = 0x6a09e667\nconst D = \"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"\n"
+    )
+    write_fixture(td, "apps/bad_gpu.taut", "fn f() { tn_gpu_dispatch(1) }\n")
+    write_fixture(
+        td,
+        "std/demo/hot.taut",
+        "fn f() {\n    let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]\n}\n"
+    )
+    write_fixture(
+        td,
+        "packages/demo/quad.taut",
+        "fn f() {\n    var s = \"\"\n    while true {\n        s = s ++ \"x\"\n    }\n}\n"
+    )
+    write_fixture(td, "site/index.html", "<p>Taut has 41 keywords and @ghost</p>\n")
+    write_fixture(td, "README.md", "Taut has 36 keywords.\n")
+    write_fixture(td, "apps/bad_pop.taut", "fn f() { list_pop_shrink(xs) }\n")
+    write_fixture(td, "apps/bad_f32.taut", "fn f() { let x = 1.5 as Float32 }\n")
+    write_fixture(td, "apps/bad_gguf.taut", "const M = 1179993927\n")
+    write_fixture(td, "apps/bad_ret.taut", "@ghost\nfn f() { let _ = 1 }\n")
+    write_fixture(
+        td,
+        "apps/bad_fw.taut",
+        "fn f() { let a = int_to_text(1); let b = f32x4_load(x); let c = buf_new() }\n"
+    )
+    write_fixture(td, "apps/bad_bpe.taut", "fn f(b Int) Bool { let h = 2166136261; b >= 161 && b <= 172 }\n")
+
+    var walker = RepoWalker.new(td)
+    var errs List[Text] = []
+    CodecGates.check_h1_duplicate_codecs(walker, errs)
+    CodecGates.check_h2_raw_gpu_dispatch(walker, errs)
+    CodecGates.check_h3_hot_const_tables(walker, errs)
+    CodecGates.check_h4_quadratic_concat(walker, errs)
+    SyntaxGates.check_h5_stale_docs(walker, errs)
+    CodecGates.check_h6_legacy_list_pop_shrink(walker, errs)
+    CodecGates.check_h7_redundant_f32_lit_cast(walker, errs)
+    CodecGates.check_h8_hardcoded_gguf_magic(walker, errs)
+    SyntaxGates.check_h9_retired_syntax(walker, errs)
+    SyntaxGates.check_h10_oop_and_firewall(walker, errs)
+    CodecGates.check_h11_duplicate_bpe(walker, errs)
+
+    assert has_error_prefix(errs, "[H1:duplicate-codec]")
+    assert has_error_prefix(errs, "[H2:raw-gpu-dispatch]")
+    assert has_error_prefix(errs, "[H3:hot-const-table]")
+    assert has_error_prefix(errs, "[H4:quadratic-concat]")
+    assert has_error_prefix(errs, "[H5:stale-docs]")
+    assert has_error_prefix(errs, "[H6:legacy-list-pop-shrink]")
+    assert has_error_prefix(errs, "[H7:redundant-f32-lit-cast]")
+    assert has_error_prefix(errs, "[H8:hardcoded-gguf-magic]")
+    assert has_error_prefix(errs, "[H9:retired-syntax]")
+    assert has_error_prefix(errs, "[H10:oop-builtins]")
+    assert has_error_prefix(errs, "[H11:duplicate-bpe]")
+    discard fs.remove_dir_all(td)
+}
+
+@test
+fn test_repo_gates_h12_to_h21_h23_h25_negative_controls() {
+    let td = make_temp_dir("repo")
+    let init = process.Process.spawn_capture("git", ["-C", td, "init", "-q"])
+    assert init.is_ok()
+    write_fixture(td, "site/bad.wasm", "wasm")
+    write_fixture(td, "packages/bad.ll", "define void @f() {}")
+    let add = process.Process.spawn_capture("git", ["-C", td, "add", "site/bad.wasm", "packages/bad.ll"])
+    assert add.is_ok()
+
+    write_fixture(td, "apps/bad_oop.taut", "fn f() { let j = json_obj_new() }\n")
+    write_fixture(
+        td,
+        "std/demo/foo.taut",
+        "pub record FooBar { x Int }\nimpl FooBar {}\npub fn foo_bar_new() FooBar { FooBar { x = 0 } }\n"
+    )
+
+    let pad = "a".repeat(220)
+    write_fixture(td, "docs/DECISIONS.md", "# Decisions\n" ++ pad ++ "\n## Pros and Cons\n")
+    write_fixture(td, "AGENTS.md", "# Agents\nno ref\n")
+
+    let b15 = text.TextBuilder.new()
+    var li = 0
+    while li < 1455 {
+        b15.push_line("// line")
+        li += 1
+    }
+    write_fixture(td, "packages/taut-compiler/verify/huge.taut", b15.finish())
+    write_fixture(td, "packages/taut-kernel/farkas.taut", "import std.net\n")
+    write_fixture(td, "std/core/bad.c", "int x = 0;\n")
+    write_fixture(
+        td,
+        "packages/taut-rt/core/perceus_core.taut",
+        "pub fn rt_rc_lookup_drop_abi(x Int) Int {\n    malloc(8)\n}\n"
+    )
+    write_fixture(td, "packages/taut-rt/zero_c/perceus_tls_bridge.taut", "pub fn other() {}\n")
+    write_fixture(td, "std/demo/ghost.taut", "fn f(x Any) Bool { has_attr(x, \"nonexistent_ghost_attr\") }\n")
+    write_fixture(td, "crates/bad/lib.rs", "fn main() {}\n")
+    write_fixture(td, "Cargo.toml", "[package]\n")
+    write_fixture(
+        td,
+        "packages/taut-compiler/driver/fixtures/compiler_selfhost_main.taut",
+        "import \"../../syntax/ast.taut\"\n"
+    )
+    write_fixture(td, "packages/taut-compiler/syntax/ast.taut", "pub fn a() {}\n")
+    write_fixture(td, "packages/taut-compiler/syntax/missing_from_fixture.taut", "pub fn b() {}\n")
+    write_fixture(
+        td,
+        "packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut",
+        "@test fn t() { assert len(comp_imps) == 99 }\n"
+    )
+
+    var walker = RepoWalker.new(td)
+    var errs List[Text] = []
+    RepoGates.check_h12_and_h17_tracked_artifacts(td, errs)
+    SyntaxGates.check_h13_stdlib_oop_api(walker, errs)
+    RepoGates.check_h14_decisions_governance(walker, errs)
+    RepoGates.check_h14_skills_sync(td, errs)
+    RepoGates.check_h15_compiler_modularity(walker, errs)
+    RepoGates.check_h16_tcb_boundary(walker, errs)
+    RepoGates.check_h18_c11_rt_ceiling(walker, errs)
+    RuntimeGates.check_h19_waitfree_drop_hotpath(walker, errs)
+    RuntimeGates.check_h20_pure_perceus_bridge(walker, errs)
+    RuntimeGates.check_h21_no_ghost_attrs(walker, errs)
+    RepoGates.check_h23_zero_rust_repo(walker, errs)
+    RepoGates.check_h25_selfhost_fixture_sync(walker, errs)
+
+    assert has_error_prefix(errs, "[H12:tracked-wasm]")
+    assert has_error_prefix(errs, "[H13:stdlib-oop-api]")
+    assert has_error_prefix(errs, "[H14:decisions-governance]")
+    assert has_error_prefix(errs, "[H14:skills-sync]")
+    assert has_error_prefix(errs, "[H15:arch-monolith]")
+    assert has_error_prefix(errs, "[H16:tcb-boundary]")
+    assert has_error_prefix(errs, "[H17:no-checked-in-ll]")
+    assert has_error_prefix(errs, "[H18:c11-rt-ceiling]")
+    assert has_error_prefix(errs, "[H19:waitfree-drop-hotpath]")
+    assert has_error_prefix(errs, "[H20:pure-perceus-bridge]")
+    assert has_error_prefix(errs, "[H21:no-ghost-attrs]")
+    assert has_error_prefix(errs, "[H23:zero-rust-pure-taut-repo]")
+    assert has_error_prefix(errs, "[H25:selfhost-fixture-sync]")
+    discard fs.remove_dir_all(td)
+}
+
+@test
+fn test_h22_exhaustiveness_positive_and_negative() {
+    let td = make_temp_dir("h22")
+    write_fixture(
+        td,
+        "packages/taut-compiler/verify/bad_exh.taut",
+        "fn f(k ExprKind) Int {\n    match k {\n        ExprKind.ExInt => 1\n        _ => 0\n    }\n}\n"
+    )
+    write_fixture(
+        td,
+        "packages/taut-compiler/verify/l0_bridge.taut",
+        "fn f(k ExprKind) Int {\n    match k {\n        ExprKind.ExInt => 1\n        // @allow(wildcard_match: fail-closed fallback)\n        _ => 0\n    }\n}\n"
+    )
+    write_fixture(
+        td,
+        "packages/taut-compiler/verify/l0_counterexample.taut",
+        "fn f(k ExprKind) Int {\n    match k {\n        ExprKind.ExInt => 1\n        _ => 0\n    }\n}\n"
+    )
+    var walker = RepoWalker.new(td)
+    var errs List[Text] = []
+    ExhaustivenessGate.check_h22_compiler_enum_exhaustiveness(walker, errs)
+    assert errs.len() == 2
+    assert errs[0].contains("bad_exh.taut:4")
+    assert errs[1].contains("l0_counterexample.taut:4")
+    discard fs.remove_dir_all(td)
+}
+
+@test
+fn test_h24_arch_dag_forbid_and_cycle_negative_controls() {
+    let td = make_temp_dir("h24")
+    write_fixture(
+        td,
+        "arch_dag.txt",
+        "forbid_cycles\nforbid packages.alpha -> beta # alpha must stay below beta\n"
+    )
+    write_fixture(td, "packages/alpha/taut.toml", "[package]\nname = \"alpha\"\n")
+    write_fixture(td, "packages/beta/taut.toml", "[package]\nname = \"beta\"\n")
+    write_fixture(td, "packages/alpha/a.taut", "import beta\npub fn a() {}\n")
+    write_fixture(td, "packages/beta/b.taut", "import alpha\npub fn b() {}\n")
+
+    var walker = RepoWalker.new(td)
+    var errs List[Text] = []
+    ArchDagGate.check_h24_arch_dag_policy(walker, errs)
+    assert errs.len() >= 2
+    var saw_forbid = false
+    var saw_cycle = false
+    var i = 0
+    while i < errs.len() {
+        if errs[i].contains("forbidden dependency") {
+            saw_forbid = true
+        }
+        if errs[i].contains("import cycle detected") {
+            saw_cycle = true
+        }
+        i += 1
+    }
+    assert saw_forbid
+    assert saw_cycle
+    discard fs.remove_dir_all(td)
+}

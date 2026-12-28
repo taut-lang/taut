@@ -75,6 +75,9 @@ impl Dotenv {
 pub pure fn dotenv_parse(content Text) map.Map[Text, Text]
     ensures len(content) != 0 || result.count == 0
 {
+    if content.len() == 0 {
+        return map.Map[Text, Text].new()
+    }
     Dotenv.parse(content)
 }
 

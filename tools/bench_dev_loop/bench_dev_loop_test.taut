@@ -1,0 +1,98 @@
+// tools/bench_dev_loop/bench_dev_loop_test.taut — Unit, formatting, gzip & JSON parity tests.
+
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.path
+import std.time
+
+@test
+fn test_median_and_number_formatters() {
+    assert BenchStats.median_ns([]) == 0
+    assert BenchStats.median_ns([42]) == 42
+    assert BenchStats.median_ns([300, 100, 200]) == 200
+    assert BenchStats.median_ns([400, 100, 300, 200]) == 250
+
+    assert BenchStats.ns_to_ms_hundredths(119880000) == 11988
+    assert BenchStats.ns_to_ms_hundredths(14504000) == 1450
+    assert BenchStats.ns_to_ms_hundredths(14506000) == 1451
+
+    assert BenchStats.format_fixed_2(11988) == "119.88"
+    assert BenchStats.format_fixed_2(1450) == "14.50"
+    assert BenchStats.format_fixed_2(5) == "0.05"
+    assert BenchStats.format_json_ms(1450) == "14.5"
+    assert BenchStats.format_json_ms(1400) == "14.0"
+    assert BenchStats.format_json_ms(11988) == "119.88"
+
+    assert BenchStats.format_commas(999) == "999"
+    assert BenchStats.format_commas(1000) == "1,000"
+    assert BenchStats.format_commas(1234567) == "1,234,567"
+    assert BenchStats.format_kib_1(1024) == "1.0"
+    assert BenchStats.format_kib_1(1536) == "1.5"
+}
+
+@test
+fn test_report_table_and_json_roundtrip() {
+    var benches List[BenchResult] = []
+    benches.push(BenchResult.new("fib_taut_run_jit", 119880000, 14130000, 23250000, 5))
+    benches.push(BenchResult.new("fib_taut_check", 117820000, 7670000, 14080000, 5))
+    var arts List[WasmArtifactSize] = []
+    arts.push(WasmArtifactSize.new("playground_wasm", 123456, 45678))
+
+    let rep = BenchReport.new("283c8d43", "taut 0.6.1", "Darwin arm64", 5, benches, arts)
+    let tbl = rep.render_table()
+    assert tbl.contains("Taut Dev-Loop Baseline (taut 0.6.1 @ 283c8d43, Darwin arm64, 5 trials median):")
+    assert tbl.contains("fib_taut_run_jit")
+    assert tbl.contains("119.88")
+    assert tbl.contains("Wasm Artifact Footprint:")
+    assert tbl.contains("123,456 B raw")
+
+    let js = rep.render_json()
+    let Ok(parsed) = json.JsonValue.parse(js) else {
+        assert false
+        return
+    }
+    assert (parsed.get_str("commit") ?? "") == "283c8d43"
+    assert (parsed.get_int("trials") ?? 0) == 5
+}
+
+@test
+fn test_wasm_sizes_gzip_collection() {
+    let base_tmp = env.Env.get("TMPDIR") ?? "."
+    let td = path.Path.join(base_tmp, "taut_bench_wasm_test_" ++ time.monotonic_ns().to_text())
+    let pg_dir = path.Path.join(td, "site/playground")
+    assert fs.mkdir_all(pg_dir)
+    let wasm_path = path.Path.join(pg_dir, "taut_playground.wasm")
+    let Ok(_) = fs.write(wasm_path, "WASM_DUMMY_PAYLOAD_REPEATED_REPEATED_REPEATED_0123456789") else {
+        discard fs.remove_dir_all(td)
+        assert false
+        return
+    }
+    let found = DevLoopRunner.collect_wasm_sizes(td)
+    assert found.len() == 1
+    assert found[0].label == "playground_wasm"
+    assert found[0].raw_bytes == 56
+    assert found[0].gzip_bytes > 0
+    discard fs.remove_dir_all(td)
+}
+
+@test
+fn test_cli_parse_and_fixtures() {
+    assert BenchFixtures.fib_src_10().contains("fib(10)")
+    assert BenchFixtures.fib_src_11().contains("fib(11)")
+    assert BenchFixtures.multi_test_src_a().contains("add(2, 3) == 5")
+    assert BenchFixtures.multi_test_src_b().contains("add(2, 4) == 6")
+
+    let Ok(c1) = BenchCli.parse(["--trials", "3", "--taut=/usr/bin/taut", "--json", "out.json"]) else {
+        assert false
+        return
+    }
+    assert c1.trials == 3
+    assert c1.taut_path == "/usr/bin/taut"
+    assert c1.json_out == "out.json"
+
+    assert match BenchCli.parse(["--trials", "0"]) {
+        Ok(_) => false
+        Err(_) => true
+    }
+}

@@ -66,57 +66,61 @@ impl Logger {
         level >= self.min_level
     }
 
-    /// Formats a structured log line deterministically for a given Unix epoch second `unix_secs`
-    /// and key-value `fields` (`List[(Text, Text)]`).
-    pub pure fn format_record(self, unix_secs Int, level Int, msg Text, fields List[(Text, Text)]) Text {
+    pure fn format_record_impl(self, unix_secs Int, level Int, msg Text, fields List[(Text, Text)]) Text {
         let ts = time.format_rfc3339(time.unix_secs_to_datetime(unix_secs))
         let lvl = log_level_name(level)
         let nf = len(fields)
-        let b = buf_new()
+        let b = text.TextBuilder.new()
         if self.use_json {
-            buf_push_str(b, "{\"ts\":\"")
-            buf_push_str(b, ts)
-            buf_push_str(b, "\",\"level\":\"")
-            buf_push_str(b, lvl)
-            buf_push_str(b, "\",\"service\":\"")
-            buf_push_str(b, json.escape_string(self.service))
-            buf_push_str(b, "\",\"msg\":\"")
-            buf_push_str(b, json.escape_string(msg))
-            buf_push_str(b, "\"")
+            b.push("{\"ts\":\"")
+            b.push(ts)
+            b.push("\",\"level\":\"")
+            b.push(lvl)
+            b.push("\",\"service\":\"")
+            b.push(json.escape_string(self.service))
+            b.push("\",\"msg\":\"")
+            b.push(json.escape_string(msg))
+            b.push("\"")
             var i = 0
             while i < nf
                 invariant 0 <= i && i <= nf
             {
                 let (k, v) = fields[i]
-                buf_push_str(b, ",\"")
-                buf_push_str(b, json.escape_string(k))
-                buf_push_str(b, "\":\"")
-                buf_push_str(b, json.escape_string(v))
-                buf_push_str(b, "\"")
+                b.push(",\"")
+                b.push(json.escape_string(k))
+                b.push("\":\"")
+                b.push(json.escape_string(v))
+                b.push("\"")
                 i += 1
             }
-            buf_push_str(b, "}")
+            b.push("}")
         } else {
-            buf_push_str(b, ts)
-            buf_push_str(b, " [")
-            buf_push_str(b, lvl)
-            buf_push_str(b, "] ")
-            buf_push_str(b, self.service)
-            buf_push_str(b, ": ")
-            buf_push_str(b, msg)
+            b.push(ts)
+            b.push(" [")
+            b.push(lvl)
+            b.push("] ")
+            b.push(self.service)
+            b.push(": ")
+            b.push(msg)
             var i = 0
             while i < nf
                 invariant 0 <= i && i <= nf
             {
                 let (k, v) = fields[i]
-                buf_push_str(b, " ")
-                buf_push_str(b, k)
-                buf_push_str(b, "=")
-                buf_push_str(b, v)
+                b.push(" ")
+                b.push(k)
+                b.push("=")
+                b.push(v)
                 i += 1
             }
         }
-        buf_finish(b)
+        b.finish()
+    }
+
+    /// Formats a structured log line deterministically for a given Unix epoch second `unix_secs`
+    /// and key-value `fields` (`List[(Text, Text)]`).
+    pub pure fn format_record(self, unix_secs Int, level Int, msg Text, fields List[(Text, Text)]) Text {
+        self.format_record_impl(unix_secs, level, msg, fields)
     }
 
     pub fn log_fields(self, level Int, msg Text, fields List[(Text, Text)]) {

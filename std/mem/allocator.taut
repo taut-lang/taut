@@ -34,7 +34,12 @@ impl ScratchArena {
     /// NEVER grows implicitly on the heap: returns `Err(AllocErr.CapacityExceeded)` when full,
     /// `Err(AllocErr.InvalidLayout)` when `n < 0 || n > 1073741824` or `align` is not a power of
     /// two in `1..=4096`, and `Err(AllocErr.OutOfMemory)` if the arena has no backing buffer.
-    pub fn try_alloc_aligned(inout self, n Int, align Int) Result[ArenaSlice, AllocErr] {
+    pub fn try_alloc_aligned(inout self, n Int, align Int) Result[ArenaSlice, AllocErr]
+        ensures match result {
+        Ok(sl) => sl.off >= 0 && sl.len == n && self.used <= self.cap
+        Err(_) => true
+    }
+    {
         if n < 0 || n > 1073741824 {
             return Err(AllocErr.InvalidLayout)
         }
@@ -51,7 +56,7 @@ impl ScratchArena {
         let rem = self.used & mask
         let pad = if rem == 0 { 0 } else { align - rem }
         let aligned = self.used + pad
-        if aligned > self.cap || n > self.cap - aligned {
+        if aligned < 0 || aligned > self.cap || n > self.cap - aligned {
             return Err(AllocErr.CapacityExceeded)
         }
         self.used = aligned + n
@@ -59,8 +64,24 @@ impl ScratchArena {
     }
 
     /// Fallible 8-byte-aligned bump allocation (zero implicit heap growth).
-    pub fn try_alloc(inout self, n Int) Result[ArenaSlice, AllocErr] {
-        self.try_alloc_aligned(n, 8)
+    pub fn try_alloc(inout self, n Int) Result[ArenaSlice, AllocErr]
+        ensures match result {
+        Ok(sl) => sl.off >= 0 && sl.len == n
+        Err(_) => true
+    }
+    {
+        match self.try_alloc_aligned(n, 8) {
+            Ok(sl) => {
+                let off Int = sl.off
+                let slen Int = sl.len
+                if off >= 0 && slen == n {
+                    Ok(ArenaSlice { off = off, len = slen })
+                } else {
+                    Err(AllocErr.InvalidLayout)
+                }
+            }
+            Err(e) => Err(e)
+        }
     }
 
     /// Fallible 8-byte-aligned zero-initialized bump allocation (zero implicit heap growth).

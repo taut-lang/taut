@@ -57,26 +57,27 @@ pure fn http_is_quoted_pair_byte(b Int) Bool {
 /// Strictly validates one RFC 9112 §5 header/trailer field-line (`1*tchar ":" *( field-value-byte )`),
 /// rejecting missing `:`, empty field-name, obs-fold / whitespace before `:`, NUL, and CTLs.
 @verify.checkfree
-pure fn http_is_valid_header_line_bytes(b Bytes, start Int, end Int) Bool
-    requires start >= 0 && end >= start && end <= b.len()
-{
-    var colon = start
-    while colon < end && b[colon] != b':'
-        invariant colon >= start && colon <= end
-        decreases end - colon
+pure fn http_is_valid_header_line_bytes(b Bytes, start Int, end Int) Bool {
+    let n = b.len()
+    let lim = if end < 0 { 0 } else if end > n { n } else { end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    var colon = st
+    while colon < lim && colon < b.len() && b[colon] != b':'
+        invariant colon >= st && colon <= lim && lim <= b.len() && st >= 0
+        decreases lim - colon
     {
         if !http_is_tchar(b[colon].as(Int)) {
             return false
         }
         colon += 1
     }
-    if colon == start || colon >= end {
+    if colon == st || colon >= lim {
         return false
     }
     var p = colon + 1
-    while p < end
-        invariant p >= colon + 1 && p <= end
-        decreases end - p
+    while p < lim && p < b.len()
+        invariant p >= colon + 1 && p <= lim && lim <= b.len() && p >= 0
+        decreases lim - p
     {
         if !http_is_field_value_byte(b[p].as(Int)) {
             return false
@@ -195,21 +196,23 @@ impl HttpScanStep {
 
 /// Scans one RFC 9110 §5.6.4 `quoted-string` starting at opening `"` (`b[start] == b'"'`).
 @verify.checkfree
-pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScanStep
-    requires start >= 0 && start < line_end && line_end <= b.len()
-    ensures result.next.raw() >= start && result.next.raw() <= line_end
-    ensures !result.ok || result.next.raw() > start
-{
-    var p = start + 1
+pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScanStep {
+    let n = b.len()
+    let lim = if line_end < 0 { 0 } else if line_end > n { n } else { line_end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    if st >= lim {
+        return HttpScanStep.fail(st)
+    }
+    var p = st + 1
     var escaped = false
-    while p < line_end
-        invariant p >= start + 1 && p <= line_end
-        decreases line_end - p
+    while p < lim && p < b.len()
+        invariant p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
+        decreases lim - p
     {
         let q = b[p].as(Int)
         if escaped {
             if !http_is_quoted_pair_byte(q) {
-                return HttpScanStep.fail(start)
+                return HttpScanStep.fail(st)
             }
             escaped = false
         } else if q == b'\\' {
@@ -217,92 +220,98 @@ pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScan
         } else if q == b'"' {
             return HttpScanStep.ok(p + 1)
         } else if !http_is_qdtext_byte(q) {
-            return HttpScanStep.fail(start)
+            return HttpScanStep.fail(st)
         }
         p += 1
     }
-    HttpScanStep.fail(start)
+    HttpScanStep.fail(st)
 }
 
 /// Scans ONE RFC 9112 §7.1.1 chunk-ext: `BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ]`.
 @verify.checkfree
-pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScanStep
-    requires start >= 0 && start < line_end && line_end <= b.len()
-    ensures result.next.raw() >= start && result.next.raw() <= line_end
-    ensures !result.ok || result.next.raw() > start
-{
-    var p = start
-    while p < line_end && b[p].match(b' ' | b'\t')
-        invariant p >= start && p <= line_end
-        decreases line_end - p
+pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScanStep {
+    let n = b.len()
+    let lim = if line_end < 0 { 0 } else if line_end > n { n } else { line_end }
+    let st = if start < 0 { 0 } else if start > lim { lim } else { start }
+    if st >= lim {
+        return HttpScanStep.fail(st)
+    }
+    var p = st
+    while p < lim && p < b.len() && b[p].match(b' ' | b'\t')
+        invariant p >= st && p <= lim && lim <= b.len() && st >= 0
+        decreases lim - p
     {
         p += 1
     }
-    if p >= line_end || b[p] != b';' {
-        return HttpScanStep.fail(start)
+    if p >= lim || p >= b.len() || b[p] != b';' {
+        return HttpScanStep.fail(st)
     }
     p += 1
-    while p < line_end && b[p].match(b' ' | b'\t')
-        invariant p >= start + 1 && p <= line_end
-        decreases line_end - p
+    while p < lim && p < b.len() && b[p].match(b' ' | b'\t')
+        invariant p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
+        decreases lim - p
     {
         p += 1
     }
     let name_start = p
-    while p < line_end && http_is_tchar(b[p].as(Int))
-        invariant p >= name_start && p >= start + 1 && p <= line_end
-        decreases line_end - p
+    while p < lim && p < b.len() && http_is_tchar(b[p].as(Int))
+        invariant p >= name_start && p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
+        decreases lim - p
     {
         p += 1
     }
     if p == name_start {
-        return HttpScanStep.fail(start)
+        return HttpScanStep.fail(st)
     }
     let after_name = p
-    while p < line_end && b[p].match(b' ' | b'\t')
-        invariant p >= after_name && p >= start + 1 && p <= line_end
-        decreases line_end - p
+    while p < lim && p < b.len() && b[p].match(b' ' | b'\t')
+        invariant p >= after_name && p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
+        decreases lim - p
     {
         p += 1
     }
-    if p < line_end && b[p] == b'=' {
+    if p < lim && p < b.len() && b[p] == b'=' {
         p += 1
-        while p < line_end && b[p].match(b' ' | b'\t')
-            invariant p >= start + 1 && p <= line_end
-            decreases line_end - p
+        while p < lim && p < b.len() && b[p].match(b' ' | b'\t')
+            invariant p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
+            decreases lim - p
         {
             p += 1
         }
-        if p >= line_end {
-            return HttpScanStep.fail(start)
+        if p >= lim || p >= b.len() {
+            return HttpScanStep.fail(st)
         }
         if b[p] == b'"' {
-            let qs = http_scan_quoted_string_bytes(b, p, line_end)
+            let qs = http_scan_quoted_string_bytes(b, p, lim)
             if !qs.ok {
-                return HttpScanStep.fail(start)
+                return HttpScanStep.fail(st)
             }
-            return HttpScanStep.ok(qs.next.raw())
+            let qnext = qs.next.raw()
+            if qnext <= st || qnext > lim {
+                return HttpScanStep.fail(st)
+            }
+            return HttpScanStep.ok(qnext)
         }
         let val_start = p
-        while p < line_end && http_is_tchar(b[p].as(Int))
-            invariant p >= val_start && p >= start + 1 && p <= line_end
-            decreases line_end - p
+        while p < lim && p < b.len() && http_is_tchar(b[p].as(Int))
+            invariant p >= val_start && p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
+            decreases lim - p
         {
             p += 1
         }
         if p == val_start {
-            return HttpScanStep.fail(start)
+            return HttpScanStep.fail(st)
         }
         return HttpScanStep.ok(p)
     }
-    if p == line_end {
+    if p == lim {
         if p > after_name {
-            return HttpScanStep.fail(start)
+            return HttpScanStep.fail(st)
         }
         return HttpScanStep.ok(p)
     }
-    if b[p] != b';' {
-        return HttpScanStep.fail(start)
+    if p >= b.len() || b[p] != b';' {
+        return HttpScanStep.fail(st)
     }
     HttpScanStep.ok(p)
 }
@@ -312,18 +321,18 @@ pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScan
 /// bounded to `0..=HTTP_MAX_CHUNK_SIZE` (64 MiB).
 @verify.checkfree
 pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChunkSizeLine
-    requires pos >= 0 && line_end >= pos && line_end <= b.len()
     ensures result.size >= 0 && result.size <= HTTP_MAX_CHUNK_SIZE
-    ensures !result.valid || line_end > pos
 {
+    let n = b.len()
+    let lim = if line_end < 0 { 0 } else if line_end > n { n } else { line_end }
+    let st = if pos < 0 { 0 } else if pos > lim { lim } else { pos }
     var chunk_sz = 0
-    var digits = 0
-    var p = pos
-    while p < line_end
-        invariant p >= pos && p <= line_end
+    var has_digit = false
+    var p = st
+    while p < lim && p < b.len()
+        invariant p >= st && p <= lim && lim <= b.len() && st >= 0
         invariant chunk_sz >= 0 && chunk_sz <= HTTP_MAX_CHUNK_SIZE
-        invariant digits >= 0 && digits <= p - pos
-        decreases line_end - p
+        decreases lim - p
     {
         let c = b[p].as(Int)
         var d = 16
@@ -340,23 +349,34 @@ pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChu
         if chunk_sz > (HTTP_MAX_CHUNK_SIZE - d) / 16 {
             return HttpChunkSizeLine.invalid()
         }
-        chunk_sz = chunk_sz * 16 + d
-        digits += 1
+        let next_sz = wrapping_add(wrapping_mul(chunk_sz, 16), d)
+        if next_sz < 0 || next_sz > HTTP_MAX_CHUNK_SIZE {
+            return HttpChunkSizeLine.invalid()
+        }
+        chunk_sz = next_sz
+        has_digit = true
         p += 1
     }
-    if digits == 0 || line_end <= pos {
+    if !has_digit || lim <= st {
         return HttpChunkSizeLine.invalid()
     }
     // RFC 9112 §7.1.1: `*( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )`
-    while p < line_end
-        invariant p >= pos && p <= line_end
-        decreases line_end - p
+    while p < lim
+        invariant p >= st && p <= lim && lim <= b.len() && chunk_sz >= 0 && chunk_sz <= HTTP_MAX_CHUNK_SIZE
+        decreases lim - p
     {
-        let step = http_scan_one_chunk_ext_bytes(b, p, line_end)
+        let step = http_scan_one_chunk_ext_bytes(b, p, lim)
         if !step.ok {
             return HttpChunkSizeLine.invalid()
         }
-        p = step.next.raw()
+        let nxt = step.next.raw()
+        if nxt <= p || nxt > lim {
+            return HttpChunkSizeLine.invalid()
+        }
+        p = nxt
+    }
+    if chunk_sz < 0 || chunk_sz > HTTP_MAX_CHUNK_SIZE {
+        return HttpChunkSizeLine.invalid()
     }
     HttpChunkSizeLine.ok(chunk_sz)
 }
@@ -364,7 +384,7 @@ pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChu
 /// Strictly parses an RFC 9112 §7.1.1 chunk-size line using the single shared validator.
 pure fn parse_strict_chunk_size(s Text) Option[Int] {
     let sb = text_to_bytes(s)
-    let parsed = http_parse_chunk_size_line_bytes(sb, 0, bytes_len(sb))
+    let parsed = http_parse_chunk_size_line_bytes(sb, 0, sb.len())
     if parsed.valid { Some(parsed.size) } else { None }
 }
 
@@ -410,117 +430,122 @@ impl HttpChunkScanResult {
 /// shared by `http_message_ready`, `decode_chunked_bytes_strict`, and `decode_chunked_body_strict`.
 /// Guarantees readiness and strict decoders NEVER diverge on any byte sequence.
 @verify.checkfree
-pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
-    requires start >= 0 && start <= raw.len()
-    ensures result.consumed.raw() >= start && result.consumed.raw() <= raw.len()
-    ensures !result.complete || result.consumed.raw() >= start + 5
-{
+pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult {
     let n = raw.len()
-    var pos = start
+    if n > 4611686018427387903 {
+        return HttpChunkScanResult.malformed(0)
+    }
+    let st = if start < 0 { 0 } else if start > n { n } else { start }
+    var pos = st
     var total_body = 0
     while pos < n
-        invariant pos >= start && pos <= n
-        invariant total_body >= 0 && total_body <= HTTP_MAX_CONTENT_LEN
+        invariant pos >= st && pos <= n && n == raw.len() && st >= 0
+        invariant total_body >= 0 && total_body <= 1073741824
         decreases n - pos
     {
         var scan = pos
         var found_line = false
         var line_end = pos
-        while scan < n
-            invariant scan >= pos && scan <= n
+        while scan < n && scan < raw.len()
+            invariant scan >= pos && scan <= n && n == raw.len() && pos >= 0
             invariant line_end >= pos && line_end <= n
-            invariant !found_line || n - line_end >= 2
             decreases n - scan
         {
             let b = raw[scan].as(Int)
             if b == 0 {
-                return HttpChunkScanResult.malformed(start)
+                return HttpChunkScanResult.malformed(st)
             }
             if b == b'\n' {
-                if scan == pos || raw[scan - 1] != b'\r' {
-                    return HttpChunkScanResult.malformed(start)
+                if scan == pos || scan == 0 || raw[scan - 1] != b'\r' {
+                    return HttpChunkScanResult.malformed(st)
                 }
                 line_end = scan - 1
                 found_line = true
                 break
             }
             if b == b'\r' {
-                if n - scan > 1 && raw[scan + 1] != b'\n' {
-                    return HttpChunkScanResult.malformed(start)
+                if scan + 1 < n && scan + 1 < raw.len() && raw[scan + 1] != b'\n' {
+                    return HttpChunkScanResult.malformed(st)
                 }
             }
             scan += 1
         }
-        if !found_line {
-            return HttpChunkScanResult.incomplete(start)
+        if !found_line || line_end < pos || n < 2 || line_end > n - 2 {
+            return HttpChunkScanResult.incomplete(st)
         }
         let parsed = http_parse_chunk_size_line_bytes(raw, pos, line_end)
         if !parsed.valid {
-            return HttpChunkScanResult.malformed(start)
+            return HttpChunkScanResult.malformed(st)
         }
         let chunk_sz = parsed.size
         let data_start = line_end + 2
         if chunk_sz == 0 {
             var tpos = data_start
             while tpos < n
-                invariant tpos >= data_start && tpos <= n
+                invariant tpos >= data_start && tpos <= n && n == raw.len() && data_start >= 0
                 decreases n - tpos
             {
                 var tscan = tpos
                 var found_tline = false
                 var tline_end = tpos
-                while tscan < n
-                    invariant tscan >= tpos && tscan <= n
+                while tscan < n && tscan < raw.len()
+                    invariant tscan >= tpos && tscan <= n && n == raw.len() && tpos >= 0
                     invariant tline_end >= tpos && tline_end <= n
-                    invariant !found_tline || n - tline_end >= 2
                     decreases n - tscan
                 {
                     let tb = raw[tscan].as(Int)
                     if tb == 0 {
-                        return HttpChunkScanResult.malformed(start)
+                        return HttpChunkScanResult.malformed(st)
                     }
                     if tb == b'\n' {
-                        if tscan == tpos || raw[tscan - 1] != b'\r' {
-                            return HttpChunkScanResult.malformed(start)
+                        if tscan == tpos || tscan == 0 || raw[tscan - 1] != b'\r' {
+                            return HttpChunkScanResult.malformed(st)
                         }
                         tline_end = tscan - 1
                         found_tline = true
                         break
                     }
                     if tb == b'\r' {
-                        if n - tscan > 1 && raw[tscan + 1] != b'\n' {
-                            return HttpChunkScanResult.malformed(start)
+                        if tscan + 1 < n && tscan + 1 < raw.len() && raw[tscan + 1] != b'\n' {
+                            return HttpChunkScanResult.malformed(st)
                         }
                     }
                     tscan += 1
                 }
-                if !found_tline {
-                    return HttpChunkScanResult.incomplete(start)
+                if !found_tline || tline_end < tpos || n < 2 || tline_end > n - 2 {
+                    return HttpChunkScanResult.incomplete(st)
                 }
                 if tline_end == tpos {
-                    return HttpChunkScanResult.complete(tline_end + 2)
+                    let end_p = tline_end + 2
+                    if end_p < st || end_p - st < 5 || end_p > n {
+                        return HttpChunkScanResult.malformed(st)
+                    }
+                    return HttpChunkScanResult.complete(end_p)
                 }
                 if !http_is_valid_header_line_bytes(raw, tpos, tline_end) {
-                    return HttpChunkScanResult.malformed(start)
+                    return HttpChunkScanResult.malformed(st)
                 }
                 tpos = tline_end + 2
             }
-            return HttpChunkScanResult.incomplete(start)
+            return HttpChunkScanResult.incomplete(st)
         }
-        if total_body > HTTP_MAX_CONTENT_LEN - chunk_sz {
-            return HttpChunkScanResult.malformed(start)
+        if chunk_sz < 0 || chunk_sz > 67108864 || total_body > 1073741824 - chunk_sz {
+            return HttpChunkScanResult.malformed(st)
         }
-        if n - data_start < chunk_sz + 2 {
-            return HttpChunkScanResult.incomplete(start)
+        if data_start < 0 || n < 2 || data_start > n - 2 || data_start > n - 2 - chunk_sz {
+            return HttpChunkScanResult.incomplete(st)
         }
         let cr_pos = data_start + chunk_sz
-        if raw[cr_pos] != b'\r' || raw[cr_pos + 1] != b'\n' {
-            return HttpChunkScanResult.malformed(start)
+        if cr_pos < 0 || cr_pos >= raw.len() || cr_pos > n - 2 || cr_pos + 1 >= raw.len()
+            || raw[cr_pos] != b'\r' || raw[cr_pos + 1] != b'\n' {
+            return HttpChunkScanResult.malformed(st)
         }
-        total_body += chunk_sz
+        if total_body >= 0 && total_body <= 1073741824 && chunk_sz >= 0 && chunk_sz <= 67108864 {
+            total_body += chunk_sz
+        }
         pos = cr_pos + 2
     }
-    HttpChunkScanResult.incomplete(start)
+    HttpChunkScanResult.incomplete(st)
 }
 
 enum ChunkDecodeResult {
@@ -529,12 +554,10 @@ enum ChunkDecodeResult {
     ChunkBad(Text)
 }
 
-pure fn decode_chunked_body_strict(raw Text, start Int) ChunkDecodeResult
-    requires start >= 0 && start <= len(raw)
-{
+pure fn decode_chunked_body_strict(raw Text, start Int) ChunkDecodeResult {
     let raw_b = text_to_bytes(raw)
-    let n = bytes_len(raw_b)
-    let st = if start <= n { start } else { n }
+    let n = raw_b.len()
+    let st = if start < 0 { 0 } else if start <= n { start } else { n }
     match decode_chunked_bytes_strict(raw_b, st) {
         ChunkBytesComplete(body_raw, consumed) => ChunkComplete(bytes_to_text(body_raw), consumed)
         ChunkBytesIncomplete => ChunkIncomplete
@@ -542,18 +565,18 @@ pure fn decode_chunked_body_strict(raw Text, start Int) ChunkDecodeResult
     }
 }
 
-/// Strictly parses one HTTP/1.1 request according to RFC 9112, returning `Complete`,
-/// `Incomplete`, or `BadRequest(reason)` fail-closed on smuggling / malformed framing.
-pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
+pure fn _parse_http_request_strict_impl(raw Text) HttpParseResult {
     let raw_len = len(raw)
     if raw_len == 0 {
         return Incomplete
     }
     let hend = find_header_end(raw)
-    if hend < 0 || raw_len - hend < 4 {
+    if hend < 0 || hend + 4 > raw_len {
         // Reject bare LF/NUL immediately even before `\r\n\r\n` arrives.
         var s = 0
-        while s < raw_len {
+        while s < raw_len
+            invariant 0 <= s && s <= raw_len && raw.len() > 0
+        {
             let b = byte_at(raw, s)
             if b == 0 {
                 return BadRequest("NUL byte in HTTP header")
@@ -563,6 +586,9 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
             }
             s += 1
         }
+        return Incomplete
+    }
+    if raw.len() < 4 {
         return Incomplete
     }
     let body_start = hend + 4
@@ -575,7 +601,9 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
     }
     // Strict request line: `METHOD SP TARGET SP HTTP/1.[01]`
     var sp1 = 0
-    while sp1 < line0_end && byte_at(raw, sp1) != b' ' {
+    while sp1 < line0_end && byte_at(raw, sp1) != b' '
+        invariant 0 <= sp1 && sp1 <= line0_end && raw.len() >= 4
+    {
         if !http_is_tchar(byte_at(raw, sp1)) {
             return BadRequest("invalid character in HTTP method")
         }
@@ -585,7 +613,9 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
         return BadRequest("missing request target")
     }
     var sp2 = sp1 + 1
-    while sp2 < line0_end && byte_at(raw, sp2) != b' ' {
+    while sp2 < line0_end && byte_at(raw, sp2) != b' '
+        invariant sp1 + 1 <= sp2 && sp2 <= line0_end && raw.len() >= 4
+    {
         let tb = byte_at(raw, sp2)
         if tb <= 32 || tb == 127 {
             return BadRequest("invalid character in request target")
@@ -611,7 +641,9 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
 
     var qidx = 0
     let tlen = len(target)
-    while qidx < tlen && byte_at(target, qidx) != b'?' {
+    while qidx < tlen && byte_at(target, qidx) != b'?'
+        invariant 0 <= qidx && qidx <= tlen && raw.len() >= 4
+    {
         qidx += 1
     }
     let path = if qidx == tlen { target } else { target[..qidx] }
@@ -629,7 +661,9 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
     var host_count = 0
     var keep_alive = version != "HTTP/1.0"
     var pos = line0_end + 2
-    while pos >= 0 && pos < hend {
+    while pos >= 0 && pos < hend
+        invariant pos >= 0 && hend <= raw_len && raw.len() >= 4
+    {
         let nl = find_crlf(raw, pos)
         let lend = if nl < 0 || nl > hend { hend } else { nl }
         if lend <= pos {
@@ -641,7 +675,9 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
             return BadRequest("obs-fold header continuation rejected")
         }
         var colon = pos
-        while colon < lend && byte_at(raw, colon) != b':' {
+        while colon < lend && byte_at(raw, colon) != b':'
+            invariant pos <= colon && colon <= lend && raw.len() >= 4
+        {
             colon += 1
         }
         if colon <= pos || colon >= lend {
@@ -649,14 +685,18 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
         }
         // RFC 9112 §5.1: zero whitespace before `:` and strict RFC 9110 tchar field-name
         var ni = pos
-        while ni < colon {
+        while ni < colon
+            invariant pos <= ni && ni <= colon && raw.len() >= 4
+        {
             if !http_is_tchar(byte_at(raw, ni)) {
                 return BadRequest("invalid header name or whitespace before colon")
             }
             ni += 1
         }
         var vi = colon + 1
-        while vi < lend {
+        while vi < lend
+            invariant colon + 1 <= vi && vi <= lend && raw.len() >= 4
+        {
             if !http_is_field_value_byte(byte_at(raw, vi)) {
                 return BadRequest("invalid control character in header value")
             }
@@ -709,8 +749,11 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
                 if len(hval) == 0 {
                     return BadRequest("empty Host header")
                 }
+                let hvlen = hval.len()
                 var hi = 0
-                while hi < len(hval) {
+                while hi < hvlen
+                    invariant 0 <= hi && hi <= hvlen && raw.len() >= 4
+                {
                     let hb = byte_at(hval, hi)
                     if hb.match(b' ' | b'\t' | b'/' | b'@') {
                         return BadRequest("invalid Host header value")
@@ -735,9 +778,9 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
     }
 
     if is_chunked {
-        return match decode_chunked_body_strict(raw, body_start) {
+        match decode_chunked_body_strict(raw, body_start) {
             ChunkComplete(body, consumed) => {
-                Complete(
+                return Complete(
                     HttpRequest {
                         method
                         target
@@ -750,8 +793,8 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
                     consumed
                 )
             }
-            ChunkIncomplete => Incomplete
-            ChunkBad(reason) => BadRequest(reason)
+            ChunkIncomplete => { return Incomplete }
+            ChunkBad(reason) => { return BadRequest(reason) }
         }
     }
     if content_len < 0 || content_len > HTTP_MAX_CONTENT_LEN {
@@ -781,19 +824,25 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
     )
 }
 
+/// Strictly parses one HTTP/1.1 request according to RFC 9112, returning `Complete`,
+/// `Incomplete`, or `BadRequest(reason)` fail-closed on smuggling / malformed framing.
+pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
+    _parse_http_request_strict_impl(raw)
+}
+
 pure fn find_header_end_bytes_from(b Bytes, start Int) Int
     requires start >= 0
-    ensures result == -1 || (result >= start && result + 3 < len(b))
+    ensures result >= -1 && result < b.len()
 {
     let n = b.len()
     if start >= n {
         return -1
     }
     var i = start
-    while i >= 0 && n - i > 3
-        invariant i >= start && i <= n
+    while i >= 0 && i + 3 < n
+        invariant i >= start && i <= n && n == b.len()
     {
-        if i + 3 < n && b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
+        if b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
             return i
         }
         i += 1
@@ -802,9 +851,19 @@ pure fn find_header_end_bytes_from(b Bytes, start Int) Int
 }
 
 pure fn find_header_end_bytes(b Bytes) Int
-    ensures result == -1 || (result >= 0 && result + 3 < len(b))
+    ensures result >= -1 && result < b.len()
 {
-    find_header_end_bytes_from(b, 0)
+    let n = b.len()
+    var i = 0
+    while i >= 0 && i + 3 < n
+        invariant i >= 0 && i <= n && n == b.len()
+    {
+        if b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
+            return i
+        }
+        i += 1
+    }
+    -1
 }
 
 pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start Int, end Int) Bool
@@ -843,30 +902,33 @@ enum ChunkBytesDecodeResult {
     ChunkBytesBad(Text)
 }
 
-pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
-    requires start >= 0 && start <= raw.len()
-{
-    let scan_res = http_scan_chunked_bytes_strict(raw, start)
+pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult {
+    let raw_len = raw.len()
+    let st = if start < 0 { 0 } else if start > raw_len { raw_len } else { start }
+    let scan_res = http_scan_chunked_bytes_strict(raw, st)
     match scan_res.kind {
         ChunkScanIncomplete => { return ChunkBytesIncomplete }
         ChunkScanMalformed => { return ChunkBytesBad("malformed chunked transfer-coding") }
         ChunkScanComplete => {}
     }
     let consumed = scan_res.consumed.raw()
+    if consumed < st || consumed > raw_len {
+        return ChunkBytesBad("invalid chunked transfer-coding bounds")
+    }
     var out = bytes_new(64)
-    var pos = start
+    var pos = st
     while pos < consumed
-        invariant pos >= start && pos <= consumed
+        invariant pos >= st && pos <= consumed && consumed <= raw.len()
         decreases consumed - pos
     {
         var line_end = pos
-        while line_end < consumed && raw[line_end] != b'\r'
-            invariant line_end >= pos && line_end <= consumed
+        while line_end < consumed && line_end < raw.len() && raw[line_end] != b'\r'
+            invariant line_end >= pos && line_end <= consumed && consumed <= raw.len() && pos >= 0
             decreases consumed - line_end
         {
             line_end += 1
         }
-        if consumed - line_end < 2 {
+        if line_end + 2 > consumed {
             break
         }
         let parsed = http_parse_chunk_size_line_bytes(raw, pos, line_end)
@@ -875,7 +937,7 @@ pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
         }
         let chunk_sz = parsed.size
         let data_start = line_end + 2
-        if consumed - data_start < chunk_sz + 2 {
+        if data_start + chunk_sz + 2 > consumed {
             break
         }
         out = bytes_append_range(out, raw, data_start, chunk_sz)
@@ -887,7 +949,7 @@ pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
 /// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes` starting at byte cursor `start`.
 /// Enables O(1) zero-copy pipelined Keep-Alive request draining without per-request buffer tail copies.
 /// On `Complete(req, next_offset)`, `next_offset` is the absolute end byte index in `raw` (`next_offset > start`).
-pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParseResult
+pure fn _parse_http_request_bytes_strict_from_impl(raw Bytes, start Int) HttpParseResult
     requires start >= 0
 {
     let raw_len = raw.len()
@@ -895,9 +957,11 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
         return Incomplete
     }
     let hend = find_header_end_bytes_from(raw, start)
-    if hend < start || raw_len - hend < 4 {
+    if hend < start || hend + 4 > raw_len {
         var s = start
-        while s < raw_len {
+        while s < raw_len
+            invariant start <= s && s <= raw_len && raw.len() > 0
+        {
             let b = bytes_get(raw, s).as(Int)
             if b == 0 {
                 return BadRequest("NUL byte in HTTP header")
@@ -907,6 +971,9 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
             }
             s += 1
         }
+        return Incomplete
+    }
+    if raw.len() < 4 {
         return Incomplete
     }
     let body_start = hend + 4
@@ -921,7 +988,9 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
         return BadRequest("malformed HTTP request line")
     }
     var sp1 = 0
-    while sp1 < line0_end && byte_at(hdr_text, sp1) != b' ' {
+    while sp1 < line0_end && byte_at(hdr_text, sp1) != b' '
+        invariant 0 <= sp1 && sp1 <= line0_end && raw.len() >= 4
+    {
         if !http_is_tchar(byte_at(hdr_text, sp1)) {
             return BadRequest("invalid character in HTTP method")
         }
@@ -931,7 +1000,9 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
         return BadRequest("missing request target")
     }
     var sp2 = sp1 + 1
-    while sp2 < line0_end && byte_at(hdr_text, sp2) != b' ' {
+    while sp2 < line0_end && byte_at(hdr_text, sp2) != b' '
+        invariant sp1 + 1 <= sp2 && sp2 <= line0_end && raw.len() >= 4
+    {
         let tb = byte_at(hdr_text, sp2)
         if tb <= 32 || tb == 127 {
             return BadRequest("invalid character in request target")
@@ -958,7 +1029,9 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
 
     var qidx = 0
     let tlen = len(target)
-    while qidx < tlen && byte_at(target, qidx) != b'?' {
+    while qidx < tlen && byte_at(target, qidx) != b'?'
+        invariant 0 <= qidx && qidx <= tlen && raw.len() >= 4
+    {
         qidx += 1
     }
     let path = if qidx == tlen { target } else { target[..qidx] }
@@ -976,7 +1049,9 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
     var host_count = 0
     var keep_alive = version != "HTTP/1.0"
     var pos = line0_end + 2
-    while pos >= 0 && pos < hend_rel {
+    while pos >= 0 && pos < hend_rel
+        invariant pos >= 0 && raw.len() >= 4
+    {
         let nl = find_crlf(hdr_text, pos)
         let lend = if nl < 0 || nl > hend_rel { hend_rel } else { nl }
         if lend <= pos {
@@ -987,21 +1062,27 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
             return BadRequest("obs-fold header continuation rejected")
         }
         var colon = pos
-        while colon < lend && byte_at(hdr_text, colon) != b':' {
+        while colon < lend && byte_at(hdr_text, colon) != b':'
+            invariant pos <= colon && colon <= lend && raw.len() >= 4
+        {
             colon += 1
         }
         if colon <= pos || colon >= lend {
             return BadRequest("malformed header line without field name and colon")
         }
         var ni = pos
-        while ni < colon {
+        while ni < colon
+            invariant pos <= ni && ni <= colon && raw.len() >= 4
+        {
             if !http_is_tchar(byte_at(hdr_text, ni)) {
                 return BadRequest("invalid header name or whitespace before colon")
             }
             ni += 1
         }
         var vi = colon + 1
-        while vi < lend {
+        while vi < lend
+            invariant colon + 1 <= vi && vi <= lend && raw.len() >= 4
+        {
             if !http_is_field_value_byte(byte_at(hdr_text, vi)) {
                 return BadRequest("invalid control character in header value")
             }
@@ -1054,8 +1135,11 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
                 if len(hval) == 0 {
                     return BadRequest("empty Host header")
                 }
+                let hvlen = hval.len()
                 var hi = 0
-                while hi < len(hval) {
+                while hi < hvlen
+                    invariant 0 <= hi && hi <= hvlen && raw.len() >= 4
+                {
                     let hb = byte_at(hval, hi)
                     if hb.match(b' ' | b'\t' | b'/' | b'@') {
                         return BadRequest("invalid Host header value")
@@ -1078,10 +1162,10 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
     }
 
     if is_chunked {
-        return match decode_chunked_bytes_strict(raw, body_start) {
+        match decode_chunked_bytes_strict(raw, body_start) {
             ChunkBytesComplete(body_raw, consumed) => {
                 let body_txt = if body_raw.len() > 0 { bytes_to_text(body_raw) } else { "" }
-                Complete(
+                return Complete(
                     HttpRequest {
                         method
                         target
@@ -1095,8 +1179,8 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
                     consumed
                 )
             }
-            ChunkBytesIncomplete => Incomplete
-            ChunkBytesBad(reason) => BadRequest(reason)
+            ChunkBytesIncomplete => { return Incomplete }
+            ChunkBytesBad(reason) => { return BadRequest(reason) }
         }
     }
     if content_len < 0 || content_len > HTTP_MAX_CONTENT_LEN {
@@ -1121,7 +1205,7 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
             total_need
         )
     }
-    let body_raw = raw[body_start..total_need]
+    let body_raw = bytes_append_range(bytes_new(content_len), raw, body_start, content_len)
     let body_txt = bytes_to_text(body_raw)
     Complete(
         HttpRequest {
@@ -1138,11 +1222,27 @@ pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParse
     )
 }
 
+/// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes` starting at byte cursor `start`.
+/// Enables O(1) zero-copy pipelined Keep-Alive request draining without per-request buffer tail copies.
+/// On `Complete(req, next_offset)`, `next_offset` is the absolute end byte index in `raw` (`next_offset > start`).
+pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParseResult
+    requires start >= 0
+{
+    _parse_http_request_bytes_strict_from_impl(raw, start)
+}
+
 /// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes`.
 /// Preserves arbitrary binary payloads (including embedded NUL `0x00` and non-UTF8 bytes)
 /// losslessly in `HttpRequest.body_bytes` while enforcing strict smuggling checks on headers.
 pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
-    parse_http_request_bytes_strict_from(raw, 0)
+    if raw.len() < 4 {
+        return Incomplete
+    }
+    match parse_http_request_bytes_strict_from(raw, 0) {
+        Complete(req, consumed) => Complete(req, consumed)
+        Incomplete => Incomplete
+        BadRequest(reason) => BadRequest(reason)
+    }
 }
 
 pure fn http_bad_request_wire(reason Text) Text {

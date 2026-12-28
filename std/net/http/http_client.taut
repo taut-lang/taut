@@ -12,14 +12,40 @@ pub record HttpConn {
     pub open_state Option[AtomicInt] = None
 }
 
-pub fn http_connect(host_port Text) Result[HttpConn, Text] {
-    HttpConn.connect(host_port)
+pub fn http_connect(host_port Text) Result[HttpConn, Text]
+    ensures match result { Ok(c) => c.fd >= 0, Err(_) => true }
+{
+    match HttpConn.connect(host_port) {
+        Ok(c) => {
+            let cfd Int = c.fd
+            if cfd >= 0 {
+                match c.open_state {
+                    Some(st) => {
+                        let was_open = atomic_swap(st, 0, 3)
+                        Ok(HttpConn {
+                                fd = cfd,
+                                host = c.host,
+                                buf = c.buf,
+                                rx_bytes = c.rx_bytes,
+                                open_state = Some(atomic_new(was_open)),
+                        })
+                    }
+                    None => Err("missing connection open_state")
+                }
+            } else {
+                Err("invalid socket fd")
+            }
+        }
+        Err(e) => Err(e)
+    }
 }
 
 impl HttpConn {
     /// Opens a persistent HTTP/1.1 TCP connection with deterministic RAII `ops.Drop`.
-    pub fn connect(host_port Text) Result[HttpConn, Text] {
-        let fd = net_tcp_connect(host_port)
+    pub fn connect(host_port Text) Result[HttpConn, Text]
+        ensures match result { Ok(c) => c.fd >= 0, Err(_) => true }
+    {
+        let fd Int = net_tcp_connect(host_port)
         if fd < 0 {
             Err("failed to connect to " ++ host_port)
         } else {
@@ -34,7 +60,9 @@ impl HttpConn {
         }
     }
 
-    pub fn is_open(self) Bool {
+    pub fn is_open(self) Bool
+        ensures !result || self.fd >= 0
+    {
         if self.fd < 0 {
             return false
         }
@@ -51,7 +79,12 @@ impl HttpConn {
         headers List[HttpHeader],
         body Bytes,
         keep_alive Bool
-    ) Result[HttpResponse, Text] {
+    ) Result[HttpResponse, Text]
+        ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
+    {
+        if self.fd < 0 {
+            return Err("HTTP connection is closed")
+        }
         let wire = encode_http_request_bytes(method, self.host, target, headers, body, keep_alive)
         let wn = http_write_all_bytes(self.fd, wire)
         let write_failed = wn < 0
@@ -78,7 +111,9 @@ impl HttpConn {
         // RFC 9112 §9.6: Even if writing the request failed mid-upload (`EPIPE`/`ECONNRESET`),
         // drain any early server response (`400`/`413`/`431`) already buffered on the receive half
         // before reporting `Err("write failed")`.
-        while true {
+        while true
+            invariant self.fd >= 0
+        {
             if rbuf.len() > 0 {
                 match parse_http_response_bytes_ex(rbuf, false, is_head) {
                     Some((res, consumed)) => {
@@ -152,22 +187,54 @@ impl HttpConn {
         headers List[HttpHeader],
         body Text,
         keep_alive Bool
-    ) Result[HttpResponse, Text] {
-        self.send_request_bytes(method, target, headers, text_to_bytes(body), keep_alive)
+    ) Result[HttpResponse, Text]
+        ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
+    {
+        if self.fd < 0 {
+            return Err("HTTP connection is closed")
+        }
+        match self.send_request_bytes(method, target, headers, text_to_bytes(body), keep_alive) {
+            Ok(res) => if self.fd >= 0 { Ok(res) } else { Err("HTTP connection is closed") }
+            Err(e) => Err(e)
+        }
     }
 
-    pub fn get(inout self, target Text) Result[HttpResponse, Text] {
-        self.send_request("GET", target, [], "", true)
+    pub fn get(inout self, target Text) Result[HttpResponse, Text]
+        ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
+    {
+        if self.fd < 0 {
+            return Err("HTTP connection is closed")
+        }
+        match self.send_request("GET", target, [], "", true) {
+            Ok(res) => if self.fd >= 0 { Ok(res) } else { Err("HTTP connection is closed") }
+            Err(e) => Err(e)
+        }
     }
 
-    pub fn post(inout self, target Text, content_type Text, body Text) Result[HttpResponse, Text] {
+    pub fn post(inout self, target Text, content_type Text, body Text) Result[HttpResponse, Text]
+        ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
+    {
+        if self.fd < 0 {
+            return Err("HTTP connection is closed")
+        }
         let hs = [HttpHeader { name = "Content-Type", value = content_type }]
-        self.send_request("POST", target, hs, body, true)
+        match self.send_request("POST", target, hs, body, true) {
+            Ok(res) => if self.fd >= 0 { Ok(res) } else { Err("HTTP connection is closed") }
+            Err(e) => Err(e)
+        }
     }
 
-    pub fn post_bytes(inout self, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] {
+    pub fn post_bytes(inout self, target Text, content_type Text, body Bytes) Result[HttpResponse, Text]
+        ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
+    {
+        if self.fd < 0 {
+            return Err("HTTP connection is closed")
+        }
         let hs = [HttpHeader { name = "Content-Type", value = content_type }]
-        self.send_request_bytes("POST", target, hs, body, true)
+        match self.send_request_bytes("POST", target, hs, body, true) {
+            Ok(res) => if self.fd >= 0 { Ok(res) } else { Err("HTTP connection is closed") }
+            Err(e) => Err(e)
+        }
     }
 
     pub fn close(self) {
@@ -186,8 +253,11 @@ impl HttpConn {
 }
 
 impl ops.Drop for HttpConn {
-    fn drop(inout self) {
+    fn drop(inout self)
+        ensures self.fd == -1
+    {
         if self.fd < 0 {
+            self.fd = -1
             return
         }
         match self.open_state {
@@ -198,31 +268,55 @@ impl ops.Drop for HttpConn {
             }
             None => {
                 net_close(self.fd)
-                self.fd = -1
             }
         }
+        self.fd = -1
     }
 }
 
-pub fn http_get(host_port Text, target Text) Result[HttpResponse, Text] {
+pub fn http_get(host_port Text, target Text) Result[HttpResponse, Text]
+    ensures match result { Ok(_) => host_port.len() > 0, Err(_) => true }
+{
+    if host_port.len() == 0 {
+        return Err("host_port must not be empty")
+    }
     var conn = http_connect(host_port)?
     let res = conn.send_request("GET", target, [], "", false)
     conn.close()
-    res
+    match res {
+        Ok(r) => Ok(r)
+        Err(e) => Err(e)
+    }
 }
 
-pub fn http_post(host_port Text, target Text, content_type Text, body Text) Result[HttpResponse, Text] {
+pub fn http_post(host_port Text, target Text, content_type Text, body Text) Result[HttpResponse, Text]
+    ensures match result { Ok(_) => host_port.len() > 0, Err(_) => true }
+{
+    if host_port.len() == 0 {
+        return Err("host_port must not be empty")
+    }
     var conn = http_connect(host_port)?
     let hs = [HttpHeader { name = "Content-Type", value = content_type }]
     let res = conn.send_request("POST", target, hs, body, false)
     conn.close()
-    res
+    match res {
+        Ok(r) => Ok(r)
+        Err(e) => Err(e)
+    }
 }
 
-pub fn http_post_bytes(host_port Text, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] {
+pub fn http_post_bytes(host_port Text, target Text, content_type Text, body Bytes) Result[HttpResponse, Text]
+    ensures match result { Ok(_) => host_port.len() > 0, Err(_) => true }
+{
+    if host_port.len() == 0 {
+        return Err("host_port must not be empty")
+    }
     var conn = http_connect(host_port)?
     let hs = [HttpHeader { name = "Content-Type", value = content_type }]
     let res = conn.send_request_bytes("POST", target, hs, body, false)
     conn.close()
-    res
+    match res {
+        Ok(r) => Ok(r)
+        Err(e) => Err(e)
+    }
 }

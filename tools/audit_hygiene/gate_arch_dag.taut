@@ -1,0 +1,754 @@
+// tools/audit_hygiene/gate_arch_dag.taut — H24: Declarative 1-way module layering DAG & cycle detector.
+
+import std.collections
+import std.os.fs
+import std.os.path
+import std.text
+
+record DagForbidRule {
+    from_prefix Text
+    to_prefix   Text
+    from_norm   Text
+    from_dot    Text
+    to_norm     Text
+    to_dot      Text
+    reason      Text
+    lineno      Int
+}
+
+impl DagForbidRule {
+    pure fn new(from_prefix Text, to_prefix Text, reason Text, lineno Int) DagForbidRule {
+        let fn_s = from_prefix.replace_all("-", "_")
+        let tn_s = to_prefix.replace_all("-", "_")
+        DagForbidRule {
+            from_prefix,
+            to_prefix,
+            from_norm = fn_s,
+            from_dot = fn_s ++ ".",
+            to_norm = tn_s,
+            to_dot = tn_s ++ ".",
+            reason,
+            lineno
+        }
+    }
+}
+
+record DagPolicy {
+    rules         List[DagForbidRule]
+    excludes      List[Text]
+    forbid_cycles Bool
+}
+
+impl DagPolicy {
+    pure fn empty() DagPolicy {
+        let r List[DagForbidRule] = []
+        let e List[Text] = []
+        DagPolicy { rules = r, excludes = e, forbid_cycles = false }
+    }
+
+    pure fn is_excluded(self, rel Text) Bool {
+        let n = self.excludes.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let ex = self.excludes[i]
+            if rel == ex || rel.starts_with(ex ++ "/") {
+                return true
+            }
+            i += 1
+        }
+        false
+    }
+}
+
+record ImportRef {
+    target Text
+    line   Int
+}
+
+impl ImportRef {
+    pure fn new(target Text, line Int) ImportRef {
+        ImportRef { target, line }
+    }
+}
+
+record PkgFileInfo {
+    rel      Text
+    pkg      Text
+    pkg_norm Text
+    imports  List[ImportRef]
+}
+
+impl PkgFileInfo {
+    pure fn new(rel Text, pkg Text, pkg_norm Text, imports List[ImportRef]) PkgFileInfo {
+        PkgFileInfo { rel, pkg, pkg_norm, imports }
+    }
+}
+
+record EdgeWitness {
+    rel    Text
+    line   Int
+    target Text
+}
+
+impl EdgeWitness {
+    pure fn new(rel Text, line Int, target Text) EdgeWitness {
+        EdgeWitness { rel, line, target }
+    }
+}
+
+pub record ArchDagGate {
+    pub unit Int
+}
+
+impl ArchDagGate {
+    pure fn norm_ident(s Text) Text {
+        s.replace_all("-", "_")
+    }
+
+    pure fn prefix_matches_pre(mod_norm Text, pref_norm Text, pref_dot Text) Bool {
+        mod_norm == pref_norm || mod_norm.starts_with(pref_dot)
+    }
+
+    pure fn is_valid_dag_prefix(s Text) Bool {
+        if s == "." {
+            return true
+        }
+        if s.is_empty() {
+            return false
+        }
+        let parts = s.split(".")
+        var i = 0
+        while i < parts.len()
+            invariant 0 <= i && i <= parts.len()
+        {
+            let seg = parts[i]
+            if seg.is_empty() || !SourceScanner.is_ident_start(seg.byte_at(0)) {
+                return false
+            }
+            var j = 1
+            while j < seg.len() {
+                let b = seg.byte_at(j)
+                if !SourceScanner.is_word_byte(b) && b != b'-' {
+                    return false
+                }
+                j += 1
+            }
+            i += 1
+        }
+        true
+    }
+
+    pure fn parse_policy(raw Text, inout errors List[Text]) Option[DagPolicy] {
+        var pol = DagPolicy.empty()
+        let lines = raw.lines()
+        let n = lines.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let lineno = i + 1
+            let line = lines[i]
+            let body_raw = match line.find("#") {
+                Some(hpos) => line[0..hpos]
+                None => line
+            }
+            let comment = match line.find("#") {
+                Some(hpos) => if hpos + 1 <= line.len() { line[hpos + 1..].trim() } else { "" }
+                None => ""
+            }
+            let body = body_raw.trim()
+            if body.is_empty() {
+                i += 1
+                continue
+            }
+            if body == "forbid_cycles" {
+                pol.forbid_cycles = true
+                i += 1
+                continue
+            }
+            if body.starts_with("exclude ") || body.starts_with("exclude\t") {
+                var ex = body[7..].trim().replace_all("\\", "/")
+                while ex.starts_with("./") {
+                    ex = ex[2..]
+                }
+                while ex.starts_with("/") {
+                    ex = ex[1..]
+                }
+                while ex.ends_with("/") {
+                    ex = ex[0..ex.len() - 1]
+                }
+                if ex.is_empty() {
+                    errors.push("[H24:arch-dag] arch_dag.txt:" ++ lineno.to_text() ++ ": empty `exclude` prefix")
+                    return None
+                }
+                pol.excludes.push(ex)
+                i += 1
+                continue
+            }
+            if body.starts_with("forbid ") || body.starts_with("forbid\t") {
+                let rest = body[6..].trim()
+                let Some(apos) = rest.find("->") else {
+                    errors.push(
+                        "[H24:arch-dag] arch_dag.txt:" ++ lineno.to_text() ++ ": missing `->` in `forbid` rule"
+                    )
+                    return None
+                }
+                let from_p = rest[0..apos].trim()
+                let to_p = if apos + 2 <= rest.len() { rest[apos + 2..].trim() } else { "" }
+                if !ArchDagGate.is_valid_dag_prefix(from_p) || !ArchDagGate.is_valid_dag_prefix(to_p) {
+                    errors.push(
+                        "[H24:arch-dag] arch_dag.txt:" ++ lineno.to_text()
+                        ++ ": invalid module prefix in `" ++ from_p ++ " -> " ++ to_p ++ "`"
+                    )
+                    return None
+                }
+                let reason = if comment.is_empty() {
+                    "`" ++ from_p ++ "` must not depend on `" ++ to_p ++ "`"
+                } else {
+                    comment
+                }
+                pol.rules.push(DagForbidRule.new(from_p, to_p, reason, lineno))
+                i += 1
+                continue
+            }
+            errors.push("[H24:arch-dag] arch_dag.txt:" ++ lineno.to_text() ++ ": unknown directive `" ++ body ++ "`")
+            return None
+        }
+        if !pol.forbid_cycles || pol.rules.is_empty() {
+            errors.push(
+                "[H24:arch-dag] `arch_dag.txt` must enable `forbid_cycles` and declare non-empty `forbid` rules"
+            )
+            return None
+        }
+        Some(pol)
+    }
+
+    pure fn skip_ws_and_comments(src Text, start Int, inout line Int) Int {
+        let n = src.len()
+        var i = start
+        while i < n {
+            let ch = src.byte_at(i)
+            if ch == 10 {
+                if line < 9223372036854775807 {
+                    line += 1
+                }
+                i += 1
+            } else if ch.match(32 | 9 | 13) {
+                i += 1
+            } else if ch == b'/' && n - i >= 2 && src.byte_at(i + 1) == b'/' {
+                i += 2
+                while i < n && src.byte_at(i) != 10 {
+                    i += 1
+                }
+            } else if ch == b'/' && n - i >= 2 && src.byte_at(i + 1) == b'*' {
+                i += 2
+                while n - i >= 2 && !(src.byte_at(i) == b'*' && src.byte_at(i + 1) == b'/') {
+                    if src.byte_at(i) == 10 && line < 9223372036854775807 {
+                        line += 1
+                    }
+                    i += 1
+                }
+                i = if n - i >= 2 { i + 2 } else { n }
+            } else {
+                break
+            }
+        }
+        i
+    }
+
+    /// Streaming zero-alloc extractor of top-level (`depth == 0`) `import a.b.c` declarations.
+    pure fn extract_imports(src Text) List[ImportRef] {
+        var out List[ImportRef] = []
+        if !src.contains("import") {
+            return out
+        }
+        let n = src.len()
+        var i = 0
+        var line = 1
+        var depth = 0
+        var prev_blocks = false
+        while i < n {
+            i = ArchDagGate.skip_ws_and_comments(src, i, line)
+            if i >= n {
+                break
+            }
+            let ch = src.byte_at(i)
+            if ch == b'"' {
+                i = ExhaustivenessGate.skip_string_lit(src, i, line)
+                prev_blocks = false
+                continue
+            }
+            if ch == b'\'' {
+                i += 1
+                while i < n {
+                    let c2 = src.byte_at(i)
+                    if c2 == b'\\' && n - i >= 2 {
+                        i += 2
+                        continue
+                    }
+                    i += 1
+                    if c2 == b'\'' {
+                        break
+                    }
+                }
+                prev_blocks = false
+                continue
+            }
+            if ch == b'{' {
+                if depth < 9223372036854775807 {
+                    depth += 1
+                }
+                prev_blocks = false
+                i += 1
+                continue
+            }
+            if ch == b'}' {
+                if depth > 0 {
+                    depth -= 1
+                }
+                prev_blocks = false
+                i += 1
+                continue
+            }
+            if ch == b'.' || ch == b':' {
+                prev_blocks = true
+                i += 1
+                continue
+            }
+            if SourceScanner.is_ident_start(ch) {
+                let start = i
+                i += 1
+                while i < n && SourceScanner.is_word_byte(src.byte_at(i)) {
+                    i += 1
+                }
+                let ilen = i - start
+                if depth == 0 && !prev_blocks && ilen == 6 && ch == b'i' && src[start..i] == "import" {
+                    let imp_ln = line
+                    var k = ArchDagGate.skip_ws_and_comments(src, i, line)
+                    if k < n && SourceScanner.is_ident_start(src.byte_at(k)) {
+                        let b = text.TextBuilder.new()
+                        let p0 = k
+                        k += 1
+                        while k < n && SourceScanner.is_word_byte(src.byte_at(k)) {
+                            k += 1
+                        }
+                        b.push_slice(src, p0, k)
+                        while true {
+                            let dot_pos = ArchDagGate.skip_ws_and_comments(src, k, line)
+                            if dot_pos >= n || src.byte_at(dot_pos) != b'.' {
+                                break
+                            }
+                            let next_id = ArchDagGate.skip_ws_and_comments(src, dot_pos + 1, line)
+                            if next_id >= n || !SourceScanner.is_ident_start(src.byte_at(next_id)) {
+                                break
+                            }
+                            let seg_start = next_id
+                            var seg_end = next_id + 1
+                            while seg_end < n && SourceScanner.is_word_byte(src.byte_at(seg_end)) {
+                                seg_end += 1
+                            }
+                            b.push_byte(b'.')
+                            b.push_slice(src, seg_start, seg_end)
+                            k = seg_end
+                        }
+                        out.push(ImportRef.new(b.finish(), imp_ln))
+                        i = k
+                        prev_blocks = false
+                        continue
+                    }
+                }
+                if depth == 0 && ilen >= 2 && ilen <= 5 && ch.match(b'f' | b'l' | b'v' | b'c') {
+                    let w = src[start..i]
+                    prev_blocks = w.match("fn" | "let" | "var" | "const")
+                } else {
+                    prev_blocks = false
+                }
+                continue
+            }
+            prev_blocks = false
+            i += 1
+        }
+        out
+    }
+
+    pure fn parse_manifest_name(src Text) Option[Text] {
+        let lines = src.lines()
+        var i = 0
+        while i < lines.len()
+            invariant 0 <= i && i <= lines.len()
+        {
+            let trimmed = lines[i].trim()
+            if trimmed.len() >= 6 && trimmed.starts_with("name") {
+                var j = 4
+                let n = trimmed.len()
+                while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+                    j += 1
+                }
+                if j < n && trimmed.byte_at(j) == b'=' {
+                    j += 1
+                    while j < n && SourceScanner.is_space_byte(trimmed.byte_at(j)) {
+                        j += 1
+                    }
+                    if j < n && trimmed.byte_at(j) == b'"' {
+                        let sstart = j + 1
+                        var k = sstart
+                        while k < n && trimmed.byte_at(k) != b'"' {
+                            k += 1
+                        }
+                        if k < n && k > sstart {
+                            return Some(trimmed[sstart..k])
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        None
+    }
+
+    pure fn resolve_node(imp_tgt Text, node_aliases collections.Map[Text, Text]) Option[Text] {
+        var norm = ArchDagGate.norm_ident(imp_tgt)
+        match node_aliases.get(norm) {
+            Some(v) => {
+                return Some(v)
+            }
+            None => {}
+        }
+        while true {
+            match norm.rfind(".") {
+                None => {
+                    return None
+                }
+                Some(dot) => {
+                    norm = norm[0..dot]
+                    match node_aliases.get(norm) {
+                        Some(v) => {
+                            return Some(v)
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pure fn detect_cycles(
+        pkg_nodes List[Text],
+        adj collections.Map[Text, List[Text]],
+        witness collections.Map[Text, EdgeWitness],
+        inout errors List[Text]
+    ) {
+        var state = collections.Map[Text, Int].new()
+        var stack List[Text] = []
+        var stack_pos = collections.Map[Text, Int].new()
+        var reported = collections.Set[Text].new()
+        var i = 0
+        while i < pkg_nodes.len()
+            invariant 0 <= i && i <= pkg_nodes.len()
+        {
+            let node = pkg_nodes[i]
+            if (state.get(node) ?? 0) == 0 {
+                ArchDagGate.dfs_cycle(node, adj, witness, state, stack, stack_pos, reported, errors)
+            }
+            i += 1
+        }
+    }
+
+    pure fn dfs_cycle(
+        u Text,
+        adj collections.Map[Text, List[Text]],
+        witness collections.Map[Text, EdgeWitness],
+        inout state collections.Map[Text, Int],
+        inout stack List[Text],
+        inout stack_pos collections.Map[Text, Int],
+        inout reported collections.Set[Text],
+        inout errors List[Text]
+    ) {
+        state.set(u, 1)
+        stack_pos.set(u, stack.len())
+        stack.push(u)
+        match adj.get(u) {
+            Some(neighbors) => {
+                let nlen = neighbors.len()
+                if nlen > 0 {
+                    var i = 0
+                    while i < nlen
+                        invariant 0 <= i && i <= nlen
+                    {
+                        let v = neighbors[i]
+                        let sv = state.get(v) ?? 0
+                        if sv == 1 {
+                            let raw_idx = stack_pos.get(v) ?? 0
+                            let slen = stack.len()
+                            let start_idx = if raw_idx >= 0 && raw_idx <= slen { raw_idx } else { 0 }
+                            var cyc List[Text] = []
+                            var sorted_cyc List[Text] = []
+                            if slen > 0 && start_idx <= slen {
+                                var k = start_idx
+                                while k < slen
+                                    invariant 0 <= k && k <= slen
+                                {
+                                    cyc.push(stack[k])
+                                    sorted_cyc.push(stack[k])
+                                    k += 1
+                                }
+                            }
+                            collections.sort(sorted_cyc)
+                            let canon = text.join_text(sorted_cyc, "\t")
+                            if reported.insert(canon) {
+                                cyc.push(v)
+                                let chain = text.join_text(cyc, " -> ")
+                                let wkey = u ++ "\t" ++ v
+                                let w = witness.get(wkey) ?? EdgeWitness.new(u, 1, v)
+                                errors.push(
+                                    "[H24:arch-dag] " ++ w.rel ++ ":" ++ w.line.to_text()
+                                    ++ ": import cycle detected: " ++ chain
+                                    ++ " (offending `import " ++ w.target ++ "` violates `forbid_cycles`)"
+                                )
+                            }
+                        } else if sv == 0 {
+                            ArchDagGate.dfs_cycle(v, adj, witness, state, stack, stack_pos, reported, errors)
+                        }
+                        i += 1
+                    }
+                }
+            }
+            None => {}
+        }
+        discard stack.pop()
+        discard stack_pos.remove(u)
+        state.set(u, 2)
+    }
+
+    pure fn build_node_aliases(
+        pkg_nodes List[Text],
+        pkg_set collections.Set[Text],
+        manifest_keys List[Text],
+        manifest_aliases collections.Map[Text, Text]
+    ) collections.Map[Text, Text] {
+        var node_aliases = collections.Map[Text, Text].new()
+        var i = 0
+        while i < pkg_nodes.len()
+            invariant 0 <= i && i <= pkg_nodes.len()
+        {
+            let pn = pkg_nodes[i]
+            node_aliases.set(pn, pn)
+            i += 1
+        }
+        var mi = 0
+        while mi < manifest_keys.len()
+            invariant 0 <= mi && mi <= manifest_keys.len()
+        {
+            let alias = manifest_keys[mi]
+            match manifest_aliases.get(alias) {
+                Some(base_pkg) => {
+                    if pkg_set.contains(base_pkg) {
+                        node_aliases.set(alias, base_pkg)
+                    }
+                    let base_pref = base_pkg ++ "."
+                    var pi = 0
+                    while pi < pkg_nodes.len()
+                        invariant 0 <= pi && pi <= pkg_nodes.len()
+                    {
+                        let pn = pkg_nodes[pi]
+                        if pn.starts_with(base_pref) && pn.len() > base_pref.len() {
+                            let sub = pn[base_pref.len()..]
+                            node_aliases.set(alias ++ "." ++ sub, pn)
+                        }
+                        pi += 1
+                    }
+                }
+                None => {}
+            }
+            mi += 1
+        }
+        node_aliases
+    }
+
+    pure fn check_forbid_rules(
+        rel Text,
+        pkg Text,
+        pkg_norm Text,
+        imps List[ImportRef],
+        rules List[DagForbidRule],
+        inout errors List[Text]
+    ) {
+        if imps.is_empty() {
+            return
+        }
+        var applicable List[DagForbidRule] = []
+        var ri = 0
+        while ri < rules.len()
+            invariant 0 <= ri && ri <= rules.len()
+        {
+            let rule = rules[ri]
+            if ArchDagGate.prefix_matches_pre(pkg_norm, rule.from_norm, rule.from_dot) {
+                applicable.push(rule)
+            }
+            ri += 1
+        }
+        if applicable.is_empty() {
+            return
+        }
+        var ii = 0
+        while ii < imps.len()
+            invariant 0 <= ii && ii <= imps.len()
+        {
+            let imp = imps[ii]
+            let imp_norm = ArchDagGate.norm_ident(imp.target)
+            var ai = 0
+            while ai < applicable.len()
+                invariant 0 <= ai && ai <= applicable.len()
+            {
+                let rule = applicable[ai]
+                if ArchDagGate.prefix_matches_pre(imp_norm, rule.to_norm, rule.to_dot) {
+                    errors.push(
+                        "[H24:arch-dag] " ++ rel ++ ":" ++ imp.line.to_text()
+                        ++ ": forbidden dependency `" ++ pkg ++ "` -> `" ++ imp.target
+                        ++ "` (violates `forbid " ++ rule.from_prefix ++ " -> " ++ rule.to_prefix
+                        ++ "`: " ++ rule.reason ++ ")"
+                    )
+                }
+                ai += 1
+            }
+            ii += 1
+        }
+    }
+
+    pure fn run_cycle_check(
+        pkg_nodes List[Text],
+        pkg_files List[PkgFileInfo],
+        node_aliases collections.Map[Text, Text],
+        inout errors List[Text]
+    ) {
+        var adj_sets = collections.Map[Text, collections.Set[Text]].new()
+        var adj_lists = collections.Map[Text, List[Text]].new()
+        var witness = collections.Map[Text, EdgeWitness].new()
+        var fi = 0
+        while fi < pkg_files.len()
+            invariant 0 <= fi && fi <= pkg_files.len()
+        {
+            let pf = pkg_files[fi]
+            var ii = 0
+            while ii < pf.imports.len()
+                invariant 0 <= ii && ii <= pf.imports.len()
+            {
+                let imp = pf.imports[ii]
+                if imp.target != "std" && !imp.target.starts_with("std.") {
+                    match ArchDagGate.resolve_node(imp.target, node_aliases) {
+                        Some(dst) => {
+                            if dst != pf.pkg_norm {
+                                var nset = adj_sets.get(pf.pkg_norm) ?? collections.Set[Text].new()
+                                if nset.insert(dst) {
+                                    adj_sets.set(pf.pkg_norm, nset)
+                                    var nlist = adj_lists.get(pf.pkg_norm) ?? []
+                                    nlist.push(dst)
+                                    adj_lists.set(pf.pkg_norm, nlist)
+                                }
+                                let wkey = pf.pkg_norm ++ "\t" ++ dst
+                                if !witness.contains_key(wkey) {
+                                    witness.set(wkey, EdgeWitness.new(pf.rel, imp.line, imp.target))
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ii += 1
+            }
+            fi += 1
+        }
+        var ni = 0
+        while ni < pkg_nodes.len()
+            invariant 0 <= ni && ni <= pkg_nodes.len()
+        {
+            let node = pkg_nodes[ni]
+            match adj_lists.get(node) {
+                Some(nlist) => {
+                    var sorted = nlist
+                    collections.sort(sorted)
+                    adj_lists.set(node, sorted)
+                }
+                None => {}
+            }
+            ni += 1
+        }
+        ArchDagGate.detect_cycles(pkg_nodes, adj_lists, witness, errors)
+    }
+
+    /// H24: Enforce declarative 1-way module layering DAG policy (`arch_dag.txt`).
+    pub fn check_h24_arch_dag_policy(inout walker RepoWalker, inout errors List[Text]) {
+        let dag_abs = walker.join_root("arch_dag.txt")
+        if !fs.is_file(dag_abs) {
+            errors.push("[H24:arch-dag] missing repository architecture DAG policy `arch_dag.txt`")
+            return
+        }
+        let Some(dag_raw) = walker.read_raw(dag_abs, "arch_dag.txt", "H24:arch-dag", errors) else {
+            return
+        }
+        let Some(pol) = ArchDagGate.parse_policy(dag_raw, errors) else {
+            return
+        }
+        let all_files = walker.ensure_all_files()
+        var manifest_aliases = collections.Map[Text, Text].new()
+        var manifest_keys List[Text] = []
+        var pkg_files List[PkgFileInfo] = []
+        var pkg_set = collections.Set[Text].new()
+        var pkg_nodes List[Text] = []
+
+        var i = 0
+        while i < all_files.len()
+            invariant 0 <= i && i <= all_files.len()
+        {
+            let f = all_files[i]
+            if f.rel_path == "build" || f.rel_path.starts_with("build/") {
+                i += 1
+                continue
+            }
+            let fname = path.Path.file_name(f.rel_path)
+            if fname == "taut.toml" {
+                let rel_dir = path.Path.parent(f.rel_path)
+                if !rel_dir.is_empty() && rel_dir != "." && !pol.is_excluded(rel_dir) {
+                    match walker.read_raw(f.abs_path, f.rel_path, "H24:arch-dag", errors) {
+                        Some(msrc) => {
+                            match ArchDagGate.parse_manifest_name(msrc) {
+                                Some(mname) => {
+                                    let pkg_norm = ArchDagGate.norm_ident(rel_dir.replace_all("/", "."))
+                                    let alias_key = ArchDagGate.norm_ident(mname)
+                                    if !manifest_aliases.contains_key(alias_key) {
+                                        manifest_keys.push(alias_key)
+                                    }
+                                    manifest_aliases.set(alias_key, pkg_norm)
+                                }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            } else if fname.ends_with(".taut") && !fname.ends_with("_test.taut") && !pol.is_excluded(f.rel_path) {
+                let parent_dir = path.Path.parent(f.rel_path)
+                let pkg = if parent_dir.is_empty() { "." } else { parent_dir.replace_all("/", ".") }
+                let pkg_norm = ArchDagGate.norm_ident(pkg)
+                match walker.read_raw(f.abs_path, f.rel_path, "H24:arch-dag", errors) {
+                    Some(tsrc) => {
+                        let imps = ArchDagGate.extract_imports(tsrc)
+                        if pkg_set.insert(pkg_norm) {
+                            pkg_nodes.push(pkg_norm)
+                        }
+                        pkg_files.push(PkgFileInfo.new(f.rel_path, pkg, pkg_norm, imps))
+                        ArchDagGate.check_forbid_rules(f.rel_path, pkg, pkg_norm, imps, pol.rules, errors)
+                    }
+                    None => {}
+                }
+            }
+            i += 1
+        }
+        collections.sort(pkg_nodes)
+        let node_aliases = ArchDagGate.build_node_aliases(pkg_nodes, pkg_set, manifest_keys, manifest_aliases)
+        ArchDagGate.run_cycle_check(pkg_nodes, pkg_files, node_aliases, errors)
+    }
+}

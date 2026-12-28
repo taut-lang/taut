@@ -27,7 +27,7 @@ pub record OrderRow {
     price Int where self >= 1 && self <= 1000000
 }
 
-pure fn pg_u32_frame(tag Int, code Int) Bytes {
+pure fn pg_u32_frame(tag UInt8, code Int) Bytes {
     var b = bytes_new(9)
     b.push(tag)
     b.push_u32_be(8)
@@ -44,8 +44,8 @@ pure fn pg_sasl_offer() Bytes {
     b.push_u32_be(total)
     b.push_u32_be(10)
     b.append(mech)
-    b.push(0)
-    b.push(0)
+    b.push(0u8)
+    b.push(0u8)
     b
 }
 
@@ -127,7 +127,7 @@ fn mock_pg_scram_handshake(cfd Int, password Text, sig_mode Int) Text {
     if sig_mode != 2 {
         discard net_write(cfd, pg_encode_sasl_final(ssig))
     }
-    discard net_write(cfd, pg_u32_frame(82, 0))
+    discard net_write(cfd, pg_u32_frame(82u8, 0))
     discard net_write(cfd, pg_encode_ready_for_query(73))
     cnonce
 }

@@ -1,0 +1,559 @@
+// tools/sync_site/render_docs.taut — Renderers for stdlib, syntax, site.js, references & AI demo HTML/MD blocks.
+
+import std.collections
+import std.text
+
+pub record StdlibRendered {
+    pub counts_inline Text
+    pub grid_html     Text
+}
+
+impl StdlibRendered {
+    pub pure fn new(counts_inline Text, grid_html Text) StdlibRendered {
+        StdlibRendered { counts_inline, grid_html }
+    }
+}
+
+pub record AiDemoMeta {
+    pub wasm_bytes   Int
+    pub wgsl_bytes   Int
+    pub kernel_count Int
+    pub total_proofs Int
+}
+
+impl AiDemoMeta {
+    pub pure fn new(wasm_bytes Int, wgsl_bytes Int, kernel_count Int, total_proofs Int) AiDemoMeta {
+        AiDemoMeta { wasm_bytes, wgsl_bytes, kernel_count, total_proofs }
+    }
+}
+
+pub record AiDemoBlocks {
+    pub readme_ai_demo        Text
+    pub home_ai_demo_card     Text
+    pub home_stdlib_card      Text
+    pub ai_demo_summary       Text
+    pub ai_demo_native_callout Text
+    pub ai_demo_proof_strip   Text
+}
+
+pub record DocsRenderer {
+    pub unit Int
+}
+
+impl DocsRenderer {
+    pub pure fn total_std_modules(std_ns List[StdNamespaceEntry]) Int {
+        var total = 0
+        var i = 0
+        while i < std_ns.len()
+            invariant 0 <= i && i <= std_ns.len()
+        {
+            total = wrapping { total + std_ns[i].modules.len() }
+            i += 1
+        }
+        total
+    }
+
+    pub pure fn render_stdlib_section(std_ns List[StdNamespaceEntry]) StdlibRendered {
+        let total_ns = std_ns.len()
+        let total_mods = DocsRenderer.total_std_modules(std_ns)
+        let counts_inline = total_ns.to_text() ++ " namespaces &middot; " ++ total_mods.to_text() ++ " modules"
+
+        var cat_counts = collections.Map[Text, Int].new()
+        var ci = 0
+        while ci < total_ns
+            invariant 0 <= ci && ci <= total_ns
+        {
+            let cat = std_ns[ci].category
+            cat_counts.set(cat, (cat_counts.get(cat) ?? 0) + 1)
+            ci += 1
+        }
+
+        let b = text.TextBuilder.new()
+        b.push_line("        <div class=\"filter-bar\">")
+        b.push_line("          <input class=\"filter-input\" type=\"search\" placeholder=\"Search namespaces, modules, or symbols (e.g. cyclic_graph, llm, map, farkas, http2, gpu)...\" aria-label=\"Search standard library\" data-filter-input>")
+        b.push_line("          <div class=\"filter-chips\" role=\"group\" aria-label=\"Filter by category\">")
+        DocsRenderer.push_chip(b, "all", "All (" ++ total_ns.to_text() ++ ")", true)
+        DocsRenderer.push_chip(b, "core", "Core &amp; Data (" ++ (cat_counts.get("core") ?? 0).to_text() ++ ")", false)
+        DocsRenderer.push_chip(
+            b,
+            "verify",
+            "Formal, Memory &amp; FFI (" ++ (cat_counts.get("verify") ?? 0).to_text() ++ ")",
+            false
+        )
+        DocsRenderer.push_chip(b, "ai", "GPU, SIMD &amp; AI (" ++ (cat_counts.get("ai") ?? 0).to_text() ++ ")", false)
+        DocsRenderer.push_chip(
+            b,
+            "systems",
+            "OS, Net, Sync &amp; DB (" ++ (cat_counts.get("systems") ?? 0).to_text() ++ ")",
+            false
+        )
+        DocsRenderer.push_chip(
+            b,
+            "app",
+            "Web, UI &amp; Interop (" ++ (cat_counts.get("app") ?? 0).to_text() ++ ")",
+            false
+        )
+        b.push_line("          </div>")
+        b.push_line("          <span style=\"font-family:var(--mono);font-size:.82rem;color:var(--muted);\" data-filter-count></span>")
+        b.push_line("        </div>")
+        b.push_line("")
+        b.push_line("        <div class=\"stdlib-grid\">")
+
+        var i = 0
+        while i < total_ns
+            invariant 0 <= i && i <= total_ns
+        {
+            let item = std_ns[i]
+            let nmods = item.modules.len()
+            let mod_word = if nmods == 1 { "module" } else { "modules" }
+            b.push_line(
+                "          <article class=\"stdlib-card\" data-filter-item data-category=\""
+                ++ item.category ++ "\" data-search=\"" ++ SiteFmt.esc(item.search) ++ "\">"
+            )
+            b.push_line("            <div class=\"stdlib-head\">")
+            b.push_line("              <span class=\"language-token\">std/" ++ SiteFmt.esc(item.ns) ++ "</span>")
+            b.push_line(
+                "              <a href=\"" ++ REPO_URL ++ "/tree/main/std/" ++ SiteFmt.esc(item.ns) ++ "\">"
+                ++ nmods.to_text() ++ " " ++ mod_word ++ " &rarr;</a>"
+            )
+            b.push_line("            </div>")
+            b.push_line("            <h3>" ++ SiteFmt.esc(item.title) ++ "</h3>")
+            b.push_line("            <p class=\"stdlib-summary\">" ++ item.summary ++ "</p>")
+            b.push_line("            <div class=\"mod-pills\">")
+            var mi = 0
+            while mi < nmods
+                invariant 0 <= mi && mi <= nmods
+            {
+                let mod = item.modules[mi]
+                b.push_line(
+                    "              <a class=\"mod-pill\" href=\"" ++ REPO_URL ++ "/blob/main/"
+                    ++ SiteFmt.esc(mod.repo_rel) ++ "\">" ++ SiteFmt.esc(mod.label) ++ "</a>"
+                )
+                mi += 1
+            }
+            b.push_line("            </div>")
+            b.push_line("          </article>")
+            i += 1
+        }
+        b.push("        </div>")
+        StdlibRendered.new(counts_inline, b.finish())
+    }
+
+    pure fn push_chip(b text.TextBuilder, key Text, label Text, pressed Bool) {
+        let pstr = if pressed { "true" } else { "false" }
+        b.push_line(
+            "            <button type=\"button\" class=\"chip\" aria-pressed=\""
+            ++ pstr ++ "\" data-filter-chip=\"" ++ key ++ "\">" ++ label ++ "</button>"
+        )
+    }
+
+    pure fn join_code_spans(items List[Text]) Text {
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < items.len()
+            invariant 0 <= i && i <= items.len()
+        {
+            if i > 0 {
+                b.push(" ")
+            }
+            b.push("<code>")
+            b.push(SiteFmt.esc(items[i]))
+            b.push("</code>")
+            i += 1
+        }
+        b.finish()
+    }
+
+    pub pure fn render_syntax_lexer_block(lex LexerInventory) Text {
+        let ctx_kw = SiteMetadata.contextual_keywords()
+        let b = text.TextBuilder.new()
+        b.push_line(
+            "          <p><strong>Core reserved keywords (" ++ lex.keywords.len().to_text()
+            ++ ", extracted from <code>packages/taut-compiler/syntax/lexer.taut</code>):</strong><br>"
+            ++ DocsRenderer.join_code_spans(lex.keywords) ++ "</p>"
+        )
+        b.push_line(
+            "          <p><strong>Contextual contract, effect &amp; metaprogramming keywords ("
+            ++ ctx_kw.len().to_text() ++ "):</strong><br>" ++ DocsRenderer.join_code_spans(ctx_kw) ++ "</p>"
+        )
+        b.push_line(
+            "          <p><strong>Multi-character operators (" ++ lex.multi_ops.len().to_text()
+            ++ "):</strong> " ++ DocsRenderer.join_code_spans(lex.multi_ops) ++ "</p>"
+        )
+        b.push(
+            "          <p><strong>Single-character punctuation &amp; operators ("
+            ++ lex.single_ops.len().to_text() ++ "):</strong> "
+            ++ DocsRenderer.join_code_spans(lex.single_ops) ++ "</p>"
+        )
+        b.finish()
+    }
+
+    pub pure fn render_syntax_attrs_block(attr_groups List[DomainAttrGroup]) Text {
+        var total_attrs = 0
+        var ti = 0
+        while ti < attr_groups.len()
+            invariant 0 <= ti && ti <= attr_groups.len()
+        {
+            total_attrs = wrapping { total_attrs + attr_groups[ti].attrs.len() }
+            ti += 1
+        }
+        let b = text.TextBuilder.new()
+        b.push_line(
+            "          <p>All <strong>" ++ total_attrs.to_text()
+            ++ " importable domain attributes</strong> across <strong>" ++ attr_groups.len().to_text()
+            ++ " standard-library modules</strong> (auto-extracted from <code>pub attr</code> declarations in <code>std/</code>):</p>"
+        )
+        b.push_line("          <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Auto-generated importable domain attributes\">")
+        b.push_line("            <table class=\"data-table stack-mobile\">")
+        b.push_line("              <thead><tr><th>Import</th><th>Declared <code>pub attr</code> Symbols</th><th>Source</th></tr></thead>")
+        b.push_line("              <tbody>")
+        var gi = 0
+        while gi < attr_groups.len()
+            invariant 0 <= gi && gi <= attr_groups.len()
+        {
+            let g = attr_groups[gi]
+            let ab = text.TextBuilder.new()
+            var ai = 0
+            while ai < g.attrs.len()
+                invariant 0 <= ai && ai <= g.attrs.len()
+            {
+                if ai > 0 {
+                    ab.push(" · ")
+                }
+                let a = g.attrs[ai]
+                ab.push("<code>@")
+                ab.push(SiteFmt.esc(g.prefix))
+                ab.push(".")
+                ab.push(SiteFmt.esc(a.name))
+                if !a.sig.is_empty() {
+                    ab.push("(")
+                    ab.push(SiteFmt.esc(a.sig))
+                    ab.push(")")
+                }
+                ab.push("</code>")
+                ai += 1
+            }
+            b.push_line(
+                "              <tr><td><code>" ++ SiteFmt.esc(g.import_stmt) ++ "</code></td><td>"
+                ++ ab.finish() ++ "</td><td><a href=\"" ++ REPO_URL ++ "/blob/main/"
+                ++ SiteFmt.esc(g.file) ++ "\"><code>" ++ SiteFmt.esc(g.file) ++ "</code></a></td></tr>"
+            )
+            gi += 1
+        }
+        b.push_line("              </tbody>")
+        b.push_line("            </table>")
+        b.push("          </div>")
+        b.finish()
+    }
+
+    pure fn fmt_js_set(b text.TextBuilder, name Text, items List[Text], per_line Int, trailing_nl Bool)
+        requires per_line > 0
+    {
+        b.push_line("  const " ++ name ++ " = new Set([")
+        let n = items.len()
+        var j = 0
+        while j < n
+            invariant 0 <= j && j <= n
+        {
+            let row = text.TextBuilder.new()
+            row.push("    ")
+            var col = 0
+            while j < n && col < per_line
+                invariant 0 <= j && j <= n
+            {
+                if col > 0 {
+                    row.push(", ")
+                }
+                row.push("\"")
+                row.push(items[j])
+                row.push("\"")
+                j += 1
+                col += 1
+            }
+            if j < n {
+                row.push(",")
+            }
+            b.push_line(row.finish())
+        }
+        if trailing_nl {
+            b.push_line("  ]);")
+        } else {
+            b.push("  ]);")
+        }
+    }
+
+    pub pure fn render_site_js_lexer(keywords List[Text]) Text {
+        let ctx = SiteMetadata.contextual_keywords()
+        var seen = collections.Set[Text].new()
+        var all_kw List[Text] = []
+        var i = 0
+        while i < keywords.len()
+            invariant 0 <= i && i <= keywords.len()
+        {
+            if seen.insert(keywords[i]) {
+                all_kw.push(keywords[i])
+            }
+            i += 1
+        }
+        var j = 0
+        while j < ctx.len()
+            invariant 0 <= j && j <= ctx.len()
+        {
+            if seen.insert(ctx[j]) {
+                all_kw.push(ctx[j])
+            }
+            j += 1
+        }
+        let b = text.TextBuilder.new()
+        DocsRenderer.fmt_js_set(b, "TAUT_KEYWORDS", all_kw, 8, true)
+        b.push_line("")
+        DocsRenderer.fmt_js_set(b, "TAUT_BUILTIN_TYPES", SiteMetadata.builtin_types(), 6, false)
+        b.finish()
+    }
+
+    pub pure fn render_references_cli(cli_cmds List[CliCommand]) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("        <p class=\"muted\" style=\"font-size:.88rem;margin-top:-.35rem;\">Auto-extracted directly from <code>docs/cli-usage.txt</code> (<code>taut --help</code>) via <code>scripts/sync_site.py</code>.</p>")
+        b.push_line("        <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Taut CLI commands\">")
+        b.push_line("          <table class=\"data-table stack-mobile\">")
+        b.push_line("            <thead>")
+        b.push_line("              <tr><th>Command</th><th>Purpose</th><th>Flags &amp; Options</th></tr>")
+        b.push_line("            </thead>")
+        b.push_line("            <tbody>")
+        var i = 0
+        while i < cli_cmds.len()
+            invariant 0 <= i && i <= cli_cmds.len()
+        {
+            let item = cli_cmds[i]
+            let flags_html = if !item.flags.is_empty() {
+                "<code>" ++ SiteFmt.esc(item.flags) ++ "</code>"
+            } else {
+                "—"
+            }
+            b.push_line(
+                "              <tr><td data-label=\"Command\"><code>" ++ SiteFmt.esc(item.cmd)
+                ++ "</code></td><td data-label=\"Purpose\">" ++ SiteFmt.esc(item.desc)
+                ++ "</td><td data-label=\"Key Flags\">" ++ flags_html ++ "</td></tr>"
+            )
+            i += 1
+        }
+        b.push_line("            </tbody>")
+        b.push_line("          </table>")
+        b.push("        </div>")
+        b.finish()
+    }
+
+    pub pure fn count_error_codes(grouped collections.Map[Text, List[Text]]) Int {
+        let keys = grouped.keys()
+        var total = 0
+        var i = 0
+        while i < keys.len()
+            invariant 0 <= i && i <= keys.len()
+        {
+            let codes = grouped.get(keys[i]) ?? []
+            total = wrapping { total + codes.len() }
+            i += 1
+        }
+        total
+    }
+
+    pub pure fn render_references_errors(grouped collections.Map[Text, List[Text]]) Text {
+        let total = DocsRenderer.count_error_codes(grouped)
+        let fams = SiteMetadata.error_family_meta()
+        let b = text.TextBuilder.new()
+        b.push_line(
+            "        <p class=\"muted\" style=\"font-size:.88rem;margin-top:-.35rem;\">Auto-scanned across <code>packages/</code>, <code>std/</code> &amp; <code>docs/diagnostic-codes.txt</code>: <strong>"
+            ++ total.to_text() ++ " active diagnostic codes</strong>.</p>"
+        )
+        b.push_line("        <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Error code families\">")
+        b.push_line("          <table class=\"data-table stack-mobile\">")
+        b.push_line("            <thead>")
+        b.push_line("              <tr><th>Code Range</th><th>Domain</th><th>Representative Diagnostics &amp; Active Codes</th></tr>")
+        b.push_line("            </thead>")
+        b.push_line("            <tbody>")
+        var fi = 0
+        while fi < fams.len()
+            invariant 0 <= fi && fi <= fams.len()
+        {
+            let fam = fams[fi]
+            let codes = grouped.get(fam.prefix) ?? []
+            if codes.len() > 0 {
+                let pb = text.TextBuilder.new()
+                var ci = 0
+                while ci < codes.len()
+                    invariant 0 <= ci && ci <= codes.len()
+                {
+                    if ci > 0 {
+                        pb.push(", ")
+                    }
+                    pb.push("<code>")
+                    pb.push(codes[ci])
+                    pb.push("</code>")
+                    ci += 1
+                }
+                b.push_line(
+                    "              <tr><td data-label=\"Code Range\"><code>" ++ fam.range_html
+                    ++ "</code> <span class=\"badge badge-neutral\" style=\"margin-left:.25rem;\">"
+                    ++ codes.len().to_text() ++ "</span></td><td data-label=\"Domain\">"
+                    ++ fam.domain ++ "</td><td data-label=\"Diagnostics\">" ++ fam.desc
+                    ++ "<br><span style=\"font-size:.8rem;color:var(--muted);\">Active codes: "
+                    ++ pb.finish() ++ "</span></td></tr>"
+                )
+            }
+            fi += 1
+        }
+        b.push_line("            </tbody>")
+        b.push_line("          </table>")
+        b.push("        </div>")
+        b.finish()
+    }
+
+    pub pure fn render_references_attrs(attr_groups List[DomainAttrGroup]) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("        <p class=\"muted\" style=\"font-size:.88rem;margin-top:-.35rem;\">Auto-extracted from <code>pub attr</code> declarations across <code>std/**/*.taut</code> + built-in core compiler attributes.</p>")
+        b.push_line("        <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Taut attributes\">")
+        b.push_line("          <table class=\"data-table stack-mobile\">")
+        b.push_line("            <thead>")
+        b.push_line("              <tr><th>Attribute</th><th>Applies To</th><th>Effect</th></tr>")
+        b.push_line("            </thead>")
+        b.push_line("            <tbody>")
+        b.push_line("              <tr><td data-label=\"Attribute\"><code>@test</code> / <code>@bench</code> / <code>@allow(...)</code> / <code>@deny(...)</code> / <code>@must_use</code> / <code>@linear</code> / <code>@derive(...)</code> / <code>@derive_impl(...)</code> / <code>@comptime.check</code> / <code>@cfg(...)</code> / <code>@inline</code> / <code>@cold</code> / <code>@doc(...)</code> / <code>@builtin_attr(...)</code></td><td data-label=\"Applies To\">Core (14, no import)</td><td data-label=\"Effect\">Minimal built-in language attributes for tests/benchmarks, lint controls (<code>@allow(...)</code> / <code>@deny(wildcard_match)</code>), mandatory use (<code>E0822</code>), linear tokens (<code>E0821</code>), pure-Taut derives &amp; compile-time verification hooks, conditional compilation, optimizer hints, and metadata (proof erasure uses the <code>ghost</code> keyword; bitfields use <code>field Type : N</code>; serde/mem/sync attrs live in their stdlib domains)</td></tr>")
+        var gi = 0
+        while gi < attr_groups.len()
+            invariant 0 <= gi && gi <= attr_groups.len()
+        {
+            let g = attr_groups[gi]
+            let ab = text.TextBuilder.new()
+            var ai = 0
+            while ai < g.attrs.len()
+                invariant 0 <= ai && ai <= g.attrs.len()
+            {
+                if ai > 0 {
+                    ab.push(" / ")
+                }
+                ab.push("<code>@")
+                ab.push(SiteFmt.esc(g.prefix))
+                ab.push(".")
+                ab.push(SiteFmt.esc(g.attrs[ai].name))
+                ab.push("</code>")
+                ai += 1
+            }
+            b.push_line(
+                "              <tr><td data-label=\"Attribute\">" ++ ab.finish()
+                ++ "<br><span style=\"font-size:.8rem;color:var(--muted);\"><code>"
+                ++ SiteFmt.esc(g.import_stmt) ++ "</code></span></td><td data-label=\"Applies To\">"
+                ++ g.applies ++ "</td><td data-label=\"Effect\">" ++ g.effect ++ "</td></tr>"
+            )
+            gi += 1
+        }
+        b.push_line("            </tbody>")
+        b.push_line("          </table>")
+        b.push("        </div>")
+        b.finish()
+    }
+
+    pub pure fn render_references_adrs(adrs List[AdrEntry]) Text {
+        let b = text.TextBuilder.new()
+        b.push_line("        <ul>")
+        var i = 0
+        while i < adrs.len()
+            invariant 0 <= i && i <= adrs.len()
+        {
+            let a = adrs[i]
+            b.push_line(
+                "          <li><a href=\"" ++ REPO_URL ++ "/blob/main/" ++ SiteFmt.esc(a.file)
+                ++ "\">" ++ SiteFmt.esc(a.id) ++ "</a>: " ++ SiteFmt.esc(a.title) ++ "</li>"
+            )
+            i += 1
+        }
+        b.push_line(
+            "          <li>Deep-dive specs &amp; scorecards: <a href=\"" ++ REPO_URL
+            ++ "/blob/main/docs/DECISIONS.md\">Architecture Decisions (D-01&ndash;D-84)</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/ftdd-and-formal-engineering.md\">FTDD &amp; Formal Engineering Standard</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/roadmap-tracker.md\">Ecosystem Roadmap Tracker</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/THREAT_MODEL.md\">Threat Model &amp; TCB</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/completeness-matrix.md\">Completeness Matrix</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/benchmarks/verification/SCOREBOARD.md\">150-Task Formal Scoreboard</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md\">Official SV-COMP (2,027 Tasks)</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/proofs/lean4/CoreTautSoundness.lean\">Lean 4 Core Soundness</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/style-guide.md\">Style Guide &amp; Agent Review Gate</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/formal-verification-best-practices.md\">Formal Best Practices</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/guides/systems-and-runtime-best-practices.md\">Systems &amp; Runtime Best Practices</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/cross-target-semantics.md\">Cross-Target Semantics</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/docs/gpu-bounded-execution.md\">GPU Bounded Execution</a> &middot; <a href=\""
+            ++ REPO_URL ++ "/blob/main/benchmarks/PERFORMANCE.md\">Performance Dashboard</a></li>"
+        )
+        b.push("        </ul>")
+        b.finish()
+    }
+
+    pub pure fn render_ai_demo_blocks(ai_meta AiDemoMeta, std_ns List[StdNamespaceEntry]) AiDemoBlocks {
+        let wasm_kb_int = SiteFmt.round_div_1024(ai_meta.wasm_bytes)
+        let wgsl_kb_int = SiteFmt.round_div_1024(ai_meta.wgsl_bytes)
+        let wasm_kb_1d = SiteFmt.fixed_1(ai_meta.wasm_bytes.as(Float) / 1024.0)
+        let wgsl_kb_1d = SiteFmt.fixed_1(ai_meta.wgsl_bytes.as(Float) / 1024.0)
+        let kernels = ai_meta.kernel_count.to_text()
+        let proofs = ai_meta.total_proofs.to_text()
+        let total_mods = DocsRenderer.total_std_modules(std_ns).to_text()
+        let ns_count = std_ns.len().to_text()
+
+        let readme_ai_demo = "Want to try a **100% Taut-written & Taut-compiled** quantized LLM engine (`"
+            ++ wasm_kb_int.to_text() ++ " KB` Wasm32 SIMD + `" ++ wgsl_kb_int.to_text()
+            ++ " KB` WebGPU WGSL, " ++ kernels ++ " kernels, " ++ proofs
+            ++ " proofs verified, zero ONNX/Transformers.js) running `Qwen2.5-0.5B` & `SmolLM2` GGUF models right in your browser? Open the **[Live AI Demo →](https://taut-lang.github.io/ai-demo/)**."
+
+        let home_ai_demo_card = "          <a href=\"./ai-demo/\">\n"
+            ++ "            <span><strong>Live Taut-Compiled Browser AI Demo</strong><span>"
+            ++ wasm_kb_int.to_text() ++ " KB Wasm32 SIMD + " ++ wgsl_kb_int.to_text()
+            ++ " KB zero-extension WebGPU WGSL (" ++ kernels ++ " kernels, " ++ proofs
+            ++ " proofs) compiled directly from pure <code>.taut</code> — runs Qwen2.5-0.5B &amp; SmolLM2 GGUF locally with zero ONNX/Transformers.js.</span></span>\n"
+            ++ "            <span class=\"link-kind\">WebGPU / CPU</span>\n"
+            ++ "          </a>"
+
+        let home_stdlib_card = "          <a href=\"./stdlib/\">\n"
+            ++ "            <span><strong>Standard Library Reference</strong><span>Auto-generated searchable catalog of all "
+            ++ ns_count ++ " <code>std/</code> namespaces (" ++ total_mods
+            ++ " modules): collections, cyclic_graph, ai, nn, gpu, simd, net, web, db, ui, verify, lock, evolve, and more.</span></span>\n"
+            ++ "            <span class=\"link-kind\">" ++ ns_count ++ " Namespaces</span>\n"
+            ++ "          </a>"
+
+        let ai_demo_summary = "          <p>Every piece of this inference engine &mdash; GGUF v3 binary parsing with zero-AST streaming <code>@derive(Serialize)</code> (<code>std.encoding.serde</code>), flat-pool 151k-vocab GPT-2 byte-level BPE (<code>taut_ai.bpe</code>), Top-K/Top-P sampling, "
+            ++ kernels
+            ++ " quantized WebGPU compute shaders with typed <code>@gpu.struct(\"std430\")</code> uniforms, multi-turn KV prefix reuse, and the full in-Wasm SIMD CPU Transformer &mdash; is written in pure <code>.taut</code>, statically verified by <code>taut check</code> ("
+            ++ proofs ++ " proofs), and compiled by <code>taut build</code> into <strong>"
+            ++ wasm_kb_int.to_text() ++ " KB of Wasm32 SIMD + " ++ wgsl_kb_int.to_text()
+            ++ " KB of zero-extension WGSL</strong> (~300&times; smaller than ONNX Runtime Web).</p>"
+
+        let ai_demo_native_callout = "          <p>The exact same Taut compiler that produced this <strong>"
+            ++ wasm_kb_int.to_text() ++ " KB Wasm32 + " ++ wgsl_kb_int.to_text()
+            ++ " KB WebGPU WGSL</strong> browser engine also compiles single-source <code>@gpu.kernel</code> / <code>@gpu.specialize</code> / <code>@gpu.graph</code> shaders to native <strong>Metal, CUDA, Vulkan, and ROCm</strong> — running <code>Llama-3.2-1B-Q8</code> at <strong>612.9 tok/s (B=16)</strong> and <strong>315 MiB RSS</strong> in one <strong>1.16 MiB</strong> binary (<a href=\"../#benchmarks\">see benchmarks</a> &middot; <a href=\"../cookbook/#llama-llm\">Llama recipe</a>).</p>"
+
+        let ai_demo_proof_strip = "        <div class=\"ai-proof-strip\" aria-label=\"Taut compiled engine footprint and verification summary\">\n"
+            ++ "          <div class=\"ai-proof-card\">\n"
+            ++ "            <strong id=\"proof-wasm\">" ++ wasm_kb_1d ++ " KB .wasm</strong>\n"
+            ++ "            <span>Standalone Wasm32 SIMD (<code>-msimd128</code>, zero libc) vs ~25 MB ONNX Runtime</span>\n"
+            ++ "          </div>\n"
+            ++ "          <div class=\"ai-proof-card\">\n"
+            ++ "            <strong id=\"proof-wgsl\">" ++ wgsl_kb_1d ++ " KB &middot; " ++ kernels ++ " kernels</strong>\n"
+            ++ "            <span>Portable zero-extension WebGPU WGSL, <code>naga</code>-validated from single-source <code>@gpu.kernel</code></span>\n"
+            ++ "          </div>\n"
+            ++ "          <div class=\"ai-proof-card\">\n"
+            ++ "            <strong id=\"proof-proofs\">" ++ proofs ++ " proofs</strong>\n"
+            ++ "            <span>L0/L1 verified by <code>taut check</code> (barrier uniformity, race-freedom &amp; bounds)</span>\n"
+            ++ "          </div>\n"
+            ++ "          <div class=\"ai-proof-card\">\n"
+            ++ "            <strong id=\"proof-rc\">0 live</strong>\n"
+            ++ "            <span>Perceus zero-GC reference counting &mdash; live telemetry updated every token</span>\n"
+            ++ "          </div>\n"
+            ++ "        </div>"
+
+        AiDemoBlocks {
+            readme_ai_demo,
+            home_ai_demo_card,
+            home_stdlib_card,
+            ai_demo_summary,
+            ai_demo_native_callout,
+            ai_demo_proof_strip
+        }
+    }
+}

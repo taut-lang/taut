@@ -1,0 +1,118 @@
+// Regression unit tests for `std.encoding.serde` primitive & sequence deserialization (`live=0`).
+
+record MockDeserializer {
+    float_val Float
+    ints      List[Int]
+    idx       Int
+}
+
+impl MockDeserializer {
+    pure fn for_float(v Float) MockDeserializer {
+        MockDeserializer { float_val = v, ints = [], idx = 0 }
+    }
+
+    pure fn for_ints(xs List[Int]) MockDeserializer {
+        MockDeserializer { float_val = 0.0, ints = xs, idx = 0 }
+    }
+}
+
+impl Deserializer for MockDeserializer {
+    pub pure fn is_next_null(inout self) Bool {
+        false
+    }
+
+    pub pure fn expect_bool(inout self) Result[Bool, SerdeError] {
+        Err(serde_err(0, "unexpected bool"))
+    }
+
+    pub pure fn expect_int(inout self) Result[Int, SerdeError] {
+        if self.idx >= 0 && self.idx < self.ints.len() {
+            let v = self.ints[self.idx]
+            self.idx = self.idx + 1
+            return Ok(v)
+        }
+        Err(serde_err(0, "no more ints"))
+    }
+
+    pub pure fn expect_float(inout self) Result[Float, SerdeError] {
+        Ok(self.float_val)
+    }
+
+    pub pure fn expect_text(inout self) Result[Text, SerdeError] {
+        Err(serde_err(0, "unexpected text"))
+    }
+
+    pub pure fn expect_bytes(inout self) Result[Bytes, SerdeError] {
+        Err(serde_err(0, "unexpected bytes"))
+    }
+
+    pub pure fn begin_record(inout self) Result[Int, SerdeError] {
+        Err(serde_err(0, "unexpected record"))
+    }
+
+    pub pure fn next_field(inout self) Result[Option[Text], SerdeError] {
+        Err(serde_err(0, "unexpected field"))
+    }
+
+    pub pure fn skip_value(inout self) Result[Bool, SerdeError] {
+        Ok(true)
+    }
+
+    pub pure fn begin_seq(inout self) Result[Int, SerdeError] {
+        Ok(self.ints.len())
+    }
+
+    pub pure fn next_seq_elem(inout self) Result[Bool, SerdeError] {
+        Ok(self.idx >= 0 && self.idx < self.ints.len())
+    }
+
+    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), SerdeError] {
+        discard tag_key
+        Err(serde_err(0, "unexpected variant"))
+    }
+
+    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, SerdeError] {
+        discard has_payload
+        Ok(true)
+    }
+}
+
+@test
+fn test_serde_float32_and_float64_total_deserialize() {
+    var d_ok = MockDeserializer.for_float(1.5)
+    match Float32.deserialize(d_ok) {
+        Ok(v) => { assert v == 1.5f32 }
+        Err(_) => { assert false }
+    }
+
+    var d_neg = MockDeserializer.for_float(-0.25)
+    match Float32.deserialize(d_neg) {
+        Ok(v) => { assert v == -0.25f32 }
+        Err(_) => { assert false }
+    }
+
+    // Extreme finite Float64 narrows via total IEEE-754 `as?(Float32)` without trapping
+    var d_pos_big = MockDeserializer.for_float(1.0e300)
+    match Float32.deserialize(d_pos_big) {
+        Ok(v) => { assert v > 3.4e38f32 }
+        Err(_) => { assert false }
+    }
+
+    var d_f64 = MockDeserializer.for_float(1.0e300)
+    match Float64.deserialize(d_f64) {
+        Ok(v) => { assert v == 1.0e300 }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_serde_list_deserialize() {
+    var d = MockDeserializer.for_ints([10, 20, 30])
+    match List[Int].deserialize(d) {
+        Ok(xs) => {
+            assert xs.len() == 3
+            assert xs[0] == 10 && xs[1] == 20 && xs[2] == 30
+        }
+        Err(_) => { assert false }
+    }
+}

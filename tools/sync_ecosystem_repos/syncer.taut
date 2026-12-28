@@ -1,0 +1,244 @@
+// tools/sync_ecosystem_repos/syncer.taut — Fail-closed workspace export, verify & GitHub publish runner.
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.path
+import std.os.process
+import std.text
+
+pub record SyncConfig {
+    pub root_dir  Text
+    pub out_dir   Text
+    pub taut_bin  Text
+    pub org       Text
+    pub publish   Bool
+    pub show_help Bool
+}
+
+impl SyncConfig {
+    pub pure fn resolve_path(base Text, p Text) Text {
+        if path.Path.is_absolute(p) {
+            path.Path.normalize(p)
+        } else {
+            path.Path.normalize(path.Path.join(base, p))
+        }
+    }
+
+    pub fn resolved_taut_bin(self) Text {
+        if !self.taut_bin.is_empty() {
+            return SyncConfig.resolve_path(env.Env.cwd(), self.taut_bin)
+        }
+        match env.Env.get("TAUT_BIN") {
+            Some(v) => SyncConfig.resolve_path(env.Env.cwd(), v)
+            None => path.Path.join(self.resolved_root(), "target/release/taut")
+        }
+    }
+
+    pub fn resolved_root(self) Text {
+        SyncConfig.resolve_path(env.Env.cwd(), self.root_dir)
+    }
+
+    pub fn resolved_out_dir(self) Text {
+        SyncConfig.resolve_path(env.Env.cwd(), self.out_dir)
+    }
+}
+
+pub record EcosystemSyncer {
+    pub cfg      SyncConfig
+    pub packages List[EcosystemPackage]
+}
+
+impl EcosystemSyncer {
+    pub pure fn new(cfg SyncConfig) EcosystemSyncer {
+        EcosystemSyncer {
+            cfg,
+            packages = EcosystemPackage.catalog()
+        }
+    }
+
+    pub pure fn format_cmd(prog Text, argv List[Text]) Text {
+        let b = text.TextBuilder.new()
+        b.push(prog)
+        var i = 0
+        while i < argv.len()
+            invariant 0 <= i && i <= argv.len()
+        {
+            b.push(" ")
+            b.push(argv[i])
+            i += 1
+        }
+        b.finish()
+    }
+
+    pub fn run_cmd(prog Text, argv List[Text]) Result[Text, Text] {
+        let res = process.Process.spawn_capture(prog, argv)
+        if !res.is_ok() {
+            return Err(
+                "Command failed (rc=" ++ res.exit_code.to_text() ++ "): "
+                ++ EcosystemSyncer.format_cmd(prog, argv) ++ "\nSTDOUT:\n" ++ res.stdout
+                ++ "\nSTDERR:\n" ++ res.stderr
+            )
+        }
+        Ok(res.stdout)
+    }
+
+    pub pure fn extract_test_summary(test_stdout Text) Text {
+        let lines = test_stdout.lines()
+        var found = ""
+        var i = 0
+        while i < lines.len()
+            invariant 0 <= i && i <= lines.len()
+        {
+            let ln = lines[i]
+            if ln.contains("test result:") {
+                found = ln.trim()
+            }
+            i += 1
+        }
+        if found.is_empty() {
+            let trimmed = test_stdout.trim()
+            if trimmed.is_empty() { "ok" } else { trimmed }
+        } else {
+            found
+        }
+    }
+
+    pub pure fn first_line_trimmed(s Text) Text {
+        let lines = s.lines()
+        if lines.len() == 0 {
+            return s.trim()
+        }
+        lines[0].trim()
+    }
+
+    pub fn prepare_package_metadata(
+        root_dir Text,
+        org Text,
+        pkg EcosystemPackage,
+        pkg_dir Text
+    ) Result[Unit, Text] {
+        if !fs.is_dir(pkg_dir) {
+            return Err("Expected exported directory `" ++ pkg_dir ++ "`")
+        }
+        let license_src = path.Path.join(root_dir, "LICENSE")
+        let lic_bytes = match fs.read_bytes(license_src) {
+            Ok(bs) => bs
+            Err(e) => {
+                return Err("failed to read `" ++ license_src ++ "`: " ++ e.message())
+            }
+        }
+        let lic_dst = path.Path.join(pkg_dir, "LICENSE")
+        match fs.write_bytes(lic_dst, lic_bytes) {
+            Ok(_) => {}
+            Err(e) => {
+                return Err("failed to write `" ++ lic_dst ++ "`: " ++ e.message())
+            }
+        }
+        let readme_dst = path.Path.join(pkg_dir, "README.md")
+        match fs.write(readme_dst, pkg.render_readme(org)) {
+            Ok(_) => {}
+            Err(e) => {
+                return Err("failed to write `" ++ readme_dst ++ "`: " ++ e.message())
+            }
+        }
+        let wf_dir = path.Path.join(pkg_dir, ".github/workflows")
+        if !fs.mkdir_all(wf_dir) {
+            return Err("failed to create workflow directory `" ++ wf_dir ++ "`")
+        }
+        let wf_dst = path.Path.join(wf_dir, "ci.yml")
+        match fs.write(wf_dst, pkg.render_ci_workflow()) {
+            Ok(_) => {}
+            Err(e) => {
+                return Err("failed to write `" ++ wf_dst ++ "`: " ++ e.message())
+            }
+        }
+        Ok(())
+    }
+
+    fn verify_package(taut_bin Text, pkg EcosystemPackage, pkg_dir Text) Result[Text, Text] {
+        discard EcosystemSyncer.run_cmd(taut_bin, ["pkg", "lock", pkg_dir])?
+        let v_out = EcosystemSyncer.run_cmd(taut_bin, ["pkg", "verify", pkg_dir])?
+        let a_out = EcosystemSyncer.run_cmd(taut_bin, ["pkg", "audit", pkg_dir])?
+        let t_out = EcosystemSyncer.run_cmd(taut_bin, ["test", pkg_dir])?
+        let summary_line = EcosystemSyncer.extract_test_summary(t_out)
+        let audit_first = EcosystemSyncer.first_line_trimmed(a_out)
+        Ok(
+            "  [VERIFIED] " ++ pkg.repo_name ++ ": " ++ v_out.trim() ++ " | " ++ audit_first
+            ++ " | " ++ summary_line
+        )
+    }
+
+    fn publish_package(org Text, pkg EcosystemPackage, pkg_dir Text) Result[Unit, Text] {
+        let full_repo = org ++ "/" ++ pkg.repo_name
+        let check_res = process.Process.spawn_capture("gh", ["repo", "view", full_repo])
+        if !check_res.is_ok() {
+            io.println("  Creating public repo `" ++ full_repo ++ "`...")
+            discard EcosystemSyncer.run_cmd(
+                "gh",
+                [
+                    "repo",
+                    "create",
+                    full_repo,
+                    "--public",
+                    "--description",
+                    pkg.description,
+                    "--homepage",
+                    "https://taut-lang.github.io/"
+                ]
+            )?
+        }
+        let git_dir = path.Path.join(pkg_dir, ".git")
+        if fs.exists(git_dir) {
+            discard fs.remove_dir_all(git_dir)
+        }
+        discard EcosystemSyncer.run_cmd("git", ["-C", pkg_dir, "init", "-b", "main"])?
+        discard EcosystemSyncer.run_cmd("git", ["-C", pkg_dir, "add", "."])?
+        let commit_msg = "chore: sync standalone " ++ pkg.repo_name ++ " v0.2.0 from " ++ org ++ "/taut"
+        discard EcosystemSyncer.run_cmd("git", ["-C", pkg_dir, "commit", "-m", commit_msg])?
+        let remote_url = "https://github.com/" ++ full_repo ++ ".git"
+        discard EcosystemSyncer.run_cmd("git", ["-C", pkg_dir, "remote", "add", "origin", remote_url])?
+        discard EcosystemSyncer.run_cmd("git", ["-C", pkg_dir, "push", "--force", "-u", "origin", "main"])?
+        io.println("  [PUBLISHED] https://github.com/" ++ full_repo)
+        Ok(())
+    }
+
+    pub fn sync_all(self) Result[Unit, Text] {
+        let root_dir = self.cfg.resolved_root()
+        let taut_bin = self.cfg.resolved_taut_bin()
+        let out_dir = self.cfg.resolved_out_dir()
+
+        if !fs.is_file(taut_bin) {
+            return Err("NOT_FOUND:" ++ taut_bin)
+        }
+        if match env.Env.get("TAUT_STD_DIR") {
+            Some(_) => false
+            None => true
+        } {
+            discard env.Env.set("TAUT_STD_DIR", path.Path.join(root_dir, "std"))
+        }
+
+        io.println("Exporting workspace packages to `" ++ out_dir ++ "`...")
+        let export_out = EcosystemSyncer.run_cmd(
+            taut_bin,
+            ["pkg", "export-repo", "--workspace", "--out", out_dir]
+        )?
+        io.println(export_out.trim())
+
+        var i = 0
+        while i < self.packages.len()
+            invariant 0 <= i && i <= self.packages.len()
+        {
+            let pkg = self.packages[i]
+            let pkg_dir = path.Path.join(out_dir, pkg.repo_name)
+            EcosystemSyncer.prepare_package_metadata(root_dir, self.cfg.org, pkg, pkg_dir)?
+            let verified_line = EcosystemSyncer.verify_package(taut_bin, pkg, pkg_dir)?
+            io.println(verified_line)
+            if self.cfg.publish {
+                EcosystemSyncer.publish_package(self.cfg.org, pkg, pkg_dir)?
+            }
+            i += 1
+        }
+        Ok(())
+    }
+}

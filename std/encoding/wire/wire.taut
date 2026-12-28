@@ -142,7 +142,10 @@ impl serde.Serializer for WireSerializer {
         push_str_bytes(self.buf, key)
     }
 
-    pub pure fn end_record(inout self) {
+    pub pure fn end_record(inout self)
+        ensures self.rec_count_offs.len() <= old(self.rec_count_offs.len())
+        && self.rec_field_cnts.len() <= old(self.rec_field_cnts.len())
+    {
         let d = len(self.rec_count_offs)
         if d > 0 && d <= len(self.rec_field_cnts) {
             let off = self.rec_count_offs[d - 1]
@@ -706,7 +709,18 @@ pub pure fn wire_encode[T serde.Serialize](val T) Bytes {
 }
 
 /// Decodes any `@derive(Deserialize)` value from compact binary `Bytes` (with refinement validation).
-pub pure fn wire_decode[T serde.Deserialize](raw Bytes) Result[T, serde.SerdeError] {
+pub pure fn wire_decode[T serde.Deserialize](raw Bytes) Result[T, serde.SerdeError]
+    ensures match result {
+    Ok(_) => raw.len() > 0
+    Err(_) => true
+}
+{
+    if raw.len() == 0 {
+        return Err(serde.serde_err(0, "unexpected EOF decoding wire payload"))
+    }
     var d = WireDeserializer.new(raw)
-    T.deserialize(d)
+    match T.deserialize(d) {
+        Ok(out) => Ok(out)
+        Err(e) => Err(e)
+    }
 }
