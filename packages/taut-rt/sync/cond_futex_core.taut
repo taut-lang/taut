@@ -106,7 +106,7 @@ fn rt_futex_ensure_init() Int {
     }
     let won = unsafe { atomic_cas_raw(static_addr(g_futex_init_state), 0, 1, 3, 1) }
     if won {
-        let tbl = SyncAddr.from(unsafe { calloc(FUTEX_BUCKETS.as(USize), FB_SIZE.as(USize)).as(Int) })
+        let tbl = SyncAddr.from(unsafe { calloc(64usize, 24usize).as(Int) })
         var i = 0
         while i < FUTEX_BUCKETS {
             tbl.offset(i * FB_SIZE + FB_OFF_MU).wr(unsafe { taut_os_mu_alloc() }.raw())
@@ -239,13 +239,19 @@ fn rt_atomic_wait_common(target SyncAddr, is64 Bool, expected Int, timeout_ns In
 
 @mem.no_heap
 @ffi.export("taut_atomic_wait32")
-pub fn rt_atomic_wait32(addr_raw Int, expected Int, timeout_ns Int) Int {
+pub fn rt_atomic_wait32(addr_raw Int, expected Int, timeout_ns Int) Int
+    ensures addr_raw == 0 => result == 1
+{
+    if addr_raw == 0 { return 1 }
     rt_atomic_wait_common(SyncAddr.from(addr_raw), false, expected & 4294967295, timeout_ns)
 }
 
 @mem.no_heap
 @ffi.export("taut_atomic_wait64")
-pub fn rt_atomic_wait64(addr_raw Int, expected Int, timeout_ns Int) Int {
+pub fn rt_atomic_wait64(addr_raw Int, expected Int, timeout_ns Int) Int
+    ensures addr_raw == 0 => result == 1
+{
+    if addr_raw == 0 { return 1 }
     rt_atomic_wait_common(SyncAddr.from(addr_raw), true, expected, timeout_ns)
 }
 

@@ -667,6 +667,11 @@ impl L0Verifier {
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
                     | "saturating_add" | "saturating_sub" | "saturating_mul"
                 ) {
+                    let er = eid.raw()
+                    if er > 0 && er < self.hir_expr_tys.len() {
+                        let hiv = self.initial_interval_for_ty(types.get(self.hir_expr_tys[er]), types)
+                        if !hiv.is_top() { return hiv }
+                    }
                     let rtid = self.infer_l0_ty_id(arena, en.lhs, types, 0)
                     return self.initial_interval_for_ty(types.get(rtid), types)
                 }
@@ -921,6 +926,10 @@ impl L0Verifier {
                     }
                     None => {}
                 }
+                let er_mc = eid.raw()
+                if er_mc > 0 && er_mc < self.hir_expr_tys.len() {
+                    return self.initial_interval_for_ty(types.get(self.hir_expr_tys[er_mc]), types)
+                }
                 Interval.top()
             }
             ExCall => {
@@ -984,6 +993,65 @@ impl L0Verifier {
                         ) {
                             Some(biv) => { return biv }
                             None => {}
+                        }
+                        if cn.text == "ptr_read" && en.args.len() == 1 {
+                            let er_pr = eid.raw()
+                            if er_pr > 0 && er_pr < self.hir_expr_tys.len() {
+                                let ht = types.get(self.hir_expr_tys[er_pr])
+                                if ht.is_int_scalar() { return self.initial_interval_for_ty(ht, types) }
+                            }
+                            let pr_arg = match arena_get_expr(arena, en.args[0]) {
+                                Some(pa) => if pa.kind.tag() == syntax.ExprKind.ExCall.tag() && pa.args.len() == 2 {
+                                    match arena_get_expr(arena, pa.lhs) {
+                                        Some(pfn) => if pfn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                            && pfn.text == "ptr_add" { pa.args[0] } else { en.args[0] }
+                                        None => en.args[0]
+                                    }
+                                } else { en.args[0] }
+                                None => en.args[0]
+                            }
+                            let r_p = types.get(self.infer_l0_ty_id(arena, pr_arg, types, 0))
+                            if r_p.name.match("Ptr" | "MutPtr") || r_p.name.starts_with("Ptr[")
+                                || r_p.name.starts_with("MutPtr[") {
+                                if r_p.elem.raw() > 0 {
+                                    return self.initial_interval_for_ty(types.get(r_p.elem), types)
+                                }
+                                if r_p.name.contains("[UInt8]") || r_p.name.contains("[Byte]") {
+                                    return Interval.range(0, 255)
+                                }
+                                if r_p.name.contains("[UInt16]") { return Interval.range(0, 65535) }
+                                if r_p.name.contains("[UInt32]") { return Interval.range(0, 4294967295) }
+                                if r_p.name.contains("[Int32]") { return Interval.range(-2147483648, 2147483647) }
+                            }
+                            match arena_get_expr(arena, pr_arg) {
+                                Some(pn) => {
+                                    if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                        let raw_tn = self.lookup_active_var_ty(pn.text)
+                                        let el_tn = self.lookup_active_var_elem(pn.text)
+                                        if raw_tn.contains("[UInt8]") || raw_tn.contains("[Byte]")
+                                            || el_tn.match("UInt8" | "Byte") { return Interval.range(0, 255) }
+                                        if raw_tn.contains("[UInt16]") || el_tn == "UInt16" {
+                                            return Interval.range(0, 65535)
+                                        }
+                                        if raw_tn.contains("[UInt32]") || el_tn == "UInt32" {
+                                            return Interval.range(0, 4294967295)
+                                        }
+                                        if raw_tn.contains("[Int32]") || el_tn == "Int32" {
+                                            return Interval.range(-2147483648, 2147483647)
+                                        }
+                                    } else if pn.kind.tag() == syntax.ExprKind.ExCast.tag() && pn.ty.is_some() {
+                                        let tidx = pn.ty.raw() - 1
+                                        if tidx >= 0 && tidx < arena.types.len() {
+                                            let tn = arena.types[tidx]
+                                            if tn.name.match("Ptr" | "MutPtr") && tn.args.len() == 1 {
+                                                let et = types.get(self.resolve_param_ty(arena, tn.args[0], types))
+                                                if et.is_int_scalar() { return self.initial_interval_for_ty(et, types) }
+                                            }
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
                         }
                         if cn.text == "unquote" && arg_ivs.len() == 1 {
                             return arg_ivs[0]
@@ -1179,6 +1247,33 @@ impl L0Verifier {
                 }
                 Interval.top()
             }
+        }
+    }
+
+    /// Non-recursive scalar/repr-enum interval table (exhaustive over all 25 `TyKind` variants, 0 `_ =>`).
+    pure fn scalar_interval_for_ty(self, t Ty, types TypeTable) Interval {
+        match t.kind {
+            TyBool => Interval.range(0, 1)
+            TyInt8 => Interval.range(-128, 127)
+            TyInt16 => Interval.range(-32768, 32767)
+            TyInt32 => Interval.range(-2147483648, 2147483647)
+            TyUInt8 => Interval.range(0, 255)
+            TyUInt16 => Interval.range(0, 65535)
+            TyUInt32 => Interval.range(0, 4294967295)
+            TyUInt64 => Interval.non_neg()
+            TyEnum => {
+                match types.find_enum(t.name) {
+                    Some(ei) => {
+                        if ei.is_repr && ei.has_discr_bounds {
+                            return Interval.range(ei.discr_lo, ei.discr_hi)
+                        }
+                    }
+                    None => {}
+                }
+                Interval.top()
+            }
+            TyUnknown | TyUnit | TyInt | TyInt64 | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption
+                | TyResult | TyRecord | TyDistinct | TyFn | TyTuple | TyError | TyDyn => Interval.top()
         }
     }
 }

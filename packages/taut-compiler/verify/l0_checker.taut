@@ -1210,35 +1210,17 @@ impl L0Verifier {
         Interval.top()
     }
 
-    /// Exhaustive over all 25 `TyKind` variants (zero `_ =>`).
+    /// Exhaustive over all 25 `TyKind` variants (zero `_ =>`, non-recursive `TransparentPureDef`).
     pure fn initial_interval_for_ty(self, t Ty, types TypeTable) Interval {
         let rb = self.refinement_bounds_for_ty(t, types)
-        if !rb.is_top() {
-            return rb
-        }
-        match t.kind {
-            TyBool => Interval.range(0, 1)
-            TyInt8 => Interval.range(-128, 127)
-            TyInt16 => Interval.range(-32768, 32767)
-            TyInt32 => Interval.range(-2147483648, 2147483647)
-            TyUInt8 => Interval.range(0, 255)
-            TyUInt16 => Interval.range(0, 65535)
-            TyUInt32 => Interval.range(0, 4294967295)
-            TyUInt64 => Interval.non_neg()
-            TyEnum => {
-                match types.find_enum(t.name) {
-                    Some(ei) => {
-                        if ei.is_repr && ei.has_discr_bounds {
-                            return Interval.range(ei.discr_lo, ei.discr_hi)
-                        }
-                    }
-                    None => {}
-                }
-                Interval.top()
+        if !rb.is_top() { return rb }
+        if t.is_distinct() {
+            match types.find_distinct(t.name) {
+                Some(di) => { return self.scalar_interval_for_ty(types.get(di.base_ty), types) }
+                None => { return Interval.top() }
             }
-            TyUnknown | TyUnit | TyInt | TyInt64 | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption
-                | TyResult | TyRecord | TyDistinct | TyFn | TyTuple | TyError | TyDyn => Interval.top()
         }
+        self.scalar_interval_for_ty(t, types)
     }
 
     pure fn eval_binop(inout self, op syntax.BinOpKind, a Interval, b Interval, sp syntax.Span) Interval {

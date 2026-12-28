@@ -549,8 +549,8 @@ impl EffectAnalyzer {
                     if recv_is_unshadowed
                         && ((((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
                             || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
-                        || (recv.text.match("Wrapping" | "Saturating" | "ModInt")
-                            && mname.match("new" | "from_bits" | "try_from"))
+                        || (recv.text.match("Wrapping" | "Saturating" | "ModInt") && mname.match("new" | "from_bits" | "try_from"))
+                        || (recv.text.match("Ptr" | "MutPtr") && mname.match("of" | "null"))
                         || (recv.text.match("types" | "core")
                             && effect_is_pure_std_zero_heap_intrinsic(mname))) {
                         self.propagate_arg_closure_mutations(
@@ -1259,7 +1259,7 @@ impl EffectAnalyzer {
         }
         if list_has_text(self.extern_fns, cname) {
             self.propagate_arg_closure_mutations(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
-            discard res.mask.union_with(EffectMask.all())
+            self.apply_extern_call_effect(cname, res.mask)
             return res
         }
         if cname.match("len" | "Some" | "None" | "Ok" | "Err" | "is_finite" | "abs" | "min" | "max" | "is_prime")

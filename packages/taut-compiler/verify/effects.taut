@@ -21,6 +21,7 @@ pub record EffectAnalyzer {
     ffi_repr_enums   List[Text]
     enum_name_types  List[Text]
     extern_fns       List[Text]
+    extern_no_heap   List[Text]
     pub summary_idx      StrIndex
     pub rec_field_idx    StrPairIndex
     pub rec_tparam_idx   StrIndex
@@ -53,6 +54,7 @@ impl EffectAnalyzer {
             ffi_repr_enums = []
             enum_name_types = []
             extern_fns = []
+            extern_no_heap = []
             summary_idx = StrIndex.new()
             rec_field_idx = StrPairIndex.new()
             rec_tparam_idx = StrIndex.new()
@@ -230,18 +232,7 @@ impl EffectAnalyzer {
                             }
                         }
                         syntax.DeclKind.DkExtern => {
-                            var emi = 0
-                            while emi < d.methods.len() {
-                                match arena_get_decl(arena, d.methods[emi]) {
-                                    Some(md) => {
-                                        if !md.name.is_empty() && !list_has_text(self.extern_fns, md.name) {
-                                            self.extern_fns.push(md.name)
-                                        }
-                                    }
-                                    None => {}
-                                }
-                                emi = v_inc(emi)
-                            }
+                            self.register_extern_decl(arena, d)
                         }
                         syntax.DeclKind.DkImport | syntax.DeclKind.DkFn
                             | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait

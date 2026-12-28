@@ -749,6 +749,10 @@ impl Resolver {
                     return sub_rty
                 }
                 None => {
+                    match self.resolve_builtin_ptr_or_int_static_call(type_qual_name, en.text, arg_tys) {
+                        Some(pt) => { return pt }
+                        None => {}
+                    }
                     if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map" | "Set") {
                         return self.types.lookup_named_type(type_qual_name)
                     }
@@ -763,14 +767,6 @@ impl Resolver {
                     match self.resolve_builtin_simd_static_call(eid, type_qual_name, en.text, en.args.len()) {
                         Some(st) => { return st }
                         None => {}
-                    }
-                    if type_qual_name == "Int" && (en.text == "parse" || en.text == "from_text") {
-                        return self.types.intern_compound(
-                            TyKind.TyOption,
-                            "Option",
-                            self.types.ty_int(),
-                            self.types.ty_unknown()
-                        )
                     }
                     self.add_diag(
                         DiagCode.E0207,

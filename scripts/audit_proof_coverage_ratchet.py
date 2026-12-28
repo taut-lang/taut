@@ -192,26 +192,36 @@ def check_ratchet_hygiene(
             errors.append(f"[H26:proof-coverage-ratchet] declared target `{pkg}` does not exist in repo")
 
     # Enforce mandatory core LOCKED_100 invariants (never silently dropped even on first commit).
-    mandatory_locked = (
-        "packages/taut-compiler/syntax",
-        "packages/taut-compiler/loader",
-        "packages/taut-compiler/mir",
-        "packages/taut-compiler/driver",
-        "packages/taut-compiler/driver/spec",
-        "packages/taut-compiler/lsp",
-        "packages/taut-compiler/playground",
-        "packages/taut-compiler/comptime",
-        "packages/taut-compiler/verify",
-        "packages/taut-kernel",
-        "packages/taut-rt-core",
-        "packages/taut-rt/proofs",
-    )
-    for req_pkg in mandatory_locked:
+    # Maps package path -> maximum audited `ffi_max` cap (`0` for pure packages).
+    mandatory_locked: Dict[str, int] = {
+        "packages/taut-compiler/syntax": 0,
+        "packages/taut-compiler/loader": 0,
+        "packages/taut-compiler/mir": 0,
+        "packages/taut-compiler/driver": 0,
+        "packages/taut-compiler/driver/spec": 0,
+        "packages/taut-compiler/lsp": 0,
+        "packages/taut-compiler/playground": 0,
+        "packages/taut-compiler/comptime": 0,
+        "packages/taut-compiler/verify": 0,
+        "packages/taut-kernel": 0,
+        "packages/taut-rt-core": 0,
+        "packages/taut-rt/proofs": 0,
+        "packages/taut-rt/alloc": 30,
+        "packages/taut-rt/sync/native": 67,
+        "packages/taut-rt/zero_c": 122,
+        "packages/taut-rt/sync": 209,
+        "packages/taut-rt/core": 224,
+    }
+    for req_pkg, max_ffi in mandatory_locked.items():
         if req_pkg not in head_policy.locked_100:
             errors.append(f"[H26:proof-coverage-ratchet] mandatory package `{req_pkg}` MUST be LOCKED_100")
-        elif head_policy.locked_100[req_pkg] != 0:
+        elif max_ffi == 0 and head_policy.locked_100[req_pkg] != 0:
             errors.append(
                 f"[H26:proof-coverage-ratchet] mandatory pure package `{req_pkg}` MUST have ffi_max=0"
+            )
+        elif head_policy.locked_100[req_pkg] > max_ffi:
+            errors.append(
+                f"[H26:proof-coverage-ratchet] mandatory package `{req_pkg}` ffi_max={head_policy.locked_100[req_pkg]} exceeds audited cap {max_ffi}"
             )
 
     ref = base_ref or os.environ.get("TAUT_RATCHET_BASE_REF", "origin/main")

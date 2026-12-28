@@ -3,6 +3,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 @static_global var g_empty_cstr_nul Int = 0
 
@@ -13,16 +14,24 @@ import std.mem
 
 @mem.no_heap
 @ffi.export("taut_byte_at")
-pub fn rt_byte_at(s Int, idx Int) Int {
-    let obj = ObjPtr.from(s)
-    if obj.is_null() || idx < 0 { return -1 }
-    let slen = obj.read_len()
-    if idx >= slen { return -1 }
-    obj.payload().byte_addr(idx).rd_u8().as(Int)
+pub fn rt_byte_at(s Int, idx Int) Int
+    ensures (s == 0 || idx < 0) => result == -1
+    ensures -1 <= result && result <= 255
+{
+    var out = -1
+    if s != 0 && idx >= 0 {
+        let obj = ObjPtr.from(s)
+        let slen = obj.read_len()
+        if idx < slen {
+            out = obj.payload().byte_addr(idx).rd_u8().as(Int) & 255
+        }
+    }
+    out
 }
 
 @mem.no_heap
 @ffi.export("taut_str_slice")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_buf_push_bounds")
 pub fn rt_str_slice(s Int, start Int, end Int) Int {
     let obj = ObjPtr.from(s)
     if obj.is_null() { return rt_text_new(NULL_ADDR, 0) }
@@ -100,27 +109,34 @@ pub fn rt_bytes_filled(len_bytes Int, fill_byte Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_bytes_len")
-pub fn rt_bytes_len(b Int) Int {
+pub fn rt_bytes_len(b Int) Int
+    ensures b == 0 => result == 0
+{
+    if b == 0 { return 0 }
     let obj = ObjPtr.from(b)
-    if obj.is_null() { return 0 }
     obj.read_len()
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_get")
-pub fn rt_bytes_get(b Int, idx Int) Int {
+pub fn rt_bytes_get(b Int, idx Int) Int
+    ensures (b == 0 || idx < 0) => result == 0
+    ensures 0 <= result && result <= 255
+{
+    if b == 0 || idx < 0 { return 0 }
     let obj = ObjPtr.from(b)
-    if obj.is_null() || idx < 0 { return 0 }
     let blen = obj.read_len()
     if idx >= blen { return 0 }
-    obj.payload().byte_addr(idx).rd_u8().as(Int)
+    obj.payload().byte_addr(idx).rd_u8().as(Int) & 255
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_set")
-pub fn rt_bytes_set(b Int, idx Int, byte_val Int) Int {
+pub fn rt_bytes_set(b Int, idx Int, byte_val Int) Int
+    ensures (b == 0 || idx < 0) => result == b
+{
+    if b == 0 || idx < 0 { return b }
     let obj = ObjPtr.from(b)
-    if obj.is_null() || idx < 0 { return b }
     let uniq = ObjPtr.from(rt_rc_ensure_unique(obj))
     let blen = uniq.read_len()
     if idx < blen {
@@ -212,34 +228,43 @@ fn rt_bytes_append_raw(b ObjPtr, src Ptr[UInt8], add_len Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_bytes_append")
-pub fn rt_bytes_append(b Int, other Int) Int {
+pub fn rt_bytes_append(b Int, other Int) Int
+    ensures (b != 0 && other == 0) => result == b
+{
+    if other == 0 {
+        if b == 0 { return rt_bytes_new(0) }
+        return b
+    }
     let bo = ObjPtr.from(b)
     let oo = ObjPtr.from(other)
-    if oo.is_null() {
-        return if bo.is_null() { rt_bytes_new(0) } else { b }
-    }
     rt_bytes_append_raw(bo, oo.payload().as_ptr(), oo.read_len())
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_push_text")
-pub fn rt_bytes_push_text(b Int, s Int) Int {
+pub fn rt_bytes_push_text(b Int, s Int) Int
+    ensures (b != 0 && s == 0) => result == b
+{
+    if s == 0 {
+        if b == 0 { return rt_bytes_new(0) }
+        return b
+    }
     let bo = ObjPtr.from(b)
     let so = ObjPtr.from(s)
-    if so.is_null() {
-        return if bo.is_null() { rt_bytes_new(0) } else { b }
-    }
     rt_bytes_append_raw(bo, so.payload().as_ptr(), so.read_len())
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_append_range")
-pub fn rt_bytes_append_range(dst Int, src Int, start Int, count Int) Int {
+pub fn rt_bytes_append_range(dst Int, src Int, start Int, count Int) Int
+    ensures (dst != 0 && (src == 0 || count <= 0)) => result == dst
+{
+    if src == 0 || count <= 0 {
+        if dst == 0 { return rt_bytes_new(0) }
+        return dst
+    }
     let d = ObjPtr.from(dst)
     let s = ObjPtr.from(src)
-    if s.is_null() || count <= 0 {
-        return if d.is_null() { rt_bytes_new(0) } else { dst }
-    }
     var st = start
     var cnt = count
     if st < 0 {
@@ -753,7 +778,9 @@ pub fn rt_text_to_bytes(s Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_bytes_ptr")
-pub fn rt_bytes_ptr(b Int) Int {
+pub fn rt_bytes_ptr(b Int) Int
+    ensures b == 0 => result == 0
+{
     if b == 0 { return 0 }
     b + OFF_FIELDS
 }

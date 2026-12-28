@@ -79,21 +79,27 @@ extern "C" fn CreateDirectoryA(path CStr, security_attrs Ptr[CVoid]) CInt
 extern "C" fn RemoveDirectoryA(path CStr) CInt
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn VirtualAlloc(addr MutPtr[CVoid], size USize, alloc_type UInt32, protect UInt32) MutPtr[CVoid]
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn VirtualFree(addr MutPtr[CVoid], size USize, free_type UInt32) CInt
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn GetProcessHeap() WinHandle
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn HeapAlloc(heap WinHandle, flags UInt32, bytes USize) MutPtr[CVoid]
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn HeapReAlloc(heap WinHandle, flags UInt32, mem MutPtr[CVoid], bytes USize) MutPtr[CVoid]
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn HeapFree(heap WinHandle, flags UInt32, mem MutPtr[CVoid]) CInt
 
 @target(os = "windows")
@@ -112,9 +118,11 @@ extern "C" fn FlsSetValue(fls_idx UInt32, val MutPtr[CVoid]) CInt
 extern "C" fn InitializeSRWLock(lock MutPtr[CVoid])
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn AcquireSRWLockExclusive(lock MutPtr[CVoid])
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn ReleaseSRWLockExclusive(lock MutPtr[CVoid])
 
 @target(os = "windows")

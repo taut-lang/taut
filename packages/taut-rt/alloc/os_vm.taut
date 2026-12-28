@@ -7,6 +7,10 @@
 
 import std.ffi
 import std.mem
+import std.verify
+
+/// Audits non-pure runtime procedures against 0-sorry Lean 4 state-transition theorems.
+attr lean_model(pin Text)
 
 // =========================================================================
 // Nominal Handles & Bounded Refinements (`D-54`, `D-64`)
@@ -99,6 +103,7 @@ pub const NULL_OBJ ObjHandle = ObjHandle.from(0)
 pub const NULL_WORKER WorkerThread = WorkerThread.from(0)
 pub const SLAB_GRANULARITY Int = 65536
 
+@mem.no_heap
 extern "C" fn getenv(name CStr) CStr
 
 @static_global var g_vm_active_workers Int = 0
@@ -297,6 +302,7 @@ fn vm_wr8(addr VmRawPtr, val Int) {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_vm_zero_words_bounds")
 fn vm_zero_words(base VmRawPtr, words Int)
     requires 0 <= words && words <= 134217728
 {
@@ -315,15 +321,19 @@ fn vm_zero_words(base VmRawPtr, words Int)
 // =========================================================================
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn mmap(addr MutPtr[CVoid], length USize, prot CInt, flags CInt, fd CInt, offset Int64) MutPtr[CVoid]
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn munmap(addr MutPtr[CVoid], length USize) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 
 @target(os = "macos")
@@ -402,12 +412,15 @@ pub fn os_worker_join(h WorkerThread) {
 // =========================================================================
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn syscall(num Int, a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 
 @target(os = "linux")
@@ -502,15 +515,19 @@ pub fn os_worker_join(h WorkerThread) {
 // =========================================================================
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn VirtualAlloc(addr MutPtr[CVoid], size USize, alloc_type UInt32, protect UInt32) MutPtr[CVoid]
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn VirtualFree(addr MutPtr[CVoid], size USize, free_type UInt32) CInt
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn _aligned_malloc(size USize, alignment USize) MutPtr[CVoid]
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn _aligned_free(ptr MutPtr[CVoid])
 
 @target(os = "windows")

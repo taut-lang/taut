@@ -11,20 +11,20 @@ cd "$REPO_ROOT"
 python3 scripts/audit_proof_coverage_ratchet.py --check-ratchet --base HEAD
 
 # 2. Optional live Stage-3 verification whenever an executable Stage-3 `tautc` binary
-#    is available via $TAUT_STAGE3_BIN or /tmp/tautc-wave4/tautc.
-TAUTC_BIN=""
-for cand in "${TAUT_STAGE3_BIN:-}" "/tmp/tautc-wave4/tautc"; do
-    if [[ -n "$cand" && -x "$cand" ]] && { "$cand" --version >/dev/null 2>&1 || "$cand" --help >/dev/null 2>&1; }; then
-        TAUTC_BIN="$cand"
+#    is available via $TAUT_STAGE3_BIN, $TAUTC_BIN, target/release/tautc, or PATH.
+FOUND_TAUTC=""
+for cand in "${TAUT_STAGE3_BIN:-}" "${TAUTC_BIN:-}" "$REPO_ROOT/target/release/tautc" "$(command -v tautc 2>/dev/null || true)"; do
+    if [[ -n "$cand" && -x "$cand" ]] && "$cand" --help >/dev/null 2>&1 && "$cand" check --help 2>&1 | grep -q -- '--proof-coverage'; then
+        FOUND_TAUTC="$cand"
         break
     fi
 done
 
-if [[ -n "$TAUTC_BIN" ]]; then
+if [[ -n "$FOUND_TAUTC" ]]; then
     CACHE_DIR="${TAUT_PRECOMMIT_CACHE_DIR:-/tmp/taut_precommit_cov_cache}"
     mkdir -p "$CACHE_DIR"
     python3 scripts/audit_proof_coverage_ratchet.py \
-        --tautc "$TAUTC_BIN" \
+        --tautc "$FOUND_TAUTC" \
         --cache-dir "$CACHE_DIR" \
         --jobs 4 \
         --only-locked \

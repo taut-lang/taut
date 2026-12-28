@@ -613,7 +613,7 @@ impl TestResultCache {
             var di = 0
             while di < parsed.program.decls.len() {
                 match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
-                    Some(d) => match cov_lean_pin(parsed.arena, d.attrs) {
+                    Some(d) => match cov_any_lean_pin(parsed.arena, d.attrs) {
                         Some(Ok((rel_pin, _))) => {
                             let resolved = cov_walk_up(cur_dir, rel_pin, 6) ?? loader.PathUtil.join(repo_root, rel_pin)
                             if fs.is_file(resolved) {

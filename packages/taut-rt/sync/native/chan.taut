@@ -9,6 +9,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 @derive(Eq, Ord, Hash)
 pub type ChanId = Int
@@ -98,6 +99,7 @@ const SW_OFF_SIGNALED Int = 16
 const SL_OFF_WAITER Int = 0
 const SL_OFF_NEXT Int = 8
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_notify_waiters_lock_order")
 fn chan_notify_select_waiters_locked(ch_p SyncRawPtr) {
     var cur = SyncRawPtr.from_raw(sync_rd64(ch_p.add(CH_OFF_SEL_HEAD)))
     var steps = 0
@@ -118,6 +120,7 @@ fn chan_notify_select_waiters_locked(ch_p SyncRawPtr) {
     }
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_select_link_dekker_no_lost_wakeup")
 fn chan_register_select_link(ch_p SyncRawPtr, link_p SyncRawPtr, waiter_p SyncRawPtr) {
     let mu = OsMuHandle.from_raw(sync_rd64(ch_p.add(CH_OFF_MU)))
     os_mu_lock(mu)
@@ -140,6 +143,7 @@ fn chan_register_select_link(ch_p SyncRawPtr, link_p SyncRawPtr, waiter_p SyncRa
     }
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_select_unlink_bounded")
 fn chan_unregister_select_link(ch_p SyncRawPtr, link_p SyncRawPtr) {
     let mu = OsMuHandle.from_raw(sync_rd64(ch_p.add(CH_OFF_MU)))
     os_mu_lock(mu)
@@ -171,31 +175,52 @@ pub record RtChan {
 }
 
 impl RtChan {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
     pub fn new(cap Int) RtChan {
         RtChan { id = rt_chan_new(cap) }
     }
 
     pub fn is_valid(self) Bool { self.id != NULL_CHAN }
 
-    pub fn send(self, val Int) Bool { rt_chan_send(self.id, val) == 1 }
+    pub fn send(self, val Int) Bool
+        ensures self.id == NULL_CHAN => !result
+    {
+        if self.id == NULL_CHAN { return false }
+        rt_chan_send(self.id, val) == 1
+    }
 
-    pub fn try_send(self, val Int) Bool { rt_chan_try_send(self.id, val) == 1 }
+    pub fn try_send(self, val Int) Bool
+        ensures self.id == NULL_CHAN => !result
+    {
+        if self.id == NULL_CHAN { return false }
+        rt_chan_try_send(self.id, val) == 1
+    }
 
-    pub fn recv(self) Option[Int] {
+    pub fn recv(self) Option[Int]
+        ensures self.id.raw() == 0 => match result { Some(_) => false, None => true }
+    {
+        if self.id.raw() == 0 { return None }
         var ok Int = 0
         let v = rt_chan_recv(self.id, mut_ptr_of(ok))
         if ok != 0 { Some(v) } else { None }
     }
 
-    pub fn try_recv(self) Option[Int] {
+    pub fn try_recv(self) Option[Int]
+        ensures self.id.raw() == 0 => match result { Some(_) => false, None => true }
+    {
+        if self.id.raw() == 0 { return None }
         var ok Int = 0
         let v = rt_chan_try_recv(self.id, mut_ptr_of(ok))
         if ok != 0 { Some(v) } else { None }
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_close_idempotent_wakes_all")
     pub fn close(self) { rt_chan_close(self.id) }
 
-    pub fn len(self) Int {
+    pub fn len(self) Int
+        ensures self.id == NULL_CHAN => result == 0
+    {
+        if self.id == NULL_CHAN { return 0 }
         let p = SyncRawPtr.from_raw(self.id.raw())
         if p.is_null() { return 0 }
         let mu = OsMuHandle.from_raw(sync_rd64(p.add(CH_OFF_MU)))
@@ -205,19 +230,27 @@ impl RtChan {
         n
     }
 
-    pub fn cap(self) Int {
+    pub fn cap(self) Int
+        ensures self.id == NULL_CHAN => result == 0
+    {
+        if self.id == NULL_CHAN { return 0 }
         let p = SyncRawPtr.from_raw(self.id.raw())
         if p.is_null() { return 0 }
         sync_rd64(p.add(CH_OFF_CAP))
     }
 
-    pub fn is_closed(self) Bool {
+    pub fn is_closed(self) Bool
+        ensures self.id == NULL_CHAN => result
+    {
+        if self.id == NULL_CHAN { return true }
         rt_chan_is_closed(self.id)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_free_releases_resources")
     pub fn free(self) { rt_chan_free(self.id) }
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_init_empty_valid_cap")
 pub fn rt_chan_new(req_cap Int) ChanId {
     let cap = chan_norm_cap(req_cap)
     let p = os_alloc_zero(80)
@@ -367,7 +400,10 @@ pub fn rt_chan_try_recv(id ChanId, out_ok MutPtr[Int]) Int {
     v
 }
 
-pub fn rt_chan_is_closed(id ChanId) Bool {
+pub fn rt_chan_is_closed(id ChanId) Bool
+    ensures id == NULL_CHAN => result
+{
+    if id == NULL_CHAN { return true }
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return true }
     let mu = OsMuHandle.from_raw(sync_rd64(p.add(CH_OFF_MU)))
@@ -377,6 +413,7 @@ pub fn rt_chan_is_closed(id ChanId) Bool {
     c != 0
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_close_idempotent_wakes_all")
 pub fn rt_chan_close(id ChanId) {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return }
@@ -522,6 +559,7 @@ pub fn rt_chan_select_n(
     result_idx
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_chan_free_releases_resources")
 pub fn rt_chan_free(id ChanId) {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return }

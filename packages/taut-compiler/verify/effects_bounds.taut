@@ -166,6 +166,15 @@ pure fn effect_short_trait_name(name Text) Text {
 }
 
 impl EffectAnalyzer {
+    pure fn apply_extern_call_effect(self, cname Text, inout mask EffectMask) {
+        if list_has_text(self.extern_no_heap, cname) {
+            mask.io = true
+            mask.may_trap = true
+        } else {
+            discard mask.union_with(EffectMask.all())
+        }
+    }
+
     pure fn fn_tparam_bound_for(self, fn_idx Int, tp Text) Text {
         if fn_idx < 0 || fn_idx >= self.summaries.len() || tp.is_empty() {
             return ""
@@ -855,6 +864,7 @@ pure fn effect_is_pure_std_extra_zero_heap(cname Text) Bool {
         "slice_len" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_ptr"
         | "weak_is_alive" | "is_utf8_cont" | "frozen_is_immortal"
         | "rc_freeze_immortal" | "rc_is_immortal"
+        | "static_addr" | "mut_ptr_of" | "c_fn_ptr" | "text_cstr_ptr"
     )
 }
 
@@ -902,6 +912,28 @@ pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) Bool {
 }
 
 impl EffectAnalyzer {
+    pure fn register_extern_decl(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        let outer_nh = attrs_has(d.attrs, "mem.no_heap")
+        var emi = 0
+        while emi < d.methods.len() {
+            match arena_get_decl(arena, d.methods[emi]) {
+                Some(md) => {
+                    if !md.name.is_empty() {
+                        if !list_has_text(self.extern_fns, md.name) {
+                            self.extern_fns.push(md.name)
+                        }
+                        if (outer_nh || attrs_has(md.attrs, "mem.no_heap"))
+                            && !list_has_text(self.extern_no_heap, md.name) {
+                            self.extern_no_heap.push(md.name)
+                        }
+                    }
+                }
+                None => {}
+            }
+            emi = v_inc(emi)
+        }
+    }
+
     pure fn apply_alias_call(
         self,
         arena syntax.AstArena,
@@ -1025,8 +1057,8 @@ pure fn effect_is_pure_builtin_method(mname Text) Bool {
         "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |
         "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "total_cmp" |
         "get" | "get_or" | "pop" | "abs" | "min" | "max" | "clear" | "trim" | "as" | "as?" | "match" | "is_valid" | "is_dummy" |
-        "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq" | "to_int" | "to_text" | "name" | "read" |
-        "read_volatile" | "write" | "write_volatile" | "as_ptr")
+        "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq" | "to_int" | "to_text" | "to_bits" | "name" | "read" |
+        "read_volatile" | "write" | "write_volatile" | "as_ptr" | "add" | "offset_of")
 }
 
 pure fn effect_is_upper_ascii(b Int) Bool {
@@ -1085,6 +1117,26 @@ impl Resolver {
             | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
         ) {
             return Some(self.types.lookup_named_type("Float32"))
+        }
+        None
+    }
+
+    pure fn resolve_builtin_ptr_or_int_static_call(
+        inout self,
+        type_qual_name Text,
+        method_name Text,
+        arg_tys List[SemTypeId]
+    ) Option[SemTypeId] {
+        if type_qual_name.match("Ptr" | "MutPtr") && method_name.match("of" | "null") {
+            let elem_ty = if arg_tys.len() > 0 { arg_tys[0] } else { self.types.ty_unknown() }
+            return Some(self.types.intern_compound(
+                    TyKind.TyUnknown, type_qual_name, elem_ty, self.types.ty_unknown()
+            ))
+        }
+        if type_qual_name == "Int" && (method_name == "parse" || method_name == "from_text") {
+            return Some(self.types.intern_compound(
+                    TyKind.TyOption, "Option", self.types.ty_int(), self.types.ty_unknown()
+            ))
         }
         None
     }

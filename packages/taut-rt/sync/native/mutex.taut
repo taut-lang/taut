@@ -9,6 +9,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 @derive(Eq, Ord, Hash)
 pub type MutexId = Int
@@ -41,6 +42,7 @@ pub record RtMutex {
 }
 
 impl RtMutex {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_init_unlocked")
     pub fn new() RtMutex {
         RtMutex { id = rt_mutex_new() }
     }
@@ -51,38 +53,51 @@ impl RtMutex {
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_anti_barging_lock")
     pub fn lock(self) {
         rt_mutex_lock(self.id)
     }
 
     @mem.no_heap
-    pub fn try_lock(self) Bool {
+    pub fn try_lock(self) Bool
+        ensures self.id == NULL_MUTEX => !result
+    {
+        if self.id == NULL_MUTEX { return false }
         rt_mutex_try_lock(self.id)
     }
 
     @mem.no_heap
-    pub fn lock_timeout_ms(self, timeout_ms Int) Bool {
+    pub fn lock_timeout_ms(self, timeout_ms Int) Bool
+        ensures self.id == NULL_MUTEX => !result
+    {
+        if self.id == NULL_MUTEX { return false }
         rt_mutex_lock_timeout_ms(self.id, timeout_ms)
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_unlock_handoff_no_lost_wakeup")
     pub fn unlock(self) {
         rt_mutex_unlock(self.id)
     }
 
     @mem.no_heap
-    pub fn state(self) MutexState {
+    pub fn state(self) MutexState
+        ensures self.id == NULL_MUTEX => result.tag() == MutexState.Unlocked.tag()
+    {
+        if self.id == NULL_MUTEX { return MutexState.Unlocked }
         let p = SyncRawPtr.from_raw(self.id.raw())
         if p.is_null() { return MutexState.Unlocked }
         let tag = sync_rd64(p.add(RMU_OFF_STATE))
         if tag == 2 { MutexState.Contended } else if tag == 1 { MutexState.Locked } else { MutexState.Unlocked }
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_free_null_safe")
     pub fn free(self) {
         rt_mutex_free(self.id)
     }
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_init_unlocked")
 pub fn rt_mutex_new() MutexId {
     let p = os_alloc_zero(48)
     if p.is_null() { return NULL_MUTEX }
@@ -104,6 +119,7 @@ pub fn rt_mutex_new() MutexId {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_anti_barging_lock")
 pub fn rt_mutex_lock(id MutexId) {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return }
@@ -121,8 +137,12 @@ pub fn rt_mutex_lock(id MutexId) {
         sync_wr64(p.add(RMU_OFF_WAITERS), w0 + 1)
     }
     sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
-    while sync_rd64(p.add(RMU_OFF_LOCKED)) != 0 {
+    var spins = 0
+    while sync_rd64(p.add(RMU_OFF_LOCKED)) != 0
+        invariant 0 <= spins && spins <= 1000000000
+    {
         os_cv_wait(cv, mu)
+        if spins < 1000000000 { spins += 1 }
     }
     let w1 = sync_rd64(p.add(RMU_OFF_WAITERS))
     let wn = if w1 > 0 { w1 - 1 } else { 0 }
@@ -135,23 +155,29 @@ pub fn rt_mutex_lock(id MutexId) {
 }
 
 @mem.no_heap
-pub fn rt_mutex_try_lock(id MutexId) Bool {
+pub fn rt_mutex_try_lock(id MutexId) Bool
+    ensures id.raw() == 0 => !result
+{
+    if id.raw() == 0 { return false }
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return false }
     let mu = OsMuHandle.from_raw(sync_rd64(p.add(RMU_OFF_MU)))
     os_mu_lock(mu)
+    var ok = false
     if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && sync_rd64(p.add(RMU_OFF_HANDOFF)) == 0 {
         sync_wr64(p.add(RMU_OFF_LOCKED), 1)
         sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
-        os_mu_unlock(mu)
-        return true
+        ok = true
     }
     os_mu_unlock(mu)
-    false
+    ok
 }
 
 @mem.no_heap
-pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool {
+pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool
+    ensures id.raw() == 0 => !result
+{
+    if id.raw() == 0 { return false }
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return false }
     if timeout_ms <= 0 { return rt_mutex_try_lock(id) }
@@ -164,28 +190,31 @@ pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool {
         sync_wr64(p.add(RMU_OFF_LOCKED), 1)
         sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
         os_mu_unlock(mu)
-        return true
+        let fast_ok = true
+        return fast_ok
     }
     let w0 = sync_rd64(p.add(RMU_OFF_WAITERS))
     if w0 < 1000000 {
         sync_wr64(p.add(RMU_OFF_WAITERS), w0 + 1)
     }
     sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
-    var acquired = false
-    var timed_out = false
-    while !acquired && !timed_out {
+    var wait_state Int = 0
+    while wait_state == 0
+        invariant 0 <= wait_state && wait_state <= 2
+    {
         if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 {
-            acquired = true
+            wait_state = 1
         } else {
             let rem = wrapping { deadline - os_mono_ms() }
             if rem <= 0 {
-                timed_out = true
+                wait_state = 2
             } else {
                 let wait_step = if rem > 50 { 50 } else { rem }
                 discard os_cv_timedwait_ms(cv, mu, wait_step)
             }
         }
     }
+    let acquired = wait_state == 1
     let w1 = sync_rd64(p.add(RMU_OFF_WAITERS))
     let wn = if w1 > 0 { w1 - 1 } else { 0 }
     sync_wr64(p.add(RMU_OFF_WAITERS), wn)
@@ -205,6 +234,7 @@ pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_unlock_handoff_no_lost_wakeup")
 pub fn rt_mutex_unlock(id MutexId) {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return }
@@ -224,6 +254,7 @@ pub fn rt_mutex_unlock(id MutexId) {
     os_mu_unlock(mu)
 }
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_mutex_free_null_safe")
 pub fn rt_mutex_free(id MutexId) {
     let p = SyncRawPtr.from_raw(id.raw())
     if p.is_null() { return }

@@ -7,6 +7,10 @@
 
 import std.ffi
 import std.mem
+import std.verify
+
+/// Audits non-pure runtime procedures against 0-sorry Lean 4 state-transition theorems.
+attr lean_model(pin Text)
 
 /// Opaque POSIX `pthread_t` thread handle (64-bit register ABI on Darwin & Linux).
 @derive(Eq)
@@ -103,8 +107,11 @@ impl OsThreadFnPtr {
     pub pure fn to_raw(self) Int { self.raw().as(Int) }
 }
 
+@mem.no_heap
 extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+@mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
+@mem.no_heap
 extern "C" fn getenv(name CStr) CStr
 
 @static_global var g_os_active_threads Int = 0
@@ -262,36 +269,47 @@ fn os_free(ptr SyncRawPtr) {
 // =========================================================================
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_mutex_init(m MutPtr[CVoid], attr Ptr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_mutex_destroy(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_mutex_lock(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_mutex_trylock(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_mutex_unlock(m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_cond_init(c MutPtr[CVoid], attr Ptr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_cond_destroy(c MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_cond_wait(c MutPtr[CVoid], m MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_cond_timedwait(c MutPtr[CVoid], m MutPtr[CVoid], ts Ptr[OsTimespec]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_cond_signal(c MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_cond_broadcast(c MutPtr[CVoid]) CInt
 
 @target(os = "macos")
@@ -301,12 +319,15 @@ extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start P
 extern "C" fn pthread_join(tid PthreadHandle, retval MutPtr[MutPtr[CVoid]]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn sched_yield() CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn clock_gettime(clk_id CInt, tp MutPtr[OsTimespec]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn nanosleep(req Ptr[OsTimespec], rem MutPtr[OsTimespec]) CInt
 
 @target(os = "macos")
@@ -450,6 +471,7 @@ pub fn os_thread_join(h ThreadHandle) {
 // =========================================================================
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn syscall(num Int, a0 Int, a1 Int, a2 Int, a3 Int, a4 Int, a5 Int) Int
 
 @target(os = "linux")
@@ -459,12 +481,15 @@ extern "C" fn pthread_create(tid MutPtr[PthreadHandle], attr Ptr[CVoid], start P
 extern "C" fn pthread_join(tid PthreadHandle, retval MutPtr[MutPtr[CVoid]]) CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn sched_yield() CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn clock_gettime(clk_id CInt, tp MutPtr[OsTimespec]) CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn nanosleep(req Ptr[OsTimespec], rem MutPtr[OsTimespec]) CInt
 
 @target(os = "linux")
@@ -519,9 +544,11 @@ pub fn os_mono_ms() Int {
 }
 
 @target(os = "linux")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_os_sync_prim_lifecycle")
 fn os_mu_alloc() OsMuHandle { OsMuHandle.from(os_alloc_zero(8).raw()) }
 
 @target(os = "linux")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_os_sync_prim_lifecycle")
 fn os_mu_free(mu OsMuHandle) { os_free(SyncRawPtr.from(mu.raw())) }
 
 @target(os = "linux")
@@ -559,9 +586,11 @@ fn os_mu_unlock(mu OsMuHandle) {
 }
 
 @target(os = "linux")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_os_sync_prim_lifecycle")
 fn os_cv_alloc() OsCvHandle { OsCvHandle.from(os_alloc_zero(8).raw()) }
 
 @target(os = "linux")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_os_sync_prim_lifecycle")
 fn os_cv_free(cv OsCvHandle) { os_free(SyncRawPtr.from(cv.raw())) }
 
 @target(os = "linux")
@@ -637,27 +666,35 @@ pub fn os_thread_join(h ThreadHandle) {
 // =========================================================================
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn InitializeSRWLock(srw MutPtr[CVoid])
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn AcquireSRWLockExclusive(srw MutPtr[CVoid])
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn TryAcquireSRWLockExclusive(srw MutPtr[CVoid]) UInt8
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn ReleaseSRWLockExclusive(srw MutPtr[CVoid])
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn InitializeConditionVariable(cv MutPtr[CVoid])
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn SleepConditionVariableSRW(cv MutPtr[CVoid], srw MutPtr[CVoid], ms UInt32, flags UInt32) CInt
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn WakeConditionVariable(cv MutPtr[CVoid])
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn WakeAllConditionVariable(cv MutPtr[CVoid])
 
 @target(os = "windows")
@@ -677,12 +714,15 @@ extern "C" fn WaitForSingleObject(handle WinHandle, ms UInt32) UInt32
 extern "C" fn CloseHandle(handle WinHandle) CInt
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn SwitchToThread() CInt
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn Sleep(ms UInt32)
 
 @target(os = "windows")
+@mem.no_heap
 extern "C" fn GetTickCount64() UInt64
 
 @target(os = "windows")
@@ -712,6 +752,7 @@ fn os_mu_alloc() OsMuHandle {
 }
 
 @target(os = "windows")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_os_sync_prim_lifecycle")
 fn os_mu_free(mu OsMuHandle) { os_free(SyncRawPtr.from(mu.raw())) }
 
 @target(os = "windows")
@@ -741,6 +782,7 @@ fn os_cv_alloc() OsCvHandle {
 }
 
 @target(os = "windows")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_os_sync_prim_lifecycle")
 fn os_cv_free(cv OsCvHandle) { os_free(SyncRawPtr.from(cv.raw())) }
 
 @target(os = "windows")

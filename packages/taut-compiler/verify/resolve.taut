@@ -359,6 +359,9 @@ impl Resolver {
                         let cty = self.resolve_ast_type_in_resolver(arena, d.ret_ty)
                         discard self.syms.insert(root_scope, SymKind.SymConst, d.name, cty, false, false)
                         self.const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
+                    } else if d.kind.tag() == syntax.DeclKind.DkStaticVar.tag() {
+                        let vty = self.resolve_ast_type_in_resolver(arena, d.ret_ty)
+                        discard self.syms.insert(root_scope, SymKind.SymVar, d.name, vty, true, false)
                     } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
                         if d.generic_params.len() > 0 {
                             self.check_generic_decl_defaults(arena, d)

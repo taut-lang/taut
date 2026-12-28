@@ -1507,4 +1507,56 @@ pub fn raw_load_bad_chk(p Int) Int {
 """
     let r_pcb = PureVerifier.check_source(ptr_chk_bad, false)
     testing.assert_true(!r_pcb.ok && r_pcb.has_code(DiagCode.E0622), "Std95 NEG 3: ptr_read MUST still fail @verify.checkfree (E0622)")
+
+    // POS 4 + NEG 4: `@static_global var`, `MutPtr.of`, `static_addr`, and `@mem.no_heap extern "C"`
+    let rt_no_heap_ok = """
+@static_global var g_ctr Int = 0
+@mem.no_heap
+extern "C" fn c_no_heap_probe(x Int) Int
+@mem.no_heap
+pub fn rt_probe_ok(x Int) Int {
+    let p = unsafe { static_addr(g_ctr) }
+    var tmp Int = x
+    let mp = unsafe { MutPtr.of(tmp) }
+    discard mp
+    discard p
+    let bits = (x.as(Float)).to_bits()
+    discard bits
+    unsafe { c_no_heap_probe(x) }
+}
+"""
+    let r_rt_ok = PureVerifier.check_source(rt_no_heap_ok, false)
+    testing.assert_true(!r_rt_ok.has_code(DiagCode.E0201), "POS 4a: @static_global var and MutPtr.of must resolve cleanly")
+    testing.assert_true(!r_rt_ok.has_code(DiagCode.E0701), "POS 4b: @mem.no_heap extern C + static_addr + MutPtr.of + to_bits must pass @mem.no_heap")
+
+    let rt_extern_chk_bad = """
+@mem.no_heap
+extern "C" fn c_no_heap_probe(x Int) Int
+@verify.checkfree
+pub fn rt_probe_chk_bad(x Int) Int {
+    unsafe { c_no_heap_probe(x) }
+}
+"""
+    let r_rt_chk = PureVerifier.check_source(rt_extern_chk_bad, false)
+    testing.assert_true(!r_rt_chk.ok && r_rt_chk.has_code(DiagCode.E0622), "NEG 4: @mem.no_heap extern C MUST still fail @verify.checkfree (E0622)")
+
+    // POS 5: `Ptr.add`, `T.type.offset_of`, `ptr_read(ptr_add(Ptr[UInt8], i))`, and nominal `type Addr = USize`
+    let rt_ptr_meta_ok = """
+pub type Addr = USize
+pub record Header { pub a Int, pub b Int }
+@mem.no_heap
+pub fn probe_ptr_add_offset(p Ptr[UInt8], a Addr) Int32 {
+    let off = Header.type.offset_of(b)
+    var b_addr = a
+    b_addr = Addr.from(a.raw().wrapping_add(off.wrapping_as(USize)))
+    discard b_addr
+    let v1 = unsafe { p.add(1).read() }
+    discard v1
+    unsafe { ptr_read(ptr_add(p, 0)).as(Int32) }
+}
+"""
+    let r_pm = PureVerifier.check_source(rt_ptr_meta_ok, false)
+    testing.assert_true(!r_pm.has_code(DiagCode.E0701), "POS 5a: Ptr.add + T.type.offset_of must pass @mem.no_heap")
+    testing.assert_true(!r_pm.has_code(DiagCode.E0411), "POS 5b: nominal USize type must preserve non-negative interval")
+    testing.assert_true(!r_pm.has_code(DiagCode.E0413), "POS 5c: ptr_read(ptr_add(Ptr[UInt8], 0)).as(Int32) must prove cleanly")
 }

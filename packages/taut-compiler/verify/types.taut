@@ -808,7 +808,7 @@ impl TypeTable {
         if name.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
             | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool"
-            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result"
+            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
             | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
             | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
         ) {

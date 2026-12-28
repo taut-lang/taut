@@ -186,12 +186,12 @@ impl CacheDepHasher {
         var dep_paths List[Text] = []
         let parsed = syntax.Parser.parse_source_with_recovery(src)
 
-        // 1. External `@verify.lean("path#thm")` proof files across all decls & impl methods
+        // 1. External `@verify.lean` / `@lean_model` ("path#thm") proof files across all decls & impl methods
         var di = 0
         while di < parsed.program.decls.len() {
             match tv.arena_get_decl(parsed.arena, parsed.program.decls[di]) {
                 Some(d) => {
-                    match cov_lean_pin(parsed.arena, d.attrs) {
+                    match cov_any_lean_pin(parsed.arena, d.attrs) {
                         Some(Ok((rel_pin, _))) => {
                             let resolved = cov_walk_up(base_dir, rel_pin, 6) ?? loader.PathUtil.join(repo_root, rel_pin)
                             CacheDepHasher.push_unique_path(dep_paths, resolved)
@@ -202,7 +202,7 @@ impl CacheDepHasher {
                         var mi = 0
                         while mi < d.methods.len() {
                             match tv.arena_get_decl(parsed.arena, d.methods[mi]) {
-                                Some(md) => match cov_lean_pin(parsed.arena, md.attrs) {
+                                Some(md) => match cov_any_lean_pin(parsed.arena, md.attrs) {
                                     Some(Ok((rel_pin, _))) => {
                                         let resolved = cov_walk_up(base_dir, rel_pin, 6)
                                             ?? loader.PathUtil.join(repo_root, rel_pin)

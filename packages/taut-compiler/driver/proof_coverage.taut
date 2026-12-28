@@ -898,23 +898,40 @@ pure fn cov_decl_has_nonvac_ensures(a sx.AstArena, d sx.DeclNode) Bool {
 pure fn cov_is_fn(d sx.DeclNode) Bool {
     d.kind.tag() == sx.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
 }
-pure fn cov_lean_pin(a sx.AstArena, attrs List[sx.AttrNode]) Option[Result[(Text, Text), Text]] {
+pure fn cov_parse_lean_pin_attr(
+    a sx.AstArena,
+    attrs List[sx.AttrNode],
+    attr_name Text
+) Option[Result[(Text, Text), Text]] {
     var i = 0
     while i < attrs.len() {
-        if attrs[i].path != "verify.lean" {
+        if attrs[i].path != attr_name {
             i = d_inc(i)
             continue
         }
-        if attrs[i].args.len() < 1 { return Some(Err("malformed `@verify.lean`: missing path#theorem")) }
-        let en = match tv.arena_get_expr(a, attrs[i].args[0]) { Some(v) => v, None => { return Some(Err("malformed `@verify.lean`")) } }
-        if !cov_ek(en, sx.ExprKind.ExStr) { return Some(Err("malformed `@verify.lean`: expected string")) }
+        let lbl = "`@" ++ attr_name ++ "`"
+        if attrs[i].args.len() < 1 { return Some(Err("malformed " ++ lbl ++ ": missing path#theorem")) }
+        let en = match tv.arena_get_expr(a, attrs[i].args[0]) { Some(v) => v, None => { return Some(Err("malformed " ++ lbl)) } }
+        if !cov_ek(en, sx.ExprKind.ExStr) { return Some(Err("malformed " ++ lbl ++ ": expected string")) }
         return match en.text.find("#") {
             Some(p) => if p == 0
-                || d_inc(p) >= en.text.len() { Some(Err("malformed `@verify.lean`: empty path/theorem")) } else { Some(Ok((en.text[0..p], en.text[d_inc(p)..en.text.len()]))) }
-            None => Some(Err("malformed `@verify.lean`: missing `#theorem`"))
+                || d_inc(p) >= en.text.len() { Some(Err("malformed " ++ lbl ++ ": empty path/theorem")) } else { Some(Ok((en.text[0..p], en.text[d_inc(p)..en.text.len()]))) }
+            None => Some(Err("malformed " ++ lbl ++ ": missing `#theorem`"))
         }
     }
     None
+}
+pure fn cov_lean_pin(a sx.AstArena, attrs List[sx.AttrNode]) Option[Result[(Text, Text), Text]] {
+    cov_parse_lean_pin_attr(a, attrs, "verify.lean")
+}
+pure fn cov_lean_model_pin(a sx.AstArena, attrs List[sx.AttrNode]) Option[Result[(Text, Text), Text]] {
+    cov_parse_lean_pin_attr(a, attrs, "lean_model")
+}
+pure fn cov_any_lean_pin(a sx.AstArena, attrs List[sx.AttrNode]) Option[Result[(Text, Text), Text]] {
+    match cov_lean_pin(a, attrs) {
+        Some(v) => Some(v)
+        None => cov_lean_model_pin(a, attrs)
+    }
 }
 
 fn cov_walk_up(start Text, rel Text, max_up Int) Option[Text]
@@ -1126,6 +1143,55 @@ impl ProofCoverageReporter {
                             return e
                         }
                         let e = m.ext(pr, th, sha, strength, pr ++ "#" ++ th ++ " (sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")"); return e
+                    }
+                    Err(e) => {
+                        let g = m.gap(CoverageGapReason.BrokenExternalLeanPin, e)
+                        return g
+                    }
+                }
+            }
+            None => {}
+        }
+        match cov_lean_model_pin(ctx.arena, d.attrs) {
+            Some(Err(e)) => { return m.gap(CoverageGapReason.BrokenExternalLeanPin, e) }
+            Some(Ok((pr, th))) => {
+                if d.is_pure {
+                    return m.gap(
+                        CoverageGapReason.BrokenExternalLeanPin,
+                        "`@lean_model` is restricted to non-pure runtime procedures (use `@verify.lean` on `pure fn`)"
+                    )
+                }
+                if has_ens && !has_nonvac_ens {
+                    return m.gap(CoverageGapReason.MissingEnsures, "vacuous/tautological `ensures` rejected (fail-closed)")
+                }
+                if vs.has_diag || vs.bad_cl > 0 {
+                    return m.gap(CoverageGapReason.UnprovedObligation, "unproved verification diagnostic despite `@lean_model`")
+                }
+                match sc.unann_ln {
+                    Some(ln) => {
+                        return m.gap(CoverageGapReason.NeedsInvariant, "loop at line " ++ text.from_int(ln) ++ " missing `invariant` despite `@lean_model`")
+                    }
+                    None => if sc.has_unproved_loop {
+                        return m.gap(CoverageGapReason.NeedsInvariant, "unverified loop missing `invariant` despite `@lean_model`")
+                    }
+                }
+                let pin_res = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+                    ctx.root,
+                    ctx.fdir,
+                    pr,
+                    th,
+                    d.name
+                )
+                match pin_res {
+                    Ok((_, sha, strength)) => {
+                        let e = m.ext(
+                            pr,
+                            th,
+                            sha,
+                            strength,
+                            pr ++ "#" ++ th ++ " (lean_model, sha256=" ++ (if sha.len() >= 12 { sha[0..12] } else { sha }) ++ "..., " ++ strength.label() ++ ")"
+                        )
+                        return e
                     }
                     Err(e) => {
                         let g = m.gap(CoverageGapReason.BrokenExternalLeanPin, e)

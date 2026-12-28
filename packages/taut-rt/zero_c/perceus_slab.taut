@@ -360,11 +360,13 @@ fn slab_page_size_class(page VirtAddr) Int {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_cache_empty_counter_nonneg")
 fn slab_cache_empty_count(cache VirtAddr) Int {
     cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end)).read_i64()
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_cache_empty_counter_nonneg")
 fn slab_cache_empty_add(cache VirtAddr, delta Int) {
     let p = cache.add_offset(TautMtCacheHdr.type.offset_of(pad_end))
     let next = p.read_i64().wrapping_add(delta)
@@ -372,6 +374,7 @@ fn slab_cache_empty_add(cache VirtAddr, delta Int) {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
 fn slab_page_unlink(cache VirtAddr, cls_raw Int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
@@ -395,6 +398,7 @@ fn slab_page_unlink(cache VirtAddr, cls_raw Int, page VirtAddr)
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
 fn slab_page_move_to_head(cache VirtAddr, cls_raw Int, page VirtAddr)
     requires 0 <= cls_raw && cls_raw < SLAB_NUM_CLASSES
 {
@@ -414,6 +418,7 @@ fn slab_page_move_to_head(cache VirtAddr, cls_raw Int, page VirtAddr)
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
 fn slab_page_unmark_empty(cache VirtAddr, page VirtAddr) {
     let flag_addr = page.add_offset(TautSlabPageHdr.type.offset_of(pad_cl0))
     if flag_addr.read_i64() != 0 {
@@ -439,6 +444,7 @@ fn slab_page_detach_and_release(cache VirtAddr, cls_raw Int, page VirtAddr)
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
 fn slab_page_evict_one_empty(cache VirtAddr, skip_cls Int) Bool {
     var c = 0
     while c < SLAB_NUM_CLASSES
@@ -465,6 +471,7 @@ fn slab_page_evict_one_empty(cache VirtAddr, skip_cls Int) Bool {
 /// `SLAB_HOT_RESERVE_PER_THREAD` (`4`) total per live thread; excess empty slabs are
 /// immediately unlinked and unmapped back to the OS (`munmap` / `VirtualFree`).
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
 fn slab_page_maybe_reclaim_empty(cache VirtAddr, page VirtAddr) {
     if cache.is_null() || page.is_null() {
         return
@@ -495,6 +502,7 @@ fn slab_page_maybe_reclaim_empty(cache VirtAddr, page VirtAddr) {
 /// Explicitly drains remote frees and unmaps EVERY 100% empty 64 KiB slab owned by `cache`
 /// (including the hot reserve), returning the number of OS pages released (`taut_zc_slab_trim`).
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
 fn slab_trim_cache(cache VirtAddr) Int {
     if cache.is_null() {
         return 0
@@ -527,6 +535,7 @@ fn slab_trim_cache(cache VirtAddr) Int {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_remote_splice_preserves_count")
 fn slab_page_splice_remote(page VirtAddr, raw_list UInt64) UInt32 {
     let head_u = raw_list & TF_PTR_MASK
     var cur = VirtAddr.from(head_u.wrapping_as(USize))
@@ -617,6 +626,7 @@ fn slab_abandon_cache_pages(cache VirtAddr) {
 // =========================================================================
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_take_block_within_page")
 fn slab_page_take_block(cache VirtAddr, page VirtAddr) VirtAddr {
     let lf_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_free))
     let blk = VirtAddr.from(lf_addr.read_i64().wrapping_as(USize))

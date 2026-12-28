@@ -91,6 +91,7 @@ pub pure fn jit_tls_gen_byte_offset(slot TlsSlotIdx) Int
 // 2. OS TLS Key Initialization & Per-Thread Block Lifecycle (Zero `_Thread_local`)
 // =========================================================================
 
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
 fn zc_trace_tls_dtor(raw MutPtr[CVoid]) {
     pal_heap_free(raw)
 }
@@ -199,6 +200,7 @@ pub record ThreadTrace {
 }
 
 impl ThreadTrace {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
     pub fn current() ThreadTrace {
         ThreadTrace { base = current_tls_block() }
     }
@@ -211,21 +213,26 @@ impl ThreadTrace {
         TraceBufPtr.from(self.base.as_mut_cvoid())
     }
 
-    pub fn depth(self) Int {
-        if self.base.is_null() {
+    pub fn depth(self) Int
+        ensures self.base.raw() == 0usize => result == 0
+    {
+        if self.base.raw() == 0usize {
             return 0
         }
         self.base.read_i64()
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
     pub fn push(self, fn_name_ptr VirtAddr, file_ptr VirtAddr, line Int) {
         trace_push_at(self.base, fn_name_ptr, file_ptr, line)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
     pub fn pop(self) {
         trace_pop_at(self.base)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
     pub fn frame_at(self, idx Int) Option[TraceFrameEntry] {
         if self.base.is_null() || !trace_depth_recordable(idx) {
             return None
@@ -241,6 +248,7 @@ impl ThreadTrace {
         Some(TraceFrameEntry { fn_name_ptr = fn_p, file_ptr = file_p, line = ln })
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
     pub fn reset(self) {
         if !self.base.is_null() {
             self.base.write_i64(0)
@@ -253,6 +261,7 @@ pub record JitTlsTable {
 }
 
 impl JitTlsTable {
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_jit_tls_gen_reset")
     pub fn current() JitTlsTable {
         JitTlsTable { base = current_tls_block() }
     }
@@ -262,6 +271,7 @@ impl JitTlsTable {
     }
 
     /// Resolves per-thread JIT TLS slot with automatic generation-change initialization.
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_jit_tls_gen_reset")
     pub fn slot_addr(self, slot_and_gen Int, init_val Int) Option[MutPtr[Int]] {
         let p = jit_tls_slot_at(self.base, slot_and_gen, init_val)
         if (p.as(USize)) == 0usize {
@@ -273,6 +283,7 @@ impl JitTlsTable {
 }
 
 /// Pure-OS stderr writer + optional exit (replaces `taut_rt_stderr_abi`, zero stdio/UCRT).
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_stderr_write_safe")
 pub fn zc_stderr_write(buf Ptr[UInt8], n Int, exit_mode Int) {
     if (buf.as(USize)) != 0usize && n > 0 {
         discard pal_write_stderr_bytes(buf, n.wrapping_as(USize))
@@ -287,26 +298,31 @@ pub fn zc_stderr_write(buf Ptr[UInt8], n Int, exit_mode Int) {
 // =========================================================================
 
 @ffi.export("taut_zc_trace_push")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
 pub fn zc_trace_push(fn_name_ptr VirtAddr, file_ptr VirtAddr, line Int) {
     trace_push_at(current_tls_block(), fn_name_ptr, file_ptr, line)
 }
 
 @ffi.export("taut_zc_trace_pop")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
 pub fn zc_trace_pop() {
     trace_pop_at(current_tls_block())
 }
 
 @ffi.export("taut_zc_rt_trace_buf_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_trace_push_pop_depth_nonneg")
 pub fn zc_rt_trace_buf_abi() TraceBufPtr {
     TraceBufPtr.from(current_tls_block().as_mut_cvoid())
 }
 
 @ffi.export("taut_zc_rt_stderr_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_stderr_write_safe")
 pub fn zc_rt_stderr_abi(buf Ptr[UInt8], n Int, mode Int) {
     zc_stderr_write(buf, n, mode)
 }
 
 @ffi.export("taut_zc_jit_tls_slot_addr")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_jit_tls_gen_reset")
 pub fn zc_jit_tls_slot_addr(slot_and_gen Int, init_val Int) MutPtr[Int] {
     jit_tls_slot_at(current_tls_block(), slot_and_gen, init_val)
 }

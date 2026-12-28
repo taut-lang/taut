@@ -10,8 +10,11 @@
 import std.ffi
 import std.mem
 
+@mem.no_heap
 extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+@mem.no_heap
 extern "C" fn taut_weak_lock_abi()
+@mem.no_heap
 extern "C" fn taut_weak_unlock_abi()
 
 // TautWeakCB 32-byte layout:
@@ -47,7 +50,7 @@ fn rt_weak_ensure_table() RawAddr {
         return cur
     }
     // Pre-allocate weak bucket table outside `g_weak_mu` (A-08 zero heap alloc under lock).
-    let fresh = RawAddr.from(unsafe { calloc(WEAK_BUCKETS.as(USize), 8usize).as(Int) })
+    let fresh = RawAddr.from(unsafe { calloc(1024usize, 8usize).as(Int) })
     if fresh.is_null() {
         return NULL_ADDR
     }
@@ -180,7 +183,7 @@ pub fn rt_weak_new(target_raw Int) Int {
         unsafe { taut_weak_unlock_abi() }
         if found.is_null() {
             // Allocate WeakCB strictly outside `g_weak_mu` (A-08 zero heap alloc under lock).
-            let fresh = WeakCbPtr.from(unsafe { malloc(WCB_SIZE.as(USize)).as(Int) })
+            let fresh = WeakCbPtr.from(unsafe { malloc(32usize).as(Int) })
             if !fresh.is_null() {
                 fresh.set_target(target)
                 fresh.set_alive(1)

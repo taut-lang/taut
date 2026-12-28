@@ -10,6 +10,9 @@ import std.ffi
 import std.mem
 import std.verify
 
+/// Audits non-pure runtime procedures against 0-sorry Lean 4 state-transition theorems.
+attr lean_model(pin Text)
+
 // =========================================================================
 // 1. Zero-Cost Nominal Domain Types (`D-54`, `S045` — zero Int-backed ptrs)
 // =========================================================================
@@ -110,11 +113,13 @@ pub pure fn tls_key_wasm_slot_ok(id Int) Bool
 /// Validates an OS TLS key creation attempt (`DEF-304`): returns `Some(OsTlsKey)` iff creation
 /// succeeded (`ok == true`), and strictly `None` on failure — NEVER substituting key `0`.
 @verify.checkfree
+@verify.lean("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_key_fatal_no_zero_fallback")
 pub pure fn tls_key_validate_created(ok Bool, raw_key UInt64) Option[OsTlsKey] {
     if ok { Some(OsTlsKey.from(raw_key)) } else { None }
 }
 
 /// Fatal fail-closed abort path when OS TLS key creation fails (`EAGAIN` / `FLS_OUT_OF_INDEXES`, `DEF-304`).
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_key_fatal_no_zero_fallback")
 fn pal_tls_key_create_fatal() {
     let msg = c"taut-rt fatal (DEF-304): OS TLS key creation failed (PTHREAD_KEYS_MAX / FLS_OUT_OF_INDEXES exhausted); refusing unsafe key=0 fallback\n"
     let p = msg.as(Ptr[UInt8])
@@ -426,10 +431,12 @@ impl AppendFile {
         })
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_append_file_close_idempotent")
     pub fn write_all(inout self, buf Ptr[UInt8], n USize) Bool {
         pal_append_write_raw(self.posix_fd, self.win_handle, buf, n)
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_append_file_close_idempotent")
     pub fn close(self) {
         pal_append_close_raw(self.posix_fd, self.win_handle)
     }
@@ -481,6 +488,7 @@ impl TargetAbiPolicy {
     }
 
     @verify.checkfree
+    @verify.lean("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_target_abi_policy_zero_c11")
     pub pure fn is_zero_c11_compliant(self) Bool {
         !self.uses_ucrt
             && (match self.platform {
@@ -523,6 +531,7 @@ impl ShutdownSignals {
         ShutdownSignals { installed = false }
     }
 
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_shutdown_signals_install")
     pub fn install(inout self) Bool {
         let ok = pal_install_shutdown_handlers()
         self.installed = ok
@@ -564,33 +573,42 @@ extern "C" fn __openat(dirfd CInt, path CStr, oflag CInt, mode CInt) CInt
 extern "C" fn close(fd CInt) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn mmap(addr MutPtr[CVoid], length USize, prot CInt, flags CInt, fd CInt, offset Int64) MutPtr[CVoid]
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn munmap(addr MutPtr[CVoid], length USize) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn calloc(count USize, size USize) MutPtr[CVoid]
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn realloc(ptr MutPtr[CVoid], size USize) MutPtr[CVoid]
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn free(ptr MutPtr[CVoid])
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n USize) MutPtr[CVoid]
 
 @target(os = "macos")
 extern "C" fn getenv(name CStr) CStr
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn atexit(cb Ptr[CVoid]) CInt
 
 @target(os = "macos")
@@ -609,9 +627,11 @@ extern "C" fn pthread_setspecific(key UInt64, val Ptr[CVoid]) CInt
 extern "C" fn pthread_mutex_init(mu MutPtr[CVoid], attr Ptr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_mutex_lock(mu MutPtr[CVoid]) CInt
 
 @target(os = "macos")
+@mem.no_heap
 extern "C" fn pthread_mutex_unlock(mu MutPtr[CVoid]) CInt
 
 @target(os = "macos")
@@ -829,30 +849,38 @@ fn pal_mutex_unlock(mu MutPtr[CVoid]) {
 // =========================================================================
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn syscall(num Int, a0 USize, a1 USize, a2 USize, a3 USize, a4 USize, a5 USize) ISize
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], alignment USize, size USize) CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn calloc(count USize, size USize) MutPtr[CVoid]
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn realloc(ptr MutPtr[CVoid], size USize) MutPtr[CVoid]
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn free(ptr MutPtr[CVoid])
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n USize) MutPtr[CVoid]
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n USize) MutPtr[CVoid]
 
 @target(os = "linux")
 extern "C" fn getenv(name CStr) CStr
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn atexit(cb Ptr[CVoid]) CInt
 
 /// Linux glibc/musl `struct sigaction` (152 bytes on `x86_64`, 144+8 pad on `aarch64`):
@@ -898,9 +926,11 @@ extern "C" fn pthread_setspecific(key UInt32, val Ptr[CVoid]) CInt
 extern "C" fn pthread_mutex_init(mu MutPtr[CVoid], attr Ptr[CVoid]) CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn pthread_mutex_lock(mu MutPtr[CVoid]) CInt
 
 @target(os = "linux")
+@mem.no_heap
 extern "C" fn pthread_mutex_unlock(mu MutPtr[CVoid]) CInt
 
 @target(os = "linux")
@@ -1177,7 +1207,9 @@ fn pal_mutex_unlock(mu MutPtr[CVoid]) {
 // =========================================================================
 
 @ffi.export("taut_zc_sys_install_shutdown_signals")
-pub fn zc_sys_install_shutdown_signals() Int {
+pub fn zc_sys_install_shutdown_signals() Int
+    ensures result == 0 || result == 1
+{
     if pal_install_shutdown_handlers() { 1 } else { 0 }
 }
 

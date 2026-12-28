@@ -409,7 +409,9 @@ impl AtomicWord64 {
     }
 
     @verify.checkfree
-    pub pure fn is_valid_lane(byte_offset Int, width SubwordWidth) Bool {
+    pub pure fn is_valid_lane(byte_offset Int, width SubwordWidth) Bool
+        ensures (byte_offset < 0 || byte_offset > 7) => !result
+    {
         let w = width.bytes()
         0 <= byte_offset && byte_offset <= 8 - w && (byte_offset % w) == 0
     }
@@ -473,22 +475,27 @@ impl SubwordAtomic {
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_subword_store_lane_only")
     pub fn load(self) UInt64 {
         subword_load_raw(self.addr, self.width)
     }
 
     @mem.no_heap
-    pub fn load_signed(self) Int {
+    pub fn load_signed(self) Int
+        ensures -2147483648 <= result && result <= 2147483647
+    {
         subword_sign_extend_i64(subword_load_raw(self.addr, self.width), self.width)
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_subword_store_lane_only")
     pub fn store(self, val UInt64) {
         subword_store_raw(self.addr, self.width, val)
     }
 
     /// Lock-free sub-word CAS returning the previous lane value (exact `taut_os_atomic_sub_cas_abi` contract).
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_subword_store_lane_only")
     pub fn cas(self, expected UInt64, desired UInt64) UInt64 {
         subword_cas_raw(self.addr, self.width, expected, desired)
     }
@@ -535,6 +542,7 @@ impl MmioAccess {
     }
 
     @verify.checkfree
+    @verify.lean("packages/taut-rt/proofs/ZeroCSubwordAtomic.lean#thm_subword_no_boundary_cross")
     pub pure fn is_aligned_for(self, byte_width Int) Bool
         requires byte_width == 1 || byte_width == 2 || byte_width == 4 || byte_width == 8
     {
@@ -543,12 +551,18 @@ impl MmioAccess {
     }
 
     @mem.no_heap
-    pub fn read(self, kind VolatileAccessKind) Int {
+    pub fn read(self, kind VolatileAccessKind) Int
+        ensures self.addr.raw() == 0usize => result == 0
+    {
+        if self.addr.raw() == 0usize { return 0 }
         mmio_read_raw(self.addr, kind)
     }
 
     @mem.no_heap
-    pub fn write(self, val Int, width Int) Bool {
+    pub fn write(self, val Int, width Int) Bool
+        ensures self.addr.raw() == 0usize => !result
+    {
+        if self.addr.raw() == 0usize { return false }
         mmio_write_raw(self.addr, val, width)
     }
 }
@@ -573,18 +587,21 @@ pub fn zc_sched_get_preempt_flag_abi() Int {
 
 @mem.no_heap
 @ffi.export("taut_zc_os_atomic_sub_load_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_subword_store_lane_only")
 pub fn zc_os_atomic_sub_load_abi(addr VirtAddr, width Int) Int {
     subword_load_raw(addr, SubwordWidth.from_raw_width(width)).wrapping_as(Int)
 }
 
 @mem.no_heap
 @ffi.export("taut_zc_os_atomic_sub_store_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_subword_store_lane_only")
 pub fn zc_os_atomic_sub_store_abi(addr VirtAddr, width Int, val Int) {
     subword_store_raw(addr, SubwordWidth.from_raw_width(width), val.wrapping_as(UInt64))
 }
 
 @mem.no_heap
 @ffi.export("taut_zc_os_atomic_sub_cas_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_subword_store_lane_only")
 pub fn zc_os_atomic_sub_cas_abi(addr VirtAddr, width Int, expected Int, desired Int) Int {
     subword_cas_raw(
         addr,
@@ -596,13 +613,18 @@ pub fn zc_os_atomic_sub_cas_abi(addr VirtAddr, width Int, expected Int, desired 
 
 @mem.no_heap
 @ffi.export("taut_zc_volatile_read")
-pub fn zc_volatile_read(addr VirtAddr, width_signed Int) Int {
+pub fn zc_volatile_read(addr VirtAddr, width_signed Int) Int
+    ensures addr.raw() == 0usize => result == 0
+{
+    if addr.raw() == 0usize { return 0 }
     mmio_read_raw(addr, VolatileAccessKind.from_width_signed(width_signed))
 }
 
 @mem.no_heap
 @ffi.export("taut_zc_volatile_write")
-pub fn zc_volatile_write(addr VirtAddr, val Int, width Int) Int {
+pub fn zc_volatile_write(addr VirtAddr, val Int, width Int) Int
+    ensures result == 0
+{
     discard mmio_write_raw(addr, val, width)
     0
 }

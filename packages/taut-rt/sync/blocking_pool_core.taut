@@ -43,7 +43,7 @@ fn rt_blk_ensure_init() {
         let mu = unsafe { taut_os_mu_alloc() }.raw()
         let cv = unsafe { taut_os_cv_alloc() }.raw()
         let nf_cv = unsafe { taut_os_cv_alloc() }.raw()
-        let q = unsafe { calloc(BLK_Q_CAP.as(USize), 8usize).as(Int) }
+        let q = unsafe { calloc(4096usize, 8usize).as(Int) }
         unsafe {
             g_blk_mu = mu
             g_blk_cv = cv
@@ -107,7 +107,7 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
 @ffi.export("taut_sched_submit_blocking")
 pub fn rt_sched_submit_blocking(fn_ptr OsFnPtr, arg Int) Int {
     rt_blk_ensure_init()
-    let req = SyncAddr.from(unsafe { calloc(1usize, BR_SIZE.as(USize)).as(Int) })
+    let req = SyncAddr.from(unsafe { calloc(1usize, 48usize).as(Int) })
     req.offset(BR_OFF_FN).wr(fn_ptr.raw().wrapping_as(Int))
     req.offset(BR_OFF_ARG).wr(arg)
     req.offset(BR_OFF_MU).wr(unsafe { taut_os_mu_alloc() }.raw())
@@ -260,6 +260,9 @@ pub fn rt_net_dns_async_start(host_text Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_net_dns_async_take")
-pub fn rt_net_dns_async_take(req_ptr SyncAddr) Int {
+pub fn rt_net_dns_async_take(req_ptr SyncAddr) Int
+    ensures req_ptr.raw() == 0 => result == 0
+{
+    if req_ptr.raw() == 0 { return 0 }
     rt_sched_blocking_take(req_ptr)
 }

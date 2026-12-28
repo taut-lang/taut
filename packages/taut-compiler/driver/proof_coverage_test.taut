@@ -1538,3 +1538,86 @@ pub pure fn neg_lock_state(is_empty Bool) LockClass
         i = d_inc(i)
     }
 }
+
+@test
+fn test_lean_model_impure_runtime_positive_and_6_negative_controls() {
+    let root = cov_test_repo_root()
+    let src = """
+attr lean_model(pin Text)
+
+// POS 0: Non-pure Unit runtime procedure with verified loop invariant, 0 diags, audited 0-sorry Lean theorem
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_pos_verified_unit(n Int)
+    requires n >= 0 && n <= 16
+{
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        i += 1
+    }
+}
+
+// NEG 1: `@lean_model` on `pure fn` MUST fail closed (pure fns must use `@verify.lean`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub pure fn rt_neg_pure_rejected(x Int) Int { x }
+
+// NEG 2: `@lean_model` with missing theorem MUST fail closed (`BrokenExternalLeanPin`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_does_not_exist")
+pub fn rt_neg_missing_thm(x Int) { let y = x; discard y }
+
+// NEG 3: `@lean_model` with unproved conditionally-stalling loop (missing invariant) MUST fail closed (`NeedsInvariant`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_neg_unproved_loop(n Int)
+    requires n >= 0 && n <= 16
+{
+    var i = 0
+    while i < n {
+        if i < 5 { i += 1 }
+    }
+}
+
+// NEG 4: `@lean_model` with `@mem.no_heap` violation MUST fail closed (`UnprovedObligation`)
+@mem.no_heap
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_neg_noheap_viol(x Int) {
+    let xs = [x]
+    discard len(xs)
+}
+
+// NEG 5: `@lean_model` with `unsafe` block MUST fail closed (`UnsafeOrExtern`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+pub fn rt_neg_unsafe(x Int) {
+    unsafe { discard x }
+}
+
+// NEG 6: `@lean_model` with malformed missing `#theorem` MUST fail closed (`BrokenExternalLeanPin`)
+@lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean")
+pub fn rt_neg_malformed(x Int) { let y = x; discard y }
+"""
+    let cov = match ProofCoverageReporter.analyze_source("lean_model_controls.taut", src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov.total_fns == 7 && cov.external_lean == 1 && cov.needs_proof == 6) {
+        io.println(cov.render_markdown())
+        assert false
+    }
+    assert cov.entries[0].fn_name == "rt_pos_verified_unit"
+        && cov.entries[0].bucket.tag() == ProofCoverageBucket.ExternalLeanProved.tag()
+    assert cov.entries[1].fn_name == "rt_neg_pure_rejected"
+        && cov.entries[1].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
+    assert cov.entries[2].fn_name == "rt_neg_missing_thm"
+        && cov.entries[2].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
+    assert cov.entries[3].fn_name == "rt_neg_unproved_loop"
+        && cov.entries[3].gap_reason.tag() == CoverageGapReason.NeedsInvariant.tag()
+    assert cov.entries[4].fn_name == "rt_neg_noheap_viol"
+        && cov.entries[4].gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+    assert cov.entries[5].fn_name == "rt_neg_unsafe"
+        && cov.entries[5].gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+    assert cov.entries[6].fn_name == "rt_neg_malformed"
+        && cov.entries[6].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
+}
