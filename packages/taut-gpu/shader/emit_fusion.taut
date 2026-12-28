@@ -25,12 +25,12 @@ pure fn sh_extract_elementwise_stage(blk json.JsonValue, out_buf Text) ElemStage
     match blk.get("s") {
         Some(json.JArr(stmts)) => {
             for s in stmts {
-                let sk = match s.get_str("k") { Some(v) => v, None => "" }
+                let sk = s.get_str("k") ?? ""
                 if sk == "let" {
-                    let nm = match s.get_str("n") { Some(v) => v, None => "" }
+                    let nm = s.get_str("n") ?? ""
                     match s.get("v") {
                         Some(v) => {
-                            let vk = match v.get_str("k") { Some(x) => x, None => "" }
+                            let vk = v.get_str("k") ?? ""
                             if vk == "call" {
                                 match v.get("c") {
                                     Some(c) => {
@@ -87,7 +87,7 @@ pure fn sh_extract_elementwise_stage(blk json.JsonValue, out_buf Text) ElemStage
     match inner_blk.get("s") {
         Some(json.JArr(stmts)) => {
             for s in stmts {
-                let sk = match s.get_str("k") { Some(v) => v, None => "" }
+                let sk = s.get_str("k") ?? ""
                 if sk == "assign" && match s.get_str("op") { Some(o) => o == "=", None => false } {
                     match s.get("t") {
                         Some(lhs) => {
@@ -118,7 +118,9 @@ pure fn sh_extract_elementwise_stage(blk json.JsonValue, out_buf Text) ElemStage
 
 pure fn sh_fusion_temp_prefix(params List[FusedParamSpec]) Text {
     var guard = 0
-    while guard < 64 {
+    while guard < 64
+        invariant 0 <= guard && guard <= 64
+    {
         let cur = "tn_fused_tmp" ++ "_".repeat(guard)
         var clash = false
         for p in params {
@@ -163,7 +165,7 @@ pure fn sh_replace_map_val(inout m TextMap, from_v Text, to_v Text) {
     }
 }
 
-pub pure fn sh_emit_ast_fused_kernel(
+pure fn sh_emit_ast_fused_kernel(
     plan_fn Text,
     fused_name Text,
     eliminated_buf Text,
@@ -325,7 +327,7 @@ pub pure fn sh_emit_ast_fused_kernel(
     }
 }
 
-pub pure fn sh_emit_ast_fused_chain(
+pure fn sh_emit_ast_fused_chain(
     plan_fn Text,
     fused_name Text,
     eliminated_bufs List[Text],

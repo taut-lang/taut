@@ -1,6 +1,7 @@
 // Pure-Taut GPU Kernel IR Canonical JSON Serializer (`packages/taut-gpu/codegen/ir_json_emit.taut`).
 
 import std.encoding.json
+import std.verify
 
 pure fn gpu_expr_to_json(k GpuKernel, eidx ExprIdx, depth Int) json.JsonValue {
     if depth < 0 || depth > 64 {
@@ -82,6 +83,7 @@ pure fn gpu_expr_to_json(k GpuKernel, eidx ExprIdx, depth Int) json.JsonValue {
     obj
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
 pure fn gpu_stmts_to_json(k GpuKernel, sids List[StmtIdx], depth Int) json.JsonValue {
     var arr = json.JsonValue.array()
     if depth < 0 || depth > 64 {
@@ -144,6 +146,7 @@ pure fn gpu_stmts_to_json(k GpuKernel, sids List[StmtIdx], depth Int) json.JsonV
 
 impl GpuModule {
     /// Serializes this `GpuModule` into canonical JSON.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn to_json(self) json.JsonValue {
         var root = json.JsonValue.object()
         root.put("ir_version", json.JInt(GPU_IR_SCHEMA_VERSION))

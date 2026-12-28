@@ -9,9 +9,13 @@ import std.os.fs
 import std.os.io
 import std.os.path
 import std.text
+import std.verify
+
+attr lean_model(pin Text)
 
 impl GpuModule {
     /// Emits all shader artifacts for `target` cleanly without touching the filesystem.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_target(self, target GpuTargetKind) List[GpuShaderArtifact] {
         let mod_id = gpu_sanitize_ident(self.name)
         var out List[GpuShaderArtifact] = []
@@ -86,6 +90,7 @@ impl GpuCodegenCli {
     }
 
     /// Parses CLI arguments (`argv[1..]`) purely with zero I/O.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn parse_config(self, argv List[Text]) Result[GpuCliConfig, Text] {
         let parsed = args.parse_args(argv, ["ir", "target", "t", "out", "o"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
@@ -105,10 +110,7 @@ impl GpuCodegenCli {
         if ir_path.is_empty() {
             return Err("`--ir` path must not be empty")
         }
-        let raw_target = match parsed.get_opt("target") {
-            Some(t) => t
-            None => parsed.get_opt_or("t", "all")
-        }
+        let raw_target = parsed.get_opt("target") ?? parsed.get_opt_or("t", "all")
         let target = GpuTargetKind.parse(raw_target)?
         let verify_only = parsed.has_flag("verify-only")
         let as_json = parsed.has_flag("json")
@@ -130,6 +132,7 @@ impl GpuCodegenCli {
     }
 
     /// Executes parsing, fail-closed static safety verification, and shader emission.
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub fn execute(self, cfg GpuCliConfig) Int {
         if cfg.show_help {
             io.Console.println(GpuCodegenCli.usage())

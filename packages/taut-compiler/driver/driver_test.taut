@@ -2585,3 +2585,111 @@ fn test_def304_shared_lib_link_flags_linux_nodelete_and_cross_os_parity() {
     }
     assert win_has_shared && !win_has_nodelete
 }
+
+@test
+fn test_cov_strip_imports_hoists_pub_import_alias() {
+    let src = "pub import taut_gpu.common as hal\n\npub pure fn id_val(x Int) Int ensures result == x { x }\n"
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var imps List[Text] = []
+    let stripped = cov_strip_imports_preserve_lines(src, parsed, imps)
+    assert stripped.starts_with("// stripped")
+    assert imps.len() == 1 && imps[0] == "import taut_gpu.common as hal"
+}
+
+@test
+fn test_gpu_kernel_lean_model_discharges_e0410_only_fail_closed() {
+    let repo_root = env.Env.cwd()
+    let target_file = loader.PathUtil.join(repo_root, "packages/taut-ai/kernels/common.taut")
+    let hdr = "attr lean_model(pin Text)\n"
+    let pos_src = hdr
+        ++ "@gpu.kernel\n"
+        ++ "@lean_model(\"proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract\")\n"
+        ++ "pub fn k_ok(x List[Float32], inout out List[Float32], n Int) {\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < n invariant 0 <= i {\n"
+        ++ "        out[i] = x[i]\n"
+        ++ "        i += 1\n"
+        ++ "    }\n"
+        ++ "}\n"
+    let neg_src = hdr
+        ++ "@gpu.kernel\n"
+        ++ "@lean_model(\"proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract\")\n"
+        ++ "pub fn k_bad_div(x List[Int], inout out List[Int], d Int) {\n"
+        ++ "    out[0] = x[0] / d\n"
+        ++ "}\n"
+    match ProofCoverageReporter.analyze_source(target_file, pos_src, repo_root, false) {
+        Ok(pos_rep) => {
+            assert pos_rep.total_fns == 1 && pos_rep.external_lean == 1 && pos_rep.needs_proof == 0
+        }
+        Err(_) => { assert false }
+    }
+    match ProofCoverageReporter.analyze_source(target_file, neg_src, repo_root, false) {
+        Ok(neg_rep) => {
+            assert neg_rep.total_fns == 1 && neg_rep.external_lean == 0 && neg_rep.needs_proof == 1
+        }
+        Err(_) => { assert false }
+    }
+}
+
+@test
+fn test_bare_fn_and_method_same_name_clause_isolation() {
+    let repo_root = env.Env.cwd()
+    let target_file = loader.PathUtil.join(repo_root, "packages/taut-nn/autograd.taut")
+    // 1. Positive control: unproved method `Other.same_op` MUST NOT poison proved top-level `same_op`
+    let pos_src =
+    "pub record Other { pub v Int }\n"
+        ++ "impl Other {\n"
+        ++ "    pub pure fn same_op(self, x Int) Int ensures result > x { x }\n"
+        ++ "}\n"
+        ++ "pub pure fn same_op(x Int) Int ensures result == x { x }\n"
+    match ProofCoverageReporter.analyze_source(target_file, pos_src, repo_root, false) {
+        Ok(rep) => {
+            assert rep.total_fns == 2 && rep.auto_proved == 1 && rep.needs_proof == 1
+            var top_ok = false
+            var meth_bad = false
+            var i = 0
+            while i < rep.entries.len() {
+                if rep.entries[i].fn_name == "same_op"
+                    && rep.entries[i].bucket.tag() == ProofCoverageBucket.AutoProvedByKernel.tag() {
+                    top_ok = true
+                }
+                if rep.entries[i].fn_name == "Other.same_op"
+                    && rep.entries[i].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                    meth_bad = true
+                }
+                i = d_inc(i)
+            }
+            assert top_ok && meth_bad
+        }
+        Err(_) => { assert false }
+    }
+    // 2. Negative control: proved method `Good.bad_op` MUST NOT mask unproved top-level `bad_op`
+    let neg_src =
+    "pub record Good { pub v Int }\n"
+        ++ "impl Good {\n"
+        ++ "    pub pure fn bad_op(self, x Int) Int ensures result == x { x }\n"
+        ++ "}\n"
+        ++ "pub pure fn bad_op(x Int) Int ensures result > x { x }\n"
+    match ProofCoverageReporter.analyze_source(target_file, neg_src, repo_root, false) {
+        Ok(rep) => {
+            assert rep.total_fns == 2 && rep.auto_proved == 1 && rep.needs_proof == 1
+            var top_bad = false
+            var i = 0
+            while i < rep.entries.len() {
+                if rep.entries[i].fn_name == "bad_op"
+                    && rep.entries[i].bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                    top_bad = true
+                }
+                i = d_inc(i)
+            }
+            assert top_bad
+        }
+        Err(_) => { assert false }
+    }
+}

@@ -15,10 +15,12 @@
 //   - Exact CPU FP32 reference forward pass for numerical equivalence validation!
 
 import std.core as types
-import taut_gpu.tensor
+import std.verify
 import taut_gpu.metal as gpu
 import taut_gpu.metal as mps
 import taut_nn as safetensors
+
+attr lean_model(pin Text)
 
 /// Compile-time refined Transformer architecture configuration (supports MHA & GQA!).
 pub record TransformerConfig {
@@ -38,6 +40,7 @@ pub record TransformerConfig {
 
 /// Token embedding lookup: `out[t, d] = tok_emb[tok_ids[t], d]` (`Float16`).
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_embed_lookup_f16(
     tok_ids List[UInt32],
     tok_emb List[Float16],
@@ -61,6 +64,7 @@ pub fn tf_embed_lookup_f16(
 /// Llama RMSNorm in FP16 with FP32 variance accumulation:
 /// `out[t, d] = (x[t, d] * rsqrt(mean(x[t, :]^2) + 1e-5)) * weight[d]`.
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_rmsnorm_f16(
     x List[Float16],
     weight List[Float16],
@@ -93,6 +97,7 @@ pub fn tf_rmsnorm_f16(
 
 /// Rotary Positional Embedding (RoPE, `theta = 10000.0`) applied in-place to Q or K (`[T, H * Dh]`).
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_rope_f16(
     inout x List[Float16],
     params List[UInt32],
@@ -125,6 +130,7 @@ pub fn tf_rope_f16(
 
 /// Transposes `[T, H * Dh]` -> `[H, T, Dh]` so Apple MPS executes per-head GEMM contiguously!
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_transpose_to_heads_f16(
     src List[Float16],
     inout dst List[Float16],
@@ -146,6 +152,7 @@ pub fn tf_transpose_to_heads_f16(
 
 /// Writes new K/V projections `[T, H_kv * Dh]` into layer's KV-Cache `[H_kv, max_seq, Dh]` at `start_pos`.
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_kv_cache_write_f16(
     src List[Float16],
     inout cache List[Float16],
@@ -173,6 +180,7 @@ pub fn tf_kv_cache_write_f16(
 /// across all `n_heads` heads stored contiguously as `[n_heads, seq_len, max_seq]` so
 /// Apple MPS executes ALL heads of `Q@K^T`, `MPSMatrixSoftMax`, and `Probs@V` in 3 single batched dispatches!
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_causal_mask_f16(
     inout scores List[Float16],
     params List[UInt32],
@@ -195,6 +203,7 @@ pub fn tf_causal_mask_f16(
 
 /// Merges per-head attention context `[H, T, Dh]` -> `[T, H * Dh]` before O-Projection MPS GEMM.
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_transpose_from_heads_f16(
     src List[Float16],
     inout dst List[Float16],
@@ -216,6 +225,7 @@ pub fn tf_transpose_from_heads_f16(
 
 /// Fused Llama SwiGLU activation: `out[i] = (gate[i] / (1 + exp(-gate[i]))) * up[i]` (`Float16`).
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_swiglu_f16(
     gate List[Float16],
     up List[Float16],
@@ -234,6 +244,7 @@ pub fn tf_swiglu_f16(
 
 /// Residual stream addition in-place: `x[i] = x[i] + delta[i]` (`Float16`).
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_kernel_contract")
 pub fn tf_residual_add_f16(
     inout x List[Float16],
     delta List[Float16],
@@ -253,10 +264,15 @@ pub fn tf_residual_add_f16(
 // =========================================================================
 
 pure fn tf_init_f16_vec(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = list_filled(n, 0.0.as!(Float16))
+    let lim = if n > 0 { n } else { 0 }
+    var out List[Float16] = list_filled(lim, 0.0.as!(Float16))
     var i = 0
-    while i < n {
-        let h = ((seed * 1103515245 + i * 2654435761 + 1013904223) % 20001) - 10000
+    while i < lim
+        invariant 0 <= i && i <= lim && out.len() == lim
+    {
+        let mixed = wrapping { seed * 1103515245 + i * 2654435761 + 1013904223 }
+        let pos = mixed & 9223372036854775807
+        let h = (pos % 20001) - 10000
         let v = ((h.as(Float)) / 10000.0) * scale
         out[i] = v.as!(Float16)
         i += 1
@@ -265,7 +281,8 @@ pure fn tf_init_f16_vec(n Int, seed Int, scale Float) List[Float16] {
 }
 
 pure fn tf_init_ones_f16(n Int) List[Float16] {
-    list_filled(n, 1.0.as!(Float16))
+    let lim = if n > 0 { n } else { 0 }
+    list_filled(lim, 1.0.as!(Float16))
 }
 
 pub record TransformerWeightsF16 {
@@ -284,6 +301,7 @@ pub record TransformerWeightsF16 {
     lm_head_w    List[Float16] // [vocab, d_model]
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
 pub pure fn transformer_weights_init(cfg TransformerConfig, seed Int) TransformerWeightsF16 {
     let kv_dim = cfg.n_kv_heads * cfg.d_head
     let s_emb = 0.25
@@ -306,6 +324,7 @@ pub pure fn transformer_weights_init(cfg TransformerConfig, seed Int) Transforme
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
 pub pure fn transformer_param_count(cfg TransformerConfig) Int {
     let kv_dim = cfg.n_kv_heads * cfg.d_head
     let per_layer =
@@ -319,6 +338,7 @@ pub pure fn transformer_param_count(cfg TransformerConfig) Int {
 }
 
 /// Exports ALL Transformer FP16 weights to standard HuggingFace `.safetensors` binary format!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_safetensors_encode_contract")
 pub fn transformer_export_safetensors(w TransformerWeightsF16) Bytes {
     let c = w.cfg
     let kv_dim = c.n_kv_heads * c.d_head
@@ -348,6 +368,7 @@ pub fn transformer_export_safetensors(w TransformerWeightsF16) Bytes {
 }
 
 /// Zero-copy loads ALL Transformer FP16 weights back from `.safetensors` bytes!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_safetensors_parse_contract")
 pub fn transformer_load_safetensors(cfg TransformerConfig, raw Bytes) Result[TransformerWeightsF16, Text] {
     let sf = safetensors.safetensors_parse(raw)?
     let tok_emb = safetensors.safetensors_get_f16(sf, "tok_emb")?
@@ -427,6 +448,7 @@ pub record MpsTransformer {
 }
 
 impl MpsTransformer {
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
     pub fn from_weights(w TransformerWeightsF16) MpsTransformer {
         let c = w.cfg
         let msl = gpu_embedded_msl()
@@ -485,6 +507,7 @@ impl MpsTransformer {
         }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
     pub fn reset_kv_cache(inout self) {
         self.kv_pos = 0
     }
@@ -492,9 +515,13 @@ impl MpsTransformer {
     /// Executes an ENTIRE multi-layer Llama-3 GQA Transformer forward pass (`seq_len` tokens starting
     /// at `self.kv_pos`) in ONE single Apple MPS command buffer (`MpsBatch`), returning FP16 logits
     /// for the LAST token (`[vocab_size]`) and advancing `self.kv_pos += seq_len`!
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
     pub fn forward_tokens(inout self, tokens List[Int]) List[Float16] {
         let c = self.cfg
-        let seq_len = len(tokens)
+        let seq_len = tokens.len()
+        if seq_len <= 0 {
+            return []
+        }
         let start_pos = self.kv_pos
         let kv_len = start_pos + seq_len
         let d_model = c.d_model
@@ -504,14 +531,16 @@ impl MpsTransformer {
         let kv_dim = n_kv * d_head
         let d_ff = c.d_ff
         let max_t = c.max_seq_len
-        let raw_group = n_heads / n_kv
+        let raw_group = if n_kv > 0 { n_heads / n_kv } else { 1 }
         let group_size = if raw_group > 0 { raw_group } else { 1 }
         let attn_scale = (1.0.as(Float)) / (gpu_sqrt(d_head.as(Float32)).as(Float))
 
         // Upload token IDs once
-        var tids List[UInt32] = list_filled(seq_len, 0.as(UInt32))
+        var tids List[UInt32] = list_filled(seq_len, 0u32)
         var ti = 0
-        while ti < seq_len {
+        while ti < seq_len
+            invariant 0 <= ti && ti <= seq_len && tids.len() == seq_len
+        {
             tids[ti] = tokens[ti].as!(UInt32)
             ti += 1
         }
@@ -538,7 +567,9 @@ impl MpsTransformer {
 
         // 1. Transformer Decoder Layers (0..n_layers)
         var layer = 0
-        while layer < c.n_layers {
+        while layer < c.n_layers
+            invariant 0 <= layer
+        {
             let norm_off = layer * d_model * 2
             let wq_off = layer * d_model * d_model * 2
             let wkv_off = layer * kv_dim * d_model * 2
@@ -791,6 +822,7 @@ impl MpsTransformer {
     }
 
     /// Consumes `@linear self` and deterministically frees EVERY Metal buffer & pipeline!
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
     pub fn destroy(self) {
         let MpsTransformer {
             b_tok_emb,
@@ -879,12 +911,16 @@ impl MpsTransformer {
 }
 
 /// Greedy argmax over FP16 logits.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
 pub pure fn argmax_f16(logits List[Float16]) Int {
-    if len(logits) == 0 { return 0 }
+    let n = logits.len()
+    if n == 0 { return 0 }
     var best_i = 0
     var best_v Float32 = logits[0].as(Float32)
     var i = 1
-    while i < len(logits) {
+    while i < n
+        invariant 1 <= i && i <= n && 0 <= best_i && best_i < n
+    {
         let v Float32 = logits[i].as(Float32)
         if v > best_v {
             best_v = v
@@ -899,33 +935,60 @@ pub pure fn argmax_f16(logits List[Float16]) Int {
 // 4. Exact CPU FP32 Ground-Truth Reference Transformer (Cross-Verification)
 // =========================================================================
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_rmsnorm_forward_contract")
 pure fn cpu_rmsnorm_row(x List[Float32], x_off Int, w List[Float16], w_off Int, d Int) List[Float32] {
-    var ss Float32 = 0.0
-    var i = 0
-    while i < d {
-        let v = x[x_off + i]
-        ss = ss + v * v
-        i += 1
+    if d <= 0 {
+        []
+    } else {
+        var ss Float32 = 0.0
+        var i = 0
+        while i < d
+            invariant 0 <= i && i <= d
+        {
+            let xi = x_off + i
+            if xi >= 0 && xi < x.len() {
+                let v = x[xi]
+                ss = ss + v * v
+            }
+            i += 1
+        }
+        let inv = gpu_rsqrt(ss / (d.as(Float32)) + 0.00001)
+        var out List[Float32] = []
+        var j = 0
+        while j < d
+            invariant 0 <= j && j <= d && out.len() == j
+        {
+            let xi = x_off + j
+            let wi = w_off + j
+            let val Float32 = if xi >= 0 && xi < x.len() && wi >= 0 && wi < w.len() {
+                x[xi] * inv * (w[wi].as(Float32))
+            } else {
+                0.0
+            }
+            out.push(val)
+            j += 1
+        }
+        out
     }
-    let inv = gpu_rsqrt(ss / (d.as(Float32)) + 0.00001)
-    var out List[Float32] = list_filled(d, 0.0)
-    var j = 0
-    while j < d {
-        out[j] = x[x_off + j] * inv * (w[w_off + j].as(Float32))
-        j += 1
-    }
-    out
 }
 
 pure fn cpu_matvec_t_f16(x List[Float32], w List[Float16], w_off Int, out_d Int, in_d Int) List[Float32] {
+    if out_d <= 0 { return [] }
     var out List[Float32] = list_filled(out_d, 0.0)
     var o = 0
-    while o < out_d {
+    while o < out_d
+        invariant 0 <= o && o <= out_d && out.len() == out_d
+    {
         var acc Float32 = 0.0
         let row_off = w_off + o * in_d
         var k = 0
-        while k < in_d {
-            acc = acc + x[k] * (w[row_off + k].as(Float32))
+        while k < in_d && k < x.len()
+            invariant 0 <= k && out.len() == out_d
+        {
+            let wi = row_off + k
+            if wi >= 0 && wi < w.len() {
+                acc = acc + x[k] * (w[wi].as(Float32))
+            }
             k += 1
         }
         out[o] = acc
@@ -935,13 +998,17 @@ pure fn cpu_matvec_t_f16(x List[Float32], w List[Float16], w_off Int, out_d Int,
 }
 
 /// Exact CPU FP32 Llama-3 GQA Transformer reference (returns final-token FP32 logits `[vocab_size]`).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_mps_transformer_contract")
 pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int]) List[Float32] {
     let c = w.cfg
-    let seq_len = len(tokens)
+    let seq_len = tokens.len()
     let d_model = c.d_model
     let n_heads = c.n_heads
     let n_kv = c.n_kv_heads
     let d_head = c.d_head
+    if seq_len <= 0 || d_model <= 0 || n_heads <= 0 || n_kv <= 0 || d_head <= 0 {
+        return []
+    }
     let kv_dim = n_kv * d_head
     let d_ff = c.d_ff
     let raw_group = n_heads / n_kv
@@ -950,11 +1017,19 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
 
     var x List[Float32] = list_filled(seq_len * d_model, 0.0)
     var t = 0
-    while t < seq_len {
+    while t < seq_len
+        invariant 0 <= t
+    {
         let tok = tokens[t]
         var d = 0
-        while d < d_model {
-            x[t * d_model + d] = w.tok_emb[tok * d_model + d].as(Float32)
+        while d < d_model
+            invariant 0 <= d
+        {
+            let dst = t * d_model + d
+            let src = tok * d_model + d
+            if dst >= 0 && dst < x.len() && src >= 0 && src < w.tok_emb.len() {
+                x[dst] = w.tok_emb[src].as(Float32)
+            }
             d += 1
         }
         t += 1
@@ -968,7 +1043,9 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
     var act List[Float32] = list_filled(d_ff, 0.0)
 
     var layer = 0
-    while layer < c.n_layers {
+    while layer < c.n_layers
+        invariant 0 <= layer
+    {
         let norm_off = layer * d_model
         let wq_off = layer * d_model * d_model
         let wkv_off = layer * kv_dim * d_model
@@ -977,7 +1054,9 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
         let wff_out_off = layer * d_model * d_ff
 
         var ti = 0
-        while ti < seq_len {
+        while ti < seq_len
+            invariant 0 <= ti
+        {
             let xn = cpu_rmsnorm_row(x, ti * d_model, w.norm1_w, norm_off, d_model)
             var qv = cpu_matvec_t_f16(xn, w.wq, wq_off, d_model, d_model)
             var kv = cpu_matvec_t_f16(xn, w.wk, wkv_off, kv_dim, d_model)
@@ -985,49 +1064,69 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
 
             // Apply RoPE to Q and K
             var h = 0
-            while h < n_heads {
+            while h < n_heads
+                invariant 0 <= h
+            {
                 var p = 0
-                while p < d_head / 2 {
+                while p < d_head / 2
+                    invariant 0 <= p
+                {
                     let freq = 1.0f32 / gpu_pow(10000.0f32, ((2 * p).as(Float32)) / (d_head.as(Float32)))
                     let ang = (ti.as(Float32)) * freq
                     let cv = gpu_cos(ang)
                     let sv = gpu_sin(ang)
                     let idx0 = h * d_head + 2 * p
-                    let a0 = qv[idx0]
-                    let a1 = qv[idx0 + 1]
-                    qv[idx0] = a0 * cv - a1 * sv
-                    qv[idx0 + 1] = a0 * sv + a1 * cv
+                    if idx0 >= 0 && idx0 + 1 < qv.len() {
+                        let a0 = qv[idx0]
+                        let a1 = qv[idx0 + 1]
+                        qv[idx0] = a0 * cv - a1 * sv
+                        qv[idx0 + 1] = a0 * sv + a1 * cv
+                    }
                     p += 1
                 }
                 h += 1
             }
             var kh = 0
-            while kh < n_kv {
+            while kh < n_kv
+                invariant 0 <= kh
+            {
                 var p = 0
-                while p < d_head / 2 {
+                while p < d_head / 2
+                    invariant 0 <= p
+                {
                     let freq = 1.0f32 / gpu_pow(10000.0f32, ((2 * p).as(Float32)) / (d_head.as(Float32)))
                     let ang = (ti.as(Float32)) * freq
                     let cv = gpu_cos(ang)
                     let sv = gpu_sin(ang)
                     let idx0 = kh * d_head + 2 * p
-                    let a0 = kv[idx0]
-                    let a1 = kv[idx0 + 1]
-                    kv[idx0] = a0 * cv - a1 * sv
-                    kv[idx0 + 1] = a0 * sv + a1 * cv
+                    if idx0 >= 0 && idx0 + 1 < kv.len() {
+                        let a0 = kv[idx0]
+                        let a1 = kv[idx0 + 1]
+                        kv[idx0] = a0 * cv - a1 * sv
+                        kv[idx0 + 1] = a0 * sv + a1 * cv
+                    }
                     p += 1
                 }
                 kh += 1
             }
 
             var j = 0
-            while j < d_model {
-                q_all[ti * d_model + j] = qv[j]
+            while j < d_model && j < qv.len()
+                invariant 0 <= j
+            {
+                let dst = ti * d_model + j
+                if dst >= 0 && dst < q_all.len() { q_all[dst] = qv[j] }
                 j += 1
             }
             var jk = 0
-            while jk < kv_dim {
-                k_all[ti * kv_dim + jk] = kv[jk]
-                v_all[ti * kv_dim + jk] = vv[jk]
+            while jk < kv_dim && jk < kv.len() && jk < vv.len()
+                invariant 0 <= jk
+            {
+                let dst = ti * kv_dim + jk
+                if dst >= 0 && dst < k_all.len() && dst < v_all.len() {
+                    k_all[dst] = kv[jk]
+                    v_all[dst] = vv[jk]
+                }
                 jk += 1
             }
             ti += 1
@@ -1035,18 +1134,30 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
 
         // Causal GQA Attention + O-Projection + Residual + SwiGLU FFN + Residual
         var t2 = 0
-        while t2 < seq_len {
+        while t2 < seq_len
+            invariant 0 <= t2
+        {
             var h = 0
-            while h < n_heads {
+            while h < n_heads
+                invariant 0 <= h
+            {
                 let kv_h = h / group_size
                 let attn_len = t2 + 1
                 var mx Float32 = (-1000000.0).as(Float32)
                 var s = 0
-                while s < attn_len {
+                while s < attn_len && s < sc.len()
+                    invariant 0 <= s
+                {
                     var dot Float32 = 0.0
                     var d = 0
-                    while d < d_head {
-                        dot = dot + q_all[t2 * d_model + h * d_head + d] * k_all[s * kv_dim + kv_h * d_head + d]
+                    while d < d_head
+                        invariant 0 <= d
+                    {
+                        let qi = t2 * d_model + h * d_head + d
+                        let ki = s * kv_dim + kv_h * d_head + d
+                        if qi >= 0 && qi < q_all.len() && ki >= 0 && ki < k_all.len() {
+                            dot = dot + q_all[qi] * k_all[ki]
+                        }
                         d += 1
                     }
                     let val = dot * inv_sqrt_dh
@@ -1056,29 +1167,45 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
                 }
                 var sum_e Float32 = 0.0
                 var s2 = 0
-                while s2 < attn_len {
+                while s2 < attn_len && s2 < sc.len()
+                    invariant 0 <= s2
+                {
                     let e = gpu_exp(sc[s2] - mx)
                     sc[s2] = e
                     sum_e = sum_e + e
                     s2 += 1
                 }
+                let inv_sum = if sum_e > 0.0f32 { 1.0f32 / sum_e } else { 0.0f32 }
                 var d2 = 0
-                while d2 < d_head {
+                while d2 < d_head
+                    invariant 0 <= d2
+                {
                     var acc Float32 = 0.0
                     var s3 = 0
-                    while s3 < attn_len {
-                        acc = acc + (sc[s3] / sum_e) * v_all[s3 * kv_dim + kv_h * d_head + d2]
+                    while s3 < attn_len && s3 < sc.len()
+                        invariant 0 <= s3
+                    {
+                        let vi = s3 * kv_dim + kv_h * d_head + d2
+                        if vi >= 0 && vi < v_all.len() {
+                            acc = acc + (sc[s3] * inv_sum) * v_all[vi]
+                        }
                         s3 += 1
                     }
-                    ctx[h * d_head + d2] = acc
+                    let ci = h * d_head + d2
+                    if ci >= 0 && ci < ctx.len() { ctx[ci] = acc }
                     d2 += 1
                 }
                 h += 1
             }
             let o_proj = cpu_matvec_t_f16(ctx, w.wo, wo_off, d_model, d_model)
             var d3 = 0
-            while d3 < d_model {
-                x[t2 * d_model + d3] = x[t2 * d_model + d3] + o_proj[d3]
+            while d3 < d_model && d3 < o_proj.len()
+                invariant 0 <= d3
+            {
+                let xi = t2 * d_model + d3
+                if xi >= 0 && xi < x.len() {
+                    x[xi] = x[xi] + o_proj[d3]
+                }
                 d3 += 1
             }
 
@@ -1087,15 +1214,22 @@ pub pure fn cpu_transformer_forward_ref(w TransformerWeightsF16, tokens List[Int
             let gate = cpu_matvec_t_f16(hn, w.w_gate, wff_in_off, d_ff, d_model)
             let up = cpu_matvec_t_f16(hn, w.w_up, wff_in_off, d_ff, d_model)
             var fi = 0
-            while fi < d_ff {
+            while fi < d_ff && fi < gate.len() && fi < up.len() && fi < act.len()
+                invariant 0 <= fi
+            {
                 let g = gate[fi]
                 act[fi] = (g / (1.0f32 + gpu_exp(-g))) * up[fi]
                 fi += 1
             }
             let down = cpu_matvec_t_f16(act, w.w_down, wff_out_off, d_model, d_ff)
             var d4 = 0
-            while d4 < d_model {
-                x[t2 * d_model + d4] = x[t2 * d_model + d4] + down[d4]
+            while d4 < d_model && d4 < down.len()
+                invariant 0 <= d4
+            {
+                let xi = t2 * d_model + d4
+                if xi >= 0 && xi < x.len() {
+                    x[xi] = x[xi] + down[d4]
+                }
                 d4 += 1
             }
             t2 += 1

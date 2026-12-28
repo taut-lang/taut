@@ -565,6 +565,10 @@ pure fn eval_subst_rel_slice_lin(
         }
         syntax.ExprKind.ExField => match resolve_subst_arr_key(arena, eid, snames, sexprs, env, 0) {
             Some(k) => {
+                match env.get_sym_lin(k) {
+                    Some(sl) => { return Some(sl) }
+                    None => {}
+                }
                 let fiv = env.get(k)
                 if !fiv.empty && fiv.is_point() {
                     return Some(LinExpr.constant(fiv.lo))
@@ -658,6 +662,10 @@ pure fn prove_subst_req_conjunct(
     if op == syntax.BinOpKind.BinAnd.tag() {
         return prove_subst_req_conjunct(arena, en.lhs, snames, sexprs, env, v_inc(depth))
             && prove_subst_req_conjunct(arena, en.rhs, snames, sexprs, env, v_inc(depth))
+    }
+    if op == syntax.BinOpKind.BinOr.tag() {
+        return prove_subst_req_conjunct(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+            || prove_subst_req_conjunct(arena, en.rhs, snames, sexprs, env, v_inc(depth))
     }
     let is_eq = op == syntax.BinOpKind.BinEq.tag()
     let is_le = op == syntax.BinOpKind.BinLe.tag()

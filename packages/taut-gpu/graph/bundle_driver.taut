@@ -4,9 +4,11 @@
 // and Universal Tile-IR `_opt(...)` Plans (`D-75` Stage 1 Wave 1D).
 
 import std.text
+import std.verify
 import taut_gpu.shader
 import taut_gpu.tile
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
 pure fn bd_compile_graphs(bundle shader.ShaderBundle, mode GraphOptMode) Result[List[CompiledGraph], Text] {
     var out List[CompiledGraph] = []
     for tg_json in bundle.tensor_graphs {
@@ -18,6 +20,7 @@ pure fn bd_compile_graphs(bundle shader.ShaderBundle, mode GraphOptMode) Result[
 }
 
 /// Compiles a canonical `bundle_version = 2` GPU JSON bundle into the requested artifact string.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
 pub pure fn compile_gpu_bundle(raw_json Text, emit_kind Text, opt_spec Text) Result[Text, Text] {
     let bundle = shader.ShaderBundle.from_json(raw_json)?
     let kind = emit_kind.trim().to_ascii_lower()

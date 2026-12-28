@@ -5,6 +5,7 @@
 import std.encoding.json
 import std.ffi
 import std.text
+import std.verify
 
 @ffi.repr(UInt8)
 pub enum ShaderTarget {
@@ -207,9 +208,9 @@ pure fn sh_parse_int3(val Option[json.JsonValue]) (Bool, Int, Int, Int) {
     match val {
         Some(json.JArr(xs)) => {
             if xs.len() >= 3 {
-                let x = match xs[0].as_int() { Some(v) => v, None => 1 }
-                let y = match xs[1].as_int() { Some(v) => v, None => 1 }
-                let z = match xs[2].as_int() { Some(v) => v, None => 1 }
+                let x = xs[0].as_int() ?? 1
+                let y = xs[1].as_int() ?? 1
+                let z = xs[2].as_int() ?? 1
                 return (true, x, y, z)
             }
             (false, 1, 1, 1)
@@ -235,6 +236,7 @@ pure fn sh_parse_str_list(val Option[json.JsonValue]) List[Text] {
 }
 
 impl ShaderBundle {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
     pub pure fn from_json(raw Text) Result[ShaderBundle, Text] {
         let root = match json.parse(raw) {
             Ok(v) => v
@@ -243,22 +245,20 @@ impl ShaderBundle {
         ShaderBundle.from_json_value(root)
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
     pub pure fn from_json_value(root json.JsonValue) Result[ShaderBundle, Text] {
-        let mod_name = match root.get_str("module") {
-            Some(s) => s
-            None => "taut_gpu"
-        }
+        let mod_name = root.get_str("module") ?? "taut_gpu"
         var structs List[ShaderStruct] = []
         match root.get("structs") {
             Some(json.JArr(items)) => {
                 for it in items {
-                    let sname = match it.get_str("name") { Some(s) => s, None => "" }
+                    let sname = it.get_str("name") ?? ""
                     var fields List[ShaderStructField] = []
                     match it.get("fields") {
                         Some(json.JArr(fs)) => {
                             for f in fs {
-                                let fnm = match f.get_str("name") { Some(s) => s, None => "" }
-                                let fty = match f.get_str("ty") { Some(s) => s, None => "Float32" }
+                                let fnm = f.get_str("name") ?? ""
+                                let fty = f.get_str("ty") ?? "Float32"
                                 fields.push(ShaderStructField { name = fnm, ty = fty })
                             }
                         }
@@ -274,23 +274,23 @@ impl ShaderBundle {
         match root.get("kernels") {
             Some(json.JArr(items)) => {
                 for it in items {
-                    let kname = match it.get_str("name") { Some(s) => s, None => "" }
+                    let kname = it.get_str("name") ?? ""
                     let wg = sh_parse_int3(it.get("wg"))
                     let grid = sh_parse_int3(it.get("bounded_grid"))
-                    let is_bounded = match it.get_bool("is_bounded") { Some(b) => b, None => false }
-                    let mma = match it.get_bool("simdgroup_mma") { Some(b) => b, None => false }
+                    let is_bounded = it.get_bool("is_bounded") ?? false
+                    let mma = it.get_bool("simdgroup_mma") ?? false
                     var params List[ShaderParam] = []
                     match it.get("params") {
                         Some(json.JArr(ps)) => {
                             for p in ps {
-                                let pname = match p.get_str("name") { Some(s) => s, None => "" }
-                                let pty = match p.get_str("ty") { Some(s) => s, None => "Float32" }
-                                let ety = match p.get_str("elem_ty") { Some(s) => s, None => pty }
-                                let is_io = match p.get_bool("is_inout") { Some(b) => b, None => false }
-                                let is_b = match p.get_bool("is_buf") { Some(b) => b, None => false }
-                                let sw_b = match p.get_int("sw_bytes") { Some(v) => v, None => 0 }
-                                let sw_s = match p.get_bool("sw_signed") { Some(b) => b, None => false }
-                                let bf16 = match p.get_bool("bf16_buf") { Some(b) => b, None => false }
+                                let pname = p.get_str("name") ?? ""
+                                let pty = p.get_str("ty") ?? "Float32"
+                                let ety = p.get_str("elem_ty") ?? pty
+                                let is_io = p.get_bool("is_inout") ?? false
+                                let is_b = p.get_bool("is_buf") ?? false
+                                let sw_b = p.get_int("sw_bytes") ?? 0
+                                let sw_s = p.get_bool("sw_signed") ?? false
+                                let bf16 = p.get_bool("bf16_buf") ?? false
                                 params.push(
                                     ShaderParam {
                                         name = pname,
@@ -307,7 +307,7 @@ impl ShaderBundle {
                         }
                         _ => {}
                     }
-                    let body = match it.get("body") { Some(b) => b, None => json.JsonValue.object() }
+                    let body = it.get("body") ?? json.JsonValue.object()
                     kernels.push(
                         ShaderKernel {
                             name = kname,
@@ -334,16 +334,16 @@ impl ShaderBundle {
         match root.get("ast_graphs") {
             Some(json.JArr(gs)) => {
                 for g in gs {
-                    let gname = match g.get_str("fn_name") { Some(s) => s, None => "" }
-                    let bars = match g.get_int("barriers") { Some(v) => v, None => 0 }
-                    let slots = match g.get_int("vram_slots_used") { Some(v) => v, None => 0 }
+                    let gname = g.get_str("fn_name") ?? ""
+                    let bars = g.get_int("barriers") ?? 0
+                    let slots = g.get_int("vram_slots_used") ?? 0
                     var nodes List[ShaderAstNode] = []
                     match g.get("nodes") {
                         Some(json.JArr(ns)) => {
                             for n in ns {
-                                let kn = match n.get_str("kernel_name") { Some(s) => s, None => "" }
-                                let bb = match n.get_bool("barrier_before") { Some(b) => b, None => false }
-                                let fu = match n.get_bool("fused") { Some(b) => b, None => false }
+                                let kn = n.get_str("kernel_name") ?? ""
+                                let bb = n.get_bool("barrier_before") ?? false
+                                let fu = n.get_bool("fused") ?? false
                                 let (has_vs, vs) = match n.get_int("vram_slot") {
                                     Some(v) => (true, v)
                                     None => (false, 0)
@@ -365,10 +365,10 @@ impl ShaderBundle {
                     match g.get("fusions") {
                         Some(json.JArr(fs)) => {
                             for f in fs {
-                                let fnm = match f.get_str("fused_name") { Some(s) => s, None => "" }
-                                let k1 = match f.get_str("first_kernel") { Some(s) => s, None => "" }
-                                let k2 = match f.get_str("second_kernel") { Some(s) => s, None => "" }
-                                let eb = match f.get_str("eliminated_buffer") { Some(s) => s, None => "" }
+                                let fnm = f.get_str("fused_name") ?? ""
+                                let k1 = f.get_str("first_kernel") ?? ""
+                                let k2 = f.get_str("second_kernel") ?? ""
+                                let eb = f.get_str("eliminated_buffer") ?? ""
                                 let ck = sh_parse_str_list(f.get("chain_kernels"))
                                 let ebs = sh_parse_str_list(f.get("eliminated_buffers"))
                                 fusions.push(
@@ -399,10 +399,7 @@ impl ShaderBundle {
             _ => {}
         }
 
-        let contracts = match root.get("dispatch_contracts") {
-            Some(c) => c
-            None => json.JsonValue.object()
-        }
+        let contracts = root.get("dispatch_contracts") ?? json.JsonValue.object()
         var tensor_graphs List[json.JsonValue] = []
         match root.get("tensor_graphs") {
             Some(json.JArr(tgs)) => {
@@ -461,6 +458,7 @@ pub pure fn sh_map_scalar(name Text, target ShaderTarget) Text {
     if msl { "float" } else { "f32" }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_is_known_scalar(name Text) Bool {
     name == "Float16" || name == "BFloat16" || name == "Float32" || name == "Float"
         || name == "Float64" || name == "Int32" || name == "Int" || name == "Int64"
@@ -469,6 +467,7 @@ pub pure fn sh_is_known_scalar(name Text) Bool {
         || name == "Bytes" || name == "Bool"
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_join(xs List[Text], sep Text) Text {
     let b = text.TextBuilder.new()
     var first = true
@@ -482,6 +481,7 @@ pub pure fn sh_join(xs List[Text], sep Text) Text {
     b.finish()
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_align_up(off Int, align Int) Int {
     if off < 0 || off >= 1048576 {
         return off
@@ -499,6 +499,7 @@ pub pure fn sh_align_up(off Int, align Int) Int {
     off
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_strip_brackets(ty Text, pfx Text) Option[Text] {
     match ty.strip_prefix(pfx) {
         Some(rest) => {
@@ -512,6 +513,7 @@ pub pure fn sh_strip_brackets(ty Text, pfx Text) Option[Text] {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_map_type_str(ty Text, target ShaderTarget) Text {
     match sh_strip_brackets(ty, "List[") {
         Some(inner) => { return sh_map_type_str(inner, target) }
@@ -556,6 +558,7 @@ pub pure fn sh_zero_init_msl(cty Text) Option[Text] {
 }
 
 impl ShaderBundle {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
     pub pure fn collect_struct_field_types(self, target ShaderTarget) TextMap {
         var out = TextMap.new()
         for st in self.structs {
@@ -566,6 +569,7 @@ impl ShaderBundle {
         out
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
     pub pure fn collect_bf16_packed_structs(self) (TextMap, List[PackedStructField]) {
         var struct_words = TextMap.new()
         var fields List[PackedStructField] = []
@@ -630,15 +634,15 @@ pub pure fn sh_find_packed_field(
 // =========================================================================
 
 impl TextSet {
-    pub pure fn wgsl_global_name(inout self, owner Text, field Text) Text {
+    pure fn wgsl_global_name(inout self, owner Text, field Text) Text {
         let raw = owner ++ "__" ++ field
         let base = if raw.starts_with("__") { "tn" ++ raw } else { raw }
         var cand = base
         var suffix = 0
-        while !self.insert(cand) {
-            if suffix < 1048576 {
-                suffix += 1
-            }
+        while suffix < 1048576 && !self.insert(cand)
+            invariant 0 <= suffix && suffix <= 1048576
+        {
+            suffix += 1
             cand = base ++ "_" ++ suffix.to_text()
         }
         cand

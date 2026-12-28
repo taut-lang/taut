@@ -17,6 +17,7 @@
 // are verified at compile time via L0/Z3 contracts before execution.
 
 import std.core as types
+import std.verify
 import taut_gpu.attr as gpu
 
 /// Quantized & low-precision dependent element DType markers for declarative `@gpu.graph` tensors.
@@ -97,6 +98,7 @@ impl[DType] NdTensor[DType] {
     /// Zero-copy-friendly verified N-D reshape: preserves backing element count (`result.data.len() == self.data.len()`),
     /// so `let r Tensor[6, 4] = t.reshape([6, 4])` proves `prod([1,1,2,3,4]) == prod([6,4])` (`24 == 24`)
     /// at compile time and rejects `Tensor[5, 5]` (`24 != 25`) with a Z3 counterexample!
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_nd_reshape_preserves_numel")
     pub pure fn reshape(
         self,
         new_shape List[types.Positive[Int]],
@@ -158,6 +160,7 @@ impl NdTensor {
 
     /// Compile-time verified Batched Matrix Multiplication:
     /// `A: Tensor3D[B, M, K]`, `B: Tensor3D[B, K, N]` -> `Tensor3D[B, M, N]` (proves `result.data.len() == b * m * n`!).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_batch_matmul_bounds")
     pub pure fn batch_matmul(
         self,
         rhs NdTensor[Float32],
@@ -200,6 +203,7 @@ impl NdTensor {
     }
 
     /// Compile-time verified Last-Axis Broadcast Add (`Tensor[...Leading, D] + Tensor[D] -> Tensor[...Leading, D]`).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_broadcast_index_bounds")
     pub pure fn broadcast_add_last(
         self,
         bias NdTensor[Float32],
@@ -288,6 +292,7 @@ pub pure fn tensor2d_zeros_bf16(
 impl[DType] Tensor2D[DType] {
     /// Compile-time shape- & DType-verified matrix multiplication (`x @ w`): `[M, K, DType] @ [K, N, DType] -> [M, N, DType]`.
     /// Statically proves `self.cols == rhs.rows` (`E0440`), matching `DType` (`E0205`), and shape across Float32, Float16, BFloat16, and Float64.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tensor2d_matmul_bounds")
     pub pure fn matmul(self, rhs Tensor2D[DType]) Tensor2D[DType]
         requires self.rows <= 4096 && self.cols <= 4096 && rhs.cols <= 4096
         requires self.cols == rhs.rows
@@ -336,6 +341,7 @@ impl Tensor2D {
     }
 
     /// Compile-time shape-verified elementwise addition (`a + b`, supporting `[R, C] + [R, C]` and `[R, C] + [1, C]` broadcast).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_broadcast_index_bounds")
     pub pure fn add(self, rhs Tensor2D) Tensor2D
         requires self.rows <= 4096 && self.cols <= 4096
         requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
@@ -355,6 +361,7 @@ impl Tensor2D {
     }
 
     /// Compile-time shape-verified elementwise subtraction (`a - b`, supporting `[R, C] - [R, C]` and `[R, C] - [1, C]` broadcast).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_broadcast_index_bounds")
     pub pure fn sub(self, rhs Tensor2D) Tensor2D
         requires self.rows <= 4096 && self.cols <= 4096
         requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
@@ -374,6 +381,7 @@ impl Tensor2D {
     }
 
     /// Compile-time shape-verified elementwise Hadamard product (`a * b`, supporting `[R, C] * [R, C]` and `[R, C] * [1, C]` broadcast).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_broadcast_index_bounds")
     pub pure fn mul(self, rhs Tensor2D) Tensor2D
         requires self.rows <= 4096 && self.cols <= 4096
         requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols

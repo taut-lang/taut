@@ -2,13 +2,14 @@
 // Pure-Taut Multi-Backend Shader Emitters: Apple Metal MSL, WebGPU WGSL, NVIDIA CUDA,
 // AMD ROCm HIP, and Vulkan 1.3 SPIR-V GLSL 460 (`D-75` Stage 1 Wave 1D).
 
-import std.encoding.json
 import std.text
+import std.verify
 
 pure fn sh_mma_builtins() List[Text] {
     ["gpu_mma_zero", "gpu_mma_load_a", "gpu_mma_load_b", "gpu_mma_load_c", "gpu_mma_mad", "gpu_mma_store_sh"]
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
 pure fn sh_emit_shaders_core(bundle ShaderBundle, target ShaderTarget) Text {
     let b = text.TextBuilder.new()
     let msl = target.is_msl()
@@ -220,6 +221,7 @@ pure fn sh_emit_shaders_core(bundle ShaderBundle, target ShaderTarget) Text {
 }
 
 impl ShaderBundle {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_msl(self, extra_tensor_msl Text) Text {
         let msl = sh_emit_shaders_core(self, StMsl)
         var wants_mma = msl.contains("_tn_mma_c")
@@ -243,6 +245,7 @@ impl ShaderBundle {
         msl_out
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_wgsl(self, extra_tensor_wgsl Text) Text {
         var wgsl = sh_emit_shaders_core(self, StWgsl)
         if !extra_tensor_wgsl.is_empty() {
@@ -327,6 +330,7 @@ pure fn sh_translate_msl_body_to_cuda(body Text) Text {
 }
 
 impl ShaderBundle {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_cuda_or_hip(
         self,
         extra_tensor_src Text,
@@ -467,6 +471,7 @@ pure fn sh_glsl_type_from_msl(mt Text) (Text, Bool) {
 }
 
 impl ShaderBundle {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_spirv_glsl(self, extra_tensor_glsl Text) Text {
         let body = text.TextBuilder.new()
         var uses_f16 = false

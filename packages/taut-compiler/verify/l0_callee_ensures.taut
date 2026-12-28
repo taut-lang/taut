@@ -982,14 +982,14 @@ impl L0Env {
             }
             bfi = v_inc(bfi)
         }
-        let len_src_sym = "#len:" ++ src_var
+        self.transfer_var_type_tags_to_target(src_var, target_var, dst)
         let len_dst_sym = "#len:" ++ target_var
         var ri = 0
         while ri < self.rel_le.len() {
             let r = self.rel_le[ri]
-            let nl = if r.lhs == src_var { target_var } else if r.lhs == len_src_sym { len_dst_sym } else { r.lhs }
-            let nr = if r.rhs == src_var { target_var } else if r.rhs == len_src_sym { len_dst_sym } else { r.rhs }
-            if (nl != r.lhs || nr != r.rhs) && nl != nr {
+            let nl = rename_src_var_key(r.lhs, src_var, target_var)
+            let nr = rename_src_var_key(r.rhs, src_var, target_var)
+            if (key_mentions_src_var(r.lhs, src_var) || key_mentions_src_var(r.rhs, src_var)) && nl != nr {
                 dst.add_rel_le(nl, nr, r.max_diff)
                 dst.add_local_rel_le(nl, nr, r.max_diff)
             }
@@ -998,9 +998,9 @@ impl L0Env {
         var lri = 0
         while lri < self.ext.local_rel_le.len() {
             let r = self.ext.local_rel_le[lri]
-            let nl = if r.lhs == src_var { target_var } else if r.lhs == len_src_sym { len_dst_sym } else { r.lhs }
-            let nr = if r.rhs == src_var { target_var } else if r.rhs == len_src_sym { len_dst_sym } else { r.rhs }
-            if (nl != r.lhs || nr != r.rhs) && nl != nr {
+            let nl = rename_src_var_key(r.lhs, src_var, target_var)
+            let nr = rename_src_var_key(r.rhs, src_var, target_var)
+            if (key_mentions_src_var(r.lhs, src_var) || key_mentions_src_var(r.rhs, src_var)) && nl != nr {
                 dst.add_local_rel_le(nl, nr, r.max_diff)
             }
             lri = v_inc(lri)

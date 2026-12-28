@@ -4,6 +4,7 @@ import taut_nn.gpu
 
 // 4. Fused Llama-3.2 YaRN RoPE + FP16 KV Cache Write (Decode M=1)
 @gpu.kernel(workgroup_size = (32, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_rope_kv_write(
     inout q List[Float32],
     inout k List[Float32],
@@ -56,6 +57,7 @@ pub fn k_rope_kv_write(
 
 // 4b. Batched Llama-3.2 YaRN RoPE + FP16 KV Cache Write for Prompt Prefill
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_rope_kv_batch(
     inout q List[Float32],
     inout k List[Float32],
@@ -112,6 +114,7 @@ pub fn k_rope_kv_batch(
 
 // 5. Zero-Barrier Simdgroup Online-Softmax GQA Attention for Decode (4 heads/TG)
 @gpu.kernel(workgroup_size = (128, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_gqa_attn(
     q List[Float32],
     kc List[Float16],
@@ -141,7 +144,9 @@ pub fn k_gqa_attn(
             var acc1 Float32 = 0.0
 
             var t = 0
-            while t < seq_len {
+            while t < seq_len
+                invariant 0 <= t
+            {
                 let kbase = t * kv_stride + kvh_off
                 let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                 let score = gpu_simd_sum(prod) * p.f0
@@ -163,6 +168,7 @@ pub fn k_gqa_attn(
 
 // 5b. Zero-Barrier Simdgroup Causal GQA Attention for Batched Prefill -> Float16 directly for `o_proj` MMA!
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_gqa_prefill_attn(
     q List[Float32],
     kc List[Float16],
@@ -195,7 +201,9 @@ pub fn k_gqa_prefill_attn(
             var acc1 Float32 = 0.0
 
             var t = 0
-            while t < lim {
+            while t < lim
+                invariant 0 <= t
+            {
                 let kbase = t * kv_stride + kvh_off
                 let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                 let score = gpu_simd_sum(prod) * p.f0
@@ -219,6 +227,7 @@ pub fn k_gqa_prefill_attn(
 //     `p0 = n_tok`, `p1 = n_heads`, `p2 = n_kv`, `p3 = head_dim`, `p4 = has_freqs`, `f0 = rope_theta`
 //     Dispatch: grid = (1, n_heads, n_tok), tg = (32, 1, 1)
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_rope_pos_batch(
     inout q List[Float32],
     inout k List[Float32],
@@ -266,6 +275,7 @@ pub fn k_rope_pos_batch(
 // 5d. PagedAttention KV Cache Scatter (`BLOCK_SIZE = 16`, layout `[num_blocks, n_kv, 16, 64]` per layer)
 //     `p0 = n_tok`, `p1 = n_kv`, `p2 = head_dim (64)`
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_paged_kv_scatter(
     k List[Float32],
     v List[Float32],
@@ -302,6 +312,7 @@ pub fn k_paged_kv_scatter(
 //     Dispatch: grid = (ceil(n_heads / 4), B, 1), tg = (128, 1, 1)
 @gpu.kernel
 @gpu.specialize(k_paged_gqa_decode = Float16, k_paged_gqa_decode_f32 = Float32)
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_paged_gqa_decode_impl[OutT](
     q List[Float32],
     kc List[Float16],
@@ -336,13 +347,17 @@ pub fn k_paged_gqa_decode_impl[OutT](
 
             let n_blks = (slen + 15) >> 4
             var bi = 0
-            while bi < n_blks {
+            while bi < n_blks
+                invariant 0 <= bi
+            {
                 let phys_blk = block_tables[bt_base + bi].as(Int)
                 let blk_base = (phys_blk * n_kv + kvh) * 1024
                 let rem = slen - (bi << 4)
                 let t_end = if rem < 16 { rem } else { 16 }
                 var off = 0
-                while off < t_end {
+                while off < t_end
+                    invariant 0 <= off
+                {
                     let kbase = blk_base + (off << 6)
                     let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                     let score = gpu_simd_sum(prod) * p.f0
@@ -370,6 +385,7 @@ pub fn k_paged_gqa_decode_impl[OutT](
 //     `p0 = start_pos`, `p1 = n_heads`, `p2 = n_kv`, `p3 = head_dim (64)`, `p4 = n_new`, `f0 = attn_scale`
 //     Dispatch: grid = (ceil(n_new / 4), n_heads, 1), tg = (128, 1, 1)
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_paged_gqa_prefill(
     q List[Float32],
     kc List[Float16],
@@ -402,13 +418,17 @@ pub fn k_paged_gqa_prefill(
             var acc1 Float32 = 0.0
 
             var bi = 0
-            while bi < n_blks {
+            while bi < n_blks
+                invariant 0 <= bi
+            {
                 let phys_blk = block_table[bi].as(Int)
                 let blk_base = (phys_blk * n_kv + kvh) * 1024
                 let rem = lim - (bi << 4)
                 let t_end = if rem < 16 { rem } else { 16 }
                 var off = 0
-                while off < t_end {
+                while off < t_end
+                    invariant 0 <= off
+                {
                     let kbase = blk_base + (off << 6)
                     let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                     let score = gpu_simd_sum(prod) * p.f0
@@ -432,6 +452,7 @@ pub fn k_paged_gqa_prefill(
 
 // A2.5i. One-Time RoPE Inverse-Frequency Precomputation (`p0 = head_dim`, `p1 = has_freqs`, `f0 = rope_theta`)
 @gpu.kernel(workgroup_size = (64, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_precompute_rope_inv(freqs List[Float32], inout inv_out List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
     let hd = p.p0.as(Int)
@@ -451,6 +472,7 @@ pub fn k_precompute_rope_inv(freqs List[Float32], inout inv_out List[Float32], p
 //        Each TG owns 1 KV head and all `group_ratio` query heads (`tg = group_ratio * 32, grid = n_kv`).
 //        `p0 = pos`, `p1 = n_heads`, `p2 = n_kv`, `p3 = head_dim (64)`, `f0 = attn_scale`
 @gpu.kernel(workgroup_size = (128, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_attention_rope_contract")
 pub fn k_rope_gqa_decode(
     qkv List[Float32],
     inout kc List[Float16],
@@ -511,7 +533,9 @@ pub fn k_rope_gqa_decode(
             var acc1 Float32 = 0.0
 
             var t = 0
-            while t < pos {
+            while t < pos
+                invariant 0 <= t
+            {
                 let kbase = t * kv_dim + kvh_off
                 let prod = gpu_fma(q0, kc[kbase + idx0].as(Float32), q1 * (kc[kbase + idx1].as(Float32)))
                 let score = gpu_simd_sum(prod) * p.f0

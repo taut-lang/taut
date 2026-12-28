@@ -11,7 +11,7 @@
 #   3. `FFI_MAX <pkg> <N>` caps `unsafe`/`extern "C"` trust-boundary functions and may ONLY decrease.
 
 # ============================================================================
-# Section 1: Permanently Locked 100.0% Safe Packages & Modules (36/36 LOCKED_100)
+# Section 1: Permanently Locked 100.0% Safe Packages & Modules (39/39 LOCKED_100)
 # ============================================================================
 LOCKED_100 packages/taut-compiler/comptime (ffi_max=0)
 LOCKED_100 packages/taut-compiler/driver (ffi_max=0)
@@ -37,13 +37,16 @@ LOCKED_100 packages/taut-rt/zero_c (ffi_max=122)
 LOCKED_100 packages/taut-rt/sync (ffi_max=209)
 LOCKED_100 packages/taut-rt/core (ffi_max=224)
 
-# Tier-2 Domain & Tool Packages (13 LOCKED_100)
+# Tier-2 Domain & Tool Packages (16 LOCKED_100 — 100% of all packages/*!)
+LOCKED_100 packages/taut-ai (ffi_max=0)
 LOCKED_100 packages/taut-bindgen (ffi_max=0)
 LOCKED_100 packages/taut-db (ffi_max=15)
 LOCKED_100 packages/taut-desktop (ffi_max=0)
 LOCKED_100 packages/taut-evolve (ffi_max=0)
 LOCKED_100 packages/taut-game (ffi_max=0)
+LOCKED_100 packages/taut-gpu (ffi_max=279)
 LOCKED_100 packages/taut-math-proofs (ffi_max=0)
+LOCKED_100 packages/taut-nn (ffi_max=0)
 LOCKED_100 packages/taut-objc (ffi_max=18)
 LOCKED_100 packages/taut-pkg (ffi_max=0)
 LOCKED_100 packages/taut-polyglot (ffi_max=0)
@@ -55,5 +58,5 @@ LOCKED_100 packages/taut-web (ffi_max=0)
 # ============================================================================
 # Section 2: Shrink-Only Explicit Allowlist for Remaining <100% Packages (0 ALLOWLIST!)
 # ============================================================================
-# All 23/23 Tier-1 Core packages + 13/13 promoted Tier-2 Domain packages (36/36 total)
+# All 23/23 Tier-1 Core packages + 16/16 Tier-2 Domain packages (39/39 total — 100% of packages/*)
 # are permanently LOCKED_100 with 0 ALLOWLIST entries!

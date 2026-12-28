@@ -5,6 +5,7 @@
 
 import std.core as types
 import std.text
+import std.verify
 import std.math.numerics
 
 // =========================================================================
@@ -26,9 +27,15 @@ pub record DLViewDesc {
 }
 
 /// Checks whether any dimension with `shape[d] > 1` has `strides[d] == 0` (broadcast-aliased storage).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_dlpack_from_f16_list_contract")
 pub pure fn dlview_is_broadcast_aliased(shape List[Int], strides List[Int]) Bool {
+    if shape.len() == 0 || strides.len() == 0 {
+        return false
+    }
     var i = 0
-    while i < len(shape) && i < len(strides) {
+    while i < shape.len() && i < strides.len()
+        invariant i >= 0
+    {
         if shape[i] > 1 && strides[i] == 0 {
             return true
         }
@@ -44,15 +51,21 @@ pub pure fn dlpack_validate_zero_copy(
     v DLViewDesc,
     require_writable Bool,
     allow_implicit_copy Bool,
-) Result[types.NonNegative[Int], Text] {
+) Result[types.NonNegative[Int], Text]
+    ensures match result { Ok(n) => n >= 0 && n <= v.buffer_bytes, Err(_) => true }
+{
     if v.byte_offset < 0 {
         return Err("dlpack: negative byte_offset")
     }
-    let elem_bytes = numerics.dtype_byte_width(v.dtype)
-    if (v.byte_offset % elem_bytes) != 0 {
+    let elem_bytes Int = numerics.dtype_byte_width(v.dtype)
+    if elem_bytes <= 0 {
+        return Err("dlpack: invalid dtype byte width")
+    }
+    let safe_eb Int = if elem_bytes > 0 { elem_bytes } else { 1 }
+    if (v.byte_offset % safe_eb) != 0 {
         return Err("dlpack: byte_offset is misaligned for dtype " ++ numerics.dtype_name(v.dtype))
     }
-    if len(v.strides) > 0 && len(v.strides) != len(v.shape) {
+    if v.strides.len() > 0 && v.strides.len() != v.shape.len() {
         return Err("dlpack: strides rank does not match shape rank")
     }
     if require_writable && !v.writable {
@@ -67,38 +80,63 @@ pub pure fn dlpack_validate_zero_copy(
         }
     }
     let numel = numerics.checked_numel(v.shape)?
-    if numel == 0 {
+    if numel <= 0 {
         if v.byte_offset > v.buffer_bytes {
             return Err("dlpack: byte_offset exceeds buffer_bytes")
         }
-        return Ok(types.clamp_non_neg(v.byte_offset))
+        return Ok(v.byte_offset)
     }
-    // Compute max element index covered by `(shape, strides)`
+    if v.byte_offset > v.buffer_bytes {
+        return Err("dlpack: byte_offset exceeds buffer_bytes")
+    }
+    let max_span_elems = (v.buffer_bytes - v.byte_offset) / safe_eb
+    // Compute max element index covered by `(shape, strides)` without Int64 overflow.
     var max_elem_idx = 0
-    if len(v.strides) == 0 {
+    if v.strides.len() == 0 {
+        if numel > max_span_elems {
+            return Err("dlpack: view span exceeds backing buffer_bytes")
+        }
         max_elem_idx = numel - 1
     } else {
         var d = 0
-        while d < len(v.shape) {
+        while d < v.shape.len() && d < v.strides.len()
+            invariant 0 <= d && 0 <= max_elem_idx
+        {
+            let dim = v.shape[d]
+            if dim <= 0 {
+                return Err("dlpack: non-positive dimension in non-empty view")
+            }
             let st = v.strides[d]
             if st < 0 {
                 return Err("dlpack: negative stride unsupported in zero-copy view")
             }
-            max_elem_idx = max_elem_idx + (v.shape[d] - 1) * st
+            let span_d = dim - 1
+            if span_d > 0 && st > 0 {
+                if st > max_span_elems || span_d > (max_span_elems - max_elem_idx) / st {
+                    return Err("dlpack: view span exceeds backing buffer_bytes")
+                }
+                max_elem_idx = max_elem_idx + span_d * st
+            }
             d += 1
         }
     }
-    let req_bytes = v.byte_offset + (max_elem_idx + 1) * elem_bytes
-    if req_bytes > v.buffer_bytes {
+    if max_elem_idx >= max_span_elems {
         return Err("dlpack: view span exceeds backing buffer_bytes")
     }
-    Ok(types.clamp_non_neg(req_bytes))
+    let req_bytes = v.byte_offset + (max_elem_idx + 1) * safe_eb
+    if req_bytes < 0 || req_bytes > v.buffer_bytes {
+        return Err("dlpack: view span exceeds backing buffer_bytes")
+    }
+    Ok(req_bytes)
 }
 
 /// Releases one consumer handle on a DLPack managed buffer.
 /// Returns `(remaining_consumers, safe_to_free)` — deleter callback MUST NOT fire until `safe_to_free == true`!
-pub pure fn dlpack_release_consumer(active_consumers types.Positive[Int]) (types.NonNegative[Int], Bool) {
-    let rem = types.clamp_non_neg(active_consumers - 1)
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_dlpack_release_contract")
+pub pure fn dlpack_release_consumer(active_consumers types.Positive[Int]) (types.NonNegative[Int], Bool)
+    ensures result.0 == active_consumers - 1 && result.1 == (result.0 == 0)
+{
+    let rem = active_consumers - 1
     (rem, rem == 0)
 }
 
@@ -116,17 +154,11 @@ pub record OnnxNodeDesc {
 }
 
 pure fn onnx_op_supported(op Text) Bool {
-    op == "MatMul" ||
-    op == "Gemm" ||
-    op == "Add" ||
-    op == "Mul" ||
-    op == "Relu" ||
-    op == "Gelu" ||
-    op == "Softmax" ||
-    op == "LayerNormalization" ||
-    op == "RMSNormalization" ||
-    op == "QuantizeLinear" ||
-    op == "DequantizeLinear"
+    op.match(
+        "MatMul" | "Gemm" | "Add" | "Mul" | "Relu" | "Gelu"
+        | "Softmax" | "LayerNormalization" | "RMSNormalization"
+        | "QuantizeLinear" | "DequantizeLinear"
+    )
 }
 
 /// Validates an ONNX graph against Taut's supported opset window and quantization metadata contract.
@@ -135,9 +167,13 @@ pub pure fn onnx_validate_graph(
     nodes List[OnnxNodeDesc],
     min_opset types.Positive[Int],
     max_opset types.Positive[Int],
-) Result[types.NonNegative[Int], Text] {
+) Result[types.NonNegative[Int], Text]
+    ensures match result { Ok(n) => n == nodes.len() && n >= 0, Err(_) => true }
+{
     var i = 0
-    while i < len(nodes) {
+    while i < nodes.len()
+        invariant i >= 0
+    {
         let nd = nodes[i]
         if nd.opset < min_opset || nd.opset > max_opset {
             return Err("onnx node " ++ text.from_int(nd.node_id) ++ " (" ++ nd.op_type ++ "): opset " ++ text.from_int(nd.opset) ++ " outside supported range")
@@ -152,5 +188,5 @@ pub pure fn onnx_validate_graph(
         }
         i += 1
     }
-    Ok(types.clamp_non_neg(len(nodes)))
+    Ok(nodes.len())
 }

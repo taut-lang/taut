@@ -642,7 +642,13 @@ impl L0Verifier {
                     let fname = rinfo.fields[rfi].name
                     let fty = types.get(rinfo.fields[rfi].ty)
                     let fk = prefix ++ "." ++ fname
-                    let f_under = unwrap_underlying_int_head_name(arena, types, fty.name, 0)
+                    let ftid = record_direct_field_type_id_indexed(arena, types, rec_tn, fname)
+                    let f_under_tid = unwrap_underlying_int_head_tid(arena, types, ftid, 0)
+                    let f_under = if !f_under_tid.is_empty() {
+                        f_under_tid
+                    } else {
+                        unwrap_underlying_int_head_name(arena, types, fty.name, 0)
+                    }
                     let f_is_int = fty.is_int_scalar() || is_scalar_int_type_head(f_under, types)
                     let f_is_i64 = (f_under == "Int" || f_under == "Int64")
                         || (f_under.is_empty() && fty.kind.match(TyKind.TyInt | TyKind.TyInt64))
@@ -651,7 +657,6 @@ impl L0Verifier {
                     } else { "" }
                     let f_is_int_arr = fty.kind.tag() == TyKind.TyBytes.tag()
                         || (fty.kind.tag() == TyKind.TyList.tag() && is_scalar_int_type_head(f_el, types))
-                    let ftid = record_direct_field_type_id_indexed(arena, types, rec_tn, fname)
                     let fo = float_ag_oblig_for_ast_type(arena, ftid, types, 0)
                     let f_is_float = fty.kind.is_float_scalar() || fo.active
                     if f_is_int || f_is_i64 || f_is_int_arr || f_is_float {

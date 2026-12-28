@@ -4,9 +4,10 @@
 // StableHLO MLIR graphs directly through Google's XLA TPU compiler onto TPU TensorCore MXU systolic
 // arrays (v2 / v4 / v5e / v5p / v6e Trillium). Enforces leak-free HBM lifetimes via `@linear`!
 
-import std.core as types
 import std.text
 import std.ffi
+
+attr lean_model(pin Text)
 
 pub const TPU_F32  Int = 0
 pub const TPU_BF16 Int = 1
@@ -85,20 +86,20 @@ pub fn tpu_pjrt_minor() Int {
 }
 
 pub fn f32_list_to_bf16(xs List[Float32]) List[BFloat16] {
-    var out List[BFloat16] = list_filled(len(xs), 0.0.as!(BFloat16))
-    unsafe { tn_tpu_f32_to_bf16(list_data_ptr(xs), list_data_ptr(out), len(xs)) }
+    var out List[BFloat16] = list_filled(xs.len(), 0.0.as!(BFloat16))
+    unsafe { tn_tpu_f32_to_bf16(list_data_ptr(xs), list_data_ptr(out), xs.len()) }
     out
 }
 
 pub fn bf16_list_to_f32(xs List[BFloat16]) List[Float32] {
-    var out List[Float32] = list_filled(len(xs), 0.0)
-    unsafe { tn_tpu_bf16_to_f32(list_data_ptr(xs), list_data_ptr(out), len(xs)) }
+    var out List[Float32] = list_filled(xs.len(), 0.0)
+    unsafe { tn_tpu_bf16_to_f32(list_data_ptr(xs), list_data_ptr(out), xs.len()) }
     out
 }
 
 impl TpuBuffer {
     pub fn from_f32_1d(xs List[Float32]) TpuBuffer {
-        let n = len(xs)
+        let n = xs.len()
         let h = unsafe { tn_tpu_buf_create_1d(list_data_ptr(xs), TPU_F32, n) }
         TpuBuffer { handle = h, n_elems = n, dtype = TPU_F32 }
     }
@@ -109,7 +110,7 @@ impl TpuBuffer {
     }
 
     pub fn from_bf16_1d(xs List[BFloat16]) TpuBuffer {
-        let n = len(xs)
+        let n = xs.len()
         let h = unsafe { tn_tpu_buf_create_1d(list_data_ptr(xs), TPU_BF16, n) }
         TpuBuffer { handle = h, n_elems = n, dtype = TPU_BF16 }
     }
@@ -124,6 +125,7 @@ impl TpuBuffer {
         TpuBuffer { handle = h, n_elems = rows * cols, dtype = TPU_S8 }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tpu_s4_contract")
     pub fn from_s4_2d(s8_vals List[Int], rows Int, cols Int) TpuBuffer {
         // Upload standard S8 (values in [-8..7]) then convert to native hardware TPU `i4` on-device via StableHLO!
         let tmp_s8 = TpuBuffer.from_s8_2d(s8_vals, rows, cols)
@@ -151,6 +153,7 @@ impl TpuBuffer {
         TpuBuffer { handle = h, n_elems = rows * cols, dtype = TPU_S8 }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tpu_s4_contract")
     pub fn zeros_s4_2d(rows Int, cols Int) TpuBuffer {
         let rs = text.from_int(rows)
         let cs = text.from_int(cols)
@@ -186,6 +189,7 @@ impl TpuBuffer {
         TpuBuffer { handle = h, n_elems = d0 * d1 * d2, dtype = TPU_S8 }
     }
 
+    @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tpu_s4_contract")
     pub fn zeros_s4_3d(d0 Int, d1 Int, d2 Int) TpuBuffer {
         let s0 = text.from_int(d0)
         let s1 = text.from_int(d1)
@@ -203,11 +207,11 @@ impl TpuBuffer {
     }
 
     pub fn read_f32(inout self, dst List[Float32]) Int {
-        unsafe { tn_tpu_buf_read(self.handle, list_data_ptr(dst), len(dst) * 4) }
+        unsafe { tn_tpu_buf_read(self.handle, list_data_ptr(dst), dst.len() * 4) }
     }
 
     pub fn read_bf16(inout self, dst List[BFloat16]) Int {
-        unsafe { tn_tpu_buf_read(self.handle, list_data_ptr(dst), len(dst) * 2) }
+        unsafe { tn_tpu_buf_read(self.handle, list_data_ptr(dst), dst.len() * 2) }
     }
 
     pub fn free(self) Int {
@@ -232,7 +236,7 @@ impl TpuExecutable {
     }
 
     pub fn run_many(inout self, in_handles List[Int], out_elems Int, out_dtype Int) TpuBuffer {
-        let oh = unsafe { tn_tpu_exec_many(self.handle, list_data_ptr(in_handles), len(in_handles), null_ptr(), 0) }
+        let oh = unsafe { tn_tpu_exec_many(self.handle, list_data_ptr(in_handles), in_handles.len(), null_ptr(), 0) }
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }
 
@@ -244,7 +248,7 @@ impl TpuExecutable {
         out_elems Int,
         out_dtype Int
     ) TpuBuffer {
-        let oh = unsafe { tn_tpu_exec_pipelined(self.handle, list_data_ptr(in_handles), len(in_handles), chain_arg_idx, iters) }
+        let oh = unsafe { tn_tpu_exec_pipelined(self.handle, list_data_ptr(in_handles), in_handles.len(), chain_arg_idx, iters) }
         TpuBuffer { handle = oh, n_elems = out_elems, dtype = out_dtype }
     }
 

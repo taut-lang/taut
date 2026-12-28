@@ -5,6 +5,7 @@
 import std.encoding.json
 import std.ffi
 import std.text
+import std.verify
 import taut_gpu.tile
 
 // =========================================================================
@@ -50,6 +51,7 @@ pub enum GraphOpKind {
 }
 
 impl GraphOpKind {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn parse(raw Text) Result[GraphOpKind, Text] {
         let s = raw.trim().to_ascii_lower()
         if s == "matmul" || s == "tg_matmul" {
@@ -136,6 +138,7 @@ pub enum GraphOptMode {
 }
 
 impl GraphOptMode {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn parse(raw Text) Result[GraphOptMode, Text] {
         let s = raw.trim().to_ascii_lower()
         if s == "none" {
@@ -210,12 +213,15 @@ impl TensorShape {
         Ok(TensorShape { rows = r, cols = c, stride_r = cols, stride_c = 1, dtype })
     }
 
-    pub pure fn numel(self) Int {
+    pub pure fn numel(self) Int
+        ensures result >= 0
+    {
         let r = self.rows.raw()
         let c = self.cols.raw()
-        if r <= 65536 && c <= 65536 { r * c } else { 0 }
+        if r >= 1 && r <= 65536 && c >= 1 && c <= 65536 { r * c } else { 0 }
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn byte_size(self) Int {
         let r = self.rows.raw()
         let c = self.cols.raw()
@@ -235,6 +241,7 @@ impl TensorShape {
         }
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn to_json(self) json.JsonValue {
         var obj = json.JsonValue.object()
         obj.put("rows", json.JInt(self.rows.raw()))
@@ -301,6 +308,7 @@ impl GraphNode {
         GraphNode { ..self, axis }
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn to_json(self) json.JsonValue {
         var obj = json.JsonValue.object()
         obj.put("id", json.JInt(self.id.raw()))
@@ -369,6 +377,7 @@ impl GraphModule {
     }
 
     /// Validates all inputs, resolves output shapes/broadcasts/strides fail-closed, and rejects Float64 on GPU export.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tile_head_div_contract")
     pub pure fn validate_and_infer(self, reject_f64 Bool) Result[GraphModule, Text] {
         var names List[Text] = []
         var shapes List[TensorShape] = []
@@ -482,7 +491,7 @@ impl GraphModule {
                     }
                     if sk.cols.raw() <= 65536 {
                         let hw = tile.tile_head_width(sk.cols.raw())
-                        if sq.cols.raw() % hw != 0 {
+                        if hw <= 0 || sq.cols.raw() % hw != 0 {
                             return Err("gqa_attention q_dim not divisible by head_width")
                         }
                     }
@@ -604,6 +613,7 @@ impl GraphModule {
         Ok(GraphModule { name = self.name, params = self.params, nodes = inferred, ret_name = self.ret_name })
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn to_json(self) json.JsonValue {
         var obj = json.JsonValue.object()
         obj.put("schema_version", json.JInt(GRAPH_IR_SCHEMA_VERSION))
@@ -628,6 +638,7 @@ impl GraphModule {
     }
 
     /// Parses canonical `@gpu.graph` JSON (`schema_version = 1`) fail-closed.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn from_json(raw Text) Result[GraphModule, Text] {
         let root = match json.parse(raw) {
             Ok(v) => v
@@ -636,6 +647,7 @@ impl GraphModule {
         GraphModule.from_json_value(root)
     }
 
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn from_json_value(root json.JsonValue) Result[GraphModule, Text] {
         let name = match root.get_str("name") {
             Some(s) => s
@@ -662,10 +674,7 @@ impl GraphModule {
                         Some(v) => v
                         None => { return Err("param `" ++ pname ++ "` missing `cols`") }
                     }
-                    let dt_str = match item.get_str("dtype") {
-                        Some(s) => s
-                        None => "f32"
-                    }
+                    let dt_str = item.get_str("dtype") ?? "f32"
                     let dt = tile.TileDType.parse(dt_str)?
                     let sh = TensorShape.row_major(rows, cols, dt)?
                     let pid = if pi >= 0 { pi } else { 0 }
@@ -704,22 +713,10 @@ impl GraphModule {
                         }
                         _ => { return Err("node `" ++ out_name ++ "` missing `inputs` array") }
                     }
-                    let axis = match item.get_int("axis") {
-                        Some(v) => v
-                        None => 1
-                    }
-                    let s_start = match item.get_int("slice_start") {
-                        Some(v) => v
-                        None => 0
-                    }
-                    let s_end = match item.get_int("slice_end") {
-                        Some(v) => v
-                        None => 0
-                    }
-                    let causal = match item.get_bool("causal") {
-                        Some(v) => v
-                        None => true
-                    }
+                    let axis = item.get_int("axis") ?? 1
+                    let s_start = item.get_int("slice_start") ?? 0
+                    let s_end = item.get_int("slice_end") ?? 0
+                    let causal = item.get_bool("causal") ?? true
                     let nid = if ni >= 0 { ni } else { 0 }
                     nodes.push(
                         GraphNode {
@@ -749,6 +746,7 @@ impl GraphModule {
 // 4. Built-in Canonical Transformer Graph Presets (Exact CI Fixtures)
 // =========================================================================
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
 pub pure fn preset_qkv() Result[GraphModule, Text] {
     let sx = TensorShape.row_major(3, 67, tile.TdF32)?
     let snw = TensorShape.row_major(1, 67, tile.TdF32)?
@@ -777,6 +775,7 @@ pub pure fn preset_qkv() Result[GraphModule, Text] {
     g.validate_and_infer(true)
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
 pub pure fn preset_swiglu() Result[GraphModule, Text] {
     let sx = TensorShape.row_major(3, 67, tile.TdF32)?
     let snw = TensorShape.row_major(1, 67, tile.TdF32)?
@@ -802,6 +801,7 @@ pub pure fn preset_swiglu() Result[GraphModule, Text] {
     g.validate_and_infer(true)
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
 pub pure fn preset_gqa_rope() Result[GraphModule, Text] {
     let sq = TensorShape.row_major(3, 256, tile.TdF32)?
     let sk = TensorShape.row_major(3, 128, tile.TdF32)?
@@ -823,6 +823,7 @@ pub pure fn preset_gqa_rope() Result[GraphModule, Text] {
     g.validate_and_infer(true)
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
 pub pure fn preset_rope() Result[GraphModule, Text] {
     let sx = TensorShape.row_major(3, 7, tile.TdF32)?
     let d = TensorShape.row_major(1, 1, tile.TdF32)?

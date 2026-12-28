@@ -7,6 +7,7 @@
 import std.encoding.json
 import std.ffi
 import std.text
+import std.verify
 
 // =========================================================================
 // 1. Nominal `@distinct` Arena IDs & `@ffi.repr(UInt8)` Tag Enums
@@ -48,6 +49,7 @@ pub enum GpuTargetKind {
 }
 
 impl GpuTargetKind {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn parse(raw Text) Result[GpuTargetKind, Text] {
         let s = raw.trim().to_ascii_lower()
         if s == "msl" || s == "metal" {
@@ -151,6 +153,7 @@ pub enum GpuAddrSpace {
 }
 
 impl GpuAddrSpace {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn parse(raw Text) Result[GpuAddrSpace, Text] {
         let s = raw.trim().to_ascii_lower()
         if s == "device" || s == "storage" || s == "global" {

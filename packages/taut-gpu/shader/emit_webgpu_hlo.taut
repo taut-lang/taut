@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 
 // =========================================================================
 // 1. Browser WebGPU ESM Host Dispatcher (`createTautWebGpu`)
@@ -66,6 +67,7 @@ pure fn sh_build_uniform_layouts_json(bundle ShaderBundle) Text {
 }
 
 impl ShaderBundle {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_webgpu_host_mjs(self, wgsl_src Text) Text {
         let escaped_wgsl = wgsl_src
         .replace_all("\\", "\\\\")
@@ -293,15 +295,16 @@ record PointwiseCtx {
     locals     TextMap
     lanes      TextSet
     next_value Int
+    pw_depth   Int
     ty         Text
     code       text.TextBuilder
 }
 
 impl PointwiseCtx {
     pure fn is_lane(self, expr json.JsonValue) Bool {
-        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        let k = expr.get_str("k") ?? ""
         if k == "ident" {
-            let s = match expr.get_str("n") { Some(v) => v, None => "" }
+            let s = expr.get_str("n") ?? ""
             return self.lanes.contains(s)
         }
         if k == "call" {
@@ -324,9 +327,20 @@ impl PointwiseCtx {
     }
 
     pure fn emit_val(inout self, expr json.JsonValue) Option[Text] {
-        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        if self.pw_depth >= 64 {
+            return None
+        }
+        let saved = self.pw_depth
+        self.pw_depth = saved + 1
+        let res = self.emit_val_inner(expr)
+        self.pw_depth = saved
+        res
+    }
+
+    pure fn emit_val_inner(inout self, expr json.JsonValue) Option[Text] {
+        let k = expr.get_str("k") ?? ""
         if k == "ident" {
-            let s = match expr.get_str("n") { Some(v) => v, None => "" }
+            let s = expr.get_str("n") ?? ""
             return self.locals.get(s)
         }
         if k == "index" {
@@ -336,7 +350,7 @@ impl PointwiseCtx {
                         return None
                     }
                     if match tgt.get_str("k") { Some(v) => v == "ident", None => false } {
-                        let nm = match tgt.get_str("n") { Some(v) => v, None => "" }
+                        let nm = tgt.get_str("n") ?? ""
                         return self.inputs.get(nm)
                     }
                     return None
@@ -347,7 +361,7 @@ impl PointwiseCtx {
         var op_name = ""
         var args_s = ""
         if k == "bin" {
-            let sym = match expr.get_str("op") { Some(s) => s, None => "" }
+            let sym = expr.get_str("op") ?? ""
             op_name = if sym == "+" {
                 "add"
             } else if sym == "-" {
@@ -372,9 +386,9 @@ impl PointwiseCtx {
             let args = match expr.get("a") { Some(json.JArr(xs)) => xs, _ => [] }
             match expr.get("c") {
                 Some(c) => {
-                    let ck = match c.get_str("k") { Some(s) => s, None => "" }
+                    let ck = c.get_str("k") ?? ""
                     if ck == "ident" && args.len() == 1 {
-                        let cn = match c.get_str("n") { Some(s) => s, None => "" }
+                        let cn = c.get_str("n") ?? ""
                         op_name = if cn == "gpu_exp" {
                             "exponential"
                         } else if cn == "gpu_sqrt" {
@@ -392,7 +406,7 @@ impl PointwiseCtx {
                         }
                         args_s = match self.emit_val(args[0]) { Some(v) => v, None => { return None } }
                     } else if ck == "field" && args.len() == 0 {
-                        let fld = match c.get_str("f") { Some(s) => s, None => "" }
+                        let fld = c.get_str("f") ?? ""
                         op_name = if fld == "exp" {
                             "exponential"
                         } else if fld == "sqrt" {
@@ -464,6 +478,7 @@ pure fn sh_emit_pointwise_kernel_hlo(k ShaderKernel) Option[Text] {
         locals = TextMap.new(),
         lanes = TextSet.new(),
         next_value = 0,
+        pw_depth = 0,
         ty,
         code = text.TextBuilder.new()
     }
@@ -491,10 +506,10 @@ pure fn sh_emit_pointwise_kernel_hlo(k ShaderKernel) Option[Text] {
         if match s.get_str("k") { Some(v) => v != "let", None => true } {
             return None
         }
-        if match s.get_bool("m") { Some(v) => v, None => true } {
+        if s.get_bool("m") ?? true {
             return None
         }
-        let nm = match s.get_str("n") { Some(v) => v, None => "" }
+        let nm = s.get_str("n") ?? ""
         for p in k.params {
             if p.name == nm { return None }
         }
@@ -556,6 +571,7 @@ pure fn sh_emit_pointwise_kernel_hlo(k ShaderKernel) Option[Text] {
 }
 
 impl ShaderBundle {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
     pub pure fn emit_pointwise_stablehlo(self) Result[Text, Text] {
         let b = text.TextBuilder.new()
         b.push_line("module @taut_tpu {")

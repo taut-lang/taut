@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 import taut_gpu.tile
 
 pub record BufferLifetime {
@@ -40,6 +41,7 @@ pure fn gp_find_lifetime(lts List[BufferLifetime], name Text) Option[BufferLifet
 
 impl GraphMemoryPlan {
     /// Formally verifies zero overlapping `[birth_stage, last_use_stage]` conflicts and 256B alignment.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn verify_no_conflicts(self) Result[Bool, Text] {
         var expected_off = 0
         for sl in self.slots {
@@ -116,6 +118,7 @@ impl GraphMemoryPlan {
 }
 
 impl GraphModule {
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
     pub pure fn plan_memory(self, stages List[FusedStage]) GraphMemoryPlan {
         var lts List[BufferLifetime] = []
         let sn = stages.len()

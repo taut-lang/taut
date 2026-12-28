@@ -304,7 +304,7 @@ pure fn eval_subst_lin(
     }
     if en.kind.tag() == syntax.ExprKind.ExField.tag() {
         match resolve_subst_arr_key(arena, eid, snames, sexprs, env, v_inc(depth)) {
-            Some(k) => { return Some(LinExpr.var_term(k)) }
+            Some(k) => { return Some(env.field_key_to_subst_lin(k)) }
             None => { return None }
         }
     }
@@ -573,54 +573,6 @@ pure fn eval_subst_interval_pure(
         Some(le) => le.eval_interval(env)
         None => Interval.top()
     }
-}
-
-/// Checks whether a substituted pure precondition clause holds in `env` (fail-closed!).
-pure fn subst_req_clause_holds(
-    arena syntax.AstArena,
-    cid syntax.ExprId,
-    snames List[Text],
-    sexprs List[syntax.ExprId],
-    env L0Env,
-    depth Int
-) Bool {
-    if depth > 12 || !cid.is_some() {
-        return false
-    }
-    let en = match arena_get_expr(arena, cid) {
-        Some(n) => n
-        None => { return false }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
-        return en.text == "true"
-    }
-    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
-        return false
-    }
-    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
-        return subst_req_clause_holds(arena, en.lhs, snames, sexprs, env, v_inc(depth))
-            && subst_req_clause_holds(arena, en.rhs, snames, sexprs, env, v_inc(depth))
-    }
-    if !subst_expr_is_closed_and_safe(arena, en.lhs, snames, true, env, 0)
-        || !subst_expr_is_closed_and_safe(arena, en.rhs, snames, true, env, 0) {
-        return false
-    }
-    if !subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, 0)
-        || !subst_expr_is_proven_int(arena, en.rhs, snames, sexprs, env, 0) {
-        return false
-    }
-    let liv = eval_subst_interval_pure(arena, en.lhs, snames, sexprs, true, env, 0)
-    let riv = eval_subst_interval_pure(arena, en.rhs, snames, sexprs, true, env, 0)
-    if liv.empty || riv.empty {
-        return false
-    }
-    if en.bin_op.tag() == syntax.BinOpKind.BinGe.tag() { return liv.lo >= riv.hi }
-    if en.bin_op.tag() == syntax.BinOpKind.BinGt.tag() { return liv.lo > riv.hi }
-    if en.bin_op.tag() == syntax.BinOpKind.BinLe.tag() { return liv.hi <= riv.lo }
-    if en.bin_op.tag() == syntax.BinOpKind.BinLt.tag() { return liv.hi < riv.lo }
-    if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() { return liv.is_point() && riv.is_point() && liv.lo == riv.lo }
-    if en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() { return liv.hi < riv.lo || liv.lo > riv.hi }
-    false
 }
 
 /// Returns `true` iff every `requires` clause of `pd` is proved under `(p_names, a_exprs)` in `env`.

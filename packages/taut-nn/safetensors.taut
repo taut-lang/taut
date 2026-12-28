@@ -8,8 +8,8 @@
 // Uses explicit little-endian IEEE-754 binary16 encoding/decoding so serialized bytes are
 // bit-identical across Cranelift JIT, LLVM AOT, and external Python/Rust HuggingFace tools.
 
-import std.core as types
 import std.text
+import std.verify
 
 pub record SafeTensorEntry {
     pub name       Text
@@ -26,6 +26,7 @@ pub record SafeTensorsFile {
 }
 
 /// Converts a finite/special binary64 value to its exact IEEE-754 binary16 16-bit pattern (RNE).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_f64_to_f16_bits_contract")
 pub pure fn f64_to_f16_bits(v Float) Int {
     let bits_u = f64_to_bits(v)
     let sign = (bits_u >> 48) & 32768
@@ -62,6 +63,7 @@ pub pure fn f64_to_f16_bits(v Float) Int {
 }
 
 /// Converts an IEEE-754 binary16 16-bit pattern to its exact binary64 value.
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_f16_bits_to_f64_contract")
 pub pure fn f16_bits_to_f64(h Int) Float {
     let sign = (h >> 15) & 1
     let exp = (h >> 10) & 31
@@ -71,12 +73,16 @@ pub pure fn f16_bits_to_f64(h Int) Float {
         if mant == 0 {
             return f64_from_bits(out_bits)
         }
-        // Normalize subnormal
+        // Normalize subnormal (at most 10 shifts since 1 <= mant <= 1023)
         var m = mant
         var e = -14
-        while (m & 1024) == 0 {
+        var steps = 0
+        while (m & 1024) == 0 && steps < 16
+            invariant steps >= 0
+        {
             m = m << 1
             e -= 1
+            steps += 1
         }
         m = m & 1023
         out_bits = out_bits | ((e + 1023) << 52) | (m << 42)
@@ -92,7 +98,7 @@ pure fn format_int_list(xs List[Int]) Text {
     let b = buf_new()
     buf_push_str(b, "[")
     var i = 0
-    while i < len(xs) {
+    while i < xs.len() {
         if i > 0 { buf_push_str(b, ",") }
         buf_push_str(b, Text.from_int(xs[i]))
         i += 1
@@ -110,6 +116,7 @@ pure fn safetensors_dtype_width(dt Text) Int {
 }
 
 /// Serializes named 2-byte `Float16` tensors into a standards-compliant `.safetensors` `Bytes` buffer.
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_safetensors_encode_contract")
 pub fn safetensors_encode_f16(
     names List[Text],
     shapes List[List[Int]],
@@ -119,9 +126,11 @@ pub fn safetensors_encode_f16(
     buf_push_str(hb, "{")
     var cur_off = 0
     var i = 0
-    while i < len(names) && i < len(shapes) && i < len(tensors) {
+    while i < names.len() && i < shapes.len() && i < tensors.len()
+        invariant 0 <= i && 0 <= cur_off
+    {
         if i > 0 { buf_push_str(hb, ",") }
-        let nbytes = len(tensors[i]) * 2
+        let nbytes = tensors[i].len() * 2
         let end_off = cur_off + nbytes
         buf_push_str(hb, "\"")
         buf_push_str(hb, names[i])
@@ -145,10 +154,14 @@ pub fn safetensors_encode_f16(
     out = bytes_copy_range(out, 8, hbytes, 0, hlen)
     var pos = 8 + hlen
     var k = 0
-    while k < len(tensors) {
+    while k < tensors.len()
+        invariant 0 <= k && 0 <= pos
+    {
         let t = tensors[k]
         var j = 0
-        while j < len(t) {
+        while j < t.len()
+            invariant 0 <= j && 0 <= pos
+        {
             let hbits = f64_to_f16_bits(t[j].as(Float))
             out = bytes_write_u16_le(out, pos, hbits)
             pos += 2
@@ -160,16 +173,25 @@ pub fn safetensors_encode_f16(
 }
 
 pure fn parse_uint_from(s Text, start Int) (Int, Int) {
-    let n = len(s)
-    var i = start
-    while i < n && (byte_at(s, i) < 48 || byte_at(s, i) > 57) {
+    let n = s.len()
+    var i = if start < 0 { 0 } else if start > n { n } else { start }
+    while i < n && (byte_at(s, i) < 48 || byte_at(s, i) > 57)
+        invariant 0 <= i && i <= n
+    {
         i += 1
     }
     var val = 0
-    while i < n {
+    while i < n
+        invariant 0 <= i && i <= n && val >= 0
+    {
         let b = byte_at(s, i)
         if b >= 48 && b <= 57 {
-            val = val * 10 + (b - 48)
+            if val <= 922337203685477580 {
+                let d = b - 48
+                if val < 922337203685477580 || d <= 7 {
+                    val = val * 10 + d
+                }
+            }
             i += 1
         } else {
             break
@@ -179,15 +201,20 @@ pure fn parse_uint_from(s Text, start Int) (Int, Int) {
 }
 
 pure fn parse_shape_list(s Text, start Int, limit Int) List[Int] {
+    let n = s.len()
+    let lim = if limit > n { n } else if limit < 0 { 0 } else { limit }
     var out List[Int] = []
-    var i = start
-    while i < limit {
+    var i = if start < 0 { 0 } else if start > lim { lim } else { start }
+    while i < lim
+        invariant 0 <= i
+    {
         let b = byte_at(s, i)
         if b == 93 { break } // ']'
         if b >= 48 && b <= 57 {
             let (v, nxt) = parse_uint_from(s, i)
-            out = push(out, v)
-            i = nxt
+            out.push(v)
+            let clamped = if nxt > lim { lim } else { nxt }
+            i = if clamped > i { clamped } else { i + 1 }
         } else {
             i += 1
         }
@@ -196,14 +223,18 @@ pure fn parse_shape_list(s Text, start Int, limit Int) List[Int] {
 }
 
 pure fn find_substr_from(hay Text, needle Text, start Int) Int {
-    let hn = len(hay)
-    let nn = len(needle)
+    let hn = hay.len()
+    let nn = needle.len()
     if nn == 0 || start < 0 || start + nn > hn { return -1 }
     var i = start
-    while i <= hn - nn {
+    while i <= hn - nn
+        invariant 0 <= i
+    {
         var matched = true
         var j = 0
-        while j < nn {
+        while j < nn
+            invariant 0 <= j && j <= nn
+        {
             if byte_at(hay, i + j) != byte_at(needle, j) {
                 matched = false
                 break
@@ -217,20 +248,23 @@ pure fn find_substr_from(hay Text, needle Text, start Int) Int {
 }
 
 /// Parses a `.safetensors` binary buffer and validates header, tensor names, dtype, shape, and byte ranges!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_safetensors_parse_contract")
 pub fn safetensors_parse(raw Bytes) Result[SafeTensorsFile, Text] {
     let total = raw.len()
     if total < 10 { return Err("safetensors buffer too short") }
     let hlen = bytes_read_u64_le(raw, 0).as(Int)
-    let base = 8 + hlen
-    if hlen <= 0 || base > total {
+    if hlen <= 0 || hlen > total - 8 {
         return Err("invalid safetensors header length")
     }
-    let hdr = bytes_slice_to_text(raw, 8, 8 + hlen)
+    let base = 8 + hlen
+    let hdr = bytes_slice_to_text(raw, 8, base)
 
     var entries List[SafeTensorEntry] = []
     var pos = 0
-    let hn = len(hdr)
-    while pos < hn {
+    let hn = hdr.len()
+    while pos < hn
+        invariant 0 <= pos
+    {
         let off_tag = find_substr_from(hdr, "\"data_offsets\":[", pos)
         if off_tag < 0 { break }
         let dtype_tag = find_substr_from(hdr, "\"dtype\":\"", pos)
@@ -238,16 +272,22 @@ pub fn safetensors_parse(raw Bytes) Result[SafeTensorsFile, Text] {
         var dt = "F16"
         if dtype_tag > pos && dtype_tag < off_tag {
             var q2 = dtype_tag - 1
-            while q2 > pos && byte_at(hdr, q2) != 34 { q2 -= 1 }
+            while q2 > pos && byte_at(hdr, q2) != 34
+                invariant q2 >= 0
+            { q2 -= 1 }
             var q1 = q2 - 1
-            while q1 >= pos && byte_at(hdr, q1) != 34 { q1 -= 1 }
-            if q1 >= pos && q2 > q1 + 1 {
+            while q1 >= pos && byte_at(hdr, q1) != 34
+                invariant q1 >= -1
+            { q1 -= 1 }
+            if q1 >= pos && q2 > q1 + 1 && q2 <= hn {
                 tname = hdr[q1 + 1..q2]
             }
             let dt_start = dtype_tag + 9
             var dt_end = dt_start
-            while dt_end < off_tag && byte_at(hdr, dt_end) != 34 { dt_end += 1 }
-            if dt_end > dt_start {
+            while dt_end < off_tag && dt_end < hn && byte_at(hdr, dt_end) != 34
+                invariant dt_end >= 0
+            { dt_end += 1 }
+            if dt_end > dt_start && dt_end <= hn {
                 dt = hdr[dt_start..dt_end]
             }
         }
@@ -259,50 +299,70 @@ pub fn safetensors_parse(raw Bytes) Result[SafeTensorsFile, Text] {
         }
         let (bstart, p1) = parse_uint_from(hdr, off_tag + 16)
         let (bend, p2) = parse_uint_from(hdr, p1 + 1)
-        if bstart < 0 || bend < bstart || base + bend > total {
+        if bstart < 0 || bend < bstart || bend > total - base {
             return Err("safetensors tensor offset out of bounds for " ++ tname)
         }
         let dw = safetensors_dtype_width(dt)
         if dw <= 0 {
             return Err("safetensors unsupported dtype " ++ dt ++ " for " ++ tname)
         }
-        if len(parsed_shape) > 0 {
+        if parsed_shape.len() > 0 {
+            let max_elems = (total - base) / dw
             var numel = 1
             var si = 0
-            while si < len(parsed_shape) {
-                numel = numel * parsed_shape[si]
+            while si < parsed_shape.len()
+                invariant 0 <= si && numel >= 0
+            {
+                let d = parsed_shape[si]
+                if d < 0 {
+                    return Err("safetensors negative dimension for " ++ tname)
+                }
+                if d > 0 && numel > max_elems / d {
+                    return Err("safetensors shape overflow for " ++ tname)
+                }
+                numel = numel * d
                 si += 1
             }
             if numel * dw != bend - bstart {
                 return Err("safetensors byte range mismatch for " ++ tname)
             }
         }
-        entries = push(entries, SafeTensorEntry {
+        entries.push(SafeTensorEntry {
                 name = tname,
                 dtype = dt,
                 shape = parsed_shape,
                 byte_start = bstart,
                 byte_end = bend,
         })
+        if p2 <= pos { break }
         pos = p2
     }
     Ok(SafeTensorsFile { data_base = base, entries, raw })
 }
 
 /// Extracts a 2-byte IEEE-754 `List[Float16]` tensor directly from a parsed `.safetensors` file by name.
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_safetensors_get_f16_contract")
 pub fn safetensors_get_f16(sf SafeTensorsFile, name Text) Result[List[Float16], Text] {
+    let rlen = sf.raw.len()
     var i = 0
-    while i < len(sf.entries) {
+    while i < sf.entries.len()
+        invariant 0 <= i
+    {
         let e = sf.entries[i]
         if e.name == name {
             if e.dtype != "F16" {
                 return Err("safetensors dtype mismatch for " ++ name ++ ": expected F16, got " ++ e.dtype)
             }
+            if e.byte_start < 0 || e.byte_end < e.byte_start || sf.data_base < 0 || e.byte_end > rlen - sf.data_base {
+                return Err("safetensors tensor byte range out of bounds for " ++ name)
+            }
             let nbytes = e.byte_end - e.byte_start
             let count = nbytes / 2
             var out List[Float16] = list_filled(count, 0.0.as!(Float16))
             var j = 0
-            while j < count {
+            while j < count
+                invariant 0 <= j && out.len() == count
+            {
                 let off = sf.data_base + e.byte_start + j * 2
                 let hbits = bytes_read_u16_le(sf.raw, off).as(Int)
                 out[j] = f16_bits_to_f64(hbits).as!(Float16)
@@ -340,7 +400,7 @@ const ST_HASH_MASK Int = 2047
 
 pure fn st_fnv1a(s Text) Int {
     var h = 2166136261
-    let n = len(s)
+    let n = s.len()
     for i in 0..n {
         h = ((h ^ byte_at(s, i)) * 16777619) & 2147483647
     }
@@ -348,8 +408,11 @@ pure fn st_fnv1a(s Text) Int {
 }
 
 pure fn st_skip_ws(buf Bytes, n Int, p Int) Int {
-    var i = p
-    while i < n {
+    let lim = if n < 0 { 0 } else if n > buf.len() { buf.len() } else { n }
+    var i = if p < 0 { 0 } else if p > lim { lim } else { p }
+    while i < lim
+        invariant 0 <= i
+    {
         let b = bytes_get(buf, i).as(Int)
         if b == 32 || b == 9 || b == 10 || b == 13 {
             i += 1
@@ -361,18 +424,21 @@ pure fn st_skip_ws(buf Bytes, n Int, p Int) Int {
 }
 
 pure fn st_parse_json_str(buf Bytes, n Int, p Int) (Text, Int) {
-    var i = st_skip_ws(buf, n, p)
-    if i >= n || (bytes_get(buf, i).as(Int)) != 34 {
+    let lim = if n < 0 { 0 } else if n > buf.len() { buf.len() } else { n }
+    var i = st_skip_ws(buf, lim, p)
+    if i < 0 || i >= lim || (bytes_get(buf, i).as(Int)) != 34 {
         return ("", i)
     }
     i += 1
     let h = buf_new()
-    while i < n {
+    while i < lim
+        invariant 0 <= i
+    {
         let b = bytes_get(buf, i).as(Int)
         if b == 34 {
             return (buf_finish(h), i + 1)
         }
-        if b == 92 && i + 1 < n {
+        if b == 92 && i + 1 < lim {
             discard buf_push_byte(h, bytes_get(buf, i + 1).as(Int))
             i += 2
         } else {
@@ -384,17 +450,25 @@ pure fn st_parse_json_str(buf Bytes, n Int, p Int) (Text, Int) {
 }
 
 pure fn st_parse_json_int(buf Bytes, n Int, p Int) (Int, Int) {
-    var i = st_skip_ws(buf, n, p)
+    let lim = if n < 0 { 0 } else if n > buf.len() { buf.len() } else { n }
+    var i = st_skip_ws(buf, lim, p)
     var neg = false
-    if i < n && (bytes_get(buf, i).as(Int)) == 45 {
+    if i >= 0 && i < lim && (bytes_get(buf, i).as(Int)) == 45 {
         neg = true
         i += 1
     }
     var val = 0
-    while i < n {
+    while i >= 0 && i < lim
+        invariant val >= 0
+    {
         let b = bytes_get(buf, i).as(Int)
         if b >= 48 && b <= 57 {
-            val = val * 10 + (b - 48)
+            if val <= 922337203685477580 {
+                let d = b - 48
+                if val < 922337203685477580 || d <= 7 {
+                    val = val * 10 + d
+                }
+            }
             i += 1
         } else {
             break
@@ -404,11 +478,12 @@ pure fn st_parse_json_int(buf Bytes, n Int, p Int) (Int, Int) {
 }
 
 pure fn st_skip_json_val(buf Bytes, n Int, p Int) Int {
-    var i = st_skip_ws(buf, n, p)
-    if i >= n { return n }
+    let lim = if n < 0 { 0 } else if n > buf.len() { buf.len() } else { n }
+    var i = st_skip_ws(buf, lim, p)
+    if i < 0 || i >= lim { return lim }
     let b = bytes_get(buf, i).as(Int)
     if b == 34 {
-        let (_, np) = st_parse_json_str(buf, n, i)
+        let (_, np) = st_parse_json_str(buf, lim, i)
         return np
     }
     if b == 123 || b == 91 {
@@ -416,7 +491,9 @@ pure fn st_skip_json_val(buf Bytes, n Int, p Int) Int {
         let close_ch = if b == 123 { 125 } else { 93 }
         var depth = 0
         var in_str = false
-        while i < n {
+        while i < lim
+            invariant 0 <= i
+        {
             let c = bytes_get(buf, i).as(Int)
             if in_str {
                 if c == 92 { i += 2 }
@@ -443,7 +520,9 @@ pure fn st_skip_json_val(buf Bytes, n Int, p Int) Int {
         }
         return i
     }
-    while i < n {
+    while i < lim
+        invariant 0 <= i
+    {
         let c = bytes_get(buf, i).as(Int)
         if c == 44 || c == 125 || c == 93 || c == 32 || c == 10 || c == 13 || c == 9 {
             return i
@@ -454,27 +533,32 @@ pure fn st_skip_json_val(buf Bytes, n Int, p Int) Int {
 }
 
 /// Parses a safetensors header buffer (`[8B len][header JSON]`) into an O(1) tensor offset index.
-pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Text] {
+pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Text]
+    ensures match result { Ok(idx) => idx.header_end >= 9, Err(_) => true }
+{
     let blen = hdr_buf.len()
     if blen < 10 { return Err("safetensors header too short") }
     let hlen = bytes_read_u64_le(hdr_buf, 0).as(Int)
-    let data_base = 8 + hlen
-    if hlen <= 0 || data_base > blen {
+    if hlen <= 0 || hlen > blen - 8 {
         return Err("safetensors header_len exceeds buffer")
     }
+    let data_base = 8 + hlen
 
     var tensors List[StTensor] = []
     var buckets List[Int] = list_filled(ST_HASH_SIZE, 0)
 
     var p = st_skip_ws(hdr_buf, data_base, 8)
-    if p >= data_base || (bytes_get(hdr_buf, p).as(Int)) != 123 {
+    if p < 0 || p >= data_base || (bytes_get(hdr_buf, p).as(Int)) != 123 {
         return Err("safetensors header does not start with '{'")
     }
     p += 1
 
-    while p < data_base {
+    while p < data_base
+        invariant 0 <= p && buckets.len() == ST_HASH_SIZE
+    {
+        let prev_p = p
         p = st_skip_ws(hdr_buf, data_base, p)
-        if p >= data_base { break }
+        if p < 0 || p >= data_base { break }
         let ch = bytes_get(hdr_buf, p).as(Int)
         if ch == 125 { break }
         if ch == 44 {
@@ -484,16 +568,18 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
 
         let (tname, p1) = st_parse_json_str(hdr_buf, data_base, p)
         p = st_skip_ws(hdr_buf, data_base, p1)
-        if p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 58 { p += 1 }
+        if p >= 0 && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 58 { p += 1 }
 
         if tname == "__metadata__" {
             p = st_skip_json_val(hdr_buf, data_base, p)
+            if p <= prev_p { break }
             continue
         }
 
         p = st_skip_ws(hdr_buf, data_base, p)
-        if p >= data_base || (bytes_get(hdr_buf, p).as(Int)) != 123 {
+        if p < 0 || p >= data_base || (bytes_get(hdr_buf, p).as(Int)) != 123 {
             p = st_skip_json_val(hdr_buf, data_base, p)
+            if p <= prev_p { break }
             continue
         }
         p += 1
@@ -505,9 +591,12 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
         var off_start = 0
         var off_end = 0
 
-        while p < data_base {
+        while p < data_base
+            invariant 0 <= p && buckets.len() == ST_HASH_SIZE
+        {
+            let prev_inner = p
             p = st_skip_ws(hdr_buf, data_base, p)
-            if p >= data_base { break }
+            if p < 0 || p >= data_base { break }
             let c2 = bytes_get(hdr_buf, p).as(Int)
             if c2 == 125 {
                 p += 1
@@ -520,15 +609,18 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
 
             let (fk, p2) = st_parse_json_str(hdr_buf, data_base, p)
             p = st_skip_ws(hdr_buf, data_base, p2)
-            if p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 58 { p += 1 }
+            if p >= 0 && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 58 { p += 1 }
             p = st_skip_ws(hdr_buf, data_base, p)
 
-            if fk == "shape" && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 91 {
+            if fk == "shape" && p >= 0 && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 91 {
                 p += 1
                 var di = 0
-                while p < data_base {
+                while p < data_base
+                    invariant 0 <= p && buckets.len() == ST_HASH_SIZE
+                {
+                    let prev_sh = p
                     p = st_skip_ws(hdr_buf, data_base, p)
-                    if p >= data_base { break }
+                    if p < 0 || p >= data_base { break }
                     let bc = bytes_get(hdr_buf, p).as(Int)
                     if bc == 93 {
                         p += 1
@@ -544,25 +636,26 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
                     else if di == 2 { d2 = dv }
                     else if di == 3 { d3 = dv }
                     di += 1
-                    p = np
+                    p = if np > prev_sh { np } else { prev_sh + 1 }
                 }
-            } else if fk == "data_offsets" && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 91 {
+            } else if fk == "data_offsets" && p >= 0 && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 91 {
                 p += 1
                 let (s0, np0) = st_parse_json_int(hdr_buf, data_base, p)
                 off_start = s0
                 p = st_skip_ws(hdr_buf, data_base, np0)
-                if p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 44 { p += 1 }
+                if p >= 0 && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 44 { p += 1 }
                 let (s1, np1) = st_parse_json_int(hdr_buf, data_base, p)
                 off_end = s1
                 p = st_skip_ws(hdr_buf, data_base, np1)
-                if p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 93 { p += 1 }
+                if p >= 0 && p < data_base && (bytes_get(hdr_buf, p).as(Int)) == 93 { p += 1 }
             } else {
                 p = st_skip_json_val(hdr_buf, data_base, p)
             }
+            if p <= prev_inner { break }
         }
 
-        let idx = len(tensors)
-        tensors = push(tensors, StTensor {
+        let idx = tensors.len()
+        tensors.push(StTensor {
                 name = tname,
                 byte_off = data_base + off_start,
                 byte_len = off_end - off_start,
@@ -579,6 +672,7 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
             }
             slot = (slot + 1) & ST_HASH_MASK
         }
+        if p <= prev_p { break }
     }
 
     Ok(SafetensorsIndex {
@@ -588,14 +682,18 @@ pub pure fn parse_safetensors_header(hdr_buf Bytes) Result[SafetensorsIndex, Tex
     })
 }
 
-pub pure fn st_find_off(st SafetensorsIndex, name Text) Int {
+pub pure fn st_find_off(st SafetensorsIndex, name Text) Int
+    ensures result >= -1
+{
+    if st.buckets.len() < ST_HASH_SIZE { return -1 }
     var slot = st_fnv1a(name) & ST_HASH_MASK
     for _ in 0..128 {
         let e = st.buckets[slot]
         if e == 0 { return -1 }
         let idx = e - 1
-        if idx >= 0 && idx < len(st.tensors) && st.tensors[idx].name == name {
-            return st.tensors[idx].byte_off
+        if idx >= 0 && idx < st.tensors.len() && st.tensors[idx].name == name {
+            let bo = st.tensors[idx].byte_off
+            return if bo >= 0 { bo } else { -1 }
         }
         slot = (slot + 1) & ST_HASH_MASK
     }

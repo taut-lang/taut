@@ -7,6 +7,7 @@ import taut_nn.gpu
 //        Dispatch: grid = (ceil(N/8), ceil(M/8), 1), tg = (256, 1, 1)
 //        `p0 = M`, `p1 = N`, `p2 = K`, `p3 = add_out`
 @gpu.kernel(workgroup_size = (256, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
     var sx = gpu_shared_f16(2048) // 8 x 256 halfs (4 KB)
     let tid = gpu_local_id_x()
@@ -45,10 +46,14 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
         var a7 Float32 = 0.0
 
         var bk0 = 0
-        while bk0 < nb {
+        while bk0 < nb
+            invariant 0 <= bk0
+        {
             let k_off = (bk0 << 5) + k4_lid
             var t = tg4
-            while t < cur_b {
+            while t < cur_b
+                invariant t >= tg4
+            {
                 let sp = (t << 8) + k4_lid
                 if k_off < k_dim {
                     let xp = (b0 + t) * k_dim + k_off
@@ -189,6 +194,7 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
 
 // A2.5l. Peak-Bandwidth Small-Batch Q4_1 GEMM (`2 <= M <= 16`, 8 rows/TG, 256 thr/TG, 4 KB sX)!
 @gpu.kernel(workgroup_size = (256, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
     var sx = gpu_shared_f16(2048)
     let tid = gpu_local_id_x()
@@ -226,10 +232,14 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
         var a7 Float32 = 0.0
 
         var bk0 = 0
-        while bk0 < nb {
+        while bk0 < nb
+            invariant 0 <= bk0
+        {
             let k_off = (bk0 << 5) + k4_lid
             var t = tg4
-            while t < cur_b {
+            while t < cur_b
+                invariant t >= tg4
+            {
                 let sp = (t << 8) + k4_lid
                 if k_off < k_dim {
                     let xp = (b0 + t) * k_dim + k_off
@@ -370,6 +380,7 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
 
 // A2.5m. Peak-Bandwidth Small-Batch Q8_0 GEMM (`2 <= M <= 16`, 8 rows/TG, 256 thr/TG, 4 KB sX)!
 @gpu.kernel(workgroup_size = (256, 1, 1))
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
     var sx = gpu_shared_f16(2048)
     let tid = gpu_local_id_x()
@@ -406,10 +417,14 @@ pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
         var a7 Float32 = 0.0
 
         var bk0 = 0
-        while bk0 < nb {
+        while bk0 < nb
+            invariant 0 <= bk0
+        {
             let k_off = (bk0 << 5) + k4_lid
             var t = tg4
-            while t < cur_b {
+            while t < cur_b
+                invariant t >= tg4
+            {
                 let sp = (t << 8) + k4_lid
                 if k_off < k_dim {
                     let xp = (b0 + t) * k_dim + k_off

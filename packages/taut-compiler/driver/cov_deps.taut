@@ -42,10 +42,15 @@ pure fn cov_strip_imports_preserve_lines(
                 let e = d.span.end.raw()
                 if s >= 0 && e > s && e <= src.len() {
                     let raw_imp = src[s..e].trim()
-                    if raw_imp.starts_with("import ") && !raw_imp.contains("\n")
-                        && !raw_imp.contains("{") && !raw_imp.contains("\"") && !raw_imp.contains(".*") {
-                        if !cov_has_text(imp_lines, raw_imp) {
-                            imp_lines.push(raw_imp)
+                    let norm_imp = if raw_imp.starts_with("pub import ") && raw_imp.len() > 4 {
+                        raw_imp[4..raw_imp.len()]
+                    } else {
+                        raw_imp
+                    }
+                    if norm_imp.starts_with("import ") && !norm_imp.contains("\n")
+                        && !norm_imp.contains("{") && !norm_imp.contains("\"") && !norm_imp.contains(".*") {
+                        if !cov_has_text(imp_lines, norm_imp) {
+                            imp_lines.push(norm_imp)
                         }
                     }
                     let nls = cov_count_newlines(src[s..e])

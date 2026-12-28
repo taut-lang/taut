@@ -6,8 +6,9 @@
 //     `nn_bias_add__fused__nn_relu_act` (eliminating transient VRAM traffic!)
 //   - `@linear GpuBuffer` & `GpuComputePipeline`: statically verified zero VRAM leaks!
 
-import std.core as types
 import taut_gpu.metal as gpu
+
+attr lean_model(pin Text)
 
 @gpu.struct("std430")
 pub record NnLinearDims {
@@ -18,6 +19,7 @@ pub record NnLinearDims {
 }
 
 @gpu.kernel
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gpu_matmul_kernel_contract")
 pub fn nn_matmul_kernel(
     x List[Float32],
     w List[Float32],
@@ -43,6 +45,7 @@ pub fn nn_matmul_kernel(
 }
 
 @gpu.kernel("elementwise")
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gpu_elementwise_kernel_contract")
 pub fn nn_bias_add(
     x List[Float32],
     bias_exp List[Float32],
@@ -56,6 +59,7 @@ pub fn nn_bias_add(
 }
 
 @gpu.kernel("elementwise")
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gpu_elementwise_kernel_contract")
 pub fn nn_relu_act(
     x List[Float32],
     inout out List[Float32],
@@ -71,6 +75,7 @@ pub fn nn_relu_act(
 /// Compiler proves DAG acyclicity + E0842/E0843 safety and AST-fuses `nn_bias_add__fused__nn_relu_act`
 /// directly into `gpu_embedded_msl()`!
 @gpu.graph
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gpu_host_dispatch_contract")
 pub fn nn_linear_relu_graph(
     x List[Float32],
     w List[Float32],
@@ -99,8 +104,8 @@ pure fn nn_pack_u32_le(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
 pure fn to_f32_list(xs List[Float]) List[Float32] {
     var out List[Float32] = []
     var i = 0
-    while i < len(xs) {
-        out = push(out, xs[i].as!(Float32))
+    while i < xs.len() {
+        out.push(xs[i].as!(Float32))
         i += 1
     }
     out
@@ -112,8 +117,8 @@ pure fn expand_bias_f32(bias List[Float], batch Int, out_dim Int) List[Float32] 
     while r < batch {
         var c = 0
         while c < out_dim {
-            let bv = if c < len(bias) { bias[c] } else { 0.0 }
-            out = push(out, bv.as!(Float32))
+            let bv = if c < bias.len() { bias[c] } else { 0.0 }
+            out.push(bv.as!(Float32))
             c += 1
         }
         r += 1
@@ -122,6 +127,7 @@ pure fn expand_bias_f32(bias List[Float], batch Int, out_dim Int) List[Float32] 
 }
 
 /// Runs a Linear (`x @ w + b`) + optional AST-fused ReLU forward pass on Apple Silicon Metal GPU!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gpu_host_dispatch_contract")
 pub fn metal_linear_forward(
     x List[Float],
     w List[Float],
@@ -131,8 +137,11 @@ pub fn metal_linear_forward(
     out_dim Int where self >= 1,
     apply_relu Bool,
 ) Result[List[Float], Text] {
+    if batch > 65536 || in_dim > 65536 || out_dim > 65536 {
+        return Err("Metal GPU dimensions exceed safe buffer byte-length ceiling")
+    }
     let msl = gpu_embedded_msl()
-    if len(msl) < 64 { return Err("embedded MSL unavailable") }
+    if msl.len() < 64 { return Err("embedded MSL unavailable") }
     let total = batch * out_dim
     let nbytes = total * 4
     let xf = to_f32_list(x)
@@ -172,8 +181,10 @@ pub fn metal_linear_forward(
     }
     var res List[Float] = []
     var i = 0
-    while i < len(out_f32) {
-        res = push(res, out_f32[i].as(Float))
+    while i < out_f32.len()
+        invariant 0 <= i
+    {
+        res.push(out_f32[i].as(Float))
         i += 1
     }
     Ok(res)
@@ -181,6 +192,7 @@ pub fn metal_linear_forward(
 
 /// Runs a complete 2-layer `Linear(in->hid) -> Fused Bias+ReLU -> Linear(hid->out) -> Bias` forward pass
 /// on Apple Silicon Metal GPU, returning `(logits, dispatch_us)` with zero VRAM leaks!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_gpu_host_dispatch_contract")
 pub fn metal_mlp2_forward_timed(
     x List[Float],
     w1 List[Float], b1 List[Float],
@@ -190,8 +202,11 @@ pub fn metal_mlp2_forward_timed(
     hid_dim Int where self >= 1,
     out_dim Int where self >= 1,
 ) Result[(List[Float], Int), Text] {
+    if batch > 65536 || in_dim > 65536 || hid_dim > 65536 || out_dim > 65536 {
+        return Err("Metal GPU MLP dimensions exceed safe buffer byte-length ceiling")
+    }
     let msl = gpu_embedded_msl()
-    if len(msl) < 64 { return Err("embedded MSL unavailable") }
+    if msl.len() < 64 { return Err("embedded MSL unavailable") }
     let tot1 = batch * hid_dim
     let tot2 = batch * out_dim
     var pipe_mm = gpu.GpuComputePipeline.compile_msl(msl, "nn_matmul_kernel")
@@ -245,8 +260,10 @@ pub fn metal_mlp2_forward_timed(
     }
     var res List[Float] = []
     var i = 0
-    while i < len(out_f32) {
-        res = push(res, out_f32[i].as(Float))
+    while i < out_f32.len()
+        invariant 0 <= i
+    {
+        res.push(out_f32[i].as(Float))
         i += 1
     }
     Ok((res, elapsed_us))

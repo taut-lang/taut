@@ -323,6 +323,7 @@ impl L0Verifier {
                     }
                 }
                 let lit_ak = expr_arr_key_in_env(arena, feid, env) ?? ""
+                copy_record_lit_subfields(lit_ak, fnm, sfn, env, lit_env)
                 seed_record_lit_scaled_facts(arena, fnm, sfn, feid, lit_ak, f_clen, env, lit_env)
             }
             fi = v_inc(fi)
@@ -354,6 +355,62 @@ impl L0Verifier {
             wi = v_inc(wi)
         }
         Interval.top()
+    }
+}
+
+/// Copies nested sub-field facts (`<src>.<suf>` -> `<fnm>.<suf>` and `self.<fnm>.<suf>`)
+/// from `env` into `lit_env` when record literal field `fnm` is initialized from variable/path `src`.
+pure fn copy_record_lit_subfields(src Text, fnm Text, sfn Text, env L0Env, inout lit_env L0Env) {
+    if src.is_empty() || fnm.is_empty() { return }
+    let pfx = src ++ "."
+    let plen = pfx.len()
+    var bi = 0
+    while bi < env.bindings.len() {
+        let bn = env.bindings[bi].name
+        if bn.starts_with(pfx) && bn.len() > plen {
+            let suf = bn[plen..bn.len()]
+            let df = fnm ++ "." ++ suf
+            let dsf = sfn ++ "." ++ suf
+            let iv = env.bindings[bi].iv
+            lit_env.set(df, iv)
+            lit_env.set(dsf, iv)
+            let is_i = list_has_text(env.ext.int_scalar_vars, bn)
+            let is_64 = list_has_text(env.ext.i64_vars, bn)
+            let is_arr = list_has_text(env.ext.int_elem_arrs, bn)
+            let is_ni = list_has_text(env.ext.non_int_vars, bn)
+            lit_env.record_var_type_tags(df, is_i, is_64, is_arr, is_ni)
+            lit_env.record_var_type_tags(dsf, is_i, is_64, is_arr, is_ni)
+            let arg_sym = LinExpr.var_term("$arg:" ++ bn)
+            lit_env.set_sym_lin(df, arg_sym)
+            lit_env.set_sym_lin(dsf, arg_sym)
+        }
+        bi = v_inc(bi)
+    }
+    var si = 0
+    while si < env.sym_lin.len() {
+        let sn = env.sym_lin[si].name
+        if sn.starts_with(pfx) && sn.len() > plen {
+            let suf = sn[plen..sn.len()]
+            let df = fnm ++ "." ++ suf
+            let dsf = sfn ++ "." ++ suf
+            let plin = env.sym_lin[si].lin.with_prefixed_terms("$arg:")
+            lit_env.set_sym_lin(df, plin)
+            lit_env.set_sym_lin(dsf, plin)
+        }
+        si = v_inc(si)
+    }
+    var lsi = 0
+    while lsi < env.ext.local_sym_lin.len() {
+        let lsn = env.ext.local_sym_lin[lsi].name
+        if lsn.starts_with(pfx) && lsn.len() > plen {
+            let suf = lsn[plen..lsn.len()]
+            let df = fnm ++ "." ++ suf
+            let dsf = sfn ++ "." ++ suf
+            let plin = env.ext.local_sym_lin[lsi].lin.with_prefixed_terms("$arg:")
+            lit_env.set_sym_lin(df, plin)
+            lit_env.set_sym_lin(dsf, plin)
+        }
+        lsi = v_inc(lsi)
     }
 }
 

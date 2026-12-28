@@ -155,9 +155,11 @@ impl ReceiptPropertyBuilder {
         off Int
     ) FnVerifyStatus {
         var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0; let lo = d_add(start_ln, off); let hi = d_add(end_ln, off); var i = 0
+        let qn_is_qual = qn.contains(".")
         while i < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[i]
-            if co.fn_name == qn || (co.fn_name == bare && ((co.line >= lo && co.line <= hi) || co.line == 0)) {
+            if (qn_is_qual && co.fn_name == qn)
+                || (co.fn_name == bare && ((co.line >= lo && co.line <= hi) || co.line == 0)) {
                 if co.status.tag() != taut_verify_pure.ClauseStatus.Proved.tag() {
                     bad_cl = d_inc(bad_cl)
                     if co.status.tag() == taut_verify_pure.ClauseStatus.Refuted.tag() {
@@ -175,11 +177,15 @@ impl ReceiptPropertyBuilder {
             || match rep.hir.find_fn_safety(qn) { Some(fs) => fs.has_diag || fs.has_safety_diag, None => false }
         var has_refuted_diag = false
         var has_hard_safety_diag = false
+        var has_non_bounds_diag = false
         var di = 0
         while di < rep.diagnostics.len() {
             if rep.diagnostics[di].line >= lo && rep.diagnostics[di].line <= hi {
                 has_diag = true
                 let dc = rep.diagnostics[di].code
+                if dc.tag() != taut_verify_pure.DiagCode.E0410.tag() {
+                    has_non_bounds_diag = true
+                }
                 if dc.tag() == taut_verify_pure.DiagCode.E0414.tag() {
                     has_refuted_diag = true
                 } else if dc.match(
@@ -209,7 +215,7 @@ impl ReceiptPropertyBuilder {
             Some(ef) => ef.direct_effects.io
             None => match rep.hir.find_effect(bare) { Some(ef) => ef.direct_effects.io, None => false }
         }
-        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io, direct_has_io, is_rec_cycle }
+        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, has_non_bounds_diag, synth_priv, has_io, direct_has_io, is_rec_cycle }
     }
 }
 
@@ -221,10 +227,29 @@ pub record FnVerifyStatus {
     pub has_diag             Bool
     pub has_refuted_diag     Bool
     pub has_hard_safety_diag Bool
+    pub has_non_bounds_diag  Bool
     pub synth_priv           Bool
     pub has_io               Bool
     pub direct_has_io        Bool
     pub is_rec_cycle         Bool
+}
+
+impl FnVerifyStatus {
+    pure fn lean_model_diag_err(self, attrs List[syntax.AttrNode]) Option[Text] {
+        let is_gpu_shader = taut_verify_pure.attrs_has(attrs, "gpu.kernel")
+            || taut_verify_pure.attrs_has(attrs, "gpu.device")
+        if is_gpu_shader {
+            if self.has_non_bounds_diag || self.bad_cl > 0 || self.refuted_cl > 0
+                || self.has_refuted_diag || self.has_hard_safety_diag {
+                return Some("unproved non-bounds diagnostic in `@gpu.kernel`/`@gpu.device` despite `@lean_model`")
+            }
+            return None
+        }
+        if self.has_diag || self.bad_cl > 0 {
+            return Some("unproved verification diagnostic despite `@lean_model`")
+        }
+        None
+    }
 }
 pure fn mk_p(
     rid Text,
@@ -438,7 +463,8 @@ impl CovVerifyIdx {
     ) FnVerifyStatus {
         var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0
         let lo = d_add(start_ln, off); let hi = d_add(end_ln, off)
-        self.scan_clause_bucket(rep, qn, true, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
+        let qn_is_qual = qn.contains(".")
+        self.scan_clause_bucket(rep, qn, qn_is_qual, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
         if bare != qn {
             self.scan_clause_bucket(rep, bare, false, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
         }
@@ -451,11 +477,15 @@ impl CovVerifyIdx {
         var has_diag = self.bad_sf_ep_idx.get(qn) >= 0 || fs_bad
         var has_refuted_diag = false
         var has_hard_safety_diag = false
+        var has_non_bounds_diag = false
         var di = 0
         while di < rep.diagnostics.len() {
             if rep.diagnostics[di].line >= lo && rep.diagnostics[di].line <= hi {
                 has_diag = true
                 let dc = rep.diagnostics[di].code
+                if dc.tag() != taut_verify_pure.DiagCode.E0410.tag() {
+                    has_non_bounds_diag = true
+                }
                 if dc.tag() == taut_verify_pure.DiagCode.E0414.tag() {
                     has_refuted_diag = true
                 } else if dc.match(
@@ -482,7 +512,7 @@ impl CovVerifyIdx {
         } else {
             false
         }
-        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, synth_priv, has_io, direct_has_io, is_rec_cycle }
+        FnVerifyStatus { ok_cl, bad_cl, refuted_cl, unsup_cl, has_diag, has_refuted_diag, has_hard_safety_diag, has_non_bounds_diag, synth_priv, has_io, direct_has_io, is_rec_cycle }
     }
 }
 

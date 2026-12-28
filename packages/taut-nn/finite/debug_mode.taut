@@ -5,6 +5,7 @@
 import std.core as types
 import std.ffi
 import std.text
+import std.verify
 
 /// Numeric debugging instrumentation granularity (`0` closed-enum `_ =>` wildcards).
 /// - `Off`: zero debug instrumentation overhead.
@@ -97,7 +98,9 @@ impl NumericDebugContext {
         self.anomalies
     }
 
-    pub pure fn clear(inout self) {
+    pub pure fn clear(inout self)
+        ensures self.anomalies.len() == 0
+    {
         self.anomalies = []
     }
 
@@ -107,7 +110,9 @@ impl NumericDebugContext {
         stage Text,
         flat_index Int,
         v Float
-    ) Bool {
+    ) Bool
+        ensures self.anomalies.len() >= old(self.anomalies.len())
+    {
         match classify_non_finite_f64(v) {
             Some(k) => {
                 self.anomalies.push(NumericAnomaly.new(op_name, stage, clamp_non_neg_idx(flat_index), k, v))
@@ -117,12 +122,21 @@ impl NumericDebugContext {
         }
     }
 
-    pure fn check_output_boundary(inout self, op_name Text, out Tensor) {
+    pure fn check_output_boundary(inout self, op_name Text, out Tensor)
+        ensures self.anomalies.len() >= old(self.anomalies.len())
+    {
+        let start_n = self.anomalies.len()
         let n = out.data.len()
         var i = 0
-        while i < n {
-            if self.record_if_non_finite(op_name, "output_boundary", i, out.data[i]) {
-                return
+        while i < n
+            invariant 0 <= i && i <= n && self.anomalies.len() >= start_n
+        {
+            match classify_non_finite_f64(out.data[i]) {
+                Some(k) => {
+                    self.anomalies.push(NumericAnomaly.new(op_name, "output_boundary", clamp_non_neg_idx(i), k, out.data[i]))
+                    return
+                }
+                None => {}
             }
             i += 1
         }
@@ -133,7 +147,9 @@ impl NumericDebugContext {
     /// - `OpOutputBoundary`: inspects final output only -> `0` false alarms on `softmax([-MAX, +MAX])`!
     /// - `OpIntermediateStep`: inspects `shift_sub_max` (`x_i - max`), `exp_shifted`, `sum_exp`,
     ///   `normalize_div`, and `output_boundary` -> catches `x_0 - max = -Inf` on `softmax([-MAX, +MAX])`!
-    pub pure fn softmax(inout self, op_name Text, x Tensor) Tensor {
+    pub pure fn softmax(inout self, op_name Text, x Tensor) Tensor
+        ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.data.len()
+    {
         match self.mode {
             NumericDebugMode.Off => x.softmax()
             NumericDebugMode.OpOutputBoundary => {
@@ -147,7 +163,9 @@ impl NumericDebugContext {
                 let nan_val = 0.0 / 0.0
                 var recorded = false
                 var r = 0
-                while r < x.rows {
+                while r < x.rows
+                    invariant 0 <= r && out.len() == sz
+                {
                     let base = r * x.cols
                     if base >= sz {
                         break
@@ -158,7 +176,9 @@ impl NumericDebugContext {
                         recorded = true
                     }
                     var c = 1
-                    while c < x.cols {
+                    while c < x.cols
+                        invariant 1 <= c && out.len() == sz
+                    {
                         let idx = base + c
                         if idx < sz {
                             let v = x.data[idx]
@@ -175,7 +195,9 @@ impl NumericDebugContext {
                     }
                     if has_nan {
                         var cn = 0
-                        while cn < x.cols {
+                        while cn < x.cols
+                            invariant 0 <= cn && out.len() == sz
+                        {
                             let idx = base + cn
                             if idx < sz {
                                 out[idx] = nan_val
@@ -185,7 +207,9 @@ impl NumericDebugContext {
                     } else {
                         var sum_e = 0.0
                         var c2 = 0
-                        while c2 < x.cols {
+                        while c2 < x.cols
+                            invariant 0 <= c2 && out.len() == sz
+                        {
                             let idx = base + c2
                             if idx < sz {
                                 let diff = x.data[idx] - mx
@@ -208,7 +232,9 @@ impl NumericDebugContext {
                             c2 += 1
                         }
                         var c3 = 0
-                        while c3 < x.cols {
+                        while c3 < x.cols
+                            invariant 0 <= c3 && out.len() == sz
+                        {
                             let idx = base + c3
                             if idx < sz {
                                 let norm = out[idx] / sum_e
@@ -233,13 +259,33 @@ impl NumericDebugContext {
     }
 
     /// Executes `a @ b` (`Tensor.matmul`) under active `NumericDebugMode`.
-    pub pure fn matmul(inout self, op_name Text, a Tensor, b Tensor) Result[Tensor, Text] {
+    pub pure fn matmul(inout self, op_name Text, a Tensor, b Tensor) Result[Tensor, Text]
+        ensures self.anomalies.len() >= old(self.anomalies.len())
+    {
+        let start_n = self.anomalies.len()
         match self.mode {
             NumericDebugMode.Off => a.matmul(b)
             NumericDebugMode.OpOutputBoundary => {
-                let out = a.matmul(b)?
-                self.check_output_boundary(op_name, out)
-                Ok(out)
+                match a.matmul(b) {
+                    Ok(out) => {
+                        let rn = out.data.len()
+                        var ri = 0
+                        while ri < rn
+                            invariant 0 <= ri && ri <= rn && self.anomalies.len() >= start_n
+                        {
+                            match classify_non_finite_f64(out.data[ri]) {
+                                Some(k) => {
+                                    self.anomalies.push(NumericAnomaly.new(op_name, "output_boundary", clamp_non_neg_idx(ri), k, out.data[ri]))
+                                    break
+                                }
+                                None => {}
+                            }
+                            ri += 1
+                        }
+                        Ok(out)
+                    }
+                    Err(e) => Err(e)
+                }
             }
             NumericDebugMode.OpIntermediateStep => {
                 if a.cols != b.rows {
@@ -251,36 +297,74 @@ impl NumericDebugContext {
                 if m > 4096 || k > 4096 || n > 4096 || a.data.len() != m * k || b.data.len() != k * n {
                     return Err("Tensor.matmul shape/buffer invariant violation")
                 }
-                var out = List.filled(m * n, 0.0)
+                let out_len = m * n
+                var out = List.filled(out_len, 0.0)
                 var recorded = false
                 var r = 0
-                while r < m {
+                while r < m
+                    invariant 0 <= r && r <= m && out.len() == out_len && self.anomalies.len() >= start_n
+                {
                     var c = 0
-                    while c < n {
+                    while c < n
+                        invariant 0 <= c && c <= n && out.len() == out_len && self.anomalies.len() >= start_n
+                    {
                         let out_idx = r * n + c
                         var acc = 0.0
                         var p = 0
-                        while p < k {
-                            let prod = a.data[r * k + p] * b.data[p * n + c]
-                            if !recorded
-                                && self.record_if_non_finite(op_name, "intermediate:mul_term", out_idx, prod) {
-                                recorded = true
+                        while p < k
+                            invariant 0 <= p && p <= k && out.len() == out_len && self.anomalies.len() >= start_n
+                        {
+                            let ia = r * k + p
+                            let ib = p * n + c
+                            let prod = if ia < a.data.len() && ib < b.data.len() {
+                                a.data[ia] * b.data[ib]
+                            } else {
+                                0.0
+                            }
+                            if !recorded {
+                                match classify_non_finite_f64(prod) {
+                                    Some(k) => {
+                                        self.anomalies.push(NumericAnomaly.new(op_name, "intermediate:mul_term", clamp_non_neg_idx(out_idx), k, prod))
+                                        recorded = true
+                                    }
+                                    None => {}
+                                }
                             }
                             acc = acc + prod
-                            if !recorded
-                                && self.record_if_non_finite(op_name, "intermediate:accum_add", out_idx, acc) {
-                                recorded = true
+                            if !recorded {
+                                match classify_non_finite_f64(acc) {
+                                    Some(k) => {
+                                        self.anomalies.push(NumericAnomaly.new(op_name, "intermediate:accum_add", clamp_non_neg_idx(out_idx), k, acc))
+                                        recorded = true
+                                    }
+                                    None => {}
+                                }
                             }
                             p += 1
                         }
-                        out[out_idx] = acc
+                        if out_idx < out.len() {
+                            out[out_idx] = acc
+                        }
                         c += 1
                     }
                     r += 1
                 }
                 let res = Tensor { rows = m, cols = n, data = out }
                 if !recorded {
-                    self.check_output_boundary(op_name, res)
+                    let rn = res.data.len()
+                    var ri = 0
+                    while ri < rn
+                        invariant 0 <= ri && ri <= rn && self.anomalies.len() >= start_n
+                    {
+                        match classify_non_finite_f64(res.data[ri]) {
+                            Some(k) => {
+                                self.anomalies.push(NumericAnomaly.new(op_name, "output_boundary", clamp_non_neg_idx(ri), k, res.data[ri]))
+                                break
+                            }
+                            None => {}
+                        }
+                        ri += 1
+                    }
                 }
                 Ok(res)
             }
@@ -288,19 +372,41 @@ impl NumericDebugContext {
     }
 
     /// Executes elementwise `add` under active `NumericDebugMode`.
-    pub pure fn add(inout self, op_name Text, a Tensor, b Tensor) Result[Tensor, Text] {
+    pub pure fn add(inout self, op_name Text, a Tensor, b Tensor) Result[Tensor, Text]
+        ensures self.anomalies.len() >= old(self.anomalies.len())
+    {
+        let start_n = self.anomalies.len()
         match self.mode {
             NumericDebugMode.Off => a.add(b)
             NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
-                let out = a.add(b)?
-                self.check_output_boundary(op_name, out)
-                Ok(out)
+                match a.add(b) {
+                    Ok(out) => {
+                        let rn = out.data.len()
+                        var ri = 0
+                        while ri < rn
+                            invariant 0 <= ri && ri <= rn && self.anomalies.len() >= start_n
+                        {
+                            match classify_non_finite_f64(out.data[ri]) {
+                                Some(k) => {
+                                    self.anomalies.push(NumericAnomaly.new(op_name, "output_boundary", clamp_non_neg_idx(ri), k, out.data[ri]))
+                                    break
+                                }
+                                None => {}
+                            }
+                            ri += 1
+                        }
+                        Ok(out)
+                    }
+                    Err(e) => Err(e)
+                }
             }
         }
     }
 
     /// Executes scalar `scale` under active `NumericDebugMode`.
-    pub pure fn scale(inout self, op_name Text, x Tensor, factor Float) Tensor {
+    pub pure fn scale(inout self, op_name Text, x Tensor, factor Float) Tensor
+        ensures result.rows == x.rows && result.cols == x.cols
+    {
         match self.mode {
             NumericDebugMode.Off => x.scale(factor)
             NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
@@ -316,14 +422,16 @@ impl NumericDebugContext {
         inout self,
         op_name Text,
         x TensorF32
-    ) Result[FiniteF16Tensor, NonFiniteReport] {
+    ) Result[FiniteF16Tensor, NonFiniteReport]
+        ensures self.anomalies.len() >= old(self.anomalies.len())
+    {
         let res = x.try_writeback_finite_f16()
-        match self.mode {
-            NumericDebugMode.Off => {}
-            NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
-                match res {
-                    Ok(_) => {}
-                    Err(rep) => {
+        match res {
+            Ok(t) => Ok(t)
+            Err(rep) => {
+                match self.mode {
+                    NumericDebugMode.Off => {}
+                    NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
                         self.anomalies.push(NumericAnomaly.new(
                                 op_name,
                                 "writeback_f16",
@@ -333,9 +441,9 @@ impl NumericDebugContext {
                         ))
                     }
                 }
+                Err(rep)
             }
         }
-        res
     }
 
     /// Executes FP64 -> FP16 target-format writeback under active `NumericDebugMode`.
@@ -343,14 +451,16 @@ impl NumericDebugContext {
         inout self,
         op_name Text,
         x Tensor
-    ) Result[FiniteF16Tensor, NonFiniteReport] {
+    ) Result[FiniteF16Tensor, NonFiniteReport]
+        ensures self.anomalies.len() >= old(self.anomalies.len())
+    {
         let res = x.try_writeback_finite_f16()
-        match self.mode {
-            NumericDebugMode.Off => {}
-            NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
-                match res {
-                    Ok(_) => {}
-                    Err(rep) => {
+        match res {
+            Ok(t) => Ok(t)
+            Err(rep) => {
+                match self.mode {
+                    NumericDebugMode.Off => {}
+                    NumericDebugMode.OpOutputBoundary | NumericDebugMode.OpIntermediateStep => {
                         self.anomalies.push(NumericAnomaly.new(
                                 op_name,
                                 "writeback_f16",
@@ -360,8 +470,8 @@ impl NumericDebugContext {
                         ))
                     }
                 }
+                Err(rep)
             }
         }
-        res
     }
 }

@@ -153,6 +153,58 @@ pub fn test_ag_record_where_construction_and_escape() {
         hdr ++ "pub pure fn f() Span { var s = Span { lo = 0, hi = 10 }; s.lo = 20; s.hi = 30; s }",
     )
     ok_restore.assert_accepted()
+
+    // Nested record `where` literal check (`copy_record_lit_subfields`): positive + negative control
+    let nested_hdr =
+    "pub record Weight { pub rows Int, pub cols Int }\n"
+        ++ "pub pure fn mk_w(r Int, c Int) Weight ensures result.rows == r && result.cols == c { Weight { rows = r, cols = c } }\n"
+        ++ "pub record Layer { pub in_f Int, pub out_f Int, pub w Weight, where w.rows == in_f && w.cols == out_f }\n"
+    let nested_ok = AgCase.of(
+        "nested record where satisfied via local let subfield ensures",
+        nested_hdr ++ "pub pure fn ok_layer(m Int, n Int) Layer { let w = mk_w(m, n); Layer { in_f = m, out_f = n, w = w } }",
+    )
+    nested_ok.assert_accepted()
+    let nested_bad = AgCase.of(
+        "nested record where violated via mismatched subfield",
+        nested_hdr ++ "pub pure fn bad_layer(m Int, n Int) Layer requires m < 1000 { let w = mk_w(m + 1, n); Layer { in_f = m, out_f = n, w = w } }",
+    )
+    nested_bad.assert_rejected_contract()
+
+    // Transitive record `where` field equality across chained method calls (positive + negative control)
+    let trans_hdr =
+    "pub record P { pub rows Int, pub cols Int }\n"
+        ++ "impl P { pub pure fn view(self) T ensures result.rows == self.rows && result.cols == self.cols { T { rows = self.rows, cols = self.cols } } }\n"
+        ++ "pub record T { pub rows Int, pub cols Int }\n"
+        ++ "impl T {\n"
+        ++ "    pub pure fn mm(self, rhs T) T requires self.cols == rhs.rows ensures result.rows == self.rows && result.cols == rhs.cols { T { rows = self.rows, cols = rhs.cols } }\n"
+        ++ "    pub pure fn addb(self, rhs T) T requires self.cols == rhs.cols && (self.rows == rhs.rows || rhs.rows == 1) ensures result.rows == self.rows && result.cols == self.cols { T { rows = self.rows, cols = self.cols } }\n"
+        ++ "}\n"
+        ++ "pub record Lin { pub inf Int, pub outf Int, pub w P, pub b P, where w.rows == inf && w.cols == outf && b.rows == 1 && b.cols == outf }\n"
+    let trans_ok = AgCase.of(
+        "transitive record where across chained method ensures",
+        trans_hdr ++ "impl Lin { pub pure fn fwd(self, x T) T requires x.cols == self.inf ensures result.rows == x.rows && result.cols == self.outf { let wt = self.w.view(); let prod = x.mm(wt); let bt = self.b.view(); prod.addb(bt) }\npub pure fn call(self, x T) T requires x.cols == self.inf ensures result.rows == x.rows && result.cols == self.outf { self.fwd(x) } }",
+    )
+    trans_ok.assert_accepted()
+    let trans_bad = AgCase.of(
+        "transitive record where catches wrong output cols",
+        trans_hdr ++ "impl Lin { pub pure fn fwd_bad(self, x T) T requires x.cols == self.inf ensures result.rows == x.rows && result.cols == self.inf { let wt = self.w.view(); let prod = x.mm(wt); let bt = self.b.view(); prod.addb(bt) } }",
+    )
+    trans_bad.assert_rejected_contract()
+
+    // Generic refinement field (`Positive[Int]`) branch equality refinement (positive + negative control)
+    let pos_hdr =
+    "pub record Mat { pub rows Positive[Int], pub cols Positive[Int] }\n"
+        ++ "pub pure fn need_same(a Mat, b Mat) Int requires b.rows == 1 || a.rows == b.rows ensures result >= 1 { a.rows }\n"
+    let pos_ok = AgCase.of(
+        "Positive[Int] record field branch equality refines relational fact",
+        pos_hdr ++ "pub pure fn ok(a Mat, b Mat) Int ensures result >= 1 { if b.rows == 1 { need_same(a, b) } else if a.rows == b.rows { need_same(a, b) } else { 1 } }",
+    )
+    pos_ok.assert_accepted()
+    let pos_bad = AgCase.of(
+        "Positive[Int] record field missing branch guard fails closed",
+        pos_hdr ++ "pub pure fn bad(a Mat, b Mat) Int ensures result >= 1 { need_same(a, b) }",
+    )
+    pos_bad.assert_rejected_contract()
 }
 
 @test

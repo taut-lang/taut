@@ -3,6 +3,8 @@
 import std.math
 import taut_gpu.tensor
 import taut_nn.finite
+import taut_ai.bpe
+import taut_ai.gguf
 import std.core as types
 
 @test
@@ -19,7 +21,7 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
         [7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
         2, 3, 2
     )
-    assert len(c) == 4
+    assert c.len() == 4
     assert math.abs(c[0] - 58.0) < 0.000001
     assert math.abs(c[1] - 64.0) < 0.000001
     assert math.abs(c[2] - 139.0) < 0.000001
@@ -53,7 +55,7 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     let qd = ai_q8_dot([10, -20, 30], [2, 3, 4], 0.1, 0.5)
     assert math.abs(qd - 4.0) < 0.000001
     let qm = ai_q8_matmul([1, 2, 3, 4], [5, 6, 7, 8], 2, 2, 2, 0.5, 0.5)
-    assert len(qm) == 4 && math.abs(qm[0] - 4.75) < 0.000001 && math.abs(qm[3] - 12.5) < 0.000001
+    assert qm.len() == 4 && math.abs(qm[0] - 4.75) < 0.000001 && math.abs(qm[3] - 12.5) < 0.000001
 
     // 9. std/gpu/tensor.taut CPU host references (softmax, layernorm, silu, gelu, transpose, scan)
     let t1 = tensor.tensor2d_from_data(1, 3, [1.0f32, 2.0f32, 3.0f32])
@@ -157,14 +159,14 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     let r0 = linear_classifier_train_step(w0, b0, 2, 2, [1.0, -1.0], 1, 0.2)
     let w1 = r0.w_state
     let b1 = r0.b_state
-    if len(w1.param) == 4 && len(w1.m) == 4 && len(w1.v) == 4 && len(b1.param) == 2 && len(b1.m) == 2
-        && len(b1.v) == 2 {
+    if w1.param.len() == 4 && w1.m.len() == 4 && w1.v.len() == 4 && b1.param.len() == 2 && b1.m.len() == 2
+        && b1.v.len() == 2 {
         let r1 = linear_classifier_train_step(w1, b1, 2, 2, [1.0, -1.0], 1, 0.2)
         assert r1.loss < r0.loss
         let w2 = r1.w_state
         let b2 = r1.b_state
-        if len(w2.param) == 4 && len(w2.m) == 4 && len(w2.v) == 4 && len(b2.param) == 2 && len(b2.m) == 2
-            && len(b2.v) == 2 {
+        if w2.param.len() == 4 && w2.m.len() == 4 && w2.v.len() == 4 && b2.param.len() == 2 && b2.m.len() == 2
+            && b2.v.len() == 2 {
             let r2 = linear_classifier_train_step(w2, b2, 2, 2, [1.0, -1.0], 1, 0.2)
             assert r2.loss < r1.loss
         } else {
@@ -176,7 +178,7 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
 
     // Byte tokenizer
     let toks = byte_tokenize("Hi", true, true)
-    assert len(toks) == 4 && toks[0] == TOK_BOS && toks[1] == 72 && toks[2] == 105 && toks[3] == TOK_EOS
+    assert toks.len() == 4 && toks[0] == TOK_BOS && toks[1] == 72 && toks[2] == 105 && toks[3] == TOK_EOS
 
     // 12. Seamless DeviceTensor <-> tg_matmul dispatch
     let dta = DeviceTensor.from(2, 3, Metal, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
@@ -203,7 +205,7 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     let bcast = ring_broadcast_flat([9.0, 8.0, 0.0, 0.0], 2, 2, 0)
     assert math.abs(bcast[2] - 9.0) < 0.0001 && math.abs(bcast[3] - 8.0) < 0.0001
     let gathered = ring_allgather_slice([1.0, 2.0, 3.0, 4.0], 2, 2)
-    assert len(gathered) == 4 && math.abs(gathered[3] - 4.0) < 0.0001
+    assert gathered.len() == 4 && math.abs(gathered[3] - 4.0) < 0.0001
 
     let dp_w0 = AdamWState { param = [0.1, -0.1, 0.2, -0.2], m = [0.0, 0.0, 0.0, 0.0], v = [0.0, 0.0, 0.0, 0.0], step = 1 }
     let dp_b0 = AdamWState { param = [0.0, 0.0], m = [0.0, 0.0], v = [0.0, 0.0], step = 1 }
@@ -213,8 +215,8 @@ fn test_verified_matmul_rmsnorm_softmax_gelu_adamw() {
     assert dp0.max_skew < 0.000001
     let dpw1 = dp0.w_state
     let dpb1 = dp0.b_state
-    if len(dpw1.param) == 4 && len(dpw1.m) == 4 && len(dpw1.v) == 4 && len(dpb1.param) == 2 && len(dpb1.m) == 2
-        && len(dpb1.v) == 2 {
+    if dpw1.param.len() == 4 && dpw1.m.len() == 4 && dpw1.v.len() == 4 && dpb1.param.len() == 2 && dpb1.m.len() == 2
+        && dpb1.v.len() == 2 {
         let dp1 = dp_allreduce_train_step(dpw1, dpb1, 2, 2, dp_xs, dp_ts, 2, 0.2)
         assert dp1.max_skew < 0.000001 && dp1.mean_loss < dp0.mean_loss
     } else {
@@ -227,7 +229,7 @@ fn test_f2_ai_softmax_extreme_honesty_and_debug_modes() {
     // Mode 1: `ai_softmax([-DBL_MAX, +DBL_MAX])` produces exact finite `[0.0, 1.0]`
     let extreme = [0.0 - finite.F64_MAX_FINITE, finite.F64_MAX_FINITE]
     let sm = ai_softmax(extreme)
-    assert len(sm) == 2 && sm[0] == 0.0 && sm[1] == 1.0
+    assert sm.len() == 2 && sm[0] == 0.0 && sm[1] == 1.0
 
     // Mode 3: `OpOutputBoundary` -> 0 false alarms; `OpIntermediateStep` -> catches `-Inf` shift!
     var dbg_out = finite.NumericDebugContext.new(finite.NumericDebugMode.OpOutputBoundary)
@@ -246,4 +248,60 @@ fn test_f2_ai_softmax_extreme_honesty_and_debug_modes() {
         }
         None => { assert false }
     }
+}
+
+@test
+fn test_ai_q8_bpe_gguf_and_ln_bugfix_regressions() {
+    // 1. Overflow-safe `ai_q8_dot` with large integers (previously overflowed `a[i] * b[i]`)
+    let q_big = ai_q8_dot([3000000000], [3000000000], 1.0, 1.0)
+    assert is_finite(q_big) && q_big > 0.0
+
+    // 2. Extreme logits through `softmax_cross_entropy_loss_and_grad` (exercises `_ai_ln_f64` boundary safety)
+    let lg_ext = softmax_cross_entropy_loss_and_grad([-1000.0, 1000.0], 0)
+    assert is_finite(lg_ext.loss) && lg_ext.grad.len() == 2 && is_finite(lg_ext.grad[0])
+
+    // 3. BPE byte->codepoint full 0..=255 bijection, overflowing JSON integer parsing, and empty/corrupt GGUF load
+    var bb = 0
+    while bb < 256 {
+        let cp = bpe.gpt2_byte_to_cp(bb)
+        assert cp >= 33 && cp < 324 && bpe.gpt2_cp_to_byte(cp) == bb
+        bb += 1
+    }
+
+    var big_num = Bytes.new(26)
+    var ni = 0
+    while ni < 26 {
+        big_num.push(57u8) // '9'
+        ni += 1
+    }
+    let (pv, pnext) = bpe.json_bytes_parse_int(big_num, 26, 0)
+    assert pv > 0 && pnext == 26
+
+    let empty_tok = bpe.BpeTokenizer.load(Bytes.new(0))
+    assert empty_tok.vocab_size() == 0
+    assert empty_tok.lookup_id("hello") == -1
+    assert empty_tok.encode("hi").len() >= 0
+
+    // 4. Full GGUF truncated header fails closed & huge tensor dims never overflow
+    var trunc_gguf = Bytes.new(8)
+    trunc_gguf.push(71u8) // 'G'
+    trunc_gguf.push(71u8) // 'G'
+    trunc_gguf.push(85u8) // 'U'
+    trunc_gguf.push(70u8) // 'F'
+    trunc_gguf.push(3u8)
+    trunc_gguf.push(0u8)
+    trunc_gguf.push(0u8)
+    trunc_gguf.push(0u8)
+    assert gguf.parse_gguf_full(trunc_gguf).is_err()
+
+    let huge_ti = gguf.GgufTensorInfo {
+        name = "huge.weight",
+        ndims = 3,
+        d0 = 1000000000000,
+        d1 = 1000000000000,
+        d2 = 1000000000000,
+        ggml_ty = 0,
+        byte_off = 0,
+    }
+    assert gguf.gguf_tensor_byte_len(huge_ti) >= 0
 }

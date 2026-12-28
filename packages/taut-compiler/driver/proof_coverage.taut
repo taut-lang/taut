@@ -1164,8 +1164,9 @@ impl ProofCoverageReporter {
                 if has_ens && !has_nonvac_ens {
                     return m.gap(CoverageGapReason.MissingEnsures, "vacuous/tautological `ensures` rejected (fail-closed)")
                 }
-                if vs.has_diag || vs.bad_cl > 0 {
-                    return m.gap(CoverageGapReason.UnprovedObligation, "unproved verification diagnostic despite `@lean_model`")
+                match vs.lean_model_diag_err(d.attrs) {
+                    Some(msg) => { return m.gap(CoverageGapReason.UnprovedObligation, msg) }
+                    None => {}
                 }
                 match sc.unann_ln {
                     Some(ln) => {

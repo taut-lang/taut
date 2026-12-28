@@ -8,6 +8,7 @@ import taut_nn.gpu
 //     Dispatch: tg=(128, 1, 1), grid=(ceil(N/16), ceil(M/64), k_splits)
 //     `p0 = M`, `p1 = N`, `p2 = K (mult of 32*k_splits)`, `p3 = add_out (only if k_splits==1)`, `p4 = k_splits`
 @gpu.kernel(simdgroup_mma = true)
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
     var sa = gpu_shared_f16(2048)   // 64 x 32 halfs (4 KB)
     var sb = gpu_shared_f16(512)    // 16 x 32 halfs (1 KB)
@@ -38,10 +39,14 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
     let nb_base = nb * row_u16
 
     var blk = blk_start
-    while blk < blk_end {
+    while blk < blk_end
+        invariant blk_start <= blk
+    {
         let k0 = (blk << 5) + b_off
         var s = 0
-        while s < 4 {
+        while s < 4
+            invariant 0 <= s && s <= 4
+        {
             let rl = (s << 4) + b_row
             let ra = m0 + rl
             let sp = (rl << 5) + b_off
@@ -79,7 +84,9 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
 
         if m0 + sg_m < m_dim {
             var kk = 0
-            while kk < 32 {
+            while kk < 32
+                invariant 0 <= kk && kk <= 32 && kk % 8 == 0
+            {
                 gpu_mma_load_a(0, sa, ((sg_m + 0) << 5) + kk, 32, 0)
                 gpu_mma_load_a(1, sa, ((sg_m + 8) << 5) + kk, 32, 0)
                 gpu_mma_load_b(0, sb, kk, 32, 1)
@@ -106,7 +113,9 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
     let gc = n0 + oc
     if gc < n_dim {
         var s = 0
-        while s < 8 {
+        while s < 8
+            invariant 0 <= s && s <= 8
+        {
             let rl = (s << 3) + or0
             let gr = m0 + rl
             if gr < m_dim {
@@ -126,6 +135,7 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
 //     Dispatch: tg=(128, 1, 1), grid=(ceil(N/64), ceil(M/16), k_splits)
 //     `p0 = M (batch B)`, `p1 = N (out_dim)`, `p2 = K (mult of 32*k_splits)`, `p3 = add_out (if k_splits<=1)`, `p4 = k_splits`
 @gpu.kernel(simdgroup_mma = true)
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
     var sa = gpu_shared_f16(512)      // 16 x 32 halfs (1 KB)
     var sb = gpu_shared_f16(2048)     // 64 x 32 halfs (4 KB)
@@ -164,7 +174,9 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let w_u16_off = 1 + (w_half << 3)
 
     var blk = blk_start
-    while blk < blk_end {
+    while blk < blk_end
+        invariant blk_start <= blk
+    {
         let k0 = (blk << 5) + a_col
         if ra < m_dim {
             let ab = ra * k_dim + k0
@@ -183,7 +195,9 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             let sc = gpu_u16_bits_to_f16(w[wb].as(Int))
             let wp = wb + w_u16_off
             var wi = 0
-            while wi < 8 {
+            while wi < 8
+                invariant 0 <= wi && wi <= 8
+            {
                 let u = w[wp + wi].as(Int)
                 sb[sbp + (wi << 1)] = (gpu_u8_to_i8_f32(u).as!(Float16)) * sc
                 sb[sbp + (wi << 1) + 1] = (gpu_u8_to_i8_f32(u >> 8).as!(Float16)) * sc
@@ -191,7 +205,9 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             }
         } else {
             var zi = 0
-            while zi < 16 {
+            while zi < 16
+                invariant 0 <= zi && zi <= 16
+            {
                 sb[sbp + zi] = 0.0.as!(Float16)
                 zi += 1
             }
@@ -199,7 +215,9 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
         gpu_barrier()
 
         var kk = 0
-        while kk < 32 {
+        while kk < 32
+            invariant 0 <= kk && kk <= 32 && kk % 8 == 0
+        {
             gpu_mma_load_a(0, sa, kk, 32, 0)
             gpu_mma_load_b(0, sb, ((sg_n + 0) << 5) + kk, 32, 1)
             gpu_mma_load_b(1, sb, ((sg_n + 8) << 5) + kk, 32, 1)
@@ -229,7 +247,9 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let gc = n0 + oc
     if gc < n_dim {
         var s = 0
-        while s < 8 {
+        while s < 8
+            invariant 0 <= s && s <= 8
+        {
             let rl = (s << 1) + or0
             let gr = m0 + rl
             if gr < m_dim {
@@ -246,6 +266,7 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
 //        Reads Q4_0 weights ONCE across all prompt/batch tokens (`2..2048`), 100% simdgroup occupancy!
 //        Dispatch: tg=(128, 1, 1), grid=(ceil(N/64), ceil(M/16), k_splits)
 @gpu.kernel(simdgroup_mma = true)
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
     var sa = gpu_shared_f16(512)      // 16 x 32 halfs (1 KB)
     var sb = gpu_shared_f16(2048)     // 64 x 32 halfs (4 KB)
@@ -284,7 +305,9 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let w_u16_off = 1 + (w_half << 2)
 
     var blk = blk_start
-    while blk < blk_end {
+    while blk < blk_end
+        invariant blk_start <= blk
+    {
         let k0 = (blk << 5) + a_col
         if ra < m_dim {
             let ab = ra * k_dim + k0
@@ -303,7 +326,9 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             let sc = gpu_u16_bits_to_f16(w[wb].as(Int))
             let wp = wb + w_u16_off
             var wi = 0
-            while wi < 4 {
+            while wi < 4
+                invariant 0 <= wi && wi <= 4
+            {
                 let u = w[wp + wi].as(Int)
                 let c0 = u & 255
                 let c1 = (u >> 8) & 255
@@ -316,7 +341,9 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             }
         } else {
             var zi = 0
-            while zi < 8 {
+            while zi < 8
+                invariant 0 <= zi && zi <= 8
+            {
                 sb[sb_lo + zi] = 0.0.as!(Float16)
                 sb[sb_hi + zi] = 0.0.as!(Float16)
                 zi += 1
@@ -325,7 +352,9 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
         gpu_barrier()
 
         var kk = 0
-        while kk < 32 {
+        while kk < 32
+            invariant 0 <= kk && kk <= 32 && kk % 8 == 0
+        {
             gpu_mma_load_a(0, sa, kk, 32, 0)
             gpu_mma_load_b(0, sb, ((sg_n + 0) << 5) + kk, 32, 1)
             gpu_mma_load_b(1, sb, ((sg_n + 8) << 5) + kk, 32, 1)
@@ -355,7 +384,9 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let gc = n0 + oc
     if gc < n_dim {
         var s = 0
-        while s < 8 {
+        while s < 8
+            invariant 0 <= s && s <= 8
+        {
             let rl = (s << 1) + or0
             let gr = m0 + rl
             if gr < m_dim {
@@ -370,6 +401,7 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
 
 // A2.5h. Hardware Tensor-Core Batched Q4_1 MMA (`simdgroup_half8x8`, BM=16, BN=64, BK=32)!
 @gpu.kernel(simdgroup_mma = true)
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Float32], p GpuParams) {
     var sa = gpu_shared_f16(512)
     var sb = gpu_shared_f16(2048)
@@ -408,7 +440,9 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let w_u16_off = 2 + (w_half << 2)
 
     var blk = blk_start
-    while blk < blk_end {
+    while blk < blk_end
+        invariant blk_start <= blk
+    {
         let k0 = (blk << 5) + a_col
         if ra < m_dim {
             let ab = ra * k_dim + k0
@@ -428,7 +462,9 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             let mn = gpu_u16_bits_to_f16(w[wb + 1].as(Int))
             let wp = wb + w_u16_off
             var wi = 0
-            while wi < 4 {
+            while wi < 4
+                invariant 0 <= wi && wi <= 4
+            {
                 let u = w[wp + wi].as(Int)
                 let c0 = u & 255
                 let c1 = (u >> 8) & 255
@@ -441,7 +477,9 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             }
         } else {
             var zi = 0
-            while zi < 8 {
+            while zi < 8
+                invariant 0 <= zi && zi <= 8
+            {
                 sb[sb_lo + zi] = 0.0.as!(Float16)
                 sb[sb_hi + zi] = 0.0.as!(Float16)
                 zi += 1
@@ -450,7 +488,9 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
         gpu_barrier()
 
         var kk = 0
-        while kk < 32 {
+        while kk < 32
+            invariant 0 <= kk && kk <= 32 && kk % 8 == 0
+        {
             gpu_mma_load_a(0, sa, kk, 32, 0)
             gpu_mma_load_b(0, sb, ((sg_n + 0) << 5) + kk, 32, 1)
             gpu_mma_load_b(1, sb, ((sg_n + 8) << 5) + kk, 32, 1)
@@ -480,7 +520,9 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
     let gc = n0 + oc
     if gc < n_dim {
         var s = 0
-        while s < 8 {
+        while s < 8
+            invariant 0 <= s && s <= 8
+        {
             let rl = (s << 1) + or0
             let gr = m0 + rl
             if gr < m_dim {

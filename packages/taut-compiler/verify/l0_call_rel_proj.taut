@@ -6,6 +6,16 @@
 import std.text
 import taut_compiler.syntax
 
+pure fn key_mentions_src_var(k Text, src_var Text) Bool {
+    if k == src_var { return true }
+    let pfx = src_var ++ "."
+    if k.starts_with(pfx) && k.len() > pfx.len() { return true }
+    let lpfx = "#len:" ++ src_var
+    if k == lpfx { return true }
+    let ldot = lpfx ++ "."
+    k.starts_with(ldot) && k.len() > ldot.len()
+}
+
 pure fn rename_src_var_key(k Text, src_var Text, target_var Text) Text {
     if k == src_var { return target_var }
     let pfx = src_var ++ "."
@@ -28,7 +38,7 @@ pure fn rename_lin_src_var(lin LinExpr, src_var Text, target_var Text) (Bool, Li
     while i < lin.terms.len() {
         let t = lin.terms[i]
         let nk = rename_src_var_key(t.name, src_var, target_var)
-        if nk != t.name { hit = true }
+        if nk != t.name || key_mentions_src_var(t.name, src_var) { hit = true }
         match acc.add(LinExpr { const_val = 0, terms = [LinTerm { name = nk, coeff = t.coeff }] }) {
             Some(na) => { acc = na }
             None => { return (false, lin) }
@@ -143,7 +153,7 @@ impl L0Env {
             let r = self.ext.local_rel_le[ri]
             let nl = rename_src_var_key(r.lhs, src_var, target_var)
             let nr = rename_src_var_key(r.rhs, src_var, target_var)
-            if (nl != r.lhs || nr != r.rhs) && nl != nr {
+            if (key_mentions_src_var(r.lhs, src_var) || key_mentions_src_var(r.rhs, src_var)) && nl != nr {
                 dst.add_local_rel_le(nl, nr, r.max_diff)
             }
             ri = v_inc(ri)
@@ -158,6 +168,130 @@ impl L0Env {
             fi = v_inc(fi)
         }
     }
+
+    pure fn transfer_var_type_tags_to_target(self, src_var Text, target_var Text, inout dst L0Env) {
+        var iti = 0
+        while iti < self.ext.int_scalar_vars.len() {
+            let k = self.ext.int_scalar_vars[iti]
+            if key_mentions_src_var(k, src_var) {
+                let nk = rename_src_var_key(k, src_var, target_var)
+                if !list_has_text(dst.ext.int_scalar_vars, nk) {
+                    dst.ext.int_scalar_vars.push(nk)
+                }
+            }
+            iti = v_inc(iti)
+        }
+        var i64i = 0
+        while i64i < self.ext.i64_vars.len() {
+            let k = self.ext.i64_vars[i64i]
+            if key_mentions_src_var(k, src_var) {
+                let nk = rename_src_var_key(k, src_var, target_var)
+                if !list_has_text(dst.ext.i64_vars, nk) {
+                    dst.ext.i64_vars.push(nk)
+                }
+            }
+            i64i = v_inc(i64i)
+        }
+        var iei = 0
+        while iei < self.ext.int_elem_arrs.len() {
+            let k = self.ext.int_elem_arrs[iei]
+            if key_mentions_src_var(k, src_var) {
+                let nk = rename_src_var_key(k, src_var, target_var)
+                if !list_has_text(dst.ext.int_elem_arrs, nk) {
+                    dst.ext.int_elem_arrs.push(nk)
+                }
+            }
+            iei = v_inc(iei)
+        }
+        var nii = 0
+        while nii < self.ext.non_int_vars.len() {
+            let k = self.ext.non_int_vars[nii]
+            if key_mentions_src_var(k, src_var) {
+                let nk = rename_src_var_key(k, src_var, target_var)
+                if !list_has_text(dst.ext.non_int_vars, nk) {
+                    dst.ext.non_int_vars.push(nk)
+                }
+            }
+            nii = v_inc(nii)
+        }
+    }
+
+    pure fn record_where_eq_rel(inout self, key Text, rkey Text) {
+        self.add_rel_le(key, rkey, 0)
+        self.add_rel_le(rkey, key, 0)
+        if self.get_sym_lin(key).is_none() {
+            let rlin = self.get_sym_lin(rkey) ?? LinExpr.var_term(rkey)
+            self.set_sym_lin(key, rlin)
+        }
+        let both = self.get(key).intersect(self.get(rkey))
+        self.set(key, both)
+        self.set(rkey, both)
+    }
+
+    pure fn field_key_to_subst_lin(self, k Text) LinExpr {
+        match self.get_sym_lin(k) {
+            Some(sl) => { return sl }
+            None => {}
+        }
+        let iv = self.get(k)
+        if !iv.empty && iv.is_point() { return LinExpr.constant(iv.lo) }
+        LinExpr.var_term(k)
+    }
+}
+
+/// Checks whether a substituted pure precondition clause holds in `env` (fail-closed!).
+pure fn subst_req_clause_holds(
+    arena syntax.AstArena,
+    cid syntax.ExprId,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
+    env L0Env,
+    depth Int
+) Bool {
+    if depth > 12 || !cid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, cid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+        return en.text == "true"
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return false
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        return subst_req_clause_holds(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+            && subst_req_clause_holds(arena, en.rhs, snames, sexprs, env, v_inc(depth))
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+        return subst_req_clause_holds(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+            || subst_req_clause_holds(arena, en.rhs, snames, sexprs, env, v_inc(depth))
+    }
+    if !subst_expr_is_closed_and_safe(arena, en.lhs, snames, true, env, 0)
+        || !subst_expr_is_closed_and_safe(arena, en.rhs, snames, true, env, 0) {
+        return false
+    }
+    if !subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, 0)
+        || !subst_expr_is_proven_int(arena, en.rhs, snames, sexprs, env, 0) {
+        return false
+    }
+    let liv = eval_subst_interval_pure(arena, en.lhs, snames, sexprs, true, env, 0)
+    let riv = eval_subst_interval_pure(arena, en.rhs, snames, sexprs, true, env, 0)
+    if liv.empty || riv.empty {
+        return false
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinGe.tag() { return liv.lo >= riv.hi }
+    if en.bin_op.tag() == syntax.BinOpKind.BinGt.tag() { return liv.lo > riv.hi }
+    if en.bin_op.tag() == syntax.BinOpKind.BinLe.tag() { return liv.hi <= riv.lo }
+    if en.bin_op.tag() == syntax.BinOpKind.BinLt.tag() { return liv.hi < riv.lo }
+    if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() { return liv.is_point() && riv.is_point() && liv.lo == riv.lo }
+    if en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() { return liv.hi < riv.lo || liv.lo > riv.hi }
+    false
+}
+
+impl L0Env {
 
     /// Restores relational facts (`local_rel_le`, `rel_le`, `sym_len_lin`, `lin_le_facts`) from
     /// `self` (the pre-call env) after an `inout self` call for fields explicitly guaranteed
@@ -353,7 +487,8 @@ impl L0Verifier {
         }
         let rtid = self.resolve_param_ty(arena, md.ret_ty, types)
         let rty = types.get(rtid)
-        let rhead = self.ast_type_head_name(arena, md.ret_ty)
+        let rhead_tid = unwrap_underlying_int_head_tid(arena, types, md.ret_ty, 0)
+        let rhead = if !rhead_tid.is_empty() { rhead_tid } else { self.ast_type_head_name(arena, md.ret_ty) }
         let is_int = rty.is_int_scalar() || rty.is_repr_unit_enum(types)
             || is_scalar_int_type_head(rhead, types)
         let is_i64 = rty.kind.match(TyKind.TyInt | TyKind.TyInt64) || rhead.match("Int" | "Int64")

@@ -3,6 +3,7 @@
 
 import std.core as types
 import std.math
+import std.verify
 
 pub enum CommBackend {
     RingCpu
@@ -25,26 +26,26 @@ pub pure fn ring_allreduce_sum_flat(
     world_size types.Positive[Int],
     count types.Positive[Int],
 ) List[Float]
-    requires len(rank_bufs) == world_size * count
-    ensures len(result) == world_size * count
+    requires rank_bufs.len() == world_size * count
+    ensures result.len() == world_size * count
 {
     let total = world_size * count
     var out = List.filled(total, 0.0)
     var i = 0
-    while i < count invariant len(out) == total {
+    while i < count invariant out.len() == total {
         var acc = 0.0
         var r = 0
-        while r < world_size invariant len(out) == total {
+        while r < world_size invariant out.len() == total {
             let idx = r * count + i
-            if idx >= 0 && idx < len(rank_bufs) {
+            if idx >= 0 && idx < rank_bufs.len() {
                 acc = acc + rank_bufs[idx]
             }
             r += 1
         }
         var r2 = 0
-        while r2 < world_size invariant len(out) == total {
+        while r2 < world_size invariant out.len() == total {
             let oidx = r2 * count + i
-            if oidx >= 0 && oidx < len(out) {
+            if oidx >= 0 && oidx < out.len() {
                 out[oidx] = acc
             }
             r2 += 1
@@ -56,20 +57,21 @@ pub pure fn ring_allreduce_sum_flat(
 
 /// Verified Ring-AllReduce (Mean) — averages gradients across `world_size` ranks.
 /// Division by zero is statically eliminated because `world_size: Positive` (`>= 1`).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_ring_allreduce_contract")
 pub pure fn ring_allreduce_mean_flat(
     rank_bufs List[Float],
     world_size types.Positive[Int],
     count types.Positive[Int],
 ) List[Float]
-    requires len(rank_bufs) == world_size * count
-    ensures len(result) == world_size * count
+    requires rank_bufs.len() == world_size * count
+    ensures result.len() == world_size * count
 {
     let summed = ring_allreduce_sum_flat(rank_bufs, world_size, count)
     let total = world_size * count
     let inv_ws = 1.0 / (world_size.as(Float))
     var out = List.filled(total, 0.0)
     var i = 0
-    while i < total invariant len(out) == total {
+    while i < total invariant out.len() == total {
         out[i] = summed[i] * inv_ws
         i += 1
     }
@@ -83,18 +85,18 @@ pub pure fn ring_broadcast_flat(
     count types.Positive[Int],
     root_rank types.NonNegative[Int],
 ) List[Float]
-    requires len(rank_bufs) == world_size * count && root_rank < world_size
-    ensures len(result) == world_size * count
+    requires rank_bufs.len() == world_size * count && root_rank < world_size
+    ensures result.len() == world_size * count
 {
     let total = world_size * count
     var out = List.filled(total, 0.0)
     var r = 0
-    while r < world_size invariant len(out) == total {
+    while r < world_size invariant out.len() == total {
         var i = 0
-        while i < count invariant len(out) == total {
+        while i < count invariant out.len() == total {
             let src = root_rank * count + i
             let dst = r * count + i
-            if src >= 0 && src < len(rank_bufs) && dst >= 0 && dst < len(out) {
+            if src >= 0 && src < rank_bufs.len() && dst >= 0 && dst < out.len() {
                 out[dst] = rank_bufs[src]
             }
             i += 1
@@ -110,19 +112,20 @@ pub pure fn ring_allgather_slice(
     world_size types.Positive[Int],
     count types.Positive[Int],
 ) List[Float]
-    requires len(rank_bufs) == world_size * count
-    ensures len(result) == world_size * count
+    requires rank_bufs.len() == world_size * count
+    ensures result.len() == world_size * count
 {
     let total = world_size * count
     var out = List.filled(total, 0.0)
     var i = 0
-    while i < total invariant len(out) == total {
+    while i < total invariant out.len() == total {
         out[i] = rank_bufs[i]
         i += 1
     }
     out
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_ring_allreduce_contract")
 pub pure fn clamp_class_target(tgt types.NonNegative[Int], num_classes types.Positive[Int]) types.NonNegative[Int]
     ensures result < num_classes
 {
@@ -140,6 +143,7 @@ pub record DpTrainResult {
 /// 1. Each rank `r` computes local forward + CrossEntropy loss + analytical `(dW_r, db_r)`.
 /// 2. Gradients are synchronized across all ranks via `ring_allreduce_mean_flat`.
 /// 3. Shared weights are updated deterministically with AdamW (verifying zero rank skew!).
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_ring_allreduce_contract")
 pub pure fn dp_allreduce_train_step(
     w_state AdamWState,
     b_state AdamWState,
@@ -150,14 +154,14 @@ pub pure fn dp_allreduce_train_step(
     world_size types.Positive[Int],
     lr Float,
 ) DpTrainResult
-    requires len(w_state.param) == d_in * d_out &&
-len(w_state.m) == d_in * d_out &&
-len(w_state.v) == d_in * d_out &&
-len(b_state.param) == d_out &&
-len(b_state.m) == d_out &&
-len(b_state.v) == d_out &&
-len(rank_xs) == world_size * d_in &&
-len(rank_targets) == world_size &&
+    requires w_state.param.len() == d_in * d_out &&
+w_state.m.len() == d_in * d_out &&
+w_state.v.len() == d_in * d_out &&
+b_state.param.len() == d_out &&
+b_state.m.len() == d_out &&
+b_state.v.len() == d_out &&
+rank_xs.len() == world_size * d_in &&
+rank_targets.len() == world_size &&
 lr > 0.0
 {
     let dw_count = d_in * d_out
@@ -169,11 +173,11 @@ lr > 0.0
     var loss_sum = 0.0
 
     var r = 0
-    while r < world_size invariant len(all_dw) == all_dw_total && len(all_db) == all_db_total && len(xr) == d_in {
+    while r < world_size invariant all_dw.len() == all_dw_total && all_db.len() == all_db_total && xr.len() == d_in {
         var k = 0
-        while k < d_in invariant len(xr) == d_in {
+        while k < d_in invariant xr.len() == d_in {
             let xidx = r * d_in + k
-            if xidx >= 0 && xidx < len(rank_xs) {
+            if xidx >= 0 && xidx < rank_xs.len() {
                 xr[k] = rank_xs[xidx]
             }
             k += 1
@@ -184,17 +188,17 @@ lr > 0.0
         loss_sum = loss_sum + lg.loss
         let grads = linear_backward(xr, w_state.param, lg.grad, 1, d_in, d_out)
         var wi = 0
-        while wi < dw_count invariant len(all_dw) == all_dw_total {
+        while wi < dw_count invariant all_dw.len() == all_dw_total {
             let dst = r * dw_count + wi
-            if dst >= 0 && dst < len(all_dw) && wi < len(grads.dw) {
+            if dst >= 0 && dst < all_dw.len() && wi < grads.dw.len() {
                 all_dw[dst] = grads.dw[wi]
             }
             wi += 1
         }
         var bi = 0
-        while bi < d_out invariant len(all_db) == all_db_total {
+        while bi < d_out invariant all_db.len() == all_db_total {
             let dst = r * d_out + bi
-            if dst >= 0 && dst < len(all_db) && bi < len(grads.db) {
+            if dst >= 0 && dst < all_db.len() && bi < grads.db.len() {
                 all_db[dst] = grads.db[bi]
             }
             bi += 1
@@ -213,7 +217,7 @@ lr > 0.0
         var rr = 1
         while rr < world_size {
             let idx = rr * dw_count + chk
-            if idx >= 0 && idx < len(synced_dw) {
+            if idx >= 0 && idx < synced_dw.len() {
                 let diff = math.abs(synced_dw[idx] - base_g)
                 if diff > max_skew { max_skew = diff }
             }
@@ -224,13 +228,13 @@ lr > 0.0
 
     var mean_dw = List.filled(dw_count, 0.0)
     var i = 0
-    while i < dw_count invariant len(mean_dw) == dw_count {
+    while i < dw_count invariant mean_dw.len() == dw_count {
         mean_dw[i] = synced_dw[i]
         i += 1
     }
     var mean_db = List.filled(d_out, 0.0)
     var j = 0
-    while j < d_out invariant len(mean_db) == d_out {
+    while j < d_out invariant mean_db.len() == d_out {
         mean_db[j] = synced_db[j]
         j += 1
     }

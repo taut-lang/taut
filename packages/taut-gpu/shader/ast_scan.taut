@@ -3,15 +3,17 @@
 // (`D-75` Stage 1 Wave 1D).
 
 import std.encoding.json
+import std.verify
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_shared_decl_from_call(name Text, expr json.JsonValue) Option[SharedArrDecl] {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    let k = expr.get_str("k") ?? ""
     if k != "call" {
         return None
     }
     let cname = match expr.get("c") {
         Some(c) => match c.get_str("k") {
-            Some(ck) => if ck == "ident" { match c.get_str("n") { Some(s) => s, None => "" } } else { "" }
+            Some(ck) => if ck == "ident" { c.get_str("n") ?? "" } else { "" }
             None => ""
         }
         None => ""
@@ -33,9 +35,9 @@ pub pure fn sh_shared_decl_from_call(name Text, expr json.JsonValue) Option[Shar
     match expr.get("a") {
         Some(json.JArr(args)) => {
             if args.len() == 1 {
-                let ak = match args[0].get_str("k") { Some(s) => s, None => "" }
+                let ak = args[0].get_str("k") ?? ""
                 if ak == "int" {
-                    let sz = match args[0].get_int("v") { Some(v) => v, None => 1 }
+                    let sz = args[0].get_int("v") ?? 1
                     let cnt = if sz >= 1 { sz } else { 1 }
                     return Some(
                         SharedArrDecl {
@@ -54,41 +56,43 @@ pub pure fn sh_shared_decl_from_call(name Text, expr json.JsonValue) Option[Shar
     }
 }
 
-pub pure fn sh_collect_shared_in_expr(expr json.JsonValue, inout out List[SharedArrDecl]) {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+pure fn sh_collect_shared_in_expr_d(expr json.JsonValue, inout out List[SharedArrDecl], depth Int) {
+    if depth >= 64 { return }
+    let nd = depth + 1
+    let k = expr.get_str("k") ?? ""
     if k == "block" {
-        match expr.get("b") { Some(b) => sh_collect_shared_arrays(b, out), None => {} }
+        match expr.get("b") { Some(b) => sh_collect_shared_arrays_d(b, out, nd), None => {} }
     } else if k == "if" {
-        match expr.get("c") { Some(c) => sh_collect_shared_in_expr(c, out), None => {} }
-        match expr.get("t") { Some(t) => sh_collect_shared_arrays(t, out), None => {} }
-        match expr.get("e") { Some(e) => sh_collect_shared_in_expr(e, out), None => {} }
+        match expr.get("c") { Some(c) => sh_collect_shared_in_expr_d(c, out, nd), None => {} }
+        match expr.get("t") { Some(t) => sh_collect_shared_arrays_d(t, out, nd), None => {} }
+        match expr.get("e") { Some(e) => sh_collect_shared_in_expr_d(e, out, nd), None => {} }
     } else if k == "match" {
-        match expr.get("s") { Some(s) => sh_collect_shared_in_expr(s, out), None => {} }
+        match expr.get("s") { Some(s) => sh_collect_shared_in_expr_d(s, out, nd), None => {} }
         match expr.get("arms") {
             Some(json.JArr(arms)) => {
                 for a in arms {
-                    match a.get("g") { Some(g) => sh_collect_shared_in_expr(g, out), None => {} }
-                    match a.get("b") { Some(b) => sh_collect_shared_in_expr(b, out), None => {} }
+                    match a.get("g") { Some(g) => sh_collect_shared_in_expr_d(g, out, nd), None => {} }
+                    match a.get("b") { Some(b) => sh_collect_shared_in_expr_d(b, out, nd), None => {} }
                 }
             }
             _ => {}
         }
     } else if k == "bin" {
-        match expr.get("l") { Some(l) => sh_collect_shared_in_expr(l, out), None => {} }
-        match expr.get("r") { Some(r) => sh_collect_shared_in_expr(r, out), None => {} }
+        match expr.get("l") { Some(l) => sh_collect_shared_in_expr_d(l, out, nd), None => {} }
+        match expr.get("r") { Some(r) => sh_collect_shared_in_expr_d(r, out, nd), None => {} }
     } else if k == "un" || k == "cast" {
-        match expr.get("e") { Some(e) => sh_collect_shared_in_expr(e, out), None => {} }
+        match expr.get("e") { Some(e) => sh_collect_shared_in_expr_d(e, out, nd), None => {} }
     } else if k == "field" {
-        match expr.get("t") { Some(t) => sh_collect_shared_in_expr(t, out), None => {} }
+        match expr.get("t") { Some(t) => sh_collect_shared_in_expr_d(t, out, nd), None => {} }
     } else if k == "index" {
-        match expr.get("t") { Some(t) => sh_collect_shared_in_expr(t, out), None => {} }
-        match expr.get("i") { Some(i) => sh_collect_shared_in_expr(i, out), None => {} }
+        match expr.get("t") { Some(t) => sh_collect_shared_in_expr_d(t, out, nd), None => {} }
+        match expr.get("i") { Some(i) => sh_collect_shared_in_expr_d(i, out, nd), None => {} }
     } else if k == "call" {
-        match expr.get("c") { Some(c) => sh_collect_shared_in_expr(c, out), None => {} }
+        match expr.get("c") { Some(c) => sh_collect_shared_in_expr_d(c, out, nd), None => {} }
         match expr.get("a") {
             Some(json.JArr(args)) => {
                 for a in args {
-                    sh_collect_shared_in_expr(a, out)
+                    sh_collect_shared_in_expr_d(a, out, nd)
                 }
             }
             _ => {}
@@ -96,53 +100,60 @@ pub pure fn sh_collect_shared_in_expr(expr json.JsonValue, inout out List[Shared
     }
 }
 
-pub pure fn sh_collect_shared_arrays(blk json.JsonValue, inout out List[SharedArrDecl]) {
+pure fn sh_collect_shared_arrays_d(blk json.JsonValue, inout out List[SharedArrDecl], depth Int) {
+    if depth >= 64 { return }
+    let nd = depth + 1
     match blk.get("s") {
         Some(json.JArr(stmts)) => {
             for s in stmts {
-                let k = match s.get_str("k") { Some(v) => v, None => "" }
+                let k = s.get_str("k") ?? ""
                 if k == "let" {
-                    let nm = match s.get_str("n") { Some(v) => v, None => "" }
+                    let nm = s.get_str("n") ?? ""
                     match s.get("v") {
                         Some(v) => match sh_shared_decl_from_call(nm, v) {
                             Some(decl) => out.push(decl)
-                            None => sh_collect_shared_in_expr(v, out)
+                            None => sh_collect_shared_in_expr_d(v, out, nd)
                         }
                         None => {}
                     }
                 } else if k == "assign" {
-                    match s.get("t") { Some(t) => sh_collect_shared_in_expr(t, out), None => {} }
-                    match s.get("v") { Some(v) => sh_collect_shared_in_expr(v, out), None => {} }
+                    match s.get("t") { Some(t) => sh_collect_shared_in_expr_d(t, out, nd), None => {} }
+                    match s.get("v") { Some(v) => sh_collect_shared_in_expr_d(v, out, nd), None => {} }
                 } else if k == "while" {
-                    match s.get("c") { Some(c) => sh_collect_shared_in_expr(c, out), None => {} }
-                    match s.get("b") { Some(b) => sh_collect_shared_arrays(b, out), None => {} }
+                    match s.get("c") { Some(c) => sh_collect_shared_in_expr_d(c, out, nd), None => {} }
+                    match s.get("b") { Some(b) => sh_collect_shared_arrays_d(b, out, nd), None => {} }
                 } else if k == "for" {
-                    match s.get("s") { Some(st) => sh_collect_shared_in_expr(st, out), None => {} }
-                    match s.get("e") { Some(en) => sh_collect_shared_in_expr(en, out), None => {} }
-                    match s.get("b") { Some(b) => sh_collect_shared_arrays(b, out), None => {} }
+                    match s.get("s") { Some(st) => sh_collect_shared_in_expr_d(st, out, nd), None => {} }
+                    match s.get("e") { Some(en) => sh_collect_shared_in_expr_d(en, out, nd), None => {} }
+                    match s.get("b") { Some(b) => sh_collect_shared_arrays_d(b, out, nd), None => {} }
                 } else if k == "expr" {
-                    match s.get("e") { Some(e) => sh_collect_shared_in_expr(e, out), None => {} }
+                    match s.get("e") { Some(e) => sh_collect_shared_in_expr_d(e, out, nd), None => {} }
                 } else if k == "ret" {
-                    match s.get("v") { Some(v) => sh_collect_shared_in_expr(v, out), None => {} }
+                    match s.get("v") { Some(v) => sh_collect_shared_in_expr_d(v, out, nd), None => {} }
                 }
             }
         }
         _ => {}
     }
     match blk.get("t") {
-        Some(t) => sh_collect_shared_in_expr(t, out)
+        Some(t) => sh_collect_shared_in_expr_d(t, out, nd)
         None => {}
     }
 }
 
+pure fn sh_collect_shared_arrays(blk json.JsonValue, inout out List[SharedArrDecl]) {
+    sh_collect_shared_arrays_d(blk, out, 0)
+}
+
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_expr_uses_builtin(expr json.JsonValue, names List[Text]) Bool {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    let k = expr.get_str("k") ?? ""
     if k == "call" {
         match expr.get("c") {
             Some(c) => {
-                let ck = match c.get_str("k") { Some(s) => s, None => "" }
+                let ck = c.get_str("k") ?? ""
                 if ck == "ident" {
-                    let cn = match c.get_str("n") { Some(s) => s, None => "" }
+                    let cn = c.get_str("n") ?? ""
                     for target in names {
                         if cn == target {
                             return true
@@ -235,11 +246,12 @@ pub pure fn sh_expr_uses_builtin(expr json.JsonValue, names List[Text]) Bool {
     false
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_block_uses_builtin(blk json.JsonValue, names List[Text]) Bool {
     match blk.get("s") {
         Some(json.JArr(stmts)) => {
             for s in stmts {
-                let k = match s.get_str("k") { Some(v) => v, None => "" }
+                let k = s.get_str("k") ?? ""
                 if k == "let" {
                     if match s.get("v") { Some(v) => sh_expr_uses_builtin(v, names), None => false } {
                         return true
@@ -277,6 +289,7 @@ pub pure fn sh_block_uses_builtin(blk json.JsonValue, names List[Text]) Bool {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_block_has_stmts(blk json.JsonValue) Bool {
     match blk.get("s") {
         Some(json.JArr(ss)) => {
@@ -292,8 +305,9 @@ pub pure fn sh_block_has_stmts(blk json.JsonValue) Bool {
     }
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_expr_has_stmts(expr json.JsonValue) Bool {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    let k = expr.get_str("k") ?? ""
     if k == "block" {
         return match expr.get("b") { Some(b) => sh_block_has_stmts(b), None => false }
     }
@@ -307,7 +321,7 @@ pub pure fn sh_expr_has_stmts(expr json.JsonValue) Bool {
         return match expr.get("e") {
             None => true
             Some(eb) => {
-                let ek = match eb.get_str("k") { Some(s) => s, None => "" }
+                let ek = eb.get_str("k") ?? ""
                 if ek == "block" {
                     match eb.get("b") { Some(b) => sh_block_has_stmts(b), None => false }
                 } else {
@@ -368,8 +382,9 @@ pub pure fn sh_expr_has_stmts(expr json.JsonValue) Bool {
     false
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_is_pure_literal(expr json.JsonValue) Bool {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    let k = expr.get_str("k") ?? ""
     if k == "int" || k == "float" || k == "bool" {
         return true
     }
@@ -379,8 +394,9 @@ pub pure fn sh_is_pure_literal(expr json.JsonValue) Bool {
     false
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_is_zero_literal(expr json.JsonValue) Bool {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    let k = expr.get_str("k") ?? ""
     if k == "int" {
         return match expr.get_int("v") { Some(v) => v == 0, None => false }
     }
@@ -388,7 +404,7 @@ pub pure fn sh_is_zero_literal(expr json.JsonValue) Bool {
         return match expr.get_bool("v") { Some(b) => !b, None => false }
     }
     if k == "float" {
-        let s = match expr.get_str("v") { Some(v) => v, None => "" }
+        let s = expr.get_str("v") ?? ""
         return s == "0.0" || s == "-0.0" || s == "0"
     }
     if k == "cast" {
@@ -397,14 +413,15 @@ pub pure fn sh_is_zero_literal(expr json.JsonValue) Bool {
     false
 }
 
+@verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
 pub pure fn sh_is_gpu_barrier_call(expr json.JsonValue) Bool {
-    let k = match expr.get_str("k") { Some(s) => s, None => "" }
+    let k = expr.get_str("k") ?? ""
     if k != "call" {
         return false
     }
     match expr.get("c") {
         Some(c) => {
-            let ck = match c.get_str("k") { Some(s) => s, None => "" }
+            let ck = c.get_str("k") ?? ""
             ck == "ident" && match c.get_str("n") { Some(s) => s == "gpu_barrier", None => false }
         }
         None => false

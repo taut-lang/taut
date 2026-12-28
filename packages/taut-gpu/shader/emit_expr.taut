@@ -44,10 +44,10 @@ impl ShaderEmitCtx {
         indent Int,
         b text.TextBuilder
     ) Text {
-        let ck = match callee.get_str("k") { Some(s) => s, None => "" }
+        let ck = callee.get_str("k") ?? ""
         let msl = self.target.is_msl()
         if ck == "ident" {
-            let fname = match callee.get_str("n") { Some(s) => s, None => "" }
+            let fname = callee.get_str("n") ?? ""
             let cast_i = if msl { "(int)(" } else { "i32(" }
             if fname == "gpu_global_id_x" { return cast_i ++ "gid.x)" }
             if fname == "gpu_global_id_y" { return cast_i ++ "gid.y)" }
@@ -171,10 +171,10 @@ impl ShaderEmitCtx {
                 return fn_out ++ "(" ++ sh_join(av, ", ") ++ ")"
             }
         } else if ck == "field" {
-            let fld = match callee.get_str("f") { Some(s) => s, None => "" }
+            let fld = callee.get_str("f") ?? ""
             match callee.get("t") {
                 Some(tgt) => {
-                    let tk = match tgt.get_str("k") { Some(s) => s, None => "" }
+                    let tk = tgt.get_str("k") ?? ""
                     if fld == "from_bits" && tk == "ident"
                         && match tgt.get_str("n") { Some(s) => s == "Float32", None => false } {
                         let av = self.eval_call_args(args, indent, b)
@@ -201,12 +201,15 @@ impl ShaderEmitCtx {
                     if fld == "pow" && args.len() == 1 {
                         let recv = self.emit_expr(tgt, indent, None, b)
                         let av = self.eval_call_args(args, indent, b)
-                        return "pow(" ++ recv ++ ", " ++ av[0] ++ ")"
+                        let a0 = if av.len() > 0 { av[0] } else { "1.0" }
+                        return "pow(" ++ recv ++ ", " ++ a0 ++ ")"
                     }
                     if fld == "fma" && args.len() == 2 {
                         let recv = self.emit_expr(tgt, indent, None, b)
                         let av = self.eval_call_args(args, indent, b)
-                        return "fma(" ++ recv ++ ", " ++ av[0] ++ ", " ++ av[1] ++ ")"
+                        let a0 = if av.len() > 0 { av[0] } else { "0.0" }
+                        let a1 = if av.len() > 1 { av[1] } else { "0.0" }
+                        return "fma(" ++ recv ++ ", " ++ a0 ++ ", " ++ a1 ++ ")"
                     }
                 }
                 None => {}
@@ -217,7 +220,24 @@ impl ShaderEmitCtx {
         callee_s ++ "(" ++ sh_join(av, ", ") ++ ")"
     }
 
-    pub pure fn emit_expr(
+    pure fn emit_expr(
+        inout self,
+        expr json.JsonValue,
+        indent Int,
+        expected_cty Option[Text],
+        b text.TextBuilder
+    ) Text {
+        if self.sh_depth >= 64 {
+            return "0"
+        }
+        let saved = self.sh_depth
+        self.sh_depth = saved + 1
+        let res = self.emit_expr_inner(expr, indent, expected_cty, b)
+        self.sh_depth = saved
+        res
+    }
+
+    pure fn emit_expr_inner(
         inout self,
         expr json.JsonValue,
         indent Int,
@@ -225,28 +245,28 @@ impl ShaderEmitCtx {
         b text.TextBuilder
     ) Text {
         let pad = sh_indent_pad(indent)
-        let k = match expr.get_str("k") { Some(s) => s, None => "" }
+        let k = expr.get_str("k") ?? ""
         let msl = self.target.is_msl()
 
         if k == "int" {
-            let v = match expr.get_int("v") { Some(n) => n, None => 0 }
+            let v = expr.get_int("v") ?? 0
             return v.to_text()
         }
         if k == "float" {
-            let s = match expr.get_str("v") { Some(v) => v, None => "0.0" }
+            let s = expr.get_str("v") ?? "0.0"
             let with_dot = if s.contains(".") || s.contains("e") || s.contains("E") { s } else { s ++ ".0" }
             return if msl { with_dot ++ "f" } else { with_dot }
         }
         if k == "bool" {
-            let bv = match expr.get_bool("v") { Some(v) => v, None => false }
+            let bv = expr.get_bool("v") ?? false
             return if bv { "true" } else { "false" }
         }
         if k == "ident" {
-            let s = match expr.get_str("n") { Some(v) => v, None => "" }
+            let s = expr.get_str("n") ?? ""
             return self.resolve_ident(s)
         }
         if k == "field" {
-            let fld = match expr.get_str("f") { Some(v) => v, None => "" }
+            let fld = expr.get_str("f") ?? ""
             match expr.get("t") {
                 Some(tgt) => {
                     let ts = self.emit_expr(tgt, indent, None, b)
@@ -282,9 +302,9 @@ impl ShaderEmitCtx {
         if k == "index" {
             match (expr.get("t"), expr.get("i")) {
                 (Some(tgt), Some(idx)) => {
-                    let tk = match tgt.get_str("k") { Some(s) => s, None => "" }
+                    let tk = tgt.get_str("k") ?? ""
                     if tk == "ident" {
-                        let bname = match tgt.get_str("n") { Some(s) => s, None => "" }
+                        let bname = tgt.get_str("n") ?? ""
                         if !self.rename_env.contains(bname) {
                             match self.subst_buf_reads.get(bname) {
                                 Some(rep) => {
@@ -301,7 +321,7 @@ impl ShaderEmitCtx {
                     let ts = self.emit_expr(tgt, indent, None, b)
                     let is = self.emit_expr(idx, indent, None, b)
                     if !msl && tk == "ident" {
-                        let bname = match tgt.get_str("n") { Some(s) => s, None => "" }
+                        let bname = tgt.get_str("n") ?? ""
                         match self.find_bf16_buf(bname) {
                             Some(is_io) => {
                                 let wexpr = if is_io {
@@ -337,12 +357,12 @@ impl ShaderEmitCtx {
             }
         }
         if k == "cast" {
-            let ty = match expr.get_str("ty") { Some(s) => s, None => "Float32" }
+            let ty = expr.get_str("ty") ?? "Float32"
             let ct = sh_map_type_str(ty, self.target)
             match expr.get("e") {
                 Some(inner) => {
                     if msl && ct == "half" {
-                        let ik = match inner.get_str("k") { Some(s) => s, None => "" }
+                        let ik = inner.get_str("k") ?? ""
                         if ik == "call" {
                             let is_u8 = match inner.get("c") {
                                 Some(c) => match c.get_str("k") {
@@ -375,7 +395,7 @@ impl ShaderEmitCtx {
             }
         }
         if k == "un" {
-            let sym = match expr.get_str("op") { Some(s) => s, None => "-" }
+            let sym = expr.get_str("op") ?? "-"
             let ins = match expr.get("e") {
                 Some(inner) => self.emit_expr(inner, indent, expected_cty, b)
                 None => "0"
@@ -383,7 +403,7 @@ impl ShaderEmitCtx {
             return "(" ++ sym ++ ins ++ ")"
         }
         if k == "bin" {
-            let op = match expr.get_str("op") { Some(s) => s, None => "+" }
+            let op = expr.get_str("op") ?? "+"
             match (expr.get("l"), expr.get("r")) {
                 (Some(left), Some(right)) => {
                     if (op == "&&" || op == "||") && sh_expr_has_stmts(right) {
@@ -425,7 +445,7 @@ impl ShaderEmitCtx {
                         }
                         let ev = match expr.get("e") {
                             Some(eb) => {
-                                let ek = match eb.get_str("k") { Some(s) => s, None => "" }
+                                let ek = eb.get_str("k") ?? ""
                                 if ek == "block" {
                                     match eb.get("b") {
                                         Some(bl) => match bl.get("t") {
@@ -447,7 +467,7 @@ impl ShaderEmitCtx {
                         }
                     }
                     let c = self.emit_expr(cond, indent, Some("bool"), b)
-                    let cty = match expected_cty { Some(s) => s, None => self.infer_expr_type(expr) }
+                    let cty = expected_cty ?? self.infer_expr_type(expr)
                     let tmp = self.fresh_tmp("if")
                     self.emit_temp_decl(indent, cty, tmp, b)
                     b.push_line(pad ++ "if (" ++ c ++ ") {")
@@ -469,7 +489,7 @@ impl ShaderEmitCtx {
         if k == "match" {
             match (expr.get("s"), expr.get("arms")) {
                 (Some(scrut), Some(json.JArr(arms))) => {
-                    let cty = match expected_cty { Some(s) => s, None => self.infer_expr_type(expr) }
+                    let cty = expected_cty ?? self.infer_expr_type(expr)
                     let tmp = self.fresh_tmp("mres")
                     self.emit_temp_decl(indent, cty, tmp, b)
                     self.emit_match_body(scrut, arms, indent, Some((cty, tmp)), b)
@@ -500,7 +520,7 @@ impl ShaderEmitCtx {
                             return "0"
                         }
                         Some(_) => {
-                            let cty = match expected_cty { Some(s) => s, None => self.infer_expr_type(expr) }
+                            let cty = expected_cty ?? self.infer_expr_type(expr)
                             let tmp = self.fresh_tmp("blk")
                             self.emit_temp_decl(indent, cty, tmp, b)
                             b.push_line(pad ++ "{")

@@ -10,6 +10,7 @@
 
 import std.encoding.json
 import std.text
+import std.verify
 
 pub record TileVerifyIssue {
     pub kind        TileSafetyErrKind
@@ -89,6 +90,7 @@ impl TileVerifier {
     }
 
     /// Verifies a single `TileKernelSpec` against all static safety & hardware invariants.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tile_head_div_contract")
     pub pure fn verify_kernel(
         self,
         k TileKernelSpec,
@@ -157,7 +159,7 @@ impl TileVerifier {
                     )
                 }
                 let hw = tile_head_width(k.dim_kv)
-                if k.dim_n % hw != 0 {
+                if hw <= 0 || k.dim_n % hw != 0 {
                     return Err(
                         TileVerifyIssue.new(
                             TseInvalidDim,
@@ -276,6 +278,7 @@ impl TileVerifier {
     }
 
     /// Verifies an entire `TileModule` fail-closed for `target`.
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_tile_head_div_contract")
     pub pure fn verify_module(self, m TileModule, target TileTarget) TileVerifyReport {
         var issues List[TileVerifyIssue] = []
         var total_smem = 0

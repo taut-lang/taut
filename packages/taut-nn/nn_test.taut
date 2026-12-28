@@ -130,7 +130,7 @@ fn test_autograd_operators_and_finite_difference_gradcheck() {
     let base_w = l1.weight.data()
     let eps = 0.0001
     var wi = 0
-    while wi < len(base_w) {
+    while wi < base_w.len() {
         var wp = base_w
         var wm = base_w
         wp[wi] = base_w[wi] + eps
@@ -266,5 +266,91 @@ fn test_autograd_softmax_honest_extreme_range() {
     let extreme Tensor[1, 2] = tensor([0.0 - finite.F64_MAX_FINITE, finite.F64_MAX_FINITE])
     let sm Tensor[1, 2] = extreme.softmax()
     let d = sm.data()
-    assert len(d) == 2 && d[0] == 0.0 && d[1] == 1.0
+    assert d.len() == 2 && d[0] == 0.0 && d[1] == 1.0
+}
+
+@test
+fn test_nn_math_gguf_safetensors_dlpack_and_amp_bugfix_regressions() {
+    // 1. Elementary math non-finite / extreme / overflow regressions (zero infinite loops, zero traps)
+    let pos_inf = finite.F64_MAX_FINITE * 2.0
+    let neg_inf = 0.0 - pos_inf
+    let nan_val = pos_inf - pos_inf
+    assert nn_sqrt(0.0) == 0.0 && nn_sqrt(-1.0) == 0.0 && nn_sqrt(pos_inf) == 0.0 && nn_sqrt(nan_val) == 0.0
+    assert nn_ln(0.0) < -27.0 && nn_ln(-5.0) < -27.0 && nn_ln(pos_inf) == 0.0 && nn_ln(nan_val) == 0.0
+    assert nn_exp(nan_val) == 0.0 && nn_exp(pos_inf) > 0.0 && nn_exp(1000.0) > 0.0 && nn_exp(-1000.0) >= 0.0
+    assert nn_tanh(nan_val) == 0.0 && nn_tanh(pos_inf) == 1.0 && nn_tanh(neg_inf) == -1.0
+    let w_big = nn_det_weight(9223372036854775800, 9223372036854775800, 1.0)
+    assert is_finite(w_big) && w_big >= -1.0 && w_big <= 1.0
+
+    // 2. GGUF binary cursor bounds, depth cap, and overflow-safe byte sizing
+    let empty_buf = Bytes.new(0)
+    assert gguf_skip_val(empty_buf, 0, 9) == 0
+    assert gguf_skip_val(empty_buf, -5, 4) == 0
+    let (rv_oob, nxt_oob) = gguf_read_int(empty_buf, 0, 4)
+    assert rv_oob == 0 && nxt_oob == 0
+    assert ggml_tensor_bytes(2305843009213693951, 0) >= 0
+    assert ggml_tensor_bytes(0, 8) == 0
+
+    // 3. DLPack zero-copy consumer release refcount contract (also exercises `@verify.lean` entry)
+    let (rem2, rel2) = dlpack_release_consumer(2)
+    assert rem2 == 1 && !rel2
+    let (rem1, rel1) = dlpack_release_consumer(1)
+    assert rem1 == 0 && rel1
+
+    // 4. SafeTensors fail-closed parser regressions (truncated, huge header len, malformed JSON)
+    assert safetensors_parse(empty_buf).is_err()
+    var huge_hdr = Bytes.new(8)
+    var hi = 0
+    while hi < 7 {
+        huge_hdr.push(0xFFu8)
+        hi += 1
+    }
+    huge_hdr.push(0x7Fu8)
+    assert safetensors_parse(huge_hdr).is_err()
+    // 8-byte little-endian hlen = 4 followed by non-JSON `xxxx` (terminates with 0 entries, no infinite loop)
+    var bad_json = Bytes.new(12)
+    bad_json.push(4u8)
+    var zi = 0
+    while zi < 7 {
+        bad_json.push(0u8)
+        zi += 1
+    }
+    bad_json.push(120u8)
+    bad_json.push(120u8)
+    bad_json.push(120u8)
+    bad_json.push(120u8)
+    match safetensors_parse(bad_json) {
+        Ok(sf) => { assert sf.entries.len() == 0 }
+        Err(_) => { assert false }
+    }
+    // Truncated tensor data range (`data_offsets:[0,999]` with 0 payload bytes) MUST fail closed
+    let oob_hdr = "{\"a\":{\"dtype\":\"F16\",\"shape\":[4],\"data_offsets\":[0,999]}}"
+    var oob_raw = Bytes.new(8 + oob_hdr.len())
+    oob_raw.push((oob_hdr.len()).as!(UInt8))
+    var oi = 0
+    while oi < 7 {
+        oob_raw.push(0u8)
+        oi += 1
+    }
+    var ci = 0
+    while ci < oob_hdr.len() {
+        oob_raw.push((byte_at(oob_hdr, ci)).as!(UInt8))
+        ci += 1
+    }
+    assert safetensors_parse(oob_raw).is_err()
+
+    // 5. RMSNorm AMP train step fail-closed regressions (target mismatch & non-finite scale)
+    var w_amp List[Float] = [1.0, 1.0]
+    var adam_st = adamw_state_new(2)
+    var bad_scale = pos_inf
+    var consumed types.NonNegative[Int] = 0
+    var committed types.NonNegative[Int] = 0
+    let rk = RngKey { state = 42 }
+    assert rmsnorm_amp_train_step(
+        [1.0, 2.0], [1.0, 2.0], 1, 2, 0.00001, w_amp, adam_st, bad_scale, consumed, committed, rk, 1.0, 0.01, false
+    ).is_err()
+    var ok_scale = 16.0
+    assert rmsnorm_amp_train_step(
+        [1.0, 2.0], [1.0], 1, 2, 0.00001, w_amp, adam_st, ok_scale, consumed, committed, rk, 1.0, 0.01, false
+    ).is_err()
 }
