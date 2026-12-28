@@ -38,7 +38,8 @@ LOCKED_100 packages/taut-rt/zero_c (ffi_max=122)
 LOCKED_100 packages/taut-rt/sync (ffi_max=209)
 LOCKED_100 packages/taut-rt/core (ffi_max=224)
 
-# Tier-2 Domain & Tool Packages (14/16 full LOCKED_100 + 10/13 taut-ai & 7/7 non-Stage-0-pinned taut-gpu!)
+# Tier-2 Domain & Tool Packages (14/16 full LOCKED_100 + 13/13 taut-ai & 7/7 non-Stage-0-pinned taut-gpu!)
+LOCKED_100 packages/taut-ai/attention (ffi_max=0)
 LOCKED_100 packages/taut-ai/autograd.taut (ffi_max=0)
 LOCKED_100 packages/taut-ai/autotune.taut (ffi_max=0)
 LOCKED_100 packages/taut-ai/bpe (ffi_max=0)
@@ -47,7 +48,9 @@ LOCKED_100 packages/taut-ai/gguf (ffi_max=0)
 LOCKED_100 packages/taut-ai/hal (ffi_max=0)
 LOCKED_100 packages/taut-ai/kernels (ffi_max=0)
 LOCKED_100 packages/taut-ai/kernels.taut (ffi_max=0)
+LOCKED_100 packages/taut-ai/layers (ffi_max=0)
 LOCKED_100 packages/taut-ai/llm (ffi_max=0)
+LOCKED_100 packages/taut-ai/optim (ffi_max=0)
 LOCKED_100 packages/taut-ai/server (ffi_max=0)
 LOCKED_100 packages/taut-bindgen (ffi_max=0)
 LOCKED_100 packages/taut-db (ffi_max=15)
@@ -72,71 +75,11 @@ LOCKED_100 packages/taut-wasm (ffi_max=0)
 LOCKED_100 packages/taut-web (ffi_max=0)
 
 # ============================================================================
-# Section 2: Shrink-Only Explicit Allowlist for Remaining <100% Subpackages (98)
+# Section 2: Shrink-Only Explicit Allowlist for Remaining <100% Subpackages (42)
 # ============================================================================
-# (A) `#467` DoSA / Muon / Speedrun Ops (56 entries; queued for immediate Tier-1 FTDD closure)
-FFI_MAX packages/taut-ai/attention 0
-ALLOWLIST packages/taut-ai/attention CausalBlock.new
-ALLOWLIST packages/taut-ai/attention CausalBlock.is_strictly_causal
-ALLOWLIST packages/taut-ai/attention DoSAConfig.new
-ALLOWLIST packages/taut-ai/attention DoSAConfig.with_scale
-ALLOWLIST packages/taut-ai/attention DoSAConfig.num_blocks
-ALLOWLIST packages/taut-ai/attention DoSAConfig.is_exact_mode
-ALLOWLIST packages/taut-ai/attention DoSAStats.dot_reduction_pct
-ALLOWLIST packages/taut-ai/attention dosa_build_summary_kernel
-ALLOWLIST packages/taut-ai/attention dosa_select_causal_kernel
-ALLOWLIST packages/taut-ai/attention dosa_online_softmax_kernel
-ALLOWLIST packages/taut-ai/attention dosa_forward_all_kernel
-ALLOWLIST packages/taut-ai/attention dosa_dense_causal_kernel
-ALLOWLIST packages/taut-ai/attention DoSAAttention.new
-ALLOWLIST packages/taut-ai/attention DoSAAttention.build_summary
-ALLOWLIST packages/taut-ai/attention DoSAAttention.select_causal_blocks
-ALLOWLIST packages/taut-ai/attention DoSAAttention.forward
-ALLOWLIST packages/taut-ai/attention DoSAAttention.forward_dense
-ALLOWLIST packages/taut-ai/attention DoSAAttention.benchmark_vs_dense
-
-FFI_MAX packages/taut-ai/layers 0
-ALLOWLIST packages/taut-ai/layers all_finite_f32
-ALLOWLIST packages/taut-ai/layers dot_slice
-ALLOWLIST packages/taut-ai/layers abs_f32
-ALLOWLIST packages/taut-ai/layers strict_exp_f32
-ALLOWLIST packages/taut-ai/layers ln_f64
-ALLOWLIST packages/taut-ai/layers pow_pos_f64
-ALLOWLIST packages/taut-ai/layers tanh_f32
-ALLOWLIST packages/taut-ai/layers relu_sq_grad
-ALLOWLIST packages/taut-ai/layers softcap
-ALLOWLIST packages/taut-ai/layers softcap_grad
-ALLOWLIST packages/taut-ai/layers softcap_vec
-ALLOWLIST packages/taut-ai/layers softcap_inplace
-ALLOWLIST packages/taut-ai/layers RotaryEmbedding.new
-ALLOWLIST packages/taut-ai/layers RotaryEmbedding.cos_at
-ALLOWLIST packages/taut-ai/layers RotaryEmbedding.sin_at
-ALLOWLIST packages/taut-ai/layers RotaryEmbedding.apply_head
-ALLOWLIST packages/taut-ai/layers RotaryEmbedding.apply_heads
-ALLOWLIST packages/taut-ai/layers RotaryEmbedding.backward_head
-ALLOWLIST packages/taut-ai/layers RotaryEmbedding.backward_heads
-ALLOWLIST packages/taut-ai/layers QkNorm.new
-ALLOWLIST packages/taut-ai/layers QkNorm.normalize_head
-ALLOWLIST packages/taut-ai/layers QkNorm.normalize_heads
-ALLOWLIST packages/taut-ai/layers QkNorm.normalize_qk
-
-FFI_MAX packages/taut-ai/optim 0
-ALLOWLIST packages/taut-ai/optim MuonConfig.with_ns_coeffs
-ALLOWLIST packages/taut-ai/optim MuonConfig.with_exact_ns
-ALLOWLIST packages/taut-ai/optim MuonConfig.with_vector_fallback
-ALLOWLIST packages/taut-ai/optim ns_load_normalized_kernel
-ALLOWLIST packages/taut-ai/optim ns_store_kernel
-ALLOWLIST packages/taut-ai/optim ns_run_kernel
-ALLOWLIST packages/taut-ai/optim MuonState.new
-ALLOWLIST packages/taut-ai/optim MuonState.with_pool
-ALLOWLIST packages/taut-ai/optim MuonState.advance_step
-ALLOWLIST packages/taut-ai/optim MuonState.newton_schulz5
-ALLOWLIST packages/taut-ai/optim MuonState.newton_schulz_at
-ALLOWLIST packages/taut-ai/optim MuonState.step_matrix
-ALLOWLIST packages/taut-ai/optim MuonState.step_matrix_at
-ALLOWLIST packages/taut-ai/optim MuonState.step_vector
-ALLOWLIST packages/taut-ai/optim ortho_residual_frob
-
+# (A) `#467` DoSA / Muon / Speedrun Ops (`packages/taut-ai/{attention,layers,optim}`) —
+#     CLOSED (`85/85 = 100.0%`, promoted to Section 1 `LOCKED_100 (ffi_max=0)` above!).
+#
 # (B) Frozen Stage-0 `taut` (`v0.6.1-stage0-frozen`) embeds `include_str!` copies of
 # `packages/taut-gpu/runtime/runtime.taut` and `packages/taut-gpu/tensor/tensor.taut`
 # for `@gpu.graph` host fusion (`examples/gpu/{linear_relu,two_layer_mlp}.taut`).

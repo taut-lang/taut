@@ -1,0 +1,143 @@
+// packages/taut-ai/layers/speedrun_ops_test.taut
+// FTDD unit & boundary regression tests for `taut_ai.layers` (`speedrun_ops.taut`):
+//   - Zero-NaN `abs_f32` (NaN -> 0.0f32, -0.0f32 >= 0.0f32)
+//   - Total finite `ln_f64` (NaN / +Inf / -Inf / 0.0 / negative clamped into [-720, 720])
+//   - Checkfree `strict_exp_f32` (non-negative & finite across NaN / +/-Inf / extreme inputs)
+//   - `tanh_f32`, `softcap`, `softcap_grad`, `relu_sq`, `relu_sq_grad`, `all_finite_f32`, `pow_pos_f64`
+//   - `RotaryEmbedding` & `QkNorm` fail-closed construction and multi-head invariants
+
+import std.testing
+
+@test
+fn test_layers_ftdd_nan_inf_abs_ln_exp_regressions() {
+    let nan32 Float32 = 0.0f32 / 0.0f32
+    let pos_inf32 Float32 = 1.0f32 / 0.0f32
+    let neg_inf32 Float32 = -1.0f32 / 0.0f32
+    let nan64 Float = 0.0 / 0.0
+    let pos_inf64 Float = 1.0 / 0.0
+    let neg_inf64 Float = -1.0 / 0.0
+
+    // 1. Regression: `abs_f32(NaN)` previously returned NaN; now returns 0.0f32 >= 0.0f32.
+    let a_nan = abs_f32(nan32)
+    testing.assert_true(a_nan.is_finite() && a_nan == 0.0f32, "abs_f32(NaN) == 0.0f32")
+    testing.assert_true(abs_f32(-0.0f32) >= 0.0f32, "abs_f32(-0.0f32) >= 0.0f32")
+    testing.assert_true(abs_f32(-3.25f32) == 3.25f32, "abs_f32(-3.25) == 3.25")
+    testing.assert_true(abs_f32(3.25f32) == 3.25f32, "abs_f32(3.25) == 3.25")
+
+    // 2. Regression: `ln_f64(NaN)` and `ln_f64(+Inf)` previously returned NaN; now strictly finite in [-720, 720].
+    let ln_nan = ln_f64(nan64)
+    let ln_pinf = ln_f64(pos_inf64)
+    let ln_ninf = ln_f64(neg_inf64)
+    let ln_zero = ln_f64(0.0)
+    let ln_neg = ln_f64(-42.0)
+    testing.assert_true(ln_nan.is_finite() && ln_nan >= -720.0 && ln_nan <= 720.0, "ln_f64(NaN) finite in [-720, 720]")
+    testing.assert_true(ln_pinf.is_finite() && ln_pinf >= -720.0 && ln_pinf <= 720.0, "ln_f64(+Inf) finite in [-720, 720]")
+    testing.assert_true(ln_ninf.is_finite() && ln_ninf >= -720.0 && ln_ninf <= 720.0, "ln_f64(-Inf) finite in [-720, 720]")
+    testing.assert_true(ln_zero.is_finite() && ln_zero >= -720.0 && ln_zero <= 720.0, "ln_f64(0.0) finite")
+    testing.assert_true(ln_neg.is_finite() && ln_neg >= -720.0 && ln_neg <= 720.0, "ln_f64(-42.0) finite")
+    let ln_one = ln_f64(1.0)
+    testing.assert_true(ln_one > -1e-9 && ln_one < 1e-9, "ln_f64(1.0) ~= 0.0")
+    let ln_e = ln_f64(2.718281828459045)
+    testing.assert_true(ln_e > 0.999999 && ln_e < 1.000001, "ln_f64(e) ~= 1.0")
+
+    // 3. Regression: `strict_exp_f32` checkfree non-negativity across extreme/non-finite inputs.
+    let e_zero = strict_exp_f32(0.0f32)
+    let e_one = strict_exp_f32(1.0f32)
+    let e_lo = strict_exp_f32(-100.0f32)
+    let e_hi = strict_exp_f32(100.0f32)
+    let e_nan = strict_exp_f32(nan32)
+    let e_pinf = strict_exp_f32(pos_inf32)
+    let e_ninf = strict_exp_f32(neg_inf32)
+    testing.assert_true(abs_f32(e_zero - 1.0f32) < 1e-5f32, "strict_exp_f32(0) ~= 1")
+    testing.assert_true(abs_f32(e_one - 2.7182818f32) < 1e-4f32, "strict_exp_f32(1) ~= e")
+    testing.assert_true(e_lo == 0.0f32, "strict_exp_f32(-100) == 0")
+    testing.assert_true(e_hi.is_finite() && e_hi > 0.0f32, "strict_exp_f32(100) finite > 0")
+    testing.assert_true(e_nan.is_finite() && e_nan >= 0.0f32, "strict_exp_f32(NaN) finite >= 0")
+    testing.assert_true(e_pinf.is_finite() && e_pinf > 0.0f32, "strict_exp_f32(+Inf) finite > 0")
+    testing.assert_true(e_ninf == 0.0f32, "strict_exp_f32(-Inf) == 0")
+
+    // 4. `sqrt_f32`, `tanh_f32`, `all_finite_f32`, `pow_pos_f64` boundary checks.
+    testing.assert_true(sqrt_f32(-1.0f32) == 0.0f32 && sqrt_f32(nan32) == 0.0f32, "sqrt_f32 clamps negative/NaN to 0")
+    testing.assert_true(abs_f32(sqrt_f32(9.0f32) - 3.0f32) < 1e-5f32, "sqrt_f32(9) ~= 3")
+    testing.assert_true(tanh_f32(nan32) == 0.0f32, "tanh_f32(NaN) == 0")
+    testing.assert_true(tanh_f32(50.0f32) == 1.0f32 && tanh_f32(-50.0f32) == -1.0f32, "tanh_f32 saturates to +/-1")
+    testing.assert_true(all_finite_f32([]), "empty list is vacuously finite")
+    testing.assert_true(!all_finite_f32([1.0f32, nan32]), "all_finite_f32 rejects NaN")
+    testing.assert_true(!all_finite_f32([1.0f32, pos_inf32]), "all_finite_f32 rejects +Inf")
+    let p1 = pow_pos_f64(0.9, 1)
+    let p2 = pow_pos_f64(0.9, 2)
+    let p10 = pow_pos_f64(0.9, 10)
+    testing.assert_true(p1 > 0.899999 && p1 < 0.900001, "0.9^1 == 0.9")
+    testing.assert_true(p2 > 0.809999 && p2 < 0.810001, "0.9^2 == 0.81")
+    testing.assert_true(p10 > 0.34 && p10 < 0.36, "0.9^10 ~= 0.3487")
+}
+
+@test
+fn test_layers_ftdd_softcap_relu_rope_qknorm_contracts() {
+    let nan32 Float32 = 0.0f32 / 0.0f32
+
+    // Softcap bounds & gradient contraction |softcap_grad(x, cap, dy)| <= |dy|
+    let sc_nan = softcap(nan32, 30.0f32)
+    testing.assert_true(sc_nan.is_finite() && sc_nan >= -30.0f32 && sc_nan <= 30.0f32, "softcap(NaN) bounded")
+    let sc_hi = softcap(1.0e9f32, 15.0f32)
+    let sc_lo = softcap(-1.0e9f32, 15.0f32)
+    testing.assert_true(sc_hi <= 15.0f32 && sc_hi > 14.9f32, "softcap(+1e9, 15) <= 15")
+    testing.assert_true(sc_lo >= -15.0f32 && sc_lo < -14.9f32, "softcap(-1e9, 15) >= -15")
+    let g_sc = softcap_grad(12.0f32, 30.0f32, -2.5f32)
+    testing.assert_true(abs_f32(g_sc) <= 2.5f32 + 1e-5f32, "softcap_grad contracts |dy|")
+
+    // ReLU^2 non-negativity and exact derivative
+    testing.assert_true(relu_sq(-4.0f32) == 0.0f32, "relu_sq(-4) == 0")
+    testing.assert_true(relu_sq(3.0f32) == 9.0f32, "relu_sq(3) == 9")
+    testing.assert_true(relu_sq_grad(-4.0f32, 7.0f32) == 0.0f32, "relu_sq_grad(-4, 7) == 0")
+    testing.assert_true(relu_sq_grad(3.0f32, 2.0f32) == 12.0f32, "relu_sq_grad(3, 2) == 12")
+
+    // RotaryEmbedding fail-closed construction + exact transpose inverse
+    testing.assert_true(RotaryEmbedding.new(0, 8).is_err(), "RoPE rejects max_pos=0")
+    testing.assert_true(RotaryEmbedding.new(16, 3).is_err(), "RoPE rejects odd head_dim")
+    testing.assert_true(RotaryEmbedding.new(16, 258).is_err(), "RoPE rejects head_dim > 256")
+    match RotaryEmbedding.new(16, 8) {
+        Ok(rope) => {
+            let x List[Float32] = [
+                1.0f32, -0.5f32, 0.25f32, 2.0f32, -1.5f32, 0.75f32, 0.5f32, -0.25f32,
+                -0.8f32, 1.2f32, -0.4f32, 0.6f32, 1.1f32, -0.9f32, 0.3f32, -1.4f32,
+            ]
+            var y = zeros_f32(16)
+            var rec = zeros_f32(16)
+            rope.apply_heads(5, 2, x, 0, y, 0)
+            rope.backward_heads(5, 2, y, 0, rec, 0)
+            let norm_x = dot_slice(x, 0, x, 0, 16)
+            let norm_y = dot_slice(y, 0, y, 0, 16)
+            testing.assert_true(abs_f32(norm_x - norm_y) < 1e-4f32, "RoPE preserves L2 norm")
+            var i = 0
+            while i < 16
+                invariant i >= 0 && i <= 16
+            {
+                testing.assert_true(abs_f32(rec[i] - x[i]) < 1e-4f32, "RoPE backward is exact inverse")
+                i += 1
+            }
+        }
+        Err(_) => testing.assert_true(false, "valid RotaryEmbedding(16, 8) must succeed")
+    }
+
+    // QkNorm fail-closed construction + unit RMS bound ||y||_2^2 <= head_dim
+    testing.assert_true(QkNorm.new(0).is_err(), "QkNorm rejects head_dim=0")
+    testing.assert_true(QkNorm.new(8, -1.0f32).is_err(), "QkNorm rejects negative eps")
+    match QkNorm.new(4) {
+        Ok(qn) => {
+            let q List[Float32] = [3.0f32, -4.0f32, 1.0f32, 2.0f32, -2.0f32, 5.0f32, -1.0f32, 0.5f32]
+            let k List[Float32] = [-1.0f32, 2.0f32, -3.0f32, 4.0f32, 0.25f32, -0.5f32, 1.5f32, -2.5f32]
+            var q_out = zeros_f32(8)
+            var k_out = zeros_f32(8)
+            var scales = zeros_f32(2)
+            qn.normalize_heads(2, q, 0, q_out, 0, scales, 0)
+            testing.assert_true(scales[0] > 0.0f32 && scales[1] > 0.0f32, "inv_rms scales positive")
+            let q_norm_sq = dot_slice(q_out, 0, q_out, 0, 4)
+            testing.assert_true(q_norm_sq <= 4.0f32 + 1e-3f32, "QkNorm ||q_hat||_2^2 <= head_dim")
+            qn.normalize_qk(2, q, 0, k, 0, q_out, 0, k_out, 0)
+            let k_norm_sq = dot_slice(k_out, 4, k_out, 4, 4)
+            testing.assert_true(k_norm_sq <= 4.0f32 + 1e-3f32, "QkNorm ||k_hat||_2^2 <= head_dim")
+        }
+        Err(_) => testing.assert_true(false, "valid QkNorm(4) must succeed")
+    }
+}

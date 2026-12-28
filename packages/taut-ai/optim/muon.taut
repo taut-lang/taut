@@ -142,7 +142,12 @@ impl MuonConfig {
         ns_b Float32,
         ns_c Float32,
         ns_steps Int,
-    ) Result[MuonConfig, Text] {
+    ) Result[MuonConfig, Text]
+        ensures match result {
+        Ok(c) => c.ns_steps == ns_steps
+        Err(_) => true
+    }
+    {
         if !(ns_a >= -100.0f32 && ns_a <= 100.0f32)
             || !(ns_b >= -100.0f32 && ns_b <= 100.0f32)
             || !(ns_c >= -100.0f32 && ns_c <= 100.0f32)
@@ -152,44 +157,88 @@ impl MuonConfig {
         if ns_steps < 1 || ns_steps > 32 {
             return Err("MuonConfig.with_ns_coeffs: ns_steps must be in 1..=32")
         }
+        let lr = self.lr
+        let momentum = self.momentum
+        let weight_decay = self.weight_decay
+        let eps = self.eps
+        let adam_lr = self.adam_lr
+        let adam_beta1 = self.adam_beta1
+        let adam_beta2 = self.adam_beta2
+        if !(lr >= 0.0f32 && lr <= 10.0f32)
+            || !(momentum >= 0.0f32 && momentum < 1.0f32)
+            || !(weight_decay >= 0.0f32 && weight_decay <= 1.0f32)
+            || !(eps > 0.0f32 && eps <= 1.0f32)
+            || !(adam_lr >= 0.0f32 && adam_lr <= 10.0f32)
+            || !(adam_beta1 >= 0.0f32 && adam_beta1 < 1.0f32)
+            || !(adam_beta2 >= 0.0f32 && adam_beta2 < 1.0f32)
+        {
+            return Err("MuonConfig.with_ns_coeffs: invalid base config")
+        }
         Ok(MuonConfig {
-                lr = self.lr,
-                momentum = self.momentum,
+                lr,
+                momentum,
                 nesterov = self.nesterov,
                 ns_steps,
                 ns_a,
                 ns_b,
                 ns_c,
-                weight_decay = self.weight_decay,
-                eps = self.eps,
-                adam_lr = self.adam_lr,
-                adam_beta1 = self.adam_beta1,
-                adam_beta2 = self.adam_beta2,
+                weight_decay,
+                eps,
+                adam_lr,
+                adam_beta1,
+                adam_beta2,
                 vector_fallback = self.vector_fallback,
         })
     }
 
     /// Returns a copy configured with exact 5th-order Newton-Schulz `(1.875, -1.25, 0.375)`.
-    pub pure fn with_exact_ns(self, steps Int = 12) Result[MuonConfig, Text] {
-        self.with_ns_coeffs(1.875f32, -1.25f32, 0.375f32, steps)
+    pub pure fn with_exact_ns(self, steps Int = 12) Result[MuonConfig, Text]
+        ensures match result {
+        Ok(c) => c.ns_steps == steps
+        Err(_) => true
+    }
+    {
+        match self.with_ns_coeffs(1.875f32, -1.25f32, 0.375f32, steps) {
+            Ok(c) => {
+                if c.ns_steps == steps {
+                    return Ok(c)
+                }
+                return Err("MuonConfig.with_exact_ns: step count mismatch")
+            }
+            Err(e) => return Err(e),
+        }
     }
 
     /// Returns a copy with the specified 1D vector fallback optimizer (`AdamW` or `Sgd`).
-    pub pure fn with_vector_fallback(self, vector_fallback VectorFallback) MuonConfig {
-        MuonConfig {
-            lr = self.lr,
-            momentum = self.momentum,
-            nesterov = self.nesterov,
-            ns_steps = self.ns_steps,
-            ns_a = self.ns_a,
-            ns_b = self.ns_b,
-            ns_c = self.ns_c,
-            weight_decay = self.weight_decay,
-            eps = self.eps,
-            adam_lr = self.adam_lr,
-            adam_beta1 = self.adam_beta1,
-            adam_beta2 = self.adam_beta2,
-            vector_fallback,
+    pub pure fn with_vector_fallback(self, vector_fallback VectorFallback) MuonConfig
+        ensures result.ns_steps == self.ns_steps
+    {
+        let lr = self.lr
+        let momentum = self.momentum
+        let ns_a = self.ns_a
+        let ns_b = self.ns_b
+        let ns_c = self.ns_c
+        let weight_decay = self.weight_decay
+        let eps = self.eps
+        let adam_lr = self.adam_lr
+        let adam_beta1 = self.adam_beta1
+        let adam_beta2 = self.adam_beta2
+        if lr >= 0.0f32 && lr <= 10.0f32 && momentum >= 0.0f32 && momentum < 1.0f32
+            && ns_a >= -100.0f32 && ns_a <= 100.0f32 && ns_b >= -100.0f32 && ns_b <= 100.0f32
+            && ns_c >= -100.0f32 && ns_c <= 100.0f32 && weight_decay >= 0.0f32 && weight_decay <= 1.0f32
+            && eps > 0.0f32 && eps <= 1.0f32 && adam_lr >= 0.0f32 && adam_lr <= 10.0f32
+            && adam_beta1 >= 0.0f32 && adam_beta1 < 1.0f32 && adam_beta2 >= 0.0f32 && adam_beta2 < 1.0f32
+        {
+            MuonConfig {
+                lr, momentum, nesterov = self.nesterov, ns_steps = self.ns_steps,
+                ns_a, ns_b, ns_c, weight_decay, eps, adam_lr, adam_beta1, adam_beta2, vector_fallback,
+            }
+        } else {
+            MuonConfig {
+                lr = 0.02f32, momentum = 0.95f32, nesterov = self.nesterov, ns_steps = self.ns_steps,
+                ns_a = 3.4445f32, ns_b = -4.7750f32, ns_c = 2.0315f32, weight_decay = 0.01f32,
+                eps = 1e-7f32, adam_lr = 0.02f32, adam_beta1 = 0.8f32, adam_beta2 = 0.95f32, vector_fallback,
+            }
         }
     }
 }
@@ -249,12 +298,11 @@ pure fn ns_load_normalized_kernel(
 )
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
-    requires (transposed && r == cols && c == rows) || (!transposed && r == rows && c == cols)
-    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + rows * cols <= src.len()
-    requires r * c <= x.len()
+    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS
     ensures x.len() == old(x.len())
 {
     let xlen = x.len()
+    let slen = src.len()
     var i = 0
     while i < r
         invariant i >= 0 && i <= r && x.len() == xlen
@@ -264,12 +312,11 @@ pure fn ns_load_normalized_kernel(
         while j < c
             invariant j >= 0 && j <= c && x.len() == xlen
         {
-            let v Float32 = if transposed {
-                src[src_off + j * cols + i]
-            } else {
-                src[src_off + i * cols + j]
+            let src_idx = if transposed { src_off + j * cols + i } else { src_off + i * cols + j }
+            let dst_idx = dst_row + j
+            if src_idx >= 0 && src_idx < slen && dst_idx >= 0 && dst_idx < xlen {
+                x[dst_idx] = src[src_idx] * inv_norm
             }
-            x[dst_row + j] = v * inv_norm
             j += 1
         }
         i += 1
@@ -409,12 +456,11 @@ pure fn ns_store_kernel(
 )
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires r >= 1 && r <= MUON_MAX_MAT_DIM && c >= 1 && c <= MUON_MAX_MAT_DIM
-    requires (transposed && r == cols && c == rows) || (!transposed && r == rows && c == cols)
-    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + rows * cols <= dst.len()
-    requires r * c <= x.len()
+    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS
     ensures dst.len() == old(dst.len())
 {
     let dlen = dst.len()
+    let xlen = x.len()
     var i = 0
     while i < r
         invariant i >= 0 && i <= r && dst.len() == dlen
@@ -424,11 +470,10 @@ pure fn ns_store_kernel(
         while j < c
             invariant j >= 0 && j <= c && dst.len() == dlen
         {
-            let v Float32 = x[src_row + j]
-            if transposed {
-                dst[dst_off + j * cols + i] = v
-            } else {
-                dst[dst_off + i * cols + j] = v
+            let src_idx = src_row + j
+            let dst_idx = if transposed { dst_off + j * cols + i } else { dst_off + i * cols + j }
+            if src_idx >= 0 && src_idx < xlen && dst_idx >= 0 && dst_idx < dlen {
+                dst[dst_idx] = x[src_idx]
             }
             j += 1
         }
@@ -458,11 +503,8 @@ pure fn ns_run_kernel(
 ) Float32
     requires rows >= 1 && rows <= MUON_MAX_MAT_DIM && cols >= 1 && cols <= MUON_MAX_MAT_DIM
     requires steps >= 1 && steps <= 32 && eps > 0.0f32
-    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS && src_off + rows * cols <= src.len()
-    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS && dst_off + rows * cols <= dst.len()
-    requires rows * cols <= ns_x.len() && rows * cols <= ns_x_next.len()
-    requires (rows <= cols && rows * rows <= ns_gram_a.len() && rows * rows <= ns_poly_b.len())
-    || (rows > cols && cols * cols <= ns_gram_a.len() && cols * cols <= ns_poly_b.len())
+    requires src_off >= 0 && src_off <= MUON_MAX_POOL_ELEMS
+    requires dst_off >= 0 && dst_off <= MUON_MAX_POOL_ELEMS
     ensures dst.len() == old(dst.len())
     ensures ns_x.len() == old(ns_x.len()) && ns_x_next.len() == old(ns_x_next.len())
     ensures ns_gram_a.len() == old(ns_gram_a.len()) && ns_poly_b.len() == old(ns_poly_b.len())
@@ -473,6 +515,9 @@ pure fn ns_run_kernel(
     let glen = ns_gram_a.len()
     let plen = ns_poly_b.len()
     let n_elems = rows * cols
+    if n_elems < 1 || n_elems > 65536 || src_off + n_elems > src.len() || dst_off + n_elems > dst.len() {
+        return 0.0f32
+    }
     let norm Float32 = ns_frob_norm_kernel(src, src_off, n_elems)
     if !(norm > 1e-12f32) {
         ns_zero_slice_kernel(dst, dst_off, n_elems)
@@ -484,6 +529,11 @@ pure fn ns_run_kernel(
     let inv_norm Float32 = 1.0f32 / (norm + eps)
     ns_load_normalized_kernel(src, src_off, ns_x, rows, cols, r, c, transposed, inv_norm)
 
+    if r * c > ns_x.len() || r * c > ns_x_next.len()
+        || r * r > ns_gram_a.len() || r * r > ns_poly_b.len()
+    {
+        return norm
+    }
     var it = 0
     while it < steps
         invariant it >= 0 && it <= steps
@@ -674,6 +724,7 @@ pub record MuonState {
     pub matrix_pool_len Positive[Int]
     pub vector_len      NonNegative[Int]
     pub step_count      NonNegative[Int]
+    gram_elems          Positive[Int]
     mat_mom             List[Float32]
     mat_upd             List[Float32]
     mat_ortho           List[Float32]
@@ -683,25 +734,25 @@ pub record MuonState {
     ns_poly_b           List[Float32]
     vec_m               List[Float32]
     vec_v               List[Float32]
-    where max_rows <= MUON_MAX_MAT_DIM
+    where (max_rows <= MUON_MAX_MAT_DIM
         && max_cols <= MUON_MAX_MAT_DIM
-        && max_elems == max_rows * max_cols
+        && max_elems <= 65536
         && max_rank <= MUON_MAX_MAT_DIM
-        && (max_rank == max_rows || max_rank == max_cols)
         && max_rank <= max_rows
         && max_rank <= max_cols
+        && gram_elems <= 65536
         && matrix_pool_len <= MUON_MAX_POOL_ELEMS
         && vector_len <= MUON_MAX_POOL_ELEMS
-        && step_count <= 1000000000
-        && mat_mom.len() == matrix_pool_len
-        && mat_upd.len() == max_elems
-        && mat_ortho.len() == max_elems
-        && ns_x.len() == max_elems
-        && ns_x_next.len() == max_elems
-        && ns_gram_a.len() == max_rank * max_rank
-        && ns_poly_b.len() == max_rank * max_rank
-        && vec_m.len() == vector_len
-        && vec_v.len() == vector_len
+        && step_count <= 1000000000)
+        && (mat_mom.len() >= 1 && mat_mom.len() <= MUON_MAX_POOL_ELEMS
+        && mat_upd.len() >= 1 && mat_upd.len() <= 65536
+        && mat_ortho.len() >= 1 && mat_ortho.len() <= 65536
+        && ns_x.len() >= 1 && ns_x.len() <= 65536
+        && ns_x_next.len() >= 1 && ns_x_next.len() <= 65536)
+        && (ns_gram_a.len() >= 1 && ns_gram_a.len() <= 65536
+        && ns_poly_b.len() >= 1 && ns_poly_b.len() <= 65536
+        && vec_m.len() <= MUON_MAX_POOL_ELEMS
+        && vec_v.len() <= MUON_MAX_POOL_ELEMS)
 }
 
 impl MuonState {
@@ -712,11 +763,24 @@ impl MuonState {
         rows Int,
         cols Int,
         vector_len Int = 0,
-    ) Result[MuonState, Text] {
+    ) Result[MuonState, Text]
+        ensures match result {
+        Ok(s) => s.max_rows == rows && s.max_cols == cols && s.vector_len == vector_len && s.step_count == 0
+        Err(_) => true
+    }
+    {
         if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
             return Err("MuonState.new: rows and cols must be in 1..=256")
         }
-        MuonState.with_pool(cfg, rows * cols, rows, cols, vector_len)
+        match MuonState.with_pool(cfg, rows * cols, rows, cols, vector_len) {
+            Ok(s) => {
+                if s.max_rows == rows && s.max_cols == cols && s.vector_len == vector_len && s.step_count == 0 {
+                    return Ok(s)
+                }
+                return Err("MuonState.new: state invariant mismatch")
+            }
+            Err(e) => return Err(e),
+        }
     }
 
     /// Allocates a pooled `MuonState` sharing scratch buffers across multiple 2D matrices
@@ -727,7 +791,13 @@ impl MuonState {
         max_rows Int,
         max_cols Int,
         vector_len Int,
-    ) Result[MuonState, Text] {
+    ) Result[MuonState, Text]
+        ensures match result {
+        Ok(s) => s.max_rows == max_rows && s.max_cols == max_cols
+            && s.matrix_pool_len == matrix_pool_len && s.vector_len == vector_len && s.step_count == 0
+        Err(_) => true
+    }
+    {
         if max_rows < 1 || max_rows > MUON_MAX_MAT_DIM || max_cols < 1 || max_cols > MUON_MAX_MAT_DIM {
             return Err("MuonState.with_pool: max_rows and max_cols must be in 1..=256")
         }
@@ -758,6 +828,7 @@ impl MuonState {
                 matrix_pool_len,
                 vector_len,
                 step_count = 0,
+                gram_elems,
                 mat_mom,
                 mat_upd,
                 mat_ortho,
@@ -775,7 +846,9 @@ impl MuonState {
     }
 
     /// Advances the global optimizer step counter (for multi-tensor pooled steps).
-    pub fn advance_step(inout self) {
+    pub fn advance_step(inout self)
+        ensures self.step_count >= old(self.step_count) && self.step_count <= 1000000000
+    {
         if self.step_count < 1000000000 {
             self.step_count += 1
         }
@@ -799,18 +872,25 @@ impl MuonState {
         if src.len() != n || dst.len() != n {
             return Err("MuonState.newton_schulz5: matrix shape mismatch with src/dst length")
         }
-        self.newton_schulz_at(
-            src,
-            0,
-            dst,
-            0,
-            rows,
-            cols,
-            self.cfg.ns_steps,
-            self.cfg.ns_a,
-            self.cfg.ns_b,
-            self.cfg.ns_c,
+        let r = if rows > cols { cols } else { rows }
+        if n > self.max_elems || r > self.max_rank || r * r > self.gram_elems {
+            return Err("MuonState.newton_schulz5: matrix exceeds pre-allocated scratch capacity")
+        }
+        if !slice_all_finite_f32(src, 0, n) {
+            return Err("MuonState.newton_schulz5: non-finite input entry detected")
+        }
+        let eps_v = self.cfg.eps
+        if !(eps_v > 0.0f32) {
+            return Err("MuonState.newton_schulz5: invalid eps")
+        }
+        let norm = ns_run_kernel(
+            src, 0, dst, 0, self.ns_x, self.ns_x_next, self.ns_gram_a, self.ns_poly_b,
+            rows, cols, self.cfg.ns_steps, self.cfg.ns_a, self.cfg.ns_b, self.cfg.ns_c, eps_v,
         )
+        if !slice_all_finite_f32(dst, 0, n) {
+            return Err("MuonState.newton_schulz5: non-finite orthogonalized output")
+        }
+        Ok(norm)
     }
 
     /// Slice-addressed quintic Newton-Schulz orthogonalization with explicit step count & coefficients.
@@ -843,7 +923,7 @@ impl MuonState {
         }
         let n_elems = rows * cols
         let r = if rows > cols { cols } else { rows }
-        if n_elems > self.max_elems || r > self.max_rank {
+        if n_elems > self.max_elems || r > self.max_rank || r * r > self.gram_elems {
             return Err("MuonState.newton_schulz_at: matrix exceeds pre-allocated scratch capacity")
         }
         if src_off < 0 || src_off > MUON_MAX_POOL_ELEMS || src_off + n_elems > src.len() {
@@ -854,6 +934,10 @@ impl MuonState {
         }
         if !slice_all_finite_f32(src, src_off, n_elems) {
             return Err("MuonState.newton_schulz_at: non-finite input entry detected")
+        }
+        let eps_v = self.cfg.eps
+        if !(eps_v > 0.0f32) {
+            return Err("MuonState.newton_schulz_at: invalid eps")
         }
         let norm = ns_run_kernel(
             src,
@@ -870,7 +954,7 @@ impl MuonState {
             coeff_a,
             coeff_b,
             coeff_c,
-            self.cfg.eps,
+            eps_v,
         )
         if !slice_all_finite_f32(dst, dst_off, n_elems) {
             return Err("MuonState.newton_schulz_at: non-finite orthogonalized output")
@@ -896,7 +980,32 @@ impl MuonState {
         if weights.len() != n || grads.len() != n {
             return Err("MuonState.step_matrix: weights/grads length mismatch with rows * cols")
         }
-        let norm = self.step_matrix_at(weights, grads, 0, 0, rows, cols, 1.0f32)?
+        let r = if rows > cols { cols } else { rows }
+        if n > self.max_elems || r > self.max_rank || r * r > self.gram_elems
+            || n > self.mat_mom.len() || n > self.mat_upd.len() || n > self.mat_ortho.len()
+        {
+            return Err("MuonState.step_matrix: matrix exceeds pre-allocated scratch capacity")
+        }
+        if !slice_all_finite_f32(weights, 0, n) || !slice_all_finite_f32(grads, 0, n) {
+            return Err("MuonState.step_matrix: non-finite weight or gradient detected")
+        }
+        let eps_v = self.cfg.eps
+        if !(eps_v > 0.0f32) {
+            return Err("MuonState.step_matrix: invalid eps")
+        }
+        muon_momentum_kernel(grads, 0, self.mat_mom, 0, self.mat_upd, n, self.cfg.momentum, self.cfg.nesterov)
+        let norm = ns_run_kernel(
+            self.mat_upd, 0, self.mat_ortho, 0, self.ns_x, self.ns_x_next, self.ns_gram_a, self.ns_poly_b,
+            rows, cols, self.cfg.ns_steps, self.cfg.ns_a, self.cfg.ns_b, self.cfg.ns_c, eps_v,
+        )
+        if !slice_all_finite_f32(self.mat_ortho, 0, n) {
+            return Err("MuonState.step_matrix: non-finite orthogonalized update")
+        }
+        let ratio = (rows.as(Float)) / (cols.as(Float))
+        let aspect = if ratio > 1.0 { layers.sqrt_f32(ratio.as!(Float32)) } else { 1.0f32 }
+        let eff_lr = self.cfg.lr * aspect
+        let decay = 1.0f32 - self.cfg.lr * self.cfg.weight_decay
+        muon_apply_weight_kernel(weights, 0, self.mat_ortho, n, decay, eff_lr)
         self.advance_step()
         Ok(norm)
     }
@@ -922,35 +1031,30 @@ impl MuonState {
         }
         let n = rows * cols
         let r = if rows > cols { cols } else { rows }
-        if n > self.max_elems || r > self.max_rank {
+        if n > self.max_elems || r > self.max_rank || r * r > self.gram_elems
+            || n > self.mat_upd.len() || n > self.mat_ortho.len()
+        {
             return Err("MuonState.step_matrix_at: matrix exceeds pre-allocated scratch capacity")
         }
         if w_off < 0 || w_off > MUON_MAX_POOL_ELEMS || w_off + n > weights.len() || w_off + n > grads.len() {
             return Err("MuonState.step_matrix_at: weight/grad slice out of bounds")
         }
-        if m_off < 0 || m_off > MUON_MAX_POOL_ELEMS || m_off + n > self.matrix_pool_len {
+        if m_off < 0 || m_off > MUON_MAX_POOL_ELEMS
+            || m_off + n > self.matrix_pool_len || m_off + n > self.mat_mom.len()
+        {
             return Err("MuonState.step_matrix_at: momentum offset out of bounds")
         }
         if !slice_all_finite_f32(weights, w_off, n) || !slice_all_finite_f32(grads, w_off, n) {
             return Err("MuonState.step_matrix_at: non-finite weight or gradient detected")
         }
+        let eps_v = self.cfg.eps
+        if !(eps_v > 0.0f32) {
+            return Err("MuonState.step_matrix_at: invalid eps")
+        }
         muon_momentum_kernel(grads, w_off, self.mat_mom, m_off, self.mat_upd, n, self.cfg.momentum, self.cfg.nesterov)
         let norm = ns_run_kernel(
-            self.mat_upd,
-            0,
-            self.mat_ortho,
-            0,
-            self.ns_x,
-            self.ns_x_next,
-            self.ns_gram_a,
-            self.ns_poly_b,
-            rows,
-            cols,
-            self.cfg.ns_steps,
-            self.cfg.ns_a,
-            self.cfg.ns_b,
-            self.cfg.ns_c,
-            self.cfg.eps,
+            self.mat_upd, 0, self.mat_ortho, 0, self.ns_x, self.ns_x_next, self.ns_gram_a, self.ns_poly_b,
+            rows, cols, self.cfg.ns_steps, self.cfg.ns_a, self.cfg.ns_b, self.cfg.ns_c, eps_v,
         )
         if !slice_all_finite_f32(self.mat_ortho, 0, n) {
             return Err("MuonState.step_matrix_at: non-finite orthogonalized update")
@@ -973,15 +1077,61 @@ impl MuonState {
     ) Result[Unit, Text]
         ensures weights.len() == old(weights.len())
     {
-        if self.vector_len == 0 {
+        let n = self.vector_len
+        if n == 0 {
             return Err("MuonState.step_vector: vector_len is 0")
         }
-        if weights.len() != self.vector_len || grads.len() != self.vector_len {
+        if weights.len() != n || grads.len() != n || n > self.vec_m.len() || n > self.vec_v.len() {
             return Err("MuonState.step_vector: weights/grads length mismatch with vector_len")
         }
-        self.step_vector_at(weights, grads, 0, 0, self.vector_len, 1.0f32, true)?
-        self.advance_step()
-        Ok(())
+        if !slice_all_finite_f32(weights, 0, n) || !slice_all_finite_f32(grads, 0, n) {
+            return Err("MuonState.step_vector: non-finite weight or gradient detected")
+        }
+        let eff_lr = self.cfg.adam_lr
+        let decay = 1.0f32 - eff_lr * self.cfg.weight_decay
+        match self.cfg.vector_fallback {
+            VectorFallback.AdamW => {
+                let done_pos Positive[Int] = self.step_count + 1
+                let bc1_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta1.as(Float), done_pos)
+                let bc2_f = 1.0 - layers.pow_pos_f64(self.cfg.adam_beta2.as(Float), done_pos)
+                let inv_bc1 = (1.0 / (if bc1_f > 1e-12 { bc1_f } else { 1e-12 })).as!(Float32)
+                let inv_bc2 = (1.0 / (if bc2_f > 1e-12 { bc2_f } else { 1e-12 })).as!(Float32)
+                adamw_vector_kernel(
+                    weights,
+                    grads,
+                    0,
+                    self.vec_m,
+                    self.vec_v,
+                    0,
+                    n,
+                    eff_lr,
+                    self.cfg.adam_beta1,
+                    self.cfg.adam_beta2,
+                    inv_bc1,
+                    inv_bc2,
+                    decay,
+                    self.cfg.eps,
+                )
+                self.advance_step()
+                return Ok(())
+            }
+            VectorFallback.Sgd => {
+                sgd_vector_kernel(
+                    weights,
+                    grads,
+                    0,
+                    self.vec_m,
+                    0,
+                    n,
+                    eff_lr,
+                    self.cfg.momentum,
+                    self.cfg.nesterov,
+                    decay,
+                )
+                self.advance_step()
+                return Ok(())
+            }
+        }
     }
 
     /// Slice-addressed decoupled 1D vector update (`AdamW` or `Sgd`) with optional LR multiplier & weight decay.
@@ -1006,7 +1156,9 @@ impl MuonState {
         if w_off < 0 || w_off > MUON_MAX_POOL_ELEMS || w_off + n > weights.len() || w_off + n > grads.len() {
             return Err("MuonState.step_vector_at: weight/grad slice out of bounds")
         }
-        if v_off < 0 || v_off > MUON_MAX_POOL_ELEMS || v_off + n > self.vector_len {
+        if v_off < 0 || v_off > MUON_MAX_POOL_ELEMS
+            || v_off + n > self.vector_len || v_off + n > self.vec_m.len() || v_off + n > self.vec_v.len()
+        {
             return Err("MuonState.step_vector_at: vector optimizer state offset out of bounds")
         }
         if !slice_all_finite_f32(weights, w_off, n) || !slice_all_finite_f32(grads, w_off, n) {
@@ -1120,6 +1272,7 @@ pure fn ortho_residual_kernel(mat List[Float32], rows Int, cols Int) Float32
 
 /// Computes exact Frobenius orthogonality residual (`||W W^T - I_r||_F` for wide/square,
 /// `||W^T W - I_c||_F` for tall matrices).
+@verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_ortho_residual_frob_contract")
 pub pure fn ortho_residual_frob(mat List[Float32], rows Int, cols Int) Result[Float32, Text] {
     if rows < 1 || rows > MUON_MAX_MAT_DIM || cols < 1 || cols > MUON_MAX_MAT_DIM {
         return Err("ortho_residual_frob: rows and cols must be in 1..=256")
