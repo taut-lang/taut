@@ -110,7 +110,7 @@ pure fn desktop_theme_mode(dark Bool) Text {
 }
 
 @ipc_cmd("increment")
-// @allow(S020: @ipc_cmd comptime router requires top-level handler fn)
+// @allow(procedural_api)
 pub pure fn ipc_handle_increment(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
     ensures match result { Ok(_) => state.counter < 9223372036854775807, Err(_) => true }
 {
@@ -125,7 +125,7 @@ pub pure fn ipc_handle_increment(state DesktopState, payload Text) Result[(Deskt
 }
 
 @ipc_cmd("switch_view")
-// @allow(S020: @ipc_cmd comptime router requires top-level handler fn)
+// @allow(procedural_api)
 pub pure fn ipc_handle_switch_view(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
     ensures match result { Ok(_) => payload.len() > 0, Err(_) => true }
 {
@@ -139,7 +139,7 @@ pub pure fn ipc_handle_switch_view(state DesktopState, payload Text) Result[(Des
 }
 
 @ipc_cmd("toggle_theme")
-// @allow(S020: @ipc_cmd comptime router requires top-level handler fn)
+// @allow(procedural_api)
 pub pure fn ipc_handle_toggle_theme(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
 // @allow(silent_err_swallow: total handler contract specifies Err is unreachable)
     ensures match result { Ok(_) => true, Err(_) => false }
@@ -150,7 +150,7 @@ pub pure fn ipc_handle_toggle_theme(state DesktopState, payload Text) Result[(De
 }
 
 @ipc_cmd("reset")
-// @allow(S020: @ipc_cmd comptime router requires top-level handler fn)
+// @allow(procedural_api)
 pub pure fn ipc_handle_reset(state DesktopState, payload Text) Result[(DesktopState, Text), Text]
 // @allow(silent_err_swallow: total handler contract specifies Err is unreachable)
     ensures match result { Ok(_) => true, Err(_) => false }
@@ -193,7 +193,7 @@ pub comptime fn generate_ipc_router() Text {
 generate_ipc_router!()
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dispatch_registered_ipc_contract")
-// @allow(S020: wraps comptime-generated top-level dispatch_registered_ipc_nonempty)
+// @allow(procedural_api)
 pub pure fn dispatch_registered_ipc(state DesktopState, cmd Text, payload Text) Result[(DesktopState, Text), Text] {
     dispatch_registered_ipc_nonempty(state, cmd, payload)
 }

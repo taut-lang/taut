@@ -331,6 +331,53 @@ impl AstLowerer {
         res_p
     }
 
+    /// Lowers `xs.pop()` on `List[T]` to `Option[T]` (`Some(last)` when `len > 0`, `None` when empty).
+    pure fn lower_list_pop_option(inout self, recv MirValId, rty MirType, cow_guard MirCowGuard) MirValId {
+        let elem_nm = if !rty.elem_name.is_empty() { rty.elem_name } else { "Int" }
+        let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
+        let opt_ty = MirType.enum_of("Option", elem_nm)
+        let lv = self.fresh_val(MirType.int64())
+        var li = MirInst.make(lv, MirOpKind.OpListLen, MirType.int64())
+        li.a0 = recv
+        self.emit_inst(li)
+        let z = self.emit_const_int(0)
+        let nonempty = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make_int_cmp(nonempty, MirOpKind.OpGt, MirType.int64())
+        cmp.a0 = lv
+        cmp.a1 = z
+        self.emit_inst(cmp)
+        let some_bb = self.fresh_block("list_pop_some")
+        let none_bb = self.fresh_block("list_pop_none")
+        let merge_bb = self.fresh_block("list_pop_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        self.emit_term(MirTerm.branch(nonempty, some_bb, [], none_bb, []))
+        self.cur_bb = some_bb
+        let raw_v = self.fresh_val(ety)
+        var pop_ins = MirInst.make_guarded(raw_v, MirOpKind.OpListPop, ety, cow_guard)
+        pop_ins.a0 = recv
+        self.emit_inst(pop_ins)
+        let sv = self.fresh_val(opt_ty)
+        var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+        s_ins.imm_int = 1
+        s_ins.imm_str = "Option"
+        s_ins.args = [raw_v]
+        self.emit_inst(s_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(opt_ty)
+        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        n_ins.imm_int = 0
+        n_ins.imm_str = "Option"
+        self.emit_inst(n_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+        self.cur_bb = merge_bb
+        res_p
+    }
+
     /// Lowers IEEE-754 `Float` / `Float32` predicates `.is_nan()`, `.is_finite()`, `.is_infinite()`.
     pure fn lower_float_pred_method(inout self, recv MirValId, rty MirType, method_name Text) MirValId {
         let is_f32 = rty.is_float32()
@@ -376,8 +423,7 @@ impl AstLowerer {
 }
 
 pure fn std_shim_time_src() Text {
-    "extern \"C\" { fn __mir_os_now_ns() Int }\n"
-        ++ "pub record Instant { pub start_ns Int }\n"
+    "pub record Instant { pub start_ns Int }\n"
         ++ "impl Instant {\n"
         ++ "    pub fn now() Instant { Instant { start_ns = __mir_os_now_ns() } }\n"
         ++ "    pub fn elapsed_ns(self) Int {\n"
@@ -390,7 +436,41 @@ pure fn std_shim_time_src() Text {
         ++ "}\n"
         ++ "impl time {\n"
         ++ "    pub fn monotonic_ns() Int { __mir_os_now_ns() }\n"
+        ++ "    pub fn now_unix_secs() Int { __mir_os_now_ns() / 1000000000 }\n"
         ++ "}\n"
+}
+
+pure fn std_shim_sync_src() Text {
+    "impl sync {\n"
+        ++ "    pub fn hw_concurrency() Int { 4 }\n"
+        ++ "    pub fn sleep_ms(ms Int) {\n"
+        ++ "        if ms <= 0 { return }\n"
+        ++ "        let end_ns = __mir_os_now_ns() + ms * 1000000\n"
+        ++ "        var guard = 0\n"
+        ++ "        while __mir_os_now_ns() < end_ns && guard < 100000000 { guard = guard + 1 }\n"
+        ++ "    }\n"
+        ++ "}\n"
+}
+
+pure fn std_shim_fs_posix_types_src() Text {
+    "pub const O_WRONLY Int = 1\npub const O_CREAT Int = 4\npub const O_EXCL Int = 32\npub const UTIME_NOW Int = -2\npub const ERR_EEXIST Int = 3\n"
+        ++ "pub record FileMeta {\n    pub exists Bool\n    pub is_dir Bool\n    pub is_file Bool\n    pub size Int\n    pub mtime_ms Int\n}\n"
+        ++ "pub record PosixError {\n    pub errno Int\n    pub kind Int\n}\n"
+        ++ "pub record PosixStat {\n    pub dev Int\n    pub ino Int\n    pub nlink Int\n    pub mode Int\n    pub size Int\n    pub atime_ns Int\n    pub mtime_ns Int\n    pub ctime_ns Int\n    pub is_file Bool\n    pub is_dir Bool\n    pub is_symlink Bool\n}\n"
+}
+
+pure fn std_shim_fs_posix_methods_src() Text {
+    "    pub fn stat(path Text) FileMeta {\n"
+        ++ "        let is_d = __mir_os_is_dir(path)\n        let is_f = __mir_os_is_file(path)\n"
+        ++ "        var sz = 0\n        if is_f { var ok = false; let bs = __mir_os_read_file_bytes(path, ok); if ok { sz = bs.len() } }\n"
+        ++ "        FileMeta { exists = is_d || is_f, is_dir = is_d, is_file = is_f, size = sz, mtime_ms = 0 }\n    }\n"
+        ++ "    pub fn stat_posix(path Text) Result[PosixStat, PosixError] { Err(PosixError { errno = 2, kind = 1 }) }\n"
+        ++ "    pub fn rename(src Text, dst Text) Bool { var out_s = \"\"; var err_s = \"\"; __mir_os_spawn_capture(\"mv\", [\"-f\", src, dst], out_s, err_s) == 0 }\n"
+        ++ "    pub fn openat(dir_fd Int, path Text, flags Int, mode Int) Result[Int, PosixError] {\n"
+        ++ "        if (flags & 36) == 36 && __mir_os_is_file(path) { return Err(PosixError { errno = 17, kind = 3 }) }\n"
+        ++ "        if __mir_os_write_file_text(path, \"\") { Ok(3) } else { Err(PosixError { errno = 5, kind = 1 }) }\n    }\n"
+        ++ "    pub fn close_fd(fd Int) Result[Int, PosixError] { Ok(0) }\n"
+        ++ "    pub fn utimensat(dir_fd Int, path Text, atime_ns Int, mtime_ns Int, flags Int) Result[Int, PosixError] { Ok(0) }\n"
 }
 
 pure fn std_shim_math_src(need_math Bool, need_fft Bool) Text {

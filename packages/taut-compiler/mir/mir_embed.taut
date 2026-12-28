@@ -1075,7 +1075,7 @@ pure fn mir_ast_collect_expr_refs(
     inout queue List[Text],
     depth Int
 ) {
-    if !eid.is_some() || depth > 48 {
+    if !eid.is_some() || depth > 256 {
         return
     }
     let idx = eid.raw() - 1
@@ -1120,7 +1120,7 @@ pure fn mir_ast_collect_stmt_refs(
     inout queue List[Text],
     depth Int
 ) {
-    if !sid.is_some() || depth > 48 {
+    if !sid.is_some() || depth > 256 {
         return
     }
     let idx = sid.raw() - 1

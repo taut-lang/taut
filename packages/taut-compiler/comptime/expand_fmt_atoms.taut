@@ -198,7 +198,7 @@ impl ExpandFmt {
     }
 
     pure fn fmt_type(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
-        if !tid.is_some() || depth > 48 {
+        if !tid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
         let idx = tid.raw() - 1
@@ -278,7 +278,7 @@ impl ExpandFmt {
     }
 
     pure fn fmt_pat(arena syntax.AstArena, pid syntax.PatId, b text.TextBuilder, depth Int) {
-        if !pid.is_some() || depth > 48 {
+        if !pid.is_some() || depth > MAX_AST_DEPTH {
             b.push("_")
             return
         }

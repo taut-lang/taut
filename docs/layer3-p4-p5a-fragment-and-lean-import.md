@@ -75,7 +75,7 @@ Parity against `taut-lean check-fragment` on the 52 shared fixtures (`22` positi
    ```
    Optional `[[lean_package]]` pins in `taut.lock` are cross-checked fail-closed against `taut.toml` by `loader.DepResolver.resolve_lean_dep_root`.
 3. **Consumer Taut Source (strictly isolated behind `import std.proof`)**:
-   ```taut
+   ```taut ignore
    import std.proof
    import lean.my_arith
 

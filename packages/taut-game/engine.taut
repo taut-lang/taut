@@ -186,7 +186,7 @@ pub fn sys_integrate_physics(inout w GameWorld, dt Float) types.NonNegative[Int]
 }
 
 @ecs_system("collision")
-// @allow(S020: @ecs_system comptime schedule requires top-level system fn)
+// @allow(procedural_api)
 pub pure fn sys_broadphase_aabb(w GameWorld) types.NonNegative[Int]
     ensures result >= 0
 {

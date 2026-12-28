@@ -318,7 +318,7 @@ pub fn main() Int {
     var xs = List.filled(4, 5)
     xs[1] = 12
     xs.push(9)
-    let popped = xs.pop()
+    let popped = xs.pop().unwrap_or(0)
     var sum = popped
     for i, x in xs {
         sum += i + x

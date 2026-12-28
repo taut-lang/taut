@@ -309,11 +309,7 @@ pub pure fn eval_c_const_expr(
     if start >= end {
         return Err("empty C constant expression")
     }
-    // @allow(prefer_try_propagate: Stage-0 requires explicit match for ensures match result)
-    let step = match c_const_bitor(toks, start, end, consts, 0) {
-        Ok(s) => s
-        Err(e) => { return Err(e) }
-    }
+    let step = c_const_bitor(toks, start, end, consts, 0)?
     if step.next_pos != end {
         if step.next_pos < end {
             return Err("unexpected trailing token `" ++ toks[step.next_pos].text ++ "` in C constant expression")

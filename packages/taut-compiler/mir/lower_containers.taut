@@ -844,12 +844,7 @@ impl AstLowerer {
                 return Ok(self.emit_const_unit())
             }
             if method_name == "pop" && arg_vals.len() == 0 {
-                let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
-                let dst = self.fresh_val(ety)
-                var ins = MirInst.make_guarded(dst, MirOpKind.OpListPop, ety, cow_guard)
-                ins.a0 = recv
-                self.emit_inst(ins)
-                return Ok(dst)
+                return Ok(self.lower_list_pop_option(recv, rty, cow_guard))
             }
             if method_name == "len" && arg_vals.len() == 0 {
                 let dst = self.fresh_val(MirType.int64())

@@ -288,8 +288,11 @@ pub fn main() Int {
     if a.len() != 20 || a.is_empty() { return 2 }
     if a[0] != 0.5f32 || a[19] != 19.5f32 { return 3 }
 
-    // 2. Pop preserves exact Float32 and shrinks len
-    let popped = a.pop()
+    // 2. Pop preserves exact Float32 via Option[Float32] and shrinks len
+    let popped = match a.pop() {
+        Some(v) => v
+        None => -1.0f32
+    }
     if popped != 19.5f32 || a.len() != 19 { return 4 }
 
     // 3. `get`/`set`/index/compound assign + `clone` + CoW snapshot independence
@@ -331,7 +334,10 @@ pub fn main() Int {
     let bits_sl = bits_l.slice(0, 6)
     let bits_cl = bits_l.clone()
     bits_l.push(custom_nan)
-    let pop_nan = bits_l.pop()
+    let pop_nan = match bits_l.pop() {
+        Some(v) => v
+        None => 0.0f32
+    }
     if bits_sl[0].to_bits() != 2147483648 { return 14 }
     if bits_sl[1].to_bits() != 1 { return 15 }
     if bits_sl[2].to_bits() != 2147483649 { return 16 }

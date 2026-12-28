@@ -133,7 +133,7 @@ impl SyntaxFmt {
     }
 
     pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth Int) {
-        if !tid.is_some() || depth > 32 {
+        if !tid.is_some() || depth > 256 {
             return
         }
         let idx = tid.raw() - 1
@@ -204,7 +204,7 @@ impl SyntaxFmt {
     }
 
     pure fn fmt_sub_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int, postfix Bool) {
-        if !eid.is_some() || depth > 48 {
+        if !eid.is_some() || depth > 256 {
             return
         }
         let idx = eid.raw() - 1
@@ -226,7 +226,7 @@ impl SyntaxFmt {
     }
 
     pure fn fmt_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int) {
-        if !eid.is_some() || depth > 48 {
+        if !eid.is_some() || depth > 256 {
             return
         }
         let idx = eid.raw() - 1
@@ -675,7 +675,7 @@ impl SyntaxFmt {
     }
 
     pure fn fmt_pat(arena AstArena, pid PatId, b text.TextBuilder, depth Int) {
-        if !pid.is_some() || depth > 48 {
+        if !pid.is_some() || depth > 256 {
             return
         }
         let idx = pid.raw() - 1
@@ -811,7 +811,7 @@ impl SyntaxFmt {
     }
 
     pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
-        if depth > 48 {
+        if depth > 256 {
             return
         }
         var i = 0

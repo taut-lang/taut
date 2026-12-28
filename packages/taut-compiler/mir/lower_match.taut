@@ -961,7 +961,7 @@ impl AstLowerer {
                             return Ok(eq_c)
                         }
                     }
-                    return Err("MIR lower fail-closed: unresolved non-enum match pattern `" ++ p.name ++ "`")
+                    return Err("MIR lower fail-closed: unresolved non-enum match pattern `" ++ p.name ++ "` in `" ++ self.cur_fn.name ++ "`")
                 }
                 var eff_tag = top_tag_val
                 if !has_top_tag {

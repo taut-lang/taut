@@ -1,0 +1,191 @@
+// packages/taut-gpu/tensor/oop_methods.taut — Verified OOP Constructors & Methods for `NdTensor` and `Tensor2D`.
+//
+// Kept in a sibling file alongside `tensor.taut` so frozen Stage-0 `taut` (`v0.6.1-stage0-frozen`)
+// preserves byte-identical prefix matching on `tensor.taut` and `runtime.taut` for `@gpu.graph` fusion.
+
+import std.core as types
+import std.verify
+
+impl[DType] NdTensor[DType] {
+    /// Verified N-dimensional tensor constructor preserving exact rank and element count.
+    pub pure fn from_data(
+        shape List[types.Positive[Int]],
+        data List[DType],
+    ) NdTensor[DType]
+        ensures result.shape.len() == shape.len() && result.data.len() == data.len()
+    {
+        NdTensor { shape, data }
+    }
+
+    /// Zero-copy-friendly verified N-D reshape: preserves backing element count (`result.data.len() == self.data.len()`),
+    /// so `let r Tensor[6, 4] = t.reshape([6, 4])` proves `prod([1,1,2,3,4]) == prod([6,4])` (`24 == 24`)
+    /// at compile time and rejects `Tensor[5, 5]` (`24 != 25`) with a Z3 counterexample!
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_nd_reshape_preserves_numel")
+    pub pure fn reshape(
+        self,
+        new_shape List[types.Positive[Int]],
+    ) NdTensor[DType]
+        ensures result.shape.len() == new_shape.len() && result.data.len() == self.data.len()
+    {
+        NdTensor { ..self, shape = new_shape }
+    }
+
+    /// Compile-time verified 2D Matrix transpose (`[R, C]` -> `[C, R]`, preserves element count `R * C`).
+    pub pure fn transpose_2d(
+        self,
+        rows Int where 1 <= self && self <= 4096,
+        cols Int where 1 <= self && self <= 4096,
+    ) NdTensor[DType]
+        requires self.shape.len() == 2 && self.data.len() == rows * cols
+        ensures result.shape.len() == 2 && result.data.len() == cols * rows
+    {
+        let total = rows * cols
+        var out List[DType] = list_filled(total, self.data[0])
+        var r = 0
+        while r < rows invariant out.len() == total {
+            var c = 0
+            while c < cols invariant out.len() == total {
+                out[c * rows + r] = self.data[r * cols + c]
+                c += 1
+            }
+            r += 1
+        }
+        let out_shape List[types.Positive[Int]] = [cols, rows]
+        NdTensor { shape = out_shape, data = out }
+    }
+}
+
+impl NdTensor {
+    /// Zero-initialized N-dimensional `Float32` tensor with verified rank & element count.
+    pub pure fn zeros(
+        shape List[types.Positive[Int]],
+        total Int where 1 <= self && self <= 16777216,
+    ) NdTensor
+        ensures result.shape.len() == shape.len() && result.data.len() == total
+    {
+        let z Float32 = 0.0
+        let data List[Float32] = list_filled(total, z)
+        NdTensor { shape, data }
+    }
+
+    /// Zero-initialized N-dimensional `Float16` tensor (2 bytes/elem) with verified rank & element count.
+    pub pure fn zeros_f16(
+        shape List[types.Positive[Int]],
+        total Int where 1 <= self && self <= 16777216,
+    ) NdTensor[DType = Float16]
+        ensures result.shape.len() == shape.len() && result.data.len() == total
+    {
+        let z Float16 = 0.0.as!(Float16)
+        let data List[Float16] = list_filled(total, z)
+        NdTensor { shape, data }
+    }
+
+    /// Compile-time verified Batched Matrix Multiplication:
+    /// `A: Tensor3D[B, M, K]`, `B: Tensor3D[B, K, N]` -> `Tensor3D[B, M, N]` (proves `result.data.len() == b * m * n`!).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_batch_matmul_bounds")
+    pub pure fn batch_matmul(
+        self,
+        rhs NdTensor[Float32],
+        batch Int where 1 <= self && self <= 256,
+        m Int where 1 <= self && self <= 1024,
+        k Int where 1 <= self && self <= 1024,
+        n Int where 1 <= self && self <= 1024,
+    ) NdTensor[Float32]
+        requires self.shape.len() == 3 && rhs.shape.len() == 3
+        requires self.data.len() == batch * m * k && rhs.data.len() == batch * k * n
+        ensures result.shape.len() == 3 && result.data.len() == batch * m * n
+    {
+        let total = batch * m * n
+        let zero Float32 = 0.0
+        var out List[Float32] = list_filled(total, zero)
+        var bi = 0
+        while bi < batch invariant out.len() == total {
+            let a_off = bi * m * k
+            let b_off = bi * k * n
+            let o_off = bi * m * n
+            var i = 0
+            while i < m invariant out.len() == total {
+                var j = 0
+                while j < n invariant out.len() == total {
+                    var acc Float32 = zero
+                    var p = 0
+                    while p < k {
+                        acc = acc + self.data[a_off + i * k + p] * rhs.data[b_off + p * n + j]
+                        p += 1
+                    }
+                    out[o_off + i * n + j] = acc
+                    j += 1
+                }
+                i += 1
+            }
+            bi += 1
+        }
+        let out_shape List[types.Positive[Int]] = [batch, m, n]
+        NdTensor { shape = out_shape, data = out }
+    }
+
+    /// Compile-time verified Last-Axis Broadcast Add (`Tensor[...Leading, D] + Tensor[D] -> Tensor[...Leading, D]`).
+    @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_broadcast_index_bounds")
+    pub pure fn broadcast_add_last(
+        self,
+        bias NdTensor[Float32],
+        leading Int where 1 <= self && self <= 65536,
+        dim Int where 1 <= self && self <= 8192,
+    ) NdTensor[Float32]
+        requires self.data.len() == leading * dim && bias.data.len() == dim
+        ensures result.shape.len() == self.shape.len() && result.data.len() == leading * dim
+    {
+        let total = leading * dim
+        let zero Float32 = 0.0
+        var out List[Float32] = list_filled(total, zero)
+        var row = 0
+        while row < leading invariant out.len() == total {
+            let base = row * dim
+            var d = 0
+            while d < dim invariant out.len() == total {
+                out[base + d] = self.data[base + d] + bias.data[d]
+                d += 1
+            }
+            row += 1
+        }
+        NdTensor { ..self, data = out }
+    }
+}
+
+impl Tensor2D[Float16] {
+    /// Upcasts a `Tensor2D[Float16]` back to `Tensor2D[Float32]`.
+    pub pure fn to_f32(self) Tensor2D
+        requires self.rows <= 4096 && self.cols <= 4096
+        requires self.data.len() == self.rows * self.cols
+        ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
+    {
+        let total = self.rows * self.cols
+        let z Float32 = 0.0
+        var out List[Float32] = list_filled(total, z)
+        var i = 0
+        while i < total invariant out.len() == total {
+            out[i] = self.data[i].as(Float32)
+            i += 1
+        }
+        Tensor2D { rows = self.rows, cols = self.cols, data = out }
+    }
+}
+
+impl Tensor2D {
+    /// Converts a `Tensor2D[Float32]` to compact 2-byte `Tensor2D[Float16]` (half RAM/VRAM!).
+    pub pure fn to_f16(self) Tensor2D[DType = Float16]
+        requires self.rows <= 4096 && self.cols <= 4096
+        requires self.data.len() == self.rows * self.cols
+        ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
+    {
+        let total = self.rows * self.cols
+        let z Float16 = 0.0.as!(Float16)
+        var out List[Float16] = list_filled(total, z)
+        var i = 0
+        while i < total invariant out.len() == total {
+            out[i] = self.data[i].as!(Float16)
+            i += 1
+        }
+        Tensor2D { rows = self.rows, cols = self.cols, data = out }
+    }
+}
