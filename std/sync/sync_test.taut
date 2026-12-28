@@ -439,4 +439,11 @@ fn test_distinct_sync_handles() {
     let t = thread_start(|| { 99 })
     assert t.id().is_valid()
     assert t.join() == 99
+
+    // Null-handle join & non-positive sleep guards
+    assert join(0) == 0
+    let null_t = Thread { handle = ThreadHandle.from(0) }
+    assert null_t.join() == 0
+    sleep_ms(0)
+    sleep_ms(-1)
 }

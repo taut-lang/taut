@@ -9,6 +9,7 @@ import std.os.args
 import std.os.env
 import std.os.fs
 import std.os.net as os_net
+import std.sync
 import std.text
 
 @test
@@ -188,4 +189,36 @@ fn test_logger_format_record_non_empty() {
     let lg = log.Logger.json("svc")
     let line = lg.format_record(0, log.LOG_INFO, "hello", [])
     assert line.len() >= 1
+}
+
+@test
+fn test_float_to_int_and_mul_contracts() {
+    // Regression: exact-range Float.to_int contract & finite Mul contracts for Float/Float32/Float64.
+    assert (0.0).to_int() == 0
+    assert (-0.0).to_int() == 0
+    assert (42.9).to_int() == 42
+    assert (-42.9).to_int() == -42
+    assert (4503599627370496.0).to_int() == 4503599627370496
+    assert (-4503599627370496.0).to_int() == -4503599627370496
+    let p64 = (1000.0) * (-1000.0)
+    assert p64.is_finite() && p64 == -1000000.0
+    let p32 = (1000.0f32) * (-1000.0f32)
+    assert p32.is_finite() && p32 == -1000000.0f32
+}
+
+@test
+fn test_sync_and_unix_socket_boundary_guards() {
+    // Regression: null handle join returns 0, non-positive sleep_ms is a safe no-op,
+    // and empty Unix socket paths fail closed with negative error before host syscalls.
+    assert sync.join(0) == 0
+    sync.sleep_ms(0)
+    sync.sleep_ms(-5)
+    assert match os_net.unix_listen("") {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
+    assert match os_net.unix_connect("") {
+        Err(e) => e < 0
+        Ok(_) => false
+    }
 }

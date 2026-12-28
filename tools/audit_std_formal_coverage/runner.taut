@@ -77,7 +77,8 @@ impl FormatUtil {
         if den <= 0 || num <= 0 {
             return "0.0"
         }
-        let tenths = wrapping { (num * 2000 + den) / (den * 2) }
+        let denom2 = if den <= 4611686018427387903 { den * 2 } else { den }
+        let tenths = wrapping { (num * 2000 + den) / denom2 }
         let whole = tenths / 10
         let frac = tenths % 10
         let f_ok = if frac < 0 { 0 } else { frac }
@@ -88,7 +89,8 @@ impl FormatUtil {
         if den <= 0 || num <= 0 {
             return "0.00"
         }
-        let hundredths = wrapping { (num * 20000 + den) / (den * 2) }
+        let denom2 = if den <= 4611686018427387903 { den * 2 } else { den }
+        let hundredths = wrapping { (num * 20000 + den) / denom2 }
         let whole = hundredths / 100
         let frac = hundredths % 100
         let f_ok = if frac < 0 { 0 } else { frac }

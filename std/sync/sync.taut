@@ -83,12 +83,20 @@ impl Thread {
         self.handle
     }
 
-    pub fn join(self) Int {
+    pub fn join(self) Int
+        ensures self.handle.raw() != 0 || result == 0
+    {
+        if self.handle.raw() == 0 {
+            return 0
+        }
         thread_join(self.handle.raw())
     }
 }
 
 pub fn sleep_ms(ms Int) {
+    if ms <= 0 {
+        return
+    }
     thread_sleep_ms(ms)
 }
 
@@ -590,7 +598,11 @@ pub record Condvar {
 
 impl Condvar {
     pub fn new() Condvar {
-        Condvar { handle = CondvarHandle.from(sys_condvar_new()), open_state = atomic_new(1) }
+        let raw = sys_condvar_new()
+        Condvar {
+            handle = CondvarHandle.from(raw),
+            open_state = atomic_new(if raw != 0 { 1 } else { 0 }),
+        }
     }
 
     pub pure fn raw_handle(self) CondvarHandle

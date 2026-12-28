@@ -13,6 +13,8 @@ import std.core as ops
 import std.os.net as os_net
 import std.text as builder
 
+const SSE_MAX_REQUEST_BYTES Int = 65536
+
 /// Bounded SSE client reconnect hint in milliseconds (`0..=3600000`, 0..=1 hour).
 @derive(Eq, Ord, Hash, Display)
 pub type SseRetryMs = Int where self >= 0 && self <= 3600000
@@ -343,7 +345,8 @@ impl SseStreamWriter {
     }
 
     /// Accepts one HTTP/1.1 SSE connection on `fd` with custom response headers.
-    /// On error, `fd` is closed automatically before returning `Err`.
+    /// On error (including headers exceeding `SSE_MAX_REQUEST_BYTES`), `fd` is closed
+    /// automatically before returning `Err`.
     pub fn accept_conn_with_headers(
         fd os_net.SocketFd,
         extra_headers List[HttpHeader]
@@ -391,6 +394,15 @@ impl SseStreamWriter {
             if chunk.len() == 0 {
                 net_close(raw_fd)
                 return Err("peer closed connection before SSE request completed")
+            }
+            let rlen = rbuf.len()
+            if rlen > SSE_MAX_REQUEST_BYTES || chunk.len() > SSE_MAX_REQUEST_BYTES - rlen {
+                discard net_write(
+                    raw_fd,
+                    text_to_bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                )
+                net_close(raw_fd)
+                return Err("SSE request exceeded maximum header size")
             }
             rbuf = bytes_append(rbuf, chunk)
         }

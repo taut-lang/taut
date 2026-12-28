@@ -767,8 +767,11 @@ pub record UnixStream {
 }
 
 pub fn unix_listen(path Text) Result[UnixListener, Int]
-    ensures match result { Ok(l) => l.fd >= 0, Err(e) => e < 0 }
+    ensures match result { Ok(l) => l.fd >= 0 && path.len() > 0, Err(e) => e < 0 }
 {
+    if path.len() == 0 {
+        return Err(-1)
+    }
     let fd Int = net_unix_listen(path)
     if fd < 0 {
         Err(fd)
@@ -778,8 +781,11 @@ pub fn unix_listen(path Text) Result[UnixListener, Int]
 }
 
 pub fn unix_connect(path Text) Result[UnixStream, Int]
-    ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
+    ensures match result { Ok(s) => s.fd >= 0 && path.len() > 0, Err(e) => e < 0 }
 {
+    if path.len() == 0 {
+        return Err(-1)
+    }
     let fd Int = net_unix_connect(path)
     if fd < 0 {
         Err(fd)

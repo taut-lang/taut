@@ -5,17 +5,17 @@ import std.encoding.json
 @test
 fn test_canonical_inventory_counts_and_floors() {
     let inv = CoverageInventory.canonical()
-    assert inv.certified_packages.len() == 18
-    assert inv.certified_modules.len() == 12
-    assert inv.partial_floors.len() == 25
+    assert inv.certified_packages.len() == 25
+    assert inv.certified_modules.len() == 29
+    assert inv.partial_floors.len() == 18
     assert inv.certified_packages[0].path == "std/prelude"
     assert inv.certified_packages[0].min_count == 2
-    assert inv.certified_packages[17].path == "std/math"
-    assert inv.certified_packages[17].min_count == 147
+    assert inv.certified_packages[24].path == "std/math"
+    assert inv.certified_packages[24].min_count == 147
     assert inv.partial_floors[0].path == "std/core"
-    assert inv.partial_floors[0].min_count == 526
-    assert AGGREGATE_MIN_PROVED == 2188
-    assert AGGREGATE_MIN_EXACT_CONTRACTS == 1636
+    assert inv.partial_floors[0].min_count == 590
+    assert AGGREGATE_MIN_PROVED == 2495
+    assert AGGREGATE_MIN_EXACT_CONTRACTS == 1762
 }
 
 @test

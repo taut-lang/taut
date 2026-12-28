@@ -868,7 +868,9 @@ impl MappedFile {
         }
         // Reject embedded NUL bytes without copying `path` (`Text` is guaranteed NUL-terminated).
         var i = 0
-        while i < plen {
+        while i < plen
+            invariant 0 <= i && i <= plen && plen == path.len()
+        {
             if byte_at(path, i) == 0 {
                 return Err(ERR_INVALID_ARG)
             }

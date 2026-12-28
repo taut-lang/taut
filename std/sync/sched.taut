@@ -18,7 +18,12 @@ pub fn spawn_async(fut Future[Int]) Int {
     task_spawn_async(fut)
 }
 
-pub fn join(handle Int) Int {
+pub fn join(handle Int) Int
+    ensures handle != 0 || result == 0
+{
+    if handle == 0 {
+        return 0
+    }
     task_join(handle)
 }
 
