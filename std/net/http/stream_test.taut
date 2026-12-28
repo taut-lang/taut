@@ -87,4 +87,14 @@ fn test_http_stream_raii_drop_and_idempotent_close() {
         assert st2.is_open()
         // Intentionally omit `st2.close()` — `impl ops.Drop for HttpStream` reclaims it here.
     }
+
+    // 3. Empty HTTP method fails closed with invalid/closed handle before host transport
+    let st3 = HttpStream.open("", "http://127.0.0.1:1/", "", "")
+    assert !st3.is_valid()
+    assert !st3.is_open()
+    assert st3.next_line().is_none()
+    match st3.close() {
+        Ok(rc) => { assert rc == 0 }
+        Err(_) => { assert false }
+    }
 }

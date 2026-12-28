@@ -204,11 +204,12 @@ impl FormatUtil {
 }
 
 pub record CoverageAuditor {
-    pub root_dir  Text
-    pub tautc_bin Text
-    pub std_dir   Text
-    pub cache_dir Text
-    pub inventory CoverageInventory
+    pub root_dir       Text
+    pub tautc_bin      Text
+    pub std_dir        Text
+    pub cache_dir      Text
+    pub allowlist_path Text
+    pub inventory      CoverageInventory
 }
 
 impl CoverageAuditor {
@@ -251,6 +252,24 @@ impl CoverageAuditor {
             tautc_bin,
             std_dir,
             cache_dir,
+            allowlist_path = path.Path.join(root_dir, "verify/std_proof_coverage_allowlist.txt"),
+            inventory = CoverageInventory.canonical()
+        }
+    }
+
+    pub pure fn with_allowlist(
+        root_dir Text,
+        tautc_bin Text,
+        std_dir Text,
+        cache_dir Text,
+        allowlist_path Text
+    ) CoverageAuditor {
+        CoverageAuditor {
+            root_dir,
+            tautc_bin,
+            std_dir,
+            cache_dir,
+            allowlist_path,
             inventory = CoverageInventory.canonical()
         }
     }
@@ -266,6 +285,8 @@ impl CoverageAuditor {
         ]
         if require_full {
             cmd_args.push("--require-full-coverage")
+        } else {
+            cmd_args.push("--allow-partial-coverage")
         }
         let resolved_target = if self.root_dir == "." {
             target
@@ -396,11 +417,112 @@ impl CoverageAuditor {
         }
     }
 
+    fn run_allowlist_section(
+        self,
+        check_all Bool,
+        report_pkgs List[CoverageMetrics],
+        inout failures List[Text]
+    ) json.JsonValue {
+        io.println("\n=== 4. Rule A-12 Per-Package Allowlist & FFI Cap Ratchet ===")
+        let src = match fs.read(self.allowlist_path) {
+            Ok(s) => s
+            Err(e) => {
+                let msg = "failed to read allowlist `" ++ self.allowlist_path ++ "`: " ++ e.message()
+                failures.push(msg)
+                io.println("  FAIL  " ++ msg)
+                return json.JsonValue.object().set("error", json.JsonValue.JStr(msg))
+            }
+        }
+        let policy = match StdAllowlistPolicy.parse(src) {
+            Ok(p) => p
+            Err(e) => {
+                let msg = "invalid allowlist `" ++ self.allowlist_path ++ "`: " ++ e
+                failures.push(msg)
+                io.println("  FAIL  " ++ msg)
+                return json.JsonValue.object().set("error", json.JsonValue.JStr(msg))
+            }
+        }
+        var expected_pkgs List[Text] = []
+        var ci = 0
+        while ci < self.inventory.certified_packages.len()
+            invariant 0 <= ci && ci <= self.inventory.certified_packages.len()
+        {
+            expected_pkgs.push(self.inventory.certified_packages[ci].path)
+            ci += 1
+        }
+        var fi = 0
+        while fi < self.inventory.partial_floors.len()
+            invariant 0 <= fi && fi <= self.inventory.partial_floors.len()
+        {
+            expected_pkgs.push(self.inventory.partial_floors[fi].path)
+            fi += 1
+        }
+        let inv_errs = policy.verify_inventory(expected_pkgs)
+        var ii = 0
+        while ii < inv_errs.len()
+            invariant 0 <= ii && ii <= inv_errs.len()
+        {
+            failures.push(inv_errs[ii])
+            io.println("  FAIL  " ++ inv_errs[ii])
+            ii += 1
+        }
+        var total_ffi = 0
+        var total_safe_gaps = 0
+        var pkg_failures = 0
+        var pi = 0
+        while pi < report_pkgs.len()
+            invariant 0 <= pi && pi <= report_pkgs.len() && total_ffi >= 0 && total_safe_gaps >= 0
+            && pkg_failures >= 0
+        {
+            let m = report_pkgs[pi]
+            let f_cnt = m.ffi_count()
+            let s_cnt = m.safe_gap_count()
+            if total_ffi <= 9223372036854775807 - f_cnt {
+                total_ffi += f_cnt
+            }
+            if total_safe_gaps <= 9223372036854775807 - s_cnt {
+                total_safe_gaps += s_cnt
+            }
+            let perrs = policy.verify_package(m)
+            if perrs.len() > 0 {
+                if pkg_failures < 9223372036854775807 {
+                    pkg_failures += 1
+                }
+                var ei = 0
+                while ei < perrs.len()
+                    invariant 0 <= ei && ei <= perrs.len()
+                {
+                    failures.push(perrs[ei])
+                    io.println("  FAIL  " ++ perrs[ei])
+                    ei += 1
+                }
+            }
+            pi += 1
+        }
+        let scope_label = if check_all { "all 43 pkgs" } else { "25 certified pkgs" }
+        let ok_line = if inv_errs.len() == 0 && pkg_failures == 0 { "PASS" } else { "FAIL" }
+        io.println(
+            "  " ++ ok_line ++ "  Rule A-12 allowlist (" ++ scope_label ++ "): LOCKED_100="
+            ++ policy.locked_count().to_text() ++ "/" ++ expected_pkgs.len().to_text()
+            ++ ", ALLOWLIST=" ++ policy.allowlist_count().to_text()
+            ++ ", ffi=" ++ total_ffi.to_text() ++ "/" ++ policy.ffi_cap_total().to_text()
+            ++ ", safe_gaps_observed=" ++ total_safe_gaps.to_text()
+        )
+        json.JsonValue.object()
+        .set("locked_100_count", json.JInt(policy.locked_count()))
+        .set("total_packages", json.JInt(expected_pkgs.len()))
+        .set("allowlist_count", json.JInt(policy.allowlist_count()))
+        .set("ffi_cap_total", json.JInt(policy.ffi_cap_total()))
+        .set("ffi_observed", json.JInt(total_ffi))
+        .set("safe_gaps_observed", json.JInt(total_safe_gaps))
+    }
+
     pure fn build_summary_json(
         cert_pkg_count Int,
         report_pkgs List[CoverageMetrics],
         report_mods List[CoverageMetrics],
         agg AggregateCounters,
+        allowlist_json json.JsonValue,
         failures List[Text]
     ) json.JsonValue {
         var cert_arr = json.JsonValue.array()
@@ -437,6 +559,7 @@ impl CoverageAuditor {
         .set("certified_100_modules", mods_arr)
         .set("all_packages", all_arr)
         .set("aggregate", agg.to_json())
+        .set("allowlist", allowlist_json)
         .set("failures", fail_arr)
     }
 
@@ -470,6 +593,7 @@ impl CoverageAuditor {
         if check_all {
             self.run_partial_section(report_pkgs, agg, failures)
         }
+        let allowlist_json = self.run_allowlist_section(check_all, report_pkgs, failures)
 
         if !json_out.is_empty() {
             let summary = CoverageAuditor.build_summary_json(
@@ -477,6 +601,7 @@ impl CoverageAuditor {
                 report_pkgs,
                 report_mods,
                 agg,
+                allowlist_json,
                 failures
             )
             match fs.write(json_out, FormatUtil.pretty_json(summary)) {

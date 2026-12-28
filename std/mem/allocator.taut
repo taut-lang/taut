@@ -19,11 +19,16 @@ impl ScratchArena {
     /// Fallibly creates a scratch arena with exact byte capacity `cap` (no clamping or hidden growth).
     /// Returns `Err(AllocErr.InvalidLayout)` if `cap <= 0 || cap > 1073741824`,
     /// or `Err(AllocErr.OutOfMemory)` if the OS allocator returns null.
-    pub fn try_with_capacity(cap Int) Result[ScratchArena, AllocErr] {
+    pub fn try_with_capacity(cap Int) Result[ScratchArena, AllocErr]
+        ensures match result {
+        Ok(a) => a.cap == cap && a.used == 0 && a.cap > 0 && a.cap <= 1073741824
+        Err(_) => true
+    }
+    {
         if cap <= 0 || cap > 1073741824 {
             return Err(AllocErr.InvalidLayout)
         }
-        let p = unsafe { raw_alloc(cap).as(Int) }
+        let p = _arena_alloc_buf_raw(cap)
         if p == 0 {
             return Err(AllocErr.OutOfMemory)
         }
@@ -85,12 +90,18 @@ impl ScratchArena {
     }
 
     /// Fallible 8-byte-aligned zero-initialized bump allocation (zero implicit heap growth).
-    pub fn try_alloc_zeroed(inout self, n Int) Result[ArenaSlice, AllocErr] {
+    pub fn try_alloc_zeroed(inout self, n Int) Result[ArenaSlice, AllocErr]
+        ensures match result {
+        Ok(sl) => sl.off >= 0 && sl.len == n
+        Err(_) => true
+    }
+    {
         let sl = self.try_alloc(n)?
+        if sl.off < 0 || sl.len != n {
+            return Err(AllocErr.InvalidLayout)
+        }
         if sl.len > 0 && self.buf != 0 {
-            unsafe {
-                discard raw_memset(self.buf.wrapping_add(sl.off).as(MutPtr[UInt8]), 0, sl.len)
-            }
+            _arena_zero_slice_raw(self.buf, sl.off, sl.len)
         }
         Ok(sl)
     }
@@ -158,7 +169,7 @@ impl AllocScope {
     pub fn current_used_bytes() Int
         ensures result >= 0
     {
-        let u = unsafe { taut_alloc_scope_used() }
+        let u = _alloc_scope_used_raw()
         if u >= 0 { u } else { 0 }
     }
 
@@ -169,7 +180,7 @@ impl AllocScope {
     pub fn used_bytes(self) Int
         ensures result >= 0
     {
-        let u = unsafe { taut_alloc_scope_used() }
+        let u = _alloc_scope_used_raw()
         if u >= 0 { u } else { 0 }
     }
 
@@ -216,4 +227,98 @@ pub fn with_bump_scope[R](cap_bytes Int, body fn() R) Result[R, AllocErr] {
         taut_alloc_scope_exit(mark)
     }
     Ok(out)
+}
+
+// =========================================================================
+// Minimal Encapsulated Memory FFI Leaves (`ScratchArena` & `AllocScope`)
+// =========================================================================
+
+fn _arena_alloc_buf_raw(cap Int) Int {
+    if cap <= 0 {
+        return 0
+    }
+    unsafe { raw_alloc(cap).as(Int) }
+}
+
+/// Allocates a `new_cap`-byte buffer, copies `copy_len` bytes from `old_buf` when non-null,
+/// and frees `old_buf` ONLY after `new_buf != 0` succeeds (fail-closed OOM safety: zero NULL deref).
+fn _arena_grow_buf_raw(old_buf Int, old_cap Int, copy_len Int, new_cap Int) Int {
+    if new_cap <= 0 {
+        return 0
+    }
+    let new_buf = unsafe { raw_alloc(new_cap).as(Int) }
+    if new_buf == 0 {
+        return 0
+    }
+    if old_buf != 0 && copy_len > 0 && copy_len <= new_cap {
+        unsafe {
+            discard raw_memcpy(new_buf.as(MutPtr[UInt8]), old_buf.as(Ptr[UInt8]), copy_len)
+        }
+    }
+    if old_buf != 0 && old_cap > 0 {
+        unsafe {
+            discard raw_free(old_buf.as(MutPtr[UInt8]), old_cap)
+        }
+    }
+    new_buf
+}
+
+fn _arena_zero_slice_raw(buf Int, off Int, n Int) {
+    if buf == 0 || off < 0 || n <= 0 {
+        return
+    }
+    unsafe {
+        discard raw_memset(buf.wrapping_add(off).as(MutPtr[UInt8]), 0, n)
+    }
+}
+
+fn _arena_read_u8_raw(buf Int, off Int) Int
+    ensures 0 <= result && result <= 255
+{
+    if buf == 0 || off < 0 {
+        return 0
+    }
+    let b = unsafe { (ptr_read(buf.wrapping_add(off).as(Ptr[UInt8])).as(Int)) & 255 }
+    if b < 0 { 0 } else if b > 255 { 255 } else { b }
+}
+
+fn _arena_write_u8_raw(buf Int, off Int, val Int) {
+    if buf == 0 || off < 0 {
+        return
+    }
+    unsafe {
+        ptr_write(buf.wrapping_add(off).as(MutPtr[UInt8]), (val & 255).as(UInt8))
+    }
+}
+
+fn _arena_copy_from_bytes_raw(buf Int, off Int, src Bytes, n Int) {
+    if buf == 0 || off < 0 || n <= 0 || n > src.len() {
+        return
+    }
+    let sp = unsafe { bytes_ptr(src) }
+    unsafe {
+        discard raw_memcpy(buf.wrapping_add(off).as(MutPtr[UInt8]), sp, n)
+    }
+}
+
+fn _arena_copy_to_bytes_raw(buf Int, off Int, n Int) Bytes
+    requires n >= 0
+{
+    if n <= 0 {
+        return bytes_new(0)
+    }
+    let out = bytes_filled(n, 0)
+    if buf != 0 && off >= 0 {
+        let dp = unsafe { bytes_ptr(out).as(MutPtr[UInt8]) }
+        unsafe {
+            discard raw_memcpy(dp, buf.wrapping_add(off).as(Ptr[UInt8]), n)
+        }
+    }
+    out
+}
+
+@no_heap
+@no_cow
+fn _alloc_scope_used_raw() Int {
+    unsafe { taut_alloc_scope_used() }
 }

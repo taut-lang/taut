@@ -6,16 +6,16 @@ import std.encoding.json
 fn test_canonical_inventory_counts_and_floors() {
     let inv = CoverageInventory.canonical()
     assert inv.certified_packages.len() == 25
-    assert inv.certified_modules.len() == 29
+    assert inv.certified_modules.len() == 31
     assert inv.partial_floors.len() == 18
     assert inv.certified_packages[0].path == "std/prelude"
     assert inv.certified_packages[0].min_count == 2
     assert inv.certified_packages[24].path == "std/math"
     assert inv.certified_packages[24].min_count == 147
     assert inv.partial_floors[0].path == "std/core"
-    assert inv.partial_floors[0].min_count == 590
-    assert AGGREGATE_MIN_PROVED == 2495
-    assert AGGREGATE_MIN_EXACT_CONTRACTS == 1762
+    assert inv.partial_floors[0].min_count == 600
+    assert AGGREGATE_MIN_PROVED == 2563
+    assert AGGREGATE_MIN_EXACT_CONTRACTS == 1823
 }
 
 @test
@@ -90,6 +90,95 @@ fn test_cli_arg_parsing() {
     assert c2.show_help
 
     assert match AuditCovCli.parse(["--unknown"]) {
+        Ok(_) => false
+        Err(_) => true
+    }
+
+    let Ok(c3) = AuditCovCli.parse(["--allowlist", "verify/custom.txt"]) else {
+        assert false
+        return
+    }
+    assert c3.allowlist_path == "verify/custom.txt"
+}
+
+@test
+fn test_rule_a12_allowlist_parse_and_fail_closed_ratchet() {
+    let sample = "# Rule A-12 sample\nLOCKED_100 std/prelude (ffi_max=0)\nLOCKED_100 std/os/fs (ffi_max=4)\nPACKAGE std/log (ffi_max=0)\nALLOWLIST std/log Logger.info\nALLOWLIST std/log Logger.info\n"
+    let Ok(pol) = StdAllowlistPolicy.parse(sample) else {
+        assert false
+        return
+    }
+    assert pol.locked_count() == 2
+    assert pol.allowlist_count() == 2
+    assert pol.ffi_cap_total() == 4
+    assert pol.verify_inventory(["std/prelude", "std/os/fs", "std/log"]).len() == 0
+    // Negative control: missing package from allowlist fails closed
+    assert pol.verify_inventory(["std/prelude", "std/os/fs", "std/log", "std/math"]).len() > 0
+
+    // Positive: LOCKED_100 with FFI <= ffi_max and 0 safe gaps passes
+    let fs_ok_raw = "{\"total_fns\":5,\"auto_proved\":4,\"external_lean\":0,\"needs_proof\":1,\"full_coverage_ok\":false,\"entries\":[{\"fn_name\":\"raw_fn\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"unsafe_or_extern\"}]}"
+    let Ok(fs_ok_v) = FormatUtil.extract_json_object(fs_ok_raw) else {
+        assert false
+        return
+    }
+    let fs_ok = CoverageMetrics.from_json("std/os/fs", fs_ok_v)
+    assert fs_ok.ffi_count() == 1 && fs_ok.safe_gap_count() == 0
+    assert pol.verify_package(fs_ok).len() == 0
+
+    // Negative 1: safe gap on LOCKED_100 fails closed
+    let fs_safe_raw = "{\"total_fns\":5,\"auto_proved\":4,\"external_lean\":0,\"needs_proof\":1,\"full_coverage_ok\":false,\"entries\":[{\"fn_name\":\"File.bad\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"}]}"
+    let Ok(fs_safe_v) = FormatUtil.extract_json_object(fs_safe_raw) else {
+        assert false
+        return
+    }
+    assert pol.verify_package(CoverageMetrics.from_json("std/os/fs", fs_safe_v)).len() > 0
+
+    // Negative 2: FFI exceeds ffi_max fails closed
+    let pre_ffi_raw = "{\"total_fns\":2,\"auto_proved\":1,\"external_lean\":0,\"needs_proof\":1,\"full_coverage_ok\":false,\"entries\":[{\"fn_name\":\"bad_ffi\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"unsafe_or_extern\"}]}"
+    let Ok(pre_ffi_v) = FormatUtil.extract_json_object(pre_ffi_raw) else {
+        assert false
+        return
+    }
+    assert pol.verify_package(CoverageMetrics.from_json("std/prelude", pre_ffi_v)).len() > 0
+
+    // Positive: exact multiplicity match for overloaded/repeated allowlist entries
+    let log_ok_raw = "{\"total_fns\":4,\"auto_proved\":2,\"external_lean\":0,\"needs_proof\":2,\"full_coverage_ok\":false,\"entries\":[{\"fn_name\":\"Logger.info\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"},{\"fn_name\":\"Logger.info\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"}]}"
+    let Ok(log_ok_v) = FormatUtil.extract_json_object(log_ok_raw) else {
+        assert false
+        return
+    }
+    assert pol.verify_package(CoverageMetrics.from_json("std/log", log_ok_v)).len() == 0
+
+    // Negative 3: stale ALLOWLIST entry (only 1 gap observed when 2 allowlisted) fails closed
+    let log_stale_raw = "{\"total_fns\":4,\"auto_proved\":3,\"external_lean\":0,\"needs_proof\":1,\"full_coverage_ok\":false,\"entries\":[{\"fn_name\":\"Logger.info\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"}]}"
+    let Ok(log_stale_v) = FormatUtil.extract_json_object(log_stale_raw) else {
+        assert false
+        return
+    }
+    assert pol.verify_package(CoverageMetrics.from_json("std/log", log_stale_v)).len() > 0
+
+    // Negative 4: unlisted safe gap fails closed
+    let log_extra_raw = "{\"total_fns\":5,\"auto_proved\":2,\"external_lean\":0,\"needs_proof\":3,\"full_coverage_ok\":false,\"entries\":[{\"fn_name\":\"Logger.info\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"},{\"fn_name\":\"Logger.info\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"},{\"fn_name\":\"Logger.new_gap\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"}]}"
+    let Ok(log_extra_v) = FormatUtil.extract_json_object(log_extra_raw) else {
+        assert false
+        return
+    }
+    assert pol.verify_package(CoverageMetrics.from_json("std/log", log_extra_v)).len() > 0
+
+    // Negative 5: needs_invariant is NEVER allowlistable even if fn_name is listed
+    let log_inv_raw = "{\"total_fns\":4,\"auto_proved\":2,\"external_lean\":0,\"needs_proof\":2,\"full_coverage_ok\":false,\"entries\":[{\"fn_name\":\"Logger.info\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"needs_invariant\"},{\"fn_name\":\"Logger.info\",\"bucket\":\"NeedsProofOrSpec\",\"gap_reason\":\"missing_ensures\"}]}"
+    let Ok(log_inv_v) = FormatUtil.extract_json_object(log_inv_raw) else {
+        assert false
+        return
+    }
+    assert pol.verify_package(CoverageMetrics.from_json("std/log", log_inv_v)).len() > 0
+
+    // Negative 6: malformed allowlist / ALLOWLIST on LOCKED_100 fails closed at parse
+    assert match StdAllowlistPolicy.parse("LOCKED_100 std/a (ffi_max=0)\nALLOWLIST std/a foo\n") {
+        Ok(_) => false
+        Err(_) => true
+    }
+    assert match StdAllowlistPolicy.parse("BOGUS line\n") {
         Ok(_) => false
         Err(_) => true
     }

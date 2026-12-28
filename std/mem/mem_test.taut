@@ -139,3 +139,72 @@ fn test_deep_recursive_list_iterative_drop_150k() {
         DeepChain.Cons(_, _) => { assert false }
     }
 }
+
+@test
+fn test_scratch_arena_growth_bounds_and_codecs() {
+    // Regression: ScratchArena capacity clamping, geometric growth, zero-init,
+    // endian codecs, and out-of-bounds guards across encapsulated FFI leaves (`live = 0`).
+    var ar = ScratchArena.with_capacity(8)
+    assert ar.capacity() >= 64
+    assert ar.used() == 0
+    assert ar.read_u8(0) == -1
+    assert !ar.write_u8(0, 42)
+    assert ar.read_u32_le(0) == -1
+    assert !ar.write_u32_le(0, 1)
+    assert ar.read_u64_le(0) == 0
+    assert !ar.write_u64_le(0, 1)
+
+    let s1 = ar.alloc_zeroed(16)
+    assert s1.off == 0 && s1.len == 16
+    assert ar.read_u8(0) == 0
+    assert ar.read_u8(15) == 0
+    assert ar.read_u8(16) == -1
+    assert ar.write_u32_le(0, 305419896)
+    assert ar.read_u32_le(0) == 305419896
+    assert ar.write_u64_le(8, 123456789012345)
+    assert ar.read_u64_le(8) == 123456789012345
+
+    // Trigger geometric buffer growth beyond initial 64-byte capacity and verify data preserved
+    let s2 = ar.alloc(128)
+    assert s2.off >= 16 && s2.len == 128
+    assert ar.capacity() >= s2.off + 128
+    assert ar.read_u32_le(0) == 305419896
+    assert ar.read_u64_le(8) == 123456789012345
+
+    let payload = Bytes.from_text("hello-arena")
+    let copied = ar.copy_from_bytes(s2, payload)
+    assert copied == payload.len()
+    let sub = ArenaSlice { off = s2.off, len = copied }
+    let roundtrip = ar.to_bytes(sub)
+    assert roundtrip.len() == payload.len()
+    assert bytes_to_text(roundtrip) == "hello-arena"
+
+    // Invalid/OOB slices return empty Bytes safely
+    let oob = ar.to_bytes(ArenaSlice { off = 999999, len = 4 })
+    assert oob.len() == 0
+    ar.release()
+
+    // Fallible arena constructor rejects invalid layouts and allocates zeroed slices cleanly
+    assert match ScratchArena.try_with_capacity(0) {
+        Err(_) => true
+        Ok(a) => {
+            a.release()
+            false
+        }
+    }
+    match ScratchArena.try_with_capacity(128) {
+        Ok(fa_init) => {
+            var fa = fa_init
+            assert fa.capacity() == 128
+            match fa.try_alloc_zeroed(16) {
+                Ok(sl) => {
+                    assert sl.off == 0 && sl.len == 16
+                    assert fa.read_u64_le(0) == 0
+                }
+                Err(_) => { assert false }
+            }
+            fa.release()
+        }
+        Err(_) => { assert false }
+    }
+}

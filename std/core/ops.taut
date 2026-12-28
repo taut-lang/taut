@@ -484,7 +484,10 @@ impl Mul for {ty} {{
     {{ self * other }}
 }}
 impl Div for {ty} {{
-    pub pure fn div(self, other {ty}) {ty} {{ self / other }}
+    pub pure fn div(self, other {ty}) {ty}
+        ensures !(self >= -{mul_lim} && self <= {mul_lim} && other >= {o} && other <= {mul_lim}) || is_finite(result)
+        ensures !(self >= -{mul_lim} && self <= {mul_lim} && other >= -{mul_lim} && other <= {neg1}) || is_finite(result)
+    {{ self / other }}
 }}
 impl Neg for {ty} {{
     pub pure fn neg(self) {ty}
