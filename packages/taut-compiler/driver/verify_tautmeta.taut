@@ -331,9 +331,8 @@ impl VerifyFineCache {
         ))
     }
 
-    /// Fast fail-closed probe checking whether a verified whole-bundle `.tautmeta.json` already exists
-    /// for `path` (e.g. populated by a prior `tautc build` in another worktree via Global CoW Store).
-    /// Returns `false` in O(1) when `<verify-meta>/tautmeta` is absent or empty.
+    /// Fast fail-closed probe checking whether a verified whole-bundle `.tautmeta.bin` (or `.tautmeta.json`)
+    /// already exists for `path` (e.g. populated by a prior `tautc build` in another worktree via CoW Store).
     pub fn has_warm_whole_tautmeta(path Text, opts CompileOptions) Bool
         ensures path.len() == 0 => !result
     {
@@ -382,15 +381,30 @@ impl VerifyFineCache {
         let pkg_key = VerifyFineCache.pkg_tautmeta_key(
             target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha, exp_src_sha
         )
-        let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
-        if !fs.is_file(tm_fp) {
-            return false
+        let (tm_opt, _) = TautMetaCovCache.load_pkg_tautmeta_bin_or_json(tautmeta_dir, pkg_key, target_key)
+        tm_opt.is_some()
+    }
+
+    /// Fail-closed `tautc cache doctor` validator for binary `.tautmeta.bin` (`TMBC`) & `.tautfn.bin` (`TMBF`).
+    pub fn verify_bin_artifact_for_doctor(path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty binary cache path")
         }
-        match fs.read(tm_fp) {
-            Ok(raw_tm) => VerifyFineCache.parse_tautmeta_verified(raw_tm, pkg_key, target_key).is_some()
-            // @allow(silent_err_swallow: fail-closed cache probe returns false on unreadable metadata)
-            Err(_) => false
+        let raw = match fs.read_bytes(path) {
+            Ok(bs) => bs
+            Err(_) => { return Err("unreadable binary cache file") }
         }
+        let ok = if path.ends_with(".tautmeta.bin") {
+            tmbin_verify_frame(raw, 84u8, 77u8, 66u8, 67u8).is_some()
+        } else {
+            tmbin_verify_frame(raw, 84u8, 77u8, 66u8, 70u8).is_some()
+        }
+        if !ok {
+            return Err("magic/version/SHA-256 seal mismatch in binary cache file")
+        }
+        Ok(true)
     }
 }
 

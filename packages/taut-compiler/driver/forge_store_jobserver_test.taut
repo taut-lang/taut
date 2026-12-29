@@ -313,10 +313,9 @@ fn test_forge_p0_domain_isolation_check_build_test_zero_eviction() {
     let s_chk = chk1_res.summary
     let st_chk = chk1_res.stats
     testing.assert_true(s_chk.ok && st_chk.fns_verified >= 2 && st_chk.fn_cache_hits == 0, "step1 check must populate verify-meta")
-    let meta_after_chk = forge_count_files_with_suffix(
-        loader.PathUtil.join(cstore.verify_meta_dir(), "tautmeta"),
-        ".tautmeta.json"
-    )
+    let tm_dir = loader.PathUtil.join(cstore.verify_meta_dir(), "tautmeta")
+    let meta_after_chk = forge_count_files_with_suffix(tm_dir, ".tautmeta.bin")
+    + forge_count_files_with_suffix(tm_dir, ".tautmeta.json")
     assert meta_after_chk >= 1
 
     // Step 2: `build` reuses `verify-meta` (0 redundant verify calls!) & populates `codegen-obj` (mode=build)

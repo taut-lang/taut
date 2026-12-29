@@ -872,15 +872,27 @@ pure fn kbc_emit_d84_inst(
             } else {
                 -1
             }
+            let is_txt_d = a0_mty.is_text_rc()
             let ptr_v = if promo_slot >= 0 {
                 promo_slot
             } else {
-                let sz_v = fb.const_int(K_TY_I64, 48)
+                let sz_v = fb.const_int(K_TY_I64, if is_txt_d { 64 } else { 48 })
                 fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
             }
             let d64 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
             var mask_lo = 0
-            if promo_slot < 0 && a0_mty.is_rc_managed() {
+            if promo_slot < 0 && is_txt_d {
+                let dp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, d64, 0, MK_A0_VID)
+                discard fb.emit_call(rt.text_rc_inc_idx, K_TY_VOID, [dp])
+                let o48 = fb.const_int(K_TY_I64, 48)
+                let o56 = fb.const_int(K_TY_I64, 56)
+                let pt0 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, o48, MK_A0_A1_VID)
+                let pt1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, o56, MK_A0_A1_VID)
+                let c_one = fb.const_int(K_TY_I64, 1)
+                let c_zero = fb.const_int(K_TY_I64, 0)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pt0, c_one, MK_A0_A1_VID)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pt1, c_zero, MK_A0_A1_VID)
+            } else if promo_slot < 0 && a0_mty.is_rc_managed() {
                 let dp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, d64, 0, MK_A0_VID)
                 discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [dp])
                 mask_lo = 1
@@ -894,7 +906,8 @@ pure fn kbc_emit_d84_inst(
             let p1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, o40, MK_A0_A1_VID)
             discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p1, v64, MK_A0_A1_VID)
             let rc_init = if promo_slot >= 0 { -1 } else { 1 }
-            fb.emit_rc_hdr32_val(ptr_v, rc_init, 2, mask_lo, 0)
+            let dmeta = if promo_slot < 0 && is_txt_d { 2 | KBC_OBJ_FLAG_HAS_TEXT_MASK } else { 2 }
+            fb.emit_rc_hdr32_val(ptr_v, rc_init, dmeta, mask_lo, 0)
             Ok(ptr_v)
         }
         MirOpKind.OpClosureNew => {
@@ -919,10 +932,19 @@ pure fn kbc_emit_d84_inst(
             } else {
                 -1
             }
+            var has_txt_cap = false
+            var tci = 0
+            while tci < ncaps {
+                if kbc_map_mty(m2k_mty, ins.args[tci].raw()).is_text_rc() {
+                    has_txt_cap = true
+                }
+                tci = mir_inc(tci)
+            }
+            let base_cbytes = 32 + total_slots * 8
             let ptr_v = if promo_slot >= 0 {
                 promo_slot
             } else {
-                let sz_v = fb.const_int(K_TY_I64, 32 + total_slots * 8)
+                let sz_v = fb.const_int(K_TY_I64, if has_txt_cap { base_cbytes + 16 } else { base_cbytes })
                 fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
             }
             let fn_p = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 1, 0, MK_RAW)
@@ -931,6 +953,7 @@ pure fn kbc_emit_d84_inst(
             let p_fn = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, o32, MK_A0_A1_VID)
             discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_fn, fn64, MK_A0_A1_VID)
             var mask_lo = 0u64
+            var tmask_lo = 0u64
             var ci = 0
             while ci < ncaps {
                 let cv_raw = kbc_map_v(m2k, ins.args[ci].raw())
@@ -938,7 +961,13 @@ pure fn kbc_emit_d84_inst(
                 let cv_mty = kbc_map_mty(m2k_mty, ins.args[ci].raw())
                 let cv64 = KbcEmitter.coerce_to_i64_mir(fb, cv_raw, cv_ty, cv_mty)
                 let slot_i = mir_inc(ci)
-                if promo_slot < 0 && cv_mty.is_rc_managed() {
+                if promo_slot < 0 && cv_mty.is_text_rc() {
+                    let cp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, cv64, 0, MK_A0_VID)
+                    discard fb.emit_call(rt.text_rc_inc_idx, K_TY_VOID, [cp])
+                    if slot_i >= 0 && slot_i < 64 {
+                        tmask_lo = tmask_lo | (1u64 << slot_i.as(UInt64))
+                    }
+                } else if promo_slot < 0 && cv_mty.is_rc_managed() {
                     let cp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, cv64, 0, MK_A0_VID)
                     discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [cp])
                     if slot_i >= 0 && slot_i < 64 {
@@ -951,7 +980,20 @@ pure fn kbc_emit_d84_inst(
                 ci = mir_inc(ci)
             }
             let rc_init = if promo_slot >= 0 { -1 } else { 1 }
-            fb.emit_rc_hdr32_val(ptr_v, rc_init, total_slots, mask_lo.wrapping_as(Int), 0)
+            let cmeta = if promo_slot < 0 && has_txt_cap {
+                let off_t0 = fb.const_int(K_TY_I64, base_cbytes)
+                let off_t1 = fb.const_int(K_TY_I64, base_cbytes + 8)
+                let pt0 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t0, MK_A0_A1_VID)
+                let pt1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t1, MK_A0_A1_VID)
+                let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(Int))
+                let v_thi = fb.const_int(K_TY_I64, 0)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pt0, v_tlo, MK_A0_A1_VID)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, pt1, v_thi, MK_A0_A1_VID)
+                total_slots | KBC_OBJ_FLAG_HAS_TEXT_MASK
+            } else {
+                total_slots
+            }
+            fb.emit_rc_hdr32_val(ptr_v, rc_init, cmeta, mask_lo.wrapping_as(Int), 0)
             Ok(ptr_v)
         }
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit

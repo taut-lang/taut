@@ -187,10 +187,10 @@ pub record CachedVerifyOutcome {
 }
 
 record Tier2IncrOutcome {
-    rep        tv.VerifyReport
-    seeds      List[tv.CachedFnProofSeed]
-    mods       List[Text]
-    seed_count Int
+    rep         tv.VerifyReport
+    seeds       List[tv.CachedFnProofSeed]
+    mods        List[Text]
+    cov_entries List[TautMetaCovEntry], seed_count Int
 }
 
 pub record PolicyFileCheckOutcome {
@@ -578,12 +578,8 @@ impl CowStore {
     fn verify_artifact_file(path Text) Result[Bool, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
-        if path.len() == 0 {
-            return Err("empty artifact path")
-        }
-        if path.ends_with(".tmp") {
-            return Err("stray temporary file left from interrupted write")
-        }
+        if path.len() == 0 { return Err("empty artifact path") }
+        if path.ends_with(".tmp") { return Err("stray temporary file left from interrupted write") }
         if path.ends_with(".tautmeta.json") {
             let raw = match fs.read(path) {
                 Ok(s) => s
@@ -683,14 +679,18 @@ impl CowStore {
         }
         if path.ends_with(".kbc") {
             let mp = (path.strip_suffix(".kbc") ?? path) ++ ".kbcmeta.json"
-            if !fs.is_file(mp) {
-                return Err("orphaned .kbc missing companion .kbcmeta.json")
-            }
+            if !fs.is_file(mp) { return Err("orphaned .kbc missing companion .kbcmeta.json") }
+        }
+        if path.ends_with(".tautmeta.bin") || path.ends_with(".tautfn.bin") {
+            let b_ok = VerifyFineCache.verify_bin_artifact_for_doctor(path)?; return Ok(b_ok)
+        }
+        if path.ends_with(".objmeta") {
+            let o_ok = PkgObjCache.verify_objmeta_for_doctor(path)?; return Ok(o_ok)
         }
         if path.ends_with(".o") {
-            let mp = (path.strip_suffix(".o") ?? path) ++ ".objmeta.json"
-            if !fs.is_file(mp) {
-                return Err("orphaned .o missing companion .objmeta.json")
+            let base_o = path.strip_suffix(".o") ?? path
+            if !fs.is_file(base_o ++ ".objmeta.json") && !fs.is_file(base_o ++ ".objmeta") {
+                return Err("orphaned .o missing companion .objmeta.json/.objmeta")
             }
         }
         Ok(true)

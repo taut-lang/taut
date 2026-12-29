@@ -659,7 +659,8 @@ impl MirOpKind {
     pure fn is_owned_rc_alloc(self, ty MirType) Bool {
         match self {
             MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
-                | MirOpKind.OpBytesNew | MirOpKind.OpDynPack | MirOpKind.OpClosureNew => true
+                | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
+                | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat | MirOpKind.OpDynPack | MirOpKind.OpClosureNew => true
             MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListPop => ty.is_rc_managed()
             MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
                 | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
@@ -672,11 +673,9 @@ impl MirOpKind {
                 | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf
                 | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListPush | MirOpKind.OpListLen
                 | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen
-                | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
-                | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpBytesSet | MirOpKind.OpTrap
-                | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt
-                | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat
-                | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
+                | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq
+                | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTbPushStr | MirOpKind.OpFloatFromInt
+                | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
                 | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad
                 | MirOpKind.OpIntrin => false
@@ -937,14 +936,14 @@ impl MirType {
         }
     }
 
-    /// True for heap objects carrying our unified Perceus RC header (excludes `.rodata`-backed `Text`).
+    /// True for heap objects carrying Perceus RC headers (incl. negative-offset immortal/heap `MtText`).
     pure fn is_rc_managed(self) Bool {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtEnum
-                | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure => true
+                | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtText => true
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText => false
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => false
         }
     }
 }

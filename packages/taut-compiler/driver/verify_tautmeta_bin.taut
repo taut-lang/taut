@@ -1,0 +1,1292 @@
+// packages/taut-compiler/driver/verify_tautmeta_bin.taut
+// Sprint C2 Pillar 1: Compact Binary `.tautmeta.bin` Wire Codec (`TMBC` v1) + Sealed
+// `ProofCoverageEntry` Replay (`< 50 ms` warm `--proof-coverage`) + Function-Body-Level
+// Incremental Replay (`body_sha256` + `callee_iface_sha256`).
+//
+// Wire layout (`TMBC` v1 — mirrors `proofs/lean4/Stage3ExtremeVelocityDaemonSoundness.lean`):
+//   [0..4)           : magic = "TMBC" (`0x54, 0x4D, 0x42, 0x43`) or "TMBF" (per-fn entry)
+//   [4..6)           : u16 LE version = 1
+//   [6..10)          : u32 LE body_len
+//   [10..10+body_len): length-prefixed binary sections (metadata, fn_seeds, proved_sites, coverage_entries, tracked_deps)
+//   [10+body_len..+32): raw 32-byte SHA-256 seal over `[0..10+body_len)`
+// Strictly fail-closed on bad magic, unsupported version, truncated length, trailing bytes, or SHA-256 mismatch.
+
+import std.crypto
+import std.os.fs
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub const TMBIN_VERSION Int = 1
+pub const TMBIN_COV_SCHEMA Text = "taut-cov-bin-v1"
+pub const TMBIN_HEADER_LEN Int = 10
+pub const TMBIN_SEAL_LEN Int = 32
+
+pub record TautMetaCovEntry {
+    pub root_id             Text
+    pub fn_name             Text
+    pub module              Text
+    pub file                Text
+    pub line                Int
+    pub bucket              ProofCoverageBucket
+    pub is_transparent_pure Bool
+    pub is_ffi              Bool
+    pub proof_strength      ProofStrength
+    pub gap_reason          CoverageGapReason
+    pub proved_clauses      Int
+    pub needs_proof_clauses Int
+    pub endpoint            Text
+    pub solvers             Text
+    pub lean_pin_file       Text
+    pub lean_pin_thm        Text
+    pub lean_pin_sha256     Text
+    pub detail              Text
+    pub body_sha256         Text
+    pub callee_iface_sha256 Text
+}
+
+pub record TautMetaBinBundle {
+    pub rec             TautMetaCacheRecord
+    pub has_coverage    Bool
+    pub cov_report      ProofCoverageReport
+    pub cov_entries     List[TautMetaCovEntry]
+    pub tracked_paths   List[Text]
+    pub tracked_sha256s List[Text]
+}
+
+record TmbinCursor {
+    buf Bytes
+    pos Int
+    end Int
+}
+
+impl TmbinCursor {
+    pure fn new(buf Bytes, start Int, end Int) TmbinCursor
+        requires start >= 0 && end >= start && end <= buf.len()
+        ensures result.pos == start && result.end == end
+    {
+        TmbinCursor { buf = buf, pos = start, end = end }
+    }
+
+    pure fn remaining(self) Int
+        ensures result >= 0
+    {
+        if self.end > self.pos { self.end - self.pos } else { 0 }
+    }
+
+    pure fn read_u8(inout self) Option[Int] {
+        if self.pos < 0 || self.pos >= self.end || self.pos >= self.buf.len() {
+            return None
+        }
+        let b = self.buf[self.pos].as(Int)
+        self.pos = d_inc(self.pos)
+        Some(b)
+    }
+
+    pure fn read_u16_le(inout self) Option[Int] {
+        let b0 = self.read_u8() ?? return None
+        let b1 = self.read_u8() ?? return None
+        Some(b0 | (b1 << 8))
+    }
+
+    pure fn read_u32_le(inout self) Option[Int] {
+        let b0 = self.read_u8() ?? return None
+        let b1 = self.read_u8() ?? return None
+        let b2 = self.read_u8() ?? return None
+        let b3 = self.read_u8() ?? return None
+        Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+    }
+
+    pure fn read_i64_le(inout self) Option[Int] {
+        let b0 = self.read_u8() ?? return None
+        let b1 = self.read_u8() ?? return None
+        let b2 = self.read_u8() ?? return None
+        let b3 = self.read_u8() ?? return None
+        let b4 = self.read_u8() ?? return None
+        let b5 = self.read_u8() ?? return None
+        let b6 = self.read_u8() ?? return None
+        let b7 = self.read_u8() ?? return None
+        let lo = b0.wrapping_as(UInt64) | (b1.wrapping_as(UInt64) << 8u64) | (b2.wrapping_as(UInt64) << 16u64) | (b3.wrapping_as(UInt64) << 24u64)
+        let hi = (b4.wrapping_as(UInt64) << 32u64) | (b5.wrapping_as(UInt64) << 40u64) | (b6.wrapping_as(UInt64) << 48u64) | (b7.wrapping_as(UInt64) << 56u64)
+        Some((lo | hi).wrapping_as(Int))
+    }
+
+    pure fn read_str(inout self) Option[Text] {
+        let slen = self.read_u32_le() ?? return None
+        if slen < 0 || slen > self.remaining() || slen > 67108864 {
+            return None
+        }
+        var raw = Bytes.with_capacity(slen)
+        var i = 0
+        while i < slen && self.pos >= 0 && self.pos < self.buf.len()
+            invariant i >= 0
+        {
+            raw.push(self.buf[self.pos])
+            self.pos = d_inc(self.pos)
+            i = d_inc(i)
+        }
+        if i != slen { return None }
+        Some(raw.to_text())
+    }
+
+    pure fn read_i64_list(inout self) Option[List[Int]] {
+        let cnt = self.read_u32_le() ?? return None
+        if cnt < 0 || cnt > 4194304 || cnt * 8 > self.remaining() {
+            return None
+        }
+        var out List[Int] = []
+        var i = 0
+        while i < cnt
+            invariant i >= 0
+        {
+            let v = self.read_i64_le() ?? return None
+            out.push(v)
+            i = d_inc(i)
+        }
+        Some(out)
+    }
+
+    pure fn read_str_list(inout self) Option[List[Text]] {
+        let cnt = self.read_u32_le() ?? return None
+        if cnt < 0 || cnt > 1048576 || cnt * 4 > self.remaining() {
+            return None
+        }
+        var out List[Text] = []
+        var i = 0
+        while i < cnt
+            invariant i >= 0
+        {
+            let s = self.read_str() ?? return None
+            out.push(s)
+            i = d_inc(i)
+        }
+        Some(out)
+    }
+}
+
+pure fn tmbin_push_u16_le(inout out Bytes, v Int) {
+    out.push((v & 255).wrapping_as(UInt8))
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+}
+
+pure fn tmbin_push_u32_le(inout out Bytes, v Int) {
+    out.push((v & 255).wrapping_as(UInt8))
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+    out.push(((v >> 16) & 255).wrapping_as(UInt8))
+    out.push(((v >> 24) & 255).wrapping_as(UInt8))
+}
+
+pure fn tmbin_push_i64_le(inout out Bytes, v Int) {
+    let u = v.wrapping_as(UInt64)
+    out.push((u & 255u64).wrapping_as(UInt8))
+    out.push(((u >> 8u64) & 255u64).wrapping_as(UInt8))
+    out.push(((u >> 16u64) & 255u64).wrapping_as(UInt8))
+    out.push(((u >> 24u64) & 255u64).wrapping_as(UInt8))
+    out.push(((u >> 32u64) & 255u64).wrapping_as(UInt8))
+    out.push(((u >> 40u64) & 255u64).wrapping_as(UInt8))
+    out.push(((u >> 48u64) & 255u64).wrapping_as(UInt8))
+    out.push(((u >> 56u64) & 255u64).wrapping_as(UInt8))
+}
+
+pure fn tmbin_push_str(inout out Bytes, s Text) {
+    let bs = s.to_bytes()
+    tmbin_push_u32_le(out, bs.len())
+    out.append(bs)
+}
+
+pure fn tmbin_push_i64_list(inout out Bytes, xs List[Int]) {
+    tmbin_push_u32_le(out, xs.len())
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0
+    {
+        tmbin_push_i64_le(out, xs[i])
+        i = d_inc(i)
+    }
+}
+
+pure fn tmbin_push_str_list(inout out Bytes, xs List[Text]) {
+    tmbin_push_u32_le(out, xs.len())
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0
+    {
+        tmbin_push_str(out, xs[i])
+        i = d_inc(i)
+    }
+}
+
+pure fn tmbin_wrap_framed(m0 UInt8, m1 UInt8, m2 UInt8, m3 UInt8, body Bytes) Bytes
+    ensures result.len() >= TMBIN_SEAL_LEN
+{
+    var frame = Bytes.with_capacity(TMBIN_HEADER_LEN + body.len() + TMBIN_SEAL_LEN)
+    frame.push(m0)
+    frame.push(m1)
+    frame.push(m2)
+    frame.push(m3)
+    tmbin_push_u16_le(frame, TMBIN_VERSION)
+    tmbin_push_u32_le(frame, body.len())
+    frame.append(body)
+    let seal = crypto.crypto_sha256_bytes(frame)
+    var si = 0
+    while si < TMBIN_SEAL_LEN
+        invariant si >= 0 && si <= TMBIN_SEAL_LEN && frame.len() >= si
+    {
+        let sb = if si < seal.len() { seal[si] } else { 0u8 }
+        frame.push(sb)
+        si = si + 1
+    }
+    frame
+}
+
+pure fn tmbin_verify_frame(
+    buf Bytes,
+    m0 UInt8,
+    m1 UInt8,
+    m2 UInt8,
+    m3 UInt8
+) Option[TmbinCursor] {
+    if buf.len() < TMBIN_HEADER_LEN + TMBIN_SEAL_LEN {
+        return None
+    }
+    if buf[0] != m0 || buf[1] != m1 || buf[2] != m2 || buf[3] != m3 {
+        return None
+    }
+    let ver = buf[4].as(Int) | (buf[5].as(Int) << 8)
+    if ver != TMBIN_VERSION {
+        return None
+    }
+    let blen = buf[6].as(Int) | (buf[7].as(Int) << 8) | (buf[8].as(Int) << 16) | (buf[9].as(Int) << 24)
+    if blen < 0 || blen > 268435456 {
+        return None
+    }
+    let payload_end = TMBIN_HEADER_LEN + blen
+    if payload_end + TMBIN_SEAL_LEN != buf.len() {
+        return None
+    }
+    var prefix = Bytes.with_capacity(payload_end)
+    var pi = 0
+    while pi < payload_end && pi < buf.len()
+        invariant pi >= 0
+    {
+        prefix.push(buf[pi])
+        pi = d_inc(pi)
+    }
+    let expected = crypto.crypto_sha256_bytes(prefix)
+    if expected.len() != TMBIN_SEAL_LEN {
+        return None
+    }
+    var si = 0
+    while si < TMBIN_SEAL_LEN && si < expected.len()
+        invariant si >= 0
+    {
+        let off = payload_end + si
+        if off < 0 || off >= buf.len() || buf[off] != expected[si] {
+            return None
+        }
+        si = d_inc(si)
+    }
+    Some(TmbinCursor.new(buf, TMBIN_HEADER_LEN, payload_end))
+}
+
+pure fn tmbin_encode_seed(inout out Bytes, s tv.CachedFnProofSeed) {
+    tmbin_push_str(out, s.fn_name)
+    let f0 = if s.may_trap { 1 } else { 0 }
+    let f1 = if s.ensures_verified { 2 } else { 0 }
+    let f2 = if s.has_safety_proof { 4 } else { 0 }
+    let f3 = if s.auto_rec_proved { 8 } else { 0 }
+    out.push((f0 | f1 | f2 | f3).wrapping_as(UInt8))
+    out.push(s.best_tier_tag.wrapping_as(UInt8))
+    tmbin_push_i64_le(out, s.l0_proved)
+    tmbin_push_i64_le(out, s.farkas_certified)
+    tmbin_push_i64_le(out, s.bv_certified)
+    tmbin_push_i64_le(out, s.clauses_proved)
+    tmbin_push_i64_le(out, s.l1_z3_queries)
+    tmbin_push_i64_list(out, s.auto_loop_rel_lines)
+    tmbin_push_i64_list(out, s.proved_clause_rel_lines)
+    tmbin_push_i64_list(out, s.proved_site_rel_pairs)
+    tmbin_push_i64_list(out, s.float_site_rel_pairs)
+}
+
+pure fn tmbin_decode_seed(inout c TmbinCursor) Option[tv.CachedFnProofSeed] {
+    let fn_name = c.read_str() ?? return None
+    let flags = c.read_u8() ?? return None
+    let best_t = c.read_u8() ?? return None
+    let l0_p = c.read_i64_le() ?? return None
+    let fk_p = c.read_i64_le() ?? return None
+    let bv_p = c.read_i64_le() ?? return None
+    let cp_p = c.read_i64_le() ?? return None
+    let z3_q = c.read_i64_le() ?? return None
+    let loops = c.read_i64_list() ?? return None
+    let cls = c.read_i64_list() ?? return None
+    let ps = c.read_i64_list() ?? return None
+    let fs_p = c.read_i64_list() ?? return None
+    if flags > 15 || best_t < 0 || best_t > 2 || l0_p < 0 || fk_p < 0 || bv_p < 0 || cp_p < 0 || z3_q < 0
+        || (ps.len() % 2) != 0 || (fs_p.len() % 2) != 0 {
+        return None
+    }
+    Some(tv.CachedFnProofSeed {
+            fn_name = fn_name
+            l0_proved = l0_p
+            farkas_certified = fk_p
+            bv_certified = bv_p
+            clauses_proved = cp_p
+            l1_z3_queries = z3_q
+            may_trap = (flags & 1) != 0
+            ensures_verified = (flags & 2) != 0
+            has_safety_proof = (flags & 4) != 0
+            best_tier_tag = best_t
+            auto_loop_rel_lines = loops
+            auto_rec_proved = (flags & 8) != 0
+            proved_clause_rel_lines = cls
+            proved_site_rel_pairs = ps
+            float_site_rel_pairs = fs_p
+    })
+}
+
+pure fn tmbin_bucket_from_tag(t Int) Option[ProofCoverageBucket] {
+    if t == 0 {
+        Some(ProofCoverageBucket.AutoProvedByKernel)
+    } else if t == 1 {
+        Some(ProofCoverageBucket.ExternalLeanProved)
+    } else if t == 2 {
+        Some(ProofCoverageBucket.NeedsProofOrSpec)
+    } else {
+        None
+    }
+}
+
+pure fn tmbin_strength_from_tag(t Int) Option[ProofStrength] {
+    if t == 0 {
+        Some(ProofStrength.ExactAutoContract)
+    } else if t == 1 {
+        Some(ProofStrength.TransparentDef)
+    } else if t == 2 {
+        Some(ProofStrength.ExternalLeanExact)
+    } else if t == 3 {
+        Some(ProofStrength.ExternalLeanWeakened)
+    } else if t == 4 {
+        Some(ProofStrength.Unproved)
+    } else {
+        None
+    }
+}
+
+pure fn tmbin_gap_from_tag(t Int) Option[CoverageGapReason] {
+    if t == 0 {
+        Some(CoverageGapReason.GapNone)
+    } else if t == 1 {
+        Some(CoverageGapReason.MissingEnsures)
+    } else if t == 2 {
+        Some(CoverageGapReason.NeedsInvariant)
+    } else if t == 3 {
+        Some(CoverageGapReason.UnprovedObligation)
+    } else if t == 4 {
+        Some(CoverageGapReason.UnsafeOrExtern)
+    } else if t == 5 {
+        Some(CoverageGapReason.BrokenExternalLeanPin)
+    } else {
+        None
+    }
+}
+
+pure fn tmbin_encode_cov_entry(inout out Bytes, e TautMetaCovEntry) {
+    tmbin_push_str(out, e.root_id)
+    tmbin_push_str(out, e.fn_name)
+    tmbin_push_str(out, e.module)
+    tmbin_push_str(out, e.file)
+    tmbin_push_i64_le(out, e.line)
+    out.push(e.bucket.tag())
+    out.push(e.proof_strength.tag())
+    out.push(e.gap_reason.tag())
+    let cfl = (if e.is_transparent_pure { 1 } else { 0 }) | (if e.is_ffi { 2 } else { 0 })
+    out.push(cfl.wrapping_as(UInt8))
+    tmbin_push_i64_le(out, e.proved_clauses)
+    tmbin_push_i64_le(out, e.needs_proof_clauses)
+    tmbin_push_str(out, e.endpoint)
+    tmbin_push_str(out, e.solvers)
+    tmbin_push_str(out, e.lean_pin_file)
+    tmbin_push_str(out, e.lean_pin_thm)
+    tmbin_push_str(out, e.lean_pin_sha256)
+    tmbin_push_str(out, e.detail)
+    tmbin_push_str(out, e.body_sha256)
+    tmbin_push_str(out, e.callee_iface_sha256)
+}
+
+pure fn tmbin_decode_cov_entry(inout c TmbinCursor) Option[TautMetaCovEntry] {
+    let rid = c.read_str() ?? return None
+    let fnm = c.read_str() ?? return None
+    let modn = c.read_str() ?? return None
+    let fl = c.read_str() ?? return None
+    let ln = c.read_i64_le() ?? return None
+    let btag = c.read_u8() ?? return None
+    let stag = c.read_u8() ?? return None
+    let gtag = c.read_u8() ?? return None
+    let cfl = c.read_u8() ?? return None
+    let pc = c.read_i64_le() ?? return None
+    let nc = c.read_i64_le() ?? return None
+    let ep = c.read_str() ?? return None
+    let slv = c.read_str() ?? return None
+    let lpf = c.read_str() ?? return None
+    let lpt = c.read_str() ?? return None
+    let lps = c.read_str() ?? return None
+    let det = c.read_str() ?? return None
+    let bsha = c.read_str() ?? return None
+    let csha = c.read_str() ?? return None
+    if cfl > 3 || ln < 0 || pc < 0 || nc < 0 { return None }
+    let bucket = tmbin_bucket_from_tag(btag) ?? return None
+    let strength = tmbin_strength_from_tag(stag) ?? return None
+    let gap = tmbin_gap_from_tag(gtag) ?? return None
+    Some(TautMetaCovEntry {
+            root_id = rid
+            fn_name = fnm
+            module = modn
+            file = fl
+            line = ln
+            bucket = bucket
+            is_transparent_pure = (cfl & 1) != 0
+            is_ffi = (cfl & 2) != 0
+            proof_strength = strength
+            gap_reason = gap
+            proved_clauses = pc
+            needs_proof_clauses = nc
+            endpoint = ep
+            solvers = slv
+            lean_pin_file = lpf
+            lean_pin_thm = lpt
+            lean_pin_sha256 = lps
+            detail = det
+            body_sha256 = bsha
+            callee_iface_sha256 = csha
+    })
+}
+
+pure fn tmbin_empty_cov_report() ProofCoverageReport {
+    ProofCoverageReport {
+        target = ""
+        total_fns = 0
+        auto_proved = 0
+        exact_auto_contracts = 0
+        transparent_pure_defs = 0
+        external_lean = 0
+        external_lean_exact = 0
+        external_lean_weakened = 0
+        needs_proof = 0
+        entries = []
+        full_coverage_ok = false
+        gate_detail = ""
+    }
+}
+
+pure fn tmbin_to_public_cov_entries(xs List[TautMetaCovEntry]) List[ProofCoverageEntry] {
+    var out List[ProofCoverageEntry] = []
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0
+    {
+        let e = xs[i]
+        out.push(ProofCoverageEntry {
+                root_id = e.root_id, fn_name = e.fn_name, file = e.file, line = e.line,
+                bucket = e.bucket, is_transparent_pure = e.is_transparent_pure,
+                proof_strength = e.proof_strength, endpoint = e.endpoint, gap_reason = e.gap_reason,
+                solvers = e.solvers, lean_pin_file = e.lean_pin_file, lean_pin_thm = e.lean_pin_thm,
+                lean_pin_sha256 = e.lean_pin_sha256, detail = e.detail
+        })
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn tmbin_from_public_cov_entries(xs List[ProofCoverageEntry], mod_name Text) List[TautMetaCovEntry] {
+    var out List[TautMetaCovEntry] = []
+    var i = 0
+    while i < xs.len()
+        invariant i >= 0
+    {
+        let e = xs[i]
+        let is_ffi = e.gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+        let pc = if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() { 0 } else { 1 }
+        let nc = if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() { 1 } else { 0 }
+        out.push(TautMetaCovEntry {
+                root_id = e.root_id, fn_name = e.fn_name, module = mod_name, file = e.file, line = e.line,
+                bucket = e.bucket, is_transparent_pure = e.is_transparent_pure, is_ffi = is_ffi,
+                proof_strength = e.proof_strength, gap_reason = e.gap_reason,
+                proved_clauses = pc, needs_proof_clauses = nc, endpoint = e.endpoint, solvers = e.solvers,
+                lean_pin_file = e.lean_pin_file, lean_pin_thm = e.lean_pin_thm,
+                lean_pin_sha256 = e.lean_pin_sha256, detail = e.detail, body_sha256 = "", callee_iface_sha256 = ""
+        })
+        i = d_inc(i)
+    }
+    out
+}
+
+pub record TautMetaBinCodec {}
+
+impl TautMetaBinCodec {
+    /// Encodes a package `TautMetaCacheRecord` + optional `ProofCoverageReport` & per-fn digests
+    /// into a `TMBC` v1 binary buffer sealed with a trailing 32-byte raw SHA-256 digest.
+    pub pure fn encode_bundle(pkg_key Text, b TautMetaBinBundle) Bytes
+        ensures result.len() >= TMBIN_SEAL_LEN
+    {
+        var body = Bytes.with_capacity(512)
+        // Section 1: Header Metadata
+        tmbin_push_str(body, PKG_TAUTMETA_CACHE_SCHEMA)
+        tmbin_push_str(body, pkg_key)
+        tmbin_push_str(body, b.rec.target_key)
+        let hfl0 = if b.rec.is_target_dep { 1 } else { 0 }
+        let hfl1 = if b.has_coverage { 2 } else { 0 }
+        let hfl2 = if b.cov_report.full_coverage_ok { 4 } else { 0 }
+        let hfl = hfl0 + hfl1 + hfl2
+        body.push(hfl.wrapping_as(UInt8))
+        tmbin_push_i64_le(body, b.rec.l0_proofs)
+        tmbin_push_i64_le(body, b.rec.farkas_certified)
+        tmbin_push_i64_le(body, b.rec.bv_certified)
+        tmbin_push_i64_le(body, b.rec.clauses_proved)
+
+        // Section 2: `fn_seeds` + `fn_modules`
+        tmbin_push_u32_le(body, b.rec.fn_seeds.len())
+        var si = 0
+        while si < b.rec.fn_seeds.len()
+            invariant si >= 0
+        {
+            let mn = if si < b.rec.fn_modules.len() { b.rec.fn_modules[si] } else { "" }
+            tmbin_push_str(body, mn)
+            tmbin_encode_seed(body, b.rec.fn_seeds[si])
+            si = d_inc(si)
+        }
+
+        // Section 3: `proved_sites`
+        tmbin_push_u32_le(body, b.rec.proved_sites.len())
+        var pi = 0
+        while pi < b.rec.proved_sites.len()
+            invariant pi >= 0
+        {
+            tmbin_push_i64_le(body, b.rec.proved_sites[pi].expr_id.raw())
+            body.push(b.rec.proved_sites[pi].kind.tag())
+            pi = d_inc(pi)
+        }
+
+        // Section 4: `coverage_entries` + summary counters + tracked dependency fingerprints
+        tmbin_push_str(body, b.cov_report.target)
+        tmbin_push_str(body, b.cov_report.gate_detail)
+        tmbin_push_i64_le(body, b.cov_report.total_fns)
+        tmbin_push_i64_le(body, b.cov_report.auto_proved)
+        tmbin_push_i64_le(body, b.cov_report.exact_auto_contracts)
+        tmbin_push_i64_le(body, b.cov_report.transparent_pure_defs)
+        tmbin_push_i64_le(body, b.cov_report.external_lean)
+        tmbin_push_i64_le(body, b.cov_report.external_lean_exact)
+        tmbin_push_i64_le(body, b.cov_report.external_lean_weakened)
+        tmbin_push_i64_le(body, b.cov_report.needs_proof)
+        tmbin_push_u32_le(body, b.cov_entries.len())
+        var ci = 0
+        while ci < b.cov_entries.len()
+            invariant ci >= 0
+        {
+            tmbin_encode_cov_entry(body, b.cov_entries[ci])
+            ci = d_inc(ci)
+        }
+        tmbin_push_str_list(body, b.tracked_paths)
+        tmbin_push_str_list(body, b.tracked_sha256s)
+        // Magic "TMBC" = [84, 77, 66, 67]
+        tmbin_wrap_framed(84u8, 77u8, 66u8, 67u8, body)
+    }
+
+    /// Convenience encoder for `TautMetaCacheRecord` with optional per-fn coverage entries.
+    pub pure fn encode_tautmeta(
+        pkg_key Text,
+        rec TautMetaCacheRecord,
+        cov_entries List[TautMetaCovEntry]
+    ) Bytes
+        ensures result.len() >= TMBIN_SEAL_LEN
+    {
+        TautMetaBinCodec.encode_bundle(pkg_key, TautMetaBinBundle {
+                rec = rec
+                has_coverage = false
+                cov_report = tmbin_empty_cov_report()
+                cov_entries = cov_entries
+                tracked_paths = []
+                tracked_sha256s = []
+        })
+    }
+
+    /// Strictly fail-closed `TMBC` v1 decoder: validates magic, version, exact length, SHA-256 seal,
+    /// schema, expected keys, enum tags, and exact cursor consumption.
+    pub pure fn decode_bundle_verified(
+        raw Bytes,
+        expected_key Text,
+        expected_target_key Text
+    ) Option[TautMetaBinBundle]
+        ensures match result { Some(_) => raw.len() >= TMBIN_HEADER_LEN + TMBIN_SEAL_LEN, None => true }
+    {
+        if raw.len() < TMBIN_HEADER_LEN + TMBIN_SEAL_LEN { return None }
+        var c = tmbin_verify_frame(raw, 84u8, 77u8, 66u8, 67u8) ?? return None
+        let schema = c.read_str() ?? return None
+        if schema != PKG_TAUTMETA_CACHE_SCHEMA { return None }
+        let pkg_key = c.read_str() ?? return None
+        if pkg_key != expected_key { return None }
+        let tk = c.read_str() ?? return None
+        if !expected_target_key.is_empty() && tk != expected_target_key { return None }
+        let hfl = c.read_u8() ?? return None
+        if hfl > 7 { return None }
+        let l0p = c.read_i64_le() ?? return None
+        let fkp = c.read_i64_le() ?? return None
+        let bvp = c.read_i64_le() ?? return None
+        let cpp = c.read_i64_le() ?? return None
+        if l0p < 0 || fkp < 0 || bvp < 0 || cpp < 0 { return None }
+
+        let seed_cnt = c.read_u32_le() ?? return None
+        if seed_cnt < 0 || seed_cnt > 1048576 { return None }
+        var seeds List[tv.CachedFnProofSeed] = []
+        var mods List[Text] = []
+        var si = 0
+        while si < seed_cnt
+            invariant si >= 0
+        {
+            let mn = c.read_str() ?? return None
+            let sd = tmbin_decode_seed(c) ?? return None
+            mods.push(mn)
+            seeds.push(sd)
+            si = d_inc(si)
+        }
+
+        let ps_cnt = c.read_u32_le() ?? return None
+        if ps_cnt < 0 || ps_cnt > 4194304 { return None }
+        var psites List[tv.ProvedSiteEntry] = []
+        var pi = 0
+        while pi < ps_cnt
+            invariant pi >= 0
+        {
+            let eid_i = c.read_i64_le() ?? return None
+            let ktag = c.read_u8() ?? return None
+            let eid = syntax.ExprId.try_from(eid_i) ?? return None
+            let kt_u8 = ktag.as?(UInt8) ?? return None
+            let kind = tv.ProvedSiteKind.from_tag(kt_u8) ?? return None
+            psites.push(tv.ProvedSiteEntry { expr_id = eid, kind = kind })
+            pi = d_inc(pi)
+        }
+
+        let cov_target = c.read_str() ?? return None
+        let cov_gate = c.read_str() ?? return None
+        let cov_tot = c.read_i64_le() ?? return None
+        let cov_auto = c.read_i64_le() ?? return None
+        let cov_eac = c.read_i64_le() ?? return None
+        let cov_tpd = c.read_i64_le() ?? return None
+        let cov_el = c.read_i64_le() ?? return None
+        let cov_elex = c.read_i64_le() ?? return None
+        let cov_elwk = c.read_i64_le() ?? return None
+        let cov_np = c.read_i64_le() ?? return None
+        if cov_tot < 0 || cov_auto < 0 || cov_eac < 0 || cov_tpd < 0 || cov_el < 0
+            || cov_elex < 0 || cov_elwk < 0 || cov_np < 0 {
+            return None
+        }
+        let cov_cnt = c.read_u32_le() ?? return None
+        if cov_cnt < 0 || cov_cnt > 1048576 { return None }
+        var cov_entries List[TautMetaCovEntry] = []
+        var ci = 0
+        while ci < cov_cnt
+            invariant ci >= 0
+        {
+            let ce = tmbin_decode_cov_entry(c) ?? return None
+            cov_entries.push(ce)
+            ci = d_inc(ci)
+        }
+        let tpaths = c.read_str_list() ?? return None
+        let tshas = c.read_str_list() ?? return None
+        if tpaths.len() != tshas.len() || c.remaining() != 0 {
+            return None
+        }
+        let rec = TautMetaCacheRecord {
+            target_key = tk
+            is_target_dep = (hfl & 1) != 0
+            l0_proofs = l0p
+            farkas_certified = fkp
+            bv_certified = bvp
+            clauses_proved = cpp
+            fn_seeds = seeds
+            fn_modules = mods
+            proved_sites = psites
+        }
+        let pub_entries = tmbin_to_public_cov_entries(cov_entries)
+        let rep = ProofCoverageReport {
+            target = cov_target
+            total_fns = cov_tot
+            auto_proved = cov_auto
+            exact_auto_contracts = cov_eac
+            transparent_pure_defs = cov_tpd
+            external_lean = cov_el
+            external_lean_exact = cov_elex
+            external_lean_weakened = cov_elwk
+            needs_proof = cov_np
+            entries = pub_entries
+            full_coverage_ok = (hfl & 4) != 0
+            gate_detail = cov_gate
+        }
+        Some(TautMetaBinBundle {
+                rec = rec
+                has_coverage = (hfl & 2) != 0
+                cov_report = rep
+                cov_entries = cov_entries
+                tracked_paths = tpaths
+                tracked_sha256s = tshas
+        })
+    }
+
+    /// Encodes a single per-function binary entry (`TMBF` v1 + trailing 32-byte SHA-256 seal).
+    pub pure fn encode_fn_entry(
+        fkey Text,
+        target_key Text,
+        iface_sha Text,
+        cone_sha Text,
+        body_sha Text,
+        seed tv.CachedFnProofSeed
+    ) Bytes
+        ensures result.len() >= TMBIN_SEAL_LEN
+    {
+        var body = Bytes.with_capacity(256)
+        tmbin_push_str(body, VERIFY_FINE_CACHE_SCHEMA)
+        tmbin_push_str(body, fkey)
+        tmbin_push_str(body, target_key)
+        tmbin_push_str(body, iface_sha)
+        tmbin_push_str(body, cone_sha)
+        tmbin_push_str(body, body_sha)
+        tmbin_encode_seed(body, seed)
+        // Magic "TMBF" = [84, 77, 66, 70]
+        tmbin_wrap_framed(84u8, 77u8, 66u8, 70u8, body)
+    }
+
+    /// Strictly fail-closed `TMBF` v1 per-function decoder verifying key, target, iface, cone, body, and SHA-256.
+    pub pure fn decode_fn_entry_verified(
+        raw Bytes,
+        expected_key Text,
+        expected_target_key Text,
+        expected_iface_sha Text,
+        expected_cone_sha Text,
+        expected_body_sha Text
+    ) Option[tv.CachedFnProofSeed]
+        ensures match result { Some(_) => raw.len() >= TMBIN_HEADER_LEN + TMBIN_SEAL_LEN, None => true }
+    {
+        if raw.len() < TMBIN_HEADER_LEN + TMBIN_SEAL_LEN { return None }
+        var c = tmbin_verify_frame(raw, 84u8, 77u8, 66u8, 70u8) ?? return None
+        let schema = c.read_str() ?? return None
+        if schema != VERIFY_FINE_CACHE_SCHEMA { return None }
+        let fk = c.read_str() ?? return None
+        if fk != expected_key { return None }
+        let tk = c.read_str() ?? return None
+        if tk != expected_target_key { return None }
+        let if_s = c.read_str() ?? return None
+        if if_s != expected_iface_sha { return None }
+        let co_s = c.read_str() ?? return None
+        if co_s != expected_cone_sha { return None }
+        let bd_s = c.read_str() ?? return None
+        if !expected_body_sha.is_empty() && bd_s != expected_body_sha { return None }
+        let seed = tmbin_decode_seed(c) ?? return None
+        if c.remaining() != 0 { return None }
+        Some(seed)
+    }
+
+    /// Builds `TautMetaCovEntry` records attaching `body_sha256` + `callee_iface_sha256` from `HashedDepTable`
+    /// onto verified seeds for function-body-level incremental replay.
+    pure fn build_fn_cov_entries(
+        seeds List[tv.CachedFnProofSeed],
+        mods List[Text],
+        htbl HashedDepTable
+    ) List[TautMetaCovEntry] {
+        var out List[TautMetaCovEntry] = []
+        var i = 0
+        while i < seeds.len()
+            invariant i >= 0
+        {
+            let sd = seeds[i]
+            let mn = if i < mods.len() { mods[i] } else { "" }
+            let fidx = htbl.fn_idx.get(sd.fn_name)
+            let bsha = if fidx >= 0 && fidx < htbl.fn_body_shas.len() { htbl.fn_body_shas[fidx] } else { "" }
+            let csha = if fidx >= 0 && fidx < htbl.fn_cone_shas.len() { htbl.fn_cone_shas[fidx] } else { "" }
+            let bucket = if sd.ensures_verified || sd.has_safety_proof {
+                ProofCoverageBucket.AutoProvedByKernel
+            } else {
+                ProofCoverageBucket.NeedsProofOrSpec
+            }
+            let strength = if sd.ensures_verified {
+                ProofStrength.ExactAutoContract
+            } else if sd.has_safety_proof {
+                ProofStrength.TransparentDef
+            } else {
+                ProofStrength.Unproved
+            }
+            let gap = if bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() {
+                CoverageGapReason.MissingEnsures
+            } else {
+                CoverageGapReason.GapNone
+            }
+            let nc = if bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag() { 1 } else { 0 }
+            out.push(TautMetaCovEntry {
+                    root_id = "fn_" ++ text.from_int(i)
+                    fn_name = sd.fn_name
+                    module = mn
+                    file = ""
+                    line = 0
+                    bucket = bucket
+                    is_transparent_pure = !sd.ensures_verified && sd.has_safety_proof
+                    is_ffi = false
+                    proof_strength = strength
+                    gap_reason = gap
+                    proved_clauses = sd.clauses_proved
+                    needs_proof_clauses = nc
+                    endpoint = ""
+                    solvers = if sd.l1_z3_queries > 0 { "L0+Z3" } else { "L0" }
+                    lean_pin_file = ""
+                    lean_pin_thm = ""
+                    lean_pin_sha256 = ""
+                    detail = ""
+                    body_sha256 = bsha
+                    callee_iface_sha256 = csha
+            })
+            i = d_inc(i)
+        }
+        out
+    }
+
+    /// Function-body-level incremental lookup inside a previous package's sealed `.tautmeta.bin`:
+    /// returns the cached `CachedFnProofSeed` iff BOTH `body_sha256` AND `callee_iface_sha256` match!
+    pub pure fn try_replay_fn_from_prev_bundle(
+        prev TautMetaBinBundle,
+        fn_name Text,
+        cur_body_sha Text,
+        cur_callee_iface_sha Text
+    ) Option[tv.CachedFnProofSeed]
+        ensures match result { Some(_) => cur_body_sha.len() > 0 && cur_callee_iface_sha.len() > 0, None => true }
+    {
+        if cur_body_sha.len() == 0 || cur_callee_iface_sha.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < prev.cov_entries.len() && i < prev.rec.fn_seeds.len()
+            invariant i >= 0
+        {
+            let ce = prev.cov_entries[i]
+            if ce.fn_name == fn_name && ce.body_sha256 == cur_body_sha
+                && ce.callee_iface_sha256 == cur_callee_iface_sha
+                && prev.rec.fn_seeds[i].fn_name == fn_name {
+                return Some(prev.rec.fn_seeds[i])
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    /// Atomically writes raw binary `.tautmeta.bin` / `.tautfn.bin` bytes via tmp + POSIX `rename`.
+    pub fn write_bytes_atomic(path Text, data Bytes) Bool
+        ensures path.len() == 0 => !result
+    {
+        if path.len() == 0 { return false }
+        let parent = loader.PathUtil.parent_dir(path)
+        if !parent.is_empty() && !fs.is_dir(parent) {
+            discard fs.mkdir_all(parent)
+        }
+        let h = crypto.crypto_sha256_hex(path)
+        let suf = if h.len() >= 12 { h[0..12] } else { "tmp" }
+        let tmp = path ++ ".tmp." ++ suf
+        match fs.write_bytes(tmp, data) {
+            Ok(_) => {
+                if fs.rename(tmp, path) {
+                    true
+                } else {
+                    discard fs.remove_file(tmp)
+                    fs.write_bytes(path, data).is_ok()
+                }
+            }
+            // @allow(silent_err_swallow: boolean atomic write returns false to fail-closed cache store)
+            Err(_) => false
+        }
+    }
+}
+
+/// Fast fail-closed warm `--proof-coverage` / `--require-full-coverage` binary `.tautmeta.bin` cache
+/// (`< 50 ms` warm replay with zero AST re-scan, verifying every target/dep/Lean file SHA-256 on disk).
+pub record TautMetaCovCache {}
+
+fn tmbin_collect_taut_dep_files_rec(
+    pkg_dir Text,
+    depth Int,
+    inout visited List[Text],
+    inout out_files List[Text]
+) Int
+    ensures result >= 0
+{
+    if depth > 8 || pkg_dir.is_empty() || visited.len() >= 64 || out_files.len() >= 512 {
+        return 0
+    }
+    let norm = loader.PathUtil.normalize(pkg_dir)
+    if ws_text_list_has(visited, norm) { return 0 }
+    visited.push(norm)
+    let toml_p = loader.PathUtil.join(norm, "taut.toml")
+    if !fs.is_file(toml_p) { return 0 }
+    var added = 0
+    if !ws_text_list_has(out_files, toml_p) {
+        out_files.push(toml_p)
+        added = d_inc(added)
+    }
+    let man = match loader.ManifestParser.load_dir(norm) {
+        Ok(m) => m
+        Err(_) => { return added }
+    }
+    var di = 0
+    while di < man.deps.len()
+        invariant di >= 0 && added >= 0
+    {
+        let dep = man.deps[di]
+        if !dep.path.is_empty() {
+            let dep_dir = loader.PathUtil.normalize(loader.PathUtil.join(norm, dep.path))
+            let dfiles = cov_discover_dir_taut_files(dep_dir)
+            var fi = 0
+            while fi < dfiles.len() && out_files.len() < 512
+                invariant fi >= 0 && added >= 0
+            {
+                if !ws_text_list_has(out_files, dfiles[fi]) {
+                    out_files.push(dfiles[fi])
+                    added = d_inc(added)
+                }
+                fi = d_inc(fi)
+            }
+            added = d_add(added, tmbin_collect_taut_dep_files_rec(dep_dir, d_inc(depth), visited, out_files))
+        }
+        di = d_inc(di)
+    }
+    if added >= 0 { added } else { 0 }
+}
+
+impl TautMetaCovCache {
+    fn compute_cov_cache_key_and_tracks(
+        target Text,
+        primary_files List[Text],
+        is_dir_mode Bool,
+        allow_siblings Bool,
+        opts CompileOptions
+    ) Option[(Text, List[Text], List[Text])]
+        ensures match result { Some(_) => target.len() > 0, None => true }
+    {
+        if target.len() == 0 { return None }
+        var all_files List[Text] = []
+        var pi = 0
+        while pi < primary_files.len()
+            invariant pi >= 0
+        {
+            let nf = loader.PathUtil.normalize(primary_files[pi])
+            if !ws_text_list_has(all_files, nf) { all_files.push(nf) }
+            pi = d_inc(pi)
+        }
+        let base_dir = if is_dir_mode {
+            loader.PathUtil.normalize(target)
+        } else {
+            loader.PathUtil.parent_dir(loader.PathUtil.normalize(target))
+        }
+        var visited List[Text] = []
+        discard tmbin_collect_taut_dep_files_rec(base_dir, 0, visited, all_files)
+        if !is_dir_mode && allow_siblings && !base_dir.is_empty() && fs.is_dir(base_dir) {
+            let sibs = cov_discover_dir_taut_files(base_dir)
+            var si = 0
+            while si < sibs.len() && all_files.len() < 512
+                invariant si >= 0
+            {
+                if !ws_text_list_has(all_files, sibs[si]) { all_files.push(sibs[si]) }
+                si = d_inc(si)
+            }
+        }
+        let sorted = loader.PathUtil.sort_texts(all_files)
+        var tpaths List[Text] = []
+        var tshas List[Text] = []
+        let kb = text.TextBuilder.new()
+        kb.push(TMBIN_COV_SCHEMA)
+        kb.push("|c="); kb.push(VERIFY_CACHE_COMPILER_VER)
+        kb.push("|t="); kb.push(loader.PathUtil.normalize(target))
+        kb.push("|d="); kb.push(if is_dir_mode { "1" } else { "0" })
+        kb.push("|s="); kb.push(if allow_siblings { "1" } else { "0" })
+        kb.push("|tgt="); kb.push(opts.target_override)
+        kb.push("|so="); kb.push(if opts.strict_overflow { "1" } else { "0" })
+        kb.push("|z3="); kb.push_int(opts.max_z3_per_fn)
+        kb.push("|std="); kb.push(opts.std_override)
+        var i = 0
+        while i < sorted.len()
+            invariant i >= 0
+        {
+            let fp = sorted[i]
+            let raw = match fs.read_bytes(fp) {
+                Ok(bs) => bs
+                Err(_) => { return None }
+            }
+            let sh = CompilerPipeline.sha256_hex_bytes(raw)
+            tpaths.push(fp)
+            tshas.push(sh)
+            kb.push("\nF|"); kb.push(fp); kb.push("="); kb.push(sh)
+            i = d_inc(i)
+        }
+        Some((crypto.crypto_sha256_hex(kb.finish()), tpaths, tshas))
+    }
+
+    fn verify_tracked_files_unchanged(paths List[Text], shas List[Text]) Bool
+        ensures paths.len() != shas.len() => !result
+    {
+        if paths.len() != shas.len() { return false }
+        var ok = true
+        var i = 0
+        while i < paths.len() && i < shas.len() && ok
+            invariant i >= 0
+        {
+            match fs.read_bytes(paths[i]) {
+                Ok(raw) => {
+                    if CompilerPipeline.sha256_hex_bytes(raw) != shas[i] { ok = false }
+                }
+                // @allow(silent_err_swallow: unreadable tracked dependency fails cache coherence closed)
+                Err(_) => { ok = false }
+            }
+            i = d_inc(i)
+        }
+        ok && paths.len() == shas.len()
+    }
+
+    /// Attempts a `< 50 ms` warm `--proof-coverage` / `--require-full-coverage` hit directly from
+    /// a sealed binary `.tautmeta.bin` file with zero AST parsing or re-scan.
+    pub fn try_load_cov_report(
+        target Text,
+        primary_files List[Text],
+        is_dir_mode Bool,
+        allow_siblings Bool,
+        opts CompileOptions
+    ) Option[ProofCoverageReport]
+        ensures match result { Some(_) => !opts.no_cache, None => true }
+    {
+        if opts.no_cache { return None }
+        let cdir = VerifyFineCache.resolve_cache_dir(opts)
+        if cdir.is_empty() { return None }
+        let (cov_key, _, _) = TautMetaCovCache.compute_cov_cache_key_and_tracks(
+            target, primary_files, is_dir_mode, allow_siblings, opts
+        ) ?? return None
+        let bin_fp = loader.PathUtil.join(loader.PathUtil.join(cdir, "cov-bin"), cov_key ++ ".tautmeta.bin")
+        if !fs.is_file(bin_fp) { return None }
+        let raw = match fs.read_bytes(bin_fp) {
+            Ok(bs) => bs
+            Err(_) => { return None }
+        }
+        let bundle = TautMetaBinCodec.decode_bundle_verified(raw, cov_key, "") ?? return None
+        if !bundle.has_coverage { return None }
+        if !TautMetaCovCache.verify_tracked_files_unchanged(bundle.tracked_paths, bundle.tracked_sha256s) {
+            return None
+        }
+        Some(bundle.cov_report)
+    }
+
+    /// Seals a computed `ProofCoverageReport` (plus any external Lean pin files!) into `<cache>/cov-bin/<key>.tautmeta.bin`.
+    pub fn store_cov_report(
+        target Text,
+        primary_files List[Text],
+        is_dir_mode Bool,
+        allow_siblings Bool,
+        opts CompileOptions,
+        report ProofCoverageReport
+    ) Bool
+        ensures target.len() == 0 => !result
+    {
+        if target.len() == 0 { return false }
+        let cdir = VerifyFineCache.resolve_cache_dir(opts)
+        if opts.no_cache || cdir.is_empty() { return false }
+        let (cov_key, base_paths, base_shas) = match TautMetaCovCache.compute_cov_cache_key_and_tracks(
+            target, primary_files, is_dir_mode, allow_siblings, opts
+        ) {
+            Some(v) => v
+            None => { return false }
+        }
+        var tpaths = base_paths
+        var tshas = base_shas
+        // Track any external Lean 4 proof files pinned by `ExternalLeanProved` entries!
+        var ei = 0
+        while ei < report.entries.len()
+            invariant ei >= 0
+        {
+            let lpf = report.entries[ei].lean_pin_file
+            if !lpf.is_empty() && fs.is_file(lpf) && !ws_text_list_has(tpaths, lpf) {
+                match fs.read_bytes(lpf) {
+                    Ok(lbs) => {
+                        tpaths.push(lpf)
+                        tshas.push(CompilerPipeline.sha256_hex_bytes(lbs))
+                    }
+                    // @allow(silent_err_swallow: unreadable Lean pin file aborts cache store fail-closed)
+                    Err(_) => { return false }
+                }
+            }
+            ei = d_inc(ei)
+        }
+        let empty_rec = TautMetaCacheRecord {
+            target_key = "cov-bin"
+            is_target_dep = false
+            l0_proofs = 0
+            farkas_certified = 0
+            bv_certified = 0
+            clauses_proved = 0
+            fn_seeds = []
+            fn_modules = []
+            proved_sites = []
+        }
+        let cov_entries = tmbin_from_public_cov_entries(report.entries, target)
+        let bundle = TautMetaBinBundle {
+            rec = empty_rec
+            has_coverage = true
+            cov_report = report
+            cov_entries = cov_entries
+            tracked_paths = tpaths
+            tracked_sha256s = tshas
+        }
+        let wire = TautMetaBinCodec.encode_bundle(cov_key, bundle)
+        let bin_fp = loader.PathUtil.join(loader.PathUtil.join(cdir, "cov-bin"), cov_key ++ ".tautmeta.bin")
+        TautMetaBinCodec.write_bytes_atomic(bin_fp, wire)
+    }
+
+    /// Loads a package `TautMetaCacheRecord` binary-first (`.tautmeta.bin`), falling back seamlessly to
+    /// `.tautmeta.json` if absent; returns `(Some(rec), false)` on hit, `(None, true)` on corrupt/tampered disk file.
+    pub fn load_pkg_tautmeta_bin_or_json(
+        tautmeta_dir Text,
+        pkg_key Text,
+        target_key Text
+    ) (Option[TautMetaCacheRecord], Bool)
+        ensures tautmeta_dir.len() == 0 => !result.1
+    {
+        if tautmeta_dir.len() == 0 { return (None, false) }
+        let bin_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.bin")
+        if fs.is_file(bin_fp) {
+            match fs.read_bytes(bin_fp) {
+                Ok(raw_bs) => match TautMetaBinCodec.decode_bundle_verified(raw_bs, pkg_key, target_key) {
+                    Some(bnd) => {
+                        discard CacheStore.touch_lru(bin_fp)
+                        return (Some(bnd.rec), false)
+                    }
+                    None => { return (None, true) }
+                }
+                Err(_) => { return (None, true) }
+            }
+        }
+        let json_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
+        if fs.is_file(json_fp) {
+            match fs.read(json_fp) {
+                Ok(raw_tm) => match VerifyFineCache.parse_tautmeta_verified(raw_tm, pkg_key, target_key) {
+                    Some(rec) => {
+                        discard CacheStore.touch_lru(json_fp)
+                        return (Some(rec), false)
+                    }
+                    None => { return (None, true) }
+                }
+                Err(_) => { return (None, true) }
+            }
+        }
+        (None, false)
+    }
+
+    /// Computes stable per-target-path pointer key for previous-package function-body incremental replay.
+    pure fn latest_pkg_pointer_key(target_path Text, target_key Text) Text {
+        crypto.crypto_sha256_hex("tmbin-latest-v1|" ++ loader.PathUtil.normalize(target_path) ++ "|" ++ target_key)
+    }
+
+    /// Loads the previous sealed `.tautmeta.bin` bundle for `target_path` so unchanged functions replay in O(1) RAM.
+    pub fn load_latest_prev_bundle(
+        tautmeta_dir Text,
+        target_path Text,
+        target_key Text
+    ) Option[TautMetaBinBundle]
+        ensures match result { Some(_) => tautmeta_dir.len() > 0 && target_path.len() > 0, None => true }
+    {
+        if tautmeta_dir.len() == 0 || target_path.len() == 0 { return None }
+        let lkey = TautMetaCovCache.latest_pkg_pointer_key(target_path, target_key)
+        let lfp = loader.PathUtil.join(tautmeta_dir, "latest_" ++ lkey ++ ".tautmeta.bin")
+        if !fs.is_file(lfp) { return None }
+        let raw = match fs.read_bytes(lfp) { Ok(bs) => bs, Err(_) => { return None } }
+        match TautMetaBinCodec.decode_bundle_verified(raw, lkey, target_key) {
+            Some(b) => Some(b)
+            None => None
+        }
+    }
+
+    /// Atomically persists BOTH `<pkg_key>.tautmeta.bin` AND `latest_<path_hash>.tautmeta.bin` (with per-fn digests).
+    pub fn store_pkg_tautmeta_bin(
+        tautmeta_dir Text,
+        target_path Text,
+        pkg_key Text,
+        rec TautMetaCacheRecord,
+        cov_entries List[TautMetaCovEntry]
+    ) Bool
+        ensures tautmeta_dir.len() == 0 => !result
+    {
+        if tautmeta_dir.len() == 0 { return false }
+        let wire = TautMetaBinCodec.encode_tautmeta(pkg_key, rec, cov_entries)
+        let bin_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.bin")
+        let ok = TautMetaBinCodec.write_bytes_atomic(bin_fp, wire)
+        if ok && !target_path.is_empty() && cov_entries.len() > 0 {
+            let lkey = TautMetaCovCache.latest_pkg_pointer_key(target_path, rec.target_key)
+            let lwire = TautMetaBinCodec.encode_tautmeta(lkey, rec, cov_entries)
+            let lfp = loader.PathUtil.join(tautmeta_dir, "latest_" ++ lkey ++ ".tautmeta.bin")
+            discard TautMetaBinCodec.write_bytes_atomic(lfp, lwire)
+        }
+        ok
+    }
+
+    /// Loads a per-function seed binary-first (`.tautfn.bin`) with seamless `.json` fallback; returns `(seed, corrupt)`.
+    pub fn load_fn_seed_bin_or_json(
+        fns_dir Text,
+        fkey Text,
+        target_key Text,
+        iface_sha Text,
+        cone_sha Text,
+        body_sha Text
+    ) (Option[tv.CachedFnProofSeed], Bool)
+        ensures fns_dir.len() == 0 => !result.1
+    {
+        if fns_dir.len() == 0 { return (None, false) }
+        let bfp = loader.PathUtil.join(fns_dir, fkey ++ ".tautfn.bin")
+        if fs.is_file(bfp) {
+            match fs.read_bytes(bfp) {
+                Ok(bs) => match TautMetaBinCodec.decode_fn_entry_verified(
+                    bs, fkey, target_key, iface_sha, cone_sha, body_sha
+                ) {
+                    Some(sd) => {
+                        discard CacheStore.touch_lru(bfp)
+                        return (Some(sd), false)
+                    }
+                    None => { return (None, true) }
+                }
+                Err(_) => { return (None, true) }
+            }
+        }
+        let jfp = loader.PathUtil.join(fns_dir, fkey ++ ".json")
+        if fs.is_file(jfp) {
+            match fs.read(jfp) {
+                Ok(raw_f) => match VerifyFineCache.parse_fn_entry_verified(
+                    raw_f, fkey, target_key, iface_sha, cone_sha
+                ) {
+                    Some(sd) => {
+                        discard CacheStore.touch_lru(jfp)
+                        return (Some(sd), false)
+                    }
+                    None => { return (None, true) }
+                }
+                Err(_) => { return (None, true) }
+            }
+        }
+        (None, false)
+    }
+
+    /// Atomically persists a sealed binary per-function proof entry (`.tautfn.bin`).
+    pub fn store_fn_seed_bin(
+        fns_dir Text,
+        fkey Text,
+        target_key Text,
+        iface_sha Text,
+        cone_sha Text,
+        body_sha Text,
+        seed tv.CachedFnProofSeed
+    ) Bool
+        ensures fns_dir.len() == 0 => !result
+    {
+        if fns_dir.len() == 0 { return false }
+        let bfp = loader.PathUtil.join(fns_dir, fkey ++ ".tautfn.bin")
+        let wire = TautMetaBinCodec.encode_fn_entry(fkey, target_key, iface_sha, cone_sha, body_sha, seed)
+        TautMetaBinCodec.write_bytes_atomic(bfp, wire)
+    }
+}

@@ -1,0 +1,638 @@
+// packages/taut-compiler/verify/proof_steps_expr.taut
+// Non-recursive leaf `StExpr` tactic/lemma step dispatcher for Layer-3 P2 proof blocks.
+// Split from `proof_steps.taut` to keep `p2_run_proof_stmts_inner` recursive-SCC stack frame <= 2048B
+// and all `verify/` modules well below the 1,300 LOC modularity line.
+
+import std.text
+import taut_compiler.syntax
+
+/// Mutable equality/goal state threaded across `p2_run_proof_stmts_inner` and its leaf `StExpr` step helper
+/// so non-recursive tactic arms stay outside the `p2_run_proof_stmts` recursive SCC (keeping stack frame <= 2048B).
+record P2ProofLoopState {
+    cur_lhs_euf Text
+    cur_rhs_euf Text
+    cur_lhs_txt Text
+    cur_rhs_txt Text
+    cur_goal_txt Text
+    goal_closed Bool
+    saw_rw_or_lemma Bool
+    top_level_rw_only Bool
+}
+
+impl P2ByContext {
+    pure fn push_snap(
+        inout self,
+        si Int,
+        line Int,
+        col Int,
+        tactic Text,
+        assumps List[Text],
+        before_goal Text,
+        after_goal Text,
+        status Text,
+        rule Text,
+        detail Text
+    ) {
+        self.snapshots.push(ProofGoalStepSnapshot {
+                step_index = si, line = line, col = col,
+                tactic = tactic, assumptions = assumps,
+                goal_before = before_goal, goal_after = after_goal,
+                status = status, kernel_rule = rule, detail = detail
+        })
+    }
+}
+
+impl L0Verifier {
+    /// Non-recursive leaf dispatcher for `StExpr` tactic/lemma calls inside a proof block
+    /// (outlined from `p2_run_proof_stmts_inner` to keep the recursive-SCC stack frame well below 2048B on x86_64).
+    pure fn p2_run_proof_expr_step(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        si Int,
+        before_goal Text,
+        assumps_now List[Text],
+        is_eq_goal Bool,
+        goal_eid syntax.ExprId,
+        eq_lhs_eid syntax.ExprId,
+        eq_rhs_eid syntax.ExprId,
+        orig_lhs_euf Text,
+        orig_rhs_euf Text,
+        inout ls P2ProofLoopState,
+        inout bctx P2ByContext,
+        types TypeTable
+    ) Result[Bool, Text] {
+        let call_txt = syntax.SyntaxFmt.expr_to_text(arena, st.expr)
+        let (cname, cargs) = match p2_extract_call_name_args(arena, st.expr) {
+            Some(p) => p
+            None => {
+                let emsg = "unsupported proof step `" ++ call_txt ++ "` inside proof block"
+                bctx.push_snap(
+                    si,
+                    st.span.line,
+                    st.span.col,
+                    call_txt,
+                    assumps_now,
+                    before_goal,
+                    before_goal,
+                    "failed",
+                    "",
+                    emsg
+                )
+                return Err(emsg)
+            }
+        }
+        let tk = CheckedTacticKind.parse_name(cname)
+        match tk {
+            CheckedTacticKind.TacSorry => {
+                bctx.has_sorry = true
+                let emsg = "unfinished proof hole `sorry()` in proof block"
+                bctx.push_snap(
+                    si,
+                    st.span.line,
+                    st.span.col,
+                    "sorry()",
+                    assumps_now,
+                    before_goal,
+                    before_goal,
+                    "sorry",
+                    "",
+                    emsg
+                )
+                return Err(emsg)
+            }
+            CheckedTacticKind.TacReveal => {
+                if cargs.len() != 1 {
+                    return Err("`reveal(...)` expects exactly 1 function identifier")
+                }
+                let fn_nm = match arena_get_expr(arena, cargs[0]) {
+                    Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { "" }
+                    None => ""
+                }
+                if fn_nm.is_empty() || self.p2_find_fn_decl(arena, fn_nm).is_none() {
+                    return Err("`reveal(" ++ fn_nm ++ ")` references unknown function")
+                }
+                if !list_has_text(bctx.revealed_fns, fn_nm) {
+                    bctx.revealed_fns.push(fn_nm)
+                }
+                bctx.push_snap(
+                    si,
+                    st.span.line,
+                    st.span.col,
+                    "reveal(" ++ fn_nm ++ ")",
+                    assumps_now,
+                    before_goal,
+                    ls.cur_goal_txt,
+                    "applied",
+                    "",
+                    "scoped reveal active in this block only"
+                )
+            }
+            CheckedTacticKind.TacRfl => {
+                if cargs.len() != 0 {
+                    return Err("`" ++ cname ++ "()` takes 0 arguments")
+                }
+                if !is_eq_goal {
+                    return Err("`" ++ cname ++ "()` requires an equality goal `lhs == rhs`")
+                }
+                let proved_by_top_trans = ls.saw_rw_or_lemma && ls.top_level_rw_only && ls.cur_lhs_euf == ls.cur_rhs_euf
+                if !proved_by_top_trans {
+                    match self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types) {
+                        Err(nan_err) => {
+                            bctx.push_snap(
+                                si,
+                                st.span.line,
+                                st.span.col,
+                                cname ++ "()",
+                                assumps_now,
+                                before_goal,
+                                before_goal,
+                                "failed",
+                                "",
+                                nan_err
+                            )
+                            return Err(nan_err)
+                        }
+                        Ok(_) => {}
+                    }
+                }
+                var matched_rfl = ls.cur_lhs_euf == ls.cur_rhs_euf
+                if !matched_rfl && !ls.saw_rw_or_lemma {
+                    var unf_eqs List[(Text, Text)] = []
+                    let ul = self.p2_unfold_euf(arena, eq_lhs_eid, bctx.revealed_fns, unf_eqs, 0)
+                    let ur = self.p2_unfold_euf(arena, eq_rhs_eid, bctx.revealed_fns, unf_eqs, 0)
+                    if ul == ur {
+                        var ui = 0
+                        while ui < unf_eqs.len() {
+                            bctx.push_euf_eq(unf_eqs[ui].0, unf_eqs[ui].1)
+                            ui = v_inc(ui)
+                        }
+                        matched_rfl = true
+                    } else {
+                        match eval_const_int_in_env(arena, eq_lhs_eid, bctx.env, 0) {
+                            Some(lv) => match eval_const_int_in_env(arena, eq_rhs_eid, bctx.env, 0) {
+                                Some(rv) => if lv == rv {
+                                    let cv = if lv < 0 { "un_neg(" ++ text.from_int(wrapping { 0 - lv }) ++ ")" } else { text.from_int(lv) }
+                                    bctx.push_euf_eq(orig_lhs_euf, cv)
+                                    bctx.push_euf_eq(orig_rhs_euf, cv)
+                                    matched_rfl = true
+                                }
+                                None => {}
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                if !matched_rfl {
+                    let emsg = "`" ++ cname ++ "()` failed: `" ++ ls.cur_lhs_txt ++ "` and `" ++ ls.cur_rhs_txt ++ "` are not definitionally equal"
+                    bctx.push_snap(
+                        si,
+                        st.span.line,
+                        st.span.col,
+                        cname ++ "()",
+                        assumps_now,
+                        before_goal,
+                        before_goal,
+                        "failed",
+                        "",
+                        emsg
+                    )
+                    return Err(emsg)
+                }
+                bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                ls.goal_closed = true
+                ls.cur_goal_txt = "QED (0 goals)"
+                bctx.push_snap(
+                    si,
+                    st.span.line,
+                    st.span.col,
+                    cname ++ "()",
+                    assumps_now,
+                    before_goal,
+                    ls.cur_goal_txt,
+                    "proved",
+                    "EufUnsat",
+                    "reflexivity certified by taut-kernel EufUnsat"
+                )
+            }
+            CheckedTacticKind.TacRw | CheckedTacticKind.TacRwRev => {
+                if cargs.len() != 1 {
+                    return Err("`" ++ cname ++ "(...)` expects exactly 1 hypothesis or lemma argument")
+                }
+                if !is_eq_goal {
+                    return Err("`" ++ cname ++ "(...)` requires an equality goal `lhs == rhs`")
+                }
+                let eq = match self.p2_resolve_rw_arg(arena, cargs[0], bctx, types) {
+                    Ok(v) => v
+                    Err(e) => {
+                        bctx.push_snap(
+                            si,
+                            st.span.line,
+                            st.span.col,
+                            call_txt,
+                            assumps_now,
+                            before_goal,
+                            before_goal,
+                            "failed",
+                            "",
+                            e
+                        )
+                        return Err(e)
+                    }
+                }
+                let is_rev = tk.tag() == CheckedTacticKind.TacRwRev.tag()
+                let src_euf = if is_rev { eq.rhs_euf } else { eq.lhs_euf }
+                let dst_euf = if is_rev { eq.lhs_euf } else { eq.rhs_euf }
+                let src_txt = if is_rev { eq.rhs_text } else { eq.lhs_text }
+                let dst_txt = if is_rev { eq.lhs_text } else { eq.rhs_text }
+                bctx.push_dep(eq.dep_name)
+                if !eq.lhs_eid.is_some() {
+                    ls.top_level_rw_only = false
+                }
+                var applied = false
+                match p2_euf_try_replace(ls.cur_lhs_euf, src_euf, dst_euf) {
+                    Some(next_l) => {
+                        if ls.cur_lhs_euf != src_euf {
+                            ls.top_level_rw_only = false
+                        }
+                        bctx.steps.push(KernelStepSpec.equal_subst(src_euf, dst_euf, ls.cur_lhs_euf, next_l))
+                        bctx.push_euf_eq(src_euf, dst_euf)
+                        ls.cur_lhs_euf = next_l
+                        if !src_txt.is_empty() && ls.cur_lhs_txt.contains(src_txt) {
+                            ls.cur_lhs_txt = ls.cur_lhs_txt.replace_all(src_txt, dst_txt)
+                        }
+                        applied = true
+                    }
+                    None => match p2_euf_try_replace(ls.cur_rhs_euf, src_euf, dst_euf) {
+                        Some(next_r) => {
+                            if ls.cur_rhs_euf != src_euf {
+                                ls.top_level_rw_only = false
+                            }
+                            bctx.steps.push(KernelStepSpec.equal_subst(src_euf, dst_euf, ls.cur_rhs_euf, next_r))
+                            bctx.push_euf_eq(src_euf, dst_euf)
+                            ls.cur_rhs_euf = next_r
+                            if !src_txt.is_empty() && ls.cur_rhs_txt.contains(src_txt) {
+                                ls.cur_rhs_txt = ls.cur_rhs_txt.replace_all(src_txt, dst_txt)
+                            }
+                            applied = true
+                        }
+                        None => {}
+                    }
+                }
+                if !applied {
+                    let emsg = "`" ++ call_txt ++ "` did not match subterm `" ++ src_txt ++ "` in goal `" ++ before_goal ++ "`"
+                    bctx.push_snap(
+                        si,
+                        st.span.line,
+                        st.span.col,
+                        call_txt,
+                        assumps_now,
+                        before_goal,
+                        before_goal,
+                        "failed",
+                        "",
+                        emsg
+                    )
+                    return Err(emsg)
+                }
+                ls.saw_rw_or_lemma = true
+                ls.cur_goal_txt = ls.cur_lhs_txt ++ " == " ++ ls.cur_rhs_txt
+                bctx.push_snap(
+                    si,
+                    st.span.line,
+                    st.span.col,
+                    call_txt,
+                    assumps_now,
+                    before_goal,
+                    ls.cur_goal_txt,
+                    "applied",
+                    "EqualSubst",
+                    "rewrote `" ++ src_txt ++ "` -> `" ++ dst_txt ++ "`"
+                )
+            }
+            CheckedTacticKind.TacOmega => {
+                if cargs.len() != 0 {
+                    return Err("`omega()` takes 0 arguments")
+                }
+                var om_steps List[KernelStepSpec] = []
+                let om_res = if !goal_eid.is_some() && is_eq_goal {
+                    self.p2_try_omega_eq(arena, eq_lhs_eid, eq_rhs_eid, bctx, types, om_steps)
+                } else {
+                    self.p2_try_omega(arena, goal_eid, bctx, types, om_steps, 0)
+                }
+                match om_res {
+                    Err(oe) => {
+                        bctx.push_snap(
+                            si,
+                            st.span.line,
+                            st.span.col,
+                            "omega()",
+                            assumps_now,
+                            before_goal,
+                            before_goal,
+                            "failed",
+                            "",
+                            oe
+                        )
+                        return Err(oe)
+                    }
+                    Ok(_) => {
+                        var k = 0
+                        while k < om_steps.len() {
+                            bctx.steps.push(om_steps[k])
+                            k = v_inc(k)
+                        }
+                        ls.goal_closed = true
+                        ls.cur_goal_txt = "QED (0 goals)"
+                        bctx.push_snap(
+                            si,
+                            st.span.line,
+                            st.span.col,
+                            "omega()",
+                            assumps_now,
+                            before_goal,
+                            ls.cur_goal_txt,
+                            "proved",
+                            "FarkasUnsat",
+                            "linear arithmetic certified by taut-kernel FarkasUnsat"
+                        )
+                    }
+                }
+            }
+            CheckedTacticKind.TacBv => {
+                if cargs.len() != 0 {
+                    return Err("`bv()` takes 0 arguments")
+                }
+                var bv_steps List[KernelStepSpec] = []
+                let bv_res = if !goal_eid.is_some() && is_eq_goal {
+                    self.p2_try_bv_rel(
+                        arena, syntax.BinOpKind.BinEq.tag(), eq_lhs_eid, eq_rhs_eid, bctx, types, bv_steps
+                    )
+                } else {
+                    self.p2_try_bv(arena, goal_eid, bctx, types, bv_steps, 0)
+                }
+                match bv_res {
+                    Err(be) => {
+                        bctx.push_snap(
+                            si,
+                            st.span.line,
+                            st.span.col,
+                            "bv()",
+                            assumps_now,
+                            before_goal,
+                            before_goal,
+                            "failed",
+                            "",
+                            be
+                        )
+                        return Err(be)
+                    }
+                    Ok(_) => {
+                        var k = 0
+                        while k < bv_steps.len() {
+                            bctx.steps.push(bv_steps[k])
+                            k = v_inc(k)
+                        }
+                        ls.goal_closed = true
+                        ls.cur_goal_txt = "QED (0 goals)"
+                        bctx.push_snap(
+                            si,
+                            st.span.line,
+                            st.span.col,
+                            "bv()",
+                            assumps_now,
+                            before_goal,
+                            ls.cur_goal_txt,
+                            "proved",
+                            "BvBoundsUnsat",
+                            "bitvector bounds certified by taut-kernel BvBoundsUnsat"
+                        )
+                    }
+                }
+            }
+            CheckedTacticKind.TacCalc | CheckedTacticKind.TacAssert | CheckedTacticKind.TacLemma
+                | CheckedTacticKind.TacUnknown => {
+                let d85_op = D85TacticOp.parse_name(cname)
+                if d85_op.tag() != D85TacticOp.D85Unknown.tag() {
+                    if !d85_op.arity_ok(cargs.len()) {
+                        return Err("tactic `" ++ call_txt ++ "` invalid argument count")
+                    }
+                    var d85_status = "applied"
+                    var d85_rule = "EufUnsat"
+                    var d85_detail = ""
+                    if d85_op.tag() == D85TacticOp.D85Sym.tag() {
+                        if !is_eq_goal { return Err("`sym()` requires an equality goal `lhs == rhs`") }
+                        let te = ls.cur_lhs_euf; ls.cur_lhs_euf = ls.cur_rhs_euf; ls.cur_rhs_euf = te
+                        let tt = ls.cur_lhs_txt; ls.cur_lhs_txt = ls.cur_rhs_txt; ls.cur_rhs_txt = tt
+                        ls.saw_rw_or_lemma = true
+                        ls.cur_goal_txt = ls.cur_lhs_txt ++ " == " ++ ls.cur_rhs_txt
+                        d85_detail = "applied equality symmetry"
+                    } else if d85_op.tag() == D85TacticOp.D85Exact.tag() {
+                        if cargs.len() < 1 { return Err("`exact(...)` requires 1 argument") }
+                        let eq = self.p2_resolve_rw_arg(arena, cargs[0], bctx, types)?
+                        if !is_eq_goal || !((eq.lhs_euf == ls.cur_lhs_euf && eq.rhs_euf == ls.cur_rhs_euf)
+                            || (eq.lhs_euf == ls.cur_rhs_euf && eq.rhs_euf == ls.cur_lhs_euf)) {
+                            return Err("`exact(...)` hypothesis does not match goal `" ++ before_goal ++ "`")
+                        }
+                        bctx.push_dep(eq.dep_name)
+                        bctx.push_euf_eq(eq.lhs_euf, eq.rhs_euf)
+                        bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                        ls.goal_closed = true
+                        ls.cur_goal_txt = "QED (0 goals)"
+                        d85_status = "proved"
+                        d85_detail = "discharged by exact hypothesis"
+                    } else if d85_op.tag() == D85TacticOp.D85Assumption.tag()
+                        || d85_op.tag() == D85TacticOp.D85Trivial.tag() {
+                        var closed_at = false
+                        if is_eq_goal {
+                            let n_eqs = bctx.eqs.len()
+                            var ei = 0
+                            while ei < n_eqs && ei < bctx.eqs.len()
+                                invariant ei >= 0
+                            {
+                                let eq = bctx.eqs[ei]
+                                if (eq.lhs_euf == ls.cur_lhs_euf && eq.rhs_euf == ls.cur_rhs_euf)
+                                    || (eq.lhs_euf == ls.cur_rhs_euf && eq.rhs_euf == ls.cur_lhs_euf) {
+                                    bctx.push_euf_eq(eq.lhs_euf, eq.rhs_euf)
+                                    bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                                    closed_at = true
+                                    break
+                                }
+                                ei = v_inc(ei)
+                            }
+                            if !closed_at && d85_op.tag() == D85TacticOp.D85Trivial.tag()
+                                && ls.cur_lhs_euf == ls.cur_rhs_euf {
+                                discard self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types)?
+                                bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                                closed_at = true
+                            }
+                        } else if d85_op.tag() == D85TacticOp.D85Trivial.tag()
+                            && syntax.d85_strip_parens(ls.cur_goal_txt) == "true" {
+                            bctx.steps.push(KernelStepSpec.euf([], "bool_true", "bool_true"))
+                            closed_at = true
+                        }
+                        if !closed_at {
+                            return Err("`" ++ call_txt ++ "` failed on `" ++ before_goal ++ "`")
+                        }
+                        ls.goal_closed = true
+                        ls.cur_goal_txt = "QED (0 goals)"
+                        d85_status = "proved"
+                        d85_detail = "discharged by `" ++ call_txt ++ "`"
+                    } else if d85_op.tag() == D85TacticOp.D85Simp.tag() {
+                        if !is_eq_goal || ptac_simp_term(ls.cur_lhs_txt, 0) != ptac_simp_term(ls.cur_rhs_txt, 0) {
+                            return Err("`simp()` failed to simplify `" ++ before_goal ++ "` to an identity")
+                        }
+                        discard self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types)?
+                        var om_steps List[KernelStepSpec] = []
+                        if self.p2_try_omega_eq(arena, eq_lhs_eid, eq_rhs_eid, bctx, types, om_steps).is_ok() {
+                            var k = 0
+                            while k < om_steps.len()
+                                invariant k >= 0
+                            {
+                                bctx.steps.push(om_steps[k])
+                                k = v_inc(k)
+                            }
+                        } else {
+                            bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                        }
+                        ls.goal_closed = true
+                        ls.cur_goal_txt = "QED (0 goals)"
+                        d85_status = "proved"
+                        d85_rule = "FarkasUnsat"
+                        d85_detail = "algebraic simplification certified"
+                    } else if d85_op.tag() == D85TacticOp.D85Contradiction.tag() {
+                        if !bctx.env.is_unreachable() {
+                            return Err("`contradiction()` failed: path is reachable and consistent")
+                        }
+                        bctx.steps.push(KernelStepSpec.euf([], "v_contra", "v_contra"))
+                        ls.goal_closed = true
+                        ls.cur_goal_txt = "QED (0 goals)"
+                        d85_status = "proved"
+                        d85_detail = "unreachable contradictory context"
+                    } else if d85_op.tag() == D85TacticOp.D85Have.tag() {
+                        if cargs.len() < 2 { return Err("`have(...)` requires 2 arguments") }
+                        let hnm = syntax.SyntaxFmt.expr_to_text(arena, cargs[0]).trim()
+                        let hpred = cargs[1]
+                        var h_steps List[KernelStepSpec] = []
+                        if self.p2_try_omega(arena, hpred, bctx, types, h_steps, 0).is_err() {
+                            let prev_sup = self.suppress_diags; self.suppress_diags = true
+                            let hr = self.verify_pred_expr(
+                                arena, hpred, true, bctx.env, syntax.ExprId.none(), Interval.top(), false, types, 0
+                            )
+                            self.suppress_diags = prev_sup
+                            if hr.status.tag() != ClauseStatus.Proved.tag() {
+                                return Err("`have(" ++ hnm ++ ", ...)` could not prove intermediate fact")
+                            }
+                        } else {
+                            var k = 0
+                            while k < h_steps.len()
+                                invariant k >= 0
+                            {
+                                bctx.steps.push(h_steps[k])
+                                k = v_inc(k)
+                            }
+                        }
+                        refine_env_from_cond(arena, hpred, true, bctx.env, 0)
+                        match arena_get_expr(arena, hpred) {
+                            Some(he) => if he.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                                && he.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+                                let le = p2_expr_to_euf(arena, he.lhs, 0); let re = p2_expr_to_euf(arena, he.rhs, 0)
+                                bctx.eqs.push(ProofEqFact {
+                                        name = hnm, lhs_eid = he.lhs, rhs_eid = he.rhs,
+                                        lhs_text = syntax.SyntaxFmt.expr_to_text(arena, he.lhs),
+                                        rhs_text = syntax.SyntaxFmt.expr_to_text(arena, he.rhs),
+                                        lhs_euf = le, rhs_euf = re, dep_name = ""
+                                })
+                                bctx.push_euf_eq(le, re)
+                            }
+                            None => {}
+                        }
+                        d85_rule = "FarkasUnsat"
+                        d85_detail = "proved and introduced `" ++ hnm ++ "`"
+                    } else if d85_op.tag() == D85TacticOp.D85Intro.tag()
+                        || d85_op.tag() == D85TacticOp.D85Intros.tag() {
+                        d85_rule = ""
+                        d85_detail = "introduced proof binder(s)"
+                    } else {
+                        return Err("tactic `" ++ call_txt ++ "` is not applicable to goal `" ++ before_goal ++ "`")
+                    }
+                    bctx.push_snap(
+                        si,
+                        st.span.line,
+                        st.span.col,
+                        call_txt,
+                        assumps_now,
+                        before_goal,
+                        ls.cur_goal_txt,
+                        d85_status,
+                        d85_rule,
+                        d85_detail
+                    )
+                } else {
+                    match self.p2_resolve_lemma_eq(arena, st.expr, bctx, types) {
+                        Err(le) => {
+                            let emsg = "unknown tactic or unverified lemma `" ++ call_txt ++ "`: " ++ le
+                            bctx.push_snap(
+                                si,
+                                st.span.line,
+                                st.span.col,
+                                call_txt,
+                                assumps_now,
+                                before_goal,
+                                before_goal,
+                                "failed",
+                                "",
+                                emsg
+                            )
+                            return Err(emsg)
+                        }
+                        Ok(eq) => {
+                            bctx.push_dep(eq.dep_name)
+                            bctx.eqs.push(eq)
+                            bctx.push_euf_eq(eq.lhs_euf, eq.rhs_euf)
+                            ls.saw_rw_or_lemma = true
+                            var step_rule = "EufUnsat"
+                            if is_eq_goal {
+                                if (eq.lhs_euf == ls.cur_lhs_euf && eq.rhs_euf == ls.cur_rhs_euf)
+                                    || (eq.lhs_euf == ls.cur_rhs_euf && eq.rhs_euf == ls.cur_lhs_euf) {
+                                    bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                                    ls.goal_closed = true
+                                    ls.cur_goal_txt = "QED (0 goals)"
+                                } else {
+                                    match p2_euf_try_replace(ls.cur_lhs_euf, eq.lhs_euf, eq.rhs_euf) {
+                                        Some(nl) => {
+                                            if ls.cur_lhs_euf != eq.lhs_euf {
+                                                ls.top_level_rw_only = false
+                                            }
+                                            bctx.steps.push(KernelStepSpec.equal_subst(eq.lhs_euf, eq.rhs_euf, ls.cur_lhs_euf, nl))
+                                            ls.cur_lhs_euf = nl
+                                            if !eq.lhs_text.is_empty() && ls.cur_lhs_txt.contains(eq.lhs_text) {
+                                                ls.cur_lhs_txt = ls.cur_lhs_txt.replace_all(eq.lhs_text, eq.rhs_text)
+                                            }
+                                            ls.cur_goal_txt = ls.cur_lhs_txt ++ " == " ++ ls.cur_rhs_txt
+                                            step_rule = "EqualSubst"
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            bctx.push_snap(
+                                si,
+                                st.span.line,
+                                st.span.col,
+                                call_txt,
+                                assumps_now,
+                                before_goal,
+                                ls.cur_goal_txt,
+                                if ls.goal_closed { "proved" } else { "applied" },
+                                step_rule,
+                                "applied verified lemma `" ++ eq.dep_name ++ "`"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+}

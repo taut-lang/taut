@@ -32,29 +32,30 @@ impl AstLowerer {
     /// Resolves `collections.Map[K, V]` / `Map[K, V]` retaining `V`'s `MirType` key in `elem_name`.
     pure fn resolve_map_type_node(self, tn syntax.TypeNode, depth Int) MirType {
         let vty = if tn.args.len() >= 2 { self.resolve_type_id(tn.args[1], mir_inc(depth)) } else { MirType.int64() }
-        var mty = MirType.record_ty("Map", 3)
+        var mty = MirType.record_ty("Map", 4)
         mty.elem_name = AstLowerer.mir_type_key(vty)
         mty
     }
 
-    /// Dispatches `Map` methods to RC-safe scalar (`_i`) vs heap-pointer (`_p`) shim variants.
+    /// Dispatches `Map` methods to RC-safe scalar (`_i`), 0-offset RC (`_p`), vs `-16`-offset `Text` (`_t`) variants.
     pure fn resolve_place_or_map_method(self, recv_ty MirType, method Text) Result[Text, Text] {
         if recv_ty.name == "Map" && self.module.find_func("Map__get_i") >= 0 {
-            let is_rc = !recv_ty.elem_name.is_empty() && self.resolve_type_name(recv_ty.elem_name, 0).is_rc_managed()
+            let vty = if !recv_ty.elem_name.is_empty() { self.resolve_type_name(recv_ty.elem_name, 0) } else { MirType.int64() }
+            let is_text = vty.is_text_rc(); let is_rc = !is_text && vty.is_rc_managed()
             if method == "get" {
-                return Ok(if is_rc { "Map__get_p" } else { "Map__get_i" })
+                return Ok(if is_text { "Map__get_t" } else if is_rc { "Map__get_p" } else { "Map__get_i" })
             }
             if method == "set" || method == "insert" {
-                return Ok(if is_rc { "Map__set_p" } else { "Map__set_i" })
+                return Ok(if is_text { "Map__set_t" } else if is_rc { "Map__set_p" } else { "Map__set_i" })
             }
             if method == "values" {
-                return Ok(if is_rc { "Map__values_p" } else { "Map__values_i" })
+                return Ok(if is_text { "Map__values_t" } else if is_rc { "Map__values_p" } else { "Map__values_i" })
             }
         }
         self.find_method_func(recv_ty.name, method, 0)
     }
 
-    /// Refines `Map__get_{i,p}` / `Map__values_{i,p}` call result `MirType` to `Option[V]` / `List[V]`.
+    /// Refines `Map__get_{i,p,t}` / `Map__values_{i,p,t}` call result `MirType` to `Option[V]` / `List[V]`.
     pure fn refine_map_call_result_ty(inout self, dst MirValId, recv_ty MirType, callee Text) {
         if recv_ty.name != "Map" || recv_ty.elem_name.is_empty() {
             return
@@ -63,9 +64,9 @@ impl AstLowerer {
         if idx < 0 || idx >= self.val_tys.len() {
             return
         }
-        if callee == "Map__get_i" || callee == "Map__get_p" {
+        if callee.match("Map__get_i" | "Map__get_p" | "Map__get_t") {
             self.val_tys[idx] = MirType.enum_of("Option", recv_ty.elem_name)
-        } else if callee == "Map__values_i" || callee == "Map__values_p" {
+        } else if callee.match("Map__values_i" | "Map__values_p" | "Map__values_t") {
             self.val_tys[idx] = MirType.list_of(recv_ty.elem_name)
         }
     }
@@ -1230,109 +1231,26 @@ pure fn std_shim_json_src() Text {
 pure fn std_shim_collections_src() Text {
     let b = text.TextBuilder.new()
     b.push(
-        "pub record Map {\n"
-        ++ "    pub keys List[Text]\n"
-        ++ "    pub vals_i List[Int]\n"
-        ++ "    pub vals_p List[Text]\n"
-        ++ "}\n"
-        ++ "impl Map {\n"
-        ++ "    pub pure fn new() Map {\n"
-        ++ "        Map { keys = [], vals_i = [], vals_p = [] }\n"
-        ++ "    }\n"
-        ++ "    pub pure fn len(self) Int { len(self.keys) }\n"
-        ++ "    pub pure fn is_empty(self) Bool { len(self.keys) == 0 }\n"
-        ++ "    pub pure fn keys(self) List[Text] { self.keys }\n"
-        ++ "    pub pure fn values_i(self) List[Int] { self.vals_i }\n"
-        ++ "    pub pure fn values_p(self) List[Text] { self.vals_p }\n"
+        "pub record Map {\n    pub keys List[Text]\n    pub vals_i List[Int]\n    pub vals_p List[Bytes]\n    pub vals_t List[Text]\n}\n"
+        ++ "impl Map {\n    pub pure fn new() Map { Map { keys = [], vals_i = [], vals_p = [], vals_t = [] } }\n"
+        ++ "    pub pure fn len(self) Int { len(self.keys) }\n    pub pure fn is_empty(self) Bool { len(self.keys) == 0 }\n"
+        ++ "    pub pure fn keys(self) List[Text] { self.keys }\n    pub pure fn values_i(self) List[Int] { self.vals_i }\n"
+        ++ "    pub pure fn values_p(self) List[Bytes] { self.vals_p }\n    pub pure fn values_t(self) List[Text] { self.vals_t }\n"
         ++ "    pub pure fn values(self) List[Int] { self.vals_i }\n"
-        ++ "    pub pure fn clear(inout self) {\n"
-        ++ "        self.keys = []\n"
-        ++ "        self.vals_i = []\n"
-        ++ "        self.vals_p = []\n"
-        ++ "    }\n"
-        ++ "    pub pure fn has(self, k Text) Bool {\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(self.keys) {\n"
-        ++ "            if self.keys[i] == k { return true }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        false\n"
-        ++ "    }\n"
+        ++ "    pub pure fn clear(inout self) { self.keys = []; self.vals_i = []; self.vals_p = []; self.vals_t = [] }\n"
+        ++ "    pub pure fn has(self, k Text) Bool { var i = 0; while i < len(self.keys) { if self.keys[i] == k { return true }; i = i + 1 }; false }\n"
     )
     b.push(
-        "    pub pure fn get_i(self, k Text) Option[Int] {\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(self.keys) && i < len(self.vals_i) {\n"
-        ++ "            if self.keys[i] == k { return Some(self.vals_i[i]) }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        None\n"
-        ++ "    }\n"
-        ++ "    pub pure fn get_p(self, k Text) Option[Text] {\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(self.keys) && i < len(self.vals_p) {\n"
-        ++ "            if self.keys[i] == k { return Some(self.vals_p[i]) }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        None\n"
-        ++ "    }\n"
-        ++ "    pub pure fn set_i(inout self, k Text, v Int) {\n"
-        ++ "        var ks = self.keys\n"
-        ++ "        var vs = self.vals_i\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(ks) && i < len(vs) {\n"
-        ++ "            if ks[i] == k {\n"
-        ++ "                vs[i] = v\n"
-        ++ "                self.vals_i = vs\n"
-        ++ "                return\n"
-        ++ "            }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        ks.push(k)\n"
-        ++ "        vs.push(v)\n"
-        ++ "        self.keys = ks\n"
-        ++ "        self.vals_i = vs\n"
-        ++ "    }\n"
-    )
-    b.push(
-        "    pub pure fn set_p(inout self, k Text, v Text) {\n"
-        ++ "        var ks = self.keys\n"
-        ++ "        var vs = self.vals_p\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(ks) && i < len(vs) {\n"
-        ++ "            if ks[i] == k {\n"
-        ++ "                vs[i] = v\n"
-        ++ "                self.vals_p = vs\n"
-        ++ "                return\n"
-        ++ "            }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        ks.push(k)\n"
-        ++ "        vs.push(v)\n"
-        ++ "        self.keys = ks\n"
-        ++ "        self.vals_p = vs\n"
-        ++ "    }\n"
-        ++ "    pub pure fn get(self, k Text) Option[Int] { self.get_i(k) }\n"
-        ++ "    pub pure fn set(inout self, k Text, v Int) { self.set_i(k, v) }\n"
-        ++ "    pub pure fn insert(inout self, k Text, v Int) { self.set_i(k, v) }\n"
-        ++ "    pub pure fn remove(inout self, k Text) {\n"
-        ++ "        var ks List[Text] = []\n"
-        ++ "        var vi List[Int] = []\n"
-        ++ "        var vp List[Text] = []\n"
-        ++ "        var i = 0\n"
-        ++ "        while i < len(self.keys) {\n"
-        ++ "            if self.keys[i] != k {\n"
-        ++ "                ks.push(self.keys[i])\n"
-        ++ "                if i < len(self.vals_i) { vi.push(self.vals_i[i]) }\n"
-        ++ "                if i < len(self.vals_p) { vp.push(self.vals_p[i]) }\n"
-        ++ "            }\n"
-        ++ "            i = i + 1\n"
-        ++ "        }\n"
-        ++ "        self.keys = ks\n"
-        ++ "        self.vals_i = vi\n"
-        ++ "        self.vals_p = vp\n"
-        ++ "    }\n"
-        ++ "}\n"
+        "    pub pure fn get_i(self, k Text) Option[Int] { var i = 0; while i < len(self.keys) && i < len(self.vals_i) { if self.keys[i] == k { return Some(self.vals_i[i]) }; i = i + 1 }; None }\n"
+        ++ "    pub pure fn get_p(self, k Text) Option[Bytes] { var i = 0; while i < len(self.keys) && i < len(self.vals_p) { if self.keys[i] == k { return Some(self.vals_p[i]) }; i = i + 1 }; None }\n"
+        ++ "    pub pure fn get_t(self, k Text) Option[Text] { var i = 0; while i < len(self.keys) && i < len(self.vals_t) { if self.keys[i] == k { return Some(self.vals_t[i]) }; i = i + 1 }; None }\n"
+        ++ "    pub pure fn set_i(inout self, k Text, v Int) { var ks = self.keys; var vs = self.vals_i; var i = 0; while i < len(ks) && i < len(vs) { if ks[i] == k { vs[i] = v; self.vals_i = vs; return }; i = i + 1 }; ks.push(k); vs.push(v); self.keys = ks; self.vals_i = vs }\n"
+        ++ "    pub pure fn set_p(inout self, k Text, v Bytes) { var ks = self.keys; var vs = self.vals_p; var i = 0; while i < len(ks) && i < len(vs) { if ks[i] == k { vs[i] = v; self.vals_p = vs; return }; i = i + 1 }; ks.push(k); vs.push(v); self.keys = ks; self.vals_p = vs }\n"
+        ++ "    pub pure fn set_t(inout self, k Text, v Text) { var ks = self.keys; var vs = self.vals_t; var i = 0; while i < len(ks) && i < len(vs) { if ks[i] == k { vs[i] = v; self.vals_t = vs; return }; i = i + 1 }; ks.push(k); vs.push(v); self.keys = ks; self.vals_t = vs }\n"
+        ++ "    pub pure fn get(self, k Text) Option[Int] { self.get_i(k) }\n    pub pure fn set(inout self, k Text, v Int) { self.set_i(k, v) }\n    pub pure fn insert(inout self, k Text, v Int) { self.set_i(k, v) }\n"
+        ++ "    pub pure fn remove(inout self, k Text) {\n        var ks List[Text] = []; var vi List[Int] = []; var vp List[Bytes] = []; var vt List[Text] = []; var i = 0\n"
+        ++ "        while i < len(self.keys) { if self.keys[i] != k { ks.push(self.keys[i]); if i < len(self.vals_i) { vi.push(self.vals_i[i]) }; if i < len(self.vals_p) { vp.push(self.vals_p[i]) }; if i < len(self.vals_t) { vt.push(self.vals_t[i]) } }; i = i + 1 }\n"
+        ++ "        self.keys = ks; self.vals_i = vi; self.vals_p = vp; self.vals_t = vt\n    }\n}\n"
     )
     b.finish()
 }

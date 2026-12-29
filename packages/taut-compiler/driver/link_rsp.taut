@@ -359,7 +359,7 @@ impl CompilerPipeline {
                 mod_name = mod_name, kbc_path = kbc_path, kbc_bytes = ArtifactBytes.from(final_kbc.len()),
                 kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = rc_plans, gate = spec.GateVerdict.GateSkipped,
                 check_stats = CheckSummary.ok_empty(), cov_mode_label = cov_stamp.mode.label(),
-                pkg_kbc_hits = 0, pkg_kbc_misses = 0,
+                pkg_kbc_hits = 0, pkg_kbc_misses = 0, unit_kbcs = [],
                 exported_syms = exported_syms, hdr_src = "", rec_json = ""
         })
     }

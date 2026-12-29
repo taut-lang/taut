@@ -1,0 +1,1297 @@
+// packages/taut-compiler/driver/daemon.taut
+// Persistent Pure-Taut Warm Compiler Daemon (`tautc daemon` / `tautd`, Sprint C2 Pillar 4):
+//   - Zero-C-shim cross-platform atomic mailbox IPC (`$CACHE_DIR/tautd/{inbox,outbox,tautd.state.json}`)
+//     authenticated by a per-instance 64-hex SHA-256 nonce and PID liveness check.
+//   - Warm in-RAM caches for verified `check` (including `--proof-coverage`), `build`, and `run`,
+//     backed by Pillar 1 binary `.tautmeta.bin` and Pillar 2 per-package `.o` object cache.
+//   - Fail-closed Disk-Dominates-RAM Coherence (`Stage3ExtremeVelocityDaemonSoundness.lean`):
+//     BEFORE serving ANY cached entry from RAM, the daemon re-scans and SHA-256 hashes every tracked
+//     source, `taut.toml`, transitive path-dep, external Lean pin, and output artifact on disk.
+//     Any edit, addition, or deletion immediately invalidates RAM and re-executes cleanly.
+//   - Transparent client fallback: `tautc <check|build|run|test> --daemon ...` seamlessly falls back
+//     to direct execution whenever no live daemon is listening.
+
+import std.crypto
+import std.encoding.json
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.sync
+import std.text
+import std.time
+import taut_compiler.loader
+import taut_compiler_driver.spec
+
+pub const DAEMON_STATE_SCHEMA Text = "tautd-state-v1"
+pub const DAEMON_REQ_SCHEMA Text = "tautd-req-v1"
+pub const DAEMON_RESP_SCHEMA Text = "tautd-resp-v1"
+pub const DAEMON_POLL_MS Int = 2
+pub const DAEMON_DEFAULT_IDLE_MS Int = 300000
+pub const DAEMON_CLIENT_TIMEOUT_MS Int = 120000
+pub const DAEMON_MAX_RAM_ENTRIES Int = 128
+
+pub record DaemonState {
+    pub pid               Int
+    pub nonce             Text
+    pub cache_dir         Text
+    pub started_s         Int
+    pub last_active_s     Int
+    pub requests_served   Int
+    pub ram_hits          Int
+    pub ram_misses        Int
+    pub ram_invalidations Int
+    pub running           Bool
+}
+
+impl DaemonState {
+    pub pure fn stopped(cache_dir Text) DaemonState
+        ensures !result.running && result.pid == 0
+    {
+        DaemonState {
+            pid = 0, nonce = "", cache_dir = cache_dir, started_s = 0, last_active_s = 0,
+            requests_served = 0, ram_hits = 0, ram_misses = 0, ram_invalidations = 0, running = false
+        }
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("schema", json.JStr(DAEMON_STATE_SCHEMA))
+        .set("running", json.JBool(self.running))
+        .set("pid", json.JInt(self.pid))
+        .set("nonce", json.JStr(self.nonce))
+        .set("cache_dir", json.JStr(self.cache_dir))
+        .set("started_s", json.JInt(self.started_s))
+        .set("last_active_s", json.JInt(self.last_active_s))
+        .set("requests_served", json.JInt(self.requests_served))
+        .set("ram_hits", json.JInt(self.ram_hits))
+        .set("ram_misses", json.JInt(self.ram_misses))
+        .set("ram_invalidations", json.JInt(self.ram_invalidations))
+        .stringify()
+    }
+
+    pub pure fn from_json(raw Text) Option[DaemonState]
+        ensures match result { Some(_) => raw.len() > 0, None => true }
+    {
+        if raw.len() == 0 { return None }
+        let jv = match json.JsonValue.parse(raw) {
+            Ok(v) => v
+            Err(_) => { return None }
+        }
+        if (jv.get_str("schema") ?? "") != DAEMON_STATE_SCHEMA { return None }
+        let pid = jv.get_int("pid") ?? return None
+        let nonce = jv.get_str("nonce") ?? return None
+        if pid <= 0 || nonce.len() != 64 { return None }
+        Some(DaemonState {
+                pid = pid
+                nonce = nonce
+                cache_dir = jv.get_str("cache_dir") ?? ""
+                started_s = jv.get_int("started_s") ?? 0
+                last_active_s = jv.get_int("last_active_s") ?? 0
+                requests_served = jv.get_int("requests_served") ?? 0
+                ram_hits = jv.get_int("ram_hits") ?? 0
+                ram_misses = jv.get_int("ram_misses") ?? 0
+                ram_invalidations = jv.get_int("ram_invalidations") ?? 0
+                running = jv.get_bool("running") ?? false
+        })
+    }
+
+    pub pure fn format_human(self) Text {
+        let b = text.TextBuilder.new()
+        if self.running {
+            b.push("DAEMON RUNNING (pid="); b.push_int(self.pid)
+            b.push(", requests="); b.push_int(self.requests_served)
+            b.push(", ram_hits="); b.push_int(self.ram_hits)
+            b.push(", ram_misses="); b.push_int(self.ram_misses)
+            b.push(", ram_invalidations="); b.push_int(self.ram_invalidations)
+            b.push(", cache_dir="); b.push(self.cache_dir); b.push(")")
+        } else {
+            b.push("DAEMON STOPPED (cache_dir="); b.push(self.cache_dir); b.push(")")
+        }
+        b.finish()
+    }
+}
+
+pub record DaemonRequest {
+    pub req_id Text
+    pub nonce  Text
+    pub cwd    Text
+    pub cmd    Text
+    pub argv   List[Text]
+}
+
+impl DaemonRequest {
+    pub pure fn to_json(self) Text {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < self.argv.len()
+            invariant i >= 0
+        {
+            arr.push(json.JStr(self.argv[i]))
+            i = d_inc(i)
+        }
+        json.JsonValue.object()
+        .set("schema", json.JStr(DAEMON_REQ_SCHEMA))
+        .set("req_id", json.JStr(self.req_id))
+        .set("nonce", json.JStr(self.nonce))
+        .set("cwd", json.JStr(self.cwd))
+        .set("cmd", json.JStr(self.cmd))
+        .set("argv", json.JArr(arr))
+        .stringify()
+    }
+
+    pub pure fn from_json(raw Text) Option[DaemonRequest]
+        ensures match result { Some(_) => raw.len() > 0, None => true }
+    {
+        if raw.len() == 0 { return None }
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != DAEMON_REQ_SCHEMA { return None }
+        let req_id = jv.get_str("req_id") ?? return None
+        let nonce = jv.get_str("nonce") ?? return None
+        let cwd = jv.get_str("cwd") ?? return None
+        let cmd = jv.get_str("cmd") ?? return None
+        if req_id.is_empty() || nonce.len() != 64 || cmd.is_empty() { return None }
+        var argv List[Text] = []
+        match jv.get("argv") {
+            Some(json.JArr(items)) => {
+                var i = 0
+                while i < items.len()
+                    invariant i >= 0
+                {
+                    match items[i] { json.JStr(s) => argv.push(s), _ => { return None } }
+                    i = d_inc(i)
+                }
+            }
+            _ => { return None }
+        }
+        Some(DaemonRequest { req_id = req_id, nonce = nonce, cwd = cwd, cmd = cmd, argv = argv })
+    }
+}
+
+pub record DaemonResponse {
+    pub req_id     Text
+    pub exit_code  Int
+    pub stdout     Text
+    pub stderr     Text
+    pub ram_hit    Bool
+    pub delegated  Bool
+    pub elapsed_ms Int
+}
+
+impl DaemonResponse {
+    pure fn fail(req_id Text, ec Int, msg Text, ms Int) DaemonResponse
+        ensures result.exit_code == ec && !result.ram_hit && !result.delegated
+    {
+        DaemonResponse {
+            req_id = req_id, exit_code = ec, stdout = "", stderr = msg,
+            ram_hit = false, delegated = false, elapsed_ms = ms
+        }
+    }
+
+    pub pure fn to_json(self) Text {
+        json.JsonValue.object()
+        .set("schema", json.JStr(DAEMON_RESP_SCHEMA))
+        .set("req_id", json.JStr(self.req_id))
+        .set("exit_code", json.JInt(self.exit_code))
+        .set("stdout", json.JStr(self.stdout))
+        .set("stderr", json.JStr(self.stderr))
+        .set("ram_hit", json.JBool(self.ram_hit))
+        .set("delegated", json.JBool(self.delegated))
+        .set("elapsed_ms", json.JInt(self.elapsed_ms))
+        .stringify()
+    }
+
+    pub pure fn from_json(raw Text) Option[DaemonResponse]
+        ensures match result { Some(_) => raw.len() > 0, None => true }
+    {
+        if raw.len() == 0 { return None }
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != DAEMON_RESP_SCHEMA { return None }
+        let req_id = jv.get_str("req_id") ?? return None
+        let ec = jv.get_int("exit_code") ?? return None
+        Some(DaemonResponse {
+                req_id = req_id, exit_code = ec, stdout = jv.get_str("stdout") ?? ""
+                stderr = jv.get_str("stderr") ?? "", ram_hit = jv.get_bool("ram_hit") ?? false
+                delegated = jv.get_bool("delegated") ?? false, elapsed_ms = jv.get_int("elapsed_ms") ?? 0
+        })
+    }
+}
+
+pub record DaemonRamCheckEntry {
+    pub req_key     Text
+    pub disk_fp     Text
+    pub extra_paths List[Text]
+    pub extra_shas  List[Text]
+    pub exit_code   Int
+    pub stdout      Text
+    pub stderr      Text
+}
+
+pub record DaemonRamBuildEntry {
+    pub req_key    Text
+    pub disk_fp    Text
+    pub out_path   Text
+    pub out_sha256 Text
+    pub exit_code  Int
+    pub stdout     Text
+    pub stderr     Text
+}
+
+pure fn tautd_resolve_path(cwd Text, p Text) Text
+    ensures p.len() == 0 => result.len() == 0
+{
+    if p.len() == 0 {
+        p
+    } else if p.starts_with("/") || cwd.len() == 0 {
+        loader.PathUtil.normalize(p)
+    } else {
+        loader.PathUtil.normalize(loader.PathUtil.join(cwd, p))
+    }
+}
+
+pure fn tautd_strip_daemon_flag(argv List[Text]) List[Text]
+    ensures result.len() <= argv.len()
+{
+    var out List[Text] = []
+    var i = 0
+    while i < argv.len()
+        invariant i >= 0 && i <= argv.len() && out.len() <= i
+    {
+        if argv[i] != "--daemon" {
+            out.push(argv[i])
+        }
+        i = i + 1
+    }
+    out
+}
+
+fn tautd_find_pkg_root(base_dir Text) Text
+    ensures base_dir.len() == 0 => result.len() == 0
+{
+    if base_dir.len() == 0 {
+        base_dir
+    } else {
+        let norm = loader.PathUtil.normalize(base_dir)
+        loader.ManifestParser.find_enclosing_dir(norm) ?? norm
+    }
+}
+
+pure fn tautd_opts_fingerprint(mode Text, target Text, opts CompileOptions) Text {
+    let b = text.TextBuilder.new()
+    b.push("tautd-opts-v1|m="); b.push(mode)
+    b.push("|t="); b.push(target)
+    b.push("|out="); b.push(opts.out_path)
+    b.push("|opt="); b.push_int(opts.opt_level.tag().as(Int))
+    b.push("|tgt="); b.push(opts.target_override)
+    b.push("|std="); b.push(opts.std_override)
+    b.push("|so="); b.push(if opts.strict_overflow { "1" } else { "0" })
+    b.push("|sv="); b.push(if opts.skip_verify { "1" } else { "0" })
+    b.push("|zc="); b.push(if opts.zero_c_rt { "1" } else { "0" })
+    b.push("|nr="); b.push(if opts.no_runtime { "1" } else { "0" })
+    b.push("|st="); b.push(if opts.strip_symbols { "1" } else { "0" })
+    b.push("|dbg="); b.push(if opts.debug_info { "1" } else { "0" })
+    b.push("|lk="); b.push_int(opts.lib_kind.tag().as(Int))
+    b.push("|cp="); b.push_int(opts.coverage_policy.tag().as(Int))
+    b.push("|pc="); b.push(if opts.proof_coverage { "1" } else { "0" })
+    b.push("|pcj="); b.push(if opts.proof_coverage_json { "1" } else { "0" })
+    b.push("|pco="); b.push(opts.proof_coverage_out)
+    b.push("|js="); b.push(if opts.json_output { "1" } else { "0" })
+    b.push("|z3="); b.push_int(opts.max_z3_per_fn)
+    b.push("|ek="); b.push(opts.emit_kbc_path)
+    b.push("|eo="); b.push(opts.emit_obj_path)
+    b.push("|ekr="); b.push(opts.emit_kir_path)
+    b.push("|ea="); b.push(opts.emit_asm_path)
+    b.push("|eh="); b.push(opts.emit_header_path)
+    b.push("|sn="); b.push(opts.shared_soname)
+    b.push("|ld="); b.push(opts.linker)
+    b.push("|sr="); b.push(opts.sysroot)
+    b.push("|flt="); b.push(opts.test_filter)
+    b.push("|ex="); b.push(if opts.test_exact { "1" } else { "0" })
+    var ci = 0
+    while ci < opts.c_srcs.len()
+        invariant ci >= 0
+    {
+        b.push("|c="); b.push(opts.c_srcs[ci])
+        ci = d_inc(ci)
+    }
+    var li = 0
+    while li < opts.link_libs.len()
+        invariant li >= 0
+    {
+        b.push("|l="); b.push(opts.link_libs[li])
+        li = d_inc(li)
+    }
+    var di = 0
+    while di < opts.link_dirs.len()
+        invariant di >= 0
+    {
+        b.push("|L="); b.push(opts.link_dirs[di])
+        di = d_inc(di)
+    }
+    crypto.crypto_sha256_hex(b.finish())
+}
+
+/// Fail-closed live disk state fingerprint over `target`, its containing package `.taut` files,
+/// `taut.toml`, all transitive local path dependencies, and companion C sources.
+/// Returns `None` if ANY tracked file disappears or fails to read.
+fn tautd_compute_live_disk_fp(mode Text, target Text, opts CompileOptions) Option[Text]
+    ensures match result { Some(_) => target.len() > 0, None => true }
+{
+    if target.len() == 0 { return None }
+    var files List[Text] = []
+    if fs.is_dir(target) {
+        let df = cov_discover_dir_taut_files(target)
+        var i = 0
+        while i < df.len() && files.len() < 512
+            invariant i >= 0
+        {
+            let nf = loader.PathUtil.normalize(df[i])
+            if !ws_text_list_has(files, nf) { files.push(nf) }
+            i = d_inc(i)
+        }
+        var visited List[Text] = []
+        discard tmbin_collect_taut_dep_files_rec(target, 0, visited, files)
+    } else if fs.is_file(target) {
+        let nt = loader.PathUtil.normalize(target)
+        files.push(nt)
+        let pdir = loader.PathUtil.parent_dir(nt)
+        let pkg_root = tautd_find_pkg_root(pdir)
+        let pkg_files = cov_discover_dir_taut_files(pkg_root)
+        var pi = 0
+        while pi < pkg_files.len() && files.len() < 512
+            invariant pi >= 0
+        {
+            let nf = loader.PathUtil.normalize(pkg_files[pi])
+            if !ws_text_list_has(files, nf) { files.push(nf) }
+            pi = d_inc(pi)
+        }
+        var visited List[Text] = []
+        discard tmbin_collect_taut_dep_files_rec(pkg_root, 0, visited, files)
+    } else {
+        return None
+    }
+    var ci = 0
+    while ci < opts.c_srcs.len()
+        invariant ci >= 0
+    {
+        let cf = loader.PathUtil.normalize(opts.c_srcs[ci])
+        if !ws_text_list_has(files, cf) { files.push(cf) }
+        ci = d_inc(ci)
+    }
+    let sorted = loader.PathUtil.sort_texts(files)
+    let hb = text.TextBuilder.new()
+    hb.push("tautd-disk-v1|ver="); hb.push(VERIFY_CACHE_COMPILER_VER)
+    hb.push("|opts="); hb.push(tautd_opts_fingerprint(mode, target, opts))
+    hb.push("|n="); hb.push_int(sorted.len())
+    var si = 0
+    while si < sorted.len()
+        invariant si >= 0
+    {
+        let fp = sorted[si]
+        let raw = match fs.read_bytes(fp) {
+            Ok(bs) => bs
+            Err(_) => { return None }
+        }
+        hb.push("\nF|"); hb.push(fp)
+        hb.push("|len="); hb.push_int(raw.len())
+        hb.push("|sha="); hb.push(CompilerPipeline.sha256_hex_bytes(raw))
+        si = d_inc(si)
+    }
+    Some(crypto.crypto_sha256_hex(hb.finish()))
+}
+
+pure fn tautd_format_build_line(art BuildArtifact) Text {
+    let b = text.TextBuilder.new()
+    b.push("BUILT "); b.push(art.out_path)
+    b.push(" (kbc="); b.push_int(art.kbc_bytes.raw())
+    b.push("B sha256="); b.push(art.kbc_sha256)
+    b.push(", obj="); b.push_int(art.obj_bytes.raw())
+    b.push("B sha256="); b.push(art.obj_sha256)
+    b.push(", fns="); b.push_int(art.fn_count)
+    b.push(", gate="); b.push(art.gate.name())
+    if !art.coverage_mode.is_empty() {
+        b.push(", coverage=")
+        b.push(art.coverage_mode)
+    }
+    if art.zero_c_rt_linked {
+        b.push(", zero_c_rt=")
+        b.push_int(art.zero_c_obj_bytes.raw())
+        b.push("B")
+    }
+    if !art.header_path.is_empty() {
+        b.push(", header=")
+        b.push(art.header_path)
+    }
+    if !art.receipt_path.is_empty() {
+        b.push(", receipt=")
+        b.push(art.receipt_path)
+    }
+    b.push(")\n")
+    b.finish()
+}
+
+pub record DaemonServer {
+    pub cache_dir         Text
+    pub daemon_dir        Text
+    pub inbox_dir         Text
+    pub outbox_dir        Text
+    pub state_path        Text
+    pub stop_path         Text
+    pub pid               Int
+    pub nonce             Text
+    pub started_s         Int
+    pub last_active_s     Int
+    pub requests_served   Int
+    pub ram_hits          Int
+    pub ram_misses        Int
+    pub ram_invalidations Int
+    pub check_entries     List[DaemonRamCheckEntry]
+    pub build_entries     List[DaemonRamBuildEntry]
+}
+
+impl DaemonServer {
+    pub fn new(cache_dir Text) DaemonServer
+        ensures result.requests_served == 0 && result.ram_hits == 0
+    {
+        let cdir = if cache_dir.is_empty() {
+            VerifyFineCache.resolve_cache_dir(CompileOptions.default())
+        } else {
+            loader.PathUtil.normalize(cache_dir)
+        }
+        let ddir = loader.PathUtil.join(cdir, "tautd")
+        let pid_raw = JobserverPool.detect_current_pid()
+        let pid = if pid_raw > 0 { pid_raw } else { 1 }
+        let now_s = time.now_unix_secs()
+        let nonce = crypto.crypto_sha256_hex(
+            "tautd-nonce|" ++ text.from_int(pid) ++ "|" ++ text.from_int(time.monotonic_ns()) ++ "|" ++ cdir
+        )
+        DaemonServer {
+            cache_dir = cdir
+            daemon_dir = ddir
+            inbox_dir = loader.PathUtil.join(ddir, "inbox")
+            outbox_dir = loader.PathUtil.join(ddir, "outbox")
+            state_path = loader.PathUtil.join(ddir, "tautd.state.json")
+            stop_path = loader.PathUtil.join(ddir, "tautd.stop")
+            pid = pid
+            nonce = nonce
+            started_s = now_s
+            last_active_s = now_s
+            requests_served = 0
+            ram_hits = 0
+            ram_misses = 0
+            ram_invalidations = 0
+            check_entries = []
+            build_entries = []
+        }
+    }
+
+    pub pure fn snapshot_state(self, running Bool) DaemonState
+        ensures result.running == running && result.pid == self.pid
+    {
+        DaemonState {
+            pid = self.pid, nonce = self.nonce, cache_dir = self.cache_dir,
+            started_s = self.started_s, last_active_s = self.last_active_s,
+            requests_served = self.requests_served, ram_hits = self.ram_hits,
+            ram_misses = self.ram_misses, ram_invalidations = self.ram_invalidations,
+            running = running
+        }
+    }
+
+    fn write_state_file(self, running Bool) Bool
+        ensures self.state_path.len() == 0 => !result
+    {
+        if self.state_path.len() == 0 { return false }
+        if !fs.is_dir(self.inbox_dir) { discard fs.mkdir_all(self.inbox_dir) }
+        if !fs.is_dir(self.outbox_dir) { discard fs.mkdir_all(self.outbox_dir) }
+        match CowStore.write_text_atomic(self.state_path, self.snapshot_state(running).to_json()) {
+            Ok(_) => true
+            // @allow(silent_err_swallow: boolean write helper returns false to caller which fails closed)
+            Err(_) => false
+        }
+    }
+
+    pure fn find_check_idx(self, req_key Text) Option[Int]
+        ensures match result { Some(i) => i >= 0 && i < self.check_entries.len(), None => true }
+    {
+        var i = 0
+        while i < self.check_entries.len()
+            invariant i >= 0
+        {
+            if self.check_entries[i].req_key == req_key { return Some(i) }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn find_build_idx(self, req_key Text) Option[Int]
+        ensures match result { Some(i) => i >= 0 && i < self.build_entries.len(), None => true }
+    {
+        var i = 0
+        while i < self.build_entries.len()
+            invariant i >= 0
+        {
+            if self.build_entries[i].req_key == req_key { return Some(i) }
+            i = d_inc(i)
+        }
+        None
+    }
+
+    pure fn evict_check_key(inout self, req_key Text) {
+        var next List[DaemonRamCheckEntry] = []
+        var i = 0
+        while i < self.check_entries.len()
+            invariant i >= 0
+        {
+            if self.check_entries[i].req_key != req_key { next.push(self.check_entries[i]) }
+            i = d_inc(i)
+        }
+        self.check_entries = next
+    }
+
+    pure fn evict_build_key(inout self, req_key Text) {
+        var next List[DaemonRamBuildEntry] = []
+        var i = 0
+        while i < self.build_entries.len()
+            invariant i >= 0
+        {
+            if self.build_entries[i].req_key != req_key { next.push(self.build_entries[i]) }
+            i = d_inc(i)
+        }
+        self.build_entries = next
+    }
+
+    pure fn put_check_entry(inout self, ent DaemonRamCheckEntry) {
+        self.evict_check_key(ent.req_key)
+        if self.check_entries.len() >= DAEMON_MAX_RAM_ENTRIES {
+            var trimmed List[DaemonRamCheckEntry] = []
+            var i = 1
+            while i < self.check_entries.len()
+                invariant i >= 1
+            {
+                trimmed.push(self.check_entries[i])
+                i = d_inc(i)
+            }
+            self.check_entries = trimmed
+        }
+        self.check_entries.push(ent)
+    }
+
+    pure fn put_build_entry(inout self, ent DaemonRamBuildEntry) {
+        self.evict_build_key(ent.req_key)
+        if self.build_entries.len() >= DAEMON_MAX_RAM_ENTRIES {
+            var trimmed List[DaemonRamBuildEntry] = []
+            var i = 1
+            while i < self.build_entries.len()
+                invariant i >= 1
+            {
+                trimmed.push(self.build_entries[i])
+                i = d_inc(i)
+            }
+            self.build_entries = trimmed
+        }
+        self.build_entries.push(ent)
+    }
+
+    /// Fail-closed artifact coherence check: build cache hit requires BOTH live disk fingerprint
+    /// equality AND live output binary SHA-256 equality on disk.
+    pub fn is_build_entry_coherent(ent DaemonRamBuildEntry, live_fp Text) Bool
+        ensures result => ent.out_path.len() > 0 && ent.out_sha256.len() == 64
+    {
+        if ent.disk_fp != live_fp || ent.out_path.len() == 0 || ent.out_sha256.len() != 64 {
+            false
+        } else if !fs.is_file(ent.out_path) {
+            false
+        } else {
+            match fs.read_bytes(ent.out_path) {
+                Ok(bs) => CompilerPipeline.sha256_hex_bytes(bs) == ent.out_sha256
+                // @allow(silent_err_swallow: unreadable output artifact fails coherence closed)
+                Err(_) => false
+            }
+        }
+    }
+
+    pure fn check_opts_must_delegate(parsed ParsedDriverCli) Bool {
+        let o = parsed.opts
+        parsed.extra_targets.len() > 0
+            || !o.export_lean4_dir.is_empty()
+            || !o.receipt_out_path.is_empty()
+            || !o.dep_cert_out_path.is_empty()
+            || !o.write_spec_lock_path.is_empty()
+            || !o.lock_specs_path.is_empty()
+            || !o.emit_view_iface_path.is_empty()
+            || !o.view_iface_path.is_empty()
+            || !o.show_goals_spec.is_empty()
+            || !o.pins_path.is_empty()
+            || o.verify_pcc || o.spec_mutate || o.diff_oracle || o.emit_cex_test
+            || o.three_surface_receipt || o.audit_ffi_boundary || o.ai_json
+            || o.strict_coverage || o.warn_redundant_checks || o.profile_slow_fns_enabled
+            || !o.profile_json_path.is_empty()
+    }
+
+    fn handle_check(
+        inout self,
+        req_id Text,
+        target Text,
+        opts CompileOptions,
+        t0 time.Instant
+    ) DaemonResponse
+        ensures result.exit_code >= 0
+    {
+        let req_key = tautd_opts_fingerprint("check", target, opts)
+        let live_fp_opt = tautd_compute_live_disk_fp("check", target, opts)
+        match self.find_check_idx(req_key) {
+            Some(idx) => {
+                if idx >= 0 && idx < self.check_entries.len() {
+                    let ent = self.check_entries[idx]
+                    let coherent = match live_fp_opt {
+                        Some(lfp) => !opts.no_cache && ent.disk_fp == lfp
+                            && TautMetaCovCache.verify_tracked_files_unchanged(ent.extra_paths, ent.extra_shas)
+                        None => false
+                    }
+                    if coherent {
+                        self.ram_hits = d_inc(self.ram_hits)
+                        let safe_ec = if ent.exit_code >= 0 { ent.exit_code } else { 1 }
+                        return DaemonResponse {
+                            req_id = req_id, exit_code = safe_ec, stdout = ent.stdout,
+                            stderr = ent.stderr, ram_hit = true, delegated = false, elapsed_ms = t0.elapsed_ms()
+                        }
+                    }
+                    self.evict_check_key(req_key)
+                    self.ram_invalidations = d_inc(self.ram_invalidations)
+                }
+            }
+            None => {}
+        }
+        self.ram_misses = d_inc(self.ram_misses)
+
+        var out_s = ""
+        var err_s = ""
+        var rc = 0
+        var extra_paths List[Text] = []
+        var extra_shas List[Text] = []
+        if opts.proof_coverage || opts.proof_coverage_json || !opts.proof_coverage_out.is_empty() {
+            if opts.coverage_policy == CoveragePolicy.UnprovedOptOut {
+                let use_json = opts.proof_coverage_json || opts.json_output
+                out_s = if use_json {
+                    json.JsonValue.object()
+                    .set("format", json.JStr("taut-proof-coverage-v1"))
+                    .set("target", json.JStr(target))
+                    .set("coverage_mode", json.JStr("Unproved"))
+                    .set("full_coverage_certified", json.JBool(false))
+                    .set("full_coverage_ok", json.JBool(false))
+                    .stringify() ++ "\n"
+                } else {
+                    "UNPROVED OPT-OUT (`--unproved`): full proof coverage skipped for `" ++ target ++ "`\n"
+                }
+                err_s = ProofCoverageReporter.format_unproved_warning(target) ++ "\n"
+                rc = 0
+            } else {
+                match ProofCoverageReporter.analyze_file(target, opts) {
+                    Ok(cov) => {
+                        let use_json = opts.proof_coverage_json || opts.json_output
+                        let body = if use_json { cov.to_json() } else { cov.render_markdown() }
+                        if !opts.proof_coverage_out.is_empty() {
+                            let file_text = if use_json || opts.proof_coverage_out.ends_with(".json") {
+                                cov.to_json()
+                            } else {
+                                cov.render_markdown()
+                            }
+                            match fs.write(opts.proof_coverage_out, file_text) {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    return DaemonResponse.fail(
+                                        req_id, 1,
+                                        "error: failed to write proof coverage `" ++ opts.proof_coverage_out ++ "`: " ++ e.message() ++ "\n",
+                                        t0.elapsed_ms()
+                                    )
+                                }
+                            }
+                        }
+                        out_s = body ++ "\n"
+                        var ei = 0
+                        while ei < cov.entries.len()
+                            invariant ei >= 0
+                        {
+                            let lpf = cov.entries[ei].lean_pin_file
+                            if !lpf.is_empty() && fs.is_file(lpf) && !ws_text_list_has(extra_paths, lpf) {
+                                match fs.read_bytes(lpf) {
+                                    Ok(lbs) => {
+                                        extra_paths.push(lpf)
+                                        extra_shas.push(CompilerPipeline.sha256_hex_bytes(lbs))
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            ei = d_inc(ei)
+                        }
+                        if opts.coverage_policy == CoveragePolicy.PartialAllowed {
+                            err_s = cov.format_partial_warning() ++ "\n"
+                        }
+                        rc = if opts.coverage_policy == CoveragePolicy.FullRequired {
+                            if cov.full_coverage_ok { 0 } else { 1 }
+                        } else {
+                            0
+                        }
+                    }
+                    Err(e) => {
+                        err_s = e ++ "\n"
+                        rc = 1
+                    }
+                }
+            }
+        } else if fs.is_dir(target) {
+            let wp_res = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(target, opts)
+            if !wp_res.warn.is_empty() { err_s = wp_res.warn ++ "\n" }
+            out_s = if opts.json_output { wp_res.summary.json_body ++ "\n" } else { wp_res.summary.format_human() ++ "\n" }
+            rc = if wp_res.summary.ok { 0 } else { 1 }
+        } else {
+            let fp_res = VerifyFineCache.check_file_with_policy_and_profile(target, opts)
+            if !fp_res.warn.is_empty() { err_s = fp_res.warn ++ "\n" }
+            if opts.json_output {
+                out_s = fp_res.summary.json_body ++ "\n"
+            } else {
+                let b = text.TextBuilder.new()
+                b.push_line(fp_res.summary.format_human())
+                if fp_res.summary.ok {
+                    match fp_res.cov {
+                        Some(cov) => {
+                            b.push("  ")
+                            b.push_line(cov.format_concise_summary())
+                        }
+                        None => {}
+                    }
+                }
+                out_s = b.finish()
+            }
+            rc = if fp_res.summary.ok { 0 } else { 1 }
+        }
+
+        if rc == 0 && !opts.no_cache && opts.proof_coverage_out.is_empty() {
+            match live_fp_opt {
+                Some(lfp) => {
+                    self.put_check_entry(DaemonRamCheckEntry {
+                            req_key = req_key, disk_fp = lfp, extra_paths = extra_paths,
+                            extra_shas = extra_shas, exit_code = rc, stdout = out_s, stderr = err_s
+                    })
+                }
+                None => {}
+            }
+        }
+        let safe_rc = if rc >= 0 { rc } else { 1 }
+        DaemonResponse {
+            req_id = req_id, exit_code = safe_rc, stdout = out_s, stderr = err_s,
+            ram_hit = false, delegated = false, elapsed_ms = t0.elapsed_ms()
+        }
+    }
+
+    fn ensure_built_for_daemon(
+        inout self,
+        target Text,
+        opts CompileOptions
+    ) Result[(Text, Text, Bool), Text]
+        ensures match result { Ok(_) => target.len() > 0, Err(_) => true }
+    {
+        if target.len() == 0 { return Err("error: empty build target") }
+        let req_key = tautd_opts_fingerprint("build", target, opts)
+        let live_fp_opt = tautd_compute_live_disk_fp("build", target, opts)
+        match self.find_build_idx(req_key) {
+            Some(idx) => {
+                if idx >= 0 && idx < self.build_entries.len() {
+                    let ent = self.build_entries[idx]
+                    let coherent = match live_fp_opt {
+                        Some(lfp) => !opts.no_cache && DaemonServer.is_build_entry_coherent(ent, lfp)
+                        None => false
+                    }
+                    if coherent {
+                        self.ram_hits = d_inc(self.ram_hits)
+                        return Ok((ent.out_path, ent.stdout, true))
+                    }
+                    self.evict_build_key(req_key)
+                    self.ram_invalidations = d_inc(self.ram_invalidations)
+                }
+            }
+            None => {}
+        }
+        self.ram_misses = d_inc(self.ram_misses)
+        let art = CompilerPipeline.compile_file_to_native(target, opts)?
+        let out_line = tautd_format_build_line(art)
+        if !opts.no_cache {
+            match live_fp_opt {
+                Some(lfp) => match fs.read_bytes(art.out_path) {
+                    Ok(bs) => {
+                        self.put_build_entry(DaemonRamBuildEntry {
+                                req_key = req_key, disk_fp = lfp, out_path = art.out_path,
+                                out_sha256 = CompilerPipeline.sha256_hex_bytes(bs),
+                                exit_code = 0, stdout = out_line, stderr = ""
+                        })
+                    }
+                    Err(_) => {}
+                }
+                None => {}
+            }
+        }
+        Ok((art.out_path, out_line, false))
+    }
+
+    fn handle_authenticated_request(
+        inout self,
+        req DaemonRequest,
+        t0 time.Instant
+    ) DaemonResponse
+        ensures result.exit_code >= 0
+    {
+        let clean_argv = tautd_strip_daemon_flag(req.argv)
+        var out = DaemonResponse {
+            req_id = req.req_id, exit_code = 0, stdout = "", stderr = "",
+            ram_hit = false, delegated = true, elapsed_ms = 0
+        }
+        var done = false
+        if clean_argv.len() == 0 {
+            out = DaemonResponse {
+                req_id = req.req_id, exit_code = 2, stdout = "", stderr = "error: empty daemon request argv\n",
+                ram_hit = false, delegated = false, elapsed_ms = t0.elapsed_ms()
+            }
+            done = true
+        }
+        if !done && clean_argv.len() > 0 {
+            let parsed = DriverCliParser.parse(clean_argv)
+            if parsed.want_help || parsed.exit_code != 0 {
+                let pec = if parsed.exit_code >= 0 { parsed.exit_code } else { 2 }
+                out = DaemonResponse {
+                    req_id = req.req_id, exit_code = pec, stdout = "", stderr = parsed.error_msg ++ "\n",
+                    ram_hit = false, delegated = true, elapsed_ms = t0.elapsed_ms()
+                }
+                done = true
+            }
+            if !done && clean_argv.len() > 0 {
+                var opts = parsed.opts
+                let target = tautd_resolve_path(req.cwd, parsed.target)
+                if !opts.out_path.is_empty() { opts.out_path = tautd_resolve_path(req.cwd, opts.out_path) }
+                opts.cache_dir = if !opts.cache_dir.is_empty() { tautd_resolve_path(req.cwd, opts.cache_dir) } else { self.cache_dir }
+                if !opts.std_override.is_empty() { opts.std_override = tautd_resolve_path(req.cwd, opts.std_override) }
+                if !opts.proof_coverage_out.is_empty() {
+                    opts.proof_coverage_out = tautd_resolve_path(req.cwd, opts.proof_coverage_out)
+                }
+                var resolved_c List[Text] = []
+                var ci = 0
+                while ci < opts.c_srcs.len()
+                    invariant ci >= 0
+                {
+                    resolved_c.push(tautd_resolve_path(req.cwd, opts.c_srcs[ci]))
+                    ci = d_inc(ci)
+                }
+                opts.c_srcs = resolved_c
+                let cmd = spec.DriverCmd.parse(clean_argv[0])
+                if cmd.tag() == spec.DriverCmd.CmdCheck.tag() {
+                    if !target.is_empty() && !DaemonServer.check_opts_must_delegate(parsed) {
+                        out = self.handle_check(req.req_id, target, opts, t0)
+                    }
+                } else if cmd.tag() == spec.DriverCmd.CmdBuild.tag() {
+                    if target.is_empty() {
+                        out = DaemonResponse { req_id = req.req_id, exit_code = 2, stdout = "", stderr = "error: `build` requires <file.taut>\n", ram_hit = false, delegated = false, elapsed_ms = t0.elapsed_ms() }
+                    } else {
+                        let bres = self.ensure_built_for_daemon(target, opts)
+                        out = match bres {
+                            Ok((_, out_line, hit)) => DaemonResponse { req_id = req.req_id, exit_code = 0, stdout = out_line, stderr = "", ram_hit = hit, delegated = false, elapsed_ms = t0.elapsed_ms() }
+                            Err(e) => DaemonResponse { req_id = req.req_id, exit_code = 1, stdout = "", stderr = e ++ "\n", ram_hit = false, delegated = false, elapsed_ms = t0.elapsed_ms() }
+                        }
+                    }
+                } else if cmd.tag() == spec.DriverCmd.CmdRun.tag() {
+                    if target.is_empty() {
+                        out = DaemonResponse { req_id = req.req_id, exit_code = 2, stdout = "", stderr = "error: `run` requires <file.taut>\n", ram_hit = false, delegated = false, elapsed_ms = t0.elapsed_ms() }
+                    } else {
+                        var run_opts = opts
+                        if run_opts.out_path.is_empty() {
+                            let run_dir = loader.PathUtil.join(self.daemon_dir, "run_bins")
+                            if !fs.is_dir(run_dir) { discard fs.mkdir_all(run_dir) }
+                            let bkey = tautd_opts_fingerprint("run_bin", target, opts)
+                            let bsuf = if bkey.len() >= 16 { bkey[0..16] } else { bkey }
+                            run_opts.out_path = loader.PathUtil.join(run_dir, "run_" ++ bsuf)
+                        }
+                        let rres = self.ensure_built_for_daemon(target, run_opts)
+                        out = match rres {
+                            Ok((bin_path, _, hit)) => {
+                                let proc = process.Process.spawn_capture(bin_path, opts.run_args)
+                                let ec = if proc.exit_code >= 0 { proc.exit_code } else { 1 }
+                                DaemonResponse { req_id = req.req_id, exit_code = ec, stdout = proc.stdout, stderr = proc.stderr, ram_hit = hit, delegated = false, elapsed_ms = t0.elapsed_ms() }
+                            }
+                            Err(e) => DaemonResponse { req_id = req.req_id, exit_code = 1, stdout = "", stderr = e ++ "\n", ram_hit = false, delegated = false, elapsed_ms = t0.elapsed_ms() }
+                        }
+                    }
+                }
+            }
+        }
+        let safe_ec = if out.exit_code >= 0 { out.exit_code } else { 1 }
+        DaemonResponse {
+            req_id = out.req_id, exit_code = safe_ec, stdout = out.stdout, stderr = out.stderr,
+            ram_hit = out.ram_hit, delegated = out.delegated, elapsed_ms = out.elapsed_ms
+        }
+    }
+
+    /// Handles one `DaemonRequest` in-process with fail-closed nonce & disk coherence checks.
+    pub fn handle_request(inout self, req DaemonRequest) DaemonResponse
+        ensures req.nonce.len() != 64 => result.exit_code == 2 && !result.ram_hit
+    {
+        let t0 = time.Instant.now()
+        self.requests_served = d_inc(self.requests_served)
+        self.last_active_s = time.now_unix_secs()
+        if req.nonce.len() != 64 {
+            DaemonResponse.fail(req.req_id, 2, "error: daemon authentication nonce mismatch\n", t0.elapsed_ms())
+        } else if req.nonce != self.nonce {
+            DaemonResponse.fail(req.req_id, 2, "error: daemon authentication nonce mismatch\n", t0.elapsed_ms())
+        } else {
+            self.handle_authenticated_request(req, t0)
+        }
+    }
+
+    /// Polls `inbox/` once, serving any pending `.req` files atomically into `outbox/<id>.resp`.
+    pub fn poll_once(inout self) Int
+        ensures result >= 0
+    {
+        if !fs.is_dir(self.inbox_dir) { return 0 }
+        let entries = loader.PathUtil.sort_texts(fs.read_dir(self.inbox_dir))
+        var served = 0
+        var i = 0
+        while i < entries.len()
+            invariant i >= 0 && served >= 0
+        {
+            let name = entries[i]
+            if name.ends_with(".req") {
+                let req_fp = loader.PathUtil.join(self.inbox_dir, name)
+                let raw_opt = match fs.read(req_fp) {
+                    Ok(s) => Some(s)
+                    Err(_) => None
+                }
+                discard fs.remove_file(req_fp)
+                match raw_opt {
+                    Some(raw) => match DaemonRequest.from_json(raw) {
+                        Some(req) => {
+                            let resp = self.handle_request(req)
+                            let resp_fp = loader.PathUtil.join(self.outbox_dir, req.req_id ++ ".resp")
+                            discard CowStore.write_text_atomic(resp_fp, resp.to_json())
+                            served = d_inc(served)
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+            i = d_inc(i)
+        }
+        if served > 0 { discard self.write_state_file(true) }
+        served
+    }
+
+    pub fn serve_loop(inout self, max_idle_ms Int, max_requests Int) Int
+        ensures result >= 0
+    {
+        if fs.is_file(self.stop_path) { discard fs.remove_file(self.stop_path) }
+        if !self.write_state_file(true) {
+            io.eprintln("error: failed to initialize daemon state at `" ++ self.state_path ++ "`")
+            return 1
+        }
+        let idle_limit = if max_idle_ms > 0 { max_idle_ms } else { DAEMON_DEFAULT_IDLE_MS }
+        var idle_ms = 0
+        while !fs.is_file(self.stop_path)
+            invariant idle_ms >= 0
+        {
+            let n = self.poll_once()
+            if n > 0 {
+                idle_ms = 0
+            } else {
+                sync.sleep_ms(DAEMON_POLL_MS)
+                idle_ms = d_add(idle_ms, DAEMON_POLL_MS)
+            }
+            if max_requests > 0 && self.requests_served >= max_requests { break }
+            if idle_ms >= idle_limit { break }
+        }
+        if fs.is_file(self.stop_path) { discard fs.remove_file(self.stop_path) }
+        if fs.is_file(self.state_path) { discard fs.remove_file(self.state_path) }
+        0
+    }
+}
+
+pub record TautDaemon {}
+
+impl TautDaemon {
+    pub fn read_live_state(cache_dir Text) Option[DaemonState]
+        ensures match result { Some(s) => s.pid > 0, None => true }
+    {
+        let cdir = if cache_dir.is_empty() {
+            VerifyFineCache.resolve_cache_dir(CompileOptions.default())
+        } else {
+            loader.PathUtil.normalize(cache_dir)
+        }
+        let state_p = loader.PathUtil.join(loader.PathUtil.join(cdir, "tautd"), "tautd.state.json")
+        if !fs.is_file(state_p) { return None }
+        let raw = match fs.read(state_p) {
+            Ok(s) => s
+            Err(_) => { return None }
+        }
+        let st = DaemonState.from_json(raw) ?? return None
+        if st.pid <= 0 { return None }
+        if !st.running || !JobserverPool.pid_is_alive(st.pid) { return None }
+        Some(st)
+    }
+
+    /// Zero-subprocess client entry point for `--daemon`: reads state JSON directly, posts atomic
+    /// request to `inbox/`, verifies PID liveness only if response stalls (`>= 200ms`), and falls
+    /// back transparently (`None`) whenever no live daemon is listening.
+    pub fn try_send_request(argv List[Text], opts CompileOptions) Option[DaemonResponse]
+        ensures match result { Some(_) => argv.len() > 0, None => true }
+    {
+        if argv.len() == 0 { return None }
+        let cdir = VerifyFineCache.resolve_cache_dir(opts)
+        let ddir = loader.PathUtil.join(cdir, "tautd")
+        let state_p = loader.PathUtil.join(ddir, "tautd.state.json")
+        if !fs.is_file(state_p) { return None }
+        let sraw = match fs.read(state_p) {
+            Ok(s) => s
+            Err(_) => { return None }
+        }
+        let st = DaemonState.from_json(sraw) ?? return None
+        if st.pid <= 0 || !st.running { return None }
+        let inbox_dir = loader.PathUtil.join(ddir, "inbox")
+        let outbox_dir = loader.PathUtil.join(ddir, "outbox")
+        if !fs.is_dir(inbox_dir) || !fs.is_dir(outbox_dir) { return None }
+        let req_h = crypto.crypto_sha256_hex(
+            "req|" ++ text.from_int(time.monotonic_ns()) ++ "|" ++ argv[0]
+        )
+        let req_id = if req_h.len() >= 24 { req_h[0..24] } else { req_h }
+        let req = DaemonRequest {
+            req_id = req_id, nonce = st.nonce, cwd = env.Env.cwd(), cmd = argv[0], argv = argv
+        }
+        let req_fp = loader.PathUtil.join(inbox_dir, req_id ++ ".req")
+        let resp_fp = loader.PathUtil.join(outbox_dir, req_id ++ ".resp")
+        match CowStore.write_text_atomic(req_fp, req.to_json()) {
+            Ok(_) => {}
+            Err(_) => { return None }
+        }
+        var waited = 0
+        while waited < DAEMON_CLIENT_TIMEOUT_MS
+            invariant waited >= 0
+        {
+            if fs.is_file(resp_fp) {
+                let raw_opt = match fs.read(resp_fp) {
+                    Ok(s) => Some(s)
+                    Err(_) => None
+                }
+                discard fs.remove_file(resp_fp)
+                match raw_opt {
+                    Some(raw) => match DaemonResponse.from_json(raw) {
+                        Some(resp) => {
+                            if resp.delegated { return None }
+                            return Some(resp)
+                        }
+                        None => { return None }
+                    }
+                    None => { return None }
+                }
+            }
+            if waited > 0 && waited % 200 == 0 && !JobserverPool.pid_is_alive(st.pid) {
+                if fs.is_file(req_fp) { discard fs.remove_file(req_fp) }
+                return None
+            }
+            sync.sleep_ms(DAEMON_POLL_MS)
+            waited = d_add(waited, DAEMON_POLL_MS)
+        }
+        if fs.is_file(req_fp) { discard fs.remove_file(req_fp) }
+        None
+    }
+
+    fn resolve_daemon_self_bin(fallback Text = "") Text
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        var out = ""
+        let cand = VerifyParallelRunner.resolve_self_tautc_bin()
+        if cand.len() >= 1 {
+            let rp = tautd_resolve_path(env.Env.cwd(), cand)
+            if rp.len() >= 1 { out = rp }
+        }
+        if out.len() == 0 {
+            let raw = args.raw_args()
+            if raw.len() > 0 {
+                let a0 = tautd_resolve_path(env.Env.cwd(), raw[0].trim())
+                if a0.len() >= 1 && fs.is_file(a0) { out = a0 }
+            }
+        }
+        if out.len() >= 1 || fallback.len() == 0 { out } else { fallback }
+    }
+
+    pub pure fn usage() Text {
+        "tautc daemon — Persistent Warm Compiler Daemon (Sprint C2)\n"
+            ++ "  tautc daemon start [--background] [--cache-dir <dir>] [--max-idle-ms <ms>] [--max-requests <N>]\n"
+            ++ "  tautc daemon status [--json] [--cache-dir <dir>]\n"
+            ++ "  tautc daemon stop [--cache-dir <dir>]\n"
+    }
+
+    pub fn run_argv(sub_argv List[Text]) Int
+        ensures result >= 0 && result <= 2
+    {
+        if sub_argv.len() == 0 || sub_argv[0].match("--help" | "-h" | "help") {
+            io.print(TautDaemon.usage())
+            return 0
+        }
+        let sub = sub_argv[0]
+        var bg = false
+        var want_json = false
+        var cache_dir = ""
+        var max_idle_ms = DAEMON_DEFAULT_IDLE_MS
+        var max_requests = 0
+        var i = 1
+        while i < sub_argv.len()
+            invariant i >= 1
+        {
+            let a = sub_argv[i]
+            if a == "--background" || a == "-d" {
+                bg = true
+            } else if a == "--json" {
+                want_json = true
+            } else if a == "--cache-dir" {
+                let ni = d_inc(i)
+                if ni >= sub_argv.len() {
+                    io.eprintln("error: `--cache-dir` requires a directory value")
+                    return 2
+                }
+                cache_dir = sub_argv[ni]
+                i = ni
+            } else if a == "--max-idle-ms" {
+                let ni = d_inc(i)
+                if ni >= sub_argv.len() {
+                    io.eprintln("error: `--max-idle-ms` requires an integer value")
+                    return 2
+                }
+                match sub_argv[ni].trim().parse_int() {
+                    Ok(v) => { if v > 0 { max_idle_ms = v } }
+                    Err(_) => {
+                        io.eprintln("error: invalid `--max-idle-ms` value `" ++ sub_argv[ni] ++ "`")
+                        return 2
+                    }
+                }
+                i = ni
+            } else if a == "--max-requests" {
+                let ni = d_inc(i)
+                if ni >= sub_argv.len() {
+                    io.eprintln("error: `--max-requests` requires an integer value")
+                    return 2
+                }
+                match sub_argv[ni].trim().parse_int() {
+                    Ok(v) => { if v >= 0 { max_requests = v } }
+                    Err(_) => {
+                        io.eprintln("error: invalid `--max-requests` value `" ++ sub_argv[ni] ++ "`")
+                        return 2
+                    }
+                }
+                i = ni
+            } else if a.match("--help" | "-h") {
+                io.print(TautDaemon.usage())
+                return 0
+            } else {
+                io.eprintln("error: unknown `daemon` option `" ++ a ++ "`")
+                return 2
+            }
+            i = d_inc(i)
+        }
+
+        let resolved_cdir = if cache_dir.is_empty() {
+            VerifyFineCache.resolve_cache_dir(CompileOptions.default())
+        } else {
+            tautd_resolve_path(env.Env.cwd(), cache_dir)
+        }
+        let ddir = loader.PathUtil.join(resolved_cdir, "tautd")
+        let state_p = loader.PathUtil.join(ddir, "tautd.state.json")
+        let stop_p = loader.PathUtil.join(ddir, "tautd.stop")
+
+        if sub == "status" {
+            let st = match TautDaemon.read_live_state(resolved_cdir) {
+                Some(live) => live
+                None => {
+                    if fs.is_file(state_p) { discard fs.remove_file(state_p) }
+                    DaemonState.stopped(resolved_cdir)
+                }
+            }
+            if want_json { io.println(st.to_json()) } else { io.println(st.format_human()) }
+            return 0
+        }
+
+        if sub == "stop" {
+            match TautDaemon.read_live_state(resolved_cdir) {
+                Some(live) => {
+                    discard CowStore.write_text_atomic(stop_p, "stop\n")
+                    var w = 0
+                    while w < 2000 && JobserverPool.pid_is_alive(live.pid)
+                        invariant w >= 0
+                    {
+                        sync.sleep_ms(10)
+                        w = d_add(w, 10)
+                    }
+                    if JobserverPool.pid_is_alive(live.pid) {
+                        discard process.Process.spawn_capture("kill", ["-TERM", text.from_int(live.pid)])
+                        sync.sleep_ms(50)
+                    }
+                    if fs.is_file(state_p) { discard fs.remove_file(state_p) }
+                    if fs.is_file(stop_p) { discard fs.remove_file(stop_p) }
+                    io.println("DAEMON STOPPED (pid=" ++ text.from_int(live.pid) ++ ")")
+                    return 0
+                }
+                None => {
+                    if fs.is_file(state_p) { discard fs.remove_file(state_p) }
+                    if fs.is_file(stop_p) { discard fs.remove_file(stop_p) }
+                    io.println("DAEMON STOPPED (not running)")
+                    return 0
+                }
+            }
+        }
+
+        if sub == "start" {
+            match TautDaemon.read_live_state(resolved_cdir) {
+                Some(live) => {
+                    if want_json { io.println(live.to_json()) } else { io.println(live.format_human()) }
+                    return 0
+                }
+                None => {}
+            }
+            if bg {
+                let bin = TautDaemon.resolve_daemon_self_bin()
+                if bin.is_empty() {
+                    io.eprintln("error: unable to resolve `tautc` executable for `--background`")
+                    return 1
+                }
+                let sh_cmd = "nohup \"$1\" daemon start --cache-dir \"$2\" --max-idle-ms \"$3\" >/dev/null 2>&1 </dev/null & echo $!"
+                let res = process.Process.spawn_capture(
+                    "sh",
+                    ["-c", sh_cmd, "_", bin, resolved_cdir, text.from_int(max_idle_ms)]
+                )
+                if !res.is_ok() {
+                    io.eprintln("error: failed to launch background daemon: " ++ res.stderr)
+                    return 1
+                }
+                var w = 0
+                while w < 4000
+                    invariant w >= 0
+                {
+                    match TautDaemon.read_live_state(resolved_cdir) {
+                        Some(live) => {
+                            if want_json { io.println(live.to_json()) } else {
+                                io.println("DAEMON STARTED (pid=" ++ text.from_int(live.pid) ++ ", cache_dir=" ++ live.cache_dir ++ ")")
+                            }
+                            return 0
+                        }
+                        None => {}
+                    }
+                    sync.sleep_ms(10)
+                    w = d_add(w, 10)
+                }
+                io.eprintln("error: timed out waiting for background daemon startup in `" ++ resolved_cdir ++ "`")
+                return 1
+            }
+            var srv = DaemonServer.new(resolved_cdir)
+            let rc = srv.serve_loop(max_idle_ms, max_requests)
+            return if rc == 0 { 0 } else { 1 }
+        }
+
+        io.eprintln("error: unknown `daemon` subcommand `" ++ sub ++ "` (expected `start`, `status`, or `stop`)")
+        2
+    }
+}

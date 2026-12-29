@@ -1345,9 +1345,8 @@ impl MirModule {
                             )
                         }
                     } else if ins.op.tag() == MirOpKind.OpRcInc.tag() || ins.op.tag() == MirOpKind.OpRcDec.tag() {
-                        let rc_ok = self.type_is_flat_scalar_pod(a0_ty)
-                            || (a0_ty.kind.tag() == MirTypeKind.MtEnum.tag() && a0_ty.name == "Option"
-                            && a0_ty.elem_name.is_empty())
+                        let rc_ok = self.type_is_flat_scalar_pod(a0_ty) || a0_ty.kind.tag() == MirTypeKind.MtText.tag()
+                            || (a0_ty.kind.tag() == MirTypeKind.MtEnum.tag() && a0_ty.name == "Option" && a0_ty.elem_name.is_empty())
                         if !rc_ok {
                             return Err(
                                 "freestanding --no-runtime forbids heap/runtime call: __mir_rc_dec (op `"
@@ -1358,9 +1357,8 @@ impl MirModule {
                         let lid = ins.local_id.raw()
                         if lid >= 0 && lid < f.locals.len() {
                             let lty = f.locals[lid].ty
-                            let loc_ok = self.type_is_flat_scalar_pod(lty)
-                                || (lty.kind.tag() == MirTypeKind.MtEnum.tag() && lty.name == "Option"
-                                && lty.elem_name.is_empty())
+                            let loc_ok = self.type_is_flat_scalar_pod(lty) || lty.kind.tag() == MirTypeKind.MtText.tag()
+                                || (lty.kind.tag() == MirTypeKind.MtEnum.tag() && lty.name == "Option" && lty.elem_name.is_empty())
                             if !loc_ok {
                                 return Err(
                                     "freestanding --no-runtime forbids heap/runtime call: __mir_rc_dec (op `OpRcDropLocal` in `"

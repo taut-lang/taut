@@ -123,6 +123,10 @@ impl ProofCoverageReporter {
     {
         if path.len() == 0 { return Err("empty proof coverage path") }
         let p_arg = path
+        match TautMetaCovCache.try_load_cov_report(p_arg, [p_arg], false, allow_siblings, opts) {
+            Some(cached_cov) => { return Ok(cached_cov) }
+            None => {}
+        }
         let raw = CompilerPipeline.bundle_source_with_local_imports(p_arg)?
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(p_arg, raw, opts.target_override)?
         let base_vopts = CompilerPipeline.verify_options(opts)
@@ -175,6 +179,7 @@ impl ProofCoverageReporter {
         )
         let efns = cov_collect_extern_fns(pfn_arena)
         let res = ProofCoverageReporter.analyze_ctx(CovCtx { target = p_arg, src, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, extern_fns = efns, root, fdir, off }, parsed.program.decls)
+        discard TautMetaCovCache.store_cov_report(p_arg, [p_arg], false, allow_siblings, opts, res)
         Ok(res)
     }
 
@@ -626,6 +631,14 @@ impl ProofCoverageReporter {
                     gate_detail = "FAIL-CLOSED: vacuous 0/0 package directory rejected by `--require-full-coverage`"
             })
         }
+        match TautMetaCovCache.try_load_cov_report(dir_path, files, true, true, opts) {
+            Some(cached_cov) => {
+                if cached_cov.total_fns >= 0 {
+                    return Ok(cached_cov)
+                }
+            }
+            None => {}
+        }
         let (pkg_dirs, pkg_groups) = cov_group_files_by_dir(files)
         var all_entries List[ProofCoverageEntry] = []
         var gi = 0
@@ -678,19 +691,21 @@ impl ProofCoverageReporter {
             "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + "
                 ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)"
         }
-        Ok(ProofCoverageReport {
-                target = dir_path
-                total_fns = tot
-                auto_proved = ac
-                exact_auto_contracts = eac
-                transparent_pure_defs = tc
-                external_lean = ec
-                external_lean_exact = elex
-                external_lean_weakened = elwk
-                needs_proof = nc
-                entries = all_entries
-                full_coverage_ok = ok
-                gate_detail = msg
-        })
+        let final_rep = ProofCoverageReport {
+            target = dir_path
+            total_fns = tot
+            auto_proved = ac
+            exact_auto_contracts = eac
+            transparent_pure_defs = tc
+            external_lean = ec
+            external_lean_exact = elex
+            external_lean_weakened = elwk
+            needs_proof = nc
+            entries = all_entries
+            full_coverage_ok = ok
+            gate_detail = msg
+        }
+        discard TautMetaCovCache.store_cov_report(dir_path, files, true, true, opts, final_rep)
+        Ok(final_rep)
     }
 }

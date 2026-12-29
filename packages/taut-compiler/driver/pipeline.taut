@@ -42,7 +42,7 @@ record KbcPreparedStage {
     check_stats    CheckSummary
     cov_mode_label Text
     pkg_kbc_hits   Int
-    pkg_kbc_misses Int
+    pkg_kbc_misses Int, unit_kbcs List[Bytes]
     exported_syms  List[Text]
     hdr_src        Text
     rec_json       Text
@@ -958,8 +958,7 @@ impl CompilerPipeline {
         if in_path.len() == 0 {
             return Err("empty input path")
         }
-        var pkg_kbc_hits = 0
-        var pkg_kbc_misses = 0
+        var pkg_kbc_hits = 0; var pkg_kbc_misses = 0; var stage_unit_kbcs List[Bytes] = []
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
         let simd_ext = CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin())
         // Memory-bounded fast path for hosted `--skip-verify --no-cache` builds without header/receipt/size-prune:
@@ -978,8 +977,7 @@ impl CompilerPipeline {
         let compiled = match inc_opt {
             Some(inc) => {
                 prof.mark("pkg_kbc_incremental")
-                pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits
-                pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses
+                pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits; pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses; stage_unit_kbcs = inc.unit_kbcs
                 KbcCompileOutput {
                     kbc = inc.kbc, fn_count = inc.fn_count, rc_plans = inc.rc_plans, gate = inc.gate
                     summary = inc.summary, expanded_src = inc.expanded_src, parsed = inc.parsed
@@ -1059,7 +1057,7 @@ impl CompilerPipeline {
                 mod_name = mod_name, kbc_path = kbc_path, kbc_bytes = ArtifactBytes.from(final_kbc.len()),
                 kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = compiled.rc_plans, gate = compiled.gate,
                 check_stats = compiled.summary, cov_mode_label = cov_stamp.mode.label(),
-                pkg_kbc_hits = pkg_kbc_hits, pkg_kbc_misses = pkg_kbc_misses,
+                pkg_kbc_hits = pkg_kbc_hits, pkg_kbc_misses = pkg_kbc_misses, unit_kbcs = stage_unit_kbcs,
                 exported_syms = exported_syms, hdr_src = hdr_src, rec_json = rec_json
         })
     }
@@ -1113,13 +1111,23 @@ impl CompilerPipeline {
         let kbc_path = stage.kbc_path
         let obj_path = if !opts.emit_obj_path.is_empty() { opts.emit_obj_path } else { loader.PathUtil.join(work_dir, mod_name ++ ".o") }
         let kova_bin = CompilerPipeline.find_kova_bin()
+        match PkgObjCache.try_compile_multi_obj_native(
+            in_path,
+            stage,
+            target,
+            kova_bin,
+            opts,
+            work_dir,
+            keep_work_dir
+        ) {
+            Some(art_mo) => { return Ok(art_mo) }, None => {}
+        }
         if !opts.emit_kir_path.is_empty() {
             match CompanionBuildHelper.emit_kir_file(kova_bin, kbc_path, opts.emit_kir_path) {
                 Ok(_) => {}
                 Err(e) => {
                     if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                    remove_temp_dir_best_effort(work_dir)
-                    return Err(e)
+                    remove_temp_dir_best_effort(work_dir); return Err(e)
                 }
             }
         }
@@ -1185,17 +1193,7 @@ impl CompilerPipeline {
         }
         prof.mark("kova_and_obj_sha256")
 
-        let out_bin = if !opts.out_path.is_empty() {
-            opts.out_path
-        } else if opts.lib_kind == BuildLibKind.LibShared || opts.lib_kind == BuildLibKind.LibStatic {
-            loader.PathUtil.join(work_dir, "lib" ++ mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
-        } else if opts.lib_kind == BuildLibKind.LibObj {
-            loader.PathUtil.join(work_dir, mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
-        } else if target.contains("wasm") {
-            loader.PathUtil.join(work_dir, mod_name ++ ".wasm")
-        } else {
-            loader.PathUtil.join(work_dir, mod_name ++ "_bin")
-        }
+        let out_bin = PkgObjCache.resolve_out_bin_path(opts, work_dir, mod_name, target)
 
         // Optional C99 FFI header emission (`--emit-header <path>`)
         var emitted_header_path = ""

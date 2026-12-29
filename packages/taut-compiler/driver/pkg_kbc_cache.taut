@@ -78,6 +78,7 @@ record PkgUnitOutcome {
 
 pub record IncrementalKbcResult {
     pub kbc          Bytes
+    pub unit_kbcs    List[Bytes]
     pub fn_count     Int
     pub rc_plans     Int
     pub gate         spec.GateVerdict
@@ -1007,6 +1008,7 @@ impl PkgKbcCache {
         let hdr = mir.KbcEmitter.validate_header(merged_kbc)?
         Ok((Some(IncrementalKbcResult {
                         kbc = merged_kbc
+                        unit_kbcs = unit_kbcs
                         fn_count = hdr.fn_count
                         rc_plans = total_rc_plans
                         gate = gate
@@ -1092,69 +1094,87 @@ impl PkgKbcCache {
         match inc_test_opt {
             Some(inc) => {
                 let tmp_run_dir = make_unique_temp_dir("tautc_test_" ++ mod_name)?
-                let kbc_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ ".kbc")
-                let obj_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ ".o")
                 let bin_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ "_bin")
-                match fs.write_bytes(kbc_path, inc.kbc) {
-                    Ok(_) => {}
-                    Err(e) => {
-                        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-                        return Err("failed to write test .kbc: " ++ e.message())
-                    }
-                }
-                let kbc_sha = CompilerPipeline.sha256_hex_bytes(inc.kbc)
-                let test_obj_key = ObjCowCache.obj_cache_key(
-                    kbc_sha, mod_name, target, mir.MirType.target_ptr_bits(target),
-                    bopts.opt_level, bopts.backend.label(), false, true, bopts.debug_info,
-                    bopts.no_runtime, kbc_sha, "test"
-                )
-                let fetched_test_obj = ObjCowCache.try_fetch_obj(bopts, test_obj_key, obj_path)
-                if fetched_test_obj.is_none() {
-                    let kova_bin = CompilerPipeline.find_kova_bin()
-                    var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
-                    let oflag = bopts.opt_level.kova_flag()
-                    if !oflag.is_empty() { kova_args.push(oflag) }
-                    if bopts.debug_info { kova_args.push("-g") }
-                    var jlease = JobserverPool.acquire_build_slot_for_opts(bopts, JobKind.JobTest)
-                    let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
-                    JobserverPool.release_opt(jlease)
-                    if !kova_res.is_ok() {
-                        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-                        return Err("kova compile failed: " ++ kova_res.stderr ++ kova_res.stdout)
-                    }
-                    match fs.read_bytes(obj_path) {
-                        Ok(obs) => {
-                            let osha = CompilerPipeline.sha256_hex_bytes(obs)
-                            discard ObjCowCache.store_obj(
-                                bopts,
-                                ObjMetaRecord {
-                                    obj_key = test_obj_key, verify_meta_key = kbc_sha,
-                                    kbc_sha256 = kbc_sha, obj_sha256 = osha, target = target,
-                                    opt_level = bopts.opt_level.cli_name(), backend = bopts.backend.label(),
-                                    is_test_mode = true, fn_count = inc.fn_count, rc_plans = inc.rc_plans,
-                                    gate_tag = inc.gate.tag().as(Int), coverage_mode = bopts.coverage_policy.receipt_mode_label(),
-                                    full_coverage_certified = bopts.coverage_policy == CoveragePolicy.FullRequired,
-                                    exported_syms = []
-                                },
-                                obj_path
-                            )
-                        }
-                        // @allow(silent_err_swallow: best-effort test object store write)
-                        Err(_) => {}
-                    }
-                }
+                let kova_bin = CompilerPipeline.find_kova_bin()
                 bopts.out_path = bin_path
-                let link_res = LibArtifactLinker.finalize_artifact(
-                    path, obj_path, bin_path, target, bopts, [], tmp_run_dir
-                )
-                let out_bin = match link_res {
-                    Ok(lo) => lo.out_path
-                    Err(e) => {
-                        discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
-                        return Err(e)
+                var linked_out_bin = ""
+                if inc.unit_kbcs.len() >= 2 {
+                    match PkgObjCache.compile_or_load_unit_objs(
+                        inc.unit_kbcs, target, kova_bin, bopts, tmp_run_dir, "test-exe"
+                    ) {
+                        Some((uobjs, _, _)) => {
+                            match PkgObjCache.finalize_artifact_multi_obj(
+                                path, uobjs, bin_path, target, bopts, [], tmp_run_dir
+                            ) {
+                                Ok(lo) => { linked_out_bin = lo.out_path }
+                                Err(_) => {}
+                            }
+                        }
+                        None => {}
                     }
                 }
-                let run_res = process.Process.spawn_capture(out_bin, [])
+                if linked_out_bin.is_empty() {
+                    let kbc_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ ".kbc")
+                    let obj_path = loader.PathUtil.join(tmp_run_dir, mod_name ++ ".o")
+                    match fs.write_bytes(kbc_path, inc.kbc) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                            return Err("failed to write test .kbc: " ++ e.message())
+                        }
+                    }
+                    let kbc_sha = CompilerPipeline.sha256_hex_bytes(inc.kbc)
+                    let test_obj_key = ObjCowCache.obj_cache_key(
+                        kbc_sha, mod_name, target, mir.MirType.target_ptr_bits(target),
+                        bopts.opt_level, bopts.backend.label(), false, true, bopts.debug_info,
+                        bopts.no_runtime, kbc_sha, "test"
+                    )
+                    let fetched_test_obj = ObjCowCache.try_fetch_obj(bopts, test_obj_key, obj_path)
+                    if fetched_test_obj.is_none() {
+                        var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+                        let oflag = bopts.opt_level.kova_flag()
+                        if !oflag.is_empty() { kova_args.push(oflag) }
+                        if bopts.debug_info { kova_args.push("-g") }
+                        var jlease = JobserverPool.acquire_build_slot_for_opts(bopts, JobKind.JobTest)
+                        let kova_res = process.Process.spawn_capture(kova_bin, kova_args)
+                        JobserverPool.release_opt(jlease)
+                        if !kova_res.is_ok() {
+                            discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                            return Err("kova compile failed: " ++ kova_res.stderr ++ kova_res.stdout)
+                        }
+                        match fs.read_bytes(obj_path) {
+                            Ok(obs) => {
+                                let osha = CompilerPipeline.sha256_hex_bytes(obs)
+                                discard ObjCowCache.store_obj(
+                                    bopts,
+                                    ObjMetaRecord {
+                                        obj_key = test_obj_key, verify_meta_key = kbc_sha,
+                                        kbc_sha256 = kbc_sha, obj_sha256 = osha, target = target,
+                                        opt_level = bopts.opt_level.cli_name(), backend = bopts.backend.label(),
+                                        is_test_mode = true, fn_count = inc.fn_count, rc_plans = inc.rc_plans,
+                                        gate_tag = inc.gate.tag().as(Int), coverage_mode = bopts.coverage_policy.receipt_mode_label(),
+                                        full_coverage_certified = bopts.coverage_policy == CoveragePolicy.FullRequired,
+                                        exported_syms = []
+                                    },
+                                    obj_path
+                                )
+                            }
+                            // @allow(silent_err_swallow: best-effort test object store write)
+                            Err(_) => {}
+                        }
+                    }
+                    let link_res = LibArtifactLinker.finalize_artifact(
+                        path, obj_path, bin_path, target, bopts, [], tmp_run_dir
+                    )
+                    linked_out_bin = match link_res {
+                        Ok(lo) => lo.out_path
+                        Err(e) => {
+                            discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
+                            return Err(e)
+                        }
+                    }
+                }
+                let run_res = process.Process.spawn_capture(linked_out_bin, [])
                 discard process.Process.spawn_capture("rm", ["-rf", tmp_run_dir])
                 return Ok((run_res.exit_code, tests.len(), run_res.stdout, run_res.stderr, inc.cache_stats))
             }
