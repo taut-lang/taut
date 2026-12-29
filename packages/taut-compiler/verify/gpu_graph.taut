@@ -1,0 +1,401 @@
+// packages/taut-compiler/verify/gpu_graph.taut
+// Stage-3 `@gpu.graph` static verifier & host-fusion pattern analyzer.
+// Validates `@gpu.graph(...)` attributes fail-closed (`E0414`), forbids `unsafe` blocks inside
+// declarative `@gpu.graph` bodies, and classifies fused tensor-graph shapes (`GfLinearRelu`,
+// `GfTwoLayerMlp`, `GfDataflow`) in lockstep with `mir/lower_gpu_graph.taut`.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Static classification of a Stage-3 `@gpu.graph` function's fusion shape.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum GpuFusionKind {
+    GfNone = 0
+    GfDataflow = 1
+    GfLinearRelu = 2
+    GfTwoLayerMlp = 3
+}
+
+/// Verified `@gpu.graph` analysis plan produced by Stage-3 `verify/`.
+pub record GpuGraphPlan {
+    pub is_gpu_graph Bool
+    pub mode         Text
+    pub fusion_kind  GpuFusionKind
+    pub arg_count    Int
+}
+
+impl GpuGraphPlan {
+    pub pure fn none() GpuGraphPlan
+        ensures !result.is_gpu_graph && result.arg_count == 0
+    {
+        GpuGraphPlan {
+            is_gpu_graph = false
+            mode = ""
+            fusion_kind = GpuFusionKind.GfNone
+            arg_count = 0
+        }
+    }
+}
+
+/// Returns `true` iff `mode` is an accepted `@gpu.graph("<mode>")` graph mode.
+pub pure fn gpu_graph_mode_valid(mode Text) Bool {
+    mode.match("" | "tensor_dataflow" | "autograd" | "linear_relu" | "mlp")
+}
+
+/// Returns `true` iff expression `eid` contains any `unsafe { ... }` block (forbidden inside `@gpu.graph`).
+pure fn expr_contains_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if !eid.is_some() || depth > 48 {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    let nd = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExUnsafe => true
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent
+            | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+        syntax.ExprKind.ExFStr | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField
+            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+            | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists => {
+            if expr_contains_unsafe(arena, en.lhs, nd) { return true }
+            if expr_contains_unsafe(arena, en.rhs, nd) { return true }
+            if expr_contains_unsafe(arena, en.cond, nd) { return true }
+            var ai = 0
+            while ai < en.args.len() {
+                if expr_contains_unsafe(arena, en.args[ai], nd) { return true }
+                ai = v_inc(ai)
+            }
+            if stmts_contain_unsafe(arena, en.stmts, nd) { return true }
+            var mi = 0
+            while mi < en.arms.len() {
+                if expr_contains_unsafe(arena, en.arms[mi].guard, nd)
+                    || expr_contains_unsafe(arena, en.arms[mi].body, nd) {
+                    return true
+                }
+                mi = v_inc(mi)
+            }
+            false
+        }
+    }
+}
+
+/// Returns `true` iff any statement in `stmts` contains an `unsafe { ... }` block.
+pure fn stmts_contain_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 48 {
+        return false
+    }
+    let nd = v_inc(depth)
+    var i = 0
+    while i < stmts.len() {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if expr_contains_unsafe(arena, st.lhs, nd) || expr_contains_unsafe(arena, st.expr, nd) {
+                    return true
+                }
+                if stmts_contain_unsafe(arena, st.body, nd) || stmts_contain_unsafe(arena, st.else_body, nd) {
+                    return true
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn gpu_v_callee_name(arena syntax.AstArena, callee syntax.ExprId) Text {
+    match arena_get_expr(arena, callee) {
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExIdent | syntax.ExprKind.ExField => en.text
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => ""
+        }
+        None => ""
+    }
+}
+
+pure fn gpu_v_resolve_binding(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    bnames List[Text],
+    bexprs List[syntax.ExprId],
+    depth Int
+) syntax.ExprId {
+    if !eid.is_some() || depth > 16 {
+        return eid
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                var i = bnames.len() - 1
+                while i >= 0 {
+                    if i < bexprs.len() && bnames[i] == en.text {
+                        return gpu_v_resolve_binding(arena, bexprs[i], bnames, bexprs, v_inc(depth))
+                    }
+                    i = i - 1
+                }
+            }
+            eid
+        }
+        None => eid
+    }
+}
+
+pure fn gpu_v_match_matmul(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    bnames List[Text],
+    bexprs List[syntax.ExprId],
+    depth Int
+) (Bool, syntax.ExprId, syntax.ExprId) {
+    let cur = gpu_v_resolve_binding(arena, eid, bnames, bexprs, depth)
+    match arena_get_expr(arena, cur) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                && en.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
+                return (true, en.lhs, en.rhs)
+            }
+            if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 2 {
+                if gpu_v_callee_name(arena, en.lhs).match("tensor2d_matmul" | "tg_matmul") {
+                    return (true, en.args[0], en.args[1])
+                }
+            }
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "matmul" && en.args.len() == 1 {
+                return (true, en.lhs, en.args[0])
+            }
+            (false, syntax.ExprId.none(), syntax.ExprId.none())
+        }
+        None => (false, syntax.ExprId.none(), syntax.ExprId.none())
+    }
+}
+
+pure fn gpu_v_match_linear_relu(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    bnames List[Text],
+    bexprs List[syntax.ExprId],
+    depth Int
+) (Bool, syntax.ExprId, syntax.ExprId, syntax.ExprId) {
+    if depth > 12 {
+        return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
+    }
+    let cur = gpu_v_resolve_binding(arena, eid, bnames, bexprs, depth)
+    let en = match arena_get_expr(arena, cur) {
+        Some(n) => n
+        None => { return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none()) }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        let cname = gpu_v_callee_name(arena, en.lhs)
+        if cname == "tensor2d_add_relu" && en.args.len() == 2 {
+            let (ok_mm, a_e, w_e) = gpu_v_match_matmul(arena, en.args[0], bnames, bexprs, v_inc(depth))
+            if ok_mm {
+                return (true, a_e, w_e, en.args[1])
+            }
+        }
+        if cname.match("tg_relu" | "tensor2d_relu") && en.args.len() == 1 {
+            let inner = gpu_v_resolve_binding(arena, en.args[0], bnames, bexprs, v_inc(depth))
+            match arena_get_expr(arena, inner) {
+                Some(ie) => {
+                    if ie.kind.tag() == syntax.ExprKind.ExCall.tag() && ie.args.len() == 2 {
+                        if gpu_v_callee_name(arena, ie.lhs).match("tg_add" | "tensor2d_add") {
+                            let (ok_mm, a_e, w_e) = gpu_v_match_matmul(arena, ie.args[0], bnames, bexprs, v_inc(depth))
+                            if ok_mm {
+                                return (true, a_e, w_e, ie.args[1])
+                            }
+                        }
+                    } else if ie.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                        && ie.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                        let (ok_mm, a_e, w_e) = gpu_v_match_matmul(arena, ie.lhs, bnames, bexprs, v_inc(depth))
+                        if ok_mm {
+                            return (true, a_e, w_e, ie.rhs)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
+}
+
+/// Validates a `@gpu.graph` function declaration fail-closed (`E0414` on bad mode, arity, or `unsafe` body).
+pure fn validate_gpu_graph_decl(arena syntax.AstArena, d syntax.DeclNode) Option[Diag] {
+    if d.attrs.len() == 0 {
+        return None
+    }
+    var found = false
+    var mode = ""
+    var sp = d.span
+    var i = 0
+    while i < d.attrs.len() {
+        let a = d.attrs[i]
+        if a.path == "gpu.graph" {
+            if found {
+                return Some(Diag.new(
+                        DiagCode.E0414,
+                        "duplicate `@gpu.graph` attribute on function `" ++ d.name ++ "`",
+                        "keep at most one `@gpu.graph` attribute per function",
+                        a.span
+                ))
+            }
+            found = true
+            sp = a.span
+            if a.args.len() > 1 {
+                return Some(Diag.new(
+                        DiagCode.E0414,
+                        "`@gpu.graph(...)` accepts at most 1 string mode argument on `" ++ d.name ++ "`",
+                        "use `@gpu.graph` or `@gpu.graph(\"tensor_dataflow\")`",
+                        a.span
+                ))
+            }
+            if a.args.len() == 1 {
+                match arena_get_expr(arena, a.args[0]) {
+                    Some(ae) => {
+                        if ae.kind.tag() != syntax.ExprKind.ExStr.tag() {
+                            return Some(Diag.new(
+                                    DiagCode.E0414,
+                                    "`@gpu.graph(...)` mode argument must be a string literal on `" ++ d.name ++ "`",
+                                    "use `@gpu.graph(\"tensor_dataflow\")` or `@gpu.graph(\"autograd\")`",
+                                    a.span
+                            ))
+                        }
+                        mode = ae.text
+                        if !gpu_graph_mode_valid(mode) {
+                            return Some(Diag.new(
+                                    DiagCode.E0414,
+                                    "unsupported `@gpu.graph(\"" ++ mode ++ "\")` mode on `" ++ d.name ++ "`",
+                                    "supported modes: `\"tensor_dataflow\"`, `\"autograd\"`, `\"linear_relu\"`, `\"mlp\"`",
+                                    a.span
+                            ))
+                        }
+                    }
+                    None => {
+                        return Some(Diag.new(
+                                DiagCode.E0414,
+                                "malformed `@gpu.graph(...)` argument on `" ++ d.name ++ "`",
+                                "use `@gpu.graph` or `@gpu.graph(\"tensor_dataflow\")`",
+                                a.span
+                        ))
+                    }
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    if !found {
+        return None
+    }
+    if stmts_contain_unsafe(arena, d.body, 0) {
+        return Some(Diag.new(
+                DiagCode.E0414,
+                "`@gpu.graph` function `" ++ d.name ++ "` cannot contain `unsafe` blocks",
+                "keep `@gpu.graph` functions pure declarative tensor dataflow (use `taut_gpu.runtime` for host FFI)",
+                sp
+        ))
+    }
+    None
+}
+
+/// Classifies a `@gpu.graph` function into its verified Stage-3 host-fusion plan.
+pub pure fn analyze_gpu_graph_fn(arena syntax.AstArena, d syntax.DeclNode) GpuGraphPlan
+    ensures result.arg_count >= 0
+{
+    if !attrs_has(d.attrs, "gpu.graph") {
+        return GpuGraphPlan.none()
+    }
+    var mode = ""
+    var ai = 0
+    while ai < d.attrs.len() {
+        if d.attrs[ai].path == "gpu.graph" && d.attrs[ai].args.len() == 1 {
+            match arena_get_expr(arena, d.attrs[ai].args[0]) {
+                Some(ae) => if ae.kind.tag() == syntax.ExprKind.ExStr.tag() { mode = ae.text }
+                None => {}
+            }
+        }
+        ai = v_inc(ai)
+    }
+    var bnames List[Text] = []
+    var bexprs List[syntax.ExprId] = []
+    var ret_expr = syntax.ExprId.none()
+    var si = 0
+    while si < d.body.len() {
+        match arena_get_stmt(arena, d.body[si]) {
+            Some(st) => match st.kind {
+                syntax.StmtKind.StLet => {
+                    if !st.name.is_empty() && st.expr.is_some() {
+                        bnames.push(st.name)
+                        bexprs.push(st.expr)
+                    }
+                }
+                syntax.StmtKind.StReturn => { ret_expr = st.expr }
+                syntax.StmtKind.StExpr => {
+                    if si + 1 == d.body.len() { ret_expr = st.expr }
+                }
+                syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StWhile
+                    | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                    | syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
+                    | syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StPhase
+                    | syntax.StmtKind.StDecl => {
+                    return GpuGraphPlan {
+                        is_gpu_graph = true
+                        mode = mode
+                        fusion_kind = GpuFusionKind.GfDataflow
+                        arg_count = 0
+                    }
+                }
+            }
+            None => {}
+        }
+        si = v_inc(si)
+    }
+    if ret_expr.is_some() {
+        let (ok2, h_e, _, _) = gpu_v_match_linear_relu(arena, ret_expr, bnames, bexprs, 0)
+        if ok2 {
+            let (ok1, _, _, _) = gpu_v_match_linear_relu(arena, h_e, bnames, bexprs, 1)
+            if ok1 {
+                return GpuGraphPlan {
+                    is_gpu_graph = true
+                    mode = mode
+                    fusion_kind = GpuFusionKind.GfTwoLayerMlp
+                    arg_count = 5
+                }
+            }
+            return GpuGraphPlan {
+                is_gpu_graph = true
+                mode = mode
+                fusion_kind = GpuFusionKind.GfLinearRelu
+                arg_count = 3
+            }
+        }
+    }
+    GpuGraphPlan {
+        is_gpu_graph = true
+        mode = mode
+        fusion_kind = GpuFusionKind.GfDataflow
+        arg_count = 0
+    }
+}

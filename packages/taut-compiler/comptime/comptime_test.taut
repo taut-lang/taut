@@ -1774,3 +1774,66 @@ pub pure fn bounded(x Int) Int
     }
     testing.assert_true(out2 == out, "D-88 ExpandFmt roundtrip is strictly idempotent")
 }
+
+@test
+fn test_sprint_b_niche_option_type_size_and_generic_comptime_if_deferral() {
+    // 1. `@layout.niche(...)` shrinks `Option[T].type.size` to `T`'s exact size (0 B tag overhead!)
+    //    while plain `Option[UInt8].type.size` remains 8 bytes (tagged).
+    let niche_src = """
+@layout.niche(0)
+pub type AlignedAtomicAddr8 = Int where self != 0 && (self & 7) == 0
+
+@layout.niche(255u8)
+pub type SmallNicheU8 = UInt8 where self < 255
+
+pub const NICHE_OPT_I64_SIZE Int = Option[AlignedAtomicAddr8].type.size
+pub const NICHE_OPT_U8_SIZE Int = Option[SmallNicheU8].type.size
+pub const PLAIN_OPT_U8_SIZE Int = Option[UInt8].type.size
+"""
+    let n_out = match expand_program_to_source_with_opts(niche_src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "niche reflection failed: " ++ e.format("niche_ct.taut"))
+            ""
+        }
+    }
+    testing.assert_true(n_out.contains("NICHE_OPT_I64_SIZE Int = 8"), "Option[AlignedAtomicAddr8].type.size MUST be 8 (zero-tag niche)")
+    testing.assert_true(n_out.contains("NICHE_OPT_U8_SIZE Int = 1"), "Option[SmallNicheU8].type.size MUST shrink to 1 byte (zero-tag niche)")
+    testing.assert_true(n_out.contains("PLAIN_OPT_U8_SIZE Int = 8"), "Option[UInt8].type.size without niche MUST stay 8 bytes")
+
+    // 2. Generic `comptime if (DType.type.name == "Float32")` defers cleanly and formats back to parseable Taut!
+    let gen_src = """
+pub pure fn tg_scale_demo[DType](x DType) DType {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float64") {
+        x
+    } else {
+        x
+    }
+}
+"""
+    let g_out = match expand_program_to_source_with_opts(gen_src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "generic comptime if deferral failed: " ++ e.format("gen_ct.taut"))
+            ""
+        }
+    }
+    testing.assert_true(g_out.contains("comptime if"), "deferred generic comptime if MUST format cleanly as `comptime if`")
+    testing.assert_true(syntax.Parser.parse_source(g_out).is_ok(), "deferred generic comptime if output MUST reparse cleanly")
+
+    // 3. NEG: non-generic function referencing an unknown type in `comptime if (UnknownTy.type.name == ...)`
+    //    MUST STILL fail closed (D-03 closure invariant)!
+    let bad_concrete = """
+pub pure fn bad_non_generic(x Int) Int {
+    comptime if (DType.type.name == "Float32") {
+        x
+    } else {
+        x
+    }
+}
+"""
+    testing.assert_true(
+        expand_program_to_source_with_opts(bad_concrete, ExpandFormatOptions.clean()).is_err(),
+        "NEG: unknown type in concrete (non-generic) comptime if MUST still fail closed!"
+    )
+}

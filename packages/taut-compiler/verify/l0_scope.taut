@@ -389,10 +389,8 @@ pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth 
         None => { return false }
     }
     let ek = en.kind.tag()
-    if ek == syntax.ExprKind.ExBreak.tag() || ek == syntax.ExprKind.ExContinue.tag() {
-        return true
-    }
-    if is_diverging_call_expr(arena, eid) {
+    if ek == syntax.ExprKind.ExBreak.tag() || ek == syntax.ExprKind.ExContinue.tag()
+        || is_diverging_call_expr(arena, eid) {
         return true
     }
     if ek == syntax.ExprKind.ExBlock.tag()
@@ -404,17 +402,11 @@ pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth 
         return stmt_list_diverges_all_paths(arena, en.stmts, v_inc(depth))
             && expr_diverges_all_paths(arena, en.rhs, v_inc(depth))
     }
+    if ek == syntax.ExprKind.ExComptime.tag() && en.lhs.is_some() {
+        return expr_diverges_all_paths(arena, en.lhs, v_inc(depth))
+    }
     if ek == syntax.ExprKind.ExMatch.tag() && en.arms.len() > 0 {
-        if match_has_unguarded_wild(arena, en.arms) {
-            var i = 0
-            while i < en.arms.len() {
-                if !expr_diverges_all_paths(arena, en.arms[i].body, v_inc(depth)) {
-                    return false
-                }
-                i = v_inc(i)
-            }
-            return true
-        }
+        return match_arms_diverge_all_paths(arena, en.arms, depth)
     }
     false
 }

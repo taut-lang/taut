@@ -235,7 +235,7 @@ impl TestResultCache {
         b.push("|scov="); b.push(if opts.strict_coverage { "1" } else { "0" })
         b.push("|flt="); b.push(opts.test_filter)
         b.push("|ex="); b.push(if opts.test_exact { "1" } else { "0" })
-        b.push("|std="); b.push(opts.std_override)
+        b.push("|std="); b.push(CacheDepHasher.compute_std_content_digest(opts.std_override))
         b.push("|mz3="); b.push_int(opts.max_z3_per_fn)
         b.push("|zr="); b.push_int(opts.z3_rlimit)
         b.push("|nrt="); b.push(if opts.no_runtime { "1" } else { "0" })

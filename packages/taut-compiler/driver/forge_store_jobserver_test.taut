@@ -744,3 +744,118 @@ fn test_forge_p0_cross_process_jobserver_stale_pid_and_bounded_concurrency() {
 
     remove_temp_dir_best_effort(work)
 }
+
+// ============================================================================
+// 5. Sprint B: Path-Independent `--std` Digest, `~/.taut/store` / `TAUT_STORE_DIR`
+//    Verified CoW Blob Store & Fail-Closed Tamper Rejection
+// ============================================================================
+
+@test
+fn test_sprint_b_cow_store_std_path_independence_and_tamper_fail_closed() {
+    let work = match make_unique_temp_dir("tautc_sprint_b_cow_store") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let wt_a = loader.PathUtil.join(work, "wt_one")
+    let wt_b = loader.PathUtil.join(work, "wt_two")
+    let std_a = loader.PathUtil.join(wt_a, "std")
+    let std_b = loader.PathUtil.join(wt_b, "std")
+    let shared_store = loader.PathUtil.join(work, "shared_taut_store")
+
+    // Populate two distinct worktree `std/` directories with identical content
+    assert forge_write_file(loader.PathUtil.join(std_a, "core/types.taut"), "pub type Pos = Int where self >= 1\n")
+    assert forge_write_file(loader.PathUtil.join(std_b, "core/types.taut"), "pub type Pos = Int where self >= 1\n")
+    assert forge_write_file(loader.PathUtil.join(wt_a, "pkg/main.taut"), "pub pure fn f() Int ensures result == 1 { 1 }\n")
+    assert forge_write_file(loader.PathUtil.join(wt_b, "pkg/main.taut"), "pub pure fn f() Int ensures result == 1 { 1 }\n")
+
+    // 1. `--std` content digest MUST be identical across `wt_one/std` and `wt_two/std` (path-independent!)
+    let sd_a = CacheDepHasher.compute_std_content_digest(std_a)
+    let sd_b = CacheDepHasher.compute_std_content_digest(std_b)
+    testing.assert_true(sd_a == sd_b && sd_a != "default", "std content digest MUST be worktree-path-independent")
+
+    // 2. Canonical source-tree store key MUST match 100% across `wt_one` and `wt_two` (regardless of file order!)
+    let k_a = StoreKeyBuilder.canonical_source_tree_key(
+        CacheDomain.DomainVerifyMeta,
+        "0.9.0",
+        sd_a,
+        wt_a,
+        [loader.PathUtil.join(wt_a, "pkg/b.taut"), loader.PathUtil.join(wt_a, "pkg/a.taut")],
+        ["sha_b", "sha_a"],
+        "flags_v1"
+    )
+    let k_b = StoreKeyBuilder.canonical_source_tree_key(
+        CacheDomain.DomainVerifyMeta,
+        "0.9.0",
+        sd_b,
+        wt_b,
+        [loader.PathUtil.join(wt_b, "pkg/a.taut"), loader.PathUtil.join(wt_b, "pkg/b.taut")],
+        ["sha_a", "sha_b"],
+        "flags_v1"
+    )
+    testing.assert_true(k_a == k_b, "canonical_source_tree_key MUST be identical across distinct worktrees & file orders")
+
+    // 3. `CowStore.put_blob_atomic` -> `get_blob_verified` -> `cow_fetch_verified` across worktrees hits 100%
+    let cstore = match CowStore.open(shared_store, "") {
+        Ok(s) => s
+        Err(_) => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    let payload = "TAUT-VERIFIED-ARTIFACT-V1-PAYLOAD".to_bytes()
+    let put_res = cstore.put_blob_atomic(CacheDomain.DomainVerifyMeta, k_a, payload)
+    testing.assert_true(put_res.is_ok(), "put_blob_atomic MUST succeed")
+
+    // Worktree B looks up using `k_b` -> 100% verified hit!
+    let got_b = match cstore.get_blob_verified(CacheDomain.DomainVerifyMeta, k_b) {
+        Ok(Some(bs)) => bs
+        _ => {
+            remove_temp_dir_best_effort(work)
+            assert false
+            return
+        }
+    }
+    testing.assert_true(got_b.len() == payload.len(), "wt_b MUST hit verified CoW blob from wt_a")
+
+    let dst_b = loader.PathUtil.join(wt_b, "out/fetched.bin")
+    let fetch_b = cstore.cow_fetch_verified(CacheDomain.DomainVerifyMeta, k_b, dst_b)
+    testing.assert_true(match fetch_b { Ok(Some(_)) => fs.is_file(dst_b), _ => false }, "cow_fetch_verified MUST materialize artifact into wt_b")
+
+    // 4. Negative control: 1-byte mutation in `wt_two/std/core/types.taut` MUST change `std` digest and miss!
+    assert forge_write_file(loader.PathUtil.join(std_b, "core/types.taut"), "pub type Pos = Int where self >= 2\n")
+    let sd_b_mut = CacheDepHasher.compute_std_content_digest(std_b)
+    testing.assert_true(sd_b_mut != sd_a, "1-byte mutation in std/ MUST invalidate std content digest")
+    let k_b_mut = StoreKeyBuilder.canonical_source_tree_key(
+        CacheDomain.DomainVerifyMeta,
+        "0.9.0",
+        sd_b_mut,
+        wt_b,
+        [loader.PathUtil.join(wt_b, "pkg/a.taut"), loader.PathUtil.join(wt_b, "pkg/b.taut")],
+        ["sha_a", "sha_b"],
+        "flags_v1"
+    )
+    testing.assert_true(k_b_mut != k_a, "1-byte std mutation MUST produce a new store key")
+    testing.assert_true(match cstore.get_blob_verified(CacheDomain.DomainVerifyMeta, k_b_mut) { Ok(None) => true, _ => false }, "mutated key MUST cleanly miss")
+
+    // 5. Negative control: 1-byte tamper of stored `.blob` MUST fail closed (`Err`) on BOTH `get_blob_verified` & `cow_fetch_verified`!
+    let bpath = cstore.blob_path(CacheDomain.DomainVerifyMeta, k_a)
+    assert fs.write(bpath, "TAUT-VERIFIED-ARTIFACT-V1-TAMPER!").is_ok()
+    testing.assert_true(cstore.get_blob_verified(CacheDomain.DomainVerifyMeta, k_a).is_err(), "1-byte tampered blob MUST fail closed")
+    let dst_tamper = loader.PathUtil.join(wt_b, "out/must_not_exist.bin")
+    testing.assert_true(cstore.cow_fetch_verified(CacheDomain.DomainVerifyMeta, k_a, dst_tamper).is_err(), "cow_fetch_verified MUST reject tampered blob fail-closed")
+    testing.assert_true(!fs.is_file(dst_tamper), "cow_fetch_verified MUST NOT write tampered bytes to dst_path")
+
+    // 6. Negative control: tampered `.blobmeta.json` seal MUST also fail closed (`Err`)!
+    let k2 = k_a ++ "|second"
+    assert cstore.put_blob_atomic(CacheDomain.DomainCodegenObj, k2, payload).is_ok()
+    let mpath2 = cstore.blob_meta_path(CacheDomain.DomainCodegenObj, k2)
+    let raw_m2 = match fs.read(mpath2) { Ok(s) => s, Err(_) => "" }
+    assert fs.write(mpath2, raw_m2.replace_all("taut-cow-blob-v1", "taut-cow-blob-vX")).is_ok()
+    testing.assert_true(cstore.get_blob_verified(CacheDomain.DomainCodegenObj, k2).is_err(), "tampered .blobmeta.json MUST fail closed")
+
+    remove_temp_dir_best_effort(work)
+}

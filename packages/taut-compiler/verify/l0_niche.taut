@@ -1,0 +1,873 @@
+// packages/taut-compiler/verify/l0_niche.taut
+// Stage-3 `@layout.niche(...)` Nominal Integer & `Option[NominalInt]` Verification:
+//   1. Fail-closed `@layout.niche(sentinel)` declaration validation (`E0414`):
+//      - Validates integer backing width, single constant sentinel, no duplicates, no transparent `alias`
+//      - Proves strict disjointness (`eval_where_bool_at(where_expr, sentinel) == Some(false)`)
+//        on refined nominal `type`s and discriminant non-overlap on `@ffi.repr` unit `enum`s
+//   2. Full `where` + niche invariant seeding into `L0Env` (`!= niche_val`, `!= K`, `(self & mask) == 0`, `% d == 0`)
+//   3. `Option[NominalInt]` tag reasoning (`Some`/`None`/`T.try_from`, `.is_some()`, `.is_none()`, `== None`, `!= None`),
+//      pattern-match arm narrowing (including `ensures match result { Some(v) => ..., None => ... }`),
+//      and fail-closed `T.from(arg)` niche/alignment checking.
+// All closed compiler enum matches are 100% exhaustive (`H22`, 0 `_ =>`).
+
+import std.text
+import taut_compiler.syntax
+
+pub record NicheAttrParse {
+    pub found     Bool
+    pub ok        Bool
+    pub niche_val Int
+    pub err_msg   Text
+    pub err_hint  Text
+    pub span      syntax.Span
+}
+
+/// Parses a constant integer literal string with optional width suffix (`-1i32`, `255u8`, `0u64`, `0xFFu8`).
+pure fn parse_niche_int_lit(raw Text) Option[Int] {
+    if raw.len() == 0 {
+        return None
+    }
+    let s = raw.trim()
+    if s.is_empty() {
+        return None
+    }
+    var end = s.len()
+    let suffixes List[Text] = [
+        "isize", "usize", "i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8"
+    ]
+    var si = 0
+    while si < suffixes.len() {
+        let suf = suffixes[si]
+        if s.ends_with(suf) && s.len() > suf.len() {
+            end = s.len() - suf.len()
+            break
+        }
+        si = v_inc(si)
+    }
+    let core = if end == s.len() { s } else { s[0..end] }
+    parse_int_lit(core)
+}
+
+/// Evaluates a constant integer niche argument (including negative literals like `-1` / `-1i32`).
+pure fn parse_niche_int_expr(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+    if depth > 12 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt => parse_niche_int_lit(en.text)
+        syntax.ExprKind.ExUnary => {
+            if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                match parse_niche_int_expr(arena, en.lhs, v_inc(depth)) {
+                    Some(v) => v_checked_sub(0, v)
+                    None => None
+                }
+            } else {
+                None
+            }
+        }
+        syntax.ExprKind.ExCast => parse_niche_int_expr(arena, en.lhs, v_inc(depth))
+        syntax.ExprKind.ExBlock => {
+            if en.stmts.len() == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        parse_niche_int_expr(arena, st.expr, v_inc(depth))
+                    } else { None }
+                    None => None
+                }
+            } else { None }
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+            | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent
+            | syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+            | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Parses `@layout.niche(...)` from `attrs` fail-closed (detecting duplicates, bad arity, or non-const args).
+pub pure fn parse_layout_niche_attr(arena syntax.AstArena, attrs List[syntax.AttrNode]) NicheAttrParse
+    ensures attrs.len() == 0 => !result.found
+{
+    if attrs.len() == 0 {
+        return NicheAttrParse {
+            found = false
+            ok = true
+            niche_val = 0
+            err_msg = ""
+            err_hint = ""
+            span = syntax.Span.zero()
+        }
+    }
+    var found = false
+    var val = 0
+    var sp = syntax.Span.zero()
+    var i = 0
+    while i < attrs.len() {
+        let a = attrs[i]
+        if a.path == "layout.niche" {
+            if found {
+                return NicheAttrParse {
+                    found = true
+                    ok = false
+                    niche_val = 0
+                    err_msg = "duplicate `@layout.niche(...)` attribute on declaration"
+                    err_hint = "keep at most one `@layout.niche(const_int)` attribute"
+                    span = a.span
+                }
+            }
+            found = true
+            sp = a.span
+            if a.args.len() != 1 {
+                return NicheAttrParse {
+                    found = true
+                    ok = false
+                    niche_val = 0
+                    err_msg = "`@layout.niche(...)` requires exactly 1 positional constant integer argument"
+                    err_hint = "pass a single constant integer sentinel, e.g. `@layout.niche(-1)` or `@layout.niche(0)`"
+                    span = a.span
+                }
+            }
+            match parse_niche_int_expr(arena, a.args[0], 0) {
+                Some(nv) => { val = nv }
+                None => {
+                    return NicheAttrParse {
+                        found = true
+                        ok = false
+                        niche_val = 0
+                        err_msg = "`@layout.niche(...)` argument must be a compile-time constant integer literal"
+                        err_hint = "use a constant integer literal such as `-1`, `0`, or `255u8`"
+                        span = a.span
+                    }
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    NicheAttrParse {
+        found = found
+        ok = true
+        niche_val = val
+        err_msg = ""
+        err_hint = ""
+        span = sp
+    }
+}
+
+/// Checks whether integer sentinel `v` fits inside fixed-width integer backing type `base_ty`.
+pure fn niche_val_fits_int_ty(v Int, base_ty Ty) Bool {
+    match base_ty.kind {
+        TyKind.TyInt8 => v >= -128 && v <= 127
+        TyKind.TyInt16 => v >= -32768 && v <= 32767
+        TyKind.TyInt32 => v >= -2147483648 && v <= 2147483647
+        TyKind.TyInt | TyKind.TyInt64 => true
+        TyKind.TyUInt8 => v >= 0 && v <= 255
+        TyKind.TyUInt16 => v >= 0 && v <= 65535
+        TyKind.TyUInt32 => v >= 0 && v <= 4294967295
+        TyKind.TyUInt64 => v >= 0
+        TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32
+            | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+            | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
+            | TyKind.TyError | TyKind.TyDyn => false
+    }
+}
+
+pure fn niche_val_fits_repr_name(v Int, repr_name Text) Bool {
+    if repr_name == "Int8" { v >= -128 && v <= 127 }
+    else if repr_name == "Int16" { v >= -32768 && v <= 32767 }
+    else if repr_name == "Int32" || repr_name == "CInt" { v >= -2147483648 && v <= 2147483647 }
+    else if repr_name.match("Int" | "Int64" | "ISize") { true }
+    else if repr_name.match("UInt8" | "Byte") { v >= 0 && v <= 255 }
+    else if repr_name == "UInt16" { v >= 0 && v <= 65535 }
+    else if repr_name.match("UInt32" | "CUInt") { v >= 0 && v <= 4294967295 }
+    else if repr_name.match("UInt64" | "USize") { v >= 0 }
+    else { false }
+}
+
+pure fn extract_ffi_repr_int_name(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
+    var i = 0
+    while i < attrs.len() {
+        if attrs[i].path == "ffi.repr" && attrs[i].args.len() >= 1 {
+            match arena_get_expr(arena, attrs[i].args[0]) {
+                Some(an) => if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    return an.text
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+    ""
+}
+
+/// Exact compile-time integer evaluator for `where` subexpressions with `self = self_val`.
+pure fn eval_where_int_at(arena syntax.AstArena, eid syntax.ExprId, self_val Int, depth Int) Option[Int] {
+    if depth > 24 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    let nd = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExInt => parse_niche_int_lit(en.text)
+        syntax.ExprKind.ExIdent => if en.text == "self" { Some(self_val) } else { None }
+        syntax.ExprKind.ExCast => eval_where_int_at(arena, en.lhs, self_val, nd)
+        syntax.ExprKind.ExMethodCall => {
+            if en.text == "raw" && en.args.len() == 0 {
+                eval_where_int_at(arena, en.lhs, self_val, nd)
+            } else {
+                None
+            }
+        }
+        syntax.ExprKind.ExUnary => {
+            let v = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+            match en.un_op {
+                syntax.UnOpKind.UnNeg => v_checked_sub(0, v)
+                syntax.UnOpKind.UnBitNot => Some(~v)
+                syntax.UnOpKind.UnNot | syntax.UnOpKind.UnAwait => None
+            }
+        }
+        syntax.ExprKind.ExBinary => {
+            let lv = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+            let rv = eval_where_int_at(arena, en.rhs, self_val, nd) ?? return None
+            match en.bin_op {
+                syntax.BinOpKind.BinAdd => v_checked_add(lv, rv)
+                syntax.BinOpKind.BinSub => v_checked_sub(lv, rv)
+                syntax.BinOpKind.BinMul => v_checked_mul(lv, rv)
+                syntax.BinOpKind.BinDiv => if rv == 0
+                    || (lv == VERIFY_I64_MIN && rv == -1) { None } else { Some(safe_i64_div(lv, rv)) }
+                syntax.BinOpKind.BinRem => if rv == 0
+                    || (lv == VERIFY_I64_MIN && rv == -1) { None } else { Some(safe_i64_rem(lv, rv)) }
+                syntax.BinOpKind.BinBitAnd => Some(lv & rv)
+                syntax.BinOpKind.BinBitOr => Some(lv | rv)
+                syntax.BinOpKind.BinBitXor => Some(lv ^ rv)
+                syntax.BinOpKind.BinShl => if rv >= 0 && rv < 64 { Some(lv << rv) } else { None }
+                syntax.BinOpKind.BinShr => if rv >= 0 && rv < 64 { Some(lv >> rv) } else { None }
+                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                    | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                    | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul => None
+            }
+        }
+        syntax.ExprKind.ExBlock => {
+            if en.stmts.len() == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        eval_where_int_at(arena, st.expr, self_val, nd)
+                    } else { None }
+                    None => None
+                }
+            } else { None }
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+            | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCall
+            | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex
+            | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+            | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch
+            | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+            | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+            | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+            | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+            | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+            | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Exact compile-time Boolean evaluator for nominal `where` predicates at `self = self_val`.
+/// Uses sound short-circuit logic (`false && _` -> `false`, `true || _` -> `true`) and fails closed (`None`)
+/// on unknown subexpressions.
+pure fn eval_where_bool_at(arena syntax.AstArena, eid syntax.ExprId, self_val Int, depth Int) Option[Bool] {
+    if depth > 24 || !eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    let nd = v_inc(depth)
+    match en.kind {
+        syntax.ExprKind.ExBool => Some(en.text == "true")
+        syntax.ExprKind.ExUnary => {
+            if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                match eval_where_bool_at(arena, en.lhs, self_val, nd) {
+                    Some(b) => Some(!b)
+                    None => None
+                }
+            } else {
+                None
+            }
+        }
+        syntax.ExprKind.ExImplies => {
+            let lb = eval_where_bool_at(arena, en.lhs, self_val, nd)
+            match lb {
+                Some(false) => Some(true)
+                Some(true) => eval_where_bool_at(arena, en.rhs, self_val, nd)
+                None => match eval_where_bool_at(arena, en.rhs, self_val, nd) {
+                    Some(true) => Some(true)
+                    Some(false) | None => None
+                }
+            }
+        }
+        syntax.ExprKind.ExBinary => {
+            match en.bin_op {
+                syntax.BinOpKind.BinAnd => {
+                    let lb = eval_where_bool_at(arena, en.lhs, self_val, nd)
+                    match lb {
+                        Some(false) => Some(false)
+                        Some(true) => eval_where_bool_at(arena, en.rhs, self_val, nd)
+                        None => match eval_where_bool_at(arena, en.rhs, self_val, nd) {
+                            Some(false) => Some(false)
+                            Some(true) | None => None
+                        }
+                    }
+                }
+                syntax.BinOpKind.BinOr => {
+                    let lb = eval_where_bool_at(arena, en.lhs, self_val, nd)
+                    match lb {
+                        Some(true) => Some(true)
+                        Some(false) => eval_where_bool_at(arena, en.rhs, self_val, nd)
+                        None => match eval_where_bool_at(arena, en.rhs, self_val, nd) {
+                            Some(true) => Some(true)
+                            Some(false) | None => None
+                        }
+                    }
+                }
+                syntax.BinOpKind.BinEq => {
+                    let lv = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+                    let rv = eval_where_int_at(arena, en.rhs, self_val, nd) ?? return None
+                    Some(lv == rv)
+                }
+                syntax.BinOpKind.BinNe => {
+                    let lv = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+                    let rv = eval_where_int_at(arena, en.rhs, self_val, nd) ?? return None
+                    Some(lv != rv)
+                }
+                syntax.BinOpKind.BinLt => {
+                    let lv = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+                    let rv = eval_where_int_at(arena, en.rhs, self_val, nd) ?? return None
+                    Some(lv < rv)
+                }
+                syntax.BinOpKind.BinLe => {
+                    let lv = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+                    let rv = eval_where_int_at(arena, en.rhs, self_val, nd) ?? return None
+                    Some(lv <= rv)
+                }
+                syntax.BinOpKind.BinGt => {
+                    let lv = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+                    let rv = eval_where_int_at(arena, en.rhs, self_val, nd) ?? return None
+                    Some(lv > rv)
+                }
+                syntax.BinOpKind.BinGe => {
+                    let lv = eval_where_int_at(arena, en.lhs, self_val, nd) ?? return None
+                    let rv = eval_where_int_at(arena, en.rhs, self_val, nd) ?? return None
+                    Some(lv >= rv)
+                }
+                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                    | syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat
+                    | syntax.BinOpKind.BinMul | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinMatMul => None
+            }
+        }
+        syntax.ExprKind.ExBlock => {
+            if en.stmts.len() == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                        eval_where_bool_at(arena, st.expr, self_val, nd)
+                    } else { None }
+                    None => None
+                }
+            } else { None }
+        }
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+            | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent
+            | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+            | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField
+            | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice
+            | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+            | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+/// Validates `@layout.niche(...)` on a `DkTypeAlias` declaration fail-closed.
+/// Returns `(has_niche, niche_val, optional_diag)`.
+pub pure fn validate_distinct_niche(
+    arena syntax.AstArena,
+    d syntax.DeclNode,
+    base_ty Ty,
+    wexpr syntax.ExprId
+) (Bool, Int, Option[Diag])
+    ensures d.attrs.len() == 0 => !result.0
+{
+    let np = parse_layout_niche_attr(arena, d.attrs)
+    if !np.found {
+        return (false, 0, None)
+    }
+    if !np.ok {
+        return (false, 0, Some(Diag.new(DiagCode.E0414, np.err_msg, np.err_hint, np.span)))
+    }
+    if !d.is_distinct {
+        return (false, 0, Some(Diag.new(
+                    DiagCode.E0414,
+                    "`@layout.niche(...)` is not allowed on transparent `alias " ++ d.name ++ "`",
+                    "use a nominal `type " ++ d.name ++ " = <IntTy> where ...` declaration",
+                    np.span
+        )))
+    }
+    if !niche_val_fits_int_ty(np.niche_val, base_ty) {
+        return (false, 0, Some(Diag.new(
+                    DiagCode.E0414,
+                    "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
+                    ++ "`: sentinel does not fit backing integer type `" ++ base_ty.name ++ "`",
+                    "choose a fixed-width integer backing type and sentinel inside its range",
+                    np.span
+        )))
+    }
+    if !wexpr.is_some() {
+        return (false, 0, Some(Diag.new(
+                    DiagCode.E0414,
+                    "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
+                    ++ "`: missing `where` refinement excluding the niche sentinel",
+                    "add `where self != " ++ text.from_int(np.niche_val) ++ "` (or a range excluding it)",
+                    np.span
+        )))
+    }
+    match eval_where_bool_at(arena, wexpr, np.niche_val, 0) {
+        Some(false) => (true, np.niche_val, None)
+        Some(true) => (false, 0, Some(Diag.new(
+                    DiagCode.E0414,
+                    "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
+                    ++ "`: sentinel satisfies the `where` predicate and overlaps valid values",
+                    "choose a sentinel excluded by `where` (disjoint from all valid values of `" ++ d.name ++ "`)",
+                    np.span
+        )))
+        None => (false, 0, Some(Diag.new(
+                    DiagCode.E0414,
+                    "failed to prove `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on `type " ++ d.name
+                    ++ "` is excluded by its `where` predicate (fail-closed)",
+                    "write an explicit decidable `where` clause refuting `self == " ++ text.from_int(np.niche_val) ++ "`",
+                    np.span
+        )))
+    }
+}
+
+/// Validates `@layout.niche(...)` on a `DkEnum` declaration fail-closed.
+pub pure fn validate_enum_niche(
+    arena syntax.AstArena,
+    d syntax.DeclNode,
+    is_repr Bool,
+    all_unit Bool,
+    discrs List[Int]
+) (Bool, Int, Option[Diag])
+    ensures d.attrs.len() == 0 => !result.0
+{
+    let np = parse_layout_niche_attr(arena, d.attrs)
+    if !np.found {
+        return (false, 0, None)
+    }
+    if !np.ok {
+        return (false, 0, Some(Diag.new(DiagCode.E0414, np.err_msg, np.err_hint, np.span)))
+    }
+    if !is_repr || !all_unit || d.generic_params.len() > 0 {
+        return (false, 0, Some(Diag.new(
+                    DiagCode.E0414,
+                    "`@layout.niche(...)` on enum `" ++ d.name ++ "` requires a non-generic `@ffi.repr(<IntTy>)` unit enum",
+                    "annotate the unit enum with `@ffi.repr(UInt8|Int32|...)`",
+                    np.span
+        )))
+    }
+    let repr_nm = extract_ffi_repr_int_name(arena, d.attrs)
+    if !repr_nm.is_empty() && !niche_val_fits_repr_name(np.niche_val, repr_nm) {
+        return (false, 0, Some(Diag.new(
+                    DiagCode.E0414,
+                    "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on enum `" ++ d.name
+                    ++ "`: sentinel out of `@ffi.repr(" ++ repr_nm ++ ")` range",
+                    "choose a sentinel within `@ffi.repr(" ++ repr_nm ++ ")` not used by any variant",
+                    np.span
+        )))
+    }
+    var i = 0
+    while i < discrs.len() {
+        if discrs[i] == np.niche_val {
+            return (false, 0, Some(Diag.new(
+                        DiagCode.E0414,
+                        "invalid `@layout.niche(" ++ text.from_int(np.niche_val) ++ ")` on enum `" ++ d.name
+                        ++ "`: sentinel collides with a variant discriminant",
+                        "choose a sentinel value not used by any variant",
+                        np.span
+            )))
+        }
+        i = v_inc(i)
+    }
+    (true, np.niche_val, None)
+}
+
+/// Checks if `mask` is `2^k - 1` (`mask >= 1 && (mask & (mask + 1)) == 0`), returning `Some(mask + 1)`.
+pure fn pow2_mask_modulus(mask Int) Option[Int] {
+    if mask < 1 || mask >= VERIFY_I64_MAX {
+        return None
+    }
+    let m1 = wrapping { mask + 1 }
+    if m1 > 0 && (mask & m1) == 0 {
+        Some(m1)
+    } else {
+        None
+    }
+}
+
+/// Extracts `(expr_is_self, mask_or_mod)` from `(self & mask)` or `(self % d)`.
+pure fn extract_self_bitmask_or_mod(arena syntax.AstArena, eid syntax.ExprId) Option[Int] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return None
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag() {
+        if expr_is_ident_named(arena, en.lhs, "self") {
+            match parse_niche_int_expr(arena, en.rhs, 0) {
+                Some(m) => { return pow2_mask_modulus(m) }
+                None => {}
+            }
+        }
+        if expr_is_ident_named(arena, en.rhs, "self") {
+            match parse_niche_int_expr(arena, en.lhs, 0) {
+                Some(m) => { return pow2_mask_modulus(m) }
+                None => {}
+            }
+        }
+    } else if en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
+        if expr_is_ident_named(arena, en.lhs, "self") {
+            match parse_niche_int_expr(arena, en.rhs, 0) {
+                Some(d) => if d > 0 { return Some(d) }
+                None => {}
+            }
+        }
+    }
+    None
+}
+
+pure fn seed_where_expr_facts_rec(
+    arena syntax.AstArena,
+    var_name Text,
+    wexpr syntax.ExprId,
+    inout env L0Env,
+    depth Int
+) {
+    if depth > 16 || !wexpr.is_some() || var_name.is_empty() {
+        return
+    }
+    let en = match arena_get_expr(arena, wexpr) {
+        Some(n) => n
+        None => { return }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        seed_where_expr_facts_rec(arena, var_name, en.lhs, env, v_inc(depth))
+        seed_where_expr_facts_rec(arena, var_name, en.rhs, env, v_inc(depth))
+        return
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+        if expr_is_ident_named(arena, en.lhs, "self") {
+            match parse_niche_int_expr(arena, en.rhs, 0) {
+                Some(k) => { env.add_ne_const(var_name, k) }
+                None => {}
+            }
+        } else if expr_is_ident_named(arena, en.rhs, "self") {
+            match parse_niche_int_expr(arena, en.lhs, 0) {
+                Some(k) => { env.add_ne_const(var_name, k) }
+                None => {}
+            }
+        }
+        return
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+        let lhs_z = match parse_niche_int_expr(arena, en.lhs, 0) { Some(v) => v == 0, None => false }
+        let rhs_z = match parse_niche_int_expr(arena, en.rhs, 0) { Some(v) => v == 0, None => false }
+        if rhs_z {
+            match extract_self_bitmask_or_mod(arena, en.lhs) {
+                Some(mod_d) => { env.add_mod_zero(var_name, mod_d) }
+                None => {}
+            }
+        } else if lhs_z {
+            match extract_self_bitmask_or_mod(arena, en.rhs) {
+                Some(mod_d) => { env.add_mod_zero(var_name, mod_d) }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Seeds full nominal `DistinctInfo` invariants (bounds + `@layout.niche` exclusion + `self != K` +
+/// `(self & mask) == 0` / `(self % d) == 0` alignment facts) onto `var_name` in `env`.
+pure fn seed_nominal_where_facts(
+    arena syntax.AstArena,
+    var_name Text,
+    di DistinctInfo,
+    inout env L0Env
+) {
+    if var_name.is_empty() {
+        return
+    }
+    if di.has_bounds {
+        let next = env.get(var_name).intersect(Interval.range(di.bound_lo, di.bound_hi))
+        env.set(var_name, next)
+        if next.empty {
+            env.unreachable = true
+        }
+    }
+    if di.has_niche {
+        env.add_ne_const(var_name, di.niche_val)
+    }
+    if di.where_expr.is_some() {
+        seed_where_expr_facts_rec(arena, var_name, di.where_expr, env, 0)
+    }
+}
+
+/// Extracts `(var_key, mask_modulus)` from `(x & mask)` or `(x.raw() & mask)` when `mask = 2^k - 1`.
+pure fn extract_expr_bitmask_target(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    ret_eid syntax.ExprId,
+    allow_result Bool
+) Option[(Text, Int)] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinBitAnd.tag() {
+        return None
+    }
+    let (val_eid, mask_opt) = match parse_niche_int_expr(arena, en.rhs, 0) {
+        Some(m) => (en.lhs, pow2_mask_modulus(m))
+        None => match parse_niche_int_expr(arena, en.lhs, 0) {
+            Some(m) => (en.rhs, pow2_mask_modulus(m))
+            None => (syntax.ExprId.none(), None)
+        }
+    }
+    let mod_d = mask_opt ?? return None
+    let raw_key = extract_ident_or_raw_in_env(arena, val_eid, env) ?? return None
+    if allow_result && raw_key == "result" && ret_eid.is_some() {
+        match extract_ident_or_raw_in_env(arena, ret_eid, env) {
+            Some(rk) => { return Some((rk, mod_d)) }
+            None => {}
+        }
+    }
+    Some((raw_key, mod_d))
+}
+
+/// Proves or refutes `(x & (2^k - 1)) == 0` / `!= 0` using `L0Env.mod_zero_facts` and constant evaluation.
+pure fn verify_bitmask_zero_pred(
+    arena syntax.AstArena,
+    lhs_eid syntax.ExprId,
+    rhs_eid syntax.ExprId,
+    op_tag UInt8,
+    env L0Env,
+    ret_eid syntax.ExprId,
+    allow_result Bool
+) Option[AtomicCheckRes] {
+    if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
+        return None
+    }
+    let (mask_eid, z_ok) = match parse_niche_int_expr(arena, rhs_eid, 0) {
+        Some(c) => if c == 0 { (lhs_eid, true) } else { (syntax.ExprId.none(), false) }
+        None => match parse_niche_int_expr(arena, lhs_eid, 0) {
+            Some(c) => if c == 0 { (rhs_eid, true) } else { (syntax.ExprId.none(), false) }
+            None => (syntax.ExprId.none(), false)
+        }
+    }
+    if !z_ok || !mask_eid.is_some() {
+        return None
+    }
+    let (vkey, mod_d) = extract_expr_bitmask_target(arena, mask_eid, env, ret_eid, allow_result) ?? return None
+    let iv = env.get(vkey)
+    let mask = wrapping { mod_d - 1 }
+    if !iv.empty && iv.is_point() {
+        let is_zero = (iv.lo & mask) == 0
+        let want_zero = op_tag == syntax.BinOpKind.BinEq.tag()
+        if is_zero == want_zero {
+            return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "constant bitmask alignment proved", false))
+        }
+        return Some(AtomicCheckRes.refuted("constant bitmask alignment contradicted"))
+    }
+    if env.has_mod_zero(vkey, mod_d) {
+        if op_tag == syntax.BinOpKind.BinEq.tag() {
+            return Some(AtomicCheckRes.proved(
+                    ProofTier.TierL0Interval,
+                    "bitmask alignment proved via nominal/mod-zero invariant",
+                    false
+            ))
+        }
+        return Some(AtomicCheckRes.refuted("bitmask alignment invariant proves (x & mask) == 0"))
+    }
+    None
+}
+
+impl Resolver {
+    /// Emits `E0414` when `@layout.niche(...)` is placed on an unsupported declaration kind (`record` or `fn`).
+    pure fn check_disallowed_layout_niche(inout self, d syntax.DeclNode, kind_label Text) {
+        if attrs_has(d.attrs, "layout.niche") {
+            self.add_diag(
+                DiagCode.E0414,
+                "`@layout.niche(...)` is only valid on refined nominal `type` or `@ffi.repr` unit `enum` declarations, not "
+                ++ kind_label ++ " `" ++ d.name ++ "`",
+                "attach `@layout.niche(val)` to a `type Name = IntTy where ...` or `@ffi.repr(IntTy) enum Name` declaration",
+                d.span
+            )
+        }
+    }
+
+    /// Validates and registers `EnumInfo` (discriminants + `@layout.niche`) for an `enum` declaration.
+    pure fn register_enum_info_with_niche(inout self, arena syntax.AstArena, d syntax.DeclNode, tid SemTypeId) {
+        var vs List[Text] = []
+        var discrs List[Int] = []
+        var all_unit = true
+        var next_d = 0
+        var next_d_ok = true
+        var d_lo = VERIFY_I64_MAX
+        var d_hi = VERIFY_I64_MIN
+        var vi = 0
+        while vi < d.variants.len() {
+            let vn = d.variants[vi]
+            vs.push(vn.name)
+            if vn.payload.len() > 0 || vn.fields.len() > 0 {
+                all_unit = false
+            } else if all_unit {
+                var dv = next_d
+                if vn.discr.is_some() {
+                    match eval_const_int_expr(arena, vn.discr, 0) {
+                        Some(c) => { dv = c }
+                        None => { all_unit = false }
+                    }
+                } else if !next_d_ok {
+                    all_unit = false
+                }
+                if all_unit {
+                    discrs.push(dv)
+                    if dv < d_lo { d_lo = dv }
+                    if dv > d_hi { d_hi = dv }
+                    if dv < VERIFY_I64_MAX {
+                        next_d = wrapping { dv + 1 }
+                        next_d_ok = true
+                    } else {
+                        next_d_ok = false
+                    }
+                }
+            }
+            vi = v_inc(vi)
+        }
+        let has_db = all_unit && d.variants.len() > 0 && d_lo <= d_hi
+        let is_repr_e = attrs_has(d.attrs, "ffi.repr")
+        let (e_has_niche, e_niche_val) = self.check_enum_niche_and_diag(arena, d, is_repr_e, all_unit, discrs)
+        self.types.enums.push(EnumInfo {
+                name = d.name
+                ty_id = tid
+                variants = vs
+                is_repr = is_repr_e
+                is_proof_inductive = attrs_has(d.attrs, "proof.inductive")
+                has_discr_bounds = has_db
+                discr_lo = if has_db { d_lo } else { 0 }
+                discr_hi = if has_db { d_hi } else { 0 }
+                has_niche = e_has_niche
+                niche_val = e_niche_val
+        })
+    }
+
+    /// Validates `@layout.niche(...)` on an `enum`, pushing any diagnostic and returning `(has_niche, niche_val)`.
+    pure fn check_enum_niche_and_diag(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        is_repr_e Bool,
+        all_unit Bool,
+        discrs List[Int]
+    ) (Bool, Int) {
+        let (has_n, nval, diag_opt) = validate_enum_niche(arena, d, is_repr_e, all_unit, discrs)
+        match diag_opt {
+            Some(nd) => { self.diagnostics.push(nd) }
+            None => {}
+        }
+        (has_n, nval)
+    }
+
+    /// Validates `@layout.niche(...)` on a nominal `type`, pushing any diagnostic and returning `(has_niche, niche_val)`.
+    pure fn check_distinct_niche_and_diag(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        base_t Ty,
+        wexpr syntax.ExprId
+    ) (Bool, Int) {
+        let (has_n, nval, diag_opt) = validate_distinct_niche(arena, d, base_t, wexpr)
+        match diag_opt {
+            Some(nd) => { self.diagnostics.push(nd) }
+            None => {}
+        }
+        (has_n, nval)
+    }
+
+    /// Validates `@layout.niche` misuse and `@gpu.graph` attribute/safety rules on a `fn` declaration.
+    pure fn check_fn_niche_and_gpu_graph(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        self.check_disallowed_layout_niche(d, "function")
+        match validate_gpu_graph_decl(arena, d) {
+            Some(gd) => { self.diagnostics.push(gd) }
+            None => {}
+        }
+    }
+
+    /// Type-checks `ExRange`, `ExPackBits`, `ExUnsafe`, `ExComptime` expressions.
+    pure fn check_expr_aux_kinds(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        depth Int
+    ) SemTypeId {
+        if en.kind.tag() == syntax.ExprKind.ExRange.tag() {
+            if en.lhs.is_some() { discard self.check_expr(arena, owner, en.lhs, v_inc(depth)) }
+            if en.rhs.is_some() { discard self.check_expr(arena, owner, en.rhs, v_inc(depth)) }
+            return self.types.ty_int()
+        }
+        if en.kind.tag() == syntax.ExprKind.ExPackBits.tag() {
+            var pi = 0
+            while pi < en.args.len() {
+                discard self.check_expr(arena, owner, en.args[pi], v_inc(depth))
+                pi = v_inc(pi)
+            }
+            return if en.ty.is_some() { self.types.resolve_ast_type(arena, en.ty) } else { self.types.ty_int() }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
+            return self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+        }
+        if en.lhs.is_some() {
+            return self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        }
+        if en.stmts.len() > 0 {
+            return self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+        }
+        self.types.ty_unknown()
+    }
+}

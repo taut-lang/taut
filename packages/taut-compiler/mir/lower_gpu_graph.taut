@@ -1,0 +1,502 @@
+// packages/taut-compiler/mir/lower_gpu_graph.taut
+// Stage-3 MIR helpers for:
+//   1. `@layout.niche` & general `where` predicate lowering in `NominalType.try_from(v)`
+//   2. `@gpu.graph` host fusion lowering (`Linear+ReLU` -> `gpu_auto_linear_relu`,
+//      `2-layer MLP` -> `gpu_auto_mlp`).
+
+import std.ffi
+import std.text
+import std.verify
+import taut_compiler.syntax
+
+/// Recognised Stage-3 `@gpu.graph` host-fusion shape.
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum MirGpuFusionKind {
+    MgfNone = 0
+    MgfLinearRelu = 1
+    MgfTwoLayerMlp = 2
+}
+
+/// Extracted argument expressions for a fused `@gpu.graph` host call.
+pub record MirGpuFusionMatch {
+    pub kind MirGpuFusionKind
+    pub args List[syntax.ExprId]
+}
+
+impl MirGpuFusionMatch {
+    pub pure fn none() MirGpuFusionMatch
+        ensures result.args.len() == 0
+    {
+        MirGpuFusionMatch { kind = MirGpuFusionKind.MgfNone, args = [] }
+    }
+}
+
+impl AstLowerer {
+    /// Lowers a function body, dispatching `@gpu.graph` host fusion before general block lowering.
+    pure fn lower_fn_body_or_gpu_graph(inout self, d syntax.DeclNode) Result[MirValId, Text] {
+        let fused_gpu = self.try_lower_gpu_graph_body(d)?
+        Ok(fused_gpu ?? self.lower_block_stmts_val(d.body, 0)?)
+    }
+
+    /// Registers a `type Name = Base [where ...]` (including `@distinct` & `@layout.niche` nominal types with 0-byte erasure).
+    pure fn register_type_alias(inout self, d syntax.DeclNode) {
+        let base_ty = self.resolve_type_id(d.ret_ty, 0)
+        let erased_w = distinct_erase_word_size(if base_ty.word_len < 0 { 0 } else { base_ty.word_len })
+        var has_lo = false
+        var lo = 0
+        var has_hi = false
+        var hi = 0
+        var ci = 0
+        while ci < d.clauses.len() {
+            self.extract_self_bounds(d.clauses[ci], has_lo, lo, has_hi, hi, 0)
+            ci = mir_inc(ci)
+        }
+        let (has_niche, niche_val) = self.extract_layout_niche_attr(d.attrs)
+        let where_raw = if d.clauses.len() > 0 && d.clauses[0].is_some() { d.clauses[0].raw() } else { 0 }
+        let erased_ty = MirType {
+            kind = base_ty.kind
+            name = base_ty.name
+            word_len = erased_w
+            elem_name = base_ty.elem_name
+            err_name = base_ty.err_name
+        }
+        self.module.distincts.push(MirDistinctDef {
+                name = d.name
+                base_ty = erased_ty
+                has_lo = has_lo
+                lo = lo
+                has_hi = has_hi
+                hi = hi
+                has_niche = has_niche
+                niche_val = niche_val
+                where_expr_raw = where_raw
+        })
+    }
+
+    /// Extracts `@layout.niche(<const_int>)` metadata from a declaration's attribute list.
+    pure fn extract_layout_niche_attr(self, attrs List[syntax.AttrNode]) (Bool, Int)
+        ensures !result.0 => result.1 == 0
+    {
+        var i = 0
+        while i < attrs.len()
+            invariant i >= 0
+        {
+            if attrs[i].path == "layout.niche" && attrs[i].args.len() == 1 {
+                let aid = attrs[i].args[0]
+                if aid.is_some() {
+                    let aidx = aid.raw() - 1
+                    if aidx >= 0 && aidx < self.arena.exprs.len() {
+                        match self.eval_const_int_expr(self.arena.exprs[aidx]) {
+                            Some(nv) => { return (true, nv) }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            i = mir_inc(i)
+        }
+        (false, 0)
+    }
+
+    /// Returns `true` when `where` expression contains non-interval predicates (`!=`, `&`, `%`, `||`, etc.)
+    /// that require full expression lowering in `T.try_from(v)` instead of simple `[lo, hi]` checks.
+    pure fn distinct_where_has_extra_pred(self, raw_eid Int) Bool {
+        if raw_eid <= 0 {
+            return false
+        }
+        self.distinct_where_has_extra_pred_rec(syntax.ExprId.from(raw_eid), 0)
+    }
+
+    pure fn distinct_where_has_extra_pred_rec(self, eid syntax.ExprId, depth Int) Bool {
+        if !eid.is_some() || depth > 24 {
+            return false
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= self.arena.exprs.len() {
+            return false
+        }
+        let e = self.arena.exprs[idx]
+        match e.kind {
+            syntax.ExprKind.ExBinary => {
+                match e.bin_op {
+                    syntax.BinOpKind.BinAnd => {
+                        self.distinct_where_has_extra_pred_rec(e.lhs, mir_inc(depth))
+                            || self.distinct_where_has_extra_pred_rec(e.rhs, mir_inc(depth))
+                    }
+                    syntax.BinOpKind.BinGe | syntax.BinOpKind.BinGt
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinLt => false
+                    syntax.BinOpKind.BinNe | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinOr
+                        | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                        | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul
+                        | syntax.BinOpKind.BinNone => true
+                }
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExImplies => true
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExBlock | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTry | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists => false
+        }
+    }
+
+    /// Lowers full `where` refinement (+ defensive `@layout.niche` sentinel exclusion) for `T.try_from(v)`.
+    pure fn emit_distinct_try_from_where(
+        inout self,
+        dd MirDistinctDef,
+        v MirValId,
+        depth Int
+    ) Result[MirValId, Text] {
+        if depth > 64 { return Err("MIR lowering depth limit exceeded") }
+        let opt_ty = MirType.enum_of("Option", dd.name)
+        var cond_v = self.emit_const_bool(true)
+        if dd.has_niche {
+            let nc = self.emit_const_int_typed(dd.niche_val, dd.base_ty)
+            let ne_v = self.fresh_val(MirType.bool_ty())
+            var ne_ins = MirInst.make_int_cmp(ne_v, MirOpKind.OpNe, dd.base_ty)
+            ne_ins.a0 = v
+            ne_ins.a1 = nc
+            self.emit_inst(ne_ins)
+            let both_bb = self.fresh_block("dniche_where")
+            let merge_c = self.fresh_block("dniche_cond")
+            let cparam = self.cur_fn.add_block_param(merge_c, MirType.bool_ty())
+            while self.val_tys.len() <= cparam.raw() {
+                self.val_tys.push(MirType.bool_ty())
+            }
+            self.val_tys[cparam.raw()] = MirType.bool_ty()
+            let fval = self.emit_const_bool(false)
+            self.emit_term(MirTerm.branch(ne_v, both_bb, [], merge_c, [fval]))
+            self.cur_bb = both_bb
+            let mark = self.scope_env.len()
+            let self_lid = self.bind_local("self", dd.base_ty, false)
+            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, dd.base_ty)
+            st.local_id = self_lid
+            st.a0 = v
+            self.emit_inst(st)
+            let w_cond = if dd.where_expr_raw > 0 {
+                self.lower_expr(syntax.ExprId.from(dd.where_expr_raw), mir_inc(depth))?
+            } else {
+                self.emit_const_bool(true)
+            }
+            self.restore_scope(mark)
+            self.emit_term(MirTerm.jump(merge_c, [w_cond]))
+            self.cur_bb = merge_c
+            cond_v = cparam
+        } else {
+            let mark = self.scope_env.len()
+            let self_lid = self.bind_local("self", dd.base_ty, false)
+            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, dd.base_ty)
+            st.local_id = self_lid
+            st.a0 = v
+            self.emit_inst(st)
+            cond_v = if dd.where_expr_raw > 0 {
+                self.lower_expr(syntax.ExprId.from(dd.where_expr_raw), mir_inc(depth))?
+            } else {
+                self.emit_const_bool(true)
+            }
+            self.restore_scope(mark)
+        }
+        let ok_bb = self.fresh_block("dtry_some")
+        let none_bb = self.fresh_block("dtry_none")
+        let merge_bb = self.fresh_block("dtry_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        self.emit_term(MirTerm.branch(cond_v, ok_bb, [], none_bb, []))
+
+        self.cur_bb = ok_bb
+        let sv = self.fresh_val(opt_ty)
+        var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+        s_ins.imm_int = 1
+        s_ins.imm_str = "Option"
+        s_ins.args = [v]
+        self.emit_inst(s_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(opt_ty)
+        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        n_ins.imm_int = 0
+        n_ins.imm_str = "Option"
+        self.emit_inst(n_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+
+        self.cur_bb = merge_bb
+        Ok(res_p)
+    }
+
+    /// Resolves a callee base name (stripping any module qualifier like `gpu.tensor2d_matmul`).
+    pure fn gpu_callee_base_name(self, callee syntax.ExprId) Text {
+        if !callee.is_some() {
+            return ""
+        }
+        let idx = callee.raw() - 1
+        if idx < 0 || idx >= self.arena.exprs.len() {
+            return ""
+        }
+        let e = self.arena.exprs[idx]
+        match e.kind {
+            syntax.ExprKind.ExIdent | syntax.ExprKind.ExField => e.text
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExUnary | syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExLambda
+                | syntax.ExprKind.ExBlock | syntax.ExprKind.ExCast | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExRange | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue | syntax.ExprKind.ExAwait | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => ""
+        }
+    }
+
+    /// Follows immutable `let` bindings inside a `@gpu.graph` body to uncover underlying tensor op expressions.
+    pure fn gpu_resolve_binding(
+        self,
+        eid syntax.ExprId,
+        bind_names List[Text],
+        bind_exprs List[syntax.ExprId],
+        depth Int
+    ) syntax.ExprId {
+        if !eid.is_some() || depth > 16 {
+            return eid
+        }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= self.arena.exprs.len() {
+            return eid
+        }
+        let e = self.arena.exprs[idx]
+        if e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var i = bind_names.len() - 1
+            while i >= 0 {
+                if i < bind_exprs.len() && bind_names[i] == e.text {
+                    return self.gpu_resolve_binding(bind_exprs[i], bind_names, bind_exprs, mir_inc(depth))
+                }
+                i = i - 1
+            }
+        }
+        eid
+    }
+
+    /// Matches `tensor2d_matmul(a, w)` / `a @ w` / `tg_matmul(a, w)` and returns `(true, a, w)`.
+    pure fn gpu_match_matmul(
+        self,
+        eid syntax.ExprId,
+        bind_names List[Text],
+        bind_exprs List[syntax.ExprId],
+        depth Int
+    ) (Bool, syntax.ExprId, syntax.ExprId) {
+        let cur = self.gpu_resolve_binding(eid, bind_names, bind_exprs, depth)
+        if !cur.is_some() {
+            return (false, syntax.ExprId.none(), syntax.ExprId.none())
+        }
+        let idx = cur.raw() - 1
+        if idx < 0 || idx >= self.arena.exprs.len() {
+            return (false, syntax.ExprId.none(), syntax.ExprId.none())
+        }
+        let e = self.arena.exprs[idx]
+        if e.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && e.bin_op.tag() == syntax.BinOpKind.BinMatMul.tag() {
+            return (true, e.lhs, e.rhs)
+        }
+        if e.kind.tag() == syntax.ExprKind.ExCall.tag() && e.args.len() == 2 {
+            let cname = self.gpu_callee_base_name(e.lhs)
+            if cname.match("tensor2d_matmul" | "tg_matmul") {
+                return (true, e.args[0], e.args[1])
+            }
+        }
+        if e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && e.text == "matmul" && e.args.len() == 1 {
+            return (true, e.lhs, e.args[0])
+        }
+        (false, syntax.ExprId.none(), syntax.ExprId.none())
+    }
+
+    /// Matches `Linear+ReLU` (`tensor2d_add_relu(mm, b)` or `tg_relu(tg_add(mm, b))`), returning `(ok, a, w, b)`.
+    pure fn gpu_match_linear_relu(
+        self,
+        eid syntax.ExprId,
+        bind_names List[Text],
+        bind_exprs List[syntax.ExprId],
+        depth Int
+    ) (Bool, syntax.ExprId, syntax.ExprId, syntax.ExprId) {
+        if depth > 12 {
+            return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
+        }
+        let cur = self.gpu_resolve_binding(eid, bind_names, bind_exprs, depth)
+        if !cur.is_some() {
+            return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
+        }
+        let idx = cur.raw() - 1
+        if idx < 0 || idx >= self.arena.exprs.len() {
+            return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
+        }
+        let e = self.arena.exprs[idx]
+        if e.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            let cname = self.gpu_callee_base_name(e.lhs)
+            if cname == "tensor2d_add_relu" && e.args.len() == 2 {
+                let (ok_mm, a_e, w_e) = self.gpu_match_matmul(e.args[0], bind_names, bind_exprs, mir_inc(depth))
+                if ok_mm {
+                    return (true, a_e, w_e, e.args[1])
+                }
+            }
+            if cname.match("tg_relu" | "tensor2d_relu") && e.args.len() == 1 {
+                let inner = self.gpu_resolve_binding(e.args[0], bind_names, bind_exprs, mir_inc(depth))
+                if inner.is_some() {
+                    let iidx = inner.raw() - 1
+                    if iidx >= 0 && iidx < self.arena.exprs.len() {
+                        let ie = self.arena.exprs[iidx]
+                        if ie.kind.tag() == syntax.ExprKind.ExCall.tag() && ie.args.len() == 2 {
+                            let iname = self.gpu_callee_base_name(ie.lhs)
+                            if iname.match("tg_add" | "tensor2d_add") {
+                                let (
+                                    ok_mm,
+                                    a_e,
+                                    w_e
+                                ) = self.gpu_match_matmul(ie.args[0], bind_names, bind_exprs, mir_inc(depth))
+                                if ok_mm {
+                                    return (true, a_e, w_e, ie.args[1])
+                                }
+                            }
+                        } else if ie.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                            && ie.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                            let (
+                                ok_mm,
+                                a_e,
+                                w_e
+                            ) = self.gpu_match_matmul(ie.lhs, bind_names, bind_exprs, mir_inc(depth))
+                            if ok_mm {
+                                return (true, a_e, w_e, ie.rhs)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
+    }
+
+    /// Analyses a `@gpu.graph` function body for direct host-fusion lowering.
+    pure fn match_gpu_graph_fusion(self, d syntax.DeclNode) MirGpuFusionMatch {
+        if !AstLowerer.attrs_contain(d.attrs, "gpu.graph") || d.body.len() == 0 {
+            return MirGpuFusionMatch.none()
+        }
+        var bind_names List[Text] = []
+        var bind_exprs List[syntax.ExprId] = []
+        var ret_expr = syntax.ExprId.none()
+        var si = 0
+        while si < d.body.len()
+            invariant si >= 0
+        {
+            let sid = d.body[si]
+            if sid.is_some() {
+                let sidx = sid.raw() - 1
+                if sidx >= 0 && sidx < self.arena.stmts.len() {
+                    let st = self.arena.stmts[sidx]
+                    match st.kind {
+                        syntax.StmtKind.StLet => {
+                            if !st.name.is_empty() && st.expr.is_some() {
+                                bind_names.push(st.name)
+                                bind_exprs.push(st.expr)
+                            }
+                        }
+                        syntax.StmtKind.StReturn => {
+                            ret_expr = st.expr
+                        }
+                        syntax.StmtKind.StExpr => {
+                            if si + 1 == d.body.len() {
+                                ret_expr = st.expr
+                            }
+                        }
+                        syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StWhile
+                            | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                            | syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
+                            | syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StPhase
+                            | syntax.StmtKind.StDecl => {
+                            return MirGpuFusionMatch.none()
+                        }
+                    }
+                }
+            }
+            si = mir_inc(si)
+        }
+        if !ret_expr.is_some() {
+            return MirGpuFusionMatch.none()
+        }
+        let (ok2, h_e, w2_e, b2_e) = self.gpu_match_linear_relu(ret_expr, bind_names, bind_exprs, 0)
+        if !ok2 {
+            return MirGpuFusionMatch.none()
+        }
+        let (ok1, a_e, w1_e, b1_e) = self.gpu_match_linear_relu(h_e, bind_names, bind_exprs, 1)
+        if ok1 {
+            return MirGpuFusionMatch {
+                kind = MirGpuFusionKind.MgfTwoLayerMlp
+                args = [a_e, w1_e, b1_e, w2_e, b2_e]
+            }
+        }
+        MirGpuFusionMatch {
+            kind = MirGpuFusionKind.MgfLinearRelu
+            args = [h_e, w2_e, b2_e]
+        }
+    }
+
+    /// Attempts to lower a `@gpu.graph` function body directly into a fused runtime call
+    /// (`gpu_auto_linear_relu` or `gpu_auto_mlp`) when the target fused function is linked in the module.
+    pure fn try_lower_gpu_graph_body(inout self, d syntax.DeclNode) Result[Option[MirValId], Text] {
+        let m = self.match_gpu_graph_fusion(d)
+        match m.kind {
+            MirGpuFusionKind.MgfNone => Ok(None)
+            MirGpuFusionKind.MgfLinearRelu => {
+                let fidx = self.module.find_func("gpu_auto_linear_relu")
+                if fidx < 0 || m.args.len() != 3 {
+                    return Ok(None)
+                }
+                let a_v = self.lower_expr(m.args[0], 0)?
+                let w_v = self.lower_expr(m.args[1], 0)?
+                let b_v = self.lower_expr(m.args[2], 0)?
+                let rty = self.cur_fn.ret_ty
+                let dst = self.fresh_val(rty)
+                var call_ins = MirInst.make(dst, MirOpKind.OpCall, rty)
+                call_ins.imm_int = fidx
+                call_ins.imm_str = "gpu_auto_linear_relu"
+                call_ins.args = [a_v, w_v, b_v]
+                self.emit_inst(call_ins)
+                Ok(Some(dst))
+            }
+            MirGpuFusionKind.MgfTwoLayerMlp => {
+                let fidx = self.module.find_func("gpu_auto_mlp")
+                if fidx < 0 || m.args.len() != 5 {
+                    return Ok(None)
+                }
+                let a_v = self.lower_expr(m.args[0], 0)?
+                let w1_v = self.lower_expr(m.args[1], 0)?
+                let b1_v = self.lower_expr(m.args[2], 0)?
+                let w2_v = self.lower_expr(m.args[3], 0)?
+                let b2_v = self.lower_expr(m.args[4], 0)?
+                let rty = self.cur_fn.ret_ty
+                let dst = self.fresh_val(rty)
+                var call_ins = MirInst.make(dst, MirOpKind.OpCall, rty)
+                call_ins.imm_int = fidx
+                call_ins.imm_str = "gpu_auto_mlp"
+                call_ins.args = [a_v, w1_v, b1_v, w2_v, b2_v]
+                self.emit_inst(call_ins)
+                Ok(Some(dst))
+            }
+        }
+    }
+}

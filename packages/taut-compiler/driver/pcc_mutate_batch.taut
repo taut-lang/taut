@@ -48,12 +48,10 @@ impl CachePolicyContext {
         }
     }
 
-    pure fn from_opts(opts CompileOptions, solver_mode Text, dep_digest Text) CachePolicyContext {
-        let std_d = if opts.std_override.is_empty() {
-            "default"
-        } else {
-            crypto.crypto_sha256_hex("std:" ++ loader.PathUtil.normalize(opts.std_override))
-        }
+    fn from_opts(opts CompileOptions, solver_mode Text, dep_digest Text) CachePolicyContext
+        ensures result.strict_overflow == opts.strict_overflow && result.strict_coverage == opts.strict_coverage
+    {
+        let std_d = CacheDepHasher.compute_std_content_digest(opts.std_override)
         let tk = if opts.target_override.is_empty() {
             "target=any"
         } else {
@@ -158,6 +156,74 @@ impl CacheDepHasher {
             step = d_inc(step)
         }
         if !best_pkg.is_empty() { best_pkg } else { loader.PathUtil.normalize(base_dir) }
+    }
+
+    fn collect_std_taut_files_rec(root Text, cur_dir Text, inout out List[Text], depth Int)
+        ensures depth > 12 => out.len() == old(out.len())
+    {
+        if depth > 12 {
+            return
+        }
+        if !fs.is_dir(cur_dir) {
+            return
+        }
+        let ents = loader.PathUtil.sort_texts(fs.read_dir(cur_dir))
+        var i = 0
+        while i < ents.len() {
+            let nm = ents[i]
+            if nm != "." && nm != ".." && !nm.starts_with(".") {
+                let fp = loader.PathUtil.join(cur_dir, nm)
+                if fs.is_dir(fp) {
+                    CacheDepHasher.collect_std_taut_files_rec(root, fp, out, d_inc(depth))
+                } else if nm.ends_with(".taut") {
+                    out.push(fp)
+                }
+            }
+            i = d_inc(i)
+        }
+    }
+
+    /// Computes a strictly worktree-path-independent content digest for `--std <dir>` so two
+    /// distinct git worktrees with identical `std/` contents share 100% of cache/store keys,
+    /// while any 1-byte mutation inside `std/` immediately invalidates the digest fail-closed.
+    pub fn compute_std_content_digest(std_override Text) Text
+        ensures std_override.len() >= 1 => result.len() >= 1
+    {
+        var out = "std-missing-v1"
+        let trimmed = std_override.trim()
+        if trimmed.is_empty() {
+            out = "default"
+        } else {
+            let norm_std = loader.PathUtil.normalize(trimmed)
+            if fs.is_dir(norm_std) {
+                var files List[Text] = []
+                CacheDepHasher.collect_std_taut_files_rec(norm_std, norm_std, files, 0)
+                var rels List[Text] = []
+                var shas List[Text] = []
+                var i = 0
+                while i < files.len() {
+                    let fp = files[i]
+                    rels.push(StoreKeyBuilder.normalize_rel_path(fp, norm_std))
+                    let sh = match fs.read_bytes(fp) {
+                        Ok(bs) => CompilerPipeline.sha256_hex_bytes(bs)
+                        // @allow(silent_err_swallow: unreadable std file encodes sentinel hash to force miss)
+                        Err(_) => "READ_ERR"
+                    }
+                    shas.push(sh)
+                    i = d_inc(i)
+                }
+                let canon = StoreKeyBuilder.canonical_dep_digest_input(rels, shas)
+                out = crypto.crypto_sha256_hex("std-content-v1|" ++ canon)
+            } else if fs.is_file(norm_std) {
+                let sh = match fs.read_bytes(norm_std) {
+                    Ok(bs) => CompilerPipeline.sha256_hex_bytes(bs)
+                    // @allow(silent_err_swallow: unreadable std file encodes sentinel hash to force miss)
+                    Err(_) => "READ_ERR"
+                }
+                out = crypto.crypto_sha256_hex("std-file-v1|" ++ sh)
+            }
+        }
+        if out.len() >= 1 || std_override.len() == 0 { out } else { std_override }
     }
 
     /// Computes a deterministic, worktree-path-independent SHA-256 digest over ALL transitive
@@ -269,13 +335,9 @@ impl CacheDepHasher {
             si = d_inc(si)
         }
         let (sk, sv) = StoreKeyBuilder.sort_dep_pairs(rel_keys, rel_shas)
-        let norm_std = if std_override.is_empty() {
-            "default"
-        } else {
-            StoreKeyBuilder.normalize_rel_path(std_override, ws_root)
-        }
+        let norm_std = CacheDepHasher.compute_std_content_digest(std_override)
         let b = text.TextBuilder.new()
-        b.push("dep-digest-v2|std="); b.push_line(norm_std)
+        b.push("dep-digest-v3|std="); b.push_line(norm_std)
         var ki = 0
         while ki < sk.len() && ki < sv.len() {
             b.push("dep:"); b.push(sk[ki]); b.push("="); b.push_line(sv[ki])
@@ -732,7 +794,9 @@ impl ProofCheckCache {
         let solver_lbl = opts.proof_solver.name() ++ ":" ++ opts.pcc_solver.label()
         let policy = CachePolicyContext.from_opts(opts, solver_lbl, dep_sha).with_target_key(tk)
         let psha = policy.canonical_digest()
-        let key = ProofCheckCache.cache_key(target_path, src_sha, policy)
+        let ws_root = CacheDepHasher.resolve_ws_norm_root(cov_target_dir(target_path))
+        let rel_target = StoreKeyBuilder.normalize_rel_path(target_path, ws_root)
+        let key = ProofCheckCache.cache_key(rel_target, src_sha, policy)
         let fp = loader.PathUtil.join(self.cache_dir, key ++ ".json")
 
         if !self.cache_dir.is_empty() && fs.is_file(fp) {

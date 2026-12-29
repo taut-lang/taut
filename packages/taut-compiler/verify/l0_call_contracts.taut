@@ -65,7 +65,7 @@ pure fn subst_expr_is_closed_and_safe(
                     && subst_expr_is_closed_and_safe(arena, en.rhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExMethodCall => {
-                en.text.match("len" | "raw" | "tag") && en.args.len() == 0
+                en.text.match("len" | "raw" | "tag" | "is_some" | "is_none") && en.args.len() == 0
                     && subst_expr_is_closed_and_safe(arena, en.lhs, snames, is_callee_expr, env, v_inc(depth))
             }
             syntax.ExprKind.ExCall => {
@@ -1251,7 +1251,7 @@ impl L0Verifier {
                     arena, cid, true, call_env, syntax.ExprId.none(), Interval.top(), false, types, 0
                 )
                 if res.status.tag() != ClauseStatus.Proved.tag()
-                    && !prove_callee_requires_in_caller_env(arena, cid, pnames, ord_args, self_eid, env) {
+                    && !self.callee_req_fallback_proved(arena, cid, pnames, ord_args, self_eid, env, types) {
                     self.add_diag(
                         DiagCode.E0411,
                         "call to `" ++ callee_name ++ "` may violate precondition `requires`: " ++ res.detail,

@@ -1,0 +1,134 @@
+// packages/taut-compiler/driver/cow_blob_store.taut
+// SHA-256-sealed, fail-closed, cross-worktree content-addressed CoW blob store operations
+// (`CowStore.put_blob_atomic`, `get_blob_verified`, `cow_fetch_verified`).
+
+import std.crypto
+import std.encoding.json
+import std.os.fs
+import taut_compiler.loader
+
+impl CowStore {
+    pub pure fn domain_blobs_dir(self, domain CacheDomain) Text {
+        loader.PathUtil.join(self.root, "domains/" ++ domain.label() ++ "/blobs")
+    }
+
+    pub pure fn blob_path(self, domain CacheDomain, key Text) Text {
+        let ksha = crypto.crypto_sha256_hex(key)
+        loader.PathUtil.join(self.domain_blobs_dir(domain), ksha ++ ".blob")
+    }
+
+    pub pure fn blob_meta_path(self, domain CacheDomain, key Text) Text {
+        let ksha = crypto.crypto_sha256_hex(key)
+        loader.PathUtil.join(self.domain_blobs_dir(domain), ksha ++ ".blobmeta.json")
+    }
+
+    /// Atomically stores a content-addressed artifact blob and its SHA-256-sealed `.blobmeta.json`
+    /// into `<store_root>/domains/<domain>/blobs/` using unique temp files + atomic `fs.rename`.
+    pub fn put_blob_atomic(self, domain CacheDomain, key Text, data Bytes) Result[(Text, Text), Text]
+        ensures match result { Ok(_) => key.len() > 0 && self.root.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 {
+            return Err("error: empty CoW store root")
+        }
+        if key.len() == 0 {
+            return Err("error: empty CoW store key")
+        }
+        let bdir = self.domain_blobs_dir(domain)
+        if !fs.is_dir(bdir) && !fs.mkdir_all(bdir) {
+            return Err("error: failed to create CoW blob dir `" ++ bdir ++ "`")
+        }
+        let ksha = crypto.crypto_sha256_hex(key)
+        let bpath = loader.PathUtil.join(bdir, ksha ++ ".blob")
+        let mpath = loader.PathUtil.join(bdir, ksha ++ ".blobmeta.json")
+        let bsha = CompilerPipeline.sha256_hex_bytes(data)
+        let seal = crypto.crypto_sha256_hex(StoreKeyBuilder.blob_meta_seal_input(domain, ksha, bsha, data.len()))
+        let tmp_b = bpath ++ "." ++ CowStore.make_nonce() ++ ".tmp"
+        match fs.write_bytes(tmp_b, data) {
+            Ok(_) => {}
+            Err(e) => { return Err("error: failed to stage CoW blob `" ++ tmp_b ++ "`: " ++ e.message()) }
+        }
+        if !fs.rename(tmp_b, bpath) {
+            discard fs.remove_file(tmp_b)
+            return Err("error: atomic rename failed for CoW blob `" ++ bpath ++ "`")
+        }
+        let meta_txt = json.JsonValue.object()
+        .set("schema", json.JStr(COW_BLOB_META_SCHEMA))
+        .set("domain", json.JStr(domain.label()))
+        .set("key_sha256", json.JStr(ksha))
+        .set("blob_sha256", json.JStr(bsha))
+        .set("byte_len", json.JInt(data.len()))
+        .set("seal_sha256", json.JStr(seal))
+        .stringify() ++ "\n"
+        discard CowStore.write_text_atomic(mpath, meta_txt)?
+        Ok((bpath, bsha))
+    }
+
+    /// Reads and cryptographically verifies a CoW store blob (schema, domain, key, byte length,
+    /// SHA-256 content digest, and metadata seal). Fails closed with `Err` on ANY tampering/corruption.
+    pub fn get_blob_verified(self, domain CacheDomain, key Text) Result[Option[Bytes], Text]
+        ensures match result { Ok(_) => self.root.len() > 0 && key.len() > 0, Err(_) => true }
+    {
+        if self.root.len() == 0 || key.len() == 0 {
+            return Err("error: invalid CoW store lookup arguments")
+        }
+        let ksha = crypto.crypto_sha256_hex(key)
+        let bdir = self.domain_blobs_dir(domain)
+        let bpath = loader.PathUtil.join(bdir, ksha ++ ".blob")
+        let mpath = loader.PathUtil.join(bdir, ksha ++ ".blobmeta.json")
+        let has_b = fs.is_file(bpath)
+        let has_m = fs.is_file(mpath)
+        if !has_b && !has_m {
+            return Ok(None)
+        }
+        if !has_b || !has_m {
+            return Err("error: incomplete/corrupt CoW store entry for key `" ++ ksha ++ "`")
+        }
+        let raw_meta = match fs.read(mpath) {
+            Ok(s) => s
+            Err(e) => { return Err("error: failed to read CoW blob metadata: " ++ e.message()) }
+        }
+        let jv = match json.JsonValue.parse(raw_meta) {
+            Ok(v) => v
+            Err(_) => { return Err("error: corrupt JSON in CoW blob metadata `" ++ mpath ++ "`") }
+        }
+        let schema = jv.get_str("schema") ?? ""
+        let dom_s = jv.get_str("domain") ?? ""
+        let meta_ksha = jv.get_str("key_sha256") ?? ""
+        let meta_bsha = jv.get_str("blob_sha256") ?? ""
+        let meta_len = jv.get_int("byte_len") ?? -1
+        let meta_seal = jv.get_str("seal_sha256") ?? ""
+        let expected_seal = crypto.crypto_sha256_hex(
+            StoreKeyBuilder.blob_meta_seal_input(domain, ksha, meta_bsha, meta_len)
+        )
+        if schema != COW_BLOB_META_SCHEMA || dom_s != domain.label() || meta_ksha != ksha
+            || meta_len < 0 || meta_seal != expected_seal {
+            return Err("error: CoW store metadata seal verification failed (tampered metadata) for `" ++ ksha ++ "`")
+        }
+        let bs = match fs.read_bytes(bpath) {
+            Ok(b) => b
+            Err(e) => { return Err("error: failed to read CoW blob `" ++ bpath ++ "`: " ++ e.message()) }
+        }
+        let actual_sha = CompilerPipeline.sha256_hex_bytes(bs)
+        if bs.len() != meta_len || actual_sha != meta_bsha {
+            return Err("error: CoW store SHA-256 integrity mismatch (tampered blob) for `" ++ ksha ++ "`")
+        }
+        Ok(Some(bs))
+    }
+
+    /// Verifies a CoW store entry's SHA-256 + seal fail-closed BEFORE zero-copy cloning it into `dst_path`.
+    pub fn cow_fetch_verified(self, domain CacheDomain, key Text, dst_path Text) Result[Option[CowCopyMode], Text]
+        ensures match result { Ok(_) => dst_path.len() > 0, Err(_) => true }
+    {
+        if dst_path.len() == 0 {
+            return Err("error: empty CoW fetch destination path")
+        }
+        match self.get_blob_verified(domain, key)? {
+            None => Ok(None)
+            Some(_) => {
+                let bpath = self.blob_path(domain, key)
+                let mode = CowStore.cow_copy_atomic(bpath, dst_path)?
+                Ok(Some(mode))
+            }
+        }
+    }
+}

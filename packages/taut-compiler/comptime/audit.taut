@@ -661,14 +661,20 @@ pub pure fn assert_post_expansion_closed(
         return Ok(true)
     }
     var i = 0
+    let no_gp List[Text] = []
     while i < len(decls) {
-        check_decl_closed(arena, decls[i], 0)?
+        check_decl_closed_gp(arena, decls[i], no_gp, 0)?
         i = ct_step_inc(i)
     }
     Ok(true)
 }
 
-pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) Result[Bool, ComptimeError] {
+pure fn check_decl_closed_gp(
+    arena syntax.AstArena,
+    did syntax.DeclId,
+    outer_gp List[Text],
+    depth Int
+) Result[Bool, ComptimeError] {
     if !did.is_some() {
         return Ok(true)
     }
@@ -680,6 +686,7 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
         return Ok(true)
     }
     let d = arena.decls[idx]
+    let gparams = collect_generic_param_names(outer_gp, d.type_params)
     match d.kind {
         DkMacro | DkMacroCall | DkComptime => {
             return Err(ComptimeError.closure_err("unexpanded `" ++ d.kind.name() ++ "` remained after expansion", d.span))
@@ -704,7 +711,7 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
     while ai < len(d.attrs) {
         var aj = 0
         while aj < len(d.attrs[ai].args) {
-            check_expr_closed(arena, d.attrs[ai].args[aj], ct_step_inc(depth))?
+            check_expr_closed_gp(arena, d.attrs[ai].args[aj], gparams, ct_step_inc(depth))?
             aj = ct_step_inc(aj)
         }
         ai = ct_step_inc(ai)
@@ -715,13 +722,13 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
         if d.params[pi].comptime_expr.is_some() || d.params[pi].name.starts_with("__unquote_ident__(") {
             return Err(ComptimeError.closure_err("unexpanded comptime parameter in `" ++ d.name ++ "`", d.params[pi].span))
         }
-        check_type_closed(arena, d.params[pi].ty, ct_step_inc(depth))?
-        check_expr_closed(arena, d.params[pi].where_expr, ct_step_inc(depth))?
-        check_expr_closed(arena, d.params[pi].def_expr, ct_step_inc(depth))?
+        check_type_closed_gp(arena, d.params[pi].ty, gparams, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, d.params[pi].where_expr, gparams, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, d.params[pi].def_expr, gparams, ct_step_inc(depth))?
         pi = ct_step_inc(pi)
     }
-    check_type_closed(arena, d.ret_ty, ct_step_inc(depth))?
-    check_type_closed(arena, d.trait_ty, ct_step_inc(depth))?
+    check_type_closed_gp(arena, d.ret_ty, gparams, ct_step_inc(depth))?
+    check_type_closed_gp(arena, d.trait_ty, gparams, ct_step_inc(depth))?
     var tpi = 0
     while tpi < len(d.type_params) {
         if d.type_params[tpi] == "__comptime_splice" || d.type_params[tpi].starts_with("__unquote_ident__(") {
@@ -743,14 +750,14 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
         if f.comptime_expr.is_some() || f.name.starts_with("__unquote_ident__(") {
             return Err(ComptimeError.closure_err("unexpanded comptime field in `" ++ d.name ++ "`", f.span))
         }
-        check_type_closed(arena, f.ty, ct_step_inc(depth))?
-        check_expr_closed(arena, f.def_expr, ct_step_inc(depth))?
-        check_expr_closed(arena, f.pred, ct_step_inc(depth))?
+        check_type_closed_gp(arena, f.ty, gparams, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, f.def_expr, gparams, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, f.pred, gparams, ct_step_inc(depth))?
         var fai = 0
         while fai < len(f.attrs) {
             var faj = 0
             while faj < len(f.attrs[fai].args) {
-                check_expr_closed(arena, f.attrs[fai].args[faj], ct_step_inc(depth))?
+                check_expr_closed_gp(arena, f.attrs[fai].args[faj], gparams, ct_step_inc(depth))?
                 faj = ct_step_inc(faj)
             }
             fai = ct_step_inc(fai)
@@ -768,56 +775,61 @@ pure fn check_decl_closed(arena syntax.AstArena, did syntax.DeclId, depth Int) R
         while vai < len(v.attrs) {
             var vaj = 0
             while vaj < len(v.attrs[vai].args) {
-                check_expr_closed(arena, v.attrs[vai].args[vaj], ct_step_inc(depth))?
+                check_expr_closed_gp(arena, v.attrs[vai].args[vaj], gparams, ct_step_inc(depth))?
                 vaj = ct_step_inc(vaj)
             }
             vai = ct_step_inc(vai)
         }
         var vpi = 0
         while vpi < len(v.payload) {
-            check_type_closed(arena, v.payload[vpi], ct_step_inc(depth))?
+            check_type_closed_gp(arena, v.payload[vpi], gparams, ct_step_inc(depth))?
             vpi = ct_step_inc(vpi)
         }
         var vfi = 0
         while vfi < len(v.fields) {
             let vf = v.fields[vfi]
-            check_type_closed(arena, vf.ty, ct_step_inc(depth))?
-            check_expr_closed(arena, vf.def_expr, ct_step_inc(depth))?
-            check_expr_closed(arena, vf.pred, ct_step_inc(depth))?
+            check_type_closed_gp(arena, vf.ty, gparams, ct_step_inc(depth))?
+            check_expr_closed_gp(arena, vf.def_expr, gparams, ct_step_inc(depth))?
+            check_expr_closed_gp(arena, vf.pred, gparams, ct_step_inc(depth))?
             var vfai = 0
             while vfai < len(vf.attrs) {
                 var vfaj = 0
                 while vfaj < len(vf.attrs[vfai].args) {
-                    check_expr_closed(arena, vf.attrs[vfai].args[vfaj], ct_step_inc(depth))?
+                    check_expr_closed_gp(arena, vf.attrs[vfai].args[vfaj], gparams, ct_step_inc(depth))?
                     vfaj = ct_step_inc(vfaj)
                 }
                 vfai = ct_step_inc(vfai)
             }
             vfi = ct_step_inc(vfi)
         }
-        check_expr_closed(arena, v.discr, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, v.discr, gparams, ct_step_inc(depth))?
         vi = ct_step_inc(vi)
     }
     // Audit contracts (`requires`/`ensures`/`where`, Cases 33-34)
     var ci = 0
     while ci < len(d.clauses) {
-        check_expr_closed(arena, d.clauses[ci], ct_step_inc(depth))?
+        check_expr_closed_gp(arena, d.clauses[ci], gparams, ct_step_inc(depth))?
         ci = ct_step_inc(ci)
     }
     var mi = 0
     while mi < len(d.methods) {
-        check_decl_closed(arena, d.methods[mi], ct_step_inc(depth))?
+        check_decl_closed_gp(arena, d.methods[mi], gparams, ct_step_inc(depth))?
         mi = ct_step_inc(mi)
     }
     var si = 0
     while si < len(d.body) {
-        check_stmt_closed(arena, d.body[si], ct_step_inc(depth))?
+        check_stmt_closed_gp(arena, d.body[si], gparams, ct_step_inc(depth))?
         si = ct_step_inc(si)
     }
-    check_expr_closed(arena, d.expr, ct_step_inc(depth))
+    check_expr_closed_gp(arena, d.expr, gparams, ct_step_inc(depth))
 }
 
-pure fn check_type_closed(arena syntax.AstArena, tid syntax.TypeId, depth Int) Result[Bool, ComptimeError] {
+pure fn check_type_closed_gp(
+    arena syntax.AstArena,
+    tid syntax.TypeId,
+    gparams List[Text],
+    depth Int
+) Result[Bool, ComptimeError] {
     if !tid.is_some() {
         return Ok(true)
     }
@@ -834,14 +846,19 @@ pure fn check_type_closed(arena syntax.AstArena, tid syntax.TypeId, depth Int) R
     }
     var i = 0
     while i < len(t.args) {
-        check_type_closed(arena, t.args[i], ct_step_inc(depth))?
+        check_type_closed_gp(arena, t.args[i], gparams, ct_step_inc(depth))?
         i = ct_step_inc(i)
     }
-    check_expr_closed(arena, t.arr_len, ct_step_inc(depth))?
-    check_type_closed(arena, t.ret_ty, ct_step_inc(depth))
+    check_expr_closed_gp(arena, t.arr_len, gparams, ct_step_inc(depth))?
+    check_type_closed_gp(arena, t.ret_ty, gparams, ct_step_inc(depth))
 }
 
-pure fn check_pat_closed(arena syntax.AstArena, pid syntax.PatId, depth Int) Result[Bool, ComptimeError] {
+pure fn check_pat_closed_gp(
+    arena syntax.AstArena,
+    pid syntax.PatId,
+    gparams List[Text],
+    depth Int
+) Result[Bool, ComptimeError] {
     if !pid.is_some() {
         return Ok(true)
     }
@@ -861,14 +878,19 @@ pure fn check_pat_closed(arena syntax.AstArena, pid syntax.PatId, depth Int) Res
     }
     var i = 0
     while i < len(p.sub_pats) {
-        check_pat_closed(arena, p.sub_pats[i], ct_step_inc(depth))?
+        check_pat_closed_gp(arena, p.sub_pats[i], gparams, ct_step_inc(depth))?
         i = ct_step_inc(i)
     }
-    check_expr_closed(arena, p.bound_lo, ct_step_inc(depth))?
-    check_expr_closed(arena, p.bound_hi, ct_step_inc(depth))
+    check_expr_closed_gp(arena, p.bound_lo, gparams, ct_step_inc(depth))?
+    check_expr_closed_gp(arena, p.bound_hi, gparams, ct_step_inc(depth))
 }
 
-pure fn check_stmt_closed(arena syntax.AstArena, sid syntax.StmtId, depth Int) Result[Bool, ComptimeError] {
+pure fn check_stmt_closed_gp(
+    arena syntax.AstArena,
+    sid syntax.StmtId,
+    gparams List[Text],
+    depth Int
+) Result[Bool, ComptimeError] {
     if !sid.is_some() {
         return Ok(true)
     }
@@ -880,27 +902,32 @@ pure fn check_stmt_closed(arena syntax.AstArena, sid syntax.StmtId, depth Int) R
         return Ok(true)
     }
     let s = arena.stmts[idx]
-    check_type_closed(arena, s.ty, ct_step_inc(depth))?
-    check_pat_closed(arena, s.pat, ct_step_inc(depth))?
-    check_expr_closed(arena, s.lhs, ct_step_inc(depth))?
-    check_expr_closed(arena, s.expr, ct_step_inc(depth))?
+    check_type_closed_gp(arena, s.ty, gparams, ct_step_inc(depth))?
+    check_pat_closed_gp(arena, s.pat, gparams, ct_step_inc(depth))?
+    check_expr_closed_gp(arena, s.lhs, gparams, ct_step_inc(depth))?
+    check_expr_closed_gp(arena, s.expr, gparams, ct_step_inc(depth))?
     if s.kind.tag() == syntax.StmtKind.StDecl.tag() && s.decl_id.is_some() {
-        check_decl_closed(arena, s.decl_id, ct_step_inc(depth))?
+        check_decl_closed_gp(arena, s.decl_id, gparams, ct_step_inc(depth))?
     }
     var bi = 0
     while bi < len(s.body) {
-        check_stmt_closed(arena, s.body[bi], ct_step_inc(depth))?
+        check_stmt_closed_gp(arena, s.body[bi], gparams, ct_step_inc(depth))?
         bi = ct_step_inc(bi)
     }
     var ei = 0
     while ei < len(s.else_body) {
-        check_stmt_closed(arena, s.else_body[ei], ct_step_inc(depth))?
+        check_stmt_closed_gp(arena, s.else_body[ei], gparams, ct_step_inc(depth))?
         ei = ct_step_inc(ei)
     }
     Ok(true)
 }
 
-pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) Result[Bool, ComptimeError] {
+pure fn check_expr_closed_gp(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    gparams List[Text],
+    depth Int
+) Result[Bool, ComptimeError] {
     if !eid.is_some() {
         return Ok(true)
     }
@@ -913,7 +940,12 @@ pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) R
     }
     let e = arena.exprs[idx]
     match e.kind {
-        ExComptime | ExQuote | ExUnquote | ExMacroCall => {
+        ExComptime => {
+            if !comptime_if_depends_on_generic_params(arena, e, gparams) {
+                return Err(ComptimeError.closure_err("unexpanded `" ++ e.kind.name() ++ "` remained after expansion", e.span))
+            }
+        }
+        ExQuote | ExUnquote | ExMacroCall => {
             return Err(ComptimeError.closure_err("unexpanded `" ++ e.kind.name() ++ "` remained after expansion", e.span))
         }
         ExMethodCall => {
@@ -926,43 +958,43 @@ pure fn check_expr_closed(arena syntax.AstArena, eid syntax.ExprId, depth Int) R
             | ExAwait | ExIf | ExMatch | ExBlock | ExTuple | ExList | ExArrayRepeat | ExRecordLit | ExLambda | ExUnsafe
             | ExWrapping | ExOld | ExPackBits | ExForall | ExExists | ExBreak | ExContinue => {}
     }
-    check_type_closed(arena, e.ty, ct_step_inc(depth))?
-    check_pat_closed(arena, e.pat, ct_step_inc(depth))?
+    check_type_closed_gp(arena, e.ty, gparams, ct_step_inc(depth))?
+    check_pat_closed_gp(arena, e.pat, gparams, ct_step_inc(depth))?
     var pti = 0
     while pti < len(e.param_types) {
-        check_type_closed(arena, e.param_types[pti], ct_step_inc(depth))?
+        check_type_closed_gp(arena, e.param_types[pti], gparams, ct_step_inc(depth))?
         pti = ct_step_inc(pti)
     }
     var tai = 0
     while tai < len(e.type_args) {
-        check_type_closed(arena, e.type_args[tai], ct_step_inc(depth))?
+        check_type_closed_gp(arena, e.type_args[tai], gparams, ct_step_inc(depth))?
         tai = ct_step_inc(tai)
     }
     var gai = 0
     while gai < len(e.generic_args) {
         let ga = e.generic_args[gai]
-        check_type_closed(arena, ga.ty, ct_step_inc(depth))?
-        check_expr_closed(arena, ga.const_expr, ct_step_inc(depth))?
+        check_type_closed_gp(arena, ga.ty, gparams, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, ga.const_expr, gparams, ct_step_inc(depth))?
         gai = ct_step_inc(gai)
     }
-    check_expr_closed(arena, e.lhs, ct_step_inc(depth))?
-    check_expr_closed(arena, e.rhs, ct_step_inc(depth))?
-    check_expr_closed(arena, e.cond, ct_step_inc(depth))?
+    check_expr_closed_gp(arena, e.lhs, gparams, ct_step_inc(depth))?
+    check_expr_closed_gp(arena, e.rhs, gparams, ct_step_inc(depth))?
+    check_expr_closed_gp(arena, e.cond, gparams, ct_step_inc(depth))?
     var ai = 0
     while ai < len(e.args) {
-        check_expr_closed(arena, e.args[ai], ct_step_inc(depth))?
+        check_expr_closed_gp(arena, e.args[ai], gparams, ct_step_inc(depth))?
         ai = ct_step_inc(ai)
     }
     var si = 0
     while si < len(e.stmts) {
-        check_stmt_closed(arena, e.stmts[si], ct_step_inc(depth))?
+        check_stmt_closed_gp(arena, e.stmts[si], gparams, ct_step_inc(depth))?
         si = ct_step_inc(si)
     }
     var mi = 0
     while mi < len(e.arms) {
-        check_pat_closed(arena, e.arms[mi].pat, ct_step_inc(depth))?
-        check_expr_closed(arena, e.arms[mi].guard, ct_step_inc(depth))?
-        check_expr_closed(arena, e.arms[mi].body, ct_step_inc(depth))?
+        check_pat_closed_gp(arena, e.arms[mi].pat, gparams, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, e.arms[mi].guard, gparams, ct_step_inc(depth))?
+        check_expr_closed_gp(arena, e.arms[mi].body, gparams, ct_step_inc(depth))?
         mi = ct_step_inc(mi)
     }
     Ok(true)

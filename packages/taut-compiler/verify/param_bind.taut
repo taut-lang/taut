@@ -666,11 +666,7 @@ impl L0Verifier {
         if val_eid.is_some() {
             match extract_ident_or_raw_in_env(arena, val_eid, env) {
                 Some(vk) => {
-                    var ni = 0
-                    while ni < env.ne_consts.len() {
-                        if env.ne_consts[ni].name == vk { w_env.add_ne_const("self", env.ne_consts[ni].val) }
-                        ni = v_inc(ni)
-                    }
+                    copy_var_niche_facts_to_self(vk, env, w_env)
                     var adi = 0
                     while adi < env.ext.assumed_disjs.len() {
                         let ad = env.ext.assumed_disjs[adi]

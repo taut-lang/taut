@@ -1141,7 +1141,7 @@ impl AstLowerer {
                         return self.emit_direct_call(e.text, fargs)
                     }
                     let arg_vals = self.lower_expr_list(e.args, depth)?
-                    let bv = self.try_lower_builtin_static(ln.text, e.text, arg_vals)?
+                    let bv = self.try_lower_builtin_static(ln.text, e.text, arg_vals, depth)?
                     if bv.is_some() {
                         return Ok(bv)
                     }
@@ -1200,7 +1200,7 @@ impl AstLowerer {
                         return self.emit_direct_call(static_name_q, sargs_q)
                     }
                     let arg_vals_q = self.lower_expr_list(e.args, depth)?
-                    let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q)?
+                    let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q, depth)?
                     if bv_q.is_some() {
                         return Ok(bv_q)
                     }

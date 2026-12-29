@@ -667,23 +667,19 @@ impl ComptimeEvaluator {
                 self.ctval_to_ast_expr(vf.val, e.span, 0)
             }
             ExComptime => {
+                if !self.in_quote
+                    && comptime_if_depends_on_generic_params(self.ctx.arena, e, self.generic_type_params) {
+                    let nlhs = self.instantiate_expr(e.lhs, env, ct_step_inc(depth))?
+                    return Ok(alloc_deferred_comptime_expr(self.ctx.arena, e, nlhs))
+                }
                 if e.text == "comptime_if" || e.text == "comptime_match" {
                     let stmts = self.select_comptime_branch_stmts(e, env, ct_step_inc(depth))?
-                    if stmts.len() == 1 {
-                        match self.ctx.get_stmt(stmts[0]) {
-                            Some(st) => {
-                                if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
-                                    return self.instantiate_expr(st.expr, env, ct_step_inc(depth))
-                                }
-                            }
-                            None => {}
-                        }
+                    match single_stmt_expr(self.ctx, stmts) {
+                        Some(se) => { return self.instantiate_expr(se, env, ct_step_inc(depth)) }
+                        None => {}
                     }
                     let inst_stmts = self.instantiate_stmts(stmts, env, ct_step_inc(depth))?
-                    let bnid = self.ctx.arena.alloc_node_id()
-                    var bn = syntax.ExprNode.make(bnid, syntax.ExprKind.ExBlock, "{}", e.span)
-                    bn.stmts = inst_stmts
-                    return Ok(self.ctx.arena.alloc_expr(bn))
+                    return Ok(alloc_comptime_block_expr(self.ctx.arena, inst_stmts, e.span))
                 }
                 if e.text == "comptime_for" && e.stmts.len() == 1 {
                     let exprs = self.expand_comptime_for_exprs(e.stmts[0], env, ct_step_inc(depth))?
@@ -1243,8 +1239,7 @@ impl ComptimeEvaluator {
                                     i = ct_step_inc(i)
                                     continue
                                 }
-                                if ee.kind.tag() == syntax.ExprKind.ExComptime.tag()
-                                    && (ee.text == "comptime_if" || ee.text == "comptime_match") {
+                                if should_fold_comptime_stmt_expr(self.ctx.arena, ee, self.in_quote, self.generic_type_params) {
                                     let selected = self.select_comptime_branch_stmts(ee, env, ct_step_inc(depth))?
                                     let expanded = self.instantiate_stmts(selected, env, ct_step_inc(depth))?
                                     var ei = 0

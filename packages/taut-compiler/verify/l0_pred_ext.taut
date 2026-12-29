@@ -313,11 +313,7 @@ pure fn refine_env_from_cond_subst(
         if f_env.is_unreachable() { env = t_env } else if t_env.is_unreachable() { env = f_env } else { env = f_env.join(t_env) }
         return
     }
-    if cn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
-        refine_env_float_cond(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
-        return
-    }
-    if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+    if !refine_env_method_or_binary_pre(arena, cn, eff_eid, polarity, eff_snames, eff_sexprs, env) {
         return
     }
     if polarity && cn.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {

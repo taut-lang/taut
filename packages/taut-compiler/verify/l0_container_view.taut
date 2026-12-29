@@ -1152,18 +1152,11 @@ impl L0Verifier {
 
     /// Seeds record field tags, nominal domains, and verified `where` invariants onto a fresh
     /// `Ok(v)` / `Some(v)` binder from the enclosing function's resolved `Result`/`Option` inner type.
-    pure fn seed_wrapped_ret_payload(
-        self,
-        arena syntax.AstArena,
-        var_name Text,
-        inout env L0Env,
-        types TypeTable
-    ) {
+    pure fn seed_wrapped_ret_payload(self, arena syntax.AstArena, var_name Text, inout env L0Env, types TypeTable) {
         let enm = self.active_ret_elem_name
         if enm.is_empty() { return }
-        if types.find_record(enm).is_some() {
-            self.seed_record_field_type_tags(arena, types, enm, var_name, env, 0)
-        }
+        if types.find_record(enm).is_some() { self.seed_record_field_type_tags(arena, types, enm, var_name, env, 0) }
+        self.seed_nominal_var_facts(arena, var_name, enm, env, types)
     }
 
     /// Instantiates verified conditional `ensures A => B` clauses on a returned method/fn call

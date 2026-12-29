@@ -833,10 +833,7 @@ impl CowStore {
         }
         if !fs.rename(tmp, dst) {
             discard fs.remove_file(tmp)
-            match fs.write(dst, content) {
-                Ok(_) => {}
-                Err(e) => { return Err("error: failed to save `" ++ dst ++ "`: " ++ e.message()) }
-            }
+            return Err("error: atomic rename failed for `" ++ dst ++ "`")
         }
         Ok(true)
     }

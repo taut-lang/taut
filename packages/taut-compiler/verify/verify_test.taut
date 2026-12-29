@@ -9880,3 +9880,204 @@ pub fn bad_atomic_new_no_heap() Int {
     let r_neg_at_nh = PureVerifier.check_source(neg_at_nh, false)
     testing.assert_true(!r_neg_at_nh.ok && r_neg_at_nh.has_code(DiagCode.E0701), "NEG 2c: AtomicInt.new(0) inside @mem.no_heap MUST fail closed with E0701")
 }
+
+@test
+fn test_sprint_b_stage3_layout_niche_option_and_gpu_graph_ftdd() {
+    // 1. Positive: Gantry `AlignedAtomicAddr8` (`@layout.niche(0)`), `RtFd` (`@layout.niche(-1)`),
+    //    `Option[NominalInt]` construction (`Some`/`None`), pattern matching, `is_some()`/`is_none()`,
+    //    `?? return`, and compositional `ensures` discharge (`try_at` -> `try_at_obj`)!
+    let pos_niche = """
+@layout.niche(0)
+@derive(Eq, Hash, Display)
+pub type AlignedAtomicAddr8 = Int where self != 0 && (self & 7) == 0
+
+@layout.niche(-1)
+@derive(Eq, Ord, Hash, Display)
+pub type RtFd = Int where self >= 0
+
+@ffi.repr(UInt8)
+@layout.niche(255u8)
+pub enum CoroPollStatus {
+    Ready = 0
+    Pending = 1
+}
+
+impl AlignedAtomicAddr8 {
+    pub pure fn try_at(base Int, byte_off Int) Option[AlignedAtomicAddr8]
+        ensures (base == 0 || byte_off < 0) => result.is_none()
+        ensures match result {
+            Some(a) => a.raw() != 0 && (a.raw() & 7) == 0
+            None => true
+        }
+    {
+        if base == 0 || byte_off < 0 || byte_off > 4611686018427387903 {
+            return None
+        }
+        let addr = wrapping { base + byte_off }
+        if addr == 0 || (addr & 7) != 0 {
+            return None
+        }
+        Some(AlignedAtomicAddr8.from(addr))
+    }
+
+    pub pure fn try_at_obj(obj Int, byte_off Int) Option[AlignedAtomicAddr8]
+        ensures (obj == 0 || byte_off < 0) => result.is_none()
+        ensures match result {
+            Some(a) => a.raw() != 0 && (a.raw() & 7) == 0
+            None => true
+        }
+    {
+        AlignedAtomicAddr8.try_at(obj, byte_off)
+    }
+
+    pub pure fn unwrap_or_sentinel(opt Option[AlignedAtomicAddr8]) Int
+        ensures opt.is_none() => result == 0
+        ensures opt.is_some() => result != 0 && (result & 7) == 0
+    {
+        match opt {
+            Some(a) => a.raw()
+            None => 0
+        }
+    }
+
+    pub pure fn coalesce_or_neg(opt Option[AlignedAtomicAddr8]) Int
+        ensures opt.is_some() => result != 0
+    {
+        let a = opt ?? return -1
+        a.raw()
+    }
+}
+
+pub pure fn fd_from_raw(raw Int) Option[RtFd]
+    ensures raw < 0 => result.is_none()
+    ensures match result {
+        Some(f) => f.raw() >= 0 && f.raw() != -1
+        None => true
+    }
+{
+    if raw < 0 { return None }
+    Some(RtFd.from(raw))
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_niche, false)
+    var pos_diag_msg = ""
+    if !r_pos.ok {
+        var di_dbg = 0
+        while di_dbg < r_pos.diagnostics.len() {
+            let dg = r_pos.diagnostics[di_dbg]
+            pos_diag_msg = pos_diag_msg ++ dg.format() ++ " | "
+            di_dbg = v_inc(di_dbg)
+        }
+    }
+    testing.assert_true(r_pos.ok, "POS: @layout.niche Option[NominalInt] full Gantry suite MUST verify cleanly: " ++ pos_diag_msg)
+
+    // 2. Adversarial NEG 1a: niche sentinel 0 overlaps `self >= 0` -> MUST fail closed with E0414!
+    let neg_overlap1 = """
+@layout.niche(0)
+pub type BadOverlap = Int where self >= 0
+pub pure fn f(x BadOverlap) Int ensures result >= 0 { x.raw() }
+"""
+    let r_no1 = PureVerifier.check_source(neg_overlap1, false)
+    testing.assert_true(!r_no1.ok && r_no1.has_code(DiagCode.E0414), "NEG 1a: overlapping niche 0 in self >= 0 MUST fail closed with E0414")
+
+    // 3. Adversarial NEG 1b: niche sentinel 8 overlaps `self != 0 && (self & 7) == 0` -> MUST fail closed with E0414!
+    let neg_overlap2 = """
+@layout.niche(8)
+pub type BadAlignNiche = Int where self != 0 && (self & 7) == 0
+"""
+    let r_no2 = PureVerifier.check_source(neg_overlap2, false)
+    testing.assert_true(!r_no2.ok && r_no2.has_code(DiagCode.E0414), "NEG 1b: niche 8 satisfying alignment where MUST fail closed with E0414")
+
+    // 4. Adversarial NEG 1c: `@layout.niche` without `where`, on `alias`, out-of-range UInt8, or colliding enum tag -> E0414!
+    let r_no_where = PureVerifier.check_source("@layout.niche(-1)\npub type Unrefined = Int\n", false)
+    testing.assert_true(!r_no_where.ok && r_no_where.has_code(DiagCode.E0414), "NEG 1c: @layout.niche without where MUST fail E0414")
+    let r_on_alias = PureVerifier.check_source("@layout.niche(-1)\npub alias BadAlias = Int where self >= 0\n", false)
+    testing.assert_true(!r_on_alias.ok && r_on_alias.has_code(DiagCode.E0414), "NEG 1d: @layout.niche on alias MUST fail E0414")
+    let r_u8_oob = PureVerifier.check_source("@layout.niche(-1)\npub type BadU8 = UInt8 where self >= 1\n", false)
+    testing.assert_true(!r_u8_oob.ok && r_u8_oob.has_code(DiagCode.E0414), "NEG 1e: @layout.niche(-1) on UInt8 MUST fail E0414")
+    let r_enum_dup = PureVerifier.check_source("@ffi.repr(UInt8)\n@layout.niche(1u8)\npub enum BadEnum { A = 0\n B = 1 }\n", false)
+    testing.assert_true(!r_enum_dup.ok && r_enum_dup.has_code(DiagCode.E0414), "NEG 1f: enum niche colliding with variant tag MUST fail E0414")
+
+    // 5. Adversarial NEG 1g/1h: constructing `AlignedAtomicAddr8.from(0)` or `from(4)` or false `ensures` MUST fail closed!
+    let neg_from0 = """
+@layout.niche(0)
+pub type AlignedAtomicAddr8 = Int where self != 0 && (self & 7) == 0
+pub pure fn bad0() AlignedAtomicAddr8 { AlignedAtomicAddr8.from(0) }
+"""
+    testing.assert_true(!PureVerifier.check_source(neg_from0, false).ok, "NEG 1g: AlignedAtomicAddr8.from(0) MUST fail closed")
+
+    let neg_from4 = """
+@layout.niche(0)
+pub type AlignedAtomicAddr8 = Int where self != 0 && (self & 7) == 0
+pub pure fn bad4() AlignedAtomicAddr8 { AlignedAtomicAddr8.from(4) }
+"""
+    testing.assert_true(!PureVerifier.check_source(neg_from4, false).ok, "NEG 1h: AlignedAtomicAddr8.from(4) MUST fail closed")
+
+    let neg_false_ens = """
+@layout.niche(0)
+pub type AlignedAtomicAddr8 = Int where self != 0 && (self & 7) == 0
+pub pure fn bad_ens(opt Option[AlignedAtomicAddr8]) Int
+    ensures opt.is_some() => result == 0
+{
+    match opt { Some(a) => a.raw(), None => 0 }
+}
+"""
+    testing.assert_true(!PureVerifier.check_source(neg_false_ens, false).ok, "NEG 1i: false ensures result == 0 on Some(AlignedAtomicAddr8) MUST fail closed")
+
+    // 6. Stage-3 `@gpu.graph` verifier positive & negative controls + fusion plan classification!
+    let gpu_pos = """
+pub record T2D { pub rows Int, pub cols Int }
+pub pure fn tensor2d_matmul(a T2D, w T2D) T2D { a }
+pub pure fn tensor2d_add_relu(a T2D, b T2D) T2D { a }
+
+@gpu.graph("tensor_dataflow")
+pub pure fn linear_relu_graph(a T2D, w T2D, b T2D) T2D {
+    let prod = tensor2d_matmul(a, w)
+    tensor2d_add_relu(prod, b)
+}
+
+@gpu.graph
+pub pure fn mlp_graph(a T2D, w1 T2D, b1 T2D, w2 T2D, b2 T2D) T2D {
+    let h = tensor2d_add_relu(tensor2d_matmul(a, w1), b1)
+    tensor2d_add_relu(tensor2d_matmul(h, w2), b2)
+}
+"""
+    let r_gpos = PureVerifier.check_source(gpu_pos, false)
+    testing.assert_true(r_gpos.ok, "POS: @gpu.graph Linear+ReLU & 2-layer MLP MUST verify cleanly")
+    match syntax.Parser.parse_source(gpu_pos) {
+        Ok(p) => {
+            var saw_lr = false
+            var saw_mlp = false
+            var di = 0
+            while di < p.program.decls.len() {
+                match arena_get_decl(p.arena, p.program.decls[di]) {
+                    Some(d) => {
+                        let plan = analyze_gpu_graph_fn(p.arena, d)
+                        if d.name == "linear_relu_graph" && plan.fusion_kind.tag() == GpuFusionKind.GfLinearRelu.tag()
+                            && plan.arg_count == 3 {
+                            saw_lr = true
+                        }
+                        if d.name == "mlp_graph" && plan.fusion_kind.tag() == GpuFusionKind.GfTwoLayerMlp.tag()
+                            && plan.arg_count == 5 {
+                            saw_mlp = true
+                        }
+                    }
+                    None => {}
+                }
+                di = v_inc(di)
+            }
+            testing.assert_true(saw_lr && saw_mlp, "analyze_gpu_graph_fn MUST classify Linear+ReLU (3 args) and 2-layer MLP (5 args)")
+        }
+        Err(_) => { testing.assert_true(false, "parse gpu_pos failed") }
+    }
+
+    // NEG 2a: invalid `@gpu.graph("bogus")` mode MUST fail closed with E0414!
+    let gpu_bad_mode = "@gpu.graph(\"bogus_mode\")\npub pure fn bad_g(x Int) Int ensures result == x { x }\n"
+    let r_gbm = PureVerifier.check_source(gpu_bad_mode, false)
+    testing.assert_true(!r_gbm.ok && r_gbm.has_code(DiagCode.E0414), "NEG 2a: invalid @gpu.graph mode MUST fail closed with E0414")
+
+    // NEG 2b: `unsafe { ... }` inside `@gpu.graph` MUST fail closed with E0414!
+    let gpu_bad_unsafe = "@gpu.graph\npub fn bad_u(x Int) Int {\n    unsafe { x }\n}\n"
+    let r_gbu = PureVerifier.check_source(gpu_bad_unsafe, false)
+    testing.assert_true(!r_gbu.ok && r_gbu.has_code(DiagCode.E0414), "NEG 2b: unsafe inside @gpu.graph MUST fail closed with E0414")
+}

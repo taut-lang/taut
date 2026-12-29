@@ -225,36 +225,6 @@ impl AstLowerer {
         }
     }
 
-    /// Registers a `type Name = Base [where ...]` (including `@distinct` nominal types with 0-byte erasure).
-    pure fn register_type_alias(inout self, d syntax.DeclNode) {
-        let base_ty = self.resolve_type_id(d.ret_ty, 0)
-        let erased_w = distinct_erase_word_size(if base_ty.word_len < 0 { 0 } else { base_ty.word_len })
-        var has_lo = false
-        var lo = 0
-        var has_hi = false
-        var hi = 0
-        var ci = 0
-        while ci < d.clauses.len() {
-            self.extract_self_bounds(d.clauses[ci], has_lo, lo, has_hi, hi, 0)
-            ci = mir_inc(ci)
-        }
-        let erased_ty = MirType {
-            kind = base_ty.kind
-            name = base_ty.name
-            word_len = erased_w
-            elem_name = base_ty.elem_name
-            err_name = base_ty.err_name
-        }
-        self.module.distincts.push(MirDistinctDef {
-                name = d.name
-                base_ty = erased_ty
-                has_lo = has_lo
-                lo = lo
-                has_hi = has_hi
-                hi = hi
-        })
-    }
-
     /// Lowers list literals `[e0, e1, ...]`, honoring `VerifiedHir` element type when present.
     pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth Int) Result[MirValId, Text] {
         var elems List[MirValId] = []
@@ -455,8 +425,10 @@ impl AstLowerer {
         inout self,
         type_name Text,
         method_name Text,
-        arg_vals List[MirValId]
+        arg_vals List[MirValId],
+        depth Int
     ) Result[MirValId, Text] {
+        if depth > 64 { return Err("MIR lowering depth limit exceeded") }
         if type_name == "List" && (method_name == "new" || method_name == "with_capacity") {
             let lty = MirType.list_of("Int")
             let dst = self.fresh_val(lty)
@@ -578,7 +550,7 @@ impl AstLowerer {
                 return Ok(dst)
             }
             if method_name == "try_from" && arg_vals.len() == 1 {
-                return Ok(self.emit_distinct_try_from(dd, arg_vals[0]))
+                return self.emit_distinct_try_from(dd, arg_vals[0], mir_inc(depth))
             }
         }
         // `@ffi.repr` unit enum `Enum.from_tag(raw)` -> `Option[Enum]`
@@ -590,18 +562,23 @@ impl AstLowerer {
         Ok(MirValId.none())
     }
 
-    pure fn emit_distinct_try_from(inout self, dd MirDistinctDef, v MirValId) MirValId {
+    pure fn emit_distinct_try_from(inout self, dd MirDistinctDef, v MirValId, depth Int) Result[MirValId, Text] {
+        if depth > 64 { return Err("MIR lowering depth limit exceeded") }
+        if dd.where_expr_raw > 0
+            && (dd.has_niche || (!dd.has_lo && !dd.has_hi) || self.distinct_where_has_extra_pred(dd.where_expr_raw)) {
+            return self.emit_distinct_try_from_where(dd, v, mir_inc(depth))
+        }
         let opt_ty = MirType.enum_of("Option", dd.name)
         // Constant-fold trivial bounds via pinned kernel `distinct_range_valid`
         let zero_ok = distinct_range_valid(0, dd.has_lo, dd.lo, dd.has_hi, dd.hi)
-        if !dd.has_lo && !dd.has_hi && zero_ok {
+        if !dd.has_lo && !dd.has_hi && !dd.has_niche && zero_ok {
             let dst = self.fresh_val(opt_ty)
             var some_ins = MirInst.make(dst, MirOpKind.OpEnumNew, opt_ty)
             some_ins.imm_int = 1
             some_ins.imm_str = "Option"
             some_ins.args = [v]
             self.emit_inst(some_ins)
-            return dst
+            return Ok(dst)
         }
         var cond_v = self.emit_const_bool(true)
         if dd.has_lo {
@@ -666,7 +643,7 @@ impl AstLowerer {
         self.emit_term(MirTerm.jump(merge_bb, [nv]))
 
         self.cur_bb = merge_bb
-        res_p
+        Ok(res_p)
     }
 
     pure fn emit_enum_from_tag(inout self, ed MirEnumDef, raw_v MirValId) MirValId {

@@ -2759,3 +2759,89 @@ pub fn main() Int {
     let (rc, _) = run_kbc_native_for_test("fs_rename_native", kbc)
     assert rc == 0
 }
+
+@test
+fn test_sprint_b_mir_niche_try_from_and_gpu_graph_host_fusion() {
+    // 1. MIR `@layout.niche(0)` `AlignedAtomicAddr8.try_from(...)` MUST reject 0 (niche) & 4 (unaligned),
+    //    and accept 16 (aligned non-zero), executing natively through KBC + Kova!
+    let niche_src = """
+@layout.niche(0)
+pub type AlignedAtomicAddr8 = Int where self != 0 && (self & 7) == 0
+
+pub fn main() Int {
+    let r0 = match AlignedAtomicAddr8.try_from(0) { Some(_) => 1, None => 0 }
+    let r4 = match AlignedAtomicAddr8.try_from(4) { Some(_) => 1, None => 0 }
+    let r16 = match AlignedAtomicAddr8.try_from(16) { Some(a) => a.raw(), None => -1 }
+    if r0 == 0 && r4 == 0 && r16 == 16 { 0 } else { 1 }
+}
+"""
+    let mn = match mir.AstLowerer.lower_source("niche_try_from_mir", niche_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("niche_try_from_mir lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mn.validate_ssa().is_ok()
+    let kbc_n = match mir.KbcEmitter.new().emit_module(mn) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("niche_try_from_mir emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_n, _) = run_kbc_native_for_test("niche_try_from_mir", kbc_n)
+    assert rc_n == 0
+
+    // 2. MIR `@gpu.graph` Host Fusion:
+    //    - 1-layer Linear+ReLU lowers directly to `call @gpu_auto_linear_relu(...)`
+    //    - 2-layer MLP lowers directly to `call @gpu_auto_mlp(...)`
+    let gpu_src = """
+pub pure fn tensor2d_matmul(a Int, w Int) Int { a * w }
+pub pure fn tensor2d_add_relu(a Int, b Int) Int { a + b }
+pub pure fn gpu_auto_linear_relu(a Int, w Int, b Int) Int { 1000 + a * w + b }
+pub pure fn gpu_auto_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int { 2000 + (a * w1 + b1) * w2 + b2 }
+
+@gpu.graph
+pub pure fn fused_lr(a Int, w Int, b Int) Int {
+    let p = tensor2d_matmul(a, w)
+    tensor2d_add_relu(p, b)
+}
+
+@gpu.graph("tensor_dataflow")
+pub pure fn fused_mlp(a Int, w1 Int, b1 Int, w2 Int, b2 Int) Int {
+    let h = tensor2d_add_relu(tensor2d_matmul(a, w1), b1)
+    tensor2d_add_relu(tensor2d_matmul(h, w2), b2)
+}
+
+pub fn main() Int {
+    let v1 = fused_lr(2, 3, 4)
+    let v2 = fused_mlp(2, 3, 4, 5, 6)
+    if v1 == 1010 && v2 == 2056 { 0 } else { 1 }
+}
+"""
+    let mg = match mir.AstLowerer.lower_source("gpu_graph_fusion_mir", gpu_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("gpu_graph_fusion_mir lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert mg.validate_ssa().is_ok()
+    let gdump = mg.dump()
+    assert gdump.contains("gpu_auto_linear_relu")
+    assert gdump.contains("gpu_auto_mlp")
+    let kbc_g = match mir.KbcEmitter.new().emit_module(mg) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("gpu_graph_fusion_mir emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_g, _) = run_kbc_native_for_test("gpu_graph_fusion_mir", kbc_g)
+    assert rc_g == 0
+}

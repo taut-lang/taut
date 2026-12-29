@@ -524,17 +524,15 @@ impl ExpandFmt {
                     }
                 }
                 if emit_raw_block {
-                    b.push(" ")
-                    ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                    b.push(" "); ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
                 } else {
-                    b.push(" { ")
-                    ExpandFmt.fmt_expr(arena, inline_expr, b, indent, ct_step_inc(depth))
-                    b.push(" }")
+                    b.push(" { "); ExpandFmt.fmt_expr(arena, inline_expr, b, indent, ct_step_inc(depth)); b.push(" }")
                 }
             }
-            ExMacroCall | ExComptime | ExQuote | ExUnquote => {
-                b.push(e.text)
-            }
+            ExComptime => if e.text == "comptime_if" && e.lhs.is_some() {
+                b.push("comptime "); ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+            } else { b.push(e.text) }
+            ExMacroCall | ExQuote | ExUnquote => { b.push(e.text) }
         }
     }
 

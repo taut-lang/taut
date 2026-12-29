@@ -1026,6 +1026,17 @@ impl L0Verifier {
                 let pre_arm_env = rem_env.clone_env()
                 var arm_env = rem_env.clone_env()
                 narrow_match_repr_enum_arm(arena, en.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
+                self.narrow_option_match_arm(
+                    arena,
+                    en.lhs,
+                    syntax.ExprId.none(),
+                    false,
+                    arm.pat,
+                    arm.guard.is_some(),
+                    types,
+                    arm_env,
+                    rem_env
+                )
                 let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
                 var pi = 0
                 while pi < pat_binds.len() {
@@ -1132,25 +1143,7 @@ impl L0Verifier {
         match arena_get_pat(arena, pid) {
             Some(pn) => {
                 if pn.kind.tag() == syntax.PatKind.PatIdent.tag() && pat_ident_is_var_name(pn.name) {
-                    let nm = pn.name
-                    self.set_active_var_tid(nm, ty.id, types)
-                    arm_env.set(nm, self.initial_interval_for_ty(ty, types))
-                    let ok_under = unwrap_underlying_int_head_name(arena, types, ty.name, 0)
-                    let ok_is_int = ty.is_int_scalar() || is_scalar_int_type_head(ok_under, types)
-                        || ty.is_repr_unit_enum(types)
-                    let ok_is_i64 = ok_under == "Int" || ok_under == "Int64"
-                        || (ok_under.is_empty() && ty.kind.match(TyKind.TyInt | TyKind.TyInt64))
-                    let ok_is_int_arr = ty.kind.tag() == TyKind.TyBytes.tag()
-                        || (ty.kind.tag() == TyKind.TyList.tag() && ty.elem.raw() > 0
-                        && is_scalar_int_type_head(types.get(ty.elem).name, types))
-                    let ok_is_non_int = ty.kind.is_float_scalar()
-                    arm_env.record_var_type_tags(nm, ok_is_int, ok_is_i64, ok_is_int_arr, ok_is_non_int)
-                    if self.is_unoverridden_nominal_raw_fast(ty.name, types) {
-                        arm_env.add_nominal_raw_var(nm)
-                    }
-                    if types.find_record(ty.name).is_some() {
-                        self.seed_record_field_type_tags(arena, types, ty.name, nm, arm_env, 0)
-                    }
+                    self.seed_pat_ident_ty_facts(arena, pn.name, ty, arm_env, types)
                 } else if pn.kind.tag() == syntax.PatKind.PatTuple.tag()
                     && pn.sub_pats.len() == 2 && ty.kind.tag() == TyKind.TyTuple.tag() {
                     if ty.elem.raw() > 0 {
