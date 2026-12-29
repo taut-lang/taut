@@ -11,6 +11,8 @@
 
 import std.core as types
 import std.core as ops
+
+attr lean_model(pin Text)
 import std.core as iter
 import std.text
 import std.mem
@@ -814,6 +816,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         }
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#map_for_each_contract")
     pub fn for_each(self, f fn(K, V)) {
         let nk = self.keys.len()
         let nv = self.vals.len()

@@ -139,6 +139,10 @@ impl McCaseResult {
         }
         tb.finish()
     }
+
+    pure fn format(self) Text {
+        self.format_human()
+    }
 }
 
 pub record McReport {
@@ -150,10 +154,15 @@ pub record McReport {
 }
 
 impl McReport {
-    pub pure fn new(source_path Text, cases List[McCaseResult], errors List[Text]) McReport {
-        var all_ok = len(errors) == 0
+    pub pure fn new(source_path Text, cases List[McCaseResult], errors List[Text]) McReport
+        ensures result.source_path.len() == source_path.len()
+        ensures result.cases.len() == cases.len() && result.errors.len() == errors.len()
+    {
+        var all_ok = errors.len() == 0
         var i = 0
-        while i < len(cases) {
+        while i < cases.len()
+            invariant i >= 0
+        {
             if !cases[i].passed {
                 all_ok = false
             }
@@ -197,7 +206,8 @@ impl McReport {
         }
         var ci = 0
         while ci < len(self.cases) {
-            tb.push(self.cases[ci].format_human())
+            let c = self.cases[ci]
+            tb.push(c.format())
             tb.push("\n")
             ci = mc_step_inc(ci)
         }
@@ -642,7 +652,18 @@ impl ModelChecker {
         source_path Text,
         src Text,
         deps List[ct.ModuleSource]
-    ) McReport {
+    ) McReport
+        ensures result.source_path.len() == source_path.len()
+    {
+        if src.len() == 0 {
+            return McReport {
+                schema_version = MC_JSON_SCHEMA
+                source_path = source_path
+                ok = true
+                cases = []
+                errors = []
+            }
+        }
         let parsed = match syntax.Parser.parse_source(src) {
             Ok(p) => p
             Err(se) => {
@@ -652,7 +673,9 @@ impl ModelChecker {
         if len(parsed.errors) > 0 {
             var errs List[Text] = []
             var ei = 0
-            while ei < len(parsed.errors) {
+            while ei < parsed.errors.len()
+                invariant ei >= 0
+            {
                 errs.push(parsed.errors[ei].format(source_path))
                 ei = mc_step_inc(ei)
             }
@@ -673,14 +696,18 @@ impl ModelChecker {
         var baseline_status collections.Map[Text, Bool] = collections.Map.new()
         var results List[Option[McCaseResult]] = []
         var ri = 0
-        while ri < len(specs) {
+        while ri < specs.len()
+            invariant ri >= 0
+        {
             results.push(None)
             ri = mc_step_inc(ri)
         }
 
         // Pass 1: run all non-baseline-dependent cases first
         var i = 0
-        while i < len(specs) && i < len(results) {
+        while i < specs.len() && i < results.len()
+            invariant i >= 0
+        {
             if specs[i].baseline.is_none() {
                 let res = ModelChecker.run_single_spec(rt, specs[i], baseline_status)
                 baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())
@@ -691,7 +718,9 @@ impl ModelChecker {
 
         // Pass 2: run all baseline-paired negative controls
         var j = 0
-        while j < len(specs) && j < len(results) {
+        while j < specs.len() && j < results.len()
+            invariant j >= 0
+        {
             if specs[j].baseline.is_some() {
                 let res = ModelChecker.run_single_spec(rt, specs[j], baseline_status)
                 baseline_status.set(res.case_name, res.passed && res.verdict.is_exhaustive())
@@ -702,7 +731,9 @@ impl ModelChecker {
 
         var final_cases List[McCaseResult] = []
         var k = 0
-        while k < len(results) {
+        while k < results.len()
+            invariant k >= 0
+        {
             match results[k] {
                 Some(r) => { final_cases.push(r) }
                 None => {}
@@ -713,11 +744,17 @@ impl ModelChecker {
     }
 
     /// Reads `path` from disk and runs all `@verify.model_check(...)` specs in it.
-    pub fn check_file(path Text) Result[McReport, Text] {
-        let src = match fs.OsFs.read(path) {
-            Ok(s) => s
-            Err(e) => { return Err("failed to read `" ++ path ++ "`: " ++ e.message()) }
+    pub fn check_file(path Text) Result[McReport, Text]
+        ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
+    {
+        if path.len() <= 0 {
+            return Err("failed to read empty modelcheck path")
         }
-        Ok(ModelChecker.check_source_named(path, src))
+        let p_arg = path
+        let src = match fs.OsFs.read(p_arg) {
+            Ok(s) => s
+            Err(e) => { return Err("failed to read `" ++ p_arg ++ "`: " ++ e.message()) }
+        }
+        Ok(ModelChecker.check_source_named(p_arg, src))
     }
 }

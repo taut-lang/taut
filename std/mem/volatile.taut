@@ -5,6 +5,8 @@
 //   - `@mem.no_heap` & `@mem.no_cow` compatible for kernels, drivers, and bare-metal firmware
 
 /// First-class volatile memory-mapped I/O (MMIO) location of type `T`.
+attr lean_model(pin Text)
+
 pub record Volatile[T] {
     ptr MutPtr[T]
 }
@@ -44,6 +46,7 @@ impl[T] Volatile[T] {
 
     /// Performs a read-modify-write cycle: `self.write(f(self.read()))`.
     @inline
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#volatile_update_contract")
     pub fn update(self, f fn(T) T) {
         let cur = self.read()
         self.write(f(cur))

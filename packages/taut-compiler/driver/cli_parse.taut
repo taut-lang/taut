@@ -426,6 +426,8 @@ impl DriverCliParser {
                 opts.opt_level = spec.OptLevel.OptOz
             } else if a == "--warn-redundant-checks" {
                 opts.warn_redundant_checks = true
+            } else if a == "--audit-ffi-boundary" {
+                opts.audit_ffi_boundary = true
             } else if a == "--strict-wired" {
                 opts.strict_wired = true
             } else if a == "--exact" {

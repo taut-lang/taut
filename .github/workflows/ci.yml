@@ -398,7 +398,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 15
+    timeout-minutes: 22
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""

@@ -374,3 +374,75 @@ fn test_read_text_and_udp_recv_guards() {
         Ok(_) => false
     }
 }
+
+@test
+fn test_wave3_closed_socket_use_after_close_guards() {
+    // FTDD Regression: closed TcpListener / TcpStream / UdpSocket handles MUST fail closed
+    // before invoking OS syscalls (preventing use-after-close fd-reuse corruption).
+    match tcp_listen("127.0.0.1:0") {
+        Ok(l) => {
+            let port = l.local_port()
+            assert port > 0
+            assert l.is_open()
+            l.close()
+            assert !l.is_open()
+            assert l.local_port() == -1
+            assert l.port().is_none()
+            assert !l.set_nonblocking(true)
+            assert l.poll_readable(0) == -1
+            assert match l.accept() {
+                Err(e) => e < 0
+                Ok(_) => false
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    match tcp_listen("127.0.0.1:0") {
+        Ok(l2) => {
+            let p2 = l2.local_port()
+            let addr = "127.0.0.1:" ++ p2.to_text()
+            let srv = sync.thread_start(|| {
+                    match l2.accept() {
+                        Ok(ss) => {
+                            ss.close()
+                            1
+                        }
+                        Err(_) => 0
+                    }
+            })
+            match tcp_connect(addr) {
+                Ok(cs) => {
+                    assert cs.is_open()
+                    cs.close()
+                    assert !cs.is_open()
+                    assert cs.read(16).len() == 0
+                    assert cs.read_text(16) == ""
+                    assert cs.write(Bytes.from_text("x")) == -1
+                    assert cs.write_text("x") == -1
+                    assert !cs.set_nonblocking(true)
+                    assert !cs.set_nodelay(true)
+                }
+                Err(_) => { assert false }
+            }
+            assert srv.join() == 1
+            l2.close()
+        }
+        Err(_) => { assert false }
+    }
+
+    match udp_bind("127.0.0.1:0") {
+        Ok(u) => {
+            assert u.is_open()
+            u.close()
+            assert !u.is_open()
+            assert u.local_port() == -1
+            assert u.port().is_none()
+            assert u.send_to(Bytes.from_text("x"), "127.0.0.1:1") == -1
+            let (pkt, peer) = u.recv_from(16)
+            assert pkt.len() == 0 && peer.len() == 0
+            assert !u.set_nonblocking(true)
+        }
+        Err(_) => { assert false }
+    }
+}

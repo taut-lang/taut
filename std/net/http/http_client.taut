@@ -4,6 +4,8 @@
 import std.core as ops
 import std.os.net as os_net
 
+attr lean_model(pin Text)
+
 pub record HttpConn {
     pub fd         Int
     pub host       Text
@@ -82,7 +84,7 @@ impl HttpConn {
     ) Result[HttpResponse, Text]
         ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
     {
-        if self.fd < 0 {
+        if self.fd < 0 || !self.is_open() {
             return Err("HTTP connection is closed")
         }
         let wire = encode_http_request_bytes(method, self.host, target, headers, body, keep_alive)
@@ -190,7 +192,7 @@ impl HttpConn {
     ) Result[HttpResponse, Text]
         ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
     {
-        if self.fd < 0 {
+        if self.fd < 0 || !self.is_open() {
             return Err("HTTP connection is closed")
         }
         match self.send_request_bytes(method, target, headers, text_to_bytes(body), keep_alive) {
@@ -202,7 +204,7 @@ impl HttpConn {
     pub fn get(inout self, target Text) Result[HttpResponse, Text]
         ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
     {
-        if self.fd < 0 {
+        if self.fd < 0 || !self.is_open() {
             return Err("HTTP connection is closed")
         }
         match self.send_request("GET", target, [], "", true) {
@@ -214,7 +216,7 @@ impl HttpConn {
     pub fn post(inout self, target Text, content_type Text, body Text) Result[HttpResponse, Text]
         ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
     {
-        if self.fd < 0 {
+        if self.fd < 0 || !self.is_open() {
             return Err("HTTP connection is closed")
         }
         let hs = [HttpHeader { name = "Content-Type", value = content_type }]
@@ -227,7 +229,7 @@ impl HttpConn {
     pub fn post_bytes(inout self, target Text, content_type Text, body Bytes) Result[HttpResponse, Text]
         ensures match result { Ok(_) => self.fd >= 0, Err(_) => true }
     {
-        if self.fd < 0 {
+        if self.fd < 0 || !self.is_open() {
             return Err("HTTP connection is closed")
         }
         let hs = [HttpHeader { name = "Content-Type", value = content_type }]
@@ -237,6 +239,7 @@ impl HttpConn {
         }
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#http_conn_close_contract")
     pub fn close(self) {
         if self.fd < 0 {
             return

@@ -10,10 +10,12 @@ const WAIT_KIND_BLOCKING_TAG Int = 4
 const WAIT_TAG_SHIFT_BITS Int = 56
 const WAIT_PAYLOAD_MASK Int = 72057594037927935
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sched_spawn_contract")
 pub fn spawn(f fn() Int) Int {
     task_spawn(f)
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sched_spawn_async_contract")
 pub fn spawn_async(fut Future[Int]) Int {
     task_spawn_async(fut)
 }
@@ -27,6 +29,7 @@ pub fn join(handle Int) Int
     task_join(handle)
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sched_yield_now_contract")
 pub fn yield_now() {
     task_yield()
 }
@@ -52,14 +55,17 @@ pub fn detaches() Int
     if n < 0 { 0 } else { n }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sched_should_preempt_contract")
 pub fn should_preempt() Bool {
     sched_should_preempt()
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sched_enter_blocking_contract")
 pub fn enter_blocking() {
     discard sched_enter_blocking()
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sched_exit_blocking_contract")
 pub fn exit_blocking() {
     discard sched_exit_blocking()
 }
@@ -80,6 +86,7 @@ pub fn tasks_completed() Int
 
 /// Offloads a blocking closure (C FFI, DNS, synchronous file/DB I/O) onto the bounded
 /// `AsyncBlockingPool` without blocking any M:N scheduler worker thread.
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sched_spawn_blocking_contract")
 pub async fn spawn_blocking(f fn() Int) Int {
     let req = blocking_spawn(f)
     let hint = (WAIT_KIND_BLOCKING_TAG << WAIT_TAG_SHIFT_BITS) | (req & WAIT_PAYLOAD_MASK)
@@ -132,11 +139,13 @@ pub record BlockingHandle {
 
 impl BlockingHandle {
     /// Blocks until the submitted job finishes and returns its result.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_handle_wait_contract")
     pub fn wait(self) Option[Int] {
         self.reply_ch.recv()
     }
 
     /// Non-blocking poll for completion.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_handle_try_take_contract")
     pub fn try_take(self) Option[Int] {
         self.reply_ch.try_recv()
     }
@@ -221,6 +230,7 @@ impl AsyncBlockingPool {
 
     /// Non-blocking bounded submission: fails immediately with `QueueFull` if the bounded
     /// FIFO queue is saturated, or `ShuttingDown` once shutdown has been requested.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_pool_try_submit_contract")
     pub fn try_submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] {
         if self.shutting_down.load(ORDER_ACQUIRE) != 0 {
             discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
@@ -244,6 +254,7 @@ impl AsyncBlockingPool {
     }
 
     /// Blocking bounded submission with backpressure: waits for queue space unless shutting down.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_pool_submit_contract")
     pub fn submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] {
         if self.shutting_down.load(ORDER_ACQUIRE) != 0 {
             discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
@@ -284,6 +295,7 @@ impl AsyncBlockingPool {
     /// in-flight tasks to finish. Joins worker threads cleanly when drain completes (`returns true`);
     /// if a stuck user closure exceeds `timeout_ms`, returns `false` promptly without hanging
     /// indefinitely on `join()` (a later call joins once in-flight work reaches zero).
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_pool_shutdown_and_drain_contract")
     pub fn shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) Bool {
         self.shutting_down.store(1, ORDER_SEQ_CST)
         self.jobs.close()

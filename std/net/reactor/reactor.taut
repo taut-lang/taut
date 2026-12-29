@@ -4,6 +4,8 @@
 import std.core as ops
 import std.os.net as os_net
 
+attr lean_model(pin Text)
+
 pub const EVENT_READ  Int = 1
 pub const EVENT_WRITE Int = 2
 pub const EVENT_EOF   Int = 4
@@ -98,7 +100,7 @@ impl Reactor {
     pub fn register(self, sock_fd Int, events Int, token Int) Bool
         ensures !result || (self.fd.raw() >= 0 && sock_fd >= 0)
     {
-        if self.fd.raw() < 0 || sock_fd < 0 {
+        if self.fd.raw() < 0 || sock_fd < 0 || !self.is_open() {
             return false
         }
         reactor_add(self.fd.raw(), sock_fd, events, token)
@@ -107,7 +109,7 @@ impl Reactor {
     pub fn register_socket(self, sock SocketFd, events Int, token Int) Bool
         ensures !result || self.fd.raw() >= 0
     {
-        if self.fd.raw() < 0 {
+        if self.fd.raw() < 0 || !self.is_open() {
             return false
         }
         reactor_add(self.fd.raw(), sock.raw(), events, token)
@@ -116,7 +118,7 @@ impl Reactor {
     pub fn unregister(self, sock_fd Int) Bool
         ensures !result || (self.fd.raw() >= 0 && sock_fd >= 0)
     {
-        if self.fd.raw() < 0 || sock_fd < 0 {
+        if self.fd.raw() < 0 || sock_fd < 0 || !self.is_open() {
             return false
         }
         reactor_del(self.fd.raw(), sock_fd)
@@ -125,7 +127,7 @@ impl Reactor {
     pub fn unregister_socket(self, sock SocketFd) Bool
         ensures !result || self.fd.raw() >= 0
     {
-        if self.fd.raw() < 0 {
+        if self.fd.raw() < 0 || !self.is_open() {
             return false
         }
         reactor_del(self.fd.raw(), sock.raw())
@@ -134,12 +136,13 @@ impl Reactor {
     pub fn wait(self, timeout_ms Int, max_events Int) List[Int]
         ensures (self.fd.raw() >= 0 && max_events > 0) || result.len() == 0
     {
-        if self.fd.raw() < 0 || max_events <= 0 {
+        if self.fd.raw() < 0 || max_events <= 0 || !self.is_open() {
             return []
         }
         reactor_wait(self.fd.raw(), timeout_ms, max_events)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#reactor_close_contract")
     pub fn close(self) {
         if self.fd.is_valid() && atomic_swap(self.open_state, 0, 3) != 0 {
             reactor_close(self.fd.raw())

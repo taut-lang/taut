@@ -6,10 +6,10 @@
 #   - `PACKAGE <pkg> (ffi_max=<N>)`: `unsafe_or_extern <= N`; ZERO `needs_invariant`/`unproved_obligation`;
 #     every remaining safe `missing_ensures` entry MUST match an exact `ALLOWLIST <pkg> <fn>` line below.
 #   - Strictly shrink-only: stale `ALLOWLIST` entries (functions already proved) fail closed.
-#   - Wave 2 verified state: 28/43 LOCKED_100, 141 allowlist entries, 116 unsafe_or_extern leaves,
-#     2563/2820 raw (90.89%), 2563/2704 safe (94.79%), exact=1823, lean=7.
+#   - Wave 3 verified state: 43/43 LOCKED_100, 0 allowlist entries (141 -> 0), 116 unsafe_or_extern leaves,
+#     2704/2820 raw (95.89%), 2704/2704 safe (100.00%), exact=1824, lean=151 (100% ExternalLeanExact, 0 weakened).
 
-# --- Locked 100.0% Safe Packages (0 safe gaps) ---
+# --- Locked 100.0% Safe Packages (43/43 pkgs, 0 safe gaps, 0 allowlist entries) ---
 LOCKED_100 std/prelude (ffi_max=0)
 LOCKED_100 std/net/sse (ffi_max=0)
 LOCKED_100 std/encoding/dotenv (ffi_max=0)
@@ -35,178 +35,21 @@ LOCKED_100 std/text (ffi_max=0)
 LOCKED_100 std/crypto (ffi_max=0)
 LOCKED_100 std/encoding/json (ffi_max=0)
 LOCKED_100 std/math (ffi_max=0)
+LOCKED_100 std/core (ffi_max=0)
+LOCKED_100 std/collections (ffi_max=0)
+LOCKED_100 std/net/http (ffi_max=0)
+LOCKED_100 std/net/async_net (ffi_max=0)
+LOCKED_100 std/testing (ffi_max=0)
+LOCKED_100 std/context (ffi_max=0)
+LOCKED_100 std/net/reactor (ffi_max=0)
+LOCKED_100 std/os/process (ffi_max=0)
+LOCKED_100 std/os/args (ffi_max=0)
+LOCKED_100 std/os/io (ffi_max=0)
+LOCKED_100 std/log (ffi_max=0)
 LOCKED_100 std/os/fs (ffi_max=4)
+LOCKED_100 std/os/net (ffi_max=18)
+LOCKED_100 std/sync (ffi_max=15)
 LOCKED_100 std/io (ffi_max=3)
+LOCKED_100 std/mem (ffi_max=46)
+LOCKED_100 std/os/vmem (ffi_max=27)
 LOCKED_100 std/freestanding (ffi_max=3)
-
-# --- Partial Packages (0 needs_invariant, 0 unproved_obligation; shrink-only ALLOWLIST) ---
-PACKAGE std/core (ffi_max=0)
-ALLOWLIST std/core List.each
-
-PACKAGE std/collections (ffi_max=0)
-ALLOWLIST std/collections Map.for_each
-ALLOWLIST std/collections Set.for_each
-
-PACKAGE std/net/http (ffi_max=0)
-ALLOWLIST std/net/http HttpConn.close
-ALLOWLIST std/net/http SseStreamWriter.accept_conn
-ALLOWLIST std/net/http SseStreamWriter.accept_conn_with_headers
-
-PACKAGE std/os/net (ffi_max=18)
-ALLOWLIST std/os/net TcpListener.close
-ALLOWLIST std/os/net TcpStream.close
-ALLOWLIST std/os/net TcpIo.close
-ALLOWLIST std/os/net UdpSocket.recv_from
-ALLOWLIST std/os/net UdpSocket.close
-ALLOWLIST std/os/net UnixListener.close
-ALLOWLIST std/os/net UnixStream.close
-ALLOWLIST std/os/net UnixIo.close
-ALLOWLIST std/os/net last_would_block
-ALLOWLIST std/os/net has_reuseport_lb
-ALLOWLIST std/os/net raw_close
-
-PACKAGE std/sync (ffi_max=15)
-ALLOWLIST std/sync spawn
-ALLOWLIST std/sync spawn_async
-ALLOWLIST std/sync yield_now
-ALLOWLIST std/sync should_preempt
-ALLOWLIST std/sync enter_blocking
-ALLOWLIST std/sync exit_blocking
-ALLOWLIST std/sync spawn_blocking
-ALLOWLIST std/sync BlockingHandle.wait
-ALLOWLIST std/sync BlockingHandle.try_take
-ALLOWLIST std/sync AsyncBlockingPool.try_submit
-ALLOWLIST std/sync AsyncBlockingPool.submit
-ALLOWLIST std/sync AsyncBlockingPool.shutdown_and_drain
-ALLOWLIST std/sync thread_start
-ALLOWLIST std/sync sleep_ms
-ALLOWLIST std/sync AtomicInt.new
-ALLOWLIST std/sync AtomicInt.load
-ALLOWLIST std/sync AtomicInt.store
-ALLOWLIST std/sync AtomicInt.fetch_add
-ALLOWLIST std/sync AtomicInt.fetch_sub
-ALLOWLIST std/sync AtomicInt.cas
-ALLOWLIST std/sync AtomicInt.swap
-ALLOWLIST std/sync Mutex.lock
-ALLOWLIST std/sync Mutex.unlock
-ALLOWLIST std/sync Mutex.get
-ALLOWLIST std/sync Mutex.set
-ALLOWLIST std/sync Channel.send
-ALLOWLIST std/sync Channel.try_send
-ALLOWLIST std/sync Channel.recv
-ALLOWLIST std/sync Channel.try_recv
-ALLOWLIST std/sync Channel.close
-ALLOWLIST std/sync TaskScope.cancel
-ALLOWLIST std/sync TaskScope.is_cancelled
-ALLOWLIST std/sync OneShotTx.send_once
-ALLOWLIST std/sync OneShotTx.cancel
-ALLOWLIST std/sync OneShotRx.recv_once
-ALLOWLIST std/sync OneShotRx.close
-ALLOWLIST std/sync oneshot
-ALLOWLIST std/sync Condvar.new
-ALLOWLIST std/sync Condvar.wait
-ALLOWLIST std/sync Condvar.notify_one
-ALLOWLIST std/sync Condvar.notify_all
-ALLOWLIST std/sync Condvar.close
-
-PACKAGE std/net/async_net (ffi_max=0)
-ALLOWLIST std/net/async_net CancelToken.cancel
-ALLOWLIST std/net/async_net CancelToken.is_cancelled
-ALLOWLIST std/net/async_net async_sleep_cancellable
-ALLOWLIST std/net/async_net AsyncExecutor.new
-ALLOWLIST std/net/async_net AsyncExecutor.close
-ALLOWLIST std/net/async_net AsyncExecutor.join2
-ALLOWLIST std/net/async_net AsyncExecutor.select2
-ALLOWLIST std/net/async_net AsyncExecutor.with_timeout
-ALLOWLIST std/net/async_net _mn_scoped_run
-ALLOWLIST std/net/async_net AsyncScope.cancel
-ALLOWLIST std/net/async_net AsyncScope.is_cancelled
-ALLOWLIST std/net/async_net spawn_async_int
-
-PACKAGE std/mem (ffi_max=46)
-ALLOWLIST std/mem Volatile.update
-
-PACKAGE std/testing (ffi_max=0)
-ALLOWLIST std/testing assert_eq
-ALLOWLIST std/testing assert_ne
-ALLOWLIST std/testing assert_some
-ALLOWLIST std/testing assert_some_eq
-ALLOWLIST std/testing assert_none
-ALLOWLIST std/testing assert_ok
-ALLOWLIST std/testing assert_ok_eq
-ALLOWLIST std/testing assert_err
-
-PACKAGE std/context (ffi_max=0)
-ALLOWLIST std/context CancelToken.cancel
-ALLOWLIST std/context Context.cancel
-
-PACKAGE std/os/vmem (ffi_max=27)
-ALLOWLIST std/os/vmem WritableCodeMem.release
-ALLOWLIST std/os/vmem ExecCodeMem.release
-ALLOWLIST std/os/vmem VirtualRegion.release
-ALLOWLIST std/os/vmem MappedFile.close
-
-PACKAGE std/net/reactor (ffi_max=0)
-ALLOWLIST std/net/reactor Reactor.close
-
-PACKAGE std/os/process (ffi_max=0)
-ALLOWLIST std/os/process ShutdownSignals.reset
-ALLOWLIST std/os/process ShutdownSignals.requested
-ALLOWLIST std/os/process ShutdownSignals.clear
-
-PACKAGE std/os/args (ffi_max=0)
-ALLOWLIST std/os/args raw_args
-ALLOWLIST std/os/args argv
-ALLOWLIST std/os/args program_args
-ALLOWLIST std/os/args parse_current
-
-PACKAGE std/os/io (ffi_max=0)
-ALLOWLIST std/os/io Console.print
-ALLOWLIST std/os/io Console.print
-ALLOWLIST std/os/io Console.print
-ALLOWLIST std/os/io Console.print
-ALLOWLIST std/os/io Console.print
-ALLOWLIST std/os/io Console.println
-ALLOWLIST std/os/io Console.println
-ALLOWLIST std/os/io Console.println
-ALLOWLIST std/os/io Console.println
-ALLOWLIST std/os/io Console.println
-ALLOWLIST std/os/io Console.eprint
-ALLOWLIST std/os/io Console.eprint
-ALLOWLIST std/os/io Console.eprint
-ALLOWLIST std/os/io Console.eprint
-ALLOWLIST std/os/io Console.eprint
-ALLOWLIST std/os/io Console.eprintln
-ALLOWLIST std/os/io Console.eprintln
-ALLOWLIST std/os/io Console.eprintln
-ALLOWLIST std/os/io Console.eprintln
-ALLOWLIST std/os/io Console.eprintln
-ALLOWLIST std/os/io Console.read_line
-ALLOWLIST std/os/io print
-ALLOWLIST std/os/io print
-ALLOWLIST std/os/io print
-ALLOWLIST std/os/io print
-ALLOWLIST std/os/io print
-ALLOWLIST std/os/io println
-ALLOWLIST std/os/io println
-ALLOWLIST std/os/io println
-ALLOWLIST std/os/io println
-ALLOWLIST std/os/io println
-ALLOWLIST std/os/io eprint
-ALLOWLIST std/os/io eprint
-ALLOWLIST std/os/io eprint
-ALLOWLIST std/os/io eprint
-ALLOWLIST std/os/io eprint
-ALLOWLIST std/os/io eprintln
-ALLOWLIST std/os/io eprintln
-ALLOWLIST std/os/io eprintln
-ALLOWLIST std/os/io eprintln
-ALLOWLIST std/os/io eprintln
-ALLOWLIST std/os/io read_line
-
-PACKAGE std/log (ffi_max=0)
-ALLOWLIST std/log Logger.log_fields
-ALLOWLIST std/log Logger.debug
-ALLOWLIST std/log Logger.info
-ALLOWLIST std/log Logger.warn
-ALLOWLIST std/log Logger.error

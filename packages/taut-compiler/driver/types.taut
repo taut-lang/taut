@@ -337,6 +337,7 @@ pub record CompileOptions {
     pub show_erased           Bool
     pub show_spans            Bool
     pub warn_redundant_checks Bool
+    pub audit_ffi_boundary    Bool
     pub pins_path             Text
     pub pins_root             Text
     pub pins_scan             Text
@@ -432,6 +433,7 @@ impl CompileOptions {
             show_erased = false
             show_spans = false
             warn_redundant_checks = false
+            audit_ffi_boundary = false
             pins_path = ""
             pins_root = ""
             pins_scan = ""

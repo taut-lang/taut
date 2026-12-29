@@ -58,7 +58,9 @@ pub record McGraph {
 }
 
 impl McGraph {
-    pub pure fn new() McGraph {
+    pub pure fn new() McGraph
+        ensures result.states_explored == 0 && result.transitions_explored == 0
+    {
         McGraph {
             states = []
             state_keys = []
@@ -83,7 +85,9 @@ impl McGraph {
         depth Int,
         parent Option[StateId],
         via Option[EdgeId]
-    ) StateId {
+    ) StateId
+        ensures result.raw() >= 0 && self.states.len() >= 1 && self.states_explored >= 0
+    {
         let idx = len(self.states)
         self.states.push(val)
         self.state_keys.push(key)
@@ -99,7 +103,9 @@ impl McGraph {
         StateId.at(idx)
     }
 
-    pub pure fn add_edge(inout self, edge McEdge) EdgeId {
+    pub pure fn add_edge(inout self, edge McEdge) EdgeId
+        ensures result.raw() >= 0 && self.edges.len() >= 1 && self.transitions_explored >= 0
+    {
         let idx = len(self.edges)
         let eid = EdgeId.at(idx)
         let sidx = edge.src.raw()
@@ -198,46 +204,63 @@ pub record McExploreOutput {
     pub graph             McGraph
     pub violation         Option[McExploreViolation]
     pub reason            Option[Text]
+    pub states_checked    Int
 }
 
 impl McExploreOutput {
-    pub pure fn exhaustive(protocol Text, graph McGraph) McExploreOutput {
+    pub pure fn exhaustive(protocol Text, graph McGraph) McExploreOutput
+        ensures result.verdict.tag() == McVerdict.ExhaustiveInModel.tag() && result.states_checked >= 0
+    {
+        let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
             resolved_protocol = protocol
             verdict = McVerdict.ExhaustiveInModel
             graph = graph
             violation = None
             reason = None
+            states_checked = sc
         }
     }
 
-    pub pure fn counterexample(protocol Text, graph McGraph, v McExploreViolation) McExploreOutput {
+    pub pure fn counterexample(protocol Text, graph McGraph, v McExploreViolation) McExploreOutput
+        ensures result.verdict.tag() == McVerdict.CounterexampleFound.tag() && result.states_checked >= 0
+    {
+        let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
             resolved_protocol = protocol
             verdict = McVerdict.CounterexampleFound
             graph = graph
             violation = Some(v)
             reason = None
+            states_checked = sc
         }
     }
 
-    pub pure fn unknown(protocol Text, graph McGraph, msg Text) McExploreOutput {
+    pub pure fn unknown(protocol Text, graph McGraph, msg Text) McExploreOutput
+        ensures result.verdict.tag() == McVerdict.Unknown.tag() && result.states_checked >= 0
+    {
+        let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
             resolved_protocol = protocol
             verdict = McVerdict.Unknown
             graph = graph
             violation = None
             reason = Some(msg)
+            states_checked = sc
         }
     }
 
-    pub pure fn spec_error(protocol Text, graph McGraph, msg Text) McExploreOutput {
+    pub pure fn spec_error(protocol Text, graph McGraph, msg Text) McExploreOutput
+        ensures result.verdict.tag() == McVerdict.SpecError.tag() && result.states_checked >= 0
+    {
+        let sc = if graph.states_explored >= 0 { graph.states_explored } else { 0 }
         McExploreOutput {
             resolved_protocol = protocol
             verdict = McVerdict.SpecError
             graph = graph
             violation = None
             reason = Some(msg)
+            states_checked = sc
         }
     }
 }
@@ -616,8 +639,16 @@ impl McRuntime {
 
     /// Runs explicit-state BFS exploration, safety & transition invariants, `deadlock_free`,
     /// `max_states`/`max_depth` fail-closed guards, and `witnesses` reachability checks.
-    pure fn explore_bfs(inout self, spec McSpec) McExploreOutput {
+    pure fn explore_bfs(inout self, spec McSpec) McExploreOutput
+        ensures result.states_checked >= 0
+    {
         var graph = McGraph.new()
+        if spec.max_states <= 0 {
+            return McExploreOutput.spec_error(spec.protocol, graph, "max_states must be positive (>= 1)")
+        }
+        if spec.init_fn.len() == 0 {
+            return McExploreOutput.spec_error(spec.protocol, graph, "empty init function in model_check spec")
+        }
         let init_cb = match self.resolve_callable(spec.init_fn, spec.protocol, false) {
             Ok(c) => c
             Err(e) => { return McExploreOutput.spec_error(spec.protocol, graph, e) }
@@ -649,7 +680,9 @@ impl McRuntime {
         var state_invs List[McCallable] = []
         var trans_invs List[McCallable] = []
         var ii = 0
-        while ii < len(spec.invariants) {
+        while ii < spec.invariants.len()
+            invariant ii >= 0
+        {
             let inv_name = spec.invariants[ii]
             let icb = match self.resolve_callable(inv_name, protocol, false) {
                 Ok(c) => c
@@ -673,7 +706,9 @@ impl McRuntime {
         // Resolve witness callables up front so unknown witness names fail closed immediately.
         var witness_cbs List[McCallable] = []
         var wi = 0
-        while wi < len(spec.witnesses) {
+        while wi < spec.witnesses.len()
+            invariant wi >= 0
+        {
             let wname = spec.witnesses[wi]
             let wcb = match self.resolve_callable(wname, protocol, false) {
                 Ok(c) => c
@@ -691,7 +726,9 @@ impl McRuntime {
 
         // Check all 1-arg state invariants on `Init`
         var si = 0
-        while si < len(state_invs) {
+        while si < state_invs.len()
+            invariant si >= 0
+        {
             let ok_init = match self.call_bool(state_invs[si], [init_val]) {
                 Ok(b) => b
                 Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
@@ -715,7 +752,9 @@ impl McRuntime {
         // Strict FIFO BFS exploration queue (guarantees shortest counterexample trace!)
         var queue List[StateId] = [init_id]
         var q_head = 0
-        while q_head < len(queue) {
+        while q_head < queue.len()
+            invariant q_head >= 0
+        {
             let cur_id = queue[q_head]
             q_head = mc_step_inc(q_head)
             let cur_idx = cur_id.raw()
@@ -732,7 +771,9 @@ impl McRuntime {
 
             var accepted_count = 0
             var ei = 0
-            while ei < len(ev_list) {
+            while ei < ev_list.len()
+                invariant ei >= 0 && accepted_count >= 0
+            {
                 let ev_val = ev_list[ei]
                 let step_res = match self.call_step(step_cb, cur_val, ev_val) {
                     Ok(opt) => opt
@@ -748,7 +789,9 @@ impl McRuntime {
 
                         // Check 3-arg transition invariants `(prev, ev, next)` BEFORE deduplication!
                         var ti = 0
-                        while ti < len(trans_invs) {
+                        while ti < trans_invs.len()
+                            invariant ti >= 0
+                        {
                             let ok_tr = match self.call_bool(trans_invs[ti], [cur_val, ev_val, next_val]) {
                                 Ok(b) => b
                                 Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
@@ -810,7 +853,9 @@ impl McRuntime {
 
                                 // Check all 1-arg state invariants on newly discovered state
                                 var iv = 0
-                                while iv < len(state_invs) {
+                                while iv < state_invs.len()
+                                    invariant iv >= 0
+                                {
                                     let ok_st = match self.call_bool(state_invs[iv], [next_val]) {
                                         Ok(b) => b
                                         Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }
@@ -858,10 +903,14 @@ impl McRuntime {
 
         // Full reachable graph explored without safety/deadlock violations: verify all reachability `witnesses`
         var wj = 0
-        while wj < len(witness_cbs) {
+        while wj < witness_cbs.len()
+            invariant wj >= 0
+        {
             var witnessed = false
             var st_i = 0
-            while st_i < len(graph.states) {
+            while st_i < graph.states.len()
+                invariant st_i >= 0
+            {
                 let ok_w = match self.call_bool(witness_cbs[wj], [graph.states[st_i]]) {
                     Ok(b) => b
                     Err(e) => { return McExploreOutput.spec_error(protocol, graph, e) }

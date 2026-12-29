@@ -422,3 +422,48 @@ fn test_v08_cli_parity_warn_redundant_pins_and_negative_controls() {
 
     remove_temp_dir_best_effort(work)
 }
+
+@test
+fn test_v08_cli_audit_ffi_boundary_positive_and_negative_controls() {
+    let work = match make_unique_temp_dir("tautc_ffi_audit_cli") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let parsed_flag = DriverCliParser.parse(["check", "--audit-ffi-boundary", "--ai-json", "demo.taut"])
+    assert parsed_flag.exit_code == 0 && parsed_flag.opts.audit_ffi_boundary && parsed_flag.opts.ai_json
+
+    let ok_f = loader.PathUtil.join(work, "safe_ffi.taut")
+    assert parity_write_file(
+        ok_f,
+        "import std.core as ops\nimport std.ffi\n"
+        ++ "@ffi.nonblocking\nextern \"C\" fn c_ping(h MutPtr[CVoid]) CInt\n"
+        ++ "pub record SafeHdl { raw MutPtr[CVoid] }\n"
+        ++ "impl ops.Drop for SafeHdl { fn drop(inout self) { } }\n"
+        ++ "impl SafeHdl {\n"
+        ++ "    pub fn ping(self) Result[Int, Text] ensures match result { Ok(v) => v >= 0, Err(_) => true } {\n"
+        ++ "        unsafe { let rc = c_ping(self.raw).as(Int); if rc < 0 { Err(\"err\") } else { Ok(rc) } }\n"
+        ++ "    }\n"
+        ++ "}\n"
+    )
+    assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", ok_f]) == 0
+    assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", "--json", ok_f]) == 0
+    assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", "--ai-json", ok_f]) == 0
+
+    let bad_f = loader.PathUtil.join(work, "bad_ffi.taut")
+    assert parity_write_file(
+        bad_f,
+        "import std.ffi\n"
+        ++ "extern \"C\" fn sqlite3_step(stmt MutPtr[CVoid]) CInt\n"
+        ++ "pub record LeakyHdl { raw MutPtr[CVoid] }\n"
+        ++ "pub fn run_step(stmt MutPtr[CVoid]) { unsafe { discard sqlite3_step(stmt) } }\n"
+    )
+    assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", bad_f]) == 1
+    assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", "--ai-json", bad_f]) == 1
+    assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", work]) == 1
+    assert TautcDriver.run_argv(["check", "--audit-ffi-boundary", loader.PathUtil.join(work, "missing.taut")]) == 1
+
+    remove_temp_dir_best_effort(work)
+}

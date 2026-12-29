@@ -336,6 +336,7 @@ impl SseStreamWriter {
     /// Accepts one HTTP/1.1 SSE connection on `fd`, strictly parses the incoming request,
     /// writes the `text/event-stream` preamble, and returns `(req, writer)` where `writer`
     /// owns `fd` and closes it automatically upon `.finish()` or `.abort()`.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#sse_accept_conn_contract")
     pub fn accept_conn(fd os_net.SocketFd) Result[(HttpRequest, SseStreamWriter), Text] {
         let raw_fd Int = fd.raw()
         if raw_fd < 0 {
@@ -347,6 +348,7 @@ impl SseStreamWriter {
     /// Accepts one HTTP/1.1 SSE connection on `fd` with custom response headers.
     /// On error (including headers exceeding `SSE_MAX_REQUEST_BYTES`), `fd` is closed
     /// automatically before returning `Err`.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#sse_accept_conn_with_headers_contract")
     pub fn accept_conn_with_headers(
         fd os_net.SocketFd,
         extra_headers List[HttpHeader]

@@ -6,6 +6,8 @@
 
 import std.verify
 
+attr lean_model(pin Text)
+
 pub import std.prelude.{
     Display, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Zero, One, Bounded,
     Add, Sub, Mul, Div, Rem, MatMul, Neg,
@@ -486,7 +488,7 @@ impl Mul for {ty} {{
     {{ self * other }}
 }}
 impl Div for {ty} {{
-    @verify.lean("proofs/lean4/StdWave2Soundness.lean#float_div_bounded_finite")
+    @verify.lean("proofs/lean4/StdWave3Soundness.lean#float_div_contract")
     pub pure fn div(self, other {ty}) {ty} {{ self / other }}
 }}
 impl Neg for {ty} {{
@@ -1126,9 +1128,15 @@ impl Pod for {ty} {{}}
                         out
                     }
 
+                    @lean_model("proofs/lean4/StdWave3Soundness.lean#list_each_contract")
                     pub fn each(self, f fn(T)) {
-                        for x in self {
-                            f(x)
+                        let n = self.len()
+                        var i = 0
+                        while i < n
+                            invariant 0 <= i && i <= n && n == self.len()
+                        {
+                            f(self[i])
+                            i += 1
                         }
                     }
                 }

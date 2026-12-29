@@ -49,6 +49,7 @@ impl StateId {
 
     pub pure fn at(idx Int) StateId
         requires idx >= 0
+        ensures result.raw() == idx
     {
         StateId.from(idx)
     }
@@ -57,6 +58,7 @@ impl StateId {
 impl EdgeId {
     pub pure fn at(idx Int) EdgeId
         requires idx >= 0
+        ensures result.raw() == idx
     {
         EdgeId.from(idx)
     }
@@ -296,9 +298,17 @@ impl McSpecExtractor {
             || path.ends_with(".model_check")
     }
 
-    pub pure fn leaf_name(path Text) Text {
+    pub pure fn leaf_name(path Text) Text
+        ensures path.len() == 0 => result.len() == 0
+    {
+        if path.len() == 0 {
+            return path
+        }
         match path.rfind(".") {
-            Some(dot) => path[mc_step_inc(dot)..path.len()]
+            Some(dot) => {
+                let next = mc_step_inc(dot)
+                if next <= path.len() { path[next..path.len()] } else { "" }
+            }
             None => path
         }
     }
@@ -339,25 +349,34 @@ impl McSpecExtractor {
         }
     }
 
-    pure fn expr_path_text(self, eid syntax.ExprId) Text {
-        let e = match self.get_expr(eid) {
-            Some(x) => x
-            None => { return "" }
+    pure fn expr_path_text_depth(self, eid syntax.ExprId, depth Int) Text {
+        if depth > 64 {
+            return ""
         }
-        if e.kind.tag() == syntax.ExprKind.ExStr.tag() || e.kind.tag() == syntax.ExprKind.ExIdent.tag()
-            || e.kind.tag() == syntax.ExprKind.ExInt.tag() || e.kind.tag() == syntax.ExprKind.ExBool.tag() {
-            return e.text
-        }
-        if e.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let base = self.expr_path_text(e.lhs)
-            if base.is_empty() {
-                return e.text
+        if eid.raw() <= 0 {
+            ""
+        } else {
+            match self.get_expr(eid) {
+                None => ""
+                Some(e) => if e.kind.tag() == syntax.ExprKind.ExStr.tag()
+                    || e.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    || e.kind.tag() == syntax.ExprKind.ExInt.tag()
+                    || e.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                    e.text
+                } else if e.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    let base = self.expr_path_text_depth(e.lhs, mc_step_inc(depth))
+                    if base.is_empty() { e.text } else { base ++ "." ++ e.text }
+                } else {
+                    let b = text.TextBuilder.new()
+                    b.push(syntax.SyntaxFmt.expr_to_text(self.arena, eid))
+                    b.finish()
+                }
             }
-            return base ++ "." ++ e.text
         }
-        let b = text.TextBuilder.new()
-        b.push(syntax.SyntaxFmt.expr_to_text(self.arena, eid))
-        b.finish()
+    }
+
+    pure fn expr_path_text(self, eid syntax.ExprId) Text {
+        self.expr_path_text_depth(eid, 0)
     }
 
     pure fn parse_pos_int_expr(self, eid syntax.ExprId, key Text) Result[Int, Text] {

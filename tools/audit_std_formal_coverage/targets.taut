@@ -3,8 +3,8 @@
 import std.encoding.json
 import std.text
 
-pub const AGGREGATE_MIN_PROVED Int = 2563
-pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1823
+pub const AGGREGATE_MIN_PROVED Int = 2704
+pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1824
 
 pub record CoverageGapItem {
     pub fn_name    Text
@@ -212,7 +212,7 @@ pub record CoverageInventory {
 
 impl CoverageInventory {
     pub pure fn certified_100_packages() List[CoverageTarget]
-        ensures result.len() == 25
+        ensures result.len() == 36
     {
         var xs List[CoverageTarget] = []
         xs.push(CoverageTarget.new("std/prelude", 2))
@@ -240,6 +240,17 @@ impl CoverageInventory {
         xs.push(CoverageTarget.new("std/crypto", 99))
         xs.push(CoverageTarget.new("std/encoding/json", 135))
         xs.push(CoverageTarget.new("std/math", 147))
+        xs.push(CoverageTarget.new("std/core", 601))
+        xs.push(CoverageTarget.new("std/collections", 342))
+        xs.push(CoverageTarget.new("std/net/http", 194))
+        xs.push(CoverageTarget.new("std/net/async_net", 46))
+        xs.push(CoverageTarget.new("std/testing", 29))
+        xs.push(CoverageTarget.new("std/context", 23))
+        xs.push(CoverageTarget.new("std/net/reactor", 17))
+        xs.push(CoverageTarget.new("std/os/process", 12))
+        xs.push(CoverageTarget.new("std/os/args", 13))
+        xs.push(CoverageTarget.new("std/os/io", 50))
+        xs.push(CoverageTarget.new("std/log", 12))
         xs
     }
 
@@ -282,27 +293,16 @@ impl CoverageInventory {
     }
 
     pub pure fn package_proved_floors() List[CoverageTarget]
-        ensures result.len() == 18
+        ensures result.len() == 7
     {
         var xs List[CoverageTarget] = []
-        xs.push(CoverageTarget.new("std/core", 600))
-        xs.push(CoverageTarget.new("std/collections", 340))
-        xs.push(CoverageTarget.new("std/net/http", 191))
         xs.push(CoverageTarget.new("std/os/fs", 101))
-        xs.push(CoverageTarget.new("std/os/net", 101))
-        xs.push(CoverageTarget.new("std/sync", 54))
+        xs.push(CoverageTarget.new("std/os/net", 112))
+        xs.push(CoverageTarget.new("std/sync", 96))
         xs.push(CoverageTarget.new("std/io", 51))
-        xs.push(CoverageTarget.new("std/net/async_net", 34))
-        xs.push(CoverageTarget.new("std/mem", 41))
-        xs.push(CoverageTarget.new("std/testing", 21))
-        xs.push(CoverageTarget.new("std/context", 21))
-        xs.push(CoverageTarget.new("std/os/vmem", 27))
+        xs.push(CoverageTarget.new("std/mem", 42))
+        xs.push(CoverageTarget.new("std/os/vmem", 31))
         xs.push(CoverageTarget.new("std/freestanding", 18))
-        xs.push(CoverageTarget.new("std/net/reactor", 16))
-        xs.push(CoverageTarget.new("std/os/process", 9))
-        xs.push(CoverageTarget.new("std/os/args", 9))
-        xs.push(CoverageTarget.new("std/os/io", 8))
-        xs.push(CoverageTarget.new("std/log", 7))
         xs
     }
 

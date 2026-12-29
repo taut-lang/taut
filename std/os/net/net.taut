@@ -5,6 +5,8 @@ import std.core as ops
 import std.io
 import std.mem
 
+attr lean_model(pin Text)
+
 extern "C" fn taut_net_tcp_connect_timeout(host_ptr Ptr[UInt8], host_len Int, port Int, timeout_ms Int) Int
 extern "C" fn taut_net_poll_readable(fd Int, timeout_ms Int) Int
 extern "C" fn taut_net_ignore_sigpipe() Int
@@ -105,17 +107,23 @@ pub type SocketFd = Int where self >= 0
 pub type Port = Int where self >= 0 && self <= 65535
 
 impl SocketFd {
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) Bool
+        ensures result == (self.raw() >= 0)
+    {
         self.raw() >= 0
     }
 }
 
 impl Port {
-    pub pure fn is_ephemeral(self) Bool {
+    pub pure fn is_ephemeral(self) Bool
+        ensures result == (self.raw() == 0)
+    {
         self.raw() == 0
     }
 
-    pub pure fn is_privileged(self) Bool {
+    pub pure fn is_privileged(self) Bool
+        ensures result == (self.raw() > 0 && self.raw() < 1024)
+    {
         self.raw() > 0 && self.raw() < 1024
     }
 }
@@ -234,18 +242,14 @@ impl TcpListener {
     pub fn is_open(self) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 {
-            return false
-        }
+        if self.fd < 0 { return false }
         atomic_load(self.open_state, 2) != 0
     }
 
     pub fn local_port(self) Int
         ensures result >= -1 && result <= 65535
     {
-        if self.fd < 0 {
-            return -1
-        }
+        if self.fd < 0 || !self.is_open() { return -1 }
         let p Int = net_tcp_local_port(self.fd)
         if p < 0 || p > 65535 { -1 } else { p }
     }
@@ -253,64 +257,47 @@ impl TcpListener {
     pub fn socket_fd(self) Option[SocketFd]
         ensures match result { Some(_) => self.fd >= 0, None => self.fd < 0 }
     {
-        if self.fd >= 0 {
-            Some(SocketFd.from(self.fd))
-        } else {
-            None
-        }
+        if self.fd >= 0 { Some(SocketFd.from(self.fd)) } else { None }
     }
 
     pub fn port(self) Option[Port]
         ensures match result { Some(p) => p.raw() >= 0 && p.raw() <= 65535, None => true }
     {
+        if self.fd < 0 || !self.is_open() { return None }
         let p Int = net_tcp_local_port(self.fd)
-        if p >= 0 {
-            if p <= 65535 {
-                Some(Port.from(p))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+        if p >= 0 && p <= 65535 { Some(Port.from(p)) } else { None }
     }
 
     pub fn accept(self) Result[TcpStream, Int]
         ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
     {
+        if self.fd < 0 || !self.is_open() { return Err(-1) }
         let cfd Int = net_tcp_accept(self.fd)
-        if cfd < 0 {
-            Err(cfd)
-        } else {
-            Ok(TcpStream { fd = cfd, open_state = atomic_new(1) })
-        }
+        if cfd < 0 { Err(cfd) } else { Ok(TcpStream { fd = cfd, open_state = atomic_new(1) }) }
     }
 
     pub fn set_nonblocking(self, nb Bool) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 {
-            return false
-        }
+        if self.fd < 0 || !self.is_open() { return false }
         net_set_nonblocking(self.fd, nb)
     }
 
     pub fn poll_readable(self, timeout_ms Int) Int
         ensures self.fd >= 0 || result == -1
     {
-        if self.fd < 0 { return -1 }
-        if !self.is_open() { return -1 }
+        if self.fd < 0 || !self.is_open() { return -1 }
         _os_net_poll_readable_raw(self.fd, timeout_ms)
     }
 
     pub fn set_reuseport(self, on Bool) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 { return false }
-        if !self.is_open() { return false }
+        if self.fd < 0 || !self.is_open() { return false }
         _os_net_set_reuseport_raw(self.fd, on)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#tcp_listener_close_contract")
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -389,7 +376,7 @@ impl TcpStream {
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
-        if self.fd < 0 || max_bytes <= 0 {
+        if self.fd < 0 || max_bytes <= 0 || !self.is_open() {
             let empty = Bytes.new(0)
             return empty
         }
@@ -400,7 +387,7 @@ impl TcpStream {
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
-        if self.fd < 0 || max_bytes <= 0 {
+        if self.fd < 0 || max_bytes <= 0 || !self.is_open() {
             let empty = ""
             if empty.len() != 0 {
                 // @allow(panic: unreachable — empty string literal always has length 0)
@@ -414,27 +401,17 @@ impl TcpStream {
     pub fn write(self, data Bytes) Int
         ensures result >= -2
     {
-        if self.fd < 0 {
-            return -1
-        }
+        if self.fd < 0 || !self.is_open() { return -1 }
         let n Int = net_write(self.fd, data)
-        if n < -2 {
-            return -1
-        }
-        n
+        if n < -2 { -1 } else { n }
     }
 
     pub fn write_text(self, s Text) Int
         ensures result >= -2
     {
-        if self.fd < 0 {
-            return -1
-        }
+        if self.fd < 0 || !self.is_open() { return -1 }
         let n Int = net_write_text(self.fd, s)
-        if n < -2 {
-            return -1
-        }
-        n
+        if n < -2 { -1 } else { n }
     }
 
     /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
@@ -473,26 +450,21 @@ impl TcpStream {
     pub fn set_nonblocking(self, nb Bool) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 {
-            return false
-        }
+        if self.fd < 0 || !self.is_open() { return false }
         net_set_nonblocking(self.fd, nb)
     }
 
     pub fn set_nodelay(self, on Bool) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 {
-            return false
-        }
+        if self.fd < 0 || !self.is_open() { return false }
         net_set_nodelay(self.fd, on)
     }
 
     pub fn poll_readable(self, timeout_ms Int) Int
         ensures self.fd >= 0 || result == -1
     {
-        if self.fd < 0 { return -1 }
-        if !self.is_open() { return -1 }
+        if self.fd < 0 || !self.is_open() { return -1 }
         _os_net_poll_readable_raw(self.fd, timeout_ms)
     }
 
@@ -500,8 +472,7 @@ impl TcpStream {
     pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 { return false }
-        if !self.is_open() { return false }
+        if self.fd < 0 || !self.is_open() { return false }
         _os_net_set_timeout_raw(self.fd, recv_ms, send_ms)
     }
 
@@ -510,12 +481,12 @@ impl TcpStream {
     pub fn shutdown_write(self) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 { return false }
-        if !self.is_open() { return false }
+        if self.fd < 0 || !self.is_open() { return false }
         let sfd = self.socket_fd() ?? return false
         _os_net_shutdown_write(sfd)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#tcp_stream_close_contract")
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -590,6 +561,7 @@ impl TcpIo {
         atomic_load(self.open_state, 2) != 0
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#tcp_io_close_contract")
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -685,18 +657,14 @@ impl UdpSocket {
     pub fn is_open(self) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 {
-            return false
-        }
+        if self.fd < 0 { return false }
         atomic_load(self.open_state, 2) != 0
     }
 
     pub fn local_port(self) Int
         ensures result >= -1 && result <= 65535
     {
-        if self.fd < 0 {
-            return -1
-        }
+        if self.fd < 0 || !self.is_open() { return -1 }
         let p Int = net_udp_local_port(self.fd)
         if p < 0 || p > 65535 { -1 } else { p }
     }
@@ -704,45 +672,28 @@ impl UdpSocket {
     pub fn socket_fd(self) Option[SocketFd]
         ensures match result { Some(_) => self.fd >= 0, None => self.fd < 0 }
     {
-        if self.fd >= 0 {
-            Some(SocketFd.from(self.fd))
-        } else {
-            None
-        }
+        if self.fd >= 0 { Some(SocketFd.from(self.fd)) } else { None }
     }
 
     pub fn port(self) Option[Port]
         ensures match result { Some(p) => p.raw() >= 0 && p.raw() <= 65535, None => true }
     {
+        if self.fd < 0 || !self.is_open() { return None }
         let p Int = net_udp_local_port(self.fd)
-        if p >= 0 {
-            if p <= 65535 {
-                Some(Port.from(p))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+        if p >= 0 && p <= 65535 { Some(Port.from(p)) } else { None }
     }
 
     pub fn send_to(self, data Bytes, addr Text) Int
         ensures result >= -2
     {
-        if self.fd < 0 {
-            return -1
-        }
+        if self.fd < 0 || !self.is_open() { return -1 }
         let n Int = net_udp_send_to(self.fd, data, addr)
-        if n < -2 {
-            return -1
-        }
-        n
+        if n < -2 { -1 } else { n }
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#udp_socket_recv_from_contract")
     pub fn recv_from(self, max_bytes Int) (Bytes, Text) {
-        if self.fd < 0 || max_bytes <= 0 {
-            return (Bytes.new(0), "")
-        }
+        if self.fd < 0 || max_bytes <= 0 || !self.is_open() { return (Bytes.new(0), "") }
         let data = net_udp_recv_from(self.fd, max_bytes)
         let peer = net_udp_last_peer()
         (data, peer)
@@ -751,36 +702,32 @@ impl UdpSocket {
     pub fn set_nonblocking(self, nb Bool) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 {
-            return false
-        }
+        if self.fd < 0 || !self.is_open() { return false }
         net_set_nonblocking(self.fd, nb)
     }
 
     pub fn poll_readable(self, timeout_ms Int) Int
         ensures self.fd >= 0 || result == -1
     {
-        if self.fd < 0 { return -1 }
-        if !self.is_open() { return -1 }
+        if self.fd < 0 || !self.is_open() { return -1 }
         _os_net_poll_readable_raw(self.fd, timeout_ms)
     }
 
     pub fn set_timeout(self, recv_ms Int, send_ms Int) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 { return false }
-        if !self.is_open() { return false }
+        if self.fd < 0 || !self.is_open() { return false }
         _os_net_set_timeout_raw(self.fd, recv_ms, send_ms)
     }
 
     pub fn set_reuseport(self, on Bool) Bool
         ensures !result || self.fd >= 0
     {
-        if self.fd < 0 { return false }
-        if !self.is_open() { return false }
+        if self.fd < 0 || !self.is_open() { return false }
         _os_net_set_reuseport_raw(self.fd, on)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#udp_socket_close_contract")
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -870,22 +817,19 @@ impl UnixListener {
     pub fn accept(self) Result[UnixStream, Int]
         ensures match result { Ok(s) => s.fd >= 0, Err(e) => e < 0 }
     {
+        if self.fd < 0 || !self.is_open() { return Err(-1) }
         let cfd Int = net_unix_accept(self.fd)
-        if cfd < 0 {
-            Err(cfd)
-        } else {
-            Ok(UnixStream { fd = cfd, open_state = atomic_new(1) })
-        }
+        if cfd < 0 { Err(cfd) } else { Ok(UnixStream { fd = cfd, open_state = atomic_new(1) }) }
     }
 
     pub fn poll_readable(self, timeout_ms Int) Int
         ensures self.fd >= 0 || result == -1
     {
-        if self.fd < 0 { return -1 }
-        if !self.is_open() { return -1 }
+        if self.fd < 0 || !self.is_open() { return -1 }
         _os_net_poll_readable_raw(self.fd, timeout_ms)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#unix_listener_close_contract")
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -927,7 +871,7 @@ impl UnixStream {
         ensures self.fd >= 0 || result.len() == 0
         ensures max_bytes > 0 || result.len() == 0
     {
-        if self.fd < 0 || max_bytes <= 0 {
+        if self.fd < 0 || max_bytes <= 0 || !self.is_open() {
             let empty = Bytes.new(0)
             return empty
         }
@@ -937,14 +881,9 @@ impl UnixStream {
     pub fn write(self, data Bytes) Int
         ensures result >= -2
     {
-        if self.fd < 0 {
-            return -1
-        }
+        if self.fd < 0 || !self.is_open() { return -1 }
         let n Int = net_write(self.fd, data)
-        if n < -2 {
-            return -1
-        }
-        n
+        if n < -2 { -1 } else { n }
     }
 
     /// Zero-allocation receive directly into `dst` (`mem.MutSpan[UInt8]`), avoiding intermediate `Bytes`.
@@ -992,6 +931,7 @@ impl UnixStream {
         _os_net_set_timeout_raw(self.fd, recv_ms, send_ms)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#unix_stream_close_contract")
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -1066,6 +1006,7 @@ impl UnixIo {
         atomic_load(self.open_state, 2) != 0
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#unix_io_close_contract")
     pub fn close(self) {
         if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
             net_close(self.fd)
@@ -1140,10 +1081,12 @@ impl ops.Drop for UnixStream {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#os_net_last_would_block_contract")
 pub fn last_would_block() Bool {
     net_last_would_block()
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#os_net_has_reuseport_lb_contract")
 pub fn has_reuseport_lb() Bool {
     net_has_reuseport_lb()
 }
@@ -1264,6 +1207,7 @@ pub fn raw_set_nodelay(fd Int, on Bool) Bool
     net_set_nodelay(fd, on)
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#os_net_raw_close_contract")
 pub fn raw_close(fd Int) {
     if fd < 0 { return }
     discard net_close(fd)

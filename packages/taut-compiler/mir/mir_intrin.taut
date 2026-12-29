@@ -7,14 +7,19 @@ import std.text
 
 impl MirType {
     /// Returns `true` iff `self` is a 128-bit hardware SIMD vector value (`K_TY_V128`, 16 bytes).
-    pub pure fn is_v128(self) Bool {
-        self.kind.tag() == MirTypeKind.MtPtr.tag()
-            && self.name.match("V128" | "Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
+    pub pure fn is_v128(self) Bool
+        ensures result => self.kind.tag() == MirTypeKind.MtPtr.tag()
+    {
+        let ok = self.name.match("V128" | "Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
+        if self.kind.tag() != MirTypeKind.MtPtr.tag() { false } else { ok }
     }
 
     /// Returns `true` iff `self` is a concrete `List[Float32]` stored with contiguous 4-byte elements.
-    pub pure fn is_packed_f32_list(self) Bool {
-        self.kind.tag() == MirTypeKind.MtList.tag() && self.elem_name.match("Float32" | "Float16" | "BFloat16")
+    pub pure fn is_packed_f32_list(self) Bool
+        ensures result => self.kind.tag() == MirTypeKind.MtList.tag()
+    {
+        let ok = self.elem_name.match("Float32" | "Float16" | "BFloat16")
+        if self.kind.tag() != MirTypeKind.MtList.tag() { false } else { ok }
     }
 
     pub pure fn v128() MirType {
