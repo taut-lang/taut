@@ -1042,3 +1042,245 @@ pure fn expr_call_is_pure_subst_arg(
         None => false
     }
 }
+
+// Canonical `D-85` Peano Normalizer, Pattern Rewriter & Linear Arithmetic Omega
+pure fn ptac_unwrap_succ(s Text) Option[Text] {
+    if s.starts_with("succ(") && s.ends_with(")") { Some(syntax.d85_slice(s, 5, v_dec(s.len()))) } else { None }
+}
+
+pure fn ptac_fold_const(op Text, ln Text, rn Text) Option[Text] {
+    let lv = parse_int_lit(ln)?; let rv = parse_int_lit(rn)?
+    if op == "+" && lv >= 0 && rv >= 0 { return Some(text.from_int(v_checked_add(lv, rv)?)) }
+    if op == "-" { return Some(text.from_int(v_checked_sub(lv, rv)?)) }
+    if op == "*" && lv >= 0 && rv >= 0 { return Some(text.from_int(v_checked_mul(lv, rv)?)) }
+    None
+}
+
+pure fn ptac_norm_term(raw Text, simp Bool, depth Int) Text {
+    let s = syntax.d85_strip_parens(raw)
+    if depth > 24 || s.is_empty() { return s }
+    match ptac_unwrap_succ(s) { Some(x) => { return "succ(" ++ ptac_norm_term(x, simp, v_inc(depth)) ++ ")" }, None => {} }
+    let ops List[Text] = ["+", "-", "*"]
+    var oi = 0
+    while oi < ops.len() {
+        let op = ops[oi]
+        match syntax.d85_split_binop(s, op, false) {
+            Some((l, r)) => {
+                let ln = ptac_norm_term(l, simp, v_inc(depth))
+                let rn = ptac_norm_term(r, simp, v_inc(depth))
+                if op == "+" {
+                    if ln == "0" { return rn } else if simp && rn == "0" { return ln }
+                    match ptac_unwrap_succ(ln) { Some(x) => { return "succ(" ++ ptac_norm_term("(" ++ x ++ " + " ++ rn ++ ")", simp, v_inc(depth)) ++ ")" }, None => {} }
+                } else if op == "-" && simp {
+                    if rn == "0" { return ln } else if ln == rn { return "0" }
+                } else if op == "*" {
+                    if ln == "0" || (simp && rn == "0") { return "0" }
+                    if simp && ln == "1" { return rn } else if simp && rn == "1" { return ln }
+                    match ptac_unwrap_succ(ln) { Some(x) => { return ptac_norm_term("(" ++ rn ++ " + (" ++ x ++ " * " ++ rn ++ "))", simp, v_inc(depth)) }, None => {} }
+                }
+                return ptac_fold_const(op, ln, rn) ?? "(" ++ ln ++ " " ++ op ++ " " ++ rn ++ ")"
+            }
+            None => {}
+        }
+        oi = v_inc(oi)
+    }
+    s
+}
+
+pub pure fn ptac_peano_norm(raw Text, depth Int) Text { ptac_norm_term(raw, false, depth) }
+pub pure fn ptac_simp_term(raw Text, depth Int) Text { ptac_norm_term(raw, true, depth) }
+
+pure fn ptac_match_pat(pat Text, term Text, params List[Text], inout bn List[Text], inout bv List[Text], d Int) Bool {
+    if d > 20 { return false }
+    let p = syntax.d85_strip_parens(pat); let t = syntax.d85_strip_parens(term)
+    if list_has_text(params, p) {
+        var i = 0
+        while i < bn.len() && i < bv.len() {
+            if bn[i] == p { return bv[i] == t }
+            i = v_inc(i)
+        }
+        bn.push(p); bv.push(t); return true
+    }
+    if p == t { return true }
+    match ptac_unwrap_succ(p) {
+        Some(ps) => match ptac_unwrap_succ(t) { Some(ts) => { return ptac_match_pat(ps, ts, params, bn, bv, v_inc(d)) }, None => {} }
+        None => {}
+    }
+    let ops List[Text] = ["+", "-", "*"]
+    var oi = 0
+    while oi < ops.len() {
+        let op = ops[oi]
+        match syntax.d85_split_binop(p, op, false) {
+            Some((pl, pr)) => match syntax.d85_split_binop(t, op, false) {
+                Some((tl, tr)) => { return ptac_match_pat(pl, tl, params, bn, bv, v_inc(d)) && ptac_match_pat(pr, tr, params, bn, bv, v_inc(d)) }
+                None => { return false }
+            }
+            None => {}
+        }
+        oi = v_inc(oi)
+    }
+    false
+}
+
+/// Rewrites one occurrence of pattern `(pat_lhs -> pat_rhs)` in `term` (handling `params`).
+pure fn ptac_rewrite_term(term Text, pat_lhs Text, pat_rhs Text, params List[Text], d Int) Option[Text] {
+    if d > 20 { return None }
+    let t = ptac_peano_norm(term, 0); let pl = ptac_peano_norm(pat_lhs, 0); let pr = ptac_peano_norm(pat_rhs, 0)
+    var bn List[Text] = []; var bv List[Text] = []
+    if ptac_match_pat(pl, t, params, bn, bv, 0) {
+        return Some(ptac_peano_norm(syntax.d85_subst_many(pr, bn, bv), 0))
+    }
+    match ptac_unwrap_succ(t) { Some(ts) => { return Some("succ(" ++ ptac_rewrite_term(ts, pl, pr, params, v_inc(d))? ++ ")") }, None => {} }
+    let ops List[Text] = ["+", "-", "*"]
+    var oi = 0
+    while oi < ops.len() {
+        let op = ops[oi]
+        match syntax.d85_split_binop(t, op, false) {
+            Some((tl, tr)) => {
+                match ptac_rewrite_term(tl, pl, pr, params, v_inc(d)) { Some(nl) => { return Some(ptac_peano_norm("(" ++ nl ++ " " ++ op ++ " " ++ tr ++ ")", 0)) }, None => {} }
+                return Some(ptac_peano_norm("(" ++ tl ++ " " ++ op ++ " " ++ ptac_rewrite_term(tr, pl, pr, params, v_inc(d))? ++ ")", 0))
+            }
+            None => {}
+        }
+        oi = v_inc(oi)
+    }
+    None
+}
+
+/// Parses a linear arithmetic term text into exact `LinExpr` (for `omega()` in `proof { ... }`).
+pure fn ptac_text_to_lin(raw Text, d Int) Option[LinExpr] {
+    if d > 20 { return None }
+    let s = syntax.d85_strip_parens(raw)
+    if s.is_empty() { return None }
+    match ptac_unwrap_succ(s) { Some(ts) => { return ptac_text_to_lin(ts, v_inc(d))?.add(LinExpr.constant(1)) }, None => {} }
+    match syntax.d85_split_binop(s, "+", false) { Some((l, r)) => { return ptac_text_to_lin(l, v_inc(d))?.add(ptac_text_to_lin(r, v_inc(d))?) }, None => {} }
+    match syntax.d85_split_binop(s, "-", false) { Some((l, r)) => { return ptac_text_to_lin(l, v_inc(d))?.sub(ptac_text_to_lin(r, v_inc(d))?) }, None => {} }
+    match syntax.d85_split_binop(s, "*", false) {
+        Some((l, r)) => {
+            match parse_int_lit(syntax.d85_strip_parens(l)) { Some(k) => { return ptac_text_to_lin(r, v_inc(d))?.scale(k) }, None => {} }
+            return ptac_text_to_lin(l, v_inc(d))?.scale(parse_int_lit(syntax.d85_strip_parens(r))?)
+        }
+        None => {}
+    }
+    match parse_int_lit(s) { Some(v) => { return Some(LinExpr.constant(v)) }, None => {} }
+    var i = 0
+    while i < s.len() {
+        if !syntax.d85_is_ident_ch(s.byte_at(i)) { return None }
+        i = v_inc(i)
+    }
+    Some(LinExpr.var_term(s))
+}
+
+pure fn ptac_cmp_to_le_zero(raw Text) Option[LinExpr] {
+    match syntax.d85_split_binop(raw, "<=", false) { Some((l, r)) => { return ptac_text_to_lin(l, 0)?.sub(ptac_text_to_lin(r, 0)?) }, None => {} }
+    match syntax.d85_split_binop(raw, "<", false) { Some((l, r)) => { return ptac_text_to_lin(l, 0)?.sub(ptac_text_to_lin(r, 0)?)?.add(LinExpr.constant(1)) }, None => {} }
+    match syntax.d85_split_binop(raw, ">=", false) { Some((l, r)) => { return ptac_text_to_lin(r, 0)?.sub(ptac_text_to_lin(l, 0)?) }, None => {} }
+    match syntax.d85_split_binop(raw, ">", false) { Some((l, r)) => { return ptac_text_to_lin(r, 0)?.sub(ptac_text_to_lin(l, 0)?)?.add(LinExpr.constant(1)) }, None => {} }
+    None
+}
+
+pure fn ptac_eq_to_lin_pair(raw Text) Option[(LinExpr, LinExpr)] {
+    let p = syntax.d85_split_binop(raw, "==", false)?
+    Some((ptac_text_to_lin(p.0, 0)?, ptac_text_to_lin(p.1, 0)?))
+}
+
+pure fn ptac_lin_implies_le(hyp_le LinExpr, goal_le LinExpr) Bool {
+    if hyp_le.terms.len() == 0 && hyp_le.const_val > 0 { return true }
+    var k = 1
+    while k <= 4 {
+        match goal_le.scale(k) {
+            Some(gk) => match hyp_le.sub(gk) { Some(rem) => if rem.terms.len() == 0 && rem.const_val >= 0 { return true }, None => {} }
+            None => {}
+        }
+        k = v_inc(k)
+    }
+    false
+}
+
+pure fn ptac_hles_imply(hles List[LinExpr], goal_le LinExpr) Bool {
+    if goal_le.terms.len() == 0 && goal_le.const_val <= 0 { return true }
+    let nh = hles.len(); var i = 0
+    while i < nh {
+        if ptac_lin_implies_le(hles[i], goal_le) { return true }
+        var j = i
+        while j < nh {
+            match hles[i].add(hles[j]) {
+                Some(s2) => {
+                    if ptac_lin_implies_le(s2, goal_le) { return true }
+                    var k = j
+                    while k < nh {
+                        match s2.add(hles[k]) { Some(s3) => if ptac_lin_implies_le(s3, goal_le) { return true }, None => {} }
+                        k = v_inc(k)
+                    }
+                }
+                None => {}
+            }
+            j = v_inc(j)
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Sound linear arithmetic checker for `omega()` inside `proof { ... }`.
+pure fn ptac_omega_proves(hyps List[D85Hyp], target Text) Bool {
+    let tgt = syntax.d85_strip_parens(target)
+    var hles List[LinExpr] = []; var hi = 0
+    while hi < hyps.len() {
+        let hp = syntax.d85_strip_parens(hyps[hi].prop)
+        match ptac_cmp_to_le_zero(hp) {
+            Some(hl) => hles.push(hl)
+            None => match ptac_eq_to_lin_pair(hp) {
+                Some((a, b)) => {
+                    match a.sub(b) { Some(d) => hles.push(d), None => {} }
+                    match b.sub(a) { Some(d) => hles.push(d), None => {} }
+                }
+                None => {}
+            }
+        }
+        hi = v_inc(hi)
+    }
+    match ptac_eq_to_lin_pair(tgt) {
+        Some((ll, rl)) => {
+            let ok1 = match ll.sub(rl) { Some(d) => ptac_hles_imply(hles, d), None => false }
+            let ok2 = match rl.sub(ll) { Some(d) => ptac_hles_imply(hles, d), None => false }
+            return ok1 && ok2
+        }
+        None => {}
+    }
+    match ptac_cmp_to_le_zero(tgt) { Some(gl) => ptac_hles_imply(hles, gl), None => false }
+}
+
+/// True iff `hyps` contains a direct contradiction (`False`, `P` & `!P`, `a != b` with `a == b`, or linear UNSAT).
+pure fn ptac_hyps_contradictory(hyps List[D85Hyp]) Bool {
+    var i = 0
+    while i < hyps.len() {
+        let p = syntax.d85_strip_parens(hyps[i].prop)
+        if p == "False" || p == "false" { return true }
+        if p.starts_with("!") {
+            let pos = syntax.d85_strip_parens(syntax.d85_slice(p, 1, p.len())); var j = 0
+            while j < hyps.len() {
+                if syntax.d85_strip_parens(hyps[j].prop) == pos { return true }
+                j = v_inc(j)
+            }
+        }
+        match syntax.d85_split_binop(p, "!=", false) {
+            Some((l, r)) => {
+                let nl = ptac_peano_norm(l, 0); let nr = ptac_peano_norm(r, 0)
+                if nl == nr { return true }
+                var j = 0
+                while j < hyps.len() {
+                    match syntax.d85_split_binop(hyps[j].prop, "==", false) {
+                        Some((el, er)) => if ptac_peano_norm(el, 0) == nl
+                            && ptac_peano_norm(er, 0) == nr { return true }
+                        None => {}
+                    }
+                    j = v_inc(j)
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    ptac_omega_proves(hyps, "1 <= 0")
+}

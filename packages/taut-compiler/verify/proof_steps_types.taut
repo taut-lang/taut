@@ -36,7 +36,7 @@ impl CheckedTacticKind {
             CheckedTacticKind.TacRfl
         } else if name == "rw" || name == "rewrite" {
             CheckedTacticKind.TacRw
-        } else if name == "rw_rev" {
+        } else if name == "rw_rev" || name == "rewrite_back" {
             CheckedTacticKind.TacRwRev
         } else if name == "omega" {
             CheckedTacticKind.TacOmega
@@ -70,7 +70,16 @@ impl CheckedTacticKind {
     /// Returns the exact list of exposed user-facing tactic names whose replayable kernel
     /// evidence and step-by-step goal reporting are live in P2.
     pub pure fn exposed_tactic_names() List[Text] {
-        ["rfl", "refl", "rw", "rewrite", "rw_rev", "omega", "bv"]
+        ["rfl", "refl", "rw", "rewrite", "rw_rev", "rewrite_back", "omega", "bv"]
+    }
+
+    /// Returns the complete canonical `D-85` call-syntax tactic repertoire supported by Stage-3.
+    pub pure fn canonical_d85_tactics() List[Text] {
+        [
+            "intro(n)", "intros(a, b, h)", "induction(n)", "cases(h)", "rewrite(ih)", "rewrite_back(ih)",
+            "apply(f)", "exact(h)", "assumption()", "split()", "left()", "right()", "sym()", "refl()",
+            "omega()", "simp()", "bv()", "trivial()", "contradiction()", "have(h, P)", "calc(...)", "reveal(f)",
+        ]
     }
 }
 
@@ -988,4 +997,301 @@ pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types Ty
             | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
             | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
     }
+}
+
+// ============================================================================
+// 6. Canonical `D-85` Tactic IR, Goal Stack DTOs & Dual-Syntax Normalizer
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum D85TacticOp {
+    D85Intro         = 0
+    D85Intros        = 1
+    D85Induction     = 2
+    D85Cases         = 3
+    D85Rewrite       = 4
+    D85RewriteBack   = 5
+    D85Apply         = 6
+    D85Exact         = 7
+    D85Assumption    = 8
+    D85Split         = 9
+    D85Left          = 10
+    D85Right         = 11
+    D85Sym           = 12
+    D85Refl          = 13
+    D85Omega         = 14
+    D85Simp          = 15
+    D85Bv            = 16
+    D85Trivial       = 17
+    D85Contradiction = 18
+    D85Have          = 19
+    D85Calc          = 20
+    D85Reveal        = 21
+    D85Sorry         = 22
+    D85Unknown       = 23
+}
+
+impl D85TacticOp {
+    pub pure fn parse_name(name Text) D85TacticOp {
+        match name {
+            "intro" => D85TacticOp.D85Intro
+            "intros" => D85TacticOp.D85Intros
+            "induction" => D85TacticOp.D85Induction
+            "cases" => D85TacticOp.D85Cases
+            "rewrite" | "rw" => D85TacticOp.D85Rewrite
+            "rewrite_back" | "rw_rev" => D85TacticOp.D85RewriteBack
+            "apply" => D85TacticOp.D85Apply
+            "exact" => D85TacticOp.D85Exact
+            "assumption" => D85TacticOp.D85Assumption
+            "split" => D85TacticOp.D85Split
+            "left" => D85TacticOp.D85Left
+            "right" => D85TacticOp.D85Right
+            "sym" => D85TacticOp.D85Sym
+            "refl" | "rfl" => D85TacticOp.D85Refl
+            "omega" => D85TacticOp.D85Omega
+            "simp" => D85TacticOp.D85Simp
+            "bv" => D85TacticOp.D85Bv
+            "trivial" => D85TacticOp.D85Trivial
+            "contradiction" => D85TacticOp.D85Contradiction
+            "have" => D85TacticOp.D85Have
+            "calc" => D85TacticOp.D85Calc
+            "reveal" => D85TacticOp.D85Reveal
+            "sorry" => D85TacticOp.D85Sorry
+            _ => D85TacticOp.D85Unknown
+        }
+    }
+
+    pub pure fn canonical_name(self) Text {
+        match self {
+            D85Intro => "intro", D85Intros => "intros", D85Induction => "induction", D85Cases => "cases"
+            D85Rewrite => "rewrite", D85RewriteBack => "rewrite_back", D85Apply => "apply", D85Exact => "exact"
+            D85Assumption => "assumption", D85Split => "split", D85Left => "left", D85Right => "right"
+            D85Sym => "sym", D85Refl => "refl", D85Omega => "omega", D85Simp => "simp"
+            D85Bv => "bv", D85Trivial => "trivial", D85Contradiction => "contradiction", D85Have => "have"
+            D85Calc => "calc", D85Reveal => "reveal", D85Sorry => "sorry", D85Unknown => "unknown"
+        }
+    }
+
+    pub pure fn arity_ok(self, argc Int) Bool
+        ensures result => argc >= 0
+    {
+        match self {
+            D85Intro | D85Induction | D85Cases | D85Rewrite | D85RewriteBack | D85Apply
+                | D85Exact | D85Reveal => argc == 1
+            D85Intros | D85Calc => argc >= 1
+            D85Have => argc == 2 || argc == 3
+            D85Assumption | D85Split | D85Left | D85Right | D85Sym | D85Refl | D85Omega
+                | D85Simp | D85Bv | D85Trivial | D85Contradiction | D85Sorry => argc == 0
+            D85Unknown => false
+        }
+    }
+
+    pub pure fn format_call(self, args List[Text]) Text {
+        syntax.d85_format_canonical_call(self.canonical_name(), args)
+    }
+}
+
+pub record D85TacticStep {
+    pub op        D85TacticOp
+    pub raw_name  Text
+    pub args      List[Text]
+    pub arg_eids  List[syntax.ExprId]
+    pub is_legacy Bool
+    pub span      syntax.Span
+}
+
+pub record D85Hyp { pub name Text, pub prop Text, pub kind Text }
+
+pub record D85Subgoal {
+    pub hyps         List[D85Hyp]
+    pub target       Text
+    pub forall_vars  List[Text]
+    pub pending_hyps List[D85Hyp]
+    pub revealed_fns List[Text]
+}
+
+pub record D85LemmaSpec { pub name Text, pub params List[Text], pub lhs Text, pub rhs Text }
+
+pub record D85ScriptOutcome {
+    pub ok              Bool
+    pub steps_executed  Int
+    pub remaining_goals Int
+    pub error_msg       Text
+    pub used_legacy     Bool
+    pub has_sorry       Bool
+}
+
+impl D85ScriptOutcome {
+    pub pure fn pass(steps Int, leg Bool) D85ScriptOutcome
+        ensures result.ok && result.remaining_goals == 0
+    {
+        D85ScriptOutcome { ok = true, steps_executed = steps, remaining_goals = 0, error_msg = "", used_legacy = leg, has_sorry = false }
+    }
+
+    pub pure fn fail(steps Int, rem Int, msg Text, leg Bool, sry Bool) D85ScriptOutcome
+        ensures !result.ok
+    {
+        D85ScriptOutcome { ok = false, steps_executed = steps, remaining_goals = rem, error_msg = msg, used_legacy = leg, has_sorry = sry }
+    }
+}
+
+impl D85Subgoal {
+    pub pure fn with_target(self, target Text) D85Subgoal {
+        D85Subgoal {
+            hyps = self.hyps, target = target, forall_vars = self.forall_vars,
+            pending_hyps = self.pending_hyps, revealed_fns = self.revealed_fns
+        }
+    }
+
+    pub pure fn with_hyps(self, hyps List[D85Hyp]) D85Subgoal {
+        D85Subgoal {
+            hyps = hyps, target = self.target, forall_vars = self.forall_vars,
+            pending_hyps = self.pending_hyps, revealed_fns = self.revealed_fns
+        }
+    }
+
+    pub pure fn effective_hyps(self) List[D85Hyp] {
+        var out List[D85Hyp] = []
+        var i = 0
+        while i < self.hyps.len() {
+            out.push(self.hyps[i])
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < self.pending_hyps.len() {
+            out.push(self.pending_hyps[j])
+            j = v_inc(j)
+        }
+        out
+    }
+}
+
+impl D85TacticStep {
+    pure fn make(
+        op D85TacticOp,
+        raw Text,
+        args List[Text],
+        eids List[syntax.ExprId],
+        leg Bool,
+        sp syntax.Span
+    ) D85TacticStep {
+        D85TacticStep { op = op, raw_name = raw, args = args, arg_eids = eids, is_legacy = leg, span = sp }
+    }
+
+    pub pure fn canonical_call_text(self) Text {
+        let head = if self.op.tag() == D85TacticOp.D85Unknown.tag() { self.raw_name } else { self.op.canonical_name() }
+        syntax.d85_format_canonical_call(head, self.args)
+    }
+
+    /// Normalizes BOTH canonical `D-85` call-syntax AST statements (`st.body`) AND Stage-0
+    /// legacy raw-tactic fallback (`st.name`) into identical `List[D85TacticStep]` kernel IR.
+    pub pure fn extract_from_proof_block(arena syntax.AstArena, st syntax.StmtNode) List[D85TacticStep]
+        ensures st.body.len() == 0 && st.name.len() == 0 => result.len() == 0
+    {
+        var out List[D85TacticStep] = []
+        if st.body.len() == 0 && st.name.len() == 0 { return out }
+        if st.label == "calc" { return out }
+        if st.body.len() == 0 && !st.name.trim().is_empty() {
+            let raw_lines = syntax.d85_parse_raw_tactic_lines(st.name)
+            var ri = 0
+            while ri < raw_lines.len() {
+                let p = raw_lines[ri]
+                out.push(D85TacticStep.make(D85TacticOp.parse_name(p.0), p.0, p.1, [], true, st.span))
+                ri = v_inc(ri)
+            }
+            return out
+        }
+        var si = 0
+        while si < st.body.len() {
+            match arena_get_stmt(arena, st.body[si]) {
+                Some(inner) => match inner.kind {
+                    syntax.StmtKind.StExpr => match arena_get_expr(arena, inner.expr) {
+                        Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            out.push(D85TacticStep.make(D85TacticOp.parse_name(en.text), en.text, [], [], true, en.span))
+                        } else {
+                            match p2_extract_call_name_args(arena, inner.expr) {
+                                Some((cname, cargs)) => {
+                                    var atxts List[Text] = []
+                                    var ai = 0
+                                    while ai < cargs.len() {
+                                        atxts.push(syntax.SyntaxFmt.expr_to_text(arena, cargs[ai]).trim())
+                                        ai = v_inc(ai)
+                                    }
+                                    out.push(D85TacticStep.make(D85TacticOp.parse_name(cname), cname, atxts, cargs, false, en.span))
+                                }
+                                None => out.push(D85TacticStep.make(D85TacticOp.D85Unknown, syntax.SyntaxFmt.expr_to_text(arena, inner.expr), [], [], false, inner.span))
+                            }
+                        }
+                        None => {}
+                    }
+                    syntax.StmtKind.StProof => if inner.label == "calc" {
+                        var cargs List[Text] = []
+                        if inner.expr.is_some() { cargs.push(syntax.SyntaxFmt.expr_to_text(arena, inner.expr).trim()) }
+                        var ei = 0
+                        while ei < inner.body.len() {
+                            match arena_get_stmt(arena, inner.body[ei]) {
+                                Some(es) => if es.expr.is_some() { cargs.push(syntax.SyntaxFmt.expr_to_text(arena, es.expr).trim()) }
+                                None => {}
+                            }
+                            ei = v_inc(ei)
+                        }
+                        out.push(D85TacticStep.make(D85TacticOp.D85Calc, "calc", cargs, [], false, inner.span))
+                    }
+                    syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssert
+                        | syntax.StmtKind.StGhost | syntax.StmtKind.StAssign | syntax.StmtKind.StReturn
+                        | syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
+                        | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
+                        | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {}
+                }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+        out
+    }
+}
+
+pure fn d85_find_hyp(hyps List[D85Hyp], name Text) Option[D85Hyp] {
+    var i = hyps.len()
+    while i > 0 {
+        i = v_dec(i)
+        if hyps[i].name == name { return Some(hyps[i]) }
+    }
+    None
+}
+
+pure fn d85_find_lemma(lemmas List[D85LemmaSpec], name Text) Option[D85LemmaSpec] {
+    var i = 0
+    while i < lemmas.len() {
+        if lemmas[i].name == name { return Some(lemmas[i]) }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn d85_push_hyp(hyps List[D85Hyp], h D85Hyp) List[D85Hyp] {
+    var out List[D85Hyp] = []
+    var i = 0
+    while i < hyps.len() {
+        out.push(hyps[i])
+        i = v_inc(i)
+    }
+    out.push(h)
+    out
+}
+
+pure fn d85_replace_top_goal(goals List[D85Subgoal], replacement List[D85Subgoal]) List[D85Subgoal] {
+    var out List[D85Subgoal] = []
+    var r = 0
+    while r < replacement.len() {
+        out.push(replacement[r])
+        r = v_inc(r)
+    }
+    var i = 1
+    while i < goals.len() {
+        out.push(goals[i])
+        i = v_inc(i)
+    }
+    out
 }

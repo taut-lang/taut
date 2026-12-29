@@ -185,6 +185,7 @@ impl ProofStepGate {
         }
         let prog_arg = prog
         if syntax.CursorContextExtractor.program_imports_std_proof(arena, prog_arg) {
+            D85ProofScriptEngine.enforce_program_policy_and_proofs(arena, prog_arg, diags)
             return
         }
         SorryTaintAnalyzer.check_ungated_sorry(arena, prog_arg, diags)

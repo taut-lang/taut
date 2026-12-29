@@ -801,4 +801,479 @@ impl Parser {
         node.expr = expr_id
         Ok(self.arena.alloc_stmt(node))
     }
+
+    pure fn empty_parse_output() ParseOutput {
+        var arena = AstArena.new()
+        let pid = arena.alloc_node_id()
+        ParseOutput { arena = arena, program = ProgramNode { id = pid, decls = [], span = Span.zero() }, errors = [] }
+    }
+
+    /// Parses `src` and enforces `policy` on all `proof { ... }` / `assert P by { ... }` blocks (`D-85`).
+    pub pure fn parse_source_with_d85_policy(src Text, policy D85TacticPolicy) Result[ParseOutput, SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 { return Ok(Parser.empty_parse_output()) }
+        let out = Parser.parse_source(src)?
+        if policy.strict_call_syntax {
+            let errs = policy.check_program(out.arena, out.program)
+            if errs.len() > 0 { return Err(errs[0]) }
+        }
+        Ok(out)
+    }
+
+    /// Parses `src` with strict `D-85` canonical call-syntax tactic enforcement (`E0459` on legacy syntax).
+    pub pure fn parse_source_d85_strict(src Text) Result[ParseOutput, SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        if src.len() == 0 { return Ok(Parser.empty_parse_output()) }
+        let out = Parser.parse_source_with_d85_policy(src, D85TacticPolicy.strict())?
+        Ok(out)
+    }
+}
+
+/// Default strict-tactic toggle during Stage-0 coexistence (`false`; flip to `true` at `[P0 Cutover]`).
+pub const D85_STRICT_TACTICS_DEFAULT Bool = false
+
+/// Policy controlling `D-85` canonical call-syntax tactic enforcement (`E0459`).
+pub record D85TacticPolicy {
+    pub strict_call_syntax Bool
+}
+
+/// Returns `true` iff `name` is a zero-argument Layer-3 proof tactic (`refl()`, `omega()`, etc.).
+pub pure fn d85_is_zero_arg_tactic(name Text) Bool {
+    name.match(
+        "assumption" | "split" | "left" | "right" | "sym" | "refl" | "rfl"
+        | "omega" | "simp" | "bv" | "trivial" | "contradiction" | "sorry"
+    )
+}
+
+/// Returns `true` iff `name` is an argument-taking Layer-3 proof tactic (`intro(n)`, `rewrite(ih)`, etc.).
+pub pure fn d85_is_arg_tactic(name Text) Bool {
+    name.match(
+        "intro" | "intros" | "induction" | "cases" | "rewrite" | "rw"
+        | "rewrite_back" | "rw_rev" | "apply" | "exact" | "have" | "calc" | "reveal"
+    )
+}
+
+/// Returns `true` iff `name` belongs to the canonical `D-85` proof tactic repertoire.
+pub pure fn d85_is_tactic_name(name Text) Bool {
+    d85_is_zero_arg_tactic(name) || d85_is_arg_tactic(name)
+}
+
+/// Splits a single whitespace-separated legacy tactic line into non-empty word tokens.
+pure fn d85_split_ws_tokens(line Text) List[Text] {
+    var out List[Text] = []
+    let n = line.len()
+    var i = 0
+    while i < n
+        invariant i >= 0
+    {
+        let ch = line.byte_at(i)
+        if ch.match(b' ' | b'\t' | b'\r' | b'\n' | b',') {
+            i = step_inc(i)
+            continue
+        }
+        if ch == b'/' && i + 1 < n && line.byte_at(i + 1) == b'/' { break }
+        let start = i
+        while i < n
+            invariant i >= 0
+        {
+            let c2 = line.byte_at(i)
+            if c2.match(b' ' | b'\t' | b'\r' | b'\n' | b',') { break }
+            if c2 == b'/' && i + 1 < n && line.byte_at(i + 1) == b'/' { break }
+            i = step_inc(i)
+        }
+        let tok = d85_slice(line, start, i)
+        if !tok.is_empty() { out.push(tok) }
+    }
+    out
+}
+
+/// Parses a legacy raw whitespace-separated tactic script into `(tactic_name, args)` pairs.
+pub pure fn d85_parse_raw_tactic_lines(raw Text) List[(Text, List[Text])]
+    ensures raw.len() == 0 => result.len() == 0
+{
+    var steps List[(Text, List[Text])] = []
+    let n = raw.len()
+    if n == 0 { return steps }
+    var line_start = 0
+    var i = 0
+    while i <= n
+        invariant i >= 0 && line_start >= 0
+    {
+        if i >= n || raw.byte_at(i) == b'\n' || raw.byte_at(i) == b';' {
+            let toks = d85_split_ws_tokens(d85_slice(raw, line_start, i))
+            if toks.len() > 0 {
+                var args List[Text] = []
+                var ai = 1
+                while ai < toks.len() {
+                    args.push(toks[ai])
+                    ai = step_inc(ai)
+                }
+                steps.push((toks[0], args))
+            }
+            line_start = step_inc(i)
+        }
+        i = step_inc(i)
+    }
+    steps
+}
+
+/// Formats a single `(tactic_name, args)` pair into canonical `D-85` call syntax (`intro(n)`, `refl()`).
+pub pure fn d85_format_canonical_call(head Text, args List[Text]) Text {
+    let b = text.TextBuilder.new()
+    b.push(head); b.push("(")
+    var i = 0
+    while i < args.len() {
+        if i > 0 { b.push(", ") }
+        b.push(args[i])
+        i = step_inc(i)
+    }
+    b.push(")")
+    b.finish()
+}
+
+pure fn d85_push_canonical_hint(raw_script Text, b text.TextBuilder) {
+    let parsed = d85_parse_raw_tactic_lines(raw_script)
+    if parsed.len() == 0 {
+        b.push("refl()")
+        return
+    }
+    b.push(d85_format_canonical_call(parsed[0].0, parsed[0].1))
+}
+
+/// Converts a raw legacy tactic snippet (e.g. `"intro n"` or `"refl"`) into a canonical `D-85` hint.
+pub pure fn d85_canonical_call_hint(raw_script Text) Text {
+    let b = text.TextBuilder.new()
+    d85_push_canonical_hint(raw_script, b)
+    b.finish()
+}
+
+impl D85TacticPolicy {
+    /// Default Stage-0 coexistence policy (accepts both canonical call syntax and legacy whitespace tactics).
+    pub pure fn coexistence() D85TacticPolicy
+        ensures !result.strict_call_syntax
+    {
+        D85TacticPolicy { strict_call_syntax = false }
+    }
+
+    /// Strict `D-85` policy (rejects legacy whitespace and bare-ident tactics with `E0459`).
+    pub pure fn strict() D85TacticPolicy
+        ensures result.strict_call_syntax
+    {
+        D85TacticPolicy { strict_call_syntax = true }
+    }
+
+    /// Active compile-time default policy (`D85_STRICT_TACTICS_DEFAULT`).
+    pub pure fn current_default() D85TacticPolicy
+        ensures result.strict_call_syntax == D85_STRICT_TACTICS_DEFAULT
+    {
+        D85TacticPolicy { strict_call_syntax = D85_STRICT_TACTICS_DEFAULT }
+    }
+
+    pure fn check_proof_block(self, arena AstArena, st StmtNode, inout errs List[SyntaxError], depth Int) {
+        if !self.strict_call_syntax || depth > 32 { return }
+        if st.label != "calc" && st.body.len() == 0 && !st.name.trim().is_empty() {
+            let hint = d85_canonical_call_hint(st.name)
+            let steps = d85_parse_raw_tactic_lines(st.name)
+            let preview = if steps.len() > 0 { steps[0].0 } else { st.name.trim() }
+            let msg = "legacy whitespace tactic `" ++ preview ++ "` is retired under D-85; use canonical Taut call syntax `" ++ hint ++ "`"
+            errs.push(SyntaxError.new("E0459", msg, st.span))
+            return
+        }
+        var i = 0
+        while i < st.body.len() {
+            let sid = st.body[i]; let sidx = sid.raw() - 1
+            if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
+                let inner = arena.stmts[sidx]
+                if inner.kind.tag() == StmtKind.StExpr.tag() && inner.expr.is_some() {
+                    let eidx = inner.expr.raw() - 1
+                    if eidx >= 0 && eidx < arena.exprs.len() {
+                        let en = arena.exprs[eidx]
+                        if en.kind.tag() == ExprKind.ExIdent.tag() && d85_is_tactic_name(en.text) {
+                            let msg = "bare tactic identifier `" ++ en.text ++ "` is retired under D-85; use canonical Taut call syntax `" ++ en.text ++ "()`"
+                            errs.push(SyntaxError.new("E0459", msg, en.span))
+                        }
+                    }
+                } else if inner.kind.tag() == StmtKind.StProof.tag() {
+                    self.check_proof_block(arena, inner, errs, step_inc(depth))
+                } else if inner.kind.tag() == StmtKind.StAssert.tag() && inner.name != "assert_block"
+                    && inner.body.len() > 0 {
+                    let bsid = inner.body[0]; let bidx = bsid.raw() - 1
+                    if bsid.is_some() && bidx >= 0 && bidx < arena.stmts.len()
+                        && arena.stmts[bidx].kind.tag() == StmtKind.StProof.tag() {
+                        self.check_proof_block(arena, arena.stmts[bidx], errs, step_inc(depth))
+                    }
+                }
+            }
+            i = step_inc(i)
+        }
+    }
+
+    pure fn check_expr_walk(self, arena AstArena, eid ExprId, inout errs List[SyntaxError], depth Int) {
+        if !eid.is_some() || depth > 32 { return }
+        let idx = eid.raw() - 1
+        if idx < 0 || idx >= arena.exprs.len() { return }
+        let en = arena.exprs[idx]
+        if en.lhs.is_some() { self.check_expr_walk(arena, en.lhs, errs, step_inc(depth)) }
+        if en.rhs.is_some() { self.check_expr_walk(arena, en.rhs, errs, step_inc(depth)) }
+        if en.cond.is_some() { self.check_expr_walk(arena, en.cond, errs, step_inc(depth)) }
+        var ai = 0
+        while ai < en.args.len() {
+            self.check_expr_walk(arena, en.args[ai], errs, step_inc(depth))
+            ai = step_inc(ai)
+        }
+        self.check_stmts_walk(arena, en.stmts, errs, step_inc(depth))
+        var mi = 0
+        while mi < en.arms.len() {
+            if en.arms[mi].guard.is_some() { self.check_expr_walk(arena, en.arms[mi].guard, errs, step_inc(depth)) }
+            self.check_expr_walk(arena, en.arms[mi].body, errs, step_inc(depth))
+            mi = step_inc(mi)
+        }
+    }
+
+    pure fn check_stmts_walk(self, arena AstArena, stmts List[StmtId], inout errs List[SyntaxError], depth Int) {
+        if depth > 32 { return }
+        var i = 0
+        while i < stmts.len() {
+            let sid = stmts[i]; let sidx = sid.raw() - 1
+            if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
+                let st = arena.stmts[sidx]
+                match st.kind {
+                    StProof => self.check_proof_block(arena, st, errs, step_inc(depth))
+                    StAssert => {
+                        if st.expr.is_some() { self.check_expr_walk(arena, st.expr, errs, step_inc(depth)) }
+                        self.check_stmts_walk(arena, st.body, errs, step_inc(depth))
+                    }
+                    StLet | StVar | StAssign | StExpr | StReturn | StWhile | StFor | StBreak | StContinue
+                        | StDefer | StDiscard | StGhost | StPhase | StDecl => {
+                        if st.lhs.is_some() { self.check_expr_walk(arena, st.lhs, errs, step_inc(depth)) }
+                        if st.expr.is_some() { self.check_expr_walk(arena, st.expr, errs, step_inc(depth)) }
+                        self.check_stmts_walk(arena, st.body, errs, step_inc(depth))
+                        self.check_stmts_walk(arena, st.else_body, errs, step_inc(depth))
+                    }
+                }
+            }
+            i = step_inc(i)
+        }
+    }
+
+    /// Audits an entire parsed program against `self`, returning every `E0459` legacy tactic error.
+    pub pure fn check_program(self, arena AstArena, prog ProgramNode) List[SyntaxError]
+        ensures !self.strict_call_syntax => result.len() == 0
+    {
+        var errs List[SyntaxError] = []
+        if !self.strict_call_syntax { return errs }
+        var di = 0
+        while di < prog.decls.len() {
+            let did = prog.decls[di]; let didx = did.raw() - 1
+            if did.is_some() && didx >= 0 && didx < arena.decls.len() {
+                let d = arena.decls[didx]
+                if d.kind.tag() == DeclKind.DkFn.tag() { self.check_stmts_walk(arena, d.body, errs, 0) }
+                else if d.kind.tag() == DeclKind.DkConst.tag() && d.expr.is_some() {
+                    self.check_expr_walk(arena, d.expr, errs, 0)
+                }
+                else if d.kind.tag() == DeclKind.DkImpl.tag() || d.kind.tag() == DeclKind.DkTrait.tag() {
+                    var mi = 0
+                    while mi < d.methods.len() {
+                        let mdid = d.methods[mi]; let midx = mdid.raw() - 1
+                        if mdid.is_some() && midx >= 0 && midx < arena.decls.len() {
+                            self.check_stmts_walk(arena, arena.decls[midx].body, errs, 0)
+                        }
+                        mi = step_inc(mi)
+                    }
+                }
+            }
+            di = step_inc(di)
+        }
+        errs
+    }
+}
+
+pub pure fn d85_slice(s Text, lo Int, hi Int) Text
+    ensures s.len() == 0 => result.len() == 0
+{
+    if s.len() == 0 { return s }
+    if lo >= 0 && lo <= hi && hi <= s.len() { s.slice(lo, hi) } else { "" }
+}
+
+pub pure fn d85_is_ident_ch(c Int) Bool {
+    (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_'
+}
+
+/// Strips balanced outer parentheses (`((a + b))` -> `a + b`) without touching `(a) + (b)`.
+pub pure fn d85_strip_parens(raw Text) Text
+    ensures raw.len() == 0 => result.len() == 0
+{
+    if raw.len() == 0 { return raw }
+    var cur = raw.trim()
+    var iter = 0
+    while iter < 16
+        invariant iter >= 0
+    {
+        let n = cur.len()
+        if n < 2 || cur.byte_at(0) != b'(' || cur.byte_at(n - 1) != b')' { break }
+        var d = 0
+        var early = false
+        var i = 0
+        while i < n - 1
+            invariant i >= 0 && d >= 0 && d <= 1000000
+        {
+            let c = cur.byte_at(i)
+            if c == b'(' || c == b'[' { if d < 1000000 { d = step_inc(d) } }
+            else if c == b')' || c == b']' { if d > 0 { d = d - 1 } }
+            if d == 0 {
+                early = true
+                break
+            }
+            i = step_inc(i)
+        }
+        if early { break }
+        cur = d85_slice(cur, 1, n - 1).trim()
+        iter = step_inc(iter)
+    }
+    cur
+}
+
+/// Splits `raw` at depth-0 binary operator `op` (`right_assoc` controls scan order).
+pub pure fn d85_split_binop(raw Text, op Text, right_assoc Bool) Option[(Text, Text)]
+    ensures match result { Some(_) => op.len() > 0, None => true }
+{
+    if op.len() == 0 { return None }
+    let m = op.len()
+    let s = d85_strip_parens(raw)
+    let n = s.len()
+    if n < m + 2 { return None }
+    let limit = n - m
+    var d = 0
+    var pos = -1
+    var i = 0
+    while i <= limit
+        invariant i >= 0 && d >= 0 && d <= 1000000
+    {
+        let c = if i < n { s.byte_at(i) } else { 0 }
+        if c == b'(' || c == b'[' { if d < 1000000 { d = step_inc(d) } }
+        else if c == b')' || c == b']' { if d > 0 { d = d - 1 } }
+        else if d == 0 && d85_slice(s, i, i + m) == op {
+            var ok = true
+            if m == 1 && (op == "<" || op == ">") {
+                if (i + 1 < n && s.byte_at(i + 1) == b'=') || (i > 0 && s.byte_at(i - 1) == b'=') { ok = false }
+            } else if m == 2 && op == "==" && i + 2 < n && s.byte_at(i + 2) == b'>' { ok = false }
+            if ok && i > 0 && i + m < n {
+                pos = i
+                if right_assoc { break }
+            }
+        }
+        i = step_inc(i)
+    }
+    if pos > 0 && pos < limit {
+        let l = d85_slice(s, 0, pos).trim()
+        let r = d85_slice(s, pos + m, n).trim()
+        if !l.is_empty() && !r.is_empty() { return Some((l, r)) }
+    }
+    None
+}
+
+/// Splits `Head[A, B]` (e.g. `And[P, Q]`, `Or[P, Q]`) into `Some((A, B))`.
+pub pure fn d85_split_generic2(raw Text, head Text) Option[(Text, Text)]
+    ensures match result { Some(_) => raw.len() > 0, None => true }
+{
+    if raw.len() == 0 { return None }
+    let s = d85_strip_parens(raw)
+    let pfx = head ++ "["
+    if !s.starts_with(pfx) || !s.ends_with("]") || s.len() <= pfx.len() { return None }
+    let inner = d85_slice(s, pfx.len(), s.len() - 1).trim()
+    let n = inner.len()
+    var d = 0
+    var i = 0
+    while i < n
+        invariant i >= 0 && d >= 0 && d <= 1000000
+    {
+        let c = inner.byte_at(i)
+        if c == b'(' || c == b'[' { if d < 1000000 { d = step_inc(d) } }
+        else if c == b')' || c == b']' { if d > 0 { d = d - 1 } }
+        else if d == 0 && c == b',' {
+            let a = d85_slice(inner, 0, i).trim()
+            let b = d85_slice(inner, step_inc(i), n).trim()
+            if !a.is_empty() && !b.is_empty() { return Some((a, b)) }
+        }
+        i = step_inc(i)
+    }
+    None
+}
+
+/// Splits `fn(A) B` or `A ==> B` into `Some((A, B))`.
+pub pure fn d85_split_imp(raw Text) Option[(Text, Text)]
+    ensures match result { Some(_) => raw.len() > 0, None => true }
+{
+    if raw.len() == 0 { return None }
+    let s = d85_strip_parens(raw)
+    let n = s.len()
+    if s.starts_with("fn(") && n > 3 {
+        var d = 0
+        var i = 2
+        while i < n
+            invariant i >= 2 && d >= 0 && d <= 1000000
+        {
+            let c = s.byte_at(i)
+            if c == b'(' || c == b'[' { if d < 1000000 { d = step_inc(d) } }
+            else if c == b')' || c == b']' {
+                if d > 0 { d = d - 1 }
+                if d == 0 {
+                    let a = d85_slice(s, 3, i).trim()
+                    let b = d85_slice(s, step_inc(i), n).trim()
+                    if !a.is_empty() && !b.is_empty() { return Some((a, b)) }
+                    return None
+                }
+            }
+            i = step_inc(i)
+        }
+    }
+    Some(d85_split_binop(s, "==>", true)?)
+}
+
+/// Simultaneous capture-free whole-identifier substitution (`names[k]` -> `vals[k]`).
+pub pure fn d85_subst_many(raw Text, names List[Text], vals List[Text]) Text
+    ensures names.len() == 0 => result.len() == raw.len()
+{
+    let n = raw.len()
+    if n == 0 || names.len() == 0 { return raw }
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n
+        invariant i >= 0
+    {
+        if d85_is_ident_ch(raw.byte_at(i)) {
+            let start = i
+            while i < n
+                invariant i >= 0
+            {
+                if !d85_is_ident_ch(raw.byte_at(i)) { break }
+                i = step_inc(i)
+            }
+            let tok = d85_slice(raw, start, i)
+            var rep = tok
+            var k = 0
+            while k < names.len() && k < vals.len() {
+                if names[k] == tok {
+                    rep = vals[k]
+                    break
+                }
+                k = step_inc(k)
+            }
+            b.push(rep)
+        } else {
+            b.push(d85_slice(raw, i, step_inc(i)))
+            i = step_inc(i)
+        }
+    }
+    b.finish()
+}
+
+/// Whole-identifier substitution of `var_nm` -> `rep` inside term/proposition text.
+pub pure fn d85_subst_ident(raw Text, var_nm Text, rep Text) Text
+    ensures var_nm.len() == 0 => result.len() == raw.len()
+{
+    if var_nm.len() == 0 { return raw }
+    d85_subst_many(raw, [var_nm], [rep])
 }

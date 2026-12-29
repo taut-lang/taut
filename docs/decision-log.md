@@ -711,3 +711,67 @@ In zero-heap systems codebases (`keel/` with 47 source files repeating `@mem.no_
 4. **Remaining Hotspot Roadmap (Sprint C Promotion)**:
    - `MirType.is_rc_managed()` still returns `false` for `MtText` (`.rodata`-compatible C strings in Stage-3 KBC are not freed until process exit); adding negative-offset immortal headers on `.rodata` strings so heap `Text` participates in Perceus RC will cut long-lived process RSS another ~3–4×.
    - Binary `.tautmeta` / `.deptautmeta` codecs (replacing JSON parse/stringify), per-function incremental replay without re-parsing unchanged files, and a persistent `tautd` daemon (eliminating per-invocation AST/Kova startup) are the direct path to `<100ms` incremental edit-check-run latency.
+
+---
+
+## 2026-12-29 · Stage-3 `D-85` Canonical Call-Syntax Tactic Engine & Single-Generation Cutover Readiness Audit
+
+### Context & User Mandate (`taut#465`)
+- Proof blocks (`proof { ... }` and `assert P by { ... }`) previously permitted whitespace-separated Lean-like tactic commands (`intro n`, `rewrite ih`, `refl`) in 6 legacy files for frozen Stage-0 (`0.6.1-stage0-frozen`) compatibility.
+- Confirmed normative direction (`D-85`): unify proof tactics onto 100% canonical Taut call syntax (`intro(n)`, `intros(a, b, h)`, `induction(n)`, `cases(h)`, `rewrite(ih)`, `rewrite_back(ih)`, `apply(f)`, `exact(h)`, `assumption()`, `split()`, `left()`, `right()`, `sym()`, `refl()`, `omega()`, `simp()`, `bv()`, `trivial()`, `contradiction()`, `have(h, P)`, `calc(...)`, `reveal(fn_name)`), with strict `E0459` enforcement gated by `D85_STRICT_TACTICS_DEFAULT = false` during Stage-0 coexistence and ready to flip to `true` at `[P0 Cutover]`.
+
+### Implementation & Mechanized Formal Backing
+- **Parser & Strict `E0459` Policy (`packages/taut-compiler/syntax/parser_stmt.taut`)**:
+  - Added `D85_STRICT_TACTICS_DEFAULT`, `D85TacticPolicy` (`.coexistence()`, `.strict()`, `.current_default()`, `.check_program()`), `Parser.parse_source_with_d85_policy`, `Parser.parse_source_d85_strict`, canonical hint formatter (`d85_canonical_call_hint`), and dual-syntax raw-line parser (`d85_parse_raw_tactic_lines`).
+  - Catches BOTH raw whitespace fallback blocks (`st.body.len() == 0 && !st.name.trim().is_empty()`) AND bare-identifier statements inside structured proof blocks (`proof { refl }`, `proof { trivial }`) with `E0459` + canonical call-syntax fix-it hints.
+- **Tactic IR, Goal-Stack Executor & Canonical Goal Suggestions (`packages/taut-compiler/verify/proof_{steps_types,steps,steps_solvers,goals}.taut`, `l0_quantifier_proof.taut`)**:
+  - Added closed 24-variant `@ffi.repr(UInt8)` enum `D85TacticOp` (`0` closed-enum `_ =>` wildcards per `H22`), dual-syntax normalizer `D85TacticStep.extract_from_proof_block`, Peano left-recursive definitional normalizer (`ptac_peano_norm`), sound algebraic simplifier (`ptac_simp_term`), capture-free simultaneous pattern rewriter (`ptac_rewrite_term` + `syntax.d85_subst_many`), Farkas linear arithmetic checker (`ptac_omega_proves`), contradiction detector (`ptac_hyps_contradictory`), and goal-stack executor `D85ProofScriptEngine`.
+  - Extended `assert P by { ... }` (`L0Verifier.p2_run_proof_stmts_inner`) to accept canonical `D-85` call tactics (`sym()`, `exact(h)`, `assumption()`, `trivial()`, `simp()`, `contradiction()`, `have(h, P)`, `intro(x)`, `intros(...)`) and updated `CursorProofGoals` / `VerifierGoalEngine.suggest_canonical_tactics` to emit canonical call-syntax suggestions (`suggestedTactics` JSON + human output).
+  - Maintained **100.0% full proof coverage** (`428/428` in `packages/taut-compiler/syntax`, `2,865/2,865` in `packages/taut-compiler/verify`, `0 NeedsProofOrSpec`, `0 W0466`) and kept every modified file strictly `<= 1,298 LOC` (below both `S062`'s 1,300 shrink-only line and `H15`'s 1,450 ceiling).
+- **Lean 4.36.0 Mechanized Metatheory (`proofs/lean4/Stage3ProofTacticsSoundness.lean`)**:
+  - Machine-proved **48 `0-sorry` theorems** (standard axioms `[propext, Quot.sound]` / none only, verified via `lake build Stage3ProofTacticsSoundness && lake setup-file Stage3ProofTacticsSoundness.lean`) covering: canonical call-syntax bijection with `KernelStepIR`, legacy/canonical execution parity, strict `E0459` soundness & completeness, Peano normalizer & subterm rewrite soundness, validity preservation for every tactic rule, empty goals => proved, incomplete/failed script => fail-closed `E0751`, `E0750` `import std.proof` gate, and 0-byte / 0-symbol MIR erasure invariance.
+
+### FTDD 4-Step Reflection (Bugs Caught & Killed by Formal/Parity Gates)
+1. **Why prior layers missed them**:
+   - **Capture bug in multi-parameter lemma rewriting (`peano_add_comm`)**: Sequential `d85_subst_ident` in a loop caused variable capture when instantiating swapped parameter bindings (`a -> b, b -> a` turned `succ(a + b)` into `succ(a + a)` instead of `succ(b + a)`).
+   - **Unchecked `Farkas` UNSAT early-exit in `ptac_hles_imply`**: Checking `goal_le = 1 <= 0` without testing if hypothesis sums already derived `c > 0` missed linear contradictions.
+   - **Bare-identifier single-word tactics**: `proof { refl }` parsed into `StExpr(ExIdent("refl"))` inside `st.body` instead of hitting raw fallback capture, which would have slipped past a raw-only `E0459` check.
+   - **Caller-only arity guards (`E0410`)**: Checking `st.args.len()` only in `execute_script` left `st.args[0]`/`cargs[0]` unproved locally inside `step_tactic` and `p2_run_proof_stmts_inner` under Stage-3 `--require-full-coverage`.
+2. **Invariants that kill each bug class permanently**:
+   - Replaced sequential substitution with single-pass capture-free simultaneous substitution (`syntax.d85_subst_many`), locked by `peano_add_comm` canonical/legacy parity regression.
+   - Checked `hyp_le.terms.len() == 0 && hyp_le.const_val > 0` uniformly in `ptac_lin_implies_le` for all single, pairwise, and triple linear combinations.
+   - Audited BOTH raw fallback blocks AND structured `StExpr(ExIdent)` tactic statements in `D85TacticPolicy.check_proof_block`, backed by `thm_e0459_strict_sound_and_complete` in Lean 4.
+   - Added local bounds-safe bindings (`a0`/`a1`, `cargs.len()` guards) and explicit loop invariants, verified by Stage-3 `--require-full-coverage` (`3,293/3,293 = 100.0%`).
+3. **Roadmap gaps promoted for `[P0 Cutover]`**:
+   - Recorded empirically by `scripts/verify_stage3_cutover_readiness.py` below.
+
+### Empirical Stage-3 Single-Generation Cutover Readiness Matrix (`scripts/verify_stage3_cutover_readiness.py`)
+Measured live against freshly built Stage-3 `tautc` (`packages/taut-compiler/driver/cli.taut`, `57,984` proofs verified):
+
+1. **Probe A · `@gpu.graph` Host Fusion (`tests/gpu/check_mlp.py --taut <stage3_tautc> --expect auto`)**:
+   - **Status**: `BLOCKED` (exit `1`, `0.181s`).
+   - **Verifier blockers on `examples/gpu/linear_relu.taut`**: `E0201` (unqualified enum variants `CpuOnly`/`RequireGpu`), 4× `E0411` (`tensor2d_from_data` lacks postconditions discharging `layer` `requires` on `a.cols == b.rows` and `len(a.data) == a.rows * a.cols`), 2× `E0410` (unguarded `output.data[i]`/`cpu.output.data[i]` indexing).
+   - **MIR lowering blocker (`--skip-verify` build)**: `linear_relu` and `two_layer_mlp` both fail `tautc build --skip-verify` with `MIR lowering failed: undefined identifier 'tensor' in 'layer'` / `'model'` (package-qualified module call lowering for `import taut_gpu.tensor`).
+2. **Probe B · 6 Legacy Whitespace Tactic Files (Current Coexistence vs Canonical `D-85` Temp Copy)**:
+
+| File | Current (Coexistence) | Current Diags | Canonical `D-85` Copy | `D-85` Diags | Cutover Action Required |
+|---|---|---|---|---|---|
+| `std/proof/nat.taut` | **PASS** | `none` | **PASS** | `none` | Flip to canonical `D-85` syntax at `[P0 Cutover]` |
+| `std/proof/logic.taut` | **PASS** | `none` | **PASS** | `none` | Flip to canonical `D-85` syntax at `[P0 Cutover]` |
+| `std/proof/algebra.taut` | **PASS** | `none` | **PASS** | `none` | Flip to canonical `D-85` syntax at `[P0 Cutover]` |
+| `std/proof/proof.taut` | FAIL | `E0750` | FAIL | `E0750` | Exempt `std/proof` package itself from `import std.proof` gate when checked standalone |
+| `packages/taut-math-proofs/peano_ring.taut` | FAIL | `E0411` | FAIL | `E0411` | Bridge discharged `D85ProofScriptEngine` `proof fn` verdicts into L0 `ensures` accounting (0 `E0751` from tactic engine!) |
+| `examples/formal_proofs/math_and_compiler_proofs.taut` | FAIL | `E0459` | FAIL | `E0411` | Replace retired standalone `by { ... }` with `proof { ... }` + bridge `proof fn` script discharge into L0 |
+
+3. **Probe C · Final 42 Allowlist Entries (`packages/taut-gpu/{runtime,tensor}`, `--require-full-coverage --proof-coverage`)**:
+
+| Package | Total Fns | AutoProved | FFI/Unsafe (Cap) | Safe Gaps | Allowlisted | Unlisted Gaps |
+|---|---|---|---|---|---|---|
+| `packages/taut-gpu/runtime` | 14 | 1 | 8 (`ffi_max=8`) | 5 | 5 | 0 |
+| `packages/taut-gpu/tensor` | 60 | 20 | 0 (`ffi_max=0`) | 37 | 37 | 0 |
+| **Total** | **74** | **21** | **8** | **42** | **42** | **0** |
+
+- **Exact 3-item `[P0 Cutover]` checklist to reach `0 ALLOWLIST` & single-generation Stage-3 CI**:
+  1. Fix package-qualified import lowering in Stage-3 MIR (`import taut_gpu.tensor` -> `tensor.*`) and add `Tensor2D` shape postconditions + qualified enum paths in `examples/gpu/{linear_relu,two_layer_mlp}.taut` so `tests/gpu/check_mlp.py` runs natively on Stage-3 `tautc`.
+  2. Discharge the final 42 safe coverage gaps in `packages/taut-gpu/{runtime,tensor}` (5 in `runtime`, 37 in `tensor`) once Stage-3 replaces Stage-0 in GPU CI.
+  3. Convert the 6 legacy whitespace tactic files to canonical `D-85` call syntax, exempt `std/proof/proof.taut` from self-import `E0750`, bridge `D85ProofScriptEngine` proof-fn discharges into L0 `ensures`, and flip `D85_STRICT_TACTICS_DEFAULT = true`.
