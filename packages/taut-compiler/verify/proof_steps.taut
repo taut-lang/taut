@@ -42,18 +42,18 @@ impl L0Verifier {
         let is_eq_goal = eq_lhs_eid.is_some() && eq_rhs_eid.is_some()
         let orig_lhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_lhs_eid, 0) } else { "" }
         let orig_rhs_euf = if is_eq_goal { p2_expr_to_euf(arena, eq_rhs_eid, 0) } else { "" }
-        var cur_lhs_euf = orig_lhs_euf
-        var cur_rhs_euf = orig_rhs_euf
-        var cur_lhs_txt = if is_eq_goal { syntax.SyntaxFmt.expr_to_text(arena, eq_lhs_eid) } else { "" }
-        var cur_rhs_txt = if is_eq_goal { syntax.SyntaxFmt.expr_to_text(arena, eq_rhs_eid) } else { "" }
-        var cur_goal_txt = if is_eq_goal {
-            cur_lhs_txt ++ " == " ++ cur_rhs_txt
-        } else {
-            syntax.SyntaxFmt.expr_to_text(arena, goal_eid)
+        let init_lhs_txt = if is_eq_goal { syntax.SyntaxFmt.expr_to_text(arena, eq_lhs_eid) } else { "" }
+        let init_rhs_txt = if is_eq_goal { syntax.SyntaxFmt.expr_to_text(arena, eq_rhs_eid) } else { "" }
+        var ls = P2ProofLoopState {
+            cur_lhs_euf = orig_lhs_euf
+            cur_rhs_euf = orig_rhs_euf
+            cur_lhs_txt = init_lhs_txt
+            cur_rhs_txt = init_rhs_txt
+            cur_goal_txt = if is_eq_goal { init_lhs_txt ++ " == " ++ init_rhs_txt } else { syntax.SyntaxFmt.expr_to_text(arena, goal_eid) }
+            goal_closed = false
+            saw_rw_or_lemma = false
+            top_level_rw_only = true
         }
-        var goal_closed = false
-        var saw_rw_or_lemma = false
-        var top_level_rw_only = true
 
         var si = 0
         while si < stmts.len() {
@@ -64,27 +64,26 @@ impl L0Verifier {
                     continue
                 }
             }
-            let before_goal = cur_goal_txt
+            let before_goal = ls.cur_goal_txt
             let assumps_now = bctx.render_assumptions()
 
             match st.kind {
                 syntax.StmtKind.StProof => {
                     if st.label == "calc" {
-                        let c_res = self.p2_eval_calc_inner(arena, st, bctx, types)
-                        match c_res {
+                        match self.p2_eval_calc_inner(arena, st, bctx, types) {
                             Err(emsg) => {
-                                bctx.snapshots.push(ProofGoalStepSnapshot {
-                                        step_index = si
-                                        line = st.span.line
-                                        col = st.span.col
-                                        tactic = "calc"
-                                        assumptions = assumps_now
-                                        goal_before = before_goal
-                                        goal_after = before_goal
-                                        status = "failed"
-                                        kernel_rule = ""
-                                        detail = emsg
-                                })
+                                bctx.push_snap(
+                                    si,
+                                    st.span.line,
+                                    st.span.col,
+                                    "calc",
+                                    assumps_now,
+                                    before_goal,
+                                    before_goal,
+                                    "failed",
+                                    "",
+                                    emsg
+                                )
                                 return Err(emsg)
                             }
                             Ok((c_lhs_euf, c_rhs_euf, c_lhs_txt, c_rhs_txt)) => {
@@ -93,7 +92,7 @@ impl L0Verifier {
                                         lhs_eid = st.expr
                                         rhs_eid = if st.body.len() > 0 {
                                             match arena_get_stmt(arena, st.body[st.body.len() - 1]) {
-                                                Some(ls) => ls.expr
+                                                Some(ls_st) => ls_st.expr
                                                 None => syntax.ExprId.none()
                                             }
                                         } else { syntax.ExprId.none() }
@@ -104,23 +103,23 @@ impl L0Verifier {
                                         dep_name = ""
                                 })
                                 bctx.push_euf_eq(c_lhs_euf, c_rhs_euf)
-                                if is_eq_goal && ((c_lhs_euf == cur_lhs_euf && c_rhs_euf == cur_rhs_euf)
-                                    || (c_lhs_euf == cur_rhs_euf && c_rhs_euf == cur_lhs_euf)) {
-                                    goal_closed = true
-                                    cur_goal_txt = "QED (0 goals)"
+                                if is_eq_goal && ((c_lhs_euf == ls.cur_lhs_euf && c_rhs_euf == ls.cur_rhs_euf)
+                                    || (c_lhs_euf == ls.cur_rhs_euf && c_rhs_euf == ls.cur_lhs_euf)) {
+                                    ls.goal_closed = true
+                                    ls.cur_goal_txt = "QED (0 goals)"
                                 }
-                                bctx.snapshots.push(ProofGoalStepSnapshot {
-                                        step_index = si
-                                        line = st.span.line
-                                        col = st.span.col
-                                        tactic = "calc"
-                                        assumptions = assumps_now
-                                        goal_before = before_goal
-                                        goal_after = cur_goal_txt
-                                        status = if goal_closed { "proved" } else { "applied" }
-                                        kernel_rule = "EufUnsat"
-                                        detail = c_lhs_txt ++ " == " ++ c_rhs_txt
-                                })
+                                bctx.push_snap(
+                                    si,
+                                    st.span.line,
+                                    st.span.col,
+                                    "calc",
+                                    assumps_now,
+                                    before_goal,
+                                    ls.cur_goal_txt,
+                                    if ls.goal_closed { "proved" } else { "applied" },
+                                    "EufUnsat",
+                                    c_lhs_txt ++ " == " ++ c_rhs_txt
+                                )
                             }
                         }
                     }
@@ -145,18 +144,18 @@ impl L0Verifier {
                         })
                         bctx.push_euf_eq(le, re)
                     }
-                    bctx.snapshots.push(ProofGoalStepSnapshot {
-                            step_index = si
-                            line = st.span.line
-                            col = st.span.col
-                            tactic = "let " ++ st.name
-                            assumptions = assumps_now
-                            goal_before = before_goal
-                            goal_after = cur_goal_txt
-                            status = "applied"
-                            kernel_rule = ""
-                            detail = "bound local proof fact"
-                    })
+                    bctx.push_snap(
+                        si,
+                        st.span.line,
+                        st.span.col,
+                        "let " ++ st.name,
+                        assumps_now,
+                        before_goal,
+                        ls.cur_goal_txt,
+                        "applied",
+                        "",
+                        "bound local proof fact"
+                    )
                 }
                 syntax.StmtKind.StAssert => {
                     var step_ok = false
@@ -215,12 +214,18 @@ impl L0Verifier {
                     }
                     if !step_ok {
                         let emsg = "local `assert " ++ syntax.SyntaxFmt.expr_to_text(arena, st.expr) ++ "` failed inside `by { ... }`"
-                        bctx.snapshots.push(ProofGoalStepSnapshot {
-                                step_index = si, line = st.span.line, col = st.span.col,
-                                tactic = "assert", assumptions = assumps_now,
-                                goal_before = before_goal, goal_after = before_goal,
-                                status = "failed", kernel_rule = "", detail = emsg
-                        })
+                        bctx.push_snap(
+                            si,
+                            st.span.line,
+                            st.span.col,
+                            "assert",
+                            assumps_now,
+                            before_goal,
+                            before_goal,
+                            "failed",
+                            "",
+                            emsg
+                        )
                         return Err(emsg)
                     }
                     refine_env_from_cond(arena, st.expr, true, bctx.env, 0)
@@ -240,519 +245,25 @@ impl L0Verifier {
                         }
                         None => {}
                     }
-                    bctx.snapshots.push(ProofGoalStepSnapshot {
-                            step_index = si, line = st.span.line, col = st.span.col,
-                            tactic = "assert " ++ syntax.SyntaxFmt.expr_to_text(arena, st.expr),
-                            assumptions = assumps_now, goal_before = before_goal, goal_after = cur_goal_txt,
-                            status = "applied", kernel_rule = step_rule, detail = "local fact proved"
-                    })
+                    bctx.push_snap(
+                        si,
+                        st.span.line,
+                        st.span.col,
+                        "assert " ++ syntax.SyntaxFmt.expr_to_text(arena, st.expr),
+                        assumps_now,
+                        before_goal,
+                        ls.cur_goal_txt,
+                        "applied",
+                        step_rule,
+                        "local fact proved"
+                    )
                 }
                 syntax.StmtKind.StExpr => {
-                    let call_txt = syntax.SyntaxFmt.expr_to_text(arena, st.expr)
-                    let (cname, cargs) = match p2_extract_call_name_args(arena, st.expr) {
-                        Some(p) => p
-                        None => {
-                            let emsg = "unsupported proof step `" ++ call_txt ++ "` inside proof block"
-                            bctx.snapshots.push(ProofGoalStepSnapshot {
-                                    step_index = si, line = st.span.line, col = st.span.col,
-                                    tactic = call_txt, assumptions = assumps_now,
-                                    goal_before = before_goal, goal_after = before_goal,
-                                    status = "failed", kernel_rule = "", detail = emsg
-                            })
-                            return Err(emsg)
-                        }
-                    }
-                    let tk = CheckedTacticKind.parse_name(cname)
-                    match tk {
-                        CheckedTacticKind.TacSorry => {
-                            bctx.has_sorry = true
-                            let emsg = "unfinished proof hole `sorry()` in proof block"
-                            bctx.snapshots.push(ProofGoalStepSnapshot {
-                                    step_index = si, line = st.span.line, col = st.span.col,
-                                    tactic = "sorry()", assumptions = assumps_now,
-                                    goal_before = before_goal, goal_after = before_goal,
-                                    status = "sorry", kernel_rule = "", detail = emsg
-                            })
-                            return Err(emsg)
-                        }
-                        CheckedTacticKind.TacReveal => {
-                            if cargs.len() != 1 {
-                                return Err("`reveal(...)` expects exactly 1 function identifier")
-                            }
-                            let fn_nm = match arena_get_expr(arena, cargs[0]) {
-                                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { "" }
-                                None => ""
-                            }
-                            if fn_nm.is_empty() || self.p2_find_fn_decl(arena, fn_nm).is_none() {
-                                return Err("`reveal(" ++ fn_nm ++ ")` references unknown function")
-                            }
-                            if !list_has_text(bctx.revealed_fns, fn_nm) {
-                                bctx.revealed_fns.push(fn_nm)
-                            }
-                            bctx.snapshots.push(ProofGoalStepSnapshot {
-                                    step_index = si, line = st.span.line, col = st.span.col,
-                                    tactic = "reveal(" ++ fn_nm ++ ")", assumptions = assumps_now,
-                                    goal_before = before_goal, goal_after = cur_goal_txt,
-                                    status = "applied", kernel_rule = "", detail = "scoped reveal active in this block only"
-                            })
-                        }
-                        CheckedTacticKind.TacRfl => {
-                            if cargs.len() != 0 {
-                                return Err("`" ++ cname ++ "()` takes 0 arguments")
-                            }
-                            if !is_eq_goal {
-                                return Err("`" ++ cname ++ "()` requires an equality goal `lhs == rhs`")
-                            }
-                            // CRITICAL D-80 IEEE-754 `NaN` Reflexivity Soundness Gate!
-                            // Transitivity over top-level equality hypotheses (`a == b`, `b == c`) is
-                            // sound for IEEE-754 floats (each `==` forbids NaN), whereas bare `rfl()` or
-                            // subterm rewrites on unconstrained floats MUST fail closed!
-                            let proved_by_top_trans = saw_rw_or_lemma && top_level_rw_only && cur_lhs_euf == cur_rhs_euf
-                            if !proved_by_top_trans {
-                                match self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types) {
-                                    Err(nan_err) => {
-                                        bctx.snapshots.push(ProofGoalStepSnapshot {
-                                                step_index = si, line = st.span.line, col = st.span.col,
-                                                tactic = cname ++ "()", assumptions = assumps_now,
-                                                goal_before = before_goal, goal_after = before_goal,
-                                                status = "failed", kernel_rule = "", detail = nan_err
-                                        })
-                                        return Err(nan_err)
-                                    }
-                                    Ok(_) => {}
-                                }
-                            }
-                            // Check direct equality after prior `rw(...)` OR definitional unfolding of
-                            // transparent / locally `revealed_fns` pure functions!
-                            var matched_rfl = cur_lhs_euf == cur_rhs_euf
-                            if !matched_rfl && !saw_rw_or_lemma {
-                                var unf_eqs List[(Text, Text)] = []
-                                let ul = self.p2_unfold_euf(arena, eq_lhs_eid, bctx.revealed_fns, unf_eqs, 0)
-                                let ur = self.p2_unfold_euf(arena, eq_rhs_eid, bctx.revealed_fns, unf_eqs, 0)
-                                if ul == ur {
-                                    var ui = 0
-                                    while ui < unf_eqs.len() {
-                                        bctx.push_euf_eq(unf_eqs[ui].0, unf_eqs[ui].1)
-                                        ui = v_inc(ui)
-                                    }
-                                    matched_rfl = true
-                                } else {
-                                    // Constant-int fold equality (e.g. `1 + 2 == 3`) when no opaque fns block it
-                                    match eval_const_int_in_env(arena, eq_lhs_eid, bctx.env, 0) {
-                                        Some(lv) => match eval_const_int_in_env(arena, eq_rhs_eid, bctx.env, 0) {
-                                            Some(rv) => if lv == rv {
-                                                let cv = if lv < 0 { "un_neg(" ++ text.from_int(wrapping { 0 - lv }) ++ ")" } else { text.from_int(lv) }
-                                                bctx.push_euf_eq(orig_lhs_euf, cv)
-                                                bctx.push_euf_eq(orig_rhs_euf, cv)
-                                                matched_rfl = true
-                                            }
-                                            None => {}
-                                        }
-                                        None => {}
-                                    }
-                                }
-                            }
-                            if !matched_rfl {
-                                let emsg = "`" ++ cname ++ "()` failed: `" ++ cur_lhs_txt ++ "` and `" ++ cur_rhs_txt ++ "` are not definitionally equal"
-                                bctx.snapshots.push(ProofGoalStepSnapshot {
-                                        step_index = si, line = st.span.line, col = st.span.col,
-                                        tactic = cname ++ "()", assumptions = assumps_now,
-                                        goal_before = before_goal, goal_after = before_goal,
-                                        status = "failed", kernel_rule = "", detail = emsg
-                                })
-                                return Err(emsg)
-                            }
-                            bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
-                            goal_closed = true
-                            cur_goal_txt = "QED (0 goals)"
-                            bctx.snapshots.push(ProofGoalStepSnapshot {
-                                    step_index = si, line = st.span.line, col = st.span.col,
-                                    tactic = cname ++ "()", assumptions = assumps_now,
-                                    goal_before = before_goal, goal_after = cur_goal_txt,
-                                    status = "proved", kernel_rule = "EufUnsat",
-                                    detail = "reflexivity certified by taut-kernel EufUnsat"
-                            })
-                        }
-                        CheckedTacticKind.TacRw | CheckedTacticKind.TacRwRev => {
-                            if cargs.len() != 1 {
-                                return Err("`" ++ cname ++ "(...)` expects exactly 1 hypothesis or lemma argument")
-                            }
-                            if !is_eq_goal {
-                                return Err("`" ++ cname ++ "(...)` requires an equality goal `lhs == rhs`")
-                            }
-                            let eq = match self.p2_resolve_rw_arg(arena, cargs[0], bctx, types) {
-                                Ok(v) => v
-                                Err(e) => {
-                                    bctx.snapshots.push(ProofGoalStepSnapshot {
-                                            step_index = si, line = st.span.line, col = st.span.col,
-                                            tactic = call_txt, assumptions = assumps_now,
-                                            goal_before = before_goal, goal_after = before_goal,
-                                            status = "failed", kernel_rule = "", detail = e
-                                    })
-                                    return Err(e)
-                                }
-                            }
-                            let is_rev = tk.tag() == CheckedTacticKind.TacRwRev.tag()
-                            let src_euf = if is_rev { eq.rhs_euf } else { eq.lhs_euf }
-                            let dst_euf = if is_rev { eq.lhs_euf } else { eq.rhs_euf }
-                            let src_txt = if is_rev { eq.rhs_text } else { eq.lhs_text }
-                            let dst_txt = if is_rev { eq.lhs_text } else { eq.rhs_text }
-                            bctx.push_dep(eq.dep_name)
-                            if !eq.lhs_eid.is_some() {
-                                top_level_rw_only = false
-                            }
-                            var applied = false
-                            match p2_euf_try_replace(cur_lhs_euf, src_euf, dst_euf) {
-                                Some(next_l) => {
-                                    if cur_lhs_euf != src_euf {
-                                        top_level_rw_only = false
-                                    }
-                                    bctx.steps.push(KernelStepSpec.equal_subst(src_euf, dst_euf, cur_lhs_euf, next_l))
-                                    bctx.push_euf_eq(src_euf, dst_euf)
-                                    cur_lhs_euf = next_l
-                                    if !src_txt.is_empty() && cur_lhs_txt.contains(src_txt) {
-                                        cur_lhs_txt = cur_lhs_txt.replace_all(src_txt, dst_txt)
-                                    }
-                                    applied = true
-                                }
-                                None => match p2_euf_try_replace(cur_rhs_euf, src_euf, dst_euf) {
-                                    Some(next_r) => {
-                                        if cur_rhs_euf != src_euf {
-                                            top_level_rw_only = false
-                                        }
-                                        bctx.steps.push(KernelStepSpec.equal_subst(src_euf, dst_euf, cur_rhs_euf, next_r))
-                                        bctx.push_euf_eq(src_euf, dst_euf)
-                                        cur_rhs_euf = next_r
-                                        if !src_txt.is_empty() && cur_rhs_txt.contains(src_txt) {
-                                            cur_rhs_txt = cur_rhs_txt.replace_all(src_txt, dst_txt)
-                                        }
-                                        applied = true
-                                    }
-                                    None => {}
-                                }
-                            }
-                            if !applied {
-                                let emsg = "`" ++ call_txt ++ "` did not match subterm `" ++ src_txt ++ "` in goal `" ++ before_goal ++ "`"
-                                bctx.snapshots.push(ProofGoalStepSnapshot {
-                                        step_index = si, line = st.span.line, col = st.span.col,
-                                        tactic = call_txt, assumptions = assumps_now,
-                                        goal_before = before_goal, goal_after = before_goal,
-                                        status = "failed", kernel_rule = "", detail = emsg
-                                })
-                                return Err(emsg)
-                            }
-                            saw_rw_or_lemma = true
-                            cur_goal_txt = cur_lhs_txt ++ " == " ++ cur_rhs_txt
-                            bctx.snapshots.push(ProofGoalStepSnapshot {
-                                    step_index = si, line = st.span.line, col = st.span.col,
-                                    tactic = call_txt, assumptions = assumps_now,
-                                    goal_before = before_goal, goal_after = cur_goal_txt,
-                                    status = "applied", kernel_rule = "EqualSubst",
-                                    detail = "rewrote `" ++ src_txt ++ "` -> `" ++ dst_txt ++ "`"
-                            })
-                        }
-                        CheckedTacticKind.TacOmega => {
-                            if cargs.len() != 0 {
-                                return Err("`omega()` takes 0 arguments")
-                            }
-                            var om_steps List[KernelStepSpec] = []
-                            let om_res = if !goal_eid.is_some() && is_eq_goal {
-                                self.p2_try_omega_eq(arena, eq_lhs_eid, eq_rhs_eid, bctx, types, om_steps)
-                            } else {
-                                self.p2_try_omega(arena, goal_eid, bctx, types, om_steps, 0)
-                            }
-                            match om_res {
-                                Err(oe) => {
-                                    bctx.snapshots.push(ProofGoalStepSnapshot {
-                                            step_index = si, line = st.span.line, col = st.span.col,
-                                            tactic = "omega()", assumptions = assumps_now,
-                                            goal_before = before_goal, goal_after = before_goal,
-                                            status = "failed", kernel_rule = "", detail = oe
-                                    })
-                                    return Err(oe)
-                                }
-                                Ok(_) => {
-                                    var k = 0
-                                    while k < om_steps.len() {
-                                        bctx.steps.push(om_steps[k])
-                                        k = v_inc(k)
-                                    }
-                                    goal_closed = true
-                                    cur_goal_txt = "QED (0 goals)"
-                                    bctx.snapshots.push(ProofGoalStepSnapshot {
-                                            step_index = si, line = st.span.line, col = st.span.col,
-                                            tactic = "omega()", assumptions = assumps_now,
-                                            goal_before = before_goal, goal_after = cur_goal_txt,
-                                            status = "proved", kernel_rule = "FarkasUnsat",
-                                            detail = "linear arithmetic certified by taut-kernel FarkasUnsat"
-                                    })
-                                }
-                            }
-                        }
-                        CheckedTacticKind.TacBv => {
-                            if cargs.len() != 0 {
-                                return Err("`bv()` takes 0 arguments")
-                            }
-                            var bv_steps List[KernelStepSpec] = []
-                            let bv_res = if !goal_eid.is_some() && is_eq_goal {
-                                self.p2_try_bv_rel(
-                                    arena, syntax.BinOpKind.BinEq.tag(), eq_lhs_eid, eq_rhs_eid, bctx, types, bv_steps
-                                )
-                            } else {
-                                self.p2_try_bv(arena, goal_eid, bctx, types, bv_steps, 0)
-                            }
-                            match bv_res {
-                                Err(be) => {
-                                    bctx.snapshots.push(ProofGoalStepSnapshot {
-                                            step_index = si, line = st.span.line, col = st.span.col,
-                                            tactic = "bv()", assumptions = assumps_now,
-                                            goal_before = before_goal, goal_after = before_goal,
-                                            status = "failed", kernel_rule = "", detail = be
-                                    })
-                                    return Err(be)
-                                }
-                                Ok(_) => {
-                                    var k = 0
-                                    while k < bv_steps.len() {
-                                        bctx.steps.push(bv_steps[k])
-                                        k = v_inc(k)
-                                    }
-                                    goal_closed = true
-                                    cur_goal_txt = "QED (0 goals)"
-                                    bctx.snapshots.push(ProofGoalStepSnapshot {
-                                            step_index = si, line = st.span.line, col = st.span.col,
-                                            tactic = "bv()", assumptions = assumps_now,
-                                            goal_before = before_goal, goal_after = cur_goal_txt,
-                                            status = "proved", kernel_rule = "BvBoundsUnsat",
-                                            detail = "bitvector bounds certified by taut-kernel BvBoundsUnsat"
-                                    })
-                                }
-                            }
-                        }
-                        CheckedTacticKind.TacCalc | CheckedTacticKind.TacAssert | CheckedTacticKind.TacLemma
-                            | CheckedTacticKind.TacUnknown => {
-                            let d85_op = D85TacticOp.parse_name(cname)
-                            if d85_op.tag() != D85TacticOp.D85Unknown.tag() {
-                                if !d85_op.arity_ok(cargs.len()) {
-                                    return Err("tactic `" ++ call_txt ++ "` invalid argument count")
-                                }
-                                var d85_status = "applied"
-                                var d85_rule = "EufUnsat"
-                                var d85_detail = ""
-                                if d85_op.tag() == D85TacticOp.D85Sym.tag() {
-                                    if !is_eq_goal { return Err("`sym()` requires an equality goal `lhs == rhs`") }
-                                    let te = cur_lhs_euf; cur_lhs_euf = cur_rhs_euf; cur_rhs_euf = te
-                                    let tt = cur_lhs_txt; cur_lhs_txt = cur_rhs_txt; cur_rhs_txt = tt
-                                    saw_rw_or_lemma = true
-                                    cur_goal_txt = cur_lhs_txt ++ " == " ++ cur_rhs_txt
-                                    d85_detail = "applied equality symmetry"
-                                } else if d85_op.tag() == D85TacticOp.D85Exact.tag() {
-                                    if cargs.len() < 1 { return Err("`exact(...)` requires 1 argument") }
-                                    let eq = self.p2_resolve_rw_arg(arena, cargs[0], bctx, types)?
-                                    if !is_eq_goal || !((eq.lhs_euf == cur_lhs_euf && eq.rhs_euf == cur_rhs_euf)
-                                        || (eq.lhs_euf == cur_rhs_euf && eq.rhs_euf == cur_lhs_euf)) {
-                                        return Err("`exact(...)` hypothesis does not match goal `" ++ before_goal ++ "`")
-                                    }
-                                    bctx.push_dep(eq.dep_name)
-                                    bctx.push_euf_eq(eq.lhs_euf, eq.rhs_euf)
-                                    bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
-                                    goal_closed = true
-                                    cur_goal_txt = "QED (0 goals)"
-                                    d85_status = "proved"
-                                    d85_detail = "discharged by exact hypothesis"
-                                } else if d85_op.tag() == D85TacticOp.D85Assumption.tag()
-                                    || d85_op.tag() == D85TacticOp.D85Trivial.tag() {
-                                    var closed_at = false
-                                    if is_eq_goal {
-                                        let n_eqs = bctx.eqs.len()
-                                        var ei = 0
-                                        while ei < n_eqs && ei < bctx.eqs.len()
-                                            invariant ei >= 0
-                                        {
-                                            let eq = bctx.eqs[ei]
-                                            if (eq.lhs_euf == cur_lhs_euf && eq.rhs_euf == cur_rhs_euf)
-                                                || (eq.lhs_euf == cur_rhs_euf && eq.rhs_euf == cur_lhs_euf) {
-                                                bctx.push_euf_eq(eq.lhs_euf, eq.rhs_euf)
-                                                bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
-                                                closed_at = true
-                                                break
-                                            }
-                                            ei = v_inc(ei)
-                                        }
-                                        if !closed_at && d85_op.tag() == D85TacticOp.D85Trivial.tag()
-                                            && cur_lhs_euf == cur_rhs_euf {
-                                            discard self.p2_check_refl_sound(
-                                                arena,
-                                                eq_lhs_eid,
-                                                eq_rhs_eid,
-                                                bctx.env,
-                                                types
-                                            )?
-                                            bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
-                                            closed_at = true
-                                        }
-                                    } else if d85_op.tag() == D85TacticOp.D85Trivial.tag()
-                                        && syntax.d85_strip_parens(cur_goal_txt) == "true" {
-                                        bctx.steps.push(KernelStepSpec.euf([], "bool_true", "bool_true"))
-                                        closed_at = true
-                                    }
-                                    if !closed_at {
-                                        return Err("`" ++ call_txt ++ "` failed on `" ++ before_goal ++ "`")
-                                    }
-                                    goal_closed = true
-                                    cur_goal_txt = "QED (0 goals)"
-                                    d85_status = "proved"
-                                    d85_detail = "discharged by `" ++ call_txt ++ "`"
-                                } else if d85_op.tag() == D85TacticOp.D85Simp.tag() {
-                                    if !is_eq_goal || ptac_simp_term(cur_lhs_txt, 0) != ptac_simp_term(cur_rhs_txt, 0) {
-                                        return Err("`simp()` failed to simplify `" ++ before_goal ++ "` to an identity")
-                                    }
-                                    discard self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types)?
-                                    var om_steps List[KernelStepSpec] = []
-                                    if self.p2_try_omega_eq(arena, eq_lhs_eid, eq_rhs_eid, bctx, types, om_steps).is_ok() {
-                                        var k = 0
-                                        while k < om_steps.len()
-                                            invariant k >= 0
-                                        {
-                                            bctx.steps.push(om_steps[k])
-                                            k = v_inc(k)
-                                        }
-                                    } else {
-                                        bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
-                                    }
-                                    goal_closed = true
-                                    cur_goal_txt = "QED (0 goals)"
-                                    d85_status = "proved"
-                                    d85_rule = "FarkasUnsat"
-                                    d85_detail = "algebraic simplification certified"
-                                } else if d85_op.tag() == D85TacticOp.D85Contradiction.tag() {
-                                    if !bctx.env.is_unreachable() {
-                                        return Err("`contradiction()` failed: path is reachable and consistent")
-                                    }
-                                    bctx.steps.push(KernelStepSpec.euf([], "v_contra", "v_contra"))
-                                    goal_closed = true
-                                    cur_goal_txt = "QED (0 goals)"
-                                    d85_status = "proved"
-                                    d85_detail = "unreachable contradictory context"
-                                } else if d85_op.tag() == D85TacticOp.D85Have.tag() {
-                                    if cargs.len() < 2 { return Err("`have(...)` requires 2 arguments") }
-                                    let hnm = syntax.SyntaxFmt.expr_to_text(arena, cargs[0]).trim()
-                                    let hpred = cargs[1]
-                                    var h_steps List[KernelStepSpec] = []
-                                    if self.p2_try_omega(arena, hpred, bctx, types, h_steps, 0).is_err() {
-                                        let prev_sup = self.suppress_diags; self.suppress_diags = true
-                                        let hr = self.verify_pred_expr(
-                                            arena,
-                                            hpred,
-                                            true,
-                                            bctx.env,
-                                            syntax.ExprId.none(),
-                                            Interval.top(),
-                                            false,
-                                            types,
-                                            0
-                                        )
-                                        self.suppress_diags = prev_sup
-                                        if hr.status.tag() != ClauseStatus.Proved.tag() {
-                                            return Err("`have(" ++ hnm ++ ", ...)` could not prove intermediate fact")
-                                        }
-                                    } else {
-                                        var k = 0
-                                        while k < h_steps.len()
-                                            invariant k >= 0
-                                        {
-                                            bctx.steps.push(h_steps[k])
-                                            k = v_inc(k)
-                                        }
-                                    }
-                                    refine_env_from_cond(arena, hpred, true, bctx.env, 0)
-                                    match arena_get_expr(arena, hpred) {
-                                        Some(he) => if he.kind.tag() == syntax.ExprKind.ExBinary.tag()
-                                            && he.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
-                                            let le = p2_expr_to_euf(arena, he.lhs, 0); let re = p2_expr_to_euf(arena, he.rhs, 0)
-                                            bctx.eqs.push(ProofEqFact {
-                                                    name = hnm, lhs_eid = he.lhs, rhs_eid = he.rhs,
-                                                    lhs_text = syntax.SyntaxFmt.expr_to_text(arena, he.lhs),
-                                                    rhs_text = syntax.SyntaxFmt.expr_to_text(arena, he.rhs),
-                                                    lhs_euf = le, rhs_euf = re, dep_name = ""
-                                            })
-                                            bctx.push_euf_eq(le, re)
-                                        }
-                                        None => {}
-                                    }
-                                    d85_rule = "FarkasUnsat"
-                                    d85_detail = "proved and introduced `" ++ hnm ++ "`"
-                                } else if d85_op.tag() == D85TacticOp.D85Intro.tag()
-                                    || d85_op.tag() == D85TacticOp.D85Intros.tag() {
-                                    d85_rule = ""
-                                    d85_detail = "introduced proof binder(s)"
-                                } else {
-                                    return Err("tactic `" ++ call_txt ++ "` is not applicable to goal `" ++ before_goal ++ "`")
-                                }
-                                bctx.snapshots.push(ProofGoalStepSnapshot {
-                                        step_index = si, line = st.span.line, col = st.span.col,
-                                        tactic = call_txt, assumptions = assumps_now,
-                                        goal_before = before_goal, goal_after = cur_goal_txt,
-                                        status = d85_status, kernel_rule = d85_rule, detail = d85_detail
-                                })
-                            } else {
-                                // Try resolving as a verified lemma call; any unverified/unknown tactic FAILS CLOSED!
-                                match self.p2_resolve_lemma_eq(arena, st.expr, bctx, types) {
-                                    Err(le) => {
-                                        let emsg = "unknown tactic or unverified lemma `" ++ call_txt ++ "`: " ++ le
-                                        bctx.snapshots.push(ProofGoalStepSnapshot {
-                                                step_index = si, line = st.span.line, col = st.span.col,
-                                                tactic = call_txt, assumptions = assumps_now,
-                                                goal_before = before_goal, goal_after = before_goal,
-                                                status = "failed", kernel_rule = "", detail = emsg
-                                        })
-                                        return Err(emsg)
-                                    }
-                                    Ok(eq) => {
-                                        bctx.push_dep(eq.dep_name)
-                                        bctx.eqs.push(eq)
-                                        bctx.push_euf_eq(eq.lhs_euf, eq.rhs_euf)
-                                        saw_rw_or_lemma = true
-                                        var step_rule = "EufUnsat"
-                                        if is_eq_goal {
-                                            // Direct match or single-step contextual substitution via `EqualSubst`
-                                            if (eq.lhs_euf == cur_lhs_euf && eq.rhs_euf == cur_rhs_euf)
-                                                || (eq.lhs_euf == cur_rhs_euf && eq.rhs_euf == cur_lhs_euf) {
-                                                bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
-                                                goal_closed = true
-                                                cur_goal_txt = "QED (0 goals)"
-                                            } else {
-                                                match p2_euf_try_replace(cur_lhs_euf, eq.lhs_euf, eq.rhs_euf) {
-                                                    Some(nl) => {
-                                                        if cur_lhs_euf != eq.lhs_euf {
-                                                            top_level_rw_only = false
-                                                        }
-                                                        bctx.steps.push(KernelStepSpec.equal_subst(eq.lhs_euf, eq.rhs_euf, cur_lhs_euf, nl))
-                                                        cur_lhs_euf = nl
-                                                        if !eq.lhs_text.is_empty()
-                                                            && cur_lhs_txt.contains(eq.lhs_text) {
-                                                            cur_lhs_txt = cur_lhs_txt.replace_all(eq.lhs_text, eq.rhs_text)
-                                                        }
-                                                        cur_goal_txt = cur_lhs_txt ++ " == " ++ cur_rhs_txt
-                                                        step_rule = "EqualSubst"
-                                                    }
-                                                    None => {}
-                                                }
-                                            }
-                                        }
-                                        bctx.snapshots.push(ProofGoalStepSnapshot {
-                                                step_index = si, line = st.span.line, col = st.span.col,
-                                                tactic = call_txt, assumptions = assumps_now,
-                                                goal_before = before_goal, goal_after = cur_goal_txt,
-                                                status = if goal_closed { "proved" } else { "applied" },
-                                                kernel_rule = step_rule,
-                                                detail = "applied verified lemma `" ++ eq.dep_name ++ "`"
-                                        })
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    discard self.p2_run_proof_expr_step(
+                        arena, st, si, before_goal, assumps_now, is_eq_goal,
+                        goal_eid, eq_lhs_eid, eq_rhs_eid, orig_lhs_euf, orig_rhs_euf,
+                        ls, bctx, types
+                    )?
                 }
                 syntax.StmtKind.StAssign | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
                     | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
@@ -766,15 +277,15 @@ impl L0Verifier {
 
         // If `rw(...)` / lemma steps reduced the equality goal to `X == X`, close ONLY if
         // reflexivity is sound (or proved by top-level equality transitivity, D-80)!
-        if !goal_closed && is_eq_goal && cur_lhs_euf == cur_rhs_euf && saw_rw_or_lemma {
-            if !top_level_rw_only {
+        if !ls.goal_closed && is_eq_goal && ls.cur_lhs_euf == ls.cur_rhs_euf && ls.saw_rw_or_lemma {
+            if !ls.top_level_rw_only {
                 discard self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types)?
             }
             bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
-            goal_closed = true
+            ls.goal_closed = true
         }
-        if !goal_closed {
-            return Err("proof block did not discharge goal; remaining goal: `" ++ cur_goal_txt ++ "`")
+        if !ls.goal_closed {
+            return Err("proof block did not discharge goal; remaining goal: `" ++ ls.cur_goal_txt ++ "`")
         }
         Ok(true)
     }
