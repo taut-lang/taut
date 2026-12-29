@@ -4,7 +4,9 @@
 
 import std.crypto
 import std.encoding.json
+import std.os.fs
 import std.text
+import taut_compiler.loader
 import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_kernel
@@ -327,6 +329,68 @@ impl VerifyFineCache {
                 hit_cnt,
                 live_cnt
         ))
+    }
+
+    /// Fast fail-closed probe checking whether a verified whole-bundle `.tautmeta.json` already exists
+    /// for `path` (e.g. populated by a prior `tautc build` in another worktree via Global CoW Store).
+    /// Returns `false` in O(1) when `<verify-meta>/tautmeta` is absent or empty.
+    pub fn has_warm_whole_tautmeta(path Text, opts CompileOptions) Bool
+        ensures path.len() == 0 => !result
+    {
+        if path.len() == 0 || opts.no_cache {
+            return false
+        }
+        let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
+        if cache_dir.is_empty() {
+            return false
+        }
+        let tautmeta_dir = loader.PathUtil.join(cache_dir, "tautmeta")
+        if !fs.is_dir(tautmeta_dir) || fs.read_dir(tautmeta_dir).len() == 0 {
+            return false
+        }
+        let bp = match CompilerPipeline.bundle_entry_path(path, opts.std_override, false) {
+            Ok(b) => b
+            // @allow(silent_err_swallow: fail-closed cache probe returns false on unbundleable input)
+            Err(_) => { return false }
+        }
+        let (exp_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
+            path, bp.source, opts.target_override
+        ) {
+            Ok(v) => v
+            // @allow(silent_err_swallow: fail-closed cache probe returns false on unexpandable input)
+            Err(_) => { return false }
+        }
+        if tv.SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program).has_any_taint()
+            || syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
+            || VerifyFineCache.program_imports_lean(parsed.arena, parsed.program) {
+            return false
+        }
+        let tdep = tv.TargetDepAnalyzer.analyze_source(bp.source)
+        let resolved_tgt = if !tdep.is_target_dependent {
+            ""
+        } else if !opts.target_override.is_empty() {
+            opts.target_override
+        } else {
+            CompilerPipeline.detect_kova_target("")
+        }
+        let target_key = tv.TargetDepAnalyzer.canonical_target_key(tdep.is_target_dependent, resolved_tgt)
+        let ext_dep_sha = CacheDepHasher.compute_transitive_dep_digest(
+            path, bp.source, opts.std_override, opts.view_iface_path
+        )
+        let embed_sha = VerifyFineCache.embed_lens_digest(bp.embeds)
+        let exp_src_sha = crypto.crypto_sha256_hex(exp_src)
+        let pkg_key = VerifyFineCache.pkg_tautmeta_key(
+            target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha, exp_src_sha
+        )
+        let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
+        if !fs.is_file(tm_fp) {
+            return false
+        }
+        match fs.read(tm_fp) {
+            Ok(raw_tm) => VerifyFineCache.parse_tautmeta_verified(raw_tm, pkg_key, target_key).is_some()
+            // @allow(silent_err_swallow: fail-closed cache probe returns false on unreadable metadata)
+            Err(_) => false
+        }
     }
 }
 
