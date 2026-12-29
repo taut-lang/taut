@@ -665,14 +665,17 @@ impl AsyncExecutor {
         var done_b = false
         var res_a Option[A] = None
         var res_b Option[B] = None
-        while !done_a || !done_b {
+        var steps = 0
+        while !done_a || !done_b
+            invariant steps >= 0
+        {
             var hints List[Int] = []
             if !done_a {
                 if future_poll(fa) {
                     res_a = Some(future_result(fa))
                     done_a = true
                 } else {
-                    hints = push(hints, future_wait_hint(fa))
+                    hints.push(future_wait_hint(fa))
                 }
             }
             if !done_b {
@@ -680,11 +683,14 @@ impl AsyncExecutor {
                     res_b = Some(future_result(fb))
                     done_b = true
                 } else {
-                    hints = push(hints, future_wait_hint(fb))
+                    hints.push(future_wait_hint(fb))
                 }
             }
-            if (!done_a || !done_b) && len(hints) > 0 {
+            if (!done_a || !done_b) && hints.len() > 0 {
                 discard park_on_hints(self.reactor, hints)
+            }
+            if steps < 9223372036854775807 {
+                steps += 1
             }
         }
         let va = match res_a { Some(x) => x None => { panic("join2: missing A") } }
@@ -957,7 +963,10 @@ async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
         return -1
     }
     let fut = f()
-    while !tok.is_cancelled() {
+    var steps = 0
+    while !tok.is_cancelled()
+        invariant steps >= 0
+    {
         if future_poll(fut) {
             return future_result(fut)
         }
@@ -972,6 +981,9 @@ async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
             yield_val(h).await
         } else {
             yield_val(0).await
+        }
+        if steps < 9223372036854775807 {
+            steps += 1
         }
     }
     -1

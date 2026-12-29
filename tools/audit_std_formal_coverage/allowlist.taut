@@ -1,0 +1,335 @@
+// tools/audit_std_formal_coverage/allowlist.taut — Rule A-12 per-package lock & shrink-only allowlist ratchet.
+
+import std.text
+
+pub record PkgAllowPolicy {
+    pub pkg        Text
+    pub locked_100 Bool
+    pub ffi_max    Int
+}
+
+impl PkgAllowPolicy {
+    pub pure fn new(pkg Text, locked_100 Bool, ffi_max Int) PkgAllowPolicy {
+        PkgAllowPolicy { pkg, locked_100, ffi_max }
+    }
+}
+
+pub record AllowlistItem {
+    pub pkg     Text
+    pub fn_name Text
+}
+
+impl AllowlistItem {
+    pub pure fn new(pkg Text, fn_name Text) AllowlistItem {
+        AllowlistItem { pkg, fn_name }
+    }
+}
+
+pub record StdAllowlistPolicy {
+    pub packages  List[PkgAllowPolicy]
+    pub allowlist List[AllowlistItem]
+}
+
+pure fn parse_ffi_max_paren(tok Text) Result[Int, Text] {
+    if !tok.starts_with("(ffi_max=") || !tok.ends_with(")") {
+        return Err("expected `(ffi_max=<N>)`, got `" ++ tok ++ "`")
+    }
+    let inner = tok[9..tok.len() - 1]
+    if inner.is_empty() {
+        return Err("empty `ffi_max` value")
+    }
+    match inner.parse_int() {
+        Ok(n) => if n >= 0 {
+            Ok(n)
+        } else {
+            Err("negative `ffi_max` value: " ++ inner)
+        }
+        Err(e) => Err("invalid `ffi_max` integer `" ++ inner ++ "`: " ++ e)
+    }
+}
+
+pure fn split_ws_tokens(line Text) List[Text] {
+    let raw = line.split(" ")
+    var out List[Text] = []
+    var i = 0
+    while i < raw.len()
+        invariant 0 <= i && i <= raw.len()
+    {
+        let part = raw[i].trim()
+        if !part.is_empty() {
+            out.push(part)
+        }
+        i += 1
+    }
+    out
+}
+
+impl StdAllowlistPolicy {
+    pub pure fn empty() StdAllowlistPolicy {
+        StdAllowlistPolicy { packages = [], allowlist = [] }
+    }
+
+    pub pure fn find_package(self, pkg Text) Option[PkgAllowPolicy] {
+        var i = 0
+        while i < self.packages.len()
+            invariant 0 <= i && i <= self.packages.len()
+        {
+            if self.packages[i].pkg == pkg {
+                return Some(self.packages[i])
+            }
+            i += 1
+        }
+        None
+    }
+
+    pub pure fn locked_count(self) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.packages.len()
+            invariant 0 <= i && i <= self.packages.len() && cnt >= 0
+        {
+            if self.packages[i].locked_100 {
+                if cnt < 9223372036854775807 {
+                    cnt += 1
+                }
+            }
+            i += 1
+        }
+        cnt
+    }
+
+    pub pure fn allowlist_count(self) Int
+        ensures result == self.allowlist.len()
+    {
+        self.allowlist.len()
+    }
+
+    pub pure fn ffi_cap_total(self) Int
+        ensures result >= 0
+    {
+        var total = 0
+        var i = 0
+        while i < self.packages.len()
+            invariant 0 <= i && i <= self.packages.len() && total >= 0
+        {
+            let cap = self.packages[i].ffi_max
+            if cap > 0 && total <= 9223372036854775807 - cap {
+                total += cap
+            }
+            i += 1
+        }
+        total
+    }
+
+    pub pure fn parse(src Text) Result[StdAllowlistPolicy, Text] {
+        var packages List[PkgAllowPolicy] = []
+        var allowlist List[AllowlistItem] = []
+        let lines = src.split("\n")
+        var li = 0
+        while li < lines.len()
+            invariant 0 <= li && li <= lines.len()
+        {
+            let ln_no = li + 1
+            let trimmed = lines[li].trim()
+            if trimmed.is_empty() || trimmed.starts_with("#") {
+                li += 1
+                continue
+            }
+            let toks = split_ws_tokens(trimmed)
+            if toks.len() == 0 {
+                li += 1
+                continue
+            }
+            let kind = toks[0]
+            if kind == "LOCKED_100" || kind == "PACKAGE" {
+                if toks.len() != 3 {
+                    return Err(
+                        "allowlist line " ++ ln_no.to_text() ++ ": expected `" ++ kind
+                        ++ " <pkg> (ffi_max=<N>)`"
+                    )
+                }
+                let pkg = toks[1]
+                let ffi_max = match parse_ffi_max_paren(toks[2]) {
+                    Ok(v) => v
+                    Err(e) => {
+                        return Err("allowlist line " ++ ln_no.to_text() ++ ": " ++ e)
+                    }
+                }
+                var pi = 0
+                while pi < packages.len()
+                    invariant 0 <= pi && pi <= packages.len()
+                {
+                    if packages[pi].pkg == pkg {
+                        return Err("allowlist line " ++ ln_no.to_text() ++ ": duplicate package `" ++ pkg ++ "`")
+                    }
+                    pi += 1
+                }
+                packages.push(PkgAllowPolicy.new(pkg, kind == "LOCKED_100", ffi_max))
+            } else if kind == "ALLOWLIST" {
+                if toks.len() != 3 {
+                    return Err("allowlist line " ++ ln_no.to_text() ++ ": expected `ALLOWLIST <pkg> <fn>`")
+                }
+                allowlist.push(AllowlistItem.new(toks[1], toks[2]))
+            } else {
+                return Err("allowlist line " ++ ln_no.to_text() ++ ": unknown directive `" ++ kind ++ "`")
+            }
+            li += 1
+        }
+        let pol = StdAllowlistPolicy { packages, allowlist }
+        var ai = 0
+        while ai < pol.allowlist.len()
+            invariant 0 <= ai && ai <= pol.allowlist.len()
+        {
+            let item = pol.allowlist[ai]
+            match pol.find_package(item.pkg) {
+                None => {
+                    return Err(
+                        "allowlist entry `" ++ item.pkg ++ " " ++ item.fn_name
+                        ++ "` references undeclared package"
+                    )
+                }
+                Some(p) => if p.locked_100 {
+                    return Err(
+                        "allowlist entry `" ++ item.pkg ++ " " ++ item.fn_name
+                        ++ "` is forbidden on LOCKED_100 package `" ++ item.pkg ++ "`"
+                    )
+                }
+            }
+            ai += 1
+        }
+        Ok(pol)
+    }
+
+    pub pure fn verify_inventory(self, expected_pkgs List[Text]) List[Text] {
+        var errs List[Text] = []
+        var i = 0
+        while i < expected_pkgs.len()
+            invariant 0 <= i && i <= expected_pkgs.len()
+        {
+            let ep = expected_pkgs[i]
+            if self.find_package(ep).is_none() {
+                errs.push("allowlist missing package `" ++ ep ++ "`")
+            }
+            i += 1
+        }
+        var j = 0
+        while j < self.packages.len()
+            invariant 0 <= j && j <= self.packages.len()
+        {
+            let pp = self.packages[j].pkg
+            var found = false
+            var k = 0
+            while k < expected_pkgs.len()
+                invariant 0 <= k && k <= expected_pkgs.len()
+            {
+                if expected_pkgs[k] == pp {
+                    found = true
+                    break
+                }
+                k += 1
+            }
+            if !found {
+                errs.push("allowlist contains unknown package `" ++ pp ++ "`")
+            }
+            j += 1
+        }
+        errs
+    }
+
+    pub pure fn verify_package(self, m CoverageMetrics) List[Text] {
+        var errs List[Text] = []
+        let pol = match self.find_package(m.target) {
+            Some(p) => p
+            None => {
+                errs.push("allowlist missing entry for package `" ++ m.target ++ "`")
+                return errs
+            }
+        }
+        if m.has_error() {
+            errs.push(m.target ++ ": cannot audit allowlist due to check error")
+            return errs
+        }
+        var pkg_allow List[Text] = []
+        var ai = 0
+        while ai < self.allowlist.len()
+            invariant 0 <= ai && ai <= self.allowlist.len()
+        {
+            if self.allowlist[ai].pkg == m.target {
+                pkg_allow.push(self.allowlist[ai].fn_name)
+            }
+            ai += 1
+        }
+        var used List[Bool] = []
+        var z = 0
+        while z < pkg_allow.len()
+            invariant 0 <= z && z <= pkg_allow.len() && used.len() == z
+        {
+            used.push(false)
+            z += 1
+        }
+        var ffi_actual = 0
+        var ui = 0
+        while ui < m.uncovered.len()
+            invariant 0 <= ui && ui <= m.uncovered.len() && ffi_actual >= 0
+            && used.len() == pkg_allow.len()
+        {
+            let gap = m.uncovered[ui]
+            if gap.gap_reason == "unsafe_or_extern" {
+                if ffi_actual < 9223372036854775807 {
+                    ffi_actual += 1
+                }
+            } else if pol.locked_100 {
+                errs.push(
+                    "LOCKED_100 violation in `" ++ m.target ++ "`: safe gap `" ++ gap.fn_name
+                    ++ "` (" ++ gap.gap_reason ++ ")"
+                )
+            } else if gap.gap_reason != "missing_ensures" {
+                errs.push(
+                    "forbidden non-allowlistable gap in `" ++ m.target ++ "`: `" ++ gap.fn_name
+                    ++ "` (" ++ gap.gap_reason ++ ")"
+                )
+            } else {
+                var matched = false
+                var mi = 0
+                while mi < pkg_allow.len()
+                    invariant 0 <= mi && mi <= pkg_allow.len() && used.len() == pkg_allow.len()
+                {
+                    if !used[mi] && pkg_allow[mi] == gap.fn_name {
+                        used[mi] = true
+                        matched = true
+                        break
+                    }
+                    mi += 1
+                }
+                if !matched {
+                    errs.push(
+                        "unlisted safe gap in `" ++ m.target ++ "`: `" ++ gap.fn_name
+                        ++ "` (" ++ gap.gap_reason ++ ") rejected by shrink-only allowlist"
+                    )
+                }
+            }
+            ui += 1
+        }
+        if ffi_actual > pol.ffi_max {
+            errs.push(
+                "FFI cap violation in `" ++ m.target ++ "`: unsafe_or_extern="
+                ++ ffi_actual.to_text() ++ " > ffi_max=" ++ pol.ffi_max.to_text()
+            )
+        }
+        var si = 0
+        while si < pkg_allow.len()
+            invariant 0 <= si && si <= pkg_allow.len() && used.len() == pkg_allow.len()
+        {
+            if !used[si] {
+                errs.push(
+                    "stale ALLOWLIST entry in `" ++ m.target ++ "`: `" ++ pkg_allow[si]
+                    ++ "` is now proved (remove from verify/std_proof_coverage_allowlist.txt)"
+                )
+            }
+            si += 1
+        }
+        errs
+    }
+}

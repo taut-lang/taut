@@ -465,7 +465,7 @@ pure fn std_shim_fs_posix_methods_src() Text {
         ++ "        var sz = 0\n        if is_f { var ok = false; let bs = __mir_os_read_file_bytes(path, ok); if ok { sz = bs.len() } }\n"
         ++ "        FileMeta { exists = is_d || is_f, is_dir = is_d, is_file = is_f, size = sz, mtime_ms = 0 }\n    }\n"
         ++ "    pub fn stat_posix(path Text) Result[PosixStat, PosixError] { Err(PosixError { errno = 2, kind = 1 }) }\n"
-        ++ "    pub fn rename(src Text, dst Text) Bool { var out_s = \"\"; var err_s = \"\"; __mir_os_spawn_capture(\"mv\", [\"-f\", src, dst], out_s, err_s) == 0 }\n"
+        ++ "    pub fn rename(src Text, dst Text) Bool { __mir_os_rename(src, dst) }\n"
         ++ "    pub fn openat(dir_fd Int, path Text, flags Int, mode Int) Result[Int, PosixError] {\n"
         ++ "        if (flags & 36) == 36 && __mir_os_is_file(path) { return Err(PosixError { errno = 17, kind = 3 }) }\n"
         ++ "        if __mir_os_write_file_text(path, \"\") { Ok(3) } else { Err(PosixError { errno = 5, kind = 1 }) }\n    }\n"

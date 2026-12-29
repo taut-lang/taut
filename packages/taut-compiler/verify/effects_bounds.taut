@@ -908,6 +908,9 @@ pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) Bool {
     ) {
         return true
     }
+    if effect_is_ptr_instance_extra(recv_head, mname) {
+        return true
+    }
     mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
         && recv_head.match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
@@ -1136,11 +1139,29 @@ impl Resolver {
         method_name Text,
         arg_tys List[SemTypeId]
     ) Option[SemTypeId] {
-        if type_qual_name.match("Ptr" | "MutPtr") && method_name.match("of" | "null") {
-            let elem_ty = if arg_tys.len() > 0 { arg_tys[0] } else { self.types.ty_unknown() }
-            return Some(self.types.intern_compound(
-                    TyKind.TyUnknown, type_qual_name, elem_ty, self.types.ty_unknown()
-            ))
+        if type_qual_name.match("Ptr" | "MutPtr") {
+            if method_name == "of" && arg_tys.len() == 1 {
+                return Some(self.types.intern_compound(
+                        TyKind.TyUnknown, type_qual_name, arg_tys[0], self.types.ty_unknown()
+                ))
+            }
+            if method_name == "null" && arg_tys.len() == 0 {
+                return Some(self.types.intern_compound(
+                        TyKind.TyUnknown, type_qual_name, self.types.ty_unknown(), self.types.ty_unknown()
+                ))
+            }
+            if method_name == "from_int" && arg_tys.len() == 1 {
+                return Some(self.types.intern_compound(
+                        TyKind.TyUnknown, type_qual_name, self.types.ty_unknown(), self.types.ty_unknown()
+                ))
+            }
+            return None
+        }
+        if type_qual_name == "AtomicInt" {
+            if method_name == "new" && arg_tys.len() == 1 {
+                return Some(self.types.lookup_named_type("AtomicInt"))
+            }
+            return None
         }
         if type_qual_name == "Int" && (method_name == "parse" || method_name == "from_text") {
             return Some(self.types.intern_compound(
@@ -1184,6 +1205,16 @@ pure fn effect_is_builder_or_wire_static_call(recv Text, mname Text) Bool {
 pure fn effect_is_builder_or_wire_inst_call(recv_head Text, mname Text) Bool {
     (effect_is_text_builder_ty(recv_head) && effect_is_text_builder_method(mname))
         || (effect_is_wire_serializer_ty(recv_head) && effect_is_wire_serializer_method(mname))
+}
+
+pure fn effect_is_ptr_instance_extra(recv_head Text, mname Text) Bool {
+    recv_head.match("Ptr" | "MutPtr" | "CStr")
+        && mname.match("offset" | "sub" | "is_null" | "as_int" | "addr")
+}
+
+pure fn effect_is_atomic_instance_method(recv_head Text, mname Text) Bool {
+    recv_head == "AtomicInt"
+        && mname.match("load" | "store" | "fetch_add" | "fetch_sub" | "cas" | "compare_exchange" | "swap")
 }
 
 pure fn effect_is_zero_heap_builtin_free_call(cname Text) Bool {

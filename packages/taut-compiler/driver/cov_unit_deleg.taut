@@ -1,0 +1,598 @@
+// packages/taut-compiler/driver/cov_unit_deleg.taut
+// Sound, Fail-Closed `AutoProvedByKernel` Classification for Verified `Unit`-Returning
+// Delegation Adapters (e.g. `@ffi.export` C-ABI forwarding shells).
+//
+// Soundness invariants (proved in `VerifyMetatheory.lean#thm_unit_deleg_soundness_iff` &
+// `thm_unit_deleg_fixpoint_preserves_safety`):
+//   1. `returnsUnit` (`!d.ret_ty.is_some()` or explicit `Unit`) and `!has_inout`
+//   2. `!vs.has_diag && vs.bad_cl == 0` (0 diagnostics, 0 failed preconditions/checks)
+//   3. `!d.is_unsafe && !sc.has_unsafe && !sc.has_extern_call` (0 unsafe, 0 direct extern "C")
+//   4. `!sc.has_loop && !sc.has_unproved_loop && !sc.depth_exceeded` (0 unproved loops)
+//   5. `!sc.has_io_call && !sc.has_self_rec && !vs.is_rec_cycle && !@verify.opaque`
+//   6. Every argument expression is guaranteed trap-free (no raw `/`, `%`, `xs[i]`, `.as!`,
+//      unchecked arithmetic, or `.unwrap`/`.expect`), and EVERY non-builtin callee in the
+//      body is ALREADY verified in `pfns` (exact qualified `Owner.method` or unambiguous free fn).
+// All closed-enum AST matches are 100% exhaustive (0 `_ =>` wildcards, `H22`).
+
+import std.text
+import taut_compiler.syntax as sx
+import taut_verify_pure as tv
+
+pure fn cov_collect_auto_loops(rep tv.VerifyReport, off Int) List[Int] {
+    var out List[Int] = []
+    var i = 0
+    while i < rep.proofs.len() {
+        let p = rep.proofs[i]
+        if p.detail.starts_with("auto-counted loop ") {
+            let ln = if p.line >= off { p.line - off } else { p.line }
+            if !cov_has_int(out, ln) { out.push(ln) }
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn cov_slice_auto_loops(all_loops List[Int], off Int, line_cnt Int) List[Int] {
+    var out List[Int] = []
+    let hi = d_add(off, line_cnt)
+    var i = 0
+    while i < all_loops.len() {
+        let ln = all_loops[i]
+        if ln > off && (line_cnt <= 0 || ln <= hi) {
+            out.push(ln - off)
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn cov_collect_auto_recs(rep tv.VerifyReport) List[Text] {
+    var out List[Text] = []
+    let pfx = "auto-bounded recursion `"
+    var i = 0
+    while i < rep.proofs.len() {
+        let det = rep.proofs[i].detail
+        if det.starts_with(pfx) && det.len() > pfx.len() {
+            let rest = det[pfx.len()..det.len()]
+            match rest.find("`") {
+                Some(ep) => if ep > 0 {
+                    let nm = rest[0..ep]
+                    if !cov_has_text(out, nm) { out.push(nm) }
+                }
+                None => {}
+            }
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+pure fn cov_collect_extern_fns(a sx.AstArena) tv.StrIndex {
+    var idx = tv.StrIndex.with_capacity(16)
+    var i = 0
+    while i < a.decls.len() {
+        let d = a.decls[i]
+        if d.kind.tag() == sx.DeclKind.DkExtern.tag() {
+            var mi = 0
+            while mi < d.methods.len() {
+                match tv.arena_get_decl(a, d.methods[mi]) {
+                    Some(md) => if !md.name.is_empty() {
+                        idx.insert_if_absent(md.name, 1)
+                    }
+                    None => {}
+                }
+                mi = d_inc(mi)
+            }
+        }
+        i = d_inc(i)
+    }
+    idx
+}
+
+pure fn cov_ret_is_unit(a sx.AstArena, tid sx.TypeId) Bool {
+    if !tid.is_some() { return true }
+    let idx = tid.raw() - 1
+    idx >= 0 && idx < a.types.len()
+        && a.types[idx].kind.tag() == sx.TypeKind.TyNamed.tag()
+        && a.types[idx].name == "Unit"
+}
+
+pure fn cov_type_node_head(a sx.AstArena, tid sx.TypeId) Text {
+    if !tid.is_some() { return "" }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= a.types.len() { return "" }
+    let raw = a.types[idx].name
+    match raw.rfind(".") {
+        Some(dp) => if d_inc(dp) < raw.len() { raw[d_inc(dp)..raw.len()] } else { raw }
+        None => raw
+    }
+}
+
+pure fn cov_lookup_lvar_ty(names List[Text], tys List[Text], nm Text) Text {
+    var i = names.len()
+    while i > 0 {
+        let idx = d_dec(i)
+        if idx < names.len() && idx < tys.len() && names[idx] == nm {
+            return tys[idx]
+        }
+        i = idx
+    }
+    ""
+}
+
+pure fn cov_strip_ty_qual(nm Text) Text {
+    let base = match nm.find("[") {
+        Some(bp) => if bp > 0 { nm[0..bp] } else { nm }
+        None => nm
+    }
+    match base.rfind(".") {
+        Some(dp) => if d_inc(dp) < base.len() { base[d_inc(dp)..base.len()] } else { base }
+        None => base
+    }
+}
+
+/// Exact receiver type inference backed by `VerifiedHir.types` (`TypeTable`) and local bindings.
+pure fn cov_unit_infer_recv_ty(
+    a sx.AstArena,
+    eid sx.ExprId,
+    lnames List[Text],
+    ltys List[Text],
+    types tv.TypeTable,
+    d Int
+) Text {
+    if d > 12 || !eid.is_some() { return "" }
+    let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return "" } }
+    let nd = d_inc(d)
+    match en.kind {
+        sx.ExprKind.ExIdent => {
+            let lv = cov_lookup_lvar_ty(lnames, ltys, en.text)
+            if !lv.is_empty() { return lv }
+            if !en.text.is_empty() && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z' {
+                return en.text
+            }
+            ""
+        }
+        sx.ExprKind.ExField => {
+            let bty = cov_unit_infer_recv_ty(a, en.lhs, lnames, ltys, types, nd)
+            if bty.is_empty() {
+                if !en.text.is_empty() && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z' {
+                    return en.text
+                }
+                return ""
+            }
+            match types.find_record(bty) {
+                Some(rec) => {
+                    var fi = 0
+                    while fi < rec.fields.len() {
+                        if rec.fields[fi].name == en.text {
+                            return cov_strip_ty_qual(types.get(rec.fields[fi].ty).name)
+                        }
+                        fi = d_inc(fi)
+                    }
+                    ""
+                }
+                None => ""
+            }
+        }
+        sx.ExprKind.ExCall => {
+            let cn = cov_ident(a, en.lhs)
+            if cn.is_empty() { return "" }
+            if cn == "Some" { return "Option" }
+            if cn.match("Ok" | "Err") { return "Result" }
+            match types.find_fn(cn) {
+                Some(fsig) => cov_strip_ty_qual(types.get(fsig.ret_ty).name)
+                None => ""
+            }
+        }
+        sx.ExprKind.ExMethodCall => {
+            let bty = cov_unit_infer_recv_ty(a, en.lhs, lnames, ltys, types, nd)
+            if bty.is_empty() { return "" }
+            if en.text == "from" && types.find_distinct(bty).is_some() { return bty }
+            if en.text == "try_from" && types.find_distinct(bty).is_some() { return "Option" }
+            if en.text == "raw" {
+                match types.find_distinct(bty) {
+                    Some(di) => { return cov_strip_ty_qual(types.get(di.base_ty).name) }
+                    None => {}
+                }
+            }
+            if en.text == "as_ptr" && bty == "MutPtr" { return "Ptr" }
+            if en.text.match("offset" | "add" | "sub") && bty.match("Ptr" | "MutPtr") { return bty }
+            match types.find_method(bty, en.text) {
+                Some(mi) => cov_strip_ty_qual(types.get(mi.ret_ty).name)
+                None => ""
+            }
+        }
+        sx.ExprKind.ExCast => cov_type_node_head(a, en.ty)
+        sx.ExprKind.ExRecordLit => cov_strip_ty_qual(en.text)
+        sx.ExprKind.ExInt => "Int"
+        sx.ExprKind.ExFloat => "Float"
+        sx.ExprKind.ExBool => "Bool"
+        sx.ExprKind.ExStr => "Text"
+        sx.ExprKind.ExCStr => "CStr"
+        sx.ExprKind.ExByteStr => "Bytes"
+        sx.ExprKind.ExList => "List"
+        sx.ExprKind.ExTuple => "Tuple"
+        sx.ExprKind.ExFStr | sx.ExprKind.ExUnary | sx.ExprKind.ExBinary | sx.ExprKind.ExImplies
+            | sx.ExprKind.ExRange | sx.ExprKind.ExCoalesce | sx.ExprKind.ExTupleIdx
+            | sx.ExprKind.ExIndex | sx.ExprKind.ExSlice | sx.ExprKind.ExTry | sx.ExprKind.ExAwait
+            | sx.ExprKind.ExMacroCall | sx.ExprKind.ExIf | sx.ExprKind.ExMatch | sx.ExprKind.ExBlock
+            | sx.ExprKind.ExArrayRepeat | sx.ExprKind.ExLambda | sx.ExprKind.ExComptime
+            | sx.ExprKind.ExUnsafe | sx.ExprKind.ExWrapping | sx.ExprKind.ExOld
+            | sx.ExprKind.ExPackBits | sx.ExprKind.ExQuote | sx.ExprKind.ExUnquote
+            | sx.ExprKind.ExForall | sx.ExprKind.ExExists | sx.ExprKind.ExBreak
+            | sx.ExprKind.ExContinue => ""
+    }
+}
+
+pure fn cov_unit_is_total_builtin_method(
+    rty Text,
+    mname Text,
+    is_type_qual Bool,
+    argc Int,
+    types tv.TypeTable
+) Bool {
+    if is_type_qual && !rty.is_empty() {
+        if mname.match("from" | "try_from") && argc == 1 && types.find_distinct(rty).is_some() {
+            return true
+        }
+        if rty.match("Ptr" | "MutPtr")
+            && ((mname == "null" && argc == 0) || (mname.match("of" | "from_int") && argc == 1)) {
+            return true
+        }
+        return false
+    }
+    if mname == "raw" && argc == 0 && (types.find_distinct(rty).is_some() || rty.match("Ptr" | "MutPtr")) {
+        return true
+    }
+    if mname == "tag" && argc == 0 && types.find_enum(rty).is_some() {
+        return true
+    }
+    if rty.match("Ptr" | "MutPtr" | "CStr") && mname.match("addr" | "as_int" | "is_null" | "as_ptr") && argc == 0 {
+        return true
+    }
+    if rty.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "Byte" | "UInt16"
+        | "UInt32" | "UInt64" | "USize")
+        && ((mname.match("wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub"
+                | "saturating_mul") && argc == 1) || (mname == "wrapping_neg" && argc == 0)) {
+        return true
+    }
+    if rty.match("Option" | "Result" | "List" | "Text" | "Bytes")
+        && mname.match("is_some" | "is_none" | "is_ok" | "is_err" | "len" | "is_empty") && argc == 0 {
+        return true
+    }
+    false
+}
+
+/// Guaranteed trap-free total expression inside `wrapping { ... }` (zero division/indexing/calls).
+pure fn cov_unit_wrapping_arg(
+    a sx.AstArena,
+    eid sx.ExprId,
+    lnames List[Text],
+    ltys List[Text],
+    types tv.TypeTable,
+    pfns tv.StrIndex,
+    extern_fns tv.StrIndex,
+    d Int
+) Bool {
+    if d > 12 || !eid.is_some() { return false }
+    let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
+    if cov_ek(en, sx.ExprKind.ExBinary)
+        && en.bin_op.match(sx.BinOpKind.BinAdd | sx.BinOpKind.BinSub | sx.BinOpKind.BinMul) {
+        return cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+            && cov_unit_deleg_arg(a, en.rhs, lnames, ltys, types, pfns, extern_fns, nd)
+    }
+    if cov_ek(en, sx.ExprKind.ExUnary) && en.un_op.tag() == sx.UnOpKind.UnNeg.tag() {
+        return cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+    }
+    cov_unit_deleg_arg(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
+}
+
+/// Strictly trap-free argument/value expression for verified `Unit` delegation adapters.
+/// Rejects raw arithmetic (`+`, `-`, `*`, `/`, `%`, `<<`, `>>`), indexing `xs[i]`, `.as!`,
+/// `.unwrap`/`.expect`, `unsafe`, `await`, `lambda`, and unverified calls!
+pure fn cov_unit_deleg_arg(
+    a sx.AstArena,
+    eid sx.ExprId,
+    lnames List[Text],
+    ltys List[Text],
+    types tv.TypeTable,
+    pfns tv.StrIndex,
+    extern_fns tv.StrIndex,
+    d Int
+) Bool {
+    if d > 12 || !eid.is_some() { return false }
+    let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
+    match en.kind {
+        sx.ExprKind.ExInt | sx.ExprKind.ExFloat | sx.ExprKind.ExBool | sx.ExprKind.ExStr
+            | sx.ExprKind.ExCStr | sx.ExprKind.ExByteStr | sx.ExprKind.ExIdent => true
+        sx.ExprKind.ExField | sx.ExprKind.ExTupleIdx => cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+        sx.ExprKind.ExList => {
+            var i = 0
+            while i < en.args.len() {
+                if !cov_unit_deleg_arg(a, en.args[i], lnames, ltys, types, pfns, extern_fns, nd) { return false }
+                i = d_inc(i)
+            }
+            true
+        }
+        sx.ExprKind.ExRecordLit | sx.ExprKind.ExTuple => {
+            var i = 0
+            while i < en.args.len() {
+                if !cov_unit_deleg_arg(a, en.args[i], lnames, ltys, types, pfns, extern_fns, nd) { return false }
+                i = d_inc(i)
+            }
+            true
+        }
+        sx.ExprKind.ExUnary => en.un_op.tag() == sx.UnOpKind.UnNot.tag()
+            && cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+        sx.ExprKind.ExCast => en.text.match(".as" | ".wrapping_as" | ".as?")
+            && cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+        sx.ExprKind.ExWrapping => en.stmts.len() == 1 && match tv.arena_get_stmt(a, en.stmts[0]) {
+            Some(st) => st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn)
+                && cov_unit_wrapping_arg(a, st.expr, lnames, ltys, types, pfns, extern_fns, nd)
+            None => false
+        }
+        sx.ExprKind.ExCall => {
+            let cn = cov_ident(a, en.lhs)
+            let is_ctor = !cn.is_empty() && (cn.match("Some" | "Ok" | "Err")
+                || (cn.byte_at(0) >= b'A' && cn.byte_at(0) <= b'Z'))
+            if is_ctor && extern_fns.get(cn) < 0 {
+                var i = 0
+                while i < en.args.len() {
+                    if !cov_unit_deleg_arg(a, en.args[i], lnames, ltys, types, pfns, extern_fns, nd) { return false }
+                    i = d_inc(i)
+                }
+                return true
+            }
+            cov_unit_deleg_call(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
+        }
+        sx.ExprKind.ExBinary => (en.bin_op.is_comparison()
+            || en.bin_op.match(sx.BinOpKind.BinAnd | sx.BinOpKind.BinOr))
+            && cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+            && cov_unit_deleg_arg(a, en.rhs, lnames, ltys, types, pfns, extern_fns, nd)
+        sx.ExprKind.ExMethodCall => cov_unit_deleg_call(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
+        sx.ExprKind.ExFStr | sx.ExprKind.ExImplies | sx.ExprKind.ExRange
+            | sx.ExprKind.ExCoalesce | sx.ExprKind.ExIndex | sx.ExprKind.ExSlice | sx.ExprKind.ExTry
+            | sx.ExprKind.ExAwait | sx.ExprKind.ExMacroCall | sx.ExprKind.ExIf | sx.ExprKind.ExMatch
+            | sx.ExprKind.ExBlock | sx.ExprKind.ExArrayRepeat | sx.ExprKind.ExLambda
+            | sx.ExprKind.ExComptime | sx.ExprKind.ExUnsafe | sx.ExprKind.ExOld
+            | sx.ExprKind.ExPackBits | sx.ExprKind.ExQuote | sx.ExprKind.ExUnquote
+            | sx.ExprKind.ExForall | sx.ExprKind.ExExists | sx.ExprKind.ExBreak
+            | sx.ExprKind.ExContinue => false
+    }
+}
+
+/// Checks that `eid` is a call to an ALREADY-VERIFIED callee (`pfns`) or total zero-trap builtin,
+/// NEVER an `extern "C"` leaf, NEVER unproved, and with strictly trap-free verified arguments.
+pure fn cov_unit_deleg_call(
+    a sx.AstArena,
+    eid sx.ExprId,
+    lnames List[Text],
+    ltys List[Text],
+    types tv.TypeTable,
+    pfns tv.StrIndex,
+    extern_fns tv.StrIndex,
+    d Int
+) Bool {
+    if d > 12 || !eid.is_some() { return false }
+    let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
+    if cov_ek(en, sx.ExprKind.ExCall) {
+        let cn = cov_ident(a, en.lhs)
+        if cn.is_empty() || extern_fns.get(cn) >= 0 || pfns.get(cn) < 0 {
+            return false
+        }
+        var i = 0
+        while i < en.args.len() {
+            if !cov_unit_deleg_arg(a, en.args[i], lnames, ltys, types, pfns, extern_fns, nd) { return false }
+            i = d_inc(i)
+        }
+        return true
+    }
+    if cov_ek(en, sx.ExprKind.ExMethodCall) {
+        if !cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd) {
+            return false
+        }
+        let rty = cov_unit_infer_recv_ty(a, en.lhs, lnames, ltys, types, nd)
+        let recv_id = cov_ident(a, en.lhs)
+        let is_tqual = !recv_id.is_empty() && cov_lookup_lvar_ty(lnames, ltys, recv_id).is_empty()
+            && recv_id.byte_at(0) >= b'A' && recv_id.byte_at(0) <= b'Z'
+        let is_ctor_variant = is_tqual && !en.text.is_empty()
+            && en.text.byte_at(0) >= b'A' && en.text.byte_at(0) <= b'Z'
+            && types.find_enum(rty).is_some()
+        let ok_target = if is_ctor_variant {
+            true
+        } else if !rty.is_empty() {
+            let qk = rty ++ "." ++ en.text
+            pfns.get(qk) >= 0
+                || (types.find_method(rty, en.text).is_none()
+                && cov_unit_is_total_builtin_method(rty, en.text, is_tqual, en.args.len(), types))
+        } else {
+            false
+        }
+        if !ok_target { return false }
+        var i = 0
+        while i < en.args.len() {
+            if !cov_unit_deleg_arg(a, en.args[i], lnames, ltys, types, pfns, extern_fns, nd) { return false }
+            i = d_inc(i)
+        }
+        return true
+    }
+    false
+}
+
+/// Trap-free boolean condition for guarded `Unit` delegation (`if state.is_null() { return }`).
+pure fn cov_unit_deleg_pred(
+    a sx.AstArena,
+    eid sx.ExprId,
+    lnames List[Text],
+    ltys List[Text],
+    types tv.TypeTable,
+    pfns tv.StrIndex,
+    extern_fns tv.StrIndex,
+    d Int
+) Bool {
+    if d > 10 || !eid.is_some() { return false }
+    let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
+    let nd = d_inc(d)
+    if cov_ek(en, sx.ExprKind.ExBool) || cov_ek(en, sx.ExprKind.ExIdent) { return true }
+    if cov_ek(en, sx.ExprKind.ExUnary) && en.un_op.tag() == sx.UnOpKind.UnNot.tag() {
+        return cov_unit_deleg_pred(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+    }
+    if cov_ek(en, sx.ExprKind.ExBinary) {
+        if en.bin_op.match(sx.BinOpKind.BinAnd | sx.BinOpKind.BinOr) {
+            return cov_unit_deleg_pred(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+                && cov_unit_deleg_pred(a, en.rhs, lnames, ltys, types, pfns, extern_fns, nd)
+        }
+        if en.bin_op.is_comparison() {
+            return cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
+                && cov_unit_deleg_arg(a, en.rhs, lnames, ltys, types, pfns, extern_fns, nd)
+        }
+        return false
+    }
+    if cov_ek(en, sx.ExprKind.ExCall) || cov_ek(en, sx.ExprKind.ExMethodCall) {
+        return cov_unit_deleg_call(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
+    }
+    false
+}
+
+/// Validates every statement in a verified `Unit`-returning delegation body (0 `_ =>` wildcards!).
+pure fn cov_unit_deleg_stmts(
+    a sx.AstArena,
+    stmts List[sx.StmtId],
+    lnames List[Text],
+    ltys List[Text],
+    types tv.TypeTable,
+    pfns tv.StrIndex,
+    extern_fns tv.StrIndex,
+    require_call Bool,
+    d Int
+) Bool {
+    if d > 8 || stmts.len() == 0 || stmts.len() > 12 { return false }
+    let nd = d_inc(d)
+    var cur_names = lnames
+    var cur_tys = ltys
+    var saw_call = false
+    var i = 0
+    while i < stmts.len() {
+        let st = match tv.arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
+        let ok = match st.kind {
+            sx.StmtKind.StDiscard => {
+                if cov_unit_deleg_call(a, st.expr, cur_names, cur_tys, types, pfns, extern_fns, nd) {
+                    saw_call = true
+                    true
+                } else {
+                    !cov_ident(a, st.expr).is_empty()
+                }
+            }
+            sx.StmtKind.StExpr => {
+                if cov_unit_deleg_call(a, st.expr, cur_names, cur_tys, types, pfns, extern_fns, nd) {
+                    saw_call = true
+                    true
+                } else if cov_ek_id(a, st.expr, sx.ExprKind.ExIf) {
+                    match tv.arena_get_expr(a, st.expr) {
+                        Some(ie) => {
+                            let cond_ok = cov_unit_deleg_pred(
+                                a, ie.cond, cur_names, cur_tys, types, pfns, extern_fns, nd
+                            )
+                            let then_ok = ie.stmts.len() == 0
+                                || cov_unit_deleg_stmts(
+                                a, ie.stmts, cur_names, cur_tys, types, pfns, extern_fns, false, nd
+                            )
+                            let else_ok = if !ie.rhs.is_some() {
+                                true
+                            } else {
+                                match tv.arena_get_expr(a, ie.rhs) {
+                                    Some(re) => if cov_ek(re, sx.ExprKind.ExBlock) {
+                                        re.stmts.len() == 0
+                                            || cov_unit_deleg_stmts(
+                                            a, re.stmts, cur_names, cur_tys, types, pfns, extern_fns, false, nd
+                                        )
+                                    } else if cov_ek(re, sx.ExprKind.ExCall) || cov_ek(re, sx.ExprKind.ExMethodCall) {
+                                        cov_unit_deleg_call(a, ie.rhs, cur_names, cur_tys, types, pfns, extern_fns, nd)
+                                    } else { false }
+                                    None => false
+                                }
+                            }
+                            if cond_ok && then_ok && else_ok {
+                                if ie.stmts.len() > 0 && cov_unit_deleg_stmts(
+                                    a, ie.stmts, cur_names, cur_tys, types, pfns, extern_fns, true, nd
+                                ) {
+                                    saw_call = true
+                                }
+                                true
+                            } else { false }
+                        }
+                        None => false
+                    }
+                } else { false }
+            }
+            sx.StmtKind.StLet => {
+                let expr_ok = cov_unit_deleg_arg(a, st.expr, cur_names, cur_tys, types, pfns, extern_fns, nd)
+                if expr_ok && !st.name.is_empty() {
+                    let ann_t = cov_type_node_head(a, st.ty)
+                    let inf_t = if !ann_t.is_empty() {
+                        ann_t
+                    } else {
+                        cov_unit_infer_recv_ty(a, st.expr, cur_names, cur_tys, types, nd)
+                    }
+                    cur_names.push(st.name)
+                    cur_tys.push(inf_t)
+                    if cov_unit_deleg_call(a, st.expr, cur_names, cur_tys, types, pfns, extern_fns, nd) {
+                        saw_call = true
+                    }
+                    true
+                } else { false }
+            }
+            sx.StmtKind.StReturn => !st.expr.is_some()
+            sx.StmtKind.StVar | sx.StmtKind.StAssign | sx.StmtKind.StWhile
+                | sx.StmtKind.StFor | sx.StmtKind.StBreak | sx.StmtKind.StContinue
+                | sx.StmtKind.StAssert | sx.StmtKind.StDefer | sx.StmtKind.StProof
+                | sx.StmtKind.StGhost | sx.StmtKind.StPhase | sx.StmtKind.StDecl => false
+        }
+        if !ok { return false }
+        i = d_inc(i)
+    }
+    saw_call || !require_call
+}
+
+/// Top-level fail-closed verifier for `Unit`-returning delegation adapters (`AutoProvedByKernel`).
+pure fn cov_verified_unit_delegation(
+    a sx.AstArena,
+    d sx.DeclNode,
+    owner_nm Text,
+    types tv.TypeTable,
+    pfns tv.StrIndex,
+    extern_fns tv.StrIndex,
+    has_inout Bool,
+    vs FnVerifyStatus,
+    sc FnScan
+) Bool {
+    if !cov_ret_is_unit(a, d.ret_ty) || has_inout { return false }
+    if d.is_unsafe || sc.has_unsafe || sc.has_extern_call { return false }
+    if vs.has_diag || vs.bad_cl > 0 { return false }
+    if tv.attrs_has(d.attrs, "verify.opaque") { return false }
+    if sc.depth_exceeded || sc.has_loop || sc.has_unproved_loop { return false }
+    if sc.has_io_call || sc.has_self_rec || vs.is_rec_cycle { return false }
+    // Empty `Unit` no-op stub (e.g. `@ffi.export("runtime.entersyscall") pub fn rt_entersyscall() {}`)
+    if d.body.len() == 0 {
+        return true
+    }
+    var lnames List[Text] = []
+    var ltys List[Text] = []
+    if !owner_nm.is_empty() {
+        lnames.push("self")
+        ltys.push(owner_nm)
+    }
+    var pi = 0
+    while pi < d.params.len() {
+        if !d.params[pi].name.is_empty() {
+            lnames.push(d.params[pi].name)
+            let pt = cov_type_node_head(a, d.params[pi].ty)
+            ltys.push(if !pt.is_empty() { pt } else if d.params[pi].name == "self" { owner_nm } else { "" })
+        }
+        pi = d_inc(pi)
+    }
+    cov_unit_deleg_stmts(a, d.body, lnames, ltys, types, pfns, extern_fns, true, 0)
+}

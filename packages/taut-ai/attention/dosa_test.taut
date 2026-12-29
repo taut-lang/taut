@@ -1,0 +1,132 @@
+// packages/taut-ai/attention/dosa_test.taut
+// FTDD unit & boundary regression tests for `taut_ai.attention` (`dosa.taut`):
+//   - `CausalBlock.is_strictly_causal` full 3-conjunct check
+//   - `DoSAConfig` ceil-division `num_blocks`, `is_exact_mode`, `with_scale` fail-closed checks
+//   - `DoSAStats.dot_reduction_pct` boundaries (zero dense_dots, exact match, upper bound <= 100)
+//   - `DoSAAttention` summary gating, causal block certification, exact-mode parity, & `benchmark_vs_dense`
+
+import std.testing
+import taut_ai.layers
+
+@test
+fn test_attention_ftdd_causal_block_config_and_stats_contracts() {
+    let nan32 Float32 = 0.0f32 / 0.0f32
+
+    // 1. CausalBlock 3-conjunct predicate check
+    let blk = CausalBlock.new(1, 2, 4, 7, 9)
+    testing.assert_true(blk.is_strictly_causal(9), "end_inc=7 <= q_pos=9 is strictly causal")
+    testing.assert_true(blk.is_strictly_causal(7), "end_inc=7 <= q_pos=7 is strictly causal")
+    testing.assert_true(!blk.is_strictly_causal(6), "end_inc=7 > q_pos=6 is NOT causal")
+
+    // 2. DoSAConfig fail-closed checks + ceil-division coverage + exact mode
+    testing.assert_true(DoSAConfig.new(0, 8, 4, 2, 16).is_err(), "n_heads=0 rejected")
+    testing.assert_true(DoSAConfig.new(2, 8, 4, 2, 16, nan32).is_err(), "NaN env_alpha rejected")
+    match DoSAConfig.new(2, 4, 4, 4, 16) {
+        Ok(cfg) => {
+            testing.assert_true(cfg.with_scale(0.0f32).is_err(), "scale=0 rejected")
+            testing.assert_true(cfg.with_scale(nan32).is_err(), "NaN scale rejected")
+            testing.assert_true(cfg.with_scale(0.5f32).is_ok(), "valid scale=0.5 accepted")
+
+            // Ceil division coverage across unaligned & aligned seq_len
+            testing.assert_eq(cfg.num_blocks(1), 1, "num_blocks(1) == 1")
+            testing.assert_eq(cfg.num_blocks(4), 1, "num_blocks(4) == 1")
+            testing.assert_eq(cfg.num_blocks(5), 2, "num_blocks(5) == 2")
+            testing.assert_eq(cfg.num_blocks(16), 4, "num_blocks(16) == 4")
+            testing.assert_true(cfg.is_exact_mode(16), "top_k=4 >= num_blocks(16)-1=3 is exact mode")
+        }
+        Err(_) => testing.assert_true(false, "valid DoSAConfig must succeed")
+    }
+
+    // 3. DoSAStats.dot_reduction_pct bounds (including dense_dots == 0)
+    let st_zero = DoSAStats {
+        seq_len = 4,
+        num_blocks = 1,
+        attended_dots = 0,
+        dense_dots = 0,
+    }
+    testing.assert_true(st_zero.dot_reduction_pct() == 0.0, "dense_dots=0 gives 0.0 pct")
+    let st_full = DoSAStats {
+        seq_len = 8,
+        num_blocks = 2,
+        attended_dots = 36,
+        dense_dots = 36,
+    }
+    let p_full = st_full.dot_reduction_pct()
+    testing.assert_true(p_full.is_finite() && p_full > -1e-9 && p_full < 1e-9, "equal dots gives ~0% reduction")
+    let st_half = DoSAStats {
+        seq_len = 16,
+        num_blocks = 4,
+        attended_dots = 68,
+        dense_dots = 136,
+    }
+    let p_half = st_half.dot_reduction_pct()
+    testing.assert_true(p_half > 49.9 && p_half < 50.1 && p_half <= 100.0, "half dots gives 50% reduction")
+}
+
+@test
+fn test_attention_ftdd_exact_mode_causal_selection_and_benchmark() {
+    let cfg = match DoSAConfig.new(2, 4, 4, 4, 16) {
+        Ok(c) => c
+        Err(_) => {
+            testing.assert_true(false, "valid DoSAConfig must succeed")
+            return
+        }
+    }
+    var attn = DoSAAttention.new(cfg)
+    let seq_len = 12
+    let total = seq_len * 2 * 4
+    var q = layers.zeros_f32(total)
+    var k = layers.zeros_f32(total)
+    var v = layers.zeros_f32(total)
+    var i = 0
+    while i < total
+        invariant i >= 0 && i <= total && q.len() == total && k.len() == total && v.len() == total
+    {
+        q[i] = ((i % 7) - 3).as(Float32) * 0.25f32
+        k[i] = ((i % 5) - 2).as(Float32) * 0.3f32
+        v[i] = ((i % 11) - 5).as(Float32) * 0.2f32
+        i += 1
+    }
+
+    // Must fail closed before `build_summary`
+    testing.assert_true(attn.select_causal_blocks(q, seq_len, 5, 0).is_err(), "select before build_summary rejected")
+
+    match attn.build_summary(k, seq_len) {
+        Ok(nb) => testing.assert_eq(nb, 3, "seq_len=12, block_size=4 -> 3 blocks")
+        Err(_) => testing.assert_true(false, "build_summary must succeed")
+    }
+
+    // Verify all selected blocks are strictly causal for q_pos=10, head=1
+    match attn.select_causal_blocks(q, seq_len, 10, 1) {
+        Ok(blks) => {
+            testing.assert_true(blks.len() >= 1 && blks.len() <= 3, "1..=3 causal blocks selected")
+            var bi = 0
+            while bi < blks.len()
+                invariant bi >= 0 && bi <= blks.len()
+            {
+                testing.assert_true(blks[bi].is_strictly_causal(10), "selected block strictly causal")
+                testing.assert_true(blks[bi].block_k.raw() <= blks[bi].block_q.raw(), "block_k <= block_q")
+                bi += 1
+            }
+        }
+        Err(_) => testing.assert_true(false, "select_causal_blocks must succeed after build_summary")
+    }
+
+    // Exact-mode forward vs forward_dense parity + benchmark_vs_dense positive timings
+    var out_dosa = layers.zeros_f32(total)
+    var out_dense = layers.zeros_f32(total)
+    testing.assert_true(attn.forward(q, k, v, out_dosa, seq_len).is_ok(), "forward succeeds")
+    testing.assert_true(attn.forward_dense(q, k, v, out_dense, seq_len).is_ok(), "forward_dense succeeds")
+    testing.assert_eq(out_dosa.len(), total, "forward preserves out_dosa length")
+    testing.assert_eq(out_dense.len(), total, "forward_dense preserves out_dense length")
+
+    match attn.benchmark_vs_dense(q, k, v, seq_len, 2) {
+        Ok(rep) => {
+            testing.assert_eq(rep.seq_len, seq_len, "report seq_len matches")
+            testing.assert_true(rep.dense_us > 0.0 && rep.sparse_us > 0.0, "benchmark timings > 0us")
+            testing.assert_true(rep.max_abs_diff < 1e-4f32, "exact-mode DoSA matches dense within 1e-4")
+            testing.assert_true(rep.cosine_sim > 0.9999f32, "exact-mode cosine similarity > 0.9999")
+        }
+        Err(_) => testing.assert_true(false, "benchmark_vs_dense must succeed")
+    }
+}

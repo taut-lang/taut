@@ -536,8 +536,13 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     }
 
     pub fn for_each(self, f fn(T)) {
-        for x in self.items {
-            f(x)
+        let n = self.items.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n && n == self.items.len()
+        {
+            f(self.items[i])
+            i += 1
         }
     }
 

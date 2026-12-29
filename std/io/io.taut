@@ -209,6 +209,49 @@ pub fn copy[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError]
     }
 }
 
+/// Reads all bytes from `r` into an owned `Bytes` buffer using caller-supplied scratch `msp`,
+/// enforcing a strict `max_bytes` ceiling (`Err(IoError.LimitExceeded)` DoS guard).
+fn _read_to_bytes_with_buf[R Reader](inout r R, inout msp mem.MutSpan[UInt8], max_bytes Int) Result[Bytes, IoError]
+    ensures match result { Ok(_) => max_bytes >= 0, Err(_) => true }
+{
+    if max_bytes < 0 {
+        return Err(IoError.InvalidInput("max_bytes must be non-negative"))
+    }
+    let mlen = msp.len()
+    if mlen <= 0 {
+        return Err(IoError.InvalidInput("scratch span must be non-empty"))
+    }
+    let init_cap = if max_bytes < 4096 { max_bytes } else { 4096 }
+    var out = bytes_new(init_cap)
+    while true
+        invariant max_bytes >= 0 && msp.len == mlen && mlen > 0
+    {
+        var chunk = msp.subspan(0, mlen)
+        let n = r.read(chunk)?
+        if n < 0 || n > mlen {
+            return Err(IoError.InvalidInput("Reader.read returned out-of-range byte count"))
+        }
+        if n == 0 {
+            break
+        }
+        let cur = out.len()
+        if cur > max_bytes || n > max_bytes - cur {
+            return Err(IoError.LimitExceeded("stream exceeded max_bytes bound"))
+        }
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n && max_bytes >= 0 && msp.len == mlen
+        {
+            if out.len() >= max_bytes {
+                return Err(IoError.LimitExceeded("stream exceeded max_bytes bound"))
+            }
+            out = bytes_push(out, msp.get_byte(i))
+            i += 1
+        }
+    }
+    Ok(out)
+}
+
 /// Reads all bytes from `r` into an owned `Bytes` buffer, enforcing a strict `max_bytes` ceiling.
 /// Returns `Err(IoError.LimitExceeded)` if the stream contains more than `max_bytes` bytes (DoS guard).
 pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes Int) Result[Bytes, IoError] {
@@ -219,50 +262,10 @@ pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes Int) Result[Bytes, I
     if (raw.as(Int)) == 0 {
         return Err(IoError.Other("failed to allocate 1024-byte read scratch buffer"))
     }
-    let msp = unsafe { mem.MutSpan[UInt8].from_raw(raw, 1024) }
-    let msp_len = msp.len()
-    if msp_len != 1024 {
-        unsafe { discard raw_free(raw, 1024) }
-        return Err(IoError.Other("unexpected scratch span length"))
-    }
-    let init_cap = if max_bytes < 4096 { max_bytes } else { 4096 }
-    var out = bytes_new(init_cap)
-    var err_opt Option[IoError] = None
-    while true {
-        var chunk = msp.subspan(0, 1024)
-        match r.read(chunk) {
-            Err(e) => {
-                err_opt = Some(e)
-                break
-            }
-            Ok(n) => {
-                if n < 0 || n > 1024 {
-                    err_opt = Some(IoError.InvalidInput("Reader.read returned out-of-range byte count"))
-                    break
-                }
-                if n == 0 {
-                    break
-                }
-                let cur = out.len()
-                if cur > max_bytes || n > max_bytes - cur {
-                    err_opt = Some(IoError.LimitExceeded("stream exceeded max_bytes bound"))
-                    break
-                }
-                var i = 0
-                while i < n
-                    invariant 0 <= i && i <= n
-                {
-                    out = bytes_push(out, msp.get_byte(i))
-                    i += 1
-                }
-            }
-        }
-    }
+    var msp = unsafe { mem.MutSpan[UInt8].from_raw(raw, 1024) }
+    let res = _read_to_bytes_with_buf(r, msp, max_bytes)
     unsafe { discard raw_free(raw, 1024) }
-    match err_opt {
-        Some(e) => Err(e)
-        None => Ok(out)
-    }
+    res
 }
 
 /// Zero-copy in-memory `Reader` over an owned `Bytes` buffer.

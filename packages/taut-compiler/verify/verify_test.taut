@@ -9742,3 +9742,141 @@ impl HalfRep {
     let r_neg6 = PureVerifier.check_source(neg_rec_where_imp, false)
     testing.assert_true(!r_neg6.ok, "FTDD NEG6: missing converse in record `where` MUST fail-closed on `!result => len(items) > 0`")
 }
+
+@test
+fn test_stage3_ptr_mutptr_atomicint_ftdd_controls() {
+    // POS 1: `MutPtr.of`, `Ptr.null`, `Ptr.from_int`, `.raw()`, `.as_int()`, `.is_null()`,
+    // `.offset(...)`, `.add(...)`, `.sub(...)`, `.as_ptr()`, and valid `ensures` prove cleanly (`0 E0201/E0207`)!
+    let pos_ptr = """
+pub fn probe_ptr_complete(x Int, p Ptr[UInt8]) Int
+    ensures result >= 0
+{
+    var local_v UInt8 = (x & 255).as(UInt8)
+    let mp = MutPtr.of(local_v)
+    let cp = mp.as_ptr()
+    let raw_u = mp.raw()
+    let addr_i = mp.as_int()
+    let nul_b = cp.is_null()
+    let shifted = p.offset(1).add(2).sub(1)
+    let p_null = Ptr.null()
+    let p_raw = MutPtr.from_int(addr_i)
+    discard raw_u
+    discard nul_b
+    discard shifted
+    discard p_null
+    discard p_raw
+    if x >= 0 { x } else { 0 }
+}
+"""
+    let r_pos_ptr = PureVerifier.check_source(pos_ptr, false)
+    testing.assert_true(r_pos_ptr.ok && !r_pos_ptr.has_code(DiagCode.E0201) && !r_pos_ptr.has_code(DiagCode.E0207), "POS 1: MutPtr/Ptr static+instance ops + valid ensures MUST verify cleanly")
+
+    // NEG 1a: Invalid `ensures` alongside `MutPtr.of` MUST STILL be rejected fail-closed (`E0414`/`E0411`)!
+    let neg_ptr_ens = """
+pub fn bad_ptr_ensures(x Int) Int
+    ensures result > 0
+{
+    var local_v UInt8 = 0u8
+    let mp = MutPtr.of(local_v)
+    discard mp.is_null()
+    if x >= 0 { x } else { 0 }
+}
+"""
+    let r_neg_ptr_ens = PureVerifier.check_source(neg_ptr_ens, false)
+    testing.assert_true(!r_neg_ptr_ens.ok, "NEG 1a: invalid ensures with MutPtr.of MUST still fail closed")
+
+    // NEG 1b: Unknown static method or wrong arity on `MutPtr`/`Ptr` MUST fail closed with `E0207`!
+    let neg_ptr_e0207 = """
+pub fn bad_ptr_static() Int {
+    let p = MutPtr.bogus_ctor()
+    discard p
+    0
+}
+"""
+    let r_neg_ptr_e0207 = PureVerifier.check_source(neg_ptr_e0207, false)
+    testing.assert_true(!r_neg_ptr_e0207.ok && r_neg_ptr_e0207.has_code(DiagCode.E0207), "NEG 1b: MutPtr.bogus_ctor() MUST fail closed with E0207")
+
+    let neg_ptr_arity = """
+pub fn bad_ptr_arity() Int {
+    let p = MutPtr.of()
+    discard p
+    0
+}
+"""
+    let r_neg_ptr_arity = PureVerifier.check_source(neg_ptr_arity, false)
+    testing.assert_true(!r_neg_ptr_arity.ok && r_neg_ptr_arity.has_code(DiagCode.E0207), "NEG 1c: MutPtr.of() wrong arity MUST fail closed with E0207")
+
+    // POS 2: `AtomicInt.new`, `.load`, `.store`, `.fetch_add`, `.fetch_sub`, `.cas`, `.compare_exchange`, `.swap`
+    // resolve cleanly with exact return types (`Int`/`Bool`/`Unit`) and valid `ensures` proves cleanly (`0 E0207`)!
+    let pos_atomic = """
+pub fn probe_atomic_complete(init Int) Int
+    ensures result >= 0
+{
+    let a = AtomicInt.new(init)
+    a.store(1, 0)
+    let v0 Int = a.load(0)
+    let v1 Int = a.fetch_add(1, 0)
+    let v2 Int = a.fetch_sub(1, 0)
+    let ok1 Bool = a.cas(1, 2, 0)
+    let ok2 Bool = a.compare_exchange(2, 3, 0)
+    let old_v Int = a.swap(4, 0)
+    discard v0
+    discard v1
+    discard v2
+    discard ok1
+    discard ok2
+    discard old_v
+    if init >= 0 { init } else { 0 }
+}
+"""
+    let r_pos_at = PureVerifier.check_source(pos_atomic, false)
+    testing.assert_true(r_pos_at.ok && !r_pos_at.has_code(DiagCode.E0207) && !r_pos_at.has_code(DiagCode.E0205), "POS 2: AtomicInt static+instance methods + valid ensures MUST verify cleanly")
+
+    // POS 2b: `@mem.no_heap` permits `AtomicInt` instance ops (`.load`/`.store`/`.fetch_add`/`.compare_exchange`/`.swap`)
+    let pos_atomic_nh = """
+@mem.no_heap
+pub fn atomic_ops_no_heap(a AtomicInt) Int {
+    a.store(1, 0)
+    let b Bool = a.compare_exchange(1, 2, 0)
+    discard b
+    a.fetch_add(1, 0)
+}
+"""
+    let r_pos_at_nh = PureVerifier.check_source(pos_atomic_nh, false)
+    testing.assert_true(r_pos_at_nh.ok && !r_pos_at_nh.has_code(DiagCode.E0701), "POS 2b: AtomicInt instance ops MUST pass @mem.no_heap")
+
+    // NEG 2a: Invalid `ensures` with `AtomicInt.new(0)` MUST still fail closed!
+    let neg_at_ens = """
+pub fn bad_atomic_ensures(x Int) Int
+    ensures result > 0
+{
+    let a = AtomicInt.new(0)
+    a.store(x, 0)
+    if x >= 0 { x } else { 0 }
+}
+"""
+    let r_neg_at_ens = PureVerifier.check_source(neg_at_ens, false)
+    testing.assert_true(!r_neg_at_ens.ok, "NEG 2a: invalid ensures with AtomicInt.new MUST still fail closed")
+
+    // NEG 2b: Unknown static method / wrong arity on `AtomicInt` MUST fail closed with `E0207`!
+    let neg_at_e0207 = """
+pub fn bad_atomic_static() Int {
+    let a = AtomicInt.bogus(0)
+    discard a
+    0
+}
+"""
+    let r_neg_at_e0207 = PureVerifier.check_source(neg_at_e0207, false)
+    testing.assert_true(!r_neg_at_e0207.ok && r_neg_at_e0207.has_code(DiagCode.E0207), "NEG 2b: AtomicInt.bogus(0) MUST fail closed with E0207")
+
+    // NEG 2c: `AtomicInt.new(0)` allocates heap and MUST fail closed inside `@mem.no_heap` (`E0701`)!
+    let neg_at_nh = """
+@mem.no_heap
+pub fn bad_atomic_new_no_heap() Int {
+    let a = AtomicInt.new(0)
+    a.load(0)
+}
+"""
+    let r_neg_at_nh = PureVerifier.check_source(neg_at_nh, false)
+    testing.assert_true(!r_neg_at_nh.ok && r_neg_at_nh.has_code(DiagCode.E0701), "NEG 2c: AtomicInt.new(0) inside @mem.no_heap MUST fail closed with E0701")
+}

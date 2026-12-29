@@ -1,0 +1,137 @@
+// packages/taut-ai/optim/muon_test.taut
+// FTDD unit & boundary regression tests for `taut_ai.optim` (`muon.taut`):
+//   - `MuonConfig` validation, `with_ns_coeffs`, `with_exact_ns`, `with_vector_fallback`
+//   - `MuonState` square/tall/wide Newton-Schulz orthogonality (`ortho_residual_frob`)
+//   - Zero-gradient safety, NaN/Inf fail-closed rejection, and `AdamW`/`Sgd` vector fallbacks
+
+import std.testing
+import taut_ai.layers
+
+@test
+fn test_optim_ftdd_muon_config_and_ortho_shapes() {
+    let nan32 Float32 = 0.0f32 / 0.0f32
+    let base = MuonConfig.default_cfg()
+    testing.assert_eq(base.ns_steps, 5, "default ns_steps == 5")
+
+    // Fail-closed config checks
+    testing.assert_true(MuonConfig.new(-0.01f32).is_err(), "negative lr rejected")
+    testing.assert_true(MuonConfig.new(nan32).is_err(), "NaN lr rejected")
+    testing.assert_true(base.with_ns_coeffs(nan32, -1.0f32, 0.3f32, 5).is_err(), "NaN NS coeff rejected")
+    testing.assert_true(base.with_ns_coeffs(1.875f32, -1.25f32, 0.375f32, 0).is_err(), "steps=0 rejected")
+
+    let exact_cfg = match base.with_exact_ns(12) {
+        Ok(c) => c
+        Err(_) => {
+            testing.assert_true(false, "with_exact_ns(12) must succeed")
+            return
+        }
+    }
+    testing.assert_eq(exact_cfg.ns_steps, 12, "exact NS steps == 12")
+    let sgd_cfg = exact_cfg.with_vector_fallback(VectorFallback.Sgd)
+    testing.assert_eq(sgd_cfg.ns_steps, 12, "with_vector_fallback preserves ns_steps")
+
+    // Tall (6x3), Wide (3x6), and Zero (4x4) exact Newton-Schulz orthogonality checks
+    match MuonState.with_pool(exact_cfg, 36, 6, 6, 4) {
+        Ok(st_init) => {
+            var st = st_init
+            testing.assert_eq(st.step_count, 0, "initial step_count == 0")
+
+            // Tall 6x3 matrix: O^T O ~= I_3
+            let tall List[Float32] = [
+                1.2f32, -0.3f32, 0.5f32,
+                -0.4f32, 1.5f32, 0.2f32,
+                0.7f32, 0.1f32, -1.1f32,
+                -0.2f32, -0.8f32, 0.9f32,
+                0.6f32, 0.4f32, 0.3f32,
+                -0.5f32, 0.2f32, -0.7f32,
+            ]
+            var tall_out = layers.zeros_f32(18)
+            match st.newton_schulz5(tall, tall_out, 6, 3) {
+                Ok(nrm) => {
+                    testing.assert_true(nrm > 0.0f32, "tall norm positive")
+                    match ortho_residual_frob(tall_out, 6, 3) {
+                        Ok(res) => testing.assert_true(res.is_finite() && res < 0.05f32, "tall NS residual < 0.05")
+                        Err(_) => testing.assert_true(false, "ortho_residual_frob tall must succeed")
+                    }
+                }
+                Err(_) => testing.assert_true(false, "tall newton_schulz5 must succeed")
+            }
+
+            // Wide 3x6 matrix via slice-addressed `newton_schulz_at`: O O^T ~= I_3
+            var wide_out = layers.zeros_f32(18)
+            match st.newton_schulz_at(tall, 0, wide_out, 0, 3, 6, 12, 1.875f32, -1.25f32, 0.375f32) {
+                Ok(nrm) => {
+                    testing.assert_true(nrm > 0.0f32, "wide norm positive")
+                    match ortho_residual_frob(wide_out, 3, 6) {
+                        Ok(res) => testing.assert_true(res.is_finite() && res < 0.05f32, "wide NS residual < 0.05")
+                        Err(_) => testing.assert_true(false, "ortho_residual_frob wide must succeed")
+                    }
+                }
+                Err(_) => testing.assert_true(false, "wide newton_schulz_at must succeed")
+            }
+
+            // Zero matrix: safe 0 norm and all-zero output (no div-by-zero / NaN)
+            let zeros16 = layers.zeros_f32(16)
+            var zero_out = layers.zeros_f32(16)
+            zero_out[0] = 9.0f32
+            match st.newton_schulz_at(zeros16, 0, zero_out, 0, 4, 4, 5, 1.875f32, -1.25f32, 0.375f32) {
+                Ok(nrm) => {
+                    testing.assert_true(nrm == 0.0f32 && zero_out[0] == 0.0f32, "zero input produces zero output")
+                }
+                Err(_) => testing.assert_true(false, "zero input newton_schulz_at must succeed")
+            }
+        }
+        Err(_) => testing.assert_true(false, "valid MuonState.with_pool must succeed")
+    }
+}
+
+@test
+fn test_optim_ftdd_fail_closed_nan_and_vector_fallbacks() {
+    let nan32 Float32 = 0.0f32 / 0.0f32
+    let cfg = MuonConfig.default_cfg()
+    testing.assert_true(MuonState.new(cfg, 0, 4).is_err(), "rows=0 rejected")
+    testing.assert_true(MuonState.new(cfg, 4, 257).is_err(), "cols=257 rejected")
+
+    // AdamW vector fallback + NaN rejection
+    match MuonState.new(cfg, 2, 2, 4) {
+        Ok(st_init) => {
+            var st = st_init
+            var w List[Float32] = [1.0f32, -1.0f32, 0.5f32, -0.5f32]
+            let g_bad List[Float32] = [0.1f32, nan32, 0.1f32, 0.1f32]
+            testing.assert_true(st.step_matrix(w, g_bad, 2, 2).is_err(), "step_matrix rejects NaN grad")
+            testing.assert_true(st.step_vector(w, g_bad).is_err(), "step_vector rejects NaN grad")
+            testing.assert_eq(w.len(), 4, "failed step preserves weight length")
+
+            let g_ok List[Float32] = [2.0f32, -2.0f32, 1.0f32, -1.0f32]
+            if w.len() == 4 {
+                let before_sq = layers.dot_slice(w, 0, w, 0, 4)
+                testing.assert_true(st.step_vector(w, g_ok).is_ok(), "AdamW step_vector succeeds")
+                testing.assert_eq(st.step_count, 1, "step_vector advances step_count")
+                if w.len() == 4 {
+                    let after_sq = layers.dot_slice(w, 0, w, 0, 4)
+                    testing.assert_true(after_sq < before_sq, "AdamW step reduces quadratic norm")
+                }
+            }
+        }
+        Err(_) => testing.assert_true(false, "valid MuonState.new(2, 2, 4) must succeed")
+    }
+
+    // SGD vector fallback on slice-addressed `step_vector_at`
+    let sgd_cfg = cfg.with_vector_fallback(VectorFallback.Sgd)
+    match MuonState.new(sgd_cfg, 2, 2, 4) {
+        Ok(st_init) => {
+            var st = st_init
+            var w List[Float32] = [2.0f32, -2.0f32, 1.0f32, -1.0f32]
+            let g List[Float32] = [4.0f32, -4.0f32, 2.0f32, -2.0f32]
+            if w.len() == 4 {
+                let before_sq = layers.dot_slice(w, 0, w, 0, 4)
+                testing.assert_true(st.step_vector_at(w, g, 0, 0, 4, 1.0f32, true).is_ok(), "SGD step_vector_at succeeds")
+                if w.len() == 4 {
+                    let after_sq = layers.dot_slice(w, 0, w, 0, 4)
+                    testing.assert_true(after_sq < before_sq, "SGD step reduces quadratic norm")
+                }
+            }
+        }
+        Err(_) => testing.assert_true(false, "valid SGD MuonState.new must succeed")
+    }
+}

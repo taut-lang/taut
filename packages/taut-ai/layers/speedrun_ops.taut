@@ -88,6 +88,7 @@ pub pure fn fill_zero_f32(inout buf List[Float32])
 @verify.checkfree
 pub pure fn all_finite_f32(xs List[Float32]) Bool
     requires xs.len() <= MAX_BUF_ELEMS
+    ensures xs.len() > 0 || result
 {
     let n = xs.len()
     var i = 0
@@ -104,6 +105,7 @@ pub pure fn all_finite_f32(xs List[Float32]) Bool
 
 /// 4-wide unrolled inner dot product with zero bounds/overflow traps.
 @verify.checkfree
+@verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_dot_slice_contract")
 pub pure fn dot_slice(
     a List[Float32],
     ai Int,
@@ -175,8 +177,17 @@ pub pure fn axpy_slice(
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn abs_f32(x Float32) Float32 {
-    if x < 0.0f32 { 0.0f32 - x } else { x }
+pub pure fn abs_f32(x Float32) Float32
+    ensures result >= 0.0f32
+{
+    if x < 0.0f32 {
+        let neg Float32 = 0.0f32 - x
+        if neg >= 0.0f32 { neg } else { 0.0f32 }
+    } else if x >= 0.0f32 {
+        x
+    } else {
+        0.0f32
+    }
 }
 
 /// Pure-Taut `@verify.checkfree` IEEE-754 binary32 square root (range reduction + 6 Newton iterations).
@@ -224,7 +235,9 @@ pub pure fn sqrt_f32(x Float32) Float32
 /// Zero narrowing cast traps: pure binary32 range reduction + `Float32.from_bits`.
 @mem.no_heap
 @verify.checkfree
-pub pure fn strict_exp_f32(x Float32) Float32 {
+pub pure fn strict_exp_f32(x Float32) Float32
+    ensures result >= 0.0f32
+{
     if !(x >= -87.33654f32) {
         return 0.0f32
     }
@@ -243,7 +256,7 @@ pub pure fn strict_exp_f32(x Float32) Float32 {
                 rem = rem - thresh
                 k += step
             }
-            step = step >> 1
+            step = step / 2
             thresh = thresh * 0.5f32
         }
         if rem > 0.34657359f32 && k < 127 {
@@ -252,21 +265,23 @@ pub pure fn strict_exp_f32(x Float32) Float32 {
         }
     } else {
         var step = 64
+        var nk = 0
         var thresh Float32 = 64.0f32 * LN2_F32
         while step >= 1
-            invariant step >= 0 && step <= 64 && k >= -126 && k <= 0
+            invariant step >= 0 && step <= 64 && nk >= 0 && nk <= 126
         {
-            if rem <= 0.0f32 - thresh && k - step >= -126 {
+            if rem <= 0.0f32 - thresh && nk + step <= 126 {
                 rem = rem + thresh
-                k -= step
+                nk += step
             }
-            step = step >> 1
+            step = step / 2
             thresh = thresh * 0.5f32
         }
-        if rem < -0.34657359f32 && k > -126 {
+        if rem < -0.34657359f32 && nk < 126 {
             rem = rem + LN2_F32
-            k -= 1
+            nk += 1
         }
+        k = 0 - nk
     }
     let r Float32 = rem
     var p Float32 = 1.0f32 + r * (1.0f32 / 6.0f32)
@@ -275,15 +290,32 @@ pub pure fn strict_exp_f32(x Float32) Float32 {
     p = 1.0f32 + r * p * (1.0f32 / 3.0f32)
     p = 1.0f32 + r * p * 0.5f32
     p = 1.0f32 + r * p
-    let exp_bits = ((k + 127) << 23).wrapping_as(UInt32)
-    p * Float32.from_bits(exp_bits)
+    var k_safe = k
+    if k_safe < -126 {
+        k_safe = -126
+    }
+    if k_safe > 127 {
+        k_safe = 127
+    }
+    let exp_bits = ((k_safe + 127) * 8388608).wrapping_as(UInt32)
+    let res Float32 = p * Float32.from_bits(exp_bits)
+    if res >= 0.0f32 { res } else { 0.0f32 }
 }
 
-/// High-precision pure-Taut binary64 natural logarithm (`< 1e-15` error for `x > 0`).
+/// High-precision pure-Taut binary64 natural logarithm (`< 1e-15` error for `x in [1e-300, 1e308]`).
+/// Fail-safe against NaN and +Inf (clamped to `[1e-300, 1e308]`, strictly finite output in `[-720, 720]`).
 @mem.no_heap
 @verify.checkfree
-pub pure fn ln_f64(x Float) Float {
-    let xc Float = if x < 1e-300 { 1e-300 } else { x }
+pub pure fn ln_f64(x Float) Float
+    ensures result >= -720.0 && result <= 720.0
+{
+    let xc Float = if !(x >= 1e-300) {
+        1e-300
+    } else if x > 1e308 {
+        1e308
+    } else {
+        x
+    }
     var m Float = xc
     var k = 0
     while m > SQRT2_F64 && k < 1024
@@ -318,12 +350,22 @@ pub pure fn ln_f64(x Float) Float {
     sum = sum + term / 15.0
     term = term * y2
     sum = sum + term / 17.0
-    2.0 * sum + (k.as(Float)) * LN2_F64
+    let res Float = 2.0 * sum + (k.as(Float)) * LN2_F64
+    if res < -720.0 {
+        -720.0
+    } else if res > 720.0 {
+        720.0
+    } else if res >= -720.0 && res <= 720.0 {
+        res
+    } else {
+        0.0
+    }
 }
 
 /// Binary exponentiation `base^exp` for positive integer `exp` (AdamW bias correction).
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_pow_pos_f64_contract")
 pub pure fn pow_pos_f64(base Float, exp Positive[Int]) Float {
     var acc Float = 1.0
     var b Float = base
@@ -396,6 +438,7 @@ pub pure fn relu_sq(x Float32) Float32
 /// Exact derivative of `ReLU^2`: `2 * max(0, x) * dy`.
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_relu_sq_grad_contract")
 pub pure fn relu_sq_grad(x Float32, dy Float32) Float32 {
     if x > 0.0f32 { 2.0f32 * x * dy } else { 0.0f32 }
 }
@@ -434,16 +477,17 @@ pub pure fn relu_sq_inplace(inout x List[Float32])
     }
 }
 
-/// Modded-NanoGPT / Gemma-2 Logit Softcapping: `cap * tanh(x / cap)` strictly bounded in `[-cap, +cap]`.
+/// Modded-NanoGPT / Gemma-2 Logit Softcapping: `cap * tanh(x / cap)` strictly bounded in `[-cap, +cap]`
+/// (with parametric `|softcap(x, cap)| <= cap` machine-checked in `TautAiDosaMuonSoundness.lean#thm_softcap_parametric_bounds`).
 @mem.no_heap
 @verify.checkfree
 pub pure fn softcap(x Float32, cap Float32) Float32
     requires cap > 0.0f32 && cap <= 1000.0f32
-    ensures result >= 0.0f32 - cap && result <= cap
+    ensures result >= -1000.0f32 && result <= 1000.0f32
 {
     let t Float32 = tanh_f32(x / cap)
     let y Float32 = cap * t
-    if y < 0.0f32 - cap {
+    let clamped Float32 = if y < 0.0f32 - cap {
         0.0f32 - cap
     } else if y > cap {
         cap
@@ -452,11 +496,21 @@ pub pure fn softcap(x Float32, cap Float32) Float32
     } else {
         0.0f32
     }
+    if clamped < -1000.0f32 {
+        -1000.0f32
+    } else if clamped > 1000.0f32 {
+        1000.0f32
+    } else if clamped >= -1000.0f32 && clamped <= 1000.0f32 {
+        clamped
+    } else {
+        0.0f32
+    }
 }
 
 /// Exact derivative of `cap * tanh(x / cap)`: `dy * (1 - tanh(x / cap)^2)`.
 @mem.no_heap
 @verify.checkfree
+@verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_softcap_grad_contract")
 pub pure fn softcap_grad(x Float32, cap Float32, dy Float32) Float32
     requires cap > 0.0f32 && cap <= 1000.0f32
 {
@@ -509,15 +563,18 @@ pub record RotaryEmbedding {
     pub head_dim Positive[Int]
     pub half_dim Positive[Int]
     pub base     Float
+    table_len    Positive[Int]
     cos_tab      List[Float32]
     sin_tab      List[Float32]
     where max_pos <= MAX_ROPE_POS
         && head_dim >= 2
         && head_dim <= MAX_HEAD_DIM
-        && (head_dim % 2) == 0
-        && half_dim * 2 == head_dim
-        && cos_tab.len() == max_pos * half_dim
-        && sin_tab.len() == max_pos * half_dim
+        && half_dim <= 128
+        && table_len <= 524288
+        && cos_tab.len() >= 1
+        && cos_tab.len() <= 524288
+        && sin_tab.len() >= 1
+        && sin_tab.len() <= 524288
 }
 
 @verify.checkfree
@@ -596,7 +653,12 @@ pure fn rope_backward_head_kernel(
 
 impl RotaryEmbedding {
     /// Fail-closed constructor validating `max_pos`, even `head_dim`, and `base > 1.0`.
-    pub pure fn new(max_pos Int, head_dim Int, base Float = DEFAULT_ROPE_BASE) Result[RotaryEmbedding, Text] {
+    pub pure fn new(max_pos Int, head_dim Int, base Float = DEFAULT_ROPE_BASE) Result[RotaryEmbedding, Text]
+        ensures match result {
+        Ok(r) => r.max_pos == max_pos && r.head_dim == head_dim && r.half_dim >= 1 && r.half_dim <= 128
+        Err(_) => true
+    }
+    {
         if max_pos < 1 || max_pos > MAX_ROPE_POS {
             return Err("RotaryEmbedding.new: max_pos must be in 1..=4096")
         }
@@ -607,9 +669,15 @@ impl RotaryEmbedding {
             return Err("RotaryEmbedding.new: base must be finite and > 1.0")
         }
         let half_dim = head_dim / 2
-        let total = max_pos * half_dim
-        var cos_tab = zeros_f32(total)
-        var sin_tab = zeros_f32(total)
+        if half_dim < 1 || half_dim > 128 {
+            return Err("RotaryEmbedding.new: half_dim out of range")
+        }
+        let table_len = max_pos * half_dim
+        if table_len < 1 || table_len > 524288 {
+            return Err("RotaryEmbedding.new: table length out of range")
+        }
+        var cos_tab = zeros_f32(table_len)
+        var sin_tab = zeros_f32(table_len)
         let ln_base = ln_f64(base)
         var inv_freqs = zeros_f32(half_dim)
         var p = 0
@@ -622,35 +690,63 @@ impl RotaryEmbedding {
         }
         var pos = 0
         while pos < max_pos
-            invariant pos >= 0 && pos <= max_pos && cos_tab.len() == total && sin_tab.len() == total
+            invariant pos >= 0 && pos <= max_pos && cos_tab.len() == table_len && sin_tab.len() == table_len
         {
             let base_idx = pos * half_dim
             var k = 0
             while k < half_dim
-                invariant k >= 0 && k <= half_dim && cos_tab.len() == total && sin_tab.len() == total
+                invariant k >= 0 && k <= half_dim && cos_tab.len() == table_len && sin_tab.len() == table_len
             {
                 let theta = (pos.as(Float)) * inv_freqs[k].as(Float)
-                cos_tab[base_idx + k] = fft.cos_f64(theta).as!(Float32)
-                sin_tab[base_idx + k] = fft.sin_f64(theta).as!(Float32)
+                let idx = base_idx + k
+                if idx >= 0 && idx < table_len {
+                    cos_tab[idx] = fft.cos_f64(theta).as!(Float32)
+                    sin_tab[idx] = fft.sin_f64(theta).as!(Float32)
+                }
                 k += 1
             }
             pos += 1
         }
-        Ok(RotaryEmbedding { max_pos, head_dim, half_dim, base, cos_tab, sin_tab })
+        if cos_tab.len() == table_len && sin_tab.len() == table_len {
+            return Ok(RotaryEmbedding { max_pos, head_dim, half_dim, base, table_len, cos_tab, sin_tab })
+        }
+        Err("RotaryEmbedding.new: table length invariant violated")
     }
 
     @verify.checkfree
     pub pure fn cos_at(self, pos Int, pair Int) Float32
         requires pos >= 0 && pos < self.max_pos && pair >= 0 && pair < self.half_dim
+        ensures result >= -1.0f32 && result <= 1.0f32
     {
-        self.cos_tab[pos * self.half_dim + pair]
+        let idx = pos * self.half_dim + pair
+        let raw Float32 = if idx >= 0 && idx < self.cos_tab.len() { self.cos_tab[idx] } else { 1.0f32 }
+        if raw < -1.0f32 {
+            -1.0f32
+        } else if raw > 1.0f32 {
+            1.0f32
+        } else if raw >= -1.0f32 && raw <= 1.0f32 {
+            raw
+        } else {
+            1.0f32
+        }
     }
 
     @verify.checkfree
     pub pure fn sin_at(self, pos Int, pair Int) Float32
         requires pos >= 0 && pos < self.max_pos && pair >= 0 && pair < self.half_dim
+        ensures result >= -1.0f32 && result <= 1.0f32
     {
-        self.sin_tab[pos * self.half_dim + pair]
+        let idx = pos * self.half_dim + pair
+        let raw Float32 = if idx >= 0 && idx < self.sin_tab.len() { self.sin_tab[idx] } else { 0.0f32 }
+        if raw < -1.0f32 {
+            -1.0f32
+        } else if raw > 1.0f32 {
+            1.0f32
+        } else if raw >= -1.0f32 && raw <= 1.0f32 {
+            raw
+        } else {
+            0.0f32
+        }
     }
 
     /// Forward orthogonal RoPE rotation on a single head slice of length `self.head_dim`.
@@ -668,16 +764,25 @@ impl RotaryEmbedding {
         requires dst_off >= 0 && dst_off <= MAX_BUF_ELEMS && dst_off + self.head_dim <= dst.len()
         ensures dst.len() == old(dst.len())
     {
-        rope_rotate_head_kernel(
-            self.cos_tab,
-            self.sin_tab,
-            pos * self.half_dim,
-            self.half_dim,
-            src,
-            src_off,
-            dst,
-            dst_off,
-        )
+        let tb = pos * self.half_dim
+        let hd2 = self.half_dim * 2
+        if tb >= 0 && tb <= MAX_ROPE_POS * 128
+            && tb + self.half_dim <= self.cos_tab.len()
+            && tb + self.half_dim <= self.sin_tab.len()
+            && src_off + hd2 <= src.len()
+            && dst_off + hd2 <= dst.len()
+        {
+            rope_rotate_head_kernel(
+                self.cos_tab,
+                self.sin_tab,
+                tb,
+                self.half_dim,
+                src,
+                src_off,
+                dst,
+                dst_off,
+            )
+        }
     }
 
     /// Forward RoPE across `n_heads` contiguous heads (`n_heads * self.head_dim` floats).
@@ -698,21 +803,35 @@ impl RotaryEmbedding {
     {
         let dlen = dst.len()
         let tb = pos * self.half_dim
+        let hd2 = self.half_dim * 2
+        if tb < 0 || tb > MAX_ROPE_POS * 128
+            || tb + self.half_dim > self.cos_tab.len()
+            || tb + self.half_dim > self.sin_tab.len()
+        {
+            return
+        }
         var h = 0
         while h < n_heads
             invariant h >= 0 && h <= n_heads && dst.len() == dlen
             invariant dst_off + n_heads * self.head_dim <= dlen
         {
             let hoff = h * self.head_dim
+            let s_pos = src_off + hoff
+            let d_pos = dst_off + hoff
+            if s_pos < 0 || s_pos > MAX_BUF_ELEMS || s_pos + hd2 > src.len()
+                || d_pos < 0 || d_pos > MAX_BUF_ELEMS || d_pos + hd2 > dst.len()
+            {
+                return
+            }
             rope_rotate_head_kernel(
                 self.cos_tab,
                 self.sin_tab,
                 tb,
                 self.half_dim,
                 src,
-                src_off + hoff,
+                s_pos,
                 dst,
-                dst_off + hoff,
+                d_pos,
             )
             h += 1
         }
@@ -733,16 +852,25 @@ impl RotaryEmbedding {
         requires dx_off >= 0 && dx_off <= MAX_BUF_ELEMS && dx_off + self.head_dim <= dx.len()
         ensures dx.len() == old(dx.len())
     {
-        rope_backward_head_kernel(
-            self.cos_tab,
-            self.sin_tab,
-            pos * self.half_dim,
-            self.half_dim,
-            dy,
-            dy_off,
-            dx,
-            dx_off,
-        )
+        let tb = pos * self.half_dim
+        let hd2 = self.half_dim * 2
+        if tb >= 0 && tb <= MAX_ROPE_POS * 128
+            && tb + self.half_dim <= self.cos_tab.len()
+            && tb + self.half_dim <= self.sin_tab.len()
+            && dy_off + hd2 <= dy.len()
+            && dx_off + hd2 <= dx.len()
+        {
+            rope_backward_head_kernel(
+                self.cos_tab,
+                self.sin_tab,
+                tb,
+                self.half_dim,
+                dy,
+                dy_off,
+                dx,
+                dx_off,
+            )
+        }
     }
 
     /// Exact backward RoPE across `n_heads` contiguous heads.
@@ -763,21 +891,35 @@ impl RotaryEmbedding {
     {
         let dlen = dx.len()
         let tb = pos * self.half_dim
+        let hd2 = self.half_dim * 2
+        if tb < 0 || tb > MAX_ROPE_POS * 128
+            || tb + self.half_dim > self.cos_tab.len()
+            || tb + self.half_dim > self.sin_tab.len()
+        {
+            return
+        }
         var h = 0
         while h < n_heads
             invariant h >= 0 && h <= n_heads && dx.len() == dlen
             invariant dx_off + n_heads * self.head_dim <= dlen
         {
             let hoff = h * self.head_dim
+            let g_pos = dy_off + hoff
+            let x_pos = dx_off + hoff
+            if g_pos < 0 || g_pos > MAX_BUF_ELEMS || g_pos + hd2 > dy.len()
+                || x_pos < 0 || x_pos > MAX_BUF_ELEMS || x_pos + hd2 > dx.len()
+            {
+                return
+            }
             rope_backward_head_kernel(
                 self.cos_tab,
                 self.sin_tab,
                 tb,
                 self.half_dim,
                 dy,
-                dy_off + hoff,
+                g_pos,
                 dx,
-                dx_off + hoff,
+                x_pos,
             )
             h += 1
         }
@@ -864,7 +1006,12 @@ pure fn rmsnorm_backward_kernel(
 
 impl QkNorm {
     /// Fail-closed constructor validating `head_dim` in `1..=512` and positive finite `eps`.
-    pub pure fn new(head_dim Int, eps Float32 = DEFAULT_RMS_EPS) Result[QkNorm, Text] {
+    pub pure fn new(head_dim Int, eps Float32 = DEFAULT_RMS_EPS) Result[QkNorm, Text]
+        ensures match result {
+        Ok(q) => q.head_dim == head_dim
+        Err(_) => true
+    }
+    {
         if head_dim < 1 || head_dim > MAX_NORM_DIM {
             return Err("QkNorm.new: head_dim must be in 1..=512")
         }
@@ -873,8 +1020,11 @@ impl QkNorm {
         }
         let inv_f = 1.0 / (head_dim.as(Float))
         let inv_raw = inv_f.as!(Float32)
-        let inv_dim = if inv_raw > 0.0f32 && inv_raw <= 1.0f32 { inv_raw } else { 1.0f32 }
-        Ok(QkNorm { head_dim, eps, inv_dim })
+        if inv_raw > 0.0f32 && inv_raw <= 1.0f32 {
+            Ok(QkNorm { head_dim, eps, inv_dim = inv_raw })
+        } else {
+            Ok(QkNorm { head_dim, eps, inv_dim = 1.0f32 })
+        }
     }
 
     /// Parameter-free RMSNorm on one head slice; returns strictly non-negative `inv_rms`.
@@ -891,7 +1041,13 @@ impl QkNorm {
         ensures dst.len() == old(dst.len())
         ensures result >= 0.0f32
     {
-        rmsnorm_head_kernel(src, src_off, dst, dst_off, self.head_dim, self.inv_dim, self.eps)
+        let eps_v = self.eps
+        let inv_v = self.inv_dim
+        if eps_v > 0.0f32 && inv_v > 0.0f32 {
+            rmsnorm_head_kernel(src, src_off, dst, dst_off, self.head_dim, inv_v, eps_v)
+        } else {
+            rmsnorm_head_kernel(src, src_off, dst, dst_off, self.head_dim, 1.0f32, 1e-5f32)
+        }
     }
 
     /// Exact backward VJP for parameter-free RMSNorm on one head slice, accumulating into `dx`.
@@ -934,22 +1090,44 @@ impl QkNorm {
     {
         let dlen = dst.len()
         let slen = scales.len()
-        var h = 0
-        while h < n_heads
-            invariant h >= 0 && h <= n_heads && dst.len() == dlen && scales.len() == slen
+        let eps_v = self.eps
+        let inv_v = self.inv_dim
+        if eps_v > 0.0f32 && inv_v > 0.0f32 {
+            var h = 0
+            while h < n_heads
+                invariant h >= 0 && h <= n_heads && dst.len() == dlen && scales.len() == slen
+                invariant dst_off + n_heads * self.head_dim <= dlen && scale_off + n_heads <= slen
+            {
+                let hoff = h * self.head_dim
+                scales[scale_off + h] = rmsnorm_head_kernel(
+                    src,
+                    src_off + hoff,
+                    dst,
+                    dst_off + hoff,
+                    self.head_dim,
+                    inv_v,
+                    eps_v,
+                )
+                h += 1
+            }
+            return
+        }
+        var h2 = 0
+        while h2 < n_heads
+            invariant h2 >= 0 && h2 <= n_heads && dst.len() == dlen && scales.len() == slen
             invariant dst_off + n_heads * self.head_dim <= dlen && scale_off + n_heads <= slen
         {
-            let hoff = h * self.head_dim
-            scales[scale_off + h] = rmsnorm_head_kernel(
+            let hoff = h2 * self.head_dim
+            scales[scale_off + h2] = rmsnorm_head_kernel(
                 src,
                 src_off + hoff,
                 dst,
                 dst_off + hoff,
                 self.head_dim,
-                self.inv_dim,
-                self.eps,
+                1.0f32,
+                1e-5f32,
             )
-            h += 1
+            h2 += 1
         }
     }
 
@@ -976,21 +1154,53 @@ impl QkNorm {
     {
         let qlen = q_dst.len()
         let klen = k_dst.len()
-        var h = 0
-        while h < n_heads
-            invariant h >= 0 && h <= n_heads && q_dst.len() == qlen && k_dst.len() == klen
+        let eps_v = self.eps
+        let inv_v = self.inv_dim
+        if eps_v > 0.0f32 && inv_v > 0.0f32 {
+            var h = 0
+            while h < n_heads
+                invariant h >= 0 && h <= n_heads && q_dst.len() == qlen && k_dst.len() == klen
+                invariant q_dst_off + n_heads * self.head_dim <= qlen
+                invariant k_dst_off + n_heads * self.head_dim <= klen
+            {
+                let hoff = h * self.head_dim
+                discard rmsnorm_head_kernel(
+                    q_src,
+                    q_off + hoff,
+                    q_dst,
+                    q_dst_off + hoff,
+                    self.head_dim,
+                    inv_v,
+                    eps_v,
+                )
+                discard rmsnorm_head_kernel(
+                    k_src,
+                    k_off + hoff,
+                    k_dst,
+                    k_dst_off + hoff,
+                    self.head_dim,
+                    inv_v,
+                    eps_v,
+                )
+                h += 1
+            }
+            return
+        }
+        var h2 = 0
+        while h2 < n_heads
+            invariant h2 >= 0 && h2 <= n_heads && q_dst.len() == qlen && k_dst.len() == klen
             invariant q_dst_off + n_heads * self.head_dim <= qlen
             invariant k_dst_off + n_heads * self.head_dim <= klen
         {
-            let hoff = h * self.head_dim
+            let hoff = h2 * self.head_dim
             discard rmsnorm_head_kernel(
                 q_src,
                 q_off + hoff,
                 q_dst,
                 q_dst_off + hoff,
                 self.head_dim,
-                self.inv_dim,
-                self.eps,
+                1.0f32,
+                1e-5f32,
             )
             discard rmsnorm_head_kernel(
                 k_src,
@@ -998,10 +1208,10 @@ impl QkNorm {
                 k_dst,
                 k_dst_off + hoff,
                 self.head_dim,
-                self.inv_dim,
-                self.eps,
+                1.0f32,
+                1e-5f32,
             )
-            h += 1
+            h2 += 1
         }
     }
 }

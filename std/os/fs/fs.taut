@@ -11,6 +11,22 @@ import std.mem
 extern "C" fn taut_sys_fs_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
 extern "C" fn taut_sys_fs_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
 
+fn _fs_read_span_raw(fd Int, dst mem.MutSpan[UInt8]) Int {
+    let cap = dst.len()
+    if fd < 0 || cap <= 0 {
+        return 0
+    }
+    unsafe { taut_sys_fs_read_ptr(fd, dst.as_mut_ptr(), cap) }
+}
+
+fn _fs_write_span_raw(fd Int, src mem.Span[UInt8]) Int {
+    let count = src.len()
+    if fd < 0 || count <= 0 {
+        return 0
+    }
+    unsafe { taut_sys_fs_write_ptr(fd, src.as_ptr(), count) }
+}
+
 pub enum FsError {
     NotFound(Text)
     IoFailure(Text)
@@ -314,7 +330,7 @@ impl File {
         if cap <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_read_ptr(self.fd.raw(), dst.as_mut_ptr(), cap) }
+        let n = _fs_read_span_raw(self.fd.raw(), dst)
         if n < 0 {
             return Err(IoFailure("file read_into failed"))
         }
@@ -343,7 +359,7 @@ impl File {
         if count <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_write_ptr(self.fd.raw(), src.as_ptr(), count) }
+        let n = _fs_write_span_raw(self.fd.raw(), src)
         if n <= 0 {
             return Err(IoFailure("file write_span failed"))
         }
@@ -551,7 +567,9 @@ impl FileIo {
 }
 
 impl io.Reader for FileIo {
-    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError] {
+    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError]
+        ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
+    {
         let st = atomic_load(self.open_state, 2)
         if self.fd.raw() < 0 || st == 0 {
             return Err(io.IoError.Other("file handle is closed"))
@@ -563,7 +581,7 @@ impl io.Reader for FileIo {
         if cap <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_read_ptr(self.fd.raw(), dst.as_mut_ptr(), cap) }
+        let n = _fs_read_span_raw(self.fd.raw(), dst)
         if n < 0 {
             return Err(io.IoError.Other("file read failed"))
         }
@@ -575,7 +593,9 @@ impl io.Reader for FileIo {
 }
 
 impl io.Writer for FileIo {
-    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError] {
+    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError]
+        ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
+    {
         let st = atomic_load(self.open_state, 2)
         if self.fd.raw() < 0 || st == 0 {
             return Err(io.IoError.Other("file handle is closed"))
@@ -587,7 +607,7 @@ impl io.Writer for FileIo {
         if count <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_write_ptr(self.fd.raw(), src.as_ptr(), count) }
+        let n = _fs_write_span_raw(self.fd.raw(), src)
         if n <= 0 {
             return Err(io.IoError.Other("file write failed"))
         }
@@ -678,7 +698,9 @@ impl FileStream {
 }
 
 impl io.Reader for FileStream {
-    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError] {
+    fn read(inout self, inout dst mem.MutSpan[UInt8]) Result[Int, io.IoError]
+        ensures match result { Ok(n) => n >= 0 && n <= dst.len, Err(_) => true }
+    {
         let st = atomic_load(self.open_state, 2)
         if self.fd.raw() < 0 || st == 0 {
             return Err(io.IoError.Other("file handle is closed"))
@@ -690,7 +712,7 @@ impl io.Reader for FileStream {
         if cap <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_read_ptr(self.fd.raw(), dst.as_mut_ptr(), cap) }
+        let n = _fs_read_span_raw(self.fd.raw(), dst)
         if n < 0 {
             return Err(io.IoError.Other("file read failed"))
         }
@@ -702,7 +724,9 @@ impl io.Reader for FileStream {
 }
 
 impl io.Writer for FileStream {
-    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError] {
+    fn write(inout self, src mem.Span[UInt8]) Result[Int, io.IoError]
+        ensures match result { Ok(n) => n >= 0 && n <= src.len, Err(_) => true }
+    {
         let st = atomic_load(self.open_state, 2)
         if self.fd.raw() < 0 || st == 0 {
             return Err(io.IoError.Other("file handle is closed"))
@@ -714,7 +738,7 @@ impl io.Writer for FileStream {
         if count <= 0 {
             return Ok(0)
         }
-        let n = unsafe { taut_sys_fs_write_ptr(self.fd.raw(), src.as_ptr(), count) }
+        let n = _fs_write_span_raw(self.fd.raw(), src)
         if n <= 0 {
             return Err(io.IoError.Other("file write failed"))
         }

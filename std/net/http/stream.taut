@@ -16,7 +16,15 @@ pub record HttpStream {
 }
 
 impl HttpStream {
-    pub fn open(method Text, url Text, headers Text, body Text) HttpStream {
+    pub fn open(method Text, url Text, headers Text, body Text) HttpStream
+        ensures method.len() > 0 || result.handle.raw() == 0
+    {
+        if method.len() == 0 {
+            return HttpStream {
+                handle = HttpHandle.from(0),
+                open_state = atomic_new(0),
+            }
+        }
         let raw = sys_http_open(method, url, headers, body)
         HttpStream {
             handle = HttpHandle.from(raw),

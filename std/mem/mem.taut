@@ -218,11 +218,36 @@ pub record ScratchArena {
     used Int
 }
 
+pure fn _arena_next_cap(cur_cap Int, need Int) Int
+    requires need >= 0 && need <= 2147483656
+    ensures result >= need && result >= 64
+{
+    var new_cap = if cur_cap < 64 {
+        64
+    } else if cur_cap > 1073741824 {
+        if need >= 64 { need } else { 64 }
+    } else {
+        cur_cap * 2
+    }
+    while new_cap < need
+        invariant new_cap >= 64
+    {
+        if new_cap > 1073741824 {
+            new_cap = need
+        } else {
+            new_cap = new_cap * 2
+        }
+    }
+    new_cap
+}
+
 impl ScratchArena {
     /// Allocates a scratch arena backed by at least `cap` bytes (clamped to >= 64).
-    pub fn with_capacity(cap Int) ScratchArena {
+    pub fn with_capacity(cap Int) ScratchArena
+        ensures result.cap >= 64 && result.used == 0
+    {
         let c = if cap < 64 { 64 } else { cap }
-        let p = unsafe { raw_alloc(c).as(Int) }
+        let p = _arena_alloc_buf_raw(c)
         ScratchArena { buf = p, cap = c, used = 0 }
     }
 
@@ -233,51 +258,35 @@ impl ScratchArena {
     }
 
     /// 8-byte-aligned bump allocation; grows the backing buffer geometrically when needed.
-    pub fn alloc(inout self, n Int) ArenaSlice {
+    /// Preserves existing buffer untouched without NULL dereference if OS allocation fails.
+    pub fn alloc(inout self, n Int) ArenaSlice
+        ensures result.off >= 0 && result.len >= 0
+    {
         let req = if n < 0 { 0 } else if n > 1073741824 { 1073741824 } else { n }
         let cur_used = if self.used < 0 { 0 } else if self.used > 1073741824 { 1073741824 } else { self.used }
         let aligned = (cur_used + 7) & -8
-        let need = aligned + req
+        let safe_aligned = if aligned < 0 { 0 } else if aligned > 1073741832 { 1073741832 } else { aligned }
+        let need = safe_aligned + req
         if need > self.cap || self.buf == 0 {
-            var new_cap = if self.cap < 64 {
-                64
-            } else if self.cap > 1073741824 {
-                need
-            } else {
-                self.cap * 2
-            }
-            while new_cap < need {
-                if new_cap > 1073741824 {
-                    new_cap = need
-                } else {
-                    new_cap = new_cap * 2
-                }
-            }
-            let new_buf = unsafe { raw_alloc(new_cap).as(Int) }
-            if self.buf != 0 && cur_used > 0 {
-                unsafe {
-                    discard raw_memcpy(new_buf.as(MutPtr[UInt8]), self.buf.as(Ptr[UInt8]), cur_used)
-                }
-            }
-            if self.buf != 0 && self.cap > 0 {
-                unsafe {
-                    discard raw_free(self.buf.as(MutPtr[UInt8]), self.cap)
-                }
+            let new_cap = _arena_next_cap(self.cap, need)
+            let new_buf = _arena_grow_buf_raw(self.buf, self.cap, cur_used, new_cap)
+            if new_buf == 0 {
+                return ArenaSlice { off = 0, len = 0 }
             }
             self.buf = new_buf
             self.cap = new_cap
         }
         self.used = need
-        ArenaSlice { off = aligned, len = req }
+        ArenaSlice { off = safe_aligned, len = req }
     }
 
     /// Allocates an 8-byte-aligned zero-initialized slice of `n` bytes.
-    pub fn alloc_zeroed(inout self, n Int) ArenaSlice {
+    pub fn alloc_zeroed(inout self, n Int) ArenaSlice
+        ensures result.off >= 0 && result.len >= 0
+    {
         let sl = self.alloc(n)
         if sl.len > 0 && self.buf != 0 {
-            unsafe {
-                discard raw_memset(self.buf.wrapping_add(sl.off).as(MutPtr[UInt8]), 0, sl.len)
-            }
+            _arena_zero_slice_raw(self.buf, sl.off, sl.len)
         }
         sl
     }
@@ -305,122 +314,125 @@ impl ScratchArena {
 
     /// Bounds-checked unsigned byte read (`0..=255`), or `-1` if out of bounds.
     @borrow
-    pub fn read_u8(self, off Int) Int {
+    pub fn read_u8(self, off Int) Int
+        ensures -1 <= result && result <= 255
+    {
         if self.buf == 0 || off < 0 || off >= self.used {
             return -1
         }
-        unsafe { (ptr_read(self.buf.wrapping_add(off).as(Ptr[UInt8])).as(Int)) & 255 }
+        _arena_read_u8_raw(self.buf, off)
     }
 
     /// Bounds-checked byte write. Returns `false` if out of bounds.
-    pub fn write_u8(inout self, off Int, val Int) Bool {
+    pub fn write_u8(inout self, off Int, val Int) Bool
+        ensures !result || (off >= 0 && off < self.used)
+    {
         if self.buf == 0 || off < 0 || off >= self.used {
             return false
         }
-        unsafe {
-            ptr_write(self.buf.wrapping_add(off).as(MutPtr[UInt8]), (val & 255).as(UInt8))
-        }
+        _arena_write_u8_raw(self.buf, off, val)
         true
     }
 
     /// Bounds-checked little-endian 32-bit unsigned read (`0..=4294967295`), or `-1` if out of bounds.
     @borrow
-    pub fn read_u32_le(self, off Int) Int {
+    pub fn read_u32_le(self, off Int) Int
+        ensures result >= -1
+    {
         if self.buf == 0 || off < 0 || self.used < 4 || off > self.used - 4 {
             return -1
         }
-        unsafe {
-            let p = self.buf.wrapping_add(off).as(Ptr[UInt8])
-            let b0 = ptr_read(p).as(Int)
-            let b1 = ptr_read(ptr_add(p, 1)).as(Int)
-            let b2 = ptr_read(ptr_add(p, 2)).as(Int)
-            let b3 = ptr_read(ptr_add(p, 3)).as(Int)
-            b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
-        }
+        let b0 = _arena_read_u8_raw(self.buf, off)
+        let b1 = _arena_read_u8_raw(self.buf, off + 1)
+        let b2 = _arena_read_u8_raw(self.buf, off + 2)
+        let b3 = _arena_read_u8_raw(self.buf, off + 3)
+        let v = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+        if v < 0 { 0 } else { v }
     }
 
     /// Bounds-checked little-endian 32-bit write. Returns `false` if out of bounds.
-    pub fn write_u32_le(inout self, off Int, val Int) Bool {
+    pub fn write_u32_le(inout self, off Int, val Int) Bool
+        ensures !result || (off >= 0 && self.used >= 4 && off <= self.used - 4)
+    {
         if self.buf == 0 || off < 0 || self.used < 4 || off > self.used - 4 {
             return false
         }
-        unsafe {
-            let p = self.buf.wrapping_add(off).as(MutPtr[UInt8])
-            ptr_write(p, (val & 255).as(UInt8))
-            ptr_write(ptr_add(p, 1), ((val >> 8) & 255).as(UInt8))
-            ptr_write(ptr_add(p, 2), ((val >> 16) & 255).as(UInt8))
-            ptr_write(ptr_add(p, 3), ((val >> 24) & 255).as(UInt8))
-        }
+        _arena_write_u8_raw(self.buf, off, val & 255)
+        _arena_write_u8_raw(self.buf, off + 1, (val >> 8) & 255)
+        _arena_write_u8_raw(self.buf, off + 2, (val >> 16) & 255)
+        _arena_write_u8_raw(self.buf, off + 3, (val >> 24) & 255)
         true
     }
 
     /// Bounds-checked little-endian 64-bit read, or `0` if out of bounds.
     @borrow
-    pub fn read_u64_le(self, off Int) Int {
+    pub fn read_u64_le(self, off Int) Int
+        ensures (self.buf != 0 && off >= 0 && self.used >= 8 && off <= self.used - 8) || result == 0
+    {
         if self.buf == 0 || off < 0 || self.used < 8 || off > self.used - 8 {
             return 0
         }
-        unsafe {
-            let p = self.buf.wrapping_add(off).as(Ptr[UInt8])
-            var v = 0
-            var i = 0
-            while i < 8 {
-                let bi = ptr_read(ptr_add(p, i)).as(Int)
-                v = v | (bi << (i * 8))
-                i += 1
-            }
-            v
+        var v = 0
+        var i = 0
+        while i < 8
+            invariant 0 <= i && i <= 8 && self.buf != 0 && off >= 0 && self.used >= 8 && off <= self.used - 8
+        {
+            let bi = _arena_read_u8_raw(self.buf, off + i)
+            v = v | (bi << (i * 8))
+            i += 1
         }
+        v
     }
 
     /// Bounds-checked little-endian 64-bit write. Returns `false` if out of bounds.
-    pub fn write_u64_le(inout self, off Int, val Int) Bool {
+    pub fn write_u64_le(inout self, off Int, val Int) Bool
+        ensures !result || (off >= 0 && self.used >= 8 && off <= self.used - 8)
+    {
         if self.buf == 0 || off < 0 || self.used < 8 || off > self.used - 8 {
             return false
         }
-        unsafe {
-            let p = self.buf.wrapping_add(off).as(MutPtr[UInt8])
-            var i = 0
-            while i < 8 {
-                ptr_write(ptr_add(p, i), ((val >> (i * 8)) & 255).as(UInt8))
-                i += 1
-            }
+        var i = 0
+        while i < 8
+            invariant 0 <= i && i <= 8 && self.buf != 0 && off >= 0 && self.used >= 8 && off <= self.used - 8
+        {
+            _arena_write_u8_raw(self.buf, off + i, (val >> (i * 8)) & 255)
+            i += 1
         }
         true
     }
 
     /// Copies up to `min(s.len, len(src))` bytes from `src` into arena slice `s`.
-    pub fn copy_from_bytes(inout self, s ArenaSlice, src Bytes) Int {
+    pub fn copy_from_bytes(inout self, s ArenaSlice, src Bytes) Int
+        ensures result >= 0 && result <= src.len()
+    {
         if self.buf == 0 || self.used <= 0 || s.off < 0 || s.len <= 0 || s.off >= self.used {
             return 0
         }
         let avail = self.used - s.off
         let lim = if s.len < avail { s.len } else { avail }
-        let slen = bytes_len(src)
+        let slen = src.len()
         let n = if slen < lim { slen } else { lim }
         if n <= 0 { return 0 }
-        let sp = unsafe { bytes_ptr(src) }
-        unsafe {
-            discard raw_memcpy(self.buf.wrapping_add(s.off).as(MutPtr[UInt8]), sp, n)
-        }
+        _arena_copy_from_bytes_raw(self.buf, s.off, src, n)
         n
     }
 
     /// Copies arena slice `s` into an owned `Bytes` buffer.
     @borrow
-    pub fn to_bytes(self, s ArenaSlice) Bytes {
+    pub fn to_bytes(self, s ArenaSlice) Bytes
+        ensures (s.len > 0 && self.used > 0 && s.off >= 0 && s.off < self.used) || result.len() == 0
+    {
         if self.buf == 0 || self.used <= 0 || s.off < 0 || s.len <= 0 || s.off >= self.used {
-            return bytes_new(0)
+            let empty = Bytes.new(0)
+            return empty
         }
         let avail = self.used - s.off
         let n = if s.len < avail { s.len } else { avail }
-        if n <= 0 { return bytes_new(0) }
-        let out = bytes_filled(n, 0)
-        let dp = unsafe { bytes_ptr(out).as(MutPtr[UInt8]) }
-        unsafe {
-            discard raw_memcpy(dp, self.buf.wrapping_add(s.off).as(Ptr[UInt8]), n)
+        if n <= 0 {
+            let empty = Bytes.new(0)
+            return empty
         }
-        out
+        _arena_copy_to_bytes_raw(self.buf, s.off, n)
     }
 
     /// Frees the backing buffer and consumes the linear `ScratchArena`.

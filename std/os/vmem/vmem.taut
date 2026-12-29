@@ -135,13 +135,15 @@ fn _vmem_reserve_raw(mapped Int) MutPtr[UInt8] {
 }
 
 @target(os = "macos")
-fn _vmem_commit_raw(addr MutPtr[UInt8], length Int) Int {
-    unsafe { mprotect(addr, length.as!(USize), 3i32).as(Int) }
+fn _vmem_commit_raw(base MutPtr[UInt8], offset Int, length Int) MutPtr[UInt8] {
+    let target = unsafe { base.add(offset) }
+    let rc = unsafe { mprotect(target, length.as!(USize), 3i32).as(Int) }
+    if rc == 0 { target } else { 0.as(MutPtr[UInt8]) }
 }
 
 @target(os = "macos")
-fn _vmem_protect_raw(addr MutPtr[UInt8], length Int, prot Int) Int {
-    unsafe { mprotect(addr, length.as!(USize), (prot & 7).as(Int32)).as(Int) }
+fn _vmem_protect_raw(base MutPtr[UInt8], offset Int, length Int, prot Int) Int {
+    unsafe { mprotect(base.add(offset), length.as!(USize), (prot & 7).as(Int32)).as(Int) }
 }
 
 // Internal result pair returned by OS-specific `_vmem_map_file_raw`.
@@ -152,9 +154,9 @@ record VmemMapResult {
 }
 
 @target(os = "macos")
-fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
+fn _vmem_map_file_raw(path Text) VmemMapResult {
     // O_RDONLY = 0, SEEK_END = 2, PROT_READ = 1, MAP_PRIVATE = 2
-    let fd = unsafe { open(path, 0i32) }
+    let fd = unsafe { open(text_cstr_ptr(path), 0i32) }
     if fd < 0i32 {
         return VmemMapResult { base = 0.as(MutPtr[UInt8]), byte_len = ERR_OPEN_FAILED }
     }
@@ -290,19 +292,21 @@ fn _vmem_reserve_raw(mapped Int) MutPtr[UInt8] {
 }
 
 @target(os = "linux")
-fn _vmem_commit_raw(addr MutPtr[UInt8], length Int) Int {
-    unsafe { mprotect(addr, length.as!(USize), 3i32).as(Int) }
+fn _vmem_commit_raw(base MutPtr[UInt8], offset Int, length Int) MutPtr[UInt8] {
+    let target = unsafe { base.add(offset) }
+    let rc = unsafe { mprotect(target, length.as!(USize), 3i32).as(Int) }
+    if rc == 0 { target } else { 0.as(MutPtr[UInt8]) }
 }
 
 @target(os = "linux")
-fn _vmem_protect_raw(addr MutPtr[UInt8], length Int, prot Int) Int {
-    unsafe { mprotect(addr, length.as!(USize), (prot & 7).as(Int32)).as(Int) }
+fn _vmem_protect_raw(base MutPtr[UInt8], offset Int, length Int, prot Int) Int {
+    unsafe { mprotect(base.add(offset), length.as!(USize), (prot & 7).as(Int32)).as(Int) }
 }
 
 @target(os = "linux")
-fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
+fn _vmem_map_file_raw(path Text) VmemMapResult {
     // O_RDONLY = 0, SEEK_END = 2, PROT_READ = 1, MAP_PRIVATE = 2 (identical across x86_64/arm64/x86/riscv64)
-    let fd = unsafe { open(path, 0i32) }
+    let fd = unsafe { open(text_cstr_ptr(path), 0i32) }
     if fd < 0i32 {
         return VmemMapResult { base = 0.as(MutPtr[UInt8]), byte_len = ERR_OPEN_FAILED }
     }
@@ -446,17 +450,18 @@ fn _vmem_reserve_raw(mapped Int) MutPtr[UInt8] {
 }
 
 @target(os = "windows")
-fn _vmem_commit_raw(addr MutPtr[UInt8], length Int) Int {
+fn _vmem_commit_raw(base MutPtr[UInt8], offset Int, length Int) MutPtr[UInt8] {
     // MEM_COMMIT = 0x1000 (4096); PAGE_READWRITE = 0x04
-    let p = unsafe { VirtualAlloc(addr, length.as!(USize), 4096u32, 4u32) }
-    if !p.is_null() { 0 } else { -1 }
+    let target = unsafe { base.add(offset) }
+    let p = unsafe { VirtualAlloc(target, length.as!(USize), 4096u32, 4u32) }
+    if !p.is_null() { target } else { 0.as(MutPtr[UInt8]) }
 }
 
 @target(os = "windows")
-fn _vmem_protect_raw(addr MutPtr[UInt8], length Int, prot Int) Int {
+fn _vmem_protect_raw(base MutPtr[UInt8], offset Int, length Int, prot Int) Int {
     var old_prot UInt32 = 0u32
     let ok = unsafe {
-        VirtualProtect(addr, length.as!(USize), _vmem_win_prot(prot), mut_ptr_of(old_prot))
+        VirtualProtect(base.add(offset), length.as!(USize), _vmem_win_prot(prot), mut_ptr_of(old_prot))
     }
     if ok != 0i32 { 0 } else { -1 }
 }
@@ -468,10 +473,10 @@ record WinI64Box {
 }
 
 @target(os = "windows")
-fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
+fn _vmem_map_file_raw(path Text) VmemMapResult {
     // GENERIC_READ = 0x80000000 (2147483648), FILE_SHARE_READ = 1, OPEN_EXISTING = 3, FILE_ATTRIBUTE_NORMAL = 128
     let hfile = unsafe {
-        CreateFileA(path, 2147483648u32, 1u32, 0.as(MutPtr[UInt8]), 3u32, 128u32, 0.as(MutPtr[UInt8]))
+        CreateFileA(text_cstr_ptr(path), 2147483648u32, 1u32, 0.as(MutPtr[UInt8]), 3u32, 128u32, 0.as(MutPtr[UInt8]))
     }
     let hf = hfile.as(Int)
     if hf == 0 || hf.wrapping_as(ISize) == -1isize {
@@ -515,6 +520,47 @@ fn _vmem_unmap_file_raw(base MutPtr[UInt8], length Int) Int {
 // =========================================================================
 // Verified Page-Size & Alignment Helpers
 // =========================================================================
+
+fn _vmem_code_write_byte_raw(base MutPtr[UInt8], offset Int, b UInt8) {
+    _vmem_code_write_begin()
+    unsafe {
+        ptr_write(base.add(offset), b)
+    }
+    _vmem_code_write_end()
+}
+
+fn _vmem_code_write_bytes_raw(base MutPtr[UInt8], offset Int, data Bytes, n Int) {
+    if n <= 0 || n > data.len() {
+        return
+    }
+    let src = unsafe { bytes_ptr(data) }
+    _vmem_code_write_begin()
+    unsafe {
+        discard raw_memcpy(base.add(offset), src, n)
+    }
+    _vmem_code_write_end()
+}
+
+fn _vmem_mapped_read_byte_raw(base MutPtr[UInt8], offset Int) Int
+    ensures 0 <= result && result <= 255
+{
+    let b = unsafe { (ptr_read(base.add(offset).as(Ptr[UInt8])).as(Int)) & 255 }
+    if b < 0 { 0 } else if b > 255 { 255 } else { b }
+}
+
+fn _vmem_mapped_copy_bytes_raw(base MutPtr[UInt8], offset Int, length Int) Bytes
+    requires length >= 0
+{
+    if length <= 0 {
+        return Bytes.new(0)
+    }
+    let out = bytes_filled(length, 0)
+    let dst = unsafe { bytes_ptr(out).as(MutPtr[UInt8]) }
+    unsafe {
+        discard raw_memcpy(dst, base.add(offset).as(Ptr[UInt8]), length)
+    }
+    out
+}
 
 /// Returns the host OS virtual memory page size in bytes (always a power of two >= 4096).
 pub fn page_size() Int
@@ -626,34 +672,27 @@ impl WritableCodeMem {
     /// Writes a single byte at `offset` within `[0, self.byte_len)`. Returns `false` if out of bounds.
     pub fn write_byte(inout self, offset Int, b UInt8) Bool
         requires offset >= 0
+        ensures !result || (offset >= 0 && offset < self.byte_len)
     {
         if self.base.is_null() || offset < 0 || self.byte_len <= 0 || offset >= self.byte_len {
             return false
         }
-        _vmem_code_write_begin()
-        unsafe {
-            ptr_write(self.base.add(offset), b)
-        }
-        _vmem_code_write_end()
+        _vmem_code_write_byte_raw(self.base, offset, b)
         true
     }
 
     /// Copies all bytes of `data` into the code buffer starting at `offset`. Returns `false` if out of bounds.
     pub fn write_bytes(inout self, offset Int, data Bytes) Bool
         requires offset >= 0
+        ensures !result || (offset >= 0 && data.len() <= self.byte_len && offset <= self.byte_len - data.len())
     {
-        let n = bytes_len(data)
+        let n = data.len()
         if self.base.is_null() || offset < 0 || self.byte_len < 0 || n < 0 || n > self.byte_len
             || offset > self.byte_len - n {
             return false
         }
         if n == 0 { return true }
-        let src = unsafe { bytes_ptr(data) }
-        _vmem_code_write_begin()
-        unsafe {
-            discard raw_memcpy(self.base.add(offset), src, n)
-        }
-        _vmem_code_write_end()
+        _vmem_code_write_bytes_raw(self.base, offset, data, n)
         true
     }
 
@@ -808,14 +847,14 @@ impl VirtualRegion {
     /// Commits `[offset, offset + length)` as read+write (`PROT_RW`).
     pub fn commit(inout self, offset Int, length Int) Result[Int, Int]
         requires offset >= 0 && length > 0
+        ensures match result { Ok(_) => offset >= 0 && length > 0 && length <= self.mapped_len, Err(e) => e < 0 }
     {
         if self.base.is_null() || offset < 0 || self.mapped_len < 0 || length <= 0 || length > self.mapped_len
             || offset > self.mapped_len - length {
             return Err(ERR_OUT_OF_BOUNDS)
         }
-        let target = unsafe { self.base.add(offset) }
-        let rc = _vmem_commit_raw(target, length)
-        if rc != 0 {
+        let target = _vmem_commit_raw(self.base, offset, length)
+        if target.is_null() {
             return Err(ERR_PROTECT)
         }
         Ok(target.as(Int))
@@ -824,12 +863,13 @@ impl VirtualRegion {
     /// Updates memory protection on `[offset, offset + length)` using `PROT_*` flags.
     pub fn protect(inout self, offset Int, length Int, prot Int) Result[Int, Int]
         requires offset >= 0 && length > 0 && 0 <= prot && prot <= 7
+        ensures match result { Ok(rc) => rc == 0 && length <= self.mapped_len, Err(e) => e < 0 }
     {
         if self.base.is_null() || offset < 0 || self.mapped_len < 0 || length <= 0 || length > self.mapped_len
             || offset > self.mapped_len - length {
             return Err(ERR_OUT_OF_BOUNDS)
         }
-        let rc = _vmem_protect_raw(unsafe { self.base.add(offset) }, length, prot)
+        let rc = _vmem_protect_raw(self.base, offset, length, prot)
         if rc != 0 {
             return Err(ERR_PROTECT)
         }
@@ -861,8 +901,13 @@ pub record MappedFile {
 impl MappedFile {
     /// Opens and maps a read-only file into the process address space with zero heap path copy.
     /// The underlying OS file descriptor / handle is closed immediately after mapping.
-    pub fn open(path Text) Result[MappedFile, Int] {
-        let plen = len(path)
+    pub fn open(path Text) Result[MappedFile, Int]
+        ensures match result {
+        Ok(f) => f.byte_len >= 0 && path.len() > 0
+        Err(e) => e < 0
+    }
+    {
+        let plen = path.len()
         if plen <= 0 {
             return Err(ERR_INVALID_ARG)
         }
@@ -876,7 +921,7 @@ impl MappedFile {
             }
             i += 1
         }
-        let res = unsafe { _vmem_map_file_raw(text_cstr_ptr(path)) }
+        let res = _vmem_map_file_raw(path)
         if res.byte_len < 0 {
             return Err(res.byte_len)
         }
@@ -922,30 +967,30 @@ impl MappedFile {
         if self.base.is_null() || offset < 0 || self.byte_len <= 0 || offset >= self.byte_len {
             return -1
         }
-        unsafe { (ptr_read(self.base.add(offset).as(Ptr[UInt8])).as(Int)) & 255 }
+        _vmem_mapped_read_byte_raw(self.base, offset)
     }
 
     /// Copies `[offset, offset + length)` into a newly owned `Bytes` buffer with full bounds checking.
     @mem.borrow
     pub fn copy_to_bytes(self, offset Int, length Int) Result[Bytes, Int]
         requires offset >= 0 && length >= 0
+        ensures match result {
+        Ok(_) => length <= self.byte_len && offset <= self.byte_len - length
+        Err(e) => e < 0
+    }
     {
         if offset < 0 || length < 0 || self.byte_len < 0 || length > self.byte_len
             || offset > self.byte_len - length {
             return Err(ERR_OUT_OF_BOUNDS)
         }
         if length == 0 {
-            return Ok(bytes_new(0))
+            let empty = Bytes.new(0)
+            return Ok(empty)
         }
         if self.base.is_null() {
             return Err(ERR_INVALID_ARG)
         }
-        let out = bytes_filled(length, 0)
-        let dst = unsafe { bytes_ptr(out).as(MutPtr[UInt8]) }
-        unsafe {
-            discard raw_memcpy(dst, self.base.add(offset).as(Ptr[UInt8]), length)
-        }
-        Ok(out)
+        Ok(_vmem_mapped_copy_bytes_raw(self.base, offset, length))
     }
 
     /// Unmaps the file view (consumes the linear `MappedFile` handle).

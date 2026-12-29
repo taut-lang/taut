@@ -6,13 +6,14 @@ import std.os.io
 import std.os.path
 
 pub record AuditCovCli {
-    pub tautc_path Text
-    pub std_dir    Text
-    pub cache_dir  Text
-    pub check_all  Bool
-    pub json_out   Text
-    pub root_dir   Text
-    pub show_help  Bool
+    pub tautc_path     Text
+    pub std_dir        Text
+    pub cache_dir      Text
+    pub allowlist_path Text
+    pub check_all      Bool
+    pub json_out       Text
+    pub root_dir       Text
+    pub show_help      Bool
 }
 
 impl AuditCovCli {
@@ -20,6 +21,7 @@ impl AuditCovCli {
         var tautc_path = ""
         var std_dir = ""
         var cache_dir = ""
+        var allowlist_path = ""
         var check_all = false
         var json_out = ""
         var root_dir = "."
@@ -57,6 +59,14 @@ impl AuditCovCli {
                 cache_dir = argv[i]
             } else if tok.starts_with("--cache-dir=") {
                 cache_dir = tok[12..]
+            } else if tok == "--allowlist" {
+                if i + 1 >= argv.len() {
+                    return Err("option `--allowlist` requires a file path argument")
+                }
+                i += 1
+                allowlist_path = argv[i]
+            } else if tok.starts_with("--allowlist=") {
+                allowlist_path = tok[12..]
             } else if tok == "--json" {
                 if i + 1 >= argv.len() {
                     return Err("option `--json` requires a file path argument")
@@ -82,6 +92,7 @@ impl AuditCovCli {
                 tautc_path,
                 std_dir,
                 cache_dir,
+                allowlist_path,
                 check_all,
                 json_out,
                 root_dir,
@@ -91,7 +102,8 @@ impl AuditCovCli {
 
     pub fn print_help() {
         io.println("usage: audit_std_formal_coverage [-h] [--tautc TAUTC] [--std STD]")
-        io.println("                                 [--cache-dir CACHE_DIR] [--all] [--json JSON]")
+        io.println("                                 [--cache-dir CACHE_DIR] [--allowlist PATH]")
+        io.println("                                 [--all] [--json JSON]")
         io.println("")
         io.println("Permanent regression gate for `std/` formal verification proof coverage.")
         io.println("")
@@ -100,7 +112,8 @@ impl AuditCovCli {
         io.println("  --tautc TAUTC          Path to Pure-Taut `tautc` compiler binary")
         io.println("  --std STD              Path to `std/` directory (default: ./std)")
         io.println("  --cache-dir CACHE_DIR  Optional persistent verification cache dir")
-        io.println("  --all                  Also enforce non-regression proved floors across partially-verifiable `std/` packages")
+        io.println("  --allowlist PATH       Rule A-12 allowlist file (default: verify/std_proof_coverage_allowlist.txt)")
+        io.println("  --all                  Also enforce non-regression proved floors & full 43-pkg Rule A-12 allowlist")
         io.println("  --json JSON            Optional path to write full JSON summary")
         io.println("  --root ROOT            Repository root directory (default: .)")
     }
@@ -141,7 +154,18 @@ impl AuditCovCli {
             }
             self.cache_dir
         }
-        let auditor = CoverageAuditor.new(self.root_dir, tautc, resolved_std, resolved_cache)
+        let resolved_allowlist = if self.allowlist_path.is_empty() {
+            path.Path.join(self.root_dir, "verify/std_proof_coverage_allowlist.txt")
+        } else {
+            self.allowlist_path
+        }
+        let auditor = CoverageAuditor.with_allowlist(
+            self.root_dir,
+            tautc,
+            resolved_std,
+            resolved_cache,
+            resolved_allowlist
+        )
         let rc = auditor.run_gate(self.check_all, self.json_out)
         if cleanup_cache {
             discard fs.remove_dir_all(resolved_cache)

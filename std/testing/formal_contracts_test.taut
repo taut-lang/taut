@@ -3,6 +3,7 @@
 import std.collections
 import std.core
 import std.encoding.json
+import std.io
 import std.log
 import std.net.ws
 import std.os.args
@@ -219,6 +220,54 @@ fn test_sync_and_unix_socket_boundary_guards() {
     }
     assert match os_net.unix_connect("") {
         Err(e) => e < 0
+        Ok(_) => false
+    }
+}
+
+@test
+fn test_wave2_float_div_iter_and_io_bounded_contracts() {
+    // 1. Finite Float / Float32 division contracts across positive and negative divisors
+    let d64_pos = (1000.0) / (4.0)
+    assert d64_pos.is_finite() && d64_pos == 250.0
+    let d64_neg = (-1000.0) / (-4.0)
+    assert d64_neg.is_finite() && d64_neg == 250.0
+    let d32_pos = (1000.0f32) / (4.0f32)
+    assert d32_pos.is_finite() && d32_pos == 250.0f32
+    let d32_neg = (-1000.0f32) / (-4.0f32)
+    assert d32_neg.is_finite() && d32_neg == 250.0f32
+
+    // 2. Lean-verified lazy iterator combinators (`std/core/iter.taut`)
+    var it1 = core.filter_iter(core.range_iter(1, 10), |x| x % 2 == 0)
+    let evens = core.iter_collect(it1)
+    assert evens.len() == 4 && evens[0] == 2 && evens[3] == 8
+
+    var it2 = core.list_iter(evens)
+    assert core.iter_fold(it2, 0, |acc, v| acc + v) == 20
+
+    var it3 = core.list_iter(evens)
+    assert core.iter_any(it3, |v| v == 6)
+    var it4 = core.list_iter(evens)
+    assert core.iter_all(it4, |v| v % 2 == 0)
+    var it5 = core.list_iter(evens)
+    assert (core.iter_find(it5, |v| v > 4) ?? -1) == 6
+    var it6 = core.list_iter(evens)
+    assert (core.iter_nth(it6, 2) ?? -1) == 6
+
+    // 3. Set.for_each bounded traversal
+    var s = collections.Set[Int].new()
+    s.insert(10)
+    s.insert(20)
+    s.for_each(|v| { assert v == 10 || v == 20 })
+
+    // 4. io.read_to_bytes_bounded enforces max_bytes DoS ceiling cleanly
+    var cur_ok = io.Cursor.from_text("hello")
+    match io.read_to_bytes_bounded(cur_ok, 5) {
+        Ok(b) => { assert b.len() == 5 }
+        Err(_) => { assert false }
+    }
+    var cur_lim = io.Cursor.from_text("hello-too-long")
+    assert match io.read_to_bytes_bounded(cur_lim, 5) {
+        Err(_) => true
         Ok(_) => false
     }
 }

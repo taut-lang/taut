@@ -46,7 +46,7 @@ pub fn argv() List[Text] {
 /// Returns command-line arguments passed after the program name (`argv[1..]`).
 pub fn program_args() List[Text] {
     let all = sys_args()
-    let n = len(all)
+    let n = all.len()
     if n <= 1 {
         let empty List[Text] = []
         return empty
@@ -54,9 +54,9 @@ pub fn program_args() List[Text] {
     var out List[Text] = []
     var i = 1
     while i < n
-        invariant 1 <= i && i <= n
+        invariant 1 <= i && i <= n && n == all.len() && out.len() == i - 1
     {
-        out = push(out, all[i])
+        out.push(all[i])
         i += 1
     }
     out

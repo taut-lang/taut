@@ -1621,3 +1621,209 @@ pub fn rt_neg_malformed(x Int) { let y = x; discard y }
     assert cov.entries[6].fn_name == "rt_neg_malformed"
         && cov.entries[6].gap_reason.tag() == CoverageGapReason.BrokenExternalLeanPin.tag()
 }
+
+@test
+fn test_stage3_unit_delegation_and_ptr_atomic_coverage_controls() {
+    let root = cov_test_repo_root()
+    // 1. Positive controls: verified Unit/@ffi.export delegation shells + Ptr/MutPtr/AtomicInt contracts
+    let pos_src = """
+import std.ffi
+
+pub type Handle = USize
+impl Handle {
+    pub pure fn from_int(v Int) Handle { Handle.from(v.wrapping_as(USize)) }
+    pub pure fn is_null(self) Bool { self.raw() == 0usize }
+    pub fn work(self, n Int) Int
+        ensures result >= 0
+    {
+        if n >= 0 { n } else { 0 }
+    }
+}
+
+pub fn proved_impure_worker(x Int) Int
+    ensures result >= 0
+{
+    var local_b UInt8 = (x & 255).as(UInt8)
+    let mp = MutPtr.of(local_b)
+    let a = AtomicInt.new(0)
+    a.store(1, 0)
+    discard mp.is_null()
+    if x >= 0 { x } else { 0 }
+}
+
+@ffi.export("c_wrap_worker")
+pub fn c_wrap_worker(x Int) {
+    discard proved_impure_worker(x)
+}
+
+@ffi.export("c_wrap_handle")
+pub fn c_wrap_handle(h Int, n Int) {
+    let hh = Handle.from_int(h)
+    if hh.is_null() { return }
+    discard hh.work(n)
+}
+
+@ffi.export("c_wrap_chain")
+pub fn c_wrap_chain(x Int) {
+    c_wrap_worker(x)
+}
+
+@ffi.export("c_noop_stub")
+pub fn c_noop_stub() {}
+"""
+    let cov_pos = match ProofCoverageReporter.analyze_source("stage3_unit_pos.taut", pos_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    if !(cov_pos.total_fns == 8 && cov_pos.auto_proved == 8 && cov_pos.needs_proof == 0
+        && cov_pos.require_full_coverage().is_ok()) {
+        io.println(cov_pos.render_markdown())
+        assert false
+    }
+
+    // 2. Mandatory Fail-Closed Negative Controls (ALL MUST stay NeedsProofOrSpec / UnsafeOrExtern!)
+    let neg_src = """
+extern "C" { fn c_raw_ext_hook(x Int) }
+
+pub record GoodBox { pub v Int }
+impl GoodBox {
+    pub pure fn act(self) Int ensures result == self.v { self.v }
+}
+pub record BadBox { pub v Int }
+impl BadBox {
+    pub fn act(self) Int { self.v + 1 }
+}
+
+pub fn proved_pos_only(x Int) Int
+    requires x > 0
+    ensures result > 0
+{
+    x
+}
+
+pub fn unproved_callee(x Int) Int {
+    if x > 0 { x } else { 0 }
+}
+
+// NEG 1a: Unit wrapper calling unproved `NeedsProofOrSpec` callee -> MUST stay NeedsProofOrSpec!
+pub fn neg1_calls_unproved(x Int) {
+    discard unproved_callee(x)
+}
+
+// NEG 1b: Unit wrapper calling unproved `BadBox.act` despite proved `GoodBox.act` -> MUST stay NeedsProofOrSpec!
+pub fn neg1b_method_collision_unproved(b BadBox) {
+    discard b.act()
+}
+
+// NEG 2a: Unit wrapper with unproved division trap -> MUST stay NeedsProofOrSpec!
+pub fn neg2a_div_trap(a Int, b Int) {
+    discard proved_pos_only(a / b)
+}
+
+// NEG 2b: Unit wrapper with unproved OOB index trap -> MUST stay NeedsProofOrSpec!
+pub fn neg2b_oob_trap(xs List[Int], i Int) {
+    discard proved_pos_only(xs[i])
+}
+
+// NEG 3a: Unit wrapper with unproved `while true` loop -> MUST stay NeedsProofOrSpec!
+pub fn neg3a_while_true(x Int) {
+    while true {
+        discard proved_pos_only(1)
+    }
+}
+
+// NEG 3b: Unit wrapper with `while true invariant true` loop -> MUST STILL stay NeedsProofOrSpec!
+pub fn neg3b_while_true_inv(x Int) {
+    while true
+        invariant true
+    {
+        discard proved_pos_only(1)
+    }
+}
+
+// NEG 4a: Unit wrapper with `unsafe { ... }` block -> MUST stay UnsafeOrExtern!
+pub fn neg4a_unsafe_block(x Int) {
+    unsafe { discard proved_pos_only(1) }
+}
+
+// NEG 4b: Unit wrapper with direct `extern "C"` call -> MUST stay UnsafeOrExtern!
+pub fn neg4b_direct_extern_call(x Int) {
+    c_raw_ext_hook(x)
+}
+
+// NEG 5: Unit wrapper with diagnostic error (violated callee `requires x > 0`) -> MUST stay NeedsProofOrSpec!
+pub fn neg5_diag_requires_fail(x Int) {
+    discard proved_pos_only(x)
+}
+"""
+    let cov_neg = match ProofCoverageReporter.analyze_source("stage3_unit_neg.taut", neg_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Proved entries: GoodBox.act (auto), proved_pos_only (auto) -> exactly 2 auto_proved.
+    // All 12 remaining entries (c_raw_ext_hook, BadBox.act, unproved_callee, neg1..neg5) MUST be NeedsProofOrSpec!
+    if !(cov_neg.total_fns == 14 && cov_neg.auto_proved == 2 && cov_neg.needs_proof == 12) {
+        io.println(cov_neg.render_markdown())
+        assert false
+    }
+    var i = 0
+    var saw_neg4a = false
+    var saw_neg4b = false
+    var saw_neg5 = false
+    while i < cov_neg.entries.len() {
+        let e = cov_neg.entries[i]
+        if e.fn_name.starts_with("neg") {
+            assert e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+            if e.fn_name == "neg4a_unsafe_block" {
+                assert e.gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+                saw_neg4a = true
+            }
+            if e.fn_name == "neg4b_direct_extern_call" {
+                assert e.gap_reason.tag() == CoverageGapReason.UnsafeOrExtern.tag()
+                saw_neg4b = true
+            }
+            if e.fn_name == "neg5_diag_requires_fail" {
+                assert e.gap_reason.tag() == CoverageGapReason.UnprovedObligation.tag()
+                saw_neg5 = true
+            }
+        }
+        i = d_inc(i)
+    }
+    assert saw_neg4a && saw_neg4b && saw_neg5
+
+    // Multi-hop pure inout delegation convergence regression (`packages/taut-wasm` 5-hop chain):
+    // Monotonic Jacobi fixpoint MUST converge past 3 hops without dropping outer delegators.
+    let hop_src = """
+pub record Buf {
+    pub xs List[Int]
+}
+
+impl Buf {
+    pub pure fn push0(inout self, v Int)
+        ensures self.xs.len() >= old(self.xs.len())
+    {
+        self.xs.push(v)
+    }
+
+    pub pure fn hop1(inout self, v Int) { self.push0(v) }
+    pub pure fn hop2(inout self, v Int) { self.hop1(v) }
+    pub pure fn hop3(inout self, v Int) { self.hop2(v) }
+    pub pure fn hop4(inout self, v Int) { self.hop3(v) }
+    pub pure fn hop5(inout self, v Int) { self.hop4(v) }
+}
+"""
+    let cov_hop = match ProofCoverageReporter.analyze_source("stage3_multi_hop.taut", hop_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov_hop.total_fns == 6 && cov_hop.auto_proved == 6 && cov_hop.needs_proof == 0
+}

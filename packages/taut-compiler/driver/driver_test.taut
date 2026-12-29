@@ -2693,3 +2693,50 @@ fn test_bare_fn_and_method_same_name_clause_isolation() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_stage3_unit_delegation_end_to_end_controls() {
+    let root = find_driver_dir_for_tests()
+    let pos_src = """
+pub fn helper_nonneg(x Int) Int
+    ensures result >= 0
+{
+    var b UInt8 = 0u8
+    let mp = MutPtr.of(b)
+    let a = AtomicInt.new(0)
+    a.store(1, 0)
+    discard mp.is_null()
+    if x >= 0 { x } else { 0 }
+}
+
+@ffi.export("c_entry_helper")
+pub fn c_entry_helper(x Int) {
+    discard helper_nonneg(x)
+}
+"""
+    let cov_ok = match ProofCoverageReporter.analyze_source("e2e_unit_ok.taut", pos_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov_ok.total_fns == 2 && cov_ok.auto_proved == 2 && cov_ok.needs_proof == 0
+        && cov_ok.require_full_coverage().is_ok()
+
+    let neg_src = """
+extern "C" { fn ext_side_effect(x Int) }
+pub fn unproved_body(x Int) Int { x + 1 }
+pub fn bad_wrap_unproved(x Int) { discard unproved_body(x) }
+pub fn bad_wrap_extern(x Int) { ext_side_effect(x) }
+"""
+    let cov_bad = match ProofCoverageReporter.analyze_source("e2e_unit_bad.taut", neg_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov_bad.total_fns == 4 && cov_bad.auto_proved == 0 && cov_bad.needs_proof == 4
+        && cov_bad.require_full_coverage().is_err()
+}

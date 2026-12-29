@@ -743,8 +743,7 @@ impl Resolver {
                         Some(pt) => { return pt }
                         None => {}
                     }
-                    if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map" | "Set" | "AtomicInt" | "Mutex" |
-                        "Channel") {
+                    if type_qual_name.match("TextBuilder" | "Bytes" | "List" | "Map" | "Set" | "Mutex" | "Channel") {
                         return self.types.lookup_named_type(type_qual_name)
                     }
                     if type_qual_name == "Text"
@@ -796,21 +795,6 @@ impl Resolver {
             || recv_t.name == "Span" || recv_t.name.starts_with("Span[")
             || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
             return self.types.ty_int()
-        }
-        if en.text.match("read" | "read_volatile") && en.args.len() == 0
-            && (recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[") || recv_t.name.starts_with("MutPtr[")) {
-            if recv_t.elem.raw() > 0 { return recv_t.elem }
-            if recv_t.name.contains("[UInt8]") || recv_t.name.contains("[Byte]") {
-                return self.types.lookup_named_type("UInt8")
-            }
-            if recv_t.name.contains("[UInt32]") { return self.types.lookup_named_type("UInt32") }
-            if recv_t.name.contains("[UInt16]") { return self.types.lookup_named_type("UInt16") }
-            if recv_t.name.contains("[UInt64]") { return self.types.lookup_named_type("UInt64") }
-            return self.types.ty_int()
-        }
-        if en.text.match("write" | "write_volatile") && en.args.len() == 1
-            && (recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[") || recv_t.name.starts_with("MutPtr[")) {
-            return self.types.ty_unit()
         }
         if en.text == "as_ptr" && en.args.len() == 0
             && (recv_t.name == "Span" || recv_t.name.starts_with("Span[")
@@ -884,6 +868,17 @@ impl Resolver {
                 )
                 return self.subst_method_ret_for_owner_inst(arena, recv_owner, recv_id, mi.decl_id, rty)
             }
+            None => {}
+        }
+        match self.resolve_builtin_ptr_or_atomic_instance_call(
+            eid,
+            recv_id,
+            recv_t,
+            recv_owner,
+            en.text,
+            en.args.len()
+        ) {
+            Some(at) => { return at }
             None => {}
         }
         self.types.ty_unknown()

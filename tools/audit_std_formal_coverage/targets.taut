@@ -3,8 +3,19 @@
 import std.encoding.json
 import std.text
 
-pub const AGGREGATE_MIN_PROVED Int = 2495
-pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1762
+pub const AGGREGATE_MIN_PROVED Int = 2563
+pub const AGGREGATE_MIN_EXACT_CONTRACTS Int = 1823
+
+pub record CoverageGapItem {
+    pub fn_name    Text
+    pub gap_reason Text
+}
+
+impl CoverageGapItem {
+    pub pure fn new(fn_name Text, gap_reason Text) CoverageGapItem {
+        CoverageGapItem { fn_name, gap_reason }
+    }
+}
 
 pub record CoverageTarget {
     pub path      Text
@@ -26,6 +37,7 @@ pub record CoverageMetrics {
     pub exact_auto_contracts Int
     pub full_coverage_ok     Bool
     pub error                Text
+    pub uncovered            List[CoverageGapItem]
     pub raw_json             json.JsonValue
 }
 
@@ -43,6 +55,7 @@ impl CoverageMetrics {
             exact_auto_contracts = 0,
             full_coverage_ok = false,
             error = err_msg,
+            uncovered = [],
             raw_json = obj
         }
     }
@@ -51,6 +64,25 @@ impl CoverageMetrics {
         ensures result.target.len() == target.len()
     {
         let err_msg = val.get_str("error") ?? ""
+        var uncovered List[CoverageGapItem] = []
+        match val.get("entries") {
+            Some(json.JsonValue.JArr(items)) => {
+                var i = 0
+                while i < items.len()
+                    invariant 0 <= i && i <= items.len()
+                {
+                    let entry = items[i]
+                    let bucket = entry.get_str("bucket") ?? ""
+                    if bucket == "NeedsProofOrSpec" {
+                        let fn_name = entry.get_str("fn_name") ?? ""
+                        let gap_reason = entry.get_str("gap_reason") ?? "unknown"
+                        uncovered.push(CoverageGapItem.new(fn_name, gap_reason))
+                    }
+                    i += 1
+                }
+            }
+            _ => {}
+        }
         CoverageMetrics {
             target,
             total_fns = val.get_int("total_fns") ?? 0,
@@ -60,6 +92,7 @@ impl CoverageMetrics {
             exact_auto_contracts = val.get_int("exact_auto_contracts") ?? 0,
             full_coverage_ok = val.get_bool("full_coverage_ok") ?? false,
             error = err_msg,
+            uncovered,
             raw_json = val
         }
     }
@@ -72,6 +105,42 @@ impl CoverageMetrics {
 
     pub pure fn proved(self) Int {
         wrapping { self.auto_proved + self.external_lean }
+    }
+
+    pub pure fn ffi_count(self) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.uncovered.len()
+            invariant 0 <= i && i <= self.uncovered.len() && cnt >= 0
+        {
+            if self.uncovered[i].gap_reason == "unsafe_or_extern" {
+                if cnt < 9223372036854775807 {
+                    cnt += 1
+                }
+            }
+            i += 1
+        }
+        cnt
+    }
+
+    pub pure fn safe_gap_count(self) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.uncovered.len()
+            invariant 0 <= i && i <= self.uncovered.len() && cnt >= 0
+        {
+            if self.uncovered[i].gap_reason != "unsafe_or_extern" {
+                if cnt < 9223372036854775807 {
+                    cnt += 1
+                }
+            }
+            i += 1
+        }
+        cnt
     }
 
     pub pure fn certified_ok(self, rc Int, min_fns Int) Bool {
@@ -175,12 +244,13 @@ impl CoverageInventory {
     }
 
     pub pure fn certified_100_modules() List[CoverageTarget]
-        ensures result.len() == 29
+        ensures result.len() == 31
     {
         var xs List[CoverageTarget] = []
         xs.push(CoverageTarget.new("std/net/http/http_hardened.taut", 2))
         xs.push(CoverageTarget.new("std/net/http/http_wire_server.taut", 2))
         xs.push(CoverageTarget.new("std/net/http/staged_close.taut", 6))
+        xs.push(CoverageTarget.new("std/net/http/stream.taut", 7))
         xs.push(CoverageTarget.new("std/core/view.taut", 8))
         xs.push(CoverageTarget.new("std/os/fs/dir_root.taut", 9))
         xs.push(CoverageTarget.new("std/collections/algo_sort_by.taut", 10))
@@ -204,6 +274,7 @@ impl CoverageInventory {
         xs.push(CoverageTarget.new("std/core/float_methods.taut", 21))
         xs.push(CoverageTarget.new("std/collections/bitvec.taut", 24))
         xs.push(CoverageTarget.new("std/collections/heap.taut", 26))
+        xs.push(CoverageTarget.new("std/core/iter.taut", 27))
         xs.push(CoverageTarget.new("std/net/http/http.taut", 39))
         xs.push(CoverageTarget.new("std/collections/bytes.taut", 44))
         xs.push(CoverageTarget.new("std/core/algebra.taut", 60))
@@ -214,18 +285,18 @@ impl CoverageInventory {
         ensures result.len() == 18
     {
         var xs List[CoverageTarget] = []
-        xs.push(CoverageTarget.new("std/core", 590))
+        xs.push(CoverageTarget.new("std/core", 600))
         xs.push(CoverageTarget.new("std/collections", 340))
-        xs.push(CoverageTarget.new("std/net/http", 190))
-        xs.push(CoverageTarget.new("std/os/fs", 95))
-        xs.push(CoverageTarget.new("std/os/net", 74))
+        xs.push(CoverageTarget.new("std/net/http", 191))
+        xs.push(CoverageTarget.new("std/os/fs", 101))
+        xs.push(CoverageTarget.new("std/os/net", 101))
         xs.push(CoverageTarget.new("std/sync", 54))
-        xs.push(CoverageTarget.new("std/io", 50))
+        xs.push(CoverageTarget.new("std/io", 51))
         xs.push(CoverageTarget.new("std/net/async_net", 34))
-        xs.push(CoverageTarget.new("std/mem", 25))
+        xs.push(CoverageTarget.new("std/mem", 41))
         xs.push(CoverageTarget.new("std/testing", 21))
         xs.push(CoverageTarget.new("std/context", 21))
-        xs.push(CoverageTarget.new("std/os/vmem", 20))
+        xs.push(CoverageTarget.new("std/os/vmem", 27))
         xs.push(CoverageTarget.new("std/freestanding", 18))
         xs.push(CoverageTarget.new("std/net/reactor", 16))
         xs.push(CoverageTarget.new("std/os/process", 9))

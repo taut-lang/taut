@@ -952,6 +952,7 @@ fn cov_try_analyze_pkg_unit_bundled(
         comb_parsed.arena, comb_parsed.program.decls, comb_rep, comb_eps, comb_vidx,
         audit_root, pdir, 0, comb_auto_loops, comb_auto_recs
     )
+    let pkg_efns = cov_collect_extern_fns(comb_parsed.arena)
     let pkg_pfx = bp.pkg_name ++ "__"
     var out_entries List[ProofCoverageEntry] = []
     pi = 0
@@ -984,6 +985,7 @@ fn cov_try_analyze_pkg_unit_bundled(
                     auto_loops = cov_slice_auto_loops_abs(comb_auto_loops, fsp.start_off, fsp.line_cnt)
                     auto_recs = comb_auto_recs
                     proved_fns = pkg_pfns
+                    extern_fns = pkg_efns
                     root = audit_root
                     fdir = pdir
                     off = 0

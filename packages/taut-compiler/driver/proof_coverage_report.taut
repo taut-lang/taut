@@ -947,6 +947,7 @@ fn cov_collect_proved_fns_per_fn(
     if ds.len() == 0 && eps.len() == 0 && a.decls.len() == 0 {
         return tv.StrIndex.new()
     }
+    let extern_fns = cov_collect_extern_fns(a)
     var proved List[Text] = []
     var proved_idx = tv.StrIndex.with_capacity(d_add(eps.len(), ds.len()))
     var auto_recs_idx = tv.StrIndex.with_capacity(auto_recs.len())
@@ -988,9 +989,12 @@ fn cov_collect_proved_fns_per_fn(
         ti = d_inc(ti)
     }
     var done_fn_idx = tv.StrIndex.with_capacity(ds.len())
+    var dead_fn_idx = tv.StrIndex.with_capacity(ds.len())
     var unproved_idx = tv.StrIndex.with_capacity(ds.len())
     var pass = 0
-    while pass < 3 {
+    while pass < 8 {
+        let prev_n = proved.len()
+        let cur_pfns = proved_idx
         unproved_idx = tv.StrIndex.with_capacity(ds.len())
         var di = 0
         while di < ds.len() {
@@ -999,60 +1003,95 @@ fn cov_collect_proved_fns_per_fn(
             match tv.arena_get_decl(a, ds[di]) {
                 Some(d) => if cov_is_fn(d) {
                     var ok = done_fn_idx.get(d.name) >= 0
-                    if !ok {
+                    let is_dead = dead_fn_idx.get(d.name) >= 0
+                    if !ok && !is_dead && !d.is_unsafe {
                         let last_ln = if d.body.len() > 0 { match tv.arena_get_stmt(a, d.body[d.body.len() - 1]) { Some(st) => if st.span.line > d.span.line { st.span.line } else { d.span.line }, None => d.span.line } } else { d.span.line }
                         let end_ln = if nxt > last_ln { d_dec(nxt) } else { d_add(last_ln, 4) }
                         let vs = vidx.fn_verify_status(rep, d.name, d.name, d.span.line, end_ln, off)
-                        ok = cov_decl_has_nonvac_ensures(a, d) && proved_idx.get(d.name) >= 0 && !vs.has_diag
-                            && vs.bad_cl == 0
-                        if !ok && d.is_pure && !d.is_unsafe {
-                            match cov_lean_pin(a, d.attrs) {
-                                Some(Ok((pr, th))) => if ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
+                        var has_io_p = false
+                        var p_lvars List[Text] = []
+                        var dpi = 0
+                        while dpi < d.params.len() {
+                            if d.params[dpi].is_inout { has_io_p = true }
+                            if !d.params[dpi].name.is_empty() { p_lvars.push(d.params[dpi].name) }
+                            dpi = d_inc(dpi)
+                        }
+                        var psc = FnScan {
+                            has_unsafe = false, has_extern_call = false, depth_exceeded = false, has_loop = false
+                            has_unproved_loop = false, unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false
+                            has_io_call = false, has_self_rec = false, local_vars = p_lvars
+                        }
+                        scan_stmts(a, d.body, d.name, auto_loops, extern_fns, 0, psc)
+                        if psc.has_unsafe || psc.has_extern_call || psc.depth_exceeded {
+                            dead_fn_idx.insert_if_absent(d.name, 1)
+                        } else {
+                            if pass == 0 {
+                                if cov_decl_has_nonvac_ensures(a, d) && vs.ok_cl > 0 && !vs.has_diag
+                                    && vs.bad_cl == 0 && psc.unann_ln.is_none() {
                                     ok = true
-                                    if proved_idx.get(d.name) < 0 {
-                                        proved_idx.insert_if_absent(d.name, proved.len())
-                                        proved.push(d.name)
+                                }
+                                if !ok {
+                                    match cov_lean_pin(a, d.attrs) {
+                                        Some(Ok((pr, th))) => if vs.refuted_cl == 0 && !vs.has_refuted_diag
+                                            && !vs.has_hard_safety_diag
+                                            && ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
+                                            ok = true
+                                        }
+                                        _ => {}
                                     }
                                 }
-                                _ => {}
+                                if !ok && !d.is_pure {
+                                    match cov_lean_model_pin(a, d.attrs) {
+                                        Some(Ok((pr, th))) => if !vs.has_diag && vs.bad_cl == 0
+                                            && !psc.has_unproved_loop
+                                            && ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
+                                            ok = true
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if !ok && d.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_diag && vs.bad_cl == 0 {
+                                    let is_rec_p = psc.has_io_or_rec || vs.is_rec_cycle
+                                    if !psc.has_loop && !is_rec_p && (vs.synth_priv
+                                        || (!tv.attrs_has(d.attrs, "verify.opaque") && !has_io_p
+                                            && !psc.has_mut_io_rec && !vs.has_io)) {
+                                        ok = true
+                                    }
+                                }
                             }
-                            if !ok && !tv.attrs_has(d.attrs, "verify.opaque") && !vs.has_diag && vs.bad_cl == 0 {
-                                var has_io_p = false
-                                var p_lvars List[Text] = []
-                                var dpi = 0
-                                while dpi < d.params.len() {
-                                    if d.params[dpi].is_inout { has_io_p = true }
-                                    if !d.params[dpi].name.is_empty() { p_lvars.push(d.params[dpi].name) }
-                                    dpi = d_inc(dpi)
+                            if !ok && (vs.has_diag || vs.bad_cl > 0 || tv.attrs_has(d.attrs, "verify.opaque")) {
+                                dead_fn_idx.insert_if_absent(d.name, 1)
+                            } else {
+                                if !ok && d.is_pure {
+                                    let is_rec = psc.has_io_or_rec || vs.is_rec_cycle
+                                    let priv_ok = d.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_io
+                                        && !psc.has_unproved_loop && !psc.has_io_call
+                                        && (!is_rec || auto_recs_idx.get(d.name) >= 0)
+                                    let pub_tr = d.vis.tag() != sx.VisKind.VisPrivate.tag() && !is_rec && (
+                                        (!has_io_p && !vs.has_io && !psc.has_loop
+                                            && !psc.has_mut_io_rec && cov_pub_transparent(a, d, cur_pfns).is_some())
+                                        || cov_pub_transparent_ext(a, d, "", cur_pfns, has_io_p, vs, psc).is_some()
+                                    )
+                                    if priv_ok || pub_tr { ok = true }
                                 }
-                                var psc = FnScan {
-                                    has_unsafe = false, depth_exceeded = false, has_loop = false, has_unproved_loop = false
-                                    unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false, has_io_call = false
-                                    local_vars = p_lvars
-                                }
-                                scan_stmts(a, d.body, d.name, auto_loops, 0, psc)
-                                let is_rec = psc.has_io_or_rec || vs.is_rec_cycle
-                                let priv_ok = d.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_io
-                                    && !psc.has_unsafe && !psc.depth_exceeded && !psc.has_unproved_loop && !psc.has_io_call
-                                    && (!is_rec || auto_recs_idx.get(d.name) >= 0)
-                                let pub_tr = d.vis.tag() != sx.VisKind.VisPrivate.tag() && !is_rec && (
-                                    (!has_io_p && !vs.has_io && !psc.has_unsafe && !psc.depth_exceeded && !psc.has_loop
-                                        && !psc.has_mut_io_rec && cov_pub_transparent(a, d, proved_idx).is_some())
-                                    || cov_pub_transparent_ext(a, d, "", proved_idx, has_io_p, vs, psc).is_some()
-                                )
-                                if priv_ok || pub_tr {
+                                if !ok && pass > 0 && cov_verified_unit_delegation(
+                                    a, d, "", rep.hir.types, cur_pfns, extern_fns, has_io_p, vs, psc
+                                ) {
                                     ok = true
-                                    if proved_idx.get(d.name) < 0 {
-                                        proved_idx.insert_if_absent(d.name, proved.len())
-                                        proved.push(d.name)
-                                    }
                                 }
                             }
                         }
-                        if ok { done_fn_idx.insert_if_absent(d.name, 1) }
+                        if ok {
+                            done_fn_idx.insert_if_absent(d.name, 1)
+                            if proved_idx.get(d.name) < 0 {
+                                proved_idx.insert_if_absent(d.name, proved.len())
+                                proved.push(d.name)
+                            }
+                        }
                     }
                     if !ok { unproved_idx.insert_if_absent(d.name, 1) }
                 } else if d.kind.tag() == sx.DeclKind.DkImpl.tag() {
+                    let is_mc_impl = tv.attrs_has(d.attrs, "verify.model_check")
                     var mi = 0
                     while mi < d.methods.len() {
                         let nmi = d_inc(mi)
@@ -1063,86 +1102,128 @@ fn cov_collect_proved_fns_per_fn(
                                 let qn_tr = if !d.target_name.is_empty() && !d.name.is_empty() {
                                     d.target_name ++ "::" ++ d.name ++ "." ++ md.name
                                 } else { qn_dot }
-                                let last_ln = if md.body.len() > 0 { match tv.arena_get_stmt(a, md.body[md.body.len() - 1]) { Some(st) => if st.span.line > md.span.line { st.span.line } else { md.span.line }, None => md.span.line } } else { md.span.line }
-                                let end_ln = if mn > last_ln { d_dec(mn) } else { d_add(last_ln, 4) }
-                                let vs = vidx.fn_verify_status(
-                                    rep,
-                                    qn_tr,
-                                    md.name,
-                                    md.span.line,
-                                    end_ln,
-                                    off
-                                )
-                                let md_has_ens = cov_decl_has_nonvac_ensures(a, md)
-                                var mok = !vs.has_diag && vs.bad_cl == 0 && (
-                                    proved_idx.get(qn_tr) >= 0 || proved_idx.get(qn_dot) >= 0
-                                    || (md_has_ens && proved_idx.get(md.name) >= 0)
-                                )
-                                if !mok && md.is_pure && !md.is_unsafe {
-                                    match cov_lean_pin(a, md.attrs) {
-                                        Some(Ok((pr, th))) => if ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
-                                            mok = true
-                                            if proved_idx.get(qn_dot) < 0 {
-                                                proved_idx.insert_if_absent(qn_dot, proved.len())
-                                                proved.push(qn_dot)
-                                            }
-                                        }
-                                        _ => {}
+                                var mok = done_fn_idx.get(qn_tr) >= 0 || done_fn_idx.get(qn_dot) >= 0
+                                let m_dead = dead_fn_idx.get(qn_tr) >= 0
+                                if !mok && !m_dead && !md.is_unsafe {
+                                    let last_ln = if md.body.len() > 0 { match tv.arena_get_stmt(a, md.body[md.body.len() - 1]) { Some(st) => if st.span.line > md.span.line { st.span.line } else { md.span.line }, None => md.span.line } } else { md.span.line }
+                                    let end_ln = if mn > last_ln { d_dec(mn) } else { d_add(last_ln, 4) }
+                                    let vs = vidx.fn_verify_status(
+                                        rep, qn_tr, md.name, md.span.line, end_ln, off
+                                    )
+                                    var has_io_p = false
+                                    var m_lvars List[Text] = []
+                                    var mpi = 0
+                                    while mpi < md.params.len() {
+                                        if md.params[mpi].is_inout { has_io_p = true }
+                                        if !md.params[mpi].name.is_empty() { m_lvars.push(md.params[mpi].name) }
+                                        mpi = d_inc(mpi)
                                     }
-                                    if !mok && !tv.attrs_has(md.attrs, "verify.opaque") && !vs.has_diag
-                                        && vs.bad_cl == 0 {
-                                        var has_io_p = false
-                                        var m_lvars List[Text] = []
-                                        var mpi = 0
-                                        while mpi < md.params.len() {
-                                            if md.params[mpi].is_inout { has_io_p = true }
-                                            if !md.params[mpi].name.is_empty() { m_lvars.push(md.params[mpi].name) }
-                                            mpi = d_inc(mpi)
-                                        }
-                                        var msc = FnScan {
-                                            has_unsafe = false, depth_exceeded = false, has_loop = false, has_unproved_loop = false
-                                            unann_ln = None, has_mut_io_rec = false, has_io_or_rec = false, has_io_call = false
-                                            local_vars = m_lvars
-                                        }
-                                        scan_stmts(a, md.body, md.name, auto_loops, 0, msc)
-                                        let is_rec = msc.has_io_or_rec || vs.is_rec_cycle
-                                        let priv_ok = md.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_io
-                                            && !msc.has_unsafe && !msc.depth_exceeded && !msc.has_unproved_loop
-                                            && !msc.has_io_call
-                                            && (!is_rec || auto_recs_idx.get(qn_dot) >= 0 || auto_recs_idx.get(md.name) >= 0)
-                                        let pub_tr = !is_rec && (
-                                            (!has_io_p && !vs.has_io && !msc.has_unsafe && !msc.depth_exceeded
-                                                && !msc.has_loop && !msc.has_mut_io_rec
-                                                && cov_pub_transparent(a, md, proved_idx).is_some())
-                                            || cov_pub_transparent_ext(
-                                                a,
-                                                md,
-                                                d.name,
-                                                proved_idx,
-                                                has_io_p,
-                                                vs,
-                                                msc
-                                            ).is_some()
-                                        )
-                                        if priv_ok || pub_tr {
-                                            mok = true
-                                            if proved_idx.get(qn_dot) < 0 {
-                                                proved_idx.insert_if_absent(qn_dot, proved.len())
-                                                proved.push(qn_dot)
+                                    var msc = FnScan {
+                                        has_unsafe = false, has_extern_call = false, depth_exceeded = false
+                                        has_loop = false, has_unproved_loop = false, unann_ln = None
+                                        has_mut_io_rec = false, has_io_or_rec = false, has_io_call = false
+                                        has_self_rec = false, local_vars = m_lvars
+                                    }
+                                    scan_stmts(a, md.body, md.name, auto_loops, extern_fns, 0, msc)
+                                    if msc.has_unsafe || msc.has_extern_call || msc.depth_exceeded {
+                                        dead_fn_idx.insert_if_absent(qn_tr, 1)
+                                    } else {
+                                        if pass == 0 {
+                                            let md_has_ens = cov_decl_has_nonvac_ensures(a, md)
+                                            if md_has_ens && vs.ok_cl > 0 && !vs.has_diag && vs.bad_cl == 0
+                                                && msc.unann_ln.is_none() {
+                                                mok = true
                                             }
-                                            if proved_idx.get(qn_tr) < 0 {
-                                                proved_idx.insert_if_absent(qn_tr, proved.len())
-                                                proved.push(qn_tr)
+                                            if !mok {
+                                                match cov_lean_pin(a, md.attrs) {
+                                                    Some(Ok((pr, th))) => if vs.refuted_cl == 0 && !vs.has_refuted_diag
+                                                        && !vs.has_hard_safety_diag
+                                                        && ProofCoverageReporter.audit_external_lean_pin(
+                                                        root,
+                                                        fdir,
+                                                        pr,
+                                                        th
+                                                    ).is_ok() {
+                                                        mok = true
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            if !mok && !md.is_pure {
+                                                match cov_lean_model_pin(a, md.attrs) {
+                                                    Some(Ok((pr, th))) => if !vs.has_diag && vs.bad_cl == 0
+                                                        && !msc.has_unproved_loop
+                                                        && ProofCoverageReporter.audit_external_lean_pin(
+                                                        root,
+                                                        fdir,
+                                                        pr,
+                                                        th
+                                                    ).is_ok() {
+                                                        mok = true
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                            if !mok && md.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_diag
+                                                && vs.bad_cl == 0 {
+                                                let is_rec_m = msc.has_io_or_rec || vs.is_rec_cycle
+                                                if !msc.has_loop && !is_rec_m && (vs.synth_priv
+                                                    || (!tv.attrs_has(md.attrs, "verify.opaque") && !has_io_p
+                                                        && !msc.has_mut_io_rec && !vs.has_io)) {
+                                                    mok = true
+                                                }
                                             }
                                         }
+                                        if !mok && (vs.has_diag || vs.bad_cl > 0
+                                            || tv.attrs_has(md.attrs, "verify.opaque")) {
+                                            dead_fn_idx.insert_if_absent(qn_tr, 1)
+                                        } else {
+                                            if !mok && md.is_pure {
+                                                let is_rec = msc.has_io_or_rec || vs.is_rec_cycle
+                                                let priv_ok = md.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_io
+                                                    && !msc.has_unproved_loop && !msc.has_io_call
+                                                    && (!is_rec || auto_recs_idx.get(qn_dot) >= 0 || auto_recs_idx.get(md.name) >= 0)
+                                                let pub_tr = !is_rec && (
+                                                    (!has_io_p && !vs.has_io && !msc.has_loop && !msc.has_mut_io_rec
+                                                        && cov_pub_transparent(a, md, cur_pfns).is_some())
+                                                    || cov_pub_transparent_ext(
+                                                        a, md, d.name, cur_pfns, has_io_p, vs, msc
+                                                    ).is_some()
+                                                )
+                                                if priv_ok || pub_tr { mok = true }
+                                            }
+                                            if !mok && is_mc_impl && md.name == "step" && md.is_pure && rep.ok
+                                                && !msc.has_unproved_loop {
+                                                mok = true
+                                            }
+                                            if !mok && pass > 0 && cov_verified_unit_delegation(
+                                                a, md, d.name, rep.hir.types, cur_pfns, extern_fns, has_io_p, vs, msc
+                                            ) {
+                                                mok = true
+                                            }
+                                        }
+                                    }
+                                    if mok {
+                                        done_fn_idx.insert_if_absent(qn_dot, 1)
+                                        done_fn_idx.insert_if_absent(qn_tr, 1)
                                     }
                                 }
                                 if mok {
+                                    if proved_idx.get(qn_dot) < 0 {
+                                        proved_idx.insert_if_absent(qn_dot, proved.len())
+                                        proved.push(qn_dot)
+                                    }
+                                    if proved_idx.get(qn_tr) < 0 {
+                                        proved_idx.insert_if_absent(qn_tr, proved.len())
+                                        proved.push(qn_tr)
+                                    }
                                     if proved_idx.get(md.name) < 0 {
                                         proved_idx.insert_if_absent(md.name, proved.len())
                                         proved.push(md.name)
                                     }
                                 } else {
+                                    unproved_idx.insert_if_absent(qn_dot, 1)
+                                    unproved_idx.insert_if_absent(qn_tr, 1)
                                     unproved_idx.insert_if_absent(md.name, 1)
                                 }
                             }
@@ -1154,6 +1235,9 @@ fn cov_collect_proved_fns_per_fn(
                 None => {}
             }
             di = d_inc(di)
+        }
+        if pass > 0 && proved.len() == prev_n {
+            break
         }
         pass = d_inc(pass)
     }
