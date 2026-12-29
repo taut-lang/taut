@@ -350,8 +350,14 @@ def verify_live(
             f"  {status}  {pkg:<44} {pro:>4}/{tot:<4} (safe={safe_pct:5.1f}%, unsafe={unsafe_n}/{fmax}, safeN={safe_n})"
         )
         if not ok:
+            uncov = [
+                f"{e.get('fn_name', '?')}({e.get('gap_reason', '?')})"
+                for e in ents
+                if e.get("bucket") == "NeedsProofOrSpec" and e.get("gap_reason") != "unsafe_or_extern"
+            ][:10]
+            uncov_note = f", uncovered={uncov}" if uncov else ""
             failures.append(
-                f"LOCKED_100 `{pkg}` violated lock (rc={rc}, proved={pro}/{tot}, unsafe={unsafe_n}, ffi_max={fmax}, safeN={safe_n})"
+                f"LOCKED_100 `{pkg}` violated lock (rc={rc}, proved={pro}/{tot}, unsafe={unsafe_n}, ffi_max={fmax}, safeN={safe_n}{uncov_note})"
             )
 
     if not only_locked:

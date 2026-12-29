@@ -992,7 +992,8 @@ fn cov_collect_proved_fns_per_fn(
     var dead_fn_idx = tv.StrIndex.with_capacity(ds.len())
     var unproved_idx = tv.StrIndex.with_capacity(ds.len())
     var pass = 0
-    while pass < 3 {
+    while pass < 8 {
+        let prev_n = proved.len()
         let cur_pfns = proved_idx
         unproved_idx = tv.StrIndex.with_capacity(ds.len())
         var di = 0
@@ -1234,6 +1235,9 @@ fn cov_collect_proved_fns_per_fn(
                 None => {}
             }
             di = d_inc(di)
+        }
+        if pass > 0 && proved.len() == prev_n {
+            break
         }
         pass = d_inc(pass)
     }

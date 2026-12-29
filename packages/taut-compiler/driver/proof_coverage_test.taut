@@ -1796,4 +1796,34 @@ pub fn neg5_diag_requires_fail(x Int) {
         i = d_inc(i)
     }
     assert saw_neg4a && saw_neg4b && saw_neg5
+
+    // Multi-hop pure inout delegation convergence regression (`packages/taut-wasm` 5-hop chain):
+    // Monotonic Jacobi fixpoint MUST converge past 3 hops without dropping outer delegators.
+    let hop_src = """
+pub record Buf {
+    pub xs List[Int]
+}
+
+impl Buf {
+    pub pure fn push0(inout self, v Int)
+        ensures self.xs.len() >= old(self.xs.len())
+    {
+        self.xs.push(v)
+    }
+
+    pub pure fn hop1(inout self, v Int) { self.push0(v) }
+    pub pure fn hop2(inout self, v Int) { self.hop1(v) }
+    pub pure fn hop3(inout self, v Int) { self.hop2(v) }
+    pub pure fn hop4(inout self, v Int) { self.hop3(v) }
+    pub pure fn hop5(inout self, v Int) { self.hop4(v) }
+}
+"""
+    let cov_hop = match ProofCoverageReporter.analyze_source("stage3_multi_hop.taut", hop_src, root, false) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert cov_hop.total_fns == 6 && cov_hop.auto_proved == 6 && cov_hop.needs_proof == 0
 }
