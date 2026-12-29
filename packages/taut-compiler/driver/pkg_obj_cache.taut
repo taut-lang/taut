@@ -1,0 +1,964 @@
+// packages/taut-compiler/driver/pkg_obj_cache.taut
+// Sprint C2 Pillar 2: Content-Addressed Per-Package Incremental Native `.o` Object Cache
+// & Multi-`.o` Linker (`taut-pkg-obj-v1`).
+//
+// For multi-package `tautc build` / `tautc run` / `tautc test` builds where `PkgKbcCache`
+// produces per-package `.kbc` units `[dep_0.kbc, dep_1.kbc, ..., entry.kbc]`:
+//   1. Assigns every shared runtime/std-shim symbol (`__mir_*`, `taut_rt_*`, `Text__*`, ...)
+//      to a SINGLE lowest-index (most-stable dependency) owner unit and externalizes duplicate
+//      definitions in higher-index units so all `.o` units have pairwise disjoint global symbols.
+//   2. Namespaces local `.rodata` blobs per unit (`.str.*`, `__mir_unit_enums`) for macOS/Linux/Windows parity.
+//   3. Compiles each cache-missed unit `.kbc -> .o` via Kova and caches it under `$CACHE_DIR/pkg_obj/`
+//      keyed by `SHA-256(schema | target_triple | opt_level | kova_ver | pkg_kbc_sha256 | symbol_export_mode)`
+//      with a fail-closed `.objmeta` SHA-256 sidecar seal.
+//   4. On a 1-fn edit in `entry`, compiles ONLY `entry.kbc -> entry.o` and links
+//      `[cached_dep_0.o, cached_dep_1.o, ..., entry.o]` directly!
+//   5. Strictly fail-closed: any tampered `.o`/`.objmeta` seal, ineligible reloc/Wave7 unit, or
+//      Kova/link failure falls back cleanly to merged `.kbc` compilation.
+
+import std.crypto
+import std.encoding.json
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+
+pub const PKG_OBJ_CACHE_SCHEMA Text = "taut-pkg-obj-v1"
+
+pub record PkgObjCacheStats {
+    pub used_multi_obj_link Bool
+    pub total_units         Int
+    pub obj_hits            Int
+    pub obj_misses          Int
+    pub corrupt_rejects     Int
+}
+
+impl PkgObjCacheStats {
+    pub pure fn unused() PkgObjCacheStats {
+        PkgObjCacheStats {
+            used_multi_obj_link = false
+            total_units = 0
+            obj_hits = 0
+            obj_misses = 0
+            corrupt_rejects = 0
+        }
+    }
+}
+
+pub record PkgObjMetaRecord {
+    pub obj_key            Text
+    pub target_triple      Text
+    pub opt_level          Text
+    pub kova_ver           Text
+    pub pkg_kbc_sha256     Text
+    pub symbol_export_mode Text
+    pub obj_sha256         Text
+}
+
+record PobjFnEntry {
+    name        Text
+    is_extern   Bool
+    fn_start    Int
+    fn_end      Int
+    cc_off      Int
+    sig_end     Int
+    inst_start  Int
+    inst_count  Int
+}
+
+record PobjBlobEntry {
+    name       Text
+    align_val  Int
+    data_start Int
+    data_end   Int
+}
+
+record PobjParsedUnit {
+    flags       Int
+    mod_name    Text
+    fns         List[PobjFnEntry]
+    blobs       List[PobjBlobEntry]
+    has_relocs  Bool
+    ext_start   Int
+}
+
+pure fn pobj_read_u32_le(buf Bytes, off Int) Option[Int] {
+    if off < 0 || off > buf.len() - 4 { return None }
+    let b0 = buf[off].as(Int)
+    let b1 = buf[off + 1].as(Int)
+    let b2 = buf[off + 2].as(Int)
+    let b3 = buf[off + 3].as(Int)
+    Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
+}
+
+pure fn pobj_read_u16_le(buf Bytes, off Int) Option[Int] {
+    if off < 0 || off > buf.len() - 2 { return None }
+    Some(buf[off].as(Int) | (buf[off + 1].as(Int) << 8))
+}
+
+pure fn pobj_push_u32_le(inout out Bytes, v Int) {
+    out.push((v & 255).wrapping_as(UInt8))
+    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+    out.push(((v >> 16) & 255).wrapping_as(UInt8))
+    out.push(((v >> 24) & 255).wrapping_as(UInt8))
+}
+
+pure fn pobj_push_lp(inout out Bytes, s Text) {
+    let bs = s.to_bytes()
+    pobj_push_u32_le(out, bs.len())
+    out.append(bs)
+}
+
+pure fn pobj_append_slice(inout out Bytes, src Bytes, start Int, end Int) {
+    let s = if start < 0 { 0 } else if start > src.len() { src.len() } else { start }
+    let e = if end < s { s } else if end > src.len() { src.len() } else { end }
+    var i = s
+    while i < e && i < src.len()
+        invariant i >= s
+    {
+        out.push(src[i])
+        i = d_inc(i)
+    }
+}
+
+pure fn pobj_read_lp(buf Bytes, off Int) Option[(Text, Int)] {
+    let slen = pobj_read_u32_le(buf, off) ?? return None
+    let st = d_add(off, 4)
+    if slen < 0 || st < 0 || st > buf.len() || slen > buf.len() - st {
+        return None
+    }
+    var raw = Bytes.with_capacity(slen)
+    var i = 0
+    while i < slen
+        invariant i >= 0
+    {
+        let pos = d_add(st, i)
+        if pos < 0 || pos >= buf.len() { return None }
+        raw.push(buf[pos])
+        i = d_inc(i)
+    }
+    Some((raw.to_text(), d_add(st, slen)))
+}
+
+/// Parses a single `.kbc` v1 binary unit header, function table, data blob table, and ext_meta relocs.
+pure fn pobj_parse_kbc_unit(buf Bytes) Option[PobjParsedUnit] {
+    if buf.len() < 20 { return None }
+    if buf[0] != 75u8 || buf[1] != 66u8 || buf[2] != 67u8 || buf[3] != 0u8 { return None }
+    let ver = pobj_read_u32_le(buf, 4) ?? return None
+    if ver != mir.KBC_VERSION_VAL { return None }
+    let flags = pobj_read_u32_le(buf, 8) ?? return None
+    // Reject Wave 7 custom section trailers fail-closed (fall back to merged `.kbc`)
+    if (flags & mir.KBC_FLAG_WAVE7_META) != 0 { return None }
+    let nf = pobj_read_u32_le(buf, 12) ?? return None
+    if nf < 0 || nf > 65536 { return None }
+    let (mod_name, p0) = pobj_read_lp(buf, 16) ?? return None
+    var pos = p0
+
+    var fns List[PobjFnEntry] = []
+    var fi = 0
+    while fi < nf
+        invariant fi >= 0
+    {
+        let fn_start = pos
+        let (fname, p_cc) = pobj_read_lp(buf, pos) ?? return None
+        let cc = pobj_read_u32_le(buf, p_cc) ?? return None
+        let is_ext = (cc & 65536) != 0
+        var p = d_add(p_cc, 4)
+        let pcnt = pobj_read_u32_le(buf, p) ?? return None
+        p = d_add(p, 4)
+        if pcnt < 0 || pcnt > 1024 || p > buf.len() || pcnt * 2 > buf.len() - p { return None }
+        p = d_add(p, pcnt * 2)
+        let rcnt = pobj_read_u32_le(buf, p) ?? return None
+        p = d_add(p, 4)
+        if rcnt < 0 || rcnt > 256 || p > buf.len() || rcnt * 2 > buf.len() - p { return None }
+        p = d_add(p, rcnt * 2)
+        let sig_end = p
+        let ccnt = pobj_read_u32_le(buf, p) ?? return None
+        p = d_add(p, 4)
+        if ccnt < 0 || ccnt > 1048576 || p > buf.len() || ccnt * 8 > buf.len() - p { return None }
+        p = d_add(p, ccnt * 8)
+        let plcnt = pobj_read_u32_le(buf, p) ?? return None
+        p = d_add(p, 4)
+        if plcnt < 0 || plcnt > 4194304 || p > buf.len() || plcnt * 4 > buf.len() - p { return None }
+        p = d_add(p, plcnt * 4)
+        let bcnt = pobj_read_u32_le(buf, p) ?? return None
+        p = d_add(p, 4)
+        if bcnt < 0 || bcnt > 1048576 || p > buf.len() || bcnt * 16 > buf.len() - p { return None }
+        p = d_add(p, bcnt * 16)
+        let icnt = pobj_read_u32_le(buf, p) ?? return None
+        p = d_add(p, 4)
+        if icnt < 0 || icnt > 4194304 || p > buf.len() || icnt * 16 > buf.len() - p { return None }
+        let inst_start = p
+        p = d_add(p, icnt * 16)
+        fns.push(PobjFnEntry {
+                name = fname
+                is_extern = is_ext
+                fn_start = fn_start
+                fn_end = p
+                cc_off = p_cc
+                sig_end = sig_end
+                inst_start = inst_start
+                inst_count = icnt
+        })
+        pos = p
+        fi = d_inc(fi)
+    }
+
+    let nb = pobj_read_u32_le(buf, pos) ?? return None
+    pos = d_add(pos, 4)
+    if nb < 0 || nb > 65536 { return None }
+    var blobs List[PobjBlobEntry] = []
+    var bi = 0
+    while bi < nb
+        invariant bi >= 0
+    {
+        let (bname, p1) = pobj_read_lp(buf, pos) ?? return None
+        let aval = pobj_read_u32_le(buf, p1) ?? return None
+        let blen = pobj_read_u32_le(buf, d_add(p1, 4)) ?? return None
+        let dst = d_add(p1, 8)
+        if blen < 0 || dst > buf.len() || blen > buf.len() - dst { return None }
+        let dend = d_add(dst, blen)
+        blobs.push(PobjBlobEntry { name = bname, align_val = aval, data_start = dst, data_end = dend })
+        pos = dend
+        bi = d_inc(bi)
+    }
+
+    let ext_start = pos
+    var has_relocs = false
+    if (flags & mir.KBC_FLAG_EXT_META) != 0 {
+        let hdr_c = pobj_read_u32_le(buf, pos) ?? return None
+        pos = d_add(pos, 4)
+        if hdr_c != 0 { has_relocs = true }
+        let skip_fn = nf * 16
+        if pos > buf.len() || skip_fn > buf.len() - pos { return None }
+        pos = d_add(pos, skip_fn)
+        var rbi = 0
+        while rbi < nb
+            invariant rbi >= 0
+        {
+            let rcnt = pobj_read_u32_le(buf, pos) ?? return None
+            pos = d_add(pos, 4)
+            if rcnt != 0 {
+                has_relocs = true
+                break
+            }
+            rbi = d_inc(rbi)
+        }
+    }
+    Some(PobjParsedUnit {
+            flags = flags
+            mod_name = mod_name
+            fns = fns
+            blobs = blobs
+            has_relocs = has_relocs
+            ext_start = ext_start
+    })
+}
+
+/// Checks if any still-defined function in `unit` references data blob index `target_bidx` via `OP_SYM_ADDR`.
+pure fn pobj_unit_defined_fns_ref_blob(
+    buf Bytes,
+    unit PobjParsedUnit,
+    externalize_mask List[Bool],
+    target_bidx Int
+) Bool {
+    if target_bidx < 0 { return false }
+    var fi = 0
+    while fi < unit.fns.len()
+        invariant fi >= 0
+    {
+        let fe = unit.fns[fi]
+        let will_ext = fe.is_extern || (fi < externalize_mask.len() && externalize_mask[fi])
+        if !will_ext {
+            var ii = 0
+            while ii < fe.inst_count
+                invariant ii >= 0
+            {
+                let ioff = d_add(fe.inst_start, ii * 16)
+                if ioff >= 0 && ioff <= buf.len() - 16 {
+                    let op = buf[ioff].as(Int)
+                    if op == mir.K_OP_SYM_ADDR {
+                        let ex = pobj_read_u16_le(buf, d_add(ioff, 4)) ?? -1
+                        let a0 = pobj_read_u32_le(buf, d_add(ioff, 8)) ?? -1
+                        // `a0 == 0` is data-blob symbol address (`a0 == 1` is function address)
+                        if a0 == 0 && ex == target_bidx {
+                            return true
+                        }
+                    }
+                }
+                ii = d_inc(ii)
+            }
+        }
+        fi = d_inc(fi)
+    }
+    false
+}
+
+/// Rewrites a single `.kbc` unit into a link-clean per-package `.kbc`:
+///   - Functions flagged in `externalize_mask` become compact `extern` declarations (exact signature preserved);
+///   - Local `.rodata` blobs get unit-unique names (`.str.u<idx>.<n>`, `__mir_ue_<idx>`);
+///   - `__mir_cli_args` is kept as global `.data` ONLY in `keep_cli_args` owner unit (demoted to unused local
+///     `.rodata` in non-owner units after verifying zero remaining references).
+pure fn pobj_rewrite_unit_link_clean(
+    buf Bytes,
+    unit PobjParsedUnit,
+    unit_idx Int,
+    externalize_mask List[Bool],
+    keep_cli_args Bool
+) Option[Bytes] {
+    if unit.has_relocs { return None }
+    var cli_bidx = -1
+    var bi0 = 0
+    while bi0 < unit.blobs.len()
+        invariant bi0 >= 0
+    {
+        if unit.blobs[bi0].name == "__mir_cli_args" { cli_bidx = bi0 }
+        bi0 = d_inc(bi0)
+    }
+    if !keep_cli_args && cli_bidx >= 0
+        && pobj_unit_defined_fns_ref_blob(buf, unit, externalize_mask, cli_bidx) {
+        return None
+    }
+    var out = Bytes.with_capacity(buf.len())
+    // Header (16 bytes) + module name
+    out.push(75u8); out.push(66u8); out.push(67u8); out.push(0u8)
+    pobj_push_u32_le(out, mir.KBC_VERSION_VAL)
+    pobj_push_u32_le(out, unit.flags)
+    pobj_push_u32_le(out, unit.fns.len())
+    pobj_push_lp(out, unit.mod_name)
+
+    // Functions
+    var fi = 0
+    while fi < unit.fns.len()
+        invariant fi >= 0
+    {
+        let fe = unit.fns[fi]
+        let do_ext = !fe.is_extern && fi < externalize_mask.len() && externalize_mask[fi]
+        if !do_ext {
+            pobj_append_slice(out, buf, fe.fn_start, fe.fn_end)
+        } else {
+            // Emit extern declaration keeping exact name + param/ret signature, setting `cc = K_CC_C | 65536`
+            pobj_push_lp(out, fe.name)
+            pobj_push_u32_le(out, 65536)
+            pobj_append_slice(out, buf, d_add(fe.cc_off, 4), fe.sig_end)
+            // 0 consts, 0 pool, 0 blocks, 0 insts
+            pobj_push_u32_le(out, 0)
+            pobj_push_u32_le(out, 0)
+            pobj_push_u32_le(out, 0)
+            pobj_push_u32_le(out, 0)
+        }
+        fi = d_inc(fi)
+    }
+
+    // Blobs
+    pobj_push_u32_le(out, unit.blobs.len())
+    let upref = "u" ++ text.from_int(unit_idx) ++ "_"
+    var bi = 0
+    while bi < unit.blobs.len()
+        invariant bi >= 0
+    {
+        let bl = unit.blobs[bi]
+        let is_cli = bl.name == "__mir_cli_args"
+        let is_data_sec = (bl.align_val & 65536) != 0
+        if is_data_sec && !is_cli {
+            // Non-CLI mutable global `.data` blob in multi-unit split: fall back safely!
+            return None
+        }
+        let out_name = if is_cli && keep_cli_args {
+            "__mir_cli_args"
+        } else if is_cli {
+            ".ro." ++ upref ++ "cli_unused"
+        } else if bl.name.starts_with(".str.") {
+            ".str." ++ upref ++ text.from_int(bi)
+        } else {
+            ".ro." ++ upref ++ text.from_int(bi)
+        }
+        let out_align = if is_cli && !keep_cli_args { 8 } else { bl.align_val }
+        pobj_push_lp(out, out_name)
+        pobj_push_u32_le(out, out_align)
+        pobj_push_u32_le(out, bl.data_end - bl.data_start)
+        pobj_append_slice(out, buf, bl.data_start, bl.data_end)
+        bi = d_inc(bi)
+    }
+
+    // Ext-meta trailer (unchanged zero-reloc trailer)
+    if (unit.flags & mir.KBC_FLAG_EXT_META) != 0 {
+        pobj_append_slice(out, buf, unit.ext_start, buf.len())
+    }
+    Some(out)
+}
+
+pub record PkgObjCache {}
+
+impl PkgObjCache {
+    /// Resolves the per-package native `.o` cache directory (`<store>/domains/codegen-obj/obj` or `$CACHE_DIR/pkg_obj`).
+    pub fn resolve_pkg_obj_dir(opts CompileOptions) Text
+        ensures (opts.no_cache && opts.cache_dir.len() == 0) => result.len() == 0
+    {
+        if opts.no_cache {
+            if opts.cache_dir.len() == 0 {
+                return opts.cache_dir
+            }
+            return ""
+        }
+        if !opts.store_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(opts.store_dir), "domains/codegen-obj/obj")
+        }
+        let store_env = (env.Env.get("TAUT_STORE_DIR") ?? "").trim()
+        if !store_env.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(store_env), "domains/codegen-obj/obj")
+        }
+        if !opts.cache_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(opts.cache_dir), "pkg_obj")
+        }
+        let env_dir = (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+        if !env_dir.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(env_dir), "pkg_obj")
+        }
+        let home = (env.Env.get("HOME") ?? "").trim()
+        if !home.is_empty() {
+            return loader.PathUtil.join(loader.PathUtil.normalize(home), ".taut/store/domains/codegen-obj/obj")
+        }
+        ""
+    }
+
+    /// Fail-closed `tautc cache doctor` validator for per-package `.objmeta` + companion `.o`.
+    pub fn verify_objmeta_for_doctor(meta_path Text) Result[Bool, Text]
+        ensures match result { Ok(_) => meta_path.len() > 0, Err(_) => true }
+    {
+        if meta_path.len() == 0 {
+            return Err("empty .objmeta path")
+        }
+        let raw = match fs.read(meta_path) {
+            Ok(s) => s
+            Err(_) => { return Err("unreadable .objmeta") }
+        }
+        let base = meta_path.strip_suffix(".objmeta") ?? meta_path
+        let obj_p = base ++ ".o"
+        if !fs.is_file(obj_p) {
+            return Err("orphaned .objmeta missing companion .o")
+        }
+        let obs = match fs.read_bytes(obj_p) {
+            Ok(b) => b
+            Err(_) => { return Err("unreadable companion .o") }
+        }
+        let osha = CompilerPipeline.sha256_hex_bytes(obs)
+        let fname = loader.PathUtil.file_name(base)
+        if PkgObjCache.parse_objmeta_verified(raw, fname, osha).is_none() {
+            return Err("SHA-256 seal mismatch in .objmeta")
+        }
+        Ok(true)
+    }
+
+    /// Computes canonical 6-tuple cache key (`schema | target_triple | opt_level | kova_ver | pkg_kbc_sha256 | symbol_export_mode`).
+    pub pure fn compute_obj_key(
+        target_triple Text,
+        opt_level Text,
+        kova_ver Text,
+        pkg_kbc_sha256 Text,
+        symbol_export_mode Text
+    ) Text {
+        let payload = PKG_OBJ_CACHE_SCHEMA
+            ++ "|tgt=" ++ target_triple
+            ++ "|opt=" ++ opt_level
+            ++ "|kv=" ++ kova_ver
+            ++ "|kbc=" ++ pkg_kbc_sha256
+            ++ "|exp=" ++ symbol_export_mode
+        crypto.crypto_sha256_hex(payload)
+    }
+
+    pure fn sidecar_seal(rec PkgObjMetaRecord) Text {
+        crypto.crypto_sha256_hex(
+            PKG_OBJ_CACHE_SCHEMA
+            ++ "|k=" ++ rec.obj_key
+            ++ "|tgt=" ++ rec.target_triple
+            ++ "|opt=" ++ rec.opt_level
+            ++ "|kv=" ++ rec.kova_ver
+            ++ "|kbc=" ++ rec.pkg_kbc_sha256
+            ++ "|exp=" ++ rec.symbol_export_mode
+            ++ "|obj=" ++ rec.obj_sha256
+        )
+    }
+
+    pub pure fn serialize_objmeta(rec PkgObjMetaRecord) Text {
+        let seal = PkgObjCache.sidecar_seal(rec)
+        json.JsonValue.object()
+        .set("schema", json.JStr(PKG_OBJ_CACHE_SCHEMA))
+        .set("obj_key", json.JStr(rec.obj_key))
+        .set("target_triple", json.JStr(rec.target_triple))
+        .set("opt_level", json.JStr(rec.opt_level))
+        .set("kova_ver", json.JStr(rec.kova_ver))
+        .set("pkg_kbc_sha256", json.JStr(rec.pkg_kbc_sha256))
+        .set("symbol_export_mode", json.JStr(rec.symbol_export_mode))
+        .set("obj_sha256", json.JStr(rec.obj_sha256))
+        .set("sidecar_sha256", json.JStr(seal))
+        .stringify()
+    }
+
+    pub pure fn parse_objmeta_verified(
+        raw Text,
+        expected_key Text,
+        actual_obj_sha Text
+    ) Option[PkgObjMetaRecord]
+        ensures match result { Some(_) => raw.len() > 0 && actual_obj_sha.len() == 64, None => true }
+    {
+        if raw.len() == 0 || actual_obj_sha.len() != 64 { return None }
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != PKG_OBJ_CACHE_SCHEMA { return None }
+        let ok = jv.get_str("obj_key") ?? return None
+        if ok != expected_key { return None }
+        let tgt = jv.get_str("target_triple") ?? return None
+        let opt = jv.get_str("opt_level") ?? return None
+        let kv = jv.get_str("kova_ver") ?? return None
+        let ksha = jv.get_str("pkg_kbc_sha256") ?? return None
+        let expm = jv.get_str("symbol_export_mode") ?? return None
+        let osha = jv.get_str("obj_sha256") ?? return None
+        let claimed = jv.get_str("sidecar_sha256") ?? return None
+        if osha.len() != 64 || claimed.len() != 64 || osha != actual_obj_sha { return None }
+        let rec = PkgObjMetaRecord {
+            obj_key = ok
+            target_triple = tgt
+            opt_level = opt
+            kova_ver = kv
+            pkg_kbc_sha256 = ksha
+            symbol_export_mode = expm
+            obj_sha256 = osha
+        }
+        if claimed != PkgObjCache.sidecar_seal(rec) { return None }
+        Some(rec)
+    }
+
+    /// Prepares link-clean per-package `.kbc` units with pairwise disjoint global symbol ownership:
+    /// lowest-index unit defining any symbol owns it; higher-index units externalize duplicates!
+    pub pure fn prepare_link_clean_units(raw_units List[Bytes]) Option[List[Bytes]]
+        ensures match result { Some(_) => raw_units.len() >= 2, None => true }
+    {
+        if raw_units.len() < 2 { return None }
+        var parsed List[PobjParsedUnit] = []
+        var ui = 0
+        while ui < raw_units.len()
+            invariant ui >= 0
+        {
+            let pu = pobj_parse_kbc_unit(raw_units[ui]) ?? return None
+            if pu.has_relocs { return None }
+            parsed.push(pu)
+            ui = d_inc(ui)
+        }
+        // Choose the single owner unit for `__mir_cli_args` (`__mir_os_argc`/`argv` user if any, else unit 0).
+        var cli_owner = 0
+        var cli_users = 0
+        ui = 0
+        while ui < parsed.len()
+            invariant ui >= 0
+        {
+            var uses_os_cli = false
+            var fi = 0
+            while fi < parsed[ui].fns.len()
+                invariant fi >= 0
+            {
+                let fe = parsed[ui].fns[fi]
+                if !fe.is_extern && (fe.name == "__mir_os_argc" || fe.name == "__mir_os_argv_at") {
+                    uses_os_cli = true
+                }
+                fi = d_inc(fi)
+            }
+            if uses_os_cli {
+                if cli_users == 0 { cli_owner = ui }
+                cli_users = d_inc(cli_users)
+            }
+            ui = d_inc(ui)
+        }
+        // Track owned defined symbol names across units (first owner wins; `taut_rt_*` owned by `cli_owner`).
+        var owned_syms List[Text] = []
+        if cli_owner > 0 {
+            owned_syms.push("taut_rt_save_args_abi")
+            owned_syms.push("taut_rt_saved_argc_abi")
+            owned_syms.push("taut_rt_saved_argv_abi")
+        }
+        var clean_units List[Bytes] = []
+        ui = 0
+        while ui < raw_units.len() && ui < parsed.len()
+            invariant ui >= 0
+        {
+            let pu = parsed[ui]
+            var ext_mask List[Bool] = []
+            var fi = 0
+            while fi < pu.fns.len()
+                invariant fi >= 0
+            {
+                let fe = pu.fns[fi]
+                if fe.is_extern {
+                    ext_mask.push(false)
+                } else {
+                    let is_cli_rt = fe.name.match(
+                        "taut_rt_save_args_abi" | "taut_rt_saved_argc_abi" | "taut_rt_saved_argv_abi"
+                    )
+                    let already = if is_cli_rt {
+                        ui != cli_owner
+                    } else {
+                        ws_text_list_has(owned_syms, fe.name)
+                    }
+                    if already {
+                        ext_mask.push(true)
+                    } else {
+                        if !is_cli_rt { owned_syms.push(fe.name) }
+                        ext_mask.push(false)
+                    }
+                }
+                fi = d_inc(fi)
+            }
+            let rewritten = pobj_rewrite_unit_link_clean(
+                raw_units[ui],
+                pu,
+                ui,
+                ext_mask,
+                ui == cli_owner
+            ) ?? return None
+            clean_units.push(rewritten)
+            ui = d_inc(ui)
+        }
+        Some(clean_units)
+    }
+
+    /// Reads and validates a cached per-package `.o` + `.objmeta` sidecar fail-closed.
+    /// Returns `(Some(cached_obj_path), false)` on hit, `(None, true)` on tamper/corruption.
+    pub fn try_load_cached_obj(
+        pkg_obj_dir Text,
+        obj_key Text
+    ) (Option[Text], Bool)
+        ensures pkg_obj_dir.len() == 0 => !result.1
+    {
+        if pkg_obj_dir.len() == 0 || obj_key.len() != 64 { return (None, false) }
+        let obj_fp = loader.PathUtil.join(pkg_obj_dir, obj_key ++ ".o")
+        let meta_fp = loader.PathUtil.join(pkg_obj_dir, obj_key ++ ".objmeta")
+        if !fs.is_file(obj_fp) && !fs.is_file(meta_fp) {
+            return (None, false)
+        }
+        if !fs.is_file(obj_fp) || !fs.is_file(meta_fp) {
+            return (None, true)
+        }
+        let obs = match fs.read_bytes(obj_fp) {
+            Ok(b) => b
+            Err(_) => { return (None, true) }
+        }
+        let mraw = match fs.read(meta_fp) {
+            Ok(s) => s
+            Err(_) => { return (None, true) }
+        }
+        let osha = CompilerPipeline.sha256_hex_bytes(obs)
+        match PkgObjCache.parse_objmeta_verified(mraw, obj_key, osha) {
+            Some(_) => {
+                discard CacheStore.touch_lru(obj_fp)
+                (Some(obj_fp), false)
+            }
+            None => (None, true)
+        }
+    }
+
+    /// Atomically persists compiled `.o` bytes and its sealed `.objmeta` sidecar into `pkg_obj_dir`.
+    pub fn store_cached_obj(
+        pkg_obj_dir Text,
+        rec PkgObjMetaRecord,
+        obj_bytes Bytes
+    ) Option[Text]
+        ensures match result { Some(_) => pkg_obj_dir.len() > 0 && rec.obj_key.len() == 64, None => true }
+    {
+        if pkg_obj_dir.len() == 0 || rec.obj_key.len() != 64 { return None }
+        let obj_fp = loader.PathUtil.join(pkg_obj_dir, rec.obj_key ++ ".o")
+        let meta_fp = loader.PathUtil.join(pkg_obj_dir, rec.obj_key ++ ".objmeta")
+        if !TautMetaBinCodec.write_bytes_atomic(obj_fp, obj_bytes) { return None }
+        let meta_txt = PkgObjCache.serialize_objmeta(rec)
+        if !CowStore.write_text_atomic(meta_fp, meta_txt) { return None }
+        Some(obj_fp)
+    }
+
+    /// Queries Kova version string (cached under `pkg_obj_dir/.kova_ver` keyed by `kova_bin` to skip subprocess spawn on warm builds).
+    pub fn kova_version_tag(kova_bin Text, fallback Text = "kova-v1", cache_dir Text = "") Text
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        if !cache_dir.is_empty() {
+            let vfp = loader.PathUtil.join(cache_dir, ".kova_ver")
+            if fs.is_file(vfp) {
+                match fs.read(vfp) {
+                    Ok(raw) => {
+                        let pfx = kova_bin ++ "|"
+                        if raw.starts_with(pfx) && raw.len() > pfx.len() {
+                            let cached_v = raw[pfx.len()..raw.len()].trim()
+                            if cached_v.len() >= 1 { return cached_v }
+                        }
+                    }
+                    // @allow(silent_err_swallow: cache miss falls through to live kova --version probe)
+                    Err(_) => {}
+                }
+            }
+        }
+        let r = process.Process.spawn_capture(kova_bin, ["--version"])
+        if r.is_ok() {
+            let line = r.stdout.trim()
+            if line.len() >= 1 {
+                if !cache_dir.is_empty() {
+                    if !fs.is_dir(cache_dir) { discard fs.mkdir_all(cache_dir) }
+                    discard CowStore.write_text_atomic(loader.PathUtil.join(cache_dir, ".kova_ver"), kova_bin ++ "|" ++ line ++ "\n")
+                }
+                return line
+            }
+        }
+        fallback
+    }
+
+    /// Compiles or fetches cached `.o` files for every link-clean per-package `.kbc` unit!
+    /// Returns `Some((obj_paths, combined_obj_bytes, stats))` ready for multi-`.o` link,
+    /// or `None` fail-closed (caller falls back transparently to merged `.kbc`).
+    pub fn compile_or_load_unit_objs(
+        raw_units List[Bytes],
+        target Text,
+        kova_bin Text,
+        opts CompileOptions,
+        work_dir Text,
+        export_mode Text
+    ) Option[(List[Text], Int, PkgObjCacheStats)]
+        ensures match result { Some(_) => raw_units.len() >= 2, None => true }
+    {
+        if raw_units.len() < 2 || target.contains("wasm") || opts.no_runtime
+            || opts.zero_c_rt || opts.lib_kind == BuildLibKind.LibObj
+            || !opts.emit_obj_path.is_empty() || !opts.emit_asm_path.is_empty() {
+            return None
+        }
+        let clean_units = PkgObjCache.prepare_link_clean_units(raw_units) ?? return None
+        let pkg_obj_dir = PkgObjCache.resolve_pkg_obj_dir(opts)
+        let kova_ver = PkgObjCache.kova_version_tag(kova_bin, "kova-v1", pkg_obj_dir)
+        let opt_lbl = opts.opt_level.cli_name()
+        let oflag = opts.opt_level.kova_flag()
+        var obj_paths List[Text] = []
+        var total_obj_bytes = 0
+        var stats = PkgObjCacheStats {
+            used_multi_obj_link = true
+            total_units = clean_units.len()
+            obj_hits = 0
+            obj_misses = 0
+            corrupt_rejects = 0
+        }
+        var ui = 0
+        while ui < clean_units.len()
+            invariant ui >= 0 && total_obj_bytes >= 0
+        {
+            let u_kbc = clean_units[ui]
+            let u_sha = CompilerPipeline.sha256_hex_bytes(u_kbc)
+            let okey = PkgObjCache.compute_obj_key(target, opt_lbl, kova_ver, u_sha, export_mode)
+            let (hit_opt, corrupt) = PkgObjCache.try_load_cached_obj(pkg_obj_dir, okey)
+            if corrupt { stats.corrupt_rejects = d_inc(stats.corrupt_rejects) }
+            match hit_opt {
+                Some(cached_p) => {
+                    stats.obj_hits = d_inc(stats.obj_hits)
+                    match fs.read_bytes(cached_p) {
+                        Ok(obs) => { total_obj_bytes = d_add(total_obj_bytes, obs.len()) }
+                        Err(_) => { return None }
+                    }
+                    obj_paths.push(cached_p)
+                }
+                None => {
+                    stats.obj_misses = d_inc(stats.obj_misses)
+                    let ukbc_p = loader.PathUtil.join(work_dir, "pkg_unit_" ++ text.from_int(ui) ++ ".kbc")
+                    let uobj_p = loader.PathUtil.join(work_dir, "pkg_unit_" ++ text.from_int(ui) ++ ".o")
+                    if !fs.write_bytes(ukbc_p, u_kbc).is_ok() { return None }
+                    var kargs List[Text] = ["compile", ukbc_p, target, uobj_p]
+                    if !oflag.is_empty() { kargs.push(oflag) }
+                    if opts.debug_info { kargs.push("-g") }
+                    var jlease = JobserverPool.acquire_build_slot_for_opts(opts, JobKind.JobKova)
+                    let kres = process.Process.spawn_capture(kova_bin, kargs)
+                    JobserverPool.release_opt(jlease)
+                    discard fs.remove_file(ukbc_p)
+                    if !kres.is_ok() { return None }
+                    let obs = match fs.read_bytes(uobj_p) {
+                        Ok(b) => b
+                        Err(_) => { return None }
+                    }
+                    total_obj_bytes = d_add(total_obj_bytes, obs.len())
+                    let osha = CompilerPipeline.sha256_hex_bytes(obs)
+                    let rec = PkgObjMetaRecord {
+                        obj_key = okey
+                        target_triple = target
+                        opt_level = opt_lbl
+                        kova_ver = kova_ver
+                        pkg_kbc_sha256 = u_sha
+                        symbol_export_mode = export_mode
+                        obj_sha256 = osha
+                    }
+                    match PkgObjCache.store_cached_obj(pkg_obj_dir, rec, obs) {
+                        Some(stored_p) => {
+                            discard fs.remove_file(uobj_p)
+                            obj_paths.push(stored_p)
+                        }
+                        None => { obj_paths.push(uobj_p) }
+                    }
+                }
+            }
+            ui = d_inc(ui)
+        }
+        Some((obj_paths, total_obj_bytes, stats))
+    }
+
+    /// Multi-object native link for Sprint C2 Pillar 2 (`[dep_0.o, dep_1.o, ..., entry.o]` -> exe/static/shared).
+    pub fn finalize_artifact_multi_obj(
+        in_path Text,
+        obj_paths List[Text],
+        out_bin Text,
+        target Text,
+        opts CompileOptions,
+        exported_syms List[Text],
+        work_dir Text
+    ) Result[LibLinkOutcome, Text]
+        ensures match result { Ok(_) => obj_paths.len() > 0 && out_bin.len() > 0, Err(_) => true }
+    {
+        if obj_paths.len() == 0 || out_bin.len() == 0 {
+            return Err("multi-obj link fail-closed: empty object list or output path")
+        }
+        let need_aux_dir = work_dir.is_empty()
+        let aux_dir = if need_aux_dir { make_unique_temp_dir("tautc_mlink")? } else { work_dir }
+        let c_objs = match CompanionBuildHelper.compile_c_companions(in_path, target, opts, aux_dir) {
+            Ok(co) => co
+            Err(e) => {
+                if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+                return Err(e)
+            }
+        }
+        if opts.lib_kind == BuildLibKind.LibStatic {
+            var objs List[Text] = []
+            var oi = 0
+            while oi < obj_paths.len()
+                invariant oi >= 0
+            { objs.push(obj_paths[oi]); oi = d_inc(oi) }
+            var ci = 0
+            while ci < c_objs.len()
+                invariant ci >= 0
+            { objs.push(c_objs[ci]); ci = d_inc(ci) }
+            let ar_res = LibArtifactLinker.archive_static_lib(objs, out_bin, target)
+            if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+            discard ar_res?
+            return Ok(LibLinkOutcome {
+                    out_path = out_bin, zero_c_rt_linked = false
+                    zero_c_obj_bytes = ArtifactBytes.from(0), zero_c_obj_sha256 = ""
+            })
+        }
+        let cc_bin = CompanionBuildHelper.find_cc_bin()
+        var cc_args List[Text] = if opts.lib_kind == BuildLibKind.LibShared {
+            LibArtifactLinker.build_shared_link_prefix_args(target, opts)
+        } else {
+            []
+        }
+        if opts.lib_kind != BuildLibKind.LibShared && target == "x86_64-macos" {
+            cc_args.push("-arch"); cc_args.push("x86_64")
+        }
+        CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
+        CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
+        if opts.lib_kind == BuildLibKind.LibShared {
+            let exp_args = match LibArtifactLinker.write_shared_export_spec(target, exported_syms, aux_dir) {
+                Ok(ea) => ea
+                Err(e) => {
+                    if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+                    return Err(e)
+                }
+            }
+            var ei = 0
+            while ei < exp_args.len()
+                invariant ei >= 0
+            { cc_args.push(exp_args[ei]); ei = d_inc(ei) }
+        }
+        var oi = 0
+        while oi < obj_paths.len()
+            invariant oi >= 0
+        { cc_args.push(obj_paths[oi]); oi = d_inc(oi) }
+        var ci = 0
+        while ci < c_objs.len()
+            invariant ci >= 0
+        { cc_args.push(c_objs[ci]); ci = d_inc(ci) }
+        CompanionBuildHelper.append_post_obj_link_flags(cc_args, opts)
+        cc_args.push("-o"); cc_args.push(out_bin)
+        let link_res = match LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, aux_dir) {
+            Ok(lr) => lr
+            Err(e) => {
+                if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+                return Err(e)
+            }
+        }
+        if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
+        if !link_res.is_ok() {
+            return Err("multi-obj cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+        }
+        if opts.strip_symbols || (opts.opt_level.is_size_opt() && !opts.debug_info) {
+            discard CompanionBuildHelper.strip_artifact(out_bin, opts.lib_kind, target)?
+        }
+        discard in_path
+        Ok(LibLinkOutcome {
+                out_path = out_bin, zero_c_rt_linked = false
+                zero_c_obj_bytes = ArtifactBytes.from(0), zero_c_obj_sha256 = ""
+        })
+    }
+
+    pure fn resolve_out_bin_path(opts CompileOptions, work_dir Text, mod_name Text, target Text) Text {
+        if !opts.out_path.is_empty() {
+            opts.out_path
+        } else if opts.lib_kind == BuildLibKind.LibShared || opts.lib_kind == BuildLibKind.LibStatic {
+            loader.PathUtil.join(work_dir, "lib" ++ mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
+        } else if opts.lib_kind == BuildLibKind.LibObj {
+            loader.PathUtil.join(work_dir, mod_name ++ LibArtifactLinker.default_ext(opts.lib_kind, target))
+        } else if target.contains("wasm") {
+            loader.PathUtil.join(work_dir, mod_name ++ ".wasm")
+        } else {
+            loader.PathUtil.join(work_dir, mod_name ++ "_bin")
+        }
+    }
+
+    /// Orchestrates per-package incremental `.o` compile/load + multi-`.o` link for `pipeline.taut`.
+    fn try_compile_multi_obj_native(
+        in_path Text,
+        stage KbcPreparedStage,
+        target Text,
+        kova_bin Text,
+        opts CompileOptions,
+        work_dir Text,
+        keep_work_dir Bool
+    ) Option[BuildArtifact]
+        ensures match result { Some(_) => stage.unit_kbcs.len() >= 2, None => true }
+    {
+        if stage.unit_kbcs.len() < 2 || !opts.emit_kir_path.is_empty() { return None }
+        let mod_name = stage.mod_name
+        let out_bin = PkgObjCache.resolve_out_bin_path(opts, work_dir, mod_name, target)
+        let exp_mode = opts.lib_kind.label() ++ ":" ++ text.from_int(stage.exported_syms.len())
+        let (uobjs, total_ob, pstats) = PkgObjCache.compile_or_load_unit_objs(
+            stage.unit_kbcs, target, kova_bin, opts, work_dir, exp_mode
+        ) ?? return None
+        let link_out = match PkgObjCache.finalize_artifact_multi_obj(
+            in_path, uobjs, out_bin, target, opts, stage.exported_syms, work_dir
+        ) {
+            Ok(lo) => lo
+            Err(_) => { return None }
+        }
+        var emitted_header_p = ""
+        if !opts.emit_header_path.is_empty() && fs.write(opts.emit_header_path, stage.hdr_src).is_ok() {
+            emitted_header_p = opts.emit_header_path
+        }
+        var emitted_receipt_p = ""
+        if !opts.receipt_out_path.is_empty() && fs.write(opts.receipt_out_path, stage.rec_json).is_ok() {
+            emitted_receipt_p = opts.receipt_out_path
+        }
+        if opts.emit_kbc_path.is_empty() { discard fs.remove_file(stage.kbc_path) }
+        if !keep_work_dir { remove_temp_dir_best_effort(work_dir) }
+        Some(BuildArtifact {
+                out_path = link_out.out_path, kbc_bytes = stage.kbc_bytes
+                obj_bytes = ArtifactBytes.try_from(total_ob) ?? ArtifactBytes.from(0)
+                kbc_sha256 = stage.kbc_sha, obj_sha256 = stage.kbc_sha
+                fn_count = stage.fn_count, rc_plans = stage.rc_plans, gate = stage.gate
+                check_stats = stage.check_stats, zero_c_rt_linked = false
+                zero_c_obj_bytes = ArtifactBytes.from(0), zero_c_obj_sha256 = ""
+                receipt_path = emitted_receipt_p, header_path = emitted_header_p
+                coverage_mode = stage.cov_mode_label, pkg_kbc_hits = stage.pkg_kbc_hits
+                pkg_kbc_misses = stage.pkg_kbc_misses
+                obj_cache_hit = pstats.obj_hits > 0 && pstats.obj_misses == 0
+                noop_seal_hit = false, noop_shadow_verified = false
+                cow_copy_mode = "pkg-obj-v1"
+        })
+    }
+}

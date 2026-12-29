@@ -369,6 +369,7 @@ pub record CompileOptions {
     pub show_goals_spec            Text
     pub dep_cert_out_path          Text
     pub verify_parity              Bool
+    pub use_daemon                 Bool
 }
 
 impl CompileOptions {
@@ -466,6 +467,7 @@ impl CompileOptions {
             show_goals_spec = ""
             dep_cert_out_path = ""
             verify_parity = false
+            use_daemon = false
         }
     }
 }

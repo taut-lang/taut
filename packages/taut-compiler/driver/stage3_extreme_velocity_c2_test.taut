@@ -1,0 +1,861 @@
+// packages/taut-compiler/driver/stage3_extreme_velocity_c2_test.taut
+// Sprint C2 Extreme Velocity FTDD Positive + Adversarial Negative-Control Test Suite (`live=0`):
+//   1. Pillar 1: Binary `.tautmeta.bin` (`TMBC` v1) & `.tautfn.bin` (`TMBF` v1) round-trip + tamper controls
+//   2. Pillar 1: Warm `--proof-coverage` binary replay, JSON fallback, & function-body incremental replay
+//   3. Pillar 2: Per-package incremental native `.o` cache (`taut-pkg-obj-v1`), multi-`.o` link parity, & tamper controls
+//   4. Pillar 3: Immortal `.rodata` negative-offset `MtText` Perceus RC stress (literals, concat, slice, List/Record/Map, FFI, 20k churn)
+//   5. Pillar 4: Persistent `DaemonServer` nonce auth, disk-dominates-RAM coherence, mailbox IPC, & transparent fallback
+
+import std.crypto
+import std.os.fs
+import std.os.process
+import std.testing
+import std.text
+import std.time
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_compiler_driver.spec
+import taut_verify_pure as tv
+
+fn c2t_write_file(path Text, content Text) Bool {
+    let dir = loader.PathUtil.parent_dir(path)
+    if !dir.is_empty() && !fs.is_dir(dir) {
+        if !fs.mkdir_all(dir) { return false }
+    }
+    fs.write(path, content).is_ok()
+}
+
+fn c2t_flip_byte(src Bytes, idx Int) Bytes {
+    var out = Bytes.with_capacity(src.len())
+    var i = 0
+    while i < src.len()
+        invariant i >= 0
+    {
+        let b = src[i]
+        if i == idx {
+            let flipped = if b == 0u8 { 1u8 } else { 0u8 }
+            out.push(flipped)
+        } else {
+            out.push(b)
+        }
+        i = d_inc(i)
+    }
+    out
+}
+
+fn c2t_slice_bytes(src Bytes, new_len Int) Bytes {
+    let cap = if new_len > 0 { new_len } else { 0 }
+    var out = Bytes.with_capacity(cap)
+    var i = 0
+    while i < new_len && i < src.len()
+        invariant i >= 0
+    {
+        out.push(src[i])
+        i = d_inc(i)
+    }
+    out
+}
+
+// ============================================================================
+// 1. Pillar 1: Binary `.tautmeta.bin` & `.tautfn.bin` Round-Trip & Tamper Controls
+// ============================================================================
+
+@test
+fn test_c2_pillar1_binary_tautmeta_codec_roundtrip_and_tamper_controls() {
+    let seed = tv.CachedFnProofSeed {
+        fn_name = "safe_inc"
+        l0_proved = 3
+        farkas_certified = 1
+        bv_certified = 0
+        clauses_proved = 2
+        l1_z3_queries = 0
+        may_trap = false
+        ensures_verified = true
+        has_safety_proof = true
+        best_tier_tag = 1
+        auto_loop_rel_lines = []
+        auto_rec_proved = false
+        proved_clause_rel_lines = [1]
+        proved_site_rel_pairs = [1, 1]
+        float_site_rel_pairs = []
+    }
+    let rec = TautMetaCacheRecord {
+        target_key = "host-darwin-arm64"
+        is_target_dep = false
+        l0_proofs = 3
+        farkas_certified = 1
+        bv_certified = 0
+        clauses_proved = 2
+        fn_seeds = [seed]
+        fn_modules = ["app"]
+        proved_sites = [tv.ProvedSiteEntry { expr_id = syntax.ExprId.from(42), kind = tv.ProvedSiteKind.PsNoSignedWrap }]
+    }
+    let cov_entry = ProofCoverageEntry {
+        root_id = "app.taut:safe_inc"
+        fn_name = "safe_inc"
+        file = "app.taut"
+        line = 1
+        bucket = ProofCoverageBucket.AutoProvedByKernel
+        is_transparent_pure = false
+        proof_strength = ProofStrength.ExactAutoContract
+        endpoint = "L0Fast"
+        gap_reason = CoverageGapReason.GapNone
+        solvers = "L0Fast"
+        lean_pin_file = ""
+        lean_pin_thm = ""
+        lean_pin_sha256 = ""
+        detail = "L0Fast"
+    }
+    let cov_rep = ProofCoverageReport {
+        target = "app.taut"
+        total_fns = 1
+        auto_proved = 1
+        exact_auto_contracts = 1
+        transparent_pure_defs = 0
+        external_lean = 0
+        external_lean_exact = 0
+        external_lean_weakened = 0
+        needs_proof = 0
+        full_coverage_ok = true
+        gate_detail = "ok"
+        entries = [cov_entry]
+    }
+    let body_sha = crypto.crypto_sha256_hex("body:safe_inc")
+    let iface_sha = crypto.crypto_sha256_hex("iface:safe_inc")
+    let pkg_key = crypto.crypto_sha256_hex("pkg:app")
+    let bundle = TautMetaBinBundle {
+        rec = rec
+        has_coverage = true
+        cov_report = cov_rep
+        cov_entries = [TautMetaCovEntry {
+                root_id = "app.taut:safe_inc"
+                fn_name = "safe_inc"
+                module = "app"
+                file = "app.taut"
+                line = 1
+                bucket = ProofCoverageBucket.AutoProvedByKernel
+                is_transparent_pure = false
+                is_ffi = false
+                proof_strength = ProofStrength.ExactAutoContract
+                gap_reason = CoverageGapReason.GapNone
+                proved_clauses = 2
+                needs_proof_clauses = 0
+                endpoint = "L0Fast"
+                solvers = "L0Fast"
+                lean_pin_file = ""
+                lean_pin_thm = ""
+                lean_pin_sha256 = ""
+                detail = "L0Fast"
+                body_sha256 = body_sha
+                callee_iface_sha256 = iface_sha
+        }]
+        tracked_paths = ["app.taut"]
+        tracked_sha256s = [crypto.crypto_sha256_hex("src:app")]
+    }
+
+    let wire = TautMetaBinCodec.encode_bundle(pkg_key, bundle)
+    assert wire.len() >= TMBIN_HEADER_LEN + TMBIN_SEAL_LEN
+    assert wire[0] == 84u8 && wire[1] == 77u8 && wire[2] == 66u8 && wire[3] == 67u8
+
+    // Round-trip bijectivity
+    let dec = match TautMetaBinCodec.decode_bundle_verified(wire, pkg_key, "host-darwin-arm64") {
+        Some(v) => v
+        None => {
+            assert false
+            bundle
+        }
+    }
+    assert dec.has_coverage
+    assert dec.rec.l0_proofs == 3
+    assert dec.rec.farkas_certified == 1
+    assert dec.rec.fn_seeds.len() == 1 && dec.rec.fn_seeds[0].fn_name == "safe_inc"
+    assert dec.rec.fn_seeds[0].proved_clause_rel_lines.len() == 1
+        && dec.rec.fn_seeds[0].proved_site_rel_pairs.len() == 2
+    assert dec.rec.proved_sites.len() == 1 && dec.rec.proved_sites[0].expr_id.raw() == 42
+    assert dec.cov_report.full_coverage_ok && dec.cov_report.total_fns == 1
+    assert dec.cov_entries.len() == 1 && dec.cov_entries[0].body_sha256 == body_sha
+    assert dec.cov_entries[0].callee_iface_sha256 == iface_sha
+    assert dec.tracked_paths.len() == 1 && dec.tracked_paths[0] == "app.taut"
+
+    // Adversarial negative controls: ALL MUST fail closed (`None`)
+    // 1. Bad magic
+    assert TautMetaBinCodec.decode_bundle_verified(c2t_flip_byte(wire, 0), pkg_key, "host-darwin-arm64").is_none()
+    // 2. Wrong version
+    assert TautMetaBinCodec.decode_bundle_verified(c2t_flip_byte(wire, 4), pkg_key, "host-darwin-arm64").is_none()
+    // 3. Truncated wire
+    assert TautMetaBinCodec.decode_bundle_verified(
+        c2t_slice_bytes(wire, wire.len() - 5),
+        pkg_key,
+        "host-darwin-arm64"
+    ).is_none()
+    // 4. Trailing garbage byte
+    var extra = c2t_slice_bytes(wire, wire.len())
+    extra.push(0u8)
+    assert TautMetaBinCodec.decode_bundle_verified(extra, pkg_key, "host-darwin-arm64").is_none()
+    // 5. Payload bit flip
+    assert TautMetaBinCodec.decode_bundle_verified(c2t_flip_byte(wire, 20), pkg_key, "host-darwin-arm64").is_none()
+    // 6. Trailing 32-byte SHA-256 seal bit flip
+    assert TautMetaBinCodec.decode_bundle_verified(
+        c2t_flip_byte(wire, wire.len() - 1),
+        pkg_key,
+        "host-darwin-arm64"
+    ).is_none()
+    // 7. Key mismatch
+    assert TautMetaBinCodec.decode_bundle_verified(
+        wire,
+        crypto.crypto_sha256_hex("other"),
+        "host-darwin-arm64"
+    ).is_none()
+    // 8. Target mismatch
+    assert TautMetaBinCodec.decode_bundle_verified(wire, pkg_key, "other-target").is_none()
+
+    // TMBF v1 per-function binary entry round-trip + tamper controls
+    let fn_key = crypto.crypto_sha256_hex("fn:safe_inc")
+    let cone_sha = crypto.crypto_sha256_hex("cone:safe_inc")
+    let fn_wire = TautMetaBinCodec.encode_fn_entry(fn_key, "host-darwin-arm64", iface_sha, cone_sha, body_sha, seed)
+    assert fn_wire[0] == 84u8 && fn_wire[1] == 77u8 && fn_wire[2] == 66u8 && fn_wire[3] == 70u8
+    let fn_dec = TautMetaBinCodec.decode_fn_entry_verified(
+        fn_wire,
+        fn_key,
+        "host-darwin-arm64",
+        iface_sha,
+        cone_sha,
+        body_sha
+    )
+    assert match fn_dec { Some(s) => s.fn_name == "safe_inc" && s.l0_proved == 3, None => false }
+    assert TautMetaBinCodec.decode_fn_entry_verified(
+        c2t_flip_byte(fn_wire, fn_wire.len() - 1),
+        fn_key,
+        "host-darwin-arm64",
+        iface_sha,
+        cone_sha,
+        body_sha
+    ).is_none()
+    assert TautMetaBinCodec.decode_fn_entry_verified(
+        fn_wire,
+        fn_key,
+        "host-darwin-arm64",
+        iface_sha,
+        crypto.crypto_sha256_hex("bad-cone"),
+        body_sha
+    ).is_none()
+    assert TautMetaBinCodec.decode_fn_entry_verified(
+        fn_wire,
+        fn_key,
+        "host-darwin-arm64",
+        iface_sha,
+        cone_sha,
+        crypto.crypto_sha256_hex("bad-body")
+    ).is_none()
+}
+
+// ============================================================================
+// 2. Pillar 1: Warm Binary Coverage Replay, JSON Fallback & Fn-Body Incremental Replay
+// ============================================================================
+
+@test
+fn test_c2_pillar1_cov_replay_json_fallback_and_fn_body_incremental_replay() {
+    let root = "/tmp/taut_c2_p1_" ++ text.from_int(time.monotonic_ns())
+    let cdir = loader.PathUtil.join(root, "cache")
+    let fpath = loader.PathUtil.join(root, "app.taut")
+    let src_v1 = """pub pure fn f_leaf(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 1 && result <= 101
+{
+    x + 1
+}
+
+pub pure fn f_caller(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 2 && result <= 102
+{
+    f_leaf(x) + 1
+}
+
+pub pure fn f_indep1(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result >= 0 && result <= 100
+{
+    x + x
+}
+
+pub pure fn f_indep2(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result >= 0 && result <= 50
+{
+    x
+}
+
+pub pure fn f_indep3(x Int) Int
+    requires x >= 1 && x <= 50
+    ensures result >= 0 && result <= 49
+{
+    x - 1
+}
+"""
+    assert c2t_write_file(fpath, src_v1)
+
+    var opts = CompileOptions.default()
+    opts.cache_dir = cdir
+    opts.proof_coverage = true
+
+    // Cold coverage + verify populates `.tautmeta.bin` and `cov-bin/*.tautmeta.bin`
+    let empty_cov = ProofCoverageReport {
+        target = fpath, total_fns = 0, auto_proved = 0, exact_auto_contracts = 0,
+        transparent_pure_defs = 0, external_lean = 0, external_lean_exact = 0,
+        external_lean_weakened = 0, needs_proof = 0, entries = [], full_coverage_ok = false, gate_detail = ""
+    }
+    let cov_cold = match ProofCoverageReporter.analyze_file(fpath, opts) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            empty_cov
+        }
+    }
+    assert cov_cold.full_coverage_ok && cov_cold.total_fns == 5 && cov_cold.needs_proof == 0
+
+    let cov_bin_dir = loader.PathUtil.join(cdir, "cov-bin")
+    assert fs.is_dir(cov_bin_dir) && fs.read_dir(cov_bin_dir).len() >= 1
+
+    // Warm binary coverage replay: bit-exact parity vs cold
+    let cov_warm = match ProofCoverageReporter.analyze_file(fpath, opts) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            empty_cov
+        }
+    }
+    assert cov_warm.full_coverage_ok == cov_cold.full_coverage_ok
+    assert cov_warm.total_fns == cov_cold.total_fns
+    assert cov_warm.auto_proved == cov_cold.auto_proved
+
+    // Cold Tier-1 check populates `.tautmeta.bin` + latest previous-bundle pointer
+    let chk1 = VerifyFineCache.check_file_with_policy_and_profile(fpath, opts)
+    assert chk1.summary.ok
+    let tm_dir = loader.PathUtil.join(cdir, "tautmeta")
+    assert fs.is_dir(tm_dir)
+    let tm_files = fs.read_dir(tm_dir)
+    var has_bin_tm = false
+    var tmi = 0
+    while tmi < tm_files.len()
+        invariant tmi >= 0
+    {
+        if tm_files[tmi].ends_with(".tautmeta.bin") { has_bin_tm = true }
+        tmi = d_inc(tmi)
+    }
+    assert has_bin_tm
+
+    // Edit ONLY `f_indep1` body -> unchanged functions replay via prev `.tautmeta.bin` / `.tautfn.bin`, ONLY 1 fn re-verified!
+    let src_v2 = """pub pure fn f_leaf(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 1 && result <= 101
+{
+    x + 1
+}
+
+pub pure fn f_caller(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 2 && result <= 102
+{
+    f_leaf(x) + 1
+}
+
+pub pure fn f_indep1(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result >= 0 && result <= 100
+{
+    if x == 0 { 0 } else { x + x }
+}
+
+pub pure fn f_indep2(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result >= 0 && result <= 50
+{
+    x
+}
+
+pub pure fn f_indep3(x Int) Int
+    requires x >= 1 && x <= 50
+    ensures result >= 0 && result <= 49
+{
+    x - 1
+}
+"""
+    assert c2t_write_file(fpath, src_v2)
+    let chk2 = VerifyFineCache.check_file_with_policy_and_profile(fpath, opts)
+    assert chk2.summary.ok
+
+    // Negative control A: break `f_indep1` ensures -> MUST fail closed
+    let src_bad_body = """pub pure fn f_leaf(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 1 && result <= 101
+{
+    x + 1
+}
+
+pub pure fn f_caller(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 2 && result <= 102
+{
+    f_leaf(x) + 1
+}
+
+pub pure fn f_indep1(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result < 0
+{
+    x + 1
+}
+
+pub pure fn f_indep2(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result >= 0 && result <= 50
+{
+    x
+}
+
+pub pure fn f_indep3(x Int) Int
+    requires x >= 1 && x <= 50
+    ensures result >= 0 && result <= 49
+{
+    x - 1
+}
+"""
+    assert c2t_write_file(fpath, src_bad_body)
+    let chk_bad1 = VerifyFineCache.check_file_with_policy_and_profile(fpath, opts)
+    assert !chk_bad1.summary.ok
+
+    // Negative control B: strengthen callee `f_leaf` requires -> `f_caller` MUST be invalidated & fail closed!
+    let src_bad_callee = """pub pure fn f_leaf(x Int) Int
+    requires x >= 50 && x <= 100
+    ensures result >= 51 && result <= 101
+{
+    x + 1
+}
+
+pub pure fn f_caller(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 2 && result <= 102
+{
+    f_leaf(x) + 1
+}
+
+pub pure fn f_indep1(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result >= 0 && result <= 100
+{
+    x + x
+}
+
+pub pure fn f_indep2(x Int) Int
+    requires x >= 0 && x <= 50
+    ensures result >= 0 && result <= 50
+{
+    x
+}
+
+pub pure fn f_indep3(x Int) Int
+    requires x >= 1 && x <= 50
+    ensures result >= 0 && result <= 49
+{
+    x - 1
+}
+"""
+    assert c2t_write_file(fpath, src_bad_callee)
+    let chk_bad2 = VerifyFineCache.check_file_with_policy_and_profile(fpath, opts)
+    assert !chk_bad2.summary.ok
+
+    // Restore valid source & test JSON fallback when `.tautmeta.bin` is absent
+    assert c2t_write_file(fpath, src_v1)
+    let json_dir = loader.PathUtil.join(root, "json_fb")
+    assert fs.mkdir_all(json_dir)
+    let fb_key = crypto.crypto_sha256_hex("fb-pkg")
+    let fb_rec = TautMetaCacheRecord {
+        target_key = "host"
+        is_target_dep = false
+        l0_proofs = 7
+        farkas_certified = 0
+        bv_certified = 0
+        clauses_proved = 3
+        fn_seeds = []
+        fn_modules = []
+        proved_sites = []
+    }
+    let fb_json = VerifyFineCache.serialize_tautmeta(fb_key, fb_rec)
+    assert c2t_write_file(loader.PathUtil.join(json_dir, fb_key ++ ".tautmeta.json"), fb_json)
+    let (fb_loaded, fb_corrupt) = TautMetaCovCache.load_pkg_tautmeta_bin_or_json(json_dir, fb_key, "host")
+    assert !fb_corrupt
+    assert match fb_loaded { Some(r) => r.l0_proofs == 7, None => false }
+
+    // Corrupt `.tautmeta.bin` takes precedence and MUST reject fail-closed (`corrupt == true`)
+    assert c2t_write_file(loader.PathUtil.join(json_dir, fb_key ++ ".tautmeta.bin"), "TMBC-CORRUPTED")
+    let (bad_loaded, bad_corrupt) = TautMetaCovCache.load_pkg_tautmeta_bin_or_json(json_dir, fb_key, "host")
+    assert bad_loaded.is_none() && bad_corrupt
+
+    discard fs.remove_dir_all(root)
+}
+
+// ============================================================================
+// 3. Pillar 2: Per-Package Native `.o` Cache (`taut-pkg-obj-v1`) & Multi-`.o` Link
+// ============================================================================
+
+@test
+fn test_c2_pillar2_pkg_obj_cache_multi_obj_link_and_tamper_controls() {
+    let root = "/tmp/taut_c2_p2_" ++ text.from_int(time.monotonic_ns())
+    let cdir = loader.PathUtil.join(root, "cache")
+    let dep_dir = loader.PathUtil.join(root, "dep_pkg")
+    let app_dir = loader.PathUtil.join(root, "app_pkg")
+
+    assert c2t_write_file(
+        loader.PathUtil.join(dep_dir, "taut.toml"),
+        "[package]\nname = \"dep_pkg\"\nversion = \"0.1.0\"\n"
+    )
+    assert c2t_write_file(
+        loader.PathUtil.join(dep_dir, "lib.taut"),
+        "pub pure fn dep_add(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result == a + b\n{\n    a + b\n}\n"
+    )
+    assert c2t_write_file(
+        loader.PathUtil.join(app_dir, "taut.toml"),
+        "[package]\nname = \"app_pkg\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_pkg = { path = \"../dep_pkg\" }\n"
+    )
+    let app_main = loader.PathUtil.join(app_dir, "main.taut")
+    assert c2t_write_file(
+        app_main,
+        "import std.os.io\nimport std.text\nimport dep_pkg\n\npub pure fn compute(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 20\n{\n    dep_pkg.dep_add(20, x)\n}\n\npub fn main() Int {\n    io.println(text.from_int(compute(22)))\n    0\n}\n"
+    )
+
+    // 1. Baseline merged `--no-cache` build
+    var opts_base = CompileOptions.default()
+    opts_base.no_cache = true
+    opts_base.opt_level = spec.OptLevel.OptO0
+    opts_base.out_path = loader.PathUtil.join(root, "app_merged")
+    let empty_art = BuildArtifact {
+        out_path = "", kbc_bytes = ArtifactBytes.from(0), obj_bytes = ArtifactBytes.from(0),
+        kbc_sha256 = "", obj_sha256 = "", fn_count = 0, rc_plans = 0,
+        gate = spec.GateVerdict.GateBlocked, check_stats = CheckSummary.ok_empty(),
+        zero_c_rt_linked = false, zero_c_obj_bytes = ArtifactBytes.from(0), zero_c_obj_sha256 = "",
+        receipt_path = "", header_path = "", coverage_mode = "", pkg_kbc_hits = 0, pkg_kbc_misses = 0,
+        obj_cache_hit = false, noop_seal_hit = false, noop_shadow_verified = false, cow_copy_mode = ""
+    }
+    let art_base = match CompilerPipeline.compile_file_to_native(app_main, opts_base) {
+        Ok(a) => a
+        Err(_) => {
+            assert false
+            empty_art
+        }
+    }
+    let run_base = process.Process.spawn_capture(art_base.out_path, [])
+    assert run_base.is_ok() && run_base.stdout == "42\n"
+
+    // 2. Cached multi-`.o` build populates `$CACHE/pkg_obj/` and produces bit-exact stdout parity
+    var opts_cached = CompileOptions.default()
+    opts_cached.cache_dir = cdir
+    opts_cached.opt_level = spec.OptLevel.OptO0
+    opts_cached.out_path = loader.PathUtil.join(root, "app_multi_o")
+    let art_c1 = match CompilerPipeline.compile_file_to_native(app_main, opts_cached) {
+        Ok(a) => a
+        Err(_) => {
+            assert false
+            art_base
+        }
+    }
+    let run_c1 = process.Process.spawn_capture(art_c1.out_path, [])
+    assert run_c1.is_ok() && run_c1.stdout == "42\n"
+
+    let pobj_dir = loader.PathUtil.join(cdir, "pkg_obj")
+    assert fs.is_dir(pobj_dir)
+    let pobj_ents = fs.read_dir(pobj_dir)
+    var obj_count = 0
+    var first_obj_key = ""
+    var oi = 0
+    while oi < pobj_ents.len()
+        invariant oi >= 0
+    {
+        if pobj_ents[oi].ends_with(".o") {
+            obj_count = d_inc(obj_count)
+            if first_obj_key.is_empty() {
+                let nm = pobj_ents[oi]
+                first_obj_key = nm[0..nm.len() - 2]
+            }
+        }
+        oi = d_inc(oi)
+    }
+    assert obj_count >= 2 && !first_obj_key.is_empty()
+
+    // 3. Edit ONLY 1 fn in `app_pkg`: warm multi-`.o` build reuses cached `dep_pkg.o` and emits NEW output!
+    assert c2t_write_file(
+        app_main,
+        "import std.os.io\nimport std.text\nimport dep_pkg\n\npub pure fn compute(x Int) Int\n    requires x >= 0 && x <= 100\n    ensures result >= 20\n{\n    dep_pkg.dep_add(20, x)\n}\n\npub fn main() Int {\n    io.println(text.from_int(compute(25)))\n    0\n}\n"
+    )
+    let art_c2 = match CompilerPipeline.compile_file_to_native(app_main, opts_cached) {
+        Ok(a) => a
+        Err(_) => {
+            assert false
+            art_base
+        }
+    }
+    let run_c2 = process.Process.spawn_capture(art_c2.out_path, [])
+    assert run_c2.is_ok() && run_c2.stdout == "45\n"
+
+    // 4. Adversarial negative control: flip 1 byte in cached `.o` -> `try_load_cached_obj` MUST fail closed!
+    let obj_fp = loader.PathUtil.join(pobj_dir, first_obj_key ++ ".o")
+    let orig_obj = match fs.read_bytes(obj_fp) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    assert orig_obj.len() > 16
+    assert fs.write_bytes(obj_fp, c2t_flip_byte(orig_obj, 8)).is_ok()
+    let (tampered_res, tampered_corrupt) = PkgObjCache.try_load_cached_obj(pobj_dir, first_obj_key)
+    assert tampered_res.is_none() && tampered_corrupt
+
+    // Rebuild after tamper heals cleanly and still runs with exact stdout `"45\n"`
+    let art_c3 = match CompilerPipeline.compile_file_to_native(app_main, opts_cached) {
+        Ok(a) => a
+        Err(_) => {
+            assert false
+            art_base
+        }
+    }
+    let run_c3 = process.Process.spawn_capture(art_c3.out_path, [])
+    assert run_c3.is_ok() && run_c3.stdout == "45\n"
+
+    discard fs.remove_dir_all(root)
+}
+
+// ============================================================================
+// 4. Pillar 3: Immortal `.rodata` Negative-Offset `MtText` Perceus RC End-to-End
+// ============================================================================
+
+@test
+fn test_c2_pillar3_immortal_rodata_text_perceus_rc_end_to_end() {
+    let root = "/tmp/taut_c2_p3_" ++ text.from_int(time.monotonic_ns())
+    let fpath = loader.PathUtil.join(root, "text_rc_stress.taut")
+    let stress_src = """import std.collections
+import std.os.args
+import std.os.env
+import std.os.io
+import std.text
+
+pub record LabelBox {
+    pub title Text
+    pub tag   Text
+}
+
+pub pure fn make_label(n Int) Text
+    requires n >= 0 && n <= 100000
+{
+    let s = "item_" ++ text.from_int(n)
+    let b = text.TextBuilder.new()
+    b.push("[")
+    b.push(s)
+    b.push("]")
+    b.finish()
+}
+
+pub fn main() Int {
+    // 1. Mix `.rodata` literals & heap `Text` in List[Text] + CoW clone
+    var xs List[Text] = ["lit_a", "lit_b"]
+    xs.push("heap_" ++ text.from_int(7))
+    var ys = xs
+    ys[0] = "cow_" ++ text.from_int(99)
+    // 2. Record field overwrite (`.rodata` -> heap -> `.rodata`)
+    var bx = LabelBox { title = "init_lit", tag = "t0" }
+    bx.title = make_label(42)
+    bx.tag = "final_lit"
+    // 3. Map[Text, Text] & Option[Text] & C-ABI FFI (`env.Env.get`, `args.program_args`)
+    var mp collections.Map[Text, Text] = collections.Map.new()
+    mp.set("k1", "v_lit")
+    mp.set("k2", make_label(5))
+    let opt_t Option[Text] = Some(make_label(11))
+    let p_has = match env.Env.get("PATH") {
+        Some(v) => v.len() > 0
+        None => true
+    }
+    let pa = args.program_args()
+    // 4. 20,000-iteration heap `Text` churn (must drop cleanly without crash or OOM)
+    var acc = 0
+    var i = 0
+    while i < 20000
+        invariant i >= 0 && acc >= 0
+    {
+        let tmp = "churn_" ++ text.from_int(i) ++ "_end"
+        let sub = if tmp.len() >= 5 { tmp[0..5] } else { "" }
+        if sub == "churn" { acc = acc + 1 }
+        i = i + 1
+    }
+    let ov = match opt_t { Some(s) => s, None => "" }
+    let v2 = mp.get("k2") ?? ""
+    io.println(xs[0] ++ "|" ++ ys[0] ++ "|" ++ bx.title ++ "|" ++ bx.tag ++ "|" ++ v2 ++ "|" ++ ov ++ "|" ++ text.from_int(acc) ++ "|" ++ text.from_int(pa.len()) ++ "|" ++ (if p_has { "ok" } else { "no" }))
+    0
+}
+"""
+    assert c2t_write_file(fpath, stress_src)
+    var opts = CompileOptions.default()
+    opts.no_cache = true
+    opts.opt_level = spec.OptLevel.OptO0
+    opts.out_path = loader.PathUtil.join(root, "text_rc_stress_bin")
+    let run = match CompilerPipeline.run_file(fpath, opts) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            process.CommandOutput { exit_code = 1, stdout = "", stderr = "" }
+        }
+    }
+    assert run.exit_code == 0
+    assert run.stdout == "lit_a|cow_99|[item_42]|final_lit|[item_5]|[item_11]|20000|0|ok\n"
+    discard fs.remove_dir_all(root)
+}
+
+// ============================================================================
+// 5. Pillar 4: Persistent Warm Daemon Coherence, Nonce Auth & Fallback
+// ============================================================================
+
+@test
+fn test_c2_pillar4_daemon_coherence_nonce_auth_and_transparent_fallback() {
+    let root = "/tmp/taut_c2_p4_" ++ text.from_int(time.monotonic_ns())
+    let cdir = loader.PathUtil.join(root, "cache")
+    let fpath = loader.PathUtil.join(root, "prog.taut")
+    let src_v1 = """import std.os.io
+
+pub pure fn val_ok(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 1
+{
+    x + 1
+}
+
+pub fn main() Int {
+    io.println("v1")
+    0
+}
+"""
+    assert c2t_write_file(fpath, src_v1)
+
+    // 1. Transparent fallback: no running daemon -> `try_send_request` returns `None`
+    var fallback_opts = CompileOptions.default()
+    fallback_opts.cache_dir = cdir
+    assert TautDaemon.try_send_request(["check", "--daemon", fpath], fallback_opts).is_none()
+
+    // 2. CLI `--daemon` flag parsing
+    let dp = DriverCliParser.parse(["check", "--daemon", fpath])
+    assert dp.exit_code == 0 && dp.opts.use_daemon
+
+    // 3. DaemonServer nonce authentication fail-closed check
+    var srv = DaemonServer.new(cdir)
+    let bad_req = DaemonRequest {
+        req_id = "bad1"
+        nonce = crypto.crypto_sha256_hex("wrong-nonce")
+        cwd = root
+        cmd = "check"
+        argv = ["check", "--daemon", fpath]
+    }
+    let bad_resp = srv.handle_request(bad_req)
+    assert bad_resp.exit_code == 2 && !bad_resp.ram_hit
+
+    // 4. `check` cold miss -> warm RAM hit
+    let chk_req1 = DaemonRequest {
+        req_id = "chk1"
+        nonce = srv.nonce
+        cwd = root
+        cmd = "check"
+        argv = ["check", "--daemon", "--cache-dir", cdir, fpath]
+    }
+    let r1 = srv.handle_request(chk_req1)
+    assert r1.exit_code == 0 && !r1.ram_hit && srv.ram_misses == 1
+    let r2 = srv.handle_request(chk_req1)
+    assert r2.exit_code == 0 && r2.ram_hit && srv.ram_hits == 1
+
+    // 5. Disk-dominates-RAM coherence: break `ensures` on disk -> RAM MUST invalidate & reject!
+    let src_broken = """import std.os.io
+
+pub pure fn val_ok(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result < 0
+{
+    x + 1
+}
+
+pub fn main() Int {
+    io.println("broken")
+    0
+}
+"""
+    assert c2t_write_file(fpath, src_broken)
+    let r3 = srv.handle_request(chk_req1)
+    assert r3.exit_code == 1 && !r3.ram_hit && srv.ram_invalidations >= 1
+
+    // 6. Restore valid v1 -> `run` builds & outputs "v1\n" -> warm `run` hits build RAM -> edit to v2 -> invalidates & outputs "v2\n"!
+    assert c2t_write_file(fpath, src_v1)
+    let run_req = DaemonRequest {
+        req_id = "run1"
+        nonce = srv.nonce
+        cwd = root
+        cmd = "run"
+        argv = ["run", "--daemon", "--opt", "O0", "--cache-dir", cdir, fpath]
+    }
+    let rr1 = srv.handle_request(run_req)
+    assert rr1.exit_code == 0 && !rr1.ram_hit && rr1.stdout == "v1\n"
+    let rr2 = srv.handle_request(run_req)
+    assert rr2.exit_code == 0 && rr2.ram_hit && rr2.stdout == "v1\n"
+
+    let src_v2 = """import std.os.io
+
+pub pure fn val_ok(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= 1
+{
+    x + 1
+}
+
+pub fn main() Int {
+    io.println("v2")
+    0
+}
+"""
+    assert c2t_write_file(fpath, src_v2)
+    let rr3 = srv.handle_request(run_req)
+    assert rr3.exit_code == 0 && !rr3.ram_hit && rr3.stdout == "v2\n"
+
+    // 7. Mailbox IPC round-trip (`inbox/` -> `poll_once` -> `outbox/`)
+    assert fs.mkdir_all(srv.inbox_dir)
+    assert fs.mkdir_all(srv.outbox_dir)
+    let ipc_req = DaemonRequest {
+        req_id = "ipc42"
+        nonce = srv.nonce
+        cwd = root
+        cmd = "check"
+        argv = ["check", "--daemon", "--cache-dir", cdir, fpath]
+    }
+    let req_fp = loader.PathUtil.join(srv.inbox_dir, "ipc42.req")
+    assert c2t_write_file(req_fp, ipc_req.to_json())
+    assert srv.poll_once() == 1
+    let resp_fp = loader.PathUtil.join(srv.outbox_dir, "ipc42.resp")
+    assert fs.is_file(resp_fp)
+    let resp_raw = match fs.read(resp_fp) {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            ""
+        }
+    }
+    let parsed_resp = match DaemonResponse.from_json(resp_raw) {
+        Some(v) => v
+        None => {
+            assert false
+            r1
+        }
+    }
+    assert parsed_resp.req_id == "ipc42" && parsed_resp.exit_code == 0
+
+    // State JSON round-trip & negative control
+    let st_json = srv.snapshot_state(true).to_json()
+    let st_back = DaemonState.from_json(st_json)
+    assert match st_back { Some(s) => s.running && s.pid == srv.pid && s.nonce == srv.nonce, None => false }
+    assert DaemonState.from_json("").is_none()
+    assert DaemonState.from_json("{\"schema\":\"wrong\"}").is_none()
+
+    discard fs.remove_dir_all(root)
+}

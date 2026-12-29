@@ -754,55 +754,41 @@ impl VerifyFineCache {
             ""
         }
         if !tautmeta_dir.is_empty() {
-            let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
-            if fs.is_file(tm_fp) {
-                match fs.read(tm_fp) {
-                    Ok(raw_tm) => match VerifyFineCache.parse_tautmeta_verified(raw_tm, pkg_key, target_key) {
-                        Some(tm_rec) => {
-                            let t_all_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
-                            var hit_stats = VerifyFineCacheStats.empty(tdep.is_target_dependent, target_key)
-                            var hit_prof = VerifyProfileReport.empty(target_path, target_key, tdep.is_target_dependent)
-                            match VerifyFineCache.build_tautmeta_hit_report(
-                                parsed, exp_src, vopts, tm_rec, fn_mod_map, default_module, want_profile,
-                                hit_stats, hit_prof
-                            ) {
-                                Some(rep_hit) => {
-                                    discard CacheStore.touch_lru(tm_fp)
-                                    hit_stats.pkg_tautmeta_hit = true
-                                    let hfv = hit_stats.fns_verified
-                                    let safe_hfv = if hfv >= 0 { hfv } else { 0 }
-                                    hit_stats.fns_verified = safe_hfv
-                                    if hit_stats.fn_cache_hits < 0 { hit_stats.fn_cache_hits = 0 }
-                                    hit_prof.cache_hits = hit_stats.fn_cache_hits
-                                    hit_prof.cache_misses = 0
-                                    match t_all_opt {
-                                        Some(t_all) => { hit_prof.total_us = t_all.elapsed_ns() / 1000 }
-                                        None => {}
-                                    }
-                                    return CachedVerifyOutcome { report = rep_hit, stats = hit_stats, profile = hit_prof, fns_verified = safe_hfv }
-                                }
-                                None => {
-                                    stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
-                                }
-                            }
+            let (tm_opt, tm_corrupt) = TautMetaCovCache.load_pkg_tautmeta_bin_or_json(tautmeta_dir, pkg_key, target_key)
+            if tm_corrupt { stats.corrupt_rejects = d_inc(stats.corrupt_rejects) }
+            match tm_opt {
+                Some(tm_rec) => {
+                    let t_all_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
+                    var hit_stats = VerifyFineCacheStats.empty(tdep.is_target_dependent, target_key)
+                    var hit_prof = VerifyProfileReport.empty(target_path, target_key, tdep.is_target_dependent)
+                    match VerifyFineCache.build_tautmeta_hit_report(
+                        parsed, exp_src, vopts, tm_rec, fn_mod_map, default_module, want_profile, hit_stats, hit_prof
+                    ) {
+                        Some(rep_hit) => {
+                            hit_stats.pkg_tautmeta_hit = true
+                            let safe_hfv = if hit_stats.fns_verified >= 0 { hit_stats.fns_verified } else { 0 }
+                            hit_stats.fns_verified = safe_hfv
+                            if hit_stats.fn_cache_hits < 0 { hit_stats.fn_cache_hits = 0 }
+                            hit_prof.cache_hits = hit_stats.fn_cache_hits; hit_prof.cache_misses = 0
+                            match t_all_opt { Some(t_all) => { hit_prof.total_us = t_all.elapsed_ns() / 1000 }, None => {} }
+                            return CachedVerifyOutcome { report = rep_hit, stats = hit_stats, profile = hit_prof, fns_verified = safe_hfv }
                         }
-                        None => {
-                            stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
-                        }
-                    }
-                    Err(_) => {
-                        stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
+                        None => { stats.corrupt_rejects = d_inc(stats.corrupt_rejects) }
                     }
                 }
+                None => {}
             }
         }
 
-        // Tier 2: Fine-grained per-function interface dependency cache + optional profiling + default-ON watchdog
+        // Tier 2: Fine-grained per-function interface dependency cache + previous-package binary replay
         let fns_dir = if !cache_dir.is_empty()
             && !has_lean_import { loader.PathUtil.join(cache_dir, "fns") } else { "" }
+        let prev_bundle_opt = if !tautmeta_dir.is_empty() && !target_path.is_empty() {
+            TautMetaCovCache.load_latest_prev_bundle(tautmeta_dir, target_path, target_key)
+        } else { None }
         let t2_res = VerifyFineCache.run_tier2_incremental(
             parsed, exp_src, vopts, target_key, opts,
-            ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, sorry_taint, stats, prof
+            ext_dep_sha, embed_sha, fns_dir, prev_bundle_opt, fn_mod_map, default_module, want_profile, sorry_taint, stats, prof
         )
         let rep_t2 = t2_res.rep
         let all_seeds = t2_res.seeds
@@ -818,7 +804,7 @@ impl VerifyFineCache {
             var prof32 = VerifyProfileReport.empty(target_path, exact_tk, true)
             let t32_res = VerifyFineCache.run_tier2_incremental(
                 parsed, exp_src, vopts32, exact_tk, opts,
-                ext_dep_sha, embed_sha, fns_dir, fn_mod_map, default_module, want_profile, sorry_taint, stats32, prof32
+                ext_dep_sha, embed_sha, fns_dir, None, fn_mod_map, default_module, want_profile, sorry_taint, stats32, prof32
             )
             let fv32 = stats32.fns_verified
             let safe_fv32 = if fv32 >= 0 { fv32 } else { 0 }
@@ -827,7 +813,7 @@ impl VerifyFineCache {
             return CachedVerifyOutcome { report = t32_res.rep, stats = stats32, profile = prof32, fns_verified = safe_fv32 }
         }
 
-        // Seal package `.tautmeta` atomically on clean verification for cross-worktree/cross-target reuse!
+        // Seal compact binary `.tautmeta.bin` atomically on clean verification (with per-fn body+callee digests)!
         if rep_t2.ok && !has_sorry_taint && !rep_t2.sorry_taint.has_any_taint() && rep_t2.dep_kernel_certs == 0
             && rep_t2.proof_step_replayed == 0 && rep_t2.proof_step_certs.len() == 0 && !tautmeta_dir.is_empty() {
             let tm_rec = TautMetaCacheRecord {
@@ -836,8 +822,9 @@ impl VerifyFineCache {
                 bv_certified = rep_t2.bv_certified, clauses_proved = rep_t2.clauses_proved,
                 fn_seeds = all_seeds, fn_modules = all_mods, proved_sites = rep_t2.hir.proved_sites
             }
-            let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
-            discard CowStore.write_text_atomic(tm_fp, VerifyFineCache.serialize_tautmeta(pkg_key, tm_rec))
+            discard TautMetaCovCache.store_pkg_tautmeta_bin(
+                tautmeta_dir, target_path, pkg_key, tm_rec, t2_res.cov_entries
+            )
         }
         let fv_t2 = stats.fns_verified
         let safe_fv_t2 = if fv_t2 >= 0 { fv_t2 } else { 0 }
@@ -855,6 +842,7 @@ impl VerifyFineCache {
         ext_dep_sha Text,
         embed_sha Text,
         fns_dir Text,
+        prev_bundle_opt Option[TautMetaBinBundle],
         fn_mod_map List[FnModuleBinding],
         default_module Text,
         want_profile Bool,
@@ -908,7 +896,7 @@ impl VerifyFineCache {
                         if !ent.is_method {
                             VerifyFineCache.process_one_fn(
                                 norm_p.arena, "", d, dep_graph, htbl, target_key, opts,
-                                ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map, default_module,
+                                ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, prev_bundle_opt, fn_mod_map, default_module,
                                 want_profile, sorry_taint, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods,
                                 par_batch_opt, oi, any_par_mismatch
                             )
@@ -917,7 +905,7 @@ impl VerifyFineCache {
                                 Some(md) => {
                                     VerifyFineCache.process_one_fn(
                                         norm_p.arena, d.name, md, dep_graph, htbl, target_key, opts,
-                                        ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map,
+                                        ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, prev_bundle_opt, fn_mod_map,
                                         default_module, want_profile, sorry_taint, run_t0, wd, sess, stats, prof,
                                         saved_seeds, saved_mods, par_batch_opt, oi, any_par_mismatch
                                     )
@@ -954,7 +942,14 @@ impl VerifyFineCache {
         prof.cache_misses = stats.fn_cache_misses
         prof.corrupt_rejects = stats.corrupt_rejects
         let scnt = saved_seeds.len()
-        Tier2IncrOutcome { rep = rep, seeds = saved_seeds, mods = saved_mods, seed_count = scnt }
+        let cov_entries = TautMetaBinCodec.build_fn_cov_entries(saved_seeds, saved_mods, htbl)
+        Tier2IncrOutcome {
+            rep = rep
+            seeds = saved_seeds
+            mods = saved_mods
+            cov_entries = cov_entries
+            seed_count = scnt
+        }
     }
 
     fn process_one_fn(
@@ -969,6 +964,7 @@ impl VerifyFineCache {
         embed_sha Text,
         fns_dir Text,
         inout fns_dir_ready Bool,
+        prev_bundle_opt Option[TautMetaBinBundle],
         fn_mod_map List[FnModuleBinding],
         default_module Text,
         want_profile Bool,
@@ -1020,65 +1016,66 @@ impl VerifyFineCache {
         var fkey = ""
         var iface_sha = ""
         var cone_sha = ""
+        var body_sha = ""
         if can_cache && fidx >= 0 && fidx < htbl.fn_iface_shas.len()
             && fidx < htbl.fn_cone_shas.len() && fidx < htbl.fn_body_shas.len() {
             iface_sha = htbl.fn_iface_shas[fidx]
             cone_sha = htbl.fn_cone_shas[fidx]
+            body_sha = htbl.fn_body_shas[fidx]
             fkey = VerifyFineCache.fn_cache_key(
                 target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha,
-                qn, htbl.fn_body_shas[fidx], cone_sha
+                qn, body_sha, cone_sha
             )
-            let fp = loader.PathUtil.join(fns_dir, fkey ++ ".json")
-            if fs.is_file(fp) {
-                match fs.read(fp) {
-                    Ok(raw_f) => match VerifyFineCache.parse_fn_entry_verified(
-                        raw_f, fkey, target_key, iface_sha, cone_sha
-                    ) {
-                        Some(seed) => {
-                            CacheStore.touch_lru(fp)
-                            let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
-                            sess.l0.apply_cached_fn_seed_with_arena(arena, d, seed)
-                            if seed.auto_rec_proved && !self_ty.is_empty() {
-                                let oid = tv.ObligId.from(sess.l0.proofs.len())
-                                sess.l0.proofs.push(tv.ProofEntry {
-                                        id = oid
-                                        tier = tv.ProofTier.TierL0Interval
-                                        detail = "auto-bounded recursion `" ++ qn ++ "` (cached)"
-                                        line = d.span.line
-                                })
-                            }
-                            let us = match t0_opt {
-                                Some(t0) => t0.elapsed_ns() / 1000
-                                None => 0
-                            }
-                            stats.fn_cache_hits = d_inc(stats.fn_cache_hits)
-                            if wd.config.enabled && counted_fn {
-                                wd.fns_completed = tv.v_inc(wd.fns_completed)
-                            }
-                            saved_seeds.push(seed)
-                            saved_mods.push(mod_name)
-                            if want_profile {
-                                prof.total_us = d_add(prof.total_us, us)
-                                prof.entries.push(FnProfileEntry {
-                                        fn_name = qn
-                                        module = mod_name
-                                        total_us = us
-                                        l0_count = seed.l0_proved
-                                        l1_queries = seed.l1_z3_queries
-                                        max_z3_us = 0
-                                        cache_hit = true
-                                })
-                            }
-                            return
-                        }
-                        None => {
-                            stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
-                        }
+            // Fast O(1) RAM replay from previous package `.tautmeta.bin` when body + callee interface are unchanged!
+            var cached_seed_opt Option[tv.CachedFnProofSeed] = match prev_bundle_opt {
+                Some(pb) => TautMetaBinCodec.try_replay_fn_from_prev_bundle(pb, qn, body_sha, cone_sha)
+                None => None
+            }
+            if cached_seed_opt.is_none() {
+                let (disk_sd, fn_corrupt) = TautMetaCovCache.load_fn_seed_bin_or_json(
+                    fns_dir, fkey, target_key, iface_sha, cone_sha, body_sha
+                )
+                if fn_corrupt { stats.corrupt_rejects = d_inc(stats.corrupt_rejects) }
+                cached_seed_opt = disk_sd
+            }
+            match cached_seed_opt {
+                Some(seed) => {
+                    let t0_opt Option[time.Instant] = if want_profile { Some(time.Instant.now()) } else { None }
+                    sess.l0.apply_cached_fn_seed_with_arena(arena, d, seed)
+                    if seed.auto_rec_proved && !self_ty.is_empty() {
+                        let oid = tv.ObligId.from(sess.l0.proofs.len())
+                        sess.l0.proofs.push(tv.ProofEntry {
+                                id = oid
+                                tier = tv.ProofTier.TierL0Interval
+                                detail = "auto-bounded recursion `" ++ qn ++ "` (cached)"
+                                line = d.span.line
+                        })
                     }
-                    Err(_) => {
-                        stats.corrupt_rejects = d_inc(stats.corrupt_rejects)
+                    let us = match t0_opt {
+                        Some(t0) => t0.elapsed_ns() / 1000
+                        None => 0
                     }
+                    stats.fn_cache_hits = d_inc(stats.fn_cache_hits)
+                    if wd.config.enabled && counted_fn {
+                        wd.fns_completed = tv.v_inc(wd.fns_completed)
+                    }
+                    saved_seeds.push(seed)
+                    saved_mods.push(mod_name)
+                    if want_profile {
+                        prof.total_us = d_add(prof.total_us, us)
+                        prof.entries.push(FnProfileEntry {
+                                fn_name = qn
+                                module = mod_name
+                                total_us = us
+                                l0_count = seed.l0_proved
+                                l1_queries = seed.l1_z3_queries
+                                max_z3_us = 0
+                                cache_hit = true
+                        })
+                    }
+                    return
                 }
+                None => {}
             }
         }
 
@@ -1109,13 +1106,8 @@ impl VerifyFineCache {
                         discard fs.mkdir_all(fns_dir)
                         fns_dir_ready = true
                     }
-                    let fp = loader.PathUtil.join(fns_dir, fkey ++ ".json")
-                    let fm = dep_graph.fn_metas[fidx]
-                    discard CowStore.write_text_atomic(
-                        fp,
-                        VerifyFineCache.serialize_fn_entry(
-                            fkey, target_key, iface_sha, cone_sha, fm.callee_deps, fm.type_deps, fresh_seed
-                        )
+                    discard TautMetaCovCache.store_fn_seed_bin(
+                        fns_dir, fkey, target_key, iface_sha, cone_sha, body_sha, fresh_seed
                     )
                 }
             }

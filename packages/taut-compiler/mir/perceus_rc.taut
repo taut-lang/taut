@@ -539,7 +539,9 @@ impl PerceusPlanner {
         var mi = 0
         while mi < plan.managed_locals.len() {
             let lid = plan.managed_locals[mi]
-            var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, MirType.unit())
+            let lr = lid.raw()
+            let drop_ty = if lr >= 0 && lr < f.locals.len() { f.locals[lr].ty } else { MirType.unit() }
+            var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, drop_ty)
             drop_ins.local_id = lid
             f.push_inst(ep_bb, drop_ins)
             mi = mir_inc(mi)
@@ -596,7 +598,12 @@ impl PerceusPlanner {
         }
     }
 
-    pure fn branch_args_need_rc_inc(f MirFunc, tgt MirBlockId, args List[MirValId]) Bool {
+    pure fn branch_args_need_rc_inc(
+        f MirFunc,
+        tgt MirBlockId,
+        args List[MirValId],
+        is_imm_str List[Bool]
+    ) Bool {
         let tb = tgt.raw()
         if tb < 0 || tb >= f.blocks.len() {
             return false
@@ -604,7 +611,10 @@ impl PerceusPlanner {
         var i = 0
         while i < args.len() && i < f.blocks[tb].params.len() {
             if f.blocks[tb].params[i].ty.is_rc_managed() {
-                return true
+                let ar = args[i].raw()
+                if !(ar >= 0 && ar < is_imm_str.len() && is_imm_str[ar]) {
+                    return true
+                }
             }
             i = mir_inc(i)
         }
@@ -622,13 +632,15 @@ impl PerceusPlanner {
         if f.is_extern {
             return
         }
-        // Step 0: split `TermBranch` edges that pass RC-managed non-view block params so `OpRcInc` runs ONLY on the taken edge
+        let cap0 = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        let is_imm_str = mir_collect_immortal_str_vals(f, cap0)
+        // Step 0: split `TermBranch` edges that pass RC-managed non-view/non-immortal block params so `OpRcInc` runs ONLY on the taken edge
         let orig_nb = f.blocks.len()
         var sbi = 0
         while sbi < orig_nb && sbi < f.blocks.len() {
             let tm0 = f.blocks[sbi].term
             if tm0.kind.tag() == MirTermKind.TermBranch.tag() {
-                if PerceusPlanner.branch_args_need_rc_inc(f, tm0.target, tm0.args) {
+                if PerceusPlanner.branch_args_need_rc_inc(f, tm0.target, tm0.args, is_imm_str) {
                     let tr_t = f.new_block("__rc_br_t")
                     f.set_term(tr_t, MirTerm.jump(tm0.target, tm0.args))
                     if sbi < f.blocks.len() {
@@ -638,7 +650,7 @@ impl PerceusPlanner {
                 }
                 if sbi < f.blocks.len() {
                     let tm1 = f.blocks[sbi].term
-                    if PerceusPlanner.branch_args_need_rc_inc(f, tm1.else_target, tm1.else_args) {
+                    if PerceusPlanner.branch_args_need_rc_inc(f, tm1.else_target, tm1.else_args, is_imm_str) {
                         let tr_e = f.new_block("__rc_br_e")
                         f.set_term(tr_e, MirTerm.jump(tm1.else_target, tm1.else_args))
                         if sbi < f.blocks.len() {
@@ -681,6 +693,7 @@ impl PerceusPlanner {
                     def_inst[pv] = -2
                     def_tys[pv] = bp.ty
                     if bp.ty.is_rc_managed() && !(pv < is_view_val.len() && is_view_val[pv])
+                        && !(pv < is_imm_str.len() && is_imm_str[pv])
                         && !m.is_zero_rc_managed_ty(bp.ty) {
                         is_owned[pv] = true
                     }
@@ -812,6 +825,9 @@ impl PerceusPlanner {
             pass_lim = mir_inc(pass_lim)
         }
 
+        // Step 2b: identify single-block, single-store RC locals eligible for zero-stack-slot SSA promotion
+        let (promo_blk, promo_src) = mir_find_single_blk_rc_locals(m, f, def_tys, used_other_blk)
+
         // Step 3: materialize spills, `OpRcInc`, and `OpRcDec` inside every block
         let nb = f.blocks.len()
         bi = 0
@@ -819,6 +835,8 @@ impl PerceusPlanner {
             let blk = f.blocks[bi]
             var new_insts List[MirInst] = []
             var same_blk_owned List[Int] = []
+            var promo_dec_vals List[MirValId] = []
+            var promo_dec_tys List[MirType] = []
             var bpi = 0
             while bpi < blk.params.len() {
                 let pv = blk.params[bpi].val
@@ -830,11 +848,11 @@ impl PerceusPlanner {
                         st.local_id = tmp_lid
                         st.a0 = pv
                         new_insts.push(st)
-                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[vr])
                         dc.a0 = pv
                         new_insts.push(dc)
                     } else if !used_in_term[vr] && max_same_inst[vr] < 0 {
-                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[vr])
                         dc.a0 = pv
                         new_insts.push(dc)
                     } else {
@@ -852,7 +870,26 @@ impl PerceusPlanner {
                         same_blk_owned.push(vr)
                     }
                 }
-                new_insts.push(ins)
+                let lr_p = ins.local_id.raw()
+                if ins.op.tag() == MirOpKind.OpLocalStore.tag()
+                    && lr_p >= 0 && lr_p < promo_blk.len() && lr_p < promo_src.len() && promo_blk[lr_p] == bi {
+                    let sv = promo_src[lr_p]
+                    let sr = sv.raw()
+                    if !(sr >= 0 && sr < is_imm_str.len() && is_imm_str[sr]) {
+                        var pinc = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, ins.ty)
+                        pinc.a0 = sv
+                        new_insts.push(pinc)
+                        promo_dec_vals.push(sv)
+                        promo_dec_tys.push(ins.ty)
+                    }
+                } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag()
+                    && lr_p >= 0 && lr_p < promo_blk.len() && lr_p < promo_src.len() && promo_blk[lr_p] == bi {
+                    var cp = MirInst.make(ins.dst, MirOpKind.OpCopy, ins.ty)
+                    cp.a0 = promo_src[lr_p]
+                    new_insts.push(cp)
+                } else {
+                    new_insts.push(ins)
+                }
                 if ins.dst.is_some() {
                     let vr = ins.dst.raw()
                     if vr >= 0 && vr < cap && is_owned[vr] && used_other_blk[vr] {
@@ -861,7 +898,7 @@ impl PerceusPlanner {
                         st.local_id = tmp_lid
                         st.a0 = ins.dst
                         new_insts.push(st)
-                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[vr])
                         dc.a0 = ins.dst
                         new_insts.push(dc)
                     }
@@ -870,7 +907,7 @@ impl PerceusPlanner {
                 while oi >= 0 {
                     let ov = same_blk_owned[oi]
                     if ov >= 0 && ov < cap && !used_in_term[ov] && max_same_inst[ov] == ii {
-                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[ov])
                         dc.a0 = MirValId.from(ov)
                         new_insts.push(dc)
                     }
@@ -886,8 +923,10 @@ impl PerceusPlanner {
                     var tai = 0
                     while tai < tm.args.len() && tai < f.blocks[tgt].params.len() {
                         let pty_j = f.blocks[tgt].params[tai].ty
-                        if pty_j.is_rc_managed() && !m.is_zero_rc_managed_ty(pty_j) {
-                            var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
+                        let ar_j = tm.args[tai].raw()
+                        let arg_imm = ar_j >= 0 && ar_j < is_imm_str.len() && is_imm_str[ar_j]
+                        if pty_j.is_rc_managed() && !m.is_zero_rc_managed_ty(pty_j) && !arg_imm {
+                            var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, pty_j)
                             inc_i.a0 = tm.args[tai]
                             new_insts.push(inc_i)
                         }
@@ -898,10 +937,18 @@ impl PerceusPlanner {
                 let rv_r = tm.ret_val.raw()
                 let rv_is_view = m.is_zero_rc_managed_ty(f.ret_ty)
                     || (rv_r >= 0 && rv_r < cap && rv_r < is_view_val.len() && is_view_val[rv_r])
+                    || (rv_r >= 0 && rv_r < is_imm_str.len() && is_imm_str[rv_r])
                 let rv_rc = !rv_is_view
                     && (f.ret_ty.is_rc_managed() || (rv_r >= 0 && rv_r < cap && def_tys[rv_r].is_rc_managed()))
                 if rv_rc {
-                    var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, MirType.unit())
+                    let ret_inc_ty = if f.ret_ty.is_rc_managed() {
+                        f.ret_ty
+                    } else if rv_r >= 0 && rv_r < cap {
+                        def_tys[rv_r]
+                    } else {
+                        MirType.unit()
+                    }
+                    var inc_i = MirInst.make(MirValId.none(), MirOpKind.OpRcInc, ret_inc_ty)
                     inc_i.a0 = tm.ret_val
                     new_insts.push(inc_i)
                 }
@@ -910,11 +957,20 @@ impl PerceusPlanner {
             while toi >= 0 {
                 let ov = same_blk_owned[toi]
                 if ov >= 0 && ov < cap && used_in_term[ov] {
-                    var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, MirType.unit())
+                    var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[ov])
                     dc.a0 = MirValId.from(ov)
                     new_insts.push(dc)
                 }
                 toi = toi - 1
+            }
+            var pdi = promo_dec_vals.len() - 1
+            while pdi >= 0 {
+                if pdi < promo_dec_vals.len() && pdi < promo_dec_tys.len() {
+                    var pdc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, promo_dec_tys[pdi])
+                    pdc.a0 = promo_dec_vals[pdi]
+                    new_insts.push(pdc)
+                }
+                pdi = pdi - 1
             }
             if bi < f.blocks.len() {
                 f.blocks[bi].insts = new_insts
@@ -930,9 +986,16 @@ impl PerceusPlanner {
             var tii = 0
             while tii < f.blocks[tbi].insts.len() {
                 let tins = f.blocks[tbi].insts[tii]
-                if tins.op.match(MirOpKind.OpLocalStore | MirOpKind.OpLocalAddr) {
+                if tins.op.tag() == MirOpKind.OpLocalAddr.tag() {
                     let lr = tins.local_id.raw()
                     if lr >= 0 && lr < loc_touched.len() { loc_touched[lr] = true }
+                } else if tins.op.tag() == MirOpKind.OpLocalStore.tag() {
+                    let av = tins.a0.raw()
+                    let a_imm = av >= 0 && av < is_imm_str.len() && is_imm_str[av]
+                    if !a_imm {
+                        let lr = tins.local_id.raw()
+                        if lr >= 0 && lr < loc_touched.len() { loc_touched[lr] = true }
+                    }
                 }
                 tii = mir_inc(tii)
             }
@@ -967,7 +1030,9 @@ impl PerceusPlanner {
         }
         var dli = 0
         while dli < rc_locals.len() {
-            var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, MirType.unit())
+            let lr = rc_locals[dli].raw()
+            let drop_ty = if lr >= 0 && lr < f.locals.len() { f.locals[lr].ty } else { MirType.unit() }
+            var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, drop_ty)
             drop_ins.local_id = rc_locals[dli]
             f.push_inst(ep_bb, drop_ins)
             dli = mir_inc(dli)

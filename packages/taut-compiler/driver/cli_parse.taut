@@ -450,6 +450,8 @@ impl DriverCliParser {
                 opts.force_test = true
             } else if a == "--no-cache" {
                 opts.no_cache = true
+            } else if a == "--daemon" {
+                opts.use_daemon = true
             } else if a == "--no-verify-watchdog" {
                 opts.watchdog_enabled = false
             } else if a == "--profile-slow-fns" {

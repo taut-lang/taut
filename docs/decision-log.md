@@ -775,3 +775,44 @@ Measured live against freshly built Stage-3 `tautc` (`packages/taut-compiler/dri
   1. Fix package-qualified import lowering in Stage-3 MIR (`import taut_gpu.tensor` -> `tensor.*`) and add `Tensor2D` shape postconditions + qualified enum paths in `examples/gpu/{linear_relu,two_layer_mlp}.taut` so `tests/gpu/check_mlp.py` runs natively on Stage-3 `tautc`.
   2. Discharge the final 42 safe coverage gaps in `packages/taut-gpu/{runtime,tensor}` (5 in `runtime`, 37 in `tensor`) once Stage-3 replaces Stage-0 in GPU CI.
   3. Convert the 6 legacy whitespace tactic files to canonical `D-85` call syntax, exempt `std/proof/proof.taut` from self-import `E0750`, bridge `D85ProofScriptEngine` proof-fn discharges into L0 `ensures`, and flip `D85_STRICT_TACTICS_DEFAULT = true`.
+
+---
+
+## 2026-12-29 · P0 Sprint C2: Extreme Velocity `< 100–200 ms` Incremental Loop (Binary `.tautmeta.bin` + Per-Package `.o` Cache + Immortal `MtText` Perceus RC + `tautd` Warm Daemon)
+
+### 4-Pillar Architecture
+1. **Pillar 1 — Compact Binary `.tautmeta.bin` (`TMBC` v1) & `.tautfn.bin` (`TMBF` v1) + Function-Body Incremental Replay (`packages/taut-compiler/driver/verify_tautmeta_bin.taut`)**:
+   - Length-prefixed binary wire format with trailing 32-byte raw SHA-256 seal encoding `TautMetaCacheRecord` plus per-function `ProofCoverageEntry` (`fn_name`, `module`, `coverage_status`, `is_ffi`, `proved_clauses`, `needs_proof_clauses`, `body_sha256`, `callee_iface_sha256`).
+   - Strictly fail-closed on bad magic/version/truncation/trailing garbage/SHA-256 mismatch; seamless read-fallback to `.tautmeta.json`; `< 50 ms` warm `--proof-coverage` / `--require-full-coverage` replay with zero AST re-scan; function-body incremental replay re-verifying ONLY functions whose `body_sha256` or `callee_iface_sha256` changed.
+2. **Pillar 2 — Content-Addressed Per-Package Incremental Native `.o` Cache & Multi-`.o` Link (`packages/taut-compiler/driver/pkg_obj_cache.taut`)**:
+   - Assigns shared runtime/std-shim symbols to a single lowest-index owner `.kbc` unit, namespaces per-unit `.rodata` blobs for macOS/Linux/Windows parity, caches each compiled `.o` + fail-closed `.objmeta` SHA-256 sidecar under `<store>/domains/codegen-obj/obj` (or `$CACHE_DIR/pkg_obj`) keyed by `SHA-256(schema | target_triple | opt_level | kova_ver | pkg_kbc_sha256 | symbol_export_mode)`, and links `[cached_dep_0.o, ..., entry.o]` directly on 1-fn entry edits (fail-closed fallback to merged `.kbc`).
+   - Integrated end-to-end with `CowStore` (`tautc cache du`, `tautc cache doctor`, and `check <-> build <-> test <-> build` zero-eviction domain isolation).
+3. **Pillar 3 — Immortal `.rodata` Negative-Offset (`ptr - 16`) RC Headers for `MtText` Perceus RC (`packages/taut-compiler/mir/*.taut`)**:
+   - Prepends `[rc: i64 = -1 (KBC_RC_IMMORTAL), meta: i64 = KBC_OBJ_META_TEXT]` before `.rodata` string payloads (pointing string literals to `blob_base + 16` for zero-wrapper C ABI compatibility) and allocates `16 + len + 1` bytes with `[rc = 1, meta = KBC_OBJ_META_TEXT]` on all heap `Text` constructors (`__mir_text_cat`, `__mir_text_slice`, `__mir_text_from_int`, `__mir_text_from_float`, `__mir_tb_finish`, and C FFI boundary copies for `argv`/`getenv`/`getcwd`).
+   - `__mir_text_rc_inc` / `__mir_text_rc_dec` treat `rc < 0` as an instant fixed-point no-op and `free(ptr - 16)` cleanly at `rc == 0`; paired with immortal `OpConstStr` RC elision (`mir_collect_immortal_str_vals`) and D-84-safe single-block RC local SSA promotion (`mir_find_single_blk_rc_locals`) so `L0Verifier__eval_expr_inner` stays comfortably within Kova's `2048 B` recursive-SCC stack frame limit across full `S1 -> S2` self-rebuild.
+4. **Pillar 4 — Persistent Warm Compiler Daemon (`tautc daemon start|stop|status` + `--daemon`, `packages/taut-compiler/driver/daemon.taut`)**:
+   - 100% Pure-Taut cross-platform atomic mailbox IPC under `$CACHE_DIR/tautd/` with per-user 256-bit auth nonce, PID liveness checks, fail-closed disk-dominates-RAM coherence (re-stating `(mtime_ns, size)` + SHA-256 on every request before serving any RAM entry), and transparent direct fallback when no daemon is running.
+
+### Formal Verification & Empirical Measurements (BEFORE Sprint A `aad06127` vs AFTER Sprint C2)
+- **Lean 4.36.0 Metatheory ([`proofs/lean4/Stage3ExtremeVelocityDaemonSoundness.lean`](../proofs/lean4/Stage3ExtremeVelocityDaemonSoundness.lean))**: **33/33 `0-sorry` theorems** covering binary codec bijectivity & tamper rejection, function-body incremental replay soundness, per-package `.o` key completeness & pairwise-disjoint symbol linking, immortal negative-offset `MtText` Perceus RC fixed-point/deallocation safety, and daemon disk-dominates-RAM coherence (`[propext, Classical.choice, Quot.sound]` ONLY; `lake build` & `lake setup-file` exit `0`).
+- **Proof Coverage (`--require-full-coverage --proof-coverage`)**: **1,230/1,230 = 100.0%** across all Sprint C2 modules + full `packages/taut-compiler/mir` (`mir`: 1,121/1,121; `verify_tautmeta_bin.taut`: 46/46; `pkg_obj_cache.taut`: 24/24; `daemon.taut`: 37/37; new functions in `verify_tautmeta.taut`: 2/2; `0 NeedsProofOrSpec`, `0 W0466`).
+- **Full `S0 -> S1 -> S2` Self-Rebuild**: `tautc-s1` (`7,567 fns`, `59,426` proofs) built `tautc-s2` (`7,744 fns`, `108.4 MB` KBC, `24.5 MB` Mach-O, compiled with Pillar 3 `MtText` Perceus RC) at `--opt O2`, and `tautc-s2 --self-test` passed (`6/6` driver pins) with bit-identical `kbc_sha256` to `S1`.
+- **FTDD Executable Regression Suites (94/94 PASSED, ALL `live=0` under Kova)**: `stage3_extreme_velocity_c2_test.taut` (5/5), `mir_test.taut` (70/70), `stage3_verifier_velocity_test.taut` (4/4), `forge_store_jobserver_test.taut` (4/4), `mvs_cow_semantics_test.taut` (6/6), `driver_cli_parity_test.taut` (5/5).
+
+| Workload | BEFORE (`tautc-base`, Sprint A) | AFTER (`tautc-c2`, Sprint C2) | Improvement |
+|---|---|---|---|
+| `packages/taut-kernel` warm `--require-full-coverage --proof-coverage` | `821.4 ms` / `795.3 ms` | **`25.6 ms` / `24.9 ms`** | **32.5x faster (`< 50 ms`)** |
+| 2-pkg workspace (`bench_ws`) warm `--proof-coverage` (file / dir) | `68.1 ms` / `91.4 ms` | **`6.4 ms` / `7.9 ms`** | **10.6x–11.6x faster** |
+| 2-pkg 1-fn edit incremental `check` (direct / `--daemon`) | `52.9 ms` | **`42.5 ms` / `25.9 ms`** | **2.04x faster** |
+| 2-pkg 1-fn edit incremental `run --daemon` (re-verify + entry `.o` + multi-`.o` link + exec) | `216.9 ms` (build alone) | **`150.3 ms`** (`check+run = 176.2 ms`) | **Inside `< 100–200 ms` loop!** |
+| 2-pkg warm daemon RAM hit (`check` / `--proof-coverage` / `run`) | `52.9–91.4 ms` | **`13.1 ms` / `12.0 ms` / `17.8 ms`** | **4x–7.6x faster** |
+| 5-pkg scaling (`600 dep fns + entry`, `-O2`) 1-fn edit build | `497.0 ms` | **`431.0 ms` (5/5 dep `.o` hits)** | **1.15x faster** |
+| 100k-iter heap `Text` churn peak memory footprint / Max RSS | `18.27 MiB` / `18.72 MiB` | **`1.44 MiB` / `1.91 MiB`** | **12.70x (-92.1%) / 9.82x (-89.8%)** |
+
+### FTDD 3-Question Formal Reflection
+1. **Why prior formal layers missed these defects/bottlenecks**:
+   - Prior verification proved functional correctness of JSON `.tautmeta.json` and single-`.o` `ObjCowCache` in isolation, without modeling (a) cross-worktree fallback between `.deptautmeta` and binary `.tautmeta.bin`, (b) recursive-SCC static stack-frame amplification when promoting `MtText` into `PerceusPlanner`'s epilogue-dropped `rc_locals` (`L0Verifier__eval_expr_inner` crossed `2048 B -> 2240 B`), and (c) D-84 stack-promotion interaction with single-block RC local SSA promotion (`OpAllocRecord`/`OpListNew`/`OpDynPack` stack pointers must never receive `OpRcInc`/`OpRcDec`).
+2. **What invariants kill the entire bug classes permanently**:
+   - `Stage3ExtremeVelocityDaemonSoundness.lean` formalizes binary codec bijectivity + fail-closed tamper rejection, function-body incremental invalidation, pairwise-disjoint multi-`.o` symbol ownership, immortal `rc < 0` fixed points + exact `rc == 0` deallocation for negative-offset `MtText`, and disk-dominates-RAM daemon coherence; in MIR, `mir_find_single_blk_rc_locals` statically excludes D-84 stack-promotable allocations and cross-block borrowed children (`DEF-134`), while `CowStore.verify_artifact_file` audits `.tautmeta.bin`, `.tautfn.bin`, and `.objmeta` seals fail-closed in `tautc cache doctor`.
+3. **Roadmap gap promoted next**:
+   - Promote in-process Kova / multi-`.o` parallel codegen inside `tautd` (eliminating the remaining `~100 ms` `kova` + `ld` subprocess spawn on entry edits) and migrate `.deptautmeta.json` onto the same `TMBC` binary framing so cold/warm 100k-LOC workspace verification stays strictly sub-second.

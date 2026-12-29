@@ -165,6 +165,8 @@ impl KbcRtSyms {
             list_cow_idx = -1
             bytes_cow_idx = -1
             rc_dec_cold_idx = -1
+            text_rc_inc_idx = -1
+            text_rc_dec_idx = -1
             save_args_idx = -1
             saved_argc_idx = -1
             saved_argv_idx = -1

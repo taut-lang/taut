@@ -40,7 +40,13 @@ impl KbcEmitter {
         } else if mf.is_extern && mf.name == "taut_rt_saved_argv_abi" {
             build_rt_saved_argv_abi(rt.cli_args_blob)
         } else if is_wasi && mf.is_extern && mf.name == "taut_sys_env" {
-            build_wasi_sys_env_alias(os_rt.getenv_idx, os_rt.empty_str_blob)
+            build_wasi_sys_env_alias(
+                os_rt.getenv_idx,
+                os_rt.empty_str_blob,
+                rt.strlen_idx,
+                rt.malloc_idx,
+                rt.memcpy_idx
+            )
         } else if has_os && mf.is_extern && mf.name.starts_with("__mir_os_") {
             kbc_emit_os_helper_for_target(mf.name, rt, os_rt, is_wasi)?
         } else {
@@ -1078,4 +1084,146 @@ pure fn kbc_verify_mir_wire_intrin_tags() Result[Int, Text] {
         i = mir_inc(i)
     }
     Ok(checked)
+}
+
+// ============================================================================
+// Sprint C2 Pillar 3: Immortal `.rodata` & Negative-Offset `MtText` Perceus RC
+// ============================================================================
+
+/// Allocates `16 + payload_sz` bytes, initializes `[rc = 1, meta = KBC_OBJ_META_TEXT]` at offset `0..15`,
+/// and returns the C-ABI payload pointer `base + 16` (`ptr - 16 == base`).
+pure fn mir_txt_emit_alloc_hdr16(inout fb KbcFnBuf, malloc_idx Int, payload_sz Int) Int {
+    let c16 = fb.const_int(K_TY_I64, 16)
+    let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, payload_sz, c16, MK_A0_A1_VID)
+    let raw = fb.emit_call(malloc_idx, K_TY_PTR, [tot])
+    let one = fb.const_int(K_TY_I64, 1)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_TEXT)
+    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw, off8, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, raw, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_meta, meta, MK_A0_A1_VID)
+    fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw, c16, MK_A0_A1_VID)
+}
+
+/// Copies a non-null foreign C string `cstr_p` into a fresh negative-offset RC-managed heap `MtText`.
+pure fn mir_txt_emit_copy_cstr(
+    inout fb KbcFnBuf,
+    strlen_idx Int,
+    malloc_idx Int,
+    memcpy_idx Int,
+    cstr_p Int
+) Int {
+    let slen = fb.emit_call(strlen_idx, K_TY_I64, [cstr_p])
+    let one = fb.const_int(K_TY_I64, 1)
+    let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, slen, one, MK_A0_A1_VID)
+    let out = mir_txt_emit_alloc_hdr16(fb, malloc_idx, sz)
+    discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, cstr_p, sz])
+    out
+}
+
+/// Emits a `.rodata` string blob with an 8-byte-aligned 16-byte immortal header (`[rc = -1, meta = KBC_OBJ_META_TEXT]`)
+/// directly before the NUL-terminated UTF-8 payload (`sym_addr + 16` points at payload byte 0).
+pure fn mir_txt_emit_rodata_str_blob(inout kbc Bytes, sname Text, sraw Bytes) Result[Bool, Text] {
+    discard kbc_push_lp_checked(kbc, sname, "kbc str sym")?
+    discard kbc_push_u32_le_checked(kbc, 8, "kbc str align")?
+    discard kbc_push_u32_le_checked(kbc, 16 + mir_inc(sraw.len()), "kbc str len")?
+    // off 0..7: rc = -1 (immortal sentinel)
+    var i = 0
+    while i < 8 {
+        kbc.push(255u8)
+        i = mir_inc(i)
+    }
+    // off 8..15: meta = KBC_OBJ_META_TEXT (5 << 56 -> byte 7 = 5)
+    var j = 0
+    while j < 7 {
+        kbc.push(0u8)
+        j = mir_inc(j)
+    }
+    kbc.push(5u8)
+    kbc.append(sraw)
+    kbc.push(0u8)
+    Ok(true)
+}
+
+/// Null-safe negative-offset reference-count increment for `MtText` (`rc += 1` at `ptr - 16`;
+/// immortal `.rodata` `rc <= 0` is an exact fixed-point no-op).
+pure fn mir_txt_build_rc_inc_helper() KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_text_rc_inc", [K_TY_PTR], [])
+    let v_p = 0
+    let bb_inc = fb.alloc_bb()
+    let bb_do_inc = fb.alloc_bb()
+    let bb_ret = fb.alloc_bb()
+    let zero = fb.const_int(K_TY_I64, 0)
+    let p_i64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, v_p, 0, MK_A0_VID)
+    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p_i64, zero, MK_A0_A1_VID)
+    fb.emit_br(is_null, bb_ret, [], bb_inc, [])
+
+    fb.switch_to(bb_inc)
+    let neg16 = fb.const_int(K_TY_I64, -16)
+    let hdr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, neg16, MK_A0_A1_VID)
+    let rc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, hdr, 0, MK_A0_VID)
+    let is_imm = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLE, rc, zero, MK_A0_A1_VID)
+    fb.emit_br(is_imm, bb_ret, [], bb_do_inc, [])
+
+    fb.switch_to(bb_do_inc)
+    let one = fb.const_int(K_TY_I64, 1)
+    let nxt = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, rc, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, hdr, nxt, MK_A0_A1_VID)
+    fb.emit_ret([])
+
+    fb.switch_to(bb_ret)
+    fb.emit_ret([])
+    fb
+}
+
+/// Null-safe negative-offset reference-count decrement for `MtText` (`ptr - 16`):
+/// immortal `.rodata` (`rc <= 0`) is a no-op; heap `rc > 1` decrements; `rc == 1` stores `0` and calls `free(ptr - 16)`.
+pure fn mir_txt_build_rc_dec_helper(free_idx Int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_text_rc_dec", [K_TY_PTR], [])
+    let v_p = 0
+    let bb_chk = fb.alloc_bb()
+    let bb_gt1 = fb.alloc_bb()
+    let bb_sub = fb.alloc_bb()
+    let bb_free = fb.alloc_bb()
+    let bb_ret = fb.alloc_bb()
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let p_i64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, v_p, 0, MK_A0_VID)
+    let is_null = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, p_i64, zero, MK_A0_A1_VID)
+    fb.emit_br(is_null, bb_ret, [], bb_chk, [])
+
+    fb.switch_to(bb_chk)
+    let neg16 = fb.const_int(K_TY_I64, -16)
+    let hdr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_p, neg16, MK_A0_A1_VID)
+    let rc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, hdr, 0, MK_A0_VID)
+    let is_imm = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLE, rc, zero, MK_A0_A1_VID)
+    fb.emit_br(is_imm, bb_ret, [], bb_gt1, [])
+
+    fb.switch_to(bb_gt1)
+    let gt1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, rc, one, MK_A0_A1_VID)
+    fb.emit_br(gt1, bb_sub, [], bb_free, [])
+
+    fb.switch_to(bb_sub)
+    let nxt = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, rc, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, hdr, nxt, MK_A0_A1_VID)
+    fb.emit_ret([])
+
+    fb.switch_to(bb_free)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, hdr, zero, MK_A0_A1_VID)
+    discard fb.emit_call(free_idx, K_TY_VOID, [hdr])
+    fb.emit_ret([])
+
+    fb.switch_to(bb_ret)
+    fb.emit_ret([])
+    fb
+}
+
+/// Retains new `MtText` `vp`, stores it into `slot_p`, and releases the previous `MtText` in `slot_p`.
+pure fn mir_txt_emit_text_rc_slot_store(inout fb KbcFnBuf, rt KbcRtSyms, slot_p Int, vp Int) {
+    discard fb.emit_call(rt.text_rc_inc_idx, K_TY_VOID, [vp])
+    let old64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot_p, 0, MK_A0_VID)
+    let new64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, vp, 0, MK_A0_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot_p, new64, MK_A0_A1_VID)
+    let oldp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, old64, 0, MK_A0_VID)
+    discard fb.emit_call(rt.text_rc_dec_idx, K_TY_VOID, [oldp])
 }

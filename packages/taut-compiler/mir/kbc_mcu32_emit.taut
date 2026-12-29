@@ -1044,3 +1044,124 @@ pure fn kbc_emit_fsqrt_nonneg_intrin(
     let le0 = kbc_emit_float_cmp(fb, is_f32, KbcFcmpPred.Ole, false, xv, fty, xmty, zero, fty, xmty)
     fb.emit_select(fty, le0, zero, root)
 }
+
+/// Lowers `OpAllocRecord` including optional trailing 16B `MtText` Perceus RC bitmask (`KBC_OBJ_FLAG_HAS_TEXT_MASK`).
+pure fn mir_txt_emit_alloc_record(
+    m MirModule,
+    rt KbcRtSyms,
+    ins MirInst,
+    inout fb KbcFnBuf,
+    m2k List[Int],
+    m2k_ty List[Int],
+    m2k_mty List[MirType],
+    stack_slots List[Int]
+) Result[Int, Text] {
+    let nf = ins.args.len()
+    if nf > 128 {
+        return Err("KBC emit fail-closed: record field count exceeds 128")
+    }
+    let has_v128 = mir_record_has_v128(m, ins.imm_str)
+    let tot_bytes = mir_record_total_bytes(m, ins.imm_str, nf)
+    let ridx = m.find_record(ins.imm_str)
+    var has_text_f = false
+    var tfi = 0
+    while tfi < nf {
+        let tfv_mty = kbc_map_mty(m2k_mty, ins.args[tfi].raw())
+        let tdef_txt = ridx >= 0 && ridx < m.records.len() && tfi < m.records[ridx].field_tys.len()
+            && m.records[ridx].field_tys[tfi].is_text_rc()
+        if tfv_mty.is_text_rc() || tdef_txt { has_text_f = true }
+        tfi = mir_inc(tfi)
+    }
+    let promo_slot = if ins.dst.is_some() && ins.dst.raw() < stack_slots.len() {
+        stack_slots[ins.dst.raw()]
+    } else {
+        -1
+    }
+    let alloc_bytes = if has_text_f && promo_slot < 0 { tot_bytes + 16 } else { tot_bytes }
+    let ptr_v = if promo_slot >= 0 {
+        promo_slot
+    } else {
+        let sz_v = fb.const_int(K_TY_I64, alloc_bytes)
+        fb.emit_call(rt.malloc_idx, K_TY_PTR, [sz_v])
+    }
+    var mask_lo = 0u64
+    var mask_hi = 0u64
+    var tmask_lo = 0u64
+    var tmask_hi = 0u64
+    var fi = 0
+    while fi < nf {
+        let fv_raw = kbc_map_v(m2k, ins.args[fi].raw())
+        let fv_ty = kbc_map_v(m2k_ty, ins.args[fi].raw())
+        let fv_mty = kbc_map_mty(m2k_mty, ins.args[fi].raw())
+        var has_def_f = false
+        var def_rc = false
+        var def_txt = false
+        var def_f32 = false
+        var def_f64 = false
+        var def_v128 = false
+        if ridx >= 0 && ridx < m.records.len() {
+            let ftys = m.records[ridx].field_tys
+            if fi >= 0 && fi < ftys.len() {
+                let fty = ftys[fi]
+                has_def_f = true
+                def_txt = fty.is_text_rc()
+                def_rc = !def_txt && fty.is_rc_managed()
+                def_f32 = fty.is_float32()
+                def_f64 = fty.is_float()
+                def_v128 = fty.is_v128()
+            }
+        }
+        let f_boff = mir_record_field_byte_offset(m, ins.imm_str, fi)
+        let ov = fb.const_int(K_TY_I64, f_boff)
+        let fptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
+        if !def_rc && !def_txt && ((has_def_f && def_v128) || fv_ty == K_TY_V128) {
+            discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [fptr, fv_raw])
+        } else if !def_rc && !def_txt && ((has_def_f && def_f32) || (!has_def_f && fv_ty == K_TY_F32)) {
+            let fv32 = kbc_coerce_to_float_kty(fb, fv_raw, fv_ty, fv_mty, K_TY_F32)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, fptr, fv32, MK_A0_A1_VID)
+        } else if !def_rc && !def_txt && ((has_def_f && def_f64) || (!has_def_f && fv_ty == K_TY_F64)) {
+            let fv64 = kbc_coerce_to_float_kty(fb, fv_raw, fv_ty, fv_mty, K_TY_F64)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, fptr, fv64, MK_A0_A1_VID)
+        } else {
+            let fv = KbcEmitter.coerce_to_i64_mir(fb, fv_raw, fv_ty, fv_mty)
+            if promo_slot < 0 && (fv_mty.is_text_rc() || def_txt) {
+                let fvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, fv, 0, MK_A0_VID)
+                discard fb.emit_call(rt.text_rc_inc_idx, K_TY_VOID, [fvp])
+                let wslot = (f_boff - 32) / 8
+                if wslot >= 0 && wslot < 64 {
+                    tmask_lo = tmask_lo | (1u64 << wslot.as(UInt64))
+                } else if wslot >= 64 && wslot < 128 {
+                    tmask_hi = tmask_hi | (1u64 << (wslot - 64).as(UInt64))
+                }
+            } else if promo_slot < 0 && (fv_mty.is_rc_managed() || def_rc) {
+                let fvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, fv, 0, MK_A0_VID)
+                discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [fvp])
+                let wslot = (f_boff - 32) / 8
+                if wslot >= 0 && wslot < 64 {
+                    mask_lo = mask_lo | (1u64 << wslot.as(UInt64))
+                } else if wslot >= 64 && wslot < 128 {
+                    mask_hi = mask_hi | (1u64 << (wslot - 64).as(UInt64))
+                }
+            }
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, fptr, fv, MK_A0_A1_VID)
+        }
+        fi = mir_inc(fi)
+    }
+    let rc_init = if promo_slot >= 0 { -1 } else { 1 }
+    let hdr_nf = if has_v128 { (tot_bytes - 32) / 8 } else { nf }
+    let hdr_meta = if has_text_f && promo_slot < 0 {
+        let off_t0 = fb.const_int(K_TY_I64, tot_bytes)
+        let off_t1 = fb.const_int(K_TY_I64, tot_bytes + 8)
+        let tm_lo_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t0, MK_A0_A1_VID)
+        let tm_hi_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_t1, MK_A0_A1_VID)
+        let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(Int))
+        let v_thi = fb.const_int(K_TY_I64, tmask_hi.wrapping_as(Int))
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, tm_lo_p, v_tlo, MK_A0_A1_VID)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, tm_hi_p, v_thi, MK_A0_A1_VID)
+        hdr_nf | KBC_OBJ_FLAG_HAS_TEXT_MASK
+    } else {
+        hdr_nf
+    }
+    fb.emit_rc_hdr32_val(ptr_v, rc_init, hdr_meta, mask_lo.wrapping_as(Int), mask_hi.wrapping_as(Int))
+    Ok(ptr_v)
+}
