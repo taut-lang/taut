@@ -1278,3 +1278,15 @@ impl DepKernelElabReplayer {
         }
     }
 }
+
+impl ProofStepGate {
+    /// Parses and verifies `src` under strict `D-85` canonical call-syntax mode (`E0459` on legacy tactics).
+    pub pure fn check_source_d85_strict(src Text, strict_overflow Bool) VerifyReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
+        match syntax.Parser.parse_source_d85_strict(src) {
+            Err(se) => VerifyReport.syntax_error(syntax.SyntaxError.new(se.code, "[" ++ se.code ++ "] " ++ se.message, se.span))
+            Ok(parsed) => PureVerifier.check_parsed(parsed, src, strict_overflow)
+        }
+    }
+}

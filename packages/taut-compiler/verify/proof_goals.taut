@@ -227,6 +227,14 @@ impl CursorProofGoals {
             CursorProofGoals.push_jstr(b, self.exposed_tactics[eti])
             eti = v_inc(eti)
         }
+        let suggs = self.canonical_tactic_suggestions()
+        b.push("],\"suggestedTactics\":[")
+        var sgi = 0
+        while sgi < suggs.len() {
+            if sgi > 0 { b.push(",") }
+            CursorProofGoals.push_jstr(b, suggs[sgi])
+            sgi = v_inc(sgi)
+        }
         b.push("],\"cursorLine\":")
         b.push_int(self.cursor_line)
         b.push(",\"cursorCol\":")
@@ -304,6 +312,17 @@ impl CursorProofGoals {
                 b.push("\n")
                 oi = v_inc(oi)
             }
+            let suggs = self.canonical_tactic_suggestions()
+            if suggs.len() > 0 {
+                b.push("  Suggested Tactics (D-85): ")
+                var sgi = 0
+                while sgi < suggs.len() {
+                    if sgi > 0 { b.push(", ") }
+                    b.push(suggs[sgi])
+                    sgi = v_inc(sgi)
+                }
+                b.push("\n")
+            }
         } else if self.goals.len() > 0 {
             b.push("  Goals (all discharged):\n")
             var gi = 0
@@ -352,6 +371,19 @@ impl CursorProofGoals {
             }
         }
         b.finish()
+    }
+
+    /// Computes canonical `D-85` call-syntax tactic suggestions for the active outstanding goal.
+    pub pure fn canonical_tactic_suggestions(self) List[Text]
+        ensures self.outstanding_goals.len() == 0 => result.len() == 0
+    {
+        var out List[Text] = []
+        if self.outstanding_goals.len() == 0 {
+            return out
+        }
+        let og = self.outstanding_goals[0]
+        let tgt = if !og.specialized_target.is_empty() { og.specialized_target } else { og.target }
+        VerifierGoalEngine.suggest_canonical_tactics(tgt, self.hypotheses)
     }
 }
 
@@ -783,5 +815,446 @@ impl VerifierGoalEngine {
     {
         let off = syntax.CursorContextExtractor.line_col_1based_to_offset(src, line_1based, col_1based)
         VerifierGoalEngine.query_at_offset(parsed, src, rep, off)
+    }
+
+    /// Suggests canonical `D-85` call-syntax tactics (`refl()`, `omega()`, `induction(n)`, ...) for `goal_target`.
+    pub pure fn suggest_canonical_tactics(goal_target Text, hyps List[syntax.CursorHyp]) List[Text]
+        ensures goal_target.len() == 0 => result.len() == 0
+    {
+        var out List[Text] = []
+        if goal_target.len() > 0 {
+            let t = syntax.d85_strip_parens(goal_target)
+            if t == "true" {
+                out.push("trivial()")
+            } else if !t.is_empty() {
+                if syntax.d85_split_generic2(t, "And").is_some() || syntax.d85_split_binop(t, "&&", false).is_some() {
+                    out.push("split()")
+                }
+                if syntax.d85_split_generic2(t, "Or").is_some() || syntax.d85_split_binop(t, "||", false).is_some() {
+                    out.push("left()")
+                    out.push("right()")
+                }
+                if syntax.d85_split_imp(t).is_some() { out.push("intro(h)") }
+                if syntax.d85_split_binop(t, "==", false).is_some() {
+                    out.push("refl()"); out.push("omega()"); out.push("sym()")
+                    if t.contains("+") || t.contains("*") {
+                        out.push("induction(n)")
+                        out.push("rewrite(ih)")
+                    }
+                } else if syntax.d85_split_binop(t, "<=", false).is_some()
+                    || syntax.d85_split_binop(t, "<", false).is_some()
+                    || syntax.d85_split_binop(t, ">=", false).is_some()
+                    || syntax.d85_split_binop(t, ">", false).is_some() {
+                    out.push("omega()")
+                }
+                var hi = 0
+                while hi < hyps.len() {
+                    let h = hyps[hi]
+                    if !h.name.is_empty() {
+                        if syntax.d85_strip_parens(h.prop) == t { out.push("exact(" ++ h.name ++ ")") }
+                        else if syntax.d85_split_generic2(h.prop, "And").is_some()
+                            || syntax.d85_split_generic2(h.prop, "Or").is_some() {
+                            out.push("cases(" ++ h.name ++ ")")
+                        }
+                        else if syntax.d85_split_binop(h.prop, "==", false).is_some() {
+                            out.push("rewrite(" ++ h.name ++ ")")
+                        }
+                    }
+                    hi = v_inc(hi)
+                }
+                if out.len() == 0 {
+                    out.push("assumption()")
+                    out.push("omega()")
+                }
+            }
+        }
+        out
+    }
+}
+
+pub record D85ProofScriptEngine {}
+
+impl D85ProofScriptEngine {
+    pure fn unfold_revealed_in_term(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        term Text,
+        revealed List[Text]
+    ) Text {
+        var cur = term
+        var ri = 0
+        while ri < revealed.len() {
+            let fnm = revealed[ri]
+            let pfx = fnm ++ "("
+            var di = 0
+            while cur.contains(pfx) && di < prog.decls.len() {
+                match arena_get_decl(arena, prog.decls[di]) {
+                    Some(fd) => if fd.kind.tag() == syntax.DeclKind.DkFn.tag() && fd.name == fnm
+                        && fd.params.len() == 1 && fd.body.len() == 1 {
+                        match arena_get_stmt(arena, fd.body[0]) {
+                            Some(bs) => if bs.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                                let btxt = syntax.SyntaxFmt.expr_to_text(arena, bs.expr).trim()
+                                let pname = fd.params[0].name
+                                if cur == pfx ++ pname ++ ")" { cur = btxt }
+                                else {
+                                    match cur.find(pfx) {
+                                        Some(pos) => {
+                                            let astart = pos + pfx.len()
+                                            var endp = astart
+                                            var dep = 1
+                                            while endp < cur.len() && dep > 0
+                                                invariant endp >= 0 && dep >= 0
+                                            {
+                                                let ch = cur.byte_at(endp)
+                                                if ch == b'(' { dep = v_inc(dep) } else if ch == b')' { dep = v_dec(dep) }
+                                                if dep > 0 { endp = v_inc(endp) }
+                                            }
+                                            if dep == 0 && endp <= cur.len() {
+                                                let arg = syntax.d85_slice(cur, astart, endp).trim()
+                                                let rep = "(" ++ syntax.d85_subst_ident(btxt, pname, arg) ++ ")"
+                                                cur = syntax.d85_slice(
+                                                    cur,
+                                                    0,
+                                                    pos
+                                                ) ++ rep ++ syntax.d85_slice(cur, v_inc(endp), cur.len())
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+                di = v_inc(di)
+            }
+            ri = v_inc(ri)
+        }
+        cur
+    }
+
+    pure fn apply_intro_one(g D85Subgoal, name Text) Result[D85Subgoal, Text] {
+        if g.forall_vars.len() > 0 {
+            var rest List[Text] = []
+            var i = 1
+            while i < g.forall_vars.len() {
+                rest.push(g.forall_vars[i])
+                i = v_inc(i)
+            }
+            let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = "Int", kind = "var" })
+            return Ok(D85Subgoal { hyps = nh, target = g.target, forall_vars = rest, pending_hyps = g.pending_hyps, revealed_fns = g.revealed_fns })
+        }
+        if g.pending_hyps.len() > 0 {
+            let ph = g.pending_hyps[0]
+            var rest List[D85Hyp] = []
+            var i = 1
+            while i < g.pending_hyps.len() {
+                rest.push(g.pending_hyps[i])
+                i = v_inc(i)
+            }
+            let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ph.prop, kind = ph.kind })
+            return Ok(D85Subgoal { hyps = nh, target = g.target, forall_vars = [], pending_hyps = rest, revealed_fns = g.revealed_fns })
+        }
+        match syntax.d85_split_imp(g.target) {
+            Some((ant, con)) => {
+                let hk = if syntax.d85_split_binop(ant, "==", false).is_some() { "eq" } else { "prop" }
+                let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ant, kind = hk })
+                Ok(D85Subgoal { hyps = nh, target = con, forall_vars = [], pending_hyps = [], revealed_fns = g.revealed_fns })
+            }
+            None => Err("`intro(" ++ name ++ ")` failed: no binder or implication left in goal `" ++ g.target ++ "`")
+        }
+    }
+
+    pure fn check_refl_goal(arena syntax.AstArena, prog syntax.ProgramNode, g D85Subgoal) Bool {
+        match syntax.d85_split_binop(g.target, "==", false) {
+            Some((l, r)) => {
+                let ul = D85ProofScriptEngine.unfold_revealed_in_term(arena, prog, l, g.revealed_fns)
+                let ur = D85ProofScriptEngine.unfold_revealed_in_term(arena, prog, r, g.revealed_fns)
+                ptac_peano_norm(ul, 0) == ptac_peano_norm(ur, 0)
+            }
+            None => false
+        }
+    }
+
+    pure fn step_tactic(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        g D85Subgoal,
+        st D85TacticStep,
+        lemmas List[D85LemmaSpec]
+    ) Result[List[D85Subgoal], Text] {
+        let a0 = if st.args.len() > 0 { st.args[0] } else { "" }
+        let a1 = if st.args.len() > 1 { st.args[1] } else { "" }
+        match st.op {
+            D85TacticOp.D85Intro => Ok([D85ProofScriptEngine.apply_intro_one(g, a0)?])
+            D85TacticOp.D85Intros => {
+                var cur_g = g
+                var ai = 0
+                while ai < st.args.len() {
+                    cur_g = D85ProofScriptEngine.apply_intro_one(cur_g, st.args[ai])?
+                    ai = v_inc(ai)
+                }
+                Ok([cur_g])
+            }
+            D85TacticOp.D85Induction => {
+                if d85_find_hyp(g.hyps, a0).is_none() {
+                    return Err("`induction(" ++ a0 ++ ")`: variable `" ++ a0 ++ "` is not introduced in scope")
+                }
+                let sh = d85_push_hyp(g.hyps, D85Hyp { name = "ih", prop = g.target, kind = "ih" })
+                Ok([g.with_target(syntax.d85_subst_ident(g.target, a0, "0")), g.with_hyps(sh).with_target(syntax.d85_subst_ident(g.target, a0, "succ(" ++ a0 ++ ")"))])
+            }
+            D85TacticOp.D85Cases => {
+                let h = match d85_find_hyp(g.hyps, a0) { Some(v) => v, None => { return Err("`cases(" ++ a0 ++ ")`: unknown hypothesis `" ++ a0 ++ "`") } }
+                match syntax.d85_split_generic2(h.prop, "And") {
+                    Some((a, b)) => {
+                        let h1 = d85_push_hyp(g.hyps, D85Hyp { name = "hl", prop = a, kind = "prop" })
+                        return Ok([g.with_hyps(d85_push_hyp(h1, D85Hyp { name = "hr", prop = b, kind = "prop" }))])
+                    }
+                    None => {}
+                }
+                match syntax.d85_split_generic2(h.prop, "Or") {
+                    Some((a, b)) => Ok([g.with_hyps(d85_push_hyp(g.hyps, D85Hyp { name = "hl", prop = a, kind = "prop" })), g.with_hyps(d85_push_hyp(g.hyps, D85Hyp { name = "hr", prop = b, kind = "prop" }))])
+                    None => Err("`cases(" ++ a0 ++ ")`: hypothesis `" ++ h.prop ++ "` is not an `And`/`Or` type")
+                }
+            }
+            D85TacticOp.D85Rewrite | D85TacticOp.D85RewriteBack => {
+                let is_rev = st.op.tag() == D85TacticOp.D85RewriteBack.tag()
+                var pat_l = ""; var pat_r = ""; var lparams List[Text] = []
+                match d85_find_hyp(g.hyps, a0) {
+                    Some(h) => match syntax.d85_split_binop(h.prop, "==", false) { Some((l, r)) => { pat_l = l; pat_r = r }, None => {} }
+                    None => match d85_find_lemma(lemmas, a0) { Some(lm) => { pat_l = lm.lhs; pat_r = lm.rhs; lparams = lm.params }, None => {} }
+                }
+                if pat_l.is_empty() || pat_r.is_empty() {
+                    return Err("`" ++ st.canonical_call_text() ++ "`: unknown equality hypothesis or lemma `" ++ a0 ++ "`")
+                }
+                let src_p = if is_rev { pat_r } else { pat_l }; let dst_p = if is_rev { pat_l } else { pat_r }
+                let (gl, gr) = match syntax.d85_split_binop(g.target, "==", false) { Some(p) => p, None => { return Err("`" ++ st.canonical_call_text() ++ "` requires an equality goal") } }
+                match ptac_rewrite_term(gl, src_p, dst_p, lparams, 0) { Some(nl) => { return Ok([g.with_target(nl ++ " == " ++ ptac_peano_norm(gr, 0))]) }, None => {} }
+                match ptac_rewrite_term(gr, src_p, dst_p, lparams, 0) {
+                    Some(nr) => Ok([g.with_target(ptac_peano_norm(gl, 0) ++ " == " ++ nr)])
+                    None => Err("`" ++ st.canonical_call_text() ++ "` did not match goal `" ++ g.target ++ "`")
+                }
+            }
+            D85TacticOp.D85Apply => {
+                let h = match d85_find_hyp(g.hyps, a0) { Some(v) => v, None => { return Err("`apply(" ++ a0 ++ ")`: unknown hypothesis `" ++ a0 ++ "`") } }
+                match syntax.d85_split_imp(h.prop) {
+                    Some((ant, con)) => if syntax.d85_strip_parens(con) == syntax.d85_strip_parens(g.target) { Ok([g.with_target(ant)]) }
+                    else { Err("`apply(" ++ a0 ++ ")`: conclusion `" ++ con ++ "` does not match goal `" ++ g.target ++ "`") }
+                    None => Err("`apply(" ++ a0 ++ ")`: `" ++ h.prop ++ "` is not an implication")
+                }
+            }
+            D85TacticOp.D85Exact => {
+                let h = match d85_find_hyp(g.hyps, a0) { Some(v) => v, None => { return Err("`exact(" ++ a0 ++ ")`: unknown hypothesis `" ++ a0 ++ "`") } }
+                let hp = syntax.d85_strip_parens(h.prop); let gt = syntax.d85_strip_parens(g.target)
+                var matched = hp == gt
+                if !matched {
+                    match syntax.d85_split_binop(hp, "==", false) {
+                        Some((hl, hr)) => match syntax.d85_split_binop(gt, "==", false) {
+                            Some((gl, gr)) => if ptac_peano_norm(hl, 0) == ptac_peano_norm(gl, 0)
+                                && ptac_peano_norm(hr, 0) == ptac_peano_norm(gr, 0) { matched = true }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+                if matched { Ok([]) } else { Err("`exact(" ++ a0 ++ ")`: hypothesis `" ++ h.prop ++ "` does not match goal `" ++ g.target ++ "`") }
+            }
+            D85TacticOp.D85Assumption => {
+                let gt = syntax.d85_strip_parens(g.target); var hi = 0
+                while hi < g.hyps.len() {
+                    if syntax.d85_strip_parens(g.hyps[hi].prop) == gt { return Ok([]) }
+                    hi = v_inc(hi)
+                }
+                Err("`assumption()` failed: no hypothesis matches `" ++ g.target ++ "`")
+            }
+            D85TacticOp.D85Split => {
+                let pair = match syntax.d85_split_generic2(g.target, "And") { Some(p) => Some(p), None => syntax.d85_split_binop(g.target, "&&", false) }
+                match pair { Some((a, b)) => Ok([g.with_target(a), g.with_target(b)]), None => Err("`split()` requires an `And`/`&&` goal, found `" ++ g.target ++ "`") }
+            }
+            D85TacticOp.D85Left | D85TacticOp.D85Right => {
+                let pair = match syntax.d85_split_generic2(g.target, "Or") { Some(p) => Some(p), None => syntax.d85_split_binop(g.target, "||", false) }
+                match pair { Some((a, b)) => Ok([g.with_target(if st.op.tag() == D85TacticOp.D85Left.tag() { a } else { b })]), None => Err("`" ++ st.canonical_call_text() ++ "` requires an `Or`/`||` goal") }
+            }
+            D85TacticOp.D85Sym => match syntax.d85_split_binop(g.target, "==", false) {
+                Some((l, r)) => Ok([g.with_target(r ++ " == " ++ l)]), None => Err("`sym()` requires an equality goal")
+            }
+            D85TacticOp.D85Refl => if D85ProofScriptEngine.check_refl_goal(arena, prog, g) { Ok([]) } else { Err("`refl()` failed: goal `" ++ g.target ++ "` is not definitionally reflexive") }
+            D85TacticOp.D85Omega => if ptac_omega_proves(g.effective_hyps(), g.target) { Ok([]) } else { Err("`omega()` failed to discharge linear arithmetic goal `" ++ g.target ++ "`") }
+            D85TacticOp.D85Simp => {
+                let gt = syntax.d85_strip_parens(g.target)
+                if gt == "true" { return Ok([]) }
+                match syntax.d85_split_binop(gt, "==", false) {
+                    Some((l, r)) => {
+                        let sl = ptac_simp_term(D85ProofScriptEngine.unfold_revealed_in_term(arena, prog, l, g.revealed_fns), 0)
+                        let sr = ptac_simp_term(D85ProofScriptEngine.unfold_revealed_in_term(arena, prog, r, g.revealed_fns), 0)
+                        if sl == sr { Ok([]) } else { Ok([g.with_target(sl ++ " == " ++ sr)]) }
+                    }
+                    None => if ptac_omega_proves(g.effective_hyps(), gt) { Ok([]) } else { Ok([g]) }
+                }
+            }
+            D85TacticOp.D85Bv => if D85ProofScriptEngine.check_refl_goal(arena, prog, g)
+                || ptac_omega_proves(g.effective_hyps(), g.target) { Ok([]) } else { Err("`bv()` failed to discharge `" ++ g.target ++ "`") }
+            D85TacticOp.D85Trivial => {
+                let gt = syntax.d85_strip_parens(g.target)
+                if gt == "true" || D85ProofScriptEngine.check_refl_goal(arena, prog, g) { return Ok([]) }
+                var hi = 0
+                while hi < g.hyps.len() {
+                    if syntax.d85_strip_parens(g.hyps[hi].prop) == gt { return Ok([]) }
+                    hi = v_inc(hi)
+                }
+                Err("`trivial()` failed on `" ++ g.target ++ "`")
+            }
+            D85TacticOp.D85Contradiction => if ptac_hyps_contradictory(g.effective_hyps()) { Ok([]) } else { Err("`contradiction()` failed: no contradictory hypotheses in scope") }
+            D85TacticOp.D85Have => {
+                let hprop = syntax.d85_strip_parens(a1)
+                var proved_h = hprop == "true" || ptac_omega_proves(g.effective_hyps(), hprop)
+                if !proved_h {
+                    match syntax.d85_split_binop(hprop, "==", false) { Some((l, r)) => if ptac_simp_term(l, 0) == ptac_simp_term(r, 0) { proved_h = true }, None => {} }
+                }
+                let hk = if syntax.d85_split_binop(hprop, "==", false).is_some() { "eq" } else { "prop" }
+                let cont_g = g.with_hyps(d85_push_hyp(g.hyps, D85Hyp { name = a0, prop = hprop, kind = hk }))
+                if proved_h { Ok([cont_g]) } else { Ok([D85Subgoal { hyps = g.hyps, target = hprop, forall_vars = [], pending_hyps = g.pending_hyps, revealed_fns = g.revealed_fns }, cont_g]) }
+            }
+            D85TacticOp.D85Calc => {
+                let eff = g.effective_hyps(); var first_l = ""; var last_r = ""; var ci = 0
+                while ci < st.args.len() {
+                    let step_eq = syntax.d85_strip_parens(st.args[ci])
+                    let (cl, cr) = match syntax.d85_split_binop(step_eq, "==", false) { Some(p) => p, None => { return Err("`calc(...)` equality chain failed verification") } }
+                    if ci == 0 { first_l = cl } else if ptac_peano_norm(cl, 0) != ptac_peano_norm(last_r, 0) { return Err("`calc(...)` equality chain failed verification") }
+                    if ptac_simp_term(cl, 0) != ptac_simp_term(cr, 0) && !ptac_omega_proves(eff, step_eq) {
+                        return Err("`calc(...)` equality chain failed verification")
+                    }
+                    last_r = cr; ci = v_inc(ci)
+                }
+                if first_l.is_empty() { return Err("`calc(...)` equality chain failed verification") }
+                let nh = d85_push_hyp(g.hyps, D85Hyp { name = "_calc", prop = first_l ++ " == " ++ last_r, kind = "eq" })
+                match syntax.d85_split_binop(g.target, "==", false) {
+                    Some((gl, gr)) => if ptac_peano_norm(first_l, 0) == ptac_peano_norm(gl, 0)
+                        && ptac_peano_norm(last_r, 0) == ptac_peano_norm(gr, 0) { Ok([]) } else { Ok([g.with_hyps(nh)]) }
+                    None => Ok([g.with_hyps(nh)])
+                }
+            }
+            D85TacticOp.D85Reveal => {
+                var rev = g.revealed_fns
+                if !list_has_text(rev, a0) { rev.push(a0) }
+                Ok([D85Subgoal { hyps = g.hyps, target = g.target, forall_vars = g.forall_vars, pending_hyps = g.pending_hyps, revealed_fns = rev }])
+            }
+            D85TacticOp.D85Sorry | D85TacticOp.D85Unknown => Err("unknown tactic `" ++ st.canonical_call_text() ++ "`")
+        }
+    }
+
+    /// Executes a normalized `List[D85TacticStep]` script against declaration `d` on a sound goal stack.
+    pub pure fn execute_script(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        d syntax.DeclNode,
+        steps List[D85TacticStep],
+        lemmas List[D85LemmaSpec]
+    ) D85ScriptOutcome
+        ensures result.ok => result.remaining_goals == 0
+    {
+        var goals List[D85Subgoal] = [D85Subgoal.from_decl(arena, d)]
+        var leg = false
+        var si = 0
+        while si < steps.len() {
+            let st = steps[si]
+            if st.is_legacy { leg = true }
+            if st.op.tag() == D85TacticOp.D85Sorry.tag() {
+                return D85ScriptOutcome.fail(si, goals.len(), "unfinished proof hole `sorry()`", leg, true)
+            }
+            if !st.op.arity_ok(st.args.len()) {
+                return D85ScriptOutcome.fail(
+                    si,
+                    goals.len(),
+                    "tactic `" ++ st.canonical_call_text() ++ "` invalid arity or unknown tactic",
+                    leg,
+                    false
+                )
+            }
+            if goals.len() == 0 {
+                return D85ScriptOutcome.fail(
+                    si,
+                    0,
+                    "extra tactic `" ++ st.canonical_call_text() ++ "` after all goals were already closed",
+                    leg,
+                    false
+                )
+            }
+            match D85ProofScriptEngine.step_tactic(arena, prog, goals[0], st, lemmas) {
+                Ok(rep) => { goals = d85_replace_top_goal(goals, rep) }
+                Err(msg) => { return D85ScriptOutcome.fail(si, goals.len(), msg, leg, false) }
+            }
+            si = v_inc(si)
+        }
+        if goals.len() > 0 {
+            let emsg = "incomplete proof script: " ++ text.from_int(goals.len()) ++ " remaining subgoal(s), next goal: `" ++ goals[0].target ++ "`"
+            return D85ScriptOutcome.fail(steps.len(), goals.len(), emsg, leg, false)
+        }
+        D85ScriptOutcome.pass(steps.len(), leg)
+    }
+
+    pure fn enforce_program_policy_and_proofs(arena syntax.AstArena, prog syntax.ProgramNode, inout diags List[Diag]) {
+        let d85_errs = ProofStepGate.check_d85_tactic_syntax(arena, prog, syntax.D85TacticPolicy.current_default())
+        var ei = 0
+        while ei < d85_errs.len() {
+            let se = d85_errs[ei]
+            diags.push(Diag.new(DiagCode.E0001, "[" ++ se.code ++ "] " ++ se.message, "use canonical D-85 call syntax (`intro(n)`, `refl()`, `omega()`)", se.span))
+            ei = v_inc(ei)
+        }
+        D85ProofScriptEngine.verify_program_proof_blocks(arena, prog, diags)
+    }
+
+    pure fn verify_program_proof_blocks(arena syntax.AstArena, prog syntax.ProgramNode, inout diags List[Diag]) {
+        var di = 0
+        while di < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    let lemmas = D85LemmaSpec.collect_before(arena, prog, d.name)
+                    var si = 0
+                    while si < d.body.len() {
+                        match arena_get_stmt(arena, d.body[si]) {
+                            Some(st) => if st.kind.tag() == syntax.StmtKind.StProof.tag() && st.label != "calc" {
+                                let steps = D85TacticStep.extract_from_proof_block(arena, st)
+                                var run = d.is_proof || (st.body.len() == 0 && !st.name.trim().is_empty())
+                                var k = 0
+                                while !run && k < steps.len() {
+                                    if steps[k].op.tag() != D85TacticOp.D85Reveal.tag()
+                                        && steps[k].op.tag() != D85TacticOp.D85Calc.tag() {
+                                        run = true
+                                    }
+                                    k = v_inc(k)
+                                }
+                                if run {
+                                    let out = D85ProofScriptEngine.execute_script(arena, prog, d, steps, lemmas)
+                                    if !out.ok && !out.has_sorry {
+                                        let msg = "proof block in `" ++ d.name ++ "` failed: " ++ out.error_msg
+                                        diags.push(Diag.new(DiagCode.E0751, msg, "discharge all goals with canonical D-85 tactics", st.span))
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        si = v_inc(si)
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+}
+
+impl ProofStepGate {
+    /// Enforces `policy` over all `proof { ... }` / `assert P by { ... }` blocks (`E0459` on legacy syntax).
+    pub pure fn check_d85_tactic_syntax(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        policy syntax.D85TacticPolicy
+    ) List[syntax.SyntaxError]
+        ensures !policy.strict_call_syntax => result.len() == 0
+    {
+        policy.check_program(arena, prog)
     }
 }
