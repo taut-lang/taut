@@ -7,6 +7,8 @@
 import "../../syntax/ast.taut"
 import "../../syntax/param_bind.taut"
 import "../../syntax/lexer.taut"
+import "../../syntax/lexer_simd.taut"
+import "../../syntax/fast_hash.taut"
 import "../../syntax/parser.taut"
 import "../../syntax/parser_params.taut"
 import "../../syntax/parser_type.taut"
@@ -192,6 +194,41 @@ import "../../loader/policy.taut"
 import "../spec/ddc_spec.taut"
 import "../build_store_model.taut"
 import "../types.taut"
+
+/// Standalone `Bytes` little-endian word-load shim for self-hosted Stage-2 execution
+/// (mirrors `std.collections.Bytes.{read_u64_le, read_u32_le}` without pulling full `std.collections`).
+impl Bytes {
+    pub pure fn read_u64_le(self, off Int) UInt64
+        ensures (off < 0 || off + 8 > self.len()) => result == 0u64
+    {
+        if off < 0 || off + 8 > self.len() {
+            return 0u64
+        }
+        let b0 = self[off].as(Int)
+        let b1 = self[off + 1].as(Int)
+        let b2 = self[off + 2].as(Int)
+        let b3 = self[off + 3].as(Int)
+        let b4 = self[off + 4].as(Int)
+        let b5 = self[off + 5].as(Int)
+        let b6 = self[off + 6].as(Int)
+        let b7 = self[off + 7].as(Int)
+        (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) |
+            (b7 << 56)).wrapping_as(UInt64)
+    }
+
+    pub pure fn read_u32_le(self, off Int) UInt32
+        ensures (off < 0 || off + 4 > self.len()) => result == 0u32
+    {
+        if off < 0 || off + 4 > self.len() {
+            return 0u32
+        }
+        let b0 = self[off].as(Int)
+        let b1 = self[off + 1].as(Int)
+        let b2 = self[off + 2].as(Int)
+        let b3 = self[off + 3].as(Int)
+        (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)).wrapping_as(UInt32)
+    }
+}
 
 /// Self-hosted 64-bit Farkas + BV bounds certification bridge for standalone Stage-2 execution
 /// (zero `BigInt` / `StdIntrinsic` dependency; exact mathematical 2-row Farkas & BV checks).

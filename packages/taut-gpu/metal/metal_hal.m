@@ -164,6 +164,9 @@ int64_t tn_gpu_buf_read(int64_t h, int64_t byte_off, int64_t dst_ptr, int64_t by
 int64_t tn_gpu_buf_free(int64_t h) {
     @autoreleasepool {
         if (h <= 0 || h >= MAX_BUFS || !g_bufs[h].used) return 0;
+#if !__has_feature(objc_arc)
+        if (g_bufs[h].buf != nil) { [g_bufs[h].buf release]; }
+#endif
         g_bufs[h].buf = nil;
         if (g_bufs[h].mmap_ptr) { munmap(g_bufs[h].mmap_ptr, g_bufs[h].mmap_len); g_bufs[h].mmap_ptr = NULL; }
         if (g_bufs[h].fd >= 0) { close(g_bufs[h].fd); g_bufs[h].fd = -1; }
@@ -227,10 +230,17 @@ int64_t tn_gpu_pipe_get(int64_t lib_h, int64_t fn_cstr) {
 int64_t tn_gpu_cmd_begin(void) {
     @autoreleasepool {
         if (!g_queue) return 0;
-        g_cb = [g_queue commandBufferWithUnretainedReferences];
-        if (!g_cb) return 0;
-        g_enc = [g_cb computeCommandEncoder];
-        return g_enc != nil ? 1 : 0;
+        id<MTLCommandBuffer> cb = [g_queue commandBufferWithUnretainedReferences];
+        if (!cb) return 0;
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (!enc) return 0;
+#if !__has_feature(objc_arc)
+        [cb retain];
+        [enc retain];
+#endif
+        g_cb = cb;
+        g_enc = enc;
+        return 1;
     }
 }
 
@@ -302,6 +312,9 @@ int64_t tn_gpu_cmd_commit_wait(void) {
     @autoreleasepool {
         if (!g_cb || !g_enc) return 0;
         [g_enc endEncoding];
+#if !__has_feature(objc_arc)
+        [g_enc release];
+#endif
         g_enc = nil;
         [g_cb commit];
         [g_cb waitUntilCompleted];
@@ -309,6 +322,9 @@ int64_t tn_gpu_cmd_commit_wait(void) {
         if (!ok) {
             fprintf(stderr, "[metal_hal] CommandBuffer failed: %s\n", [[g_cb.error localizedDescription] UTF8String]);
         }
+#if !__has_feature(objc_arc)
+        [g_cb release];
+#endif
         g_cb = nil;
         return ok;
     }

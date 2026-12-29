@@ -1,0 +1,101 @@
+// packages/taut-gpu/common/verify_offload_test.taut
+// Live Hardware Apple Silicon Metal GPU vs CPU Bit-Exact Parity & Negative-Control Test Suite
+// for `GpuVerifyEngine` (`verify_offload.taut` over `hal.taut`, zero `live` leaks).
+
+import std.os.io
+import std.testing
+import std.text
+
+@test
+fn test_gpu_verify_engine_live_metal_parity_and_adversarial_tail_witnesses() {
+    let eng = GpuVerifyEngine.init(1024)
+    io.println("GPU_VERIFY_DEVICE=" ++ eng.device_name ++ " READY=" ++ (if eng.gpu_ready { "true" } else { "false" }))
+
+    // 1. Below-threshold batch (N = 17 < 1024) -> automatic CPU fallback, exact parity
+    var s_xs = List.filled(17, 10i32)
+    var s_ys = List.filled(17, 20i32)
+    s_xs[16] = 500i32
+    let r_small = eng.eval_linear_i32(s_xs, s_ys, 2, 3, 1, 100)
+    let r_small_cpu = GpuVerifyEngine.eval_linear_i32_cpu(s_xs, s_ys, 2, 3, 1, 100)
+    testing.assert_true(!r_small.used_gpu, "below threshold must use CPU fallback")
+    testing.assert_true(!r_small.all_ok && r_small.fail_count == 1 && (r_small.first_fail_idx ?? -1) == 16, "fallback witness")
+    testing.assert_eq_int(r_small.first_fail_idx ?? -1, r_small_cpu.first_fail_idx ?? -1, "fallback == cpu")
+
+    // 2. Large unaligned batch (N = 65539, 65539 % 256 == 3): all-pass + subtle 1-element bug at `idx = N-1`!
+    let n = 65539
+    var xs = List.filled(n, 7i32)
+    var ys = List.filled(n, 16i32) // 7 & 16 == 0 (disjoint!), 3*7 + 2*16 + 5 = 58 <= 100
+    let ok_gpu = eng.eval_linear_i32(xs, ys, 3, 2, 5, 100)
+    let ok_cpu = GpuVerifyEngine.eval_linear_i32_cpu(xs, ys, 3, 2, 5, 100)
+    testing.assert_true(ok_gpu.all_ok && ok_cpu.all_ok && ok_gpu.fail_count == 0, "65539 linear all-pass")
+    if eng.gpu_ready {
+        testing.assert_true(ok_gpu.used_gpu, "must dispatch on real Metal GPU above threshold")
+    }
+
+    // Adversarial bug at `idx = n - 1` (`65538`)
+    xs[n - 1] = 40i32 // 3*40 + 2*16 + 5 = 157 > 100
+    let bad_gpu = eng.eval_linear_i32(xs, ys, 3, 2, 5, 100)
+    let bad_cpu = GpuVerifyEngine.eval_linear_i32_cpu(xs, ys, 3, 2, 5, 100)
+    testing.assert_true(!bad_gpu.all_ok && !bad_cpu.all_ok, "GPU & CPU must catch bug at N-1")
+    testing.assert_eq_int(bad_gpu.fail_count, 1, "GPU fail_count == 1")
+    testing.assert_eq_int(bad_gpu.first_fail_idx ?? -1, n - 1, "GPU atomic_min witness == N-1")
+    testing.assert_eq_int(bad_gpu.first_fail_idx ?? -1, bad_cpu.first_fail_idx ?? -1, "GPU == CPU witness")
+
+    // Multi-failure minimal witness check on GPU (failures at idx 4097 AND 65538 -> MUST return 4097!)
+    xs[4097] = 50i32
+    let m_gpu = eng.eval_linear_i32(xs, ys, 3, 2, 5, 100)
+    let m_cpu = GpuVerifyEngine.eval_linear_i32_cpu(xs, ys, 3, 2, 5, 100)
+    testing.assert_eq_int(m_gpu.fail_count, 2, "GPU fail_count == 2")
+    testing.assert_eq_int(m_gpu.first_fail_idx ?? -1, 4097, "GPU atomic_min == 4097")
+    testing.assert_eq_int(m_gpu.first_fail_idx ?? -1, m_cpu.first_fail_idx ?? -1, "GPU == CPU minimal witness")
+
+    // 3. Bitwise disjointness on Metal GPU + subtle bit overlap at `idx = n - 1`
+    var bx = List.filled(n, 0x0F0Fi32)
+    var by = List.filled(n, 0x00F0i32)
+    let bw_ok = eng.eval_bitwise_disjoint_i32(bx, by, 0x0FFF)
+    testing.assert_true(bw_ok.all_ok && bw_ok.fail_count == 0, "GPU bitwise disjoint all-pass")
+    by[n - 1] = 0x00F1i32 // overlaps bit 0!
+    let bw_bad_gpu = eng.eval_bitwise_disjoint_i32(bx, by, 0x0FFF)
+    let bw_bad_cpu = GpuVerifyEngine.eval_bitwise_disjoint_i32_cpu(bx, by, 0x0FFF)
+    testing.assert_true(!bw_bad_gpu.all_ok && (bw_bad_gpu.first_fail_idx ?? -1) == n - 1, "GPU bitwise bug caught at N-1")
+    testing.assert_eq_int(bw_bad_gpu.fail_count, bw_bad_cpu.fail_count, "GPU == CPU bitwise fail_count")
+
+    // 4. IEEE-754 Float32 finite-range on Metal GPU + adversarial NaN & +Inf at `idx = n - 1`!
+    var fx = List.filled(n, 1.25f32)
+    var fy = List.filled(n, -2.5f32)
+    let f_ok = eng.eval_float_finite_range_f32(fx, fy, -10.0f32, 10.0f32)
+    testing.assert_true(f_ok.all_ok && f_ok.fail_count == 0, "GPU f32 range all-pass")
+    var z32 = 0.0f32
+    fx[n - 1] = z32 / z32 // NaN!
+    let f_nan_gpu = eng.eval_float_finite_range_f32(fx, fy, -10.0f32, 10.0f32)
+    let f_nan_cpu = GpuVerifyEngine.eval_float_finite_range_f32_cpu(fx, fy, -10.0f32, 10.0f32)
+    testing.assert_true(!f_nan_gpu.all_ok && !f_nan_cpu.all_ok, "GPU & CPU MUST reject NaN fail-closed")
+    testing.assert_eq_int(f_nan_gpu.first_fail_idx ?? -1, n - 1, "GPU caught NaN at exact N-1")
+    testing.assert_eq_int(f_nan_gpu.fail_count, f_nan_cpu.fail_count, "GPU == CPU NaN fail_count")
+
+    fx[n - 1] = 1.0f32 / z32 // +Inf!
+    let f_inf_gpu = eng.eval_float_finite_range_f32(fx, fy, -10.0f32, 10.0f32)
+    testing.assert_true(!f_inf_gpu.all_ok && (f_inf_gpu.first_fail_idx ?? -1) == n - 1, "GPU caught +Inf at exact N-1")
+
+    // 5. Parallel Metal GPU frontier pair hashing == 100% bit-exact CPU hash for all 4,096 pairs!
+    let npairs = 4096
+    var pairs List[Int32] = []
+    var pi = 0
+    while pi < npairs {
+        pairs.push((pi * 13 + 7).wrapping_as(Int32))
+        pairs.push((pi * 29 + 101).wrapping_as(Int32))
+        pi = pi + 1
+    }
+    let (h_gpu, used_g) = eng.hash_frontier_pairs(pairs)
+    let h_cpu = GpuVerifyEngine.hash_frontier_pairs_cpu(pairs)
+    testing.assert_eq_int(h_gpu.len(), npairs, "GPU hash len")
+    testing.assert_eq_int(h_cpu.len(), npairs, "CPU hash len")
+    if eng.gpu_ready {
+        testing.assert_true(used_g, "frontier hashing must execute on Metal GPU")
+    }
+    var hi = 0
+    while hi < npairs {
+        testing.assert_eq_int(h_gpu[hi].as(Int), h_cpu[hi].as(Int), "GPU hash == CPU hash bit-exact")
+        hi = hi + 1
+    }
+}

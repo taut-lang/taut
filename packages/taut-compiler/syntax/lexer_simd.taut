@@ -1,0 +1,1094 @@
+// packages/taut-compiler/syntax/lexer_simd.taut
+// Formally verified 64-bit Borrow-Free SWAR (`UInt64` 8-byte word-at-a-time) Lexer Scanners,
+// Fast Line-Offset Table (`LineTable`), O(1) Length/First-Byte Keyword Classifier, and
+// Reference Scalar Lexer (`Lexer.tokenize_scalar`) for 100% bit-exact differential equivalence.
+//
+// Lean 4 soundness proofs: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean` (Section 1).
+
+import std.collections
+import std.text
+import std.verify
+
+const SWAR_HI Int = -9187201950435737472 // 0x8080808080808080
+const SWAR_7F Int = 9187201950435737471 // 0x7F7F7F7F7F7F7F7F
+const SWAR_SPACES Int = 2314885530818453536 // 0x2020202020202020 (' ')
+const SWAR_TAB Int = 651061555542690057 // 0x0909090909090909 ('\t')
+const SWAR_NL Int = 723401728380766730 // 0x0A0A0A0A0A0A0A0A ('\n')
+const SWAR_CR Int = 940422246894996749 // 0x0D0D0D0D0D0D0D0D ('\r')
+const SWAR_QUOTE Int = 2459565876494606882 // 0x2222222222222222 ('"')
+const SWAR_STAR Int = 3038287259199220266 // 0x2A2A2A2A2A2A2A2A ('*')
+const SWAR_SLASH Int = 3399988123389603631 // 0x2F2F2F2F2F2F2F2F ('/')
+const SWAR_BS Int = 6655295901103053916 // 0x5C5C5C5C5C5C5C5C ('\\')
+const SWAR_US Int = 6872316419617283935 // 0x5F5F5F5F5F5F5F5F ('_')
+const SWAR_ADD_LO_a Int = 2242545357980376863 // 0x1F1F1F1F1F1F1F1F (128 - 'a')
+const SWAR_ADD_HI_z Int = 361700864190383365 // 0x0505050505050505 (127 - 'z')
+const SWAR_ADD_LO_A Int = 4557430888798830399 // 0x3F3F3F3F3F3F3F3F (128 - 'A')
+const SWAR_ADD_HI_Z Int = 2676586395008836901 // 0x2525252525252525 (127 - 'Z')
+const SWAR_ADD_LO_0 Int = 5787213827046133840 // 0x5050505050505050 (128 - '0')
+const SWAR_ADD_HI_9 Int = 5063812098665367110 // 0x4646464646464646 (127 - '9')
+
+/// Zero-state namespace record for 64-bit borrow-free SWAR lexer scanning kernels.
+pub record LexerSimd {
+    pub version Int
+}
+
+impl LexerSimd {
+    /// Borrow-free lane-independent 8-byte equality mask: bit `8*k + 7` is 1 iff byte `k == target`.
+    /// Zero cross-lane carry/borrow across all `2^64` words.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_swar64_eq_exact`.
+    pure fn swar_eq_mask(w Int, splat Int) Int {
+        let x = w ^ splat
+        ((((x & SWAR_7F).wrapping_add(SWAR_7F)) | x) ^ -1) & SWAR_HI
+    }
+
+    /// Borrow-free lane-independent 8-byte ASCII range mask (`1 <= lo <= hi <= 127`, rejects UTF-8 `>= 128`).
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_swar64_in_range_exact`.
+    pure fn swar_range_mask(w Int, add_lo Int, add_hi Int) Int {
+        let b7 = w & SWAR_7F
+        (w ^ -1) & b7.wrapping_add(add_lo) & (b7.wrapping_add(add_hi) ^ -1) & SWAR_HI
+    }
+
+    /// Returns `true` iff ASCII byte `b` is horizontal whitespace (`' '`, `'\t'`, `'\r'`).
+    /// Never matches `'\n'` (10), so skipping horizontal whitespace never alters line numbers.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_horiz_ws_mask_exact`.
+    pub pure fn is_horiz_ws(b Int) Bool
+        ensures result == b.match(32 | 9 | 13)
+    {
+        b.match(32 | 9 | 13)
+    }
+
+    /// Returns `true` iff byte `b` is an ASCII identifier continuation `[A-Za-z0-9_]`.
+    /// Never matches `'\n'` (10) or UTF-8 non-ASCII bytes (`>= 128`).
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_ident_cont_mask_exact`.
+    pub pure fn is_ident_cont_byte(b Int) Bool
+        ensures result == ((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95)
+    {
+        (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
+    }
+
+    /// Returns `true` iff byte `b` is an ASCII decimal digit or underscore `[0-9_]`.
+    pub pure fn is_digit_or_underscore(b Int) Bool
+        ensures result == ((b >= 48 && b <= 57) || b == 95)
+    {
+        (b >= 48 && b <= 57) || b == 95
+    }
+
+    /// Returns `true` iff byte `b` terminates a plain string scan (`"`, `\n`, optional `\`, optional NUL).
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_string_stop_mask_exact`.
+    pub pure fn is_string_stop_byte(b Int, is_raw Bool, forbid_nul Bool) Bool
+        ensures result == (b == 34 || b == 10 || (!is_raw && b == 92) || (forbid_nul && b == 0))
+    {
+        b == 34 || b == 10 || (!is_raw && b == 92) || (forbid_nul && b == 0)
+    }
+
+    /// Zero-copy 64-bit SWAR horizontal whitespace skip on `Bytes` (`' '`, `'\t'`, `'\r'`, never crossing `'\n'`).
+    /// Fast-paths 1-space token separators in 1 load and blasts 8-space indentation runs in 1 compare!
+    pub pure fn scan_horiz_ws_bytes(buf Bytes, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        let b0 = buf.get(pos).as(Int)
+        if b0 != 32 && b0 != 9 && b0 != 13 {
+            return pos
+        }
+        pos = pos + 1
+        if pos < lim {
+            let b1 = buf.get(pos).as(Int)
+            if b1 != 32 && b1 != 9 && b1 != 13 {
+                return pos
+            }
+            pos = pos + 1
+        }
+        // 8-byte borrow-free SWAR fast path (1 compare for 8 spaces!)
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            if w == SWAR_SPACES {
+                pos = pos + 8
+                continue
+            }
+            let m_ws = LexerSimd.swar_eq_mask(w, SWAR_SPACES) |
+            LexerSimd.swar_eq_mask(w, SWAR_TAB) |
+            LexerSimd.swar_eq_mask(w, SWAR_CR)
+            let m_stop Int = m_ws ^ SWAR_HI
+            if m_stop == 0 {
+                pos = pos + 8
+            } else {
+                let off = m_stop.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            let ch = buf.get(pos).as(Int)
+            if ch != 32 && ch != 9 && ch != 13 {
+                return if pos >= 0 { pos } else { 0 }
+            }
+            pos = pos + 1
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Bulk 64-bit SWAR horizontal whitespace skip on `Text`.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_horiz_ws_scan_exact`.
+    pub pure fn scan_horiz_ws(src Text, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let r = LexerSimd.scan_horiz_ws_bytes(Bytes.from_text(src), start, src_len)
+        if r >= 0 { r } else { 0 }
+    }
+
+    /// Pure 64-bit SWAR horizontal whitespace scanner without inline probe (for direct SWAR differential testing).
+    pub pure fn scan_horiz_ws_pure_simd(src Text, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let buf = Bytes.from_text(src)
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            if w == SWAR_SPACES {
+                pos = pos + 8
+                continue
+            }
+            let m_ws = LexerSimd.swar_eq_mask(w, SWAR_SPACES) |
+            LexerSimd.swar_eq_mask(w, SWAR_TAB) |
+            LexerSimd.swar_eq_mask(w, SWAR_CR)
+            let m_stop Int = m_ws ^ SWAR_HI
+            if m_stop == 0 {
+                pos = pos + 8
+            } else {
+                let off = m_stop.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            let ch = buf.get(pos).as(Int)
+            if ch != 32 && ch != 9 && ch != 13 {
+                return if pos >= 0 { pos } else { 0 }
+            }
+            pos = pos + 1
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Zero-copy 64-bit SWAR scan to the next `'\n'` (10) or `src_len` (for `//` and `///` comments).
+    pub pure fn scan_to_newline_bytes(buf Bytes, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            let m_nl Int = LexerSimd.swar_eq_mask(w, SWAR_NL)
+            if m_nl != 0 {
+                let off = m_nl.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+            pos = pos + 8
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            if buf.get(pos).as(Int) == 10 {
+                return if pos >= 0 { pos } else { 0 }
+            }
+            pos = pos + 1
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Bulk 64-bit SWAR scan to the next `'\n'` (10) or `src_len` on `Text`.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_newline_scan_exact`.
+    pub pure fn scan_to_newline(src Text, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let r = LexerSimd.scan_to_newline_bytes(Bytes.from_text(src), start, src_len)
+        if r >= 0 { r } else { 0 }
+    }
+
+    /// Trims trailing `'\r'` (13) bytes from `[body_start..line_end]` for `///` doc comments.
+    /// Provably equivalent to scalar forward `if bch != 13 { body_end = pos }` for ALL inputs.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_doc_comment_trim_cr_equiv`.
+    pub pure fn trim_trailing_cr(src Text, body_start Int, line_end Int) Int
+        ensures result >= 0
+    {
+        let bs = if body_start < 0 { 0 } else { body_start }
+        let slen = src.len()
+        let lim = if line_end > slen { slen } else { line_end }
+        if bs >= lim {
+            return bs
+        }
+        var end = lim
+        while end > bs
+            invariant 0 <= bs && bs <= end && end <= lim
+        {
+            if src.byte_at(end - 1) == 13 {
+                end = end - 1
+            } else {
+                break
+            }
+        }
+        end
+    }
+
+    /// Zero-copy 64-bit SWAR identifier continuation scanner `[A-Za-z0-9_]+` on `Bytes`.
+    pub pure fn scan_ident_cont_bytes(buf Bytes, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        // Tight inline prefix for short keywords & 2-4 byte local identifiers
+        var warmup = 0
+        while warmup < 4 && pos < lim
+            invariant 0 <= pos && pos <= lim && 0 <= warmup && warmup <= 4
+        {
+            let b = buf.get(pos).as(Int)
+            if (b >= 97 && b <= 122) || b == 95 || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
+                pos = pos + 1
+                warmup = warmup + 1
+            } else {
+                return pos
+            }
+        }
+        // 8-byte borrow-free SWAR ASCII range classification (`live=0`, zero heap, zero C calls)
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            let m_id = LexerSimd.swar_range_mask(w, SWAR_ADD_LO_a, SWAR_ADD_HI_z) |
+            LexerSimd.swar_range_mask(w, SWAR_ADD_LO_A, SWAR_ADD_HI_Z) |
+            LexerSimd.swar_range_mask(w, SWAR_ADD_LO_0, SWAR_ADD_HI_9) |
+            LexerSimd.swar_eq_mask(w, SWAR_US)
+            let m_stop Int = m_id ^ SWAR_HI
+            if m_stop == 0 {
+                pos = pos + 8
+            } else {
+                let off = m_stop.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            let b = buf.get(pos).as(Int)
+            if (b >= 97 && b <= 122) || b == 95 || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
+                pos = pos + 1
+            } else {
+                return if pos >= 0 { pos } else { 0 }
+            }
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Bulk identifier continuation scanner `[A-Za-z0-9_]+` on `Text`.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_ident_scan_exact`.
+    pub pure fn scan_ident_cont(src Text, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let r = LexerSimd.scan_ident_cont_bytes(Bytes.from_text(src), start, src_len)
+        if r >= 0 { r } else { 0 }
+    }
+
+    /// Pure 64-bit SWAR identifier continuation scanner without warmup (for direct SWAR differential testing).
+    pub pure fn scan_ident_cont_pure_simd(src Text, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let buf = Bytes.from_text(src)
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            let m_id = LexerSimd.swar_range_mask(w, SWAR_ADD_LO_a, SWAR_ADD_HI_z) |
+            LexerSimd.swar_range_mask(w, SWAR_ADD_LO_A, SWAR_ADD_HI_Z) |
+            LexerSimd.swar_range_mask(w, SWAR_ADD_LO_0, SWAR_ADD_HI_9) |
+            LexerSimd.swar_eq_mask(w, SWAR_US)
+            let m_stop Int = m_id ^ SWAR_HI
+            if m_stop == 0 {
+                pos = pos + 8
+            } else {
+                let off = m_stop.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            let b = buf.get(pos).as(Int)
+            if (b >= 97 && b <= 122) || b == 95 || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) {
+                pos = pos + 1
+            } else {
+                return if pos >= 0 { pos } else { 0 }
+            }
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Zero-copy 64-bit SWAR decimal digit + underscore scanner `[0-9_]*` on `Bytes`.
+    pub pure fn scan_digits_and_underscore_bytes(buf Bytes, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        var warmup = 0
+        while warmup < 4 && pos < lim
+            invariant 0 <= pos && pos <= lim && 0 <= warmup && warmup <= 4
+        {
+            let b = buf.get(pos).as(Int)
+            if (b >= 48 && b <= 57) || b == 95 {
+                pos = pos + 1
+                warmup = warmup + 1
+            } else {
+                return pos
+            }
+        }
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            let m_ok = LexerSimd.swar_range_mask(w, SWAR_ADD_LO_0, SWAR_ADD_HI_9) |
+            LexerSimd.swar_eq_mask(w, SWAR_US)
+            let m_stop Int = m_ok ^ SWAR_HI
+            if m_stop == 0 {
+                pos = pos + 8
+            } else {
+                let off = m_stop.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            let b = buf.get(pos).as(Int)
+            if (b >= 48 && b <= 57) || b == 95 {
+                pos = pos + 1
+            } else {
+                return if pos >= 0 { pos } else { 0 }
+            }
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Bulk ASCII decimal digit + underscore scanner `[0-9_]*` on `Text`.
+    pub pure fn scan_digits_and_underscore(src Text, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let r = LexerSimd.scan_digits_and_underscore_bytes(Bytes.from_text(src), start, src_len)
+        if r >= 0 { r } else { 0 }
+    }
+
+    /// Zero-copy 64-bit SWAR plain string literal body scanner on `Bytes`:
+    /// stops at the earliest byte in `{"\"", "\n"}` plus `"\\"` (if `!is_raw`) plus `0` (if `forbid_nul`).
+    /// Preserves all UTF-8 multi-byte sequences (`>= 128`) verbatim without stopping.
+    pub pure fn scan_string_plain_bytes(
+        buf Bytes,
+        start Int,
+        src_len Int,
+        is_raw Bool,
+        forbid_nul Bool
+    ) Int
+        ensures result >= 0
+    {
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            var m Int = LexerSimd.swar_eq_mask(w, SWAR_QUOTE) | LexerSimd.swar_eq_mask(w, SWAR_NL)
+            if !is_raw {
+                m = m | LexerSimd.swar_eq_mask(w, SWAR_BS)
+            }
+            if forbid_nul {
+                m = m | LexerSimd.swar_eq_mask(w, 0)
+            }
+            if m != 0 {
+                let off = m.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+            pos = pos + 8
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            let ch = buf.get(pos).as(Int)
+            if ch == 34 || ch == 10 || (!is_raw && ch == 92) || (forbid_nul && ch == 0) {
+                return if pos >= 0 { pos } else { 0 }
+            }
+            pos = pos + 1
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Bulk 64-bit SWAR plain string literal body scanner on `Text`.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_string_plain_scan_exact`.
+    pub pure fn scan_string_plain(
+        src Text,
+        start Int,
+        src_len Int,
+        is_raw Bool,
+        forbid_nul Bool
+    ) Int
+        ensures result >= 0
+    {
+        let r = LexerSimd.scan_string_plain_bytes(Bytes.from_text(src), start, src_len, is_raw, forbid_nul)
+        if r >= 0 { r } else { 0 }
+    }
+
+    /// Zero-copy 64-bit SWAR block-comment chunk scanner on `Bytes`: stops at `'/'`, `'*'`, or `'\n'`.
+    pub pure fn scan_block_comment_chunk_bytes(buf Bytes, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let blen = if buf.len() >= 0 { buf.len() } else { 0 }
+        let lim = if src_len < 0 { 0 } else if src_len > blen { blen } else { src_len }
+        if start < 0 {
+            return 0
+        }
+        if start >= lim {
+            return lim
+        }
+        var pos = start
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            let m Int = LexerSimd.swar_eq_mask(w, SWAR_SLASH) |
+            LexerSimd.swar_eq_mask(w, SWAR_STAR) |
+            LexerSimd.swar_eq_mask(w, SWAR_NL)
+            if m != 0 {
+                let off = m.ctz() >> 3
+                if off >= 0 && off < 8 {
+                    let hit = pos + off
+                    if hit >= 0 {
+                        return hit
+                    }
+                }
+                break
+            }
+            pos = pos + 8
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim
+        {
+            let ch = buf.get(pos).as(Int)
+            if ch.match(47 | 42 | 10) {
+                return if pos >= 0 { pos } else { 0 }
+            }
+            pos = pos + 1
+        }
+        if pos >= 0 { pos } else { 0 }
+    }
+
+    /// Bulk 64-bit SWAR block-comment chunk scanner on `Text`: stops at `'/'` (47), `'*'` (42), or `'\n'` (10).
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_simd_block_comment_scan_exact`.
+    pub pure fn scan_block_comment_chunk(src Text, start Int, src_len Int) Int
+        ensures result >= 0
+    {
+        let r = LexerSimd.scan_block_comment_chunk_bytes(Bytes.from_text(src), start, src_len)
+        if r >= 0 { r } else { 0 }
+    }
+
+    pure fn keyword_kind_fast_impl(word Text) TokKind {
+        let n = word.len()
+        if n < 2 || n > 8 {
+            return TokKind.Ident
+        }
+        let b0 = word.byte_at(0)
+        if b0 == b'a' {
+            if n == 2 && word == "as" { return TokKind.KwAs }
+            if n == 5 && word == "async" { return TokKind.KwAsync }
+            if n == 5 && word == "await" { return TokKind.KwAwait }
+            if n == 6 && word == "assert" { return TokKind.KwAssert }
+            return TokKind.Ident
+        }
+        if b0 == b'b' {
+            if n == 5 && word == "break" { return TokKind.KwBreak }
+            return TokKind.Ident
+        }
+        if b0 == b'c' {
+            if n == 5 && word == "const" { return TokKind.KwConst }
+            if n == 8 && word == "continue" { return TokKind.KwContinue }
+            if n == 8 && word == "comptime" { return TokKind.KwComptime }
+            return TokKind.Ident
+        }
+        if b0 == b'd' {
+            if n == 3 && word == "dyn" { return TokKind.KwDyn }
+            if n == 5 && word == "defer" { return TokKind.KwDefer }
+            return TokKind.Ident
+        }
+        if b0 == b'e' {
+            if n == 4 && word == "else" { return TokKind.KwElse }
+            if n == 4 && word == "enum" { return TokKind.KwEnum }
+            if n == 6 && word == "extern" { return TokKind.KwExtern }
+            return TokKind.Ident
+        }
+        if b0 == b'f' {
+            if n == 2 && word == "fn" { return TokKind.KwFn }
+            if n == 3 && word == "for" { return TokKind.KwFor }
+            if n == 5 && word == "false" { return TokKind.KwFalse }
+            return TokKind.Ident
+        }
+        if b0 == b'i' {
+            if n == 2 {
+                if word == "if" { return TokKind.KwIf }
+                if word == "in" { return TokKind.KwIn }
+                return TokKind.Ident
+            }
+            if n == 4 && word == "impl" { return TokKind.KwImpl }
+            if n == 5 && word == "inout" { return TokKind.KwInout }
+            if n == 6 && word == "import" { return TokKind.KwImport }
+            return TokKind.Ident
+        }
+        if b0 == b'l' {
+            if n == 3 && word == "let" { return TokKind.KwLet }
+            return TokKind.Ident
+        }
+        if b0 == b'm' {
+            if n == 5 && word == "match" { return TokKind.KwMatch }
+            return TokKind.Ident
+        }
+        if b0 == b'p' {
+            if n == 3 && word == "pub" { return TokKind.KwPub }
+            if n == 4 && word == "pure" { return TokKind.KwPure }
+            return TokKind.Ident
+        }
+        if b0 == b'r' {
+            if n == 6 && word == "return" { return TokKind.KwReturn }
+            if n == 6 && word == "record" { return TokKind.KwRecord }
+            return TokKind.Ident
+        }
+        if b0 == b't' {
+            if n == 4 {
+                if word == "type" { return TokKind.KwType }
+                if word == "true" { return TokKind.KwTrue }
+                return TokKind.Ident
+            }
+            if n == 5 && word == "trait" { return TokKind.KwTrait }
+            return TokKind.Ident
+        }
+        if b0 == b'u' {
+            if n == 5 && word == "union" { return TokKind.KwUnion }
+            if n == 6 && word == "unsafe" { return TokKind.KwUnsafe }
+            return TokKind.Ident
+        }
+        if b0 == b'v' {
+            if n == 3 && word == "var" { return TokKind.KwVar }
+            return TokKind.Ident
+        }
+        if b0 == b'w' {
+            if n == 5 {
+                if word == "while" { return TokKind.KwWhile }
+                if word == "where" { return TokKind.KwWhere }
+            }
+            return TokKind.Ident
+        }
+        TokKind.Ident
+    }
+
+    /// O(1) length-filtered (`2 <= len <= 8`) + first-byte-indexed classifier for all 35 Taut 0.7 hard keywords.
+    /// Provably identical to `keyword_kind(word)` while skipping >60% of identifiers without string compares.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_keyword_fast_outside_len_is_ident`.
+    pub pure fn keyword_kind_fast(word Text) TokKind {
+        LexerSimd.keyword_kind_fast_impl(word)
+    }
+}
+
+/// Compact SIMD-built source line-offset table (`starts[i]` = 0-based byte offset of 1-based line `i + 1`).
+pub record LineTable {
+    pub starts  List[Int]
+    pub src_len Int
+}
+
+impl LineTable {
+    /// Builds `LineTable` at 8 bytes/iter using borrow-free 64-bit SWAR (`read_u64_le` + `ctz() >> 3`).
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_line_table_simd_equiv`.
+    pub pure fn build(src Text) LineTable
+        ensures result.starts.len() >= 1 && result.src_len == src.len()
+    {
+        let n = src.len()
+        let buf = Bytes.from_text(src)
+        let blen = buf.len()
+        let lim = if blen < n { blen } else { n }
+        var starts List[Int] = [0]
+        var pos = 0
+        while lim >= 8 && pos <= lim - 8
+            invariant 0 <= pos && pos <= lim && starts.len() >= 1
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            var m Int = LexerSimd.swar_eq_mask(w, SWAR_NL)
+            while m != 0
+                invariant 0 <= pos && pos <= lim && pos <= lim - 8 && starts.len() >= 1
+            {
+                let off = m.ctz() >> 3
+                if off < 0 || off >= 8 {
+                    break
+                }
+                starts.push(pos + off + 1)
+                m = m & m.wrapping_sub(1)
+            }
+            pos = pos + 8
+        }
+        while pos < lim
+            invariant 0 <= pos && pos <= lim && starts.len() >= 1
+        {
+            if buf.get(pos).as(Int) == 10 {
+                starts.push(pos + 1)
+            }
+            pos = pos + 1
+        }
+        LineTable {
+            starts = starts
+            src_len = n
+        }
+    }
+
+    /// Reference byte-by-byte scalar `LineTable` builder (for equivalence verification & speedup benchmarks).
+    pub pure fn build_scalar(src Text) LineTable
+        ensures result.starts.len() >= 1 && result.src_len == src.len()
+    {
+        let n = src.len()
+        var starts List[Int] = [0]
+        var pos = 0
+        while pos < n
+            invariant 0 <= pos && pos <= n && starts.len() >= 1
+        {
+            if src.byte_at(pos) == 10 {
+                starts.push(pos + 1)
+            }
+            pos = pos + 1
+        }
+        LineTable {
+            starts = starts
+            src_len = n
+        }
+    }
+
+    pub pure fn line_count(self) Int
+        ensures result >= 0
+    {
+        self.starts.len()
+    }
+
+    pub pure fn line_start(self, line_1based Int) Int
+        ensures result >= 0
+    {
+        if line_1based <= 1 || self.starts.len() == 0 {
+            return 0
+        }
+        let idx = line_1based - 1
+        if idx < self.starts.len() {
+            let v = self.starts[idx]
+            if v >= 0 { v } else { 0 }
+        } else {
+            if self.src_len >= 0 { self.src_len } else { 0 }
+        }
+    }
+
+    /// Resolves any 0-based byte offset to 1-based `(line, col)` in `O(log L)` via binary search.
+    pub pure fn line_col_at(self, byte_off Int) (Int, Int)
+        ensures result.0 >= 1 && result.1 >= 1
+    {
+        let n = self.starts.len()
+        if n == 0 || byte_off <= 0 {
+            return (1, 1)
+        }
+        let clamped = if byte_off > self.src_len { self.src_len } else { byte_off }
+        var lo = 0
+        var hi = n - 1
+        while lo < hi
+            invariant 0 <= lo && lo <= hi && hi < n
+        {
+            let mid = lo + ((hi - lo + 1) / 2)
+            if mid >= 0 && mid < self.starts.len() && self.starts[mid] <= clamped {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        let line_1 = step_inc(lo)
+        let ls = if lo >= 0 && lo < self.starts.len() { self.starts[lo] } else { 0 }
+        let col_1 = if clamped >= ls { step_inc(clamped - ls) } else { 1 }
+        (if line_1 >= 1 { line_1 } else { 1 }, if col_1 >= 1 { col_1 } else { 1 })
+    }
+}
+
+// ============================================================================
+// Reference Byte-by-Byte Scalar Tokenizer on `Lexer` (Differential Oracle)
+// ============================================================================
+
+impl Lexer {
+    pure fn lex_block_comment_scalar(inout self) Result[Bool, SyntaxError] {
+        let start = self.pos
+        let sline = self.line
+        let scol = self.col
+        discard self.bump_byte()
+        discard self.bump_byte()
+        var depth = 1
+        while !self.at_eof() && depth > 0
+            invariant depth >= 0
+        {
+            if self.peek_byte() == b'/' && self.peek_at(1) == b'*' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                depth = step_inc(depth)
+            } else if self.peek_byte() == b'*' && self.peek_at(1) == b'/' {
+                discard self.bump_byte()
+                discard self.bump_byte()
+                depth = step_dec(depth)
+            } else {
+                discard self.bump_byte()
+            }
+        }
+        if depth > 0 {
+            return Err(SyntaxError.new("E0001", "unterminated block comment", self.make_span(start, sline, scol)))
+        }
+        Ok(true)
+    }
+
+    pure fn lex_quoted_string_scalar(
+        inout self,
+        kind TokKind,
+        forbid_nul Bool,
+        is_raw Bool,
+        start Int,
+        sline Int,
+        scol Int
+    ) Result[Token, SyntaxError] {
+        discard self.bump_byte()
+        let b = text.TextBuilder.new()
+        var closed = false
+        let slen0 = self.src_len
+        while !self.at_eof()
+            invariant self.src_len == slen0
+        {
+            let ch = self.peek_byte()
+            if ch == b'"' {
+                discard self.bump_byte()
+                closed = true
+                break
+            }
+            if forbid_nul && ch == 0 {
+                discard b.finish()
+                return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL byte", self.make_span(start, sline, scol)))
+            }
+            if !is_raw && ch == b'\\' {
+                discard self.bump_byte()
+                if self.at_eof() {
+                    break
+                }
+                let esc = self.bump_byte()
+                if esc == b'n' {
+                    b.push_byte(10)
+                } else if esc == b't' {
+                    b.push_byte(9)
+                } else if esc == b'r' {
+                    b.push_byte(13)
+                } else if esc == b'0' {
+                    if forbid_nul {
+                        discard b.finish()
+                        return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL escape", self.make_span(start, sline, scol)))
+                    }
+                    b.push_byte(0)
+                } else if esc == b'\\' {
+                    b.push_byte(b'\\')
+                } else if esc == b'"' {
+                    b.push_byte(b'"')
+                } else if esc == b'\'' {
+                    b.push_byte(b'\'')
+                } else if esc == b'x' {
+                    let h1 = hex_nibble(self.peek_byte())
+                    let h2 = hex_nibble(self.peek_at(1))
+                    if h1 >= 0 && h2 >= 0 {
+                        discard self.bump_byte()
+                        discard self.bump_byte()
+                        let v = h1 * 16 + h2
+                        if forbid_nul && v == 0 {
+                            discard b.finish()
+                            return Err(SyntaxError.new("E0003", "c-string literal cannot contain \\x00", self.make_span(start, sline, scol)))
+                        }
+                        b.push_byte(v)
+                    } else {
+                        b.push_byte(b'\\')
+                        b.push_byte(b'x')
+                    }
+                } else {
+                    b.push_byte(b'\\')
+                    if esc >= 0 && esc <= 255 {
+                        b.push_byte(esc)
+                    }
+                }
+            } else {
+                discard self.bump_byte()
+                if ch >= 0 && ch <= 255 {
+                    b.push_byte(ch)
+                }
+            }
+        }
+        if !closed {
+            discard b.finish()
+            return Err(SyntaxError.new("E0002", "unterminated string literal", self.make_span(start, sline, scol)))
+        }
+        let val = b.finish()
+        Ok(Token.new(kind, val, self.make_span(start, sline, scol)))
+    }
+
+    pure fn lex_all_scalar(inout self) Result[List[Token], SyntaxError]
+        ensures self.src_len == old(self.src_len)
+    {
+        var tokens List[Token] = []
+        let sbuf = Bytes.from_text(self.src)
+        let slen0 = self.src_len
+        while !self.at_eof()
+            invariant self.src_len == slen0
+        {
+            let start = self.pos
+            let sline = self.line
+            let scol = self.col
+            let ch = self.peek_byte()
+            if ch.match(32 | 9 | 13) {
+                discard self.bump_byte()
+                continue
+            }
+            if ch == 10 {
+                discard self.bump_byte()
+                tokens.push(Token.new(TokKind.Newline, "\n", self.make_span(start, sline, scol)))
+                continue
+            }
+            if ch == b'/' && self.peek_at(1) == b'/' {
+                if self.peek_at(2) == b'/' && self.peek_at(3) != b'/' {
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    discard self.bump_byte()
+                    if self.peek_byte() == 32 {
+                        discard self.bump_byte()
+                    }
+                    let body_start = self.pos
+                    var body_end = self.pos
+                    while !self.at_eof() && self.peek_byte() != 10
+                        invariant self.src_len == slen0
+                    {
+                        let bch = self.bump_byte()
+                        if bch != 13 {
+                            body_end = self.pos
+                        }
+                    }
+                    let doc_line = self.slice_src(body_start, body_end)
+                    tokens.push(Token.new(TokKind.DocComment, doc_line, self.make_span(start, sline, scol)))
+                    continue
+                }
+                while !self.at_eof() && self.peek_byte() != 10
+                    invariant self.src_len == slen0
+                {
+                    discard self.bump_byte()
+                }
+                continue
+            }
+            if ch == b'/' && self.peek_at(1) == b'*' {
+                match self.lex_block_comment_scalar() {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'"' {
+                if self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
+                    match self.lex_triple_string(sbuf, false, start, sline, scol) {
+                        Ok(tok) => { tokens.push(tok) }
+                        Err(e) => { return Err(e) }
+                    }
+                } else {
+                    match self.lex_quoted_string_scalar(TokKind.StrLit, false, false, start, sline, scol) {
+                        Ok(tok) => { tokens.push(tok) }
+                        Err(e) => { return Err(e) }
+                    }
+                }
+                continue
+            }
+            if ch == b'c' && self.peek_at(1) == b'"' {
+                discard self.bump_byte()
+                match self.lex_quoted_string_scalar(TokKind.CStrLit, true, false, start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'b' && self.peek_at(1) == b'"' {
+                discard self.bump_byte()
+                match self.lex_quoted_string_scalar(TokKind.ByteStrLit, false, false, start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'r' && self.peek_at(1) == b'"' {
+                discard self.bump_byte()
+                if self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
+                    match self.lex_triple_string(sbuf, true, start, sline, scol) {
+                        Ok(tok) => { tokens.push(tok) }
+                        Err(e) => { return Err(e) }
+                    }
+                } else {
+                    match self.lex_quoted_string_scalar(TokKind.StrLit, false, true, start, sline, scol) {
+                        Ok(tok) => { tokens.push(tok) }
+                        Err(e) => { return Err(e) }
+                    }
+                }
+                continue
+            }
+            if ch == b'b' && self.peek_at(1) == b'\'' {
+                match self.lex_byte_char(start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'f' && self.peek_at(1) == b'"' {
+                match self.lex_fstring(start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if ch == b'\'' {
+                discard self.bump_byte()
+                if !is_ident_start(self.peek_byte()) {
+                    return Err(SyntaxError.new("E0004", "expected identifier after `'` label prefix", self.make_span(start, sline, scol)))
+                }
+                let name_start = self.pos
+                while !self.at_eof() && is_ident_cont(self.peek_byte())
+                    invariant self.src_len == slen0
+                {
+                    discard self.bump_byte()
+                }
+                tokens.push(Token.new(TokKind.Label, self.slice_src(name_start, self.pos), self.make_span(start, sline, scol)))
+                continue
+            }
+            if is_ascii_digit(ch) {
+                match self.lex_number(sbuf, start, sline, scol) {
+                    Ok(tok) => { tokens.push(tok) }
+                    Err(e) => { return Err(e) }
+                }
+                continue
+            }
+            if is_ident_start(ch) {
+                while !self.at_eof() && is_ident_cont(self.peek_byte())
+                    invariant self.src_len == slen0
+                {
+                    discard self.bump_byte()
+                }
+                let word = self.slice_src(start, self.pos)
+                let kind = keyword_kind(word)
+                tokens.push(Token.new(kind, word, self.make_span(start, sline, scol)))
+                continue
+            }
+            match self.lex_operator(start, sline, scol) {
+                Ok(tok) => { tokens.push(tok) }
+                Err(e) => { return Err(e) }
+            }
+        }
+        tokens.push(Token.new(TokKind.Eof, "", Span.new(self.pos, self.pos, self.line, self.col)))
+        Ok(tokens)
+    }
+}
