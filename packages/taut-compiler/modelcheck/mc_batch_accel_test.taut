@@ -1,0 +1,316 @@
+// packages/taut-compiler/modelcheck/mc_batch_accel_test.taut
+// Comprehensive FTDD & Adversarial Negative-Control Test Suite for:
+//   1. Batch Frontier & Invariant Accelerator (`mc_batch_accel.taut`):
+//      100% bit-exact parity (`verdict`, `states`, `transitions`, `dedup_hits`, `sha256`, `trace`)
+//      between scalar `explore_bfs` and `explore_bfs_batch` on passing, failing, deadlock, and bound-exceeded models
+//   2. Batch Formal Counterexample / Interval Oracle (`mc_gpu_oracle.taut`):
+//      100% bit-exact parity between scalar & 4-wide/8-wide SIMD (`Int64x4`/`Float64x4`/`Float32x8`)
+//      across passing batches, unaligned tails (`N % 8 in 1..7`), subtle 1-element bug at `idx = N-1`,
+//      overflow boundary, and IEEE-754 `NaN`/`+Inf`/`-Inf` fail-closed negative controls!
+
+import std.testing
+import std.text
+import taut_compiler.syntax
+
+fn assert_bfs_parity(src Text, case_idx Int) {
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(e) => {
+            testing.assert_true(false, "parse failed: " ++ e.message)
+            return
+        }
+    }
+    let extractor = McSpecExtractor.new(parsed.arena)
+    let specs = match extractor.extract_specs(parsed.program) {
+        Ok(ss) => ss
+        Err(e) => {
+            testing.assert_true(false, "spec extract failed: " ++ e)
+            return
+        }
+    }
+    testing.assert_true(case_idx < specs.len(), "case_idx in range")
+    let spec = specs[case_idx]
+
+    var rt_scal = match McRuntime.from_parsed("<parity>", parsed) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "rt_scal init failed: " ++ e)
+            return
+        }
+    }
+    var rt_batch = match McRuntime.from_parsed("<parity>", parsed) {
+        Ok(r) => r
+        Err(e) => {
+            testing.assert_true(false, "rt_batch init failed: " ++ e)
+            return
+        }
+    }
+    let o_scal = rt_scal.explore_bfs(spec)
+    let res_batch = rt_batch.explore_bfs_batch(spec, McBatchConfig.default())
+    let o_batch = res_batch.output
+
+    testing.assert_eq_int(o_batch.verdict.tag().as(Int), o_scal.verdict.tag().as(Int), "verdict must match bit-exact")
+    testing.assert_eq_int(o_batch.graph.states_explored, o_scal.graph.states_explored, "states_explored parity")
+    testing.assert_eq_int(o_batch.graph.transitions_explored, o_scal.graph.transitions_explored, "transitions parity")
+    testing.assert_eq_int(o_batch.graph.max_depth_reached, o_scal.graph.max_depth_reached, "max_depth parity")
+    testing.assert_eq_int(o_batch.graph.dedup_hits, o_scal.graph.dedup_hits, "dedup_hits parity")
+    testing.assert_eq_int(o_batch.graph.deadlock_states, o_scal.graph.deadlock_states, "deadlock_states parity")
+    testing.assert_eq_text(
+        o_batch.graph.compute_state_space_sha256(),
+        o_scal.graph.compute_state_space_sha256(),
+        "state_space_sha256 must match bit-exact"
+    )
+    match (o_batch.violation, o_scal.violation) {
+        (Some(vb), Some(vs)) => {
+            testing.assert_eq_int(vb.kind.tag().as(Int), vs.kind.tag().as(Int), "violation kind parity")
+            testing.assert_eq_text(vb.violated_name, vs.violated_name, "violated_name parity")
+            testing.assert_eq_int(vb.events.len(), vs.events.len(), "counterexample trace length parity")
+            var ei = 0
+            while ei < vb.events.len() {
+                testing.assert_eq_text(vb.events[ei], vs.events[ei], "counterexample event parity")
+                ei = mc_step_inc(ei)
+            }
+        }
+        (None, None) => {}
+        _ => {
+            testing.assert_true(false, "violation presence mismatch between batch and scalar BFS")
+        }
+    }
+}
+
+@test
+fn test_mc_batch_bfs_bit_exact_parity_pass_fail_deadlock_and_bounds() {
+    let src = """
+    pub enum GridEv { IncX, IncY, DecX, DecY, BugJump }
+    pub record Grid { x Int, y Int, allow_bug Bool }
+
+    pub pure fn init_safe() Grid { Grid { x = 0, y = 0, allow_bug = false } }
+    pub pure fn init_buggy() Grid { Grid { x = 0, y = 0, allow_bug = true } }
+    pub pure fn grid_evs() List[GridEv] { [IncX, IncY, DecX, DecY, BugJump] }
+
+    pub pure fn grid_step(s Grid, ev GridEv) Result[Grid, Text] {
+        match ev {
+            IncX => if s.x < 5 { Ok(Grid { ..s, x = s.x + 1 }) } else { Err("max_x") }
+            IncY => if s.y < 5 { Ok(Grid { ..s, y = s.y + 1 }) } else { Err("max_y") }
+            DecX => if s.x > 0 { Ok(Grid { ..s, x = s.x - 1 }) } else { Err("min_x") }
+            DecY => if s.y > 0 { Ok(Grid { ..s, y = s.y - 1 }) } else { Err("min_y") }
+            BugJump => if s.allow_bug && s.x == 4 && s.y == 4 { Ok(Grid { ..s, x = 99 }) } else { Err("no") }
+        }
+    }
+
+    pub pure fn inv_in_grid(s Grid) Bool { s.x >= 0 && s.x <= 5 && s.y >= 0 && s.y <= 5 }
+    pub pure fn inv_small_step(p Grid, _e GridEv, n Grid) Bool {
+        let dx = n.x - p.x
+        let dy = n.y - p.y
+        dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1
+    }
+
+    @verify.model_check(name = "grid_safe_36_states", init = init_safe, events = grid_evs, step = grid_step, invariants = [inv_in_grid, inv_small_step], deadlock_free = true, max_states = 64)
+    @verify.model_check(name = "grid_bug_caught_depth9", init = init_buggy, events = grid_evs, step = grid_step, invariants = [inv_in_grid], max_states = 64)
+    @verify.model_check(name = "grid_trunc_max_states", init = init_safe, events = grid_evs, step = grid_step, invariants = [inv_in_grid], max_states = 10)
+    @verify.model_check(name = "grid_trunc_max_depth", init = init_safe, events = grid_evs, step = grid_step, invariants = [inv_in_grid], max_states = 64, max_depth = 3)
+    pub pure fn grid_marker() Bool { true }
+    """
+    // All 4 cases (exhaustive 36-state safe, deep counterexample at depth 9, max_states Unknown, max_depth Unknown)
+    assert_bfs_parity(src, 0)
+    assert_bfs_parity(src, 1)
+    assert_bfs_parity(src, 2)
+    assert_bfs_parity(src, 3)
+
+    // Verify Bloom prefilter & frontier deduplicator directly
+    var dedup = McFrontierDeduper.new(4096)
+    let keys = ["s0", "s1", "s2", "s1", "s3", "s0", "s4", "s4"]
+    let uniq = dedup.dedup_frontier_keys(keys, 0)
+    testing.assert_eq_int(uniq.len(), 5, "exact 5 unique states discovered")
+    testing.assert_eq_int(uniq[0], 0, "idx 0")
+    testing.assert_eq_int(uniq[1], 1, "idx 1")
+    testing.assert_eq_int(uniq[2], 2, "idx 2")
+    testing.assert_eq_int(uniq[3], 4, "idx 4")
+    testing.assert_eq_int(uniq[4], 6, "idx 6")
+    testing.assert_true(dedup.bloom_fast_misses >= 4, "Bloom prefilter must skip map probes on unseen states")
+}
+
+@test
+fn test_batch_contract_oracle_i64_simd_eq_scalar_and_adversarial_tail_bugs() {
+    // 1. Hardware backend selection & fallback policy
+    let cpu_cfg = McBatchConfig.default()
+    testing.assert_eq_int(
+        cpu_cfg.select_backend(4).tag().as(Int),
+        McBatchBackend.CpuScalar.tag().as(Int),
+        "tiny -> scalar"
+    )
+    testing.assert_eq_int(
+        cpu_cfg.select_backend(64).tag().as(Int),
+        McBatchBackend.CpuSimdSwar.tag().as(Int),
+        "medium -> simd"
+    )
+    testing.assert_eq_int(
+        cpu_cfg.select_backend(100000).tag().as(Int),
+        McBatchBackend.CpuSimdSwar.tag().as(Int),
+        "no-gpu fallback -> simd"
+    )
+    let metal_cfg = McBatchConfig.with_gpu(false)
+    testing.assert_eq_int(
+        metal_cfg.select_backend(4096).tag().as(Int),
+        McBatchBackend.GpuMetal.tag().as(Int),
+        "gpu -> Metal"
+    )
+    let vk_cfg = McBatchConfig.with_gpu(true)
+    testing.assert_eq_int(
+        vk_cfg.select_backend(4096).tag().as(Int),
+        McBatchBackend.GpuVulkan.tag().as(Int),
+        "gpu -> Vulkan"
+    )
+
+    // 2. Sweep unaligned tail sizes `0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 65, 259` for ALL 4 integer contract kinds
+    let sizes = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 65, 259]
+    var si = 0
+    while si < sizes.len() {
+        let n = sizes[si]
+        var xs List[Int] = []
+        var ys List[Int] = []
+        var i = 0
+        while i < n {
+            xs.push(i % 16)
+            ys.push((i % 8) * 16) // disjoint bits with xs (`0..15` vs `0,16,32..112`)!
+            i = mc_step_inc(i)
+        }
+        // (a) All-pass parity across Linear, Interval, BitwiseDisjoint, AddNoOverflow
+        let r_lin_s = BatchContractOracle.eval_i64_scalar(ContractKind.CkLinearI64Le, xs, ys, 3, 2, 10, 500)
+        let r_lin_v = BatchContractOracle.eval_i64_simd(ContractKind.CkLinearI64Le, xs, ys, 3, 2, 10, 500)
+        testing.assert_true(r_lin_s.all_ok && r_lin_v.all_ok && r_lin_v.checked_count == n, "linear all-pass parity")
+
+        let r_iv_s = BatchContractOracle.eval_i64_scalar(ContractKind.CkIntervalI64, xs, ys, 0, 128, 0, 0)
+        let r_iv_v = BatchContractOracle.eval_i64_simd(ContractKind.CkIntervalI64, xs, ys, 0, 128, 0, 0)
+        testing.assert_true(r_iv_s.all_ok && r_iv_v.all_ok, "interval all-pass parity")
+
+        let r_bw_s = BatchContractOracle.eval_i64_scalar(ContractKind.CkBitwiseDisjointI64, xs, ys, 0, 0, 0, 255)
+        let r_bw_v = BatchContractOracle.eval_i64_simd(ContractKind.CkBitwiseDisjointI64, xs, ys, 0, 0, 0, 255)
+        testing.assert_true(r_bw_s.all_ok && r_bw_v.all_ok, "bitwise disjoint all-pass parity")
+
+        let r_ov_s = BatchContractOracle.eval_i64_scalar(ContractKind.CkAddNoOverflowI64, xs, ys, 0, 0, 0, 200)
+        let r_ov_v = BatchContractOracle.eval_i64_simd(ContractKind.CkAddNoOverflowI64, xs, ys, 0, 0, 0, 200)
+        testing.assert_true(r_ov_s.all_ok && r_ov_v.all_ok, "add no-overflow all-pass parity")
+
+        // (b) ADVERSARIAL NEGATIVE CONTROL: inject subtle 1-element bug at `idx = n - 1`!
+        if n > 0 {
+            let last = n - 1
+            var xs_bad = xs
+            var ys_bad = ys
+            xs_bad[last] = 100
+            ys_bad[last] = 101 // fails linear (300+202+10=512>500), disjoint (100&101!=0), overflow (100+101=201>200)
+            let fl_s = BatchContractOracle.eval_i64_scalar(ContractKind.CkLinearI64Le, xs_bad, ys_bad, 3, 2, 10, 500)
+            let fl_v = BatchContractOracle.eval_i64_simd(ContractKind.CkLinearI64Le, xs_bad, ys_bad, 3, 2, 10, 500)
+            testing.assert_true(!fl_s.all_ok && !fl_v.all_ok, "must catch bug at N-1")
+            testing.assert_eq_int(fl_v.fail_count, 1, "exact fail_count == 1")
+            testing.assert_eq_int(fl_v.first_fail_idx ?? -1, last, "exact witness idx == N-1")
+            testing.assert_eq_int(fl_s.first_fail_idx ?? -1, last, "scalar witness idx == N-1")
+
+            let fb_s = BatchContractOracle.eval_i64_scalar(
+                ContractKind.CkBitwiseDisjointI64,
+                xs_bad,
+                ys_bad,
+                0,
+                0,
+                0,
+                255
+            )
+            let fb_v = BatchContractOracle.eval_i64_simd(
+                ContractKind.CkBitwiseDisjointI64,
+                xs_bad,
+                ys_bad,
+                0,
+                0,
+                0,
+                255
+            )
+            testing.assert_true(!fb_s.all_ok && !fb_v.all_ok && (fb_v.first_fail_idx ?? -1) == last, "bitwise bug at N-1")
+
+            let fo_s = BatchContractOracle.eval_i64_scalar(
+                ContractKind.CkAddNoOverflowI64,
+                xs_bad,
+                ys_bad,
+                0,
+                0,
+                0,
+                200
+            )
+            let fo_v = BatchContractOracle.eval_i64_simd(ContractKind.CkAddNoOverflowI64, xs_bad, ys_bad, 0, 0, 0, 200)
+            testing.assert_true(!fo_s.all_ok && !fo_v.all_ok && (fo_v.first_fail_idx ?? -1) == last, "overflow bug at N-1")
+        }
+        si = mc_step_inc(si)
+    }
+
+    // 3. Multi-failure minimal witness localization check (failures at idx 13, 47, 199 -> MUST report 13!)
+    var mxs = List.filled(205, 1)
+    var mys = List.filled(205, 1)
+    mxs[199] = 999
+    mxs[47] = 888
+    mxs[13] = 777
+    let rm_s = BatchContractOracle.eval_i64_scalar(ContractKind.CkIntervalI64, mxs, mys, 0, 100, 0, 0)
+    let rm_v = BatchContractOracle.eval_i64_simd(ContractKind.CkIntervalI64, mxs, mys, 0, 100, 0, 0)
+    testing.assert_eq_int(rm_v.fail_count, 3, "exact 3 failures")
+    testing.assert_eq_int(rm_s.fail_count, 3, "scalar 3 failures")
+    testing.assert_eq_int(rm_v.first_fail_idx ?? -1, 13, "minimal first_fail_idx == 13")
+    testing.assert_eq_int(rm_s.first_fail_idx ?? -1, 13, "scalar minimal first_fail_idx == 13")
+}
+
+@test
+fn test_batch_contract_oracle_float_nan_inf_fail_closed_and_gpu_shader_emit() {
+    // 1. IEEE-754 Float64 affine & range contracts + adversarial NaN & +Inf at `idx = N-1`
+    let n = 131 // unaligned tail (`131 % 4 == 3`, `131 % 8 == 3`)
+    var xs = List.filled(n, 2.5)
+    var ys = List.filled(n, 6.0) // 2.0 * 2.5 + 1.0 = 6.0
+    let ok_s = BatchContractOracle.eval_f64_scalar(ContractKind.CkFloatAffineBound, xs, ys, 2.0, 1.0, 0.0, 0.001)
+    let ok_v = BatchContractOracle.eval_f64_simd(ContractKind.CkFloatAffineBound, xs, ys, 2.0, 1.0, 0.0, 0.001)
+    testing.assert_true(ok_s.all_ok && ok_v.all_ok, "f64 affine all-pass")
+
+    // Inject NaN at `idx = n - 1` (MUST fail closed in BOTH scalar and Float64x4 SIMD!)
+    var z = 0.0
+    let nan_val = z / z
+    var xs_nan = xs
+    xs_nan[n - 1] = nan_val
+    let fn_s = BatchContractOracle.eval_f64_scalar(ContractKind.CkFloatFiniteRange, xs_nan, ys, 0.0, 0.0, -10.0, 10.0)
+    let fn_v = BatchContractOracle.eval_f64_simd(ContractKind.CkFloatFiniteRange, xs_nan, ys, 0.0, 0.0, -10.0, 10.0)
+    testing.assert_true(!fn_s.all_ok && !fn_v.all_ok, "NaN MUST fail closed")
+    testing.assert_eq_int(fn_v.first_fail_idx ?? -1, n - 1, "NaN caught at exact N-1")
+    testing.assert_eq_int(fn_s.first_fail_idx ?? -1, n - 1, "scalar NaN caught at exact N-1")
+
+    // Inject +Inf in affine bound at `idx = 128` (in SIMD tail boundary!)
+    let inf_val = 1.0 / z
+    var ys_inf = ys
+    ys_inf[128] = inf_val
+    let fi_s = BatchContractOracle.eval_f64_scalar(ContractKind.CkFloatAffineBound, xs, ys_inf, 2.0, 1.0, 0.0, 0.001)
+    let fi_v = BatchContractOracle.eval_f64_simd(ContractKind.CkFloatAffineBound, xs, ys_inf, 2.0, 1.0, 0.0, 0.001)
+    testing.assert_true(!fi_s.all_ok && !fi_v.all_ok, "+Inf MUST fail closed")
+    testing.assert_eq_int(fi_v.first_fail_idx ?? -1, 128, "+Inf caught at exact 128")
+
+    // 2. Float32x8 SIMD finite-range parity + NaN at `idx = n - 1`
+    var f32x = List.filled(n, 1.5f32)
+    var f32y = List.filled(n, -1.5f32)
+    let f32_ok_s = BatchContractOracle.eval_f32_range_scalar(f32x, f32y, -5.0f32, 5.0f32)
+    let f32_ok_v = BatchContractOracle.eval_f32_range_simd8(f32x, f32y, -5.0f32, 5.0f32)
+    testing.assert_true(f32_ok_s.all_ok && f32_ok_v.all_ok, "f32x8 all-pass parity")
+
+    var z32 = 0.0f32
+    f32x[n - 1] = z32 / z32
+    let f32_bad_s = BatchContractOracle.eval_f32_range_scalar(f32x, f32y, -5.0f32, 5.0f32)
+    let f32_bad_v = BatchContractOracle.eval_f32_range_simd8(f32x, f32y, -5.0f32, 5.0f32)
+    testing.assert_true(!f32_bad_s.all_ok && !f32_bad_v.all_ok, "f32x8 NaN MUST fail closed")
+    testing.assert_eq_int(f32_bad_v.first_fail_idx ?? -1, n - 1, "f32x8 NaN caught at exact N-1")
+
+    // 3. Metal MSL & Vulkan GLSL shader emission + GPU witness reducer checks
+    let msl = BatchContractOracle.emit_metal_batch_oracle_msl()
+    testing.assert_true(msl.contains("mc_eval_linear_i32_batch"), "MSL linear kernel")
+    testing.assert_true(msl.contains("mc_eval_bitwise_disjoint_i32_batch"), "MSL disjoint kernel")
+    testing.assert_true(msl.contains("mc_eval_float_finite_range_f32_batch"), "MSL float kernel")
+    testing.assert_true(msl.contains("atomic_fetch_min_explicit"), "MSL atomic_min witness")
+    testing.assert_true(msl.contains("0x7f800000u"), "MSL IEEE-754 NaN/Inf fail-closed check")
+    let glsl = BatchContractOracle.emit_vulkan_batch_oracle_glsl()
+    testing.assert_true(glsl.contains("#version 460") && glsl.contains("atomicMin"), "Vulkan GLSL 460 shader")
+
+    let g_pass = BatchContractOracle.reduce_gpu_witness(10000, 0, 10000, McBatchBackend.GpuMetal)
+    testing.assert_true(g_pass.all_ok && g_pass.fail_count == 0 && g_pass.first_fail_idx.is_none(), "GPU reducer pass")
+    let g_fail = BatchContractOracle.reduce_gpu_witness(10000, 2, 9999, McBatchBackend.GpuMetal)
+    testing.assert_true(!g_fail.all_ok && g_fail.fail_count == 2 && (g_fail.first_fail_idx ?? -1) == 9999, "GPU reducer fail")
+}

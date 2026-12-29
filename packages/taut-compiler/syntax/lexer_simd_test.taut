@@ -1,0 +1,383 @@
+// packages/taut-compiler/syntax/lexer_simd_test.taut
+// Comprehensive FTDD positive, differential, corpus-wide, and negative-control test suite for:
+//   1. 16-byte SIMD / SWAR Lexer (`LexerSimd`, `Lexer.tokenize` vs `Lexer.tokenize_scalar`)
+//   2. Fast SIMD Line-Offset Table (`LineTable.build` vs `LineTable.build_scalar`)
+//   3. High-Throughput 4-Lane SWAR / `Int64x4` SIMD Content Hasher (`FastHash64`)
+//   4. Word-Packed 64-Bit `BitSet64` (popcount/union/intersect/diff/disjoint/subset/Bloom) & `Interval64`
+
+import std.collections
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.text
+
+fn assert_tokens_bit_exact(label Text, src Text) {
+    let r_simd = Lexer.tokenize(src)
+    let r_scal = Lexer.tokenize_scalar(src)
+    match (r_simd, r_scal) {
+        (Ok(ts), Ok(tc)) => {
+            if ts.len() != tc.len() {
+                io.println(
+                    "TOKEN_LEN_MISMATCH [" ++ label ++ "]: simd=" ++ ts.len().to_text()
+                    ++ " scalar=" ++ tc.len().to_text()
+                )
+                assert false
+                return
+            }
+            var i = 0
+            while i < ts.len() {
+                let a = ts[i]
+                let b = tc[i]
+                if a.kind.tag() != b.kind.tag()
+                    || a.text != b.text
+                    || a.span.start.raw() != b.span.start.raw()
+                    || a.span.end.raw() != b.span.end.raw()
+                    || a.span.line != b.span.line
+                    || a.span.col != b.span.col
+                {
+                    io.println(
+                        "TOKEN_DIFF [" ++ label ++ "] idx=" ++ i.to_text()
+                        ++ " simd=(" ++ a.kind.name() ++ "," ++ a.text ++ "," ++ a.span.line.to_text()
+                        ++ ":" ++ a.span.col.to_text() ++ ") scalar=(" ++ b.kind.name() ++ "," ++ b.text
+                        ++ "," ++ b.span.line.to_text() ++ ":" ++ b.span.col.to_text() ++ ")"
+                    )
+                    assert false
+                    return
+                }
+                i = step_inc(i)
+            }
+        }
+        (Err(es), Err(ec)) => {
+            assert es.code == ec.code
+            assert es.span.start.raw() == ec.span.start.raw()
+            assert es.span.end.raw() == ec.span.end.raw()
+            assert es.span.line == ec.span.line
+            assert es.span.col == ec.span.col
+        }
+        _ => {
+            io.println("RESULT_VARIANT_MISMATCH [" ++ label ++ "]")
+            assert false
+        }
+    }
+}
+
+fn assert_line_table_exact(src Text) {
+    let lt_simd = LineTable.build(src)
+    let lt_scal = LineTable.build_scalar(src)
+    assert lt_simd.src_len == lt_scal.src_len
+    assert lt_simd.starts.len() == lt_scal.starts.len()
+    var i = 0
+    while i < lt_simd.starts.len() {
+        assert lt_simd.starts[i] == lt_scal.starts[i]
+        let off = lt_simd.starts[i]
+        let (ln, col) = lt_simd.line_col_at(off)
+        assert ln == i + 1
+        assert col == 1
+        i = step_inc(i)
+    }
+}
+
+@test
+fn test_simd_lexer_adversarial_edge_cases_bit_exact() {
+    // Empty, single-byte, unaligned tails (1..33), CRLF, doc comments with CR, UTF-8, escapes, nested comments
+    let cases List[Text] = [
+        "",
+        " ",
+        "\n",
+        "\r\n",
+        "x",
+        "                 let a_very_long_identifier_exceeding_thirty_two_bytes_0123456789 = 123_456_789_012_345_678\n",
+        "   \t\r   pub pure fn f(s Text) Text {\n    // a single line comment longer than thirty-two characters here!!\n    /// doc line with trailing CR\r\n    /// doc line with interior \r and trailing CR\r\r\n    //// divider comment ignored\n    /* outer /* inner \n nested */ end */\n    let u = \"你好世界🎉🚀αβγ_0123456789abcdef_long_utf8_literal\"\n    let e = \"esc:\\\"\\\\\\n\\t\\r\\0\\x41_tail_0123456789abcdef\"\n    let r = r\"raw\\n\\t\\\"not_esc_until_end_0123456789abcdef\"\n    let c = c\"clean_cstr_longer_than_16_bytes_ok\"\n    let b = b\"bytes_\\x00_and_plain_0123456789abcdef\"\n    let f = f\"interp={1 + 2} plain_0123456789abcdef\"\n    let t = \"\"\"\n        line1_0123456789abcdef\n        line2_0123456789abcdef\n        \"\"\"\n    'long_loop_label_0123456789: while true { break 'long_loop_label_0123456789 }\n    u\n}\n",
+        // Adversarial negative controls (must match error code AND exact error span!)
+        "let bad = \"unterminated string longer than sixteen bytes without closing quote",
+        "let bad_c = c\"c_string_longer_than_16_bytes_with_nul\\x00_after\"",
+        "/* unterminated block comment longer than sixteen bytes /* nested */ still open",
+        "let bad_lbl = '123invalid",
+    ]
+    var ci = 0
+    while ci < cases.len() {
+        assert_tokens_bit_exact("case_" ++ ci.to_text(), cases[ci])
+        assert_line_table_exact(cases[ci])
+        ci = step_inc(ci)
+    }
+
+    // Sweep unaligned string / comment / whitespace / ident tail lengths 0..35
+    var pad = ""
+    var n = 0
+    while n <= 35 {
+        let s_ws = pad ++ "let x = 1\n"
+        let s_id = "let a" ++ pad.replace_all(" ", "z") ++ " = 1\n"
+        let s_str = "let s = \"" ++ pad.replace_all(" ", "q") ++ "\"\n"
+        let s_cmt = "//" ++ pad.replace_all(" ", "c") ++ "\nlet k = 2\n"
+        assert_tokens_bit_exact("tail_ws_" ++ n.to_text(), s_ws)
+        assert_tokens_bit_exact("tail_id_" ++ n.to_text(), s_id)
+        assert_tokens_bit_exact("tail_str_" ++ n.to_text(), s_str)
+        assert_tokens_bit_exact("tail_cmt_" ++ n.to_text(), s_cmt)
+        assert_line_table_exact(s_cmt)
+        pad = pad ++ " "
+        n = step_inc(n)
+    }
+
+    // Pure SIMD vs adaptive SIMD equivalence on whitespace & identifier scanners
+    let probe = "                \t\r  identifier_with_64_chars_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ!tail"
+    let plen = probe.len()
+    assert LexerSimd.scan_horiz_ws(probe, 0, plen) == LexerSimd.scan_horiz_ws_pure_simd(probe, 0, plen)
+    assert LexerSimd.scan_horiz_ws(probe, 0, plen) == 20
+    assert LexerSimd.scan_ident_cont(probe, 20, plen) == LexerSimd.scan_ident_cont_pure_simd(probe, 20, plen)
+    assert probe.byte_at(LexerSimd.scan_ident_cont(probe, 20, plen)) == b'!'
+}
+
+@test
+fn test_keyword_fast_matches_reference_all_35_keywords_and_non_keywords() {
+    let kws List[Text] = [
+        "import", "as", "pub", "type", "record", "enum", "trait", "impl", "for", "in", "dyn",
+        "fn", "pure", "async", "await", "inout", "comptime", "where", "let", "var", "if", "else",
+        "while", "break", "continue", "defer", "unsafe", "extern", "union", "const", "match",
+        "return", "assert", "true", "false"
+    ]
+    var i = 0
+    while i < kws.len() {
+        let w = kws[i]
+        let fk = LexerSimd.keyword_kind_fast(w)
+        let rk = keyword_kind(w)
+        assert fk.tag() == rk.tag()
+        assert fk.tag() != TokKind.Ident.tag()
+        i = step_inc(i)
+    }
+    let non_kws List[Text] = [
+        "", "a", "x", "ab", "fn1", "lets", "alias", "proof", "ghost", "macro", "quote", "by",
+        "requires", "ensures", "invariant", "decreases", "comptime_extra", "continue2", "while_loop",
+        "Import", "TRUE", "FALSE", "self", "result", "Int", "Text"
+    ]
+    var j = 0
+    while j < non_kws.len() {
+        let w = non_kws[j]
+        assert LexerSimd.keyword_kind_fast(w).tag() == keyword_kind(w).tag()
+        assert LexerSimd.keyword_kind_fast(w).tag() == TokKind.Ident.tag()
+        j = step_inc(j)
+    }
+}
+
+fn find_repo_root_for_simd_test() Text {
+    var cur = env.Env.cwd().replace_all("\\", "/")
+    var depth = 0
+    while depth < 6 {
+        if fs.is_file(cur ++ "/packages/taut-compiler/syntax/lexer.taut") {
+            return cur
+        }
+        match cur.rfind("/") {
+            Some(slash) if slash > 0 => { cur = cur[0..slash] }
+            _ => { break }
+        }
+        depth = step_inc(depth)
+    }
+    "."
+}
+
+fn collect_taut_files_recursive(root_dir Text, inout out List[Text]) {
+    if !fs.is_dir(root_dir) {
+        return
+    }
+    var stack List[Text] = [root_dir]
+    var depths List[Int] = [0]
+    var head = 0
+    while head < stack.len() && head < depths.len() {
+        let dir = stack[head]
+        let depth = depths[head]
+        head = step_inc(head)
+        if depth > 16 || !fs.is_dir(dir) {
+            continue
+        }
+        let ents = fs.read_dir(dir)
+        var i = 0
+        while i < ents.len() {
+            let name = ents[i]
+            if name != "." && name != ".." && name != ".git" && name != ".lake"
+                && name != "target" && name != "build" && name != ".taut-cache" {
+                let full = dir ++ "/" ++ name
+                if name.ends_with(".taut") && fs.is_file(full) {
+                    out.push(full)
+                } else if fs.is_dir(full) {
+                    stack.push(full)
+                    depths.push(step_inc(depth))
+                }
+            }
+            i = step_inc(i)
+        }
+    }
+}
+
+@test
+fn test_simd_lexer_and_line_table_100pct_corpus_bit_exact() {
+    let root = find_repo_root_for_simd_test()
+    var files List[Text] = []
+    collect_taut_files_recursive(root ++ "/std", files)
+    let std_count = files.len()
+    collect_taut_files_recursive(root ++ "/packages/taut-compiler", files)
+    let total = files.len()
+    assert std_count >= 120
+    assert total >= 280
+    var checked_files = 0
+    var total_tokens = 0
+    var fi = 0
+    while fi < total {
+        let fpath = files[fi]
+        match fs.OsFs.read(fpath) {
+            Ok(src) => {
+                assert_tokens_bit_exact(fpath, src)
+                assert_line_table_exact(src)
+                match Lexer.tokenize(src) {
+                    Ok(ts) => { total_tokens = total_tokens + ts.len() }
+                    Err(_) => {}
+                }
+                checked_files = step_inc(checked_files)
+            }
+            Err(_) => {}
+        }
+        fi = step_inc(fi)
+    }
+    assert checked_files == total
+    assert total_tokens >= 1000000
+}
+
+@test
+fn test_fast_hash64_determinism_avalanche_unaligned_and_merkle() {
+    // Determinism & 128-bit hex32 format
+    let sample = "packages/taut-compiler/syntax/fast_hash.taut::sprint_c1_extreme_velocity"
+    let h1 = FastHash64.hash_text(sample)
+    let h2 = FastHash64.hash_text(sample)
+    assert h1 == h2
+    let hex1 = FastHash64.hash_text_hex32(sample)
+    let hex2 = FastHash64.hash_text_hex32(sample)
+    assert hex1 == hex2
+    assert hex1.len() == 32
+    assert hex1 != FastHash64.hash_text_hex32(sample ++ "!")
+
+    // Sweep unaligned lengths 0..131 (testing 32B/8B/4B/tail boundaries) & zero collisions across distinct lengths
+    var seen = collections.Set[Int].new()
+    var seen_simd = collections.Set[Int].new()
+    var seen_merkle = collections.Set[Int].new()
+    var buf = Bytes.with_capacity(140)
+    var n = 0
+    while n <= 131 {
+        let hs = FastHash64.hash_bytes_seeded(buf, 42)
+        let hv = FastHash64.hash_bytes_simd_seeded(buf, 42)
+        let hm = FastHash64.hash_bytes_merkle(buf, 32)
+        // Determinism check
+        assert hs == FastHash64.hash_bytes_seeded(buf, 42)
+        assert hv == FastHash64.hash_bytes_simd_seeded(buf, 42)
+        assert hm == FastHash64.hash_bytes_merkle(buf, 32)
+        // Zero collisions across distinct inputs
+        assert seen.insert(hs)
+        assert seen_simd.insert(hv)
+        assert seen_merkle.insert(hm)
+        buf.push(((n * 37 + 13) & 255).wrapping_as(UInt8))
+        n = step_inc(n)
+    }
+
+    // Single-bit avalanche test: flipping any byte in a 96-byte buffer MUST change all 3 hashes
+    let base_buf = Bytes.from_text("0123456789abcdef_0123456789abcdef_0123456789abcdef_0123456789abcdef_0123456789abcdef_0123456789a")
+    let bh = FastHash64.hash_bytes(base_buf)
+    let bhs = FastHash64.hash_bytes_simd_seeded(base_buf, 0)
+    let bhm = FastHash64.hash_bytes_merkle(base_buf, 32)
+    var pos = 0
+    while pos < base_buf.len() {
+        var mut_buf = Bytes.zeroed(base_buf.len())
+        var k = 0
+        while k < base_buf.len() {
+            let b = base_buf.get(k)
+            mut_buf.set(k, if k == pos { (b.as(Int) ^ 1).wrapping_as(UInt8) } else { b })
+            k = step_inc(k)
+        }
+        assert FastHash64.hash_bytes(mut_buf) != bh
+        assert FastHash64.hash_bytes_simd_seeded(mut_buf, 0) != bhs
+        assert FastHash64.hash_bytes_merkle(mut_buf, 32) != bhm
+        pos = pos + 7
+    }
+}
+
+@test
+fn test_bitset64_and_interval64_soundness() {
+    // BitSet64 parity with exact mathematical sets across word boundaries (nbits = 195 -> 4 words, tail = 3 bits)
+    var a = BitSet64.with_capacity(195)
+    var b = BitSet64.with_capacity(195)
+    assert a.word_count() == 4
+    assert a.popcount() == 0
+    assert a.first_set().is_none()
+
+    a.set(0)
+    a.set(63)
+    a.set(64)
+    a.set(127)
+    a.set(194)
+    a.set(195) // OOB ignored safely
+    a.set(-1) // OOB ignored safely
+    assert a.popcount() == 5
+    assert a.first_set() == Some(0)
+    assert a.contains(0) && a.contains(63) && a.contains(64) && a.contains(127) && a.contains(194)
+    assert !a.contains(195) && !a.contains(-1) && !a.contains(65)
+
+    b.set(1)
+    b.set(65)
+    b.set(193)
+    assert a.is_disjoint(b)
+    assert !a.is_subset_of(b)
+
+    var u = a
+    u.union_with(b)
+    assert u.popcount() == 8
+    assert a.is_subset_of(u)
+    assert b.is_subset_of(u)
+    assert !u.is_disjoint(a)
+
+    var inter = u
+    inter.intersect_with(b)
+    assert inter.popcount() == 3
+    assert inter.contains(1) && inter.contains(65) && inter.contains(193)
+    assert !inter.contains(0)
+
+    var diff = u
+    diff.diff_with(a)
+    assert diff.popcount() == 3
+    assert diff.is_disjoint(a)
+    assert diff.is_subset_of(b) && b.is_subset_of(diff)
+
+    a.clear(0)
+    assert a.first_set() == Some(63)
+    assert a.popcount() == 4
+
+    // Bloom zero-false-negative check across 256 distinct keys
+    var bloom = BitSet64.with_capacity(4096)
+    var k = 0
+    while k < 256 {
+        let (h1, h2) = FastHash64.hash_text_128("state_key_" ++ k.to_text())
+        bloom.bloom_insert_pair(h1, h2)
+        k = step_inc(k)
+    }
+    k = 0
+    while k < 256 {
+        let (h1, h2) = FastHash64.hash_text_128("state_key_" ++ k.to_text())
+        assert bloom.bloom_may_contain_pair(h1, h2)
+        k = step_inc(k)
+    }
+
+    // Interval64 soundness + overflow fail-closed negative control
+    let i1 = Interval64.range(-10, 20)
+    let i2 = Interval64.range(5, 30)
+    assert i1.contains(0) && !i1.contains(21)
+    assert i1.overlaps(i2)
+    let j = i1.join(i2)
+    assert j.lo == -10 && j.hi == 30
+    let m = i1.meet(i2)
+    assert m.lo == 5 && m.hi == 20
+    match i1.add_checked(i2) {
+        Some(s) => { assert s.lo == -5 && s.hi == 50 }
+        None => { assert false }
+    }
+    match i1.sub_checked(i2) {
+        Some(d) => { assert d.lo == -40 && d.hi == 15 }
+        None => { assert false }
+    }
+    let huge = Interval64.range(0, 9000000000000000000)
+    assert huge.add_checked(huge).is_none()
+}

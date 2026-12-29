@@ -7,6 +7,7 @@
 //   - All 35 hard keywords, `'label`, and all 1/2/3-character operators & punctuation
 //   - Accurate 1-based (line, col) spans and verified progress/bounds kernels
 
+import std.collections
 import std.text
 import std.verify
 
@@ -296,6 +297,20 @@ impl Lexer {
         Ok(toks)
     }
 
+    /// Reference byte-by-byte scalar tokenizer (zero SIMD/SWAR fast paths) for differential
+    /// bit-exact equivalence verification and before/after throughput benchmarking.
+    pub pure fn tokenize_scalar(src Text) Result[List[Token], SyntaxError]
+        ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
+    {
+        let slen = src.len()
+        if slen == 0 {
+            return Ok([Token.new(TokKind.Eof, "", Span.new(0, 0, 1, 1))])
+        }
+        var lex = Lexer.new(src)
+        let toks = lex.lex_all_scalar()?
+        Ok(toks)
+    }
+
     pure fn at_eof(self) Bool {
         self.pos >= self.src_len
     }
@@ -328,17 +343,25 @@ impl Lexer {
         }
     }
 
+    pure fn advance_same_line(inout self, target_pos Int) {
+        if target_pos > self.pos && target_pos <= self.src_len && self.pos >= 0 {
+            let delta = target_pos - self.pos
+            self.pos = target_pos
+            if self.col >= 0 && self.col <= MAX_SYNTAX_INT - delta {
+                self.col = self.col + delta
+            } else {
+                self.col = MAX_SYNTAX_INT
+            }
+        }
+    }
+
     pure fn bump_byte(inout self) Int {
         if self.pos < 0 || self.pos >= self.src_len {
             return -1
         }
         let ch = self.src.byte_at(self.pos)
-        let next = step_inc(self.pos)
-        if lex_step_progress(self.pos, next, self.src_len) {
-            self.pos = next
-        } else {
-            self.pos = self.src_len
-        }
+        let next = self.pos + 1
+        self.pos = next
         if ch == 10 {
             self.line = step_inc(self.line)
             self.col = 1
@@ -365,21 +388,34 @@ impl Lexer {
         }
     }
 
-    pure fn lex_block_comment(inout self) Result[Bool, SyntaxError] {
+    pure fn lex_block_comment(inout self, sbuf Bytes) Result[Bool, SyntaxError]
+        ensures self.src_len == old(self.src_len)
+    {
         let start = self.pos
         let sline = self.line
         let scol = self.col
         discard self.bump_byte()
         discard self.bump_byte()
         var depth = 1
+        let slen0 = self.src_len
         while !self.at_eof() && depth > 0
-            invariant depth >= 0
+            invariant depth >= 0 && self.src_len == slen0
         {
-            if self.peek_byte() == b'/' && self.peek_at(1) == b'*' {
+            if self.pos >= 0 && self.pos <= self.src_len && self.src_len <= self.src.len() {
+                let next_pos = LexerSimd.scan_block_comment_chunk_bytes(sbuf, self.pos, self.src_len)
+                if next_pos > self.pos {
+                    self.advance_same_line(next_pos)
+                }
+            }
+            if self.at_eof() {
+                break
+            }
+            let ch = self.peek_byte()
+            if ch == b'/' && self.peek_at(1) == b'*' {
                 discard self.bump_byte()
                 discard self.bump_byte()
                 depth = step_inc(depth)
-            } else if self.peek_byte() == b'*' && self.peek_at(1) == b'/' {
+            } else if ch == b'*' && self.peek_at(1) == b'/' {
                 discard self.bump_byte()
                 discard self.bump_byte()
                 depth = step_dec(depth)
@@ -393,7 +429,16 @@ impl Lexer {
         Ok(true)
     }
 
-    pure fn lex_triple_string(inout self, is_raw Bool, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+    pure fn lex_triple_string(
+        inout self,
+        sbuf Bytes,
+        is_raw Bool,
+        start Int,
+        sline Int,
+        scol Int
+    ) Result[Token, SyntaxError]
+        ensures self.src_len == old(self.src_len)
+    {
         discard self.bump_byte()
         discard self.bump_byte()
         discard self.bump_byte()
@@ -413,6 +458,15 @@ impl Lexer {
         while !self.at_eof()
             invariant self.src_len == slen0
         {
+            if self.pos >= 0 && self.pos <= self.src_len && self.src_len <= self.src.len() {
+                let next_pos = LexerSimd.scan_string_plain_bytes(sbuf, self.pos, self.src_len, is_raw, false)
+                if next_pos > self.pos {
+                    self.advance_same_line(next_pos)
+                }
+            }
+            if self.at_eof() {
+                break
+            }
             let ch = self.peek_byte()
             if !is_raw && ch == b'\\' {
                 discard self.bump_byte()
@@ -446,89 +500,127 @@ impl Lexer {
 
     pure fn lex_quoted_string(
         inout self,
+        sbuf Bytes,
         kind TokKind,
         forbid_nul Bool,
         is_raw Bool,
         start Int,
         sline Int,
         scol Int
-    ) Result[Token, SyntaxError] {
+    ) Result[Token, SyntaxError]
+        ensures self.src_len == old(self.src_len)
+    {
         discard self.bump_byte()
-        let b = text.TextBuilder.new()
-        var closed = false
         let slen0 = self.src_len
-        while !self.at_eof()
-            invariant self.src_len == slen0
-        {
-            let ch = self.peek_byte()
-            if ch == b'"' {
-                discard self.bump_byte()
-                closed = true
-                break
+        let body_start = self.pos
+        // Zero-copy 64-bit SWAR fast path for plain single-line unescaped strings (>95% of literals)
+        if body_start >= 0 && body_start <= slen0 && slen0 <= self.src.len() {
+            let stop = LexerSimd.scan_string_plain_bytes(sbuf, body_start, slen0, is_raw, forbid_nul)
+            if stop < slen0 {
+                let sch = self.src.byte_at(stop)
+                if sch == b'"' {
+                    self.advance_same_line(stop + 1)
+                    return Ok(Token.new(kind, self.slice_src(body_start, stop), self.make_span(start, sline, scol)))
+                }
+                if forbid_nul && sch == 0 {
+                    self.advance_same_line(stop)
+                    return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL byte", self.make_span(start, sline, scol)))
+                }
+            } else {
+                self.advance_same_line(stop)
+                return Err(SyntaxError.new("E0002", "unterminated string literal", self.make_span(start, sline, scol)))
             }
-            if forbid_nul && ch == 0 {
-                discard b.finish()
-                return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL byte", self.make_span(start, sline, scol)))
+            let b = text.TextBuilder.new()
+            if stop > body_start {
+                b.push(self.slice_src(body_start, stop))
+                self.advance_same_line(stop)
             }
-            if !is_raw && ch == b'\\' {
-                discard self.bump_byte()
+            var closed = false
+            while !self.at_eof()
+                invariant self.src_len == slen0
+            {
+                if self.pos >= 0 && self.pos <= slen0 && slen0 <= self.src.len() {
+                    let cstart = self.pos
+                    let cstop = LexerSimd.scan_string_plain_bytes(sbuf, cstart, slen0, is_raw, forbid_nul)
+                    if cstop > cstart {
+                        b.push(self.slice_src(cstart, cstop))
+                        self.advance_same_line(cstop)
+                    }
+                }
                 if self.at_eof() {
                     break
                 }
-                let esc = self.bump_byte()
-                if esc == b'n' {
-                    b.push_byte(10)
-                } else if esc == b't' {
-                    b.push_byte(9)
-                } else if esc == b'r' {
-                    b.push_byte(13)
-                } else if esc == b'0' {
-                    if forbid_nul {
-                        discard b.finish()
-                        return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL escape", self.make_span(start, sline, scol)))
+                let ch = self.peek_byte()
+                if ch == b'"' {
+                    discard self.bump_byte()
+                    closed = true
+                    break
+                }
+                if forbid_nul && ch == 0 {
+                    discard b.finish()
+                    return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL byte", self.make_span(start, sline, scol)))
+                }
+                if !is_raw && ch == b'\\' {
+                    discard self.bump_byte()
+                    if self.at_eof() {
+                        break
                     }
-                    b.push_byte(0)
-                } else if esc == b'\\' {
-                    b.push_byte(b'\\')
-                } else if esc == b'"' {
-                    b.push_byte(b'"')
-                } else if esc == b'\'' {
-                    b.push_byte(b'\'')
-                } else if esc == b'x' {
-                    let h1 = hex_nibble(self.peek_byte())
-                    let h2 = hex_nibble(self.peek_at(1))
-                    if h1 >= 0 && h2 >= 0 {
-                        discard self.bump_byte()
-                        discard self.bump_byte()
-                        let v = h1 * 16 + h2
-                        if forbid_nul && v == 0 {
+                    let esc = self.bump_byte()
+                    if esc == b'n' {
+                        b.push_byte(10)
+                    } else if esc == b't' {
+                        b.push_byte(9)
+                    } else if esc == b'r' {
+                        b.push_byte(13)
+                    } else if esc == b'0' {
+                        if forbid_nul {
                             discard b.finish()
-                            return Err(SyntaxError.new("E0003", "c-string literal cannot contain \\x00", self.make_span(start, sline, scol)))
+                            return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL escape", self.make_span(start, sline, scol)))
                         }
-                        b.push_byte(v)
+                        b.push_byte(0)
+                    } else if esc == b'\\' {
+                        b.push_byte(b'\\')
+                    } else if esc == b'"' {
+                        b.push_byte(b'"')
+                    } else if esc == b'\'' {
+                        b.push_byte(b'\'')
+                    } else if esc == b'x' {
+                        let h1 = hex_nibble(self.peek_byte())
+                        let h2 = hex_nibble(self.peek_at(1))
+                        if h1 >= 0 && h2 >= 0 {
+                            discard self.bump_byte()
+                            discard self.bump_byte()
+                            let v = h1 * 16 + h2
+                            if forbid_nul && v == 0 {
+                                discard b.finish()
+                                return Err(SyntaxError.new("E0003", "c-string literal cannot contain \\x00", self.make_span(start, sline, scol)))
+                            }
+                            b.push_byte(v)
+                        } else {
+                            b.push_byte(b'\\')
+                            b.push_byte(b'x')
+                        }
                     } else {
                         b.push_byte(b'\\')
-                        b.push_byte(b'x')
+                        if esc >= 0 && esc <= 255 {
+                            b.push_byte(esc)
+                        }
                     }
                 } else {
-                    b.push_byte(b'\\')
-                    if esc >= 0 && esc <= 255 {
-                        b.push_byte(esc)
+                    discard self.bump_byte()
+                    if ch >= 0 && ch <= 255 {
+                        b.push_byte(ch)
                     }
                 }
-            } else {
-                discard self.bump_byte()
-                if ch >= 0 && ch <= 255 {
-                    b.push_byte(ch)
-                }
             }
+            if !closed {
+                discard b.finish()
+                return Err(SyntaxError.new("E0002", "unterminated string literal", self.make_span(start, sline, scol)))
+            }
+            let val = b.finish()
+            return Ok(Token.new(kind, val, self.make_span(start, sline, scol)))
         }
-        if !closed {
-            discard b.finish()
-            return Err(SyntaxError.new("E0002", "unterminated string literal", self.make_span(start, sline, scol)))
-        }
-        let val = b.finish()
-        Ok(Token.new(kind, val, self.make_span(start, sline, scol)))
+        Err(SyntaxError.new("E0002", "unterminated string literal", self.make_span(start, sline, scol)))
     }
 
     pure fn lex_byte_char(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
@@ -700,7 +792,9 @@ impl Lexer {
         Ok(Token.new(TokKind.FStrLit, self.slice_src(body_start, body_end), self.make_span(start, sline, scol)))
     }
 
-    pure fn lex_number(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+    pure fn lex_number(inout self, sbuf Bytes, start Int, sline Int, scol Int) Result[Token, SyntaxError]
+        ensures self.src_len == old(self.src_len)
+    {
         let slen0 = self.src_len
         if self.peek_byte() == b'0' && (self.peek_at(1) == b'x' || self.peek_at(1) == b'X') {
             discard self.bump_byte()
@@ -756,19 +850,15 @@ impl Lexer {
             }
             return Ok(Token.new(TokKind.IntLit, self.slice_src(start, self.pos), self.make_span(start, sline, scol)))
         }
-        while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_')
-            invariant self.src_len == slen0
-        {
-            discard self.bump_byte()
+        if self.pos >= 0 && self.pos <= slen0 && slen0 <= self.src.len() {
+            self.advance_same_line(LexerSimd.scan_digits_and_underscore_bytes(sbuf, self.pos, slen0))
         }
         var is_float = false
         if self.peek_byte() == b'.' && is_ascii_digit(self.peek_at(1)) {
             is_float = true
             discard self.bump_byte()
-            while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_')
-                invariant self.src_len == slen0
-            {
-                discard self.bump_byte()
+            if self.pos >= 0 && self.pos <= slen0 && slen0 <= self.src.len() {
+                self.advance_same_line(LexerSimd.scan_digits_and_underscore_bytes(sbuf, self.pos, slen0))
             }
         }
         if self.peek_byte() == b'e' || self.peek_byte() == b'E' {
@@ -781,10 +871,8 @@ impl Lexer {
                 if self.peek_byte() == b'+' || self.peek_byte() == b'-' {
                     discard self.bump_byte()
                 }
-                while !self.at_eof() && (is_ascii_digit(self.peek_byte()) || self.peek_byte() == b'_')
-                    invariant self.src_len == slen0
-                {
-                    discard self.bump_byte()
+                if self.pos >= 0 && self.pos <= slen0 && slen0 <= self.src.len() {
+                    self.advance_same_line(LexerSimd.scan_digits_and_underscore_bytes(sbuf, self.pos, slen0))
                 }
             }
         }
@@ -975,57 +1063,126 @@ impl Lexer {
         Err(SyntaxError.new("E0006", "unexpected character in source", self.make_span(start, sline, scol)))
     }
 
-    pure fn lex_all(inout self) Result[List[Token], SyntaxError] {
+    pure fn lex_all(inout self) Result[List[Token], SyntaxError]
+        ensures self.src_len == old(self.src_len)
+    {
         var tokens List[Token] = []
-        let slen0 = self.src_len
-        while !self.at_eof()
-            invariant self.src_len == slen0
+        let src = self.src
+        let sbuf = Bytes.from_text(src)
+        let slen0 = if self.src_len <= src.len() { self.src_len } else { src.len() }
+        if self.pos < 0 {
+            self.pos = 0
+        }
+        if self.pos > slen0 {
+            self.pos = slen0
+        }
+        while self.pos >= 0 && self.pos < slen0
+            invariant self.src_len == old(self.src_len)
         {
             let start = self.pos
             let sline = self.line
             let scol = self.col
-            let ch = self.peek_byte()
+            let ch = sbuf.get(start).as(Int)
             if ch == 32 || ch == 9 || ch == 13 {
-                discard self.bump_byte()
+                let next_pos = LexerSimd.scan_horiz_ws_bytes(sbuf, start, slen0)
+                self.advance_same_line(next_pos)
                 continue
             }
             if ch == 10 {
-                discard self.bump_byte()
-                tokens.push(Token.new(TokKind.Newline, "\n", self.make_span(start, sline, scol)))
+                self.pos = start + 1
+                self.line = step_inc(self.line)
+                self.col = 1
+                tokens.push(Token.new(TokKind.Newline, "\n", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            // Fast inline path for common identifiers (most frequent token class in source code)
+            if (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_' {
+                if !(ch.match(b'c' | b'b' | b'r' | b'f') && start + 1 < slen0 && (sbuf.get(start + 1).as(Int) == b'"' || (ch == b'b' && sbuf.get(start + 1).as(Int) == b'\''))) {
+                    let end_pos = LexerSimd.scan_ident_cont_bytes(sbuf, start + 1, slen0)
+                    self.advance_same_line(end_pos)
+                    let word = src[start..self.pos]
+                    let kind = LexerSimd.keyword_kind_fast(word)
+                    tokens.push(Token.new(kind, word, Span.new(start, self.pos, sline, scol)))
+                    continue
+                }
+            }
+            // Fast inline path for strictly 1-char delimiters (`(`, `)`, `,`, `{`, `}`, `[`, `]`, `:`, `;`, `@`)
+            if ch == b'(' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.LParen, "(", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b')' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.RParen, ")", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b',' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.Comma, ",", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b'{' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.LBrace, "{", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b'}' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.RBrace, "}", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b'[' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.LBracket, "[", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b']' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.RBracket, "]", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b':' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.Colon, ":", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b';' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.Semi, ";", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b'@' {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.At, "@", Span.new(start, self.pos, sline, scol)))
+                continue
+            }
+            if ch == b'.' && (start + 1 >= slen0 || sbuf.get(start + 1).as(Int) != b'.') {
+                self.advance_same_line(start + 1)
+                tokens.push(Token.new(TokKind.Dot, ".", Span.new(start, self.pos, sline, scol)))
                 continue
             }
             if ch == b'/' && self.peek_at(1) == b'/' {
                 // `///` doc comment (exclude `////...` divider comments)
                 if self.peek_at(2) == b'/' && self.peek_at(3) != b'/' {
-                    discard self.bump_byte()
-                    discard self.bump_byte()
-                    discard self.bump_byte()
-                    if self.peek_byte() == 32 {
-                        discard self.bump_byte()
+                    self.advance_same_line(start + 3)
+                    if self.pos < slen0 && src.byte_at(self.pos) == 32 {
+                        self.advance_same_line(self.pos + 1)
                     }
                     let body_start = self.pos
-                    var body_end = self.pos
-                    while !self.at_eof() && self.peek_byte() != 10
-                        invariant self.src_len == slen0
-                    {
-                        let bch = self.bump_byte()
-                        if bch != 13 {
-                            body_end = self.pos
-                        }
-                    }
+                    let line_end = LexerSimd.scan_to_newline_bytes(sbuf, body_start, slen0)
+                    self.advance_same_line(line_end)
+                    let body_end = LexerSimd.trim_trailing_cr(src, body_start, line_end)
                     let doc_line = self.slice_src(body_start, body_end)
                     tokens.push(Token.new(TokKind.DocComment, doc_line, self.make_span(start, sline, scol)))
                     continue
                 }
-                while !self.at_eof() && self.peek_byte() != 10
-                    invariant self.src_len == slen0
-                {
-                    discard self.bump_byte()
-                }
+                let line_end = LexerSimd.scan_to_newline_bytes(sbuf, start + 2, slen0)
+                self.advance_same_line(line_end)
                 continue
             }
             if ch == b'/' && self.peek_at(1) == b'*' {
-                match self.lex_block_comment() {
+                match self.lex_block_comment(sbuf) {
                     Ok(_) => {}
                     Err(e) => { return Err(e) }
                 }
@@ -1033,12 +1190,12 @@ impl Lexer {
             }
             if ch == b'"' {
                 if self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
-                    match self.lex_triple_string(false, start, sline, scol) {
+                    match self.lex_triple_string(sbuf, false, start, sline, scol) {
                         Ok(tok) => { tokens.push(tok) }
                         Err(e) => { return Err(e) }
                     }
                 } else {
-                    match self.lex_quoted_string(TokKind.StrLit, false, false, start, sline, scol) {
+                    match self.lex_quoted_string(sbuf, TokKind.StrLit, false, false, start, sline, scol) {
                         Ok(tok) => { tokens.push(tok) }
                         Err(e) => { return Err(e) }
                     }
@@ -1046,30 +1203,30 @@ impl Lexer {
                 continue
             }
             if ch == b'c' && self.peek_at(1) == b'"' {
-                discard self.bump_byte()
-                match self.lex_quoted_string(TokKind.CStrLit, true, false, start, sline, scol) {
+                self.advance_same_line(start + 1)
+                match self.lex_quoted_string(sbuf, TokKind.CStrLit, true, false, start, sline, scol) {
                     Ok(tok) => { tokens.push(tok) }
                     Err(e) => { return Err(e) }
                 }
                 continue
             }
             if ch == b'b' && self.peek_at(1) == b'"' {
-                discard self.bump_byte()
-                match self.lex_quoted_string(TokKind.ByteStrLit, false, false, start, sline, scol) {
+                self.advance_same_line(start + 1)
+                match self.lex_quoted_string(sbuf, TokKind.ByteStrLit, false, false, start, sline, scol) {
                     Ok(tok) => { tokens.push(tok) }
                     Err(e) => { return Err(e) }
                 }
                 continue
             }
             if ch == b'r' && self.peek_at(1) == b'"' {
-                discard self.bump_byte()
+                self.advance_same_line(start + 1)
                 if self.peek_at(1) == b'"' && self.peek_at(2) == b'"' {
-                    match self.lex_triple_string(true, start, sline, scol) {
+                    match self.lex_triple_string(sbuf, true, start, sline, scol) {
                         Ok(tok) => { tokens.push(tok) }
                         Err(e) => { return Err(e) }
                     }
                 } else {
-                    match self.lex_quoted_string(TokKind.StrLit, false, true, start, sline, scol) {
+                    match self.lex_quoted_string(sbuf, TokKind.StrLit, false, true, start, sline, scol) {
                         Ok(tok) => { tokens.push(tok) }
                         Err(e) => { return Err(e) }
                     }
@@ -1091,35 +1248,29 @@ impl Lexer {
                 continue
             }
             if ch == b'\'' {
-                discard self.bump_byte()
+                self.advance_same_line(start + 1)
                 if !is_ident_start(self.peek_byte()) {
                     return Err(SyntaxError.new("E0004", "expected identifier after `'` label prefix", self.make_span(start, sline, scol)))
                 }
                 let name_start = self.pos
-                while !self.at_eof() && is_ident_cont(self.peek_byte())
-                    invariant self.src_len == slen0
-                {
-                    discard self.bump_byte()
-                }
-                tokens.push(Token.new(TokKind.Label, self.slice_src(name_start, self.pos), self.make_span(start, sline, scol)))
+                let end_pos = LexerSimd.scan_ident_cont_bytes(sbuf, name_start, slen0)
+                self.advance_same_line(end_pos)
+                tokens.push(Token.new(TokKind.Label, src[name_start..self.pos], Span.new(start, self.pos, sline, scol)))
                 continue
             }
-            if is_ascii_digit(ch) {
-                match self.lex_number(start, sline, scol) {
+            if ch >= b'0' && ch <= b'9' {
+                match self.lex_number(sbuf, start, sline, scol) {
                     Ok(tok) => { tokens.push(tok) }
                     Err(e) => { return Err(e) }
                 }
                 continue
             }
-            if is_ident_start(ch) {
-                while !self.at_eof() && is_ident_cont(self.peek_byte())
-                    invariant self.src_len == slen0
-                {
-                    discard self.bump_byte()
-                }
-                let word = self.slice_src(start, self.pos)
-                let kind = keyword_kind(word)
-                tokens.push(Token.new(kind, word, self.make_span(start, sline, scol)))
+            if (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_' {
+                let end_pos = LexerSimd.scan_ident_cont_bytes(sbuf, start + 1, slen0)
+                self.advance_same_line(end_pos)
+                let word = src[start..self.pos]
+                let kind = LexerSimd.keyword_kind_fast(word)
+                tokens.push(Token.new(kind, word, Span.new(start, self.pos, sline, scol)))
                 continue
             }
             match self.lex_operator(start, sline, scol) {

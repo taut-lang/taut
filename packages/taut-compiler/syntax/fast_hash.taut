@@ -1,0 +1,733 @@
+// packages/taut-compiler/syntax/fast_hash.taut
+// High-Throughput Zero-Unsafe 4-Lane SWAR / SIMD Content Hasher (`FastHash64`),
+// Compact Word-Packed 64-Bit Bitset (`BitSet64`), and Integer-Interval Domain (`Interval64`)
+// for Sprint A/C cache keying, L0 dataflow, and BFS frontier Bloom prefiltering.
+//
+// Lean 4 soundness proofs: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean` (Section 2).
+
+import std.collections
+import std.text
+import std.verify
+
+const FH_PRIME1 Int = -7046029288634856825
+const FH_PRIME2 Int = -4417276706812531889
+const FH_PRIME3 Int = 1609587929392839161
+const FH_PRIME4 Int = -8796714831421723037
+const FH_PRIME5 Int = 2870177450012600261
+const FH_MIX1 Int = -49064778989728563
+const FH_MIX2 Int = -4265267296055464877
+const FH_FNV_OFFSET Int = 1469598103934665603
+const FH_FNV_PRIME Int = 1099511628211
+
+/// Zero-state namespace record for 4-lane word-at-a-time & SIMD content hashing.
+pub record FastHash64 {
+    pub version Int
+}
+
+impl FastHash64 {
+    /// Unsigned logical right shift of a 64-bit integer by `k` bits (`1 <= k <= 63`).
+    pure fn lshr64_impl(x Int, k Int) Int
+        requires k >= 1 && k <= 63
+    {
+        let mask = 9223372036854775807 >> (k - 1)
+        (x >> k) & mask
+    }
+
+    pub pure fn lshr64(x Int, k Int) Int
+        requires k >= 1 && k <= 63
+    {
+        FastHash64.lshr64_impl(x, k)
+    }
+
+    /// 64-bit rotate-left (`1 <= k <= 63`).
+    pure fn rotl64_impl(x Int, k Int) Int
+        requires k >= 1 && k <= 63
+    {
+        (x << k) | FastHash64.lshr64_impl(x, 64 - k)
+    }
+
+    pub pure fn rotl64(x Int, k Int) Int
+        requires k >= 1 && k <= 63
+    {
+        FastHash64.rotl64_impl(x, k)
+    }
+
+    /// SplitMix64 / MurmurHash3 64-bit full-avalanche finalizer.
+    pure fn fmix64_impl(x Int) Int {
+        var h = x
+        h = (h ^ FastHash64.lshr64_impl(h, 33)).wrapping_mul(FH_MIX1)
+        h = (h ^ FastHash64.lshr64_impl(h, 33)).wrapping_mul(FH_MIX2)
+        h ^ FastHash64.lshr64_impl(h, 33)
+    }
+
+    pub pure fn fmix64(x Int) Int {
+        FastHash64.fmix64_impl(x)
+    }
+
+    /// Mixes one 64-bit lane accumulator with an incoming 64-bit little-endian word.
+    pure fn round_lane(acc Int, lane Int) Int {
+        let a = acc.wrapping_add(lane.wrapping_mul(FH_PRIME2))
+        FastHash64.rotl64_impl(a, 31).wrapping_mul(FH_PRIME1)
+    }
+
+    pure fn hash_bytes_seeded_impl(buf Bytes, seed Int) Int {
+        let n = buf.len()
+        var pos = 0
+        var h = 0
+        if n >= 32 {
+            var v1 = seed.wrapping_add(FH_PRIME1).wrapping_add(FH_PRIME2)
+            var v2 = seed.wrapping_add(FH_PRIME2)
+            var v3 = seed
+            var v4 = seed.wrapping_sub(FH_PRIME1)
+            let limit32 = n - 32
+            while pos <= limit32
+                invariant 0 <= pos && pos <= n
+            {
+                let w0 = buf.read_u64_le(pos).wrapping_as(Int)
+                let w1 = buf.read_u64_le(pos + 8).wrapping_as(Int)
+                let w2 = buf.read_u64_le(pos + 16).wrapping_as(Int)
+                let w3 = buf.read_u64_le(pos + 24).wrapping_as(Int)
+                v1 = FastHash64.round_lane(v1, w0)
+                v2 = FastHash64.round_lane(v2, w1)
+                v3 = FastHash64.round_lane(v3, w2)
+                v4 = FastHash64.round_lane(v4, w3)
+                pos = pos + 32
+            }
+            h = FastHash64.rotl64(v1, 1)
+            .wrapping_add(FastHash64.rotl64(v2, 7))
+            .wrapping_add(FastHash64.rotl64(v3, 12))
+            .wrapping_add(FastHash64.rotl64(v4, 18))
+            h = (h ^ FastHash64.round_lane(0, v1)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME4)
+            h = (h ^ FastHash64.round_lane(0, v2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME4)
+            h = (h ^ FastHash64.round_lane(0, v3)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME4)
+            h = (h ^ FastHash64.round_lane(0, v4)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME4)
+        } else {
+            h = seed.wrapping_add(FH_PRIME5)
+        }
+        h = h.wrapping_add(n)
+        if pos > n {
+            pos = n
+        }
+        // Remaining 8-byte words
+        while n >= 8 && pos <= n - 8
+            invariant 0 <= pos && pos <= n
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            h = FastHash64.rotl64(h ^ FastHash64.round_lane(0, w), 27)
+            .wrapping_mul(FH_PRIME1)
+            .wrapping_add(FH_PRIME4)
+            pos = pos + 8
+        }
+        // Remaining 4-byte word
+        if n >= 4 && pos <= n - 4 {
+            let w32 = buf.read_u32_le(pos).as(Int)
+            h = FastHash64.rotl64(h ^ w32.wrapping_mul(FH_PRIME1), 23)
+            .wrapping_mul(FH_PRIME2)
+            .wrapping_add(FH_PRIME3)
+            pos = pos + 4
+        }
+        if pos > n {
+            pos = n
+        }
+        // Tail bytes `< 4`
+        while pos < n
+            invariant 0 <= pos && pos <= n
+        {
+            let b = buf.get(pos).as(Int)
+            h = FastHash64.rotl64(h ^ b.wrapping_mul(FH_PRIME5), 11).wrapping_mul(FH_PRIME1)
+            pos = pos + 1
+        }
+        FastHash64.fmix64_impl(h)
+    }
+
+    /// High-throughput 4-lane parallel SWAR content hasher (32 bytes/iter via 4x `read_u64_le`).
+    /// Deterministic across all platforms, zero `unsafe`, 0 heap allocations.
+    pub pure fn hash_bytes_seeded(buf Bytes, seed Int) Int {
+        FastHash64.hash_bytes_seeded_impl(buf, seed)
+    }
+
+    pure fn hash_bytes_simd_seeded_impl(buf Bytes, seed Int) Int {
+        let n = buf.len()
+        var pos = 0
+        var a0 = seed.wrapping_add(FH_PRIME1)
+        var a1 = seed.wrapping_add(FH_PRIME2)
+        var a2 = seed.wrapping_add(FH_PRIME3)
+        var a3 = seed.wrapping_add(FH_PRIME4)
+        var a4 = seed.wrapping_sub(FH_PRIME1)
+        var a5 = seed.wrapping_sub(FH_PRIME2)
+        var a6 = seed.wrapping_sub(FH_PRIME3)
+        var a7 = seed.wrapping_sub(FH_PRIME4)
+        if n >= 64 {
+            let limit64 = n - 64
+            while pos <= limit64
+                invariant 0 <= pos && pos <= n
+            {
+                let w0 = buf.read_u64_le(pos).wrapping_as(Int)
+                let w1 = buf.read_u64_le(pos + 8).wrapping_as(Int)
+                let w2 = buf.read_u64_le(pos + 16).wrapping_as(Int)
+                let w3 = buf.read_u64_le(pos + 24).wrapping_as(Int)
+                let w4 = buf.read_u64_le(pos + 32).wrapping_as(Int)
+                let w5 = buf.read_u64_le(pos + 40).wrapping_as(Int)
+                let w6 = buf.read_u64_le(pos + 48).wrapping_as(Int)
+                let w7 = buf.read_u64_le(pos + 56).wrapping_as(Int)
+                a0 = a0.wrapping_add(w0.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                a1 = a1.wrapping_add(w1.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                a2 = a2.wrapping_add(w2.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                a3 = a3.wrapping_add(w3.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                a4 = a4.wrapping_add(w4.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                a5 = a5.wrapping_add(w5.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                a6 = a6.wrapping_add(w6.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                a7 = a7.wrapping_add(w7.wrapping_mul(FH_PRIME2)).wrapping_mul(FH_PRIME1).wrapping_add(FH_PRIME5)
+                pos = pos + 64
+            }
+        }
+        let m0 = FastHash64.rotl64(a0 ^ a4, 1)
+        let m1 = FastHash64.rotl64(a1 ^ a5, 7)
+        let m2 = FastHash64.rotl64(a2 ^ a6, 12)
+        let m3 = FastHash64.rotl64(a3 ^ a7, 18)
+        var h = m0.wrapping_add(m1).wrapping_add(m2).wrapping_add(m3).wrapping_add(n)
+        if pos > n {
+            pos = n
+        }
+        while n >= 8 && pos <= n - 8
+            invariant 0 <= pos && pos <= n
+        {
+            let w = buf.read_u64_le(pos).wrapping_as(Int)
+            h = FastHash64.rotl64(h ^ w.wrapping_mul(FH_PRIME2), 27).wrapping_mul(FH_PRIME1)
+            pos = pos + 8
+        }
+        if pos > n {
+            pos = n
+        }
+        while pos < n
+            invariant 0 <= pos && pos <= n
+        {
+            let b = buf.get(pos).as(Int)
+            h = FastHash64.rotl64(h ^ b.wrapping_mul(FH_PRIME5), 11).wrapping_mul(FH_PRIME1)
+            pos = pos + 1
+        }
+        FastHash64.fmix64_impl(h)
+    }
+
+    /// 8-lane (64 bytes/iter) parallel unrolled SWAR/SIMD-vectorizable block hasher (zero heap, `live=0`).
+    pub pure fn hash_bytes_simd_seeded(buf Bytes, seed Int) Int {
+        FastHash64.hash_bytes_simd_seeded_impl(buf, seed)
+    }
+
+    pure fn hash_bytes_scalar_fnv1a_impl(buf Bytes, seed Int) Int {
+        let n = buf.len()
+        var h = FH_FNV_OFFSET ^ seed
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            let b = buf.get(i).as(Int)
+            h = (h ^ b).wrapping_mul(FH_FNV_PRIME)
+            i = i + 1
+        }
+        h
+    }
+
+    /// Byte-at-a-time FNV-1a 64-bit scalar reference hasher (for throughput benchmarking).
+    pub pure fn hash_bytes_scalar_fnv1a(buf Bytes, seed Int) Int {
+        FastHash64.hash_bytes_scalar_fnv1a_impl(buf, seed)
+    }
+
+    pub pure fn hash_bytes(buf Bytes) Int {
+        FastHash64.hash_bytes_seeded_impl(buf, 0)
+    }
+
+    pub pure fn hash_text_seeded(s Text, seed Int) Int {
+        FastHash64.hash_bytes_seeded_impl(Bytes.from_text(s), seed)
+    }
+
+    pub pure fn hash_text(s Text) Int {
+        FastHash64.hash_bytes_seeded_impl(Bytes.from_text(s), 0)
+    }
+
+    /// Computes a collision-resistant 128-bit `(lo, hi)` digest over `buf` using independent seeds.
+    pub pure fn hash_bytes_128(buf Bytes) (Int, Int) {
+        let lo = FastHash64.hash_bytes_seeded_impl(buf, 0)
+        let hi = FastHash64.hash_bytes_seeded_impl(buf, FH_PRIME3)
+        (lo, hi)
+    }
+
+    pub pure fn hash_text_128(s Text) (Int, Int) {
+        FastHash64.hash_bytes_128(Bytes.from_text(s))
+    }
+
+    pure fn hex_nibble_char(v Int) Int
+        ensures result >= 48 && result <= 102
+    {
+        let n = v & 15
+        if n < 10 { 48 + n } else { 87 + n }
+    }
+
+    pure fn push_u64_hex16(tb text.TextBuilder, x Int) {
+        var shift = 60
+        while shift >= 0
+            invariant shift <= 60
+        {
+            let nib = if shift == 0 {
+                x & 15
+            } else {
+                FastHash64.lshr64(x, shift) & 15
+            }
+            tb.push_byte(FastHash64.hex_nibble_char(nib))
+            shift = shift - 4
+        }
+    }
+
+    /// Formats a deterministic 32-character lowercase hex string for a 128-bit content fingerprint.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_fast_hash_hex32_len`.
+    pub pure fn hash_text_hex32(s Text) Text
+        ensures result.len() >= 0
+    {
+        let (lo, hi) = FastHash64.hash_text_128(s)
+        let tb = text.TextBuilder.new()
+        FastHash64.push_u64_hex16(tb, hi)
+        FastHash64.push_u64_hex16(tb, lo)
+        tb.finish()
+    }
+
+    pure fn hash_bytes_merkle_impl(buf Bytes, chunk_size Int) Int {
+        let n = buf.len()
+        let csz = if chunk_size < 32 { 32 } else { chunk_size }
+        if n <= csz {
+            return FastHash64.hash_bytes_seeded_impl(buf, FH_PRIME1)
+        }
+        var leaves List[Int] = []
+        var off = 0
+        var leaf_idx = 0
+        while off < n
+            invariant 0 <= off && off <= n && leaf_idx >= 0
+        {
+            let rem = n - off
+            let take = if rem < csz { rem } else { csz }
+            var h = FH_PRIME5.wrapping_add(leaf_idx.wrapping_mul(FH_PRIME1)).wrapping_add(take)
+            var p = off
+            let end = off + take
+            while end >= 8 && p <= end - 8
+                invariant off <= p && p <= end && end <= n
+            {
+                let w = buf.read_u64_le(p).wrapping_as(Int)
+                h = FastHash64.rotl64(h ^ FastHash64.round_lane(0, w), 27)
+                .wrapping_mul(FH_PRIME1)
+                .wrapping_add(FH_PRIME4)
+                p = p + 8
+            }
+            while p < end
+                invariant off <= p && p <= end && end <= n
+            {
+                let b = buf.get(p).as(Int)
+                h = FastHash64.rotl64(h ^ b.wrapping_mul(FH_PRIME5), 11).wrapping_mul(FH_PRIME1)
+                p = p + 1
+            }
+            leaves.push(FastHash64.fmix64(h))
+            off = end
+            leaf_idx = step_inc(leaf_idx)
+        }
+        // Bottom-up binary Merkle fold
+        var level = leaves
+        var rounds = 0
+        while level.len() > 1 && rounds < 64
+            invariant rounds >= 0 && rounds <= 64
+        {
+            var next List[Int] = []
+            var i = 0
+            while i < level.len()
+                invariant i >= 0
+            {
+                let lhs = level[i]
+                let rhs = if i + 1 < level.len() { level[i + 1] } else { lhs ^ FH_PRIME3 }
+                let combined = FastHash64.fmix64(
+                    FastHash64.rotl64(lhs, 17).wrapping_mul(FH_PRIME1)
+                    ^ FastHash64.rotl64(rhs, 31).wrapping_mul(FH_PRIME2)
+                )
+                next.push(combined)
+                i = i + 2
+            }
+            level = next
+            rounds = rounds + 1
+        }
+        if level.len() > 0 {
+            FastHash64.fmix64_impl(level[0] ^ n.wrapping_mul(FH_PRIME4))
+        } else {
+            FastHash64.fmix64_impl(0)
+        }
+    }
+
+    /// Deterministic chunked Merkle-tree root hash over `buf` with configurable `chunk_size` (>= 32 bytes).
+    /// Enables deterministic parallel leaf hashing across multi-core workers with identical root hash.
+    pub pure fn hash_bytes_merkle(buf Bytes, chunk_size Int) Int {
+        FastHash64.hash_bytes_merkle_impl(buf, chunk_size)
+    }
+}
+
+/// Compact 64-bit word-packed bitset (`64x` denser than `List[Bool]`, O(N/64) bulk word ops).
+/// Ready for Sprint A/C2 incremental cache keying, L0 dataflow sets, and BFS Bloom prefiltering.
+pub record BitSet64 {
+    pub words List[Int]
+    pub nbits Int
+}
+
+impl BitSet64 {
+    pure fn words_for_bits(nbits Int) Int
+        ensures result >= 0
+    {
+        if nbits <= 0 {
+            0
+        } else {
+            ((nbits - 1) / 64) + 1
+        }
+    }
+
+    pure fn tail_mask(nbits Int) Int {
+        if nbits <= 0 {
+            return 0
+        }
+        let rem = nbits % 64
+        if rem == 0 {
+            -1
+        } else {
+            (1 << rem).wrapping_sub(1)
+        }
+    }
+
+    pub pure fn with_capacity(nbits Int) BitSet64
+        ensures result.nbits >= 0
+    {
+        let n = if nbits < 0 { 0 } else { nbits }
+        let wc = BitSet64.words_for_bits(n)
+        let ws List[Int] = if wc == 0 { [] } else { List.filled(wc, 0) }
+        BitSet64 { words = ws, nbits = n }
+    }
+
+    pub pure fn len(self) Int
+        ensures result >= 0
+    {
+        if self.nbits < 0 { 0 } else { self.nbits }
+    }
+
+    pub pure fn word_count(self) Int
+        ensures result == self.words.len() && result >= 0
+    {
+        self.words.len()
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_word_bit_bijection`.
+    pub pure fn contains(self, idx Int) Bool
+        ensures !result || (idx >= 0 && idx < self.nbits)
+    {
+        if idx < 0 || idx >= self.nbits {
+            return false
+        }
+        let wi = idx / 64
+        let bi = idx % 64
+        if wi < 0 || wi >= self.words.len() {
+            return false
+        }
+        ((self.words[wi] >> bi) & 1) != 0
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_set_self`.
+    pub pure fn set(inout self, idx Int)
+        ensures self.nbits == old(self.nbits) && self.words.len() == old(self.words.len())
+    {
+        if idx < 0 || idx >= self.nbits {
+            return
+        }
+        let wi = idx / 64
+        let bi = idx % 64
+        if wi >= 0 && wi < self.words.len() {
+            self.words[wi] = self.words[wi] | (1 << bi)
+        }
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_clear_self`.
+    pub pure fn clear(inout self, idx Int)
+        ensures self.nbits == old(self.nbits) && self.words.len() == old(self.words.len())
+    {
+        if idx < 0 || idx >= self.nbits {
+            return
+        }
+        let wi = idx / 64
+        let bi = idx % 64
+        if wi >= 0 && wi < self.words.len() {
+            let bit = 1 << bi
+            self.words[wi] = self.words[wi] & (bit ^ -1)
+        }
+    }
+
+    /// Counts all set bits in `O(nbits / 64)` using hardware `popcnt`.
+    pub pure fn popcount(self) Int
+        ensures result >= 0
+    {
+        let wc = self.words.len()
+        var total = 0
+        var i = 0
+        while i < wc
+            invariant 0 <= i && i <= wc && total >= 0
+        {
+            let w Int = self.words[i]
+            let pc Int = w.popcnt()
+            if pc > 0 && total <= MAX_SYNTAX_INT - pc {
+                total = total + pc
+            }
+            i = i + 1
+        }
+        total
+    }
+
+    /// Finds the smallest set bit index in `O(nbits / 64)` using hardware `ctz`, or `None`.
+    pub pure fn first_set(self) Option[Int]
+        ensures match result {
+        Some(idx) => idx >= 0 && idx < self.nbits
+        None => true
+    }
+    {
+        let wc = self.words.len()
+        var i = 0
+        while i < wc
+            invariant 0 <= i && i <= wc
+        {
+            let w Int = self.words[i]
+            if w != 0 {
+                let tz Int = w.ctz()
+                if i <= 144115188075855871 && tz >= 0 && tz < 64 {
+                    let idx = i * 64 + tz
+                    if idx >= 0 && idx < self.nbits {
+                        return Some(idx)
+                    }
+                }
+                return None
+            }
+            i = i + 1
+        }
+        None
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_union_sound`.
+    pub pure fn union_with(inout self, other BitSet64)
+        ensures self.nbits == old(self.nbits) && self.words.len() == old(self.words.len())
+    {
+        let wc = self.words.len()
+        if wc == 0 {
+            return
+        }
+        let owc = other.words.len()
+        let lim = if wc < owc { wc } else { owc }
+        var i = 0
+        while i < lim
+            invariant 0 <= i && i <= lim && self.words.len() == wc
+        {
+            if i < other.words.len() {
+                self.words[i] = self.words[i] | other.words[i]
+            }
+            i = i + 1
+        }
+        self.words[wc - 1] = self.words[wc - 1] & BitSet64.tail_mask(self.nbits)
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_intersect_sound`.
+    pub pure fn intersect_with(inout self, other BitSet64)
+        ensures self.nbits == old(self.nbits) && self.words.len() == old(self.words.len())
+    {
+        let wc = self.words.len()
+        let owc = other.words.len()
+        var i = 0
+        while i < wc
+            invariant 0 <= i && i <= wc && self.words.len() == wc
+        {
+            if i < owc {
+                self.words[i] = self.words[i] & other.words[i]
+            } else {
+                self.words[i] = 0
+            }
+            i = i + 1
+        }
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_diff_sound`.
+    pub pure fn diff_with(inout self, other BitSet64)
+        ensures self.nbits == old(self.nbits) && self.words.len() == old(self.words.len())
+    {
+        let wc = self.words.len()
+        let owc = other.words.len()
+        let lim = if wc < owc { wc } else { owc }
+        var i = 0
+        while i < lim
+            invariant 0 <= i && i <= lim && self.words.len() == wc
+        {
+            if i < other.words.len() {
+                self.words[i] = self.words[i] & (other.words[i] ^ -1)
+            }
+            i = i + 1
+        }
+    }
+
+    pure fn is_disjoint_impl(self, other BitSet64) Bool {
+        let wc = self.words.len()
+        let owc = other.words.len()
+        let lim = if wc < owc { wc } else { owc }
+        var i = 0
+        while i < lim
+            invariant 0 <= i && i <= lim
+        {
+            if (self.words[i] & other.words[i]) != 0 {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_disjoint_iff`.
+    pub pure fn is_disjoint(self, other BitSet64) Bool {
+        self.is_disjoint_impl(other)
+    }
+
+    pure fn is_subset_of_impl(self, other BitSet64) Bool {
+        let wc = self.words.len()
+        let owc = other.words.len()
+        var i = 0
+        while i < wc
+            invariant 0 <= i && i <= wc
+        {
+            let sw = self.words[i]
+            if i < owc {
+                if (sw & (other.words[i] ^ -1)) != 0 {
+                    return false
+                }
+            } else if sw != 0 {
+                return false
+            }
+            i = i + 1
+        }
+        true
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_subset_iff`.
+    pub pure fn is_subset_of(self, other BitSet64) Bool {
+        self.is_subset_of_impl(other)
+    }
+
+    /// Maps an arbitrary 64-bit signed hash into `[0, self.nbits - 1]` safely.
+    pure fn bucket_of(self, h Int) Int
+        ensures result >= 0
+    {
+        if self.nbits <= 0 {
+            return 0
+        }
+        let pos_h = h & MAX_SYNTAX_INT
+        let r = pos_h % self.nbits
+        if r >= 0 { r } else { 0 }
+    }
+
+    /// Inserts a 2-hash Bloom fingerprint into `self` (zero false negatives proved in Lean 4).
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_bloom_no_false_negative`.
+    pub pure fn bloom_insert_pair(inout self, h1 Int, h2 Int)
+        ensures self.nbits == old(self.nbits) && self.words.len() == old(self.words.len())
+    {
+        if self.nbits <= 0 {
+            return
+        }
+        let b1 = self.bucket_of(h1)
+        let b2 = self.bucket_of(h2)
+        self.set(b1)
+        self.set(b2)
+    }
+
+    pure fn bloom_may_contain_pair_impl(self, h1 Int, h2 Int) Bool {
+        if self.nbits <= 0 {
+            return true
+        }
+        self.contains(self.bucket_of(h1)) && self.contains(self.bucket_of(h2))
+    }
+
+    /// Returns `false` ONLY when guaranteed absent; returns `true` if possibly present.
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_bitset64_bloom_monotone`.
+    pub pure fn bloom_may_contain_pair(self, h1 Int, h2 Int) Bool {
+        self.bloom_may_contain_pair_impl(h1, h2)
+    }
+}
+
+/// Compact closed 64-bit integer interval `[lo, hi]` for L0 dataflow & batch contract evaluation.
+pub record Interval64 {
+    pub lo Int
+    pub hi Int
+}
+
+impl Interval64 {
+    pub pure fn point(v Int) Interval64
+        ensures result.lo == v && result.hi == v
+    {
+        Interval64 { lo = v, hi = v }
+    }
+
+    pub pure fn range(lo Int, hi Int) Interval64
+        ensures result.lo == lo && result.hi == hi
+    {
+        Interval64 { lo = lo, hi = hi }
+    }
+
+    pub pure fn is_empty(self) Bool
+        ensures result == (self.lo > self.hi)
+    {
+        self.lo > self.hi
+    }
+
+    pub pure fn contains(self, x Int) Bool
+        ensures result == (self.lo <= x && x <= self.hi)
+    {
+        self.lo <= x && x <= self.hi
+    }
+
+    pub pure fn overlaps(self, other Interval64) Bool
+        ensures result == (self.lo <= self.hi && other.lo <= other.hi && self.lo <= other.hi && other.lo <= self.hi)
+    {
+        self.lo <= self.hi && other.lo <= other.hi && self.lo <= other.hi && other.lo <= self.hi
+    }
+
+    pure fn join_impl(self, other Interval64) Interval64 {
+        Interval64 {
+            lo = if self.lo <= other.lo { self.lo } else { other.lo }
+            hi = if self.hi >= other.hi { self.hi } else { other.hi }
+        }
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_interval64_sound`.
+    pub pure fn join(self, other Interval64) Interval64 {
+        self.join_impl(other)
+    }
+
+    pure fn meet_impl(self, other Interval64) Interval64 {
+        Interval64 {
+            lo = if self.lo >= other.lo { self.lo } else { other.lo }
+            hi = if self.hi <= other.hi { self.hi } else { other.hi }
+        }
+    }
+
+    /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_interval64_sound`.
+    pub pure fn meet(self, other Interval64) Interval64 {
+        self.meet_impl(other)
+    }
+
+    /// Checked interval addition (`None` on potential 64-bit signed overflow).
+    pub pure fn add_checked(self, other Interval64) Option[Interval64] {
+        let half = 4611686018427387903
+        if self.lo < -half || self.hi > half || other.lo < -half || other.hi > half {
+            return None
+        }
+        Some(Interval64 { lo = self.lo + other.lo, hi = self.hi + other.hi })
+    }
+
+    /// Checked interval subtraction (`None` on potential 64-bit signed overflow).
+    pub pure fn sub_checked(self, other Interval64) Option[Interval64] {
+        let half = 4611686018427387903
+        if self.lo < -half || self.hi > half || other.lo < -half || other.hi > half {
+            return None
+        }
+        Some(Interval64 { lo = self.lo - other.hi, hi = self.hi - other.lo })
+    }
+}

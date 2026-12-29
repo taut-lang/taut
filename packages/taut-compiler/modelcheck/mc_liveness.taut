@@ -381,7 +381,9 @@ impl McLivenessChecker {
         var taken_act_edge collections.Map[Text, EdgeId] = collections.Map.new()
         var taken_key_edge collections.Map[Text, EdgeId] = collections.Map.new()
         var ci = 0
-        while ci < len(comp) {
+        while ci < comp.len()
+            invariant ci >= 0
+        {
             let u = comp[ci]
             let outs = self.out_edges_of(u)
             var ei = 0
@@ -409,7 +411,9 @@ impl McLivenessChecker {
         var req_edges List[EdgeId] = []
         var req_states List[Int] = []
         var fi = 0
-        while fi < len(fairness) {
+        while fi < fairness.len()
+            invariant fi >= 0
+        {
             let fa = fairness[fi]
             match fa.kind {
                 WeakFair => {
@@ -422,7 +426,9 @@ impl McLivenessChecker {
                                 // Check whether some state in `comp` disables `fa.action_name`
                                 var disabler Option[Int] = None
                                 var k = 0
-                                while k < len(comp) {
+                                while k < comp.len()
+                                    invariant k >= 0
+                                {
                                     if !self.state_enables_action(comp[k], fa.action_name) {
                                         disabler = Some(comp[k])
                                         break
@@ -441,10 +447,14 @@ impl McLivenessChecker {
                         var seen_wk collections.Map[Text, Bool] = collections.Map.new()
                         var cand_keys List[Text] = []
                         var ck = 0
-                        while ck < len(comp) {
+                        while ck < comp.len()
+                            invariant ck >= 0
+                        {
                             let ks = self.state_enabled_action_keys(comp[ck], fa.action_name)
                             var j = 0
-                            while j < len(ks) {
+                            while j < ks.len()
+                                invariant j >= 0
+                            {
                                 if !(seen_wk.get(ks[j]) ?? false) {
                                     seen_wk.set(ks[j], true)
                                     cand_keys.push(ks[j])
@@ -454,7 +464,9 @@ impl McLivenessChecker {
                             ck = mc_step_inc(ck)
                         }
                         var ki = 0
-                        while ki < len(cand_keys) {
+                        while ki < cand_keys.len()
+                            invariant ki >= 0
+                        {
                             let ekey = cand_keys[ki]
                             match taken_key_edge.get(ekey) {
                                 Some(eid) => {
@@ -463,7 +475,9 @@ impl McLivenessChecker {
                                 None => {
                                     var disabler Option[Int] = None
                                     var k = 0
-                                    while k < len(comp) {
+                                    while k < comp.len()
+                                        invariant k >= 0
+                                    {
                                         if !self.state_enables_event_key(comp[k], ekey) {
                                             disabler = Some(comp[k])
                                             break
@@ -489,7 +503,9 @@ impl McLivenessChecker {
                             None => {
                                 var bad_nodes List[Int] = []
                                 var k = 0
-                                while k < len(comp) {
+                                while k < comp.len()
+                                    invariant k >= 0
+                                {
                                     if self.state_enables_action(comp[k], fa.action_name) {
                                         bad_nodes.push(comp[k])
                                     }
@@ -505,10 +521,14 @@ impl McLivenessChecker {
                         var seen_k collections.Map[Text, Bool] = collections.Map.new()
                         var all_keys List[Text] = []
                         var k = 0
-                        while k < len(comp) {
+                        while k < comp.len()
+                            invariant k >= 0
+                        {
                             let ks = self.state_enabled_action_keys(comp[k], fa.action_name)
                             var j = 0
-                            while j < len(ks) {
+                            while j < ks.len()
+                                invariant j >= 0
+                            {
                                 if !(seen_k.get(ks[j]) ?? false) {
                                     seen_k.set(ks[j], true)
                                     all_keys.push(ks[j])
@@ -520,7 +540,9 @@ impl McLivenessChecker {
                         var bad_marked = McLivenessChecker.make_bool_vec(len(self.graph.states), false)
                         var bad_nodes List[Int] = []
                         var ki = 0
-                        while ki < len(all_keys) {
+                        while ki < all_keys.len()
+                            invariant ki >= 0
+                        {
                             let ekey = all_keys[ki]
                             match taken_key_edge.get(ekey) {
                                 Some(eid) => {
@@ -528,7 +550,9 @@ impl McLivenessChecker {
                                 }
                                 None => {
                                     var s = 0
-                                    while s < len(comp) {
+                                    while s < comp.len()
+                                        invariant s >= 0
+                                    {
                                         let sid = comp[s]
                                         if !McLivenessChecker.bool_at(bad_marked, sid)
                                             && self.state_enables_event_key(sid, ekey) {
