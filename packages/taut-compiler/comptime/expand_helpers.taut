@@ -1089,7 +1089,7 @@ pure fn collect_generic_param_names(base List[Text], tps List[Text]) List[Text] 
 }
 
 /// Returns `true` iff expression `eid` references any identifier in `names` (e.g. generic type parameter `DType`).
-pure fn expr_mentions_any_ident(arena syntax.AstArena, eid syntax.ExprId, names List[Text], depth Int) Bool {
+pure fn ct_expr_mentions_any_ident(arena syntax.AstArena, eid syntax.ExprId, names List[Text], depth Int) Bool {
     if !eid.is_some() || names.len() == 0 || depth > 32 {
         return false
     }
@@ -1102,12 +1102,12 @@ pure fn expr_mentions_any_ident(arena syntax.AstArena, eid syntax.ExprId, names 
         return list_contains_name(names, e.text)
     }
     let nd = ct_step_inc(depth)
-    if expr_mentions_any_ident(arena, e.lhs, names, nd) { return true }
-    if expr_mentions_any_ident(arena, e.rhs, names, nd) { return true }
-    if expr_mentions_any_ident(arena, e.cond, names, nd) { return true }
+    if ct_expr_mentions_any_ident(arena, e.lhs, names, nd) { return true }
+    if ct_expr_mentions_any_ident(arena, e.rhs, names, nd) { return true }
+    if ct_expr_mentions_any_ident(arena, e.cond, names, nd) { return true }
     var ai = 0
     while ai < e.args.len() {
-        if expr_mentions_any_ident(arena, e.args[ai], names, nd) { return true }
+        if ct_expr_mentions_any_ident(arena, e.args[ai], names, nd) { return true }
         ai = ct_step_inc(ai)
     }
     false
@@ -1198,7 +1198,7 @@ pure fn comptime_if_depends_on_generic_params_scan(
         if ie.kind.tag() != syntax.ExprKind.ExIf.tag() {
             break
         }
-        if expr_mentions_any_ident(arena, ie.cond, gparams, 0) {
+        if ct_expr_mentions_any_ident(arena, ie.cond, gparams, 0) {
             return true
         }
         cur = ie.rhs

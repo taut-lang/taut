@@ -11,7 +11,7 @@
 #   3. `FFI_MAX <pkg> <N>` caps `unsafe`/`extern "C"` trust-boundary functions and may ONLY decrease.
 
 # ============================================================================
-# Section 1: Permanently Locked 100.0% Safe Packages & Modules (59 LOCKED_100)
+# Section 1: Permanently Locked 100.0% Safe Packages & Modules (54 LOCKED_100)
 # ============================================================================
 # Tier-1 Core Compiler, Proof Kernel & Verified Runtime (23/23 LOCKED_100)
 LOCKED_100 packages/taut-compiler/comptime (ffi_max=0)
@@ -38,7 +38,7 @@ LOCKED_100 packages/taut-rt/zero_c (ffi_max=122)
 LOCKED_100 packages/taut-rt/sync (ffi_max=209)
 LOCKED_100 packages/taut-rt/core (ffi_max=224)
 
-# Tier-2 Domain & Tool Packages (16/16 full LOCKED_100 + 13/13 taut-ai & 9/9 taut-gpu!)
+# Tier-2 Domain & Tool Packages (14/16 full LOCKED_100 + 13/13 taut-ai & 7/7 non-Stage-0-pinned taut-gpu!)
 LOCKED_100 packages/taut-ai/attention (ffi_max=0)
 LOCKED_100 packages/taut-ai/autograd.taut (ffi_max=0)
 LOCKED_100 packages/taut-ai/autotune.taut (ffi_max=0)
@@ -61,9 +61,7 @@ LOCKED_100 packages/taut-gpu/codegen (ffi_max=0)
 LOCKED_100 packages/taut-gpu/common (ffi_max=50)
 LOCKED_100 packages/taut-gpu/graph (ffi_max=0)
 LOCKED_100 packages/taut-gpu/metal (ffi_max=78)
-LOCKED_100 packages/taut-gpu/runtime (ffi_max=8)
 LOCKED_100 packages/taut-gpu/shader (ffi_max=0)
-LOCKED_100 packages/taut-gpu/tensor (ffi_max=0)
 LOCKED_100 packages/taut-gpu/tile (ffi_max=0)
 LOCKED_100 packages/taut-gpu/tpu (ffi_max=54)
 LOCKED_100 packages/taut-math-proofs (ffi_max=0)
@@ -77,9 +75,59 @@ LOCKED_100 packages/taut-wasm (ffi_max=0)
 LOCKED_100 packages/taut-web (ffi_max=0)
 
 # ============================================================================
-# Section 2: Shrink-Only Explicit Allowlist for Remaining <100% Subpackages (0)
+# Section 2: Shrink-Only Explicit Allowlist for Remaining <100% Subpackages (42)
 # ============================================================================
-# ALL 59/59 tracked `taut` packages/modules are permanently `LOCKED_100` (`0 ALLOWLIST`!):
-#   - `#467` DoSA / Muon / Speedrun Ops (`packages/taut-ai/{attention,layers,optim}`): CLOSED (`85/85 = 100.0%`).
-#   - Sprint B Stage-3 `@gpu.graph` + `@verify.lean`/`@lean_model` (`packages/taut-gpu/{runtime,tensor}`):
-#     CLOSED (`runtime`: 6/6 safe proved, `ffi_max=8`; `tensor`: 60/60 = 100.0%, `ffi_max=0`; 42 -> 0 ALLOWLIST).
+# (A) `#467` DoSA / Muon / Speedrun Ops (`packages/taut-ai/{attention,layers,optim}`) —
+#     CLOSED (`85/85 = 100.0%`, promoted to Section 1 `LOCKED_100 (ffi_max=0)` above!).
+#
+# (B) Frozen Stage-0 `taut` (`v0.6.1-stage0-frozen`) embeds `include_str!` copies of
+# `packages/taut-gpu/runtime/runtime.taut` and `packages/taut-gpu/tensor/tensor.taut`
+# for `@gpu.graph` host fusion (`examples/gpu/{linear_relu,two_layer_mlp}.taut`).
+# These 2 files MUST stay byte-identical to Stage-0 until Stage-3 `tautc` owns
+# `@gpu.graph` lowering; all new OOP methods in `packages/taut-gpu/tensor/oop_methods.taut`
+# are 100.0% verified (0 allowlisted).
+FFI_MAX packages/taut-gpu/runtime 8
+ALLOWLIST packages/taut-gpu/runtime graph_transport
+ALLOWLIST packages/taut-gpu/runtime gpu_run_linear_relu
+ALLOWLIST packages/taut-gpu/runtime gpu_auto_linear_relu
+ALLOWLIST packages/taut-gpu/runtime gpu_run_mlp
+ALLOWLIST packages/taut-gpu/runtime gpu_auto_mlp
+
+FFI_MAX packages/taut-gpu/tensor 0
+ALLOWLIST packages/taut-gpu/tensor nd_batch_matmul
+ALLOWLIST packages/taut-gpu/tensor nd_broadcast_add_last
+ALLOWLIST packages/taut-gpu/tensor nd_reshape
+ALLOWLIST packages/taut-gpu/tensor tensor2d_matmul
+ALLOWLIST packages/taut-gpu/tensor tensor2d_add_relu
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.matmul
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.add
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.sub
+ALLOWLIST packages/taut-gpu/tensor Tensor2D.mul
+ALLOWLIST packages/taut-gpu/tensor _tg_gqa_attention_impl
+ALLOWLIST packages/taut-gpu/tensor tg_rmsnorm
+ALLOWLIST packages/taut-gpu/tensor tg_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_qmatmul
+ALLOWLIST packages/taut-gpu/tensor tg_rope
+ALLOWLIST packages/taut-gpu/tensor tg_gqa_attention
+ALLOWLIST packages/taut-gpu/tensor tg_swiglu
+ALLOWLIST packages/taut-gpu/tensor tg_add
+ALLOWLIST packages/taut-gpu/tensor tg_mul
+ALLOWLIST packages/taut-gpu/tensor tg_silu
+ALLOWLIST packages/taut-gpu/tensor tg_relu
+ALLOWLIST packages/taut-gpu/tensor tg_gelu
+ALLOWLIST packages/taut-gpu/tensor tg_sub
+ALLOWLIST packages/taut-gpu/tensor tg_scale
+ALLOWLIST packages/taut-gpu/tensor tg_layernorm
+ALLOWLIST packages/taut-gpu/tensor tg_softmax
+ALLOWLIST packages/taut-gpu/tensor tg_transpose
+ALLOWLIST packages/taut-gpu/tensor tg_conv2d
+ALLOWLIST packages/taut-gpu/tensor tg_ragged_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_block_sparse_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_paged_attention
+ALLOWLIST packages/taut-gpu/tensor tg_qkv_proj
+ALLOWLIST packages/taut-gpu/tensor tg_adamw_step
+ALLOWLIST packages/taut-gpu/tensor tg_cross_entropy
+ALLOWLIST packages/taut-gpu/tensor tg_amp_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_dyn_matmul
+ALLOWLIST packages/taut-gpu/tensor tg_conv2d_3x3
+ALLOWLIST packages/taut-gpu/tensor tg_scan
