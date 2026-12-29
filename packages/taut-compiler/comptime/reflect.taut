@@ -784,8 +784,71 @@ impl ComptimeContext {
             None => {}
         }
         // 3. Primitive scalar & pointer types (target-width aware; fail closed on unknown types!)
-        let (prim_head, _) = split_generic_type_parts(name)
-        let (sz, al) = target_scalar_size_align(name, self.target.ptr_bytes)
+        let (prim_head, prim_args) = split_generic_type_parts(name)
+        var (sz, al) = target_scalar_size_align(name, self.target.ptr_bytes)
+        // `@layout.niche(...)` zero-overhead `Option[NominalInt]` / `Option[ReprEnum]` layout (D-78):
+        // `Option[T]` shrinks to `T`'s exact size & align when `T` carries `@layout.niche(...)`!
+        if prim_head == "Option" && prim_args.len() == 1 {
+            let inner_nm = prim_args[0].trim()
+            if !inner_nm.is_empty() && !inner_nm.contains(",") {
+                var niche_resolved = false
+                match self.lookup_alias_entry_in_file(chain.owner_pkg, chain.owner_file, inner_nm) {
+                    Some(ae) => match self.get_decl(ae.decl_id) {
+                        Some(ad) => {
+                            var ai = 0
+                            while ai < ad.attrs.len() {
+                                if ad.attrs[ai].path == "layout.niche" {
+                                    let inner_chain = self.resolve_alias_chain_in_file_checked(
+                                        ae.pkg_name,
+                                        ae.file_path,
+                                        ad.name,
+                                        true,
+                                        sp
+                                    )?
+                                    let (isz, ial) = target_scalar_size_align(
+                                        inner_chain.base_name,
+                                        self.target.ptr_bytes
+                                    )
+                                    if isz > 0 && ial > 0 {
+                                        sz = isz
+                                        al = ial
+                                        niche_resolved = true
+                                    }
+                                    break
+                                }
+                                ai = ct_step_inc(ai)
+                            }
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+                if !niche_resolved {
+                    match self.lookup_enum_in_file_scope(chain.owner_pkg, chain.owner_file, inner_nm) {
+                        Some(ee) => match self.get_decl(ee.decl_id) {
+                            Some(ed) => {
+                                var ai = 0
+                                while ai < ed.attrs.len() {
+                                    if ed.attrs[ai].path == "layout.niche" {
+                                        match self.build_enum_type_info_entry(ee, sp)? {
+                                            Some(eti) => if eti.size > 0 && eti.align > 0 {
+                                                sz = eti.size
+                                                al = eti.align
+                                            }
+                                            None => {}
+                                        }
+                                        break
+                                    }
+                                    ai = ct_step_inc(ai)
+                                }
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
         let prim_kind = match prim_head {
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "CInt" => "Int"
             "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "CUInt" => "UInt"

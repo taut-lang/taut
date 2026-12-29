@@ -651,6 +651,9 @@ impl AstLowerer {
                     lo = 0
                     has_hi = false
                     hi = 0
+                    has_niche = false
+                    niche_val = 0
+                    where_expr_raw = 0
             })
         }
         true

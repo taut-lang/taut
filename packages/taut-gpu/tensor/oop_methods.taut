@@ -171,7 +171,81 @@ impl Tensor2D[Float16] {
     }
 }
 
+impl[DType] Tensor2D[DType] {
+    /// Compile-time shape- & DType-verified matrix multiplication (`x @ w`): `[M, K, DType] @ [K, N, DType] -> [M, N, DType]`.
+    /// Statically proves `self.cols == rhs.rows` (`E0440`), matching `DType` (`E0205`), and shape across Float32, Float16, BFloat16, and Float64.
+    @verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_matmul_sound")
+    pub pure fn matmul(self, rhs Tensor2D[DType]) Tensor2D[DType]
+        requires self.rows <= 4096 && self.cols <= 4096 && rhs.cols <= 4096
+        requires self.cols == rhs.rows
+        requires self.data.len() == self.rows * self.cols && rhs.data.len() == rhs.rows * rhs.cols
+        ensures result.rows == self.rows && result.cols == rhs.cols && result.data.len() == self.rows * rhs.cols
+    {
+        tg_matmul(self, rhs)
+    }
+}
+
 impl Tensor2D {
+    /// Compile-time shape-verified elementwise addition (`a + b`, supporting `[R, C] + [R, C]` and `[R, C] + [1, C]` broadcast).
+    @verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tensor2d_elemwise_broadcast_sound")
+    pub pure fn add(self, rhs Tensor2D) Tensor2D
+        requires self.rows <= 4096 && self.cols <= 4096
+        requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
+        requires self.data.len() == self.rows * self.cols && rhs.data.len() == rhs.rows * rhs.cols
+        ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
+    {
+        let total = self.rows * self.cols
+        let zero Float32 = 0.0
+        var out List[Float32] = list_filled(total, zero)
+        var i = 0
+        while i < total invariant out.len() == total {
+            let j = if rhs.rows == 1 { i % rhs.cols } else { i }
+            out[i] = self.data[i] + rhs.data[j]
+            i += 1
+        }
+        Tensor2D { rows = self.rows, cols = self.cols, data = out }
+    }
+
+    /// Compile-time shape-verified elementwise subtraction (`a - b`, supporting `[R, C] - [R, C]` and `[R, C] - [1, C]` broadcast).
+    @verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tensor2d_elemwise_broadcast_sound")
+    pub pure fn sub(self, rhs Tensor2D) Tensor2D
+        requires self.rows <= 4096 && self.cols <= 4096
+        requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
+        requires self.data.len() == self.rows * self.cols && rhs.data.len() == rhs.rows * rhs.cols
+        ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
+    {
+        let total = self.rows * self.cols
+        let zero Float32 = 0.0
+        var out List[Float32] = list_filled(total, zero)
+        var i = 0
+        while i < total invariant out.len() == total {
+            let j = if rhs.rows == 1 { i % rhs.cols } else { i }
+            out[i] = self.data[i] - rhs.data[j]
+            i += 1
+        }
+        Tensor2D { rows = self.rows, cols = self.cols, data = out }
+    }
+
+    /// Compile-time shape-verified elementwise Hadamard product (`a * b`, supporting `[R, C] * [R, C]` and `[R, C] * [1, C]` broadcast).
+    @verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tensor2d_elemwise_broadcast_sound")
+    pub pure fn mul(self, rhs Tensor2D) Tensor2D
+        requires self.rows <= 4096 && self.cols <= 4096
+        requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
+        requires self.data.len() == self.rows * self.cols && rhs.data.len() == rhs.rows * rhs.cols
+        ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
+    {
+        let total = self.rows * self.cols
+        let zero Float32 = 0.0
+        var out List[Float32] = list_filled(total, zero)
+        var i = 0
+        while i < total invariant out.len() == total {
+            let j = if rhs.rows == 1 { i % rhs.cols } else { i }
+            out[i] = self.data[i] * rhs.data[j]
+            i += 1
+        }
+        Tensor2D { rows = self.rows, cols = self.cols, data = out }
+    }
+
     /// Converts a `Tensor2D[Float32]` to compact 2-byte `Tensor2D[Float16]` (half RAM/VRAM!).
     pub pure fn to_f16(self) Tensor2D[DType = Float16]
         requires self.rows <= 4096 && self.cols <= 4096

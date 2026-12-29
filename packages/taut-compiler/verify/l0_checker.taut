@@ -675,9 +675,7 @@ impl L0Verifier {
             } else {
                 pty.name
             }
-            if self.is_unoverridden_nominal_raw_fast(effective_tn, types) {
-                env.add_nominal_raw_var(p.name)
-            }
+            self.seed_nominal_var_facts(arena, p.name, effective_tn, env, types)
             if p.ty.is_some() {
                 let p_fn_inouts = resolve_fn_type_param_inouts_indexed(arena, p.ty, types, 0)
                 if p_fn_inouts.len() > 0 {

@@ -20,15 +20,15 @@ pure fn is_diverging_call_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
     if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
         match arena_get_expr(arena, en.lhs) {
             Some(cn) => {
-                if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                    return cn.text == "panic" || cn.text == "unreachable"
+                if cn.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
+                    return cn.text.match("panic" | "unreachable" | "tg_host_unsupported")
                 }
             }
             None => {}
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
-        if en.text == "panic" || en.text == "unreachable" {
+        if en.text.match("panic" | "unreachable" | "tg_host_unsupported") {
             return true
         }
     }

@@ -1138,18 +1138,10 @@ pub record MirBlock {
 
 impl MirBlock {
     pub pure fn new(id MirBlockId, label Text) MirBlock {
-        MirBlock {
-            id = id
-            label = label
-            params = []
-            insts = []
-            term = MirTerm.unset()
-        }
+        MirBlock { id = id, label = label, params = [], insts = [], term = MirTerm.unset() }
     }
 
-    pure fn is_terminated(self) Bool {
-        self.term.kind.tag() != MirTermKind.TermUnset.tag()
-    }
+    pure fn is_terminated(self) Bool { self.term.kind.tag() != MirTermKind.TermUnset.tag() }
 }
 
 pub record MirParam {
@@ -1184,12 +1176,15 @@ pub record MirEnumDef {
 }
 
 pub record MirDistinctDef {
-    pub name    Text
-    pub base_ty MirType
-    pub has_lo  Bool
-    pub lo      Int
-    pub has_hi  Bool
-    pub hi      Int
+    pub name           Text
+    pub base_ty        MirType
+    pub has_lo         Bool
+    pub lo             Int
+    pub has_hi         Bool
+    pub hi             Int
+    pub has_niche      Bool
+    pub niche_val      Int
+    pub where_expr_raw Int
 }
 
 @ffi.repr(UInt8)

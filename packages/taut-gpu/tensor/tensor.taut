@@ -18,6 +18,7 @@
 
 import std.core as types
 import std.math as sqrt
+import std.verify
 import taut_gpu.attr as gpu
 
 /// Quantized & low-precision dependent element DType markers for declarative `@gpu.graph` tensors.
@@ -110,6 +111,7 @@ pub pure fn nd_transpose_2d[DType](
 
 /// Compile-time verified Batched Matrix Multiplication:
 /// `A: Tensor3D[B, M, K]`, `B: Tensor3D[B, K, N]` -> `Tensor3D[B, M, N]` (proves `len(result.data) == b * m * n`!).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_nd_batch_matmul_sound")
 pub pure fn nd_batch_matmul(
     a NdTensor[Float32],
     b NdTensor[Float32],
@@ -152,6 +154,7 @@ pub pure fn nd_batch_matmul(
 }
 
 /// Compile-time verified Last-Axis Broadcast Add (`Tensor[...Leading, D] + Tensor[D] -> Tensor[...Leading, D]`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_nd_broadcast_add_last_sound")
 pub pure fn nd_broadcast_add_last(
     x NdTensor[Float32],
     bias NdTensor[Float32],
@@ -307,6 +310,7 @@ pub pure fn nd_tensor_zeros_f16(
 /// Zero-copy-friendly verified N-D reshape: preserves backing element count (`len(result.data) == len(t.data)`),
 /// so `let r Tensor[6, 4] = nd_reshape(t, [6, 4])` proves `prod([1,1,2,3,4]) == prod([6,4])` (`24 == 24`)
 /// at compile time and rejects `Tensor[5, 5]` (`24 != 25`) with a Z3 counterexample!
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_nd_reshape_sound")
 pub pure fn nd_reshape[DType](
     t NdTensor[DType],
     new_shape List[types.Positive[Int]],
@@ -318,6 +322,7 @@ pub pure fn nd_reshape[DType](
 
 /// Verified Matrix Multiplication `C[M, N] = A[M, K] * B[K, N]`.
 /// Statically enforces `a.cols == b.rows` and proves every 2D index access in bounds!
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tensor2d_matmul_sound")
 pub pure fn tensor2d_matmul(a Tensor2D, b Tensor2D) Tensor2D
     requires a.rows <= 4096 && a.cols <= 4096 && b.cols <= 4096
     requires a.cols == b.rows
@@ -351,6 +356,7 @@ pub pure fn tensor2d_matmul(a Tensor2D, b Tensor2D) Tensor2D
 }
 
 /// Verified elementwise fused `ReLU(A + B)` with dense or one-row bias.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tensor2d_add_relu_sound")
 pub pure fn tensor2d_add_relu(a Tensor2D, b Tensor2D) Tensor2D
     requires a.rows <= 4096 && a.cols <= 4096
     requires (b.rows == 1 || a.rows == b.rows) && a.cols == b.cols
@@ -370,77 +376,7 @@ pub pure fn tensor2d_add_relu(a Tensor2D, b Tensor2D) Tensor2D
     Tensor2D { rows = a.rows, cols = a.cols, data = out }
 }
 
-impl[DType] Tensor2D[DType] {
-    /// Compile-time shape- & DType-verified matrix multiplication (`x @ w`): `[M, K, DType] @ [K, N, DType] -> [M, N, DType]`.
-    /// Statically proves `self.cols == rhs.rows` (`E0440`), matching `DType` (`E0205`), and shape across Float32, Float16, BFloat16, and Float64.
-    pub pure fn matmul(self, rhs Tensor2D[DType]) Tensor2D[DType]
-        requires self.rows <= 4096 && self.cols <= 4096 && rhs.cols <= 4096
-        requires self.cols == rhs.rows
-        requires len(self.data) == self.rows * self.cols && len(rhs.data) == rhs.rows * rhs.cols
-        ensures result.rows == self.rows && result.cols == rhs.cols && len(result.data) == self.rows * rhs.cols
-    {
-        tg_matmul(self, rhs)
-    }
-}
-
-impl Tensor2D {
-    /// Compile-time shape-verified elementwise addition (`a + b`, supporting `[R, C] + [R, C]` and `[R, C] + [1, C]` broadcast).
-    pub pure fn add(self, rhs Tensor2D) Tensor2D
-        requires self.rows <= 4096 && self.cols <= 4096
-        requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
-        requires len(self.data) == self.rows * self.cols && len(rhs.data) == rhs.rows * rhs.cols
-        ensures result.rows == self.rows && result.cols == self.cols && len(result.data) == self.rows * self.cols
-    {
-        let total = self.rows * self.cols
-        let zero Float32 = 0.0
-        var out List[Float32] = list_filled(total, zero)
-        var i = 0
-        while i < total invariant len(out) == total {
-            let j = if rhs.rows == 1 { i % rhs.cols } else { i }
-            out[i] = self.data[i] + rhs.data[j]
-            i += 1
-        }
-        Tensor2D { rows = self.rows, cols = self.cols, data = out }
-    }
-
-    /// Compile-time shape-verified elementwise subtraction (`a - b`, supporting `[R, C] - [R, C]` and `[R, C] - [1, C]` broadcast).
-    pub pure fn sub(self, rhs Tensor2D) Tensor2D
-        requires self.rows <= 4096 && self.cols <= 4096
-        requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
-        requires len(self.data) == self.rows * self.cols && len(rhs.data) == rhs.rows * rhs.cols
-        ensures result.rows == self.rows && result.cols == self.cols && len(result.data) == self.rows * self.cols
-    {
-        let total = self.rows * self.cols
-        let zero Float32 = 0.0
-        var out List[Float32] = list_filled(total, zero)
-        var i = 0
-        while i < total invariant len(out) == total {
-            let j = if rhs.rows == 1 { i % rhs.cols } else { i }
-            out[i] = self.data[i] - rhs.data[j]
-            i += 1
-        }
-        Tensor2D { rows = self.rows, cols = self.cols, data = out }
-    }
-
-    /// Compile-time shape-verified elementwise Hadamard product (`a * b`, supporting `[R, C] * [R, C]` and `[R, C] * [1, C]` broadcast).
-    pub pure fn mul(self, rhs Tensor2D) Tensor2D
-        requires self.rows <= 4096 && self.cols <= 4096
-        requires (rhs.rows == 1 || self.rows == rhs.rows) && self.cols == rhs.cols
-        requires len(self.data) == self.rows * self.cols && len(rhs.data) == rhs.rows * rhs.cols
-        ensures result.rows == self.rows && result.cols == self.cols && len(result.data) == self.rows * self.cols
-    {
-        let total = self.rows * self.cols
-        let zero Float32 = 0.0
-        var out List[Float32] = list_filled(total, zero)
-        var i = 0
-        while i < total invariant len(out) == total {
-            let j = if rhs.rows == 1 { i % rhs.cols } else { i }
-            out[i] = self.data[i] * rhs.data[j]
-            i += 1
-        }
-        Tensor2D { rows = self.rows, cols = self.cols, data = out }
-    }
-}
+// `impl[DType] Tensor2D[DType]` (`matmul`) and `impl Tensor2D` (`add`, `sub`, `mul`) live in `oop_methods.taut`.
 
 // ===== Declarative Dependent-Typed Tensor Dataflow Graph Primitives (`@gpu.graph`) =====
 // Pure shape-carrying ops verified by Z3 at compile time and lowered by Taut's Tensor Dataflow
@@ -501,6 +437,7 @@ pure fn _tg_cos_f64(x Float) Float {
     _tg_sin_f64(x + 1.5707963267948966)
 }
 
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_gqa_attention_sound")
 pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Tensor2D[DType]) Tensor2D[DType]
     requires q.rows == k.rows && k.rows == v.rows && k.cols == v.cols && q.cols % k.cols == 0
     requires len(q.data) == q.rows * q.cols
@@ -574,6 +511,7 @@ pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Te
 
 /// Row-wise weighted RMS normalization with epsilon 1e-5. Accumulate narrow
 /// floating-point inputs in Float32 and Float64 inputs in Float64.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_rmsnorm_sound")
 pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DType]
     requires nw.rows == 1 && nw.cols == x.cols && len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -627,6 +565,7 @@ pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DT
 
 /// [Host CPU: Implemented for Float32 / Float / Float64 / Float16 / BFloat16; non-float fails explicitly]
 /// Exact dense 2D matrix multiplication `C[M, N] = A[M, K] @ B[K, N]` (FP64 accumulation -> `DType`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_matmul_sound")
 pub pure fn tg_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
     requires a.cols == b.rows && len(a.data) == a.rows * a.cols && len(b.data) == b.rows * b.cols
     ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
@@ -663,6 +602,7 @@ pub pure fn tg_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DTyp
 /// Mixed-precision quantized matrix multiply (`Act[M, K] @ Weight[K, N] -> Act[M, N]`).
 /// Dense floating-point / integer weights execute via exact CPU host reference; packed GPU-only
 /// superblocks (`Q4_0`, `Int4`) fail explicitly via `tg_host_unsupported("tg_qmatmul")` on CPU.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_qmatmul_sound")
 pub pure fn tg_qmatmul[ActDType, WeightDType](a Tensor2D[ActDType], b Tensor2D[WeightDType]) Tensor2D[ActDType]
     requires a.cols == b.rows && len(a.data) == a.rows * a.cols && len(b.data) == b.rows * b.cols
     ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
@@ -698,6 +638,7 @@ pub pure fn tg_qmatmul[ActDType, WeightDType](a Tensor2D[ActDType], b Tensor2D[W
 }
 
 /// Declarative Rotary Position Embedding (RoPE) with exact CPU reference matching Metal/IREE shaders.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_rope_sound")
 pub pure fn tg_rope[DType](x Tensor2D[DType]) Tensor2D[DType]
     requires len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -739,6 +680,7 @@ pub pure fn tg_rope[DType](x Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Declarative Grouped-Query Attention (GQA) with exact causal CPU reference matching GPU shaders.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_gqa_attention_sound")
 pub pure fn tg_gqa_attention[DType](q Tensor2D[DType], k Tensor2D[DType], v Tensor2D[DType]) Tensor2D[DType]
     requires q.rows == k.rows && k.rows == v.rows && k.cols == v.cols && q.cols % k.cols == 0
     requires len(q.data) == q.rows * q.cols
@@ -748,6 +690,7 @@ pub pure fn tg_gqa_attention[DType](q Tensor2D[DType], k Tensor2D[DType], v Tens
 }
 
 /// Dense floating-point CPU reference for SwiGLU (`SiLU(gate) * up`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_elemwise_binary_sound")
 pub pure fn tg_swiglu[DType](gate Tensor2D[DType], up Tensor2D[DType]) Tensor2D[DType]
     requires gate.rows == up.rows && gate.cols == up.cols && len(gate.data) == gate.rows * gate.cols
     ensures result.rows == gate.rows && result.cols == gate.cols && len(result.data) == gate.rows * gate.cols
@@ -771,6 +714,7 @@ pub pure fn tg_swiglu[DType](gate Tensor2D[DType], up Tensor2D[DType]) Tensor2D[
 }
 
 /// Dense floating-point CPU reference.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_add_broadcast_sound")
 pub pure fn tg_add[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
     requires (a.rows == b.rows || b.rows == 1) && a.cols == b.cols && len(a.data) == a.rows * a.cols
     ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.rows * a.cols
@@ -793,6 +737,7 @@ pub pure fn tg_add[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Dense floating-point CPU reference for elementwise multiplication.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_elemwise_binary_sound")
 pub pure fn tg_mul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
     requires a.rows == b.rows && a.cols == b.cols && len(a.data) == a.rows * a.cols
     ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.rows * a.cols
@@ -814,6 +759,7 @@ pub pure fn tg_mul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Dense floating-point CPU reference for SiLU (`x / (1 + exp(-x))`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_elemwise_unary_sound")
 pub pure fn tg_silu[DType](x Tensor2D[DType]) Tensor2D[DType]
     requires len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -832,6 +778,7 @@ pub pure fn tg_silu[DType](x Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Dense floating-point CPU reference.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_elemwise_unary_sound")
 pub pure fn tg_relu[DType](x Tensor2D[DType]) Tensor2D[DType]
     requires len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -850,6 +797,7 @@ pub pure fn tg_relu[DType](x Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Dense floating-point CPU reference for tanh-approx GELU.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_elemwise_unary_sound")
 pub pure fn tg_gelu[DType](x Tensor2D[DType]) Tensor2D[DType]
     requires len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -871,6 +819,7 @@ pub pure fn tg_gelu[DType](x Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Dense floating-point CPU reference for elementwise subtraction.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_elemwise_binary_sound")
 pub pure fn tg_sub[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
     requires a.rows == b.rows && a.cols == b.cols && len(a.data) == a.rows * a.cols
     ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.rows * a.cols
@@ -893,6 +842,7 @@ pub pure fn tg_sub[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 
 /// Dense floating-point CPU reference for elementwise scaling. Float64 tensors retain the full scalar precision.
 /// For narrower tensors, the factor uses the Float32 representation carried by Tile-IR.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_elemwise_unary_sound")
 pub pure fn tg_scale[DType](x Tensor2D[DType], factor Float) Tensor2D[DType]
     requires len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -919,6 +869,7 @@ pub pure fn tg_scale[DType](x Tensor2D[DType], factor Float) Tensor2D[DType]
 }
 
 /// Dense floating-point CPU reference for row-wise weighted LayerNorm (`eps = 1e-5`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_layernorm_sound")
 pub pure fn tg_layernorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DType]
     requires nw.rows == 1 && nw.cols == x.cols && len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -961,6 +912,7 @@ pub pure fn tg_layernorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[
 }
 
 /// Dense floating-point CPU reference for numerically stable row-wise Softmax.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_softmax_sound")
 pub pure fn tg_softmax[DType](x Tensor2D[DType]) Tensor2D[DType]
     requires len(x.data) == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && len(result.data) == x.rows * x.cols
@@ -998,6 +950,7 @@ pub pure fn tg_softmax[DType](x Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Dense CPU reference for 2D Matrix Transpose (`[R, C] -> [C, R]`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_transpose_sound")
 pub pure fn tg_transpose[DType](x Tensor2D[DType]) Tensor2D[DType]
     requires len(x.data) == x.rows * x.cols
     ensures result.rows == x.cols && result.cols == x.rows && len(result.data) == x.rows * x.cols
@@ -1017,6 +970,7 @@ pub pure fn tg_transpose[DType](x Tensor2D[DType]) Tensor2D[DType]
 }
 
 /// Dense floating-point CPU reference for 1x1 / im2col Conv2d (`x @ w`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_matmul_sound")
 pub pure fn tg_conv2d[DType](x Tensor2D[DType], w Tensor2D[DType]) Tensor2D[DType]
     requires x.cols == w.rows && len(x.data) == x.rows * x.cols && len(w.data) == w.rows * w.cols
     ensures result.rows == x.rows && result.cols == w.cols && len(result.data) == x.rows * w.cols
@@ -1025,6 +979,7 @@ pub pure fn tg_conv2d[DType](x Tensor2D[DType], w Tensor2D[DType]) Tensor2D[DTyp
 }
 
 /// Dense floating-point CPU reference for Ragged-Batch MatMul (`valid_pct` packed tokens).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_matmul_sound")
 pub pure fn tg_ragged_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], valid_pct Int) Tensor2D[DType]
     requires a.cols == b.rows && len(a.data) == a.rows * a.cols && len(b.data) == b.rows * b.cols
     ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
@@ -1034,6 +989,7 @@ pub pure fn tg_ragged_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], valid_
 }
 
 /// Dense floating-point CPU reference for Structured Block-Sparse MatMul.
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_matmul_sound")
 pub pure fn tg_block_sparse_matmul[DType](
     a Tensor2D[DType],
     b Tensor2D[DType],
@@ -1049,6 +1005,7 @@ pub pure fn tg_block_sparse_matmul[DType](
 }
 
 /// Dense floating-point CPU reference for Paged KV-Cache Attention (exact equivalence to GQA).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_gqa_attention_sound")
 pub pure fn tg_paged_attention[DType](q Tensor2D[DType], k Tensor2D[DType], v Tensor2D[DType]) Tensor2D[DType]
     requires q.rows == k.rows && k.rows == v.rows && k.cols == v.cols && q.cols % k.cols == 0
     requires len(q.data) == q.rows * q.cols
@@ -1058,6 +1015,7 @@ pub pure fn tg_paged_attention[DType](q Tensor2D[DType], k Tensor2D[DType], v Te
 }
 
 /// Dense floating-point CPU reference for horizontal 3-way QKV projection (`X @ [Wq || Wk || Wv]`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_qkv_proj_sound")
 pub pure fn tg_qkv_proj[DType](
     x Tensor2D[DType],
     wq Tensor2D[DType],
@@ -1107,6 +1065,7 @@ pub pure fn tg_qkv_proj[DType](
 }
 
 /// Dense floating-point CPU reference for AdamW parameter update (`lr=1e-3, beta1=0.9, beta2=0.999, wd=0.01, eps=1e-8`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_adamw_step_sound")
 pub pure fn tg_adamw_step[DType](
     param Tensor2D[DType],
     grad Tensor2D[DType],
@@ -1141,6 +1100,7 @@ pub pure fn tg_adamw_step[DType](
 }
 
 /// Dense floating-point CPU reference for fused Cross-Entropy backward gradient (`softmax(logits) - one_hot(target)`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_cross_entropy_sound")
 pub pure fn tg_cross_entropy[DType](
     logits Tensor2D[DType],
     targets Tensor2D[DType],
@@ -1174,6 +1134,7 @@ pub pure fn tg_cross_entropy[DType](
 }
 
 /// Dense floating-point CPU reference for fused RMSNorm + MatMul (`tg_matmul(tg_rmsnorm(x, nw), w)`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_amp_matmul_sound")
 pub pure fn tg_amp_matmul[DType](
     x Tensor2D[DType],
     nw Tensor2D[DType],
@@ -1188,6 +1149,7 @@ pub pure fn tg_amp_matmul[DType](
 }
 
 /// Dense floating-point CPU reference for dynamic-shape MatMul (delegates to exact `tg_matmul`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_matmul_sound")
 pub pure fn tg_dyn_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
     requires a.cols == b.rows && len(a.data) == a.rows * a.cols && len(b.data) == b.rows * b.cols
     ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
@@ -1197,6 +1159,7 @@ pub pure fn tg_dyn_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[
 
 /// Dense floating-point CPU reference for Zero-`im2col` Implicit GEMM 3x3 Same-Padded Conv2d
 /// (`x: [H*W, C_in]`, `w: [9*C_in, C_out]` -> `[H*W, C_out]`).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_conv2d_3x3_sound")
 pub pure fn tg_conv2d_3x3[DType](
     x Tensor2D[DType],
     w Tensor2D[DType],
@@ -1257,6 +1220,7 @@ pub pure fn tg_conv2d_3x3[DType](
 }
 
 /// Dense floating-point CPU reference for Associative Scan (`h_t = a_t * h_{t-1} + b_t` along columns per row).
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_tg_scan_sound")
 pub pure fn tg_scan[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
     requires a.rows == b.rows && a.cols == b.cols && len(a.data) == a.rows * a.cols
     ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.rows * a.cols

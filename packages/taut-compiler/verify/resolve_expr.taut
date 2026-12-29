@@ -527,19 +527,10 @@ impl Resolver {
                 ti = v_inc(ti)
             }
             res = self.types.intern_compound(TyKind.TyTuple, "Tuple", self.types.ty_unknown(), self.types.ty_unknown())
-        } else if en.kind.tag() == syntax.ExprKind.ExRange.tag() {
-            if en.lhs.is_some() { discard self.check_expr(arena, owner, en.lhs, v_inc(depth)) }
-            if en.rhs.is_some() { discard self.check_expr(arena, owner, en.rhs, v_inc(depth)) }
-            res = self.types.ty_int()
-        } else if en.kind.tag() == syntax.ExprKind.ExPackBits.tag() {
-            var pi = 0
-            while pi < en.args.len() {
-                discard self.check_expr(arena, owner, en.args[pi], v_inc(depth))
-                pi = v_inc(pi)
-            }
-            res = if en.ty.is_some() { self.types.resolve_ast_type(arena, en.ty) } else { self.types.ty_int() }
-        } else if en.kind.tag() == syntax.ExprKind.ExUnsafe.tag() {
-            res = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+        } else if en.kind.match(
+            syntax.ExprKind.ExRange | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExComptime
+        ) {
+            res = self.check_expr_aux_kinds(arena, owner, en, depth)
         } else if en.kind.tag() == syntax.ExprKind.ExLambda.tag() {
             res = self.check_lambda_expr(arena, owner, en, depth)
         }

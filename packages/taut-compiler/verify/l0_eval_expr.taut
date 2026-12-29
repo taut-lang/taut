@@ -137,18 +137,7 @@ impl L0Verifier {
                     Some(ln) => ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && ln.text == "None"
                     None => false
                 }
-                if en.rhs.is_some() && !lhs_is_some_ctor {
-                    if lhs_is_none_lit {
-                        return self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
-                    }
-                    var rhs_env = env.clone_env()
-                    let rhs_iv = self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
-                    if !rhs_env.is_unreachable() {
-                        env = env.join(rhs_env)
-                        return lhs_iv.join(rhs_iv)
-                    }
-                }
-                lhs_iv
+                self.eval_coalesce_option_niche(arena, en, lhs_iv, lhs_is_some_ctor, lhs_is_none_lit, env, types, depth)
             }
             ExBinary => {
                 if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()

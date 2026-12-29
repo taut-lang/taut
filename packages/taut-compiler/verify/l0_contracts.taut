@@ -599,6 +599,10 @@ impl L0Verifier {
                 }
             }
         }
+        match self.verify_option_tag_pred(arena, eid, polarity, env, ret_eid, allow_result, types) {
+            Some(opt_res) => { return opt_res }
+            None => {}
+        }
         if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
             return AtomicCheckRes.unsupported("non-comparison predicate unsupported by L0 (fail-closed)")
         }
@@ -732,6 +736,10 @@ impl L0Verifier {
             Some(dm_res) => { return dm_res }
             None => {}
         }
+        match verify_bitmask_zero_pred(arena, en.lhs, en.rhs, op_tag, ens_eval_env, ret_eid, allow_result) {
+            Some(bm_res) => { return bm_res }
+            None => {}
+        }
         // 1d. D-82 Slice 2: Container Abstract `View` axioms (`List`, `Bytes`, `Map`)
         match self.verify_container_view_pred(arena, en.lhs, en.rhs, op_tag, ens_eval_env) {
             Some(cv_res) => { return cv_res }
@@ -783,44 +791,19 @@ impl L0Verifier {
             }
         }
 
-        // 2b. Excluded-constant disequality fast path (`code != 1` from `L0Env.ne_consts`)
+        // 2b. Excluded-constant disequality fast path (`code != 1` / `result != 0` from `L0Env.ne_consts`)
         if op_tag == syntax.BinOpKind.BinNe.tag() {
-            match extract_ident_or_raw_in_env(arena, en.lhs, ens_eval_env) {
-                Some(lname) => {
-                    if !lhs_is_res {
-                        match eval_const_int_in_env(arena, en.rhs, ens_eval_env, 0) {
-                            Some(c) => {
-                                if ens_eval_env.excludes_const(lname, c) {
-                                    return AtomicCheckRes.proved(
-                                        ProofTier.TierL0Interval,
-                                        "excluded constant proves !=",
-                                        false
-                                    )
-                                }
-                            }
-                            None => {}
-                        }
-                    }
-                }
-                None => {}
-            }
-            match extract_ident_or_raw_in_env(arena, en.rhs, ens_eval_env) {
-                Some(rname) => {
-                    if !rhs_is_res {
-                        match eval_const_int_in_env(arena, en.lhs, ens_eval_env, 0) {
-                            Some(c) => {
-                                if ens_eval_env.excludes_const(rname, c) {
-                                    return AtomicCheckRes.proved(
-                                        ProofTier.TierL0Interval,
-                                        "excluded constant proves !=",
-                                        false
-                                    )
-                                }
-                            }
-                            None => {}
-                        }
-                    }
-                }
+            match verify_ne_excluded_const_pred(
+                arena,
+                en.lhs,
+                en.rhs,
+                lhs_is_res,
+                rhs_is_res,
+                ens_eval_env,
+                env,
+                ret_eid
+            ) {
+                Some(ne_res) => { return ne_res }
                 None => {}
             }
         }
@@ -1269,6 +1252,9 @@ impl L0Verifier {
                 let arm = en.arms[ai]
                 var arm_env = rem_env.clone_env()
                 narrow_match_repr_enum_arm(arena, en.lhs, arm.pat, arm.guard.is_some(), arm_env, rem_env)
+                self.narrow_option_match_arm(
+                    arena, en.lhs, ret_eid, allow_result, arm.pat, arm.guard.is_some(), types, arm_env, rem_env
+                )
                 if !arm_env.is_unreachable() {
                     self.propagate_match_arm_narrow_facts(arena, en.lhs, arm_env)
                     let ar = self.verify_pred_expr(

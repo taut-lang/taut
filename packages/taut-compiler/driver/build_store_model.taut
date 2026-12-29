@@ -11,6 +11,7 @@ import std.text
 import taut_compiler_driver.spec
 
 pub const COW_STORE_OBJ_SCHEMA Text = "taut-obj-cow-v1"
+pub const COW_BLOB_META_SCHEMA Text = "taut-cow-blob-v1"
 pub const NOOP_SEAL_SCHEMA Text = "taut-noop-seal-v1"
 pub const CACHE_DU_SCHEMA Text = "taut-cache-du-v1"
 pub const CACHE_DOCTOR_SCHEMA Text = "taut-cache-doctor-v1"
@@ -372,6 +373,51 @@ impl StoreKeyBuilder {
     /// Formats a DFS-order-independent canonical dependency digest string from `(dep_keys, dep_shas)`.
     pub pure fn canonical_dep_digest_input(dep_keys List[Text], dep_shas List[Text]) Text {
         StoreKeyBuilder.canonical_dep_digest_input_impl(dep_keys, dep_shas)
+    }
+
+    /// Computes a strictly worktree-path-independent canonical source-tree key payload:
+    /// strips `ws_root` from every path (`<ws>/rel/...`), sorts `(rel_path, sha)` canonically,
+    /// and binds `domain`, `compiler_ver`, `std_digest`, and `flags_digest` with zero absolute paths.
+    pub pure fn canonical_source_tree_key(
+        domain CacheDomain,
+        compiler_ver Text,
+        std_digest Text,
+        ws_root Text,
+        file_paths List[Text],
+        file_shas List[Text],
+        flags_digest Text
+    ) Text {
+        var rel_paths List[Text] = []
+        var i = 0
+        while i < file_paths.len() && i < file_shas.len() {
+            rel_paths.push(StoreKeyBuilder.normalize_rel_path(file_paths[i], ws_root))
+            i = bs_inc(i)
+        }
+        let sorted_tree = StoreKeyBuilder.canonical_dep_digest_input_impl(rel_paths, file_shas)
+        let b = text.TextBuilder.new()
+        b.push(COW_BLOB_META_SCHEMA)
+        b.push("|dom="); b.push(domain.label())
+        b.push("|ver="); b.push(compiler_ver)
+        b.push("|std="); b.push(std_digest)
+        b.push("|flg="); b.push(flags_digest)
+        b.push("|tree="); b.push(sorted_tree)
+        b.finish()
+    }
+
+    /// Canonical integrity seal input bound into every `.blobmeta.json` stored by `CowStore`.
+    pub pure fn blob_meta_seal_input(
+        domain CacheDomain,
+        key_sha256 Text,
+        blob_sha256 Text,
+        byte_len Int
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push(COW_BLOB_META_SCHEMA)
+        b.push("|dom="); b.push(domain.label())
+        b.push("|key="); b.push(key_sha256)
+        b.push("|sha="); b.push(blob_sha256)
+        b.push("|len="); b.push_int(byte_len)
+        b.finish()
     }
 
     /// Canonical `verify-meta` domain cache key payload (package `.tautmeta` level).

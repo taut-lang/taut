@@ -1,0 +1,940 @@
+// packages/taut-compiler/verify/l0_niche_option.taut
+// Stage-3 `Option[NominalInt]` & `@layout.niche` L0 Verification:
+//   - `Some(v)` / `None` / `T.try_from(v)` static tag & niche invariant propagation
+//   - `is_some()` / `is_none()` / `== None` / `!= None` contract discharge & path refinement
+//   - `match` arm narrowing & `??` coalesce narrowing for `Option[NominalInt]`
+//   - `T.from(arg)` fail-closed niche & `where` verification (`E0411`)
+//   - Disjunction-based callee `requires` discharge and excluded-constant disequality fast path
+
+import std.text
+import taut_compiler.syntax
+
+/// Checks if `eid` is `<Type>.try_from(<arg>)`, returning `Some((type_name, arg_eid))`.
+pure fn match_distinct_try_from_call(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    types TypeTable
+) Option[(Text, syntax.ExprId)] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() || en.text != "try_from" || en.args.len() != 1 {
+        return None
+    }
+    let tname = match arena_get_expr(arena, en.lhs) {
+        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            ln.text
+        } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+            ln.text
+        } else { "" }
+        None => ""
+    }
+    if tname.is_empty() || types.find_distinct(tname).is_none() {
+        return None
+    }
+    Some((tname, en.args[0]))
+}
+
+/// Checks if `eid` is `Some(<arg>)`, returning `Some(arg_eid)`.
+pure fn match_some_ctor_call(arena syntax.AstArena, eid syntax.ExprId) Option[syntax.ExprId] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == "Some" {
+                return Some(en.args[0])
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Checks if `eid` is literal `None`.
+pure fn expr_is_none_literal(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    match arena_get_expr(arena, eid) {
+        Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "None"
+        None => false
+    }
+}
+
+/// Records `#opt_is_some:<name> = want_some` and marks `env.unreachable` on contradiction.
+pure fn set_option_tag_fact_checked(name Text, want_some Bool, inout env L0Env) {
+    if name.is_empty() { return }
+    let key = "#opt_is_some:" ++ name
+    match env.get_bool_fact(key) {
+        Some(prev) => if prev != want_some {
+            env.unreachable = true
+            return
+        }
+        None => {}
+    }
+    env.set_bool_fact(key, want_some)
+}
+
+/// Refines `env` from `opt.is_some()`, `opt.is_none()`, `opt == None`, `opt != None`,
+/// and power-of-two bitmask alignment `(x & (2^k - 1)) == 0` / `!= 0` conditions.
+pure fn refine_env_from_option_cond(
+    arena syntax.AstArena,
+    cond_id syntax.ExprId,
+    polarity Bool,
+    inout env L0Env
+) {
+    if !cond_id.is_some() {
+        return
+    }
+    let en = match arena_get_expr(arena, cond_id) {
+        Some(n) => n
+        None => { return }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.args.len() == 0
+        && (en.text == "is_some" || en.text == "is_none") {
+        match arena_get_expr(arena, en.lhs) {
+            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                let want_some = if en.text == "is_some" { polarity } else { !polarity }
+                set_option_tag_fact_checked(ln.text, want_some, env)
+            }
+            None => {}
+        }
+        return
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+        && (en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() || en.bin_op.tag() == syntax.BinOpKind.BinNe.tag()) {
+        let is_eq = en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+        let want_some = if is_eq { !polarity } else { polarity }
+        if expr_is_none_literal(arena, en.rhs) {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    set_option_tag_fact_checked(ln.text, want_some, env)
+                }
+                None => {}
+            }
+            return
+        }
+        if expr_is_none_literal(arena, en.lhs) {
+            match arena_get_expr(arena, en.rhs) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    set_option_tag_fact_checked(rn.text, want_some, env)
+                }
+                None => {}
+            }
+            return
+        }
+        let implies_zero = if is_eq { polarity } else { !polarity }
+        let (mask_eid, z_ok) = match parse_niche_int_expr(arena, en.rhs, 0) {
+            Some(c) => if c == 0 { (en.lhs, true) } else { (syntax.ExprId.none(), false) }
+            None => match parse_niche_int_expr(arena, en.lhs, 0) {
+                Some(c) => if c == 0 { (en.rhs, true) } else { (syntax.ExprId.none(), false) }
+                None => (syntax.ExprId.none(), false)
+            }
+        }
+        if z_ok && mask_eid.is_some() {
+            match extract_expr_bitmask_target(arena, mask_eid, env, syntax.ExprId.none(), false) {
+                Some((vkey, mod_d)) => {
+                    if implies_zero {
+                        env.add_mod_zero(vkey, mod_d)
+                    } else if env.has_mod_zero(vkey, mod_d) {
+                        env.unreachable = true
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+}
+
+/// Excluded-constant disequality fast path (`code != 1` / `result != 0` from `L0Env.ne_consts`).
+pure fn verify_ne_excluded_const_pred(
+    arena syntax.AstArena,
+    lhs_eid syntax.ExprId,
+    rhs_eid syntax.ExprId,
+    lhs_is_res Bool,
+    rhs_is_res Bool,
+    ens_eval_env L0Env,
+    env L0Env,
+    ret_eid syntax.ExprId
+) Option[AtomicCheckRes] {
+    match extract_ident_or_raw_in_env(arena, lhs_eid, ens_eval_env) {
+        Some(lname) => match eval_const_int_in_env(arena, rhs_eid, ens_eval_env, 0) {
+            Some(c) => {
+                let ok_ne = if !lhs_is_res {
+                    ens_eval_env.excludes_const(lname, c)
+                } else if ret_eid.is_some() {
+                    match extract_ident_or_raw_in_env(arena, ret_eid, env) {
+                        Some(rk) => env.excludes_const(rk, c)
+                        None => false
+                    }
+                } else { false }
+                if ok_ne {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "excluded constant proves !=", false))
+                }
+            }
+            None => {}
+        }
+        None => {}
+    }
+    match extract_ident_or_raw_in_env(arena, rhs_eid, ens_eval_env) {
+        Some(rname) => match eval_const_int_in_env(arena, lhs_eid, ens_eval_env, 0) {
+            Some(c) => {
+                let ok_ne = if !rhs_is_res {
+                    ens_eval_env.excludes_const(rname, c)
+                } else if ret_eid.is_some() {
+                    match extract_ident_or_raw_in_env(arena, ret_eid, env) {
+                        Some(rk) => env.excludes_const(rk, c)
+                        None => false
+                    }
+                } else { false }
+                if ok_ne {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "excluded constant proves !=", false))
+                }
+            }
+            None => {}
+        }
+        None => {}
+    }
+    None
+}
+
+/// Handles `ExMethodCall` and `BinEq`/`BinNe` option/bitmask/float condition refinement;
+/// returns `true` iff `cn` is an `ExBinary` expression requiring further binary refinement.
+pure fn refine_env_method_or_binary_pre(
+    arena syntax.AstArena,
+    cn syntax.ExprNode,
+    eff_eid syntax.ExprId,
+    polarity Bool,
+    eff_snames List[Text],
+    eff_sexprs List[syntax.ExprId],
+    inout env L0Env
+) Bool {
+    if cn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        refine_env_from_option_cond(arena, eff_eid, polarity, env)
+        refine_env_float_cond(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
+        return false
+    }
+    if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return false
+    }
+    if cn.bin_op.tag() == syntax.BinOpKind.BinEq.tag() || cn.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+        refine_env_from_option_cond(arena, eff_eid, polarity, env)
+    }
+    true
+}
+
+/// Returns `true` iff `arms` has an unguarded wildcard and every arm body diverges.
+pure fn match_arms_diverge_all_paths(
+    arena syntax.AstArena,
+    arms List[syntax.MatchArmNode],
+    depth Int
+) Bool {
+    if !match_has_unguarded_wild(arena, arms) {
+        return false
+    }
+    var i = 0
+    while i < arms.len() {
+        if !expr_diverges_all_paths(arena, arms[i].body, v_inc(depth)) {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+/// Copies `ne_consts` and `mod_zero_facts` for variable key `vk` from `env` onto `"self"` in `w_env`.
+pure fn copy_var_niche_facts_to_self(vk Text, env L0Env, inout w_env L0Env) {
+    var ni = 0
+    while ni < env.ne_consts.len() {
+        if env.ne_consts[ni].name == vk {
+            w_env.add_ne_const("self", env.ne_consts[ni].val)
+        }
+        ni = v_inc(ni)
+    }
+    var mzi = 0
+    while mzi < env.ext.mod_zero_facts.len() {
+        if env.ext.mod_zero_facts[mzi].var_name == vk {
+            w_env.add_mod_zero("self", env.ext.mod_zero_facts[mzi].modulus)
+        }
+        mzi = v_inc(mzi)
+    }
+}
+
+impl L0Verifier {
+    /// Seeds nominal `DistinctInfo` `where` invariants and unoverridden `.raw()` transparency for `var_name`.
+    pure fn seed_nominal_var_facts(
+        self,
+        arena syntax.AstArena,
+        var_name Text,
+        tname Text,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        if self.is_unoverridden_nominal_raw_fast(tname, types) {
+            env.add_nominal_raw_var(var_name)
+        }
+        match types.find_distinct(tname) {
+            Some(di) => { seed_nominal_where_facts(arena, var_name, di, env) }
+            None => {}
+        }
+    }
+
+    /// Discharges a callee `requires` clause `cid` via caller-env fallback or caller `assumed_disjs`.
+    pure fn callee_req_fallback_proved(
+        inout self,
+        arena syntax.AstArena,
+        cid syntax.ExprId,
+        pnames List[Text],
+        ord_args List[syntax.ExprId],
+        self_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Bool {
+        prove_callee_requires_in_caller_env(arena, cid, pnames, ord_args, self_eid, env)
+            || self.verify_callee_req_via_disj(arena, cid, self_eid, pnames, ord_args, env, types)
+    }
+
+    /// Discharges a callee `requires` clause `cid` via caller's `assumed_disjs` (e.g. `bias.rows == 1 || bias.rows == a.rows`).
+    pure fn verify_callee_req_via_disj(
+        inout self,
+        arena syntax.AstArena,
+        cid syntax.ExprId,
+        self_eid syntax.ExprId,
+        pnames List[Text],
+        ord_args List[syntax.ExprId],
+        env L0Env,
+        types TypeTable
+    ) Bool {
+        if env.ext.assumed_disjs.len() == 0 {
+            return false
+        }
+        var req_snames List[Text] = []
+        var req_sexprs List[syntax.ExprId] = []
+        if self_eid.is_some() {
+            req_snames.push("self")
+            req_sexprs.push(self_eid)
+        }
+        var rsi = 0
+        while rsi < pnames.len() && rsi < ord_args.len() {
+            req_snames.push(pnames[rsi])
+            req_sexprs.push(ord_args[rsi])
+            rsi = v_inc(rsi)
+        }
+        if req_snames.len() == 0 {
+            return false
+        }
+        match self.verify_goal_via_assumed_disj(
+            arena, cid, true, req_snames, req_sexprs, env, syntax.ExprId.none(), Interval.top(), false, types, 0
+        ) {
+            Some(dr) => dr.status.tag() == ClauseStatus.Proved.tag()
+            None => false
+        }
+    }
+
+    /// Evaluates `lhs ?? rhs` with `Option[NominalInt]` static tag awareness and niche interval intersection.
+    pure fn eval_coalesce_option_niche(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        lhs_iv Interval,
+        lhs_is_some_ctor Bool,
+        lhs_is_none_lit Bool,
+        inout env L0Env,
+        types TypeTable,
+        depth Int
+    ) Interval {
+        let opt_tag = self.option_expr_known_tag(arena, en.lhs, env, types)
+        let lhs_is_some = lhs_is_some_ctor || opt_tag == 1
+        let lhs_is_none = lhs_is_none_lit || opt_tag == 0
+        if en.rhs.is_some() && !lhs_is_some {
+            if lhs_is_none {
+                return self.eval_expr(arena, en.rhs, env, types, v_inc(depth))
+            }
+            var rhs_env = env.clone_env()
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    set_option_tag_fact_checked(ln.text, false, rhs_env)
+                }
+                None => {}
+            }
+            let rhs_iv = self.eval_expr(arena, en.rhs, rhs_env, types, v_inc(depth))
+            if !rhs_env.is_unreachable() {
+                env = env.join(rhs_env)
+                return lhs_iv.join(rhs_iv)
+            }
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    set_option_tag_fact_checked(ln.text, true, env)
+                }
+                None => {}
+            }
+            match self.resolve_option_inner_distinct(arena, en.lhs, syntax.ExprId.none(), false, types) {
+                Some(di) => {
+                    let div = self.initial_interval_for_ty(types.get(di.ty_id), types)
+                    return lhs_iv.intersect(div)
+                }
+                None => {}
+            }
+        } else if lhs_is_some {
+            match self.resolve_option_inner_distinct(arena, en.lhs, syntax.ExprId.none(), false, types) {
+                Some(di) => {
+                    let div = self.initial_interval_for_ty(types.get(di.ty_id), types)
+                    return lhs_iv.intersect(div)
+                }
+                None => {}
+            }
+        }
+        lhs_iv
+    }
+
+    /// Invalidates pattern-bound variables for a match arm in `arm_env` before option narrowing.
+    pure fn reset_match_pat_bindings(
+        self,
+        arena syntax.AstArena,
+        pat_id syntax.PatId,
+        inout arm_env L0Env
+    ) {
+        let pat_binds = collect_pat_bound_names(arena, pat_id, 0)
+        var bi = 0
+        while bi < pat_binds.len() {
+            if self.is_active_param(pat_binds[bi]) {
+                arm_env.invalidate_var(pat_binds[bi])
+            } else {
+                arm_env.reset_local_binding(pat_binds[bi])
+            }
+            self.mark_shadowed_if_inout(arm_env, pat_binds[bi])
+            bi = v_inc(bi)
+        }
+    }
+
+    /// Seeds interval, type tags, nominal `where` facts, and record field tags for a pattern ident binder.
+    pure fn seed_pat_ident_ty_facts(
+        inout self,
+        arena syntax.AstArena,
+        nm Text,
+        ty Ty,
+        inout arm_env L0Env,
+        types TypeTable
+    ) {
+        self.set_active_var_tid(nm, ty.id, types)
+        arm_env.set(nm, self.initial_interval_for_ty(ty, types))
+        let ok_under = unwrap_underlying_int_head_name(arena, types, ty.name, 0)
+        let ok_is_int = ty.is_int_scalar() || is_scalar_int_type_head(ok_under, types)
+            || ty.is_repr_unit_enum(types)
+        let ok_is_i64 = ok_under == "Int" || ok_under == "Int64"
+            || (ok_under.is_empty() && ty.kind.match(TyKind.TyInt | TyKind.TyInt64))
+        let ok_is_int_arr = ty.kind.tag() == TyKind.TyBytes.tag()
+            || (ty.kind.tag() == TyKind.TyList.tag() && ty.elem.raw() > 0
+            && is_scalar_int_type_head(types.get(ty.elem).name, types))
+        let ok_is_non_int = ty.kind.is_float_scalar()
+        arm_env.record_var_type_tags(nm, ok_is_int, ok_is_i64, ok_is_int_arr, ok_is_non_int)
+        self.seed_nominal_var_facts(arena, nm, ty.name, arm_env, types)
+        if types.find_record(ty.name).is_some() {
+            self.seed_record_field_type_tags(arena, types, ty.name, nm, arm_env, 0)
+        }
+    }
+
+    /// Checks `NominalType.from(arg)` against float refinements, interval/AG obligations, and `@layout.niche` / `where`.
+    pure fn check_nominal_from_ag(
+        inout self,
+        arena syntax.AstArena,
+        from_tname Text,
+        arg_eid syntax.ExprId,
+        arg_iv Interval,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        self.check_nominal_from_float_ag(arena, from_tname, arg_eid, env, types, sp)
+        var oblig = ag_oblig_for_name_elem(arena, from_tname, "", types, self.ptr_width_bits, 0)
+        oblig.is_distinct = false
+        if oblig.has_any() {
+            discard self.check_ag_value_against_oblig(
+                arena,
+                "arg",
+                arg_eid,
+                arg_iv,
+                oblig,
+                env,
+                types,
+                "`" ++ from_tname ++ ".from(...)` refinement",
+                sp
+            )
+        }
+        self.check_nominal_from_niche_and_where(arena, from_tname, arg_eid, arg_iv, env, types, sp)
+    }
+
+    /// Checks `T.from(arg)` against `@layout.niche(sentinel)` and non-interval `where_expr` conjuncts
+    /// (`self != K`, `(self & mask) == 0`, `(self % d) == 0`), failing closed with `E0411` if unproved!
+    pure fn check_nominal_from_niche_and_where(
+        inout self,
+        arena syntax.AstArena,
+        from_tname Text,
+        arg_eid syntax.ExprId,
+        arg_iv Interval,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        let di = match types.find_distinct(from_tname) {
+            Some(d) => d
+            None => { return }
+        }
+        if di.has_niche {
+            let excl_by_iv = !arg_iv.empty && !arg_iv.contains(di.niche_val)
+            let excl_by_ne = match extract_ident_or_raw_in_env(arena, arg_eid, env) {
+                Some(ak) => env.excludes_const(ak, di.niche_val)
+                None => false
+            }
+            if !excl_by_iv && !excl_by_ne {
+                self.add_diag(
+                    DiagCode.E0411,
+                    "`" ++ from_tname ++ ".from(...)` violates `@layout.niche(" ++ text.from_int(di.niche_val)
+                    ++ ")` exclusion: argument " ++ arg_iv.format() ++ " may equal niche sentinel "
+                    ++ text.from_int(di.niche_val),
+                    "prove `arg != " ++ text.from_int(di.niche_val) ++ "` or use `" ++ from_tname ++ ".try_from(arg)`",
+                    sp
+                )
+                return
+            }
+        }
+        if di.where_expr.is_some() {
+            self.check_where_conjuncts_on_arg(arena, from_tname, di.where_expr, arg_eid, arg_iv, env, sp, 0)
+        }
+    }
+
+    pure fn check_where_conjuncts_on_arg(
+        inout self,
+        arena syntax.AstArena,
+        from_tname Text,
+        wexpr syntax.ExprId,
+        arg_eid syntax.ExprId,
+        arg_iv Interval,
+        env L0Env,
+        sp syntax.Span,
+        depth Int
+    ) {
+        if depth > 16 || !wexpr.is_some() {
+            return
+        }
+        let en = match arena_get_expr(arena, wexpr) {
+            Some(n) => n
+            None => { return }
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+            return
+        }
+        if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+            self.check_where_conjuncts_on_arg(arena, from_tname, en.lhs, arg_eid, arg_iv, env, sp, v_inc(depth))
+            self.check_where_conjuncts_on_arg(arena, from_tname, en.rhs, arg_eid, arg_iv, env, sp, v_inc(depth))
+            return
+        }
+        if en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+            let k_opt = if expr_is_ident_named(arena, en.lhs, "self") {
+                parse_niche_int_expr(arena, en.rhs, 0)
+            } else if expr_is_ident_named(arena, en.rhs, "self") {
+                parse_niche_int_expr(arena, en.lhs, 0)
+            } else { None }
+            match k_opt {
+                Some(k) => {
+                    let ok_iv = !arg_iv.empty && !arg_iv.contains(k)
+                    let ok_ne = match extract_ident_or_raw_in_env(arena, arg_eid, env) {
+                        Some(ak) => env.excludes_const(ak, k)
+                        None => false
+                    }
+                    if !ok_iv && !ok_ne {
+                        self.add_diag(
+                            DiagCode.E0411,
+                            "`" ++ from_tname ++ ".from(...)` refinement `self != " ++ text.from_int(k)
+                            ++ "` unproved for " ++ arg_iv.format(),
+                            "prove `arg != " ++ text.from_int(k) ++ "` or use `" ++ from_tname ++ ".try_from(arg)`",
+                            sp
+                        )
+                    }
+                }
+                None => {}
+            }
+            return
+        }
+        if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+            let lhs_z = match parse_niche_int_expr(arena, en.lhs, 0) { Some(v) => v == 0, None => false }
+            let rhs_z = match parse_niche_int_expr(arena, en.rhs, 0) { Some(v) => v == 0, None => false }
+            let mod_opt = if rhs_z {
+                extract_self_bitmask_or_mod(arena, en.lhs)
+            } else if lhs_z {
+                extract_self_bitmask_or_mod(arena, en.rhs)
+            } else { None }
+            match mod_opt {
+                Some(mod_d) => {
+                    var ok_align = false
+                    if !arg_iv.empty && arg_iv.is_point() {
+                        ok_align = safe_i64_rem(arg_iv.lo, mod_d) == 0
+                    }
+                    if !ok_align {
+                        match extract_ident_or_raw_in_env(arena, arg_eid, env) {
+                            Some(ak) => { ok_align = env.has_mod_zero(ak, mod_d) }
+                            None => {}
+                        }
+                    }
+                    if !ok_align {
+                        self.add_diag(
+                            DiagCode.E0411,
+                            "`" ++ from_tname ++ ".from(...)` alignment refinement (mod "
+                            ++ text.from_int(mod_d) ++ " == 0) unproved",
+                            "prove alignment before calling `" ++ from_tname ++ ".from(...)` or use `"
+                            ++ from_tname ++ ".try_from(...)`",
+                            sp
+                        )
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Returns static `Option` tag knowledge for `eid`: `1` = definitely `Some`, `0` = definitely `None`, `-1` = unknown.
+    pure fn option_expr_known_tag(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Int {
+        if !eid.is_some() {
+            return -1
+        }
+        let ue = unwrap_single_stmt_block_expr(arena, eid)
+        if expr_is_none_literal(arena, ue) {
+            return 0
+        }
+        if match_some_ctor_call(arena, ue).is_some() {
+            return 1
+        }
+        match match_distinct_try_from_call(arena, ue, types) {
+            Some((tname, arg_eid)) => {
+                match types.find_distinct(tname) {
+                    Some(di) => {
+                        let aiv = self.eval_expr_silent(arena, arg_eid, env, types)
+                        if !aiv.empty && aiv.is_point() && di.where_expr.is_some() {
+                            match eval_where_bool_at(arena, di.where_expr, aiv.lo, 0) {
+                                Some(true) => { return 1 }
+                                Some(false) => { return 0 }
+                                None => {}
+                            }
+                        }
+                        if di.has_niche && !aiv.empty && aiv.is_point() && aiv.lo == di.niche_val {
+                            return 0
+                        }
+                        if di.has_bounds && !aiv.empty {
+                            if aiv.hi < di.bound_lo || aiv.lo > di.bound_hi {
+                                return 0
+                            }
+                            if !di.where_expr.is_some()
+                                && aiv.lo >= di.bound_lo && aiv.hi <= di.bound_hi {
+                                return 1
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                return -1
+            }
+            None => {}
+        }
+        match arena_get_expr(arena, ue) {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                match env.get_bool_fact("#opt_is_some:" ++ en.text) {
+                    Some(true) => { return 1 }
+                    Some(false) => { return 0 }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        -1
+    }
+
+    /// Resolves the inner `DistinctInfo` for an `Option[NominalInt]` scrutinee expression.
+    pure fn resolve_option_inner_distinct(
+        self,
+        arena syntax.AstArena,
+        scrut_eid syntax.ExprId,
+        ret_eid syntax.ExprId,
+        allow_result Bool,
+        types TypeTable
+    ) Option[DistinctInfo] {
+        let is_res = allow_result && expr_is_ident_named(arena, scrut_eid, "result")
+        if is_res {
+            if self.active_ret_ty_name == "Option" && !self.active_ret_elem_name.is_empty() {
+                match types.find_distinct(self.active_ret_elem_name) {
+                    Some(di) => { return Some(di) }
+                    None => {}
+                }
+            }
+            if ret_eid.is_some() {
+                match match_distinct_try_from_call(arena, unwrap_single_stmt_block_expr(arena, ret_eid), types) {
+                    Some((tn, _)) => { return types.find_distinct(tn) }
+                    None => {}
+                }
+            }
+        }
+        let eff_eid = if is_res && ret_eid.is_some() { ret_eid } else { scrut_eid }
+        match match_distinct_try_from_call(arena, unwrap_single_stmt_block_expr(arena, eff_eid), types) {
+            Some((tn, _)) => { return types.find_distinct(tn) }
+            None => {}
+        }
+        let stid = self.infer_l0_ty_id(arena, eff_eid, types, 0)
+        let sty = types.get(stid)
+        if sty.kind.tag() == TyKind.TyOption.tag() && sty.elem.raw() > 0 {
+            let ety = types.get(sty.elem)
+            if !ety.name.is_empty() {
+                match types.find_distinct(ety.name) {
+                    Some(di) => { return Some(di) }
+                    None => {}
+                }
+            }
+        }
+        match arena_get_expr(arena, eff_eid) {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                let el_nm = self.lookup_active_var_elem(en.text)
+                if !el_nm.is_empty() {
+                    return types.find_distinct(el_nm)
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// Discharges `x.is_some()`, `x.is_none()`, `x == None`, `x != None` (and `result.*`) in contracts.
+    pure fn verify_option_tag_pred(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        polarity Bool,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        allow_result Bool,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return None }
+        }
+        var target_eid = syntax.ExprId.none()
+        var want_some = true
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.args.len() == 0
+            && (en.text == "is_some" || en.text == "is_none") {
+            target_eid = en.lhs
+            want_some = if en.text == "is_some" { polarity } else { !polarity }
+        } else if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+            && (en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() || en.bin_op.tag() == syntax.BinOpKind.BinNe.tag()) {
+            let is_eq = en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+            if expr_is_none_literal(arena, en.rhs) {
+                target_eid = en.lhs
+                want_some = if is_eq { !polarity } else { polarity }
+            } else if expr_is_none_literal(arena, en.lhs) {
+                target_eid = en.rhs
+                want_some = if is_eq { !polarity } else { polarity }
+            }
+        }
+        if !target_eid.is_some() {
+            return None
+        }
+        let is_res_target = allow_result && expr_is_ident_named(arena, target_eid, "result")
+        var tag = if is_res_target {
+            match env.get_bool_fact("#opt_is_some:result") {
+                Some(true) => 1
+                Some(false) => 0
+                None => -1
+            }
+        } else { -1 }
+        if tag < 0 {
+            let eff_eid = if is_res_target && ret_eid.is_some() {
+                ret_eid
+            } else {
+                target_eid
+            }
+            tag = self.option_expr_known_tag(arena, eff_eid, env, types)
+        }
+        if tag == 1 {
+            if want_some {
+                return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "Option tag proved Some", false))
+            }
+            return Some(AtomicCheckRes.refuted("Option value is definitely Some, contradicting None/is_none"))
+        }
+        if tag == 0 {
+            if !want_some {
+                return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "Option tag proved None", false))
+            }
+            return Some(AtomicCheckRes.refuted("Option value is definitely None, contradicting Some/is_some"))
+        }
+        None
+    }
+
+    /// Narrows `arm_env` and `rem_env` for `Option` (`Some(v)` / `None`) pattern arms,
+    /// propagating `@layout.niche` exclusion and full `NominalInt` `where` invariants into `v`!
+    pure fn narrow_option_match_arm(
+        inout self,
+        arena syntax.AstArena,
+        scrut_eid syntax.ExprId,
+        ret_eid syntax.ExprId,
+        allow_result Bool,
+        pat_id syntax.PatId,
+        has_guard Bool,
+        types TypeTable,
+        inout arm_env L0Env,
+        inout rem_env L0Env
+    ) {
+        if !pat_id.is_some() {
+            return
+        }
+        let pn = match arena_get_pat(arena, pat_id) {
+            Some(p) => p
+            None => { return }
+        }
+        let is_none_pat = (pn.kind.tag() == syntax.PatKind.PatIdent.tag() && pn.name == "None")
+            || (pn.kind.tag() == syntax.PatKind.PatVariant.tag()
+            && scope_pat_short_variant(pn.name) == "None" && pn.sub_pats.len() == 0)
+        let is_some_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag()
+            && scope_pat_short_variant(pn.name) == "Some" && pn.sub_pats.len() == 1
+        if !is_none_pat && !is_some_pat {
+            return
+        }
+        let is_res = allow_result && expr_is_ident_named(arena, scrut_eid, "result")
+        let eff_scrut = if is_res && ret_eid.is_some() { ret_eid } else { scrut_eid }
+        let tag = self.option_expr_known_tag(arena, eff_scrut, rem_env, types)
+        let scrut_ident = match arena_get_expr(arena, scrut_eid) {
+            Some(se) => if se.kind.tag() == syntax.ExprKind.ExIdent.tag() { se.text } else { "" }
+            None => ""
+        }
+        if is_none_pat {
+            if tag == 1 {
+                arm_env.unreachable = true
+            } else if !scrut_ident.is_empty() {
+                arm_env.set_bool_fact("#opt_is_some:" ++ scrut_ident, false)
+            }
+            if !has_guard && !scrut_ident.is_empty() {
+                rem_env.set_bool_fact("#opt_is_some:" ++ scrut_ident, true)
+            }
+            return
+        }
+        if tag == 0 {
+            arm_env.unreachable = true
+            return
+        }
+        if !scrut_ident.is_empty() {
+            arm_env.set_bool_fact("#opt_is_some:" ++ scrut_ident, true)
+        }
+        if !has_guard && !scrut_ident.is_empty() {
+            rem_env.set_bool_fact("#opt_is_some:" ++ scrut_ident, false)
+        }
+        if pn.sub_pats.len() == 0 {
+            return
+        }
+        let sub_nm = match arena_get_pat(arena, pn.sub_pats[0]) {
+            Some(sp) => if sp.kind.tag() == syntax.PatKind.PatIdent.tag() && pat_ident_is_var_name(sp.name) {
+                sp.name
+            } else { "" }
+            None => ""
+        }
+        if sub_nm.is_empty() {
+            return
+        }
+        let di_opt = self.resolve_option_inner_distinct(arena, scrut_eid, ret_eid, allow_result, types)
+        match di_opt {
+            Some(di) => {
+                let base_ty = types.get(di.base_ty)
+                let base_iv = self.scalar_interval_for_ty(base_ty, types)
+                arm_env.set(sub_nm, base_iv)
+                seed_nominal_where_facts(arena, sub_nm, di, arm_env)
+                let is_i64 = base_ty.kind.match(TyKind.TyInt | TyKind.TyInt64)
+                arm_env.record_var_type_tags(sub_nm, true, is_i64, false, false)
+                if self.is_unoverridden_nominal_raw_fast(di.name, types) {
+                    arm_env.add_nominal_raw_var(sub_nm)
+                }
+            }
+            None => {}
+        }
+        let ue = unwrap_single_stmt_block_expr(arena, eff_scrut)
+        let inner_arg_opt = match match_some_ctor_call(arena, ue) {
+            Some(a) => Some(a)
+            None => match match_distinct_try_from_call(arena, ue, types) {
+                Some((_, a)) => Some(a)
+                None => None
+            }
+        }
+        match inner_arg_opt {
+            Some(a_eid) => {
+                let a_iv = self.eval_expr_silent(arena, a_eid, rem_env, types)
+                let next_iv = arm_env.get(sub_nm).intersect(a_iv)
+                arm_env.set(sub_nm, next_iv)
+                if next_iv.empty {
+                    arm_env.unreachable = true
+                }
+                match expr_to_lin(arena, a_eid, rem_env, None, false, 0) {
+                    Some(alin) => { arm_env.set_sym_lin(sub_nm, alin) }
+                    None => {}
+                }
+                match extract_ident_or_raw_in_env(arena, a_eid, rem_env) {
+                    Some(ak) => if ak != sub_nm {
+                        arm_env.add_local_rel_le(sub_nm, ak, 0)
+                        arm_env.add_local_rel_le(ak, sub_nm, 0)
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Records static `Option` tag and unwrapped `@layout.niche` nominal invariants on `let`/`var` bindings.
+    pure fn record_option_niche_let_facts(
+        inout self,
+        arena syntax.AstArena,
+        var_name Text,
+        bound_ty_name Text,
+        init_eid syntax.ExprId,
+        pre_env L0Env,
+        inout env L0Env,
+        types TypeTable
+    ) {
+        if var_name.is_empty() {
+            return
+        }
+        if !bound_ty_name.is_empty() {
+            match types.find_distinct(bound_ty_name) {
+                Some(di) => {
+                    seed_nominal_where_facts(arena, var_name, di, env)
+                }
+                None => {}
+            }
+        }
+        if !init_eid.is_some() {
+            return
+        }
+        let tag = self.option_expr_known_tag(arena, init_eid, pre_env, types)
+        if tag == 1 {
+            env.set_bool_fact("#opt_is_some:" ++ var_name, true)
+        } else if tag == 0 {
+            env.set_bool_fact("#opt_is_some:" ++ var_name, false)
+        }
+        match arena_get_expr(arena, init_eid) {
+            Some(ie) => {
+                if ie.kind.tag() == syntax.ExprKind.ExCoalesce.tag()
+                    && expr_diverges_all_paths(arena, ie.rhs, 0) {
+                    match self.resolve_option_inner_distinct(arena, ie.lhs, syntax.ExprId.none(), false, types) {
+                        Some(di) => {
+                            seed_nominal_where_facts(arena, var_name, di, env)
+                            if self.is_unoverridden_nominal_raw_fast(di.name, types) {
+                                env.add_nominal_raw_var(var_name)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+}

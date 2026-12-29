@@ -415,22 +415,15 @@ impl L0Verifier {
                             }
                         }
                         PatStr | PatTuple | PatVariant | PatRecord | PatOr | PatBind | PatUnquote => {
-                            let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
-                            var bi = 0
-                            while bi < pat_binds.len() {
-                                if self.is_active_param(pat_binds[bi]) {
-                                    arm_env.invalidate_var(pat_binds[bi])
-                                } else {
-                                    arm_env.reset_local_binding(pat_binds[bi])
-                                }
-                                self.mark_shadowed_if_inout(arm_env, pat_binds[bi])
-                                bi = v_inc(bi)
-                            }
+                            self.reset_match_pat_bindings(arena, arm.pat, arm_env)
                         }
                     }
                 }
                 None => {}
             }
+            self.narrow_option_match_arm(
+                arena, re.lhs, syntax.ExprId.none(), false, arm.pat, arm.guard.is_some(), types, arm_env, rem_env
+            )
             if arm.guard.is_some() {
                 let pat_binds_g = collect_pat_bound_names(arena, arm.pat, 0)
                 discard self.eval_expr_silent_mut(arena, arm.guard, arm_env, types)

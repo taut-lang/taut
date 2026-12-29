@@ -1,6 +1,9 @@
 // Hosted FP32 graphs. Each bias is [M,N] or a broadcast [1,N] row.
 import taut_gpu.tensor
 import std.ffi
+import std.verify
+
+attr lean_model(pin Text)
 
 @ffi.c_src("../native/linear_relu.m")
 @ffi.c_src("../native/linear_cuda.c")
@@ -62,10 +65,13 @@ pub fn gpu_last_linear_relu_trace() Option[ExecTrace] {
     if status == -4 { None } else { Some(graph_trace(status)) }
 }
 
-fn graph_transport(xs List[Float32]) List[Float] {
-    var data List[Float] = list_filled(len(xs), 0.0)
+@verify.lean("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_runtime_graph_transport_len")
+pure fn graph_transport(xs List[Float32]) List[Float]
+    ensures result.len() == xs.len()
+{
+    var data List[Float] = list_filled(xs.len(), 0.0)
     var i = 0
-    while i < len(xs) invariant len(data) == len(xs) {
+    while i < xs.len() invariant data.len() == xs.len() {
         data[i] = xs[i].as(Float)
         i += 1
     }
@@ -127,6 +133,7 @@ fn graph_error(status Int) Text {
     graph_trace(status).fallback_reason
 }
 
+@lean_model("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_runtime_linear_relu_shape")
 pub fn gpu_run_linear_relu(
     a tensor.Tensor2D,
     w tensor.Tensor2D,
@@ -145,6 +152,10 @@ pub fn gpu_run_linear_relu(
             RequireGpu => Err(graph_error(status))
             _ => {
                 let product = tensor.tensor2d_matmul(a,w)
+                if product.rows != a.rows || product.cols != w.cols
+                    || product.data.len() != product.rows * product.cols {
+                    return Err(graph_error(-7))
+                }
                 let first = tensor.tensor2d_add_relu(product,bias)
                 Ok(graph_cpu_result(first, status))
             }
@@ -152,6 +163,7 @@ pub fn gpu_run_linear_relu(
     }
 }
 
+@lean_model("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_runtime_auto_linear_relu_shape")
 pub fn gpu_auto_linear_relu(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Tensor2D) tensor.Tensor2D
     requires a.rows <= 4096 && a.cols <= 4096 && w.cols <= 4096
     requires a.cols == w.rows && (bias.rows == 1 || bias.rows == a.rows) && bias.cols == w.cols
@@ -167,6 +179,7 @@ pub fn gpu_auto_linear_relu(a tensor.Tensor2D, w tensor.Tensor2D, bias tensor.Te
     }
 }
 
+@lean_model("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_runtime_mlp_shape")
 pub fn gpu_run_mlp(
     a tensor.Tensor2D,
     w tensor.Tensor2D,
@@ -189,8 +202,19 @@ pub fn gpu_run_mlp(
             RequireGpu => Err(graph_error(status))
             _ => {
                 let product = tensor.tensor2d_matmul(a,w)
+                if product.rows != a.rows || product.cols != w.cols
+                    || product.data.len() != product.rows * product.cols {
+                    return Err(graph_error(-7))
+                }
                 let first = tensor.tensor2d_add_relu(product,bias)
+                if first.rows != a.rows || first.cols != w.cols || first.data.len() != first.rows * first.cols {
+                    return Err(graph_error(-7))
+                }
                 let product2 = tensor.tensor2d_matmul(first,w2)
+                if product2.rows != a.rows || product2.cols != w2.cols
+                    || product2.data.len() != product2.rows * product2.cols {
+                    return Err(graph_error(-7))
+                }
                 let output = tensor.tensor2d_add_relu(product2,bias2)
                 Ok(graph_cpu_result(output, status))
             }
@@ -198,6 +222,7 @@ pub fn gpu_run_mlp(
     }
 }
 
+@lean_model("proofs/lean4/Stage3NicheGpuStoreSoundness.lean#thm_gpu_runtime_auto_mlp_shape")
 pub fn gpu_auto_mlp(
     a tensor.Tensor2D,
     w tensor.Tensor2D,

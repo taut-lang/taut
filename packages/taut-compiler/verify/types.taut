@@ -431,6 +431,8 @@ pub record EnumInfo {
     pub has_discr_bounds   Bool
     pub discr_lo           Int
     pub discr_hi           Int
+    pub has_niche          Bool
+    pub niche_val          Int
 }
 
 pub record DistinctInfo {
@@ -442,6 +444,8 @@ pub record DistinctInfo {
     pub bound_lo    Int
     pub bound_hi    Int
     pub where_expr  syntax.ExprId
+    pub has_niche   Bool
+    pub niche_val   Int
 }
 
 pub record MethodInfo {

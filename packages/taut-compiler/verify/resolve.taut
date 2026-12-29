@@ -182,6 +182,7 @@ impl Resolver {
                                 is_external = attrs_has(d.attrs, "external_pkg") || attrs_has(d.attrs, "foreign_pkg")
                                 where_exprs = d.clauses
                         })
+                        self.check_disallowed_layout_niche(d, "record")
                         if d.generic_params.len() > 0 {
                             self.types.register_generic_decl(d.name, TyKind.TyRecord, tid, prog.decls[i])
                             self.check_generic_decl_defaults(arena, d)
@@ -193,52 +194,7 @@ impl Resolver {
                             self.types.ty_unknown(),
                             self.types.ty_unknown()
                         )
-                        var vs List[Text] = []
-                        var all_unit = true
-                        var next_d = 0
-                        var next_d_ok = true
-                        var d_lo = VERIFY_I64_MAX
-                        var d_hi = VERIFY_I64_MIN
-                        var vi = 0
-                        while vi < d.variants.len() {
-                            let vn = d.variants[vi]
-                            vs.push(vn.name)
-                            if vn.payload.len() > 0 || vn.fields.len() > 0 {
-                                all_unit = false
-                            } else if all_unit {
-                                var dv = next_d
-                                if vn.discr.is_some() {
-                                    match eval_const_int_expr(arena, vn.discr, 0) {
-                                        Some(c) => { dv = c }
-                                        None => { all_unit = false }
-                                    }
-                                } else if !next_d_ok {
-                                    all_unit = false
-                                }
-                                if all_unit {
-                                    if dv < d_lo { d_lo = dv }
-                                    if dv > d_hi { d_hi = dv }
-                                    if dv < VERIFY_I64_MAX {
-                                        next_d = wrapping { dv + 1 }
-                                        next_d_ok = true
-                                    } else {
-                                        next_d_ok = false
-                                    }
-                                }
-                            }
-                            vi = v_inc(vi)
-                        }
-                        let has_db = all_unit && d.variants.len() > 0 && d_lo <= d_hi
-                        self.types.enums.push(EnumInfo {
-                                name = d.name
-                                ty_id = tid
-                                variants = vs
-                                is_repr = attrs_has(d.attrs, "ffi.repr")
-                                is_proof_inductive = attrs_has(d.attrs, "proof.inductive")
-                                has_discr_bounds = has_db
-                                discr_lo = if has_db { d_lo } else { 0 }
-                                discr_hi = if has_db { d_hi } else { 0 }
-                        })
+                        self.register_enum_info_with_niche(arena, d, tid)
                         if d.generic_params.len() > 0 && !attrs_has(d.attrs, "proof.inductive") {
                             self.types.register_generic_decl(d.name, TyKind.TyEnum, tid, prog.decls[i])
                             self.check_generic_decl_defaults(arena, d)
@@ -261,6 +217,7 @@ impl Resolver {
                         }
                         let tid = SemTypeId.from(self.types.types.len())
                         let base_t = self.types.get(base_id)
+                        let (d_has_niche, d_niche_val) = self.check_distinct_niche_and_diag(arena, d, base_t, wexpr)
                         self.types.types.push(Ty {
                                 id = tid
                                 kind = if is_dist { TyKind.TyDistinct } else { base_t.kind }
@@ -280,6 +237,8 @@ impl Resolver {
                                 bound_lo = blo
                                 bound_hi = bhi
                                 where_expr = wexpr
+                                has_niche = d_has_niche
+                                niche_val = d_niche_val
                         })
                         if d.generic_params.len() > 0 {
                             let gkind = if is_dist { TyKind.TyDistinct } else { base_t.kind }
@@ -363,6 +322,7 @@ impl Resolver {
                         let vty = self.resolve_ast_type_in_resolver(arena, d.ret_ty)
                         discard self.syms.insert(root_scope, SymKind.SymVar, d.name, vty, true, false)
                     } else if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.check_fn_niche_and_gpu_graph(arena, d)
                         if d.generic_params.len() > 0 {
                             self.check_generic_decl_defaults(arena, d)
                         }
@@ -1118,6 +1078,7 @@ impl Resolver {
             self.types.enums.push(EnumInfo {
                     name = "Nat", ty_id = nat_tid, variants = ["zero", "succ"],
                     is_repr = false, is_proof_inductive = true, has_discr_bounds = false, discr_lo = 0, discr_hi = 0,
+                    has_niche = false, niche_val = 0,
             })
             let opt_int = self.types.intern_compound(TyKind.TyOption, "Option", int_t, unk_t)
             let nat_unary List[Text] = ["succ", "pred"]
@@ -1153,6 +1114,7 @@ impl Resolver {
             self.types.enums.push(EnumInfo {
                     name = "Fin", ty_id = fin_tid, variants = ["mk"],
                     is_repr = false, is_proof_inductive = true, has_discr_bounds = false, discr_lo = 0, discr_hi = 0,
+                    has_niche = false, niche_val = 0,
             })
             self.types.methods.push(MethodInfo {
                     owner = "Fin", name = "mk", has_self = false, is_inout_self = false, is_pure = true,

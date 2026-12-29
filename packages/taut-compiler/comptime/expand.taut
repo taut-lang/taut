@@ -908,6 +908,17 @@ impl ComptimeExpander {
         if e.kind.tag() == syntax.ExprKind.ExMacroCall.tag() {
             return ComptimeExpander.expand_expr_macro_call(ev, m, e, ct_step_inc(depth))
         }
+        if e.kind.tag() == syntax.ExprKind.ExComptime.tag()
+            && comptime_if_depends_on_generic_params(ev.ctx.arena, e, ev.generic_type_params) {
+            let nlhs = ComptimeExpander.expand_in_expr(ev, m, e.lhs, ct_step_inc(depth))?
+            let idx = eid.raw() - 1
+            if idx >= 0 && idx < ev.ctx.arena.exprs.len() {
+                var ne = ev.ctx.arena.exprs[idx]
+                ne.lhs = nlhs
+                ev.ctx.arena.exprs[idx] = ne
+            }
+            return Ok(eid)
+        }
         if e.kind.tag() == syntax.ExprKind.ExComptime.tag() || e.kind.tag() == syntax.ExprKind.ExUnquote.tag()
             || e.kind.tag() == syntax.ExprKind.ExQuote.tag() {
             var env = CtEnv.new()

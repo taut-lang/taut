@@ -992,25 +992,6 @@ impl L0Verifier {
         }
     }
 
-    pure fn check_nominal_from_ag(
-        inout self,
-        arena syntax.AstArena,
-        from_tname Text,
-        arg_eid syntax.ExprId,
-        arg_iv Interval,
-        env L0Env,
-        types TypeTable,
-        sp syntax.Span
-    ) {
-        self.check_nominal_from_float_ag(arena, from_tname, arg_eid, env, types, sp)
-        var oblig = ag_oblig_for_name_elem(arena, from_tname, "", types, self.ptr_width_bits, 0)
-        oblig.is_distinct = false
-        if oblig.has_any() {
-            let lbl = "`" ++ from_tname ++ ".from(...)` refinement"
-            discard self.check_ag_value_against_oblig(arena, "arg", arg_eid, arg_iv, oblig, env, types, lbl, sp)
-        }
-    }
-
     pure fn check_list_elem_ag(
         inout self,
         arena syntax.AstArena,

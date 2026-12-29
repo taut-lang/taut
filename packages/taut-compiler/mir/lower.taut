@@ -1298,7 +1298,7 @@ impl AstLowerer {
             pi = mir_inc(pi)
         }
         self.record_fn_entry_prov(d)
-        let tail_val = self.lower_block_stmts_val(d.body, 0)?
+        let tail_val = self.lower_fn_body_or_gpu_graph(d)?
         if !self.cur_block_terminated() {
             if self.cur_fn.ret_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
                 self.emit_term(MirTerm.ret(MirValId.none()))

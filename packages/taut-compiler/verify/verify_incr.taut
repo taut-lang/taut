@@ -694,6 +694,7 @@ impl L0Verifier {
                 && self.is_unoverridden_nominal_raw_fast(bound_ty_name, types) {
                 env.add_nominal_raw_var(st.name)
             }
+            self.record_option_niche_let_facts(arena, st.name, bound_ty_name, st.expr, pre_bind_env, env, types)
             let b_under = unwrap_underlying_int_head_name(arena, types, bound_ty_name, 0)
             let b_unknown = b_under.is_empty() || b_under == "Any"
             let b_is_int = is_scalar_int_type_head(b_under, types)

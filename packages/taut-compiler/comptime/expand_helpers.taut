@@ -1062,3 +1062,147 @@ impl ComptimeExpander {
         cur_mod5.decls = kept
     }
 }
+
+/// Extracts bare type-parameter identifier names from `tps` (stripping `: Trait` bounds and `= Default`).
+pure fn collect_generic_param_names(base List[Text], tps List[Text]) List[Text] {
+    var out = base
+    var i = 0
+    while i < tps.len() {
+        let raw = tps[i].trim()
+        var end Int = raw.len()
+        var ci = 0
+        while ci < raw.len() {
+            let ch = raw.byte_at(ci)
+            if ch.match(b':' | b' ' | b'=') {
+                end = ci
+                break
+            }
+            ci = ct_step_inc(ci)
+        }
+        let nm = if end > 0 { raw[0..end].trim() } else { "" }
+        if !nm.is_empty() && !list_contains_name(out, nm) {
+            out.push(nm)
+        }
+        i = ct_step_inc(i)
+    }
+    out
+}
+
+/// Returns `true` iff expression `eid` references any identifier in `names` (e.g. generic type parameter `DType`).
+pure fn expr_mentions_any_ident(arena syntax.AstArena, eid syntax.ExprId, names List[Text], depth Int) Bool {
+    if !eid.is_some() || names.len() == 0 || depth > 32 {
+        return false
+    }
+    let idx = eid.raw() - 1
+    if idx < 0 || idx >= arena.exprs.len() {
+        return false
+    }
+    let e = arena.exprs[idx]
+    if e.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return list_contains_name(names, e.text)
+    }
+    let nd = ct_step_inc(depth)
+    if expr_mentions_any_ident(arena, e.lhs, names, nd) { return true }
+    if expr_mentions_any_ident(arena, e.rhs, names, nd) { return true }
+    if expr_mentions_any_ident(arena, e.cond, names, nd) { return true }
+    var ai = 0
+    while ai < e.args.len() {
+        if expr_mentions_any_ident(arena, e.args[ai], names, nd) { return true }
+        ai = ct_step_inc(ai)
+    }
+    false
+}
+
+/// Returns `true` iff `e` is a `comptime if` whose condition (or chained `else if` condition)
+/// depends on one of the enclosing declaration's generic type parameters (`gparams`, e.g. `DType.type.name`).
+/// Per `D-03`, concrete (non-generic) functions NEVER defer `comptime if` (`gparams.len() == 0 => false`).
+pub pure fn comptime_if_depends_on_generic_params(
+    arena syntax.AstArena,
+    e syntax.ExprNode,
+    gparams List[Text]
+) Bool
+    ensures gparams.len() == 0 => !result
+{
+    if gparams.len() == 0 {
+        false
+    } else {
+        comptime_if_depends_on_generic_params_scan(arena, e, gparams)
+    }
+}
+
+/// Allocates a cloned `ExComptime` node with a refreshed `lhs` for deferred generic `comptime if`.
+pure fn alloc_deferred_comptime_expr(
+    inout arena syntax.AstArena,
+    e syntax.ExprNode,
+    nlhs syntax.ExprId
+) syntax.ExprId {
+    let nid = arena.alloc_node_id()
+    var out_n = e
+    out_n.id = nid
+    out_n.lhs = nlhs
+    arena.alloc_expr(out_n)
+}
+
+/// Returns the inner expression when `stmts` consists of a single `StExpr` statement.
+pure fn single_stmt_expr(ctx ComptimeContext, stmts List[syntax.StmtId]) Option[syntax.ExprId] {
+    if stmts.len() != 1 {
+        return None
+    }
+    match ctx.get_stmt(stmts[0]) {
+        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() { Some(st.expr) } else { None }
+        None => None
+    }
+}
+
+/// Allocates an `ExBlock` expression node wrapping `inst_stmts` for a folded `comptime_if`/`comptime_match`.
+pure fn alloc_comptime_block_expr(
+    inout arena syntax.AstArena,
+    inst_stmts List[syntax.StmtId],
+    sp syntax.Span
+) syntax.ExprId {
+    let bnid = arena.alloc_node_id()
+    var bn = syntax.ExprNode.make(bnid, syntax.ExprKind.ExBlock, "{}", sp)
+    bn.stmts = inst_stmts
+    arena.alloc_expr(bn)
+}
+
+/// Returns `true` when `e` is a concrete `comptime_if`/`comptime_match` ready to fold now.
+pure fn should_fold_comptime_stmt_expr(
+    arena syntax.AstArena,
+    ee syntax.ExprNode,
+    in_quote Bool,
+    gparams List[Text]
+) Bool {
+    ee.kind.tag() == syntax.ExprKind.ExComptime.tag()
+        && (ee.text == "comptime_if" || ee.text == "comptime_match")
+        && (in_quote || !comptime_if_depends_on_generic_params(arena, ee, gparams))
+}
+
+pure fn comptime_if_depends_on_generic_params_scan(
+    arena syntax.AstArena,
+    e syntax.ExprNode,
+    gparams List[Text]
+) Bool {
+    if e.kind.tag() != syntax.ExprKind.ExComptime.tag()
+        || e.text != "comptime_if" || !e.lhs.is_some() {
+        return false
+    }
+    var cur = e.lhs
+    var hops = 0
+    while cur.is_some() && hops < 16 {
+        let idx = cur.raw() - 1
+        if idx < 0 || idx >= arena.exprs.len() {
+            break
+        }
+        let ie = arena.exprs[idx]
+        if ie.kind.tag() != syntax.ExprKind.ExIf.tag() {
+            break
+        }
+        if expr_mentions_any_ident(arena, ie.cond, gparams, 0) {
+            return true
+        }
+        cur = ie.rhs
+        hops = ct_step_inc(hops)
+    }
+    false
+}
