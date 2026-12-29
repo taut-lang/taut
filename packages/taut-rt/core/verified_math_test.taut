@@ -87,4 +87,16 @@ fn test_rt_core_100pct_proof_closure_regressions() {
     testing.assert_eq_int(rt_async_susp_slot_class(15), 16, "thread 15 -> exclusive slot 16")
     testing.assert_eq_int(rt_async_susp_slot_class(16), 17, "thread 16 -> overflow slot 17")
     testing.assert_eq_int(rt_async_susp_slot_class(1024), 17, "thread 1024 -> overflow slot 17")
+
+    // 6. Foreign-pthread core TLS teardown & idempotent TautBuf drain (`taut#465`)
+    testing.assert_eq_int(rt_buf_tls_drain_abi(), 0, "empty TLS drain returns 0")
+    let raw_buf = unsafe { malloc(280usize).as(Int) }
+    testing.assert_true(raw_buf != 0, "allocate 280B TautBuf for TLS drain test")
+    unsafe {
+        g_buf_cache = raw_buf
+        tls_no_cow_depth = 3
+    }
+    testing.assert_eq_int(rt_buf_tls_drain_abi(), 1, "first TLS drain frees cached 280B TautBuf & resets no_cow")
+    testing.assert_eq_int(unsafe { tls_no_cow_depth }, 0, "tls_no_cow_depth reset to 0 on thread exit")
+    testing.assert_eq_int(rt_buf_tls_drain_abi(), 0, "second TLS drain is idempotent (0 double-free)")
 }

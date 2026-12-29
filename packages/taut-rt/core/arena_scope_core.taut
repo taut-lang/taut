@@ -1,0 +1,234 @@
+// packages/taut-rt/core/arena_scope_core.taut
+// Pure-Taut Chunked Slab Arena Marks, Scoped Context Bump Allocator & Foreign-Thread TLS Teardown
+// (`taut_arena_*`, `taut_alloc_scope_*`, `taut_perceus_tls_on_thread_exit_abi`).
+//
+// Companion module to `perceus_core.taut` within package `taut_rt_core_abi` (`D-26`).
+// All arena/scope entry points fail closed safely when `taut_arena_state_ptr_abi()` is null (`taut#465`).
+
+import std.ffi
+import std.mem
+
+// --- Pure-Taut Chunked Slab Arena Marks (`taut_arena_enter`, `taut_arena_exit`) ---
+// TautArenaState ABI: +0 slab, +8 depth, +16 + idx*16 mark.slab, +24 + idx*16 mark.used.
+// TautSlab ABI: +0 prev, +8 used, +16 cap.
+
+@mem.no_heap
+@ffi.export("taut_arena_enter")
+pub fn rt_arena_enter() Int {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    if st.is_null() { return -1 }
+    let idx = st.read_depth()
+    if rt_arena_mark_valid(idx) {
+        let slab = st.read_slab()
+        let used = if !slab.is_null() { slab.used() } else { 0 }
+        let mbase = st.mark_addr(idx)
+        mbase.wr_i64(slab.raw())
+        mbase.offset(8).wr_i64(used)
+    }
+    st.write_depth(idx + 1)
+    idx
+}
+
+@mem.no_heap
+@ffi.export("taut_arena_exit")
+pub fn rt_arena_exit(mark Int) {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    if st.is_null() { return }
+    let cur_depth = st.read_depth()
+    if cur_depth <= 0 { return }
+    let new_depth = cur_depth - 1
+    st.write_depth(new_depth)
+    if rt_arena_mark_valid(mark) {
+        let mbase = st.mark_addr(mark)
+        let target = SlabPtr.from(mbase.rd_i64())
+        let saved_used = mbase.offset(8).rd_i64()
+        var slab = st.read_slab()
+        while !slab.is_null() && slab != target {
+            let prev = slab.prev()
+            unsafe { free(slab.field_addr(0).as_mut_cvoid()) }
+            slab = prev
+        }
+        st.write_slab(slab)
+        if !slab.is_null() {
+            slab.set_used(saved_used)
+        }
+    }
+    if new_depth == 0 {
+        var slab = st.read_slab()
+        if !slab.is_null() {
+            var prev = slab.prev()
+            while !prev.is_null() {
+                unsafe { free(slab.field_addr(0).as_mut_cvoid()) }
+                slab = prev
+                prev = slab.prev()
+            }
+            st.write_slab(slab)
+            slab.set_used(0)
+        }
+    }
+}
+
+// --- Pure-Taut Scoped Context Bump Allocator (`taut_alloc_scope_*`, Wave 7B) ---
+// Extends TautArenaState ABI (+1040: arena_paused_depth) with a 2-phase prepare/commit
+// handshake so `AllocScope.enter` constructs its linear handle + `Result` on the normal
+// Perceus heap before activating bump mode (zero UAF, zero hot-path branch, backend-agnostic).
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_prepare")
+pub fn rt_alloc_scope_prepare(cap_bytes Int) Int {
+    if cap_bytes <= 0 || cap_bytes > 1073741824 {
+        return ScopePrepErr.InvalidCap.code()
+    }
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    if st.is_null() { return ScopePrepErr.OutOfMemory.code() }
+    let idx = st.read_depth()
+    if !rt_arena_mark_valid(idx) {
+        return ScopePrepErr.MaxDepth.code()
+    }
+    let cur_slab = st.read_slab()
+    let cur_used = if !cur_slab.is_null() { cur_slab.used() } else { 0 }
+    let cur_cap = if !cur_slab.is_null() { cur_slab.cap() } else { 0 }
+    let mbase = st.mark_addr(idx)
+    mbase.wr_i64(cur_slab.raw())
+    mbase.offset(8).wr_i64(cur_used)
+    let avail = if !cur_slab.is_null() && cur_cap > cur_used { cur_cap - cur_used } else { 0 }
+    if avail < cap_bytes {
+        let alloc_cap = rt_scope_norm_cap(cap_bytes)
+        let new_slab = SlabPtr.from(unsafe { malloc((64 + alloc_cap).as(USize)).as(Int) })
+        if new_slab.is_null() {
+            return ScopePrepErr.OutOfMemory.code()
+        }
+        new_slab.set_prev(cur_slab)
+        new_slab.set_used(0)
+        new_slab.set_cap(alloc_cap)
+        st.write_slab(new_slab)
+    }
+    st.write_paused_depth(idx + 1)
+    st.write_depth(0)
+    idx
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_commit")
+pub fn rt_alloc_scope_commit() {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    if st.is_null() { return }
+    let target_depth = st.read_paused_depth()
+    if target_depth > 0 {
+        st.write_paused_depth(0)
+        st.write_depth(target_depth)
+    }
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_enter")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_alloc_scope_enter_exit_depth")
+pub fn rt_alloc_scope_enter(cap_bytes Int) Int {
+    let mark = rt_alloc_scope_prepare(cap_bytes)
+    if mark >= 0 {
+        rt_alloc_scope_commit()
+    }
+    mark
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_exit")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_core_alloc_scope_enter_exit_depth")
+pub fn rt_alloc_scope_exit(mark Int) {
+    rt_arena_exit(mark)
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_used")
+pub fn rt_alloc_scope_used() Int {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    if st.is_null() { return 0 }
+    let depth = st.read_depth()
+    if depth <= 0 { return 0 }
+    let idx = depth - 1
+    if !rt_arena_mark_valid(idx) { return 0 }
+    let mbase = st.mark_addr(idx)
+    let target = SlabPtr.from(mbase.rd_i64())
+    let saved_used = mbase.offset(8).rd_i64()
+    var total = 0
+    var slab = st.read_slab()
+    while !slab.is_null() && slab != target {
+        let u = slab.used()
+        if u > 0 {
+            total = wrapping_add(total, u)
+        }
+        slab = slab.prev()
+    }
+    if !slab.is_null() && slab == target {
+        let u = slab.used()
+        if u > 0 && saved_used >= 0 {
+            total = wrapping_add(total, rt_scope_used_delta(u, saved_used))
+        }
+    }
+    total
+}
+
+@mem.no_heap
+@ffi.export("taut_alloc_scope_active")
+pub fn rt_alloc_scope_active() Int {
+    let st = unsafe { taut_arena_state_ptr_abi() }
+    if st.is_null() { return 0 }
+    if st.read_depth() > 0 { 1 } else { 0 }
+}
+
+@mem.no_heap
+@ffi.export("taut_arena_alloc_obj_abi")
+pub fn rt_arena_alloc_obj_abi(st ArenaStatePtr, tag Int, lu Int, cap Int) Int {
+    if st.is_null() { return 0 }
+    let pad = if tag.match(17 | 18 | 21) { 3 } else { 0 }
+    let align_mask = if pad > 0 { 63 } else { 7 }
+    let raw_bytes = 40 + (cap + pad) * 8
+    let bytes = if raw_bytes < 40 { 40 } else { (raw_bytes + 7) & (-8) }
+    var slab = st.read_slab()
+    var start = if !slab.is_null() {
+        let u = slab.used()
+        (u + align_mask) & (0 - align_mask - 1)
+    } else {
+        0
+    }
+    if slab.is_null() || start + bytes > slab.cap() {
+        let scap = if bytes > 65536 { bytes } else { 65536 }
+        let ns = SlabPtr.from(unsafe { taut_alloc_aligned64_abi((64 + scap).as(USize)).raw() })
+        if ns.is_null() { return 0 }
+        ns.set_prev(slab)
+        ns.set_used(0)
+        ns.set_cap(scap)
+        st.write_slab(ns)
+        slab = ns
+        start = 0
+    }
+    let obj = ObjPtr.from(slab.raw() + 64 + start)
+    slab.set_used(start + bytes)
+    obj.addr().wr_i64(RcSentinel.Arena.code())
+    obj.write_tag(tag)
+    obj.write_len(lu)
+    obj.write_cap(cap)
+    obj.write_mask(0)
+    obj.raw()
+}
+
+/// Idempotent foreign-thread exit cleanup hook for core Perceus TLS state (`taut#465`):
+/// resets `@mem.no_cow` guard depth/name and frees any cached 280B thread-local `TautBuf`.
+/// Returns `1` if a cached `TautBuf` was reclaimed, `0` otherwise.
+@mem.no_heap
+@ffi.export("taut_perceus_tls_on_thread_exit_abi")
+pub fn rt_perceus_tls_on_thread_exit_abi() Int
+    ensures result == 0 || result == 1
+{
+    unsafe {
+        tls_no_cow_depth = 0
+        tls_no_cow_fn = 0
+        let cached = g_buf_cache
+        if cached != 0 {
+            g_buf_cache = 0
+            free(cached.as(MutPtr[CVoid]))
+            return 1
+        }
+    }
+    0
+}

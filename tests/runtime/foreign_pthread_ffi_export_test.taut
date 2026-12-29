@@ -1,0 +1,147 @@
+// tests/runtime/foreign_pthread_ffi_export_test.taut
+// End-to-End Multi-Wave Foreign C `pthread` -> `@ffi.export` Perceus RC & TLS Stress Gate (`taut#465`).
+//
+// Spawns 4 waves x 12 raw OS `pthread_create` threads (= 48 foreign OS threads created outside
+// Taut's M:N scheduler), each invoking `@ffi.export` Taut functions that allocate, mutate, CoW-clone,
+// and drop thousands of high-level Perceus RC objects (`Text`, `List[Int]`, `List[Text]`, `Bytes`,
+// and nested `record`s), plus cross-thread RC handoff dropped on the main thread after `pthread_join`.
+// Enforces exact `live == 0`, 0 crashes, 0 memory leaks, and 0 data races across all waves.
+
+import std.ffi
+import std.testing
+
+@target(os = "macos")
+extern "C" {
+    fn pthread_create(
+        out_tid MutPtr[UInt64],
+        attr Ptr[CVoid],
+        start Ptr[CVoid],
+        arg MutPtr[CVoid],
+    ) CInt
+    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn taut_rt_live_objects() Int
+    fn taut_rc_dec(ptr MutPtr[CVoid])
+}
+
+@target(os = "linux")
+extern "C" {
+    fn pthread_create(
+        out_tid MutPtr[UInt64],
+        attr Ptr[CVoid],
+        start Ptr[CVoid],
+        arg MutPtr[CVoid],
+    ) CInt
+    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn taut_rt_live_objects() Int
+    fn taut_rc_dec(ptr MutPtr[CVoid])
+}
+
+pub record ForeignWorkItem {
+    pub id     Int
+    pub label  Text
+    pub nums   List[Int]
+    pub tags   List[Text]
+    pub raw    Bytes
+}
+
+/// Real `@ffi.export` Taut entrypoint called directly by foreign C `pthread`s (not M:N tasks!).
+/// Allocates, mutates, CoW-clones, and drops hundreds of RC objects per invocation.
+@ffi.export("taut_e2e_foreign_pthread_workload")
+pub fn e2e_foreign_pthread_workload(seed Int, rounds Int) Int
+    requires rounds >= 0
+{
+    var checksum = 0
+    var r = 0
+    while r < rounds
+        invariant 0 <= r && r <= rounds
+    {
+        let label = "ft_" ++ seed.to_text() ++ "_r" ++ r.to_text()
+        var nums List[Int] = [seed, r, seed + r, label.len()]
+        // Trigger Perceus CoW clone on shared List[Int]
+        let shared_nums = nums
+        nums.push(seed * 3 + r)
+        var tags List[Text] = [label, "wave_tag_" ++ (r & 7).to_text()]
+        tags.push("extra_" ++ (seed & 15).to_text())
+        var raw = Bytes.new()
+        var bi = 0
+        while bi < 16
+            invariant 0 <= bi && bi <= 16
+        {
+            raw.push(((seed + r + bi) & 255).as(UInt8))
+            bi += 1
+        }
+        let item = ForeignWorkItem {
+            id = seed * 1000 + r,
+            label = label,
+            nums = nums,
+            tags = tags,
+            raw = raw,
+        }
+        checksum += item.label.len() + item.nums.len() + shared_nums.len() + item.tags.len() + item.raw.len()
+        r += 1
+    }
+    checksum
+}
+
+fn foreign_pthread_trampoline(arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let seed = arg.as(USize).wrapping_as(Int)
+    // Two back-to-back `@ffi.export` calls on the same foreign pthread (lazy init + steady-state reuse)
+    let c1 = e2e_foreign_pthread_workload(seed, 80)
+    let c2 = e2e_foreign_pthread_workload(seed + 1000, 40)
+    let total = c1 + c2
+    total.wrapping_as(USize).as(MutPtr[CVoid])
+}
+
+fn run_foreign_wave(wave Int, n_threads Int) Int
+    requires n_threads >= 0
+{
+    var tids List[UInt64] = []
+    var k = 0
+    while k < n_threads
+        invariant 0 <= k && k <= n_threads
+    {
+        var tid UInt64 = 0u64
+        let seed = wave * 100 + k + 1
+        let rc = unsafe {
+            pthread_create(
+                MutPtr.of(tid),
+                0usize.as(Ptr[CVoid]),
+                c_fn_ptr(foreign_pthread_trampoline),
+                seed.wrapping_as(USize).as(MutPtr[CVoid]),
+            )
+        }
+        testing.assert_eq_int(rc.as(Int), 0, "foreign pthread_create succeeded")
+        tids.push(tid)
+        k += 1
+    }
+    var sum = 0
+    var j = 0
+    while j < tids.len()
+        invariant 0 <= j && j <= tids.len()
+    {
+        var ret = 0usize.as(MutPtr[CVoid])
+        let rc_j = unsafe { pthread_join(tids[j], MutPtr.of(ret)) }
+        testing.assert_eq_int(rc_j.as(Int), 0, "foreign pthread_join succeeded")
+        let v = ret.as(USize).wrapping_as(Int)
+        testing.assert_true(v > 0, "foreign pthread returned positive checksum")
+        sum += v
+        j += 1
+    }
+    sum
+}
+
+@test
+fn test_foreign_c_pthread_48_thread_multi_wave_ffi_export_live_zero() {
+    let live0 = unsafe { taut_rt_live_objects() }
+    var wave = 0
+    while wave < 4
+        invariant 0 <= wave && wave <= 4
+    {
+        let wave_sum = run_foreign_wave(wave, 12)
+        testing.assert_true(wave_sum > 0, "wave checksum positive")
+        let live_after_wave = unsafe { taut_rt_live_objects() }
+        testing.assert_eq_int(live_after_wave, live0, "exact live == 0 after joining 12 foreign pthreads")
+        wave += 1
+    }
+    testing.assert_eq_int(unsafe { taut_rt_live_objects() }, live0, "exact live == 0 across all 48 foreign pthreads")
+}

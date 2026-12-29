@@ -443,6 +443,12 @@ impl ArenaStatePtr {
 
     @inline
     @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
     fn read_depth(self) Int {
         self.field_addr(8).rd_i64()
     }
