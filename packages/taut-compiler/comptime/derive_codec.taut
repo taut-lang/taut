@@ -1,0 +1,988 @@
+// packages/taut-compiler/comptime/derive_codec.taut
+// Built-In Hygienic `@derive(BinaryCodec)` Pure-AST Decoder & Record/Enum Synthesizer
+// (strictly MVS Law-of-Exclusivity `E0820` clean; split from `derive_codec_plan.taut` per H15).
+
+import std.text
+import taut_compiler.syntax
+
+impl BuiltinDeriveKit {
+    /// Emits fail-closed decoding statements for non-recursive leaf `CodecFieldKind` variants
+    /// (kept outside the recursive `emit_decode_value` SCC to preserve small Kova stack frames).
+    pure fn emit_decode_leaf(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        bs_nm Text,
+        blen_nm Text,
+        cur_nm Text,
+        out_var Text,
+        plan CodecPlan,
+        inout stmts List[syntax.StmtId]
+    ) {
+        match plan.kind {
+            CodecFieldKind.CkBool => {
+                BuiltinDeriveKit.emit_bounds_guard_const(
+                    b,
+                    arena,
+                    blen_nm,
+                    cur_nm,
+                    1,
+                    "BinaryCodec: truncated Bool",
+                    stmts
+                )
+                let bv = b.fresh_ident("bb")
+                let cur_e = b.ex_ident(arena, cur_nm)
+                let ix_e = b.ex_ident_index(arena, bs_nm, cur_e)
+                let read_b = b.ex_cast(arena, ix_e, ".as", "Int")
+                let st_bv = b.st_let(arena, bv, syntax.TypeId.none(), read_b)
+                stmts.push(st_bv)
+                let ne0 = b.ex_ident_cmp_int(arena, bv, syntax.BinOpKind.BinNe, "!=", 0)
+                let ne1 = b.ex_ident_cmp_int(arena, bv, syntax.BinOpKind.BinNe, "!=", 1)
+                let bad_b = b.ex_bin(arena, syntax.BinOpKind.BinAnd, "&&", ne0, ne1)
+                let err_st = b.st_if_return_err(arena, bad_b, "BinaryCodec: invalid Bool byte")
+                stmts.push(err_st)
+                let eq1 = b.ex_ident_cmp_int(arena, bv, syntax.BinOpKind.BinEq, "==", 1)
+                let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), eq1)
+                stmts.push(out_st)
+                let inc_st = b.st_inc_var(arena, cur_nm, 1)
+                stmts.push(inc_st)
+            }
+            CodecFieldKind.CkU8 | CodecFieldKind.CkI8 => {
+                let tnm = plan.kind.target_type_name()
+                BuiltinDeriveKit.emit_bounds_guard_const(
+                    b,
+                    arena,
+                    blen_nm,
+                    cur_nm,
+                    1,
+                    "BinaryCodec: truncated " ++ tnm,
+                    stmts
+                )
+                let cur_e = b.ex_ident(arena, cur_nm)
+                let raw = b.ex_ident_index(arena, bs_nm, cur_e)
+                let cast_e = b.ex_cast(arena, raw, ".wrapping_as", tnm)
+                let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), cast_e)
+                stmts.push(out_st)
+                let inc_st = b.st_inc_var(arena, cur_nm, 1)
+                stmts.push(inc_st)
+            }
+            CodecFieldKind.CkU16 | CodecFieldKind.CkI16 | CodecFieldKind.CkU32 | CodecFieldKind.CkI32
+                | CodecFieldKind.CkU64 => {
+                let w = plan.kind.fixed_byte_width()
+                let tnm = plan.kind.target_type_name()
+                BuiltinDeriveKit.emit_bounds_guard_const(
+                    b,
+                    arena,
+                    blen_nm,
+                    cur_nm,
+                    w,
+                    "BinaryCodec: truncated " ++ tnm,
+                    stmts
+                )
+                let raw_nm = b.fresh_ident("raw")
+                let le_e = BuiltinDeriveKit.emit_read_le_int_expr(b, arena, bs_nm, cur_nm, w)
+                let st_raw = b.st_let(arena, raw_nm, syntax.TypeId.none(), le_e)
+                stmts.push(st_raw)
+                let raw_ref = b.ex_ident(arena, raw_nm)
+                let cast_e = b.ex_cast(arena, raw_ref, ".wrapping_as", tnm)
+                let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), cast_e)
+                stmts.push(out_st)
+                let inc_st = b.st_inc_var(arena, cur_nm, w)
+                stmts.push(inc_st)
+            }
+            CodecFieldKind.CkI64 => {
+                BuiltinDeriveKit.emit_bounds_guard_const(
+                    b,
+                    arena,
+                    blen_nm,
+                    cur_nm,
+                    8,
+                    "BinaryCodec: truncated Int64",
+                    stmts
+                )
+                let le_e = BuiltinDeriveKit.emit_read_le_int_expr(b, arena, bs_nm, cur_nm, 8)
+                let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), le_e)
+                stmts.push(out_st)
+                let inc_st = b.st_inc_var(arena, cur_nm, 8)
+                stmts.push(inc_st)
+            }
+            CodecFieldKind.CkF32 => {
+                BuiltinDeriveKit.emit_bounds_guard_const(
+                    b,
+                    arena,
+                    blen_nm,
+                    cur_nm,
+                    4,
+                    "BinaryCodec: truncated Float32",
+                    stmts
+                )
+                let bits_nm = b.fresh_ident("f32b")
+                let le_e = BuiltinDeriveKit.emit_read_le_int_expr(b, arena, bs_nm, cur_nm, 4)
+                let st_bits = b.st_let(arena, bits_nm, syntax.TypeId.none(), le_e)
+                stmts.push(st_bits)
+                let bits_ref = b.ex_ident(arena, bits_nm)
+                let u32_e = b.ex_cast(arena, bits_ref, ".wrapping_as", "UInt32")
+                let f32_e = b.ex_ident_method(arena, "Float32", "from_bits", [u32_e])
+                let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), f32_e)
+                stmts.push(out_st)
+                let inc_st = b.st_inc_var(arena, cur_nm, 4)
+                stmts.push(inc_st)
+            }
+            CodecFieldKind.CkF64 => {
+                BuiltinDeriveKit.emit_bounds_guard_const(
+                    b,
+                    arena,
+                    blen_nm,
+                    cur_nm,
+                    8,
+                    "BinaryCodec: truncated Float64",
+                    stmts
+                )
+                let bits_nm = b.fresh_ident("f64b")
+                let le_e = BuiltinDeriveKit.emit_read_le_int_expr(b, arena, bs_nm, cur_nm, 8)
+                let st_bits = b.st_let(arena, bits_nm, syntax.TypeId.none(), le_e)
+                stmts.push(st_bits)
+                let bits_ref = b.ex_ident(arena, bits_nm)
+                let u64_e = b.ex_cast(arena, bits_ref, ".wrapping_as", "UInt64")
+                let f64_e = b.ex_ident_method(arena, "Float", "from_bits", [u64_e])
+                let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), f64_e)
+                stmts.push(out_st)
+                let inc_st = b.st_inc_var(arena, cur_nm, 8)
+                stmts.push(inc_st)
+            }
+            CodecFieldKind.CkText | CodecFieldKind.CkBytes => {
+                let is_text = plan.kind.tag() == CodecFieldKind.CkText.tag()
+                let lbl = if is_text { "Text" } else { "Bytes" }
+                BuiltinDeriveKit.emit_bounds_guard_const(
+                    b,
+                    arena,
+                    blen_nm,
+                    cur_nm,
+                    4,
+                    "BinaryCodec: truncated " ++ lbl ++ " length",
+                    stmts
+                )
+                let len_nm = b.fresh_ident("dlen")
+                let le_e = BuiltinDeriveKit.emit_read_le_int_expr(b, arena, bs_nm, cur_nm, 4)
+                let st_len = b.st_let(arena, len_nm, syntax.TypeId.none(), le_e)
+                stmts.push(st_len)
+                let inc4 = b.st_inc_var(arena, cur_nm, 4)
+                stmts.push(inc4)
+                let neg_len = b.ex_ident_cmp_int(arena, len_nm, syntax.BinOpKind.BinLt, "<", 0)
+                let rem = b.ex_ident_cmp_ident(arena, blen_nm, syntax.BinOpKind.BinSub, "-", cur_nm)
+                let len_ref0 = b.ex_ident(arena, len_nm)
+                let short_p = b.ex_bin(arena, syntax.BinOpKind.BinLt, "<", rem, len_ref0)
+                let bad_p = b.ex_bin(arena, syntax.BinOpKind.BinOr, "||", neg_len, short_p)
+                let err_st = b.st_if_return_err(arena, bad_p, "BinaryCodec: truncated " ++ lbl ++ " payload")
+                stmts.push(err_st)
+                let buf_v = if is_text { b.fresh_ident("tbuf") } else { out_var }
+                let idx_v = b.fresh_ident("di")
+                let len_ref1 = b.ex_ident(arena, len_nm)
+                let new_bs = b.ex_ident_method(arena, "Bytes", "with_capacity", [len_ref1])
+                let st_buf = b.st_var(arena, buf_v, syntax.TypeId.none(), new_bs)
+                stmts.push(st_buf)
+                let z0 = b.ex_int(arena, 0)
+                let st_idx = b.st_var(arena, idx_v, syntax.TypeId.none(), z0)
+                stmts.push(st_idx)
+                let cond = b.ex_ident_cmp_ident(arena, idx_v, syntax.BinOpKind.BinLt, "<", len_nm)
+                let inv = b.ex_range_inv(arena, idx_v, len_nm)
+                let pos_e = b.ex_ident_cmp_ident(arena, cur_nm, syntax.BinOpKind.BinAdd, "+", idx_v)
+                let raw_ix = b.ex_ident_index(arena, bs_nm, pos_e)
+                let elem_u8 = b.ex_cast(arena, raw_ix, ".wrapping_as", "UInt8")
+                let push_e = b.ex_ident_method(arena, buf_v, "push", [elem_u8])
+                let p_st = b.st_expr(arena, push_e)
+                let inc_st = b.st_inc_var(arena, idx_v, 1)
+                let wh_st = b.st_while(arena, cond, [inv], [p_st, inc_st])
+                stmts.push(wh_st)
+                if is_text {
+                    let tt_e = b.ex_ident_method(arena, buf_v, "to_text", [])
+                    let st_tt = b.st_let(arena, out_var, syntax.TypeId.none(), tt_e)
+                    stmts.push(st_tt)
+                }
+                let nxt_cur = b.ex_ident_cmp_ident(arena, cur_nm, syntax.BinOpKind.BinAdd, "+", len_nm)
+                let st_cur = b.st_assign(arena, cur_nm, nxt_cur)
+                stmts.push(st_cur)
+            }
+            CodecFieldKind.CkNested => {
+                let nxt_nm = b.fresh_ident("nxt")
+                let bs_arg = b.ex_ident(arena, bs_nm)
+                let cur_arg = b.ex_ident(arena, cur_nm)
+                let dec_call = b.ex_ident_method(arena, plan.type_name, "decode_at", [bs_arg, cur_arg])
+                let try_call = b.ex_try(arena, dec_call)
+                let p0 = b.pat_ident(arena, out_var)
+                let p1 = b.pat_ident(arena, nxt_nm)
+                let tup_pat = b.pat_tuple(arena, [p0, p1])
+                let st_dec = b.st_let_pat(arena, tup_pat, try_call)
+                stmts.push(st_dec)
+                let nxt_ref = b.ex_ident(arena, nxt_nm)
+                let st_cur = b.st_assign(arena, cur_nm, nxt_ref)
+                stmts.push(st_cur)
+            }
+            CodecFieldKind.CkOption | CodecFieldKind.CkList => {}
+        }
+    }
+
+    pure fn emit_decode_option_header(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        bs_nm Text,
+        blen_nm Text,
+        cur_nm Text,
+        out_var Text,
+        inner_ty_str Text,
+        inout stmts List[syntax.StmtId]
+    ) Text {
+        BuiltinDeriveKit.emit_bounds_guard_const(
+            b,
+            arena,
+            blen_nm,
+            cur_nm,
+            1,
+            "BinaryCodec: truncated Option tag",
+            stmts
+        )
+        let tag_v = b.fresh_ident("otag")
+        let cur_e = b.ex_ident(arena, cur_nm)
+        let ix_e = b.ex_ident_index(arena, bs_nm, cur_e)
+        let tag_e = b.ex_cast(arena, ix_e, ".as", "Int")
+        let st_tag = b.st_let(arena, tag_v, syntax.TypeId.none(), tag_e)
+        stmts.push(st_tag)
+        let inc1 = b.st_inc_var(arena, cur_nm, 1)
+        stmts.push(inc1)
+        let inner_t = b.ty_from_str(arena, inner_ty_str, 0)
+        let opt_ty = b.ty_generic(arena, "Option", [inner_t])
+        let none_e = b.ex_ident(arena, "None")
+        let st_out = b.st_var(arena, out_var, opt_ty, none_e)
+        stmts.push(st_out)
+        tag_v
+    }
+
+    pure fn emit_decode_option_wrap(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        tag_v Text,
+        out_var Text,
+        iv Text,
+        inout some_body List[syntax.StmtId],
+        inout stmts List[syntax.StmtId]
+    ) {
+        let is_one = b.ex_ident_cmp_int(arena, tag_v, syntax.BinOpKind.BinEq, "==", 1)
+        let is_bad = b.ex_ident_cmp_int(arena, tag_v, syntax.BinOpKind.BinNe, "!=", 0)
+        let iv_ref = b.ex_ident(arena, iv)
+        let some_v = b.ex_some(arena, iv_ref)
+        let st_set = b.st_assign(arena, out_var, some_v)
+        some_body.push(st_set)
+        let bad_ret = b.st_return_err(arena, "BinaryCodec: invalid Option tag")
+        let bad_if = b.ex_if(arena, is_bad, [bad_ret], syntax.ExprId.none())
+        let top_if = b.ex_if(arena, is_one, some_body, bad_if)
+        let top_st = b.st_expr(arena, top_if)
+        stmts.push(top_st)
+    }
+
+    pure fn emit_decode_list_header(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        bs_nm Text,
+        blen_nm Text,
+        cur_nm Text,
+        out_var Text,
+        inner_ty_str Text,
+        min_bytes Int,
+        inout stmts List[syntax.StmtId]
+    ) (Text, Text) {
+        BuiltinDeriveKit.emit_bounds_guard_const(
+            b,
+            arena,
+            blen_nm,
+            cur_nm,
+            4,
+            "BinaryCodec: truncated List count",
+            stmts
+        )
+        let cnt_v = b.fresh_ident("lcnt")
+        let le_e = BuiltinDeriveKit.emit_read_le_int_expr(b, arena, bs_nm, cur_nm, 4)
+        let st_cnt = b.st_let(arena, cnt_v, syntax.TypeId.none(), le_e)
+        stmts.push(st_cnt)
+        let inc4 = b.st_inc_var(arena, cur_nm, 4)
+        stmts.push(inc4)
+        let neg_c = b.ex_ident_cmp_int(arena, cnt_v, syntax.BinOpKind.BinLt, "<", 0)
+        let bad_c = if min_bytes >= 1 {
+            let rem = b.ex_ident_cmp_ident(arena, blen_nm, syntax.BinOpKind.BinSub, "-", cur_nm)
+            let cnt_ref = b.ex_ident(arena, cnt_v)
+            let gt_rem = b.ex_bin(arena, syntax.BinOpKind.BinGt, ">", cnt_ref, rem)
+            b.ex_bin(arena, syntax.BinOpKind.BinOr, "||", neg_c, gt_rem)
+        } else {
+            neg_c
+        }
+        let err_st = b.st_if_return_err(arena, bad_c, "BinaryCodec: invalid List count")
+        stmts.push(err_st)
+        let inner_t = b.ty_from_str(arena, inner_ty_str, 0)
+        let list_ty = b.ty_generic(arena, "List", [inner_t])
+        let empty_l = b.ex_list(arena, [])
+        let st_out = b.st_var(arena, out_var, list_ty, empty_l)
+        stmts.push(st_out)
+        let idx_v = b.fresh_ident("li")
+        let z0 = b.ex_int(arena, 0)
+        let st_idx = b.st_var(arena, idx_v, syntax.TypeId.none(), z0)
+        stmts.push(st_idx)
+        (cnt_v, idx_v)
+    }
+
+    pure fn emit_decode_list_wrap(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        cnt_v Text,
+        idx_v Text,
+        out_var Text,
+        elem_v Text,
+        inout body List[syntax.StmtId],
+        inout stmts List[syntax.StmtId]
+    ) {
+        let cond = b.ex_ident_cmp_ident(arena, idx_v, syntax.BinOpKind.BinLt, "<", cnt_v)
+        let inv = b.ex_range_inv(arena, idx_v, cnt_v)
+        let el_ref = b.ex_ident(arena, elem_v)
+        let p_e = b.ex_ident_method(arena, out_var, "push", [el_ref])
+        let p_st = b.st_expr(arena, p_e)
+        body.push(p_st)
+        let inc_st = b.st_inc_var(arena, idx_v, 1)
+        body.push(inc_st)
+        let wh_st = b.st_while(arena, cond, [inv], body)
+        stmts.push(wh_st)
+    }
+
+    /// Emits fail-closed decoding statements for `plan`, binding the decoded value into `out_var`
+    /// and advancing `cur_nm` in place (tiny recursive dispatcher with leaf AST builders outside SCC).
+    pure fn emit_decode_value(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        bs_nm Text,
+        blen_nm Text,
+        cur_nm Text,
+        out_var Text,
+        plan CodecPlan,
+        depth Int,
+        inout stmts List[syntax.StmtId]
+    ) Result[Bool, ComptimeError] {
+        if depth > 16 {
+            return Err(ComptimeError.budget_exceeded("BinaryCodec decode nesting limit exceeded", b.sp))
+        }
+        match plan.kind {
+            CodecFieldKind.CkOption => {
+                let inner_plan = BuiltinDeriveKit.plan_codec_type(ctx, plan.inner_ty_str, [], ct_step_inc(depth), b.sp)?
+                let tag_v = BuiltinDeriveKit.emit_decode_option_header(
+                    b,
+                    ctx.arena,
+                    bs_nm,
+                    blen_nm,
+                    cur_nm,
+                    out_var,
+                    plan.inner_ty_str,
+                    stmts
+                )
+                var some_body List[syntax.StmtId] = []
+                let iv = b.fresh_ident("oval")
+                discard BuiltinDeriveKit.emit_decode_value(
+                    ctx,
+                    b,
+                    bs_nm,
+                    blen_nm,
+                    cur_nm,
+                    iv,
+                    inner_plan,
+                    ct_step_inc(depth),
+                    some_body
+                )?
+                BuiltinDeriveKit.emit_decode_option_wrap(b, ctx.arena, tag_v, out_var, iv, some_body, stmts)
+            }
+            CodecFieldKind.CkList => {
+                let inner_plan = BuiltinDeriveKit.plan_codec_type(ctx, plan.inner_ty_str, [], ct_step_inc(depth), b.sp)?
+                let (cnt_v, idx_v) = BuiltinDeriveKit.emit_decode_list_header(
+                    b,
+                    ctx.arena,
+                    bs_nm,
+                    blen_nm,
+                    cur_nm,
+                    out_var,
+                    plan.inner_ty_str,
+                    inner_plan.min_bytes,
+                    stmts
+                )
+                var body List[syntax.StmtId] = []
+                let elem_v = b.fresh_ident("lelem")
+                discard BuiltinDeriveKit.emit_decode_value(
+                    ctx,
+                    b,
+                    bs_nm,
+                    blen_nm,
+                    cur_nm,
+                    elem_v,
+                    inner_plan,
+                    ct_step_inc(depth),
+                    body
+                )?
+                BuiltinDeriveKit.emit_decode_list_wrap(b, ctx.arena, cnt_v, idx_v, out_var, elem_v, body, stmts)
+            }
+            CodecFieldKind.CkBool | CodecFieldKind.CkU8 | CodecFieldKind.CkI8
+                | CodecFieldKind.CkU16 | CodecFieldKind.CkI16
+                | CodecFieldKind.CkU32 | CodecFieldKind.CkI32
+                | CodecFieldKind.CkU64 | CodecFieldKind.CkI64
+                | CodecFieldKind.CkF32 | CodecFieldKind.CkF64
+                | CodecFieldKind.CkText | CodecFieldKind.CkBytes
+                | CodecFieldKind.CkNested => {
+                BuiltinDeriveKit.emit_decode_leaf(b, ctx.arena, bs_nm, blen_nm, cur_nm, out_var, plan, stmts)
+            }
+        }
+        Ok(true)
+    }
+
+    /// Synthesizes canonical `encode_bytes(self) Bytes` delegating to `self.encode_into(buf)`.
+    pure fn synthesize_encode_bytes_fn(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        vis syntax.VisKind
+    ) syntax.DeclId {
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        let buf_v = b.fresh_ident("buf")
+        let n_v = b.fresh_ident("n")
+        let out_v = b.fresh_ident("out")
+        let i_v = b.fresh_ident("i")
+        let list_u8 = b.ty_generic1(arena, "List", "UInt8")
+        let empty_l = b.ex_list(arena, [])
+        let st0 = b.st_var(arena, buf_v, list_u8, empty_l)
+        let buf_arg = b.ex_ident(arena, buf_v)
+        let enc_call = b.ex_ident_method(arena, "self", "encode_into", [buf_arg])
+        let st1 = b.st_expr(arena, enc_call)
+        let len_e = b.ex_ident_method(arena, buf_v, "len", [])
+        let st2 = b.st_let(arena, n_v, syntax.TypeId.none(), len_e)
+        let n_arg = b.ex_ident(arena, n_v)
+        let cap_e = b.ex_ident_method(arena, "Bytes", "with_capacity", [n_arg])
+        let st3 = b.st_var(arena, out_v, syntax.TypeId.none(), cap_e)
+        let z0 = b.ex_int(arena, 0)
+        let st4 = b.st_var(arena, i_v, syntax.TypeId.none(), z0)
+        let cond = b.ex_ident_cmp_ident(arena, i_v, syntax.BinOpKind.BinLt, "<", n_v)
+        let inv0 = b.ex_range_inv(arena, i_v, n_v)
+        let out_len = b.ex_ident_method(arena, out_v, "len", [])
+        let z1 = b.ex_int(arena, 0)
+        let out_ge0 = b.ex_bin(arena, syntax.BinOpKind.BinGe, ">=", out_len, z1)
+        let inv = b.ex_bin(arena, syntax.BinOpKind.BinAnd, "&&", inv0, out_ge0)
+        let i_arg = b.ex_ident(arena, i_v)
+        let ix_e = b.ex_ident_index(arena, buf_v, i_arg)
+        let push_e = b.ex_ident_method(arena, out_v, "push", [ix_e])
+        let p_st = b.st_expr(arena, push_e)
+        let inc_st = b.st_inc_var(arena, i_v, 1)
+        let st5 = b.st_while(arena, cond, [inv], [p_st, inc_st])
+        let out_end = b.ex_ident(arena, out_v)
+        let st6 = b.st_expr(arena, out_end)
+        let res_len = b.ex_ident_method(arena, "result", "len", [])
+        let z2 = b.ex_int(arena, 0)
+        let ens = b.ex_bin(arena, syntax.BinOpKind.BinGe, ">=", res_len, z2)
+        let ret_bs = b.ty_named(arena, "Bytes")
+        b.mk_pure_fn(arena, vis, "encode_bytes", [], [self_param], ret_bs, [ens], [st0, st1, st2, st3, st4, st5, st6])
+    }
+
+    pure fn build_decode_at_ensures(
+        b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        bs_nm Text,
+        off_nm Text
+    ) syntax.ExprId {
+        let ge0 = b.ex_ident_cmp_int(arena, off_nm, syntax.BinOpKind.BinGe, ">=", 0)
+        let off_e = b.ex_ident(arena, off_nm)
+        let bs_len = b.ex_ident_method(arena, bs_nm, "len", [])
+        let le_blen = b.ex_bin(arena, syntax.BinOpKind.BinLe, "<=", off_e, bs_len)
+        let ok_body = b.ex_bin(arena, syntax.BinOpKind.BinAnd, "&&", ge0, le_blen)
+        let w0 = b.pat_wild(arena)
+        let ok_pat = b.pat_variant(arena, "Ok", [w0])
+        let ok_arm = syntax.MatchArmNode { pat = ok_pat, guard = syntax.ExprId.none(), body = ok_body, span = b.sp }
+        let w1 = b.pat_wild(arena)
+        let err_pat = b.pat_variant(arena, "Err", [w1])
+        let err_body = b.ex_bool(arena, true)
+        let err_arm = syntax.MatchArmNode { pat = err_pat, guard = syntax.ExprId.none(), body = err_body, span = b.sp }
+        let res_e = b.ex_ident(arena, "result")
+        b.ex_match(arena, res_e, [ok_arm, err_arm])
+    }
+
+    pure fn emit_decode_prelude(
+        b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        bs_nm Text,
+        off_nm Text,
+        blen_nm Text,
+        cur_nm Text,
+        inout stmts List[syntax.StmtId]
+    ) {
+        let len_e = b.ex_ident_method(arena, bs_nm, "len", [])
+        let st_blen = b.st_let(arena, blen_nm, syntax.TypeId.none(), len_e)
+        stmts.push(st_blen)
+        let lt0 = b.ex_ident_cmp_int(arena, off_nm, syntax.BinOpKind.BinLt, "<", 0)
+        let gt_blen = b.ex_ident_cmp_ident(arena, off_nm, syntax.BinOpKind.BinGt, ">", blen_nm)
+        let oob = b.ex_bin(arena, syntax.BinOpKind.BinOr, "||", lt0, gt_blen)
+        let oob_st = b.st_if_return_err(arena, oob, "BinaryCodec: offset out of bounds")
+        stmts.push(oob_st)
+        let off_ref = b.ex_ident(arena, off_nm)
+        let st_cur = b.st_var(arena, cur_nm, syntax.TypeId.none(), off_ref)
+        stmts.push(st_cur)
+    }
+
+    pure fn synthesize_binary_codec(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        discard BuiltinDeriveKit.reject_generics(d, "BinaryCodec")?
+        if d.kind.tag() == syntax.DeclKind.DkRecord.tag() {
+            return BuiltinDeriveKit.synthesize_binary_codec_record(ctx, b, d)
+        }
+        if d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
+            return BuiltinDeriveKit.synthesize_binary_codec_enum(ctx, b, d)
+        }
+        Err(ComptimeError.eval_err(
+                "built-in `@derive(BinaryCodec)` is only supported on `record` and `enum` declarations, not `" ++ d.name ++ "`",
+                d.span
+        ))
+    }
+
+    pure fn synthesize_binary_codec_record(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        if d.clauses.len() > 0 {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(BinaryCodec)` does not support record-level `where` invariants on `" ++ d.name ++ "`",
+                    d.span
+            ))
+        }
+        let root_key = ctx.active_pkg ++ "::" ++ d.name
+        var plans List[CodecPlan] = []
+        var has_nested = false
+        var fi = 0
+        while fi < d.fields.len() {
+            let f = d.fields[fi]
+            if f.is_ghost {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(BinaryCodec)` does not support `ghost` field `" ++ f.name ++ "` on `" ++ d.name ++ "`",
+                        f.span
+                ))
+            }
+            if f.has_pred {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(BinaryCodec)` does not support refined field `" ++ f.name ++ "` on `" ++ d.name ++ "`",
+                        f.span
+                ))
+            }
+            let p = BuiltinDeriveKit.plan_codec_type(ctx, ctx.type_to_str(f.ty), [root_key], 0, f.span)?
+            if p.has_nested_call() { has_nested = true }
+            plans.push(p)
+            fi = ct_step_inc(fi)
+        }
+        let vis = BuiltinDeriveKit.method_vis_for_decl(d)
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        let buf_nm = b.fresh_ident("buf")
+        let list_u8 = b.ty_generic1(ctx.arena, "List", "UInt8")
+        let buf_param = b.mk_param(buf_nm, list_u8, true)
+
+        // 1. `encode_into(self, inout buf List[UInt8])`
+        var enc_stmts List[syntax.StmtId] = []
+        let start_nm = if !has_nested { b.fresh_ident("start_len") } else { "" }
+        if !start_nm.is_empty() {
+            let len_e = b.ex_ident_method(ctx.arena, buf_nm, "len", [])
+            let st_s = b.st_let(ctx.arena, start_nm, syntax.TypeId.none(), len_e)
+            enc_stmts.push(st_s)
+        }
+        var ei = 0
+        while ei < d.fields.len() && ei < plans.len() {
+            let f = d.fields[ei]
+            let sf = b.ex_self_field(ctx.arena, f.name)
+            discard BuiltinDeriveKit.emit_encode_value(
+                ctx,
+                b,
+                buf_nm,
+                start_nm,
+                sf,
+                plans[ei],
+                0,
+                enc_stmts
+            )?
+            ei = ct_step_inc(ei)
+        }
+        var enc_ens List[syntax.ExprId] = []
+        if !has_nested {
+            let bl = b.ex_ident_method(ctx.arena, buf_nm, "len", [])
+            let old_inner = b.ex_ident_method(ctx.arena, buf_nm, "len", [])
+            let old_bl = b.ex_old(ctx.arena, old_inner)
+            let ge_e = b.ex_bin(ctx.arena, syntax.BinOpKind.BinGe, ">=", bl, old_bl)
+            enc_ens.push(ge_e)
+        }
+        let fn_enc_into = b.mk_pure_fn(
+            ctx.arena,
+            vis,
+            "encode_into",
+            [],
+            [self_param, buf_param],
+            syntax.TypeId.none(),
+            enc_ens,
+            enc_stmts
+        )
+
+        // 2. `encode_bytes(self) Bytes`
+        let fn_enc_bytes = BuiltinDeriveKit.synthesize_encode_bytes_fn(b, ctx.arena, vis)
+
+        // 3. `decode_at(bs Bytes, off Int) Result[(T, Int), Text]`
+        let bs_nm = b.fresh_ident("bs")
+        let off_nm = b.fresh_ident("off")
+        let blen_nm = b.fresh_ident("blen")
+        let cur_nm = b.fresh_ident("cur")
+        var dec_stmts List[syntax.StmtId] = []
+        BuiltinDeriveKit.emit_decode_prelude(b, ctx.arena, bs_nm, off_nm, blen_nm, cur_nm, dec_stmts)
+
+        var fnames List[Text] = []
+        var fvals List[syntax.ExprId] = []
+        var di = 0
+        while di < d.fields.len() && di < plans.len() {
+            let f = d.fields[di]
+            let fv_nm = b.fresh_ident("f" ++ text.from_int(di))
+            discard BuiltinDeriveKit.emit_decode_value(
+                ctx,
+                b,
+                bs_nm,
+                blen_nm,
+                cur_nm,
+                fv_nm,
+                plans[di],
+                0,
+                dec_stmts
+            )?
+            fnames.push(f.name)
+            let fv_ref = b.ex_ident(ctx.arena, fv_nm)
+            fvals.push(fv_ref)
+            di = ct_step_inc(di)
+        }
+        let rec_val = b.ex_record_lit(ctx.arena, syntax.ExprId.none(), d.name, fnames, fvals)
+        let cur_end = b.ex_ident(ctx.arena, cur_nm)
+        let tup_e = b.ex_tuple(ctx.arena, [rec_val, cur_end])
+        let ok_tup = b.ex_ok(ctx.arena, tup_e)
+        let ok_st = b.st_expr(ctx.arena, ok_tup)
+        dec_stmts.push(ok_st)
+
+        let t_self = b.ty_named(ctx.arena, d.name)
+        let t_int = b.ty_named(ctx.arena, "Int")
+        let ret_tup = b.ty_tuple(ctx.arena, [t_self, t_int])
+        let t_txt = b.ty_named(ctx.arena, "Text")
+        let ret_res = b.ty_generic(ctx.arena, "Result", [ret_tup, t_txt])
+        let dec_ens = BuiltinDeriveKit.build_decode_at_ensures(b, ctx.arena, bs_nm, off_nm)
+        let t_bs = b.ty_named(ctx.arena, "Bytes")
+        let t_off = b.ty_named(ctx.arena, "Int")
+        let fn_dec_at = b.mk_pure_fn(
+            ctx.arena,
+            vis,
+            "decode_at",
+            [],
+            [b.mk_param(bs_nm, t_bs, false), b.mk_param(off_nm, t_off, false)],
+            ret_res,
+            [dec_ens],
+            dec_stmts
+        )
+
+        let imp = b.mk_impl(ctx.arena, d.name, [fn_enc_into, fn_enc_bytes, fn_dec_at])
+        Ok([imp])
+    }
+
+    /// Determines wire tag byte width (`1`, `2`, `4`, or `8`) for an enum's `@ffi.repr(...)` / discriminants.
+    pure fn enum_wire_tag_width(
+        ctx ComptimeContext,
+        d syntax.DeclNode,
+        discrs List[Int]
+    ) Result[Int, ComptimeError] {
+        var repr = ""
+        var ai = 0
+        while ai < d.attrs.len() {
+            if d.attrs[ai].path == "ffi.repr" && d.attrs[ai].args.len() > 0 {
+                repr = ctx.expr_to_str(d.attrs[ai].args[0])
+            }
+            ai = ct_step_inc(ai)
+        }
+        let width = if repr == "UInt8" || repr == "Int8" {
+            1
+        } else if repr == "UInt16" || repr == "Int16" {
+            2
+        } else if repr == "UInt32" || repr == "Int32" {
+            4
+        } else if repr == "UInt64" || repr == "Int64" {
+            8
+        } else if !repr.is_empty() {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(BinaryCodec)`: unsupported `@ffi.repr(" ++ repr ++ ")` on enum `" ++ d.name ++ "`",
+                    d.span
+            ))
+        } else if d.variants.len() <= 256 {
+            1
+        } else {
+            4
+        }
+        var di = 0
+        while di < discrs.len() {
+            let dv = discrs[di]
+            if width == 1 && (dv < 0 || dv > 255) {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(BinaryCodec)`: discriminant " ++ text.from_int(dv) ++ " out of UInt8 range [0, 255] on `" ++ d.name ++ "`",
+                        d.span
+                ))
+            }
+            if width == 2 && (dv < 0 || dv > 65535) {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(BinaryCodec)`: discriminant " ++ text.from_int(dv) ++ " out of UInt16 range [0, 65535] on `" ++ d.name ++ "`",
+                        d.span
+                ))
+            }
+            if width == 4 && (dv < 0 || dv > 4294967295) {
+                return Err(ComptimeError.eval_err(
+                        "built-in `@derive(BinaryCodec)`: discriminant " ++ text.from_int(dv) ++ " out of UInt32 range on `" ++ d.name ++ "`",
+                        d.span
+                ))
+            }
+            di = ct_step_inc(di)
+        }
+        Ok(width)
+    }
+
+    pure fn synthesize_binary_codec_enum(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        d syntax.DeclNode
+    ) Result[List[syntax.DeclId], ComptimeError] {
+        discard BuiltinDeriveKit.validate_enum_variants_common(ctx, d, "BinaryCodec")?
+        let root_key = ctx.active_pkg ++ "::" ++ d.name
+        let vcount = d.variants.len()
+        var discrs List[Int] = []
+        var next_d = 0
+        var vi = 0
+        while vi < vcount {
+            let v = d.variants[vi]
+            let dv = if v.discr.is_some() { parse_int_lit_text(ctx.expr_to_str(v.discr)) } else { next_d }
+            discrs.push(dv)
+            next_d = ct_step_inc(dv)
+            vi = ct_step_inc(vi)
+        }
+        let tag_w = BuiltinDeriveKit.enum_wire_tag_width(ctx, d, discrs)?
+        let vis = BuiltinDeriveKit.method_vis_for_decl(d)
+        let self_param = b.mk_param("self", syntax.TypeId.none(), false)
+        let buf_nm = b.fresh_ident("buf")
+        let list_u8 = b.ty_generic1(ctx.arena, "List", "UInt8")
+        let buf_param = b.mk_param(buf_nm, list_u8, true)
+
+        // Pre-validate all variant payload/field types before emitting AST
+        var has_nested = false
+        var v_plans List[List[CodecPlan]] = []
+        var pv = 0
+        while pv < vcount {
+            let v = d.variants[pv]
+            var vp List[CodecPlan] = []
+            if v.fields.len() > 0 {
+                var fi = 0
+                while fi < v.fields.len() {
+                    let f = v.fields[fi]
+                    if f.is_ghost || f.has_pred {
+                        return Err(ComptimeError.eval_err(
+                                "built-in `@derive(BinaryCodec)`: unsupported ghost/refined field `" ++ f.name ++ "` on enum variant `" ++ v.name ++ "`",
+                                f.span
+                        ))
+                    }
+                    let p = BuiltinDeriveKit.plan_codec_type(ctx, ctx.type_to_str(f.ty), [root_key], 0, f.span)?
+                    if p.has_nested_call() { has_nested = true }
+                    vp.push(p)
+                    fi = ct_step_inc(fi)
+                }
+            } else {
+                var pi = 0
+                while pi < v.payload.len() {
+                    let p = BuiltinDeriveKit.plan_codec_type(
+                        ctx,
+                        ctx.type_to_str(v.payload[pi]),
+                        [root_key],
+                        0,
+                        v.span
+                    )?
+                    if p.has_nested_call() { has_nested = true }
+                    vp.push(p)
+                    pi = ct_step_inc(pi)
+                }
+            }
+            v_plans.push(vp)
+            pv = ct_step_inc(pv)
+        }
+
+        // 1. `encode_into(self, inout buf List[UInt8])` — ZERO `_ =>` wildcards!
+        let start_nm = if !has_nested { b.fresh_ident("start_len") } else { "" }
+        var enc_body List[syntax.StmtId] = []
+        if !start_nm.is_empty() {
+            let len_e = b.ex_ident_method(ctx.arena, buf_nm, "len", [])
+            let st_s = b.st_let(ctx.arena, start_nm, syntax.TypeId.none(), len_e)
+            enc_body.push(st_s)
+        }
+        var enc_arms List[syntax.MatchArmNode] = []
+        var ei = 0
+        while ei < vcount && ei < discrs.len() && ei < v_plans.len() {
+            let v = d.variants[ei]
+            let (pat, binders) = BuiltinDeriveKit.build_variant_bind_pat(b, ctx.arena, d.name, v)
+            var arm_stmts List[syntax.StmtId] = []
+            let tv_nm = b.fresh_ident("tag")
+            let dv_e = b.ex_int(ctx.arena, discrs[ei])
+            let st_tv = b.st_let(ctx.arena, tv_nm, syntax.TypeId.none(), dv_e)
+            arm_stmts.push(st_tv)
+            BuiltinDeriveKit.emit_push_le_int_bytes(b, ctx.arena, buf_nm, tv_nm, tag_w, arm_stmts)
+            let vps = v_plans[ei]
+            var bi = 0
+            while bi < binders.len() && bi < vps.len() {
+                let b_ref = b.ex_ident(ctx.arena, binders[bi])
+                discard BuiltinDeriveKit.emit_encode_value(
+                    ctx,
+                    b,
+                    buf_nm,
+                    start_nm,
+                    b_ref,
+                    vps[bi],
+                    0,
+                    arm_stmts
+                )?
+                bi = ct_step_inc(bi)
+            }
+            let arm_blk = b.ex_block(ctx.arena, arm_stmts)
+            enc_arms.push(syntax.MatchArmNode { pat = pat, guard = syntax.ExprId.none(), body = arm_blk, span = v.span })
+            ei = ct_step_inc(ei)
+        }
+        let enc_match = b.ex_match_self(ctx.arena, enc_arms)
+        let enc_m_st = b.st_expr(ctx.arena, enc_match)
+        enc_body.push(enc_m_st)
+        var enc_ens List[syntax.ExprId] = []
+        if !has_nested {
+            let bl = b.ex_ident_method(ctx.arena, buf_nm, "len", [])
+            let old_inner = b.ex_ident_method(ctx.arena, buf_nm, "len", [])
+            let old_bl = b.ex_old(ctx.arena, old_inner)
+            let ge_e = b.ex_bin(ctx.arena, syntax.BinOpKind.BinGe, ">=", bl, old_bl)
+            enc_ens.push(ge_e)
+        }
+        let fn_enc_into = b.mk_pure_fn(
+            ctx.arena,
+            vis,
+            "encode_into",
+            [],
+            [self_param, buf_param],
+            syntax.TypeId.none(),
+            enc_ens,
+            enc_body
+        )
+
+        // 2. `encode_bytes(self) Bytes`
+        let fn_enc_bytes = BuiltinDeriveKit.synthesize_encode_bytes_fn(b, ctx.arena, vis)
+
+        // 3. `decode_at(bs Bytes, off Int) Result[(E, Int), Text]`
+        let bs_nm = b.fresh_ident("bs")
+        let off_nm = b.fresh_ident("off")
+        let blen_nm = b.fresh_ident("blen")
+        let cur_nm = b.fresh_ident("cur")
+        let dtag_nm = b.fresh_ident("dtag")
+        var dec_stmts List[syntax.StmtId] = []
+        BuiltinDeriveKit.emit_decode_prelude(b, ctx.arena, bs_nm, off_nm, blen_nm, cur_nm, dec_stmts)
+        BuiltinDeriveKit.emit_bounds_guard_const(
+            b,
+            ctx.arena,
+            blen_nm,
+            cur_nm,
+            tag_w,
+            "BinaryCodec: truncated " ++ d.name ++ " tag",
+            dec_stmts
+        )
+        let dtag_e = BuiltinDeriveKit.emit_read_le_int_expr(b, ctx.arena, bs_nm, cur_nm, tag_w)
+        let st_dtag = b.st_let(ctx.arena, dtag_nm, syntax.TypeId.none(), dtag_e)
+        dec_stmts.push(st_dtag)
+        let inc_tag = b.st_inc_var(ctx.arena, cur_nm, tag_w)
+        dec_stmts.push(inc_tag)
+
+        var ri = 0
+        while ri < vcount {
+            if ri < discrs.len() && ri < v_plans.len() {
+                let v = d.variants[ri]
+                let vps = v_plans[ri]
+                var arm_st List[syntax.StmtId] = []
+                var pvars List[Text] = []
+                var pi = 0
+                while pi < vps.len() {
+                    let pv_nm = b.fresh_ident("p" ++ text.from_int(pi))
+                    discard BuiltinDeriveKit.emit_decode_value(
+                        ctx,
+                        b,
+                        bs_nm,
+                        blen_nm,
+                        cur_nm,
+                        pv_nm,
+                        vps[pi],
+                        0,
+                        arm_st
+                    )?
+                    pvars.push(pv_nm)
+                    pi = ct_step_inc(pi)
+                }
+                let enum_val = if v.fields.len() > 0 {
+                    var fnames List[Text] = []
+                    var fvals List[syntax.ExprId] = []
+                    var fi = 0
+                    while fi < v.fields.len() && fi < pvars.len() {
+                        fnames.push(v.fields[fi].name)
+                        let p_ref = b.ex_ident(ctx.arena, pvars[fi])
+                        fvals.push(p_ref)
+                        fi = ct_step_inc(fi)
+                    }
+                    let lhs_e = b.ex_ident(ctx.arena, d.name)
+                    b.ex_record_lit(ctx.arena, lhs_e, v.name, fnames, fvals)
+                } else if v.payload.len() > 0 {
+                    var pargs List[syntax.ExprId] = []
+                    var ai = 0
+                    while ai < pvars.len() {
+                        let p_ref = b.ex_ident(ctx.arena, pvars[ai])
+                        pargs.push(p_ref)
+                        ai = ct_step_inc(ai)
+                    }
+                    let ctor = b.ex_qual(ctx.arena, d.name, v.name)
+                    b.ex_call(ctx.arena, ctor, pargs)
+                } else {
+                    b.ex_qual(ctx.arena, d.name, v.name)
+                }
+                let cur_end = b.ex_ident(ctx.arena, cur_nm)
+                let tup_e = b.ex_tuple(ctx.arena, [enum_val, cur_end])
+                let ok_e = b.ex_ok(ctx.arena, tup_e)
+                let ret_ok = b.st_return(ctx.arena, ok_e)
+                arm_st.push(ret_ok)
+                let cond = b.ex_ident_cmp_int(ctx.arena, dtag_nm, syntax.BinOpKind.BinEq, "==", discrs[ri])
+                let arm_if = b.ex_if(ctx.arena, cond, arm_st, syntax.ExprId.none())
+                let arm_if_st = b.st_expr(ctx.arena, arm_if)
+                dec_stmts.push(arm_if_st)
+            }
+            ri = ct_step_inc(ri)
+        }
+        let bad_tag_e = b.ex_err_msg(ctx.arena, "BinaryCodec: invalid " ++ d.name ++ " tag")
+        let bad_tag_st = b.st_expr(ctx.arena, bad_tag_e)
+        dec_stmts.push(bad_tag_st)
+
+        let t_self = b.ty_named(ctx.arena, d.name)
+        let t_int = b.ty_named(ctx.arena, "Int")
+        let ret_tup = b.ty_tuple(ctx.arena, [t_self, t_int])
+        let t_txt = b.ty_named(ctx.arena, "Text")
+        let ret_res = b.ty_generic(ctx.arena, "Result", [ret_tup, t_txt])
+        let dec_ens = BuiltinDeriveKit.build_decode_at_ensures(b, ctx.arena, bs_nm, off_nm)
+        let t_bs = b.ty_named(ctx.arena, "Bytes")
+        let t_off = b.ty_named(ctx.arena, "Int")
+        let fn_dec_at = b.mk_pure_fn(
+            ctx.arena,
+            vis,
+            "decode_at",
+            [],
+            [b.mk_param(bs_nm, t_bs, false), b.mk_param(off_nm, t_off, false)],
+            ret_res,
+            [dec_ens],
+            dec_stmts
+        )
+
+        let imp = b.mk_impl(ctx.arena, d.name, [fn_enc_into, fn_enc_bytes, fn_dec_at])
+        Ok([imp])
+    }
+}

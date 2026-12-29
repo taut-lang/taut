@@ -1,0 +1,648 @@
+// packages/taut-compiler/comptime/derive_codec_plan.taut
+// Built-In Hygienic `@derive(BinaryCodec)` Type Planner, LE Wire Primitives & Encoder:
+//   - Closed `CodecFieldKind` enum classifier (zero `_ =>` wildcards)
+//   - Fail-closed acyclic validation of scalars, `Text`, `Bytes`, `Option[T]`, `List[T]`, and nested codecs
+//   - Strictly MVS Law-of-Exclusivity (`E0820`) clean Pure-AST encoder emitter.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Closed classifier of wire-encodable field / payload types (zero `_ =>` wildcards).
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum CodecFieldKind {
+    CkBool = 0
+    CkU8 = 1
+    CkI8 = 2
+    CkU16 = 3
+    CkI16 = 4
+    CkU32 = 5
+    CkI32 = 6
+    CkU64 = 7
+    CkI64 = 8
+    CkF32 = 9
+    CkF64 = 10
+    CkText = 11
+    CkBytes = 12
+    CkOption = 13
+    CkList = 14
+    CkNested = 15
+}
+
+impl CodecFieldKind {
+    pub pure fn parse_leaf(ty_name Text) Option[CodecFieldKind] {
+        if ty_name == "Bool" {
+            Some(CodecFieldKind.CkBool)
+        } else if ty_name == "UInt8" || ty_name == "Byte" {
+            Some(CodecFieldKind.CkU8)
+        } else if ty_name == "Int8" {
+            Some(CodecFieldKind.CkI8)
+        } else if ty_name == "UInt16" {
+            Some(CodecFieldKind.CkU16)
+        } else if ty_name == "Int16" {
+            Some(CodecFieldKind.CkI16)
+        } else if ty_name == "UInt32" {
+            Some(CodecFieldKind.CkU32)
+        } else if ty_name == "Int32" {
+            Some(CodecFieldKind.CkI32)
+        } else if ty_name == "UInt64" {
+            Some(CodecFieldKind.CkU64)
+        } else if ty_name == "Int64" || ty_name == "Int" {
+            Some(CodecFieldKind.CkI64)
+        } else if ty_name == "Float32" {
+            Some(CodecFieldKind.CkF32)
+        } else if ty_name == "Float64" || ty_name == "Float" {
+            Some(CodecFieldKind.CkF64)
+        } else if ty_name == "Text" {
+            Some(CodecFieldKind.CkText)
+        } else if ty_name == "Bytes" {
+            Some(CodecFieldKind.CkBytes)
+        } else {
+            None
+        }
+    }
+
+    pub pure fn fixed_byte_width(self) Int {
+        match self {
+            CodecFieldKind.CkBool | CodecFieldKind.CkU8 | CodecFieldKind.CkI8 => 1
+            CodecFieldKind.CkU16 | CodecFieldKind.CkI16 => 2
+            CodecFieldKind.CkU32 | CodecFieldKind.CkI32 | CodecFieldKind.CkF32 => 4
+            CodecFieldKind.CkU64 | CodecFieldKind.CkI64 | CodecFieldKind.CkF64 => 8
+            CodecFieldKind.CkText | CodecFieldKind.CkBytes | CodecFieldKind.CkOption
+                | CodecFieldKind.CkList | CodecFieldKind.CkNested => 0
+        }
+    }
+
+    pub pure fn target_type_name(self) Text {
+        match self {
+            CodecFieldKind.CkBool => "Bool"
+            CodecFieldKind.CkU8 => "UInt8"
+            CodecFieldKind.CkI8 => "Int8"
+            CodecFieldKind.CkU16 => "UInt16"
+            CodecFieldKind.CkI16 => "Int16"
+            CodecFieldKind.CkU32 => "UInt32"
+            CodecFieldKind.CkI32 => "Int32"
+            CodecFieldKind.CkU64 => "UInt64"
+            CodecFieldKind.CkI64 => "Int"
+            CodecFieldKind.CkF32 => "Float32"
+            CodecFieldKind.CkF64 => "Float64"
+            CodecFieldKind.CkText => "Text"
+            CodecFieldKind.CkBytes => "Bytes"
+            CodecFieldKind.CkOption => "Option"
+            CodecFieldKind.CkList => "List"
+            CodecFieldKind.CkNested => ""
+        }
+    }
+}
+
+record CodecPlan {
+    kind         CodecFieldKind
+    type_name    Text
+    inner_ty_str Text
+    min_bytes    Int
+}
+
+impl CodecPlan {
+    pure fn leaf(kind CodecFieldKind, type_name Text) CodecPlan {
+        let fw = kind.fixed_byte_width()
+        let mb = if fw > 0 { fw } else { 4 }
+        CodecPlan { kind = kind, type_name = type_name, inner_ty_str = "", min_bytes = mb }
+    }
+
+    pure fn has_nested_call(self) Bool {
+        self.kind.match(CodecFieldKind.CkNested | CodecFieldKind.CkOption | CodecFieldKind.CkList)
+    }
+}
+
+impl BuiltinDeriveKit {
+    /// Returns true iff declaration `d` carries `@derive(..., BinaryCodec, ...)`.
+    pure fn decl_has_binary_codec_derive(ctx ComptimeContext, d syntax.DeclNode) Bool {
+        var ai = 0
+        while ai < d.attrs.len() {
+            if d.attrs[ai].path == "derive" {
+                var arg_i = 0
+                while arg_i < d.attrs[ai].args.len() {
+                    if ctx.expr_to_str(d.attrs[ai].args[arg_i]) == "BinaryCodec" {
+                        return true
+                    }
+                    arg_i = ct_step_inc(arg_i)
+                }
+            }
+            ai = ct_step_inc(ai)
+        }
+        false
+    }
+
+    /// Validates & classifies a field or payload type for `@derive(BinaryCodec)`, failing closed
+    /// on unsupported types, refined aliases, nominal `type`s, generics, or recursive cycles.
+    pure fn plan_codec_type(
+        ctx ComptimeContext,
+        raw_ty Text,
+        visited List[Text],
+        depth Int,
+        sp syntax.Span
+    ) Result[CodecPlan, ComptimeError] {
+        if depth > 16 {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(BinaryCodec)`: cyclic or too-deep nested type `" ++ raw_ty ++ "`",
+                    sp
+            ))
+        }
+        let chain = ctx.resolve_alias_chain_in_file_checked(ctx.active_pkg, ctx.active_file, raw_ty, false, sp)?
+        if chain.refinements.len() > 0 {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(BinaryCodec)`: refined type alias `" ++ raw_ty ++ "` is not supported automatically",
+                    sp
+            ))
+        }
+        let resolved = chain.base_name.trim()
+        match CodecFieldKind.parse_leaf(resolved) {
+            Some(lk) => { return Ok(CodecPlan.leaf(lk, resolved)) }
+            None => {}
+        }
+        let (head, args) = split_generic_type_parts(resolved)
+        if head == "Option" && args.len() == 1 {
+            discard BuiltinDeriveKit.plan_codec_type(ctx, args[0], visited, ct_step_inc(depth), sp)?
+            return Ok(CodecPlan {
+                    kind = CodecFieldKind.CkOption
+                    type_name = resolved
+                    inner_ty_str = args[0]
+                    min_bytes = 1
+            })
+        }
+        if head == "List" && args.len() == 1 {
+            discard BuiltinDeriveKit.plan_codec_type(ctx, args[0], visited, ct_step_inc(depth), sp)?
+            return Ok(CodecPlan {
+                    kind = CodecFieldKind.CkList
+                    type_name = resolved
+                    inner_ty_str = args[0]
+                    min_bytes = 4
+            })
+        }
+        if args.len() > 0 {
+            return Err(ComptimeError.eval_err(
+                    "built-in `@derive(BinaryCodec)`: unsupported generic field type `" ++ raw_ty ++ "`",
+                    sp
+            ))
+        }
+        let rec_opt = ctx.lookup_record_in_file_scope(chain.owner_pkg, chain.owner_file, resolved)
+        match rec_opt {
+            Some(re) => {
+                let key = re.pkg_name ++ "::" ++ re.name
+                if list_contains_name(visited, key) {
+                    return Err(ComptimeError.eval_err(
+                            "built-in `@derive(BinaryCodec)`: cyclic type reference `" ++ resolved ++ "`",
+                            sp
+                    ))
+                }
+                match ctx.get_decl(re.decl_id) {
+                    Some(rd) => {
+                        if !BuiltinDeriveKit.decl_has_binary_codec_derive(ctx, rd) {
+                            return Err(ComptimeError.eval_err(
+                                    "built-in `@derive(BinaryCodec)`: nested record `" ++ resolved ++ "` must also have `@derive(BinaryCodec)`",
+                                    sp
+                            ))
+                        }
+                        var next_v = visited
+                        next_v.push(key)
+                        var min_b = 0
+                        var fi = 0
+                        while fi < rd.fields.len() {
+                            if rd.fields[fi].is_ghost || rd.fields[fi].has_pred {
+                                return Err(ComptimeError.eval_err(
+                                        "built-in `@derive(BinaryCodec)`: unsupported ghost/refined field on nested record `" ++ resolved ++ "`",
+                                        sp
+                                ))
+                            }
+                            let fp = BuiltinDeriveKit.plan_codec_type(
+                                ctx,
+                                ctx.type_to_str(rd.fields[fi].ty),
+                                next_v,
+                                ct_step_inc(depth),
+                                sp
+                            )?
+                            min_b = if min_b <= MAX_COMPTIME_INT - fp.min_bytes { min_b + fp.min_bytes } else { min_b }
+                            fi = ct_step_inc(fi)
+                        }
+                        return Ok(CodecPlan {
+                                kind = CodecFieldKind.CkNested
+                                type_name = resolved
+                                inner_ty_str = ""
+                                min_bytes = min_b
+                        })
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        let enum_opt = ctx.lookup_enum_in_file_scope(chain.owner_pkg, chain.owner_file, resolved)
+        match enum_opt {
+            Some(ee) => {
+                let key = ee.pkg_name ++ "::" ++ ee.name
+                if list_contains_name(visited, key) {
+                    return Err(ComptimeError.eval_err(
+                            "built-in `@derive(BinaryCodec)`: cyclic type reference `" ++ resolved ++ "`",
+                            sp
+                    ))
+                }
+                match ctx.get_decl(ee.decl_id) {
+                    Some(ed) => {
+                        if !BuiltinDeriveKit.decl_has_binary_codec_derive(ctx, ed) {
+                            return Err(ComptimeError.eval_err(
+                                    "built-in `@derive(BinaryCodec)`: nested enum `" ++ resolved ++ "` must also have `@derive(BinaryCodec)`",
+                                    sp
+                            ))
+                        }
+                        var next_v = visited
+                        next_v.push(key)
+                        var vi = 0
+                        while vi < ed.variants.len() {
+                            let v = ed.variants[vi]
+                            var pi = 0
+                            while pi < v.payload.len() {
+                                discard BuiltinDeriveKit.plan_codec_type(
+                                    ctx,
+                                    ctx.type_to_str(v.payload[pi]),
+                                    next_v,
+                                    ct_step_inc(depth),
+                                    sp
+                                )?
+                                pi = ct_step_inc(pi)
+                            }
+                            var vfi = 0
+                            while vfi < v.fields.len() {
+                                discard BuiltinDeriveKit.plan_codec_type(
+                                    ctx,
+                                    ctx.type_to_str(v.fields[vfi].ty),
+                                    next_v,
+                                    ct_step_inc(depth),
+                                    sp
+                                )?
+                                vfi = ct_step_inc(vfi)
+                            }
+                            vi = ct_step_inc(vi)
+                        }
+                        return Ok(CodecPlan {
+                                kind = CodecFieldKind.CkNested
+                                type_name = resolved
+                                inner_ty_str = ""
+                                min_bytes = 1
+                        })
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        Err(ComptimeError.eval_err(
+                "built-in `@derive(BinaryCodec)`: unsupported field or payload type `" ++ raw_ty ++ "`",
+                sp
+        ))
+    }
+
+    /// Emits `buf.push(((val >> shift) & 255).wrapping_as(UInt8))` statements for `n_bytes` LE bytes.
+    pure fn emit_push_le_int_bytes(
+        b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        buf_nm Text,
+        val_var Text,
+        n_bytes Int,
+        inout stmts List[syntax.StmtId]
+    ) {
+        var bi = 0
+        while bi < n_bytes {
+            let v_ref = b.ex_ident(arena, val_var)
+            let shifted = if bi == 0 {
+                v_ref
+            } else {
+                let sh_amt = b.ex_int(arena, bi * 8)
+                b.ex_bin(arena, syntax.BinOpKind.BinShr, ">>", v_ref, sh_amt)
+            }
+            let mask_c = b.ex_int(arena, 255)
+            let masked = b.ex_bin(arena, syntax.BinOpKind.BinBitAnd, "&", shifted, mask_c)
+            let u8_e = b.ex_cast(arena, masked, ".wrapping_as", "UInt8")
+            let push_e = b.ex_ident_method(arena, buf_nm, "push", [u8_e])
+            let p_st = b.st_expr(arena, push_e)
+            stmts.push(p_st)
+            bi = ct_step_inc(bi)
+        }
+    }
+
+    /// Emits LE little-endian reassembly expression `(bs[cur].as(Int) | (bs[cur + 1].as(Int) << 8) | ...)`.
+    pure fn emit_read_le_int_expr(
+        b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        bs_nm Text,
+        cur_nm Text,
+        n_bytes Int
+    ) syntax.ExprId {
+        let idx0 = b.ex_ident(arena, cur_nm)
+        let ix0 = b.ex_ident_index(arena, bs_nm, idx0)
+        var acc = b.ex_cast(arena, ix0, ".as", "Int")
+        var bi = 1
+        while bi < n_bytes {
+            let off_i = b.ex_ident_add_int(arena, cur_nm, bi)
+            let ix_i = b.ex_ident_index(arena, bs_nm, off_i)
+            let byte_i = b.ex_cast(arena, ix_i, ".as", "Int")
+            let sh_amt = b.ex_int(arena, bi * 8)
+            let shifted = b.ex_bin(arena, syntax.BinOpKind.BinShl, "<<", byte_i, sh_amt)
+            acc = b.ex_bin(arena, syntax.BinOpKind.BinBitOr, "|", acc, shifted)
+            bi = ct_step_inc(bi)
+        }
+        acc
+    }
+
+    /// Emits `if cur < 0 || cur > blen || blen - cur < need_n { return Err(msg) }`.
+    pure fn emit_bounds_guard_const(
+        b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        blen_nm Text,
+        cur_nm Text,
+        need_n Int,
+        msg Text,
+        inout stmts List[syntax.StmtId]
+    ) {
+        let lt0 = b.ex_ident_cmp_int(arena, cur_nm, syntax.BinOpKind.BinLt, "<", 0)
+        let gt_blen = b.ex_ident_cmp_ident(arena, cur_nm, syntax.BinOpKind.BinGt, ">", blen_nm)
+        let rem = b.ex_ident_cmp_ident(arena, blen_nm, syntax.BinOpKind.BinSub, "-", cur_nm)
+        let need_e = b.ex_int(arena, need_n)
+        let too_short = b.ex_bin(arena, syntax.BinOpKind.BinLt, "<", rem, need_e)
+        let c1 = b.ex_bin(arena, syntax.BinOpKind.BinOr, "||", lt0, gt_blen)
+        let cond = b.ex_bin(arena, syntax.BinOpKind.BinOr, "||", c1, too_short)
+        let if_st = b.st_if_return_err(arena, cond, msg)
+        stmts.push(if_st)
+    }
+
+    /// Emits AST statements encoding a non-recursive leaf `CodecFieldKind` into `buf_nm`
+    /// (kept outside the recursive `emit_encode_value` SCC to preserve small Kova stack frames).
+    pure fn emit_encode_leaf(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        buf_nm Text,
+        start_len_opt Text,
+        val_expr syntax.ExprId,
+        plan CodecPlan,
+        inout stmts List[syntax.StmtId]
+    ) {
+        match plan.kind {
+            CodecFieldKind.CkBool => {
+                let lit1 = b.ex_int_lit(arena, "1u8")
+                let b_true = b.st_expr(arena, lit1)
+                let lit0 = b.ex_int_lit(arena, "0u8")
+                let st0 = b.st_expr(arena, lit0)
+                let b_false = b.ex_block(arena, [st0])
+                let byte_e = b.ex_if(arena, val_expr, [b_true], b_false)
+                let push_e = b.ex_ident_method(arena, buf_nm, "push", [byte_e])
+                let p_st = b.st_expr(arena, push_e)
+                stmts.push(p_st)
+            }
+            CodecFieldKind.CkU8 => {
+                let push_e = b.ex_ident_method(arena, buf_nm, "push", [val_expr])
+                let p_st = b.st_expr(arena, push_e)
+                stmts.push(p_st)
+            }
+            CodecFieldKind.CkI8 => {
+                let u8_e = b.ex_cast(arena, val_expr, ".wrapping_as", "UInt8")
+                let push_e = b.ex_ident_method(arena, buf_nm, "push", [u8_e])
+                let p_st = b.st_expr(arena, push_e)
+                stmts.push(p_st)
+            }
+            CodecFieldKind.CkU16 | CodecFieldKind.CkI16 | CodecFieldKind.CkU32 | CodecFieldKind.CkI32 => {
+                let vnm = b.fresh_ident("ev")
+                let as_i = b.ex_cast(arena, val_expr, ".as", "Int")
+                let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
+                stmts.push(lst)
+                BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, plan.kind.fixed_byte_width(), stmts)
+            }
+            CodecFieldKind.CkU64 => {
+                let vnm = b.fresh_ident("ev")
+                let as_i = b.ex_cast(arena, val_expr, ".wrapping_as", "Int")
+                let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
+                stmts.push(lst)
+                BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, 8, stmts)
+            }
+            CodecFieldKind.CkI64 => {
+                let vnm = b.fresh_ident("ev")
+                let lst = b.st_let(arena, vnm, syntax.TypeId.none(), val_expr)
+                stmts.push(lst)
+                BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, 8, stmts)
+            }
+            CodecFieldKind.CkF32 => {
+                let vnm = b.fresh_ident("ef32")
+                let bits = b.ex_method(arena, val_expr, "to_bits", [])
+                let as_i = b.ex_cast(arena, bits, ".wrapping_as", "Int")
+                let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
+                stmts.push(lst)
+                BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, 4, stmts)
+            }
+            CodecFieldKind.CkF64 => {
+                let vnm = b.fresh_ident("ef64")
+                let bits = b.ex_method(arena, val_expr, "to_bits", [])
+                let as_i = b.ex_cast(arena, bits, ".wrapping_as", "Int")
+                let lst = b.st_let(arena, vnm, syntax.TypeId.none(), as_i)
+                stmts.push(lst)
+                BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, vnm, 8, stmts)
+            }
+            CodecFieldKind.CkText | CodecFieldKind.CkBytes => {
+                let is_text = plan.kind.tag() == CodecFieldKind.CkText.tag()
+                let bv_nm = b.fresh_ident(if is_text { "tb" } else { "bv" })
+                let bl_nm = b.fresh_ident("bl")
+                let bi_nm = b.fresh_ident("bi")
+                let bytes_expr = if is_text {
+                    b.ex_method(arena, val_expr, "to_bytes", [])
+                } else {
+                    val_expr
+                }
+                let st_bv = b.st_let(arena, bv_nm, syntax.TypeId.none(), bytes_expr)
+                stmts.push(st_bv)
+                let len_e = b.ex_ident_method(arena, bv_nm, "len", [])
+                let st_bl = b.st_let(arena, bl_nm, syntax.TypeId.none(), len_e)
+                stmts.push(st_bl)
+                BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, bl_nm, 4, stmts)
+                let z0 = b.ex_int(arena, 0)
+                let st_bi = b.st_var(arena, bi_nm, syntax.TypeId.none(), z0)
+                stmts.push(st_bi)
+                let cond = b.ex_ident_cmp_ident(arena, bi_nm, syntax.BinOpKind.BinLt, "<", bl_nm)
+                let inv_base = b.ex_range_inv(arena, bi_nm, bl_nm)
+                let inv = if !start_len_opt.is_empty() {
+                    let blen_now = b.ex_ident_method(arena, buf_nm, "len", [])
+                    let sl_ref = b.ex_ident(arena, start_len_opt)
+                    let ge_sl = b.ex_bin(arena, syntax.BinOpKind.BinGe, ">=", blen_now, sl_ref)
+                    b.ex_bin(arena, syntax.BinOpKind.BinAnd, "&&", inv_base, ge_sl)
+                } else {
+                    inv_base
+                }
+                let idx_ref = b.ex_ident(arena, bi_nm)
+                let raw_ix = b.ex_ident_index(arena, bv_nm, idx_ref)
+                let elem_u8 = b.ex_cast(arena, raw_ix, ".wrapping_as", "UInt8")
+                let push_e = b.ex_ident_method(arena, buf_nm, "push", [elem_u8])
+                let p_st = b.st_expr(arena, push_e)
+                let inc_st = b.st_inc_var(arena, bi_nm, 1)
+                let wh_st = b.st_while(arena, cond, [inv], [p_st, inc_st])
+                stmts.push(wh_st)
+            }
+            CodecFieldKind.CkNested => {
+                let buf_arg = b.ex_ident(arena, buf_nm)
+                let call = b.ex_method(arena, val_expr, "encode_into", [buf_arg])
+                let c_st = b.st_expr(arena, call)
+                stmts.push(c_st)
+            }
+            CodecFieldKind.CkOption | CodecFieldKind.CkList => {}
+        }
+    }
+
+    pure fn emit_encode_option_prefix(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        buf_nm Text,
+        bind_nm Text
+    ) (syntax.StmtId, syntax.ExprId) {
+        let one_u8 = b.ex_int_lit(arena, "1u8")
+        let p1 = b.ex_ident_method(arena, buf_nm, "push", [one_u8])
+        let st_p1 = b.st_expr(arena, p1)
+        let ov_ref = b.ex_ident(arena, bind_nm)
+        (st_p1, ov_ref)
+    }
+
+    pure fn emit_encode_option_wrap(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        buf_nm Text,
+        val_expr syntax.ExprId,
+        bind_nm Text,
+        some_stmts List[syntax.StmtId],
+        inout stmts List[syntax.StmtId]
+    ) {
+        let zero_u8 = b.ex_int_lit(arena, "0u8")
+        let p0 = b.ex_ident_method(arena, buf_nm, "push", [zero_u8])
+        let st_p0 = b.st_expr(arena, p0)
+        let bind_p = b.pat_ident(arena, bind_nm)
+        let some_pat = b.pat_variant(arena, "Some", [bind_p])
+        let some_blk = b.ex_block(arena, some_stmts)
+        let some_arm = syntax.MatchArmNode {
+            pat = some_pat
+            guard = syntax.ExprId.none()
+            body = some_blk
+            span = b.sp
+        }
+        let none_pat = b.pat_variant(arena, "None", [])
+        let none_blk = b.ex_block(arena, [st_p0])
+        let none_arm = syntax.MatchArmNode {
+            pat = none_pat
+            guard = syntax.ExprId.none()
+            body = none_blk
+            span = b.sp
+        }
+        let m_e = b.ex_match(arena, val_expr, [some_arm, none_arm])
+        let m_st = b.st_expr(arena, m_e)
+        stmts.push(m_st)
+    }
+
+    pure fn emit_encode_list_header(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        buf_nm Text,
+        val_expr syntax.ExprId,
+        inout stmts List[syntax.StmtId]
+    ) (Text, Text, syntax.ExprId) {
+        let lv_nm = b.fresh_ident("lv")
+        let ll_nm = b.fresh_ident("ll")
+        let li_nm = b.fresh_ident("li")
+        let st_lv = b.st_let(arena, lv_nm, syntax.TypeId.none(), val_expr)
+        stmts.push(st_lv)
+        let len_e = b.ex_ident_method(arena, lv_nm, "len", [])
+        let st_ll = b.st_let(arena, ll_nm, syntax.TypeId.none(), len_e)
+        stmts.push(st_ll)
+        BuiltinDeriveKit.emit_push_le_int_bytes(b, arena, buf_nm, ll_nm, 4, stmts)
+        let z0 = b.ex_int(arena, 0)
+        let st_li = b.st_var(arena, li_nm, syntax.TypeId.none(), z0)
+        stmts.push(st_li)
+        let idx_ref = b.ex_ident(arena, li_nm)
+        let item_e = b.ex_ident_index(arena, lv_nm, idx_ref)
+        (ll_nm, li_nm, item_e)
+    }
+
+    pure fn emit_encode_list_wrap(
+        inout b DeriveAstBuilder,
+        inout arena syntax.AstArena,
+        ll_nm Text,
+        li_nm Text,
+        inout body List[syntax.StmtId],
+        inout stmts List[syntax.StmtId]
+    ) {
+        let cond = b.ex_ident_cmp_ident(arena, li_nm, syntax.BinOpKind.BinLt, "<", ll_nm)
+        let inv = b.ex_range_inv(arena, li_nm, ll_nm)
+        let inc_st = b.st_inc_var(arena, li_nm, 1)
+        body.push(inc_st)
+        let wh_st = b.st_while(arena, cond, [inv], body)
+        stmts.push(wh_st)
+    }
+
+    /// Emits AST statements encoding `val_expr` of `plan` into `buf_nm`
+    /// (tiny recursive dispatcher with leaf AST builders outside the SCC for Kova frame limits).
+    pure fn emit_encode_value(
+        inout ctx ComptimeContext,
+        inout b DeriveAstBuilder,
+        buf_nm Text,
+        start_len_opt Text,
+        val_expr syntax.ExprId,
+        plan CodecPlan,
+        depth Int,
+        inout stmts List[syntax.StmtId]
+    ) Result[Bool, ComptimeError] {
+        if depth > 16 {
+            return Err(ComptimeError.budget_exceeded("BinaryCodec encode nesting limit exceeded", b.sp))
+        }
+        match plan.kind {
+            CodecFieldKind.CkOption => {
+                let inner_plan = BuiltinDeriveKit.plan_codec_type(ctx, plan.inner_ty_str, [], ct_step_inc(depth), b.sp)?
+                let bind_nm = b.fresh_ident("ov")
+                let (st_p1, ov_ref) = BuiltinDeriveKit.emit_encode_option_prefix(b, ctx.arena, buf_nm, bind_nm)
+                var some_stmts List[syntax.StmtId] = [st_p1]
+                discard BuiltinDeriveKit.emit_encode_value(
+                    ctx,
+                    b,
+                    buf_nm,
+                    "",
+                    ov_ref,
+                    inner_plan,
+                    ct_step_inc(depth),
+                    some_stmts
+                )?
+                BuiltinDeriveKit.emit_encode_option_wrap(b, ctx.arena, buf_nm, val_expr, bind_nm, some_stmts, stmts)
+            }
+            CodecFieldKind.CkList => {
+                let inner_plan = BuiltinDeriveKit.plan_codec_type(ctx, plan.inner_ty_str, [], ct_step_inc(depth), b.sp)?
+                let (
+                    ll_nm,
+                    li_nm,
+                    item_e
+                ) = BuiltinDeriveKit.emit_encode_list_header(b, ctx.arena, buf_nm, val_expr, stmts)
+                var body List[syntax.StmtId] = []
+                discard BuiltinDeriveKit.emit_encode_value(
+                    ctx,
+                    b,
+                    buf_nm,
+                    "",
+                    item_e,
+                    inner_plan,
+                    ct_step_inc(depth),
+                    body
+                )?
+                BuiltinDeriveKit.emit_encode_list_wrap(b, ctx.arena, ll_nm, li_nm, body, stmts)
+            }
+            CodecFieldKind.CkBool | CodecFieldKind.CkU8 | CodecFieldKind.CkI8
+                | CodecFieldKind.CkU16 | CodecFieldKind.CkI16
+                | CodecFieldKind.CkU32 | CodecFieldKind.CkI32
+                | CodecFieldKind.CkU64 | CodecFieldKind.CkI64
+                | CodecFieldKind.CkF32 | CodecFieldKind.CkF64
+                | CodecFieldKind.CkText | CodecFieldKind.CkBytes
+                | CodecFieldKind.CkNested => {
+                BuiltinDeriveKit.emit_encode_leaf(b, ctx.arena, buf_nm, start_len_opt, val_expr, plan, stmts)
+            }
+        }
+        Ok(true)
+    }
+}

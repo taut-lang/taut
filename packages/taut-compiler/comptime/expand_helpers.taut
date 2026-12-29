@@ -935,7 +935,7 @@ impl ComptimeExpander {
         Ok((expanded_any, pending_count, first_pending_err))
     }
 
-    /// Pass 3 `@derive_impl` expansion for a single module (`expand_loaded_modules` helper).
+    /// Pass 3 `@derive_impl` + Built-In Hygienic Derive Kit expansion for a single module.
     pure fn expand_derive_impls_module(
         inout ctx ComptimeContext,
         inout cur_mod3 ExpandedModule
@@ -946,53 +946,44 @@ impl ComptimeExpander {
         ctx.active_attr_scope = cur_mod3.attr_scope
         var derived_decls List[syntax.DeclId] = []
         var derived_imps List[syntax.DeclId] = []
+        var needs_collections_imp = false
         let cdecls3 = cur_mod3.decls
         var di = 0
         while di < cdecls3.len() {
             let did = cdecls3[di]
             match ctx.get_decl(did) {
                 Some(d) => {
-                    if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag() {
-                        var ai = 0
-                        while ai < d.attrs.len() {
-                            if d.attrs[ai].path == "derive" {
-                                var arg_i = 0
-                                while arg_i < d.attrs[ai].args.len() {
-                                    let trait_name = ctx.expr_to_str(d.attrs[ai].args[arg_i])
-                                    match ctx.lookup_derive_impl(trait_name) {
-                                        Some(gen_ref) => {
-                                            match ctx.get_decl(gen_ref.decl_id) {
-                                                Some(gen_fn) => {
-                                                    let gen_decls = ctx.invoke_derive_impl_hygienic(
-                                                        cur_mod3,
-                                                        derived_imps,
-                                                        d,
-                                                        trait_name,
-                                                        gen_ref,
-                                                        gen_fn
-                                                    )?
-                                                    var gi = 0
-                                                    while gi < gen_decls.len() {
-                                                        derived_decls.push(gen_decls[gi])
-                                                        gi = ct_step_inc(gi)
-                                                    }
-                                                }
-                                                None => {}
-                                            }
-                                        }
-                                        None => {}
-                                    }
-                                    arg_i = ct_step_inc(arg_i)
-                                }
-                            }
-                            ai = ct_step_inc(ai)
-                        }
+                    let (d_decls, d_imps, d_col) = BuiltinDeriveKit.expand_derives_on_decl(ctx, cur_mod3, d)?
+                    if d_col { needs_collections_imp = true }
+                    var gi = 0
+                    while gi < d_decls.len() {
+                        derived_decls.push(d_decls[gi])
+                        gi = ct_step_inc(gi)
+                    }
+                    var ii = 0
+                    while ii < d_imps.len() {
+                        derived_imps.push(d_imps[ii])
+                        ii = ct_step_inc(ii)
                     }
                 }
                 None => {}
             }
             di = ct_step_inc(di)
+        }
+        if needs_collections_imp && !BuiltinDeriveKit.module_has_import_pkg(cur_mod3.imports, "std.collections") {
+            ctx.apply_injected_quote_imports(
+                cur_mod3,
+                [
+                    ImportBinding {
+                        raw_path = "std.collections"
+                        pkg_path = "std.collections"
+                        alias_name = "collections"
+                        selective_names = []
+                        is_glob = false
+                    },
+                ],
+                derived_imps
+            )
         }
         if derived_imps.len() > 0 {
             cur_mod3.decls = prepend_decls_after_file_attrs(ctx.arena, derived_imps, cur_mod3.decls)

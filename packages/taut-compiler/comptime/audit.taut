@@ -1040,6 +1040,23 @@ pure fn arena_needs_comptime_expansion_scan(arena syntax.AstArena) Bool {
             if d.attrs[ai].path.match("derive_impl" | "comptime.check" | "target" | "cfg" | "embed" | "embed_file") {
                 return true
             }
+            if d.attrs[ai].path == "derive" {
+                var darg_i = 0
+                while darg_i < d.attrs[ai].args.len() {
+                    let da_id = d.attrs[ai].args[darg_i]
+                    if da_id.is_some() {
+                        let da_idx = da_id.raw() - 1
+                        if da_idx >= 0 && da_idx < arena.exprs.len() {
+                            let da_e = arena.exprs[da_idx]
+                            if da_e.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                                && BuiltinDeriveKind.is_builtin_name(da_e.text) {
+                                return true
+                            }
+                        }
+                    }
+                    darg_i = ct_step_inc(darg_i)
+                }
+            }
             ai = ct_step_inc(ai)
         }
         var pmi = 0

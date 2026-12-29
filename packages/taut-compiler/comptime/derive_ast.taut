@@ -1,0 +1,686 @@
+// packages/taut-compiler/comptime/derive_ast.taut
+// Pure AST construction builder & hygienic binder allocator for the Built-In Comptime
+// Anti-Boilerplate Kit (`@derive(Visitor, Folder, BinaryCodec, TagMap)`):
+//   - Zero string-concatenation codegen: constructs typed `syntax.AstArena` nodes directly
+//   - Strictly MVS Law-of-Exclusivity (`E0820`) clean: zero nested `inout arena` arguments
+//   - Monotonic `NodeId >= 1` allocation & exact target `Span` propagation (`D-03`)
+//   - Collision-avoiding hygienic local identifier generator (`fresh_ident`) immune to capture
+//   - Exhaustive `@ffi.repr(UInt8)` enum classifier with zero `_ =>` wildcards
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Built-in hygienic comptime derive kit traits (`taut#465` Section 6).
+@ffi.repr(UInt8)
+@derive(EnumName)
+pub enum BuiltinDeriveKind {
+    DeriveVisitor = 0
+    DeriveFolder = 1
+    DeriveBinaryCodec = 2
+    DeriveTagMap = 3
+}
+
+impl BuiltinDeriveKind {
+    pub pure fn parse(name Text) Option[BuiltinDeriveKind] {
+        if name == "Visitor" {
+            Some(BuiltinDeriveKind.DeriveVisitor)
+        } else if name == "Folder" {
+            Some(BuiltinDeriveKind.DeriveFolder)
+        } else if name == "BinaryCodec" {
+            Some(BuiltinDeriveKind.DeriveBinaryCodec)
+        } else if name == "TagMap" {
+            Some(BuiltinDeriveKind.DeriveTagMap)
+        } else {
+            None
+        }
+    }
+
+    pub pure fn trait_name(self) Text {
+        match self {
+            BuiltinDeriveKind.DeriveVisitor => "Visitor"
+            BuiltinDeriveKind.DeriveFolder => "Folder"
+            BuiltinDeriveKind.DeriveBinaryCodec => "BinaryCodec"
+            BuiltinDeriveKind.DeriveTagMap => "TagMap"
+        }
+    }
+
+    pub pure fn is_builtin_name(name Text) Bool {
+        name.match("Visitor" | "Folder" | "BinaryCodec" | "TagMap")
+    }
+}
+
+/// Pure AST builder carrying hygienic collision-avoidance state & exact source span.
+pub record DeriveAstBuilder {
+    pub hyg_seed Int
+    pub avoid    List[Text]
+    pub salt     Int
+    pub sp       syntax.Span
+}
+
+impl DeriveAstBuilder {
+    pub pure fn new(hyg_seed Int, avoid List[Text], sp syntax.Span) DeriveAstBuilder
+        ensures result.hyg_seed >= 1
+    {
+        DeriveAstBuilder {
+            hyg_seed = if hyg_seed < 1 { 1 } else { hyg_seed }
+            avoid = avoid
+            salt = 0
+            sp = sp
+        }
+    }
+
+    /// Allocates a deterministic hygienic local identifier guaranteed not to collide with
+    /// any symbol in `self.avoid` (caller decls, fields, variants, or prior locals).
+    pub pure fn fresh_ident(inout self, base Text) Text
+        ensures self.avoid.len() == old(self.avoid.len()) + 1
+    {
+        var cand = "__dk_" ++ text.from_int(self.hyg_seed) ++ "_" ++ text.from_int(self.salt) ++ "_" ++ base
+        self.salt = ct_step_inc(self.salt)
+        let max_tries = ct_step_inc(self.avoid.len())
+        var tries = 0
+        while tries < max_tries && list_contains_name(self.avoid, cand) {
+            cand = "__dk_" ++ text.from_int(self.hyg_seed) ++ "_" ++ text.from_int(self.salt) ++ "_" ++ base
+            self.salt = ct_step_inc(self.salt)
+            tries = ct_step_inc(tries)
+        }
+        self.avoid.push(cand)
+        cand
+    }
+
+    /// Converts PascalCase / camelCase variant or field names to canonical snake_case (`BinAdd` -> `bin_add`).
+    pub pure fn to_snake_case(raw Text) Text
+        ensures raw.len() == 0 => result.len() == 0
+    {
+        if raw.len() == 0 {
+            raw
+        } else {
+            let n = raw.len()
+            let b = text.TextBuilder.new()
+            var i = 0
+            var prev_lower_or_digit = false
+            while i < n {
+                let ch = raw.byte_at(i)
+                let is_upper = ch >= b'A' && ch <= b'Z'
+                let is_lower_or_digit = (ch >= b'a' && ch <= b'z') || (ch >= b'0' && ch <= b'9')
+                if is_upper {
+                    if i > 0 && prev_lower_or_digit {
+                        b.push_byte(b'_')
+                    }
+                    b.push_byte(ch + 32)
+                    prev_lower_or_digit = false
+                } else {
+                    if ch >= 0 && ch <= 255 {
+                        b.push_byte(ch)
+                    }
+                    prev_lower_or_digit = is_lower_or_digit
+                }
+                i = ct_step_inc(i)
+            }
+            b.finish()
+        }
+    }
+
+    // ========================================================================
+    // Type Builders
+    // ========================================================================
+
+    pure fn ty_named(self, inout arena syntax.AstArena, name Text) syntax.TypeId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_type(syntax.TypeNode.make(nid, syntax.TypeKind.TyNamed, name, self.sp))
+    }
+
+    pure fn ty_generic(self, inout arena syntax.AstArena, name Text, args List[syntax.TypeId]) syntax.TypeId {
+        let nid = arena.alloc_node_id()
+        var tn = syntax.TypeNode.make(nid, syntax.TypeKind.TyNamed, name, self.sp)
+        tn.args = args
+        arena.alloc_type(tn)
+    }
+
+    pure fn ty_generic1(self, inout arena syntax.AstArena, outer Text, inner Text) syntax.TypeId {
+        let inner_t = self.ty_named(arena, inner)
+        self.ty_generic(arena, outer, [inner_t])
+    }
+
+    pure fn ty_from_str(self, inout arena syntax.AstArena, raw Text, depth Int) syntax.TypeId {
+        if depth > 16 {
+            return self.ty_named(arena, raw.trim())
+        }
+        let (head, args) = split_generic_type_parts(raw)
+        if args.len() == 0 {
+            return self.ty_named(arena, head)
+        }
+        var tids List[syntax.TypeId] = []
+        var i = 0
+        while i < args.len() {
+            let arg_t = self.ty_from_str(arena, args[i], ct_step_inc(depth))
+            tids.push(arg_t)
+            i = ct_step_inc(i)
+        }
+        self.ty_generic(arena, head, tids)
+    }
+
+    pure fn ty_tuple(self, inout arena syntax.AstArena, elems List[syntax.TypeId]) syntax.TypeId {
+        let nid = arena.alloc_node_id()
+        var tn = syntax.TypeNode.make(nid, syntax.TypeKind.TyTuple, "()", self.sp)
+        tn.args = elems
+        arena.alloc_type(tn)
+    }
+
+    pure fn ty_fn(
+        self,
+        inout arena syntax.AstArena,
+        params List[syntax.TypeId],
+        ret syntax.TypeId
+    ) syntax.TypeId {
+        let nid = arena.alloc_node_id()
+        var tn = syntax.TypeNode.make(nid, syntax.TypeKind.TyFn, "fn", self.sp)
+        tn.args = params
+        tn.ret_ty = ret
+        arena.alloc_type(tn)
+    }
+
+    pure fn clone_type(self, inout arena syntax.AstArena, tid syntax.TypeId) Result[syntax.TypeId, ComptimeError] {
+        if !tid.is_some() {
+            return Ok(self.ty_named(arena, "Unit"))
+        }
+        let snap = arena
+        var cl = AstCloner.new()
+        let out = cl.clone_type_m(snap, arena, tid, 0)
+        if cl.depth_exceeded {
+            return Err(ComptimeError.budget_exceeded("AST type clone depth limit exceeded", self.sp))
+        }
+        Ok(out)
+    }
+
+    // ========================================================================
+    // Pattern Builders
+    // ========================================================================
+
+    pure fn pat_wild(self, inout arena syntax.AstArena) syntax.PatId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_pat(syntax.PatNode.make(nid, syntax.PatKind.PatWild, "_", self.sp))
+    }
+
+    pure fn pat_ident(self, inout arena syntax.AstArena, name Text) syntax.PatId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_pat(syntax.PatNode.make(nid, syntax.PatKind.PatIdent, name, self.sp))
+    }
+
+    pure fn pat_variant(self, inout arena syntax.AstArena, qname Text, subs List[syntax.PatId]) syntax.PatId {
+        let nid = arena.alloc_node_id()
+        var pn = syntax.PatNode.make(nid, syntax.PatKind.PatVariant, qname, self.sp)
+        pn.sub_pats = subs
+        arena.alloc_pat(pn)
+    }
+
+    pure fn pat_record_variant(
+        self,
+        inout arena syntax.AstArena,
+        qname Text,
+        field_names List[Text],
+        sub_pats List[syntax.PatId]
+    ) syntax.PatId {
+        var binds List[syntax.PatId] = []
+        var i = 0
+        while i < field_names.len() && i < sub_pats.len() {
+            let bnid = arena.alloc_node_id()
+            var bp = syntax.PatNode.make(bnid, syntax.PatKind.PatBind, field_names[i], self.sp)
+            bp.incl = true
+            bp.sub_pats = [sub_pats[i]]
+            let bpid = arena.alloc_pat(bp)
+            binds.push(bpid)
+            i = ct_step_inc(i)
+        }
+        let nid = arena.alloc_node_id()
+        var pn = syntax.PatNode.make(nid, syntax.PatKind.PatRecord, qname, self.sp)
+        pn.sub_pats = binds
+        arena.alloc_pat(pn)
+    }
+
+    pure fn pat_tuple(self, inout arena syntax.AstArena, subs List[syntax.PatId]) syntax.PatId {
+        let nid = arena.alloc_node_id()
+        var pn = syntax.PatNode.make(nid, syntax.PatKind.PatTuple, "()", self.sp)
+        pn.sub_pats = subs
+        arena.alloc_pat(pn)
+    }
+
+    // ========================================================================
+    // Expression Builders (Atomic & E0820-Clean Composites)
+    // ========================================================================
+
+    pure fn ex_ident(self, inout arena syntax.AstArena, name Text) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExIdent, name, self.sp))
+    }
+
+    pure fn ex_int(self, inout arena syntax.AstArena, val Int) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, text.from_int(val), self.sp))
+    }
+
+    pure fn ex_int_lit(self, inout arena syntax.AstArena, lit Text) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExInt, lit, self.sp))
+    }
+
+    pure fn ex_bool(self, inout arena syntax.AstArena, val Bool) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_expr(syntax.ExprNode.make(
+                nid,
+                syntax.ExprKind.ExBool,
+                if val { "true" } else { "false" },
+                self.sp
+        ))
+    }
+
+    pure fn ex_str(self, inout arena syntax.AstArena, val Text) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        arena.alloc_expr(syntax.ExprNode.make(nid, syntax.ExprKind.ExStr, val, self.sp))
+    }
+
+    pure fn ex_field(self, inout arena syntax.AstArena, lhs syntax.ExprId, fname Text) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExField, fname, self.sp)
+        en.lhs = lhs
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_qual(self, inout arena syntax.AstArena, lhs_nm Text, fname Text) syntax.ExprId {
+        let lhs = self.ex_ident(arena, lhs_nm)
+        self.ex_field(arena, lhs, fname)
+    }
+
+    pure fn ex_self_field(self, inout arena syntax.AstArena, fname Text) syntax.ExprId {
+        self.ex_qual(arena, "self", fname)
+    }
+
+    pure fn ex_bin(
+        self,
+        inout arena syntax.AstArena,
+        op syntax.BinOpKind,
+        op_txt Text,
+        lhs syntax.ExprId,
+        rhs syntax.ExprId
+    ) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExBinary, op_txt, self.sp)
+        en.bin_op = op
+        en.lhs = lhs
+        en.rhs = rhs
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_ident_cmp_int(
+        self,
+        inout arena syntax.AstArena,
+        nm Text,
+        op syntax.BinOpKind,
+        op_txt Text,
+        val Int
+    ) syntax.ExprId {
+        let lhs = self.ex_ident(arena, nm)
+        let rhs = self.ex_int(arena, val)
+        self.ex_bin(arena, op, op_txt, lhs, rhs)
+    }
+
+    pure fn ex_ident_cmp_ident(
+        self,
+        inout arena syntax.AstArena,
+        a Text,
+        op syntax.BinOpKind,
+        op_txt Text,
+        b Text
+    ) syntax.ExprId {
+        let lhs = self.ex_ident(arena, a)
+        let rhs = self.ex_ident(arena, b)
+        self.ex_bin(arena, op, op_txt, lhs, rhs)
+    }
+
+    pure fn ex_ident_eq_str(self, inout arena syntax.AstArena, nm Text, val Text) syntax.ExprId {
+        let lhs = self.ex_ident(arena, nm)
+        let rhs = self.ex_str(arena, val)
+        self.ex_bin(arena, syntax.BinOpKind.BinEq, "==", lhs, rhs)
+    }
+
+    pure fn ex_ident_add_int(self, inout arena syntax.AstArena, nm Text, delta Int) syntax.ExprId {
+        let lhs = self.ex_ident(arena, nm)
+        let rhs = self.ex_int(arena, delta)
+        self.ex_bin(arena, syntax.BinOpKind.BinAdd, "+", lhs, rhs)
+    }
+
+    pure fn ex_index(self, inout arena syntax.AstArena, base syntax.ExprId, idx syntax.ExprId) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExIndex, "[]", self.sp)
+        en.lhs = base
+        en.rhs = idx
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_ident_index(self, inout arena syntax.AstArena, base_nm Text, idx syntax.ExprId) syntax.ExprId {
+        let base = self.ex_ident(arena, base_nm)
+        self.ex_index(arena, base, idx)
+    }
+
+    pure fn ex_call(self, inout arena syntax.AstArena, callee syntax.ExprId, args List[syntax.ExprId]) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExCall, "", self.sp)
+        en.lhs = callee
+        en.args = args
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_ident_call(self, inout arena syntax.AstArena, callee_nm Text, args List[syntax.ExprId]) syntax.ExprId {
+        let callee = self.ex_ident(arena, callee_nm)
+        self.ex_call(arena, callee, args)
+    }
+
+    pure fn ex_method(
+        self,
+        inout arena syntax.AstArena,
+        recv syntax.ExprId,
+        mname Text,
+        args List[syntax.ExprId]
+    ) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExMethodCall, mname, self.sp)
+        en.lhs = recv
+        en.args = args
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_ident_method(
+        self,
+        inout arena syntax.AstArena,
+        recv_nm Text,
+        mname Text,
+        args List[syntax.ExprId]
+    ) syntax.ExprId {
+        let recv = self.ex_ident(arena, recv_nm)
+        self.ex_method(arena, recv, mname, args)
+    }
+
+    pure fn ex_cast(
+        self,
+        inout arena syntax.AstArena,
+        expr syntax.ExprId,
+        cast_op Text,
+        ty_name Text
+    ) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        let tid = self.ty_named(arena, ty_name)
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExCast, cast_op, self.sp)
+        en.lhs = expr
+        en.ty = tid
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_try(self, inout arena syntax.AstArena, inner syntax.ExprId) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExTry, "?", self.sp)
+        en.lhs = inner
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_list(self, inout arena syntax.AstArena, elems List[syntax.ExprId]) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExList, "[]", self.sp)
+        en.args = elems
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_tuple(self, inout arena syntax.AstArena, elems List[syntax.ExprId]) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExTuple, "()", self.sp)
+        en.args = elems
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_record_lit(
+        self,
+        inout arena syntax.AstArena,
+        lhs syntax.ExprId,
+        name Text,
+        fnames List[Text],
+        fvals List[syntax.ExprId]
+    ) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExRecordLit, name, self.sp)
+        en.lhs = lhs
+        en.arg_names = fnames
+        en.args = fvals
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_block(self, inout arena syntax.AstArena, stmts List[syntax.StmtId]) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExBlock, "{}", self.sp)
+        en.stmts = stmts
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_if(
+        self,
+        inout arena syntax.AstArena,
+        cond syntax.ExprId,
+        then_stmts List[syntax.StmtId],
+        else_expr syntax.ExprId
+    ) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExIf, "if", self.sp)
+        en.cond = cond
+        en.stmts = then_stmts
+        en.rhs = else_expr
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_match(
+        self,
+        inout arena syntax.AstArena,
+        scrut syntax.ExprId,
+        arms List[syntax.MatchArmNode]
+    ) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExMatch, "match", self.sp)
+        en.lhs = scrut
+        en.arms = arms
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_match_self(self, inout arena syntax.AstArena, arms List[syntax.MatchArmNode]) syntax.ExprId {
+        let scrut = self.ex_ident(arena, "self")
+        self.ex_match(arena, scrut, arms)
+    }
+
+    pure fn ex_old(self, inout arena syntax.AstArena, inner syntax.ExprId) syntax.ExprId {
+        let nid = arena.alloc_node_id()
+        var en = syntax.ExprNode.make(nid, syntax.ExprKind.ExOld, "old", self.sp)
+        en.args = [inner]
+        arena.alloc_expr(en)
+    }
+
+    pure fn ex_ok(self, inout arena syntax.AstArena, inner syntax.ExprId) syntax.ExprId {
+        self.ex_ident_call(arena, "Ok", [inner])
+    }
+
+    pure fn ex_err_msg(self, inout arena syntax.AstArena, msg Text) syntax.ExprId {
+        let s = self.ex_str(arena, msg)
+        self.ex_ident_call(arena, "Err", [s])
+    }
+
+    pure fn ex_some(self, inout arena syntax.AstArena, inner syntax.ExprId) syntax.ExprId {
+        self.ex_ident_call(arena, "Some", [inner])
+    }
+
+    /// Builds canonical loop invariant `0 <= i && i <= hi`.
+    pure fn ex_range_inv(self, inout arena syntax.AstArena, idx_nm Text, hi_nm Text) syntax.ExprId {
+        let z0 = self.ex_int(arena, 0)
+        let i0 = self.ex_ident(arena, idx_nm)
+        let lo_ok = self.ex_bin(arena, syntax.BinOpKind.BinLe, "<=", z0, i0)
+        let hi_ok = self.ex_ident_cmp_ident(arena, idx_nm, syntax.BinOpKind.BinLe, "<=", hi_nm)
+        self.ex_bin(arena, syntax.BinOpKind.BinAnd, "&&", lo_ok, hi_ok)
+    }
+
+    // ========================================================================
+    // Statement & Declaration Builders
+    // ========================================================================
+
+    pure fn st_let(
+        self,
+        inout arena syntax.AstArena,
+        name Text,
+        ty syntax.TypeId,
+        expr syntax.ExprId
+    ) syntax.StmtId {
+        let nid = arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StLet, name, self.sp)
+        sn.ty = ty
+        sn.expr = expr
+        arena.alloc_stmt(sn)
+    }
+
+    pure fn st_let_pat(
+        self,
+        inout arena syntax.AstArena,
+        pat syntax.PatId,
+        expr syntax.ExprId
+    ) syntax.StmtId {
+        let nid = arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StLet, "", self.sp)
+        sn.pat = pat
+        sn.expr = expr
+        arena.alloc_stmt(sn)
+    }
+
+    pure fn st_var(
+        self,
+        inout arena syntax.AstArena,
+        name Text,
+        ty syntax.TypeId,
+        expr syntax.ExprId
+    ) syntax.StmtId {
+        let nid = arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StVar, name, self.sp)
+        sn.ty = ty
+        sn.expr = expr
+        arena.alloc_stmt(sn)
+    }
+
+    pure fn st_assign(
+        self,
+        inout arena syntax.AstArena,
+        lhs_name Text,
+        rhs syntax.ExprId
+    ) syntax.StmtId {
+        let nid = arena.alloc_node_id()
+        let lhs = self.ex_ident(arena, lhs_name)
+        var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StAssign, "", self.sp)
+        sn.assign_op = syntax.AssignOpKind.AssignEq
+        sn.lhs = lhs
+        sn.expr = rhs
+        arena.alloc_stmt(sn)
+    }
+
+    pure fn st_inc_var(self, inout arena syntax.AstArena, nm Text, delta Int) syntax.StmtId {
+        let nxt = self.ex_ident_add_int(arena, nm, delta)
+        self.st_assign(arena, nm, nxt)
+    }
+
+    pure fn st_expr(self, inout arena syntax.AstArena, expr syntax.ExprId) syntax.StmtId {
+        let nid = arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StExpr, "", self.sp)
+        sn.expr = expr
+        arena.alloc_stmt(sn)
+    }
+
+    pure fn st_return(self, inout arena syntax.AstArena, expr syntax.ExprId) syntax.StmtId {
+        let nid = arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StReturn, "", self.sp)
+        sn.expr = expr
+        arena.alloc_stmt(sn)
+    }
+
+    pure fn st_return_err(self, inout arena syntax.AstArena, msg Text) syntax.StmtId {
+        let ee = self.ex_err_msg(arena, msg)
+        self.st_return(arena, ee)
+    }
+
+    pure fn st_if_return_err(self, inout arena syntax.AstArena, cond syntax.ExprId, msg Text) syntax.StmtId {
+        let ret_st = self.st_return_err(arena, msg)
+        let if_e = self.ex_if(arena, cond, [ret_st], syntax.ExprId.none())
+        self.st_expr(arena, if_e)
+    }
+
+    pure fn st_while(
+        self,
+        inout arena syntax.AstArena,
+        cond syntax.ExprId,
+        invariants List[syntax.ExprId],
+        body List[syntax.StmtId]
+    ) syntax.StmtId {
+        let nid = arena.alloc_node_id()
+        var sn = syntax.StmtNode.make(nid, syntax.StmtKind.StWhile, "", self.sp)
+        sn.expr = cond
+        sn.invariants = invariants
+        sn.body = body
+        arena.alloc_stmt(sn)
+    }
+
+    pure fn mk_param(self, name Text, ty syntax.TypeId, is_inout Bool) syntax.ParamNode {
+        syntax.ParamNode {
+            name = name
+            ty = ty
+            is_inout = is_inout
+            is_var = false
+            named_only = false
+            has_def = false
+            def_expr = syntax.ExprId.none()
+            where_expr = syntax.ExprId.none()
+            doc = ""
+            comptime_expr = syntax.ExprId.none()
+            span = self.sp
+        }
+    }
+
+    pure fn mk_pure_fn(
+        self,
+        inout arena syntax.AstArena,
+        vis syntax.VisKind,
+        name Text,
+        type_params List[Text],
+        params List[syntax.ParamNode],
+        ret_ty syntax.TypeId,
+        ensures_exprs List[syntax.ExprId],
+        body List[syntax.StmtId]
+    ) syntax.DeclId {
+        let nid = arena.alloc_node_id()
+        var dn = syntax.DeclNode.make(nid, syntax.DeclKind.DkFn, vis, [], name, self.sp)
+        dn.is_pure = true
+        dn.type_params = type_params
+        dn.params = params
+        dn.ret_ty = ret_ty
+        var ckinds List[Text] = []
+        var ci = 0
+        while ci < ensures_exprs.len() {
+            ckinds.push("ensures")
+            ci = ct_step_inc(ci)
+        }
+        dn.clauses = ensures_exprs
+        dn.clause_kinds = ckinds
+        dn.body = body
+        arena.alloc_decl(dn)
+    }
+
+    pure fn mk_impl(
+        self,
+        inout arena syntax.AstArena,
+        target_name Text,
+        methods List[syntax.DeclId]
+    ) syntax.DeclId {
+        let nid = arena.alloc_node_id()
+        var dn = syntax.DeclNode.make(nid, syntax.DeclKind.DkImpl, syntax.VisKind.VisPrivate, [], target_name, self.sp)
+        dn.ret_ty = self.ty_named(arena, target_name)
+        dn.methods = methods
+        arena.alloc_decl(dn)
+    }
+}
