@@ -956,17 +956,16 @@ impl AstLowerer {
             if (method_name == "get" || method_name == "byte_at") && arg_vals.len() == 1 {
                 let dst = self.fresh_val(MirType.uint8())
                 var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
-                ins.a0 = recv
-                ins.a1 = arg_vals[0]
-                ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+                ins.a0 = recv; ins.a1 = arg_vals[0]; ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
                 self.emit_inst(ins)
                 return Ok(dst)
             }
+            let br_v = self.try_lower_bytes_read_int(recv, method_name, arg_vals)
+            if br_v.is_some() { return Ok(br_v) }
             if method_name == "to_text" && arg_vals.len() == 0 {
                 let dst = self.fresh_val(MirType.text_ty())
                 var ins = MirInst.make(dst, MirOpKind.OpTbFinish, MirType.text_ty())
-                ins.a0 = recv
-                self.emit_inst(ins)
+                ins.a0 = recv; self.emit_inst(ins)
                 return Ok(dst)
             }
             if (method_name == "set" || method_name == "set_byte") && arg_vals.len() == 2 {
