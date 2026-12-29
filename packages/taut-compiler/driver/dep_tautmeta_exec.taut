@@ -1,0 +1,1296 @@
+// packages/taut-compiler/driver/dep_tautmeta_exec.taut
+// Impure DAG wave runner, `.deptautmeta.json` disk persistence, parallel wave worker CLI,
+// and cross-package proof-coverage / single-file check entrypoints (split from `dep_tautmeta.taut` per H15/S062).
+
+import std.crypto
+import std.encoding.json
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+impl DepTautMetaCache {
+    /// Verifies ONE dependency package `mod_key` against its already-verified upstream `.tautmeta`
+    /// summaries, returning a sealed `DepPkgTautMeta` (or `None` fail-closed on any verification failure,
+    /// `sorry` taint, or unsupported construct).
+    pub fn verify_and_seal_dep_pkg(
+        mod_key Text,
+        pkg_raw_src Text,
+        hoisted_imps List[Text],
+        embeds List[mir.MirEmbedBlob],
+        upstream_metas List[DepPkgTautMeta],
+        upstream_seals_sha Text,
+        audit_root Text,
+        pdir Text,
+        opts CompileOptions
+    ) Option[DepPkgTautMeta]
+        ensures match result { Some(_) => mod_key.len() > 0, None => true }
+    {
+        if mod_key.len() <= 0 {
+            return None
+        }
+        match DepTautMetaCache.verify_and_seal_dep_pkg_with_lens(
+            mod_key,
+            pkg_raw_src,
+            hoisted_imps,
+            EmbedAssetResolver.to_verify_lens(embeds),
+            upstream_metas,
+            upstream_seals_sha,
+            audit_root,
+            pdir,
+            opts
+        ) {
+            Some(m) => Some(m)
+            None => None
+        }
+    }
+
+    fn verify_and_seal_dep_pkg_with_lens(
+        mod_key Text,
+        pkg_raw_src Text,
+        hoisted_imps List[Text],
+        embed_lens List[tv.EmbedLenEntry],
+        upstream_metas List[DepPkgTautMeta],
+        upstream_seals_sha Text,
+        audit_root Text,
+        pdir Text,
+        opts CompileOptions
+    ) Option[DepPkgTautMeta]
+        ensures match result { Some(_) => mod_key.len() > 0, None => true }
+    {
+        if mod_key.len() <= 0 {
+            return None
+        }
+        let tdep = tv.TargetDepAnalyzer.analyze_source(pkg_raw_src)
+        let resolved_tgt = if !tdep.is_target_dependent {
+            ""
+        } else if !opts.target_override.is_empty() {
+            opts.target_override
+        } else {
+            CompilerPipeline.detect_kova_target("")
+        }
+        let target_key = tv.TargetDepAnalyzer.canonical_target_key(tdep.is_target_dependent, resolved_tgt)
+        let (own_exp_src, _) = match CompilerPipeline.expand_source_to_parsed_for_target(
+            mod_key, pkg_raw_src, opts.target_override
+        ) {
+            Ok(v) => v
+            Err(_) => { return None }
+        }
+        let stub_ext = DepTautMetaCache.extract_dep_verify_stub(own_exp_src)
+        if !stub_ext.eligible {
+            return None
+        }
+        let src_sha = crypto.crypto_sha256_hex(pkg_raw_src)
+        let embed_sha = DepTautMetaCache.embed_len_entries_digest(embed_lens)
+        let dep_key = DepTautMetaCache.dep_cache_key(
+            mod_key, target_key, opts.strict_overflow, opts.max_z3_per_fn, src_sha, upstream_seals_sha, embed_sha
+        )
+
+        // Assemble compact upstream stubs + own expanded source!
+        let sb = text.TextBuilder.new()
+        var hi = 0
+        while hi < hoisted_imps.len() {
+            sb.push_line(hoisted_imps[hi])
+            hi = d_inc(hi)
+        }
+        var up_ens List[Text] = []
+        var up_pfns List[Text] = []
+        var up_efns List[Text] = []
+        var up_trap List[Text] = []
+        var up_frames List[tv.FnFrameSummary] = []
+        var ui = 0
+        while ui < upstream_metas.len() {
+            let um = upstream_metas[ui]
+            if !um.stub_src.is_empty() {
+                sb.push_line(um.stub_src)
+            }
+            var j = 0
+            while j < um.verified_ensures_fns.len() {
+                if !ws_text_list_has(up_ens, um.verified_ensures_fns[j]) {
+                    up_ens.push(um.verified_ensures_fns[j])
+                }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < um.proved_fns.len() {
+                if !ws_text_list_has(up_pfns, um.proved_fns[j]) {
+                    up_pfns.push(um.proved_fns[j])
+                }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < um.extern_fns.len() {
+                if !ws_text_list_has(up_efns, um.extern_fns[j]) {
+                    up_efns.push(um.extern_fns[j])
+                }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < um.may_trap_fns.len() {
+                if !ws_text_list_has(up_trap, um.may_trap_fns[j]) {
+                    up_trap.push(um.may_trap_fns[j])
+                }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < um.frame_summaries.len() {
+                up_frames.push(um.frame_summaries[j])
+                j = d_inc(j)
+            }
+            ui = d_inc(ui)
+        }
+        let pref_src = sb.finish()
+        let dep_end_line = ws_count_newlines(pref_src)
+        let comb_src = pref_src ++ own_exp_src
+        let comb_parsed = match syntax.Parser.parse_source(comb_src) {
+            Ok(p) => p
+            Err(_) => { return None }
+        }
+        let eff_ptr = if !tdep.is_target_dependent { 64 } else { mir.MirType.target_ptr_bits(opts.target_override) }
+        let base_vo = if opts.strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
+        let vopts = base_vo
+        .with_max_z3_per_fn(opts.max_z3_per_fn)
+        .with_ptr_width_bits(eff_ptr)
+        .with_embed_lens(embed_lens)
+
+        var dep_opts = opts
+        dep_opts.watchdog_enabled = false
+        dep_opts.profile_slow_fns_enabled = false
+        dep_opts.profile_json_path = ""
+        let vo = VerifyFineCache.verify_parsed_with_dep_prefix(
+            comb_parsed, comb_src, vopts, dep_opts, up_ens, up_trap, up_frames, dep_end_line
+        )
+        let rep = vo.report
+        let own_ve = vo.own_ve
+        let own_trap = vo.own_trap
+        let own_frames = vo.own_frames
+        if !rep.ok || rep.sorry_taint.has_any_taint() || rep.dep_kernel_certs > 0
+            || rep.proof_step_replayed > 0 || rep.proof_step_certs.len() > 0 {
+            return None
+        }
+        // Compute own proved_fns & extern_fns strictly for Rule A-12 ProofCoverage parity!
+        let eps = ReceiptPropertyBuilder.collect_property_endpoints(rep, false, false, false)
+        let vidx = CovVerifyIdx.build(rep, eps)
+        let auto_loops = cov_collect_auto_loops(rep, 0)
+        let auto_recs = cov_collect_auto_recs(rep)
+        var own_decls List[syntax.DeclId] = []
+        var di = 0
+        while di < comb_parsed.program.decls.len() {
+            let did = comb_parsed.program.decls[di]
+            match tv.arena_get_decl(comb_parsed.arena, did) {
+                Some(dn) => if dn.span.line > dep_end_line { own_decls.push(did) }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        // Run seeded pass with upstream proved_fns visible so transparent pure delegations to upstream deps prove!
+        let pfns_idx2 = cov_collect_proved_fns_per_fn_seeded(
+            comb_parsed.arena, own_decls, rep, eps, vidx, audit_root, pdir, 0, auto_loops, auto_recs, up_pfns
+        )
+        var own_pfns List[Text] = []
+        var ki = 0
+        while ki < pfns_idx2.keys.len() && ki < pfns_idx2.vals.len() {
+            if pfns_idx2.vals[ki] >= 0 && !pfns_idx2.keys[ki].is_empty()
+                && !ws_text_list_has(up_pfns, pfns_idx2.keys[ki]) {
+                own_pfns.push(pfns_idx2.keys[ki])
+            }
+            ki = d_inc(ki)
+        }
+        let own_efns_idx = cov_collect_extern_fns(comb_parsed.arena)
+        var own_efns List[Text] = []
+        ki = 0
+        while ki < own_efns_idx.keys.len() && ki < own_efns_idx.vals.len() {
+            if own_efns_idx.vals[ki] >= 0 && !own_efns_idx.keys[ki].is_empty()
+                && !ws_text_list_has(up_efns, own_efns_idx.keys[ki]) {
+                own_efns.push(own_efns_idx.keys[ki])
+            }
+            ki = d_inc(ki)
+        }
+        var meta = DepPkgTautMeta {
+            schema = DEP_TAUTMETA_SCHEMA
+            dep_key = dep_key
+            mod_key = mod_key
+            target_key = target_key
+            is_target_dep = tdep.is_target_dependent
+            src_sha256 = src_sha
+            upstream_seals_sha256 = upstream_seals_sha
+            compiler_ver = VERIFY_CACHE_COMPILER_VER
+            ok = true
+            has_sorry = false
+            l0_proofs = rep.l0_proofs
+            farkas_certified = rep.farkas_certified
+            bv_certified = rep.bv_certified
+            clauses_proved = rep.clauses_proved
+            stub_src = stub_ext.stub_src
+            verified_ensures_fns = loader.PathUtil.sort_texts(own_ve)
+            proved_fns = loader.PathUtil.sort_texts(own_pfns)
+            extern_fns = loader.PathUtil.sort_texts(own_efns)
+            may_trap_fns = loader.PathUtil.sort_texts(own_trap)
+            frame_summaries = own_frames
+            entry_sha256 = ""
+        }
+        let seal_val = DepTautMetaCache.compute_seal(meta)
+        if seal_val.len() != 64 { return None }
+        Some(DepPkgTautMeta {
+                schema = DEP_TAUTMETA_SCHEMA
+                dep_key = dep_key
+                mod_key = mod_key
+                target_key = target_key
+                is_target_dep = tdep.is_target_dependent
+                src_sha256 = src_sha
+                upstream_seals_sha256 = upstream_seals_sha
+                compiler_ver = VERIFY_CACHE_COMPILER_VER
+                ok = true
+                has_sorry = false
+                l0_proofs = rep.l0_proofs
+                farkas_certified = rep.farkas_certified
+                bv_certified = rep.bv_certified
+                clauses_proved = rep.clauses_proved
+                stub_src = stub_ext.stub_src
+                verified_ensures_fns = meta.verified_ensures_fns
+                proved_fns = meta.proved_fns
+                extern_fns = meta.extern_fns
+                may_trap_fns = meta.may_trap_fns
+                frame_summaries = meta.frame_summaries
+                entry_sha256 = seal_val
+        })
+    }
+
+    /// Loads a multi-package `taut.toml` project as per-package units (WITHOUT restricting generics/traits!)
+    /// so every dependency package can be verified & cached independently via `.deptautmeta.json`.
+    fn load_pkg_units_for_verify(
+        pkg_dir Text,
+        entry_file Text,
+        std_override Text
+    ) Option[(Text, List[DepPkgUnit])]
+        ensures match result { Some(_) => pkg_dir.len() > 0, None => true }
+    {
+        if pkg_dir.len() == 0 { return None }
+        let proj = loader.ProjectLoader.load_project(pkg_dir, std_override, false)
+        if !proj.is_ok() { return None }
+        let entry_mod_key = proj.manifest.name.replace_all("-", "_")
+        var inlined_mod_keys List[Text] = []
+        var mod_indices List[Int] = []
+        var sym_tbl = WsSymTable.new()
+        var oi = 0
+        while oi < proj.topo_order.len() {
+            let mid = proj.topo_order[oi].raw()
+            if mid >= 0 && mid < proj.modules.len() {
+                let lm = proj.modules[mid]
+                if lm.origin.tag() != loader.DepOrigin.OriginStd.tag() || should_inline_std_module(lm.key) {
+                    inlined_mod_keys.push(lm.key)
+                    mod_indices.push(mid)
+                    var fi = 0
+                    while fi < lm.file_ids.len() {
+                        let fid = lm.file_ids[fi].raw()
+                        if fid >= 0 && fid < proj.files.len() {
+                            let lf = proj.files[fid]
+                            match sym_tbl.collect_file_top_level_syms(entry_mod_key, lm.key, lf.arena, lf.program) {
+                                Ok(_) => {}
+                                Err(_) => { return None }
+                            }
+                        }
+                        fi = d_inc(fi)
+                    }
+                }
+            }
+            oi = d_inc(oi)
+        }
+        // Only activate cross-package `.tautmeta` reuse when there is at least 1 dependency package!
+        if mod_indices.len() < 2 { return None }
+
+        let norm_entry_file = if entry_file.is_empty() { "" } else { loader.PathUtil.normalize(entry_file) }
+        var units List[DepPkgUnit] = []
+        var mi = 0
+        while mi < mod_indices.len() {
+            let mid = mod_indices[mi]
+            if mid < 0 || mid >= proj.modules.len() {
+                mi = d_inc(mi)
+                continue
+            }
+            let lm = proj.modules[mid]
+            let is_entry = lm.key == entry_mod_key
+            var mod_deps List[Text] = []
+            var mod_imps List[Text] = []
+            var mod_embeds List[mir.MirEmbedBlob] = []
+            var raw_fsrcs List[Text] = []
+            var raw_fpaths List[Text] = []
+            let mb = text.TextBuilder.new()
+            var fi = 0
+            while fi < lm.file_ids.len() {
+                let fid = lm.file_ids[fi].raw()
+                if fid >= 0 && fid < proj.files.len() {
+                    let lf = proj.files[fid]
+                    if !is_entry && lf.path.ends_with("_test.taut") {
+                        fi = d_inc(fi)
+                        continue
+                    }
+                    match EmbedAssetResolver.collect_from_file(lf.path, lf.arena, lf.program) {
+                        Ok(bs) => { discard EmbedAssetResolver.merge_unique(mod_embeds, bs) }
+                        Err(_) => { return None }
+                    }
+                    var qts List[QualTarget] = []
+                    var ii = 0
+                    while ii < lf.imports.len() {
+                        let imp = lf.imports[ii]
+                        let mk = imp.module_key
+                        let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
+                            mk
+                        } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) {
+                            entry_mod_key ++ "." ++ mk
+                        } else { "" }
+                        if !eff_mk.is_empty() {
+                            if eff_mk != lm.key && !ws_text_list_has(mod_deps, eff_mk) {
+                                mod_deps.push(eff_mk)
+                            }
+                            if imp.raw_path.contains("{") {
+                                if ws_validate_selective_import(
+                                    lf.path, eff_mk, lm.key, imp.raw_path, sym_tbl.syms
+                                ).is_err() { return None }
+                            } else if !imp.raw_path.contains(".*") {
+                                let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
+                                if !q.is_empty() {
+                                    let prev_t = ws_find_qual_target(qts, q)
+                                    if !prev_t.is_empty() && prev_t != eff_mk { return None }
+                                    if prev_t.is_empty() {
+                                        qts.push(QualTarget { qual = q, target_mod = eff_mk })
+                                    }
+                                }
+                            }
+                        } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
+                            let imp_stmt = if !imp.alias.is_empty() {
+                                "import " ++ mk ++ " as " ++ imp.alias
+                            } else {
+                                "import " ++ mk
+                            }
+                            if !ws_text_list_has(mod_imps, imp_stmt) { mod_imps.push(imp_stmt) }
+                        }
+                        ii = d_inc(ii)
+                    }
+                    let strip_main = !is_entry
+                        || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
+                    let rewritten = match rewrite_inlined_file_ast_aware_indexed(
+                        lm.key, lf, qts, sym_tbl, strip_main
+                    ) {
+                        Ok(s) => s
+                        Err(_) => { return None }
+                    }
+                    let with_nl = rewritten ++ "\n"
+                    mb.push(with_nl)
+                    if is_entry {
+                        raw_fsrcs.push(with_nl)
+                        raw_fpaths.push(lf.path)
+                    }
+                }
+                fi = d_inc(fi)
+            }
+            units.push(DepPkgUnit {
+                    mod_key = lm.key
+                    is_entry = is_entry
+                    dep_mod_keys = loader.PathUtil.sort_texts(mod_deps)
+                    hoisted_imps = mod_imps
+                    rewritten_src = mb.finish()
+                    embeds = mod_embeds
+                    file_spans = []
+                    raw_file_srcs = raw_fsrcs
+                    raw_file_paths = raw_fpaths
+            })
+            mi = d_inc(mi)
+        }
+        Some((entry_mod_key, units))
+    }
+
+    pure fn collect_dep_closure(
+        dep_idx Int,
+        dep_units List[DepPkgUnit],
+        done_keys List[Text],
+        done_metas List[DepPkgTautMeta],
+        done_closures List[List[Text]]
+    ) (List[DepPkgTautMeta], Text) {
+        var trans List[Text] = []
+        if dep_idx >= 0 && dep_idx < dep_units.len() {
+            let dms = dep_units[dep_idx].dep_mod_keys
+            var i = 0
+            while i < dms.len() {
+                let dm = dms[i]
+                if !ws_text_list_has(trans, dm) { trans.push(dm) }
+                var j = 0
+                while j < done_keys.len() && j < done_closures.len() {
+                    if done_keys[j] == dm {
+                        var k = 0
+                        while k < done_closures[j].len() {
+                            if !ws_text_list_has(trans, done_closures[j][k]) {
+                                trans.push(done_closures[j][k])
+                            }
+                            k = d_inc(k)
+                        }
+                    }
+                    j = d_inc(j)
+                }
+                i = d_inc(i)
+            }
+        }
+        let sorted = loader.PathUtil.sort_texts(trans)
+        var up_metas List[DepPkgTautMeta] = []
+        var k_list List[Text] = []
+        var v_list List[Text] = []
+        var di = 0
+        while di < done_keys.len() && di < done_metas.len() {
+            if ws_text_list_has(sorted, done_keys[di]) {
+                up_metas.push(done_metas[di])
+                k_list.push(done_keys[di])
+                v_list.push(done_metas[di].entry_sha256)
+            }
+            di = d_inc(di)
+        }
+        let up_sha = crypto.crypto_sha256_hex(StoreKeyBuilder.canonical_dep_digest_input(k_list, v_list))
+        (up_metas, up_sha)
+    }
+
+    /// Resolves all dependency packages of `pdir` via SHA-256-sealed `.deptautmeta.json` caches (verifying
+    /// uncached waves in parallel when `--verify-jobs > 1`), then assembles ONLY compact verified dep stubs
+    /// + the entry package's own expanded source for fast downstream verification & proof coverage!
+    pub fn try_prepare_entry_with_dep_stubs(
+        pdir Text,
+        entry_file Text,
+        audit_root Text,
+        opts CompileOptions
+    ) Option[DepSummaryBundle]
+        ensures match result { Some(_) => pdir.len() > 0, None => true }
+    {
+        if pdir.len() == 0 { return None }
+        match DepTautMetaCache.try_prepare_entry_with_dep_stubs_mode(pdir, entry_file, audit_root, opts, false) {
+            Some(b) => Some(b)
+            None => None
+        }
+    }
+
+    fn try_prepare_entry_with_dep_stubs_mode(
+        pdir Text,
+        entry_file Text,
+        audit_root Text,
+        opts CompileOptions,
+        allow_unsealed_dep_raw Bool
+    ) Option[DepSummaryBundle]
+        ensures match result { Some(_) => pdir.len() > 0, None => true }
+    {
+        if pdir.len() == 0 { return None }
+        let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
+        if opts.no_cache || cache_dir.is_empty() {
+            return None
+        }
+        let (entry_mod_key, all_units) = DepTautMetaCache.load_pkg_units_for_verify(
+            pdir, entry_file, opts.std_override
+        ) ?? return None
+
+        var dep_units List[DepPkgUnit] = []
+        var entry_unit_opt Option[DepPkgUnit] = None
+        var ui = 0
+        while ui < all_units.len() {
+            if all_units[ui].is_entry {
+                entry_unit_opt = Some(all_units[ui])
+            } else {
+                dep_units.push(all_units[ui])
+            }
+            ui = d_inc(ui)
+        }
+        let entry_unit = entry_unit_opt ?? return None
+        if dep_units.len() == 0 { return None }
+
+        var dep_mod_keys_list List[Text] = []
+        var dep_edges_list List[List[Text]] = []
+        var di = 0
+        while di < dep_units.len() {
+            dep_mod_keys_list.push(dep_units[di].mod_key)
+            dep_edges_list.push(dep_units[di].dep_mod_keys)
+            di = d_inc(di)
+        }
+        let waves = DepTautMetaCache.compute_dag_waves(dep_mod_keys_list, dep_edges_list)
+        let meta_dir = loader.PathUtil.join(cache_dir, "dep-tautmeta")
+        let n_jobs = match VerifyParallelRunner.resolve_verify_jobs(opts) {
+            Ok(lim) => lim.raw()
+            Err(_) => 1
+        }
+        let self_bin = VerifyParallelRunner.resolve_self_tautc_bin()
+
+        var done_keys List[Text] = []
+        var done_metas List[DepPkgTautMeta] = []
+        var done_closures List[List[Text]] = []
+        var dep_hits = 0
+        var dep_misses = 0
+        var dep_fns_verified = 0
+        var dep_fns_cached = 0
+        var corrupt_rejects = 0
+
+        var wi = 0
+        while wi < waves.len() {
+            let wave = waves[wi]
+            var miss_indices List[Int] = []
+            var miss_up_metas List[List[DepPkgTautMeta]] = []
+            var miss_up_shas List[Text] = []
+            var miss_dep_keys List[Text] = []
+            var wj = 0
+            while wj < wave.len() {
+                let d_idx = wave[wj]
+                if d_idx < 0 || d_idx >= dep_units.len() { return None }
+                let du = dep_units[d_idx]
+                let (up_metas, up_sha) = DepTautMetaCache.collect_dep_closure(
+                    d_idx, dep_units, done_keys, done_metas, done_closures
+                )
+                let tdep = tv.TargetDepAnalyzer.analyze_source(du.rewritten_src)
+                let rtgt = if !tdep.is_target_dependent {
+                    ""
+                } else if !opts.target_override.is_empty() {
+                    opts.target_override
+                } else {
+                    CompilerPipeline.detect_kova_target("")
+                }
+                let tk = tv.TargetDepAnalyzer.canonical_target_key(tdep.is_target_dependent, rtgt)
+                // Key directly on `du.rewritten_src` so warm hits NEVER expand or parse cached dep packages!
+                let src_sha = crypto.crypto_sha256_hex(du.rewritten_src)
+                let emb_sha = VerifyFineCache.embed_lens_digest(du.embeds)
+                let dkey = DepTautMetaCache.dep_cache_key(
+                    du.mod_key, tk, opts.strict_overflow, opts.max_z3_per_fn, src_sha, up_sha, emb_sha
+                )
+                let fp = loader.PathUtil.join(meta_dir, dkey ++ ".deptautmeta.json")
+                var hit_meta Option[DepPkgTautMeta] = None
+                if fs.is_file(fp) {
+                    match fs.read(fp) {
+                        Ok(raw_m) => match DepTautMetaCache.parse_verified(raw_m, dkey, du.mod_key, tk, src_sha, up_sha) {
+                            Some(dm) => {
+                                discard CacheStore.touch_lru(fp)
+                                hit_meta = Some(dm)
+                            }
+                            None => { corrupt_rejects = d_inc(corrupt_rejects) }
+                        }
+                        Err(_) => { corrupt_rejects = d_inc(corrupt_rejects) }
+                    }
+                }
+                match hit_meta {
+                    Some(dm) => {
+                        dep_hits = d_inc(dep_hits)
+                        dep_fns_cached = d_add(dep_fns_cached, dm.proved_fns.len())
+                        done_keys.push(du.mod_key)
+                        done_metas.push(dm)
+                        done_closures.push(du.dep_mod_keys)
+                    }
+                    None => {
+                        miss_indices.push(d_idx)
+                        miss_up_metas.push(up_metas)
+                        miss_up_shas.push(up_sha)
+                        miss_dep_keys.push(dkey)
+                    }
+                }
+                wj = d_inc(wj)
+            }
+
+            // Isolate uncached deps in subprocesses when multi-dep (`n_jobs > 1`) OR single `>150KB` dep
+            // so transient heap is reclaimed immediately on worker exit and never bloats the coordinator.
+            var single_big = false
+            if miss_indices.len() == 1 {
+                let m0 = miss_indices[0]
+                if m0 >= 0 && m0 < dep_units.len() && dep_units[m0].rewritten_src.len() > 150000 {
+                    single_big = true
+                }
+            }
+            let need_wave_sub = !self_bin.is_empty() && ((n_jobs > 1 && miss_indices.len() >= 2) || single_big)
+            if need_wave_sub {
+                match DepTautMetaCache.run_wave_parallel_subprocess(
+                    miss_indices, dep_units, miss_up_metas, miss_up_shas, miss_dep_keys,
+                    meta_dir, audit_root, pdir, opts, self_bin, n_jobs
+                ) {
+                    Some(wave_metas) => {
+                        var mi = 0
+                        while mi < miss_indices.len() && mi < wave_metas.len() {
+                            let wd_idx = miss_indices[mi]
+                            if wd_idx >= 0 && wd_idx < dep_units.len() {
+                                let du = dep_units[wd_idx]
+                                dep_misses = d_inc(dep_misses)
+                                dep_fns_verified = d_add(dep_fns_verified, wave_metas[mi].proved_fns.len())
+                                done_keys.push(du.mod_key)
+                                done_metas.push(wave_metas[mi])
+                                done_closures.push(du.dep_mod_keys)
+                            }
+                            mi = d_inc(mi)
+                        }
+                        wi = d_inc(wi)
+                        continue
+                    }
+                    None => {}
+                }
+            }
+            var mi = 0
+            while mi < miss_indices.len() && mi < miss_dep_keys.len()
+                && mi < miss_up_metas.len() && mi < miss_up_shas.len() {
+                let d_idx = miss_indices[mi]
+                if d_idx < 0 || d_idx >= dep_units.len() { return None }
+                let du = dep_units[d_idx]
+                let fp = loader.PathUtil.join(meta_dir, miss_dep_keys[mi] ++ ".deptautmeta.json")
+                // Reuse any sibling dep already sealed on disk by `run_wave_parallel_subprocess`!
+                let tdep_m = tv.TargetDepAnalyzer.analyze_source(du.rewritten_src)
+                let rtgt_m = if !tdep_m.is_target_dependent { "" } else if !opts.target_override.is_empty() { opts.target_override } else { CompilerPipeline.detect_kova_target("") }
+                let tk_m = tv.TargetDepAnalyzer.canonical_target_key(tdep_m.is_target_dependent, rtgt_m)
+                let ssha_m = crypto.crypto_sha256_hex(du.rewritten_src)
+                var dm_opt Option[DepPkgTautMeta] = None
+                if fs.is_file(fp) {
+                    match fs.read(fp) {
+                        Ok(raw_m) => {
+                            dm_opt = DepTautMetaCache.parse_verified(
+                                raw_m,
+                                miss_dep_keys[mi],
+                                du.mod_key,
+                                tk_m,
+                                ssha_m,
+                                miss_up_shas[mi]
+                            )
+                        }
+                        Err(_) => {}
+                    }
+                }
+                if dm_opt.is_none() && !need_wave_sub {
+                    dm_opt = DepTautMetaCache.verify_and_seal_dep_pkg(
+                        du.mod_key, du.rewritten_src, du.hoisted_imps, du.embeds,
+                        miss_up_metas[mi], miss_up_shas[mi], audit_root, pdir, opts
+                    )
+                    match dm_opt {
+                        Some(dm_new) => {
+                            discard fs.mkdir_all(meta_dir)
+                            match DepTautMetaCache.seal_and_serialize(dm_new) {
+                                Some(raw_s) => { discard CowStore.write_text_atomic(fp, raw_s) }
+                                None => {}
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                match dm_opt {
+                    Some(dm) => {
+                        dep_misses = d_inc(dep_misses)
+                        dep_fns_verified = d_add(dep_fns_verified, dm.proved_fns.len())
+                        done_keys.push(du.mod_key)
+                        done_metas.push(dm)
+                        done_closures.push(du.dep_mod_keys)
+                    }
+                    None => {
+                        if !allow_unsealed_dep_raw { return None }
+                        // Fail-closed partial-stub fallback for `--proof-coverage`: keep full unstripped
+                        // expanded dep source in prefix with ZERO trusted `ensures` and ZERO `proved_fns`!
+                        let (exp_u, _) = match CompilerPipeline.expand_source_to_parsed_for_target(
+                            du.mod_key, du.rewritten_src, opts.target_override
+                        ) {
+                            Ok(v) => v
+                            Err(_) => { return None }
+                        }
+                        let raw_meta = DepPkgTautMeta {
+                            schema = DEP_TAUTMETA_SCHEMA, dep_key = miss_dep_keys[mi], mod_key = du.mod_key
+                            target_key = tk_m, is_target_dep = tdep_m.is_target_dependent
+                            src_sha256 = ssha_m, upstream_seals_sha256 = miss_up_shas[mi]
+                            compiler_ver = VERIFY_CACHE_COMPILER_VER, ok = false, has_sorry = false
+                            l0_proofs = 0, farkas_certified = 0, bv_certified = 0, clauses_proved = 0
+                            stub_src = exp_u, verified_ensures_fns = [], proved_fns = [], extern_fns = []
+                            may_trap_fns = [], frame_summaries = []
+                            entry_sha256 = crypto.crypto_sha256_hex("unsealed-raw|" ++ ssha_m)
+                        }
+                        dep_misses = d_inc(dep_misses)
+                        done_keys.push(du.mod_key)
+                        done_metas.push(raw_meta)
+                        done_closures.push(du.dep_mod_keys)
+                    }
+                }
+                mi = d_inc(mi)
+            }
+            wi = d_inc(wi)
+        }
+
+        // Assemble compact verified dep stubs + expanded entry package files!
+        var all_imps List[Text] = []
+        var all_ve List[Text] = []
+        var all_pfns List[Text] = []
+        var all_efns List[Text] = []
+        var all_trap List[Text] = []
+        var all_frames List[tv.FnFrameSummary] = []
+        var k_seals List[Text] = []
+        var v_seals List[Text] = []
+        let pref_b = text.TextBuilder.new()
+        var ei = 0
+        while ei < entry_unit.hoisted_imps.len() {
+            if !ws_text_list_has(all_imps, entry_unit.hoisted_imps[ei]) {
+                all_imps.push(entry_unit.hoisted_imps[ei])
+            }
+            ei = d_inc(ei)
+        }
+        di = 0
+        while di < dep_units.len() {
+            var hi = 0
+            while hi < dep_units[di].hoisted_imps.len() {
+                if !ws_text_list_has(all_imps, dep_units[di].hoisted_imps[hi]) {
+                    all_imps.push(dep_units[di].hoisted_imps[hi])
+                }
+                hi = d_inc(hi)
+            }
+            di = d_inc(di)
+        }
+        ei = 0
+        while ei < all_imps.len() {
+            pref_b.push_line(all_imps[ei])
+            ei = d_inc(ei)
+        }
+        di = 0
+        while di < done_metas.len() {
+            let dm = done_metas[di]
+            k_seals.push(dm.mod_key)
+            v_seals.push(dm.entry_sha256)
+            if !dm.stub_src.is_empty() { pref_b.push_line(dm.stub_src) }
+            var j = 0
+            while j < dm.verified_ensures_fns.len() {
+                if !ws_text_list_has(all_ve, dm.verified_ensures_fns[j]) { all_ve.push(dm.verified_ensures_fns[j]) }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < dm.proved_fns.len() {
+                if !ws_text_list_has(all_pfns, dm.proved_fns[j]) { all_pfns.push(dm.proved_fns[j]) }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < dm.extern_fns.len() {
+                if !ws_text_list_has(all_efns, dm.extern_fns[j]) { all_efns.push(dm.extern_fns[j]) }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < dm.may_trap_fns.len() {
+                if !ws_text_list_has(all_trap, dm.may_trap_fns[j]) { all_trap.push(dm.may_trap_fns[j]) }
+                j = d_inc(j)
+            }
+            j = 0
+            while j < dm.frame_summaries.len() {
+                all_frames.push(dm.frame_summaries[j])
+                j = d_inc(j)
+            }
+            di = d_inc(di)
+        }
+        let pref_src = pref_b.finish()
+        let dep_end_line = ws_count_newlines(pref_src)
+
+        let comb_b = text.TextBuilder.new()
+        comb_b.push(pref_src)
+        var cur_off = dep_end_line
+        var exp_spans List[CovFileSpan] = []
+        var fi = 0
+        while fi < entry_unit.raw_file_srcs.len() && fi < entry_unit.raw_file_paths.len() {
+            let fraw = entry_unit.raw_file_srcs[fi]
+            let fpath = entry_unit.raw_file_paths[fi]
+            let fexp = match CompilerPipeline.expand_source_to_parsed_for_target(
+                fpath, fraw, opts.target_override
+            ) {
+                Ok((es, _)) => es
+                Err(_) => { return None }
+            }
+            let fnl = ws_count_newlines(fexp)
+            exp_spans.push(CovFileSpan {
+                    path = fpath
+                    start_off = cur_off
+                    line_cnt = fnl
+                    start_byte = 0
+                    end_byte = 0
+            })
+            comb_b.push(fexp)
+            cur_off = d_add(cur_off, fnl)
+            fi = d_inc(fi)
+        }
+        let up_seals_sha = crypto.crypto_sha256_hex(StoreKeyBuilder.canonical_dep_digest_input(k_seals, v_seals))
+        Some(DepSummaryBundle {
+                comb_src = comb_b.finish()
+                dep_prefix_end_line = dep_end_line
+                exp_spans = exp_spans
+                pkg_name = entry_mod_key
+                embeds = entry_unit.embeds
+                verified_ensures_fns = all_ve
+                proved_fns = all_pfns
+                extern_fns = all_efns
+                may_trap_fns = all_trap
+                frame_summaries = all_frames
+                dep_hits = dep_hits
+                dep_misses = dep_misses
+                dep_fns_verified = dep_fns_verified
+                dep_fns_cached = dep_fns_cached
+                corrupt_rejects = corrupt_rejects
+                upstream_seals_sha = up_seals_sha
+        })
+    }
+
+    /// Launches parallel `tautc __verify-dep-meta` subprocesses for independent deps in the same DAG wave.
+    fn run_wave_parallel_subprocess(
+        miss_indices List[Int],
+        dep_units List[DepPkgUnit],
+        miss_up_metas List[List[DepPkgTautMeta]],
+        miss_up_shas List[Text],
+        miss_dep_keys List[Text],
+        meta_dir Text,
+        audit_root Text,
+        pdir Text,
+        opts CompileOptions,
+        self_bin Text,
+        max_wave_jobs Int
+    ) Option[List[DepPkgTautMeta]]
+        ensures match result { Some(_) => miss_indices.len() > 0, None => true }
+    {
+        let k = miss_indices.len()
+        if k < 1 || miss_up_metas.len() < k || miss_up_shas.len() < k || miss_dep_keys.len() < k { return None }
+        let wd = match make_unique_temp_dir("tautc_depwave") {
+            Ok(d) => d
+            Err(_) => { return None }
+        }
+        discard fs.mkdir_all(meta_dir)
+        var out_paths List[Text] = []
+        var exp_tks List[Text] = []
+        var exp_srcs List[Text] = []
+        var i = 0
+        while i < k && i < miss_indices.len() && i < miss_dep_keys.len()
+            && i < miss_up_metas.len() && i < miss_up_shas.len() {
+            let d_idx = miss_indices[i]
+            if d_idx < 0 || d_idx >= dep_units.len() {
+                remove_temp_dir_best_effort(wd)
+                return None
+            }
+            let du = dep_units[d_idx]
+            let src_fp = loader.PathUtil.join(wd, "dep_" ++ text.from_int(i) ++ ".taut")
+            let job_fp = loader.PathUtil.join(wd, "job_" ++ text.from_int(i) ++ ".json")
+            let out_fp = loader.PathUtil.join(meta_dir, miss_dep_keys[i] ++ ".deptautmeta.json")
+            out_paths.push(out_fp)
+            if fs.write(src_fp, du.rewritten_src).is_err() {
+                remove_temp_dir_best_effort(wd)
+                return None
+            }
+            let tdep = tv.TargetDepAnalyzer.analyze_source(du.rewritten_src)
+            let rtgt = if !tdep.is_target_dependent {
+                ""
+            } else if !opts.target_override.is_empty() {
+                opts.target_override
+            } else {
+                CompilerPipeline.detect_kova_target("")
+            }
+            let tk = tv.TargetDepAnalyzer.canonical_target_key(tdep.is_target_dependent, rtgt)
+            exp_tks.push(tk)
+            exp_srcs.push(crypto.crypto_sha256_hex(du.rewritten_src))
+            let cur_ups = miss_up_metas[i]
+            var up_files List[Text] = []
+            var uj = 0
+            while uj < cur_ups.len() {
+                up_files.push(loader.PathUtil.join(meta_dir, cur_ups[uj].dep_key ++ ".deptautmeta.json"))
+                uj = d_inc(uj)
+            }
+            var emb_arr List[json.JsonValue] = []
+            var ej = 0
+            while ej < du.embeds.len() {
+                emb_arr.push(
+                    json.JsonValue.object()
+                    .set("name", json.JStr(du.embeds[ej].const_name))
+                    .set("len", json.JInt(du.embeds[ej].bytes.len()))
+                )
+                ej = d_inc(ej)
+            }
+            let job_json = json.JsonValue.object()
+            .set("mod_key", json.JStr(du.mod_key))
+            .set("src_path", json.JStr(src_fp))
+            .set("out_path", json.JStr(out_fp))
+            .set("upstream_seals_sha", json.JStr(miss_up_shas[i]))
+            .set("upstream_meta_files", VerifyFineCache.texts_to_jarr(up_files))
+            .set("hoisted_imps", VerifyFineCache.texts_to_jarr(du.hoisted_imps))
+            .set("embed_lens", json.JArr(emb_arr))
+            .set("audit_root", json.JStr(audit_root))
+            .set("pdir", json.JStr(pdir))
+            .set("strict_overflow", json.JBool(opts.strict_overflow))
+            .set("max_z3_per_fn", json.JInt(opts.max_z3_per_fn))
+            .set("target_override", json.JStr(opts.target_override))
+            .stringify()
+            if fs.write(job_fp, job_json).is_err() {
+                remove_temp_dir_best_effort(wd)
+                return None
+            }
+            i = d_inc(i)
+        }
+        var max_dep_bytes = 0
+        var bi = 0
+        while bi < k && bi < miss_indices.len() {
+            let bd = miss_indices[bi]
+            if bd >= 0 && bd < dep_units.len() {
+                let sz = dep_units[bd].rewritten_src.len()
+                if sz > max_dep_bytes { max_dep_bytes = sz }
+            }
+            bi = d_inc(bi)
+        }
+        let capped_jobs = if max_dep_bytes > 800000 {
+            1
+        } else if max_dep_bytes > 300000 && max_wave_jobs > 2 {
+            2
+        } else {
+            max_wave_jobs
+        }
+        let eff_par = if capped_jobs < 1 { 1 } else if capped_jobs > k { k } else { capped_jobs }
+        let sh_script = "bin=\"$1\"; wd=\"$2\"; n=\"$3\"; lim=\"$4\"; i=0; rc=0; while [ \"$i\" -lt \"$n\" ]; do pids=\"\"; c=0; while [ \"$c\" -lt \"$lim\" ] && [ \"$i\" -lt \"$n\" ]; do TAUT_VERIFY_JOBS=1 \"$bin\" __verify-dep-meta \"$wd/job_$i.json\" & pids=\"$pids $!\"; i=$((i + 1)); c=$((c + 1)); done; for p in $pids; do wait \"$p\" || rc=1; done; done; exit \"$rc\""
+        let res = process.Process.spawn_capture(
+            "sh",
+            ["-c", sh_script, "_", self_bin, wd, text.from_int(k), text.from_int(eff_par)]
+        )
+        remove_temp_dir_best_effort(wd)
+        if !res.is_ok() { return None }
+        var metas List[DepPkgTautMeta] = []
+        i = 0
+        while i < k && i < miss_indices.len() && i < out_paths.len() && i < miss_dep_keys.len()
+            && i < exp_tks.len() && i < exp_srcs.len() && i < miss_up_shas.len() {
+            let d_idx = miss_indices[i]
+            if d_idx < 0 || d_idx >= dep_units.len() { return None }
+            let du = dep_units[d_idx]
+            let raw_m = match fs.read(out_paths[i]) { Ok(s) => s, Err(_) => { return None } }
+            let dm = DepTautMetaCache.parse_verified(
+                raw_m, miss_dep_keys[i], du.mod_key, exp_tks[i], exp_srcs[i], miss_up_shas[i]
+            ) ?? return None
+            metas.push(dm)
+            i = d_inc(i)
+        }
+        Some(metas)
+    }
+
+    /// Internal worker CLI entrypoint: `tautc __verify-dep-meta <job.json>`.
+    pub fn run_dep_meta_worker_cli(argv List[Text]) Int
+        ensures result >= 0
+    {
+        if argv.len() != 2 {
+            io.eprintln("error: internal `__verify-dep-meta` expects <job.json>")
+            return 2
+        }
+        let raw_job = match fs.read(argv[1]) { Ok(s) => s, Err(_) => { return 1 } }
+        let jv = match json.JsonValue.parse(raw_job) { Ok(v) => v, Err(_) => { return 1 } }
+        let mod_key = jv.get_str("mod_key") ?? return 1
+        let src_path = jv.get_str("src_path") ?? return 1
+        let out_path = jv.get_str("out_path") ?? return 1
+        let up_sha = jv.get_str("upstream_seals_sha") ?? return 1
+        let up_files = VerifyParallelRunner.jarr_to_texts(jv, "upstream_meta_files") ?? []
+        let hoisted_imps = VerifyParallelRunner.jarr_to_texts(jv, "hoisted_imps") ?? []
+        let audit_root = jv.get_str("audit_root") ?? ""
+        let pdir = jv.get_str("pdir") ?? ""
+        var opts = CompileOptions.default()
+        opts.strict_overflow = jv.get_bool("strict_overflow") ?? false
+        opts.max_z3_per_fn = jv.get_int("max_z3_per_fn") ?? 0
+        opts.target_override = jv.get_str("target_override") ?? ""
+        opts.no_cache = true
+        let pkg_src = match fs.read(src_path) { Ok(s) => s, Err(_) => { return 1 } }
+        var embed_lens List[tv.EmbedLenEntry] = []
+        match jv.get("embed_lens") {
+            Some(json.JArr(arr)) => {
+                var ei = 0
+                while ei < arr.len()
+                    invariant ei >= 0
+                {
+                    let en = arr[ei].get_str("name") ?? ""
+                    let el = arr[ei].get_int("len") ?? 0
+                    if !en.is_empty() && el >= 0 {
+                        embed_lens.push(tv.EmbedLenEntry { name = en, byte_len = el })
+                    }
+                    ei = d_inc(ei)
+                }
+            }
+            _ => {}
+        }
+        var up_metas List[DepPkgTautMeta] = []
+        var ui = 0
+        while ui < up_files.len()
+            invariant ui >= 0
+        {
+            let raw_u = match fs.read(up_files[ui]) { Ok(s) => s, Err(_) => { return 1 } }
+            let ujv = match json.JsonValue.parse(raw_u) { Ok(v) => v, Err(_) => { return 1 } }
+            let dk = ujv.get_str("dep_key") ?? return 1
+            let mk = ujv.get_str("mod_key") ?? return 1
+            let tk = ujv.get_str("target_key") ?? return 1
+            let ss = ujv.get_str("src_sha256") ?? return 1
+            let us = ujv.get_str("upstream_seals_sha256") ?? return 1
+            let um = DepTautMetaCache.parse_verified(raw_u, dk, mk, tk, ss, us) ?? return 1
+            up_metas.push(um)
+            ui = d_inc(ui)
+        }
+        let dm = match DepTautMetaCache.verify_and_seal_dep_pkg_with_lens(
+            mod_key, pkg_src, hoisted_imps, embed_lens, up_metas, up_sha, audit_root, pdir, opts
+        ) {
+            Some(v) => v
+            None => { return 1 }
+        }
+        match DepTautMetaCache.seal_and_serialize(dm) {
+            Some(raw_s) => if CowStore.write_text_atomic(out_path, raw_s).is_ok() { 0 } else { 1 }
+            None => 1
+        }
+    }
+
+    /// Fast cross-package `.tautmeta` proof-coverage path for multi-package directories (`cov_deps.taut`).
+    /// Reuses SHA-256-sealed dep `.deptautmeta.json` summaries & verifies ONLY the entry package (with
+    /// `--verify-jobs` parallelism); falls back cleanly (`None`) on any failure or ambiguous coverage gap
+    /// so results are 100% identical to full cold verification!
+    pub fn try_analyze_pkg_unit_with_dep_stubs(
+        pdir Text,
+        pfiles List[Text],
+        audit_root Text,
+        opts CompileOptions
+    ) Option[List[ProofCoverageEntry]]
+        ensures match result { Some(_) => pdir.len() > 0, None => true }
+    {
+        if pdir.len() == 0 { return None }
+        let dsb = DepTautMetaCache.try_prepare_entry_with_dep_stubs_mode(
+            pdir,
+            "",
+            audit_root,
+            opts,
+            true
+        ) ?? return None
+        if dsb.exp_spans.len() == 0 { return None }
+        var span_for_pfile List[Int] = []
+        var pi = 0
+        while pi < pfiles.len() {
+            let base_pf = loader.PathUtil.file_name(pfiles[pi])
+            var found = -1
+            var si = 0
+            while si < dsb.exp_spans.len() {
+                if loader.PathUtil.file_name(dsb.exp_spans[si].path) == base_pf {
+                    found = si; break
+                }
+                si = d_inc(si)
+            }
+            if found < 0 { return None }
+            span_for_pfile.push(found)
+            pi = d_inc(pi)
+        }
+        let comb_parsed = match syntax.Parser.parse_source(dsb.comb_src) {
+            Ok(p) => p
+            Err(_) => { return None }
+        }
+        var cov_opts = opts
+        cov_opts.watchdog_enabled = false
+        cov_opts.profile_slow_fns_enabled = false
+        cov_opts.profile_json_path = ""
+        let ec = VerifyParallelRunner.verify_parsed_with_dep_prefix_cached(
+            comb_parsed, dsb.comb_src, dsb.embeds, cov_opts,
+            dsb.verified_ensures_fns, dsb.may_trap_fns, dsb.frame_summaries,
+            dsb.dep_prefix_end_line, dsb.upstream_seals_sha, dsb.pkg_name
+        )
+        let comb_rep = ec.report
+        // Fail-closed completeness guard: if entry had any diagnostic with stripped dep bodies, fall back
+        // to full bundled verification so diagnostics & coverage are 100% identical to cold verification!
+        if !comb_rep.ok {
+            return None
+        }
+        let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(comb_rep, false, false, false)
+        let comb_vidx = CovVerifyIdx.build(comb_rep, comb_eps)
+        let comb_auto_loops = cov_collect_auto_loops(comb_rep, 0)
+        let comb_auto_recs = cov_collect_auto_recs(comb_rep)
+        var entry_decls List[syntax.DeclId] = []
+        var edi = 0
+        while edi < comb_parsed.program.decls.len() {
+            let did = comb_parsed.program.decls[edi]
+            match tv.arena_get_decl(comb_parsed.arena, did) {
+                Some(dn) => if dn.span.line > dsb.dep_prefix_end_line { entry_decls.push(did) }
+                None => {}
+            }
+            edi = d_inc(edi)
+        }
+        let pkg_pfns = cov_collect_proved_fns_per_fn_seeded(
+            comb_parsed.arena, entry_decls, comb_rep, comb_eps, comb_vidx,
+            audit_root, pdir, 0, comb_auto_loops, comb_auto_recs, dsb.proved_fns
+        )
+        var pkg_efns = cov_collect_extern_fns(comb_parsed.arena)
+        var efi = 0
+        while efi < dsb.extern_fns.len() {
+            pkg_efns.insert_if_absent(dsb.extern_fns[efi], 1)
+            efi = d_inc(efi)
+        }
+        let pkg_pfx = dsb.pkg_name ++ "__"
+        var out_entries List[ProofCoverageEntry] = []
+        var any_body_gap = false
+        pi = 0
+        while pi < pfiles.len() && pi < span_for_pfile.len() {
+            let sidx = span_for_pfile[pi]
+            if sidx >= 0 && sidx < dsb.exp_spans.len() {
+                let fsp = dsb.exp_spans[sidx]
+                let lo_ln = d_inc(fsp.start_off)
+                let hi_ln = d_add(fsp.start_off, fsp.line_cnt)
+                var f_decls List[syntax.DeclId] = []
+                var di = 0
+                while di < entry_decls.len() {
+                    let did = entry_decls[di]
+                    match tv.arena_get_decl(comb_parsed.arena, did) {
+                        Some(dn) => if dn.span.line >= lo_ln && dn.span.line <= hi_ln { f_decls.push(did) }
+                        None => {}
+                    }
+                    di = d_inc(di)
+                }
+                let f_rep = ProofCoverageReporter.analyze_ctx(
+                    CovCtx {
+                        target = pfiles[pi]
+                        src = dsb.comb_src
+                        arena = comb_parsed.arena
+                        rep = comb_rep
+                        eps = comb_eps
+                        vidx = comb_vidx
+                        auto_loops = cov_slice_auto_loops_abs(comb_auto_loops, fsp.start_off, fsp.line_cnt)
+                        auto_recs = comb_auto_recs
+                        proved_fns = pkg_pfns
+                        extern_fns = pkg_efns
+                        root = audit_root
+                        fdir = pdir
+                        off = 0
+                    },
+                    f_decls
+                )
+                var ei = 0
+                while ei < f_rep.entries.len() {
+                    var ent = f_rep.entries[ei]
+                    if ent.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+                        && ent.gap_reason.tag() != CoverageGapReason.UnsafeOrExtern.tag() {
+                        any_body_gap = true
+                    }
+                    if ent.line > fsp.start_off { ent.line = ent.line - fsp.start_off }
+                    ent.fn_name = cov_strip_pkg_rename_prefix(ent.fn_name, pkg_pfx)
+                    out_entries.push(ent)
+                    ei = d_inc(ei)
+                }
+            }
+            pi = d_inc(pi)
+        }
+        // Fail-closed completeness check: if any non-extern function lacked proof under stripped dep bodies,
+        // fall back cleanly to full bundled verification so coverage counts are 100% exact!
+        if any_body_gap {
+            return None
+        }
+        Some(out_entries)
+    }
+
+    /// Fast cross-package `.tautmeta` check path for a file inside a multi-package `taut.toml` project
+    /// (e.g. `tautc check packages/taut-compiler/driver/cli.taut` or `gantry/backend/kova/kova.taut`).
+    pub fn try_check_file_with_dep_stubs(
+        path Text,
+        opts CompileOptions
+    ) Option[PolicyFileCheckOutcome]
+        ensures match result { Some(_) => path.len() > 0, None => true }
+    {
+        if path.len() == 0 || opts.no_cache || opts.profile_slow_fns_enabled || !opts.profile_json_path.is_empty() {
+            return None
+        }
+        let norm_p = loader.PathUtil.normalize(path)
+        let pdir = if fs.is_dir(norm_p) { norm_p } else { loader.PathUtil.parent_dir(norm_p) }
+        if !fs.is_file(loader.PathUtil.join(pdir, "taut.toml")) {
+            return None
+        }
+        let audit_root = match cov_walk_up(pdir, "AGENTS.md", 10) {
+            Some(p) => loader.PathUtil.parent_dir(p)
+            None => pdir
+        }
+        let entry_file = if fs.is_dir(norm_p) { "" } else { norm_p }
+        let dsb = DepTautMetaCache.try_prepare_entry_with_dep_stubs(pdir, entry_file, audit_root, opts) ?? return None
+        let comb_parsed = match syntax.Parser.parse_source(dsb.comb_src) {
+            Ok(p) => p
+            Err(_) => { return None }
+        }
+        let ec = VerifyParallelRunner.verify_parsed_with_dep_prefix_cached(
+            comb_parsed, dsb.comb_src, dsb.embeds, opts,
+            dsb.verified_ensures_fns, dsb.may_trap_fns, dsb.frame_summaries,
+            dsb.dep_prefix_end_line, dsb.upstream_seals_sha, dsb.pkg_name
+        )
+        let rep = ec.report
+        if !rep.ok {
+            return None
+        }
+        var base = CompilerPipeline.summary_from_report(rep)
+        base.files_checked = dsb.exp_spans.len()
+        base.modules_loaded = d_inc(d_add(dsb.dep_hits, dsb.dep_misses))
+        let tot_verified = d_add(dsb.dep_fns_verified, ec.entry_fns_verified)
+        let tot_hits = d_add(dsb.dep_fns_cached, ec.entry_fns_cached)
+        let stats = VerifyFineCacheStats {
+            is_target_dependent = ec.is_target_dep
+            target_key = ec.target_key
+            pkg_tautmeta_hit = dsb.dep_misses == 0 && ec.entry_tautmeta_hit
+            fn_cache_hits = tot_hits
+            fn_cache_misses = tot_verified
+            corrupt_rejects = dsb.corrupt_rejects
+            fns_verified = tot_verified
+            watchdog_budget_exceeded = false
+            watchdog_flagged_fns = 0
+            watchdog_advisory = ""
+        }
+        let fv = if stats.fns_verified < 0 { 0 } else { stats.fns_verified }
+        let prof = VerifyProfileReport.empty(path, ec.target_key, ec.is_target_dep)
+        let eff_policy = if opts.skip_verify { CoveragePolicy.UnprovedOptOut } else { opts.coverage_policy }
+        if eff_policy == CoveragePolicy.UnprovedOptOut {
+            let stamp = ReceiptCoverageStamp.unproved()
+            return Some(PolicyFileCheckOutcome {
+                    summary = ReceiptCoverageStamp.attach_to_summary(base, stamp)
+                    cov = None
+                    warn = ProofCoverageReporter.format_unproved_warning(path)
+                    stats = stats
+                    profile = prof
+                    fns_verified = fv
+            })
+        }
+        // Only analyze entry declarations for proof coverage (deps are already certified in `.deptautmeta.json`!)
+        let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(rep, false, false, false)
+        let comb_vidx = CovVerifyIdx.build(rep, comb_eps)
+        let comb_auto_loops = cov_collect_auto_loops(rep, 0)
+        let comb_auto_recs = cov_collect_auto_recs(rep)
+        var entry_decls List[syntax.DeclId] = []
+        var edi = 0
+        while edi < comb_parsed.program.decls.len() {
+            let did = comb_parsed.program.decls[edi]
+            match tv.arena_get_decl(comb_parsed.arena, did) {
+                Some(dn) => if dn.span.line > dsb.dep_prefix_end_line { entry_decls.push(did) }
+                None => {}
+            }
+            edi = d_inc(edi)
+        }
+        let pkg_pfns = cov_collect_proved_fns_per_fn_seeded(
+            comb_parsed.arena, entry_decls, rep, comb_eps, comb_vidx,
+            audit_root, pdir, 0, comb_auto_loops, comb_auto_recs, dsb.proved_fns
+        )
+        var pkg_efns = cov_collect_extern_fns(comb_parsed.arena)
+        var efi = 0
+        while efi < dsb.extern_fns.len() {
+            pkg_efns.insert_if_absent(dsb.extern_fns[efi], 1)
+            efi = d_inc(efi)
+        }
+        let cov = ProofCoverageReporter.analyze_ctx(
+            CovCtx {
+                target = path
+                src = dsb.comb_src
+                arena = comb_parsed.arena
+                rep = rep
+                eps = comb_eps
+                vidx = comb_vidx
+                auto_loops = comb_auto_loops
+                auto_recs = comb_auto_recs
+                proved_fns = pkg_pfns
+                extern_fns = pkg_efns
+                root = audit_root
+                fdir = pdir
+                off = 0
+            },
+            entry_decls
+        )
+        if eff_policy == CoveragePolicy.FullRequired && !cov.full_coverage_ok {
+            return None
+        }
+        let stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
+        var warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
+        var wi = 0
+        while wi < rep.warnings.len() {
+            warn = if warn.is_empty() { rep.warnings[wi] } else { warn ++ "\n" ++ rep.warnings[wi] }
+            wi = d_inc(wi)
+        }
+        Some(PolicyFileCheckOutcome {
+                summary = ReceiptCoverageStamp.attach_to_summary(base, stamp)
+                cov = Some(cov)
+                warn = warn
+                stats = stats
+                profile = prof
+                fns_verified = fv
+        })
+    }
+}

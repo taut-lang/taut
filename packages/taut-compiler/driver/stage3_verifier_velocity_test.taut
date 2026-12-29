@@ -1,0 +1,470 @@
+// packages/taut-compiler/driver/stage3_verifier_velocity_test.taut
+// Sprint A FTDD Positive + Soundness Negative-Control + Differential Parity Test Suite:
+//   1. `--verify-jobs <N>` CLI validation, shard partition bijectivity, and DAG wave independence
+//   2. Parallel sharded verification (`num_shards = 1 vs 2 vs 4`) bit-exact parity + broken-`ensures` fail-closed control
+//   3. Cross-package `.deptautmeta.json` SHA-256 seal integrity + 7 tamper/stale/sorry/flag negative controls
+//   4. End-to-end 3-package DAG (`dep_base` -> `dep_mid` -> `app_pkg`) `.tautmeta` reuse, Rule A-12 proof-coverage
+//      parity vs cold `--no-cache`, transitive invalidation, and disk-tamper rejection (`live=0`).
+
+import std.crypto
+import std.os.fs
+import std.testing
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+fn vel_write_file(path Text, content Text) Bool {
+    let dir = loader.PathUtil.parent_dir(path)
+    if !dir.is_empty() && !fs.is_dir(dir) {
+        if !fs.mkdir_all(dir) {
+            return false
+        }
+    }
+    fs.write(path, content).is_ok()
+}
+
+// ============================================================================
+// 1. `--verify-jobs` CLI Parsing, Shard Bijectivity & DAG Wave Independence
+// ============================================================================
+
+@test
+fn test_sprint_a_verify_jobs_cli_shards_and_dag_waves() {
+    // Positive CLI flags (`--verify-jobs N` & `--verify-jobs=N`)
+    let p4 = DriverCliParser.parse(["check", "--verify-jobs", "4", "foo.taut"])
+    assert p4.exit_code == 0
+    assert match p4.opts.verify_jobs { Some(l) => l.raw() == 4, None => false }
+
+    let p8 = DriverCliParser.parse(["check", "--verify-jobs=8", "foo.taut"])
+    assert p8.exit_code == 0
+    assert match p8.opts.verify_jobs { Some(l) => l.raw() == 8, None => false }
+
+    let p1 = DriverCliParser.parse(["build", "--verify-jobs", "1", "foo.taut"])
+    assert p1.exit_code == 0
+    assert match p1.opts.verify_jobs { Some(l) => l.raw() == 1, None => false }
+
+    // Fail-closed negative controls (exit code 2 on 0, negative, >256, non-int)
+    assert DriverCliParser.parse(["check", "--verify-jobs", "0", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--verify-jobs", "-3", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--verify-jobs", "257", "foo.taut"]).exit_code == 2
+    assert DriverCliParser.parse(["check", "--verify-jobs=abc", "foo.taut"]).exit_code == 2
+
+    // Shard owner totality & disjointness
+    var counts = List.filled(4, 0)
+    var r = 0
+    while r < 40
+        invariant r >= 0
+    {
+        let s = VerifyParallelRunner.shard_owner(r, 4)
+        assert s >= 0 && s < 4
+        counts[s] = d_inc(counts[s])
+        r = d_inc(r)
+    }
+    assert counts[0] == 10 && counts[1] == 10 && counts[2] == 10 && counts[3] == 10
+
+    // Kahn DAG wave scheduler on diamond dependency graph: A <- {B, C} <- D
+    let mods = ["A", "B", "C", "D"]
+    let edges = [[], ["A"], ["A"], ["B", "C"]]
+    let waves = DepTautMetaCache.compute_dag_waves(mods, edges)
+    assert waves.len() == 3
+    assert waves[0].len() == 1 && waves[0][0] == 0
+    assert waves[1].len() == 2 && waves[1][0] == 1 && waves[1][1] == 2
+    assert waves[2].len() == 1 && waves[2][0] == 3
+}
+
+// ============================================================================
+// 2. Parallel Sharded Verification Bit-Exact Parity & Broken-`ensures` Control
+// ============================================================================
+
+@test
+fn test_sprint_a_parallel_shards_bit_exact_and_broken_ensures_fail_closed() {
+    let good_src = """pub pure fn clamp_pos(x Int) Int
+    requires x <= 1000
+    ensures result >= 0 && result <= 1000
+{
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn bounded_add(a Int, b Int) Int
+    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000
+    ensures result >= 0 && result <= 2000
+{
+    clamp_pos(a) + clamp_pos(b)
+}
+
+pub pure fn double_clamped(n Int) Int
+    requires n >= 0 && n <= 500
+    ensures result >= 0 && result <= 2000
+{
+    bounded_add(n, n)
+}
+
+pub record Counter {
+    pub val Int where self >= 0 && self <= 1000
+}
+
+impl Counter {
+    pub pure fn new(v Int) Counter
+        requires v >= 0 && v <= 1000
+        ensures result.val >= 0 && result.val <= 1000
+    {
+        Counter { val = v }
+    }
+
+    pub pure fn bumped(self) Int
+        requires self.val >= 0 && self.val <= 1000
+        ensures result >= 1 && result <= 1001
+    {
+        self.val + 1
+    }
+}
+
+pub pure fn pipeline_sum(x Int, y Int) Int
+    requires x >= 0 && x <= 500 && y >= 0 && y <= 500
+    ensures result >= 1 && result <= 3001
+{
+    let c = Counter { val = clamp_pos(x) }
+    let b = bounded_add(y, 1)
+    c.bumped() + b
+}
+"""
+    let parsed_good = match syntax.Parser.parse_source(good_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let vo = tv.VerifyOptions.default()
+    let r1 = VerifyParallelRunner.verify_sharded_in_process(parsed_good, good_src, vo, 1)
+    let r2 = VerifyParallelRunner.verify_sharded_in_process(parsed_good, good_src, vo, 2)
+    let r4 = VerifyParallelRunner.verify_sharded_in_process(parsed_good, good_src, vo, 4)
+
+    assert r1.ok && r2.ok && r4.ok
+    assert r1.l0_proofs == r2.l0_proofs && r1.l0_proofs == r4.l0_proofs
+    assert r1.farkas_certified == r2.farkas_certified && r1.farkas_certified == r4.farkas_certified
+    assert r1.bv_certified == r2.bv_certified && r1.bv_certified == r4.bv_certified
+    assert r1.clauses_proved == r2.clauses_proved && r1.clauses_proved == r4.clauses_proved
+    assert r1.clauses_refuted == 0 && r2.clauses_refuted == 0 && r4.clauses_refuted == 0
+    assert r1.proofs.len() == r2.proofs.len() && r1.proofs.len() == r4.proofs.len()
+    assert r1.clause_outcomes.len() == r2.clause_outcomes.len()
+    assert r1.clause_outcomes.len() == r4.clause_outcomes.len()
+    assert r1.hir.proved_sites.len() == r2.hir.proved_sites.len()
+    assert r1.hir.proved_sites.len() == r4.hir.proved_sites.len()
+
+    // Adversarial negative control: broken `ensures` in shard 0 MUST NOT be trusted by caller in shard 1!
+    let bad_src = """pub pure fn lying_callee(x Int) Int
+    ensures result >= 100
+{
+    x
+}
+
+pub pure fn trusting_caller(x Int) Int
+    ensures result >= 100
+{
+    lying_callee(x)
+}
+"""
+    let parsed_bad = match syntax.Parser.parse_source(bad_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let b1 = VerifyParallelRunner.verify_sharded_in_process(parsed_bad, bad_src, vo, 1)
+    let b2 = VerifyParallelRunner.verify_sharded_in_process(parsed_bad, bad_src, vo, 2)
+    let b4 = VerifyParallelRunner.verify_sharded_in_process(parsed_bad, bad_src, vo, 4)
+    assert !b1.ok && !b2.ok && !b4.ok
+    assert b1.diagnostics.len() == b2.diagnostics.len() && b1.diagnostics.len() == b4.diagnostics.len()
+    assert b1.diagnostics.len() >= 2
+}
+
+// ============================================================================
+// 3. `.deptautmeta.json` Seal Integrity & 7 Fail-Closed Negative Controls
+// ============================================================================
+
+@test
+fn test_sprint_a_dep_tautmeta_stub_and_seven_fail_closed_negatives() {
+    let dep_src = """pub record Vec2 {
+    pub x Int where self >= 0
+    pub y Int where self >= 0
+}
+
+pub pure fn big_contracted(a Int, b Int) Int
+    requires a >= 0 && a <= 500 && b >= 0 && b <= 500
+    ensures result >= 0 && result <= 1000
+{
+    let s1 = a + b
+    let s2 = if s1 < 0 { 0 } else { s1 }
+    let s3 = if s2 > 1000 { 1000 } else { s2 }
+    s3
+}
+
+pub pure fn tiny_id(x Int) Int { x }
+"""
+    let stub = DepTautMetaCache.extract_dep_verify_stub(dep_src)
+    assert stub.eligible
+    assert stub.stub_src.contains("pub record Vec2")
+    assert stub.stub_src.contains("ensures result >= 0 && result <= 1000 {}")
+    assert !stub.stub_src.contains("let s1 = a + b")
+    assert stub.stub_src.contains("pub pure fn tiny_id(x Int) Int { x }")
+
+    // `sorry()`-tainted dep source MUST fail closed (`eligible == false`)!
+    let sorry_src = "pub pure fn bad(x Int) Int ensures result >= 0 { sorry() }\n"
+    assert !DepTautMetaCache.extract_dep_verify_stub(sorry_src).eligible
+
+    let src_sha = crypto.crypto_sha256_hex(dep_src)
+    let up_sha = crypto.crypto_sha256_hex("up-v1")
+    let dk = DepTautMetaCache.dep_cache_key("dep_a", "target=any", false, 0, src_sha, up_sha, "no-embeds")
+    assert dk.len() == 64
+
+    var fr = tv.FnFrameSummary.new("big_contracted", [tv.ParamFrame.new("a", false), tv.ParamFrame.new("b", false)])
+    fr.is_public = true
+    fr.is_readonly = true
+    fr.is_readnone = true
+    var meta = DepPkgTautMeta {
+        schema = DEP_TAUTMETA_SCHEMA
+        dep_key = dk
+        mod_key = "dep_a"
+        target_key = "target=any"
+        is_target_dep = false
+        src_sha256 = src_sha
+        upstream_seals_sha256 = up_sha
+        compiler_ver = VERIFY_CACHE_COMPILER_VER
+        ok = true
+        has_sorry = false
+        l0_proofs = 4
+        farkas_certified = 1
+        bv_certified = 0
+        clauses_proved = 1
+        stub_src = stub.stub_src
+        verified_ensures_fns = ["big_contracted"]
+        proved_fns = ["big_contracted", "tiny_id"]
+        extern_fns = []
+        may_trap_fns = []
+        frame_summaries = [fr]
+        entry_sha256 = ""
+    }
+    meta.entry_sha256 = DepTautMetaCache.compute_seal(meta)
+    let raw = match DepTautMetaCache.seal_and_serialize(meta) {
+        Some(s) => s
+        None => {
+            assert false
+            return
+        }
+    }
+    // Positive round-trip
+    let loaded = match DepTautMetaCache.parse_verified(raw, dk, "dep_a", "target=any", src_sha, up_sha) {
+        Some(m) => m
+        None => {
+            assert false
+            return
+        }
+    }
+    assert loaded.ok && !loaded.has_sorry
+    assert loaded.verified_ensures_fns.len() == 1 && loaded.verified_ensures_fns[0] == "big_contracted"
+    assert loaded.proved_fns.len() == 2
+    assert loaded.frame_summaries.len() == 1 && loaded.frame_summaries[0].fn_name == "big_contracted"
+
+    // Neg 1: Tampered seal rejected
+    let bad_seal = raw.replace_all(meta.entry_sha256, "0000000000000000000000000000000000000000000000000000000000000000")
+    assert DepTautMetaCache.parse_verified(bad_seal, dk, "dep_a", "target=any", src_sha, up_sha).is_none()
+
+    // Neg 2: Mutated `verified_ensures_fns` rejected
+    let bad_ve = raw.replace_all("[\"big_contracted\"]", "[\"big_contracted\",\"forged_fn\"]")
+    assert DepTautMetaCache.parse_verified(bad_ve, dk, "dep_a", "target=any", src_sha, up_sha).is_none()
+
+    // Neg 3: Mutated `proved_fns` (Rule A-12 coverage forgery) rejected
+    let bad_pf = raw.replace_all("[\"big_contracted\",\"tiny_id\"]", "[\"big_contracted\",\"tiny_id\",\"unproved\"]")
+    assert DepTautMetaCache.parse_verified(bad_pf, dk, "dep_a", "target=any", src_sha, up_sha).is_none()
+
+    // Neg 4: Stale source hash rejected
+    let stale_src = crypto.crypto_sha256_hex(dep_src ++ "\n")
+    assert DepTautMetaCache.parse_verified(raw, dk, "dep_a", "target=any", stale_src, up_sha).is_none()
+
+    // Neg 5: Stale upstream seal rejected
+    let stale_up = crypto.crypto_sha256_hex("up-v2")
+    assert DepTautMetaCache.parse_verified(raw, dk, "dep_a", "target=any", src_sha, stale_up).is_none()
+
+    // Neg 6: Target mismatch rejected
+    assert DepTautMetaCache.parse_verified(raw, dk, "dep_a", "target=wasm32-wasi", src_sha, up_sha).is_none()
+
+    // Neg 7: Failed or `sorry`-tainted meta NEVER seals
+    var failed_m = meta
+    failed_m.ok = false
+    assert DepTautMetaCache.seal_and_serialize(failed_m).is_none()
+    var sorry_m = meta
+    sorry_m.has_sorry = true
+    assert DepTautMetaCache.seal_and_serialize(sorry_m).is_none()
+}
+
+// ============================================================================
+// 4. End-to-End 3-Package DAG `.tautmeta` Reuse, Rule A-12 Parity & Invalidation
+// ============================================================================
+
+@test
+fn test_sprint_a_cross_package_dep_tautmeta_e2e_parity_and_invalidation() {
+    let wd = match make_unique_temp_dir("tautc_vel_e2e") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let cache_dir = loader.PathUtil.join(wd, "vcache")
+    let base_dir = loader.PathUtil.join(wd, "dep_base")
+    let mid_dir = loader.PathUtil.join(wd, "dep_mid")
+    let app_dir = loader.PathUtil.join(wd, "app_pkg")
+
+    assert vel_write_file(
+        loader.PathUtil.join(base_dir, "taut.toml"),
+        "[package]\nname = \"dep_base\"\nversion = \"0.1.0\"\n"
+    )
+    let base_v1 = """pub pure fn base_clamp(x Int) Int
+    ensures result >= 0 && result <= 100
+{
+    let a = if x < 0 { 0 } else { x }
+    let b = if a > 100 { 100 } else { a }
+    b
+}
+"""
+    assert vel_write_file(loader.PathUtil.join(base_dir, "lib.taut"), base_v1)
+
+    assert vel_write_file(
+        loader.PathUtil.join(mid_dir, "taut.toml"),
+        "[package]\nname = \"dep_mid\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_base = { path = \"../dep_base\" }\n"
+    )
+    let mid_src = """import dep_base
+
+pub pure fn mid_double(x Int) Int
+    ensures result >= 0 && result <= 200
+{
+    let c = dep_base.base_clamp(x)
+    c + c
+}
+"""
+    assert vel_write_file(loader.PathUtil.join(mid_dir, "lib.taut"), mid_src)
+
+    assert vel_write_file(
+        loader.PathUtil.join(app_dir, "taut.toml"),
+        "[package]\nname = \"app_pkg\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_mid = { path = \"../dep_mid\" }\n"
+    )
+    let app_src = """import dep_mid
+
+pub pure fn app_score(v Int) Int
+    ensures result >= 1 && result <= 201
+{
+    dep_mid.mid_double(v) + 1
+}
+
+pub pure fn app_forward(v Int) Int {
+    app_score(v)
+}
+"""
+    assert vel_write_file(loader.PathUtil.join(app_dir, "lib.taut"), app_src)
+
+    var opts_cached = CompileOptions.default()
+    opts_cached.cache_dir = cache_dir
+    opts_cached.no_cache = false
+    opts_cached.verify_jobs = Some(VerifyJobLimit.from(1))
+
+    // Run 1 (Cold): verifies & seals both `dep_base` and `dep_mid` `.deptautmeta.json`!
+    let b1 = match DepTautMetaCache.try_prepare_entry_with_dep_stubs(app_dir, "", wd, opts_cached) {
+        Some(b) => b
+        None => {
+            remove_temp_dir_best_effort(wd)
+            assert false
+            return
+        }
+    }
+    assert b1.dep_misses == 2 && b1.dep_hits == 0 && b1.corrupt_rejects == 0
+    assert b1.dep_prefix_end_line > 0
+
+    // Run 2 (Warm): BOTH `dep_base` and `dep_mid` hit `.deptautmeta.json` with 0 misses!
+    let b2 = match DepTautMetaCache.try_prepare_entry_with_dep_stubs(app_dir, "", wd, opts_cached) {
+        Some(b) => b
+        None => {
+            remove_temp_dir_best_effort(wd)
+            assert false
+            return
+        }
+    }
+    assert b2.dep_hits == 2 && b2.dep_misses == 0 && b2.corrupt_rejects == 0
+    assert b2.upstream_seals_sha == b1.upstream_seals_sha
+
+    // Run 3: Exact Rule A-12 ProofCoverage parity between warm `.tautmeta` reuse vs cold `--no-cache`!
+    let cov_warm = match ProofCoverageReporter.analyze_dir(app_dir, opts_cached) {
+        Ok(r) => r
+        Err(_) => {
+            remove_temp_dir_best_effort(wd)
+            assert false
+            return
+        }
+    }
+    var opts_cold = CompileOptions.default()
+    opts_cold.no_cache = true
+    opts_cold.verify_jobs = Some(VerifyJobLimit.from(1))
+    let cov_cold = match ProofCoverageReporter.analyze_dir(app_dir, opts_cold) {
+        Ok(r) => r
+        Err(_) => {
+            remove_temp_dir_best_effort(wd)
+            assert false
+            return
+        }
+    }
+    assert cov_warm.full_coverage_ok && cov_cold.full_coverage_ok
+    assert cov_warm.total_fns == cov_cold.total_fns && cov_warm.total_fns == 2
+    assert cov_warm.auto_proved == cov_cold.auto_proved && cov_warm.auto_proved == 2
+    assert cov_warm.needs_proof == 0 && cov_cold.needs_proof == 0
+
+    // Run 4 (Tamper on disk): corrupt a cached `.deptautmeta.json` -> rejected & cleanly re-verified!
+    let meta_dir = loader.PathUtil.join(cache_dir, "dep-tautmeta")
+    let mf_list = loader.PathUtil.sort_texts(fs.read_dir(meta_dir))
+    assert mf_list.len() >= 2
+    let victim = loader.PathUtil.join(meta_dir, mf_list[0])
+    let orig_m = match fs.read(victim) { Ok(s) => s, Err(_) => "" }
+    assert vel_write_file(victim, orig_m.replace_all("base_clamp", "tampered_fn"))
+    let b_tamp = match DepTautMetaCache.try_prepare_entry_with_dep_stubs(app_dir, "", wd, opts_cached) {
+        Some(b) => b
+        None => {
+            remove_temp_dir_best_effort(wd)
+            assert false
+            return
+        }
+    }
+    assert b_tamp.corrupt_rejects >= 1
+
+    // Run 5 (Transitive invalidation): mutate `dep_base` -> BOTH `dep_base` & `dep_mid` invalidate!
+    let base_v2 = """pub pure fn base_clamp(x Int) Int
+    ensures result >= 0 && result <= 100
+{
+    let a = if x < 0 { 0 } else { x }
+    let b = if a > 90 { 90 } else { a }
+    b
+}
+"""
+    assert vel_write_file(loader.PathUtil.join(base_dir, "lib.taut"), base_v2)
+    let b_inv = match DepTautMetaCache.try_prepare_entry_with_dep_stubs(app_dir, "", wd, opts_cached) {
+        Some(b) => b
+        None => {
+            remove_temp_dir_best_effort(wd)
+            assert false
+            return
+        }
+    }
+    assert b_inv.dep_misses == 2 && b_inv.dep_hits == 0
+    assert b_inv.upstream_seals_sha != b1.upstream_seals_sha
+
+    // Run 6 (Fail-closed broken dep): break `dep_base` contract -> `try_prepare_entry_with_dep_stubs` refuses!
+    let base_broken = """pub pure fn base_clamp(x Int) Int
+    ensures result >= 0 && result <= 100
+{
+    x
+}
+"""
+    assert vel_write_file(loader.PathUtil.join(base_dir, "lib.taut"), base_broken)
+    assert DepTautMetaCache.try_prepare_entry_with_dep_stubs(app_dir, "", wd, opts_cached).is_none()
+
+    remove_temp_dir_best_effort(wd)
+}

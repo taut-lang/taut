@@ -79,12 +79,13 @@ pub record MirResolvedCallHint {
 }
 
 pub record MirLowerConfig {
-    pub ptr_bits       Int
-    pub has_hir        Bool
-    pub expr_hints     List[MirExprTypeHint]
-    pub proved_sites   List[MirProvedSiteHint]
-    pub resolved_calls List[MirResolvedCallHint]
-    pub call_bindings  List[MirCallBindingHint]
+    pub ptr_bits        Int
+    pub has_hir         Bool
+    pub record_prov     Bool
+    pub expr_hints      List[MirExprTypeHint]
+    pub proved_sites    List[MirProvedSiteHint]
+    pub resolved_calls  List[MirResolvedCallHint]
+    pub call_bindings   List[MirCallBindingHint]
     pub embed_blobs     List[MirEmbedBlob]
     pub prune_roots     List[Text]
     pub extern_fn_names List[Text]
@@ -109,6 +110,7 @@ pub record AstLowerer {
     pub in_wrapping     Bool
     pub ptr_bits        Int
     pub has_hir         Bool
+    pub record_prov     Bool
     pub expr_hints      List[MirType]
     pub proved_masks    List[Int]
     pub call_kinds      List[Int]
@@ -135,14 +137,16 @@ impl AstLowerer {
     }
     {
         let pbits = if cfg.ptr_bits == 32 { 32 } else { 64 }
-        let n_exprs = arena.exprs.len()
-        let dense_n = mir_inc(n_exprs)
-        var dense_hints = List.filled(dense_n, MirType.unit())
-        var dense_proved = List.filled(dense_n, 0)
-        var dense_ckinds = List.filled(dense_n, MirCallHintKind.MchNone.code())
-        var dense_ctargets = List.filled(dense_n, "")
-        var dense_cowners = List.filled(dense_n, "")
-        var dense_cbinds = List.filled(dense_n, -1)
+        let dense_n = mir_inc(arena.exprs.len())
+        var dense_hints List[MirType] = if cfg.expr_hints.len() > 0 { List.filled(dense_n, MirType.unit()) } else { [] }
+        var dense_proved List[Int] = if cfg.has_hir
+            && cfg.proved_sites.len() > 0 { List.filled(dense_n, 0) } else { [] }
+        let has_rc = cfg.has_hir && cfg.resolved_calls.len() > 0
+        var dense_ckinds List[Int] = if has_rc { List.filled(dense_n, MirCallHintKind.MchNone.code()) } else { [] }
+        var dense_ctargets List[Text] = if has_rc { List.filled(dense_n, "") } else { [] }
+        var dense_cowners List[Text] = if has_rc { List.filled(dense_n, "") } else { [] }
+        var dense_cbinds List[Int] = if cfg.has_hir
+            && cfg.call_bindings.len() > 0 { List.filled(dense_n, -1) } else { [] }
         var hi = 0
         while hi < cfg.expr_hints.len() {
             let h = cfg.expr_hints[hi]
@@ -201,6 +205,7 @@ impl AstLowerer {
             in_wrapping = false
             ptr_bits = pbits
             has_hir = cfg.has_hir
+            record_prov = cfg.record_prov
             expr_hints = dense_hints
             proved_masks = dense_proved
             call_kinds = dense_ckinds
@@ -215,21 +220,13 @@ impl AstLowerer {
         }
         lo.register_builtin_enums()
         let std_shim_opt = lo.parse_and_register_std_shims(prog.decls)?
-        lo.fn_decl_ids = []
-        discard lo.register_decls(prog.decls)?
-        lo.module.rebuild_indexes()
-        lo.module.fn_escape_hints = cfg.fn_escape_hints
+        lo.fn_decl_ids = []; discard lo.register_decls(prog.decls)?
+        lo.module.rebuild_indexes(); lo.module.fn_escape_hints = cfg.fn_escape_hints
         discard lo.register_d84_traits_and_vtables(prog.decls)?
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
-        discard lo.lower_registered_std_shims(std_shim_opt)?
-        discard lo.lower_decls(prog.decls)?
+        discard lo.lower_registered_std_shims(std_shim_opt)?; discard lo.lower_decls(prog.decls)?
         let m = lo.finalize_module_ssa(cfg.prune_roots)?
-        if m.ptr_bits == 32 {
-            return Ok(m)
-        }
-        if m.ptr_bits == 64 {
-            return Ok(m)
-        }
+        if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
         Err("invalid MIR ptr_bits")
     }
 

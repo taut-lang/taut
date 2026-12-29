@@ -256,22 +256,19 @@ impl KbcFnBuf {
     }
 }
 
-/// Allocates a 40-byte RC-managed List header `{ rc=1, meta=(KIND_LIST<<56)|flags, len=0, cap=8, data }`
-/// with 4-byte contiguous slots (`32B`) when `KBC_LIST_FLAG_PACKED_F32` is set, else 8-byte (`64B`).
+/// Allocates a 40-byte RC-managed List header `{ rc=1, meta=(KIND_LIST<<56)|flags, len=0, cap=0, data=null }`
+/// with lazy zero-capacity backing buffer allocation (eliminates millions of unused 64B buffers on empty `[]`).
 pure fn build_list_new_helper(malloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_list_new", [K_TY_I64], [K_TY_PTR])
     let sz_hdr = fb.const_int(K_TY_I64, 40)
     let hdr = fb.emit_call(malloc_idx, K_TY_PTR, [sz_hdr])
     let zero = fb.const_int(K_TY_I64, 0)
-    let cap8 = fb.const_int(K_TY_I64, 8)
+    let null_dat = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, zero, 0, MK_A0_VID)
     let mask3 = fb.const_int(K_TY_I64, 3)
     let flags = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, 0, mask3, MK_A0_A1_VID)
-    let (_, stride) = fb.emit_list_stride_sel(flags)
-    let sz_dat = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cap8, stride, MK_A0_A1_VID)
-    let dat = fb.emit_call(malloc_idx, K_TY_PTR, [sz_dat])
     let meta_base = fb.const_int(K_TY_I64, KBC_OBJ_META_LIST)
     let meta = fb.emit(K_OP_OR, K_FLAG_NONE, K_TY_I64, 0, meta_base, flags, MK_A0_A1_VID)
-    fb.emit_buf_hdr40(hdr, meta, zero, cap8, dat)
+    fb.emit_buf_hdr40(hdr, meta, zero, zero, null_dat)
     fb.emit_ret([hdr])
     fb
 }
@@ -326,7 +323,10 @@ pure fn build_list_push_helper(realloc_idx Int, rc_inc_idx Int) KbcFnBuf {
 
     fb.switch_to(bb_grow)
     let two = fb.const_int(K_TY_I64, 2)
-    let new_cap = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_cap, two, MK_A0_A1_VID)
+    let cap4 = fb.const_int(K_TY_I64, 4)
+    let doubled = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_cap, two, MK_A0_A1_VID)
+    let is_cap_z = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLE, cur_cap, zero, MK_A0_A1_VID)
+    let new_cap = fb.emit_select(K_TY_I64, is_cap_z, cap4, doubled)
     let new_bytes = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, new_cap, stride, MK_A0_A1_VID)
     let new_dat = fb.emit_call(realloc_idx, K_TY_PTR, [cur_dat, new_bytes])
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cap, new_cap, MK_A0_A1_VID)
@@ -511,14 +511,13 @@ pure fn build_bytes_new_helper(malloc_idx Int) KbcFnBuf {
     fb.switch_to(bb_init)
     let sz_hdr = fb.const_int(K_TY_I64, 40)
     let hdr = fb.emit_call(malloc_idx, K_TY_PTR, [sz_hdr])
-    let cap16 = fb.const_int(K_TY_I64, 16)
-    let dat = fb.emit_call(malloc_idx, K_TY_PTR, [cap16])
-    fb.emit_buf_hdr40(hdr, v_meta, zero, cap16, dat)
+    let null_dat = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, zero, 0, MK_A0_VID)
+    fb.emit_buf_hdr40(hdr, v_meta, zero, zero, null_dat)
     fb.emit_ret([hdr])
     fb
 }
 
-/// Pushes a byte (`i64` truncated to `i8`) into a 40-byte `Bytes` header, growing capacity x2 via `realloc`.
+/// Pushes a byte (`i64` truncated to `i8`) into a 40-byte `Bytes` header, growing capacity lazily via `realloc`.
 pure fn build_bytes_push_helper(realloc_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_bytes_push", [K_TY_PTR, K_TY_I64], [])
     let v_hdr = 0
@@ -527,6 +526,7 @@ pure fn build_bytes_push_helper(realloc_idx Int) KbcFnBuf {
     let bb_store = fb.alloc_bb()
     let v_dat_ok = fb.add_bb_param(bb_store, K_TY_PTR)
 
+    let zero = fb.const_int(K_TY_I64, 0)
     let off16 = fb.const_int(K_TY_I64, 16)
     let off24 = fb.const_int(K_TY_I64, 24)
     let off32 = fb.const_int(K_TY_I64, 32)
@@ -541,7 +541,10 @@ pure fn build_bytes_push_helper(realloc_idx Int) KbcFnBuf {
 
     fb.switch_to(bb_grow)
     let two = fb.const_int(K_TY_I64, 2)
-    let new_cap = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_cap, two, MK_A0_A1_VID)
+    let cap16 = fb.const_int(K_TY_I64, 16)
+    let doubled = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cur_cap, two, MK_A0_A1_VID)
+    let is_cap_z = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLE, cur_cap, zero, MK_A0_A1_VID)
+    let new_cap = fb.emit_select(K_TY_I64, is_cap_z, cap16, doubled)
     let new_dat = fb.emit_call(realloc_idx, K_TY_PTR, [cur_dat, new_cap])
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cap, new_cap, MK_A0_A1_VID)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_dat, new_dat, MK_A0_A1_VID)
@@ -773,6 +776,9 @@ pure fn build_text_slice_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
 pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_tb_finish", [K_TY_PTR], [K_TY_PTR])
     let v_tb = 0
+    let bb_copy = fb.alloc_bb()
+    let bb_nul = fb.alloc_bb()
+    let zero = fb.const_int(K_TY_I64, 0)
     let off16 = fb.const_int(K_TY_I64, 16)
     let off32 = fb.const_int(K_TY_I64, 32)
     let p_len = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_tb, off16, MK_A0_A1_VID)
@@ -782,7 +788,14 @@ pure fn build_tb_finish_helper(malloc_idx Int, memcpy_idx Int) KbcFnBuf {
     let one = fb.const_int(K_TY_I64, 1)
     let sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_len, one, MK_A0_A1_VID)
     let out = fb.emit_call(malloc_idx, K_TY_PTR, [sz])
+    let has_bytes = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, cur_len, zero, MK_A0_A1_VID)
+    fb.emit_br(has_bytes, bb_copy, [], bb_nul, [])
+
+    fb.switch_to(bb_copy)
     discard fb.emit_call(memcpy_idx, K_TY_PTR, [out, dat, cur_len])
+    fb.emit_jmp(bb_nul, [])
+
+    fb.switch_to(bb_nul)
     let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, out, cur_len, MK_A0_A1_VID)
     let nul8 = fb.const_int(K_TY_I8, 0)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)

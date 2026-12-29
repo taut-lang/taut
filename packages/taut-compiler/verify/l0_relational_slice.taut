@@ -494,3 +494,441 @@ pure fn expr_contains_wrapping_node(arena syntax.AstArena, eid syntax.ExprId, de
     }
     false
 }
+
+// ============================================================================
+// Sprint A: Parallel Shard Verification Outcomes & Verified Dep Summary Seeding
+// ============================================================================
+
+/// Complete deterministic single-function verification outcome emitted by a parallel shard worker.
+/// Carries the exact `CachedFnProofSeed` plus exact `ProofEntry` & `ClauseOutcome` rows so Phase-2
+/// coordinator replay produces a 100% byte-for-byte identical `VerifyReport` & `ProofCoverageReport`.
+pub record ShardFnOutcome {
+    pub order_idx       Int
+    pub fn_name         Text
+    pub ok              Bool
+    pub ensures_verified Bool
+    pub seed            CachedFnProofSeed
+    pub proof_tiers     List[Int]
+    pub proof_details   List[Text]
+    pub proof_lines     List[Int]
+    pub clause_kinds    List[Int]
+    pub clause_statuses List[Int]
+    pub clause_details  List[Text]
+    pub clause_lines    List[Int]
+}
+
+impl ShardFnOutcome {
+    pub pure fn failed(order_idx Int, fn_name Text) ShardFnOutcome
+        ensures !result.ok && !result.ensures_verified
+    {
+        ShardFnOutcome {
+            order_idx = order_idx
+            fn_name = fn_name
+            ok = false
+            ensures_verified = false
+            seed = CachedFnProofSeed {
+                fn_name = fn_name
+                l0_proved = 0
+                farkas_certified = 0
+                bv_certified = 0
+                clauses_proved = 0
+                l1_z3_queries = 0
+                may_trap = false
+                ensures_verified = false
+                has_safety_proof = false
+                best_tier_tag = 0
+                auto_loop_rel_lines = []
+                auto_rec_proved = false
+                proved_clause_rel_lines = []
+                proved_site_rel_pairs = []
+                float_site_rel_pairs = []
+            }
+            proof_tiers = []
+            proof_details = []
+            proof_lines = []
+            clause_kinds = []
+            clause_statuses = []
+            clause_details = []
+            clause_lines = []
+        }
+    }
+
+    pub pure fn clause_kind_from_tag(tag Int) ClauseKind
+        ensures result.tag().as(Int) >= 0
+    {
+        if tag == ClauseKind.ClauseAssert.tag().as(Int) {
+            ClauseKind.ClauseAssert
+        } else if tag == ClauseKind.ClauseReturnRef.tag().as(Int) {
+            ClauseKind.ClauseReturnRef
+        } else {
+            ClauseKind.ClauseEnsures
+        }
+    }
+
+    pub pure fn clause_status_from_tag(tag Int) ClauseStatus
+        ensures result.tag().as(Int) >= 0
+    {
+        if tag == ClauseStatus.Refuted.tag().as(Int) {
+            ClauseStatus.Refuted
+        } else if tag == ClauseStatus.Unsupported.tag().as(Int) {
+            ClauseStatus.Unsupported
+        } else {
+            ClauseStatus.Proved
+        }
+    }
+}
+
+/// Returns true iff `d` declares at least one `ensures` postcondition clause.
+pub pure fn decl_has_ensures_spec(d syntax.DeclNode) Bool
+    ensures d.clause_kinds.len() == 0 => !result
+{
+    var found = false
+    var ci = 0
+    while ci < d.clause_kinds.len() {
+        if d.clause_kinds[ci] == "ensures" {
+            found = true
+            break
+        }
+        ci = v_inc(ci)
+    }
+    d.clause_kinds.len() > 0 && found
+}
+
+impl FnFrameSummary {
+    /// Constructs a `FnFrameSummary` from verified deserialized fields and computes its canonical digest.
+    pub pure fn from_verified_parts(
+        fn_name Text,
+        is_public Bool,
+        params List[ParamFrame],
+        reads_global Bool,
+        writes_global Bool,
+        is_readonly Bool,
+        is_readnone Bool
+    ) FnFrameSummary
+        ensures result.is_readonly == is_readonly && result.is_readnone == is_readnone
+    {
+        let s0 = FnFrameSummary {
+            fn_name = fn_name
+            is_public = is_public
+            params = params
+            reads_global = reads_global
+            writes_global = writes_global
+            is_readonly = is_readonly
+            is_readnone = is_readnone
+            digest = 0u64
+        }
+        let dg = s0.compute_digest()
+        FnFrameSummary {
+            fn_name = fn_name
+            is_public = is_public
+            params = params
+            reads_global = reads_global
+            writes_global = writes_global
+            is_readonly = is_readonly
+            is_readnone = is_readnone
+            digest = dg
+        }
+    }
+}
+
+impl L0Verifier {
+    /// Public cross-package accessor for marking a verified function's `ensures` in `L0Verifier`.
+    pub pure fn mark_verified_ensures_pub(inout self, fn_name Text) {
+        self.mark_verified_ensures(fn_name)
+    }
+
+    /// Public cross-package query for whether `fn_name` currently has verified `ensures` in `L0Verifier`.
+    pub pure fn has_verified_ensures_pub(self, fn_name Text) Bool {
+        self.has_verified_ensures(fn_name)
+    }
+
+    /// Runs `verify_single_fn_incremental` with optional enclosing `impl` generic type-parameter bounds.
+    pub pure fn verify_single_fn_with_enclosing(
+        inout self,
+        arena syntax.AstArena,
+        self_ty Text,
+        d syntax.DeclNode,
+        enclosing_impl Option[syntax.DeclNode],
+        types_idx TypeTable,
+        has_ensures Bool
+    ) Option[CachedFnProofSeed]
+        ensures self.enclosing_tparam_names.len() == 0 && self.enclosing_tparam_bounds.len() == 0
+    {
+        self.enclosing_tparam_names = []
+        self.enclosing_tparam_bounds = []
+        match enclosing_impl {
+            Some(imp_d) => {
+                var eti = 0
+                while eti < imp_d.type_params.len() {
+                    let tp = imp_d.type_params[eti]
+                    self.enclosing_tparam_names.push(tp)
+                    let rb = extract_decl_tparam_bound(imp_d, tp)
+                    self.enclosing_tparam_bounds.push(self.trait_state.registry.expand_bounds_text(rb))
+                    eti = v_inc(eti)
+                }
+            }
+            None => {}
+        }
+        let seed_opt = self.verify_single_fn_incremental(arena, self_ty, d, types_idx, has_ensures)
+        self.enclosing_tparam_names = []
+        self.enclosing_tparam_bounds = []
+        seed_opt
+    }
+
+    /// Pre-seeds verified dependency summaries (`verified_ensures`, `may_trap`, and `FnFrameSummary`)
+    /// from cryptographically SHA-256-sealed cross-package `.deptautmeta.json` artifacts.
+    pub pure fn seed_verified_dep_summaries(
+        inout self,
+        verified_ensures List[Text],
+        may_trap_fns List[Text],
+        dep_frames List[FnFrameSummary]
+    ) {
+        var ei = 0
+        while ei < verified_ensures.len() {
+            let nm = verified_ensures[ei]
+            if !nm.is_empty() {
+                self.mark_verified_ensures(nm)
+            }
+            ei = v_inc(ei)
+        }
+        var ti = 0
+        while ti < may_trap_fns.len() {
+            let tnm = may_trap_fns[ti]
+            if !tnm.is_empty() {
+                self.fn_may_trap.push(FnTrapInfo { fn_name = tnm, may_trap = true })
+            }
+            ti = v_inc(ti)
+        }
+        if dep_frames.len() > 0 {
+            var fi = 0
+            while fi < dep_frames.len() {
+                let df = dep_frames[fi]
+                let ex_idx = self.frame_index.fn_idx.get(df.fn_name)
+                if ex_idx >= 0 && ex_idx < self.frame_summaries.len() {
+                    self.frame_summaries[ex_idx] = df
+                } else {
+                    self.frame_summaries.push(df)
+                }
+                fi = v_inc(fi)
+            }
+            self.frame_index = L0FrameIndex.build(self.frame_summaries)
+        }
+    }
+
+    /// Runs `verify_fn_decl` for a single function or impl method (with optional enclosing `impl`
+    /// generic bounds) and captures its EXACT `ShardFnOutcome` for deterministic parallel replay.
+    /// Fails closed (`ok = false`) on any diagnostic, refuted/unsupported clause, `sorry`, or Layer-3 P2 cert.
+    pub pure fn verify_single_fn_shard_outcome(
+        inout self,
+        arena syntax.AstArena,
+        self_ty Text,
+        d syntax.DeclNode,
+        enclosing_impl Option[syntax.DeclNode],
+        types_idx TypeTable,
+        has_ensures Bool,
+        order_idx Int
+    ) ShardFnOutcome
+        ensures result.order_idx == order_idx
+    {
+        let p_start = self.proofs.len()
+        let c_start = self.clause_outcomes.len()
+        let d_start = self.diagnostics.len()
+        let r_start = self.clauses_refuted
+        let u_start = self.clauses_unsupported
+        let cert_start = self.proof_state.certs.len()
+        let qn = if self_ty.is_empty() { d.name } else { self_ty ++ "." ++ d.name }
+
+        let seed_opt = self.verify_single_fn_with_enclosing(
+            arena, self_ty, d, enclosing_impl, types_idx, has_ensures
+        )
+
+        if self.diagnostics.len() > d_start || self.clauses_refuted > r_start
+            || self.clauses_unsupported > u_start || self.proof_state.certs.len() > cert_start {
+            let f_out = ShardFnOutcome.failed(order_idx, qn)
+            return ShardFnOutcome {
+                order_idx = order_idx
+                fn_name = f_out.fn_name
+                ok = false
+                ensures_verified = false
+                seed = f_out.seed
+                proof_tiers = []
+                proof_details = []
+                proof_lines = []
+                clause_kinds = []
+                clause_statuses = []
+                clause_details = []
+                clause_lines = []
+            }
+        }
+        let seed = match seed_opt {
+            Some(s) => s
+            None => {
+                let f_out = ShardFnOutcome.failed(order_idx, qn)
+                return ShardFnOutcome {
+                    order_idx = order_idx
+                    fn_name = f_out.fn_name
+                    ok = false
+                    ensures_verified = false
+                    seed = f_out.seed
+                    proof_tiers = []
+                    proof_details = []
+                    proof_lines = []
+                    clause_kinds = []
+                    clause_statuses = []
+                    clause_details = []
+                    clause_lines = []
+                }
+            }
+        }
+        var p_tiers List[Int] = []
+        var p_details List[Text] = []
+        var p_lines List[Int] = []
+        var pi = p_start
+        while pi < self.proofs.len() {
+            let pe = self.proofs[pi]
+            p_tiers.push(pe.tier.tag().as(Int))
+            p_details.push(pe.detail)
+            p_lines.push(pe.line)
+            pi = v_inc(pi)
+        }
+        var c_kinds List[Int] = []
+        var c_statuses List[Int] = []
+        var c_details List[Text] = []
+        var c_lines List[Int] = []
+        var ci = c_start
+        while ci < self.clause_outcomes.len() {
+            let ce = self.clause_outcomes[ci]
+            c_kinds.push(ce.kind.tag().as(Int))
+            c_statuses.push(ce.status.tag().as(Int))
+            c_details.push(ce.detail)
+            c_lines.push(ce.line)
+            ci = v_inc(ci)
+        }
+        ShardFnOutcome {
+            order_idx = order_idx
+            fn_name = qn
+            ok = true
+            ensures_verified = seed.ensures_verified
+            seed = seed
+            proof_tiers = p_tiers
+            proof_details = p_details
+            proof_lines = p_lines
+            clause_kinds = c_kinds
+            clause_statuses = c_statuses
+            clause_details = c_details
+            clause_lines = c_lines
+        }
+    }
+
+    /// Deterministically replays a clean parallel `ShardFnOutcome` into `self` preserving EXACT
+    /// `ProofEntry` rows, `ClauseOutcome` rows, counters, `verified_ensures`, and proved-site bitmasks
+    /// (guaranteeing byte-for-byte identical output between `--verify-jobs 1` and `--verify-jobs N`).
+    pub pure fn apply_shard_fn_outcome(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        out ShardFnOutcome
+    )
+        ensures self.fn_metrics.len() > 0 && self.fn_may_trap.len() > 0 && self.fn_safety_summaries.len() > 0
+    {
+        let seed = out.seed
+        let qn = seed.fn_name
+        let exceeded = self.max_z3_per_fn > 0 && seed.l1_z3_queries > self.max_z3_per_fn
+        if exceeded {
+            self.diagnostics.push(
+                Diag.new(
+                    DiagCode.E0796,
+                    "VerifiabilityBudgetExceeded: function `" ++ qn ++ "` required "
+                    ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                    ++ text.from_int(self.max_z3_per_fn),
+                    "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
+                    d.span
+                )
+            )
+        }
+        self.farkas_certified = sat_add_pos(self.farkas_certified, seed.farkas_certified)
+        self.bv_certified = sat_add_pos(self.bv_certified, seed.bv_certified)
+        self.clauses_proved = sat_add_pos(self.clauses_proved, seed.clauses_proved)
+        self.fn_may_trap.push(FnTrapInfo { fn_name = qn, may_trap = seed.may_trap })
+        self.fn_safety_summaries.push(FnSafetySummary {
+                fn_name = qn
+                has_safety_proof = seed.has_safety_proof
+                best_tier = CachedFnProofSeed.tier_from_tag(seed.best_tier_tag)
+                has_diag = false
+                has_safety_diag = false
+        })
+        self.fn_metrics.push(FnVerifyMetric {
+                fn_name = qn
+                l0_proved = seed.l0_proved
+                l1_z3_queries = seed.l1_z3_queries
+                max_z3_per_fn = self.max_z3_per_fn
+                budget_exceeded = exceeded
+        })
+        if seed.ensures_verified {
+            self.mark_verified_ensures(qn)
+        }
+        var pi = 0
+        while pi < out.proof_tiers.len() && pi < out.proof_details.len() && pi < out.proof_lines.len() {
+            let oid = ObligId.from(self.proofs.len())
+            self.proofs.push(ProofEntry {
+                    id = oid
+                    tier = CachedFnProofSeed.tier_from_tag(out.proof_tiers[pi])
+                    detail = out.proof_details[pi]
+                    line = out.proof_lines[pi]
+            })
+            pi = v_inc(pi)
+        }
+        var ci = 0
+        while ci < out.clause_kinds.len() && ci < out.clause_statuses.len()
+            && ci < out.clause_details.len() && ci < out.clause_lines.len() {
+            self.clause_outcomes.push(ClauseOutcome {
+                    fn_name = d.name
+                    kind = ShardFnOutcome.clause_kind_from_tag(out.clause_kinds[ci])
+                    status = ShardFnOutcome.clause_status_from_tag(out.clause_statuses[ci])
+                    detail = out.clause_details[ci]
+                    line = out.clause_lines[ci]
+            })
+            ci = v_inc(ci)
+        }
+        if seed.l0_proved > 0 && self.l0_proofs <= VERIFY_I64_MAX - seed.l0_proved {
+            self.l0_proofs = self.l0_proofs + seed.l0_proved
+        }
+        if seed.proved_site_rel_pairs.len() == 0 && seed.float_site_rel_pairs.len() == 0 {
+            return
+        }
+        let (min_eid, max_eid) = collect_decl_expr_id_bounds(arena, d)
+        if min_eid <= 0 || max_eid < min_eid {
+            return
+        }
+        var psi = 0
+        while psi + 1 < seed.proved_site_rel_pairs.len() {
+            let rel = seed.proved_site_rel_pairs[psi]
+            let bits = seed.proved_site_rel_pairs[psi + 1]
+            if rel >= 0 && bits > 0 && bits <= 127 && rel <= max_eid - min_eid {
+                let r = min_eid + rel
+                if r > 0 && r < self.proved_bits.len() && r < self.tainted_bits.len() {
+                    let clean_bits = bits & (~self.tainted_bits[r])
+                    if clean_bits != 0 {
+                        self.proved_bits[r] = self.proved_bits[r] | clean_bits
+                    }
+                }
+            }
+            psi = psi + 2
+        }
+        var fsi = 0
+        while fsi + 1 < seed.float_site_rel_pairs.len() {
+            let rel = seed.float_site_rel_pairs[fsi]
+            let bits = seed.float_site_rel_pairs[fsi + 1]
+            if rel >= 0 && bits > 0 && bits <= 7 && rel <= max_eid - min_eid {
+                let r = min_eid + rel
+                if r > 0 && r < self.float_proved_bits.len() && r < self.float_tainted_bits.len() {
+                    let clean_bits = bits & (~self.float_tainted_bits[r])
+                    if clean_bits != 0 {
+                        self.float_proved_bits[r] = self.float_proved_bits[r] | clean_bits
+                    }
+                }
+            }
+            fsi = fsi + 2
+        }
+    }
+}

@@ -62,23 +62,17 @@ pure fn intersect_idom(idom List[Int], rpo_num List[Int], b1 Int, b2 Int) Int {
 /// Computes `(idom, reachable)` for `f` via iterative DFS RPO + Cooper-Harvey-Kennedy dominators.
 pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     let nb = f.blocks.len()
-    if nb == 0 {
-        return ([], [])
-    }
+    if nb == 0 { return ([], []) }
     var reachable = List.filled(nb, false)
     var post List[Int] = []
     var stk_b List[Int] = [0]
     var stk_si List[Int] = [0]
-    if reachable.len() > 0 {
-        reachable[0] = true
-    }
+    if reachable.len() > 0 { reachable[0] = true }
     var total_edges = 0
     var ebi = 0
     while ebi < nb {
-        let sc = cfg_block_succs(f, ebi).len()
-        if sc < 1000000 && total_edges < 100000000 {
-            total_edges = total_edges + sc
-        }
+        let sc = cfg_block_succ_count(f, ebi)
+        if sc < 1000000 && total_edges < 100000000 { total_edges = total_edges + sc }
         ebi = mir_inc(ebi)
     }
     let dfs_lim = if nb < 10000000 { nb * 2 + total_edges + 2 } else { 200000000 }
@@ -86,24 +80,17 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     while stk_b.len() > 0 && stk_b.len() == stk_si.len() && dfs_steps < dfs_lim {
         dfs_steps = mir_inc(dfs_steps)
         let top = stk_b.len() - 1
-        if top < 0 || top >= stk_b.len() || top >= stk_si.len() {
-            break
-        }
+        if top < 0 || top >= stk_b.len() || top >= stk_si.len() { break }
         let b = stk_b[top]
         let si = stk_si[top]
-        let succs = cfg_block_succs(f, b)
-        if si >= 0 && si < succs.len() {
+        if si >= 0 && si < cfg_block_succ_count(f, b) {
             stk_si[top] = mir_inc(si)
-            let nxt = succs[si]
+            let nxt = cfg_block_succ_at(f, b, si)
             if nxt >= 0 && nxt < reachable.len() && !reachable[nxt] {
-                reachable[nxt] = true
-                stk_b.push(nxt)
-                stk_si.push(0)
+                reachable[nxt] = true; stk_b.push(nxt); stk_si.push(0)
             }
         } else {
-            discard stk_b.pop()
-            discard stk_si.pop()
-            post.push(b)
+            discard stk_b.pop(); discard stk_si.pop(); post.push(b)
         }
     }
     var rpo_order List[Int] = []
@@ -113,9 +100,7 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
         let blk_id = post[pi]
         let r_idx = rpo_order.len()
         rpo_order.push(blk_id)
-        if blk_id >= 0 && blk_id < rpo_num.len() {
-            rpo_num[blk_id] = r_idx
-        }
+        if blk_id >= 0 && blk_id < rpo_num.len() { rpo_num[blk_id] = r_idx }
         pi = pi - 1
     }
     var preds List[List[Int]] = []
@@ -127,13 +112,11 @@ pure fn compute_cfg_dominators(f MirFunc) (List[Int], List[Bool]) {
     bi = 0
     while bi < nb && bi < reachable.len() {
         if reachable[bi] {
-            let succs = cfg_block_succs(f, bi)
+            let sc = cfg_block_succ_count(f, bi)
             var si = 0
-            while si < succs.len() {
-                let s = succs[si]
-                if s >= 0 && s < preds.len() {
-                    preds[s].push(bi)
-                }
+            while si < sc {
+                let s = cfg_block_succ_at(f, bi, si)
+                if s >= 0 && s < preds.len() { preds[s].push(bi) }
                 si = mir_inc(si)
             }
         }
@@ -323,9 +306,12 @@ impl MirModule {
         }
         var ai = 0
         while ai < args.len() && ai < dst_params.len() {
-            discard MirModule.check_val_dominated(
-                f.name, blk_label, bi, 0, true, args[ai], def_pos, def_block, idom, reachable, edge_ctx ++ " arg"
-            )?
+            match MirModule.check_val_dominated(
+                f.name, blk_label, bi, 0, true, args[ai], def_pos, def_block, idom, reachable, edge_ctx
+            ) {
+                Ok(_) => {}
+                Err(e) => { return Err(e ++ " arg") }
+            }
             let av = args[ai].raw()
             if av >= 0 && av < def_tys.len() {
                 let actual_ty = def_tys[av]

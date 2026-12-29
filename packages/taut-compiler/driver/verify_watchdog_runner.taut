@@ -955,7 +955,7 @@ impl CompilerPipeline {
             }
             if !is_lib_mode { taut_roots.push("main") }
         }
-        var m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, bp.embeds, taut_roots)?
+        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc(mod_name, parsed, hir, ptr_bits, bp.embeds, taut_roots)?
         if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
         if opts.no_runtime && ffi_renames.len() > 0 {
             var roots List[Text] = []
@@ -978,8 +978,8 @@ impl CompilerPipeline {
             }
         }
         let planner = mir.PerceusPlanner.new()
-        let rc_plans = match planner.run_module(m) {
-            Ok(ps) => ps.len()
+        let rc_plans = match planner.run_module_count(m) {
+            Ok(n) => n
             Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
         }
         let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
@@ -994,7 +994,7 @@ impl CompilerPipeline {
                 Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
             }
         } else {
-            match emitter.emit_module_for_target(m, target) {
+            match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, 0) {
                 Ok(bs) => bs
                 Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
             }

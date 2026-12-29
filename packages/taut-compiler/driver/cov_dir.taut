@@ -503,9 +503,18 @@ impl ProofCoverageReporter {
                     )
                     comb_vr.report
                 } else {
-                    tv.PureVerifier.check_parsed_with_options(
-                        comb_parsed, comb_src, vopts
-                    )
+                    let n_vj2 = match VerifyParallelRunner.resolve_verify_jobs(opts) {
+                        Ok(lim) => lim.raw()
+                        Err(_) => 1
+                    }
+                    if n_vj2 > 1 {
+                        let vo2 = VerifyFineCache.verify_parsed_with_dep_prefix(
+                            comb_parsed, comb_src, vopts, opts, [], [], [], 0
+                        )
+                        vo2.report
+                    } else {
+                        tv.PureVerifier.check_parsed_with_options(comb_parsed, comb_src, vopts)
+                    }
                 }
                 let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(comb_rep, false, false, false)
                 let comb_vidx = CovVerifyIdx.build(comb_rep, comb_eps)

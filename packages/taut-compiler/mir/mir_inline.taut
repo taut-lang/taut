@@ -158,8 +158,8 @@ pure fn mir_compute_cycle_blocks(f MirFunc) List[Bool]
     let nb = f.blocks.len()
     if nb == 0 { return [false] }
     let f_arg = f
-    var in_cycle = List.filled(nb, false)
     if nb <= 1 {
+        var in_cycle = List.filled(nb, false)
         let s0 = cfg_block_succs(f_arg, 0)
         var k = 0
         while k < s0.len() {
@@ -168,46 +168,13 @@ pure fn mir_compute_cycle_blocks(f MirFunc) List[Bool]
         }
         return in_cycle
     }
-    var src = 0
-    while src < nb
-        invariant src >= 0
-    {
-        var vis = List.filled(nb, false)
-        var q List[Int] = []
-        let s0 = cfg_block_succs(f_arg, src)
-        var si = 0
-        while si < s0.len() {
-            let nxt = s0[si]
-            if nxt >= 0 && nxt < nb && !vis[nxt] {
-                vis[nxt] = true
-                q.push(nxt)
-            }
-            si = mir_inc(si)
-        }
-        var qh = 0
-        while qh < nb && qh < q.len()
-            invariant qh >= 0
-        {
-            let cur = q[qh]
-            qh = mir_inc(qh)
-            if cur == src {
-                if src < in_cycle.len() { in_cycle[src] = true }
-                break
-            }
-            let sc = cfg_block_succs(f_arg, cur)
-            var sj = 0
-            while sj < sc.len() {
-                let nxt = sc[sj]
-                if nxt >= 0 && nxt < nb && !vis[nxt] {
-                    vis[nxt] = true
-                    q.push(nxt)
-                }
-                sj = mir_inc(sj)
-            }
-        }
-        src = mir_inc(src)
+    var adj List[List[Int]] = []
+    var bi = 0
+    while bi < nb {
+        adj.push(cfg_block_succs(f_arg, bi))
+        bi = mir_inc(bi)
     }
-    in_cycle
+    mir_tarjan_cycle_nodes(nb, adj)
 }
 
 pure fn mir_fn_has_loop(f MirFunc) Bool {
@@ -220,7 +187,7 @@ pure fn mir_fn_has_loop(f MirFunc) Bool {
     false
 }
 
-/// Detects every direct or mutually recursive function in `m` via BFS reachability on the `OpCall` graph.
+/// Detects every direct or mutually recursive function in `m` in O(V + E) time via iterative Tarjan SCC.
 pure fn mir_detect_recursive_fns(m MirModule) List[Bool]
     ensures m.funcs.len() == 0 => result.len() == 1
 {
@@ -228,7 +195,6 @@ pure fn mir_detect_recursive_fns(m MirModule) List[Bool]
     let m_arg = m
     let nf = m_arg.funcs.len()
     if nf == 0 { return [false] }
-    var is_rec = List.filled(nf, false)
     var adj List[List[Int]] = []
     var fi = 0
     while fi < nf {
@@ -266,46 +232,7 @@ pure fn mir_detect_recursive_fns(m MirModule) List[Bool]
         adj.push(edges)
         fi = mir_inc(fi)
     }
-    var src = 0
-    while src < nf
-        invariant src >= 0
-    {
-        var vis = List.filled(nf, false)
-        var q List[Int] = []
-        let s0 = adj[src]
-        var ei = 0
-        while ei < s0.len() {
-            let nxt = s0[ei]
-            if nxt >= 0 && nxt < nf && !vis[nxt] {
-                vis[nxt] = true
-                q.push(nxt)
-            }
-            ei = mir_inc(ei)
-        }
-        var qh = 0
-        while qh < nf && qh < q.len()
-            invariant qh >= 0
-        {
-            let cur = q[qh]
-            qh = mir_inc(qh)
-            if cur == src {
-                if src < is_rec.len() { is_rec[src] = true }
-                break
-            }
-            if cur < 0 || cur >= adj.len() { continue }
-            let sc = adj[cur]
-            var ej = 0
-            while ej < sc.len() {
-                let nxt = sc[ej]
-                if nxt >= 0 && nxt < nf && !vis[nxt] {
-                    vis[nxt] = true
-                    q.push(nxt)
-                }
-                ej = mir_inc(ej)
-            }
-        }
-        src = mir_inc(src)
-    }
+    let is_rec = mir_tarjan_cycle_nodes(nf, adj)
     if m.funcs.len() == 0 { [false] } else { is_rec }
 }
 
@@ -892,8 +819,7 @@ pure fn mir_inline_call_site(
 pure fn mir_inline_small_calls_in_fn(
     m MirModule,
     fi Int,
-    is_rec List[Bool],
-    site_counts List[Int],
+    elig MirInlineEligTable,
     inout caller MirFunc,
     inout stats MirInlineStats
 ) {
@@ -906,12 +832,39 @@ pure fn mir_inline_small_calls_in_fn(
     var round = 0
     while round < 16 && inlined_here < b.max_per_caller {
         var did_any = false
-        let cyc = mir_compute_cycle_blocks(caller)
+        var c_insts = mir_fn_inst_count(caller)
+        if c_insts >= b.max_caller_insts || caller.blocks.len() >= b.max_caller_blocks { break }
+        // Fast scan: check if caller calls ANY eligible callee, and whether hot-only callees exist
+        var has_any_cand = false
+        var need_cyc = false
+        var sbi = 0
+        while sbi < caller.blocks.len() {
+            var sii = 0
+            while sii < caller.blocks[sbi].insts.len() {
+                let sins = caller.blocks[sbi].insts[sii]
+                if sins.op.tag() == MirOpKind.OpCall.tag() {
+                    let sg = if sins.imm_int >= 0 && sins.imm_int < m.funcs.len()
+                        && m.funcs[sins.imm_int].name == sins.imm_str {
+                        sins.imm_int
+                    } else { m.find_func(sins.imm_str) }
+                    if sg >= 0 && sg < m.funcs.len() && sg != fi && sg < elig.hot_elig.len() && elig.hot_elig[sg] {
+                        has_any_cand = true
+                        if sg < elig.cold_elig.len() && !elig.cold_elig[sg] { need_cyc = true }
+                    }
+                }
+                sii = mir_inc(sii)
+            }
+            sbi = mir_inc(sbi)
+        }
+        if !has_any_cand { break }
+        let cyc = if need_cyc { mir_compute_cycle_blocks(caller) } else { [] }
+        var has_defs = false
+        var def_b List[Int] = []
+        var def_i List[Int] = []
         let n_blk = caller.blocks.len(); var bi = 0
         while bi < n_blk && bi < caller.blocks.len() && inlined_here < b.max_per_caller {
-            let c_insts = mir_fn_inst_count(caller)
             if c_insts >= b.max_caller_insts || caller.blocks.len() >= b.max_caller_blocks { break }
-            let in_hot = bi < cyc.len() && cyc[bi]
+            let in_hot = need_cyc && bi < cyc.len() && cyc[bi]
             let n_ins = caller.blocks[bi].insts.len(); var ii = 0
             while bi < caller.blocks.len() && ii < n_ins && ii < caller.blocks[bi].insts.len() {
                 let ins = caller.blocks[bi].insts[ii]
@@ -921,20 +874,28 @@ pure fn mir_inline_small_calls_in_fn(
                         ins.imm_int
                     } else { m.find_func(ins.imm_str) }
                     if gidx >= 0 && gidx < m.funcs.len() && gidx != fi {
-                        let g = m.funcs[gidx]
-                        let grec = gidx < is_rec.len() && is_rec[gidx]
-                        let scnt = if gidx < site_counts.len() { site_counts[gidx] } else { 99 }
-                        let gi = mir_fn_inst_count(g)
-                        if mir_callee_inline_eligible_at(m, g, grec, in_hot, scnt)
-                            && c_insts + gi <= b.max_caller_insts
-                            && caller.blocks.len() + g.blocks.len() <= b.max_caller_blocks {
-                            let (def_b, def_i) = mir_collect_def_inst_locs(caller)
-                            let (ok_io, bindings) = mir_resolve_inout_bindings(m, caller, g, ins, def_b, def_i)
-                            if ok_io && mir_inline_call_site(m, caller, g, bi, ii, bindings, def_b, def_i) {
-                                inlined_here = mir_inc(inlined_here)
-                                stats.inlined_calls = mir_inc(stats.inlined_calls)
-                                did_any = true
-                                break
+                        let ok_elig = if in_hot {
+                            gidx < elig.hot_elig.len() && elig.hot_elig[gidx]
+                        } else {
+                            gidx < elig.cold_elig.len() && elig.cold_elig[gidx]
+                        }
+                        let gi = if gidx < elig.inst_cnt.len() { elig.inst_cnt[gidx] } else { 999999 }
+                        if ok_elig && c_insts + gi <= b.max_caller_insts {
+                            let g = m.funcs[gidx]
+                            if caller.blocks.len() + g.blocks.len() <= b.max_caller_blocks {
+                                if !has_defs {
+                                    let (db, di) = mir_collect_def_inst_locs(caller)
+                                    def_b = db; def_i = di; has_defs = true
+                                }
+                                let (ok_io, bindings) = mir_resolve_inout_bindings(m, caller, g, ins, def_b, def_i)
+                                if ok_io && mir_inline_call_site(m, caller, g, bi, ii, bindings, def_b, def_i) {
+                                    inlined_here = mir_inc(inlined_here)
+                                    stats.inlined_calls = mir_inc(stats.inlined_calls)
+                                    c_insts = mir_fn_inst_count(caller)
+                                    has_defs = false
+                                    did_any = true
+                                    break
+                                }
                             }
                         }
                     }
@@ -1152,6 +1113,7 @@ pure fn mir_try_spec_unique_inout_call(
 pure fn mir_spec_unique_inout_in_caller(
     inout m MirModule,
     fi Int,
+    cand_callees List[Bool],
     max_uniq Int,
     inout created Int,
     inout stats MirInlineStats
@@ -1159,6 +1121,7 @@ pure fn mir_spec_unique_inout_in_caller(
     if fi < 0 || fi >= m.funcs.len() { return false }
     var caller = m.funcs[fi]
     if caller.is_extern || caller.blocks.len() == 0 { return false }
+    if !mir_caller_has_cand_inout_call(m, fi, caller, cand_callees) { return false }
     let (def_b, def_i) = mir_collect_def_inst_locs(caller)
     let (idom, reachable) = compute_cfg_dominators(caller)
     let uctx = MirUniqCallerCtx { def_b = def_b, def_i = def_i, idom = idom, reachable = reachable }
@@ -1192,13 +1155,14 @@ pure fn mir_spec_unique_inout_in_caller(
 pure fn mir_spec_unique_inout_callees(inout m MirModule, inout stats MirInlineStats) {
     let max_uniq = 24
     var created = 0
+    let cand_callees = mir_collect_unique_inout_candidates(m)
     var round = 0
     while round < 2 && created < max_uniq {
         var did_any = false
         let cur_nf = m.funcs.len()
         var fi = 0
         while fi < cur_nf && created < max_uniq {
-            if mir_spec_unique_inout_in_caller(m, fi, max_uniq, created, stats) {
+            if mir_spec_unique_inout_in_caller(m, fi, cand_callees, max_uniq, created, stats) {
                 did_any = true
             }
             fi = mir_inc(fi)
@@ -1251,17 +1215,31 @@ impl MirModule {
         while pass < 4 {
             let prev_inlined = stats.inlined_calls
             let site_counts = mir_count_module_call_sites(self)
+            var elig = mir_build_inline_elig_table(self, is_rec, site_counts)
             let nfi = self.funcs.len(); var fi = 0
             while fi < nfi && fi < self.funcs.len() {
                 var caller = self.funcs[fi]
                 let before = stats.inlined_calls
-                mir_inline_small_calls_in_fn(self, fi, is_rec, site_counts, caller, stats)
+                mir_inline_small_calls_in_fn(self, fi, elig, caller, stats)
                 if stats.inlined_calls > before {
                     mir_elim_readonly_param_locals(self, caller)
                     mir_peephole_f32x4_ops(caller)
                     mir_sroa_pod_records(self, caller)
                     mir_dce_pure_insts(caller)
                     self.funcs[fi] = caller
+                    let crec = fi < is_rec.len() && is_rec[fi]
+                    let cscnt = if fi < site_counts.len() { site_counts[fi] } else { 99 }
+                    if fi < elig.inst_cnt.len() { elig.inst_cnt[fi] = mir_fn_inst_count(caller) }
+                    if fi < elig.cold_elig.len() {
+                        elig.cold_elig[fi] = mir_callee_inline_eligible_at(self, caller, crec, false, cscnt)
+                    }
+                    if fi < elig.hot_elig.len() {
+                        elig.hot_elig[fi] = if fi < elig.cold_elig.len() && elig.cold_elig[fi] {
+                            true
+                        } else {
+                            mir_callee_inline_eligible_at(self, caller, crec, true, cscnt)
+                        }
+                    }
                 }
                 fi = mir_inc(fi)
             }

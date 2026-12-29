@@ -82,23 +82,19 @@ pure fn env_key_overlaps(a Text, b Text) Bool {
     }
     if a_hash && !b_hash {
         if a.starts_with("#call:") {
-            let r = match b.find(".") { Some(p) => b[0..p], None => b }
-            return a.contains("|" ++ r ++ "|") || a.contains("|" ++ r ++ ".")
+            return env_call_key_mentions_root(a, b)
         }
         if a.starts_with("#len:") && a.len() > 5 {
-            let inner = a[5..a.len()]
-            return env_key_is_or_under(inner, b) || env_key_is_or_under(b, inner)
+            return env_slice_overlaps_text(a, 5, b)
         }
         if a.starts_with("#old_len:") { return false }
     }
     if b_hash && !a_hash {
         if b.starts_with("#call:") {
-            let r = match a.find(".") { Some(p) => a[0..p], None => a }
-            return b.contains("|" ++ r ++ "|") || b.contains("|" ++ r ++ ".")
+            return env_call_key_mentions_root(b, a)
         }
         if b.starts_with("#len:") && b.len() > 5 {
-            let inner = b[5..b.len()]
-            return env_key_is_or_under(inner, a) || env_key_is_or_under(a, inner)
+            return env_slice_overlaps_text(b, 5, a)
         }
         if b.starts_with("#old_len:") { return false }
     }

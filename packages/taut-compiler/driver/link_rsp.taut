@@ -5,11 +5,13 @@
 // temporary `.rsp` file unconditionally after link completion.
 
 import std.os.fs
+import std.os.io
 import std.os.process
 import std.text
 import taut_compiler.loader
 import taut_compiler.mir
 import taut_compiler.syntax
+import taut_compiler_driver.spec
 import taut_verify_pure
 
 /// Byte-length threshold above which non-Windows link invocations switch to `@<path>.rsp`.
@@ -195,5 +197,170 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob]
     ) Result[mir.MirModule, Text] {
         CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, [])
+    }
+
+    pure fn lower_parsed_with_hir_for_kbc(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob],
+        prune_roots List[Text]
+    ) Result[mir.MirModule, Text] {
+        CompilerPipeline.lower_parsed_with_hir_mode(mod_name, parsed, hir, ptr_bits, embeds, prune_roots, false)
+    }
+
+    pure fn lower_parsed_with_hir_mode(
+        mod_name Text,
+        parsed syntax.ParseOutput,
+        hir taut_verify_pure.VerifiedHir,
+        ptr_bits Int,
+        embeds List[mir.MirEmbedBlob],
+        prune_roots List[Text],
+        record_prov Bool
+    ) Result[mir.MirModule, Text] {
+        var cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
+        cfg.record_prov = record_prov
+        cfg.embed_blobs = embeds
+        cfg.prune_roots = prune_roots
+        let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
+        var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
+            Ok(mm) => mm
+            Err(e) => { return Err("MIR lowering failed: " ++ e) }
+        }
+        var fi = 0
+        while fi < hir.frames.len() {
+            let f = hir.frames[fi]
+            let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(hir.effects, f.fn_name)
+            discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
+            fi = d_inc(fi)
+        }
+        Ok(m)
+    }
+
+    /// Phase-scoped helper 1: bundles, expands, parses, and lowers to `MirModule`, immediately releasing
+    /// `bp.source`, `expanded_src`, and `AstArena` on return before MIR optimization / RC / KBC emission.
+    fn lean_lower_skip_verify_to_mir(
+        in_path Text,
+        target Text,
+        opts CompileOptions,
+        inout prof PhaseProfiler
+    ) Result[(Text, mir.MirModule, List[Text]), Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 { return Err("FAIL-CLOSED: empty input path") }
+        let bp = CompilerPipeline.bundle_entry_path(in_path, opts.std_override, false)?
+        prof.mark("bundle_load")
+        var mod_name = CompilerPipeline.module_name_from_path(in_path)
+        if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
+        if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
+        let (_, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(mod_name, bp.source, target) {
+            Ok(v) => v
+            Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
+        }
+        prof.mark("comptime_parse")
+        let ptr_bits = mir.MirType.target_ptr_bits(target)
+        let ffi_renames = CHeaderEmitter.collect_ffi_export_renames(parsed.arena, parsed.program)
+        let exported_syms = CHeaderEmitter.collect_ffi_export_symbols(parsed.arena, parsed.program)
+        var cfg = mir.MirLowerConfig.for_target(ptr_bits)
+        cfg.record_prov = false
+        cfg.embed_blobs = bp.embeds
+        let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
+        var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
+            Ok(mm) => mm
+            Err(e) => { return Err("MIR lowering failed: " ++ e) }
+        }
+        prof.mark("mir_lower")
+        if ffi_renames.len() > 0 { LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames) }
+        Ok((mod_name, m, exported_syms))
+    }
+
+    /// Phase-scoped helper 2: validates SSA, runs MIR inline/spec, runs streaming Perceus RC, and
+    /// stream-emits `.kbc` bytes, immediately releasing `MirModule` on return before SHA-256 & disk write.
+    fn lean_opt_rc_and_emit_kbc(
+        in_path Text,
+        target Text,
+        is_lib_mode Bool,
+        opts CompileOptions,
+        simd_ext Int,
+        inout prof PhaseProfiler
+    ) Result[(Text, Bytes, Int, Int, List[Text]), Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 { return Err("FAIL-CLOSED: empty input path") }
+        let (mod_name, m_in, exported_syms) = CompilerPipeline.lean_lower_skip_verify_to_mir(
+            in_path, target, opts, prof
+        )?
+        var m = m_in
+        match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
+        let enable_mir_opt = opts.opt_level.tag() != spec.OptLevel.OptO0.tag()
+        if enable_mir_opt {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
+            }
+        }
+        prof.mark("mir_validate")
+        let planner = mir.PerceusPlanner.new()
+        let rc_plans = match planner.run_module_count(m) {
+            Ok(n) => n
+            Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
+        }
+        prof.mark("perceus_rc")
+        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
+        let kbc = match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
+            Ok(bs) => bs
+            Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+        }
+        prof.mark("kbc_emit")
+        let hdr = match mir.KbcEmitter.validate_header(kbc) {
+            Ok(h) => h
+            Err(e) => { return Err("KBC header validation failed: " ++ e) }
+        }
+        Ok((mod_name, kbc, hdr.fn_count, rc_plans, exported_syms))
+    }
+
+    /// Memory-bounded hosted `--skip-verify --no-cache` KBC stage: guarantees `AstArena`, `MirModule`,
+    /// and `.kbc` disk write never coexist in memory (bit-exact output to `prepare_kbc_stage`).
+    fn prepare_kbc_stage_skip_verify_lean(
+        in_path Text,
+        target Text,
+        is_lib_mode Bool,
+        opts CompileOptions,
+        work_dir Text,
+        simd_ext Int,
+        inout prof PhaseProfiler
+    ) Result[KbcPreparedStage, Text]
+        ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
+    {
+        if in_path.len() == 0 { return Err("FAIL-CLOSED: empty input path") }
+        if !spec.verify_gate_allows_emit(false, opts.skip_verify) {
+            return Err("FAIL-CLOSED internal gate violation")
+        }
+        let (mod_name, final_kbc, final_fn_count, rc_plans, exported_syms) =
+        CompilerPipeline.lean_opt_rc_and_emit_kbc(in_path, target, is_lib_mode, opts, simd_ext, prof)?
+        let cov_stamp = ReceiptCoverageStamp.unproved()
+        let cov_warn = ProofCoverageReporter.format_unproved_warning(in_path)
+        prof.mark("proof_coverage")
+        if !cov_warn.is_empty() && !opts.quiet_coverage_warn { io.eprintln(cov_warn) }
+        let kbc_sha = CompilerPipeline.sha256_hex_bytes(final_kbc)
+        if !spec.sha256_hex_len_ok(kbc_sha.len()) { return Err("invalid SHA-256 digest length for .kbc") }
+        let kbc_path = if !opts.emit_kbc_path.is_empty() {
+            opts.emit_kbc_path
+        } else {
+            loader.PathUtil.join(work_dir, mod_name ++ ".kbc")
+        }
+        match fs.write_bytes(kbc_path, final_kbc) {
+            Ok(_) => {}
+            Err(e) => { return Err("failed to write .kbc `" ++ kbc_path ++ "`: " ++ e.message()) }
+        }
+        prof.mark("kbc_sha256_write")
+        Ok(KbcPreparedStage {
+                mod_name = mod_name, kbc_path = kbc_path, kbc_bytes = ArtifactBytes.from(final_kbc.len()),
+                kbc_sha = kbc_sha, fn_count = final_fn_count, rc_plans = rc_plans, gate = spec.GateVerdict.GateSkipped,
+                check_stats = CheckSummary.ok_empty(), cov_mode_label = cov_stamp.mode.label(),
+                pkg_kbc_hits = 0, pkg_kbc_misses = 0,
+                exported_syms = exported_syms, hdr_src = "", rec_json = ""
+        })
     }
 }

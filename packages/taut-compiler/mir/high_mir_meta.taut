@@ -486,6 +486,7 @@ impl AstLowerer {
 
     /// Populates declaration span, parameter `MirVarMapping` (`SvParam` / `SvOldParam`), and `VcFrame` seeds.
     pure fn record_fn_entry_prov(inout self, d syntax.DeclNode) {
+        if !self.record_prov { return }
         self.cur_fn.prov.decl_node_id = d.id
         self.cur_fn.prov.decl_span = MirSrcSpan.from_span(d.span)
         let fparams = self.cur_fn.params
@@ -514,7 +515,7 @@ impl AstLowerer {
     }
 
     pure fn record_inst_origin(inout self, val MirValId, nid syntax.NodeId, sp syntax.Span) {
-        if !val.is_some() {
+        if !self.record_prov || !val.is_some() {
             return
         }
         self.cur_fn.prov.inst_origins.push(MirInstOrigin {
@@ -526,7 +527,7 @@ impl AstLowerer {
     }
 
     pure fn record_var_binding(inout self, val MirValId, src_name Text, role SrcVarRole, line Int) {
-        if !val.is_some() || src_name.is_empty() {
+        if !self.record_prov || !val.is_some() || src_name.is_empty() {
             return
         }
         self.cur_fn.prov.var_map.push(MirVarMapping {
@@ -548,6 +549,7 @@ impl AstLowerer {
         nid syntax.NodeId,
         is_loop Bool
     ) {
+        if !self.record_prov { return }
         let lbl = self.prov_short_expr_label(cond_eid)
         let ln = if sp.line < 1 { 1 } else { sp.line }
         self.cur_fn.prov.branch_origins.push(BranchOrigin {
@@ -577,6 +579,7 @@ impl AstLowerer {
         exit_bb MirBlockId,
         s syntax.StmtNode
     ) {
+        if !self.record_prov { return }
         let ln = if s.span.line < 1 { 1 } else { s.span.line }
         let cl = if s.span.col < 1 { 1 } else { s.span.col }
         self.cur_fn.prov.loop_specs.push(MirLoopSpec {
@@ -610,6 +613,7 @@ impl AstLowerer {
     }
 
     pure fn record_arith_vc(inout self, eid syntax.ExprId, ins MirInst, sp syntax.Span, nid syntax.NodeId) {
+        if !self.record_prov { return }
         let lbl = self.prov_short_expr_label(eid)
         if ins.op.match(MirOpKind.OpDiv | MirOpKind.OpRem) {
             self.cur_fn.prov.vc_origins.push(
@@ -623,6 +627,7 @@ impl AstLowerer {
     }
 
     pure fn record_bounds_vc(inout self, eid syntax.ExprId, sp syntax.Span, nid syntax.NodeId) {
+        if !self.record_prov { return }
         let lbl = self.prov_short_expr_label(eid)
         self.cur_fn.prov.vc_origins.push(
             VcOrigin.make(VcOriginKind.VcBounds, eid.raw(), sp.line, sp.col, nid, lbl)
@@ -913,4 +918,198 @@ impl MirModule {
         }
         -1
     }
+}
+
+/// Zero-allocation successor count for CFG dominator computation (zero `_ =>`).
+pure fn cfg_block_succ_count(f MirFunc, bi Int) Int {
+    if bi < 0 || bi >= f.blocks.len() { return 0 }
+    let tm = f.blocks[bi].term
+    match tm.kind {
+        MirTermKind.TermJump => 1
+        MirTermKind.TermBranch => 2
+        MirTermKind.TermSwitch => mir_inc(tm.cases.len())
+        MirTermKind.TermReturn | MirTermKind.TermUnreachable | MirTermKind.TermUnset => 0
+    }
+}
+
+/// Zero-allocation `si`-th successor block index for CFG dominator computation (zero `_ =>`).
+pure fn cfg_block_succ_at(f MirFunc, bi Int, si Int) Int {
+    if bi < 0 || bi >= f.blocks.len() || si < 0 { return -1 }
+    let tm = f.blocks[bi].term
+    match tm.kind {
+        MirTermKind.TermJump => if si == 0 { tm.target.raw() } else { -1 }
+        MirTermKind.TermBranch => if si == 0 { tm.target.raw() } else if si == 1 { tm.else_target.raw() } else { -1 }
+        MirTermKind.TermSwitch => if si == 0 {
+            tm.target.raw()
+        } else if si - 1 < tm.cases.len() {
+            tm.cases[si - 1].target.raw()
+        } else {
+            -1
+        }
+        MirTermKind.TermReturn | MirTermKind.TermUnreachable | MirTermKind.TermUnset => -1
+    }
+}
+
+/// Computes exact CFG/call-graph cycle membership (`in_cycle[u] == true` iff `u` has a self-edge
+/// or lies in an SCC of size `>= 2`) in O(V + E) time via iterative Tarjan SCC (proven equivalent
+/// to all-pairs reachability in `Stage3VerifierVelocitySoundness.thm_tarjan_scc_cycle_iff`).
+pure fn mir_tarjan_cycle_nodes(n Int, adj List[List[Int]]) List[Bool]
+    ensures n <= 0 => result.len() == 0
+{
+    if n <= 0 { return [] }
+    var idx = List.filled(n, -1)
+    var low = List.filled(n, 0)
+    var on_stk = List.filled(n, false)
+    var t_stk List[Int] = []
+    var in_cycle = List.filled(n, false)
+    var cur_idx = 0
+    var dfs_v List[Int] = []
+    var dfs_ei List[Int] = []
+    var start = 0
+    while start < n
+        invariant start >= 0
+    {
+        if start < idx.len() && idx[start] < 0 {
+            idx[start] = cur_idx
+            if start < low.len() { low[start] = cur_idx }
+            cur_idx = mir_inc(cur_idx)
+            t_stk.push(start)
+            if start < on_stk.len() { on_stk[start] = true }
+            dfs_v.push(start)
+            dfs_ei.push(0)
+            while dfs_v.len() > 0 && dfs_v.len() == dfs_ei.len()
+                invariant dfs_v.len() >= 0
+            {
+                let top = dfs_v.len() - 1
+                let v = dfs_v[top]
+                let ei = dfs_ei[top]
+                if v >= 0 && v < adj.len() && ei >= 0 && ei < adj[v].len() {
+                    dfs_ei[top] = mir_inc(ei)
+                    let w = adj[v][ei]
+                    if w >= 0 && w < n && v >= 0 && v < n {
+                        if w == v {
+                            if v < in_cycle.len() { in_cycle[v] = true }
+                        } else if w < idx.len() && idx[w] < 0 {
+                            idx[w] = cur_idx
+                            if w < low.len() { low[w] = cur_idx }
+                            cur_idx = mir_inc(cur_idx)
+                            t_stk.push(w)
+                            if w < on_stk.len() { on_stk[w] = true }
+                            dfs_v.push(w)
+                            dfs_ei.push(0)
+                        } else if w < on_stk.len() && on_stk[w] && w < idx.len() && v < low.len() {
+                            if idx[w] < low[v] { low[v] = idx[w] }
+                        }
+                    }
+                } else {
+                    discard dfs_v.pop()
+                    discard dfs_ei.pop()
+                    if dfs_v.len() > 0 {
+                        let pv = dfs_v[dfs_v.len() - 1]
+                        if pv >= 0 && pv < low.len() && v >= 0 && v < low.len() && low[v] < low[pv] {
+                            low[pv] = low[v]
+                        }
+                    }
+                    if v >= 0 && v < low.len() && v < idx.len() && low[v] == idx[v] {
+                        var comp List[Int] = []
+                        while t_stk.len() > 0
+                            invariant t_stk.len() >= 0
+                        {
+                            let w = t_stk[t_stk.len() - 1]
+                            discard t_stk.pop()
+                            if w >= 0 && w < on_stk.len() { on_stk[w] = false }
+                            comp.push(w)
+                            if w == v { break }
+                        }
+                        if comp.len() > 1 {
+                            var ci = 0
+                            while ci < comp.len()
+                                invariant ci >= 0
+                            {
+                                let cw = comp[ci]
+                                if cw >= 0 && cw < in_cycle.len() { in_cycle[cw] = true }
+                                ci = mir_inc(ci)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        start = mir_inc(start)
+    }
+    if n <= 0 { [] } else { in_cycle }
+}
+
+/// Precomputed per-function inline eligibility table for O(1) call-site lookups per pass.
+record MirInlineEligTable {
+    inst_cnt  List[Int]
+    cold_elig List[Bool]
+    hot_elig  List[Bool]
+}
+
+pure fn mir_build_inline_elig_table(
+    m MirModule,
+    is_rec List[Bool],
+    site_counts List[Int]
+) MirInlineEligTable {
+    let nf = m.funcs.len()
+    var inst_cnt = List.filled(if nf > 0 { nf } else { 1 }, 0)
+    var cold_elig = List.filled(if nf > 0 { nf } else { 1 }, false)
+    var hot_elig = List.filled(if nf > 0 { nf } else { 1 }, false)
+    var fi = 0
+    while fi < nf && fi < m.funcs.len() && fi < inst_cnt.len() && fi < cold_elig.len() && fi < hot_elig.len()
+        invariant fi >= 0
+    {
+        let g = m.funcs[fi]
+        let grec = fi < is_rec.len() && is_rec[fi]
+        let scnt = if fi < site_counts.len() { site_counts[fi] } else { 99 }
+        inst_cnt[fi] = mir_fn_inst_count(g)
+        cold_elig[fi] = mir_callee_inline_eligible_at(m, g, grec, false, scnt)
+        hot_elig[fi] = if cold_elig[fi] { true } else { mir_callee_inline_eligible_at(m, g, grec, true, scnt) }
+        fi = mir_inc(fi)
+    }
+    MirInlineEligTable { inst_cnt = inst_cnt, cold_elig = cold_elig, hot_elig = hot_elig }
+}
+
+pure fn mir_caller_has_cand_inout_call(m MirModule, fi Int, caller MirFunc, cand_callees List[Bool]) Bool {
+    var sbi = 0
+    while sbi < caller.blocks.len() {
+        var sii = 0
+        while sii < caller.blocks[sbi].insts.len() {
+            let sins = caller.blocks[sbi].insts[sii]
+            if sins.op.tag() == MirOpKind.OpCall.tag() {
+                let sg = if sins.imm_int >= 0 && sins.imm_int < m.funcs.len()
+                    && m.funcs[sins.imm_int].name == sins.imm_str { sins.imm_int } else { m.find_func(sins.imm_str) }
+                if sg >= 0 && sg != fi && sg < cand_callees.len() && cand_callees[sg] { return true }
+            }
+            sii = mir_inc(sii)
+        }
+        sbi = mir_inc(sbi)
+    }
+    false
+}
+
+pure fn mir_collect_unique_inout_candidates(m MirModule) List[Bool] {
+    let init_nf = m.funcs.len()
+    var cand_callees = List.filled(if init_nf > 0 { init_nf } else { 1 }, false)
+    var cfi = 0
+    while cfi < init_nf && cfi < m.funcs.len() && cfi < cand_callees.len()
+        invariant cfi >= 0
+    {
+        let g = m.funcs[cfi]
+        if !g.is_extern && !g.is_ffi_export && g.name != "main" && !g.has_any_unique_inout() {
+            var pi = 0
+            while pi < g.params.len() {
+                if g.params[pi].is_inout {
+                    let clid = mir_find_inout_local_for_param(g, g.params[pi].name)
+                    if clid >= 0 && mir_fn_has_cow_on_inout_local(g, clid) {
+                        cand_callees[cfi] = true; break
+                    }
+                }
+                pi = mir_inc(pi)
+            }
+        }
+        cfi = mir_inc(cfi)
+    }
+    cand_callees
 }

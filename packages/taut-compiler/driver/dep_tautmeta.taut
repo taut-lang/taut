@@ -1,0 +1,730 @@
+// packages/taut-compiler/driver/dep_tautmeta.taut
+// Sprint A: Fail-Closed Content-Addressed Cross-Package `.tautmeta` Summary Reuse (`taut-dep-tautmeta-v1`)
+// & Topological DAG Wave Parallel Verification.
+//
+// Soundness & Invalidation (formally proved in `proofs/lean4/Stage3VerifierVelocitySoundness.lean`):
+//   - Each dependency package `D` in a multi-package `taut.toml` DAG is verified once and sealed to
+//     `<verify_cache_dir>/dep-tautmeta/<dep_key>.deptautmeta.json` with a full SHA-256 integrity seal
+//     covering schema, compiler version, target key, flags, `D`'s exact expanded source SHA-256,
+//     transitive upstream `.tautmeta` seals, compact verified `stub_src`, `verified_ensures_fns`,
+//     `proved_fns` (for `Rule A-12` proof coverage parity), `extern_fns`, `may_trap_fns`, and exact
+//     field-level `FnFrameSummary` records!
+//   - Strictly fail-closed: ANY source/dep/flag/target/compiler mismatch, tampered seal, `!ok`,
+//     `sorry()` taint, `import lean.*`, `import std.proof`, or macro decl rejects reuse cleanly!
+//   - Independent dependency packages in the same topological DAG wave verify in parallel via
+//     isolated `tautc __verify-dep-meta` subprocesses when `--verify-jobs > 1`!
+
+import std.crypto
+import std.encoding.json
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub const DEP_TAUTMETA_SCHEMA Text = "taut-dep-tautmeta-v1"
+
+pub record DepPkgTautMeta {
+    pub schema                Text
+    pub dep_key               Text
+    pub mod_key               Text
+    pub target_key            Text
+    pub is_target_dep         Bool
+    pub src_sha256            Text
+    pub upstream_seals_sha256 Text
+    pub compiler_ver          Text
+    pub ok                    Bool
+    pub has_sorry             Bool
+    pub l0_proofs             Int
+    pub farkas_certified      Int
+    pub bv_certified          Int
+    pub clauses_proved        Int
+    pub stub_src              Text
+    pub verified_ensures_fns  List[Text]
+    pub proved_fns            List[Text]
+    pub extern_fns            List[Text]
+    pub may_trap_fns          List[Text]
+    pub frame_summaries       List[tv.FnFrameSummary]
+    pub entry_sha256          Text
+}
+
+pub record DepStubExtraction {
+    pub eligible Bool
+    pub stub_src Text
+}
+
+pub record DepSummaryBundle {
+    pub comb_src             Text
+    pub dep_prefix_end_line  Int
+    pub exp_spans            List[CovFileSpan]
+    pub pkg_name             Text
+    pub embeds               List[mir.MirEmbedBlob]
+    pub verified_ensures_fns List[Text]
+    pub proved_fns           List[Text]
+    pub extern_fns           List[Text]
+    pub may_trap_fns         List[Text]
+    pub frame_summaries      List[tv.FnFrameSummary]
+    pub dep_hits             Int
+    pub dep_misses           Int
+    pub dep_fns_verified     Int
+    pub dep_fns_cached       Int
+    pub corrupt_rejects      Int
+    pub upstream_seals_sha   Text
+}
+
+record DepPkgUnit {
+    mod_key       Text
+    is_entry      Bool
+    dep_mod_keys  List[Text]
+    hoisted_imps  List[Text]
+    rewritten_src Text
+    embeds        List[mir.MirEmbedBlob]
+    file_spans    List[CovFileSpan]
+    raw_file_srcs List[Text]
+    raw_file_paths List[Text]
+}
+
+pub record DepTautMetaCache {}
+
+impl DepTautMetaCache {
+    /// Computes deterministic Kahn-algorithm topological waves for a package DAG.
+    /// Every pair of packages placed in the same wave has ZERO dependency edge between them
+    /// (proven in `Stage3VerifierVelocitySoundness.thm_dag_wave_intra_independent`).
+    pub pure fn compute_dag_waves(
+        mod_keys List[Text],
+        dep_mod_keys List[List[Text]]
+    ) List[List[Int]]
+        ensures mod_keys.len() == 0 => result.len() == 0
+    {
+        let n = mod_keys.len()
+        if n == 0 { return [] }
+        var placed = List.filled(n, false)
+        var placed_cnt = 0
+        var waves List[List[Int]] = []
+        var round = 0
+        while placed_cnt < n && round < n {
+            var wave List[Int] = []
+            var i = 0
+            while i < n {
+                if i < placed.len() && !placed[i] {
+                    var ready = true
+                    if i < dep_mod_keys.len() {
+                        var di = 0
+                        while di < dep_mod_keys[i].len() {
+                            let dmk = dep_mod_keys[i][di]
+                            var j = 0
+                            while j < n {
+                                if mod_keys[j] == dmk && j < placed.len() && !placed[j] {
+                                    ready = false
+                                    break
+                                }
+                                j = d_inc(j)
+                            }
+                            if !ready { break }
+                            di = d_inc(di)
+                        }
+                    }
+                    if ready { wave.push(i) }
+                }
+                i = d_inc(i)
+            }
+            if wave.len() == 0 {
+                // Defensive fallback if cycle present: emit remaining indices sequentially
+                var rem = 0
+                while rem < n {
+                    if rem < placed.len() && !placed[rem] {
+                        waves.push([rem])
+                        placed[rem] = true
+                        placed_cnt = d_inc(placed_cnt)
+                    }
+                    rem = d_inc(rem)
+                }
+                break
+            }
+            var wi = 0
+            while wi < wave.len() {
+                let idx = wave[wi]
+                if idx >= 0 && idx < placed.len() {
+                    placed[idx] = true
+                    placed_cnt = d_inc(placed_cnt)
+                }
+                wi = d_inc(wi)
+            }
+            waves.push(wave)
+            round = d_inc(round)
+        }
+        waves
+    }
+
+    pure fn field_set_to_json(fs tv.FieldFrameSet) json.JsonValue {
+        json.JsonValue.object()
+        .set("all", json.JBool(fs.is_all))
+        .set("paths", VerifyFineCache.texts_to_jarr(fs.paths))
+    }
+
+    pure fn field_set_from_json(jv json.JsonValue) Option[tv.FieldFrameSet] {
+        let is_all = jv.get_bool("all") ?? return None
+        let paths = VerifyParallelRunner.jarr_to_texts(jv, "paths") ?? return None
+        if is_all {
+            Some(tv.FieldFrameSet.all())
+        } else {
+            Some(tv.FieldFrameSet { is_all = false, paths = paths })
+        }
+    }
+
+    pub pure fn frame_to_json_obj(f tv.FnFrameSummary) json.JsonValue {
+        var parr List[json.JsonValue] = []
+        var pi = 0
+        while pi < f.params.len() {
+            let p = f.params[pi]
+            parr.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(p.param_name))
+                .set("inout", json.JBool(p.is_inout))
+                .set("r", DepTautMetaCache.field_set_to_json(p.reads))
+                .set("w", DepTautMetaCache.field_set_to_json(p.writes))
+                .set("lw", DepTautMetaCache.field_set_to_json(p.len_writes))
+                .set("pw", DepTautMetaCache.field_set_to_json(p.pub_boundary_writes))
+            )
+            pi = d_inc(pi)
+        }
+        json.JsonValue.object()
+        .set("fn_name", json.JStr(f.fn_name))
+        .set("is_public", json.JBool(f.is_public))
+        .set("reads_global", json.JBool(f.reads_global))
+        .set("writes_global", json.JBool(f.writes_global))
+        .set("is_readonly", json.JBool(f.is_readonly))
+        .set("is_readnone", json.JBool(f.is_readnone))
+        .set("params", json.JArr(parr))
+    }
+
+    pure fn frame_from_json_obj(jv json.JsonValue) Option[tv.FnFrameSummary] {
+        let fn_name = jv.get_str("fn_name") ?? return None
+        if fn_name.len() == 0 { return None }
+        let is_pub = jv.get_bool("is_public") ?? return None
+        let rg = jv.get_bool("reads_global") ?? return None
+        let wg = jv.get_bool("writes_global") ?? return None
+        let ro = jv.get_bool("is_readonly") ?? return None
+        let rn = jv.get_bool("is_readnone") ?? return None
+        var params List[tv.ParamFrame] = []
+        match jv.get("params") {
+            Some(json.JArr(parr)) => {
+                var pi = 0
+                while pi < parr.len() {
+                    let pj = parr[pi]
+                    let pn = pj.get_str("name") ?? return None
+                    let pio = pj.get_bool("inout") ?? return None
+                    let rj = pj.get("r") ?? return None
+                    let wj = pj.get("w") ?? return None
+                    let lwj = pj.get("lw") ?? return None
+                    let pwj = pj.get("pw") ?? return None
+                    let rf = DepTautMetaCache.field_set_from_json(rj) ?? return None
+                    let wf = DepTautMetaCache.field_set_from_json(wj) ?? return None
+                    let lwf = DepTautMetaCache.field_set_from_json(lwj) ?? return None
+                    let pwf = DepTautMetaCache.field_set_from_json(pwj) ?? return None
+                    params.push(tv.ParamFrame {
+                            param_name = pn
+                            is_inout = pio
+                            reads = rf
+                            writes = wf
+                            len_writes = lwf
+                            pub_boundary_writes = pwf
+                    })
+                    pi = d_inc(pi)
+                }
+            }
+            _ => { return None }
+        }
+        let fr = tv.FnFrameSummary.from_verified_parts(fn_name, is_pub, params, rg, wg, ro, rn)
+        if fr.fn_name.len() == 0 { return None }
+        Some(fr)
+    }
+
+    pure fn frame_canonical_str(f tv.FnFrameSummary) Text {
+        let b = text.TextBuilder.new()
+        b.push(f.fn_name)
+        b.push(if f.is_public { "|1" } else { "|0" })
+        b.push(if f.reads_global { "|1" } else { "|0" })
+        b.push(if f.writes_global { "|1" } else { "|0" })
+        b.push(if f.is_readonly { "|1" } else { "|0" })
+        b.push(if f.is_readnone { "|1" } else { "|0" })
+        var pi = 0
+        while pi < f.params.len() {
+            let p = f.params[pi]
+            b.push("|P:"); b.push(p.param_name); b.push(if p.is_inout { ":io:" } else { ":v:" })
+            b.push(p.reads.format()); b.push(":"); b.push(p.writes.format())
+            b.push(":"); b.push(p.len_writes.format()); b.push(":"); b.push(p.pub_boundary_writes.format())
+            pi = d_inc(pi)
+        }
+        b.finish()
+    }
+
+    /// Computes content-addressed cache key for dependency package `mod_key`.
+    pub pure fn dep_cache_key(
+        mod_key Text,
+        target_key Text,
+        strict_overflow Bool,
+        max_z3_per_fn Int,
+        src_sha256 Text,
+        upstream_seals_sha256 Text,
+        embed_sha Text
+    ) Text
+        ensures mod_key.len() == 0 => result.len() == 0
+    {
+        if mod_key.len() == 0 {
+            return mod_key
+        }
+        let b = text.TextBuilder.new()
+        b.push(DEP_TAUTMETA_SCHEMA)
+        b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
+        b.push("|mod="); b.push(mod_key)
+        b.push("|tk="); b.push(target_key)
+        b.push("|so="); b.push(if strict_overflow { "1" } else { "0" })
+        b.push("|z3="); b.push_int(max_z3_per_fn)
+        b.push("|src="); b.push(src_sha256)
+        b.push("|up="); b.push(upstream_seals_sha256)
+        b.push("|emb="); b.push(embed_sha)
+        if mod_key.len() == 0 { mod_key } else { crypto.crypto_sha256_hex(b.finish()) }
+    }
+
+    /// Computes the cryptographic SHA-256 integrity seal covering EVERY field of `DepPkgTautMeta`.
+    pub pure fn compute_seal(m DepPkgTautMeta) Text
+        ensures m.dep_key.len() == 0 => result.len() == 0
+    {
+        if m.dep_key.len() == 0 {
+            return m.dep_key
+        }
+        let b = text.TextBuilder.new()
+        b.push(DEP_TAUTMETA_SCHEMA)
+        b.push("|ver="); b.push(m.compiler_ver)
+        b.push("|dk="); b.push(m.dep_key)
+        b.push("|mod="); b.push(m.mod_key)
+        b.push("|tk="); b.push(m.target_key)
+        b.push("|td="); b.push(if m.is_target_dep { "1" } else { "0" })
+        b.push("|src="); b.push(m.src_sha256)
+        b.push("|up="); b.push(m.upstream_seals_sha256)
+        b.push("|ok="); b.push(if m.ok { "1" } else { "0" })
+        b.push("|sy="); b.push(if m.has_sorry { "1" } else { "0" })
+        b.push("|l0="); b.push_int(m.l0_proofs)
+        b.push("|fk="); b.push_int(m.farkas_certified)
+        b.push("|bv="); b.push_int(m.bv_certified)
+        b.push("|cp="); b.push_int(m.clauses_proved)
+        b.push("|stub="); b.push(m.stub_src)
+        var i = 0
+        while i < m.verified_ensures_fns.len() {
+            b.push("\nVE:"); b.push(m.verified_ensures_fns[i])
+            i = d_inc(i)
+        }
+        i = 0
+        while i < m.proved_fns.len() {
+            b.push("\nPF:"); b.push(m.proved_fns[i])
+            i = d_inc(i)
+        }
+        i = 0
+        while i < m.extern_fns.len() {
+            b.push("\nEF:"); b.push(m.extern_fns[i])
+            i = d_inc(i)
+        }
+        i = 0
+        while i < m.may_trap_fns.len() {
+            b.push("\nMT:"); b.push(m.may_trap_fns[i])
+            i = d_inc(i)
+        }
+        i = 0
+        while i < m.frame_summaries.len() {
+            b.push("\nFR:"); b.push(DepTautMetaCache.frame_canonical_str(m.frame_summaries[i]))
+            i = d_inc(i)
+        }
+        if m.dep_key.len() == 0 { m.dep_key } else { crypto.crypto_sha256_hex(b.finish()) }
+    }
+
+    pub pure fn seal_and_serialize(m_in DepPkgTautMeta) Option[Text]
+        ensures match result { Some(_) => m_in.ok && !m_in.has_sorry, None => true }
+    {
+        // Fail-closed: NEVER seal a failed or `sorry()`-tainted dependency package!
+        if !m_in.ok || m_in.has_sorry {
+            return None
+        }
+        let seal = DepTautMetaCache.compute_seal(m_in)
+        var fr_arr List[json.JsonValue] = []
+        var fi = 0
+        while fi < m_in.frame_summaries.len() {
+            fr_arr.push(DepTautMetaCache.frame_to_json_obj(m_in.frame_summaries[fi]))
+            fi = d_inc(fi)
+        }
+        Some(
+            json.JsonValue.object()
+            .set("schema", json.JStr(DEP_TAUTMETA_SCHEMA))
+            .set("dep_key", json.JStr(m_in.dep_key))
+            .set("mod_key", json.JStr(m_in.mod_key))
+            .set("target_key", json.JStr(m_in.target_key))
+            .set("is_target_dep", json.JBool(m_in.is_target_dep))
+            .set("src_sha256", json.JStr(m_in.src_sha256))
+            .set("upstream_seals_sha256", json.JStr(m_in.upstream_seals_sha256))
+            .set("compiler_ver", json.JStr(m_in.compiler_ver))
+            .set("ok", json.JBool(true))
+            .set("has_sorry", json.JBool(false))
+            .set("l0_proofs", json.JInt(m_in.l0_proofs))
+            .set("farkas_certified", json.JInt(m_in.farkas_certified))
+            .set("bv_certified", json.JInt(m_in.bv_certified))
+            .set("clauses_proved", json.JInt(m_in.clauses_proved))
+            .set("stub_src", json.JStr(m_in.stub_src))
+            .set("verified_ensures_fns", VerifyFineCache.texts_to_jarr(m_in.verified_ensures_fns))
+            .set("proved_fns", VerifyFineCache.texts_to_jarr(m_in.proved_fns))
+            .set("extern_fns", VerifyFineCache.texts_to_jarr(m_in.extern_fns))
+            .set("may_trap_fns", VerifyFineCache.texts_to_jarr(m_in.may_trap_fns))
+            .set("frame_summaries", json.JArr(fr_arr))
+            .set("entry_sha256", json.JStr(seal))
+            .stringify()
+        )
+    }
+
+    /// Strictly fail-closed deserializer & cryptographic verifier for `.deptautmeta.json`.
+    /// Rejects ANY schema/compiler/key/mod/target/source/upstream mismatch, `!ok`, `has_sorry`, or tampered seal!
+    pub pure fn parse_verified(
+        raw Text,
+        expected_dep_key Text,
+        expected_mod_key Text,
+        expected_target_key Text,
+        expected_src_sha Text,
+        expected_upstream_sha Text
+    ) Option[DepPkgTautMeta]
+        ensures match result {
+        Some(_) => raw.len() > 0 && expected_dep_key.len() > 0 && expected_mod_key.len() > 0
+        None => true
+    }
+    {
+        if raw.len() == 0 || expected_dep_key.len() == 0 || expected_mod_key.len() == 0 {
+            return None
+        }
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != DEP_TAUTMETA_SCHEMA { return None }
+        if (jv.get_str("compiler_ver") ?? "") != VERIFY_CACHE_COMPILER_VER { return None }
+        if (jv.get_str("dep_key") ?? "") != expected_dep_key { return None }
+        if (jv.get_str("mod_key") ?? "") != expected_mod_key { return None }
+        if (jv.get_str("target_key") ?? "") != expected_target_key { return None }
+        if (jv.get_str("src_sha256") ?? "") != expected_src_sha { return None }
+        if (jv.get_str("upstream_seals_sha256") ?? "") != expected_upstream_sha { return None }
+        if !(jv.get_bool("ok") ?? false) { return None }
+        if jv.get_bool("has_sorry") ?? true { return None }
+        let claimed = jv.get_str("entry_sha256") ?? return None
+        if claimed.len() != 64 { return None }
+        let td = jv.get_bool("is_target_dep") ?? return None
+        let l0p = jv.get_int("l0_proofs") ?? return None
+        let fkp = jv.get_int("farkas_certified") ?? return None
+        let bvp = jv.get_int("bv_certified") ?? return None
+        let cpp = jv.get_int("clauses_proved") ?? return None
+        if l0p < 0 || fkp < 0 || bvp < 0 || cpp < 0 { return None }
+        let stub = jv.get_str("stub_src") ?? return None
+        let ve = VerifyParallelRunner.jarr_to_texts(jv, "verified_ensures_fns") ?? return None
+        let pf = VerifyParallelRunner.jarr_to_texts(jv, "proved_fns") ?? return None
+        let ef = VerifyParallelRunner.jarr_to_texts(jv, "extern_fns") ?? return None
+        let mt = VerifyParallelRunner.jarr_to_texts(jv, "may_trap_fns") ?? return None
+        var frames List[tv.FnFrameSummary] = []
+        match jv.get("frame_summaries") {
+            Some(json.JArr(farr)) => {
+                var fi = 0
+                while fi < farr.len() {
+                    let fr = DepTautMetaCache.frame_from_json_obj(farr[fi]) ?? return None
+                    frames.push(fr)
+                    fi = d_inc(fi)
+                }
+            }
+            _ => { return None }
+        }
+        let rec = DepPkgTautMeta {
+            schema = DEP_TAUTMETA_SCHEMA
+            dep_key = expected_dep_key
+            mod_key = expected_mod_key
+            target_key = expected_target_key
+            is_target_dep = td
+            src_sha256 = expected_src_sha
+            upstream_seals_sha256 = expected_upstream_sha
+            compiler_ver = VERIFY_CACHE_COMPILER_VER
+            ok = true
+            has_sorry = false
+            l0_proofs = l0p
+            farkas_certified = fkp
+            bv_certified = bvp
+            clauses_proved = cpp
+            stub_src = stub
+            verified_ensures_fns = ve
+            proved_fns = pf
+            extern_fns = ef
+            may_trap_fns = mt
+            frame_summaries = frames
+            entry_sha256 = claimed
+        }
+        if claimed != DepTautMetaCache.compute_seal(rec) {
+            return None
+        }
+        Some(DepPkgTautMeta {
+                schema = DEP_TAUTMETA_SCHEMA
+                dep_key = expected_dep_key
+                mod_key = expected_mod_key
+                target_key = expected_target_key
+                is_target_dep = td
+                src_sha256 = expected_src_sha
+                upstream_seals_sha256 = expected_upstream_sha
+                compiler_ver = VERIFY_CACHE_COMPILER_VER
+                ok = true
+                has_sorry = false
+                l0_proofs = l0p
+                farkas_certified = fkp
+                bv_certified = bvp
+                clauses_proved = cpp
+                stub_src = stub
+                verified_ensures_fns = ve
+                proved_fns = pf
+                extern_fns = ef
+                may_trap_fns = mt
+                frame_summaries = frames
+                entry_sha256 = claimed
+        })
+    }
+
+    /// Finds the byte offset of the function body's opening `{` by matching balanced `{ ... }`
+    /// backwards from the declaration's final closing `}` (100% immune to `ensures match { ... }`,
+    /// `forall ... { ... }`, and `exists ... { ... }` blocks inside contracts).
+    pure fn find_fn_body_open_brace(decl_src Text) Int {
+        let toks = match syntax.Lexer.tokenize(decl_src) {
+            Ok(ts) => ts
+            // @allow(silent_err_swallow: fallback to verbatim decl on lex error)
+            Err(_) => { return -1 }
+        }
+        var depth = 0
+        var i = toks.len() - 1
+        while i >= 0 {
+            let t = toks[i]
+            if t.is_kind(syntax.TokKind.RBrace) {
+                depth = d_inc(depth)
+            } else if t.is_kind(syntax.TokKind.LBrace) && depth > 0 {
+                depth = d_dec(depth)
+                if depth == 0 {
+                    return t.span.start.raw()
+                }
+            }
+            i = i - 1
+        }
+        -1
+    }
+
+    /// Walks backward from a declaration's `span.start` byte offset over any immediately preceding
+    /// `@...` attribute lines belonging to that declaration (e.g. `@ffi.repr(UInt8)`, `@verify.lean(...)`),
+    /// preventing `slice_top_decl_full` from leaking a declaration's attributes into the previous item.
+    pure fn walk_back_over_attrs(src Text, pos Int) Int {
+        if pos <= 0 || pos > src.len() {
+            return pos
+        }
+        var cur = pos
+        while cur > 0 && cur <= src.len() && src.byte_at(d_dec(cur)) != b'\n' {
+            cur = d_dec(cur)
+        }
+        var best = cur
+        var scan = cur
+        var steps = 0
+        while scan > 0 && steps < 32 {
+            let line_end = d_dec(scan)
+            var line_start = line_end
+            while line_start > 0 && line_start <= src.len() && src.byte_at(d_dec(line_start)) != b'\n' {
+                line_start = d_dec(line_start)
+            }
+            let line = if line_start >= 0 && line_start <= line_end && line_end <= src.len() {
+                src[line_start..line_end].trim()
+            } else {
+                ""
+            }
+            if line.is_empty() || line.starts_with("//") {
+                scan = line_start
+                steps = d_inc(steps)
+            } else if line.starts_with("@") {
+                best = line_start
+                scan = line_start
+                steps = d_inc(steps)
+            } else {
+                break
+            }
+        }
+        best
+    }
+
+    /// Slices the complete top-level declaration `di` from `exp_src` using the next top-level
+    /// declaration's attribute-adjusted start as the upper bound (prevents truncation on `DkConst`,
+    /// `DkStaticVar`, `DkTypeAlias`, `DkExtern` and preserves `@ffi.repr` / `@verify.lean` attributes).
+    pure fn slice_top_decl_full(
+        exp_src Text,
+        arena syntax.AstArena,
+        decls List[syntax.DeclId],
+        di Int,
+        d syntax.DeclNode
+    ) Text {
+        let raw_st = d.span.start.raw()
+        if raw_st < 0 || raw_st >= exp_src.len() {
+            return PkgKbcCache.safe_span_slice(exp_src, d.span)
+        }
+        let st = DepTautMetaCache.walk_back_over_attrs(exp_src, raw_st)
+        var en = exp_src.len()
+        let nxt = d_inc(di)
+        if nxt < decls.len() {
+            match tv.arena_get_decl(arena, decls[nxt]) {
+                Some(nd) => {
+                    let ns = DepTautMetaCache.walk_back_over_attrs(exp_src, nd.span.start.raw())
+                    if ns >= 0 && ns > st && ns <= exp_src.len() { en = ns }
+                }
+                None => {}
+            }
+        }
+        if st >= 0 && en > st && en <= exp_src.len() { exp_src[st..en].trim() } else { "" }
+    }
+
+    /// Formats one `DkFn` declaration for a verification stub from its full source text `raw_d`:
+    /// preserves all attributes, signature, type params, `where`, `requires`, `ensures`, `decreases`
+    /// verbatim, replacing large/contracted bodies with `{}` while keeping tiny `<= 160B` 1-stmt
+    /// pure helpers without `ensures` intact.
+    pure fn format_verify_fn_stub_raw(raw_d Text, d syntax.DeclNode) Text {
+        if raw_d.is_empty() || d.body.len() == 0 {
+            return raw_d
+        }
+        let open_off = DepTautMetaCache.find_fn_body_open_brace(raw_d)
+        if open_off <= 0 || open_off >= raw_d.len() {
+            return raw_d
+        }
+        let body_len = raw_d.len() - open_off
+        let has_ens = tv.decl_has_ensures_spec(d)
+        let is_opaque = tv.attrs_has(d.attrs, "verify.opaque")
+        // Keep tiny <= 160B single-statement pure non-opaque helpers without `ensures` intact
+        // so downstream `FnSummaryAnalyzer` keeps exact L0 inline summaries (`v_inc`, `raw()`, etc.).
+        if d.is_pure && !has_ens && !is_opaque && d.body.len() == 1 && body_len <= 160 {
+            return raw_d
+        }
+        raw_d[0..open_off].trim_end() ++ " {}"
+    }
+
+    pure fn format_verify_fn_stub(src Text, d syntax.DeclNode) Text {
+        DepTautMetaCache.format_verify_fn_stub_raw(PkgKbcCache.safe_span_slice(src, d.span), d)
+    }
+
+    /// Extracts a compact verified verification stub from expanded dependency source `exp_src`.
+    /// Fails closed (`eligible = false`) on `import lean.*`, `import std.proof`, macros, comptime
+    /// blocks, `sorry()` taint, or any self-parse error on the extracted stub!
+    pub pure fn extract_dep_verify_stub(exp_src Text) DepStubExtraction
+        ensures exp_src.len() == 0 => !result.eligible
+    {
+        if exp_src.len() == 0 {
+            return DepStubExtraction { eligible = false, stub_src = "" }
+        }
+        let parsed = match syntax.Parser.parse_source(exp_src) {
+            Ok(p) => p
+            Err(_) => { return DepStubExtraction { eligible = false, stub_src = "" } }
+        }
+        if syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
+            || VerifyFineCache.program_imports_lean(parsed.arena, parsed.program) {
+            return DepStubExtraction { eligible = false, stub_src = "" }
+        }
+        let staint = tv.SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program)
+        if staint.has_any_taint() {
+            return DepStubExtraction { eligible = false, stub_src = "" }
+        }
+        let arena = parsed.arena
+        let decls = parsed.program.decls
+        let b = text.TextBuilder.new()
+        var di = 0
+        while di < decls.len() {
+            match tv.arena_get_decl(arena, decls[di]) {
+                Some(d) => {
+                    let dk = d.kind.tag()
+                    if dk == syntax.DeclKind.DkMacro.tag() || dk == syntax.DeclKind.DkComptime.tag()
+                        || dk == syntax.DeclKind.DkMacroCall.tag() || d.is_comptime {
+                        return DepStubExtraction { eligible = false, stub_src = "" }
+                    }
+                    if dk == syntax.DeclKind.DkImport.tag() {
+                        di = d_inc(di)
+                        continue
+                    }
+                    if dk == syntax.DeclKind.DkRecord.tag() || dk == syntax.DeclKind.DkEnum.tag()
+                        || dk == syntax.DeclKind.DkUnion.tag() || dk == syntax.DeclKind.DkTypeAlias.tag()
+                        || dk == syntax.DeclKind.DkConst.tag() || dk == syntax.DeclKind.DkStaticVar.tag()
+                        || dk == syntax.DeclKind.DkExtern.tag() || dk == syntax.DeclKind.DkTrait.tag() {
+                        let raw_d = DepTautMetaCache.slice_top_decl_full(exp_src, arena, decls, di, d)
+                        if !raw_d.is_empty() { b.push_line(raw_d) }
+                    } else if dk == syntax.DeclKind.DkFn.tag() {
+                        if tv.SorryTaintAnalyzer.decl_has_direct_sorry(arena, d) {
+                            return DepStubExtraction { eligible = false, stub_src = "" }
+                        }
+                        if !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test") {
+                            let raw_fn = DepTautMetaCache.slice_top_decl_full(exp_src, arena, decls, di, d)
+                            let st = DepTautMetaCache.format_verify_fn_stub_raw(raw_fn, d)
+                            if !st.is_empty() { b.push_line(st) }
+                        }
+                    } else if dk == syntax.DeclKind.DkImpl.tag() {
+                        var smi = 0
+                        while smi < d.methods.len() {
+                            match tv.arena_get_decl(arena, d.methods[smi]) {
+                                Some(smd) => if tv.SorryTaintAnalyzer.decl_has_direct_sorry(arena, smd) {
+                                    return DepStubExtraction { eligible = false, stub_src = "" }
+                                }
+                                None => {}
+                            }
+                            smi = d_inc(smi)
+                        }
+                        let raw_impl = DepTautMetaCache.slice_top_decl_full(exp_src, arena, decls, di, d)
+                        // Preserve `impl Trait for Type` bodies verbatim so trait-law checks stay exact.
+                        if !d.target_name.is_empty() {
+                            if !raw_impl.is_empty() { b.push_line(raw_impl) }
+                        } else {
+                            let hdr_end = raw_impl.find("{") ?? -1
+                            if hdr_end > 0 {
+                                b.push(raw_impl[0..hdr_end].trim_end())
+                                b.push_line(" {")
+                                var mi = 0
+                                while mi < d.methods.len() {
+                                    match tv.arena_get_decl(arena, d.methods[mi]) {
+                                        Some(md) => {
+                                            if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                                && !md.is_ghost && !md.is_proof && !tv.attrs_has(md.attrs, "test") {
+                                                let mst = DepTautMetaCache.format_verify_fn_stub(exp_src, md)
+                                                if !mst.is_empty() {
+                                                    b.push("    ")
+                                                    b.push_line(mst)
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                    mi = d_inc(mi)
+                                }
+                                b.push_line("}")
+                            } else if !raw_impl.is_empty() {
+                                b.push_line(raw_impl)
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        let stub_out = b.finish()
+        // Fail-closed self-validation: never emit a stub that does not re-parse cleanly!
+        match syntax.Parser.parse_source(stub_out) {
+            Ok(sp) => if sp.errors.len() > 0 {
+                return DepStubExtraction { eligible = false, stub_src = "" }
+            }
+            Err(_) => { return DepStubExtraction { eligible = false, stub_src = "" } }
+        }
+        DepStubExtraction { eligible = true, stub_src = stub_out }
+    }
+
+    pure fn embed_len_entries_digest(lens List[tv.EmbedLenEntry]) Text {
+        if lens.len() == 0 {
+            return "no-embeds"
+        }
+        let b = text.TextBuilder.new()
+        b.push("embeds-v1")
+        var i = 0
+        while i < lens.len() {
+            b.push("|"); b.push(lens[i].name); b.push("="); b.push_int(lens[i].byte_len)
+            i = d_inc(i)
+        }
+        crypto.crypto_sha256_hex(b.finish())
+    }
+}

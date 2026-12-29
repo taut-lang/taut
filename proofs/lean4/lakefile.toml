@@ -1,6 +1,6 @@
 name = "taut_proofs"
 version = "0.1.0"
-defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness"]
+defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality", "MvsCowRefinement", "AlgebraicNumsMetatheory", "TautRtRuntimeSoundness", "Tier2PackagesSoundness", "Tier2AiGpuNnSoundness", "TautAiDosaMuonSoundness", "StdWave2Soundness", "FfiBoundaryAuditSoundness", "StdWave3Soundness", "Stage3NicheGpuStoreSoundness", "Stage3VerifierVelocitySoundness"]
 
 [[lean_lib]]
 name = "CoreTautSoundness"
@@ -40,3 +40,6 @@ name = "StdWave3Soundness"
 
 [[lean_lib]]
 name = "Stage3NicheGpuStoreSoundness"
+
+[[lean_lib]]
+name = "Stage3VerifierVelocitySoundness"

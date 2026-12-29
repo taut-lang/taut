@@ -696,3 +696,18 @@ In zero-heap systems codebases (`keel/` with 47 source files repeating `@mem.no_
 3. **Strict Monotonicity & Safety Firewall**:
    - File/impl propagation is restricted strictly to monotonic tightening policies (`mem.no_heap`, `mem.no_cow`, `mem.max_stack(N)`, `verify.checkfree`, `deny(...)`); weakening/trust attributes (`unsafe`, `verify.trusted`, `verify.assume`) are permanently barred at file/block scope.
    - Expanding `@file(...)` and `impl`-block attributes in a single AST-to-HIR normalization pass keeps effect checking, Perceus CoW checking, stack-budget auditing, proof receipts, LSP hover, and `D-70` `taut api check` strictly consistent.
+
+---
+
+## 2026-12-29 · Sprint A: Stage-3 Verifier Velocity (`.deptautmeta.json` Summary Reuse, `--verify-jobs` Parallel Sharding) & `tautc-s2` Peak RSS Reduction
+
+### Empirical Bottlenecks Uncovered
+1. **Eager empty-container heap allocation in Stage-3 KBC runtime ABI (`packages/taut-compiler/mir/kbc_rt_abi.taut`)**: `__mir_list_new` and `__mir_bytes_new` eagerly `malloc`ed backing arrays (`64 B` / `16 B`) on every empty `[]` / `Bytes` / `TextBuilder`, inflating `tautc-s2` peak footprint (`2.13 GiB` -> `1.04–1.08 GiB` after switching to lazy `cap=0, dat=null`) and amplifying `mir_validate` allocation churn (`45.11s -> 14.53s` alongside O(V+E) Tarjan SCC, streaming `PerceusPlanner.run_module_count`, and zero-clone comptime `AstArena`).
+2. **Whole-graph flattening & single-threaded verification**: Verifying downstream packages (`verify`, `mir`, `driver`) re-parsed, re-flattened, and re-verified unchanged upstream dependencies sequentially on 1 core.
+3. **Why earlier formal layers missed these defects & invariants added**:
+   - Stub extraction (`slice_top_decl_full`) initially sliced from `d.span.start` without walking back over preceding `@ffi.repr` / `@verify.lean` attributes, causing attributes on enum/fn declarations after `impl` blocks to drop on stub self-parse; fixed via `walk_back_over_attrs` + fail-closed `Parser.parse_source(stub_out)` validation.
+   - Multi-core sharding must preserve byte-for-byte deterministic equivalence with sequential callee-first execution even when a function's `ensures` fails; formalized via a two-phase speculative-prefix merge with a monotonic fail-closed mismatch latch (`prev_mismatch => result.mismatch`).
+   - All 21 soundness, tamper-invalidation, DAG-wave independence, deterministic shard equivalence, and Rule A-12 coverage non-interference theorems are mechanized in [`proofs/lean4/Stage3VerifierVelocitySoundness.lean`](../proofs/lean4/Stage3VerifierVelocitySoundness.lean) (`0 sorry`, standard Lean 4 axioms only).
+4. **Remaining Hotspot Roadmap (Sprint C Promotion)**:
+   - `MirType.is_rc_managed()` still returns `false` for `MtText` (`.rodata`-compatible C strings in Stage-3 KBC are not freed until process exit); adding negative-offset immortal headers on `.rodata` strings so heap `Text` participates in Perceus RC will cut long-lived process RSS another ~3–4×.
+   - Binary `.tautmeta` / `.deptautmeta` codecs (replacing JSON parse/stringify), per-function incremental replay without re-parsing unchanged files, and a persistent `tautd` daemon (eliminating per-invocation AST/Kova startup) are the direct path to `<100ms` incremental edit-check-run latency.

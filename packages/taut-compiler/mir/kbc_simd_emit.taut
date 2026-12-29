@@ -20,6 +20,35 @@ impl KbcEmitter {
         Ok(bs)
     }
 
+    /// Emits and encodes a single user function `mf` directly into wire bytes so the transient `KbcFnBuf`
+    /// is released immediately on return (peak live `KbcFnBuf` count = 1 instead of `N_funcs`).
+    pure fn emit_and_encode_user_fn(
+        self,
+        m MirModule,
+        mf MirFunc,
+        rt KbcRtSyms,
+        os_rt KbcOsSyms,
+        has_os Bool,
+        is_wasi Bool,
+        target_triple Text,
+        simd_ext_level Int
+    ) Result[Bytes, Text] {
+        var fbuf = if mf.is_extern && mf.name == "taut_rt_save_args_abi" {
+            build_rt_save_args_abi(rt.cli_args_blob)
+        } else if mf.is_extern && mf.name == "taut_rt_saved_argc_abi" {
+            build_rt_saved_argc_abi(rt.cli_args_blob)
+        } else if mf.is_extern && mf.name == "taut_rt_saved_argv_abi" {
+            build_rt_saved_argv_abi(rt.cli_args_blob)
+        } else if is_wasi && mf.is_extern && mf.name == "taut_sys_env" {
+            build_wasi_sys_env_alias(os_rt.getenv_idx, os_rt.empty_str_blob)
+        } else if has_os && mf.is_extern && mf.name.starts_with("__mir_os_") {
+            kbc_emit_os_helper_for_target(mf.name, rt, os_rt, is_wasi)?
+        } else {
+            self.emit_func(m, mf, rt, target_triple, simd_ext_level)?
+        }
+        encode_fn_buf(fbuf)
+    }
+
     /// Compiles a validated `MirModule` into Kova `.kbc` v1 bytes with explicit Kova SIMD capability level (`0|1|2`).
     pub pure fn emit_module_for_target_with_simd_ext(
         self,
@@ -38,6 +67,26 @@ impl KbcEmitter {
         match m.validate_ssa() {
             Ok(_) => {}
             Err(e) => { return Err(e) }
+        }
+        let bs = self.emit_module_prevalidated_for_target_with_simd_ext(m, target_triple, simd_ext_level)?
+        Ok(bs)
+    }
+
+    /// Streaming bit-exact KBC v1 emitter for modules already SSA-validated by `PerceusPlanner.run_module_count`
+    /// (proven bit-exact to buffered emission in `Stage3VerifierVelocitySoundness.thm_streaming_kbc_emit_bit_exact`).
+    pub pure fn emit_module_prevalidated_for_target_with_simd_ext(
+        self,
+        m MirModule,
+        target_triple Text,
+        simd_ext_level Int
+    ) Result[Bytes, Text]
+        ensures match result {
+        Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64
+        Err(_) => true
+    }
+    {
+        if m.ptr_bits != 32 && m.ptr_bits != 64 {
+            return Err("KBC emit fail-closed: unsupported MIR pointer width")
         }
         let user_nf = m.funcs.len()
         var user_save = -1
@@ -62,35 +111,17 @@ impl KbcEmitter {
         let rt_extra = KbcRtSyms.extra_helper_count(user_save, user_argc, user_argv)
         let os_rt = KbcOsSyms.allocate(user_nf + rt_extra, mir_inc(rt.cli_args_blob), target_triple, rt.cli_args_blob)
 
-        var fbs List[KbcFnBuf] = []
-        var fi = 0
-        while fi < user_nf {
-            let mf = m.funcs[fi]
-            let fbuf = if mf.is_extern && mf.name == "taut_rt_save_args_abi" {
-                build_rt_save_args_abi(rt.cli_args_blob)
-            } else if mf.is_extern && mf.name == "taut_rt_saved_argc_abi" {
-                build_rt_saved_argc_abi(rt.cli_args_blob)
-            } else if mf.is_extern && mf.name == "taut_rt_saved_argv_abi" {
-                build_rt_saved_argv_abi(rt.cli_args_blob)
-            } else if is_wasi && mf.is_extern && mf.name == "taut_sys_env" {
-                build_wasi_sys_env_alias(os_rt.getenv_idx, os_rt.empty_str_blob)
-            } else if has_os && mf.is_extern && mf.name.starts_with("__mir_os_") {
-                kbc_emit_os_helper_for_target(mf.name, rt, os_rt, is_wasi)?
-            } else {
-                self.emit_func(m, mf, rt, target_triple, simd_ext_level)?
-            }
-            fbs.push(fbuf)
-            fi = mir_inc(fi)
-        }
-        rt.append_helpers_for_target(fbs, user_save < 0, user_argc < 0, user_argv < 0, is_wasi, os_rt.write_idx)
+        // Build only the small fixed runtime/OS helper tail first so `total_nf` is exact without buffering user fns.
+        var helper_fbs List[KbcFnBuf] = []
+        rt.append_helpers_for_target(helper_fbs, user_save < 0, user_argc < 0, user_argv < 0, is_wasi, os_rt.write_idx)
         if has_os {
-            os_rt.append_helpers_for_target(rt, fbs, is_wasi)
+            os_rt.append_helpers_for_target(rt, helper_fbs, is_wasi)
         }
         if is_wasi && self.target_c_main && main_idx >= 0 {
-            fbs.push(build_wasi_start_wrapper(main_idx, os_rt.uexit_idx))
+            helper_fbs.push(build_wasi_start_wrapper(main_idx, os_rt.uexit_idx))
         }
 
-        let total_nf = fbs.len()
+        let total_nf = user_nf + helper_fbs.len()
         let has_wave7 = m.has_custom_sections()
         let kbc_flags = if has_wave7 { KBC_FLAG_EXT_META | KBC_FLAG_WAVE7_META } else { KBC_FLAG_EXT_META }
         var kbc = Bytes.with_capacity(256)
@@ -104,13 +135,21 @@ impl KbcEmitter {
         discard kbc_push_u32_le_checked(kbc, total_nf, "kbc fn_count")?
         discard kbc_push_lp_checked(kbc, m.name, "kbc mod name")?
 
-        fi = 0
-        while fi < total_nf {
-            var fb = fbs[fi]
-            let fbytes = encode_fn_buf(fb)?
-            fbs[fi] = fb
+        var fi = 0
+        while fi < user_nf {
+            let fbytes = self.emit_and_encode_user_fn(
+                m, m.funcs[fi], rt, os_rt, has_os, is_wasi, target_triple, simd_ext_level
+            )?
             kbc.append(fbytes)
             fi = mir_inc(fi)
+        }
+        var hi = 0
+        while hi < helper_fbs.len() {
+            var hfb = helper_fbs[hi]
+            let hbytes = encode_fn_buf(hfb)?
+            helper_fbs[hi] = hfb
+            kbc.append(hbytes)
+            hi = mir_inc(hi)
         }
 
         // Data blobs: NUL-terminated .rodata string literals + user @embed/.rodata blobs + unit-enum table (+ OS blobs)

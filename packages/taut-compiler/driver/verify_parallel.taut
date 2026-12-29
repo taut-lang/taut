@@ -1,0 +1,1225 @@
+// packages/taut-compiler/driver/verify_parallel.taut
+// Sprint A: Deterministic Multi-Core Parallel Function-Shard Verification (`--verify-jobs <N>` / `TAUT_VERIFY_JOBS`).
+//
+// Soundness & Determinism (formally proved in `proofs/lean4/Stage3VerifierVelocitySoundness.lean`):
+//   - Round-robin shard partition (`shard_owner(rank, num_shards) = rank % num_shards`) is total and disjoint.
+//   - Two-phase speculative-prefix merge:
+//       Phase 1: Parallel isolated `tautc __verify-shard` subprocesses (zero shared mutable RC state,
+//                zero data races, bounded per-worker RSS reclaimed on exit) verify each shard against the
+//                exact speculative prefix `E_before(i)` of `ensures`-bearing functions preceding `i` in `order`.
+//       Phase 2: Coordinator walks `order` in EXACT canonical sequence `0..N-1`. Whenever every earlier
+//                speculated `ensures` actually verified (`!any_ensures_mismatch`) and the worker returned
+//                `ok == true`, the worker saw the EXACT same `verified_ensures` set as sequential execution
+//                and its exact `ProofEntry`/`ClauseOutcome`/`CachedFnProofSeed` outcome is replayed in O(1).
+//                On ANY failure or ensures mismatch, coordinator fails closed (`any_ensures_mismatch = true`)
+//                and re-verifies live sequentially with the true `verified_ensures` set!
+//   - Guarantees 100% byte-for-byte identical output between `--verify-jobs 1` and `--verify-jobs N`.
+
+import std.crypto
+import std.encoding.json
+import std.os.args
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.sync
+import std.text
+import taut_compiler.loader
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub const VERIFY_SHARD_SPEC_SCHEMA Text = "taut-verify-shard-spec-v1"
+pub const VERIFY_SHARD_OUT_SCHEMA Text = "taut-verify-shard-out-v1"
+pub const VERIFY_PARALLEL_MIN_FNS Int = 24
+pub const VERIFY_PARALLEL_MAX_WORKERS Int = 12
+
+pub record SpeculatedEnsuresPlan {
+    pub mask   List[Bool]
+    pub qnames List[Text]
+}
+
+pub record ParallelShardBatch {
+    pub outcomes_by_oi     List[Option[tv.ShardFnOutcome]]
+    pub speculated_ensures List[Bool]
+    pub num_shards_used    Int
+}
+
+pub record EntryCachedVerifyResult {
+    pub report             tv.VerifyReport
+    pub is_target_dep      Bool
+    pub target_key         Text
+    pub entry_tautmeta_hit Bool
+    pub entry_fns_cached   Int
+    pub entry_fns_verified Int
+}
+
+pub record DepPrefixCoreOut {
+    pub report      tv.VerifyReport
+    pub own_ve      List[Text]
+    pub own_trap    List[Text]
+    pub own_frames  List[tv.FnFrameSummary]
+    pub saved_seeds List[tv.CachedFnProofSeed]
+    pub active_cnt  Int
+}
+
+pub record ParallelFnStepResult {
+    pub seed     Option[tv.CachedFnProofSeed]
+    pub mismatch Bool
+}
+
+pub record VerifyParallelRunner {}
+
+impl VerifyParallelRunner {
+    /// Deterministic round-robin shard assignment (`0 <= shard < num_shards`).
+    pub pure fn shard_owner(rank Int, num_shards Int) Int
+        requires rank >= 0 && num_shards >= 1
+        ensures result >= 0 && result < num_shards
+    {
+        let r = rank % num_shards
+        if r >= 0 && r < num_shards { r } else { 0 }
+    }
+
+    /// Resolves effective `--verify-jobs` worker count:
+    ///   1. Explicit `--verify-jobs <N>` (`1..=256`)
+    ///   2. `TAUT_VERIFY_JOBS` env var (strictly validated `1..=256`, fail-closed on invalid)
+    ///   3. Explicit `--max-jobs <N>` / `TAUT_MAX_JOBS` (clamped `1..=8`)
+    ///   4. Host default `min(default_cap, max(1, hw_concurrency / 2))`
+    pub fn resolve_verify_jobs(opts CompileOptions, default_cap Int = 4) Result[VerifyJobLimit, Text]
+        ensures match result { Ok(_) => default_cap >= 1, Err(_) => true }
+    {
+        if default_cap < 1 {
+            return Err("error: invalid verify-jobs default cap")
+        }
+        match opts.verify_jobs {
+            Some(lim) => { return Ok(lim) }
+            None => {}
+        }
+        let raw_env = (env.Env.get("TAUT_VERIFY_JOBS") ?? "").trim()
+        if !raw_env.is_empty() {
+            match raw_env.parse_int() {
+                Ok(n) => match VerifyJobLimit.try_from(n) {
+                    Some(lim) => { return Ok(lim) }
+                    None => {
+                        return Err(
+                            "error: invalid `TAUT_VERIFY_JOBS=" ++ raw_env
+                            ++ "` (expected integer in 1..=256)"
+                        )
+                    }
+                }
+                Err(_) => {
+                    return Err(
+                        "error: invalid `TAUT_VERIFY_JOBS=" ++ raw_env
+                        ++ "` (expected integer >= 1)"
+                    )
+                }
+            }
+        }
+        match opts.max_jobs {
+            Some(ml) => {
+                let c = if ml.raw() > 8 { 8 } else { ml.raw() }
+                return Ok(VerifyJobLimit.try_from(c) ?? VerifyJobLimit.from(1))
+            }
+            None => {}
+        }
+        let max_env = (env.Env.get("TAUT_MAX_JOBS") ?? "").trim()
+        if !max_env.is_empty() {
+            match max_env.parse_int() {
+                Ok(n) => {
+                    if n >= 1 && n <= 256 {
+                        let c = if n > 8 { 8 } else { n }
+                        return Ok(VerifyJobLimit.try_from(c) ?? VerifyJobLimit.from(1))
+                    }
+                }
+                // @allow(silent_err_swallow: JobserverPool.resolve_limit validates TAUT_MAX_JOBS)
+                Err(_) => {}
+            }
+        }
+        let hw = sync.hw_concurrency()
+        let half = hw / 2
+        let capped = if half <= 1 { 1 } else if half > default_cap { default_cap } else { half }
+        Ok(VerifyJobLimit.try_from(capped) ?? VerifyJobLimit.from(1))
+    }
+
+    /// Resolves the active `tautc` executable for spawning isolated parallel worker subprocesses.
+    /// Returns `fallback` (empty string by default) when invoked from a unit-test harness binary.
+    pub fn resolve_self_tautc_bin(fallback Text = "") Text
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        var out = ""
+        let env_bin = (env.Env.get("TAUTC_SELF_BIN") ?? "").trim()
+        if env_bin.len() >= 1 && fs.is_file(env_bin) {
+            out = env_bin
+        }
+        if out.len() == 0 {
+            let raw = args.raw_args()
+            if raw.len() > 0 {
+                let argv0 = raw[0].trim()
+                if argv0.len() >= 1 {
+                    let base = loader.PathUtil.file_name(argv0)
+                    if base.contains("tautc") && !base.contains("test_bin") && fs.is_file(argv0) {
+                        out = argv0
+                    }
+                }
+            }
+        }
+        if out.len() >= 1 || fallback.len() == 0 { out } else { fallback }
+    }
+
+    pure fn outcome_to_json_obj(o tv.ShardFnOutcome) json.JsonValue {
+        json.JsonValue.object()
+        .set("order_idx", json.JInt(o.order_idx))
+        .set("fn_name", json.JStr(o.fn_name))
+        .set("ok", json.JBool(o.ok))
+        .set("ensures_verified", json.JBool(o.ensures_verified))
+        .set("seed", VerifyFineCache.seed_to_json_obj(o.seed))
+        .set("proof_tiers", VerifyFineCache.ints_to_jarr(o.proof_tiers))
+        .set("proof_details", VerifyFineCache.texts_to_jarr(o.proof_details))
+        .set("proof_lines", VerifyFineCache.ints_to_jarr(o.proof_lines))
+        .set("clause_kinds", VerifyFineCache.ints_to_jarr(o.clause_kinds))
+        .set("clause_statuses", VerifyFineCache.ints_to_jarr(o.clause_statuses))
+        .set("clause_details", VerifyFineCache.texts_to_jarr(o.clause_details))
+        .set("clause_lines", VerifyFineCache.ints_to_jarr(o.clause_lines))
+    }
+
+    pure fn jarr_to_texts(jv json.JsonValue, field Text) Option[List[Text]] {
+        match jv.get(field) {
+            Some(json.JArr(arr)) => {
+                var out List[Text] = []
+                var i = 0
+                while i < arr.len() {
+                    match arr[i] {
+                        json.JStr(s) => out.push(s)
+                        _ => { return None }
+                    }
+                    i = d_inc(i)
+                }
+                Some(out)
+            }
+            _ => None
+        }
+    }
+
+    pure fn outcome_from_json_obj(jv json.JsonValue) Option[tv.ShardFnOutcome] {
+        let oi = jv.get_int("order_idx") ?? return None
+        let fn_name = jv.get_str("fn_name") ?? return None
+        let ok = jv.get_bool("ok") ?? return None
+        let ens_v = jv.get_bool("ensures_verified") ?? return None
+        let sj = jv.get("seed") ?? return None
+        let seed = VerifyFineCache.seed_from_json_obj(sj) ?? return None
+        let pt = VerifyFineCache.jarr_to_ints(jv, "proof_tiers") ?? return None
+        let pd = VerifyParallelRunner.jarr_to_texts(jv, "proof_details") ?? return None
+        let pl = VerifyFineCache.jarr_to_ints(jv, "proof_lines") ?? return None
+        let ck = VerifyFineCache.jarr_to_ints(jv, "clause_kinds") ?? return None
+        let cs = VerifyFineCache.jarr_to_ints(jv, "clause_statuses") ?? return None
+        let cd = VerifyParallelRunner.jarr_to_texts(jv, "clause_details") ?? return None
+        let cl = VerifyFineCache.jarr_to_ints(jv, "clause_lines") ?? return None
+        if oi < 0 || pt.len() != pd.len() || pt.len() != pl.len()
+            || ck.len() != cs.len() || ck.len() != cd.len() || ck.len() != cl.len() {
+            return None
+        }
+        Some(tv.ShardFnOutcome {
+                order_idx = oi
+                fn_name = fn_name
+                ok = ok
+                ensures_verified = ens_v
+                seed = seed
+                proof_tiers = pt
+                proof_details = pd
+                proof_lines = pl
+                clause_kinds = ck
+                clause_statuses = cs
+                clause_details = cd
+                clause_lines = cl
+        })
+    }
+
+    pub pure fn serialize_shard_outcomes(outcomes List[tv.ShardFnOutcome]) Text {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < outcomes.len() {
+            arr.push(VerifyParallelRunner.outcome_to_json_obj(outcomes[i]))
+            i = d_inc(i)
+        }
+        json.JsonValue.object()
+        .set("schema", json.JStr(VERIFY_SHARD_OUT_SCHEMA))
+        .set("outcomes", json.JArr(arr))
+        .stringify()
+    }
+
+    pub pure fn parse_shard_outcomes(raw Text) Option[List[tv.ShardFnOutcome]]
+        ensures match result { Some(_) => raw.len() > 0, None => true }
+    {
+        if raw.len() == 0 { return None }
+        let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
+        if (jv.get_str("schema") ?? "") != VERIFY_SHARD_OUT_SCHEMA { return None }
+        match jv.get("outcomes") {
+            Some(json.JArr(arr)) => {
+                var out List[tv.ShardFnOutcome] = []
+                var i = 0
+                while i < arr.len() {
+                    let item = VerifyParallelRunner.outcome_from_json_obj(arr[i]) ?? return None
+                    out.push(item)
+                    i = d_inc(i)
+                }
+                Some(out)
+            }
+            _ => None
+        }
+    }
+
+    /// Computes for each `order[oi]` whether the function declares `ensures` and is NOT `sorry`-tainted,
+    /// matching the exact speculative prefix `E_before(oi)` used by Phase-1 workers and checked in Phase-2.
+    pub pure fn compute_speculated_ensures_mask(
+        norm_p syntax.ParseOutput,
+        order List[tv.VerifyOrderEntry],
+        sorry_taint tv.SorryTaintReport
+    ) SpeculatedEnsuresPlan
+        ensures order.len() == 0 => result.mask.len() == 0
+    {
+        if order.len() == 0 {
+            return SpeculatedEnsuresPlan { mask = [], qnames = [] }
+        }
+        var mask List[Bool] = []
+        var qnames List[Text] = []
+        var oi = 0
+        while oi < order.len() {
+            let ent = order[oi]
+            var spec_ens = false
+            var qn = ""
+            if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                    Some(d) => {
+                        if !ent.is_method {
+                            qn = d.name
+                            if d.body.len() > 0 && tv.decl_has_ensures_spec(d)
+                                && !sorry_taint.is_tainted(qn)
+                                && !tv.SorryTaintAnalyzer.decl_has_direct_sorry(norm_p.arena, d) {
+                                spec_ens = true
+                            }
+                        } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                Some(md) => {
+                                    qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                    if md.body.len() > 0 && tv.decl_has_ensures_spec(md)
+                                        && !sorry_taint.is_tainted(qn)
+                                        && !tv.SorryTaintAnalyzer.decl_has_direct_sorry(norm_p.arena, md) {
+                                        spec_ens = true
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            mask.push(spec_ens)
+            qnames.push(qn)
+            oi = d_inc(oi)
+        }
+        SpeculatedEnsuresPlan { mask = mask, qnames = qnames }
+    }
+
+    /// Executes one worker shard `shard_id` out of `num_shards` over `uncached_order_indices` cleanly in-process.
+    pure fn run_single_shard_pure(
+        norm_p syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        pre_verified_ensures List[Text],
+        pre_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int,
+        uncached_order_indices List[Int],
+        shard_id Int,
+        num_shards Int
+    ) List[tv.ShardFnOutcome]
+        ensures (num_shards < 1 || shard_id < 0 || shard_id >= num_shards) => result.len() == 0
+    {
+        var out List[tv.ShardFnOutcome] = []
+        if num_shards < 1 || shard_id < 0 || shard_id >= num_shards {
+            return out
+        }
+        var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
+        sess.l0.dep_prefix_end_line = dep_prefix_end_line
+        sess.l0.seed_verified_dep_summaries(pre_verified_ensures, pre_may_trap, dep_frames)
+        let order = tv.compute_callee_first_verify_order(norm_p.arena, norm_p.program)
+        let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(norm_p.arena, norm_p.program)
+        let spec_plan = VerifyParallelRunner.compute_speculated_ensures_mask(
+            norm_p, order, sorry_taint
+        )
+        let spec_mask = spec_plan.mask
+        let spec_qnames = spec_plan.qnames
+        var uncached_rank = List.filled(if order.len() > 0 { order.len() } else { 1 }, -1)
+        var ui = 0
+        while ui < uncached_order_indices.len() {
+            let idx = uncached_order_indices[ui]
+            if idx >= 0 && idx < uncached_rank.len() {
+                uncached_rank[idx] = ui
+            }
+            ui = d_inc(ui)
+        }
+        var oi = 0
+        while oi < order.len() {
+            let ent = order[oi]
+            let rk = if oi < uncached_rank.len() { uncached_rank[oi] } else { -1 }
+            let mine = rk >= 0 && VerifyParallelRunner.shard_owner(rk, num_shards) == shard_id
+            if mine && ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                    Some(d) => {
+                        if !ent.is_method {
+                            if dep_prefix_end_line <= 0 || d.span.line > dep_prefix_end_line {
+                                let has_ens = tv.decl_has_ensures_spec(d)
+                                out.push(
+                                    sess.l0.verify_single_fn_shard_outcome(
+                                        norm_p.arena, "", d, None, sess.types_idx, has_ens, oi
+                                    )
+                                )
+                            }
+                        } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                Some(md) => {
+                                    if dep_prefix_end_line <= 0 || md.span.line > dep_prefix_end_line {
+                                        let has_ens = tv.decl_has_ensures_spec(md)
+                                        out.push(
+                                            sess.l0.verify_single_fn_shard_outcome(
+                                                norm_p.arena, d.name, md, Some(d), sess.types_idx, has_ens, oi
+                                            )
+                                        )
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            // Advance exact speculative prefix `E_before(oi + 1)` so every subsequent fn in this shard
+            // sees the exact same `verified_ensures` set as sequential execution when earlier fns succeed.
+            if oi < spec_mask.len() && oi < spec_qnames.len() && spec_mask[oi] && !spec_qnames[oi].is_empty() {
+                sess.l0.mark_verified_ensures_pub(spec_qnames[oi])
+            }
+            oi = d_inc(oi)
+        }
+        out
+    }
+
+    /// Pure deterministic in-process sharded verification executing the EXACT same two-phase
+    /// speculative-prefix shard partition + fail-closed sequential fallback as multi-core subprocess
+    /// verification. Guarantees bit-exact equivalence (`num_shards=1` == `num_shards=2` == `num_shards=4`).
+    pub pure fn verify_sharded_in_process(
+        parsed syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        num_shards Int
+    ) tv.VerifyReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
+        if num_shards <= 1 {
+            return tv.PureVerifier.check_parsed_with_options(parsed, exp_src, vopts)
+        }
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        let order = tv.compute_callee_first_verify_order(norm_p.arena, norm_p.program)
+        let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(norm_p.arena, norm_p.program)
+        let spec_plan = VerifyParallelRunner.compute_speculated_ensures_mask(norm_p, order, sorry_taint)
+        let spec_mask = spec_plan.mask
+        var all_indices List[Int] = []
+        var ai = 0
+        while ai < order.len() {
+            all_indices.push(ai)
+            ai = d_inc(ai)
+        }
+        var by_oi List[Option[tv.ShardFnOutcome]] = List.filled(if order.len() > 0 { order.len() } else { 1 }, None)
+        var sid = 0
+        while sid < num_shards {
+            let s_outs = VerifyParallelRunner.run_single_shard_pure(
+                norm_p, exp_src, vopts, [], [], [], 0, all_indices, sid, num_shards
+            )
+            var ki = 0
+            while ki < s_outs.len() {
+                let item = s_outs[ki]
+                if item.order_idx >= 0 && item.order_idx < by_oi.len() {
+                    by_oi[item.order_idx] = Some(item)
+                }
+                ki = d_inc(ki)
+            }
+            sid = d_inc(sid)
+        }
+        var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
+        var any_ens_mismatch = false
+        var oi = 0
+        while oi < order.len() {
+            let ent = order[oi]
+            let was_spec = oi < spec_mask.len() && spec_mask[oi]
+            if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                    Some(d) => {
+                        if !ent.is_method {
+                            var accepted = false
+                            if !any_ens_mismatch && oi < by_oi.len() {
+                                match by_oi[oi] {
+                                    Some(sh) => if sh.ok && (!was_spec || sh.ensures_verified) {
+                                        sess.l0.apply_shard_fn_outcome(norm_p.arena, d, sh)
+                                        accepted = true
+                                    }
+                                    None => {}
+                                }
+                            }
+                            if !accepted {
+                                if was_spec { any_ens_mismatch = true }
+                                let has_ens = tv.decl_has_ensures_spec(d)
+                                discard sess.l0.verify_single_fn_incremental(
+                                    norm_p.arena,
+                                    "",
+                                    d,
+                                    sess.types_idx,
+                                    has_ens
+                                )
+                                if has_ens && !sess.l0.has_verified_ensures_pub(d.name) {
+                                    any_ens_mismatch = true
+                                }
+                            }
+                        } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                Some(md) => {
+                                    let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                    var accepted = false
+                                    if !any_ens_mismatch && oi < by_oi.len() {
+                                        match by_oi[oi] {
+                                            Some(sh) => if sh.ok && (!was_spec || sh.ensures_verified) {
+                                                sess.l0.apply_shard_fn_outcome(norm_p.arena, md, sh)
+                                                accepted = true
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    if !accepted {
+                                        if was_spec { any_ens_mismatch = true }
+                                        let has_ens = tv.decl_has_ensures_spec(md)
+                                        discard sess.l0.verify_single_fn_with_enclosing(
+                                            norm_p.arena, d.name, md, Some(d), sess.types_idx, has_ens
+                                        )
+                                        if has_ens && !sess.l0.has_verified_ensures_pub(qn) {
+                                            any_ens_mismatch = true
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            oi = d_inc(oi)
+        }
+        tv.PureVerifier.finish_incremental(norm_p, exp_src, [], sess)
+    }
+
+    pure fn serialize_shard_spec(
+        src_path Text,
+        vopts tv.VerifyOptions,
+        pre_verified_ensures List[Text],
+        pre_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int,
+        uncached_indices List[Int],
+        num_shards Int
+    ) Text {
+        var emb_arr List[json.JsonValue] = []
+        var ei = 0
+        while ei < vopts.embed_lens.len() {
+            emb_arr.push(
+                json.JsonValue.object()
+                .set("name", json.JStr(vopts.embed_lens[ei].name))
+                .set("len", json.JInt(vopts.embed_lens[ei].byte_len))
+            )
+            ei = d_inc(ei)
+        }
+        var fr_arr List[json.JsonValue] = []
+        var fi = 0
+        while fi < dep_frames.len() {
+            fr_arr.push(DepTautMetaCache.frame_to_json_obj(dep_frames[fi]))
+            fi = d_inc(fi)
+        }
+        json.JsonValue.object()
+        .set("schema", json.JStr(VERIFY_SHARD_SPEC_SCHEMA))
+        .set("src_path", json.JStr(src_path))
+        .set("strict_overflow", json.JBool(vopts.strict_overflow))
+        .set("max_z3_per_fn", json.JInt(vopts.max_z3_per_fn))
+        .set("ptr_width_bits", json.JInt(vopts.ptr_width_bits))
+        .set("dep_prefix_end_line", json.JInt(dep_prefix_end_line))
+        .set("num_shards", json.JInt(num_shards))
+        .set("embed_lens", json.JArr(emb_arr))
+        .set("pre_verified_ensures", VerifyFineCache.texts_to_jarr(pre_verified_ensures))
+        .set("pre_may_trap", VerifyFineCache.texts_to_jarr(pre_may_trap))
+        .set("dep_frames", json.JArr(fr_arr))
+        .set("uncached_indices", VerifyFineCache.ints_to_jarr(uncached_indices))
+        .stringify()
+    }
+
+    /// Spawns `n_shards` concurrent `tautc __verify-shard` subprocesses (shell-injection-safe via
+    /// positional arguments `$1..$4`) and collects their deterministic `ShardFnOutcome` table.
+    /// Fails closed to `None` on any spawn/IO/parse error so the caller falls back seamlessly to sequential.
+    pub fn run_parallel_shards_subprocess(
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        order_len Int,
+        uncached_indices List[Int],
+        spec_mask List[Bool],
+        pre_verified_ensures List[Text],
+        pre_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int,
+        n_jobs Int
+    ) Option[ParallelShardBatch]
+        ensures match result { Some(b) => b.num_shards_used >= 2, None => true }
+    {
+        if n_jobs < 2 || uncached_indices.len() < VERIFY_PARALLEL_MIN_FNS || order_len <= 0 {
+            return None
+        }
+        let self_bin = VerifyParallelRunner.resolve_self_tautc_bin()
+        if self_bin.is_empty() {
+            return None
+        }
+        let max_by_work = uncached_indices.len() / 8
+        var n_shards = if n_jobs < max_by_work { n_jobs } else { max_by_work }
+        if n_shards > VERIFY_PARALLEL_MAX_WORKERS { n_shards = VERIFY_PARALLEL_MAX_WORKERS }
+        if n_shards < 2 { return None }
+
+        let wd = match make_unique_temp_dir("tautc_vshard") {
+            Ok(d) => d
+            Err(_) => { return None }
+        }
+        let src_path = loader.PathUtil.join(wd, "source.taut")
+        let spec_path = loader.PathUtil.join(wd, "spec.json")
+        if fs.write(src_path, exp_src).is_err() {
+            remove_temp_dir_best_effort(wd)
+            return None
+        }
+        let spec_json = VerifyParallelRunner.serialize_shard_spec(
+            src_path, vopts, pre_verified_ensures, pre_may_trap, dep_frames,
+            dep_prefix_end_line, uncached_indices, n_shards
+        )
+        if fs.write(spec_path, spec_json).is_err() {
+            remove_temp_dir_best_effort(wd)
+            return None
+        }
+        let max_live = if exp_src.len() > 3500000 {
+            1
+        } else if exp_src.len() > 1500000 && n_shards > 2 {
+            2
+        } else {
+            n_shards
+        }
+        let sh_script = "bin=\"$1\"; spec=\"$2\"; wd=\"$3\"; n=\"$4\"; lim=\"$5\"; i=0; rc=0; while [ \"$i\" -lt \"$n\" ]; do pids=\"\"; c=0; while [ \"$c\" -lt \"$lim\" ] && [ \"$i\" -lt \"$n\" ]; do TAUT_VERIFY_JOBS=1 \"$bin\" __verify-shard \"$spec\" \"$i\" \"$wd/out_$i.json\" & pids=\"$pids $!\"; i=$((i + 1)); c=$((c + 1)); done; for p in $pids; do wait \"$p\" || rc=1; done; done; exit \"$rc\""
+        let res = process.Process.spawn_capture(
+            "sh",
+            ["-c", sh_script, "_", self_bin, spec_path, wd, text.from_int(n_shards), text.from_int(max_live)]
+        )
+        if !res.is_ok() {
+            remove_temp_dir_best_effort(wd)
+            return None
+        }
+        var by_oi List[Option[tv.ShardFnOutcome]] = List.filled(order_len, None)
+        var sid = 0
+        while sid < n_shards {
+            let out_fp = loader.PathUtil.join(wd, "out_" ++ text.from_int(sid) ++ ".json")
+            let raw_o = match fs.read(out_fp) {
+                Ok(s) => s
+                Err(_) => {
+                    remove_temp_dir_best_effort(wd)
+                    return None
+                }
+            }
+            let outs = match VerifyParallelRunner.parse_shard_outcomes(raw_o) {
+                Some(v) => v
+                None => {
+                    remove_temp_dir_best_effort(wd)
+                    return None
+                }
+            }
+            var ki = 0
+            while ki < outs.len() {
+                let item = outs[ki]
+                if item.order_idx >= 0 && item.order_idx < by_oi.len() {
+                    by_oi[item.order_idx] = Some(item)
+                }
+                ki = d_inc(ki)
+            }
+            sid = d_inc(sid)
+        }
+        remove_temp_dir_best_effort(wd)
+        Some(ParallelShardBatch {
+                outcomes_by_oi = by_oi
+                speculated_ensures = spec_mask
+                num_shards_used = n_shards
+        })
+    }
+
+    /// Internal worker CLI entrypoint: `tautc __verify-shard <spec.json> <shard_id> <out.json>`.
+    pub fn run_shard_worker_cli(argv List[Text]) Int
+        ensures result >= 0
+    {
+        if argv.len() != 4 {
+            io.eprintln("error: internal `__verify-shard` expects <spec.json> <shard_id> <out.json>")
+            return 2
+        }
+        let spec_path = argv[1]
+        let shard_id = match argv[2].trim().parse_int() {
+            Ok(v) => v
+            Err(_) => { return 2 }
+        }
+        let out_path = argv[3]
+        let raw_spec = match fs.read(spec_path) {
+            Ok(s) => s
+            Err(_) => { return 1 }
+        }
+        let jv = match json.JsonValue.parse(raw_spec) {
+            Ok(v) => v
+            Err(_) => { return 1 }
+        }
+        if (jv.get_str("schema") ?? "") != VERIFY_SHARD_SPEC_SCHEMA { return 1 }
+        let src_path = jv.get_str("src_path") ?? return 1
+        let strict_ov = jv.get_bool("strict_overflow") ?? false
+        let max_z3 = jv.get_int("max_z3_per_fn") ?? 0
+        let ptr_bits = jv.get_int("ptr_width_bits") ?? 64
+        let dep_end_line = jv.get_int("dep_prefix_end_line") ?? 0
+        let num_shards = jv.get_int("num_shards") ?? 1
+        let pre_ens = VerifyParallelRunner.jarr_to_texts(jv, "pre_verified_ensures") ?? []
+        let pre_trap = VerifyParallelRunner.jarr_to_texts(jv, "pre_may_trap") ?? []
+        let uncached = VerifyFineCache.jarr_to_ints(jv, "uncached_indices") ?? []
+        var emb_lens List[tv.EmbedLenEntry] = []
+        match jv.get("embed_lens") {
+            Some(json.JArr(arr)) => {
+                var ei = 0
+                while ei < arr.len() {
+                    let en = arr[ei].get_str("name") ?? ""
+                    let el = arr[ei].get_int("len") ?? 0
+                    if !en.is_empty() && el >= 0 {
+                        emb_lens.push(tv.EmbedLenEntry { name = en, byte_len = el })
+                    }
+                    ei = d_inc(ei)
+                }
+            }
+            _ => {}
+        }
+        var dep_frames List[tv.FnFrameSummary] = []
+        match jv.get("dep_frames") {
+            Some(json.JArr(farr)) => {
+                var fi = 0
+                while fi < farr.len() {
+                    match DepTautMetaCache.frame_from_json_obj(farr[fi]) {
+                        Some(fr) => dep_frames.push(fr)
+                        None => {}
+                    }
+                    fi = d_inc(fi)
+                }
+            }
+            _ => {}
+        }
+        let exp_src = match fs.read(src_path) {
+            Ok(s) => s
+            Err(_) => { return 1 }
+        }
+        let parsed = match syntax.Parser.parse_source(exp_src) {
+            Ok(p) => p
+            Err(_) => { return 1 }
+        }
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        let base_vo = if strict_ov { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
+        let vopts = base_vo.with_max_z3_per_fn(max_z3).with_ptr_width_bits(ptr_bits).with_embed_lens(emb_lens)
+        let outs = VerifyParallelRunner.run_single_shard_pure(
+            norm_p, exp_src, vopts, pre_ens, pre_trap, dep_frames, dep_end_line, uncached, shard_id, num_shards
+        )
+        match fs.write(out_path, VerifyParallelRunner.serialize_shard_outcomes(outs)) {
+            Ok(_) => 0
+            Err(_) => 1
+        }
+    }
+
+    /// Runs multi-core parallel shards (or sequential fallback) on an already-parsed program,
+    /// skipping any verified dependency stub declarations at `span.line <= dep_prefix_end_line` and
+    /// pre-seeding `verified_ensures`, `may_trap`, and exact `FnFrameSummary` records from `.deptautmeta.json`.
+    pub fn verify_parsed_with_dep_prefix_impl(
+        parsed syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        opts CompileOptions,
+        dep_verified_ensures List[Text],
+        dep_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int
+    ) DepPrefixCoreOut
+        ensures result.active_cnt >= 0
+    {
+        VerifyParallelRunner.verify_parsed_with_dep_prefix_core(
+            parsed, exp_src, vopts, opts, dep_verified_ensures, dep_may_trap, dep_frames, dep_prefix_end_line
+        )
+    }
+
+    fn verify_parsed_with_dep_prefix_core(
+        parsed syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        opts CompileOptions,
+        dep_verified_ensures List[Text],
+        dep_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int
+    ) DepPrefixCoreOut
+        ensures result.active_cnt >= 0
+    {
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
+        sess.l0.dep_prefix_end_line = dep_prefix_end_line
+        sess.l0.seed_verified_dep_summaries(dep_verified_ensures, dep_may_trap, dep_frames)
+        // Propagate real dep frames onto `sess.hir.frames` so EffectAnalyzer / SafetyChecker see real frames!
+        if dep_frames.len() > 0 {
+            sess.hir.frames = sess.l0.frame_summaries
+        }
+        let order = tv.compute_callee_first_verify_order(norm_p.arena, norm_p.program)
+        let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(norm_p.arena, norm_p.program)
+        let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(norm_p.arena, norm_p.program)
+        let has_lean = VerifyFineCache.program_imports_lean(norm_p.arena, norm_p.program)
+        let n_jobs = match VerifyParallelRunner.resolve_verify_jobs(opts) {
+            Ok(lim) => lim.raw()
+            Err(_) => 1
+        }
+
+        // Collect all entry-package order indices (`span.line > dep_prefix_end_line`) to verify live!
+        var active_indices List[Int] = []
+        var oi = 0
+        while oi < order.len() {
+            let ent = order[oi]
+            if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                    Some(d) => {
+                        if !ent.is_method {
+                            if d.body.len() > 0 && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
+                                && (dep_prefix_end_line <= 0 || d.span.line > dep_prefix_end_line) {
+                                active_indices.push(oi)
+                            }
+                        } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                Some(md) => {
+                                    if md.body.len() > 0 && !md.is_ghost && !md.is_proof
+                                        && !tv.attrs_has(md.attrs, "test")
+                                        && (dep_prefix_end_line <= 0 || md.span.line > dep_prefix_end_line) {
+                                        active_indices.push(oi)
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            oi = d_inc(oi)
+        }
+
+        var batch_opt Option[ParallelShardBatch] = None
+        if n_jobs > 1 && active_indices.len() >= VERIFY_PARALLEL_MIN_FNS && !has_std_proof && !has_lean {
+            let spec_plan = VerifyParallelRunner.compute_speculated_ensures_mask(norm_p, order, sorry_taint)
+            let spec_mask = spec_plan.mask
+            batch_opt = VerifyParallelRunner.run_parallel_shards_subprocess(
+                exp_src, vopts, order.len(), active_indices, spec_mask,
+                dep_verified_ensures, dep_may_trap, dep_frames, dep_prefix_end_line, n_jobs
+            )
+        }
+
+        var own_ve List[Text] = []
+        var own_trap List[Text] = []
+        var own_names List[Text] = []
+        var saved_seeds List[tv.CachedFnProofSeed] = []
+        var any_ens_mismatch = false
+        oi = 0
+        while oi < order.len() {
+            let ent = order[oi]
+            if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                    Some(d) => {
+                        if !ent.is_method {
+                            if dep_prefix_end_line <= 0 || d.span.line > dep_prefix_end_line {
+                                own_names.push(d.name)
+                                let has_ens = tv.decl_has_ensures_spec(d)
+                                let step = VerifyParallelRunner.run_or_replay_parallel_fn(
+                                    norm_p.arena, "", d, d.name, has_ens, sess, batch_opt, oi, any_ens_mismatch
+                                )
+                                any_ens_mismatch = step.mismatch
+                                match step.seed {
+                                    Some(fs) => { saved_seeds.push(fs) }
+                                    None => {}
+                                }
+                                if has_ens && sess.l0.has_verified_ensures_pub(d.name) {
+                                    own_ve.push(d.name)
+                                }
+                            }
+                        } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                Some(md) => {
+                                    if dep_prefix_end_line <= 0 || md.span.line > dep_prefix_end_line {
+                                        let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                        own_names.push(qn)
+                                        let has_ens = tv.decl_has_ensures_spec(md)
+                                        let step_m = VerifyParallelRunner.run_or_replay_parallel_fn(
+                                            norm_p.arena, d.name, md, qn, has_ens, sess, batch_opt, oi, any_ens_mismatch
+                                        )
+                                        any_ens_mismatch = step_m.mismatch
+                                        match step_m.seed {
+                                            Some(fs) => { saved_seeds.push(fs) }
+                                            None => {}
+                                        }
+                                        if has_ens && sess.l0.has_verified_ensures_pub(qn) {
+                                            own_ve.push(qn)
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            oi = d_inc(oi)
+        }
+        // Collect own `may_trap` and own `FnFrameSummary` before `finish_incremental` consumes `sess`!
+        var own_idx = tv.StrIndex.with_capacity(own_names.len())
+        var ni = 0
+        while ni < own_names.len() {
+            own_idx.insert_if_absent(own_names[ni], 1)
+            ni = d_inc(ni)
+        }
+        var ti = 0
+        while ti < sess.l0.fn_may_trap.len() {
+            let mt = sess.l0.fn_may_trap[ti]
+            if mt.may_trap && own_idx.get(mt.fn_name) >= 0 && !ws_text_list_has(own_trap, mt.fn_name) {
+                own_trap.push(mt.fn_name)
+            }
+            ti = d_inc(ti)
+        }
+        var own_frames List[tv.FnFrameSummary] = []
+        var fi = 0
+        while fi < sess.l0.frame_summaries.len() {
+            let fr = sess.l0.frame_summaries[fi]
+            if own_idx.get(fr.fn_name) >= 0 {
+                own_frames.push(fr)
+            }
+            fi = d_inc(fi)
+        }
+        let rep = tv.PureVerifier.finish_incremental(norm_p, exp_src, [], sess)
+        let raw_ac = active_indices.len()
+        let safe_ac = if raw_ac >= 0 { raw_ac } else { 0 }
+        DepPrefixCoreOut {
+            report = rep
+            own_ve = own_ve
+            own_trap = own_trap
+            own_frames = own_frames
+            saved_seeds = saved_seeds
+            active_cnt = safe_ac
+        }
+    }
+
+    /// Entry-package verifier backed by whole-entry `.tautmeta.json` cache + parallel `--verify-jobs`
+    /// execution over pre-seeded `.deptautmeta.json` dependency summaries (`0` re-verify on warm hit!).
+    pub fn verify_parsed_with_dep_prefix_cached(
+        parsed syntax.ParseOutput,
+        exp_src Text,
+        embeds List[mir.MirEmbedBlob],
+        opts CompileOptions,
+        dep_verified_ensures List[Text],
+        dep_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int,
+        upstream_seals_sha Text,
+        pkg_name Text
+    ) EntryCachedVerifyResult
+        ensures result.entry_fns_cached >= 0 && result.entry_fns_verified >= 0
+    {
+        let (norm_p, _) = tv.FileAttrNormalizer.normalize_parsed(parsed)
+        let tdep = tv.TargetDepAnalyzer.analyze_source(exp_src)
+        let resolved_tgt = if !tdep.is_target_dependent {
+            ""
+        } else if !opts.target_override.is_empty() {
+            opts.target_override
+        } else {
+            CompilerPipeline.detect_kova_target("")
+        }
+        let target_key = tv.TargetDepAnalyzer.canonical_target_key(tdep.is_target_dependent, resolved_tgt)
+        let eff_ptr = if !tdep.is_target_dependent { 64 } else { mir.MirType.target_ptr_bits(opts.target_override) }
+        let base_vo = if opts.strict_overflow { tv.VerifyOptions.strict() } else { tv.VerifyOptions.default() }
+        let vopts = base_vo
+        .with_max_z3_per_fn(opts.max_z3_per_fn)
+        .with_ptr_width_bits(eff_ptr)
+        .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
+
+        let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
+        let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(norm_p.arena, norm_p.program)
+        let has_lean = VerifyFineCache.program_imports_lean(norm_p.arena, norm_p.program)
+        let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(norm_p.arena, norm_p.program)
+        let can_tm = !opts.no_cache && !cache_dir.is_empty()
+            && !sorry_taint.has_any_taint() && !has_std_proof && !has_lean
+        let tm_dir = if can_tm { loader.PathUtil.join(cache_dir, "tautmeta") } else { "" }
+        let entry_key = if can_tm {
+            let emb_sha = VerifyFineCache.embed_lens_digest(embeds)
+            let src_sha = crypto.crypto_sha256_hex(exp_src)
+            VerifyFineCache.pkg_tautmeta_key(
+                target_key, opts.strict_overflow, opts.max_z3_per_fn, upstream_seals_sha, emb_sha, src_sha
+            )
+        } else {
+            ""
+        }
+        var hit_rep_opt Option[tv.VerifyReport] = None
+        var raw_cached = 0
+        var raw_verified = 0
+        var out_hit = false
+        if can_tm && !tm_dir.is_empty() && !entry_key.is_empty() {
+            let tm_fp = loader.PathUtil.join(tm_dir, entry_key ++ ".tautmeta.json")
+            if fs.is_file(tm_fp) {
+                match fs.read(tm_fp) {
+                    Ok(raw_tm) => match VerifyFineCache.parse_tautmeta_verified(raw_tm, entry_key, target_key) {
+                        Some(tm_rec) => match VerifyFineCache.replay_entry_tautmeta_with_dep_prefix(
+                            norm_p, exp_src, vopts, dep_verified_ensures, dep_may_trap,
+                            dep_frames, dep_prefix_end_line, tm_rec
+                        ) {
+                            Some((hit_rep, hcnt, lcnt)) => {
+                                discard CacheStore.touch_lru(tm_fp)
+                                hit_rep_opt = Some(hit_rep)
+                                raw_cached = hcnt
+                                raw_verified = lcnt
+                                out_hit = lcnt <= 0 && hcnt > 0
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+        let out_rep = match hit_rep_opt {
+            Some(hr) => hr
+            None => {
+                let core = VerifyParallelRunner.verify_parsed_with_dep_prefix_core(
+                    norm_p, exp_src, vopts, opts, dep_verified_ensures, dep_may_trap, dep_frames, dep_prefix_end_line
+                )
+                let rep = core.report
+                if can_tm && !tm_dir.is_empty() && !entry_key.is_empty()
+                    && rep.ok && !rep.sorry_taint.has_any_taint() && rep.dep_kernel_certs == 0
+                    && rep.proof_step_replayed == 0 && rep.proof_step_certs.len() == 0
+                    && core.saved_seeds.len() > 0 {
+                    var mods List[Text] = []
+                    var mi = 0
+                    while mi < core.saved_seeds.len()
+                        invariant mi >= 0
+                    {
+                        mods.push(pkg_name)
+                        mi = d_inc(mi)
+                    }
+                    let rec = TautMetaCacheRecord {
+                        target_key = target_key
+                        is_target_dep = tdep.is_target_dependent
+                        l0_proofs = rep.l0_proofs
+                        farkas_certified = rep.farkas_certified
+                        bv_certified = rep.bv_certified
+                        clauses_proved = rep.clauses_proved
+                        fn_seeds = core.saved_seeds
+                        fn_modules = mods
+                        proved_sites = rep.hir.proved_sites
+                    }
+                    discard fs.mkdir_all(tm_dir)
+                    discard CowStore.write_text_atomic(
+                        loader.PathUtil.join(tm_dir, entry_key ++ ".tautmeta.json"),
+                        VerifyFineCache.serialize_tautmeta(entry_key, rec)
+                    )
+                }
+                raw_cached = 0
+                raw_verified = core.active_cnt
+                rep
+            }
+        }
+        let safe_c = if raw_cached >= 0 { raw_cached } else { 0 }
+        let safe_v = if raw_verified >= 0 { raw_verified } else { 0 }
+        EntryCachedVerifyResult {
+            report = out_rep
+            is_target_dep = tdep.is_target_dependent
+            target_key = target_key
+            entry_tautmeta_hit = out_hit
+            entry_fns_cached = safe_c
+            entry_fns_verified = safe_v
+        }
+    }
+
+    /// Scans `order` ahead of Tier-2 incremental execution to find uncached function indices and launch
+    /// parallel shard workers when `n_jobs > 1` and `uncached.len() >= VERIFY_PARALLEL_MIN_FNS`.
+    pub fn precompute_tier2_parallel_batch(
+        norm_p syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        order List[tv.VerifyOrderEntry],
+        dep_graph tv.ProgramDepGraph,
+        htbl HashedDepTable,
+        target_key Text,
+        opts CompileOptions,
+        ext_dep_sha Text,
+        embed_sha Text,
+        fns_dir Text,
+        sorry_taint tv.SorryTaintReport
+    ) Option[ParallelShardBatch]
+        ensures match result { Some(_) => order.len() >= VERIFY_PARALLEL_MIN_FNS, None => true }
+    {
+        if order.len() < VERIFY_PARALLEL_MIN_FNS { return None }
+        let n_jobs = match VerifyParallelRunner.resolve_verify_jobs(opts) {
+            Ok(lim) => lim.raw()
+            Err(_) => 1
+        }
+        if n_jobs < 2 { return None }
+        if syntax.CursorContextExtractor.program_imports_std_proof(norm_p.arena, norm_p.program)
+            || VerifyFineCache.program_imports_lean(norm_p.arena, norm_p.program) {
+            return None
+        }
+        var uncached List[Int] = []
+        var oi = 0
+        while oi < order.len() {
+            let ent = order[oi]
+            if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                    Some(d) => {
+                        let qn = if !ent.is_method {
+                            d.name
+                        } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                Some(md) => if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                None => ""
+                            }
+                        } else { "" }
+                        if !qn.is_empty() {
+                            var is_hit = false
+                            if !fns_dir.is_empty() && !sorry_taint.is_tainted(qn) {
+                                let fidx = htbl.fn_idx.get(qn)
+                                if fidx >= 0 && fidx < dep_graph.fn_metas.len()
+                                    && fidx < htbl.fn_cone_shas.len() && fidx < htbl.fn_body_shas.len()
+                                    && !dep_graph.fn_metas[fidx].is_uncacheable
+                                    && !dep_graph.fn_metas[fidx].has_sorry {
+                                    let fk = VerifyFineCache.fn_cache_key(
+                                        target_key, opts.strict_overflow, opts.max_z3_per_fn,
+                                        ext_dep_sha, embed_sha, qn,
+                                        htbl.fn_body_shas[fidx], htbl.fn_cone_shas[fidx]
+                                    )
+                                    if fs.is_file(loader.PathUtil.join(fns_dir, fk ++ ".json")) {
+                                        is_hit = true
+                                    }
+                                }
+                            }
+                            if !is_hit { uncached.push(oi) }
+                        }
+                    }
+                    None => {}
+                }
+            }
+            oi = d_inc(oi)
+        }
+        if uncached.len() < VERIFY_PARALLEL_MIN_FNS { return None }
+        let spec_plan = VerifyParallelRunner.compute_speculated_ensures_mask(norm_p, order, sorry_taint)
+        let spec_mask = spec_plan.mask
+        match VerifyParallelRunner.run_parallel_shards_subprocess(
+            exp_src, vopts, order.len(), uncached, spec_mask, [], [], [], 0, n_jobs
+        ) {
+            Some(b) => Some(b)
+            None => None
+        }
+    }
+    /// Executes a single uncached function either by replaying its clean parallel shard outcome or
+    /// verifying live sequentially (updating `mismatch` fail-closed monotonically on any ensures mismatch).
+    pub pure fn run_or_replay_parallel_fn(
+        arena syntax.AstArena,
+        self_ty Text,
+        d syntax.DeclNode,
+        qn Text,
+        has_ens Bool,
+        inout sess tv.IncrVerifySession,
+        par_batch_opt Option[ParallelShardBatch],
+        order_idx Int,
+        prev_mismatch Bool
+    ) ParallelFnStepResult
+        ensures prev_mismatch => result.mismatch
+    {
+        if prev_mismatch {
+            let s0 = sess.l0.verify_single_fn_incremental(arena, self_ty, d, sess.types_idx, has_ens)
+            return ParallelFnStepResult { seed = s0, mismatch = true }
+        }
+        var mism = false
+        match par_batch_opt {
+            Some(bat) => {
+                let was_spec = order_idx >= 0 && order_idx < bat.speculated_ensures.len()
+                    && bat.speculated_ensures[order_idx]
+                if order_idx >= 0 && order_idx < bat.outcomes_by_oi.len() {
+                    match bat.outcomes_by_oi[order_idx] {
+                        Some(sh) => if sh.ok && (!was_spec || sh.ensures_verified) {
+                            sess.l0.apply_shard_fn_outcome(arena, d, sh)
+                            return ParallelFnStepResult { seed = Some(sh.seed), mismatch = false }
+                        }
+                        None => {}
+                    }
+                }
+                if was_spec { mism = true }
+            }
+            None => {}
+        }
+        let s = sess.l0.verify_single_fn_incremental(arena, self_ty, d, sess.types_idx, has_ens)
+        if has_ens && !sess.l0.has_verified_ensures_pub(qn) { mism = true }
+        ParallelFnStepResult { seed = s, mismatch = mism }
+    }
+
+    /// Runs the `--no-cache` fast verification path, leveraging `--verify-jobs > 1` when eligible.
+    pub fn check_parsed_fast_uncached(
+        parsed syntax.ParseOutput,
+        exp_src Text,
+        vo_fast tv.VerifyOptions,
+        opts CompileOptions,
+        has_std_proof Bool,
+        has_lean_import Bool
+    ) tv.VerifyReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
+        let n_vjobs = match VerifyParallelRunner.resolve_verify_jobs(opts) {
+            Ok(lim) => lim.raw()
+            Err(_) => 1
+        }
+        if n_vjobs > 1 && !has_std_proof && !has_lean_import {
+            let r = VerifyParallelRunner.verify_parsed_with_dep_prefix_core(
+                parsed, exp_src, vo_fast, opts, [], [], [], 0
+            ).report
+            if !r.ok {
+                return r
+            }
+            if r.diagnostics.len() == 0 {
+                return r
+            }
+        }
+        tv.PureVerifier.check_parsed_with_options(parsed, exp_src, vo_fast)
+    }
+}
+
+impl VerifyFineCache {
+    /// Delegates dep-prefix-aware parallel verification to `VerifyParallelRunner`.
+    pub fn verify_parsed_with_dep_prefix(
+        parsed syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        opts CompileOptions,
+        dep_verified_ensures List[Text],
+        dep_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int
+    ) DepPrefixCoreOut
+        ensures result.active_cnt >= 0
+    {
+        VerifyParallelRunner.verify_parsed_with_dep_prefix_impl(
+            parsed, exp_src, vopts, opts, dep_verified_ensures, dep_may_trap, dep_frames, dep_prefix_end_line
+        )
+    }
+}

@@ -81,6 +81,9 @@ pub type StaleLockAgeMs = Int where self >= 1000
 pub type JobLimit = Int where self >= 1 && self <= 256
 
 @derive(Eq, Ord, Hash, Display)
+pub type VerifyJobLimit = Int where self >= 1 && self <= 256
+
+@derive(Eq, Ord, Hash, Display)
 pub type JobSlotId = Int where self >= 0 && self < 256
 
 @derive(Eq, Ord, Hash, Display)
@@ -359,6 +362,7 @@ pub record CompileOptions {
     pub z3_rlimit                  Int
     pub z3_jobs                    Option[Z3JobLimit]
     pub max_jobs                   Option[JobLimit]
+    pub verify_jobs                Option[VerifyJobLimit]
     pub fast_noop                  Option[NoopMode]
     pub watchdog_enabled           Bool
     pub watchdog_heartbeat_ms      Int
@@ -455,6 +459,7 @@ impl CompileOptions {
             z3_rlimit = 0
             z3_jobs = None
             max_jobs = None
+            verify_jobs = None
             fast_noop = None
             watchdog_enabled = true
             watchdog_heartbeat_ms = 5000

@@ -678,6 +678,7 @@ impl CompilerPipeline {
         mir.MirLowerConfig {
             ptr_bits = if ptr_bits == 32 { 32 } else { 64 }
             has_hir = has_hir
+            record_prov = true
             expr_hints = hints
             proved_sites = psites
             resolved_calls = rcalls
@@ -697,22 +698,7 @@ impl CompilerPipeline {
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text]
     ) Result[mir.MirModule, Text] {
-        var cfg = CompilerPipeline.build_mir_lower_config(hir, ptr_bits)
-        cfg.embed_blobs = embeds
-        cfg.prune_roots = prune_roots
-        let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
-        var m = match mir.AstLowerer.lower_program_with_config(mod_name, parsed.arena, erased_prog, cfg) {
-            Ok(mm) => mm
-            Err(e) => { return Err("MIR lowering failed: " ++ e) }
-        }
-        var fi = 0
-        while fi < hir.frames.len() {
-            let f = hir.frames[fi]
-            let nounwind = taut_verify_pure.EffectAnalyzer.fn_is_nounwind(hir.effects, f.fn_name)
-            discard m.apply_fn_frame_meta(f.fn_name, f.is_readonly, f.is_readnone, nounwind, f.digest)
-            fi = d_inc(fi)
-        }
-        Ok(m)
+        CompilerPipeline.lower_parsed_with_hir_mode(mod_name, parsed, hir, ptr_bits, embeds, prune_roots, true)
     }
 
     /// Lowers `src` to SSA MIR and attaches canonical `D-82` Slice 4/3b frame & effect metadata
@@ -910,8 +896,8 @@ impl CompilerPipeline {
                 taut_roots.push("main")
             }
         }
-        // Lower parsed AST directly with typed `VerifiedHir` (types, calls, proved sites, frames, effects, embeds)!
-        var m = CompilerPipeline.lower_parsed_with_hir_full(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
+        // Lower parsed AST directly with typed `VerifiedHir` (skip unused PCC provenance for KBC builds)!
+        var m = CompilerPipeline.lower_parsed_with_hir_for_kbc(mod_name, parsed, hir, ptr_bits, embeds, taut_roots)?
         // Apply `@ffi.export("custom_name")` symbol renames directly onto MIR functions before KBC emission.
         if ffi_renames.len() > 0 {
             LibArtifactLinker.apply_ffi_export_renames(m, ffi_renames)
@@ -935,10 +921,10 @@ impl CompilerPipeline {
         if enable_mir_opt && !no_runtime {
             match m.run_inline_and_spec_pass() { Ok(_) => {}, Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) } }
         }
-        // Run formally verified Perceus RC planner (`DEF-134` proved)
+        // Run formally verified Perceus RC planner (`DEF-134` proved) streaming 1 plan at a time
         let planner = mir.PerceusPlanner.new()
-        let rc_plans = match planner.run_module(m) { Ok(ps) => ps.len(), Err(e) => { return Err("Perceus RC planning failed: " ++ e) } }
-        // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed (native freestanding / 32-bit MCU path on `--no-runtime`)
+        let rc_plans = match planner.run_module_count(m) { Ok(n) => n, Err(e) => { return Err("Perceus RC planning failed: " ++ e) } }
+        // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed (streaming 1 fn at a time)
         let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
         let kbc = if no_runtime {
             let kbc_opts = if mir.kbc_target_is_mcu32(target_triple) {
@@ -948,7 +934,7 @@ impl CompilerPipeline {
             }
             match emitter.emit_module_with_options_ext(m, kbc_opts, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) } }
         } else {
-            match emitter.emit_module_for_target_with_simd_ext(m, target_triple, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("KBC v1 emission failed: " ++ e) } }
+            match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target_triple, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("KBC v1 emission failed: " ++ e) } }
         }
         let hdr = match mir.KbcEmitter.validate_header(kbc) { Ok(h) => h, Err(e) => { return Err("KBC header validation failed: " ++ e) } }
         Ok(KbcCompileOutput {
@@ -976,6 +962,16 @@ impl CompilerPipeline {
         var pkg_kbc_misses = 0
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
         let simd_ext = CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin())
+        // Memory-bounded fast path for hosted `--skip-verify --no-cache` builds without header/receipt/size-prune:
+        // strictly drops `bp.source` + `AstArena` right after lowering and drops `MirModule` before writing `.kbc`.
+        if opts.skip_verify && opts.no_cache && !opts.no_runtime
+            && opts.emit_header_path.is_empty() && opts.receipt_out_path.is_empty()
+            && !opts.strict_coverage && !opts.opt_level.is_size_opt() && !target.contains("wasm") {
+            let st = CompilerPipeline.prepare_kbc_stage_skip_verify_lean(
+                in_path, target, is_lib_mode, opts, work_dir, simd_ext, prof
+            )?
+            return Ok(st)
+        }
         let (inc_opt, fallback_bp) = PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(
             in_path, target, opts, false, "", simd_ext
         )?

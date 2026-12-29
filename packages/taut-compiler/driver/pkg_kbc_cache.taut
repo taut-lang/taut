@@ -432,6 +432,7 @@ impl PkgKbcCache {
             Err(_) => { return Ok(None) }
         }
         var cfg = mir.MirLowerConfig.for_target(ptr_bits)
+        cfg.record_prov = false
         cfg.embed_blobs = pkg.embeds
         cfg.extern_fn_names = upstream_externs
         let erased_prog = Layer3ReceiptHelper.erase_proof_decls_for_mir(parsed.arena, parsed.program)
@@ -453,12 +454,12 @@ impl PkgKbcCache {
             }
         }
         let planner = mir.PerceusPlanner.new()
-        let plans = match planner.run_module(m) {
-            Ok(ps) => ps
+        let rc_plan_cnt = match planner.run_module_count(m) {
+            Ok(n) => n
             Err(e) => { return Err("Perceus RC planning failed in `" ++ pkg.mod_key ++ "`: " ++ e) }
         }
         let emitter = mir.KbcEmitter { target_c_main = pkg.is_entry && !is_lib_mode }
-        let kbc = match emitter.emit_module_for_target_with_simd_ext(m, target, simd_ext) {
+        let kbc = match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
             Ok(bs) => bs
             Err(_) => { return Ok(None) }
         }
@@ -479,7 +480,7 @@ impl PkgKbcCache {
                 meta_fp,
                 PkgKbcCache.serialize_kbc_meta(
                     key, target, upstream_ifaces_sha, kbc_sha, iface_dig,
-                    hdr.fn_count, plans.len(), stub_src, own_ext_fns
+                    hdr.fn_count, rc_plan_cnt, stub_src, own_ext_fns
                 )
             )
         }
@@ -491,7 +492,7 @@ impl PkgKbcCache {
                     cache_hit = false
                     corrupt_reject = corrupt
                     fn_count = hdr.fn_count
-                    rc_plans = plans.len()
+                    rc_plans = rc_plan_cnt
         }))
     }
 

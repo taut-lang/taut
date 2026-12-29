@@ -515,6 +515,7 @@ pub fn main() Int {
     let m_cfg = MirLowerConfig {
         ptr_bits = 64
         has_hir = true
+        record_prov = true
         expr_hints = m_hints
         proved_sites = m_psites
         resolved_calls = m_rcalls
