@@ -33,18 +33,22 @@ pure fn ext_key_hit_by_clear_d(
     depth Int
 ) Bool {
     if depth > 16 { return true }
-    if k.starts_with("#old_len:") { return false }
-    let (is_mul, ma, mb) = split_mul_sym_key(k)
-    if is_mul {
-        return ext_key_hit_by_clear_d(ma, target, reset_own_binding, reset_own_len, reset_nested, v_inc(depth))
-            || ext_key_hit_by_clear_d(mb, target, reset_own_binding, reset_own_len, reset_nested, v_inc(depth))
-    }
-    if k.starts_with("#len:") && k.len() > 5 {
-        let inner = k[5..k.len()]
-        if inner == target { return reset_own_len }
-        if env_key_is_strict_under(inner, target) { return reset_nested }
-        if env_key_is_strict_under(target, inner) { return reset_own_binding || reset_own_len || reset_nested }
-        return false
+    let klen = k.len()
+    if klen > 0 && k.byte_at(0) == b'#' {
+        if k.starts_with("#old_len:") { return false }
+        if klen > 7 && k.starts_with("#mul:") {
+            let (is_mul, ma, mb) = split_mul_sym_key(k)
+            if is_mul {
+                return ext_key_hit_by_clear_d(ma, target, reset_own_binding, reset_own_len, reset_nested, v_inc(depth))
+                    || ext_key_hit_by_clear_d(mb, target, reset_own_binding, reset_own_len, reset_nested, v_inc(depth))
+            }
+        }
+        if klen > 5 && k.starts_with("#len:") {
+            if env_slice_eq_text(k, 5, target) { return reset_own_len }
+            if env_slice_is_strict_under(k, 5, target) { return reset_nested }
+            if env_key_is_strict_under_slice(target, k, 5) { return reset_own_binding || reset_own_len || reset_nested }
+            return false
+        }
     }
     if k == target { return reset_own_binding }
     if env_key_is_strict_under(k, target) { return reset_nested }

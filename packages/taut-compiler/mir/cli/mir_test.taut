@@ -730,6 +730,7 @@ pub fn use_both() Int {
         in_wrapping = false
         ptr_bits = 64
         has_hir = false
+        record_prov = true
         expr_hints = []
         proved_masks = []
         call_kinds = []

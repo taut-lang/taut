@@ -677,10 +677,11 @@ pub pure fn expand_program_to_source_for_target(
     Ok(ExpandFmt.format_module(res, 0, opts))
 }
 
-/// Expands an already-parsed single `.taut` program directly (reusing `parsed.arena` with zero
-/// duplicate parse or full-arena clone) and formats valid re-parseable source.
-pure fn expand_parsed_to_source_for_target(
-    parsed syntax.ParseOutput,
+/// Expands an already-parsed single `.taut` program directly from uniquely-owned `(arena, prog_decls)`
+/// (zero duplicate parse and zero Perceus CoW `AstArena` clone) and formats valid re-parseable source.
+pure fn expand_arena_to_source_for_target(
+    arena syntax.AstArena,
+    prog_decls List[syntax.DeclId],
     triple Text,
     opts ExpandFormatOptions
 ) Result[Text, ComptimeError] {
@@ -690,8 +691,8 @@ pure fn expand_parsed_to_source_for_target(
         ComptimeTarget.parse(triple)?
     }
     var ctx = ComptimeContext.with_target(target)
-    ctx.arena = parsed.arena
-    let imported = filter_module_target_decls(ctx.arena, parsed.program.decls, target)?
+    ctx.arena = arena
+    let imported = filter_module_target_decls(ctx.arena, prog_decls, target)?
     discard validate_module_embed_attrs(ctx.arena, imported)?
     var imps List[ImportBinding] = []
     var di = 0
@@ -754,7 +755,8 @@ pub pure fn expand_or_keep_parsed_for_target(
     if !arena_needs_comptime_expansion(parsed.arena) {
         return Ok((false, src, parsed))
     }
-    let expanded = match expand_parsed_to_source_for_target(parsed, triple, opts) {
+    let prog_decls = parsed.program.decls
+    let expanded = match expand_arena_to_source_for_target(parsed.arena, prog_decls, triple, opts) {
         Ok(s) => s
         Err(ce) => { return Err(ce.format(mod_name)) }
     }

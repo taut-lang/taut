@@ -4,13 +4,50 @@
 
 import std.crypto
 import std.encoding.json
+import std.os.fs
 import std.text
+import taut_compiler.loader
 import taut_compiler.syntax
 import taut_compiler_driver.spec
 import taut_kernel
 import taut_verify_pure as tv
 
 impl VerifyFineCache {
+    pure fn ints_to_jarr(xs List[Int]) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < xs.len() {
+            arr.push(json.JInt(xs[i]))
+            i = d_inc(i)
+        }
+        json.JArr(arr)
+    }
+
+    pure fn texts_to_jarr(xs List[Text]) json.JsonValue {
+        var arr List[json.JsonValue] = []
+        var i = 0
+        while i < xs.len() {
+            arr.push(json.JStr(xs[i]))
+            i = d_inc(i)
+        }
+        json.JArr(arr)
+    }
+
+    pure fn jarr_to_ints(jv json.JsonValue, field Text) Option[List[Int]] {
+        match jv.get(field) {
+            Some(json.JArr(arr)) => {
+                var out List[Int] = []
+                var i = 0
+                while i < arr.len() {
+                    match arr[i] { json.JInt(v) => out.push(v), _ => { return None } }
+                    i = d_inc(i)
+                }
+                Some(out)
+            }
+            _ => None
+        }
+    }
+
     pure fn tautmeta_seal(pkg_key Text, rec TautMetaCacheRecord) Text {
         let b = text.TextBuilder.new()
         b.push(PKG_TAUTMETA_CACHE_SCHEMA)
@@ -146,6 +183,214 @@ impl VerifyFineCache {
             return None
         }
         Some(rec)
+    }
+
+    /// Replays a cached whole-entry `TautMetaCacheRecord` over `norm_p` with pre-seeded dependency
+    /// summaries (`dep_prefix_end_line`) via O(1) `StrIndex` lookup + callee-first Pass-2 live check
+    /// for any uncached `@verify.lean`/forward-wrapper entries!
+    pure fn replay_entry_tautmeta_with_dep_prefix(
+        norm_p syntax.ParseOutput,
+        exp_src Text,
+        vopts tv.VerifyOptions,
+        dep_verified_ensures List[Text],
+        dep_may_trap List[Text],
+        dep_frames List[tv.FnFrameSummary],
+        dep_prefix_end_line Int,
+        tm_rec TautMetaCacheRecord
+    ) Option[(tv.VerifyReport, Int, Int)]
+        ensures match result { Some(_) => tm_rec.fn_seeds.len() > 0, None => true }
+    {
+        if tm_rec.fn_seeds.len() == 0 { return None }
+        var sess = tv.PureVerifier.begin_incremental(norm_p, exp_src, vopts, [], [])
+        sess.l0.dep_prefix_end_line = dep_prefix_end_line
+        sess.l0.seed_verified_dep_summaries(dep_verified_ensures, dep_may_trap, dep_frames)
+        if dep_frames.len() > 0 { sess.hir.frames = sess.l0.frame_summaries }
+        var seed_idx = tv.StrIndex.with_capacity(tm_rec.fn_seeds.len())
+        var si = 0
+        while si < tm_rec.fn_seeds.len() {
+            seed_idx.insert_if_absent(tm_rec.fn_seeds[si].fn_name, si)
+            si = d_inc(si)
+        }
+        var hit_cnt = 0
+        var need_live = false
+        var di = 0
+        while di < norm_p.program.decls.len() {
+            match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.body.len() > 0
+                        && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
+                        && (dep_prefix_end_line <= 0 || d.span.line > dep_prefix_end_line) {
+                        let s_pos = seed_idx.get(d.name)
+                        if s_pos >= 0 && s_pos < tm_rec.fn_seeds.len() {
+                            sess.l0.apply_cached_fn_seed_with_arena(norm_p.arena, d, tm_rec.fn_seeds[s_pos])
+                            hit_cnt = d_inc(hit_cnt)
+                        } else {
+                            need_live = true
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match tv.arena_get_decl(norm_p.arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && md.body.len() > 0
+                                        && !md.is_ghost && !md.is_proof && !tv.attrs_has(md.attrs, "test")
+                                        && (dep_prefix_end_line <= 0 || md.span.line > dep_prefix_end_line) {
+                                        let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                        let s_pos = seed_idx.get(qn)
+                                        if s_pos >= 0 && s_pos < tm_rec.fn_seeds.len() {
+                                            let sd = tm_rec.fn_seeds[s_pos]
+                                            sess.l0.apply_cached_fn_seed_with_arena(norm_p.arena, md, sd)
+                                            if sd.auto_rec_proved && !d.name.is_empty() {
+                                                let oid = tv.ObligId.from(sess.l0.proofs.len())
+                                                sess.l0.proofs.push(tv.ProofEntry {
+                                                        id = oid, tier = tv.ProofTier.TierL0Interval
+                                                        detail = "auto-bounded recursion `" ++ qn ++ "` (cached)"
+                                                        line = md.span.line
+                                                })
+                                            }
+                                            hit_cnt = d_inc(hit_cnt)
+                                        } else {
+                                            need_live = true
+                                        }
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = d_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = d_inc(di)
+        }
+        var live_cnt = 0
+        if need_live {
+            let order = tv.compute_callee_first_verify_order(norm_p.arena, norm_p.program)
+            var oi = 0
+            while oi < order.len() {
+                let ent = order[oi]
+                if ent.decl_idx >= 0 && ent.decl_idx < norm_p.program.decls.len() {
+                    match tv.arena_get_decl(norm_p.arena, norm_p.program.decls[ent.decl_idx]) {
+                        Some(d) => {
+                            if !ent.is_method {
+                                if d.body.len() > 0 && !d.is_ghost && !d.is_proof && !tv.attrs_has(d.attrs, "test")
+                                    && (dep_prefix_end_line <= 0 || d.span.line > dep_prefix_end_line)
+                                    && seed_idx.get(d.name) < 0 {
+                                    discard sess.l0.verify_single_fn_incremental(
+                                        norm_p.arena, "", d, sess.types_idx, tv.decl_has_ensures_spec(d)
+                                    )
+                                    live_cnt = d_inc(live_cnt)
+                                }
+                            } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
+                                match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
+                                    Some(md) => {
+                                        let qn = if d.name.is_empty() { md.name } else { d.name ++ "." ++ md.name }
+                                        if md.body.len() > 0 && !md.is_ghost && !md.is_proof
+                                            && !tv.attrs_has(md.attrs, "test")
+                                            && (dep_prefix_end_line <= 0 || md.span.line > dep_prefix_end_line)
+                                            && seed_idx.get(qn) < 0 {
+                                            discard sess.l0.verify_single_fn_with_enclosing(
+                                                norm_p.arena, d.name, md, Some(d), sess.types_idx, tv.decl_has_ensures_spec(md)
+                                            )
+                                            live_cnt = d_inc(live_cnt)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                oi = d_inc(oi)
+            }
+        }
+        let rep0 = tv.PureVerifier.finish_incremental(norm_p, exp_src, [], sess)
+        if !rep0.ok { return None }
+        var hir = rep0.hir
+        hir.proved_sites = tm_rec.proved_sites
+        Some((
+                tv.VerifyReport {
+                    ok = true, diagnostics = rep0.diagnostics, warnings = rep0.warnings
+                    proofs = rep0.proofs, clause_outcomes = rep0.clause_outcomes
+                    l0_proofs = if live_cnt == 0 { tm_rec.l0_proofs } else { rep0.l0_proofs }
+                    farkas_certified = if live_cnt == 0 { tm_rec.farkas_certified } else { rep0.farkas_certified }
+                    bv_certified = if live_cnt == 0 { tm_rec.bv_certified } else { rep0.bv_certified }
+                    dep_kernel_certs = rep0.dep_kernel_certs
+                    dep_kernel_theorems = rep0.dep_kernel_theorems, dep_certs = rep0.dep_certs
+                    dep_arm_failures = rep0.dep_arm_failures, proof_step_certs = rep0.proof_step_certs
+                    proof_step_replayed = rep0.proof_step_replayed, sorry_taint = rep0.sorry_taint
+                    p3 = rep0.p3, lean_imports = rep0.lean_imports
+                    clauses_proved = if live_cnt == 0 { tm_rec.clauses_proved } else { rep0.clauses_proved }
+                    clauses_refuted = rep0.clauses_refuted
+                    clauses_unsupported = rep0.clauses_unsupported, hir = hir
+                },
+                hit_cnt,
+                live_cnt
+        ))
+    }
+
+    /// Fast fail-closed probe checking whether a verified whole-bundle `.tautmeta.json` already exists
+    /// for `path` (e.g. populated by a prior `tautc build` in another worktree via Global CoW Store).
+    /// Returns `false` in O(1) when `<verify-meta>/tautmeta` is absent or empty.
+    pub fn has_warm_whole_tautmeta(path Text, opts CompileOptions) Bool
+        ensures path.len() == 0 => !result
+    {
+        if path.len() == 0 || opts.no_cache {
+            return false
+        }
+        let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
+        if cache_dir.is_empty() {
+            return false
+        }
+        let tautmeta_dir = loader.PathUtil.join(cache_dir, "tautmeta")
+        if !fs.is_dir(tautmeta_dir) || fs.read_dir(tautmeta_dir).len() == 0 {
+            return false
+        }
+        let bp = match CompilerPipeline.bundle_entry_path(path, opts.std_override, false) {
+            Ok(b) => b
+            // @allow(silent_err_swallow: fail-closed cache probe returns false on unbundleable input)
+            Err(_) => { return false }
+        }
+        let (exp_src, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
+            path, bp.source, opts.target_override
+        ) {
+            Ok(v) => v
+            // @allow(silent_err_swallow: fail-closed cache probe returns false on unexpandable input)
+            Err(_) => { return false }
+        }
+        if tv.SorryTaintAnalyzer.analyze_program(parsed.arena, parsed.program).has_any_taint()
+            || syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
+            || VerifyFineCache.program_imports_lean(parsed.arena, parsed.program) {
+            return false
+        }
+        let tdep = tv.TargetDepAnalyzer.analyze_source(bp.source)
+        let resolved_tgt = if !tdep.is_target_dependent {
+            ""
+        } else if !opts.target_override.is_empty() {
+            opts.target_override
+        } else {
+            CompilerPipeline.detect_kova_target("")
+        }
+        let target_key = tv.TargetDepAnalyzer.canonical_target_key(tdep.is_target_dependent, resolved_tgt)
+        let ext_dep_sha = CacheDepHasher.compute_transitive_dep_digest(
+            path, bp.source, opts.std_override, opts.view_iface_path
+        )
+        let embed_sha = VerifyFineCache.embed_lens_digest(bp.embeds)
+        let exp_src_sha = crypto.crypto_sha256_hex(exp_src)
+        let pkg_key = VerifyFineCache.pkg_tautmeta_key(
+            target_key, opts.strict_overflow, opts.max_z3_per_fn, ext_dep_sha, embed_sha, exp_src_sha
+        )
+        let tm_fp = loader.PathUtil.join(tautmeta_dir, pkg_key ++ ".tautmeta.json")
+        if !fs.is_file(tm_fp) {
+            return false
+        }
+        match fs.read(tm_fp) {
+            Ok(raw_tm) => VerifyFineCache.parse_tautmeta_verified(raw_tm, pkg_key, target_key).is_some()
+            // @allow(silent_err_swallow: fail-closed cache probe returns false on unreadable metadata)
+            Err(_) => false
+        }
     }
 }
 

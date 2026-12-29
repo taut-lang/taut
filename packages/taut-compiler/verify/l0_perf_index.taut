@@ -1062,3 +1062,158 @@ pure fn refine_record_where_linear_len(
         None => {}
     }
 }
+
+/// Zero-allocation byte-range helpers for `#len:` / `#call:` invalidation predicates.
+pure fn env_slice_eq_text(s Text, off Int, other Text) Bool {
+    let slen = s.len() - off
+    if off < 0 || slen != other.len() { return false }
+    var i = 0
+    while i < slen {
+        if s.byte_at(off + i) != other.byte_at(i) { return false }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn env_slice_starts_with_text(s Text, off Int, pref Text) Bool {
+    let plen = pref.len()
+    if off < 0 || s.len() - off < plen { return false }
+    var i = 0
+    while i < plen {
+        if s.byte_at(off + i) != pref.byte_at(i) { return false }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn env_slice_depends_on_index(s Text, off Int, target Text) Bool {
+    let tlen = target.len()
+    let n = s.len()
+    if off < 0 || tlen == 0 || target.byte_at(0) == b'#' || n - off < tlen + 2 { return false }
+    var i = off
+    while i < n {
+        if s.byte_at(i) == b'[' {
+            let start = v_inc(i)
+            let end_p = start + tlen
+            if end_p < n && s.byte_at(end_p).match(b']' | b'.' | b'[') {
+                var j = 0
+                var eq = true
+                while j < tlen && start + j < n {
+                    if s.byte_at(start + j) != target.byte_at(j) {
+                        eq = false
+                        break
+                    }
+                    j = v_inc(j)
+                }
+                if eq { return true }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn env_slice_is_strict_under(s Text, off Int, target Text) Bool {
+    let slen = s.len() - off
+    let tlen = target.len()
+    if off < 0 || slen <= 0 { return false }
+    if slen > tlen {
+        let ch = s.byte_at(off + tlen)
+        if (ch == b'.' || ch == b'[') && env_slice_starts_with_text(s, off, target) { return true }
+    }
+    env_slice_depends_on_index(s, off, target)
+}
+
+pure fn env_key_depends_on_index_slice(key Text, s Text, off Int) Bool {
+    let slen = s.len() - off
+    let klen = key.len()
+    if off < 0 || slen <= 0 || s.byte_at(off) == b'#' || klen < slen + 2 { return false }
+    var i = 0
+    while i < klen {
+        if key.byte_at(i) == b'[' {
+            let start = v_inc(i)
+            let end_p = start + slen
+            if end_p < klen && key.byte_at(end_p).match(b']' | b'.' | b'[') {
+                var j = 0
+                var eq = true
+                while j < slen && start + j < klen && off + j < s.len() {
+                    if key.byte_at(start + j) != s.byte_at(off + j) {
+                        eq = false
+                        break
+                    }
+                    j = v_inc(j)
+                }
+                if eq { return true }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn env_key_is_strict_under_slice(key Text, s Text, off Int) Bool {
+    let klen = key.len()
+    let slen = s.len() - off
+    if off < 0 || slen <= 0 { return false }
+    if klen > slen {
+        let ch = key.byte_at(slen)
+        if ch == b'.' || ch == b'[' {
+            var j = 0
+            var eq = true
+            while j < slen && off + j < s.len() {
+                if key.byte_at(j) != s.byte_at(off + j) {
+                    eq = false
+                    break
+                }
+                j = v_inc(j)
+            }
+            if eq { return true }
+        }
+    }
+    env_key_depends_on_index_slice(key, s, off)
+}
+
+/// Zero-allocation overlap check between `s[off..]` and `other` (identical to `env_key_is_or_under` both ways).
+pure fn env_slice_overlaps_text(s Text, off Int, other Text) Bool {
+    env_slice_eq_text(s, off, other)
+        || env_slice_is_strict_under(s, off, other)
+        || env_key_is_strict_under_slice(other, s, off)
+}
+
+/// Zero-allocation check for `#call:...` containing `|<root>|` or `|<root>.` where `<root>` is prefix of `path` before `.`.
+pure fn env_call_key_mentions_root(call_key Text, path Text) Bool {
+    let plen = path.len()
+    var rlen Int = plen
+    var pi = 0
+    while pi < plen
+        invariant pi >= 0
+    {
+        if path.byte_at(pi) == b'.' {
+            rlen = pi
+            break
+        }
+        pi = v_inc(pi)
+    }
+    let clen = call_key.len()
+    var i = 0
+    while i < clen {
+        if call_key.byte_at(i) == b'|' {
+            let start = v_inc(i)
+            let end_p = start + rlen
+            if end_p < clen && (call_key.byte_at(end_p) == b'|' || call_key.byte_at(end_p) == b'.') {
+                var j = 0
+                var eq = true
+                while j < rlen && start + j < clen && j < plen {
+                    if call_key.byte_at(start + j) != path.byte_at(j) {
+                        eq = false
+                        break
+                    }
+                    j = v_inc(j)
+                }
+                if eq { return true }
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}

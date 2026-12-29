@@ -36,8 +36,8 @@ impl TautcDriver {
         b.push_line("tautc — Unified 100% Pure-Taut Self-Hosting Compiler Driver (v0.8.0, D-75 Stage 3)")
         b.push_line("")
         b.push_line("Usage (full proof coverage is ON by default for `check` and `build`; opt out explicitly with `--allow-partial-coverage` or `--unproved`):")
-        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--no-verify-watchdog] [--profile-slow-fns [N]] [--profile-json <path>] [--cache-dir <dir>] [--no-cache] [--target <triple>] [--warn-redundant-checks] [--audit-ffi-boundary] [--pins <file>] [--three-surface-receipt] [--spec-receipt <file>] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--dep-cert-out <file|dir>] [--export-lean4 <dir>] [--proof-goals <file:line:col>] [--show-goals <file:line:col>] [--json] [--ai-json] [--std <dir>] <path...>")
-        b.push_line("  tautc build <file|pkg> [-o <out>] [--target <triple>] [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz | -O0..-Oz] [--debug|-g] [--cache-dir <dir>] [--no-cache] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--no-verify-watchdog] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
+        b.push_line("  tautc check [--require-full-coverage|--allow-partial-coverage|--unproved] [--strict-coverage] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--verify-jobs <N>] [--no-verify-watchdog] [--profile-slow-fns [N]] [--profile-json <path>] [--cache-dir <dir>] [--no-cache] [--target <triple>] [--warn-redundant-checks] [--audit-ffi-boundary] [--pins <file>] [--three-surface-receipt] [--spec-receipt <file>] [--proof-coverage] [--proof-coverage-json] [--proof-coverage-out <file>] [--verify-pcc] [--pcc-solver taut-lean|lean4|both] [--verbose-pcc] [--spec-mutate] [--spec-mutate-fn <name>] [--spec-mutate-cache <dir>] [--write-spec-lock <file>] [--lock-specs <file>] [--diff-oracle] [--diff-oracle-fn <name>] [--emit-cex-test [<out.taut>|-]] [--receipt-out <file>] [--dep-cert-out <file|dir>] [--export-lean4 <dir>] [--proof-goals <file:line:col>] [--show-goals <file:line:col>] [--json] [--ai-json] [--std <dir>] <path...>")
+        b.push_line("  tautc build <file|pkg> [-o <out>] [--target <triple>] [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz | -O0..-Oz] [--debug|-g] [--cache-dir <dir>] [--no-cache] [--c-src <c>] [-L <dir>] [-l <lib>] [--linker <ld>] [--sysroot <dir>] [--strip] [--lib shared|static|obj] [--emit-header <h>] [--emit-kir <kir>] [--emit-asm <s>] [--no-runtime] [--max-z3-per-fn <N>] [--verify-timeout <ms>] [--slow-fn-ms <ms>] [--z3-rlimit <N>] [--z3-jobs <N>] [--verify-jobs <N>] [--no-verify-watchdog] [--soname <name>] [--require-full-coverage|--allow-partial-coverage|--unproved] [--zero-c-rt] [--rt-dir <dir>] [--receipt-out <file>] [--strict-coverage] [--emit-kbc <kbc>] [--emit-obj <o>] [--skip-verify]")
         b.push_line("  tautc run [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz] [--debug|-g] [--c-src <c>] [-L <dir>] [-l <lib>] <file|pkg> [-- <program-args...>]")
         b.push_line("  tautc test [--backend kova|auto] [--opt O0|O1|O2|O3|Os|Oz] [--affected] [--force] [--cache-dir <dir>] [--no-cache] [--z3-jobs <N>] [--filter <substr>] [--exact] <file|pkg...> [--std <dir>] [--skip-verify]")
         b.push_line("  tautc cache <status|du|doctor|gc|limit|clear> [--max-mb <N>] [--fix|--quarantine] [--json] [--cache-dir <dir>] [--store-dir <dir>]")
@@ -205,6 +205,16 @@ impl TautcDriver {
             io.print(TautcDriver.usage())
             return 0
         }
+        if argv[0] == "__verify-shard" {
+            let wrc = VerifyParallelRunner.run_shard_worker_cli(argv)
+            let safe_wrc = if wrc >= 0 { wrc } else { 1 }
+            return safe_wrc
+        }
+        if argv[0] == "__verify-dep-meta" {
+            let drc = DepTautMetaCache.run_dep_meta_worker_cli(argv)
+            let safe_drc = if drc >= 0 { drc } else { 1 }
+            return safe_drc
+        }
         if argv[0] == "goals" || argv[0] == "proof-goals" {
             var goals_tail List[Text] = []
             var gi = 1
@@ -293,6 +303,13 @@ impl TautcDriver {
                 }
             }
             match JobserverPool.resolve_limit(opts.max_jobs) {
+                Ok(_) => {}
+                Err(e) => {
+                    io.eprintln(e)
+                    return 2
+                }
+            }
+            match VerifyParallelRunner.resolve_verify_jobs(opts) {
                 Ok(_) => {}
                 Err(e) => {
                     io.eprintln(e)

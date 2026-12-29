@@ -866,6 +866,12 @@ fn cov_try_analyze_pkg_unit_bundled(
     ensures match result { Some(_) => pdir.len() > 0 && pfiles.len() > 0, None => true }
 {
     if pdir.len() == 0 || pfiles.len() == 0 { return None }
+    // Fast cross-package `.tautmeta` summary reuse path: verifies ONLY entry package against
+    // SHA-256-sealed dep stubs (fails closed to full bundled path on any mismatch or body gap).
+    match DepTautMetaCache.try_analyze_pkg_unit_with_dep_stubs(pdir, pfiles, audit_root, opts) {
+        Some(fast_entries) => { return Some(fast_entries) }
+        None => {}
+    }
     let bp = match CompilerPipeline.bundle_package_dir_with_entry(pdir, "", opts.std_override, false) {
         Ok(v) => v
         Err(_) => { return None }
@@ -942,7 +948,18 @@ fn cov_try_analyze_pkg_unit_bundled(
         cov_vr.report
     } else {
         let vopts = CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
-        taut_verify_pure.PureVerifier.check_parsed_with_options(comb_parsed, comb_src, vopts)
+        let n_vj = match VerifyParallelRunner.resolve_verify_jobs(opts) {
+            Ok(lim) => lim.raw()
+            Err(_) => 1
+        }
+        if n_vj > 1 {
+            let vo = VerifyFineCache.verify_parsed_with_dep_prefix(
+                comb_parsed, comb_src, vopts, opts, [], [], [], 0
+            )
+            vo.report
+        } else {
+            taut_verify_pure.PureVerifier.check_parsed_with_options(comb_parsed, comb_src, vopts)
+        }
     }
     let comb_eps = ReceiptPropertyBuilder.collect_property_endpoints(comb_rep, false, false, false)
     let comb_vidx = CovVerifyIdx.build(comb_rep, comb_eps)

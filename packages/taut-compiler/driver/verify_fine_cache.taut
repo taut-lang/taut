@@ -408,44 +408,6 @@ impl VerifyFineCache {
         )
     }
 
-    pure fn ints_to_jarr(xs List[Int]) json.JsonValue {
-        var arr List[json.JsonValue] = []
-        var i = 0
-        while i < xs.len() {
-            arr.push(json.JInt(xs[i]))
-            i = d_inc(i)
-        }
-        json.JArr(arr)
-    }
-
-    pure fn texts_to_jarr(xs List[Text]) json.JsonValue {
-        var arr List[json.JsonValue] = []
-        var i = 0
-        while i < xs.len() {
-            arr.push(json.JStr(xs[i]))
-            i = d_inc(i)
-        }
-        json.JArr(arr)
-    }
-
-    pure fn jarr_to_ints(jv json.JsonValue, field Text) Option[List[Int]] {
-        match jv.get(field) {
-            Some(json.JArr(arr)) => {
-                var out List[Int] = []
-                var i = 0
-                while i < arr.len() {
-                    match arr[i] {
-                        json.JInt(v) => out.push(v)
-                        _ => { return None }
-                    }
-                    i = d_inc(i)
-                }
-                Some(out)
-            }
-            _ => None
-        }
-    }
-
     pure fn seed_to_json_obj(s tv.CachedFnProofSeed) json.JsonValue {
         json.JsonValue.object()
         .set("fn_name", json.JStr(s.fn_name))
@@ -751,15 +713,14 @@ impl VerifyFineCache {
         // Zero-overhead fast path when disk cache, profiling, AND watchdog are all disabled!
         if cache_dir.is_empty() && !want_profile && !opts.watchdog_enabled {
             let vo_fast = LeanDepDiskLoader.attach_lean_pkgs(
-                CompilerPipeline.verify_options_with_embeds(opts, embeds),
-                target_path,
-                exp_src
+                CompilerPipeline.verify_options_with_embeds(opts, embeds), target_path, exp_src
             )
-            let rep = tv.PureVerifier.check_parsed_with_options(parsed, exp_src, vo_fast)
+            let rep = VerifyParallelRunner.check_parsed_fast_uncached(
+                parsed, exp_src, vo_fast, opts, has_std_proof, has_lean_import
+            )
             let fv0 = rep.hir.fn_metrics.len()
             let safe_fv0 = if fv0 >= 0 { fv0 } else { 0 }
-            stats.fns_verified = safe_fv0
-            stats.fn_cache_misses = safe_fv0
+            stats.fns_verified = safe_fv0; stats.fn_cache_misses = safe_fv0
             return CachedVerifyOutcome { report = rep, stats = stats, profile = prof, fns_verified = safe_fv0 }
         }
 
@@ -933,6 +894,11 @@ impl VerifyFineCache {
         var fns_dir_ready = false
 
         let order = tv.compute_callee_first_verify_order(norm_p.arena, norm_p.program)
+        let par_batch_opt = VerifyParallelRunner.precompute_tier2_parallel_batch(
+            norm_p, exp_src, vopts, order, dep_graph, htbl, target_key, opts,
+            ext_dep_sha, embed_sha, fns_dir, sorry_taint
+        )
+        var any_par_mismatch = false
         var oi = 0
         while oi < order.len() && !wd.budget_tripped {
             let ent = order[oi]
@@ -943,7 +909,8 @@ impl VerifyFineCache {
                             VerifyFineCache.process_one_fn(
                                 norm_p.arena, "", d, dep_graph, htbl, target_key, opts,
                                 ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map, default_module,
-                                want_profile, sorry_taint, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods
+                                want_profile, sorry_taint, run_t0, wd, sess, stats, prof, saved_seeds, saved_mods,
+                                par_batch_opt, oi, any_par_mismatch
                             )
                         } else if ent.method_idx >= 0 && ent.method_idx < d.methods.len() {
                             match tv.arena_get_decl(norm_p.arena, d.methods[ent.method_idx]) {
@@ -952,7 +919,7 @@ impl VerifyFineCache {
                                         norm_p.arena, d.name, md, dep_graph, htbl, target_key, opts,
                                         ext_dep_sha, embed_sha, fns_dir, fns_dir_ready, fn_mod_map,
                                         default_module, want_profile, sorry_taint, run_t0, wd, sess, stats, prof,
-                                        saved_seeds, saved_mods
+                                        saved_seeds, saved_mods, par_batch_opt, oi, any_par_mismatch
                                     )
                                 }
                                 None => {}
@@ -1012,7 +979,10 @@ impl VerifyFineCache {
         inout stats VerifyFineCacheStats,
         inout prof VerifyProfileReport,
         inout saved_seeds List[tv.CachedFnProofSeed],
-        inout saved_mods List[Text]
+        inout saved_mods List[Text],
+        par_batch_opt Option[ParallelShardBatch],
+        order_idx Int,
+        inout any_par_mismatch Bool
     )
         ensures saved_seeds.len() >= old(saved_seeds.len()) && saved_mods.len() >= old(saved_mods.len())
         && prof.entries.len() >= old(prof.entries.len())
@@ -1112,16 +1082,17 @@ impl VerifyFineCache {
             }
         }
 
-        // Cache miss (or uncacheable): verify function live!
+        // Cache miss (or uncacheable): replay clean parallel shard outcome if speculative prefix matched, else live!
         let m_before = sess.l0.fn_metrics.len()
         let unsup_before = sess.l0.clauses_unsupported
         let need_clock = want_profile || (wd.config.enabled && counted_fn)
         let t0_opt Option[time.Instant] = if need_clock { Some(time.Instant.now()) } else { None }
-        let seed_opt = sess.l0.verify_single_fn_incremental(arena, self_ty, d, sess.types_idx, has_ens)
-        let us = match t0_opt {
-            Some(t0) => t0.elapsed_ns() / 1000
-            None => 0
-        }
+        let par_step = VerifyParallelRunner.run_or_replay_parallel_fn(
+            arena, self_ty, d, qn, has_ens, sess, par_batch_opt, order_idx, any_par_mismatch
+        )
+        any_par_mismatch = par_step.mismatch
+        let seed_opt = par_step.seed
+        let us = match t0_opt { Some(t0) => t0.elapsed_ns() / 1000, None => 0 }
 
         if counted_fn {
             stats.fn_cache_misses = d_inc(stats.fn_cache_misses)
@@ -1234,6 +1205,13 @@ impl VerifyFineCache {
     ) PolicyFileCheckOutcome
         ensures result.fns_verified >= 0
     {
+        match DepTautMetaCache.try_check_file_with_dep_stubs(path, opts) {
+            Some(fo) => {
+                let sfv = if fo.fns_verified < 0 { 0 } else { fo.fns_verified }
+                return PolicyFileCheckOutcome { summary = fo.summary, cov = fo.cov, warn = fo.warn, stats = fo.stats, profile = fo.profile, fns_verified = sfv }
+            }
+            None => {}
+        }
         let empty_stats = VerifyFineCacheStats.empty(false, "target=any")
         let empty_prof = VerifyProfileReport.empty(path, "target=any", false)
         let bp = match CompilerPipeline.bundle_entry_path(path, opts.std_override, false) {

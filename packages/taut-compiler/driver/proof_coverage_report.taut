@@ -947,9 +947,41 @@ fn cov_collect_proved_fns_per_fn(
     if ds.len() == 0 && eps.len() == 0 && a.decls.len() == 0 {
         return tv.StrIndex.new()
     }
+    cov_collect_proved_fns_per_fn_seeded(a, ds, rep, eps, vidx, root, fdir, off, auto_loops, auto_recs, [])
+}
+
+/// Same as `cov_collect_proved_fns_per_fn`, pre-seeding `proved_idx` with cryptographically verified
+/// upstream dependency `.tautmeta` `proved_fns` so Rule A-12 coverage is 100% invariant under summary reuse.
+fn cov_collect_proved_fns_per_fn_seeded(
+    a sx.AstArena,
+    ds List[sx.DeclId],
+    rep tv.VerifyReport,
+    eps List[tk.PropertyEndpoint],
+    vidx CovVerifyIdx,
+    root Text,
+    fdir Text,
+    off Int,
+    auto_loops List[Int],
+    auto_recs List[Text],
+    seed_pfns List[Text]
+) tv.StrIndex
+    ensures (ds.len() == 0 && eps.len() == 0 && a.decls.len() == 0 && seed_pfns.len() == 0) => result.count == 0
+{
+    if ds.len() == 0 && eps.len() == 0 && a.decls.len() == 0 && seed_pfns.len() == 0 {
+        return tv.StrIndex.new()
+    }
     let extern_fns = cov_collect_extern_fns(a)
     var proved List[Text] = []
-    var proved_idx = tv.StrIndex.with_capacity(d_add(eps.len(), ds.len()))
+    var proved_idx = tv.StrIndex.with_capacity(d_add(d_add(eps.len(), ds.len()), seed_pfns.len()))
+    var sfi = 0
+    while sfi < seed_pfns.len() {
+        let sfn = seed_pfns[sfi]
+        if !sfn.is_empty() && proved_idx.get(sfn) < 0 {
+            proved_idx.insert_if_absent(sfn, proved.len())
+            proved.push(sfn)
+        }
+        sfi = d_inc(sfi)
+    }
     var auto_recs_idx = tv.StrIndex.with_capacity(auto_recs.len())
     var ari = 0
     while ari < auto_recs.len() {

@@ -825,7 +825,7 @@ impl PerceusPlanner {
                 let vr = pv.raw()
                 if vr >= 0 && vr < cap && is_owned[vr] {
                     if used_other_blk[vr] {
-                        let tmp_lid = f.add_local_ext("__rc_bp_" ++ text.from_int(vr), def_tys[vr], false, false)
+                        let tmp_lid = f.add_local_ext("__rc_bp", def_tys[vr], false, false)
                         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, def_tys[vr])
                         st.local_id = tmp_lid
                         st.a0 = pv
@@ -856,7 +856,7 @@ impl PerceusPlanner {
                 if ins.dst.is_some() {
                     let vr = ins.dst.raw()
                     if vr >= 0 && vr < cap && is_owned[vr] && used_other_blk[vr] {
-                        let tmp_lid = f.add_local_ext("__rc_tmp_" ++ text.from_int(vr), def_tys[vr], false, false)
+                        let tmp_lid = f.add_local_ext("__rc_tmp", def_tys[vr], false, false)
                         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, def_tys[vr])
                         st.local_id = tmp_lid
                         st.a0 = ins.dst
@@ -1022,6 +1022,39 @@ impl PerceusPlanner {
         }
         match m.validate_ssa() {
             Ok(_) => Ok(plans)
+            Err(e) => Err("SSA validation failed after Perceus RC epilogue rewrite: " ++ e)
+        }
+    }
+
+    /// Memory-bounded streaming counterpart of `run_module`: plans, verifies, and materializes Perceus RC
+    /// across all non-extern functions while dropping each `RcPlan` immediately after verifying it
+    /// (reduces peak live `RcPlan` count from `N_funcs` to `1` with bit-exact MIR output).
+    pub pure fn run_module_count(self, inout m MirModule) Result[Int, Text]
+        ensures m.funcs.len() == old(m.funcs.len())
+        ensures match result { Ok(n) => n >= 0, Err(_) => true }
+    {
+        let n_funcs = m.funcs.len()
+        var count = 0
+        var fi = 0
+        while fi < n_funcs && fi < m.funcs.len()
+            invariant fi >= 0 && fi <= n_funcs && m.funcs.len() == n_funcs && count >= 0
+        {
+            var f = m.funcs[fi]
+            if !f.is_extern {
+                PerceusPlanner.hoist_loop_cow_unique(m, f)
+                let plan = self.plan_function_in_module(m, f)
+                match RcVerifier.verify_rc_plan(f, plan) {
+                    Ok(_) => {}
+                    Err(e) => { return Err(e) }
+                }
+                self.materialize_rc_in_module(m, f)
+                m.funcs[fi] = f
+                count = mir_inc(count)
+            }
+            fi = fi + 1
+        }
+        match m.validate_ssa() {
+            Ok(_) => Ok(if count < 0 { 0 } else { count })
             Err(e) => Err("SSA validation failed after Perceus RC epilogue rewrite: " ++ e)
         }
     }
