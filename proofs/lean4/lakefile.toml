@@ -52,3 +52,6 @@ name = "Stage3ProofTacticsSoundness"
 
 [[lean_lib]]
 name = "Stage3ExtremeVelocityDaemonSoundness"
+
+[[lean_lib]]
+name = "RtSchedVelocitySoundness"

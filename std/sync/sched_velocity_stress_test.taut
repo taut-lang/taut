@@ -1,0 +1,205 @@
+// std/sync/sched_velocity_stress_test.taut
+// Tier-3 M:N Scheduler, Async & TaskScope Multi-Threaded Stress + Regression Suite (`live=0`).
+
+import std.testing
+
+async fn tier3_zero_suspend_add(x Int) Int {
+    x * 3 + 7
+}
+
+async fn tier3_async_yield_steps(n Int) Int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        yield_val(0).await
+        acc += i
+        i += 1
+    }
+    acc
+}
+
+@test
+fn test_tier3_12k_mn_spawns_joins_and_nested_children_live_zero() {
+    // 1. 4,000 serial empty spawn+join (exercises `g_main_runnext` direct claim + slab reuse)
+    var s_acc = 0
+    var s_i = 0
+    while s_i < 4000 {
+        let v = s_i
+        let h = spawn(|| v * 2 + 1)
+        s_acc += join(h)
+        s_i += 1
+    }
+    // sum_{v=0}^{3999} (2v + 1) = 4000^2 = 16000000
+    testing.assert_eq_int(s_acc, 16000000, "4k serial spawn+join checksum")
+
+    // 2. 6,000 batched spawns joined in REVERSE order (exercises worker stealing, batch drain & join parking)
+    var handles List[Int] = []
+    var b_i = 0
+    while b_i < 6000 {
+        let idx = b_i
+        handles.push(spawn(|| idx + 1))
+        b_i += 1
+    }
+    var b_acc = 0
+    var b_j = 5999
+    while b_j >= 0 {
+        b_acc += join(handles[b_j])
+        b_j -= 1
+    }
+    // sum_{i=1}^{6000} i = 6000 * 6001 / 2 = 18003000
+    testing.assert_eq_int(b_acc, 18003000, "6k reverse-order batch join checksum")
+
+    // 3. 2,000 nested worker-spawns-child tasks (exercises per-P `runnext` fast handoff & direct chaining)
+    var nested List[Int] = []
+    var n_i = 0
+    while n_i < 500 {
+        let base = n_i
+        nested.push(spawn(|| {
+                    let c1 = spawn(|| base + 10)
+                    let c2 = spawn(|| base + 20)
+                    let c3 = spawn(|| base + 30)
+                    join(c1) + join(c2) + join(c3)
+        }))
+        n_i += 1
+    }
+    var n_acc = 0
+    var n_j = 0
+    while n_j < 500 {
+        n_acc += join(nested[n_j])
+        n_j += 1
+    }
+    // sum_{base=0}^{499} (3*base + 60) = 3 * 124750 + 30000 = 404250
+    testing.assert_eq_int(n_acc, 404250, "2k nested worker-spawned child checksum")
+    testing.assert_true(tasks_completed() >= 12000, "tasks_completed must track >= 12,000 tasks")
+}
+
+@test
+fn test_tier3_solo_yield_and_2task_channel_ping_pong_live_zero() {
+    // 1. Solo yield fast path: 5,000 calls with 0 other runnable tasks
+    var y = 0
+    while y < 5000 {
+        yield_now()
+        y += 1
+    }
+
+    // 2. 2-task bounded-channel ping-pong across M:N workers (exercises M:N wake/park + yield)
+    let ping_ch = chan_bounded[Int](1)
+    let pong_ch = chan_bounded[Int](1)
+    let hops = 500
+    let p1 = spawn(|| {
+            var acc = 0
+            var k = 0
+            while k < hops {
+                testing.assert_true(ping_ch.send(k), "ping send must succeed")
+                match pong_ch.recv() {
+                    Some(v) => { acc += v }
+                    None => { testing.assert_true(false, "unexpected pong close") }
+                }
+                k += 1
+            }
+            acc
+    })
+    let p2 = spawn(|| {
+            var count = 0
+            var k = 0
+            while k < hops {
+                match ping_ch.recv() {
+                    Some(v) => {
+                        testing.assert_true(pong_ch.send(v + 1), "pong send must succeed")
+                        count += 1
+                    }
+                    None => { testing.assert_true(false, "unexpected ping close") }
+                }
+                k += 1
+            }
+            count
+    })
+    let r1 = join(p1)
+    let r2 = join(p2)
+    ping_ch.close()
+    pong_ch.close()
+    // sum_{k=0}^{499} (k + 1) = 500 * 501 / 2 = 125250
+    testing.assert_eq_int(r1, 125250, "2-task M:N ping-pong exact checksum")
+    testing.assert_eq_int(r2, hops, "2-task M:N pong hop count")
+}
+
+@test
+fn test_tier3_async_zero_suspend_and_cooperative_yield_live_zero() {
+    // 1. 0-suspend async `block_on` fast path (5,000 iterations)
+    var acc = 0
+    var i = 0
+    while i < 5000 {
+        acc += block_on(tier3_zero_suspend_add(i))
+        i += 1
+    }
+    // sum_{i=0}^{4999} (3i + 7) = 3 * 12497500 + 35000 = 37527500
+    testing.assert_eq_int(acc, 37527500, "5k 0-suspend async block_on exact checksum")
+
+    // 2. Concurrent M:N async cooperative yields (`spawn_async` + `yield_val`)
+    let a1 = spawn_async(async_task(tier3_async_yield_steps(200)))
+    let a2 = spawn_async(async_task(tier3_async_yield_steps(200)))
+    let a3 = spawn_async(async_task(tier3_async_yield_steps(200)))
+    let a4 = spawn_async(async_task(tier3_async_yield_steps(200)))
+    let total = join(a1) + join(a2) + join(a3) + join(a4)
+    // 4 * (200 * 199 / 2) = 4 * 19900 = 79600
+    testing.assert_eq_int(total, 79600, "4-way async cooperative yield exact sum")
+}
+
+@test
+fn test_tier3_task_scope_mn_routing_nested_cancel_and_os_thread_parity() {
+    // 1. High-count TaskScope M:N fan-out (2,000 tasks)
+    var scope = TaskScope.new()
+    var i = 0
+    while i < 2000 {
+        let v = i
+        scope.spawn(|| v * 3 - 5)
+        i += 1
+    }
+    testing.assert_eq_int(scope.len(), 2000, "scope tracks 2,000 M:N tasks")
+    let res = scope.join_all()
+    testing.assert_eq_int(scope.len(), 0, "join_all drains handles")
+    testing.assert_eq_int(res.len(), 2000, "join_all returns all 2,000 results")
+    var sum = 0
+    var j = 0
+    while j < 2000 {
+        sum += res[j]
+        j += 1
+    }
+    // sum_{v=0}^{1999} (3v - 5) = 3 * 1999000 - 10000 = 5987000
+    testing.assert_eq_int(sum, 5987000, "2,000-task TaskScope exact sum")
+
+    // 2. Nested TaskScopes + cooperative cancellation + negative error return codes
+    var outer = TaskScope.new()
+    outer.spawn(|| {
+            var inner = TaskScope.new()
+            inner.spawn(|| -42)
+            inner.spawn(|| 100)
+            let ir = inner.join_all()
+            ir[0] + ir[1]
+    })
+    outer.spawn(|| {
+            var csc = TaskScope.new()
+            csc.spawn(|| {
+                    if csc.is_cancelled() { -1 } else { 7 }
+            })
+            let cr = csc.cancel_and_join()
+            if cr[0] == -1 || cr[0] == 7 { 1 } else { 0 }
+    })
+    let or = outer.join_all()
+    testing.assert_eq_int(or[0], 58, "nested TaskScope result")
+    testing.assert_eq_int(or[1], 1, "cancel_and_join observed valid cooperative state")
+
+    // 3. LinearTaskScope M:N routing (must-consume linear handle)
+    var lscope = LinearTaskScope.new()
+    lscope.spawn(|| 11)
+    lscope.spawn(|| 22)
+    lscope.spawn(|| 33)
+    let lr = lscope.join_all()
+    testing.assert_eq_int(lr[0] + lr[1] + lr[2], 66, "LinearTaskScope M:N sum")
+
+    // 4. Negative controls: null handle join & explicit 1:1 OS `Thread` parity
+    testing.assert_eq_int(join(0), 0, "join(0) fails closed cleanly")
+    let th = thread_start(|| 999)
+    testing.assert_true(th.id().is_valid(), "1:1 OS Thread handle must be valid")
+    testing.assert_eq_int(th.join(), 999, "1:1 OS Thread join exact result")
+}

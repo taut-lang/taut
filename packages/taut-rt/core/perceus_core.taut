@@ -96,15 +96,15 @@ pub fn rt_rc_alloc(tag Int, len Int) Int {
     let lu = rt_nonneg_len(len)
     let cap = rt_alloc_cap_safe(lu)
     let obj = unsafe { taut_rc_alloc_raw_abi(tag, lu.as(ISize), cap) }
-    if !obj.is_null() {
-        if cap == 1 {
-            obj.slot_addr(0).wr_i64(0)
-        } else if cap == 2 {
-            obj.slot_addr(0).wr_i64(0)
-            obj.slot_addr(1).wr_i64(0)
-        } else {
-            unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, (cap * 8).as!(USize)) }
+    if obj.is_null() { return 0 }
+    if cap <= 8 {
+        var i = 0
+        while i < cap {
+            obj.slot_addr(i).wr_i64(0)
+            i += 1
         }
+    } else {
+        unsafe { discard memset(obj.payload().as_mut_cvoid(), 0i32, (cap * 8).as!(USize)) }
     }
     obj.raw()
 }
@@ -611,7 +611,7 @@ pub fn rt_rc_make_shared(obj ObjPtr) {
         if prev == r { break }
         r = prev
     }
-    rt_rc_make_shared_children(obj)
+    if obj.read_mask() != 0 { rt_rc_make_shared_children(obj) }
 }
 
 @mem.no_heap

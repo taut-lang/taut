@@ -435,10 +435,16 @@ pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) L
     out
 }
 
-// Structured Concurrency: TaskScope guarantees every spawned worker thread is joined
-// deterministically before scope exit, with lock-free cooperative cancellation.
+/// Package-private M:N scheduler task handle used internally by `TaskScope` and `LinearTaskScope`
+/// (zero-cost erased `USize`, keeping `Thread` strictly 1:1 OS threads while preserving `ADR-0008`).
+@derive(Eq, Ord, Hash)
+type SchedTaskHandle = USize
+
+// Structured Concurrency: TaskScope routes spawned tasks onto the M:N work-stealing scheduler
+// and guarantees every spawned task is joined deterministically before scope exit, with
+// lock-free cooperative cancellation. (Explicit `Thread` / `thread_start` remains strictly 1:1 OS threads.)
 pub record TaskScope {
-    handles List[ThreadHandle]
+    handles List[SchedTaskHandle]
     cancelled AtomicInt
 }
 
@@ -452,7 +458,7 @@ impl TaskScope {
     pub fn spawn(inout self, f fn() Int)
         ensures self.handles.len() == old(self.handles.len()) + 1
     {
-        let h = ThreadHandle.from(thread_spawn(f))
+        let h = SchedTaskHandle.from(task_spawn(f).wrapping_as(USize))
         self.handles.push(h)
     }
 
@@ -481,8 +487,9 @@ impl TaskScope {
         while i < n
             invariant 0 <= i && i <= n && results.len() == i && self.handles.len() == n
         {
-            let rv = thread_join(self.handles[i].raw())
-            results = push(results, rv)
+            let h = self.handles[i].raw().wrapping_as(Int)
+            let rv = if h == 0 { 0 } else { task_join(h) }
+            results.push(rv)
             i += 1
         }
         self.handles = []
@@ -554,7 +561,7 @@ pub fn oneshot[T]() (OneShotTx[T], OneShotRx[T]) {
 /// `cancel_and_join(self)` — forgetting to join spawned threads is a compile-time `E0821` error.
 @linear
 pub record LinearTaskScope {
-    handles   List[ThreadHandle]
+    handles   List[SchedTaskHandle]
     cancelled AtomicInt
 }
 
@@ -568,7 +575,7 @@ impl LinearTaskScope {
     pub fn spawn(inout self, f fn() Int)
         ensures self.handles.len() == old(self.handles.len()) + 1
     {
-        let h = ThreadHandle.from(thread_spawn(f))
+        let h = SchedTaskHandle.from(task_spawn(f).wrapping_as(USize))
         self.handles.push(h)
     }
 
@@ -587,7 +594,8 @@ impl LinearTaskScope {
         while i < n
             invariant 0 <= i && i <= n && n == self.handles.len() && results.len() == i
         {
-            let rv = thread_join(self.handles[i].raw())
+            let h = self.handles[i].raw().wrapping_as(Int)
+            let rv = if h == 0 { 0 } else { task_join(h) }
             results.push(rv)
             i += 1
         }
@@ -604,7 +612,8 @@ impl LinearTaskScope {
         while i < n
             invariant 0 <= i && i <= n && n == self.handles.len() && results.len() == i
         {
-            let rv = thread_join(self.handles[i].raw())
+            let h = self.handles[i].raw().wrapping_as(Int)
+            let rv = if h == 0 { 0 } else { task_join(h) }
             results.push(rv)
             i += 1
         }

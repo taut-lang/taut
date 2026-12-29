@@ -88,6 +88,22 @@ impl SyncWorkerId {
     pub pure fn code(self) Int { self.tag().as(Int) }
 }
 
+/// Unified `TautTask` 5-state lifecycle word stored at `TASK_OFF_DONE` (+16) (`D-60`).
+@ffi.repr(UInt8)
+pub enum MnTaskState {
+    Free = 0
+    Running = 1
+    Parked = 2
+    Done = 3
+    Detached = 4
+}
+
+impl MnTaskState {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) Int { self.tag().as(Int) }
+}
+
 impl TaskPtr {
     @inline
     @mem.no_heap

@@ -1,15 +1,20 @@
 // packages/taut-rt/sync/mn_worker_core.taut
-// D-74 Wave 4B: Pure-Taut M:N Worker Loop, Sysmon Preemption/Detach Loop, M-Pool Handoff & Join-Park.
-// Replaces ~280 active C11 LOC in `crates/taut-rt-src/c/taut_sync.c`:
-//   - `tn_m_alloc_and_start`, `tn_handoff_p_to_m`, `tn_sysmon_detach_p`, `tn_sysmon_loop`,
-//     `tn_m_worker_loop`, `tn_sched_join_park_impl`, `taut_sched_p_signal_abi`,
-//     `taut_sched_join_wake_abi`, `taut_sched_join_park_abi`.
+// D-74 Wave 4B + Tier-3 Scheduler Velocity: Pure-Taut M:N Worker Loop (Bounded 64-Hop Direct Chaining,
+// Per-P `runnext` L1-Hot Handoff), Epoch-Timestamped Sysmon Preemption/Detach, M-Pool Handoff &
+// Unified Lost-Wakeup-Free Join-Park (`proofs/lean4/RtSchedVelocitySoundness.lean`).
 
 import std.ffi
 import std.mem
 
-// `TautP` extra offset (matching `taut_sync.c`)
+// `TautP` extra offsets (Cache Line 1 unused L1-hot slots 80..103 + sysmon epoch slot 152)
+const P_OFF_RUNNEXT Int = 80
+const P_OFF_OWNER_M Int = 88
+const P_OFF_DISPATCH_TICK Int = 96
 const P_OFF_LAST_SEEN_EPOCH Int = 152
+
+// Unified `TautTask` 5-state lifecycle word stored at `TASK_OFF_DONE` (+16) is defined by
+// `@ffi.repr(UInt8) pub enum MnTaskState` (`Free=0, Running=1, Parked=2, Done=3, Detached=4`)
+// in `sync_types.taut` (`D-60`).
 
 // `TautM` offsets (0..72 bit-identical to `taut_sync.c`; +80..96 owned by Pure-Taut worker pool)
 const M_OFF_ID Int = 0
@@ -25,6 +30,7 @@ const TN_MAX_MS Int = 128
 const TN_MAX_SPINNING Int = 1
 const TN_JOIN_SHARDS Int = 16
 const TN_TASK_POOL_CAP Int = 65536
+const TN_DIRECT_CHAIN_MAX Int = 64
 const P_ALLOC_STRIDE Int = 33280
 const TN_PREEMPT_QUANTUM_NS Int = 500000
 const TN_ACTIVE_DETACH_NS Int = 2000000
@@ -39,10 +45,17 @@ const TN_PASSIVE_DETACH_NS Int = 10000000
 @static_global var g_sched_preemptions Int = 0
 @static_global var g_sched_detaches Int = 0
 @static_global var g_task_pool_cursor Int = 0
+// Main-owned counters (single-writer on `main`; `g_main_stripe_seq` is published Release after each
+// shard push and matched against lazily-cleared `g_inj_empty_epoch` -> ZERO worker RMWs on shard steals!)
 @static_global var g_main_task_cursor Int = 0
 @static_global var g_main_stripe_seq Int = 0
+@static_global var g_main_completed Int = 0
 @static_global var g_main_claimed Int = 0
 @static_global var g_main_m_ptr USize = 0usize
+// Shared cross-worker handoff & lazily-cleared epoch / external runnable counters
+@static_global var g_main_runnext Int = 0
+@static_global var g_inj_empty_epoch Int = 0
+@static_global var g_ext_runnable Int = 0
 
 // Pure-Taut M-pool & per-P / per-join-shard OS mutex/condvar tables (zero OS struct ABI dependencies!)
 @static_global var g_mpool_mu Int = 0
@@ -54,7 +67,6 @@ const TN_PASSIVE_DETACH_NS Int = 10000000
 @static_global var g_p_wake_cvs Int = 0 // 64 * 8B array of OsCondvarPtr
 @static_global var g_j_mus Int = 0 // 16 * 8B array of OsMutexPtr
 @static_global var g_j_cvs Int = 0 // 16 * 8B array of OsCondvarPtr
-@static_global var g_j_waiters Int = 0 // 16 * 8B array of atomic waiter counts
 
 @inline
 @mem.no_heap
@@ -119,44 +131,50 @@ pub fn mn_p_signal(p_idx Int) {
     }
 }
 
+// Invoked strictly on the cold path when the runner's `AcqRel` `xchg(state, TS_DONE)` observes `TS_PARKED`.
+// Zero `SeqCst` load or cache-line touch on uncontended task completion!
 @mem.no_heap
 pub fn mn_join_wake(shard_idx Int) {
     let idx = shard_idx & 15
     let mus = SyncAddr.from(unsafe { g_j_mus })
     let cvs = SyncAddr.from(unsafe { g_j_cvs })
-    let wts = SyncAddr.from(unsafe { g_j_waiters })
-    if mus.is_null() || cvs.is_null() || wts.is_null() { return }
-    if unsafe { atomic_load_raw(wts.offset(idx * 8).as_mut_i64(), 4) } > 0 {
-        let mu = OsMutexPtr.from(mus.offset(idx * 8).rd())
-        let cv = OsCondvarPtr.from(cvs.offset(idx * 8).rd())
-        unsafe {
-            taut_os_mu_lock(mu)
-            taut_os_cv_broadcast(cv)
-            taut_os_mu_unlock(mu)
-        }
+    if mus.is_null() || cvs.is_null() { return }
+    let mu = OsMutexPtr.from(mus.offset(idx * 8).rd())
+    let cv = OsCondvarPtr.from(cvs.offset(idx * 8).rd())
+    unsafe {
+        taut_os_mu_lock(mu)
+        taut_os_cv_broadcast(cv)
+        taut_os_mu_unlock(mu)
     }
 }
 
+// Unified lost-wakeup-free join parking (`proofs/lean4/RtSchedVelocitySoundness.lean`):
+// Locks `j_mu[shard]` BEFORE atomic `CAS(TS_RUNNING -> TS_PARKED)`. Because runner's `xchg(TS_DONE)`
+// operates on the exact same atomic state word, either `CAS` fails (task already `TS_DONE`, return immediately)
+// or runner MUST observe `TS_PARKED` and acquire `j_mu[shard]` before broadcasting `j_cv[shard]`.
 @mem.no_heap
 fn mn_join_park(task_ptr TaskPtr, shard_idx Int) {
     let idx = shard_idx & 15
     let mus = SyncAddr.from(unsafe { g_j_mus })
     let cvs = SyncAddr.from(unsafe { g_j_cvs })
-    let wts = SyncAddr.from(unsafe { g_j_waiters })
-    if mus.is_null() || cvs.is_null() || wts.is_null() {
+    if mus.is_null() || cvs.is_null() {
         unsafe { taut_os_yield_abi() }
         return
     }
     let mu = OsMutexPtr.from(mus.offset(idx * 8).rd())
     let cv = OsCondvarPtr.from(cvs.offset(idx * 8).rd())
-    let wt_p = wts.offset(idx * 8).as_mut_i64()
+    let st_p = task_ptr.field_addr(TASK_OFF_DONE).as_mut_i64()
     unsafe { taut_os_mu_lock(mu) }
-    discard unsafe { atomic_fetch_add_raw(wt_p, 1, 4) }
-    while unsafe { atomic_load_raw(task_ptr.field_addr(TASK_OFF_DONE).as_mut_i64(), 4) } == 0
-        && rt_sched_any_work_abi() == 0 {
-        unsafe { discard taut_os_cv_timedwait_ns(cv, mu, 10000000) }
+    let prev = unsafe { atomic_cas_val_raw(st_p, MnTaskState.Running.code(), MnTaskState.Parked.code(), 3, 1) }
+    if prev == MnTaskState.Running.code() || prev == MnTaskState.Parked.code() {
+        while unsafe { atomic_load_raw(st_p, 1) } == MnTaskState.Parked.code() {
+            if rt_sched_any_work_abi() != 0 {
+                discard unsafe { atomic_cas_val_raw(st_p, MnTaskState.Parked.code(), MnTaskState.Running.code(), 3, 1) }
+                break
+            }
+            unsafe { discard taut_os_cv_timedwait_ns(cv, mu, 10000000) }
+        }
     }
-    discard unsafe { atomic_fetch_sub_raw(wt_p, 1, 0) }
     unsafe { taut_os_mu_unlock(mu) }
 }
 
@@ -171,6 +189,10 @@ fn mn_worker_loop(m Int) Int {
     mp.offset(M_OFF_P).wr(init_p)
     mp.offset(M_OFF_HANDOFF_P).wr(0)
     unsafe { taut_os_mu_unlock(m_mu) }
+    if init_p != 0 {
+        let ip = SyncAddr.from(init_p)
+        unsafe { discard atomic_store_raw(ip.offset(P_OFF_OWNER_M).as_mut_i64(), mp.raw(), 2) }
+    }
     discard unsafe { atomic_fetch_add_raw(static_addr(g_workers_started), 1, 2) }
 
     let desc = mn_sched_desc()
@@ -180,12 +202,19 @@ fn mn_worker_loop(m Int) Int {
     let p_mus = SyncAddr.from(unsafe { g_p_wake_mus })
     let p_cvs = SyncAddr.from(unsafe { g_p_wake_cvs })
     var dispatch_tick Int = 0
+    var pending_yield_t Int = 0
 
     while true {
         while mp.offset(M_OFF_P).rd() == 0 {
+            if pending_yield_t != 0 {
+                rt_sched_wake_async_task_abi(pending_yield_t)
+                pending_yield_t = 0
+            }
             let claimed = rt_sched_try_claim_idle_p_abi()
             if claimed != 0 {
                 mp.offset(M_OFF_P).wr(claimed)
+                let cp = SyncAddr.from(claimed)
+                unsafe { discard atomic_store_raw(cp.offset(P_OFF_OWNER_M).as_mut_i64(), mp.raw(), 2) }
                 break
             }
             let pm = OsMutexPtr.from(unsafe { g_mpool_mu })
@@ -203,6 +232,10 @@ fn mn_worker_loop(m Int) Int {
             mp.offset(M_OFF_P).wr(hp)
             mp.offset(M_OFF_HANDOFF_P).wr(0)
             unsafe { taut_os_mu_unlock(m_mu) }
+            if hp != 0 {
+                let hpa = SyncAddr.from(hp)
+                unsafe { discard atomic_store_raw(hpa.offset(P_OFF_OWNER_M).as_mut_i64(), mp.raw(), 2) }
+            }
         }
 
         let p = SyncAddr.from(mp.offset(M_OFF_P).rd())
@@ -212,32 +245,300 @@ fn mn_worker_loop(m Int) Int {
         // alternate priority between rotating injection shards (`(tick & 31) == 15`) and external
         // FIFO `ext_q` (`(tick & 31) == 31`) BEFORE local LIFO pop so neither continuous local
         // yields nor continuous shard replenishment can starve external async completions.
-        if (dispatch_tick & 15) == 15 {
+        let has_glob_enq = unsafe {
+            atomic_load_raw(static_addr(g_main_stripe_seq), 1) != atomic_load_raw(static_addr(g_inj_empty_epoch), 1)
+        }
+        let has_ext = unsafe { atomic_load_raw(static_addr(g_ext_runnable), 1) } > 0
+        if (dispatch_tick & 15) == 15 && (has_glob_enq || has_ext) {
             let fair_shard = (pid + (dispatch_tick >> 4)) & 7
             let shard_w = mn_worker_ptr(desc, n_w + fair_shard).raw()
             let ext_w = mn_worker_ptr(desc, n_w + TN_INJ_SHARDS).raw()
             if (dispatch_tick & 31) == 31 {
-                t = rt_sched_deque_steal_batch_abi(ext_w, p.raw())
-                if t == 0 {
-                    t = rt_sched_deque_steal_batch_abi(shard_w, p.raw())
-                }
+                if has_ext { t = rt_sched_deque_steal_batch_abi(ext_w, p.raw()) }
+                if t == 0 && has_glob_enq { t = rt_sched_deque_steal_batch_abi(shard_w, p.raw()) }
             } else {
-                t = rt_sched_deque_steal_batch_abi(shard_w, p.raw())
-                if t == 0 {
-                    t = rt_sched_deque_steal_batch_abi(ext_w, p.raw())
-                }
+                if has_glob_enq { t = rt_sched_deque_steal_batch_abi(shard_w, p.raw()) }
+                if t == 0 && has_ext { t = rt_sched_deque_steal_batch_abi(ext_w, p.raw()) }
             }
         }
         if t == 0 { t = rt_sched_deque_pop_owner_abi(p.raw()) }
         if t == 0 { t = rt_sched_find_work_abi(p.raw()) }
+        if pending_yield_t != 0 {
+            if t == 0 {
+                t = pending_yield_t
+                pending_yield_t = 0
+            } else {
+                // Place previously yielded task into `p->runnext` so the newly popped peer `t` runs
+                // first and immediately chains back to `pending_yield_t` in L1 cache!
+                let displaced = unsafe { atomic_xchg_raw(p.offset(P_OFF_RUNNEXT).as_mut_i64(), pending_yield_t, 3) }
+                pending_yield_t = 0
+                if displaced != 0 {
+                    if rt_sched_deque_push_owner_abi(p.raw(), displaced) == 0 {
+                        rt_sched_wake_async_task_abi(displaced)
+                    }
+                }
+            }
+        }
         if t != 0 {
-            dispatch_tick = dispatch_tick.wrapping_add(1)
-            if unsafe { atomic_load_raw(spin_p, 0) } == 0
-                && unsafe { atomic_load_raw(sleep_p, 0) } > 0
-                && (p.offset(P_OFF_PRIV_COUNT).rd() > 0 || rt_sched_any_work_abi() != 0) {
+            if p.offset(P_OFF_PRIV_COUNT).rd() >= 8
+                && unsafe { atomic_load_raw(spin_p, 0) } == 0
+                && unsafe { atomic_load_raw(sleep_p, 0) } > 0 {
                 rt_sched_wake_one_sleeper_abi()
             }
-            rt_sched_run_task_abi(t, mp.raw())
+            // Enter `TN_P_USER` ONCE for a bounded direct-chained batch (up to 64 hops).
+            // Eliminates per-task `taut_time_now_ns()`, dual `RUN_EPOCH` RMW, per-task `P_STATUS` CAS,
+            // per-task `LOCAL_COMPLETED` RMW, and `SeqCst` join wakeups!
+            var cur_ep = p.offset(P_OFF_RUN_EPOCH).rd()
+            unsafe {
+                discard atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0)
+                discard atomic_store_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_USER, 2)
+            }
+            var cur_t = t
+            var chain_hops = 0
+            var batch_completed = 0
+            var detached = false
+            while cur_t != 0 && chain_hops < TN_DIRECT_CHAIN_MAX {
+                let task = TaskPtr.from(cur_t)
+                cur_ep = cur_ep.wrapping_add(1)
+                unsafe { discard atomic_store_raw(p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), cur_ep, 0) }
+
+                var task_completed = 1
+                var res = 0
+                var wait_hint = 0
+                var was_preempted = 0
+                var pending_child_fr = NULL_SYNC_OBJ
+
+                if task.field_addr(TASK_OFF_KIND).rd() == TN_TASK_SYNC_CLOSURE {
+                    let cl = SyncObjPtr.from(task.field_addr(TASK_OFF_CLOSURE).rd())
+                    if !cl.is_null() {
+                        let fn_addr = cl.field_addr(SYNC_OFF_FIELDS).rd()
+                        if fn_addr != 0 {
+                            res = unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl.raw()) }
+                        }
+                        unsafe { taut_rc_dec(cl) }
+                    }
+                } else {
+                    let fr = SyncObjPtr.from(task.field_addr(TASK_OFF_CLOSURE).rd())
+                    let prev_in_async = mp.offset(M_OFF_IN_ASYNC_TASK).rd()
+                    let prev_budget = mp.offset(M_OFF_POLL_BUDGET).rd()
+                    mp.offset(M_OFF_IN_ASYNC_TASK).wr(1)
+                    mp.offset(M_OFF_POLL_BUDGET).wr(TN_ASYNC_POLL_BUDGET)
+                    let poll_fn = fr.read_slot(1)
+                    let ready = if poll_fn == 0 {
+                        1
+                    } else {
+                        unsafe { c_call_ptr(poll_fn.as(Ptr[CVoid]), fr.raw()) }
+                    }
+                    let budget_exhausted = mp.offset(M_OFF_POLL_BUDGET).rd() <= 0
+                    mp.offset(M_OFF_IN_ASYNC_TASK).wr(prev_in_async)
+                    mp.offset(M_OFF_POLL_BUDGET).wr(prev_budget)
+                    if ready != 0 {
+                        res = fr.read_slot(2)
+                        fr.write_slot(2, 0)
+                        unsafe { taut_rc_dec(fr) }
+                        task_completed = 1
+                    } else {
+                        task_completed = 0
+                        pending_child_fr = SyncObjPtr.from(fr.field_addr(SYNC_OFF_FIELDS + 24).rd())
+                        wait_hint = if pending_child_fr.is_null() {
+                            0
+                        } else {
+                            unsafe { taut_async_wait_hint(fr) }
+                        }
+                        if budget_exhausted
+                            || mp.offset(M_OFF_P).rd() == 0
+                            || unsafe { atomic_load_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0) } != 0 {
+                            was_preempted = 1
+                        }
+                    }
+                }
+
+                chain_hops = chain_hops + 1
+                dispatch_tick = dispatch_tick.wrapping_add(1)
+
+                if task_completed != 0 {
+                    batch_completed = batch_completed + 1
+                    task.field_addr(TASK_OFF_RESULT).wr(res)
+                    let prev_st = unsafe { atomic_xchg_raw(task.field_addr(TASK_OFF_DONE).as_mut_i64(), MnTaskState.Done.code(), 3) }
+                    if sync_sched_done_wake_needed(prev_st) {
+                        mn_join_wake(sync_sched_join_shard(task))
+                    } else if prev_st == MnTaskState.Detached.code() {
+                        rt_sched_task_release_abi(cur_t)
+                    }
+                    let still_mine = mp.offset(M_OFF_P).rd() == p.raw()
+                        && unsafe {
+                        atomic_load_raw(p.offset(P_OFF_STATUS).as_mut_i64(), 1) == TN_P_USER
+                            && atomic_load_raw(p.offset(P_OFF_OWNER_M).as_mut_i64(), 0) == mp.raw()
+                    }
+                    if !still_mine {
+                        detached = true
+                        cur_t = 0
+                        break
+                    }
+                    let pf = unsafe { atomic_load_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0) }
+                    let glob_busy = unsafe {
+                        atomic_load_raw(static_addr(g_main_stripe_seq), 0) != atomic_load_raw(static_addr(g_inj_empty_epoch), 0)
+                            || atomic_load_raw(static_addr(g_ext_runnable), 0) > 0
+                    }
+                    let fair_stop = (dispatch_tick & 15) == 15 && glob_busy
+                    if sync_sched_chain_can_continue(chain_hops, TN_DIRECT_CHAIN_MAX, pf, fair_stop) {
+                        var next_t = 0
+                        if unsafe { atomic_load_raw(p.offset(P_OFF_RUNNEXT).as_mut_i64(), 0) } != 0 {
+                            next_t = unsafe { atomic_xchg_raw(p.offset(P_OFF_RUNNEXT).as_mut_i64(), 0, 3) }
+                        }
+                        if next_t == 0 {
+                            let pc = p.offset(P_OFF_PRIV_COUNT).rd()
+                            if pc > 0 {
+                                let npc = pc - 1
+                                p.offset(P_OFF_PRIV_COUNT).wr(npc)
+                                next_t = p.offset(P_OFF_PRIV + npc * 8).rd()
+                            }
+                        }
+                        if next_t == 0 && !glob_busy
+                            && unsafe { atomic_load_raw(static_addr(g_main_runnext), 0) } != 0 {
+                            next_t = unsafe { atomic_xchg_raw(static_addr(g_main_runnext), 0, 3) }
+                        }
+                        cur_t = next_t
+                    } else {
+                        cur_t = 0
+                    }
+                } else {
+                    if was_preempted != 0 {
+                        unsafe { discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 1, 0) }
+                    }
+                    let kind = (wait_hint >> 56) & 7
+                    let payload = wait_hint & TN_WAIT_PAYLOAD_MASK
+                    if kind == 0 {
+                        let still_mine = mp.offset(M_OFF_P).rd() == p.raw()
+                            && unsafe {
+                            atomic_load_raw(p.offset(P_OFF_STATUS).as_mut_i64(), 1) == TN_P_USER
+                                && atomic_load_raw(p.offset(P_OFF_OWNER_M).as_mut_i64(), 0) == mp.raw()
+                        }
+                        if !still_mine {
+                            if !pending_child_fr.is_null() {
+                                unsafe { taut_rc_mark_shared(pending_child_fr) }
+                            }
+                            detached = true
+                            rt_sched_wake_async_task_abi(cur_t)
+                            cur_t = 0
+                            break
+                        }
+                        let pf = unsafe { atomic_load_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0) }
+                        if was_preempted != 0 || pf != 0 {
+                            if !pending_child_fr.is_null() {
+                                unsafe { taut_rc_mark_shared(pending_child_fr) }
+                            }
+                            rt_sched_wake_async_task_abi(cur_t)
+                            cur_t = 0
+                            break
+                        }
+                        let glob_busy = unsafe {
+                            atomic_load_raw(static_addr(g_main_stripe_seq), 0) != atomic_load_raw(static_addr(g_inj_empty_epoch), 0)
+                                || atomic_load_raw(static_addr(g_ext_runnable), 0) > 0
+                        }
+                        let fair_stop = (dispatch_tick & 15) == 15 && glob_busy
+                        if sync_sched_chain_can_continue(chain_hops, TN_DIRECT_CHAIN_MAX, pf, fair_stop) {
+                            let has_rn = unsafe { atomic_load_raw(p.offset(P_OFF_RUNNEXT).as_mut_i64(), 0) } != 0
+                            if has_rn {
+                                if !pending_child_fr.is_null() {
+                                    unsafe { taut_rc_mark_shared(pending_child_fr) }
+                                }
+                                let peer = unsafe { atomic_xchg_raw(p.offset(P_OFF_RUNNEXT).as_mut_i64(), cur_t, 3) }
+                                if peer != 0 {
+                                    // L1-hot direct ping-pong handoff!
+                                    cur_t = peer
+                                    continue
+                                }
+                                // Rare race: thief stole `p->runnext` before our xchg; reclaim or exit.
+                                if unsafe { atomic_cas_val_raw(p.offset(P_OFF_RUNNEXT).as_mut_i64(), cur_t, 0, 3, 0) } == cur_t {
+                                    pending_yield_t = cur_t
+                                }
+                                cur_t = 0
+                                continue
+                            }
+                            let has_mrn = unsafe { atomic_load_raw(static_addr(g_main_runnext), 0) } != 0
+                            let local_empty = p.offset(P_OFF_PRIV_COUNT).rd() == 0
+                                && unsafe {
+                                atomic_load_raw(p.offset(P_OFF_HEAD).as_mut_i64(), 0)
+                                >= atomic_load_raw(p.offset(P_OFF_TAIL).as_mut_i64(), 0)
+                            }
+                            if !glob_busy && local_empty && !has_mrn {
+                                // Solo runnable async task: ZERO xchg/CAS, ZERO mark_shared, direct L1 re-poll!
+                                continue
+                            }
+                            if !pending_child_fr.is_null() {
+                                unsafe { taut_rc_mark_shared(pending_child_fr) }
+                            }
+                            if has_mrn {
+                                let mr = unsafe { atomic_xchg_raw(static_addr(g_main_runnext), 0, 3) }
+                                if mr != 0 {
+                                    let prev_rn = unsafe { atomic_xchg_raw(p.offset(P_OFF_RUNNEXT).as_mut_i64(), cur_t, 3) }
+                                    if prev_rn != 0 {
+                                        rt_sched_wake_async_task_abi(prev_rn)
+                                    }
+                                    cur_t = mr
+                                    continue
+                                }
+                            }
+                            pending_yield_t = cur_t
+                            cur_t = 0
+                        } else {
+                            if !pending_child_fr.is_null() {
+                                unsafe { taut_rc_mark_shared(pending_child_fr) }
+                            }
+                            pending_yield_t = cur_t
+                            cur_t = 0
+                        }
+                    } else if kind == 4 {
+                        if !pending_child_fr.is_null() {
+                            unsafe { taut_rc_mark_shared(pending_child_fr) }
+                        }
+                        rt_sched_blocking_park_abi(SyncAddr.from(payload), task)
+                        cur_t = 0
+                    } else if kind == 3 {
+                        if !pending_child_fr.is_null() {
+                            unsafe { taut_rc_mark_shared(pending_child_fr) }
+                        }
+                        rt_poller_park_timer(task, payload)
+                        cur_t = 0
+                    } else if kind == 1 || kind == 2 {
+                        if !pending_child_fr.is_null() {
+                            unsafe { taut_rc_mark_shared(pending_child_fr) }
+                        }
+                        rt_poller_park_fd(task, payload.as!(Int32), if kind == 2 { 1 } else { 0 })
+                        cur_t = 0
+                    } else {
+                        if !pending_child_fr.is_null() {
+                            unsafe { taut_rc_mark_shared(pending_child_fr) }
+                        }
+                        rt_sched_wake_async_task_abi(cur_t)
+                        cur_t = 0
+                    }
+                }
+            }
+
+            if !detached
+                && mp.offset(M_OFF_P).rd() == p.raw()
+                && unsafe { atomic_cas_val_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
+                unsafe {
+                    discard atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0)
+                    discard atomic_store_raw(p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), cur_ep.wrapping_add(1), 0)
+                }
+                if batch_completed > 0 {
+                    let prev_c = p.offset(P_OFF_LOCAL_COMPLETED).rd()
+                    unsafe { discard atomic_store_raw(p.offset(P_OFF_LOCAL_COMPLETED).as_mut_i64(), prev_c + batch_completed, 0) }
+                }
+            } else {
+                mp.offset(M_OFF_P).wr(0)
+                if pending_yield_t != 0 {
+                    rt_sched_wake_async_task_abi(pending_yield_t)
+                    pending_yield_t = 0
+                }
+                if batch_completed > 0 {
+                    let ext_q = mn_worker_ptr(desc, n_w + TN_INJ_SHARDS)
+                    unsafe { discard atomic_fetch_add_raw(ext_q.offset(P_OFF_LOCAL_COMPLETED).as_mut_i64(), batch_completed, 0) }
+                }
+            }
             continue
         }
 
@@ -261,7 +562,8 @@ fn mn_worker_loop(m Int) Int {
                     if prev_sp == 1 && unsafe { atomic_load_raw(sleep_p, 0) } > 0 && rt_sched_any_work_abi() != 0 {
                         rt_sched_wake_one_sleeper_abi()
                     }
-                    rt_sched_run_task_abi(t, mp.raw())
+                    // Hand off directly into the next iteration's bounded 64-hop direct-chaining loop!
+                    pending_yield_t = t
                     break
                 }
                 iters = iters + 1
@@ -273,7 +575,7 @@ fn mn_worker_loop(m Int) Int {
                     unsafe { taut_os_yield_abi() }
                 }
             }
-            if t != 0 { continue }
+            if pending_yield_t != 0 { continue }
         }
 
         if pid >= 0 && pid < 64 && !p_mus.is_null() && !p_cvs.is_null() {
@@ -328,11 +630,14 @@ fn mn_m_alloc_and_start(initial_p SyncAddr) SyncAddr {
 
 fn mn_handoff_p_to_m(p SyncAddr) {
     unsafe {
+        atomic_store_raw(p.offset(P_OFF_OWNER_M).as_mut_i64(), 0, 2)
         atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0)
         atomic_store_raw(p.offset(P_OFF_RUN_START_NS).as_mut_i64(), 0, 0)
         atomic_store_raw(p.offset(P_OFF_SYSCALL_NS).as_mut_i64(), 0, 0)
-        let prev_ep = atomic_fetch_add_raw(p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), 1, 0)
-        p.offset(P_OFF_LAST_SEEN_EPOCH).wr(prev_ep + 1)
+        let prev_ep = atomic_load_raw(p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), 0)
+        let next_ep = prev_ep.wrapping_add(1)
+        atomic_store_raw(p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), next_ep, 0)
+        p.offset(P_OFF_LAST_SEEN_EPOCH).wr(next_ep)
         atomic_store_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_SCHED, 2)
     }
     let pm = OsMutexPtr.from(unsafe { g_mpool_mu })
@@ -379,6 +684,8 @@ fn mn_sysmon_detach_p(desc SyncAddr, p SyncAddr, expected_status Int) {
     }
 }
 
+// Sysmon owns `P_OFF_RUN_START_NS` & `P_OFF_LAST_SEEN_EPOCH` timestamping exclusively:
+// worker dispatch loops perform ZERO `taut_time_now_ns()` calls!
 fn mn_sysmon_loop(arg Int) Int {
     let desc = mn_sched_desc()
     let n_w = desc.offset(DESC_NUM_WORKERS).rd()
@@ -400,23 +707,26 @@ fn mn_sysmon_loop(arg Int) Int {
                     any_preempt = 1
                 }
                 let ep = unsafe { atomic_load_raw(p.offset(P_OFF_RUN_EPOCH).as_mut_i64(), 0) }
-                let rs = unsafe { atomic_load_raw(p.offset(P_OFF_RUN_START_NS).as_mut_i64(), 0) }
-                if rs != 0 && now > rs {
-                    let same_ep = if ep == p.offset(P_OFF_LAST_SEEN_EPOCH).rd() { 1 } else { 0 }
-                    let act = mn_sysmon_action(TN_P_USER, same_ep, now - rs)
-                    if act == 3 {
-                        mn_sysmon_detach_p(desc, p, TN_P_USER)
-                    } else if act == 1 {
-                        unsafe { atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 1, 0) }
-                        any_preempt = 1
-                    } else if same_ep == 0 {
-                        p.offset(P_OFF_LAST_SEEN_EPOCH).wr(ep)
-                        if now - rs >= TN_PREEMPT_QUANTUM_NS {
+                let last_ep = p.offset(P_OFF_LAST_SEEN_EPOCH).rd()
+                if ep != last_ep {
+                    p.offset(P_OFF_LAST_SEEN_EPOCH).wr(ep)
+                    p.offset(P_OFF_RUN_START_NS).wr(now)
+                } else {
+                    let rs = p.offset(P_OFF_RUN_START_NS).rd()
+                    if rs == 0 {
+                        p.offset(P_OFF_RUN_START_NS).wr(now)
+                    } else if now > rs {
+                        let act = mn_sysmon_action(TN_P_USER, 1, now - rs)
+                        if act == 3 {
+                            mn_sysmon_detach_p(desc, p, TN_P_USER)
+                        } else if act == 1 {
                             unsafe { atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 1, 0) }
                             any_preempt = 1
                         }
                     }
                 }
+            } else if st == TN_P_SCHED {
+                p.offset(P_OFF_RUN_START_NS).wr(0)
             } else if st == TN_P_IDLE && rt_sched_any_work_abi() != 0 {
                 if unsafe { atomic_cas_raw(p.offset(P_OFF_STATUS).as_mut_i64(), TN_P_IDLE, TN_P_HANDOFF, 3, 0) } {
                     mn_handoff_p_to_m(p)
@@ -470,7 +780,6 @@ fn mn_sched_ensure_init() SyncAddr {
         let p_cvs = SyncAddr.from(unsafe { calloc(64usize, 8usize).as(Int) })
         let j_mus = SyncAddr.from(unsafe { calloc(16usize, 8usize).as(Int) })
         let j_cvs = SyncAddr.from(unsafe { calloc(16usize, 8usize).as(Int) })
-        let j_wts = unsafe { calloc(16usize, 8usize).as(Int) }
         var qi = 0
         while qi < n_q && qi < 64 {
             p_mus.offset(qi * 8).wr(unsafe { taut_os_mu_alloc() }.raw())
@@ -490,7 +799,6 @@ fn mn_sched_ensure_init() SyncAddr {
             g_p_wake_cvs = p_cvs.raw()
             g_j_mus = j_mus.raw()
             g_j_cvs = j_cvs.raw()
-            g_j_waiters = j_wts
             g_total_ms = n_w
             atomic_store_raw(static_addr(g_sched_desc_ptr).as(MutPtr[Int]), desc.raw(), 2)
         }

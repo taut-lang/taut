@@ -81,4 +81,10 @@ fn test_rt_core_100pct_proof_closure_regressions() {
     testing.assert_eq_int(rt_f16_bits_to_f32_exact(15360), 1065353216, "f16 1.0 -> f32 1.0")
     testing.assert_eq_int(rt_bf16_bits_to_f32_exact(0), 0, "bf16 +0.0 -> f32 +0.0")
     testing.assert_eq_int(rt_bf16_bits_to_f32_exact(16256), 1065353216, "bf16 1.0 -> f32 1.0")
+
+    // 5. Tier-3 zero-contention per-thread async suspend slot classifier (`async_core.taut`)
+    testing.assert_eq_int(rt_async_susp_slot_class(0), 1, "thread 0 -> exclusive slot 1")
+    testing.assert_eq_int(rt_async_susp_slot_class(15), 16, "thread 15 -> exclusive slot 16")
+    testing.assert_eq_int(rt_async_susp_slot_class(16), 17, "thread 16 -> overflow slot 17")
+    testing.assert_eq_int(rt_async_susp_slot_class(1024), 17, "thread 1024 -> overflow slot 17")
 }
