@@ -1,6 +1,8 @@
 // Taut Standard Library — Layer 3: std/os/process.taut
 // Structured subprocess execution (`Process.exec` + `ExecOutput.is_ok`).
 
+attr lean_model(pin Text)
+
 pub record ExecOutput {
     pub exit_code Int
     pub output    Text
@@ -120,16 +122,19 @@ impl ShutdownSignals {
     }
 
     /// Clears the process-wide shutdown flag.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#shutdown_signals_reset_contract")
     pub fn reset(self) {
         discard sys_reset_shutdown_flag()
     }
 
     /// Queries the process-wide shutdown signal flag directly.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#shutdown_signals_requested_contract")
     pub fn requested() Bool {
         sys_shutdown_requested()
     }
 
     /// Clears the process-wide shutdown signal flag directly.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#shutdown_signals_clear_contract")
     pub fn clear() {
         discard sys_reset_shutdown_flag()
     }

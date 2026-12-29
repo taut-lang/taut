@@ -5,6 +5,8 @@ import std.core
 import std.encoding.json
 import std.io
 import std.log
+import std.net.http
+import std.net.reactor
 import std.net.ws
 import std.os.args
 import std.os.env
@@ -269,5 +271,85 @@ fn test_wave2_float_div_iter_and_io_bounded_contracts() {
     assert match io.read_to_bytes_bounded(cur_lim, 5) {
         Err(_) => true
         Ok(_) => false
+    }
+}
+
+@test
+fn test_wave3_reactor_httpconn_async_and_testing_contracts() {
+    // 1. FTDD Regression: closed Reactor fails closed before invoking kqueue/epoll syscalls.
+    match reactor.reactor_open() {
+        Ok(r) => {
+            assert r.is_open()
+            r.close()
+            assert !r.is_open()
+            assert !r.register(0, reactor.EVENT_READ, 1)
+            assert !r.unregister(0)
+            assert r.wait(0, 8).len() == 0
+        }
+        Err(_) => { assert false }
+    }
+
+    // 2. FTDD Regression: closed HttpConn (even with fd >= 0) fails closed without touching fd.
+    var closed_conn = http.HttpConn {
+        fd = 1,
+        host = "127.0.0.1:80",
+        buf = "",
+        rx_bytes = None,
+        open_state = Some(AtomicInt.new(0)),
+    }
+    assert !closed_conn.is_open()
+    assert match closed_conn.get("/") {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert match closed_conn.post("/x", "text/plain", "hi") {
+        Err(_) => true
+        Ok(_) => false
+    }
+
+    // 3. Higher-order traversal contracts: List.each & Map.for_each.
+    let xs = [1, 2, 3]
+    xs.each(|v| { assert v >= 1 && v <= 3 })
+    var mp = collections.Map[Text, Int].new()
+    mp.set("a", 10)
+    mp.set("b", 20)
+    mp.for_each(|k, v| { assert (k == "a" && v == 10) || (k == "b" && v == 20) })
+
+    // 4. Generic std.testing assertion helpers (verified via Lean 4 exact biconditionals).
+    assert_eq(42, 42, "eq-int")
+    assert_ne(42, 43, "ne-int")
+    assert_some(Some(7), "some")
+    assert_some_eq(Some(7), 7, "some-eq")
+    let none_i Option[Int] = None
+    assert_none(none_i, "none")
+    let ok_v Result[Int, Text] = Ok(9)
+    assert_ok(ok_v, "ok")
+    assert_ok_eq(ok_v, 9, "ok-eq")
+    let err_v Result[Int, Text] = Err("boom")
+    assert_err(err_v, "err")
+
+    // 5. FutexStatus.from_code exact bijection contract.
+    assert match sync.FutexStatus.from_code(sync.WAIT_OK) {
+        sync.FutexStatus.Woken => true
+        _ => false
+    }
+    assert match sync.FutexStatus.from_code(sync.WAIT_NOT_EQUAL) {
+        sync.FutexStatus.NotEqual => true
+        _ => false
+    }
+    assert match sync.FutexStatus.from_code(sync.WAIT_TIMED_OUT) {
+        sync.FutexStatus.TimedOut => true
+        _ => false
+    }
+
+    // 6. AsyncBlockingPool.submit rejects cleanly with ShuttingDown after shutdown_and_drain.
+    let w_cnt = sync.BlockingPoolWorkers.from(1)
+    let q_cap = sync.BlockingQueueCap.from(4)
+    let drain_ms = sync.BlockingDrainTimeoutMs.from(1000)
+    let pool = sync.AsyncBlockingPool.new(w_cnt, q_cap)
+    assert pool.shutdown_and_drain(drain_ms)
+    assert match pool.submit(|| { 1 }) {
+        Err(sync.BlockingSubmitError.ShuttingDown) => true
+        _ => false
     }
 }

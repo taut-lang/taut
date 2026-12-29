@@ -9,6 +9,8 @@ import std.text
 import std.encoding.json
 import std.os.io
 
+attr lean_model(pin Text)
+
 pub const LOG_DEBUG Int = 10
 pub const LOG_INFO  Int = 20
 pub const LOG_WARN  Int = 30
@@ -123,6 +125,7 @@ impl Logger {
         self.format_record_impl(unix_secs, level, msg, fields)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#logger_log_fields_contract")
     pub fn log_fields(self, level Int, msg Text, fields List[(Text, Text)]) {
         if !self.should_log(level) {
             return
@@ -131,21 +134,25 @@ impl Logger {
         io.println(self.format_record(now_s, level, msg, fields))
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#logger_debug_contract")
     pub fn debug(self, msg Text) {
         let empty List[(Text, Text)] = []
         self.log_fields(LOG_DEBUG, msg, empty)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#logger_info_contract")
     pub fn info(self, msg Text) {
         let empty List[(Text, Text)] = []
         self.log_fields(LOG_INFO, msg, empty)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#logger_warn_contract")
     pub fn warn(self, msg Text) {
         let empty List[(Text, Text)] = []
         self.log_fields(LOG_WARN, msg, empty)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#logger_error_contract")
     pub fn error(self, msg Text) {
         let empty List[(Text, Text)] = []
         self.log_fields(LOG_ERROR, msg, empty)

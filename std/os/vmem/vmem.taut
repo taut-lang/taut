@@ -14,6 +14,8 @@
 import std.ffi
 import std.mem
 
+attr lean_model(pin Text)
+
 // Portable page protection bitmasks (match POSIX `PROT_*`, mapped to `PAGE_*` on Windows).
 pub const PROT_NONE  Int = 0
 pub const PROT_READ  Int = 1
@@ -731,6 +733,7 @@ impl WritableCodeMem {
     }
 
     /// Unmaps the writable code region without executing it (consumes handle).
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#vmem_writable_code_release_contract")
     pub fn release(self) {
         if !self.base.is_null() && self.mapped_len > 0 {
             discard _vmem_unmap_raw(self.base, self.mapped_len)
@@ -769,6 +772,7 @@ impl ExecCodeMem {
     }
 
     /// Unmaps the executable code region (consumes handle).
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#vmem_exec_code_release_contract")
     pub fn release(self) {
         if !self.base.is_null() && self.mapped_len > 0 {
             discard _vmem_unmap_raw(self.base, self.mapped_len)
@@ -877,6 +881,7 @@ impl VirtualRegion {
     }
 
     /// Unmaps the entire virtual reservation (consumes handle).
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#vmem_virtual_region_release_contract")
     pub fn release(self) {
         if !self.base.is_null() && self.mapped_len > 0 {
             discard _vmem_unmap_raw(self.base, self.mapped_len)
@@ -994,6 +999,7 @@ impl MappedFile {
     }
 
     /// Unmaps the file view (consumes the linear `MappedFile` handle).
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#vmem_mapped_file_close_contract")
     pub fn close(self) {
         if !self.base.is_null() && self.byte_len > 0 {
             discard _vmem_unmap_file_raw(self.base, self.byte_len)

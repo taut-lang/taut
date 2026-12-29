@@ -5,6 +5,8 @@
 import std.core as ops
 import std.net.reactor as rct
 
+attr lean_model(pin Text)
+
 // =========================================================================
 // 1. Structured Wait Hints (Packed into `yield_val(hint)` for AsyncExecutor)
 // =========================================================================
@@ -83,10 +85,12 @@ impl CancelToken {
         CancelToken { flag = atomic_new(0), parents = ps }
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_net_cancel_contract")
     pub fn cancel(self) {
         atomic_store(self.flag, 1, 2)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_net_is_cancelled_contract")
     pub fn is_cancelled(self) Bool {
         if atomic_load(self.flag, 1) != 0 {
             return true
@@ -165,6 +169,7 @@ pub async fn async_sleep_ms(ms Int) Int
 
 /// Non-blocking Reactor-multiplexed timer sleep with bounded cancellation latency.
 /// Returns `true` if the full sleep elapsed, or `false` if `tok` was cancelled early.
+@lean_model("proofs/lean4/StdWave3Soundness.lean#async_sleep_cancellable_contract")
 pub async fn async_sleep_cancellable(ms Int, tok CancelToken) Bool {
     if ms <= 0 {
         return !tok.is_cancelled()
@@ -274,6 +279,9 @@ pub async fn async_dns_lookup(host Text) List[Text]
 pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int
     ensures result >= -1
 {
+    if port < 0 || port > 65535 {
+        return -1
+    }
     let ips = async_dns_lookup(host).await
     let n = len(ips)
     if n == 0 {
@@ -439,6 +447,7 @@ fn park_on_hints(reactor rct.Reactor, hints List[Int]) Int
 }
 
 impl AsyncExecutor {
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_executor_new_contract")
     pub fn new() Result[AsyncExecutor, Text] {
         match rct.reactor_open() {
             Ok(r) => Ok(AsyncExecutor { reactor = r })
@@ -655,11 +664,13 @@ impl AsyncExecutor {
         results
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_executor_close_contract")
     pub fn close(self) {
         self.reactor.close()
     }
 
     /// Runs two heterogeneous futures concurrently on the shared Reactor until both finish.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_executor_join2_contract")
     pub fn join2[A, B](self, fa Future[A], fb Future[B]) (A, B) {
         var done_a = false
         var done_b = false
@@ -701,6 +712,7 @@ impl AsyncExecutor {
     /// Races two heterogeneous futures concurrently on the shared Reactor with alternating
     /// fair poll order so neither branch starves under simultaneous readiness.
     /// Returns `Ok(a)` if `fa` wins or `Err(b)` if `fb` wins; deterministically drops the loser (`live_objects == 0`).
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_executor_select2_contract")
     pub fn select2[A, B](self, fa Future[A], fb Future[B]) Result[A, B] {
         var turn = 0
         while true
@@ -734,6 +746,7 @@ impl AsyncExecutor {
 
     /// Races a future against a non-blocking Reactor deadline timer.
     /// Returns `Some(val)` if `fut` completes in time, or `None` (cleanly dropping `fut`) on timeout.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_executor_with_timeout_contract")
     pub fn with_timeout[T](self, fut Future[T], timeout_ms Int) Option[T] {
         let timer = async_task(async_sleep_ms(timeout_ms))
         match self.select2(fut, timer) {
@@ -958,6 +971,7 @@ impl AsyncExecutor {
 /// Multi-core work-stealing structured concurrency scope for `async` coroutines.
 /// Dispatches each spawned coroutine factory onto Taut's M:N work-stealing scheduler (`task_spawn`),
 /// backed by a per-task non-blocking OS Reactor and shared hierarchical `CancelToken`.
+@lean_model("proofs/lean4/StdWave3Soundness.lean#thm__mn_scoped_run_contract")
 async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
     if tok.is_cancelled() {
         return -1
@@ -1014,10 +1028,12 @@ impl AsyncScope {
         self.tok
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_scope_cancel_contract")
     pub fn cancel(self) {
         self.tok.cancel()
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#async_scope_is_cancelled_contract")
     pub fn is_cancelled(self) Bool {
         self.tok.is_cancelled()
     }
@@ -1114,6 +1130,7 @@ pub fn run_all_parallel(factories List[fn() Future[Int]]) List[Int]
 
 /// Bridges an async coroutine onto an OS thread driving the unified M:N Netpoller via `block_on`.
 /// Returns a joinable thread handle (`thread_join(h)` returns the future's `Int` result).
+@lean_model("proofs/lean4/StdWave3Soundness.lean#spawn_async_int_contract")
 pub fn spawn_async_int(f fn() Future[Int]) Int {
     thread_spawn(|| {
             block_on(f())

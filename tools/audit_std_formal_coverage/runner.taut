@@ -499,7 +499,11 @@ impl CoverageAuditor {
             }
             pi += 1
         }
-        let scope_label = if check_all { "all 43 pkgs" } else { "25 certified pkgs" }
+        let scope_label = if check_all {
+            "all " ++ expected_pkgs.len().to_text() ++ " pkgs"
+        } else {
+            self.inventory.certified_packages.len().to_text() ++ " certified pkgs"
+        }
         let ok_line = if inv_errs.len() == 0 && pkg_failures == 0 { "PASS" } else { "FAIL" }
         io.println(
             "  " ++ ok_line ++ "  Rule A-12 allowlist (" ++ scope_label ++ "): LOCKED_100="

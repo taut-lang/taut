@@ -7,6 +7,8 @@ import std.math
 import std.text
 import std.os.io
 
+attr lean_model(pin Text)
+
 pub fn assert_true(cond Bool, msg Text)
     ensures cond
 {
@@ -29,6 +31,7 @@ pub fn assert_false(cond Bool, msg Text)
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_eq_contract")
 pub fn assert_eq[T ops.Eq](actual T, expected T, label Text) {
     if !(actual == expected) {
         let full = "ASSERT_EQ FAILED: " ++ label
@@ -38,6 +41,7 @@ pub fn assert_eq[T ops.Eq](actual T, expected T, label Text) {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_ne_contract")
 pub fn assert_ne[T ops.Eq](actual T, unexpected T, label Text) {
     if actual == unexpected {
         let full = "ASSERT_NE FAILED: " ++ label
@@ -92,6 +96,7 @@ pub fn assert_approx_eq(actual Float, expected Float, eps Float, label Text)
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_some_contract")
 pub fn assert_some[T](opt Option[T], label Text) {
     match opt {
         Some(_) => {}
@@ -104,6 +109,7 @@ pub fn assert_some[T](opt Option[T], label Text) {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_some_eq_contract")
 pub fn assert_some_eq[T ops.Eq](opt Option[T], expected T, label Text) {
     match opt {
         Some(v) => {
@@ -123,6 +129,7 @@ pub fn assert_some_eq[T ops.Eq](opt Option[T], expected T, label Text) {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_none_contract")
 pub fn assert_none[T](opt Option[T], label Text) {
     match opt {
         Some(_) => {
@@ -135,6 +142,7 @@ pub fn assert_none[T](opt Option[T], label Text) {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_ok_contract")
 pub fn assert_ok[T, E](res Result[T, E], label Text) {
     match res {
         Ok(_) => {}
@@ -147,6 +155,7 @@ pub fn assert_ok[T, E](res Result[T, E], label Text) {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_ok_eq_contract")
 pub fn assert_ok_eq[T ops.Eq, E](res Result[T, E], expected T, label Text) {
     match res {
         Ok(v) => {
@@ -166,6 +175,7 @@ pub fn assert_ok_eq[T ops.Eq, E](res Result[T, E], expected T, label Text) {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#testing_assert_err_contract")
 pub fn assert_err[T, E](res Result[T, E], label Text) {
     match res {
         Ok(_) => {

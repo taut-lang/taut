@@ -13,6 +13,8 @@ import std.core as ops
 import std.sync
 import std.time
 
+attr lean_model(pin Text)
+
 /// Structured reason why a `Context` became done/cancelled.
 pub enum ContextError {
     Cancelled
@@ -75,6 +77,7 @@ impl CancelToken {
 
     /// Signals cancellation on this token and all tokens derived from it via `.child()`.
     /// Calling `.cancel()` on `CancelToken.none()` is a safe no-op.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#context_cancel_contract")
     pub fn cancel(self) {
         let n = len(self.flags)
         if n > 0 {
@@ -184,6 +187,7 @@ impl Context {
 
     /// Explicitly cancels this context and all descendant contexts derived from it.
     /// No-op on `Context.background()`.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#context_self_cancel_contract")
     pub fn cancel(self) {
         self.tok.cancel()
     }

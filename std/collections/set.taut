@@ -535,6 +535,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         true
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#set_for_each_contract")
     pub fn for_each(self, f fn(T)) {
         let n = self.items.len()
         var i = 0

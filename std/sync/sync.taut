@@ -2,6 +2,8 @@
 
 import std.core as ops
 
+attr lean_model(pin Text)
+
 pub const ORDER_RELAXED Int = 0
 pub const ORDER_ACQUIRE Int = 1
 pub const ORDER_RELEASE Int = 2
@@ -72,6 +74,7 @@ pub record Thread {
     handle ThreadHandle
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sync_thread_start_contract")
 pub fn thread_start(f fn() Int) Thread {
     Thread { handle = ThreadHandle.from(thread_spawn(f)) }
 }
@@ -93,6 +96,7 @@ impl Thread {
     }
 }
 
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sync_sleep_ms_contract")
 pub fn sleep_ms(ms Int) {
     if ms <= 0 {
         return
@@ -108,70 +112,86 @@ pub fn hw_concurrency() Int
 }
 
 impl AtomicInt {
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_new_contract")
     pub fn new(init Int) AtomicInt {
         atomic_new(init)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_load_contract")
     pub fn load(self, ord Int) Int {
         atomic_load(self, ord)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_store_contract")
     pub fn store(self, val Int, ord Int) {
         atomic_store(self, val, ord)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_fetch_add_contract")
     pub fn fetch_add(self, delta Int, ord Int) Int {
         atomic_fetch_add(self, delta, ord)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_fetch_sub_contract")
     pub fn fetch_sub(self, delta Int, ord Int) Int {
         atomic_fetch_sub(self, delta, ord)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_cas_contract")
     pub fn cas(self, expected Int, desired Int, ord Int) Bool {
         atomic_cas(self, expected, desired, ord)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_swap_contract")
     pub fn swap(self, val Int, ord Int) Int {
         atomic_swap(self, val, ord)
     }
 }
 
 impl[T] Mutex[T] {
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#mutex_lock_contract")
     pub fn lock(self) {
         mutex_lock(self)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#mutex_unlock_contract")
     pub fn unlock(self) {
         mutex_unlock(self)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#mutex_get_contract")
     pub fn get(self) T {
         mutex_get(self)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#mutex_set_contract")
     pub fn set(self, val T) {
         mutex_set(self, val)
     }
 }
 
 impl[T] Channel[T] {
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#channel_send_contract")
     pub fn send(self, val T) Bool {
         chan_send(self, val)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#channel_try_send_contract")
     pub fn try_send(self, val T) Bool {
         chan_try_send(self, val)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#channel_recv_contract")
     pub fn recv(self) Option[T] {
         chan_recv(self)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#channel_try_recv_contract")
     pub fn try_recv(self) Option[T] {
         chan_try_recv(self)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#channel_close_contract")
     pub fn close(self) {
         chan_close(self)
     }
@@ -436,10 +456,12 @@ impl TaskScope {
         self.handles.push(h)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#task_scope_cancel_contract")
     pub fn cancel(self) {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#task_scope_is_cancelled_contract")
     pub fn is_cancelled(self) Bool {
         atomic_load(self.cancelled, ORDER_ACQUIRE) != 0
     }
@@ -494,30 +516,35 @@ pub record OneShotRx[T] {
 }
 
 impl[T] OneShotTx[T] {
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#oneshot_send_once_contract")
     pub fn send_once(self, val T) Bool {
         let ok = self.ch.send(val)
         self.ch.close()
         ok
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#oneshot_cancel_contract")
     pub fn cancel(self) {
         self.ch.close()
     }
 }
 
 impl[T] OneShotRx[T] {
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#oneshot_recv_once_contract")
     pub fn recv_once(self) Option[T] {
         let v = self.ch.recv()
         self.ch.close()
         v
     }
 
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#oneshot_close_contract")
     pub fn close(self) {
         self.ch.close()
     }
 }
 
 /// Allocates a linear one-shot request/response channel pair (`OneShotTx[T]`, `OneShotRx[T]`).
+@lean_model("proofs/lean4/StdWave3Soundness.lean#sync_oneshot_contract")
 pub fn oneshot[T]() (OneShotTx[T], OneShotRx[T]) {
     let ch = chan_bounded[T](1)
     (OneShotTx { ch }, OneShotRx { ch })
@@ -597,6 +624,7 @@ pub record Condvar {
 }
 
 impl Condvar {
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#condvar_new_contract")
     pub fn new() Condvar {
         let raw = sys_condvar_new()
         Condvar {
@@ -612,6 +640,7 @@ impl Condvar {
     }
 
     /// Atomically unlocks `m`, blocks until notified, then re-locks `m`.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#condvar_wait_contract")
     pub fn wait[T](self, m Mutex[T]) {
         if self.handle.is_valid() && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
             discard sys_condvar_wait(self.handle.raw(), m)
@@ -633,6 +662,7 @@ impl Condvar {
     }
 
     /// Wakes one thread waiting on this condition variable.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#condvar_notify_one_contract")
     pub fn notify_one(self) {
         if self.handle.is_valid() && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
             discard sys_condvar_notify_one(self.handle.raw())
@@ -640,6 +670,7 @@ impl Condvar {
     }
 
     /// Wakes all threads waiting on this condition variable.
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#condvar_notify_all_contract")
     pub fn notify_all(self) {
         if self.handle.is_valid() && atomic_load(self.open_state, ORDER_ACQUIRE) != 0 {
             discard sys_condvar_notify_all(self.handle.raw())
@@ -647,6 +678,7 @@ impl Condvar {
     }
 
     /// Explicitly destroys the underlying OS condition variable (idempotent).
+    @lean_model("proofs/lean4/StdWave3Soundness.lean#condvar_close_contract")
     pub fn close(self) {
         if self.handle.is_valid() && atomic_swap(self.open_state, 0, ORDER_ACQ_REL) != 0 {
             discard sys_condvar_free(self.handle.raw())
