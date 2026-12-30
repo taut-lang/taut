@@ -409,9 +409,9 @@ pure fn subst_expr_is_proven_int(
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && !en.flag && en.text != ".as?" && en.ty.is_some() {
         let tidx = en.ty.raw() - 1
         if tidx >= 0 && tidx < arena.types.len()
-            && arena.types[tidx].name.match(
+            && canonical_prim_type_name(arena.types[tidx].name).match(
             "Int" | "Int64" | "Int32" | "Int16" | "Int8"
-            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "ISize"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize" | "Char"
         ) {
             return true
         }

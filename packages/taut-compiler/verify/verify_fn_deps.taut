@@ -142,15 +142,16 @@ impl FnDepAnalyzer {
     }
 
     pure fn is_builtin_type_head(nm Text) Bool {
-        nm.match(
+        canonical_prim_type_name(nm).match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte"
             | "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize"
             | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-            | "Bool" | "Text" | "Bytes" | "Unit" | "Any" | "Self"
+            | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Any" | "Self"
             | "List" | "Map" | "Option" | "Result"
             | "NonNegative" | "Positive" | "NonZero" | "Finite" | "UnitInterval"
             | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
             | "Wrapping" | "Saturating" | "ModInt"
+            | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
         )
     }
 

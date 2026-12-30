@@ -510,8 +510,8 @@ pure fn find_concrete_impl_method(
 }
 
 pure fn target_type_is_reflexive_builtin(target_type Text, types TypeTable) Bool {
-    if target_type.match(
-        "Unit" | "Bool" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+    if canonical_prim_type_name(target_type).match(
+        "Unit" | "Bool" | "Char" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
         | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Text" | "Bytes"
     ) {
         return true

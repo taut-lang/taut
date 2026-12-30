@@ -970,7 +970,13 @@ impl Parser {
                             if tn.kind.tag() != TypeKind.TyNamed.tag() {
                                 saw_type_shape = true
                             } else if is_upper_ident(tn.name) || tn.name == "unquote_path"
-                                || tn.name == "unquote_ident" {
+                                || tn.name == "unquote_ident"
+                                || tn.name.match(
+                                "int" | "i8" | "i16" | "i32" | "i64" | "isize"
+                                | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+                                | "float" | "f16" | "bf16" | "f32" | "f64"
+                                | "bool" | "char"
+                            ) {
                                 saw_type_shape = true
                             } else {
                                 match tn.name.rfind(".") {

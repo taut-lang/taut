@@ -107,7 +107,7 @@ impl TargetDepAnalyzer {
     }
 
     pure fn is_target_dep_type_name(raw Text) Bool {
-        let leaf = TargetDepAnalyzer.leaf_ident(raw)
+        let leaf = canonical_prim_type_name(TargetDepAnalyzer.leaf_ident(raw))
         leaf.match(
             "ISize" | "USize" | "CLong" | "CULong" | "CSize" | "CSSize"
             | "CInt" | "CUInt" | "CShort" | "CUShort" | "CChar" | "CSChar" | "CUChar"
@@ -118,7 +118,7 @@ impl TargetDepAnalyzer {
     }
 
     pure fn is_fixed_width_repr_arg(raw Text) Bool {
-        let leaf = TargetDepAnalyzer.leaf_ident(raw)
+        let leaf = canonical_prim_type_name(TargetDepAnalyzer.leaf_ident(raw))
         leaf.match("Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64")
     }
 

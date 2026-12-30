@@ -121,7 +121,7 @@ impl PureVerifier {
             diags.push(resolver.diagnostics[ri])
             ri = v_inc(ri)
         }
-        MainReturnValidator.check_program(np.arena, np.program, hir.types, !opts.no_runtime, diags)
+        run_d90_guards(np, hir.types, opts, src, diags)
         LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, diags)
 
         // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
@@ -584,7 +584,7 @@ impl PureVerifier {
         if opts.is_defining_std_proof_pkg { resolver.has_std_proof = true }
         if lean_env.active { resolver.with_lean_unqual_syms(lean_env.unqual_names()) }
         var hir = resolver.resolve_program(np.arena, np.program)
-        MainReturnValidator.check_program(np.arena, np.program, hir.types, !opts.no_runtime, lean_diags)
+        run_d90_guards(np, hir.types, opts, src, lean_diags)
         LeanImportChecker.check_program_calls(np.arena, np.program, hir, lean_env, lean_diags)
         if parsed.errors.len() > 0 {
             var fai1 = 0

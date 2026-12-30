@@ -184,14 +184,16 @@ pure fn niche_val_fits_int_ty(v Int, base_ty Ty) Bool {
 }
 
 pure fn niche_val_fits_repr_name(v Int, repr_name Text) Bool {
-    if repr_name == "Int8" { v >= -128 && v <= 127 }
-    else if repr_name == "Int16" { v >= -32768 && v <= 32767 }
-    else if repr_name == "Int32" || repr_name == "CInt" { v >= -2147483648 && v <= 2147483647 }
-    else if repr_name.match("Int" | "Int64" | "ISize") { true }
-    else if repr_name.match("UInt8" | "Byte") { v >= 0 && v <= 255 }
-    else if repr_name == "UInt16" { v >= 0 && v <= 65535 }
-    else if repr_name.match("UInt32" | "CUInt") { v >= 0 && v <= 4294967295 }
-    else if repr_name.match("UInt64" | "USize") { v >= 0 }
+    let rn = canonical_prim_type_name(repr_name)
+    if rn == "Int8" { v >= -128 && v <= 127 }
+    else if rn == "Int16" { v >= -32768 && v <= 32767 }
+    else if rn == "Int32" || rn == "CInt" { v >= -2147483648 && v <= 2147483647 }
+    else if rn.match("Int" | "Int64" | "ISize") { true }
+    else if rn.match("UInt8" | "Byte") { v >= 0 && v <= 255 }
+    else if rn == "UInt16" { v >= 0 && v <= 65535 }
+    else if rn.match("UInt32" | "CUInt") { v >= 0 && v <= 4294967295 }
+    else if rn == "Char" { v >= 0 && v <= 1114111 }
+    else if rn.match("UInt64" | "USize") { v >= 0 }
     else { false }
 }
 

@@ -993,8 +993,8 @@ impl EffectAnalyzer {
         }
         if effect_is_ptr_instance_extra(recv_ty, mname)
             || (mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
-            && recv_ty.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" |
-                "UInt64" | "USize")) {
+            && canonical_prim_type_name(recv_ty).match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize")) {
             return res
         }
         discard res.mask.union_with(EffectMask.all())

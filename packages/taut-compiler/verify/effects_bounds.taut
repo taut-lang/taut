@@ -356,15 +356,16 @@ impl EffectAnalyzer {
 // ============================================================================
 
 pure fn effect_is_builtin_container_ty(ty Text) Bool {
-    ty.match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Slice"
+    canonical_prim_type_name(ty).match("List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" |
+        "Slice"
         | "map.Map" | "set.Set" | "builder.TextBuilder"
         | "collections.Map" | "collections.Set" | "std.collections.Map" | "std.collections.Set"
         | "text.TextBuilder" | "std.text.TextBuilder" | "bytes.Bytes" | "std.bytes.Bytes"
         | "mem.Span" | "mem.MutSpan" | "std.mem.Span" | "std.mem.MutSpan"
         | "Ptr" | "MutPtr" | "CStr" | "Span" | "MutSpan"
         | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
-        | "Float" | "Float32" | "Float64" | "Bool" | "Char")
+        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+        | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char")
 }
 
 /// Returns the base type head before `[...]` (e.g. `"Box[dyn Run]"` -> `"Box"`, `"dyn Run"` -> `"dyn Run"`).
@@ -912,9 +913,9 @@ pure fn effect_is_recognized_builtin_method(recv_head Text, mname Text) Bool {
         return true
     }
     mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
-        && recv_head.match(
+        && canonical_prim_type_name(recv_head).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize"
+        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
     )
 }
 

@@ -301,7 +301,7 @@ pure fn float_ag_oblig_for_name_elem(
     depth Int
 ) FloatAgOblig {
     if depth > 8 || raw_head.is_empty() { return FloatAgOblig.none() }
-    let head = strip_type_mod_prefix(raw_head)
+    let head = canonical_prim_type_name(strip_type_mod_prefix(raw_head))
     if head == "Finite" {
         let f = if !elem.is_empty() { FloatFmt.from_type_head(strip_type_mod_prefix(elem)) } else { FloatFmt.FmtF64 }
         return FloatAgOblig.finite(f)

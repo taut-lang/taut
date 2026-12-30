@@ -1398,9 +1398,7 @@ pure fn effect_is_no_heap_prim_type_id(
     if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() || tn.name.is_empty() {
         return false
     }
-    if tn.name.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32"
-        | "UInt64" | "USize" | "Byte" | "Bool" | "Float" | "Float32" | "Float64" | "Unit" | "Ptr" | "MutPtr"
-        | "CStr" | "CVoid") {
+    if is_d90_no_heap_prim_name(tn.name) {
         return true
     }
     let bnm = strip_mod_qual_name(tn.name)

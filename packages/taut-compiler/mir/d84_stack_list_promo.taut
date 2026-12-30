@@ -17,7 +17,7 @@ const MIR_STACK_LIST_MAX_LEN Int = 128
 
 pure fn mir_is_stack_promo_float_list_ty(ty MirType) Bool {
     ty.kind.tag() == MirTypeKind.MtList.tag()
-        && ty.elem_name.match("Float32" | "Float" | "Float64")
+        && mir_canonical_prim_name(ty.elem_name).match("Float32" | "Float" | "Float64")
 }
 
 pure fn mir_term_mentions_val(tm MirTerm, vr Int) Bool {

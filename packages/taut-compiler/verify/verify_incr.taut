@@ -799,6 +799,19 @@ impl L0Verifier {
                 self.set_active_var_elem(st.name, ann_elem)
             }
             self.check_and_seed_let_ag(arena, st, iv, pre_bind_env, env, types)
+            // D-90 Rule 4: signed machine integer -> `Nat` requires L0 proof `x >= 0` (fail closed with E0413).
+            if ann_ty.name == "Nat" && st.expr.is_some() && !self.suppress_diags && !env.is_unreachable() {
+                let rhs_head = canonical_prim_type_name(self.infer_l0_ty_name(arena, st.expr, types, 0))
+                let rhs_is_signed_machine = rhs_head.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize")
+                if rhs_is_signed_machine && (iv.empty || iv.lo < 0) {
+                    self.add_diag(
+                        DiagCode.E0413,
+                        "unproved signed-to-`Nat` promotion for `" ++ st.name ++ "`: inferred " ++ iv.format() ++ " may be negative",
+                        "add a precondition proving non-negativity (`>= 0`) or promote from an unsigned scalar (`u8`..`u64`, `usize`)",
+                        st.span
+                    )
+                }
+            }
         } else if st.pat.is_some() {
             let pat_binds = collect_pat_bound_names(arena, st.pat, 0)
             var pbi = 0

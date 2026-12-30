@@ -149,7 +149,7 @@ pure fn mir_extract_ffi_repr_int_name(arena syntax.AstArena, attrs List[syntax.A
         if a.path.match("ffi.repr" | "std.ffi.repr" | "repr") && a.args.len() > 0 && a.args[0].is_some() {
             let eidx = a.args[0].raw() - 1
             if eidx >= 0 && eidx < arena.exprs.len() {
-                let tn = arena.exprs[eidx].text.trim()
+                let tn = mir_canonical_prim_name(arena.exprs[eidx].text.trim())
                 if tn.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64") {
                     return tn
                 }
@@ -555,14 +555,15 @@ impl AstLowerer {
             return Ok(MirValId.none())
         }
         let is_vol = method_name.ends_with("_volatile")
-        let is_32 = rty.elem_name.match("UInt32" | "Int32" | "CUInt" | "CInt")
+        let celem = mir_canonical_prim_name(rty.elem_name)
+        let is_32 = celem.match("UInt32" | "Int32" | "CUInt" | "CInt" | "Char")
         let elem_ty = if is_32 {
-            if rty.elem_name.starts_with("Int") || rty.elem_name == "CInt" {
+            if celem.starts_with("Int") || celem == "CInt" {
                 MirType.int32()
             } else {
                 MirType.uint32()
             }
-        } else if rty.elem_name == "Int8" {
+        } else if celem == "Int8" {
             MirType.int8()
         } else {
             MirType.uint8()

@@ -316,16 +316,23 @@ pure fn lean_map_type_name(tname Text, recs List[FrameRecDef]) Text {
 }
 
 pure fn lean_map_type_name_with_enums(tname Text, recs List[FrameRecDef], enums List[LeanEnumDef]) Text {
-    if tname == "Bool" {
+    let cname = canonical_prim_type_name(tname)
+    if cname == "Bool" {
         return "Bool"
     }
-    if tname == "Text" {
+    if cname == "Prop" {
+        return "Prop"
+    }
+    if cname == "Text" {
         return "String"
     }
-    if tname.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "Positive" | "NonNegative" | "NonZero") {
+    if cname.match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "MathInt"
+        | "Positive" | "NonNegative" | "NonZero"
+    ) {
         return "Int"
     }
-    if tname.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte") {
+    if cname.match("UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Char" | "Nat") {
         return "Nat"
     }
     match find_lean_rec(recs, tname) {

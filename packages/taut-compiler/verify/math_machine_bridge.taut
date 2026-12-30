@@ -1,0 +1,1013 @@
+// packages/taut-compiler/verify/math_machine_bridge.taut
+// D-90 Phase 1: Dual-Accept Short Lowercase Machine Primitives, 0-Byte Uppercase Mathematical
+// Ghost Types (`Nat`, `MathInt`, `Rat`, `Real`, `Prop`), & 4-Rule Machine<->Math Semantics.
+//   - Zero new lexer hard keywords (`D-01` locked at 35): lowercase primitives resolve purely here.
+//   - Zero `_ =>` wildcards on closed compiler enums (`H22`).
+//   - Zero `taut_kernel`/`BigInt`/OS dependencies (`H25` self-hostable).
+// Certified by `proofs/lean4/D90PrimitivesCoherenceSoundness.lean` (`0 sorry`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Closed canonical machine scalar classification (16 concrete machine types + `MsNone`).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MachineScalarKind {
+    MsNone  = 0
+    MsI8    = 1
+    MsI16   = 2
+    MsI32   = 3
+    MsI64   = 4
+    MsISize = 5
+    MsU8    = 6
+    MsU16   = 7
+    MsU32   = 8
+    MsU64   = 9
+    MsUSize = 10
+    MsF16   = 11
+    MsBF16  = 12
+    MsF32   = 13
+    MsF64   = 14
+    MsBool  = 15
+    MsChar  = 16
+}
+
+/// Closed 0-byte mathematical ghost type classification (`D-90` Rule 4).
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MathGhostKind {
+    MgNone    = 0
+    MgNat     = 1
+    MgMathInt = 2
+    MgRat     = 3
+    MgReal    = 4
+    MgProp    = 5
+}
+
+impl MachineScalarKind {
+    /// Classifies any `D-90` lowercase or legacy PascalCase machine scalar name (0 `_ =>`).
+    pub pure fn from_name(name Text) MachineScalarKind
+        ensures result.tag() <= 16u8
+    {
+        if name == "i8" || name == "Int8" { return MachineScalarKind.MsI8 }
+        if name == "i16" || name == "Int16" { return MachineScalarKind.MsI16 }
+        if name == "i32" || name == "Int32" { return MachineScalarKind.MsI32 }
+        if name.match("int" | "i64" | "Int" | "Int64") { return MachineScalarKind.MsI64 }
+        if name == "isize" || name == "ISize" { return MachineScalarKind.MsISize }
+        if name.match("u8" | "byte" | "UInt8" | "Byte") { return MachineScalarKind.MsU8 }
+        if name == "u16" || name == "UInt16" { return MachineScalarKind.MsU16 }
+        if name == "u32" || name == "UInt32" { return MachineScalarKind.MsU32 }
+        if name == "u64" || name == "UInt64" { return MachineScalarKind.MsU64 }
+        if name == "usize" || name == "USize" { return MachineScalarKind.MsUSize }
+        if name == "f16" || name == "Float16" { return MachineScalarKind.MsF16 }
+        if name == "bf16" || name == "BFloat16" { return MachineScalarKind.MsBF16 }
+        if name == "f32" || name == "Float32" { return MachineScalarKind.MsF32 }
+        if name.match("float" | "f64" | "Float" | "Float64") { return MachineScalarKind.MsF64 }
+        if name == "bool" || name == "Bool" { return MachineScalarKind.MsBool }
+        if name == "char" || name == "Char" { return MachineScalarKind.MsChar }
+        MachineScalarKind.MsNone
+    }
+
+    pub pure fn is_scalar(self) Bool
+        ensures result == (self.tag() >= 1u8)
+    {
+        self.tag() >= 1u8
+    }
+
+    pub pure fn is_signed_int(self) Bool {
+        match self {
+            MachineScalarKind.MsI8 | MachineScalarKind.MsI16 | MachineScalarKind.MsI32
+                | MachineScalarKind.MsI64 | MachineScalarKind.MsISize => true
+            MachineScalarKind.MsNone | MachineScalarKind.MsU8 | MachineScalarKind.MsU16
+                | MachineScalarKind.MsU32 | MachineScalarKind.MsU64 | MachineScalarKind.MsUSize
+                | MachineScalarKind.MsF16 | MachineScalarKind.MsBF16 | MachineScalarKind.MsF32
+                | MachineScalarKind.MsF64 | MachineScalarKind.MsBool | MachineScalarKind.MsChar => false
+        }
+    }
+
+    pub pure fn is_unsigned_int(self) Bool {
+        match self {
+            MachineScalarKind.MsU8 | MachineScalarKind.MsU16 | MachineScalarKind.MsU32
+                | MachineScalarKind.MsU64 | MachineScalarKind.MsUSize => true
+            MachineScalarKind.MsNone | MachineScalarKind.MsI8 | MachineScalarKind.MsI16
+                | MachineScalarKind.MsI32 | MachineScalarKind.MsI64 | MachineScalarKind.MsISize
+                | MachineScalarKind.MsF16 | MachineScalarKind.MsBF16 | MachineScalarKind.MsF32
+                | MachineScalarKind.MsF64 | MachineScalarKind.MsBool | MachineScalarKind.MsChar => false
+        }
+    }
+
+    pub pure fn is_int(self) Bool {
+        self.is_signed_int() || self.is_unsigned_int()
+    }
+
+    pub pure fn is_float(self) Bool {
+        match self {
+            MachineScalarKind.MsF16 | MachineScalarKind.MsBF16 | MachineScalarKind.MsF32
+                | MachineScalarKind.MsF64 => true
+            MachineScalarKind.MsNone | MachineScalarKind.MsI8 | MachineScalarKind.MsI16
+                | MachineScalarKind.MsI32 | MachineScalarKind.MsI64 | MachineScalarKind.MsISize
+                | MachineScalarKind.MsU8 | MachineScalarKind.MsU16 | MachineScalarKind.MsU32
+                | MachineScalarKind.MsU64 | MachineScalarKind.MsUSize | MachineScalarKind.MsBool
+                | MachineScalarKind.MsChar => false
+        }
+    }
+
+    pub pure fn bit_width(self, ptr_bits Int) Int
+        ensures result >= 0 && result <= 64
+    {
+        let pw = if ptr_bits == 32 { 32 } else { 64 }
+        match self {
+            MachineScalarKind.MsI8 | MachineScalarKind.MsU8 | MachineScalarKind.MsBool => 8
+            MachineScalarKind.MsI16 | MachineScalarKind.MsU16 | MachineScalarKind.MsF16
+                | MachineScalarKind.MsBF16 => 16
+            MachineScalarKind.MsI32 | MachineScalarKind.MsU32 | MachineScalarKind.MsF32
+                | MachineScalarKind.MsChar => 32
+            MachineScalarKind.MsI64 | MachineScalarKind.MsU64 | MachineScalarKind.MsF64 => 64
+            MachineScalarKind.MsISize | MachineScalarKind.MsUSize => pw
+            MachineScalarKind.MsNone => 0
+        }
+    }
+
+    /// Rule 1: Exact signed/unsigned bit-width range interval injected into L0.
+    pub pure fn rule1_interval(self, ptr_bits Int) Interval {
+        match self {
+            MachineScalarKind.MsI8 => Interval.range(-128, 127)
+            MachineScalarKind.MsI16 => Interval.range(-32768, 32767)
+            MachineScalarKind.MsI32 => Interval.range(-2147483648, 2147483647)
+            MachineScalarKind.MsI64 => Interval.top()
+            MachineScalarKind.MsISize => if ptr_bits == 32 {
+                Interval.range(-2147483648, 2147483647)
+            } else {
+                Interval.top()
+            }
+            MachineScalarKind.MsU8 => Interval.range(0, 255)
+            MachineScalarKind.MsU16 => Interval.range(0, 65535)
+            MachineScalarKind.MsU32 => Interval.range(0, 4294967295)
+            MachineScalarKind.MsU64 => Interval.non_neg()
+            MachineScalarKind.MsUSize => if ptr_bits == 32 {
+                Interval.range(0, 4294967295)
+            } else {
+                Interval.non_neg()
+            }
+            MachineScalarKind.MsBool => Interval.range(0, 1)
+            MachineScalarKind.MsChar => Interval.range(0, 1114111)
+            MachineScalarKind.MsF16 | MachineScalarKind.MsBF16 | MachineScalarKind.MsF32
+                | MachineScalarKind.MsF64 | MachineScalarKind.MsNone => Interval.top()
+        }
+    }
+}
+
+impl MathGhostKind {
+    pub pure fn from_name(name Text) MathGhostKind
+        ensures result.tag() <= 5u8
+    {
+        if name == "Nat" { return MathGhostKind.MgNat }
+        if name == "MathInt" { return MathGhostKind.MgMathInt }
+        if name == "Rat" { return MathGhostKind.MgRat }
+        if name == "Real" { return MathGhostKind.MgReal }
+        if name == "Prop" { return MathGhostKind.MgProp }
+        MathGhostKind.MgNone
+    }
+
+    pub pure fn is_math_ghost(self) Bool
+        ensures result == (self.tag() >= 1u8)
+    {
+        self.tag() >= 1u8
+    }
+
+    pub pure fn is_nonneg(self) Bool {
+        match self {
+            MathGhostKind.MgNat => true
+            MathGhostKind.MgNone | MathGhostKind.MgMathInt | MathGhostKind.MgRat
+                | MathGhostKind.MgReal | MathGhostKind.MgProp => false
+        }
+    }
+
+    /// Rule 4: One-way lossless promotion from machine scalar into 0-byte mathematical type.
+    pub pure fn allows_promotion_from(self, src MachineScalarKind, proved_nonneg Bool) Bool
+        ensures self.tag() == 0u8 => !result
+    {
+        match self {
+            MathGhostKind.MgNat => src.is_unsigned_int() || (src.is_signed_int() && proved_nonneg)
+            MathGhostKind.MgMathInt => src.is_int()
+            MathGhostKind.MgRat | MathGhostKind.MgReal => src.is_int() || src.is_float()
+            MathGhostKind.MgProp => src.tag() == MachineScalarKind.MsBool.tag()
+            MathGhostKind.MgNone => false
+        }
+    }
+
+    /// Fail-closed runtime barrier predicate (`E0703` when false).
+    pub pure fn allows_in_context(self, in_ghost_ctx Bool) Bool
+        ensures in_ghost_ctx => result
+    {
+        in_ghost_ctx || !self.is_math_ghost()
+    }
+}
+
+/// Canonicalizes any `D-90` lowercase machine primitive spelling to its canonical internal
+/// primitive name (leaves legacy PascalCase and user names untouched).
+pub pure fn canonical_prim_type_name(name Text) Text {
+    if name == "int" { return "Int" }
+    if name == "i64" { return "Int64" }
+    if name == "i8" { return "Int8" }
+    if name == "i16" { return "Int16" }
+    if name == "i32" { return "Int32" }
+    if name == "isize" { return "ISize" }
+    if name == "u8" || name == "byte" { return "UInt8" }
+    if name == "u16" { return "UInt16" }
+    if name == "u32" { return "UInt32" }
+    if name == "u64" { return "UInt64" }
+    if name == "usize" { return "USize" }
+    if name == "float" { return "Float" }
+    if name == "f64" { return "Float64" }
+    if name == "f32" { return "Float32" }
+    if name == "f16" { return "Float16" }
+    if name == "bf16" { return "BFloat16" }
+    if name == "bool" { return "Bool" }
+    if name == "char" { return "Char" }
+    name
+}
+
+/// True iff `name` is one of the 19 `D-90` lowercase machine primitive spellings.
+pub pure fn is_d90_lowercase_prim_name(name Text) Bool {
+    name.match(
+        "int" | "i8" | "i16" | "i32" | "i64" | "isize"
+        | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+        | "float" | "f16" | "bf16" | "f32" | "f64"
+        | "bool" | "char"
+    )
+}
+
+/// True iff `name` is a built-in 0-byte mathematical ghost type name (`Nat`/`MathInt`/`Rat`/`Real`/`Prop`).
+pub pure fn is_builtin_math_ghost_name(name Text) Bool {
+    MathGhostKind.from_name(name).is_math_ghost()
+}
+
+// ============================================================================
+// Rule 4 Fail-Closed Reverse Barrier (`E0703`): Zero Math-Ghost Leakage to Runtime
+// ============================================================================
+
+pub record MathMachineBarrierChecker {}
+
+impl MathMachineBarrierChecker {
+    /// Collects any user-declared `record`/`enum`/`type` names that shadow a math ghost name
+    /// (e.g. standalone P1 user-defined `enum Nat { Zero Succ(Nat) }` tests).
+    pure fn collect_user_declared_math_names(arena syntax.AstArena, prog syntax.ProgramNode) List[Text] {
+        var out List[Text] = []
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if is_builtin_math_ghost_name(d.name)
+                        && (d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                        || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()) {
+                        if !list_has_text(out, d.name) {
+                            out.push(d.name)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pure fn is_active_math_ghost_name(name Text, user_declared List[Text]) Bool {
+        let leaf = strip_mod_qual_name(name)
+        is_builtin_math_ghost_name(leaf) && !list_has_text(user_declared, leaf)
+    }
+
+    /// Recursively checks whether AST type `tid` contains any active 0-byte math ghost type.
+    pure fn ast_type_math_ghost_leaf(
+        arena syntax.AstArena,
+        tid syntax.TypeId,
+        user_declared List[Text],
+        depth Int
+    ) Text {
+        if depth > 16 || !tid.is_some() {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return ""
+        }
+        let tn = arena.types[idx]
+        if tn.kind.tag() == syntax.TypeKind.TyNamed.tag() {
+            if MathMachineBarrierChecker.is_active_math_ghost_name(tn.name, user_declared) {
+                return strip_mod_qual_name(tn.name)
+            }
+        }
+        var ai = 0
+        while ai < tn.args.len()
+            invariant ai >= 0
+        {
+            let hit = MathMachineBarrierChecker.ast_type_math_ghost_leaf(
+                arena,
+                tn.args[ai],
+                user_declared,
+                v_inc(depth)
+            )
+            if !hit.is_empty() {
+                return hit
+            }
+            ai = v_inc(ai)
+        }
+        if tn.ret_ty.is_some() {
+            let rhit = MathMachineBarrierChecker.ast_type_math_ghost_leaf(
+                arena,
+                tn.ret_ty,
+                user_declared,
+                v_inc(depth)
+            )
+            if !rhit.is_empty() {
+                return rhit
+            }
+        }
+        ""
+    }
+
+    pure fn check_stmts_runtime_math_barrier(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        user_declared List[Text],
+        math_vars List[Text],
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH {
+            return
+        }
+        var cur_mvars = math_vars
+        var i = 0
+        while i < stmts.len()
+            invariant i >= 0
+        {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    match st.kind {
+                        syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert => {
+                            // 0-byte erased ghost/proof/contract contexts may freely use mathematical types!
+                        }
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            let ann_mg = MathMachineBarrierChecker.ast_type_math_ghost_leaf(
+                                arena,
+                                st.ty,
+                                user_declared,
+                                0
+                            )
+                            if !ann_mg.is_empty() {
+                                diags.push(Diag.new(
+                                        DiagCode.E0703,
+                                        "0-byte mathematical ghost type `" ++ ann_mg
+                                        ++ "` cannot be bound in runtime variable `" ++ st.name ++ "` (D-90 Rule 4)",
+                                        "move `" ++ st.name
+                                        ++ "` inside a `ghost { ... }` / `proof { ... }` block or use a machine scalar (`int`, `u64`, `f64`)",
+                                        st.span
+                                ))
+                                if !st.name.is_empty() && !list_has_text(cur_mvars, st.name) {
+                                    cur_mvars.push(st.name)
+                                }
+                            } else if MathMachineBarrierChecker.expr_uses_math_ghost(
+                                arena,
+                                st.expr,
+                                user_declared,
+                                cur_mvars,
+                                0
+                            ) {
+                                diags.push(Diag.new(
+                                        DiagCode.E0703,
+                                        "mathematical ghost value cannot flow into runtime binding `" ++ st.name
+                                        ++ "` (D-90 Rule 4)",
+                                        "keep `Nat`/`MathInt`/`Rat`/`Real`/`Prop` strictly inside `ghost`/`proof`/contract contexts",
+                                        st.span
+                                ))
+                            }
+                            if st.else_body.len() > 0 {
+                                MathMachineBarrierChecker.check_stmts_runtime_math_barrier(
+                                    arena, st.else_body, user_declared, cur_mvars, diags, v_inc(depth)
+                                )
+                            }
+                        }
+                        syntax.StmtKind.StReturn => {
+                            if MathMachineBarrierChecker.expr_uses_math_ghost(
+                                arena,
+                                st.expr,
+                                user_declared,
+                                cur_mvars,
+                                0
+                            ) {
+                                diags.push(Diag.new(
+                                        DiagCode.E0703,
+                                        "0-byte mathematical ghost value cannot be returned from runtime function (D-90 Rule 4)",
+                                        "mark the function `ghost fn` / `proof fn` or convert via a proved bounded bridge",
+                                        st.span
+                                ))
+                            }
+                        }
+                        syntax.StmtKind.StAssign => {
+                            if MathMachineBarrierChecker.expr_uses_math_ghost(
+                                arena,
+                                st.expr,
+                                user_declared,
+                                cur_mvars,
+                                0
+                            ) {
+                                diags.push(Diag.new(
+                                        DiagCode.E0703,
+                                        "0-byte mathematical ghost value cannot be assigned into runtime state (D-90 Rule 4)",
+                                        "keep mathematical ghost types inside `ghost`/`proof` contexts",
+                                        st.span
+                                ))
+                            }
+                        }
+                        syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StDefer
+                            | syntax.StmtKind.StPhase => {
+                            if MathMachineBarrierChecker.expr_uses_math_ghost(
+                                arena,
+                                st.expr,
+                                user_declared,
+                                cur_mvars,
+                                0
+                            ) {
+                                diags.push(Diag.new(
+                                        DiagCode.E0703,
+                                        "0-byte mathematical ghost value cannot control runtime execution (D-90 Rule 4)",
+                                        "branch and iterate only over runtime machine values",
+                                        st.span
+                                ))
+                            }
+                            MathMachineBarrierChecker.check_stmts_runtime_math_barrier(
+                                arena, st.body, user_declared, cur_mvars, diags, v_inc(depth)
+                            )
+                            MathMachineBarrierChecker.check_stmts_runtime_math_barrier(
+                                arena, st.else_body, user_declared, cur_mvars, diags, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard => {
+                            if MathMachineBarrierChecker.expr_uses_math_ghost(
+                                arena,
+                                st.expr,
+                                user_declared,
+                                cur_mvars,
+                                0
+                            ) {
+                                diags.push(Diag.new(
+                                        DiagCode.E0703,
+                                        "0-byte mathematical ghost value cannot escape into runtime expression (D-90 Rule 4)",
+                                        "confine `Nat`/`MathInt`/`Rat`/`Real`/`Prop` to `ghost`/`proof`/contract contexts",
+                                        st.span
+                                ))
+                            }
+                            MathMachineBarrierChecker.check_expr_nested_stmts_barrier(
+                                arena, st.expr, user_declared, cur_mvars, diags, v_inc(depth)
+                            )
+                        }
+                        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDecl => {}
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn check_expr_nested_stmts_barrier(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        user_declared List[Text],
+        math_vars List[Text],
+        inout diags List[Diag],
+        depth Int
+    ) {
+        if depth > VERIFY_MAX_DEPTH || !eid.is_some() {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return }
+        }
+        if en.stmts.len() > 0 {
+            MathMachineBarrierChecker.check_stmts_runtime_math_barrier(
+                arena, en.stmts, user_declared, math_vars, diags, v_inc(depth)
+            )
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+            if en.lhs.is_some() {
+                MathMachineBarrierChecker.check_expr_nested_stmts_barrier(
+                    arena, en.lhs, user_declared, math_vars, diags, v_inc(depth)
+                )
+            }
+            if en.rhs.is_some() {
+                MathMachineBarrierChecker.check_expr_nested_stmts_barrier(
+                    arena, en.rhs, user_declared, math_vars, diags, v_inc(depth)
+                )
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+            var ai = 0
+            while ai < en.arms.len()
+                invariant ai >= 0
+            {
+                let arm = en.arms[ai]
+                if arm.body.is_some() {
+                    if MathMachineBarrierChecker.expr_uses_math_ghost(
+                        arena, arm.body, user_declared, math_vars, 0
+                    ) {
+                        diags.push(Diag.new(
+                                DiagCode.E0703,
+                                "0-byte mathematical ghost value cannot escape from `match` arm (D-90 Rule 4)",
+                                "confine `Nat`/`MathInt`/`Rat`/`Real`/`Prop` to `ghost`/`proof`/contract contexts",
+                                arm.span
+                        ))
+                    }
+                    MathMachineBarrierChecker.check_expr_nested_stmts_barrier(
+                        arena, arm.body, user_declared, math_vars, diags, v_inc(depth)
+                    )
+                }
+                ai = v_inc(ai)
+            }
+        }
+    }
+
+    pure fn expr_uses_math_ghost(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        user_declared List[Text],
+        math_vars List[Text],
+        depth Int
+    ) Bool {
+        if depth > 24 || !eid.is_some() {
+            return false
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(e) => e
+            None => { return false }
+        }
+        match en.kind {
+            syntax.ExprKind.ExIdent => list_has_text(math_vars, en.text)
+            syntax.ExprKind.ExField => {
+                let lhs_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                if MathMachineBarrierChecker.is_active_math_ghost_name(lhs_txt, user_declared) {
+                    return true
+                }
+                MathMachineBarrierChecker.expr_uses_math_ghost(arena, en.lhs, user_declared, math_vars, v_inc(depth))
+            }
+            syntax.ExprKind.ExMethodCall => {
+                let lhs_txt = syntax.SyntaxFmt.expr_to_text(arena, en.lhs)
+                if MathMachineBarrierChecker.is_active_math_ghost_name(lhs_txt, user_declared)
+                    && en.text != "to_int_checked" {
+                    return true
+                }
+                if MathMachineBarrierChecker.expr_uses_math_ghost(
+                    arena,
+                    en.lhs,
+                    user_declared,
+                    math_vars,
+                    v_inc(depth)
+                ) {
+                    return true
+                }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if MathMachineBarrierChecker.expr_uses_math_ghost(
+                        arena, en.args[ai], user_declared, math_vars, v_inc(depth)
+                    ) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExCast => {
+                let tmg = MathMachineBarrierChecker.ast_type_math_ghost_leaf(arena, en.ty, user_declared, 0)
+                if !tmg.is_empty() {
+                    return true
+                }
+                MathMachineBarrierChecker.expr_uses_math_ghost(arena, en.lhs, user_declared, math_vars, v_inc(depth))
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExTupleIdx => {
+                MathMachineBarrierChecker.expr_uses_math_ghost(arena, en.lhs, user_declared, math_vars, v_inc(depth))
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExIndex
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies => {
+                MathMachineBarrierChecker.expr_uses_math_ghost(arena, en.lhs, user_declared, math_vars, v_inc(depth))
+                    || MathMachineBarrierChecker.expr_uses_math_ghost(
+                    arena, en.rhs, user_declared, math_vars, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExIf => {
+                MathMachineBarrierChecker.expr_uses_math_ghost(arena, en.cond, user_declared, math_vars, v_inc(depth))
+                    || MathMachineBarrierChecker.expr_uses_math_ghost(
+                    arena, en.rhs, user_declared, math_vars, v_inc(depth)
+                )
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExArrayRepeat => {
+                if MathMachineBarrierChecker.expr_uses_math_ghost(
+                    arena, en.lhs, user_declared, math_vars, v_inc(depth)
+                ) {
+                    return true
+                }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if MathMachineBarrierChecker.expr_uses_math_ghost(
+                        arena, en.args[ai], user_declared, math_vars, v_inc(depth)
+                    ) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+        }
+    }
+
+    pure fn check_fn_decl_runtime_barrier(
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        user_declared List[Text],
+        inout diags List[Diag]
+    ) {
+        if d.is_ghost || d.is_proof {
+            return
+        }
+        var math_vars List[Text] = []
+        let rmg = MathMachineBarrierChecker.ast_type_math_ghost_leaf(arena, d.ret_ty, user_declared, 0)
+        if !rmg.is_empty() {
+            diags.push(Diag.new(
+                    DiagCode.E0703,
+                    "runtime function `" ++ d.name ++ "` cannot return 0-byte mathematical ghost type `" ++ rmg
+                    ++ "` (D-90 Rule 4)",
+                    "mark `" ++ d.name ++ "` as `ghost fn` or `proof fn`, or return a machine scalar (`int`, `u64`, `f64`)",
+                    d.span
+            ))
+        }
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            let pm = d.params[pi]
+            let pmg = MathMachineBarrierChecker.ast_type_math_ghost_leaf(arena, pm.ty, user_declared, 0)
+            if !pmg.is_empty() {
+                diags.push(Diag.new(
+                        DiagCode.E0703,
+                        "runtime function `" ++ d.name ++ "` cannot take 0-byte mathematical ghost parameter `"
+                        ++ pm.name ++ " " ++ pmg ++ "` (D-90 Rule 4)",
+                        "mark `" ++ d.name ++ "` as `ghost fn` / `proof fn` or accept a bounded machine scalar",
+                        pm.span
+                ))
+                if !pm.name.is_empty() && !list_has_text(math_vars, pm.name) {
+                    math_vars.push(pm.name)
+                }
+            }
+            pi = v_inc(pi)
+        }
+        if d.body.len() > 0 {
+            MathMachineBarrierChecker.check_stmts_runtime_math_barrier(
+                arena,
+                d.body,
+                user_declared,
+                math_vars,
+                diags,
+                0
+            )
+        }
+    }
+
+    /// Runs the fail-closed D-90 Rule 4 reverse barrier (`E0703`) across every runtime declaration.
+    pub pure fn check_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        inout diags List[Diag]
+    ) {
+        if prog.decls.len() == 0 {
+            return
+        }
+        let user_declared = MathMachineBarrierChecker.collect_user_declared_math_names(arena, prog)
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        MathMachineBarrierChecker.check_fn_decl_runtime_barrier(arena, d, user_declared, diags)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        var mi = 0
+                        while mi < d.methods.len()
+                            invariant mi >= 0
+                        {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        MathMachineBarrierChecker.check_fn_decl_runtime_barrier(
+                                            arena, md, user_declared, diags
+                                        )
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                        && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
+                        var vi = 0
+                        while vi < d.variants.len()
+                            invariant vi >= 0
+                        {
+                            let v = d.variants[vi]
+                            var pi = 0
+                            while pi < v.payload.len()
+                                invariant pi >= 0
+                            {
+                                let pmg = MathMachineBarrierChecker.ast_type_math_ghost_leaf(
+                                    arena, v.payload[pi], user_declared, 0
+                                )
+                                if !pmg.is_empty() {
+                                    diags.push(Diag.new(
+                                            DiagCode.E0703,
+                                            "runtime enum `" ++ d.name ++ "." ++ v.name
+                                            ++ "` cannot carry 0-byte mathematical ghost payload `" ++ pmg
+                                            ++ "` (D-90 Rule 4)",
+                                            "mark the enum `ghost enum` or store a bounded machine scalar",
+                                            v.span
+                                    ))
+                                }
+                                pi = v_inc(pi)
+                            }
+                            var fi = 0
+                            while fi < v.fields.len()
+                                invariant fi >= 0
+                            {
+                                let vf = v.fields[fi]
+                                if !vf.is_ghost {
+                                    let fmg = MathMachineBarrierChecker.ast_type_math_ghost_leaf(
+                                        arena, vf.ty, user_declared, 0
+                                    )
+                                    if !fmg.is_empty() {
+                                        diags.push(Diag.new(
+                                                DiagCode.E0703,
+                                                "runtime enum `" ++ d.name ++ "." ++ v.name ++ "` field `" ++ vf.name
+                                                ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
+                                                ++ "` (D-90 Rule 4)",
+                                                "mark field `ghost` or mark enum `ghost enum`",
+                                                vf.span
+                                        ))
+                                    }
+                                }
+                                fi = v_inc(fi)
+                            }
+                            vi = v_inc(vi)
+                        }
+                    } else if d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                        && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
+                        var fi = 0
+                        while fi < d.fields.len()
+                            invariant fi >= 0
+                        {
+                            let f = d.fields[fi]
+                            if !f.is_ghost {
+                                let fmg = MathMachineBarrierChecker.ast_type_math_ghost_leaf(
+                                    arena, f.ty, user_declared, 0
+                                )
+                                if !fmg.is_empty() {
+                                    diags.push(Diag.new(
+                                            DiagCode.E0703,
+                                            "runtime record `" ++ d.name ++ "` field `" ++ f.name
+                                            ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
+                                            ++ "` (D-90 Rule 4)",
+                                            "mark field `ghost " ++ f.name ++ " " ++ fmg ++ "` or mark record `ghost record`",
+                                            f.span
+                                    ))
+                                }
+                            }
+                            fi = v_inc(fi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+// ============================================================================
+// Modular D-90 Primitive & Math-Ghost Resolution Helpers (keeps core files <= yellow line)
+// ============================================================================
+
+impl TyKind {
+    pub pure fn is_unsigned_int_scalar(self) Bool {
+        match self {
+            TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
+            TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyFloat | TyFloat32
+                | TyText | TyBytes | TyList | TyOption | TyResult | TyRecord | TyEnum | TyDistinct | TyFn
+                | TyTuple | TyError | TyDyn => false
+        }
+    }
+}
+
+impl Ty {
+    pub pure fn is_unsigned_int(self) Bool {
+        self.kind.is_unsigned_int_scalar()
+    }
+
+    pure fn is_nat_ghost_kind(self) Bool {
+        self.kind.tag() == TyKind.TyEnum.tag() || self.kind.tag() == TyKind.TyRecord.tag()
+    }
+}
+
+pure fn is_d90_no_heap_prim_name(name Text) Bool {
+    canonical_prim_type_name(name).match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+        | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+        | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+    )
+}
+
+impl TypeTable {
+    pure fn lookup_d90_builtin_prim_id(self, cname Text) SemTypeId {
+        if cname == "Unit" { return SemTypeId.from(1) }
+        if cname == "Bool" { return SemTypeId.from(2) }
+        if cname == "Int" { return SemTypeId.from(3) }
+        if cname == "Int8" { return SemTypeId.from(4) }
+        if cname == "Int16" { return SemTypeId.from(5) }
+        if cname == "Int32" { return SemTypeId.from(6) }
+        if cname == "Int64" { return SemTypeId.from(7) }
+        if cname == "ISize" { return SemTypeId.from(17) }
+        if cname == "UInt8" || cname == "Byte" { return SemTypeId.from(8) }
+        if cname == "UInt16" { return SemTypeId.from(9) }
+        if cname == "UInt32" { return SemTypeId.from(10) }
+        if cname == "UInt64" { return SemTypeId.from(11) }
+        if cname == "USize" { return SemTypeId.from(18) }
+        if cname == "Float" || cname == "Float64" { return SemTypeId.from(12) }
+        if cname == "Float32" { return SemTypeId.from(13) }
+        if cname == "Float16" { return SemTypeId.from(19) }
+        if cname == "BFloat16" { return SemTypeId.from(20) }
+        if cname == "Char" && self.types.len() > 31 { return SemTypeId.from(31) }
+        if cname == "Text" { return SemTypeId.from(14) }
+        if cname == "Bytes" { return SemTypeId.from(15) }
+        SemTypeId.from(0)
+    }
+
+    pure fn is_math_ghost_enum(self, name Text) Bool {
+        match self.find_enum(name) {
+            Some(e) => e.is_proof_inductive && is_builtin_math_ghost_name(e.name)
+            None => false
+        }
+    }
+}
+
+impl Resolver {
+    pure fn register_builtin_proof_and_math_types(inout self) {
+        if self.has_std_proof {
+            self.register_p3_proof_builtins()
+        }
+        let unk_t = self.types.ty_unknown()
+        let math_names List[Text] = ["Nat", "MathInt", "Rat", "Real", "Prop"]
+        var i = 0
+        while i < math_names.len()
+            invariant i >= 0
+        {
+            let nm = math_names[i]
+            if self.types.find_record(nm).is_none() && self.types.find_enum(nm).is_none()
+                && self.types.find_distinct(nm).is_none() {
+                let tid = self.types.intern_compound(TyKind.TyRecord, nm, unk_t, unk_t)
+                self.types.records.push(RecordInfo {
+                        name = nm, ty_id = tid, fields = [], is_linear = false, is_ghost = true,
+                        is_view = false, is_external = false, where_exprs = [],
+                })
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn d90_math_promotion_allows(et Ty, at Ty) Bool {
+        let et_mg = MathGhostKind.from_name(et.name)
+        et_mg.is_math_ghost() && et_mg.allows_promotion_from(MachineScalarKind.from_name(at.name), true)
+    }
+
+    pure fn check_d90_int_lit_or_alg(inout self, en syntax.ExprNode, outer_expected_ty SemTypeId) SemTypeId {
+        let exp_name = self.types.get(outer_expected_ty).name
+        if is_builtin_math_ghost_name(exp_name) && exp_name != "Prop"
+            && int_lit_suffix_type_head(en.text).is_empty() {
+            return outer_expected_ty
+        }
+        self.check_alg_int_lit(en, outer_expected_ty)
+    }
+
+    pure fn check_d90_float_lit(self, en syntax.ExprNode, outer_expected_ty SemTypeId) SemTypeId {
+        if en.text.ends_with("f32") { return self.types.lookup_named_type("Float32") }
+        if en.text.ends_with("bf16") { return self.types.lookup_named_type("BFloat16") }
+        if en.text.ends_with("f16") { return self.types.lookup_named_type("Float16") }
+        if self.types.get(outer_expected_ty).kind.tag() == TyKind.TyFloat32.tag() { return outer_expected_ty }
+        self.types.ty_float()
+    }
+
+    pure fn is_d90_math_cmp_ok(
+        self,
+        lt_info Ty,
+        rt_info Ty,
+        l_enum Bool,
+        r_enum Bool,
+        lhs_is_nonneg_lit Bool,
+        rhs_is_nonneg_lit Bool
+    ) Bool {
+        let math_cmp_ok = (is_builtin_math_ghost_name(lt_info.name)
+            && (is_builtin_math_ghost_name(rt_info.name) || rt_info.is_int_scalar() || rhs_is_nonneg_lit))
+            || (is_builtin_math_ghost_name(rt_info.name)
+            && (is_builtin_math_ghost_name(lt_info.name) || lt_info.is_int_scalar() || lhs_is_nonneg_lit))
+        math_cmp_ok || (self.has_std_proof && (
+                (l_enum && lt_info.name == "Nat" && ((r_enum && rt_info.name == "Nat") || rhs_is_nonneg_lit))
+                || (r_enum && rt_info.name == "Nat" && ((l_enum && lt_info.name == "Nat") || lhs_is_nonneg_lit))
+        ))
+    }
+
+    pure fn try_d90_math_binary(
+        self,
+        op UInt8,
+        lt_info Ty,
+        rt_info Ty,
+        lhs_is_unsuffixed_lit Bool,
+        rhs_is_unsuffixed_lit Bool
+    ) SemTypeId {
+        let is_math_arith_op = op == syntax.BinOpKind.BinAdd.tag() || op == syntax.BinOpKind.BinSub.tag()
+            || op == syntax.BinOpKind.BinMul.tag()
+        if is_math_arith_op
+            && ((lt_info.name == "Nat" && (rt_info.name == "Nat" || rhs_is_unsuffixed_lit || rt_info.is_unsigned_int()))
+            || (rt_info.name == "Nat" && (lt_info.name == "Nat" || lhs_is_unsuffixed_lit || lt_info.is_unsigned_int()))) {
+            return self.types.lookup_named_type("Nat")
+        }
+        if is_math_arith_op
+            && ((lt_info.name == "MathInt" && (rt_info.name.match("MathInt" | "Nat") || rt_info.is_int_scalar() || rhs_is_unsuffixed_lit))
+            || (rt_info.name == "MathInt" && (lt_info.name.match("MathInt" | "Nat") || lt_info.is_int_scalar() || lhs_is_unsuffixed_lit))) {
+            return self.types.lookup_named_type("MathInt")
+        }
+        if (is_math_arith_op || op == syntax.BinOpKind.BinDiv.tag())
+            && ((lt_info.name.match("Rat" | "Real") && (is_builtin_math_ghost_name(rt_info.name) || rt_info.is_int_scalar() || rt_info.kind.is_float_scalar()))
+            || (rt_info.name.match("Rat" | "Real") && (is_builtin_math_ghost_name(lt_info.name) || lt_info.is_int_scalar() || lt_info.kind.is_float_scalar()))) {
+            return self.types.lookup_named_type(if lt_info.name == "Real" || rt_info.name == "Real" { "Real" } else { "Rat" })
+        }
+        SemTypeId.from(0)
+    }
+}
+
+pure fn d90_alg_int_scalar_info(name Text) (Bool, Int, Bool) {
+    let cn = canonical_prim_type_name(name)
+    if cn == "Int8" { return (true, 8, true) }
+    if cn == "Int16" { return (true, 16, true) }
+    if cn == "Int32" { return (true, 32, true) }
+    if cn.match("Int64" | "Int" | "ISize") { return (true, 64, true) }
+    if cn == "UInt8" || cn == "Byte" { return (true, 8, false) }
+    if cn == "UInt16" { return (true, 16, false) }
+    if cn == "UInt32" { return (true, 32, false) }
+    if cn == "UInt64" || cn == "USize" { return (true, 64, false) }
+    (false, 0, false)
+}
+
+pure fn d90_ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] {
+    let ch = canonical_prim_type_name(head)
+    if ch == "Int8" { return Some(Interval.range(-128, 127)) }
+    if ch == "UInt8" || ch == "Byte" { return Some(Interval.range(0, 255)) }
+    if ch == "Int16" { return Some(Interval.range(-32768, 32767)) }
+    if ch == "UInt16" { return Some(Interval.range(0, 65535)) }
+    if ch == "Int32" { return Some(Interval.range(-2147483648, 2147483647)) }
+    if ch == "UInt32" { return Some(Interval.range(0, 4294967295)) }
+    if ch == "Char" { return Some(Interval.range(0, 1114111)) }
+    if ch == "UInt64" { return Some(Interval.non_neg()) }
+    if ch == "USize" { return Some(if ptr_bits == 32 { Interval.range(0, 4294967295) } else { Interval.non_neg() }) }
+    if ch == "ISize" && ptr_bits == 32 { return Some(Interval.range(-2147483648, 2147483647)) }
+    None
+}
+
+pure fn d90_exact_int_bits_for_proof(head Text) Int {
+    let ch = canonical_prim_type_name(head)
+    if ch.match("Int8" | "UInt8" | "Byte") { return 8 }
+    if ch.match("Int16" | "UInt16") { return 16 }
+    if ch.match("Int32" | "UInt32" | "Char") { return 32 }
+    if ch.match("Int" | "Int64" | "UInt64") { return 64 }
+    0
+}
+
+pure fn is_d90_repr_discr_int_name(name Text) Bool {
+    canonical_prim_type_name(name).match(
+        "Int" | "Int64" | "UInt64" | "Int32" | "UInt32" | "Int16" | "UInt16" | "UInt8" | "Byte" | "Char"
+    )
+}

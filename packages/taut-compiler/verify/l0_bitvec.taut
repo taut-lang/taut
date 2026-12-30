@@ -10,15 +10,16 @@ import taut_compiler.syntax
 /// Number of non-negative value bits safely representable in a signed 64-bit `KnownBits`
 /// for exact integer type `head` (returns `0` to fail closed on floats, generics, or unknown types).
 pure fn int_nonneg_bits_for_head(head Text, ptr_width_bits Int) Int {
-    if head == "Int8" { return 7 }
-    if head == "UInt8" || head == "Byte" { return 8 }
-    if head == "Int16" { return 15 }
-    if head == "UInt16" { return 16 }
-    if head == "Int32" { return 31 }
-    if head == "UInt32" { return 32 }
-    if head.match("Int" | "Int64" | "UInt64") { return 63 }
-    if head == "ISize" { return if ptr_width_bits == 32 { 31 } else { 63 } }
-    if head == "USize" { return if ptr_width_bits == 32 { 32 } else { 63 } }
+    let ch = canonical_prim_type_name(head)
+    if ch == "Int8" { return 7 }
+    if ch == "UInt8" || ch == "Byte" { return 8 }
+    if ch == "Int16" { return 15 }
+    if ch == "UInt16" { return 16 }
+    if ch == "Int32" { return 31 }
+    if ch == "UInt32" || ch == "Char" { return 32 }
+    if ch.match("Int" | "Int64" | "UInt64") { return 63 }
+    if ch == "ISize" { return if ptr_width_bits == 32 { 31 } else { 63 } }
+    if ch == "USize" { return if ptr_width_bits == 32 { 32 } else { 63 } }
     0
 }
 

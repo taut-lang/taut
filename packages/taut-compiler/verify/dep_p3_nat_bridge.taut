@@ -21,37 +21,40 @@ record NatBoundFact {
 }
 
 impl DepP3NatBridge {
-    /// Returns true iff `ty_name` is a bounded D-08 machine integer type.
+    /// Returns true iff `ty_name` is a bounded D-08 machine integer type (accepts D-90 lowercase & legacy).
     pub pure fn is_machine_int_type(ty_name Text) Bool {
-        ty_name.match(
+        canonical_prim_type_name(ty_name).match(
             "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "Char"
         )
     }
 
     pub pure fn machine_int_max_i64(ty_name Text) Int
         ensures result >= 127
     {
-        if ty_name == "Int8" { 127 }
-        else if ty_name == "UInt8" || ty_name == "Byte" { 255 }
-        else if ty_name == "Int16" { 32767 }
-        else if ty_name == "UInt16" { 65535 }
-        else if ty_name == "Int32" { 2147483647 }
-        else if ty_name == "UInt32" { 4294967295 }
+        let ch = canonical_prim_type_name(ty_name)
+        if ch == "Int8" { 127 }
+        else if ch == "UInt8" || ch == "Byte" { 255 }
+        else if ch == "Int16" { 32767 }
+        else if ch == "UInt16" { 65535 }
+        else if ch == "Char" { 1114111 }
+        else if ch == "Int32" { 2147483647 }
+        else if ch == "UInt32" { 4294967295 }
         else { VERIFY_I64_MAX }
     }
 
     pure fn sym_ub_satisfies_target(sym Text, target_ty Text) Bool {
+        let tgt = canonical_prim_type_name(target_ty)
         if sym == "INT8_MAX" { true }
-        else if sym == "UINT8_MAX" { !target_ty.match("Int8") }
-        else if sym == "INT16_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte") }
-        else if sym == "UINT16_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte" | "Int16") }
-        else if sym == "INT32_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16") }
-        else if sym == "UINT32_MAX" { !target_ty.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32") }
+        else if sym == "UINT8_MAX" { !tgt.match("Int8") }
+        else if sym == "INT16_MAX" { !tgt.match("Int8" | "UInt8" | "Byte") }
+        else if sym == "UINT16_MAX" { !tgt.match("Int8" | "UInt8" | "Byte" | "Int16") }
+        else if sym == "INT32_MAX" { !tgt.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Char") }
+        else if sym == "UINT32_MAX" { !tgt.match("Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "Char") }
         else if sym.match("INT64_MAX" | "I64_MAX" | "ISIZE_MAX") {
-            target_ty.match("Int" | "Int64" | "ISize" | "UInt64" | "USize")
+            tgt.match("Int" | "Int64" | "ISize" | "UInt64" | "USize")
         } else if sym.match("UINT64_MAX" | "U64_MAX" | "USIZE_MAX") {
-            target_ty.match("UInt64" | "USize")
+            tgt.match("UInt64" | "USize")
         } else {
             false
         }

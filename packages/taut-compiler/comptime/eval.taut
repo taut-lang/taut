@@ -1204,7 +1204,7 @@ impl ComptimeEvaluator {
         if res.is_normal() && ret_ty.is_some() {
             let rn = self.heap.get(res.val)
             let raw_ty = self.ctx.type_to_str(ret_ty)
-            let bty = self.ctx.resolve_base_ty_name_in_file(cd_ref.pkg_name, cd_ref.file_path, raw_ty)
+            let bty = ct_canonical_prim_name(self.ctx.resolve_base_ty_name_in_file(cd_ref.pkg_name, cd_ref.file_path, raw_ty))
             if rn.kind.tag() == CtValKind.CvInt.tag() {
                 if bty == "UInt8" || bty == "Byte" {
                     match check_narrow_int_range(rn.int_val, 8, true, sp) {

@@ -182,6 +182,8 @@ impl AiDiagEmitter {
             tv.DiagCode.E0412 => ("overflow", "bound operands or use wrapping/saturating")
             tv.DiagCode.E0413 => ("cast", "prove range for .as(T) or use .as?(T)")
             tv.DiagCode.E0414 => ("ensures", "strengthen guard or fix return expr")
+            tv.DiagCode.E0415 => ("vacuous_requires", "relax contradictory requires clauses so at least one valid input exists")
+            tv.DiagCode.E0506 => ("coherence_guard", "do not override core traits or literals on built-in scalar/math types")
             tv.DiagCode.E0622 => ("checkfree", "discharge runtime check statically")
             tv.DiagCode.E0701 => ("invariant", "strengthen loop invariant")
             tv.DiagCode.E0703 => ("ghost", "remove ghost value from runtime path")

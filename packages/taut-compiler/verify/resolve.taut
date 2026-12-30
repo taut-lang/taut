@@ -252,10 +252,8 @@ impl Resolver {
             i = v_inc(i)
         }
 
-        // Pre-register Layer-3 P3 proof-mode built-ins (`Nat`, `Fin`, `Prop`, `Type`) ONLY when `import std.proof` is present!
-        if self.has_std_proof {
-            self.register_p3_proof_builtins()
-        }
+        // Pre-register Layer-3 P3 proof built-ins (`std.proof`) and D-90 0-byte math ghost types.
+        self.register_builtin_proof_and_math_types()
         // Index Pass 1a nominal types (`records`/`enums`/`distincts`) for O(1) lookup in Pass 1b
         self.types.rebuild_indexes()
         // Pass 1b: resolve record field types, top-level fn signatures, consts, and impl methods
@@ -757,6 +755,7 @@ impl Resolver {
         if et.is_int_scalar() && at.is_int_scalar() {
             return true
         }
+        if Resolver.d90_math_promotion_allows(et, at) { return true }
         let et_flt = et.kind.tag() == TyKind.TyFloat.tag() || et.kind.tag() == TyKind.TyFloat32.tag()
         let at_flt = at.kind.tag() == TyKind.TyFloat.tag() || at.kind.tag() == TyKind.TyFloat32.tag()
         if et_flt && at_flt {

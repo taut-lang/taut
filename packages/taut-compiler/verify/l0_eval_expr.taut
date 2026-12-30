@@ -790,9 +790,10 @@ impl L0Verifier {
                             }
                         }
                         None => {
-                            if owner_tn.match(
-                                "Text" | "Int" | "Bool" | "Float" | "Float32" | "Float64" | "UInt8" | "UInt16"
-                                | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32" | "Int64" | "USize" | "ISize"
+                            if canonical_prim_type_name(owner_tn).match(
+                                "Text" | "Int" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16"
+                                | "BFloat16" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32"
+                                | "Int64" | "USize" | "ISize"
                             ) || (effect_is_simd_vec_ty(owner_tn) && !en.text.match("set_lane" | "store"))
                                 || (owner_tn.match("List" | "Bytes" | "Map" | "Set")
                                 && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
@@ -1239,7 +1240,7 @@ impl L0Verifier {
             TyInt32 => Interval.range(-2147483648, 2147483647)
             TyUInt8 => Interval.range(0, 255)
             TyUInt16 => Interval.range(0, 65535)
-            TyUInt32 => Interval.range(0, 4294967295)
+            TyUInt32 => if t.name == "Char" { Interval.range(0, 1114111) } else { Interval.range(0, 4294967295) }
             TyUInt64 => Interval.non_neg()
             TyEnum => {
                 match types.find_enum(t.name) {

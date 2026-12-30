@@ -2787,3 +2787,45 @@ fn main() Result[Int, CliErr] {
         "d89_drv_fs_ok", "fn main() Int { 0 }\n", false, 0, false, "", false, true, []
     ).is_ok()
 }
+
+@test
+fn test_d90_driver_lowercase_primitives_coherence_and_vacuity_pipeline() {
+    let ok_d90 = """
+pub pure fn safe_u8_add(a u8, b u8) u8
+    requires a <= 100 && b <= 100
+    ensures result <= 200
+{
+    assert a + b <= 200
+    ghost {
+        let n Nat = a
+        assert n >= 0
+    }
+    a + b
+}
+
+pub fn main() Result[int, Text] {
+    let s = safe_u8_add(40u8, 2u8)
+    let int = s.as(int)
+    Ok(int)
+}
+"""
+    assert CompilerPipeline.compile_source_to_kbc("d90_drv_ok", ok_d90, false, false).is_ok()
+
+    // Negative controls in full driver pipeline (Default-ON Coherence Guard E0506, Vacuity Guard E0415,
+    // Overflow Guard E0412, Ghost Reverse Barrier E0703)
+    let bad_coh = "pub trait FromIntLit { pure fn from_int_lit(v int) Self }\nimpl FromIntLit for int { pub pure fn from_int_lit(v int) int { 0 } }\npub fn main() int { 1 }\n"
+    let s_coh = CompilerPipeline.check_source(bad_coh, false)
+    assert !s_coh.ok && messages_contain(s_coh.messages, "E0506")
+
+    let bad_vac = "pub pure fn bad(x i8) i8 requires x > 127 ensures false { x }\npub fn main() int { 0 }\n"
+    let s_vac = CompilerPipeline.check_source(bad_vac, false)
+    assert !s_vac.ok && messages_contain(s_vac.messages, "E0415")
+
+    let bad_ovf = "pub pure fn bad(a i8, b i8) i8 { a + b }\npub fn main() int { 0 }\n"
+    let s_ovf = CompilerPipeline.check_source(bad_ovf, false)
+    assert !s_ovf.ok && messages_contain(s_ovf.messages, "E0412")
+
+    let bad_ghost = "pub pure fn bad() Nat { 42 }\npub fn main() int { 0 }\n"
+    let s_ghost = CompilerPipeline.check_source(bad_ghost, false)
+    assert !s_ghost.ok && messages_contain(s_ghost.messages, "E0703")
+}

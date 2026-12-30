@@ -26,7 +26,7 @@ impl AstLowerer {
                 Ok(self.emit_const_int_typed(iv, ity))
             }
             syntax.ExprKind.ExFloat => {
-                let want_f32 = self.has_hir && self.hint_expr_type(eid).is_float32()
+                let want_f32 = mir_float_lit_is_f32(e.text) || (self.has_hir && self.hint_expr_type(eid).is_float32())
                 Ok(self.emit_const_float_lit_typed(e.text, want_f32))
             }
             syntax.ExprKind.ExBool => {

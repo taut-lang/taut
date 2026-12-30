@@ -82,20 +82,13 @@ pure fn alg_is_prime(n Int) Bool {
 
 /// Returns `(is_int_scalar, bit_width, is_signed)` for a primitive integer type name.
 pure fn alg_int_scalar_info(name Text) (Bool, Int, Bool) {
-    if name == "Int8" { return (true, 8, true) }
-    if name == "Int16" { return (true, 16, true) }
-    if name == "Int32" { return (true, 32, true) }
-    if name.match("Int64" | "Int" | "ISize") { return (true, 64, true) }
-    if name == "UInt8" || name == "Byte" { return (true, 8, false) }
-    if name == "UInt16" { return (true, 16, false) }
-    if name == "UInt32" { return (true, 32, false) }
-    if name == "UInt64" || name == "USize" { return (true, 64, false) }
-    (false, 0, false)
+    d90_alg_int_scalar_info(name)
 }
 
-/// Normalizes integer type aliases (`Byte` -> `UInt8`) for canonical algebraic wrapper names.
+/// Normalizes integer type aliases (`Byte`/`byte`/`u8` -> `UInt8`, `i32` -> `Int32`, etc.) for canonical algebraic wrapper names.
 pub pure fn alg_norm_inner_name(name Text) Text {
-    if name == "Byte" { "UInt8" } else { name }
+    let cn = canonical_prim_type_name(name)
+    if cn == "Byte" { "UInt8" } else { cn }
 }
 
 /// Parses a canonical algebraic type name (`Wrapping[UInt32]`, `Saturating[Int8]`, `ModInt[7]`).

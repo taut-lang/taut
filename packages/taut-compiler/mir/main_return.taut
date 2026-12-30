@@ -10,6 +10,49 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
+/// Canonicalizes D-90 lowercase machine primitive spellings to MIR's canonical internal names.
+/// Zero new lexer hard keywords (`D-01` locked at 35).
+pub pure fn mir_canonical_prim_name(name Text) Text {
+    if name == "int" { return "Int" }
+    if name == "i64" { return "Int64" }
+    if name == "i8" { return "Int8" }
+    if name == "i16" { return "Int16" }
+    if name == "i32" { return "Int32" }
+    if name == "isize" { return "ISize" }
+    if name == "u8" || name == "byte" { return "UInt8" }
+    if name == "u16" { return "UInt16" }
+    if name == "u32" { return "UInt32" }
+    if name == "u64" { return "UInt64" }
+    if name == "usize" { return "USize" }
+    if name == "float" { return "Float" }
+    if name == "f64" { return "Float64" }
+    if name == "f32" { return "Float32" }
+    if name == "f16" { return "Float16" }
+    if name == "bf16" { return "BFloat16" }
+    if name == "bool" { return "Bool" }
+    if name == "char" { return "Char" }
+    name
+}
+
+pure fn mir_float_lit_is_f32(t Text) Bool {
+    t.ends_with("f32") || t.ends_with("f16") || t.ends_with("bf16")
+}
+
+pure fn mir_alg_scalar_ty_d90(raw_name Text, ptr_bits Int) Option[MirType] {
+    let name = mir_canonical_prim_name(raw_name)
+    if name == "Int" || name == "Int64" { return Some(MirType.int64()) }
+    if name == "UInt64" { return Some(MirType.uint64()) }
+    if name == "ISize" { return Some(MirType.isize_ty(ptr_bits)) }
+    if name == "USize" { return Some(MirType.usize_ty(ptr_bits)) }
+    if name == "Int8" { return Some(MirType.int8()) }
+    if name == "UInt8" || name == "Byte" { return Some(MirType.uint8()) }
+    if name == "Int16" { return Some(MirType.int16()) }
+    if name == "UInt16" { return Some(MirType.uint16()) }
+    if name == "Int32" { return Some(MirType.int32()) }
+    if name == "UInt32" { return Some(MirType.uint32()) }
+    None
+}
+
 @ffi.repr(UInt8)
 pub enum MirProvedFlag {
     MpfNsw = 1
@@ -139,7 +182,9 @@ impl MirType {
                     MirMainReturnKind.MainInvalid
                 } else if self.elem_name.match("Unit" | "()" | "") {
                     MirMainReturnKind.MainResultUnit
-                } else if self.elem_name.match("Int" | "Int64" | "Int32" | "NonNegative" | "Positive" | "NonZero") {
+                } else if mir_canonical_prim_name(self.elem_name).match(
+                    "Int" | "Int64" | "Int32" | "NonNegative" | "Positive" | "NonZero"
+                ) {
                     MirMainReturnKind.MainResultInt
                 } else {
                     MirMainReturnKind.MainInvalid
@@ -200,21 +245,21 @@ impl MirModule {
         if depth > 16 || raw_name.is_empty() {
             return MirType.int64()
         }
-        let nm = raw_name.trim()
+        let nm = mir_canonical_prim_name(raw_name.trim())
         if nm == "Text" || nm == "CStr" { return MirType.text_ty() }
         if nm == "Int" || nm == "Int64" { return MirType.int64() }
         if nm == "Int32" || nm == "CInt" { return MirType.int32() }
         if nm == "Int16" { return MirType.int16() }
         if nm == "Int8" { return MirType.int8() }
         if nm == "UInt64" { return MirType.uint64() }
-        if nm == "UInt32" { return MirType.uint32() }
+        if nm == "UInt32" || nm == "Char" { return MirType.uint32() }
         if nm == "UInt16" { return MirType.uint16() }
         if nm == "UInt8" || nm == "Byte" { return MirType.uint8() }
         if nm == "ISize" { return MirType.isize_ty(self.ptr_bits) }
         if nm == "USize" { return MirType.usize_ty(self.ptr_bits) }
         if nm == "Bool" { return MirType.bool_ty() }
         if nm == "Float" || nm == "Float64" { return MirType.float64() }
-        if nm == "Float32" { return MirType.float32() }
+        if nm.match("Float32" | "Float16" | "BFloat16") { return MirType.float32() }
         let didx = self.find_distinct(nm)
         if didx >= 0 && didx < self.distincts.len() {
             let dd = self.distincts[didx]
@@ -446,7 +491,7 @@ impl MirModule {
             wf.push_inst(ok_bb, z32_i)
             wf.set_term(ok_bb, MirTerm.ret(z32))
         } else {
-            let ok_is_i32 = user_ret_ty.elem_name == "Int32"
+            let ok_is_i32 = mir_canonical_prim_name(user_ret_ty.elem_name) == "Int32"
             let ok_ty = if ok_is_i32 { MirType.int32() } else { MirType.int64() }
             let code_v = wf.alloc_val()
             var pl_ok = MirInst.make(code_v, MirOpKind.OpEnumPayload, ok_ty)
@@ -473,8 +518,8 @@ impl MirModule {
         let err_is_text = err_ty.kind.tag() == MirTypeKind.MtText.tag()
         let err_has_fmt = fmt_idx >= 0 && !fmt_name.is_empty()
         let err_is_int_lit = err_ty.kind.is_int() && !user_ret_ty.err_name.is_empty()
-            && user_ret_ty.err_name.match("Int" | "Int64" | "Int32" | "Int16" | "Int8" | "UInt64" | "UInt32" | "UInt16" |
-            "UInt8" | "Byte" | "ISize" | "USize")
+            && mir_canonical_prim_name(user_ret_ty.err_name).match("Int" | "Int64" | "Int32" | "Int16" | "Int8"
+            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "ISize" | "USize" | "Char")
         let err_is_float = err_ty.kind.tag() == MirTypeKind.MtFloat.tag()
         let err_is_bool = err_ty.kind.tag() == MirTypeKind.MtBool.tag()
 

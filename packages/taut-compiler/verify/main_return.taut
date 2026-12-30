@@ -100,20 +100,6 @@ impl VerifyOptions {
         }
     }
 
-    pub pure fn with_defining_std_proof_pkg(self, flag Bool) VerifyOptions
-        ensures result.is_defining_std_proof_pkg == flag
-    {
-        VerifyOptions {
-            strict_overflow = self.strict_overflow
-            max_z3_per_fn = self.max_z3_per_fn
-            ptr_width_bits = self.ptr_width_bits
-            embed_lens = self.embed_lens
-            lean_pkgs = self.lean_pkgs
-            is_defining_std_proof_pkg = flag
-            no_runtime = self.no_runtime
-        }
-    }
-
     pub pure fn with_no_runtime(self, no_runtime Bool) VerifyOptions
         ensures result.no_runtime == no_runtime
     {

@@ -897,7 +897,11 @@ impl L0Verifier {
                                     }
                                 }
                                 if !handled_p2_by {
+                                    // Rule 2 (D-90): contracts & `assert` predicates evaluate arithmetic in mathematical Z
+                                    let prev_assert_g = self.in_ghost
+                                    self.in_ghost = true
                                     discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                                    self.in_ghost = prev_assert_g
                                     if self.in_ghost || st.body.len() > 0 {
                                         if !self.active_in_test && !self.suppress_diags {
                                             if self.check_assert_clause(arena, st.expr, env, types, st.span) {
@@ -1185,7 +1189,7 @@ impl L0Verifier {
         types TypeTable,
         sp syntax.Span
     ) {
-        if self.in_wrapping || self.defer_helper_ovf {
+        if self.in_wrapping || self.in_ghost || self.defer_helper_ovf {
             return
         }
         let nh = self.infer_narrow_int_head(arena, eid, types, 0)
@@ -1215,7 +1219,7 @@ impl L0Verifier {
         types TypeTable,
         sp syntax.Span
     ) {
-        if self.in_wrapping || self.defer_helper_ovf {
+        if self.in_wrapping || self.in_ghost || self.defer_helper_ovf {
             return
         }
         let nh = self.infer_narrow_int_head(arena, eid, types, 0)

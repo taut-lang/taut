@@ -890,6 +890,19 @@ impl L0Verifier {
         }
         if ret_eid.is_some() {
             self.check_escaped_record_wheres(arena, ret_eid, ret_env, types, sp)
+            // D-90 Rule 4: returning signed machine integer as `Nat` requires L0 proof `>= 0` (fail closed E0413).
+            if ret_ty_name == "Nat" && !self.suppress_diags && !ret_env.is_unreachable() {
+                let rhs_head = canonical_prim_type_name(self.infer_l0_ty_name(arena, ret_eid, types, 0))
+                let rhs_is_signed_machine = rhs_head.match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize")
+                if rhs_is_signed_machine && (actual_iv.empty || actual_iv.lo < 0) {
+                    self.add_diag(
+                        DiagCode.E0413,
+                        "unproved signed-to-`Nat` return in `" ++ fn_name ++ "`: inferred " ++ actual_iv.format() ++ " may be negative",
+                        "add a precondition proving non-negativity (`>= 0`) or return from an unsigned scalar",
+                        sp
+                    )
+                }
+            }
         }
     }
 }

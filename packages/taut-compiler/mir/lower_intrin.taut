@@ -47,7 +47,8 @@ impl AstLowerer {
         if arg_vals.len() != 1 {
             return MirValId.none()
         }
-        let fty = if type_name == "Float32" { MirType.float32() } else { MirType.float64() }
+        let cname = mir_canonical_prim_name(type_name)
+        let fty = if cname == "Float32" { MirType.float32() } else { MirType.float64() }
         if method_name == "from_int" {
             let dst = self.fresh_val(fty)
             var ins = MirInst.make(dst, MirOpKind.OpFloatFromInt, fty)
@@ -64,7 +65,7 @@ impl AstLowerer {
         }
         if method_name == "from_bits" {
             let dst = self.fresh_val(fty)
-            let op = if type_name == "Float32" { MirOpKind.OpFloatFromF32Bits } else { MirOpKind.OpCopy }
+            let op = if cname == "Float32" { MirOpKind.OpFloatFromF32Bits } else { MirOpKind.OpCopy }
             var ins = MirInst.make(dst, op, fty)
             ins.a0 = arg_vals[0]
             self.emit_inst(ins)

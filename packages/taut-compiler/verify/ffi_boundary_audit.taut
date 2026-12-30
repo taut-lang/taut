@@ -334,11 +334,14 @@ impl FfiAuditState {
     }
 
     pure fn is_bare_int(nm Text) Bool {
-        FfiAuditState.base_ty(nm).match("Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CInt" | "Int32" | "UInt32")
+        canonical_prim_type_name(FfiAuditState.base_ty(nm)).match(
+            "Int" | "Int64" | "UInt64" | "ISize" | "USize" | "CInt" | "Int32" | "UInt32"
+        )
     }
 
     pure fn is_c_fd_param(nm Text, ty Text) Bool {
-        FfiAuditState.base_ty(ty).match("CInt" | "Int32") && (nm.match("fd" | "sock") || nm.ends_with("_fd"))
+        canonical_prim_type_name(FfiAuditState.base_ty(ty)).match("CInt" | "Int32")
+            && (nm.match("fd" | "sock") || nm.ends_with("_fd"))
     }
 
     pure fn is_raw_ptr(a syntax.AstArena, tid syntax.TypeId, d Int) Bool {

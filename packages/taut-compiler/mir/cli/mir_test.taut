@@ -3154,3 +3154,76 @@ fn main() Result[Int, OpaqueErr] {
         Err(_) => { testing.assert_true(false, "parse s_ru") }
     }
 }
+
+@test
+fn test_d90_lowercase_primitives_mir_kbc_and_live_kova_exec() {
+    let src = """
+pub pure fn mix_scalars(
+    a i8,
+    b i16,
+    c i32,
+    d i64,
+    e isize,
+    f u8,
+    g byte,
+    h u16,
+    k u32,
+    m u64,
+    n usize,
+    p f32,
+    q f64,
+    r float,
+    ok bool,
+    ch char
+) int {
+    let int = 10
+    let s1 = a.as(int) + b.as(int) + c.as(int) + d + e.as(int)
+    let s2 = f.as(int) + g.as(int) + h.as(int) + k.as(int) + m.as(int) + n.as(int) + ch.as(int)
+    let fp_ok = if p > 1.0f32 && q > 2.0 && r > 3.0 { 1 } else { 0 }
+    ghost {
+        let gn Nat = f
+        let gm MathInt = a
+        discard gn
+        discard gm
+    }
+    if ok && fp_ok == 1 { s1 + s2 + int } else { 0 }
+}
+
+pub fn main() Result[int, Text] {
+    let v = mix_scalars(1i8, 2i16, 3i32, 4, 5, 6u8, 7u8, 8u16, 9u32, 10u64, 11usize, 1.5f32, 2.5, 3.5, true, 65u32)
+    // 1+2+3+4+5 + 6+7+8+9+10+11+65 + 10 = 15 + 116 + 10 = 141
+    if v == 141 {
+        println("D90_MIR_LIVE_OK")
+        return Ok(42)
+    }
+    Err("unexpected sum")
+}
+"""
+    var m = match mir.AstLowerer.lower_source("d90_prims_live", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("d90_prims MIR lower error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    assert m.find_func("__taut_user_main") >= 0
+    // Verify 0-byte ghost erasure: no `Nat` or `MathInt` symbols in MIR!
+    let dumped = m.dump()
+    assert !dumped.contains("Nat") && !dumped.contains("MathInt")
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("d90_prims KBC emit error: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("d90_prims_live", kbc)
+    assert rc == 42 && out.contains("D90_MIR_LIVE_OK")
+}
