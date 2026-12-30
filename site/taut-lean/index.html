@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="taut-lean: 100% Pure-Taut Lean 4 theorem prover and 0-axiom De Bruijn kernel (lean_kernel 455/455, 0 unsafe, 0 extern). 11/11 --strict zero-axiom parity vs official Lean 4.36.0, 1.88x-16.2x faster cold, 5.2x-54.8x less RSS, 3.39 MB standalone binary vs 3.0 GB.">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="taut-lean: 100% Pure-Taut Lean 4 theorem prover and 0-axiom De Bruijn kernel (lean_kernel 455/455, 0 unsafe, 0 extern). 11/11 --strict zero-axiom parity vs official Lean 4.36.0, 1.88x-16.2x faster cold, 5.2x-54.8x less RSS, 3.39 MB standalone binary vs 3.0 GB.">
   <title>taut-lean — Pure-Taut Lean 4 Prover &amp; Zero-Axiom Kernel — Taut</title>
   <link rel="icon" href="../mark.png" type="image/png">
   <link rel="stylesheet" href="../style.css">
@@ -13,11 +15,12 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <nav class="container topbar" aria-label="Main navigation">
+    <nav class="container topbar" aria-label="Main">
       <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <ul class="nav-links">
         <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="../guide/">Guide</a></li>
         <li><a href="../spec/">Spec</a></li>
         <li><a href="../cookbook/">Cookbook</a></li>
@@ -34,6 +37,7 @@
       <ul class="nav-drawer-list">
         <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="../guide/">Guide</a></li>
         <li><a href="../spec/">Language Spec</a></li>
         <li><a href="../cookbook/">Cookbook</a></li>
@@ -64,10 +68,10 @@
         <p class="eyebrow" data-zh="taut-lang/taut-lean · commit 071a7d0 · 100% 纯 Taut 编写与编译">taut-lang/taut-lean &middot; commit <code>071a7d0</code> &middot; 100% Pure Taut</p>
         <h1 data-zh="taut-lean：纯 Taut 实现的 Lean 4 定理证明器与零公理内核">taut-lean: Pure-Taut Lean 4 Theorem Prover &amp; Zero-Axiom Kernel</h1>
         <p data-zh="<code>taut-lean</code> 是 100% 纯 Taut 编写的 Lean 4 定理证明器、独立 De Bruijn 证明内核与认证 SMT 引擎（由 <strong>Kova <code>-O3</code></strong> 编译为单个 <strong>3.39 MB</strong> 零依赖原生二进制）。在真实的 <code>taut check --export-lean4</code> 11 文件基准集上实现与官方 <strong>Lean 4.36.0 100%（11/11）<code>--strict</code> 零公理等价</strong>（<code>certified=0, axioms=[]</code>），同时冷启动快 <strong>1.88&times;&ndash;16.2&times;</strong>、峰值内存低 <strong>5.2&times;&ndash;54.8&times;</strong>。"><code>taut-lean</code> is a 100% Pure-Taut Lean 4 theorem prover, independent De Bruijn proof kernel, and certified SMT engine compiled by <strong>Kova <code>-O3</code></strong> into one self-contained <strong>3.39 MB</strong> native binary. On the real <code>taut check --export-lean4</code> verification corpus it achieves <strong>11/11 (100%) <code>--strict</code> zero-axiom parity</strong> with official <strong>Lean 4.36.0</strong> (<code>certified=0, transitive_axioms=[]</code>) while running <strong>1.88&times;&ndash;16.2&times; faster cold</strong> at <strong>5.2&times;&ndash;54.8&times; lower peak RSS</strong>.</p>
-        <div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1rem;">
-          <a class="button button-primary" href="https://github.com/taut-lang/taut-lean">GitHub Repository &rarr;</a>
-          <a class="button button-secondary" href="../#benchmarks">5-Dim Ecosystem Scoreboard</a>
-          <a class="button button-ghost" href="../cookbook/#formal-proofs">Lean 4 Cookbook</a>
+        <div class="btn-row mt-md">
+          <a class="button button-primary" href="https://arena.lean-lang.org/checker/taut-lean/">Lean Checker Arena &rarr;</a>
+          <a class="button button-secondary" href="../docs/formal-verification.html">Formal Verification Guide</a>
+          <a class="button button-ghost" href="https://github.com/taut-lang/taut-lean">GitHub Repository</a>
         </div>
       </div>
 

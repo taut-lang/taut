@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Taut Formal Verification Guide: interactive 4-card proof showcase (binary search, zero-heap kernels, @verify.law, Minkowski/Softmax/BFT/ModelCheck), progressive 3-layer stack, 26,339 0-sorry Lean 4 theorems, receipts, and threat model.">
+  <title>Formal Verification Guide — Taut Docs</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+  <script src="../showcase.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut">GitHub Repository</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main" class="container guide-layout">
+    <aside class="guide-aside" aria-label="Formal verification chapters">
+      <nav>
+        <h2>Formal Verification</h2>
+        <a href="#showcase">1. 4-Card Live Showcase</a>
+        <a href="#layers">2. 3-Layer Mental Model</a>
+        <a href="#business-contracts">3. Contracts &amp; Conservation</a>
+        <a href="#trait-laws">4. Sealed @verify.law</a>
+        <a href="#model-checking">5. Compiled Model Checking</a>
+        <a href="#lean4-bridge">6. exact {} &amp; Lean 4 Bridge</a>
+        <a href="#threat-model">7. Receipts, TCB &amp; Anti-Vacuity</a>
+        <a href="#benchmarks">8. Verified Scoreboards</a>
+      </nav>
+    </aside>
+
+    <div class="guide-content">
+      <div class="guide-intro">
+        <p class="eyebrow">Taut Docs &middot; Formal Verification (Pre-1.0 0.x)</p>
+        <h1>Code-as-Verification: ordinary programs, machine-checked before runtime</h1>
+        <p>Taut unifies everyday zero-GC systems code and formal verification on one Pre-RC <code>High-MIR</code> core: <strong>26,339 merged <code>0-sorry</code> Lean 4.36.0 theorems</strong> across 10 Pure-Taut repos, <strong>9/10 repos at full-repo <code>100.00% LOCKED_100</code></strong>, and <strong><code>taut</code> <code>std/</code> at <code>2,704/2,704 (100.00%)</code> &amp; <code>43/43 LOCKED_100</code></strong>.</p>
+        <div class="arena-strip" aria-label="Live formal arenas">
+          <a class="arena-pill" href="https://taut-lang.github.io/taut-arena/">Live Formal Arena <code>taut-arena</code> &rarr;</a>
+          <a class="arena-pill" href="https://arena.lean-lang.org/checker/taut-lean/">Lean Checker Arena <code>taut-lean</code> &rarr;</a>
+          <a class="arena-pill" href="https://taut-lang.github.io/taut-leaderboards/">Benchmarks <code>taut-leaderboards</code> &rarr;</a>
+        </div>
+      </div>
+
+      <section class="guide-section" id="showcase">
+        <h2>1. Interactive 4-Card Formal Verification Showcase</h2>
+        <p>Switch between verified implementations and injected bugs below to inspect exact compile-time diagnostics, L0/Z3 counterexamples, sealed trait-law checks, <code>exact { ... }</code> real-number bridges, and 4-step compiled model-checking traces.</p>
+
+        <div class="showcase-grid" data-fv-showcase>
+          <!-- Card 1 -->
+          <article class="showcase-card is-pass" data-fv-card="card1">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">Card 1 &middot; Algorithms</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; L0 + Z3 &middot; 0 traps</span>
+              </div>
+              <h3><code>binary_search_sorted</code>: Completeness + Off-by-One Catcher</h3>
+              <p>Toggle between the verified loop and two classic off-by-one bugs (<code>lo = mid</code> infinite loop vs <code>hi = mid - 1</code> missed interval).</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Binary search variants">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="good">Verified (Good)</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="lo_mid">Buggy: lo = mid</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="hi_minus_1">Buggy: hi = mid - 1</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>binary_search_sorted.taut</span>
+                <span data-fv-cmd>$ taut check --proof-coverage binary_search_sorted.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>pub pure fn binary_search_sorted(xs List[Int], target Int) Int
+    requires forall i in 0..xs.len() - 1 { xs[i] &lt;= xs[i + 1] }
+    ensures result &gt;= -1 &amp;&amp; result &lt; xs.len()
+    ensures result &gt;= 0 ==&gt; xs[result] == target
+    ensures result == -1 ==&gt; forall i in 0..xs.len() { xs[i] != target }
+{
+    var lo = 0
+    var hi = xs.len()
+    while lo &lt; hi
+        invariant 0 &lt;= lo &amp;&amp; lo &lt;= hi &amp;&amp; hi &lt;= xs.len()
+        invariant forall i in 0..lo { xs[i] &lt; target }
+        invariant forall i in hi..xs.len() { xs[i] &gt; target }
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let v = xs[mid]
+        if v == target { return mid }
+        else if v &lt; target { lo = mid + 1 }
+        else { hi = mid }
+    }
+    -1
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="../playground/#preset=zero-annot-safety">Try in Playground &rarr;</a>
+              <a href="#benchmarks">253/253 VerifyThis &amp; SV-COMP &rarr;</a>
+            </div>
+          </article>
+
+          <!-- Card 2 -->
+          <article class="showcase-card is-pass" data-fv-card="card2">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">Card 2 &middot; Systems Kernels</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; 0 Traps &middot; 0 Heap &middot; 0 RC</span>
+              </div>
+              <h3>Zero-Heap / Zero-RC Kernel + <code>for</code>-BCE</h3>
+              <p>Prove <code>0</code> bounds traps, <code>0</code> overflow traps, <code>0</code> heap allocations, and <code>0</code> RC ops statically on hot <code>for i in 0..xs.len()</code> loops.</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Systems kernel variants">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="verified">Verified Kernel</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="oob_trap">Buggy: xs[i + 1] Trap</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>zero_heap_kernel.taut</span>
+                <span data-fv-cmd>$ taut check --report-traps zero_heap_kernel.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>import std.mem
+import std.verify
+
+@mem.no_heap
+@mem.no_rc
+@verify.checkfree
+pub pure fn dot_bounded(xs mem.Span[Int32], ys mem.Span[Int32]) Int64
+    requires xs.len() == ys.len() &amp;&amp; xs.len() &lt;= 65536
+    requires forall i in 0..xs.len() {
+        xs[i] &gt;= -1000 &amp;&amp; xs[i] &lt;= 1000 &amp;&amp; ys[i] &gt;= -1000 &amp;&amp; ys[i] &lt;= 1000
+    }
+{
+    var acc Int64 = 0
+    for i in 0..xs.len() { acc += xs[i].as(Int64) * ys[i].as(Int64) }
+    acc
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="./memory-and-runtime.html#embedded-no-heap">Memory &amp; Runtime Guide &rarr;</a>
+              <a href="../playground/#preset=zero-gc-systems">Try Systems Preset &rarr;</a>
+            </div>
+          </article>
+
+          <!-- Card 3 -->
+          <article class="showcase-card is-pass" data-fv-card="card3">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">Card 3 &middot; Trait Laws</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; All @verify.law Sealed</span>
+              </div>
+              <h3><code>@verify.law</code> Broken-Impl Catcher</h3>
+              <p>Traits declare algebraic laws once; every <code>impl</code> is checked automatically. Switch to <code>TolEq</code>, <code>BadHash</code>, or <code>CyclicOrd</code> to see minimal refutations.</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Trait law implementations">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="good">Good: UserId</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="tol_eq">Broken: TolEq</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="bad_hash">Broken: BadHash</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="cyclic_ord">Broken: CyclicOrd</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>trait_laws_good.taut</span>
+                <span data-fv-cmd>$ taut check trait_laws_good.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>import std.verify
+
+pub record UserId { pub id NonNegative[Int] }
+impl Eq for UserId {
+    pub pure fn eq(self, other UserId) Bool { self.id == other.id }
+}
+impl Hash for UserId {
+    pub pure fn hash(self) NonNegative[Int] { self.id }
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="#trait-laws">How sealed witnesses work &rarr;</a>
+              <a href="../stdlib/#ns-verify">std/verify Reference &rarr;</a>
+            </div>
+          </article>
+
+          <!-- Card 4 -->
+          <article class="showcase-card is-pass" data-fv-card="card4">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">Card 4 &middot; Deep Formal Bridge</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; exact {} + Lean 4.36.0</span>
+              </div>
+              <h3><code>exact {}</code>, Mathlib, Unbounded BFT &amp; 33&times; Model Checker</h3>
+              <p>From exact Lorentz invariance (<code>&Lambda;&#7488; &eta; &Lambda; = &eta;</code>) and stable Softmax to unbounded-N BFT quorums and 4-step HTTP/1.1 protocol bugs.</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Deep formal bridge examples">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="minkowski">Minkowski / Lorentz</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="softmax">Stable Softmax</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="bft_quorum">Unbounded BFT</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="modelcheck_http">HTTP/1.1 Bug (4 steps)</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>lorentz_invariance.taut</span>
+                <span data-fv-cmd>$ taut check --export-lean4 out/ lorentz_invariance.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>import std.proof
+import taut_mathlib.relativity.{Vec4, eta, gamma_exact}
+
+pub pure fn lorentz_boost_x(v Vec4, beta Finite[Float]) Vec4
+    requires beta &gt; -1.0 &amp;&amp; beta &lt; 1.0
+    ensures exact { eta(result, result) == eta(v, v) }
+{
+    let g = 1.0 / (1.0 - beta * beta).sqrt()
+    Vec4 { t = g * (v.t - beta * v.x), x = g * (v.x - beta * v.t), y = v.y, z = v.z }
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="../taut-lean/">taut-lean 0-Axiom Prover &rarr;</a>
+              <a href="https://taut-lang.github.io/taut-arena/">Explore taut-arena &rarr;</a>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="guide-section" id="layers">
+        <h2>2. Progressive 3-Layer Verification Model</h2>
+        <p>Every layer compiles through the exact same typed Pre-RC <code>High-MIR</code> core. Teams pay zero proof ceremony on ordinary code and add stronger guarantees only where invariants matter.</p>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Progressive 3-layer formal verification model">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Layer</th>
+                <th scope="col">Audience</th>
+                <th scope="col">Extra Syntax</th>
+                <th scope="col">Static Guarantees &amp; Backends</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-label="Layer"><strong>Layer 0 &middot; Everyday Code</strong></td>
+                <td data-label="Audience">All developers</td>
+                <td data-label="Syntax"><strong>0</strong> extra keywords</td>
+                <td data-label="Guarantees">Automatic <code>for</code>/<code>while</code> bounds elision, <code>nsw</code> overflow &amp; non-zero division proofs (<code>FarkasUnsat</code> / <code>BvBoundsUnsat</code>), Perceus <code>live_objects = 0</code>, automatic private helper purity &amp; <code>Reads</code>/<code>Writes</code> frame inference.</td>
+              </tr>
+              <tr>
+                <td data-label="Layer"><strong>Layer 1 &middot; Engineering Contracts</strong></td>
+                <td data-label="Audience">Systems &amp; business engineers (~95%)</td>
+                <td data-label="Syntax"><code>where</code>, <code>requires</code>, <code>ensures</code>, <code>assert</code>, <code>@linear</code>, <code>old(x)</code></td>
+                <td data-label="Guarantees">Conservation laws with automatic <code>where</code> restoration (<code>D-65</code>), linear <code>Tx</code>/<code>FailedTx</code> typestates (<code>E0821</code>), sealed <code>@verify.law</code> trait invariants, <code>@mem.no_heap</code>/<code>@mem.no_cow</code>/<code>@verify.checkfree</code>, and Liskov API checks.</td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-label="Layer"><strong>Layer 2 &amp; 3 &middot; Protocols &amp; Deep Proofs</strong></td>
+                <td data-label="Audience">Protocol, kernel &amp; math authors</td>
+                <td data-label="Syntax"><code>ghost</code>, <code>@verify.model_check</code>, <code>exact { ... }</code>, <code>proof { ... }</code> (<code>import std.proof</code>)</td>
+                <td data-label="Guarantees">Compiled 33&times; flat-row BFS + Tarjan-SCC <code>WF</code>/<code>SF</code> liveness model checking, 0-byte erased <code>ghost</code> state (<code>E0703</code>), canonical call-syntax tactics (<code>D-85</code>), and <code>0-sorry</code> Lean 4.36.0 / <code>taut-lean --strict</code> replay.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="guide-section" id="business-contracts">
+        <h2>3. Everyday Conservation Laws &amp; Automatic <code>where</code> Restoration</h2>
+        <p>Declare business invariants directly on domain records using <code>record ... where</code>. Inside any <code>inout self</code> method, Taut tracks multi-field mutations and proves the invariant holds on every exit path and early return &mdash; zero manual re-check boilerplate.</p>
+        <div class="command-card">
+          <div class="command-header">
+            <span>inventory_conservation.taut &middot; Automatic <code>where</code> restoration (D-65)</span>
+            <span class="badge badge-ok">Verified L0</span>
+          </div>
+          <pre><code data-lang="taut" data-taut="no_run">pub record Inventory {
+    avail    Int
+    reserved Int
+    shipped  Int
+    total    Int
+} where avail &gt;= 0 &amp;&amp; reserved &gt;= 0 &amp;&amp; shipped &gt;= 0 &amp;&amp;
+    avail + reserved + shipped == total
+
+impl Inventory {
+    pub fn reserve(inout self, qty Int)
+        requires qty &gt; 0 &amp;&amp; qty &lt;= self.avail
+        ensures self.reserved == old(self.reserved) + qty
+    {
+        self.avail -= qty
+        self.reserved += qty
+    }
+}</code></pre>
+        </div>
+        <p>See full double-entry ledger and linear <code>Tx</code>/<code>FailedTx</code> patterns in <a href="../cookbook/#business-tx">Cookbook Ch. 9</a>.</p>
+      </section>
+
+      <section class="guide-section" id="trait-laws">
+        <h2>4. Sealed Law-Carrying Traits (<code>@verify.law</code>)</h2>
+        <p>In most languages, algebraic laws on <code>Eq</code>, <code>Ord</code>, and <code>Hash</code> live only in doc comments &mdash; a buggy comparator or tolerance equality silently breaks B-Trees and hash maps in production. In Taut (<code>D-82</code> Slice 1):</p>
+        <ul>
+          <li>Traits declare laws with <code>@verify.law</code> (zero hardcoded trait whitelists &mdash; works for any user-defined trait).</li>
+          <li>Every concrete <code>impl</code> (manual or <code>@derive</code>) must discharge every inherited law in dependency order.</li>
+          <li>Any failing law or inheritance cycle fails closed with <code>E0414</code>/<code>E0505</code> and blocks witness creation (proved in Lean 4 as <code>thm_trait_law_witness_fail_closed</code> in <code>VerifyMetatheory.lean</code>).</li>
+          <li>Cross-module <code>.taut.sig</code> interfaces carry SHA-256-sealed trait-law witnesses so downstream generic callers consume proved laws safely.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="model-checking">
+        <h2>5. Compiled <code>@verify.model_check</code> &amp; 0-Byte <code>ghost</code> Erasure</h2>
+        <p>Rather than maintaining a separate TLA+ model that drifts from production code, Taut compiles <code>impl StateMachine</code> transitions directly into a flat-row BFS + Tarjan-SCC model checker (<code>33&times;</code> faster flat-row state exploration) with:</p>
+        <ul>
+          <li><strong>Fail-closed bounds</strong>: hitting <code>max_depth</code> or <code>max_states</code> returns <code>Unknown</code> (<code>E0951</code>), never a false green.</li>
+          <li><strong>Non-vacuous negative controls</strong>: pair a fault-injected init with <code>expect_violation = "..."</code> so CI confirms <code>fault_traversed = true</code>.</li>
+          <li><strong>Strict 0-byte <code>ghost</code> non-interference (<code>E0703</code>)</strong>: history fields such as <code>ghost ever_settled Bool</code> cannot influence any runtime branch or return value and erase to 0 bytes in Cranelift, LLVM, Kova, and Wasm32.</li>
+          <li><strong><code>WF</code> vs <code>SF</code> liveness</strong>: catches crash-loop livelocks where weak fairness fails and strong fairness is required, plus TLA+ and Quint export.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="lean4-bridge">
+        <h2>6. <code>exact { ... }</code> SpecView &amp; Lean 4 / <code>taut-lean</code> Dual Fluency</h2>
+        <p>For floating-point physics, numerical ML kernels, and unbounded mathematical theorems, <code>exact { ... }</code> lifts bounded runtime types (<code>Finite[Float]</code>, <code>Int</code>) into exact mathematical reals/integers inside specification contexts, while canonical call-syntax tactics (<code>D-85</code>: <code>intro(n)</code>, <code>have(h, P)</code>, <code>rewrite(h)</code>, <code>omega()</code>, <code>ring()</code>) export directly to <code>0-sorry</code> Lean 4.36.0 theorems.</p>
+        <p>Exported bundles can be independently audited by three zero-trust-drift checkers: the zero-dependency Pure-Taut <code>taut-kernel</code>, standalone 3.39 MB <a href="../taut-lean/"><code>taut-lean --strict</code></a> (0 custom axioms, 1.88&times;&ndash;16.2&times; faster than Lean 4.36.0), and official Lean 4.36.0 (<code>taut verify-proofs --solver all</code>).</p>
+      </section>
+
+      <section class="guide-section" id="threat-model">
+        <h2>7. Verification Receipts, TCB Boundary &amp; Anti-Vacuity</h2>
+        <p>Passing a check is only meaningful if the specification itself was not weakened and hidden <code>unsafe</code>/FFI assumptions were not smuggled in. Taut closes both gaps structurally:</p>
+        <ul>
+          <li><strong>SHA-256 Verification Receipts (<code>--receipt-out</code>)</strong>: every verified item records <code>spec_sha256</code> and transitive <code>spec_cone_sha256</code>, plus every transitive <code>unsafe</code>, <code>extern "C"</code>, and <code>@verify.opaque</code> assumption. Use <code>taut receipt diff old.json new.json --fail-on-spec-or-assumption-change</code> for bounded two-surface human review.</li>
+          <li><strong>Default-ON 100% Proof Coverage (<code>E0791</code>)</strong>: <code>tautc check</code> enforces full coverage by default; any <code>--allow-partial-coverage</code> opt-out is cryptographically stamped into <code>receipt_sha256</code>.</li>
+          <li><strong>Specification Mutation Testing (<code>--spec-mutate</code>)</strong>: mutates live expressions and filters equivalent mutants to flag under-specified functions (<code>WEAK SPEC</code>) before they become Goodhart-green vanity proofs.</li>
+          <li><strong>Isolated Proof Kernel TCB (<code>H16</code>)</strong>: <code>packages/taut-kernel/</code> (<code>FarkasUnsat</code>, <code>EufUnsat</code>, <code>EqualSubst</code>, <code>ResolutionUnsat</code>) and <code>taut-lean/lean_kernel/</code> (0 <code>unsafe</code>, 0 <code>extern</code>, 0 solvers) stay strictly isolated from frontend heuristics and SMT solvers.</li>
+        </ul>
+      </section>
+
+      <section class="guide-section" id="benchmarks">
+        <h2>8. Verified Formal Scoreboards (2026-12-30 <code>main</code>)</h2>
+        <div class="table-wrapper" tabindex="0" role="region" aria-label="Verified 2026-12-30 formal verification scoreboards">
+          <table class="data-table stack-mobile">
+            <thead>
+              <tr>
+                <th scope="col">Audit / Suite</th>
+                <th scope="col">Scope</th>
+                <th scope="col">Verified Result</th>
+                <th scope="col">Soundness / Axiom Policy</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="highlight-row">
+                <td data-label="Suite"><strong>10-Repo Ecosystem Lean 4</strong></td>
+                <td data-label="Scope">All 10 Pure-Taut repos (<code>main</code>)</td>
+                <td data-label="Result"><strong>26,339 merged theorems</strong></td>
+                <td data-label="Policy">Lean 4.36.0 &middot; <strong>0 <code>sorry</code></strong> &middot; standard axioms only</td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-label="Suite"><strong>Ecosystem Coverage Lock</strong></td>
+                <td data-label="Scope">10 Pure-Taut repositories</td>
+                <td data-label="Result"><strong>9 / 10 repos at 100.00% <code>LOCKED_100</code></strong></td>
+                <td data-label="Policy">Zero allowlist escapes; continuous CI ratchet</td>
+              </tr>
+              <tr class="highlight-row">
+                <td data-label="Suite"><strong><code>taut</code> Standard Library</strong></td>
+                <td data-label="Scope">All <code>std/</code> packages &amp; modules</td>
+                <td data-label="Result"><strong>2,704 / 2,704 (100.00%)</strong> &middot; <strong>43/43 <code>LOCKED_100</code></strong></td>
+                <td data-label="Policy"><code>0</code> allowlist &middot; plus <code>packages/*</code> 39/39 <code>LOCKED_100</code></td>
+              </tr>
+              <tr>
+                <td data-label="Suite"><strong>VerifyThis &amp; SV-COMP Corpus</strong></td>
+                <td data-label="Scope">150 clean-room tasks + 2,027 Official SV-COMP</td>
+                <td data-label="Result"><strong>253 / 253 (100%)</strong> &middot; <strong>+254 Official</strong></td>
+                <td data-label="Policy"><strong>0 <code>WrongTrue</code></strong> &middot; 100% dual-kernel replay &middot; 100% Mariposa stable</td>
+              </tr>
+              <tr>
+                <td data-label="Suite"><strong>Independent Proof Checking</strong></td>
+                <td data-label="Scope"><code>taut-lean --strict</code> vs Lean 4.36.0</td>
+                <td data-label="Result"><strong>11/11 strict parity</strong> &middot; 701/701 corpus 2.70 s</td>
+                <td data-label="Policy"><code>certified=0, axioms=[]</code> &middot; live on <a href="https://arena.lean-lang.org/checker/taut-lean/">Lean Checker Arena</a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="mt-md">Continue reading: <a href="./memory-and-runtime.html">Memory Model &amp; Zero-GC Runtime &rarr;</a> &middot; <a href="./ai-agents-and-skills.html">AI Agents, FTDD &amp; Receipts &rarr;</a> &middot; <a href="./ecosystem.html">10-Repo Ecosystem Map &rarr;</a></p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="./">Docs</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+        <a href="https://github.com/taut-lang/taut">GitHub</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>

@@ -381,8 +381,7 @@ impl PerfRenderer {
             ++ " zero-annotation auto proofs</strong>, <strong>" ++ SiteFmt.fixed_1(perf.gemm2k_pct_of_mps)
             ++ "% of Apple MPS</strong> on compiler-generated Metal Tile-IR FP16 GEMM, and <strong>"
             ++ SiteFmt.fixed_1(perf.py_1t_speedup) ++ "&times; / " ++ SiteFmt.fixed_2(perf.py_scale_8)
-            ++ "&times; 8T</strong> on Python 3.14t No-GIL. Live reproducible tracker: <a href=\""
-            ++ REPO_URL ++ "/blob/main/benchmarks/PERFORMANCE.md\"><code>benchmarks/PERFORMANCE.md</code></a> &middot; <a href=\""
+            ++ "&times; 8T</strong> on Python 3.14t No-GIL. Live scoreboards: <a href=\"./docs/ecosystem.html#benchmarks\">Ecosystem Benchmarks</a> &middot; <a href=\"https://taut-lang.github.io/taut-leaderboards/\">taut-leaderboards</a> &middot; <a href=\"https://taut-lang.github.io/taut-arena/\">taut-arena</a> &middot; <a href=\""
             ++ REPO_URL ++ "/issues/86\">Issue #86</a>.</p>"
     }
 

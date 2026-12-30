@@ -3,8 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taut Cookbook (Python Cookbook style): From-X-to-Taut Rosetta, Part I Everyday Engineering recipes (text, collections, JSON/CSV, errors, files/crypto, concurrency, HTTP/testing), and Part II Advanced recipes (business contracts, linear Tx, distributed DST/DPOR/C10K, ESP32/Wasm64, GameDev ECS, GPUI, GPU/PyTorch/Llama, and Lean 4 proofs).">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Taut Cookbook (Python Cookbook style): From-X-to-Taut Rosetta, Part I Everyday Engineering recipes (text, collections, JSON/CSV, errors, files/crypto, concurrency, HTTP/testing), and Part II Advanced recipes (business contracts, linear Tx, distributed DST/DPOR/C10K, ESP32/Wasm64, GameDev ECS, GPUI, GPU/PyTorch/Llama, and Lean 4 proofs).">
   <title>Cookbook — Taut</title>
   <link rel="icon" href="../mark.png" type="image/png">
   <link rel="stylesheet" href="../style.css">
@@ -13,15 +15,17 @@
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <nav class="container topbar" aria-label="Main navigation">
+    <nav class="container topbar" aria-label="Main">
       <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <ul class="nav-links">
         <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="../guide/">Guide</a></li>
         <li><a href="../spec/">Spec</a></li>
         <li><a href="./" aria-current="page">Cookbook</a></li>
         <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
         <li><a href="../references/">References</a></li>
         <li><a href="../ai-demo/">AI Demo</a></li>
         <li><a class="nav-pill" href="../playground/">Playground</a></li>
@@ -33,10 +37,12 @@
       <ul class="nav-drawer-list">
         <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="../">Overview</a></li>
+        <li><a href="../docs/">Docs</a></li>
         <li><a href="../guide/">Guide</a></li>
         <li><a href="../spec/">Language Spec</a></li>
         <li><a href="./" aria-current="page">Cookbook</a></li>
         <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
         <li><a href="../references/">References</a></li>
         <li><a href="../ai-demo/">Live AI Demo</a></li>
         <li><a href="../playground/">Playground</a></li>
@@ -85,7 +91,7 @@
         <p class="eyebrow" data-zh="Taut（饕餮）实战食谱 · 实用代码配方">Taut Cookbook · Practical Recipes</p>
         <h1 data-zh="日常惯用法先行；需要时再解锁形式化与 GPU 超能力。">Everyday idioms first. Formal &amp; GPU superpowers when you want them.</h1>
         <p data-zh="借鉴 <em>Python Cookbook</em> 的组织方式：先用 <strong>从其他语言迁移到 Taut 对照表</strong> 与 <strong>第一部分（日常工程）</strong> 在几分钟内上手（零形式化仪式感），再按需翻阅 <strong>第二部分（进阶篇）</strong> 掌握业务守恒不变量、线性事务、C10K 网络、ESP32/Wasm64、游戏 ECS、GPUI、GPU 内核与 Lean 4 证明导出。每段 Taut 代码均在 CI 中由 <code>taut doctest</code> 实跑验证。">Modeled after the <em>Python Cookbook</em>: start with the <strong>From X to Taut</strong> Rosetta and <strong>Part I</strong> to get productive in minutes with zero formal-methods ceremony, then turn to <strong>Part II</strong> for business invariants, linear typestate, C10K networking, embedded/Wasm64, GameDev/GPUI, GPU kernels, and Lean 4 proof export. Every Taut snippet below is verified by <code>taut doctest</code> in CI.</p>
-        <p style="margin-top:.65rem;"><strong>Coming from Go, Rust, or Python?</strong> See the dedicated side-by-side <a href="https://github.com/taut-lang/taut/blob/main/docs/guides/migration-from-go-rust-python.md">Migration Guide (Go / Rust / Python &rarr; Taut)</a>.</p>
+        <p class="mt-sm"><strong>Coming from Go, Rust, or Python?</strong> Read the side-by-side <a href="../docs/language-and-style.html#migration">Migration &amp; Idiomatic Style Guide (Go / Rust / Python &rarr; Taut)</a>.</p>
       </div>
 
       <!-- ================================================================= -->
@@ -438,7 +444,7 @@ pub fn valid_leap() Date { Date { year = 2024, month = 2, day = 29 } }</code></p
 
       <section class="guide-section" id="business-tx">
         <h2>9. Business Correctness: Conservation Laws, Scoped <code>assert { ...; P }</code> &amp; Linear <code>Tx</code>/<code>FailedTx</code></h2>
-        <p>Enforce double-entry ledger / warehouse stock conservation with automatic <code>where</code> restoration (<code>D-65</code>) and guarantee mandatory database rollback on SQL failure with <code>@linear pub record Tx</code> + <code>FailedTx</code> (<a href="https://github.com/taut-lang/taut/blob/main/examples/business/ledger_double_entry.taut"><code>ledger_double_entry.taut</code></a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/examples/business/linear_tx_protocol.taut"><code>linear_tx_protocol.taut</code></a>).</p>
+        <p>Enforce double-entry ledger / warehouse stock conservation with automatic <code>where</code> restoration (<code>D-65</code>) and guarantee mandatory database rollback on SQL failure with <code>@linear pub record Tx</code> + <code>FailedTx</code> (see the <a href="../docs/formal-verification.html#business-contracts">Contracts &amp; Conservation Guide</a> and <a href="../docs/memory-and-runtime.html#linear-typestate">Linear Typestate Guide</a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>inventory_and_linear_tx.taut</span>
@@ -489,7 +495,7 @@ pub fn run_tx(ok Bool) Int {
 
       <section class="guide-section" id="state-machine">
         <h2>10. Code-as-Verification: <code>StateMachine</code> + <code>ghost</code> + Assume-Guarantee DST</h2>
-        <p>Verify safety invariants directly on the executable <code>step</code> MIR, track historical state with erased <code>ghost</code> fields, pair negative controls with <code>baseline = ...</code>, and replay production service structs under seeded packet drops/dups/partitions with <code>std.testing</code> DST (<a href="https://github.com/taut-lang/taut/blob/main/examples/distributed/multirepo_order_sim.taut"><code>multirepo_order_sim.taut</code></a>).</p>
+        <p>Verify safety invariants directly on the executable <code>step</code> MIR, track historical state with erased <code>ghost</code> fields, pair negative controls with <code>baseline = ...</code>, and replay production service structs under seeded packet drops/dups/partitions with <code>std.testing</code> DST (see <a href="../docs/formal-verification.html#model-checking">Compiled Model Checking Guide</a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>lease_state_machine.taut</span>
@@ -665,7 +671,7 @@ pub fn commit_turn_safely(epoch Int) Int {
 
       <section class="guide-section" id="zero-gc">
         <h2>15. Zero-GC Systems, Embedded MCUs (ESP32-C3/C6) &amp; Wasm64</h2>
-        <p>Combine deterministic C-ABI struct layouts (<code>@ffi.repr(C)</code>) with statically verified zero-heap functions (<code>@mem.no_heap</code>) for bare-metal firmware, real-time DSP, and Wasm32/Wasm64 edge filters (<a href="https://github.com/taut-lang/taut/blob/main/examples/embedded/esp32_linear_dma.taut"><code>esp32_linear_dma.taut</code></a> &middot; <a href="https://github.com/taut-lang/taut/blob/main/examples/embedded/wasm64_edge_filter.taut"><code>wasm64_edge_filter.taut</code></a>).</p>
+        <p>Combine deterministic C-ABI struct layouts (<code>@ffi.repr(C)</code>) with statically verified zero-heap functions (<code>@mem.no_heap</code>) for bare-metal firmware, real-time DSP, and Wasm32/Wasm64 edge filters (see <a href="../docs/memory-and-runtime.html#embedded-no-heap">Embedded &amp; Bare-Metal Guide</a> &middot; <a href="../references/#targets">32 Targets</a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>packet_header.taut</span>
@@ -702,7 +708,7 @@ pub pure fn checksum_series(n Int where 0 &lt;= self &amp;&amp; self &lt;= 1000)
 
       <section class="guide-section" id="gamedev-gpui">
         <h2>16. GameDev (120 FPS <code>@mem.fip</code> ECS) &amp; Native GPUI Desktop Apps</h2>
-        <p>Write stutter-free game physics with <code>@mem.fip</code> (Functional-In-Place zero-alloc struct reuse) and zero-annotation bounds elision on SoA entity loops, or build GPU-accelerated desktop interfaces with <code>taut_ui.{vdom,openui,layout,scene,gpui_app}</code> where every layout box is statically proved finite and non-negative. Explore our full apps: <a href="https://github.com/taut-lang/taut/tree/main/apps/prism-tempo"><code>apps/prism-tempo/</code></a> (3D Metal + Wasm game), <a href="https://github.com/taut-lang/taut/blob/main/examples/gamedev/ecs_physics_sandbox.taut"><code>ecs_physics_sandbox.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/examples/gpui/virtual_log_viewer_gpui.taut"><code>virtual_log_viewer_gpui.taut</code></a>, and <a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/quant_kline_gpui.taut"><code>quant_kline_gpui.taut</code></a>.</p>
+        <p>Write stutter-free game physics with <code>@mem.fip</code> (Functional-In-Place zero-alloc struct reuse) and zero-annotation bounds elision on SoA entity loops, or build GPU-accelerated desktop interfaces with <code>taut_ui.{vdom,openui,layout,scene,gpui_app}</code> where every layout box is statically proved finite and non-negative (see <a href="../docs/memory-and-runtime.html#fip-ecs">FIP ECS Guide</a> and <a href="../docs/ecosystem.html#hero-cases">Domain Hero Cases</a>).</p>
         <div class="command-card">
           <div class="command-header">
             <span>gamedev_and_gpui.taut</span>
@@ -768,7 +774,7 @@ pub fn k_saxpy_f32(
 
       <section class="guide-section" id="pytorch-nn">
         <h2>18. PyTorch-Style ML &amp; Transformer Training (<code>std/nn</code>)</h2>
-        <p>Taut's <code>std/nn</code> mirrors PyTorch's <code>nn.Linear</code>, <code>nn.TransformerEncoderLayer</code>, callable layers (<code>head(blk(seq))</code>), operator-overloaded <code>x @ w</code>, <code>loss.backward()</code>, and <code>opt.step()</code> — plus <strong>compile-time shape proofs</strong> on <code>Matrix[R, C]</code>, <code>nn.Tensor[R, C]</code>, and layer composition with zero-GC Perceus memory management (<code>live_objects = 0</code>). Full tests live in <a href="https://github.com/taut-lang/taut/blob/main/packages/taut-nn/nn_test.taut"><code>std/nn/nn_test.taut</code></a>.</p>
+        <p>Taut's <code>taut-nn</code> mirrors PyTorch's <code>nn.Linear</code>, <code>nn.TransformerEncoderLayer</code>, callable layers (<code>head(blk(seq))</code>), operator-overloaded <code>x @ w</code>, <code>loss.backward()</code>, and <code>opt.step()</code> &mdash; plus <strong>compile-time shape proofs</strong> on <code>Matrix[R, C]</code>, <code>nn.Tensor[R, C]</code>, and layer composition with zero-GC Perceus memory management (<code>live_objects = 0</code>; see <a href="../docs/compiler-and-kova.html#cross-target">GPU Execution Guide</a>).</p>
         <div class="compare-grid">
           <div class="command-card">
             <div class="command-header">
@@ -836,7 +842,7 @@ pub fn train_transformer() Float {
 
       <section class="guide-section" id="llama-llm">
         <h2>19. Llama-3 Inference, LoRA &amp; LLM Training (<code>std/ai/llm</code>, <code>std/nn/train</code>)</h2>
-        <p>Compose PyTorch/Candle-style GPU modules over zero-copy mmap'd GGUF weights (<a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/gpu_nn.taut"><code>gpu_nn.taut</code></a>, <a href="https://github.com/taut-lang/taut/blob/main/apps/taut-ai-bench/pure_taut/pure_vllm.taut"><code>pure_vllm.taut</code></a>) — and pair them with declarative <code>@gpu.graph</code> FP16 AdamW and verified reverse-mode VJP training (<a href="https://github.com/taut-lang/taut/blob/main/packages/taut-nn/train.taut"><code>std/nn/train.taut</code></a>).</p>
+        <p>Compose PyTorch/Candle-style GPU modules over zero-copy mmap'd GGUF weights and pair them with declarative <code>@gpu.graph</code> FP16 AdamW and verified reverse-mode VJP training &mdash; or launch the <a href="../ai-demo/">Live Browser AI Demo</a> compiled directly from Pure Taut.</p>
         <div class="command-card">
           <div class="command-header">
             <span>pure_taut_llm.taut (<code>std/ai/llm.taut</code> — 100% Pure-Taut Metal / CUDA GGUF inference)</span>
@@ -899,7 +905,7 @@ pub pure fn run_rmsnorm_train_step() Result[nn.TrainStepReceipt, Text] {
 
       <section class="guide-section" id="python-interop">
         <h2>20. Bidirectional Taut &harr; Python Interop (<code>packages/taut-python</code> &amp; <code>taut-lang/pivot</code>)</h2>
-        <p>Load CPython 3.10&ndash;3.14 dynamically at runtime with <strong>zero <code>Python.h</code> headers and zero <code>-lpython</code> link flags</strong> using <a href="https://github.com/taut-lang/taut/tree/main/packages/taut-python"><code>packages/taut-python</code></a>: call Python modules with Perceus RAII (<code>GilGuard</code>, <code>PyObject</code>), mutate <code>bytearray</code>/<code>memoryview</code>/<code>array.array</code>/NumPy buffers <strong>zero-copy</strong> via verified PEP 3118 <code>PyBufferView</code> (<a href="https://github.com/taut-lang/taut/blob/main/packages/taut-python/examples/taut_calls_python/main.taut"><code>taut_calls_python/main.taut</code></a>), or <code>import</code> <code>.taut</code> files directly from Python via <a href="https://github.com/taut-lang/taut/blob/main/packages/taut-python/python/taut_importer.py"><code>taut_importer.py</code></a> (<a href="https://github.com/taut-lang/taut/blob/main/packages/taut-python/examples/fast_kernels/fast_kernels.taut"><code>fast_kernels.taut</code></a>). For a standalone Python 3.14t no-GIL runtime on Taut + Kova, see <a href="https://github.com/taut-lang/pivot"><code>taut-lang/pivot</code></a>; for Apple Objective-C interop, see <a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/objc_interop.taut"><code>objc_interop.taut</code></a>.</p>
+        <p>Load CPython 3.10&ndash;3.14 dynamically at runtime with <strong>zero <code>Python.h</code> headers and zero <code>-lpython</code> link flags</strong> using <code>packages/taut-python</code>: call Python modules with Perceus RAII (<code>GilGuard</code>, <code>PyObject</code>), mutate <code>bytearray</code>/<code>memoryview</code>/<code>array.array</code>/NumPy buffers <strong>zero-copy</strong> via verified PEP 3118 <code>PyBufferView</code>, or import <code>.taut</code> files directly from Python via <code>taut_importer.py</code>. For a standalone Python 3.14t No-GIL JIT runtime on Taut + Kova, see <a href="../docs/ecosystem.html#repos"><code>pivot</code> in the 10-Repo Map</a>.</p>
         <div class="command-card">
           <div class="command-header">
             <span>taut_calls_python/main.taut</span>
@@ -980,7 +986,7 @@ uv pip install --no-build-isolation ./dist/fast_stats
 
       <section class="guide-section" id="formal-proofs">
         <h2>22. Recursive ADT Induction, Verification Receipts &amp; Zero-<code>sorry</code> Lean 4 Export</h2>
-        <p>Prove full functional correctness of recursive algorithms, compilers, and Hoare <code>while</code> loops via native Z3/cvc5 Alethe 2.0 + Lean 4 synthesis (see <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/verification/SCOREBOARD.md"><code>SCOREBOARD.md</code></a> — 150 industry tasks, 253/253 SV-COMP score, <code>0 WrongTrue</code>, and <a href="https://github.com/taut-lang/taut/blob/main/proofs/lean4/CoreTautSoundness.lean"><code>CoreTautSoundness.lean</code></a> — 11-theorem 0-<code>sorry</code> Core Taut metatheory), seal specs &amp; assumptions with SHA-256 receipts (<code>taut check --receipt-out</code> / <code>taut receipt diff</code>), or opt into <code>import std.proof</code> for zero-Z3 De Bruijn kernel proofs exportable to <strong>Lean 4.36+ with 0 <code>sorry</code></strong>.</p>
+        <p>Prove full functional correctness of recursive algorithms, compilers, and Hoare <code>while</code> loops via native L0/Z3 + Lean 4.36.0 / <a href="../taut-lean/"><code>taut-lean</code></a> synthesis (see the <a href="../docs/formal-verification.html#benchmarks">Formal Verification Guide &amp; Scoreboards</a> &mdash; 26,339 0-sorry Lean 4 theorems across 10 repos and 253/253 SV-COMP with <code>0 WrongTrue</code>), seal specs &amp; assumptions with SHA-256 receipts (<code>taut check --receipt-out</code> / <code>taut receipt diff</code>), or opt into <code>import std.proof</code> for zero-Z3 De Bruijn kernel proofs.</p>
         <div class="command-card">
           <div class="command-header">
             <span>kernel_peano_proof.taut</span>

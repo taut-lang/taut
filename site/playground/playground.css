@@ -236,7 +236,7 @@
   display: grid;
   gap: .35rem;
 }
-.pg-diag-item.is-wasm-note { border-left-color: var(--info); background: #f6fafd; }
+.pg-diag-item.is-wasm-note { border-left-color: var(--info); background: var(--info-bg); }
 .pg-diag-head {
   display: flex;
   align-items: center;

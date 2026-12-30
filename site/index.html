@@ -3,23 +3,27 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Taut v0.6.1 is a zero-GC systems, GPU, and AI programming language with progressive formal verification, a 211-export Pure-Taut verified runtime, 11-theorem 0-sorry Lean 4 metatheory, 253/253 SV-COMP benchmarks, and single-source MIR across Cranelift JIT, LLVM AOT, Wasm32, Kova, and 6 GPU backends.">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f3">
+  <script src="./theme-init.js"></script>
+  <meta name="description" content="Taut (pre-1.0 0.x) is a zero-GC systems, GPU, and AI programming language with progressive formal verification: 26,339 0-sorry Lean 4.36.0 theorems across 10 Pure-Taut repos, 9/10 repos LOCKED_100, std/ 2,704/2,704 verified safe, and single-source MIR across Kova, LLVM AOT, Wasm32, and 6 GPU backends.">
   <title>Taut — Code-as-Verification Systems, GPU &amp; AI Language</title>
   <link rel="icon" href="./mark.png" type="image/png">
   <link rel="stylesheet" href="./style.css">
   <script src="./site.js" defer></script>
   <script src="./playground/wasm-client.js" defer></script>
   <script src="./playground/presets.js" defer></script>
+  <script src="./showcase.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header">
-    <nav class="container topbar" aria-label="Main navigation">
+    <nav class="container topbar" aria-label="Main">
       <a class="brand" href="./" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <ul class="nav-links">
         <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="./" aria-current="page">Overview</a></li>
+        <li><a href="./docs/">Docs</a></li>
         <li><a href="./guide/">Guide</a></li>
         <li><a href="./spec/">Spec</a></li>
         <li><a href="./cookbook/">Cookbook</a></li>
@@ -36,6 +40,7 @@
       <ul class="nav-drawer-list">
         <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
         <li><a href="./" aria-current="page">Overview</a></li>
+        <li><a href="./docs/">Docs</a></li>
         <li><a href="./guide/">Guide</a></li>
         <li><a href="./spec/">Language Spec</a></li>
         <li><a href="./cookbook/">Cookbook</a></li>
@@ -53,20 +58,25 @@
     <section class="hero">
       <div class="container hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow" data-zh="v0.6.1 · 代码即验证的系统、GPU 与 AI 编程语言 · Taut（饕餮）">v0.6.1 &middot; Code-as-Verification Systems Language</p>
+          <p class="eyebrow" data-zh="Pre-1.0 (0.x) · 100% 纯 Taut 编译器 · 代码即验证的系统、GPU 与 AI 语言">Pre-1.0 (0.x) &middot; Zero-Rust Pure-Taut &middot; Code-as-Verification</p>
           <h1 data-zh="像日常代码一样书写。<br>在运行前由机器<br><em>严格证明。</em>">Ordinary code.<br>Machine-checked<br><em>before runtime.</em></h1>
-          <p class="hero-summary" data-zh="Taut（中文名：<strong>饕餮</strong>）在一个编译器中统一了零 GC 系统性能（211 项纯 Taut 验证运行时导出，LLVM AOT 与 Kova 共享）、6 后端单源码 GPU 内核与渐进式形式化验证（150 项行业基准 253/253 零假阳性 + 11 定理 0-<code>sorry</code> Lean 4 实时导出）。日常开发零额外心智负担——按需引入精化类型、可执行 <code>StateMachine</code> 模型检测、SHA-256 审查凭证与零字节擦除 <code>ghost</code> 证明，全部共享同一份 <code>taut-mir</code>。">Taut unifies zero-GC systems performance (211 verified Pure-Taut runtime exports shared across LLVM AOT &amp; Kova), 6-backend single-source GPU kernels, and industry-evaluated formal verification (253/253 SV-COMP + 11-theorem 0-<code>sorry</code> Lean 4) in one compiler. Write clean everyday code with zero ceremony &mdash; then opt into refinement types, <code>pack_bits</code> codecs, executable <code>StateMachine</code> model checking, and SHA-256 verification receipts on the exact same <code>taut-mir</code> that compiles to native machine code.</p>
+          <p class="hero-summary" data-zh="Taut（中文名：<strong>饕餮</strong>）在一个零 GC 系统编译器中统一了 C 级性能与渐进式形式化验证：<strong>10 个纯 Taut 仓库累计 26,339 条已合并 0-<code>sorry</code> Lean 4.36.0 定理</strong>、<strong>9/10 仓库全库 100.00% <code>LOCKED_100</code></strong>、<code>std/</code> <strong>2,704/2,704（43/43 <code>LOCKED_100</code>）</strong>。日常代码零额外仪式，按需引入精化契约、<code>@verify.law</code>、<code>@verify.model_check</code> 与 <code>exact { ... }</code> 实数桥接。">Taut unifies zero-GC C-class systems performance with progressive formal verification in a 100% Pure-Taut compiler: <strong>26,339 merged <code>0-sorry</code> Lean 4.36.0 theorems</strong> across 10 Pure-Taut repos, <strong>9/10 repos at full-repo <code>100.00% LOCKED_100</code></strong>, and <code>taut</code> <code>std/</code> at <strong>2,704/2,704 (100.00%) &amp; 43/43 <code>LOCKED_100</code></strong>. Write clean everyday code &mdash; then catch off-by-one loops, broken trait laws, bounds traps, and protocol bugs <em>before runtime</em>.</p>
           <p class="hero-etymology" data-zh="<strong>为什么叫 <em>Taut</em>（饕餮）？</strong> 英文 <em>taut</em> 意为“紧绷、零松弛”（无 GC、C -O3 级性能），也是 <em>tautology</em>（永真式：不变量在所有可达状态下恒为真）的缩写；中文补充名<strong>饕餮</strong>（<em>Tāotiè</em>）取其谐音与“吞吐万象、稳如磐石”之意。默认统一使用英文名 <strong>Taut</strong>。"><strong>Why <em>Taut</em>?</strong> <em>Tight, zero-slack execution</em> (no GC, C-class speed) &mdash; and short for <em>tautology</em> (invariants proved true in every reachable state). Chinese name: <strong>饕餮</strong> (<em>Tāotiè</em>; default name: <strong>Taut</strong>).</p>
           <div class="hero-actions">
-            <a class="button button-primary" href="./playground/" data-zh="打开在线演练场">Try Playground</a>
-            <a class="button button-secondary" href="./guide/" data-zh="快速上手">Get Started</a>
-            <a class="button button-ghost" href="./spec/" data-zh="语言规范">Language Spec</a>
+            <a class="button button-primary" href="#formal-showcase" data-zh="体验 4 卡片形式化证明">Interactive Proof Showcase</a>
+            <a class="button button-secondary" href="./docs/" data-zh="阅读文档中心">Read Docs</a>
+            <a class="button button-ghost" href="./playground/" data-zh="打开演练场">Playground</a>
+          </div>
+          <div class="arena-strip" aria-label="Live verification and benchmark arenas">
+            <a class="arena-pill" href="https://taut-lang.github.io/taut-arena/"><code>taut-arena</code> &rarr;</a>
+            <a class="arena-pill" href="https://taut-lang.github.io/taut-leaderboards/"><code>taut-leaderboards</code> &rarr;</a>
+            <a class="arena-pill" href="https://arena.lean-lang.org/checker/taut-lean/">Lean Arena: <code>taut-lean</code> &rarr;</a>
           </div>
           <p class="hero-meta">
-            v0.6.1 &middot; MIT licensed <span class="dot" aria-hidden="true"></span>
-            211 Pure-Taut RT exports <span class="dot" aria-hidden="true"></span>
-            253/253 SV-COMP &middot; 0-sorry Lean 4 <span class="dot" aria-hidden="true"></span>
-            Stage-3/4 self-hosted
+            Pre-1.0 (0.x) &middot; MIT <span class="dot" aria-hidden="true"></span>
+            26,339 0-sorry Lean 4 theorems <span class="dot" aria-hidden="true"></span>
+            9/10 repos LOCKED_100 <span class="dot" aria-hidden="true"></span>
+            std/ 2,704/2,704
           </p>
         </div>
 
@@ -80,7 +90,7 @@
           </div>
           <div class="demo-header">
             <span class="file-name"><span class="file-mark" aria-hidden="true"></span><span id="hero-filename">refinements.taut</span></span>
-            <div style="display:flex;gap:.45rem;flex-wrap:wrap;">
+            <div class="code-card-actions">
               <button class="term-btn" type="button" id="hero-run-wasm">Verify live</button>
               <a class="term-btn" id="hero-open-pg" href="./playground/#preset=refinements">Open in Playground &rarr;</a>
             </div>
@@ -91,12 +101,193 @@
           <div class="demo-result">
             <div class="demo-result-bar">
               <code id="hero-cmd"><span class="prompt" aria-hidden="true">$</span> taut check refinements.taut</code>
-              <span class="badge badge-info" id="hero-wasm-pill" style="font-size:.74rem;">Compiler loading...</span>
+              <span class="badge badge-info" id="hero-wasm-pill">Compiler loading...</span>
             </div>
             <div class="result-output" id="hero-output" aria-live="polite">
               <p><strong>PASS</strong> <span>Click <em>Verify live</em> to run the real Taut verifier right in your browser.</span></p>
             </div>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-bordered" id="formal-showcase">
+      <div class="container">
+        <div class="section-intro">
+          <h2 data-zh="四张交互式卡片：亲眼看到编译期捕获真实缺陷">Four interactive proofs: watch bugs fail at compile time</h2>
+          <p>Toggle between verified implementations and realistic bugs across algorithms, zero-heap kernels, trait laws, mathematical physics, and stateful protocols &mdash; all in idiomatic Taut (<a href="./docs/formal-verification.html">full Formal Verification Guide &rarr;</a>).</p>
+        </div>
+
+        <div class="showcase-grid" data-fv-showcase>
+          <!-- Card 1: binary_search_sorted -->
+          <article class="showcase-card is-pass" data-fv-card="card1">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">1 &middot; Algorithmic Completeness</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; L0 + Z3 &middot; 0 traps</span>
+              </div>
+              <h3><code>binary_search_sorted</code>: Off-by-One Catcher</h3>
+              <p>Compare the verified loop against classic <code>lo = mid</code> (non-terminating) and <code>hi = mid - 1</code> (missed interval) bugs with concrete counterexamples.</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Binary search variants">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="good">Verified (Good)</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="lo_mid">Buggy: lo = mid</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="hi_minus_1">Buggy: hi = mid - 1</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>binary_search_sorted.taut</span>
+                <span data-fv-cmd>$ taut check --proof-coverage binary_search_sorted.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>pub pure fn binary_search_sorted(xs List[Int], target Int) Int
+    requires forall i in 0..xs.len() - 1 { xs[i] &lt;= xs[i + 1] }
+    ensures result &gt;= -1 &amp;&amp; result &lt; xs.len()
+    ensures result &gt;= 0 ==&gt; xs[result] == target
+    ensures result == -1 ==&gt; forall i in 0..xs.len() { xs[i] != target }
+{
+    var lo = 0
+    var hi = xs.len()
+    while lo &lt; hi
+        invariant 0 &lt;= lo &amp;&amp; lo &lt;= hi &amp;&amp; hi &lt;= xs.len()
+        invariant forall i in 0..lo { xs[i] &lt; target }
+        invariant forall i in hi..xs.len() { xs[i] &gt; target }
+        decreases hi - lo
+    {
+        let mid = lo + (hi - lo) / 2
+        let v = xs[mid]
+        if v == target { return mid }
+        else if v &lt; target { lo = mid + 1 }
+        else { hi = mid }
+    }
+    -1
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="./docs/formal-verification.html#showcase">Deep Dive &rarr;</a>
+              <a href="./playground/#preset=zero-annot-safety">Try Playground &rarr;</a>
+            </div>
+          </article>
+
+          <!-- Card 2: Zero-Heap / Zero-RC Kernel + for-BCE -->
+          <article class="showcase-card is-pass" data-fv-card="card2">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">2 &middot; Systems Zero-Overhead</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; 0 Traps &middot; 0 Heap &middot; 0 RC</span>
+              </div>
+              <h3>Zero-Heap / Zero-RC Kernel + <code>for</code>-BCE</h3>
+              <p><code>@mem.no_heap @mem.no_rc @verify.checkfree</code> proves <code>0</code> bounds traps, <code>0</code> overflow traps, <code>0</code> heap allocs, and <code>0</code> RC ops at compile time.</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Systems kernel variants">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="verified">Verified Kernel</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="oob_trap">Buggy: xs[i + 1] Trap</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>zero_heap_kernel.taut</span>
+                <span data-fv-cmd>$ taut check --report-traps zero_heap_kernel.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>import std.mem
+import std.verify
+
+@mem.no_heap
+@mem.no_rc
+@verify.checkfree
+pub pure fn dot_bounded(xs mem.Span[Int32], ys mem.Span[Int32]) Int64
+    requires xs.len() == ys.len() &amp;&amp; xs.len() &lt;= 65536
+    requires forall i in 0..xs.len() {
+        xs[i] &gt;= -1000 &amp;&amp; xs[i] &lt;= 1000 &amp;&amp; ys[i] &gt;= -1000 &amp;&amp; ys[i] &lt;= 1000
+    }
+{
+    var acc Int64 = 0
+    for i in 0..xs.len() { acc += xs[i].as(Int64) * ys[i].as(Int64) }
+    acc
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="./docs/memory-and-runtime.html">Memory &amp; Runtime Guide &rarr;</a>
+              <a href="./playground/#preset=zero-gc-systems">Try Systems Preset &rarr;</a>
+            </div>
+          </article>
+
+          <!-- Card 3: Trait @verify.law Broken-Impl Catcher -->
+          <article class="showcase-card is-pass" data-fv-card="card3">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">3 &middot; Algebraic Trait Laws</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; All @verify.law Sealed</span>
+              </div>
+              <h3>Trait <code>@verify.law</code> Broken-Impl Catcher</h3>
+              <p>Catch non-transitive <code>TolEq</code>, inconsistent <code>BadHash</code> (<code>Eq ==&gt; Hash</code>), and Rock-Paper-Scissors <code>CyclicOrd</code> right at the <code>impl</code> site.</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Trait law implementations">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="good">Good: UserId</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="tol_eq">Broken: TolEq</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="bad_hash">Broken: BadHash</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="cyclic_ord">Broken: CyclicOrd</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>trait_laws_good.taut</span>
+                <span data-fv-cmd>$ taut check trait_laws_good.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>import std.verify
+
+pub record UserId { pub id NonNegative[Int] }
+impl Eq for UserId {
+    pub pure fn eq(self, other UserId) Bool { self.id == other.id }
+}
+impl Hash for UserId {
+    pub pure fn hash(self) NonNegative[Int] { self.id }
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="./docs/formal-verification.html#trait-laws">Sealed @verify.law Guide &rarr;</a>
+              <a href="./stdlib/#ns-verify">std/verify Reference &rarr;</a>
+            </div>
+          </article>
+
+          <!-- Card 4: Multi-Tab Deep Formal Bridge -->
+          <article class="showcase-card is-pass" data-fv-card="card4">
+            <div class="showcase-card-head">
+              <div class="showcase-card-top">
+                <span class="language-token">4 &middot; Deep Formal Bridge</span>
+                <span class="badge badge-ok" data-fv-badge>PASS &middot; exact {} + Lean 4.36.0</span>
+              </div>
+              <h3>Minkowski, Softmax, Unbounded BFT &amp; 33&times; Model Checker</h3>
+              <p>Bridge <code>Finite[Float]</code> to exact reals via <code>exact {}</code> + <code>taut-mathlib</code> + Lean 4, prove unbounded BFT quorums, and catch 4-step HTTP/1.1 protocol bugs.</p>
+            </div>
+            <div class="variant-bar" role="tablist" aria-label="Deep formal bridge tabs">
+              <button type="button" role="tab" aria-selected="true" data-fv-variant="minkowski">Minkowski / Lorentz</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="softmax">Stable Softmax</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="bft_quorum">Unbounded BFT</button>
+              <button type="button" role="tab" aria-selected="false" tabindex="-1" data-fv-variant="modelcheck_http">HTTP/1.1 Bug (4 steps)</button>
+            </div>
+            <div class="showcase-code-wrap">
+              <div class="showcase-code-bar">
+                <span data-fv-file>lorentz_invariance.taut</span>
+                <span data-fv-cmd>$ taut check --export-lean4 out/ lorentz_invariance.taut</span>
+              </div>
+              <pre><code data-lang="taut" data-taut="ignore" data-fv-code>import std.proof
+import taut_mathlib.relativity.{Vec4, eta, gamma_exact}
+
+pub pure fn lorentz_boost_x(v Vec4, beta Finite[Float]) Vec4
+    requires beta &gt; -1.0 &amp;&amp; beta &lt; 1.0
+    ensures exact { eta(result, result) == eta(v, v) }
+{
+    let g = 1.0 / (1.0 - beta * beta).sqrt()
+    Vec4 { t = g * (v.t - beta * v.x), x = g * (v.x - beta * v.t), y = v.y, z = v.z }
+}</code></pre>
+            </div>
+            <div class="verdict-box" data-fv-verdict aria-live="polite"></div>
+            <div class="showcase-card-foot">
+              <a href="./taut-lean/">taut-lean 0-Axiom Prover &rarr;</a>
+              <a href="https://taut-lang.github.io/taut-arena/">Live taut-arena &rarr;</a>
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -184,11 +375,11 @@
           </article>
         </div>
 
-        <div class="stats-strip" aria-label="Taut v0.6.1 key engineering metrics">
-          <div class="stat-box"><strong>253 / 253</strong><span>150 industry verification tasks (<code>0 WrongTrue</code>) + 2,027 Official SV-COMP tasks (<code>+254</code>, 100% precision)</span></div>
-          <div class="stat-box"><strong>211 Exports</strong><span>Verified Pure-Taut runtime C-ABI shared by LLVM &amp; Kova (<code>2.16&times;</code> Float16, 31/31 Lean 4)</span></div>
-          <div class="stat-box"><strong>0 sorry</strong><span>11-theorem Core Taut Lean 4 metatheory + live <code>--export-lean4</code> Hoare loop &amp; bitpack proofs</span></div>
-          <div class="stat-box"><strong>1.16 MiB</strong><span>Unified Pure-Taut Metal binary for LLM + Whisper + Kokoro TTS + SmolVLM2 (<code>live=0</code>)</span></div>
+        <div class="stats-strip" aria-label="Taut verified 2026-12-30 ecosystem metrics">
+          <div class="stat-box"><strong>26,339</strong><span>Merged <code>0-sorry</code> Lean 4.36.0 theorems across 10 Pure-Taut ecosystem repos</span></div>
+          <div class="stat-box"><strong>9 / 10</strong><span>Ecosystem repos at full-repo <code>100.00% LOCKED_100</code> (continuous CI ratchet)</span></div>
+          <div class="stat-box"><strong>2,704 / 2,704</strong><span><code>taut</code> <code>std/</code> 100.00% verified safe &amp; <code>43/43 LOCKED_100</code> (0 allowlist)</span></div>
+          <div class="stat-box"><strong>253 / 253</strong><span>150 industry formal tasks (<code>0 WrongTrue</code>) + 2,027 Official SV-COMP (+254)</span></div>
         </div>
       </div>
     </section>
@@ -419,7 +610,7 @@ pub fn py_init_fast_kernels() Ptr[UInt8] {
       <div class="container">
         <div class="section-intro">
           <h2 data-zh="系统、形式化、GPU Tile-IR 与 AI 实测基准">Systems, Formal, GPU Tile-IR &amp; AI Benchmarks</h2>
-<!-- BEGIN AUTO-GENERATED:BENCH_INTRO -->          <p>Measured on Apple M4 Max (commit <code>f8776d2</code>): <strong>1.06&times; faster than C (<code>clang -O3</code>, 0.94&times; runtime)</strong>, <strong>1.07&times; faster than Rust</strong>, and <strong>1.81&times; faster than Go</strong> across all <strong>16 CPU &amp; stdlib benchmarks</strong> with <strong>32.8&ndash;68.6 KB</strong> binaries, <strong>10,781 zero-annotation auto proofs</strong>, <strong>98.4% of Apple MPS</strong> on compiler-generated Metal Tile-IR FP16 GEMM, and <strong>219.7&times; / 7.76&times; 8T</strong> on Python 3.14t No-GIL. Live reproducible tracker: <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/PERFORMANCE.md"><code>benchmarks/PERFORMANCE.md</code></a> &middot; <a href="https://github.com/taut-lang/taut/issues/86">Issue #86</a>.</p><!-- END AUTO-GENERATED:BENCH_INTRO -->
+<!-- BEGIN AUTO-GENERATED:BENCH_INTRO -->          <p>Measured on Apple M4 Max (commit <code>f8776d2</code>): <strong>1.06&times; faster than C (<code>clang -O3</code>, 0.94&times; runtime)</strong>, <strong>1.07&times; faster than Rust</strong>, and <strong>1.81&times; faster than Go</strong> across all <strong>16 CPU &amp; stdlib benchmarks</strong> with <strong>32.8&ndash;68.6 KB</strong> binaries, <strong>10,781 zero-annotation auto proofs</strong>, <strong>98.4% of Apple MPS</strong> on compiler-generated Metal Tile-IR FP16 GEMM, and <strong>219.7&times; / 7.76&times; 8T</strong> on Python 3.14t No-GIL. Live scoreboards: <a href="./docs/ecosystem.html#benchmarks">Ecosystem Benchmarks</a> &middot; <a href="https://taut-lang.github.io/taut-leaderboards/">taut-leaderboards</a> &middot; <a href="https://taut-lang.github.io/taut-arena/">taut-arena</a> &middot; <a href="https://github.com/taut-lang/taut/issues/86">Issue #86</a>.</p><!-- END AUTO-GENERATED:BENCH_INTRO -->
         </div>
 
         <div class="tabs-shell" data-tabs>
@@ -788,7 +979,7 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
       <div class="container">
         <div class="section-intro">
           <h2 data-zh="面向 7 大真实工程领域">Built for 7 real-world engineering domains</h2>
-          <p>Runnable, verified Hero Cases (<code>live_objects = 0</code>) tailored for every team &mdash; see <a href="https://github.com/taut-lang/taut/blob/main/examples/README.md"><code>examples/README.md</code></a> and our <em>Python Cookbook</em>-style <a href="./cookbook/">Cookbook</a>.</p>
+          <p>Runnable, verified Hero Cases (<code>live_objects = 0</code>) tailored for every team &mdash; explore our readable <a href="./docs/ecosystem.html#hero-cases">Ecosystem Domain Guide</a> and <em>Python Cookbook</em>-style <a href="./cookbook/">Cookbook</a>.</p>
         </div>
         <div class="pillars-grid">
           <article class="pillar-card">
@@ -796,7 +987,7 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             <h3>Ledger &amp; Linear <code>Tx</code></h3>
             <p class="pillar-lead">Double-entry conservation with <code>record ... where</code> + mandatory rollback via <code>@linear pub record Tx/FailedTx</code>.</p>
             <div class="card-foot">
-              <a href="https://github.com/taut-lang/taut/blob/main/examples/business/ledger_double_entry.taut">Ledger</a>
+              <a href="./docs/formal-verification.html#business-contracts">Contracts Guide</a>
               <a href="./cookbook/#business-tx">Recipe &rarr;</a>
             </div>
           </article>
@@ -805,14 +996,14 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             <h3>C10K+, Raft &amp; Cross-OS</h3>
             <p class="pillar-lead">44.5&times; lower C10K RSS &amp; 23.0&times; lower GC spike vs Go, 3-node k3s Jepsen-verified Raft WAL persistence, plus Linux <code>io_uring</code> &amp; Windows MSVC.</p>
             <div class="card-foot">
-              <a href="https://github.com/taut-lang/taut/blob/main/examples/distributed/multirepo_order_sim.taut">DST Sim</a>
-              <a href="https://github.com/taut-lang/taut/blob/main/benchmarks/concurrency/README.md">vs Go &rarr;</a>
+              <a href="./docs/memory-and-runtime.html#concurrency-c10k">Concurrency Guide</a>
+              <a href="./cookbook/#state-machine">DST Recipe &rarr;</a>
             </div>
           </article>
           <article class="pillar-card">
             <span class="language-token">AI · GPU · Python 3.14t</span>
             <h3>Single-Source ML &amp; No-GIL</h3>
-            <p class="pillar-lead">100.5% MPS Tile-IR FP16 GEMM, PyTorch-style <code>std/nn</code> static shape proofs, and PEP 703 Python wheels.</p>
+            <p class="pillar-lead">98.4% MPS Tile-IR FP16 GEMM, PyTorch-style <code>std/nn</code> static shape proofs, and PEP 703 Python wheels.</p>
             <div class="card-foot">
               <a href="./ai-demo/">Live AI Demo</a>
               <a href="./cookbook/#pytorch-nn">Recipes &rarr;</a>
@@ -823,17 +1014,17 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             <h3>32 Targets, 0-Heap DMA</h3>
             <p class="pillar-lead"><code>@mem.no_heap</code> + <code>@ffi.repr(C)</code> + linear DMA tokens targeting ESP32-C3/C6, Cortex-M, ARMv7, Wasm32 &amp; Wasm64.</p>
             <div class="card-foot">
-              <a href="https://github.com/taut-lang/taut/blob/main/examples/embedded/esp32_linear_dma.taut">ESP32 DMA</a>
+              <a href="./docs/memory-and-runtime.html#embedded-no-heap">Embedded Guide</a>
               <a href="./references/#targets">32 Targets &rarr;</a>
             </div>
           </article>
           <article class="pillar-card">
             <span class="language-token">GameDev · 120 FPS Zero-GC</span>
             <h3><code>@mem.fip</code> ECS &amp; 3D</h3>
-            <p class="pillar-lead">Zero-pause SoA physics loops with in-place reuse &amp; bounds elision — powering our 66 KB 3D Metal+Wasm game.</p>
+            <p class="pillar-lead">Zero-pause SoA physics loops with in-place reuse &amp; bounds elision &mdash; powering our 66 KB 3D Metal+Wasm game.</p>
             <div class="card-foot">
-              <a href="https://github.com/taut-lang/taut/blob/main/examples/gamedev/ecs_physics_sandbox.taut">ECS Physics</a>
-              <a href="https://github.com/taut-lang/taut/tree/main/apps/prism-tempo">Prism Tempo &rarr;</a>
+              <a href="./docs/memory-and-runtime.html#fip-ecs">FIP ECS Guide</a>
+              <a href="./cookbook/#gamedev-gpui">Recipe &rarr;</a>
             </div>
           </article>
           <article class="pillar-card">
@@ -841,17 +1032,17 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
             <h3>Virtual Scroll &amp; Metal UI</h3>
             <p class="pillar-lead">100k-line O(1) virtual-scroll GPU UI with zero-NaN <code>LayoutRect</code>, CoreText glyphs &amp; 100-strategy K-Line heatmap.</p>
             <div class="card-foot">
-              <a href="https://github.com/taut-lang/taut/blob/main/examples/gpui/virtual_log_viewer_gpui.taut">Log Viewer</a>
-              <a href="https://github.com/taut-lang/taut/blob/main/examples/showcase/quant_kline_gpui.taut">Quant GPUI &rarr;</a>
+              <a href="./docs/ecosystem.html#hero-cases">Domain Overview</a>
+              <a href="./cookbook/#gamedev-gpui">GPUI Recipe &rarr;</a>
             </div>
           </article>
           <article class="pillar-card">
-            <span class="language-token">Formal Proofs · taut-lean · SV-COMP</span>
-            <h3><code>taut-lean</code> &amp; 253/253 SV-COMP</h3>
-            <p class="pillar-lead">100% Pure-Taut Lean 4 prover (<strong>11/11 <code>--strict</code> 0-axiom parity</strong>, 3.39 MB vs 3.0 GB, 1.88&times;&ndash;16.2&times; faster cold, 5.2&times;&ndash;54.8&times; less RSS) + 253/253 SV-COMP &amp; 2,027 Official SV-COMP (0 WrongTrue).</p>
+            <span class="language-token">Formal Proofs · taut-lean · Arena</span>
+            <h3>26,339 Theorems &amp; <code>taut-lean</code></h3>
+            <p class="pillar-lead">26,339 merged <code>0-sorry</code> Lean 4.36.0 theorems across 10 repos (9/10 <code>LOCKED_100</code>), plus <code>taut-lean</code> 11/11 <code>--strict</code> 0-axiom parity (3.39 MB vs 3.0 GB).</p>
             <div class="card-foot">
-              <a href="./taut-lean/">taut-lean Showcase</a>
-              <a href="./cookbook/#formal-proofs">Recipe &rarr;</a>
+              <a href="./docs/formal-verification.html">Formal Guide</a>
+              <a href="./taut-lean/">taut-lean &rarr;</a>
             </div>
           </article>
         </div>
@@ -862,9 +1053,13 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
       <div class="container examples-layout">
         <div class="section-intro">
           <h2 data-zh="文档与生态">Documentation &amp; Ecosystem</h2>
-          <p>Everything you need from your first five minutes to full specification, stdlib modules, error codes, and CI packaging.</p>
+          <p>Readable native HTML engineering guides, live arenas, full specification, searchable stdlib, error codes, and browser playground.</p>
         </div>
         <div class="example-links">
+          <a href="./docs/">
+            <span><strong>Readable Documentation Hub (6 Core Guides)</strong><span>Native HTML guides for Formal Verification, MVS/Perceus Memory &amp; Runtime, Go/Rust/Python Migration &amp; Style (S001&ndash;S048), 10-Repo Ecosystem Map, Pure-Taut Compiler &amp; Kova, and AI Agent <code>taut skill</code>.</span></span>
+            <span class="link-kind">Docs Hub</span>
+          </a>
           <a href="./playground/">
             <span><strong>Interactive Playground</strong><span>Run real zero-annotation bounds/nsw proofs, L0 verification, ghost E0703, Shared-MIR execution, BFS + Tarjan-SCC model checking, and TLA+ / Quint export right in your browser.</span></span>
             <span class="link-kind">Interactive</span>
@@ -911,9 +1106,10 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
           <h2 data-zh="10 秒验证你的第一个 Taut 程序">Verify your first Taut program in 10 seconds</h2>
           <p>Launch the Playground directly in your browser or install a pre-built release binary for macOS, Linux, or Windows.</p>
         </div>
-        <div style="display:flex;gap:.75rem;flex-wrap:wrap;">
+        <div class="btn-row">
           <a class="button button-primary" href="./playground/">Open Playground</a>
-          <a class="button button-secondary" href="./guide/">Install CLI</a>
+          <a class="button button-secondary" href="./docs/">Read Docs</a>
+          <a class="button button-ghost" href="./guide/">Install CLI</a>
         </div>
       </div>
     </section>
@@ -923,6 +1119,7 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
     <div class="container footer-inner">
       <a class="brand" href="./"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
       <div class="footer-links">
+        <a href="./docs/">Docs</a>
         <a href="./guide/">Guide</a>
         <a href="./spec/">Spec</a>
         <a href="./cookbook/">Cookbook</a>
@@ -935,131 +1132,5 @@ pub fn saxpy(x List[Float32], inout out List[Float32]) { out[gpu_global_id_x()] 
       <span>Open source under the MIT License.</span>
     </div>
   </footer>
-
-  <script>
-    document.addEventListener("DOMContentLoaded", () => {
-      const root = document.getElementById("hero-demo");
-      if (!root || !window.TAUT_PRESETS) return;
-
-      const tabs = Array.from(root.querySelectorAll("[data-hero-tab]"));
-      const codeEl = document.getElementById("hero-code");
-      const fileEl = document.getElementById("hero-filename");
-      const cmdEl = document.getElementById("hero-cmd");
-      const openPg = document.getElementById("hero-open-pg");
-      const outEl = document.getElementById("hero-output");
-      const pillEl = document.getElementById("hero-wasm-pill");
-      const runBtn = document.getElementById("hero-run-wasm");
-
-      let currentPreset = null;
-      let wasmReady = false;
-
-      function esc(s) {
-        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-      }
-
-      function previewSnippet(src) {
-        const lines = src.trim().split("\n");
-        if (lines.length <= 24) return lines.join("\n");
-        return lines.slice(0, 23).join("\n") + "\n// ... (" + (lines.length - 23) + " more lines — open in Playground for full view)";
-      }
-
-      async function verifyCurrentInWasm() {
-        if (!currentPreset || !window.TautWasm) return;
-        outEl.innerHTML = `<p><strong>RUN</strong> <span>Checking <code>${esc(currentPreset.id)}.taut</code>...</span></p>`;
-        try {
-          const action = currentPreset.defaultAction || "check";
-          const res = await window.TautWasm.exec(action, currentPreset.source, null, "./playground/taut_playground.wasm");
-          const ms = res._elapsed_ms != null ? ` (${res._elapsed_ms} ms)` : "";
-          root.classList.toggle("demo-invalid", !res.ok);
-          if (res.ok) {
-            if (action === "modelcheck" && res.model_check_cases && res.model_check_cases.length) {
-              const states = res.summary ? res.summary.modelcheck_states : 0;
-              const cases = res.model_check_cases.map((c) => `${c.case_name} [${c.verdict}, ${c.states_explored} states]`).join(" · ");
-              outEl.innerHTML = `<p><strong>PASS</strong> <span>${res.model_check_cases.length} checks, ${states} states explored${esc(ms)}.</span></p><p style="opacity:.85;font-family:var(--mono);font-size:.8rem;">${esc(cases)}</p>`;
-            } else if (action === "run") {
-              const s = res.summary || {};
-              const l0 = s.l0_proofs || 0;
-              const autoParts = [];
-              if (s.bounds_checks_elided) autoParts.push(`${s.bounds_checks_elided} bounds elided`);
-              if (s.overflow_free_ops) autoParts.push(`${s.overflow_free_ops} nsw`);
-              const proofDesc = autoParts.length ? `${l0} L0 + ${autoParts.join(", ")}` : `${l0} L0 proof(s)`;
-              outEl.innerHTML = `<p><strong>PASS</strong> <span>${esc(proofDesc)} discharged${esc(ms)}. Executed <code>${esc(res.run_entry)}()</code> &rarr; <code>${esc(res.run_value)}</code> (stdout: <code>${esc((res.stdout || []).join(", "))}</code>).</span></p>`;
-            } else {
-              const s = res.summary || {};
-              const l0 = s.l0_proofs || 0;
-              const autoN = s.zero_annotation_proofs || 0;
-              const suffix = autoN ? ` + ${autoN} zero-annot. auto` : "";
-              outEl.innerHTML = `<p><strong>PASS</strong> <span>${l0} proof(s)${suffix} discharged cleanly${esc(ms)}.</span></p>`;
-            }
-          } else if (res.diagnostics && res.diagnostics.length) {
-            const d = res.diagnostics[0];
-            outEl.innerHTML = `<p><strong>${esc(d.code)}</strong> <span>${esc(d.message)} (line ${d.line})${esc(ms)}.</span></p>`;
-          } else {
-            outEl.innerHTML = `<p><strong>ERR</strong> <span>${esc(res.error || "Verification failed")}${esc(ms)}.</span></p>`;
-          }
-        } catch (err) {
-          outEl.innerHTML = `<p><strong>INFO</strong> <span>Open <a href="./playground/#preset=${encodeURIComponent(currentPreset.id)}" style="color:#f7bb94;">Playground</a> to run this snippet interactively.</span></p>`;
-        }
-      }
-
-      function selectTab(id, autoRun) {
-        const preset = window.TAUT_PRESETS.find((p) => p.id === id) || window.TAUT_PRESETS[0];
-        if (!preset) return;
-        currentPreset = preset;
-        tabs.forEach((t) => {
-          const active = t.dataset.heroTab === preset.id;
-          t.setAttribute("aria-selected", String(active));
-          t.tabIndex = active ? 0 : -1;
-        });
-        fileEl.textContent = `${preset.id}.taut`;
-        const snippet = previewSnippet(preset.source);
-        if (window.TautHighlight) {
-          codeEl.innerHTML = window.TautHighlight.highlight(snippet, "taut");
-        } else {
-          codeEl.textContent = snippet;
-        }
-        const cmdWord = preset.defaultAction === "run" ? "run" : (preset.defaultAction === "modelcheck" ? "modelcheck" : "check");
-        cmdEl.innerHTML = `<span class="prompt" aria-hidden="true">$</span> taut ${cmdWord} ${esc(preset.id)}.taut`;
-        openPg.href = `./playground/#preset=${encodeURIComponent(preset.id)}`;
-        root.classList.toggle("demo-invalid", preset.id === "ghost-leak");
-        if (autoRun && wasmReady) {
-          verifyCurrentInWasm();
-        } else {
-          outEl.innerHTML = `<p><strong>READY</strong> <span>${esc(preset.description)}</span></p>`;
-        }
-      }
-
-      tabs.forEach((tab, idx) => {
-        tab.addEventListener("click", () => selectTab(tab.dataset.heroTab, true));
-        tab.addEventListener("keydown", (e) => {
-          let next = null;
-          if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
-          else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
-          if (next !== null) {
-            e.preventDefault();
-            tabs[next].focus();
-            selectTab(tabs[next].dataset.heroTab, true);
-          }
-        });
-      });
-
-      runBtn.addEventListener("click", verifyCurrentInWasm);
-      selectTab("refinements", false);
-
-      if (window.TautWasm) {
-        window.TautWasm.info("./playground/taut_playground.wasm")
-          .then((info) => {
-            wasmReady = true;
-            pillEl.className = "badge badge-ok";
-            pillEl.textContent = `Taut v${info.version} live`;
-            verifyCurrentInWasm();
-          })
-          .catch(() => {
-            pillEl.className = "badge badge-neutral";
-            pillEl.textContent = "Static preview";
-          });
-      }
-    });
-  </script>
 </body>
 </html>

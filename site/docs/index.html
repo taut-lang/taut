@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f3">
+  <script src="../theme-init.js"></script>
+  <meta name="description" content="Readable native HTML documentation hub for Taut: Formal Verification, Zero-GC MVS/Perceus Memory Model, Language Tour &amp; Style Guide, 10-Repo Ecosystem Map, Pure-Taut Compiler &amp; Kova Backend, and AI Agent Skills.">
+  <title>Documentation — Taut</title>
+  <link rel="icon" href="../mark.png" type="image/png">
+  <link rel="stylesheet" href="../style.css">
+  <script src="../site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <nav class="container topbar" aria-label="Main">
+      <a class="brand" href="../" aria-label="Taut home"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <ul class="nav-links">
+        <li><a class="nav-ecosystem" href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Stdlib</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">AI Demo</a></li>
+        <li><a class="nav-pill" href="../playground/">Playground</a></li>
+        <li><a class="nav-repo" href="https://github.com/taut-lang/taut">GitHub</a></li>
+      </ul>
+      <button class="nav-toggle" type="button" popovertarget="site-menu" aria-label="Open navigation menu">Menu</button>
+    </nav>
+    <div id="site-menu" class="nav-drawer" popover="auto">
+      <ul class="nav-drawer-list">
+        <li><a href="https://taut-lang.github.io/">&larr; Ecosystem</a></li>
+        <li><a href="../">Overview</a></li>
+        <li><a href="./" aria-current="page">Docs</a></li>
+        <li><a href="../guide/">Guide</a></li>
+        <li><a href="../spec/">Language Spec</a></li>
+        <li><a href="../cookbook/">Cookbook</a></li>
+        <li><a href="../stdlib/">Standard Library</a></li>
+        <li><a href="../taut-lean/">taut-lean</a></li>
+        <li><a href="../references/">References</a></li>
+        <li><a href="../ai-demo/">Live AI Demo</a></li>
+        <li><a href="../playground/">Playground</a></li>
+        <li><a href="https://github.com/taut-lang/taut">GitHub Repository</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="page-hero">
+      <div class="container">
+        <p class="eyebrow">Taut Documentation &middot; Pre-1.0 (0.x)</p>
+        <h1>Readable engineering guides, <em>zero GitHub blob detours.</em></h1>
+        <p class="lead">Every core topic &mdash; formal verification, MVS &amp; Perceus memory safety, Go/Rust/Python migration, idiomatic style rules, the 10-repo Pure-Taut ecosystem, compiler/Kova internals, and AI agent workflows &mdash; rendered natively with light/dark support and verified examples.</p>
+        <div class="arena-strip" aria-label="Live verification and benchmark arenas">
+          <a class="arena-pill" href="https://taut-lang.github.io/taut-arena/">Live Formal Arena <code>taut-arena</code> &rarr;</a>
+          <a class="arena-pill" href="https://taut-lang.github.io/taut-leaderboards/">Live Benchmarks <code>taut-leaderboards</code> &rarr;</a>
+          <a class="arena-pill" href="https://arena.lean-lang.org/checker/taut-lean/">Lean Checker Arena <code>taut-lean</code> &rarr;</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-white">
+      <div class="container">
+        <div class="section-intro">
+          <h2>Core Topic Guides</h2>
+          <p>Start with the track that matches what you are building today.</p>
+        </div>
+
+        <div class="docs-grid">
+          <a class="doc-card" href="./formal-verification.html">
+            <span class="language-token">L0 &middot; Z3 &middot; Lean 4 &middot; ModelCheck</span>
+            <h3>Formal Verification Guide</h3>
+            <p>Interactive 4-card proof showcase (binary search, zero-heap kernels, <code>@verify.law</code> broken-impl catchers, Minkowski / Softmax / BFT / 33&times; HTTP model checking), progressive 3-layer workflow, receipts, and verified 2026-12-30 coverage numbers.</p>
+            <span class="doc-card-meta"><span>26,339 0-sorry Lean 4 theorems</span><span>Read guide &rarr;</span></span>
+          </a>
+
+          <a class="doc-card" href="./memory-and-runtime.html">
+            <span class="language-token">MVS &middot; Perceus RC &middot; @linear &middot; M:N</span>
+            <h3>Memory Model &amp; Zero-GC Runtime</h3>
+            <p>How Mutable Value Semantics, Perceus reference counting, CoW guards (<code>@mem.no_cow</code>), zero-heap kernels (<code>@mem.no_heap</code>, <code>@mem.no_rc</code>), borrowed views (<code>@mem.view</code>), linear typestates, and the Pure-Taut OS PAL deliver C-class speed with 0 GC pauses.</p>
+            <span class="doc-card-meta"><span>44.5&times; lower C10K RSS vs Go</span><span>Read guide &rarr;</span></span>
+          </a>
+
+          <a class="doc-card" href="./language-and-style.html">
+            <span class="language-token">35 Keywords &middot; Migration &middot; S001&ndash;S048</span>
+            <h3>Language Tour, Migration &amp; Style Guide</h3>
+            <p>Coming from Go, Rust, or Python? Learn nominal <code>type</code> vs transparent <code>alias</code>, <code>@ffi.repr</code> enums, algebraic <code>Wrapping</code>/<code>Saturating</code>/<code>ModInt</code>, OOP vs procedural stdlib rules, and the <code>S001</code>&ndash;<code>S048</code> lint &amp; review gate.</p>
+            <span class="doc-card-meta"><span>Go / Rust / Python Rosetta</span><span>Read guide &rarr;</span></span>
+          </a>
+
+          <a class="doc-card" href="./ecosystem.html">
+            <span class="language-token">10 Pure-Taut Repos &middot; D-84</span>
+            <h3>Ecosystem Architecture &amp; 10-Repo Map</h3>
+            <p>Explore all 10 Pure-Taut repositories (<code>taut</code>, <code>kova</code>, <code>taut-lean</code>, <code>carve</code>, <code>pivot</code>, <code>keel</code>, <code>gantry</code>, <code>wasmvm</code>, <code>taut-kit</code>, <code>taut-mathlib</code>), 9/10 <code>LOCKED_100</code> status, unified 5-dimension benchmarks, and domain hero cases.</p>
+            <span class="doc-card-meta"><span>9/10 repos LOCKED_100</span><span>Read guide &rarr;</span></span>
+          </a>
+
+          <a class="doc-card" href="./compiler-and-kova.html">
+            <span class="language-token">Zero-Rust &middot; High-MIR &middot; Kova &middot; ADRs</span>
+            <h3>Pure-Taut Compiler &amp; Kova Backend</h3>
+            <p>Inside the zero-Rust Pure-Taut compiler (<code>tautc</code>), frozen Stage-0 seed isolation, genuine 81-module <code>S2 &rarr; S3</code> DDC self-hosting, Pre-RC High-MIR PCC, Kova vs LLVM/Wasm32/6-GPU backends, and Architecture Decision Records (ADR-0001&ndash;0008).</p>
+            <span class="doc-card-meta"><span>0% Rust &middot; 81-mod DDC</span><span>Read guide &rarr;</span></span>
+          </a>
+
+          <a class="doc-card" href="./ai-agents-and-skills.html">
+            <span class="language-token">taut skill &middot; FTDD &middot; --lock-specs</span>
+            <h3>AI Agents, FTDD &amp; Verification Receipts</h3>
+            <p>How coding agents use built-in <code>taut skill</code> bundles, <code>.taut.sig</code> 10&times;&ndash;20&times; context compression, the 4-step FTDD loop, <code>--lock-specs</code> / <code>--spec-mutate</code> anti-reward-hacking, and SHA-256 two-surface review receipts.</p>
+            <span class="doc-card-meta"><span>7 built-in CLI skills</span><span>Read guide &rarr;</span></span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-bordered">
+      <div class="container">
+        <div class="section-intro">
+          <h2>Interactive Tools &amp; Reference Manuals</h2>
+          <p>Jump directly into live browser execution or searchable compiler-synced reference catalogs.</p>
+        </div>
+        <div class="docs-grid">
+          <a class="doc-card" href="../guide/">
+            <span class="badge badge-ok">Install &amp; Quickstart</span>
+            <h3>Getting Started &amp; CLI Setup</h3>
+            <p>Install prebuilt binaries on macOS, Linux, and Windows, configure <code>setup-taut@v1</code> in GitHub Actions, and run your first verified program.</p>
+            <span class="doc-card-meta"><span>5-minute quickstart</span><span>Open Guide &rarr;</span></span>
+          </a>
+          <a class="doc-card" href="../cookbook/">
+            <span class="badge badge-info">23 Chapters</span>
+            <h3>Practical Cookbook</h3>
+            <p>Python-Cookbook-style recipes from everyday text, JSON, HTTP, and concurrency to linear transactions, GPU kernels, PyTorch autograd, and Lean 4.</p>
+            <span class="doc-card-meta"><span>Doctest-verified</span><span>Open Cookbook &rarr;</span></span>
+          </a>
+          <a class="doc-card" href="../spec/">
+            <span class="badge badge-neutral">Normative</span>
+            <h3>Complete Language Specification</h3>
+            <p>Types, refinements, MVS/Perceus value semantics, exhaustive matching, capabilities, macros, StateMachine verification, and C-ABI layout.</p>
+            <span class="doc-card-meta"><span>Plus Syntax Cheat-Sheet</span><span>Open Spec &rarr;</span></span>
+          </a>
+          <a class="doc-card" href="../stdlib/">
+            <span class="badge badge-neutral">Auto-Synced</span>
+            <h3>Standard Library Reference</h3>
+            <p>Searchable browser for all 25 frozen <code>std/</code> namespaces (114 modules, 2,704/2,704 verified safe) with inline public symbol drawers.</p>
+            <span class="doc-card-meta"><span>43/43 LOCKED_100</span><span>Browse Stdlib &rarr;</span></span>
+          </a>
+          <a class="doc-card" href="../references/">
+            <span class="badge badge-neutral">Auto-Synced</span>
+            <h3>CLI, Error Codes &amp; Attributes Hub</h3>
+            <p>Every CLI flag, active diagnostic code family (<code>E00xx</code>&ndash;<code>W04xx</code>), <code>pub attr</code> domain, cross-compilation target (32 built-in), and ADR index.</p>
+            <span class="doc-card-meta"><span>182 diagnostic codes</span><span>Open References &rarr;</span></span>
+          </a>
+          <a class="doc-card" href="../playground/">
+            <span class="badge badge-ok">Live Wasm32</span>
+            <h3>Browser Playground &amp; AI Demo</h3>
+            <p>Compile and verify Taut directly in WebAssembly with zero install, or test the 83 KB Wasm32 + 25 KB WebGPU LLM engine in <a href="../ai-demo/">AI Demo</a>.</p>
+            <span class="doc-card-meta"><span>Zero server calls</span><span>Launch Playground &rarr;</span></span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <a class="brand" href="../"><span class="brand-mark" aria-hidden="true"></span>Taut</a>
+      <div class="footer-links">
+        <a href="../">Overview</a>
+        <a href="./">Docs</a>
+        <a href="../guide/">Guide</a>
+        <a href="../spec/">Spec</a>
+        <a href="../cookbook/">Cookbook</a>
+        <a href="../stdlib/">Stdlib</a>
+        <a href="../taut-lean/">taut-lean</a>
+        <a href="../references/">References</a>
+        <a href="../playground/">Playground</a>
+        <a href="https://github.com/taut-lang/taut">GitHub</a>
+      </div>
+      <span>Open source under the MIT License.</span>
+    </div>
+  </footer>
+</body>
+</html>

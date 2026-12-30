@@ -53,6 +53,57 @@ impl DocsRenderer {
         total
     }
 
+    pure fn stdlib_guide_href(ns Text) Text {
+        if ns.match("verify" | "proof" | "lock") {
+            "../docs/formal-verification.html"
+        } else if ns.match("mem" | "freestanding" | "sync" | "context" | "net" | "os") {
+            "../docs/memory-and-runtime.html"
+        } else if ns.match("ffi" | "codegen" | "simd") {
+            "../docs/compiler-and-kova.html"
+        } else if ns.match("core" | "prelude" | "collections" | "text" | "encoding") {
+            "../docs/language-and-style.html"
+        } else {
+            "../cookbook/"
+        }
+    }
+
+    pure fn stdlib_guide_label(ns Text) Text {
+        if ns.match("verify" | "proof" | "lock") {
+            "Formal Guide"
+        } else if ns.match("mem" | "freestanding" | "sync" | "context" | "net" | "os") {
+            "Memory &amp; Runtime Guide"
+        } else if ns.match("ffi" | "codegen" | "simd") {
+            "Compiler &amp; ABI Guide"
+        } else if ns.match("core" | "prelude" | "collections" | "text" | "encoding") {
+            "Language &amp; Style Guide"
+        } else {
+            "Cookbook Recipes"
+        }
+    }
+
+    pure fn collect_ns_symbols(item StdNamespaceEntry) List[Text] {
+        var seen = collections.Set[Text].new()
+        var out List[Text] = []
+        var mi = 0
+        while mi < item.modules.len()
+            invariant 0 <= mi && mi <= item.modules.len()
+        {
+            let syms = item.modules[mi].symbols
+            var si = 0
+            while si < syms.len()
+                invariant 0 <= si && si <= syms.len()
+            {
+                let sym = syms[si]
+                if seen.insert(sym) {
+                    out.push(sym)
+                }
+                si += 1
+            }
+            mi += 1
+        }
+        out
+    }
+
     pub pure fn render_stdlib_section(std_ns List[StdNamespaceEntry]) StdlibRendered {
         let total_ns = std_ns.len()
         let total_mods = DocsRenderer.total_std_modules(std_ns)
@@ -70,7 +121,7 @@ impl DocsRenderer {
 
         let b = text.TextBuilder.new()
         b.push_line("        <div class=\"filter-bar\">")
-        b.push_line("          <input class=\"filter-input\" type=\"search\" placeholder=\"Search namespaces, modules, or symbols (e.g. cyclic_graph, llm, map, farkas, http2, gpu)...\" aria-label=\"Search standard library\" data-filter-input>")
+        b.push_line("          <input class=\"filter-input\" type=\"search\" placeholder=\"Search namespaces, modules, or symbols (e.g. cyclic_graph, map, farkas, http2, span)...\" aria-label=\"Search standard library\" data-filter-input>")
         b.push_line("          <div class=\"filter-chips\" role=\"group\" aria-label=\"Filter by category\">")
         DocsRenderer.push_chip(b, "all", "All (" ++ total_ns.to_text() ++ ")", true)
         DocsRenderer.push_chip(b, "core", "Core &amp; Data (" ++ (cat_counts.get("core") ?? 0).to_text() ++ ")", false)
@@ -80,21 +131,14 @@ impl DocsRenderer {
             "Formal, Memory &amp; FFI (" ++ (cat_counts.get("verify") ?? 0).to_text() ++ ")",
             false
         )
-        DocsRenderer.push_chip(b, "ai", "GPU, SIMD &amp; AI (" ++ (cat_counts.get("ai") ?? 0).to_text() ++ ")", false)
         DocsRenderer.push_chip(
             b,
             "systems",
-            "OS, Net, Sync &amp; DB (" ++ (cat_counts.get("systems") ?? 0).to_text() ++ ")",
-            false
-        )
-        DocsRenderer.push_chip(
-            b,
-            "app",
-            "Web, UI &amp; Interop (" ++ (cat_counts.get("app") ?? 0).to_text() ++ ")",
+            "OS, Net, Sync &amp; Crypto (" ++ (cat_counts.get("systems") ?? 0).to_text() ++ ")",
             false
         )
         b.push_line("          </div>")
-        b.push_line("          <span style=\"font-family:var(--mono);font-size:.82rem;color:var(--muted);\" data-filter-count></span>")
+        b.push_line("          <span class=\"muted-note\" data-filter-count></span>")
         b.push_line("        </div>")
         b.push_line("")
         b.push_line("        <div class=\"stdlib-grid\">")
@@ -106,31 +150,60 @@ impl DocsRenderer {
             let item = std_ns[i]
             let nmods = item.modules.len()
             let mod_word = if nmods == 1 { "module" } else { "modules" }
+            let all_syms = DocsRenderer.collect_ns_symbols(item)
             b.push_line(
-                "          <article class=\"stdlib-card\" data-filter-item data-category=\""
+                "          <article id=\"ns-" ++ SiteFmt.esc(item.ns)
+                ++ "\" class=\"stdlib-card\" data-filter-item data-category=\""
                 ++ item.category ++ "\" data-search=\"" ++ SiteFmt.esc(item.search) ++ "\">"
             )
             b.push_line("            <div class=\"stdlib-head\">")
             b.push_line("              <span class=\"language-token\">std/" ++ SiteFmt.esc(item.ns) ++ "</span>")
             b.push_line(
-                "              <a href=\"" ++ REPO_URL ++ "/tree/main/std/" ++ SiteFmt.esc(item.ns) ++ "\">"
-                ++ nmods.to_text() ++ " " ++ mod_word ++ " &rarr;</a>"
+                "              <span class=\"badge badge-neutral\">"
+                ++ nmods.to_text() ++ " " ++ mod_word ++ "</span>"
             )
             b.push_line("            </div>")
             b.push_line("            <h3>" ++ SiteFmt.esc(item.title) ++ "</h3>")
             b.push_line("            <p class=\"stdlib-summary\">" ++ item.summary ++ "</p>")
-            b.push_line("            <div class=\"mod-pills\">")
+            b.push_line("            <div class=\"mod-pills\" aria-label=\"Modules in std/" ++ SiteFmt.esc(item.ns) ++ "\">")
             var mi = 0
             while mi < nmods
                 invariant 0 <= mi && mi <= nmods
             {
                 let mod = item.modules[mi]
-                b.push_line(
-                    "              <a class=\"mod-pill\" href=\"" ++ REPO_URL ++ "/blob/main/"
-                    ++ SiteFmt.esc(mod.repo_rel) ++ "\">" ++ SiteFmt.esc(mod.label) ++ "</a>"
-                )
+                b.push_line("              <span class=\"mod-pill\">" ++ SiteFmt.esc(mod.label) ++ "</span>")
                 mi += 1
             }
+            b.push_line("            </div>")
+            if all_syms.len() > 0 {
+                let shown_cap = if all_syms.len() < 24 { all_syms.len() } else { 24 }
+                b.push_line("            <details class=\"api-preview\">")
+                b.push_line("              <summary>Public API symbols (" ++ all_syms.len().to_text() ++ ")</summary>")
+                b.push_line("              <div class=\"sym-list\">")
+                var si = 0
+                while si < shown_cap
+                    invariant 0 <= si && si <= shown_cap
+                {
+                    b.push_line("                <code>" ++ SiteFmt.esc(all_syms[si]) ++ "</code>")
+                    si += 1
+                }
+                if all_syms.len() > shown_cap {
+                    b.push_line(
+                        "                <code>+" ++ (all_syms.len() - shown_cap).to_text() ++ " more</code>"
+                    )
+                }
+                b.push_line("              </div>")
+                b.push_line("            </details>")
+            }
+            b.push_line("            <div class=\"stdlib-foot\">")
+            b.push_line(
+                "              <a class=\"primary-guide\" href=\"" ++ DocsRenderer.stdlib_guide_href(item.ns)
+                ++ "\">" ++ DocsRenderer.stdlib_guide_label(item.ns) ++ " &rarr;</a>"
+            )
+            b.push_line(
+                "              <a class=\"secondary-src\" href=\"" ++ REPO_URL ++ "/tree/main/std/"
+                ++ SiteFmt.esc(item.ns) ++ "\">Browse source</a>"
+            )
             b.push_line("            </div>")
             b.push_line("          </article>")
             i += 1
@@ -188,6 +261,22 @@ impl DocsRenderer {
         b.finish()
     }
 
+    pure fn attr_guide_link(prefix Text) Text {
+        if prefix.match("verify" | "proof" | "lock") {
+            "<a href=\"../docs/formal-verification.html\">Formal Verification Guide</a>"
+        } else if prefix.match("mem" | "sync") {
+            "<a href=\"../docs/memory-and-runtime.html\">Memory &amp; Runtime Guide</a>"
+        } else if prefix.match("ffi" | "gpu" | "codegen") {
+            "<a href=\"../docs/compiler-and-kova.html\">Compiler &amp; GPU Guide</a>"
+        } else if prefix.match("serde") {
+            "<a href=\"../cookbook/#part1-data\">Serde Cookbook</a>"
+        } else if prefix.match("evolve") {
+            "<a href=\"../cookbook/#evolution\">Schema Evolution Recipe</a>"
+        } else {
+            "<a href=\"../references/#attributes\">Attributes Reference</a>"
+        }
+    }
+
     pub pure fn render_syntax_attrs_block(attr_groups List[DomainAttrGroup]) Text {
         var total_attrs = 0
         var ti = 0
@@ -205,7 +294,7 @@ impl DocsRenderer {
         )
         b.push_line("          <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Auto-generated importable domain attributes\">")
         b.push_line("            <table class=\"data-table stack-mobile\">")
-        b.push_line("              <thead><tr><th>Import</th><th>Declared <code>pub attr</code> Symbols</th><th>Source</th></tr></thead>")
+        b.push_line("              <thead><tr><th scope=\"col\">Import</th><th scope=\"col\">Declared <code>pub attr</code> Symbols</th><th scope=\"col\">Guide</th></tr></thead>")
         b.push_line("              <tbody>")
         var gi = 0
         while gi < attr_groups.len()
@@ -235,8 +324,7 @@ impl DocsRenderer {
             }
             b.push_line(
                 "              <tr><td><code>" ++ SiteFmt.esc(g.import_stmt) ++ "</code></td><td>"
-                ++ ab.finish() ++ "</td><td><a href=\"" ++ REPO_URL ++ "/blob/main/"
-                ++ SiteFmt.esc(g.file) ++ "\"><code>" ++ SiteFmt.esc(g.file) ++ "</code></a></td></tr>"
+                ++ ab.finish() ++ "</td><td>" ++ DocsRenderer.attr_guide_link(g.prefix) ++ "</td></tr>"
             )
             gi += 1
         }
@@ -460,28 +548,15 @@ impl DocsRenderer {
             invariant 0 <= i && i <= adrs.len()
         {
             let a = adrs[i]
+            let anchor = a.id.to_ascii_lower()
             b.push_line(
-                "          <li><a href=\"" ++ REPO_URL ++ "/blob/main/" ++ SiteFmt.esc(a.file)
+                "          <li><a href=\"../docs/compiler-and-kova.html#" ++ SiteFmt.esc(anchor)
                 ++ "\">" ++ SiteFmt.esc(a.id) ++ "</a>: " ++ SiteFmt.esc(a.title) ++ "</li>"
             )
             i += 1
         }
         b.push_line(
-            "          <li>Deep-dive specs &amp; scorecards: <a href=\"" ++ REPO_URL
-            ++ "/blob/main/docs/DECISIONS.md\">Architecture Decisions (D-01&ndash;D-84)</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/ftdd-and-formal-engineering.md\">FTDD &amp; Formal Engineering Standard</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/roadmap-tracker.md\">Ecosystem Roadmap Tracker</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/THREAT_MODEL.md\">Threat Model &amp; TCB</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/completeness-matrix.md\">Completeness Matrix</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/benchmarks/verification/SCOREBOARD.md\">150-Task Formal Scoreboard</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/benchmarks/verification/SVCOMP_OFFICIAL_REPORT.md\">Official SV-COMP (2,027 Tasks)</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/proofs/lean4/CoreTautSoundness.lean\">Lean 4 Core Soundness</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/style-guide.md\">Style Guide &amp; Agent Review Gate</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/formal-verification-best-practices.md\">Formal Best Practices</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/guides/systems-and-runtime-best-practices.md\">Systems &amp; Runtime Best Practices</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/cross-target-semantics.md\">Cross-Target Semantics</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/docs/gpu-bounded-execution.md\">GPU Bounded Execution</a> &middot; <a href=\""
-            ++ REPO_URL ++ "/blob/main/benchmarks/PERFORMANCE.md\">Performance Dashboard</a></li>"
+            "          <li>Readable native guides &amp; live arenas: <a href=\"../docs/ecosystem.html#decisions\">Architecture Decisions (D-01&ndash;D-88)</a> &middot; <a href=\"../docs/formal-verification.html\">Formal Verification Guide</a> &middot; <a href=\"../docs/memory-and-runtime.html\">Memory Model &amp; Zero-GC Runtime</a> &middot; <a href=\"../docs/language-and-style.html\">Language Tour &amp; Style Guide (S001&ndash;S048)</a> &middot; <a href=\"../docs/compiler-and-kova.html\">Pure-Taut Compiler &amp; Kova Backend</a> &middot; <a href=\"../docs/ai-agents-and-skills.html\">AI Agents, FTDD &amp; Receipts</a> &middot; <a href=\"https://taut-lang.github.io/taut-arena/\">taut-arena</a> &middot; <a href=\"https://taut-lang.github.io/taut-leaderboards/\">taut-leaderboards</a> &middot; <a href=\"https://arena.lean-lang.org/checker/taut-lean/\">Lean Checker Arena (taut-lean)</a></li>"
         )
         b.push("        </ul>")
         b.finish()
