@@ -909,7 +909,7 @@ pure fn lean_build_contract_steps_with_enums(
         )
     }
     build_contract_kernel_steps_json(
-        arena, qual_name, ret_lean_ty, container_params, body_eid, body_lean,
+        arena, qual_name, ret_lean_ty, d.params, container_params, body_eid, body_lean,
         req_cids, req_hyps, ens_cid, ens_prop, ens_is_eq_body
     )
 }

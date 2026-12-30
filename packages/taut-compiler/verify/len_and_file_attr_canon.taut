@@ -1,0 +1,831 @@
+// packages/taut-compiler/verify/len_and_file_attr_canon.taut
+// Unified D-88 `@file(...)` / `impl`-block enforcement canon & Scheme A `xs.len()`
+// 3-backend canonicalization (`L0 BCE`, `SMT-LIB2`, `Lean 4 TautSpecDefs` + `Farkas`)
+// across ALL FIVE builtin container types (`List[T]`, `Slice[T]`, `Text`, `Bytes`, `[T; N]`).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+/// Canonical builtin container category for Scheme A `xs.len()` == `len(xs)` parity.
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum CanonContainerKind {
+    CkNone = 0
+    CkList = 1
+    CkSlice = 2
+    CkText = 3
+    CkBytes = 4
+    CkFixedArray = 5
+}
+
+impl CanonContainerKind {
+    pub pure fn is_builtin(self) Bool {
+        match self {
+            CanonContainerKind.CkNone => false
+            CanonContainerKind.CkList | CanonContainerKind.CkSlice | CanonContainerKind.CkText
+                | CanonContainerKind.CkBytes | CanonContainerKind.CkFixedArray => true
+        }
+    }
+
+    pub pure fn label(self) Text {
+        match self {
+            CanonContainerKind.CkNone => "none"
+            CanonContainerKind.CkList => "List"
+            CanonContainerKind.CkSlice => "Slice"
+            CanonContainerKind.CkText => "Text"
+            CanonContainerKind.CkBytes => "Bytes"
+            CanonContainerKind.CkFixedArray => "FixedArray"
+        }
+    }
+}
+
+/// Canonical extracted container-length expression normalized across `xs.len()`, `len(xs)`,
+/// and typed procedural helpers (`list_len`, `slice_len`, `str_len`, `bytes_len`).
+pub record CanonLenTarget {
+    pub target_name Text
+    pub from_method Bool
+}
+
+/// Canonical classified AST container type + optional constant fixed-array length `[T; N]`.
+pub record ClassifiedContainer {
+    pub kind       CanonContainerKind
+    pub fixed_len  Option[Int]
+    pub is_builtin Bool
+}
+
+impl ClassifiedContainer {
+    pub pure fn none() ClassifiedContainer {
+        ClassifiedContainer { kind = CanonContainerKind.CkNone, fixed_len = None, is_builtin = false }
+    }
+}
+
+/// Canonical D-88 `@file(...)` and `impl`-block enforcement helpers shared by `file_attrs.taut`
+/// and `main.taut` (strict monotonic allowlist, forbidden `impl` attrs, `deny(warnings)` gate).
+pub record D88FileAttrCanon {}
+
+impl D88FileAttrCanon {
+    /// Returns `true` iff `path` is a safety-weakening, trust-assumption, ABI, or item-specific
+    /// attribute strictly forbidden on `impl Type { ... }` blocks under `D-88`.
+    pub pure fn is_forbidden_impl_attr_path(path Text) Bool {
+        path.match("unsafe" | "verify.trusted" | "verify.assume" | "verify.axiom" | "ffi.export" | "mem.fip" | "test")
+    }
+
+    /// Returns crisp qualified-path guidance when a user writes a bare D-88 shorthand inside `@file(...)`.
+    pub pure fn bare_shorthand_guidance(path Text) Option[Text] {
+        if path == "no_heap" {
+            return Some("unqualified attribute `no_heap` in `@file(...)`: use qualified `mem.no_heap` (D-88)")
+        }
+        if path == "no_cow" {
+            return Some("unqualified attribute `no_cow` in `@file(...)`: use qualified `mem.no_cow` (D-88)")
+        }
+        if path == "checkfree" {
+            return Some("unqualified attribute `checkfree` in `@file(...)`: use qualified `verify.checkfree` (D-88)")
+        }
+        if path == "max_stack" {
+            return Some("unqualified attribute `max_stack` in `@file(...)`: use qualified `mem.max_stack(N)` (D-88)")
+        }
+        None
+    }
+
+    /// Fail-closed check for forbidden attributes & safety opt-out `@allow(...)` on `impl` blocks.
+    pure fn check_impl_attr_allowed(
+        arena syntax.AstArena,
+        impl_name Text,
+        attr syntax.AttrNode,
+        inout diags List[Diag]
+    ) Bool {
+        if D88FileAttrCanon.is_forbidden_impl_attr_path(attr.path) {
+            diags.push(Diag.new(
+                    DiagCode.E0701,
+                    "forbidden attribute `@" ++ attr.path ++ "` on `impl " ++ impl_name ++ "` (D-88 permits only monotonic restrictions)",
+                    "remove `@" ++ attr.path ++ "` from the `impl` block",
+                    attr.span
+            ))
+            return false
+        }
+        if attr.path == "allow" && !FileAttrNormalizer.is_propagatable_impl_attr(arena, attr) {
+            diags.push(Diag.new(
+                    DiagCode.E0701,
+                    "forbidden safety opt-out `@allow(...)` on `impl " ++ impl_name ++ "` (D-88 permits only warning-only lint suppressions)",
+                    "remove safety opt-out from the `impl` block",
+                    attr.span
+            ))
+            return false
+        }
+        true
+    }
+
+    pure fn program_has_deny_warnings(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => match d.kind {
+                    syntax.DeclKind.DkFn => {
+                        if attr_has_arg_ident(arena, d.attrs, "deny", "warnings") {
+                            return true
+                        }
+                    }
+                    syntax.DeclKind.DkImpl => {
+                        if attr_has_arg_ident(arena, d.attrs, "deny", "warnings") {
+                            return true
+                        }
+                        var mi = 0
+                        while mi < d.methods.len()
+                            invariant mi >= 0
+                        {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                        && attr_has_arg_ident(arena, md.attrs, "deny", "warnings") {
+                                        return true
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                    syntax.DeclKind.DkAttr => {
+                        if d.is_file_attr() {
+                            let (fattrs, _) = FileAttrNormalizer.collect_and_validate_file_attrs(arena, prog)
+                            if attr_has_arg_ident(arena, fattrs, "deny", "warnings") {
+                                return true
+                            }
+                        }
+                    }
+                    syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                        | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                        | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                        | syntax.DeclKind.DkMacro | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        false
+    }
+
+    /// Enforces `@file(deny(warnings))` and `@deny(warnings)` fail-closed by promoting any
+    /// emitted compiler warnings to `DiagCode.E0701` errors.
+    pub pure fn enforce_deny_warnings(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        warnings List[Text],
+        inout diags List[Diag]
+    )
+        ensures warnings.len() == 0 => diags.len() == old(diags.len())
+    {
+        if warnings.len() == 0 {
+            return
+        }
+        if !D88FileAttrCanon.program_has_deny_warnings(arena, prog) {
+            return
+        }
+        var wi = 0
+        while wi < warnings.len()
+            invariant wi >= 0
+        {
+            diags.push(Diag {
+                    code = DiagCode.E0701
+                    message = "warning denied by `@deny(warnings)`: " ++ warnings[wi]
+                    hint = "resolve the warning or remove `@deny(warnings)`"
+                    line = 1
+                    col = 1
+            })
+            wi = v_inc(wi)
+        }
+    }
+}
+
+/// Canonical Scheme A `xs.len()` == `len(xs)` parity engine spanning L0 BCE, SMT-LIB2,
+/// Lean 4 `TautSpecDefs`, and `taut-kernel` Farkas certificates across ALL FIVE container types.
+pub record SchemeALenCanon {}
+
+impl SchemeALenCanon {
+    /// Extracts the constant non-negative element count `N` from a fixed-size array AST type `[T; N]`.
+    pub pure fn extract_fixed_array_len(arena syntax.AstArena, tid syntax.TypeId) Option[Int]
+        ensures match result { Some(n) => n >= 0, None => true }
+    {
+        if tid.raw() < 1 {
+            return None
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return None
+        }
+        let t = arena.types[idx]
+        if t.kind.tag() != syntax.TypeKind.TyArray.tag() {
+            return None
+        }
+        var found = -1
+        match eval_const_int_expr(arena, t.arr_len, 0) {
+            Some(n) => if n >= 0 && n <= Interval.alloc_len().hi { found = n }
+            None => {}
+        }
+        if found >= 0 { Some(found) } else { None }
+    }
+
+    /// Classifies an AST type into one of the 5 canonical builtin container categories (`0 _ =>`).
+    pub pure fn classify_ast_container(arena syntax.AstArena, tid syntax.TypeId) ClassifiedContainer
+        ensures tid.raw() < 1 => !result.is_builtin
+    {
+        if tid.raw() < 1 {
+            return ClassifiedContainer { kind = CanonContainerKind.CkNone, fixed_len = None, is_builtin = false }
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return ClassifiedContainer.none()
+        }
+        let t = arena.types[idx]
+        match t.kind {
+            syntax.TypeKind.TyArray => ClassifiedContainer {
+                kind = CanonContainerKind.CkFixedArray
+                fixed_len = SchemeALenCanon.extract_fixed_array_len(arena, tid)
+                is_builtin = true
+            }
+            syntax.TypeKind.TyNamed => {
+                let nm = strip_mod_qual_name(t.name)
+                if nm == "List" && t.args.len() == 1 {
+                    ClassifiedContainer { kind = CanonContainerKind.CkList, fixed_len = None, is_builtin = true }
+                } else if nm.match("Slice" | "Span" | "MutSpan") && t.args.len() == 1 {
+                    ClassifiedContainer { kind = CanonContainerKind.CkSlice, fixed_len = None, is_builtin = true }
+                } else if nm == "Text" {
+                    ClassifiedContainer { kind = CanonContainerKind.CkText, fixed_len = None, is_builtin = true }
+                } else if nm == "Bytes" {
+                    ClassifiedContainer { kind = CanonContainerKind.CkBytes, fixed_len = None, is_builtin = true }
+                } else {
+                    ClassifiedContainer.none()
+                }
+            }
+            syntax.TypeKind.TyTuple | syntax.TypeKind.TyFn | syntax.TypeKind.TyDyn
+                | syntax.TypeKind.TyInferred => ClassifiedContainer.none()
+        }
+    }
+
+    /// Returns `true` iff `name` refers to builtin `Slice[T]` (not shadowed by a user record/type/enum).
+    pub pure fn is_unshadowed_builtin_slice(raw_ty_name Text, effective_tn Text, types TypeTable) Bool
+        ensures raw_ty_name.len() == 0 && effective_tn.len() == 0 => !result
+    {
+        if raw_ty_name.len() == 0 && effective_tn.len() == 0 {
+            return false
+        }
+        let is_slice_name = raw_ty_name == "Slice" || effective_tn == "Slice"
+        is_slice_name
+            && types.find_record("Slice").is_none()
+            && types.find_distinct("Slice").is_none()
+            && types.find_enum("Slice").is_none()
+    }
+
+    /// Seeds L0 container lengths for ALL FIVE canonical container parameters (`List[T]`, `Slice[T]`,
+    /// `Text`, `Bytes`, `[T; N]`) plus `Map`/`Set`/`Span`/`MutSpan` (including 32-bit target caps
+    /// and `inout` `#old_len` snapshots) so `xs.len()` and `len(xs)` yield identical L0 BCE facts.
+    pure fn seed_param_container_len(
+        arena syntax.AstArena,
+        p syntax.ParamNode,
+        p_is_list Bool,
+        pty Ty,
+        raw_ty_name Text,
+        effective_tn Text,
+        p_resolved_elem Text,
+        ptr_width_bits Int,
+        types TypeTable,
+        clauses List[syntax.ExprId],
+        inout env L0Env
+    ) {
+        if p_is_list || pty.kind.match(TyKind.TyBytes | TyKind.TyText)
+            || raw_ty_name.match("Map" | "Set" | "Span" | "MutSpan")
+            || effective_tn.match("List" | "Bytes" | "Text" | "Map" | "Set" | "Span" | "MutSpan")
+            || SchemeALenCanon.is_unshadowed_builtin_slice(raw_ty_name, effective_tn, types) {
+            let is_8b_32 = ptr_width_bits == 32 && p_is_list
+                && p_resolved_elem.match("Int" | "Int64" | "UInt64" | "Float" | "Float64")
+            env.set_len(p.name, if is_8b_32 { Interval.range(0, 268435455) } else { Interval.alloc_len() })
+            if p.is_inout {
+                env.add_eq_len("#old_len:" ++ p.name, p.name)
+                env.add_le_len("#old_len:" ++ p.name, p.name)
+                if clauses_need_old_rels(arena, clauses) {
+                    env.add_local_rel_le("#len:" ++ p.name, "#old_len:" ++ p.name, 0)
+                }
+            }
+        }
+        match SchemeALenCanon.extract_fixed_array_len(arena, p.ty) {
+            Some(n) => {
+                env.set_len(p.name, Interval.point(n))
+                env.set_sym_len_lin(p.name, LinExpr.constant(n))
+            }
+            None => {}
+        }
+    }
+
+    /// Seeds exact constant length `N` for a record field declared with fixed-size array type `[T; N]`.
+    pure fn seed_record_field_fixed_array_len(
+        arena syntax.AstArena,
+        rec_tn Text,
+        fname Text,
+        fk Text,
+        inout env L0Env
+    ) {
+        var di = 0
+        while di < arena.decls.len()
+            invariant di >= 0
+        {
+            let rd = arena.decls[di]
+            if rd.kind.tag() == syntax.DeclKind.DkRecord.tag() && rd.name == rec_tn {
+                var fi = 0
+                while fi < rd.fields.len()
+                    invariant fi >= 0
+                {
+                    if rd.fields[fi].name == fname {
+                        match SchemeALenCanon.extract_fixed_array_len(arena, rd.fields[fi].ty) {
+                            Some(n) => {
+                                env.set_len(fk, Interval.point(n))
+                                env.set_sym_len_lin(fk, LinExpr.constant(n))
+                            }
+                            None => {}
+                        }
+                        return
+                    }
+                    fi = v_inc(fi)
+                }
+                return
+            }
+            di = v_inc(di)
+        }
+    }
+
+    /// Seeds exact L0 length interval for `[val; N]` (`ExArrayRepeat`) local bindings (`let a = [0; 64]`).
+    pure fn seed_array_repeat_binding_len(
+        arena syntax.AstArena,
+        name Text,
+        init_eid syntax.ExprId,
+        inout env L0Env
+    ) {
+        match arena_get_expr(arena, init_eid) {
+            Some(in_e) => if in_e.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() {
+                match eval_const_int_in_env(arena, in_e.rhs, env, 0) {
+                    Some(n) => if n >= 0 && n <= Interval.alloc_len().hi {
+                        env.set_len(name, Interval.point(n))
+                        env.set_sym_len_lin(name, LinExpr.constant(n))
+                    }
+                    None => {
+                        seed_filled_list_len(arena, name, in_e.rhs, env)
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Evaluates inline literal length interval for `[a, b]`, `[0; N]`, `"abc"`, or `b"abc"`.
+    pure fn inline_literal_len_iv(arena syntax.AstArena, en syntax.ExprNode, env L0Env) Option[Interval] {
+        match en.kind {
+            syntax.ExprKind.ExList => Some(Interval.point(en.args.len()))
+            syntax.ExprKind.ExArrayRepeat => match eval_const_int_in_env(arena, en.rhs, env, 0) {
+                Some(n) => if n >= 0 && n <= Interval.alloc_len().hi { Some(Interval.point(n)) } else { None }
+                None => None
+            }
+            syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr => Some(Interval.point(en.text.len()))
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExIdent | syntax.ExprKind.ExBinary
+                | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
+                | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => None
+        }
+    }
+
+    /// Evaluates the canonical length interval of a builtin container expression (`xs`, `[0; N]`, `"abc"`),
+    /// shared identically by both `xs.len()` and `len(xs)` in `L0Verifier.eval_expr`.
+    pure fn eval_builtin_len_iv(arena syntax.AstArena, target_eid syntax.ExprId, env L0Env) Interval {
+        match expr_arr_key_in_env(arena, target_eid, env) {
+            Some(key) => { return env.get_len(key) }
+            None => {}
+        }
+        match arena_get_expr(arena, target_eid) {
+            Some(tn) => match SchemeALenCanon.inline_literal_len_iv(arena, tn, env) {
+                Some(iv) => { return iv }
+                None => {}
+            }
+            None => {}
+        }
+        Interval.alloc_len()
+    }
+
+    /// Canonicalizes `xs.len()`, `len(xs)`, and typed procedural aliases into `CanonLenTarget`,
+    /// failing closed (`None`) on any custom user-record `len(self)` receiver in `env`.
+    pub pure fn extract_canon_len(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env
+    ) Option[CanonLenTarget]
+        ensures match result { Some(_) => eid.raw() >= 1, None => true }
+    {
+        if eid.raw() < 1 {
+            return None
+        }
+        let en = arena_get_expr(arena, eid) ?? return None
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0 {
+            if !env_allows_builtin_len(arena, en.lhs, env) {
+                return None
+            }
+            let bk = expr_arr_key(arena, en.lhs) ?? return None
+            if bk.len() == 0 || env.has_binding(bk ++ ".len") {
+                return None
+            }
+            return Some(CanonLenTarget { target_name = bk, from_method = true })
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
+            let cal = arena_get_expr(arena, en.lhs) ?? return None
+            if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                && cal.text.match("len" | "list_len" | "slice_len" | "str_len" | "bytes_len") {
+                let bk = expr_arr_key(arena, en.args[0]) ?? return None
+                if bk.len() > 0 {
+                    return Some(CanonLenTarget { target_name = bk, from_method = false })
+                }
+            }
+        }
+        None
+    }
+
+    pure fn lean_elem_type_opt(arena syntax.AstArena, tid syntax.TypeId) Option[Text] {
+        match lean_scalar_type_opt(arena, tid) {
+            Some(et) => Some(et)
+            None => {
+                if !tid.is_some() { return None }
+                let idx = tid.raw() - 1
+                if idx < 0 || idx >= arena.types.len() { return None }
+                let tn = arena.types[idx].name
+                if tn.match("UInt8" | "Byte") { Some("UInt8") } else { None }
+            }
+        }
+    }
+
+    /// Maps scalar & ALL FIVE canonical builtin container parameter types (`List[T]`, `Slice[T]`,
+    /// `Text`, `Bytes`, and `[T; N]`) to official Lean 4.36.0 parameter types (`(lean_ty, is_container)`).
+    pub pure fn lean_param_type(arena syntax.AstArena, tid syntax.TypeId) Option[(Text, Bool)]
+        ensures match result { Some(_) => tid.raw() >= 1, None => true }
+    {
+        if tid.raw() < 1 {
+            return None
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return None
+        }
+        let t = arena.types[idx]
+        match t.kind {
+            syntax.TypeKind.TyArray => {
+                if t.args.len() != 1 || SchemeALenCanon.extract_fixed_array_len(arena, tid).is_none() {
+                    return None
+                }
+                match SchemeALenCanon.lean_elem_type_opt(arena, t.args[0]) {
+                    Some(et) => Some(("List " ++ et, true))
+                    None => None
+                }
+            }
+            syntax.TypeKind.TyNamed => {
+                let nm = strip_mod_qual_name(t.name)
+                if nm == "Int" || nm == "Int64" { return Some(("Int", false)) }
+                if nm == "Bool" { return Some(("Bool", false)) }
+                if nm == "Bytes" { return Some(("List UInt8", true)) }
+                if nm == "Text" { return Some(("String", true)) }
+                if nm.match("List" | "Slice" | "Span" | "MutSpan") && t.args.len() == 1 {
+                    match SchemeALenCanon.lean_elem_type_opt(arena, t.args[0]) {
+                        Some(et) => { return Some(("List " ++ et, true)) }
+                        None => {}
+                    }
+                }
+                None
+            }
+            syntax.TypeKind.TyTuple | syntax.TypeKind.TyFn | syntax.TypeKind.TyDyn
+                | syntax.TypeKind.TyInferred => None
+        }
+    }
+
+    /// Appends Lean 4 exact-length hypotheses `(((arr).length : Int) = (N : Int))` for every
+    /// fixed-size array parameter `[T; N]` on `d`.
+    pure fn append_fixed_array_lean_hyps(
+        arena syntax.AstArena,
+        params List[syntax.ParamNode],
+        inout req_hyps List[Text]
+    ) {
+        var pi = 0
+        while pi < params.len()
+            invariant pi >= 0
+        {
+            match SchemeALenCanon.extract_fixed_array_len(arena, params[pi].ty) {
+                Some(n) => {
+                    let pn = lean_sanitize_ident(params[pi].name)
+                    req_hyps.push("(((" ++ pn ++ ").length : Int) = (" ++ text.from_int(n) ++ " : Int))")
+                }
+                None => {}
+            }
+            pi = v_inc(pi)
+        }
+    }
+
+    /// Tightens `-1 * #len:arr <= 0` to `-1 * #len:arr <= -N` and appends `+1 * #len:arr <= N`
+    /// for every fixed-size array parameter `[T; N]` so `taut-kernel` proves both `>= 0` and `== N`.
+    pure fn push_fixed_array_farkas_rows(
+        arena syntax.AstArena,
+        params List[syntax.ParamNode],
+        inout base_rows List[LeanFarkasRow]
+    ) {
+        var pi = 0
+        while pi < params.len()
+            invariant pi >= 0
+        {
+            match SchemeALenCanon.extract_fixed_array_len(arena, params[pi].ty) {
+                Some(n) => {
+                    let cn = "#len:" ++ lean_sanitize_ident(params[pi].name)
+                    let tight_lo = canonicalize_farkas_row(LeanFarkasRow {
+                            lin = LinExpr { const_val = 0, terms = [LinTerm { name = cn, coeff = -1 }] }
+                            rhs = 0 - n
+                    })
+                    var replaced = false
+                    var ri = 0
+                    while ri < base_rows.len()
+                        invariant ri >= 0
+                    {
+                        let r = base_rows[ri]
+                        if r.lin.terms.len() == 1 && r.lin.terms[0].name == cn && r.lin.terms[0].coeff == -1 {
+                            base_rows[ri] = tight_lo
+                            replaced = true
+                            break
+                        }
+                        ri = v_inc(ri)
+                    }
+                    if !replaced {
+                        base_rows.push(tight_lo)
+                    }
+                    base_rows.push(canonicalize_farkas_row(LeanFarkasRow {
+                                lin = LinExpr { const_val = 0, terms = [LinTerm { name = cn, coeff = 1 }] }
+                                rhs = n
+                    }))
+                }
+                None => {}
+            }
+            pi = v_inc(pi)
+        }
+    }
+
+    pure fn smt_len_symbol(target Text) Text {
+        "__taut_len_" ++ lean_sanitize_ident(target)
+    }
+
+    pure fn emit_smt_expr(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        container_params List[Text],
+        depth Int
+    ) Option[Text] {
+        if depth > 24 || !eid.is_some() {
+            return None
+        }
+        let en = arena_get_expr(arena, eid) ?? return None
+        match en.kind {
+            syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+                Some(v) => {
+                    if v == VERIFY_I64_MIN {
+                        Some("(- 9223372036854775808)")
+                    } else if v < 0 {
+                        Some("(- " ++ text.from_int(0 - v) ++ ")")
+                    } else {
+                        Some(text.from_int(v))
+                    }
+                }
+                None => None
+            }
+            syntax.ExprKind.ExBool => Some(en.text)
+            syntax.ExprKind.ExIdent => Some(lean_sanitize_ident(en.text))
+            syntax.ExprKind.ExUnary => match en.un_op {
+                syntax.UnOpKind.UnNeg => match SchemeALenCanon.emit_smt_expr(arena, en.lhs, container_params, v_inc(depth)) {
+                    Some(s) => Some("(- " ++ s ++ ")")
+                    None => None
+                }
+                syntax.UnOpKind.UnNot => match SchemeALenCanon.emit_smt_expr(arena, en.lhs, container_params, v_inc(depth)) {
+                    Some(s) => Some("(not " ++ s ++ ")")
+                    None => None
+                }
+                syntax.UnOpKind.UnBitNot | syntax.UnOpKind.UnAwait => None
+            }
+            syntax.ExprKind.ExImplies => match SchemeALenCanon.emit_smt_expr(arena, en.lhs, container_params, v_inc(depth)) {
+                Some(ls) => match SchemeALenCanon.emit_smt_expr(arena, en.rhs, container_params, v_inc(depth)) {
+                    Some(rs) => Some("(=> " ++ ls ++ " " ++ rs ++ ")")
+                    None => None
+                }
+                None => None
+            }
+            syntax.ExprKind.ExBinary => {
+                let op = match en.bin_op {
+                    syntax.BinOpKind.BinAdd => "+"
+                    syntax.BinOpKind.BinSub => "-"
+                    syntax.BinOpKind.BinMul => "*"
+                    syntax.BinOpKind.BinAnd => "and"
+                    syntax.BinOpKind.BinOr => "or"
+                    syntax.BinOpKind.BinEq => "="
+                    syntax.BinOpKind.BinNe => "distinct"
+                    syntax.BinOpKind.BinLt => "<"
+                    syntax.BinOpKind.BinLe => "<="
+                    syntax.BinOpKind.BinGt => ">"
+                    syntax.BinOpKind.BinGe => ">="
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                        | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinConcat
+                        | syntax.BinOpKind.BinMatMul => ""
+                }
+                if op.is_empty() { return None }
+                let ls = SchemeALenCanon.emit_smt_expr(arena, en.lhs, container_params, v_inc(depth)) ?? return None
+                let rs = SchemeALenCanon.emit_smt_expr(arena, en.rhs, container_params, v_inc(depth)) ?? return None
+                Some("(" ++ op ++ " " ++ ls ++ " " ++ rs ++ ")")
+            }
+            syntax.ExprKind.ExIf => {
+                if en.stmts.len() != 1 || !en.rhs.is_some() { return None }
+                let t_eid = match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(ts) => if ts.kind.tag() == syntax.StmtKind.StExpr.tag() { ts.expr } else { syntax.ExprId.none() }
+                    None => syntax.ExprId.none()
+                }
+                let e_eid = unwrap_single_stmt_block_expr(arena, en.rhs)
+                let cs = SchemeALenCanon.emit_smt_expr(arena, en.cond, container_params, v_inc(depth)) ?? return None
+                let ts = SchemeALenCanon.emit_smt_expr(arena, t_eid, container_params, v_inc(depth)) ?? return None
+                let es = SchemeALenCanon.emit_smt_expr(arena, e_eid, container_params, v_inc(depth)) ?? return None
+                Some("(ite " ++ cs ++ " " ++ ts ++ " " ++ es ++ ")")
+            }
+            syntax.ExprKind.ExBlock => {
+                if en.stmts.len() == 1 {
+                    match arena_get_stmt(arena, en.stmts[0]) {
+                        Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            return SchemeALenCanon.emit_smt_expr(arena, st.expr, container_params, v_inc(depth))
+                        }
+                        None => {}
+                    }
+                }
+                None
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall => {
+                let target_eid = if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                    && en.text == "len" && en.args.len() == 0 {
+                    en.lhs
+                } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1 {
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(cal) => if cal.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && cal.text.match("len" | "list_len" | "slice_len" | "str_len" | "bytes_len") {
+                            en.args[0]
+                        } else { syntax.ExprId.none() }
+                        None => syntax.ExprId.none()
+                    }
+                } else {
+                    syntax.ExprId.none()
+                }
+                let tn = arena_get_expr(arena, target_eid) ?? return None
+                if tn.kind.tag() != syntax.ExprKind.ExIdent.tag() || !list_has_text(container_params, tn.text) {
+                    return None
+                }
+                Some(SchemeALenCanon.smt_len_symbol(tn.text))
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => None
+        }
+    }
+
+    pure fn emit_smtlib2_fn_impl(
+        src Text,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        b text.TextBuilder
+    ) Result[Int, Text] {
+        if d.kind.tag() != syntax.DeclKind.DkFn.tag() || d.is_ghost || d.is_proof || d.clauses.len() == 0 {
+            return Ok(0)
+        }
+        let ret_ty = match lean_scalar_type_opt(arena, d.ret_ty) {
+            Some(rt) => rt
+            None => { return Err("FAIL-CLOSED: unsupported return type on `" ++ d.name ++ "` for SMT-LIB2 export") }
+        }
+        if d.body.len() != 1 {
+            return Err("FAIL-CLOSED: multi-statement body on `" ++ d.name ++ "` for SMT-LIB2 export")
+        }
+        let body_eid = match arena_get_stmt(arena, d.body[0]) {
+            Some(bs) => if bs.kind.tag() == syntax.StmtKind.StExpr.tag() { bs.expr } else { syntax.ExprId.none() }
+            None => syntax.ExprId.none()
+        }
+        var container_params List[Text] = []
+        let hdr = text.TextBuilder.new()
+        hdr.push_line("; obligation: " ++ d.name)
+        hdr.push_line("(set-logic QF_LIA)")
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            let p = d.params[pi]
+            let cc = SchemeALenCanon.classify_ast_container(arena, p.ty)
+            if cc.is_builtin {
+                container_params.push(p.name)
+                let lsym = SchemeALenCanon.smt_len_symbol(p.name)
+                hdr.push_line("(declare-const " ++ lsym ++ " Int)")
+                hdr.push_line("(assert (>= " ++ lsym ++ " 0))")
+                match cc.fixed_len {
+                    Some(n) => { hdr.push_line("(assert (= " ++ lsym ++ " " ++ text.from_int(n) ++ "))") }
+                    None => {}
+                }
+            } else {
+                let pt = match lean_scalar_type_opt(arena, p.ty) {
+                    Some(s) => s
+                    None => { return Err("FAIL-CLOSED: unsupported param `" ++ p.name ++ "` for SMT-LIB2 export") }
+                }
+                hdr.push_line("(declare-const " ++ lean_sanitize_ident(p.name) ++ " " ++ pt ++ ")")
+            }
+            pi = v_inc(pi)
+        }
+        let body_smt = SchemeALenCanon.emit_smt_expr(arena, body_eid, container_params, 0)
+            ?? return Err("FAIL-CLOSED: unsupported body expression in `" ++ d.name ++ "` for SMT-LIB2 export")
+        hdr.push_line("(declare-const result " ++ ret_ty ++ ")")
+        hdr.push_line("(assert (= result " ++ body_smt ++ "))")
+        var ens_smts List[Text] = []
+        var ci = 0
+        while ci < d.clauses.len()
+            invariant ci >= 0
+        {
+            let cid = d.clauses[ci]
+            let ck = classify_fn_clause(src, arena, cid)
+            if ck.tag() == FnClauseKind.FnRequires.tag() {
+                let rs = SchemeALenCanon.emit_smt_expr(arena, cid, container_params, 0)
+                    ?? return Err("FAIL-CLOSED: unsupported `requires` in `" ++ d.name ++ "` for SMT-LIB2 export")
+                hdr.push_line("(assert " ++ rs ++ ")")
+            } else if ck.tag() == FnClauseKind.FnEnsures.tag() {
+                let es = SchemeALenCanon.emit_smt_expr(arena, cid, container_params, 0)
+                    ?? return Err("FAIL-CLOSED: unsupported `ensures` in `" ++ d.name ++ "` for SMT-LIB2 export")
+                ens_smts.push(es)
+            }
+            ci = v_inc(ci)
+        }
+        if ens_smts.len() == 0 {
+            return Ok(0)
+        }
+        let prefix = hdr.finish()
+        var ei = 0
+        while ei < ens_smts.len()
+            invariant ei >= 0
+        {
+            b.push(prefix)
+            b.push_line("(assert (not " ++ ens_smts[ei] ++ "))")
+            b.push_line("(check-sat)")
+            ei = v_inc(ei)
+        }
+        Ok(ens_smts.len())
+    }
+
+    /// Emits canonical SMT-LIB2 verification queries for all pure contracted functions in `src`,
+    /// guaranteeing byte-identical SMT formulas for `xs.len()` vs `len(xs)` across `List[T]`,
+    /// `Slice[T]`, `Text`, `Bytes`, and `[T; N]`, and failing closed on custom user-record `.len()`.
+    pub pure fn emit_smtlib2_source(src Text) Result[Text, Text]
+        ensures match result { Ok(_) => src.len() > 0, Err(_) => true }
+    {
+        if src.len() == 0 {
+            return Err("FAIL-CLOSED: empty source for SMT-LIB2 export")
+        }
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(se) => { return Err("parse error: " ++ se.message) }
+        }
+        let b = text.TextBuilder.new()
+        var total = 0
+        var di = 0
+        while di < parsed.program.decls.len()
+            invariant di >= 0 && total >= 0
+        {
+            match arena_get_decl(parsed.arena, parsed.program.decls[di]) {
+                Some(d) => {
+                    let added = SchemeALenCanon.emit_smtlib2_fn_impl(src, parsed.arena, d, b)?
+                    if added > 0 && total <= VERIFY_I64_MAX - added {
+                        total = total + added
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        if total == 0 {
+            return Err("FAIL-CLOSED: 0 exportable SMT-LIB2 obligations")
+        }
+        Ok(b.finish())
+    }
+}

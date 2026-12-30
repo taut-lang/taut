@@ -219,6 +219,7 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
+        D88FileAttrCanon.enforce_deny_warnings(np.arena, np.program, warnings, diags)
         build_verify_report_impl(
             diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
         )
@@ -741,6 +742,7 @@ impl PureVerifier {
 
         let all_clauses_ok = l0.all_clauses_proved()
         let warnings = collect_legacy_wrapping_warnings(np.arena, np.program)
+        D88FileAttrCanon.enforce_deny_warnings(np.arena, np.program, warnings, diags)
         build_verify_report_impl(
             diags, warnings, all_clauses_ok, l0, dep_rep, p2_certs, p2_replayed, sorry_taint, p3_rep, hir
         )

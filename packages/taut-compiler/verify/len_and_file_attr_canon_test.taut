@@ -1,0 +1,276 @@
+// packages/taut-compiler/verify/len_and_file_attr_canon_test.taut
+// End-to-end FTDD positive & negative-control test suite for:
+//   1. D-88 `@file(...)` & `impl`-block enforcement (`mem.no_heap`, `mem.no_cow`,
+//      `verify.checkfree`, `deny(warnings)`, forbidden `impl` attrs, shorthand guidance,
+//      bundle isolation, ghost/proof isolation, `@test` non-exemption).
+//   2. Scheme A `xs.len()` == `len(xs)` 3-backend canonicalization parity across
+//      L0 BCE, SMT-LIB2, Lean 4 `TautSpecDefs`, and `taut-kernel` Farkas certificates
+//      for ALL FIVE builtin container types: `List[T]`, `Slice[T]`, `Text`, `Bytes`, `[T; N]`.
+
+import std.testing
+import taut_compiler.syntax
+
+@test
+fn test_d88_end_to_end_enforcement_negative_controls_and_impl_hygiene() {
+    // 1. `@file(mem.no_heap)` rejects direct, transitive, `impl`-method, and `@test` allocators fail-closed!
+    let neg_trans_heap = """
+@file(mem.no_heap)
+pub fn helper_alloc() List[Int] {
+    var xs List[Int] = []
+    xs.push(42)
+    xs
+}
+pub fn caller_trans() Int {
+    let ys = helper_alloc()
+    ys.len()
+}
+"""
+    let r_th = PureVerifier.check_source(neg_trans_heap, false)
+    testing.assert_true(!r_th.ok && r_th.has_code(DiagCode.E0701), "D-88: transitive heap alloc under @file(mem.no_heap) MUST fail E0701")
+
+    // 2. `@file(verify.checkfree)` rejects unproved overflow, div-by-zero, OOB index, impl method, & transitive traps!
+    let neg_cf_cases = [
+        "@file(verify.checkfree)\npub pure fn ovf(a Int, b Int) Int { a + b }\n",
+        "@file(verify.checkfree)\npub pure fn dz(a Int, b Int) Int { a / b }\n",
+        "@file(verify.checkfree)\npub pure fn oob(xs List[Int], i Int) Int { xs[i] }\n",
+        "@file(verify.checkfree)\npub record Box { pub v Int }\nimpl Box {\n    pub pure fn bump(self, d Int) Int { self.v + d }\n}\n",
+        "@file(verify.checkfree)\n@test\nfn test_traps_not_exempt(a Int, b Int) { assert a + b >= 0 }\n",
+    ]
+    var ci = 0
+    while ci < neg_cf_cases.len() {
+        let rc = PureVerifier.check_source(neg_cf_cases[ci], false)
+        testing.assert_true(
+            !rc.ok && (rc.has_code(DiagCode.E0622) || rc.has_code(DiagCode.E0410) || rc.has_code(DiagCode.E0412)),
+            "D-88: @file(verify.checkfree) MUST reject trapping fn fail-closed: " ++ neg_cf_cases[ci]
+        )
+        ci = v_inc(ci)
+    }
+
+    // 3. Forbidden `impl`-level attributes & safety opt-outs MUST fail closed in PureVerifier (`E0701`)!
+    let bad_impl_cases = [
+        "pub record R { pub x Int }\n@unsafe\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@verify.assume\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@verify.axiom\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@ffi.export\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@mem.fip\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@test\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+        "pub record R { pub x Int }\n@allow(heap_alloc)\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n",
+    ]
+    var bi = 0
+    while bi < bad_impl_cases.len() {
+        let rb = PureVerifier.check_source(bad_impl_cases[bi], false)
+        testing.assert_true(!rb.ok && rb.has_code(DiagCode.E0701), "D-88: forbidden impl attr MUST fail E0701: " ++ bad_impl_cases[bi])
+        bi = v_inc(bi)
+    }
+
+    // 4. Bare unqualified shorthands in `@file(...)` fail closed (`E0701`) with exact D-88 qualified guidance!
+    let shorthand_cases = [
+        ("@file(no_heap)\npub pure fn f() Int { 0 }\n", "mem.no_heap"),
+        ("@file(no_cow)\npub pure fn f() Int { 0 }\n", "mem.no_cow"),
+        ("@file(checkfree)\npub pure fn f() Int { 0 }\n", "verify.checkfree"),
+        ("@file(max_stack(4096))\npub pure fn f() Int { 0 }\n", "mem.max_stack(N)"),
+    ]
+    var si = 0
+    while si < shorthand_cases.len() {
+        let (sh_src, want) = shorthand_cases[si]
+        let rs = PureVerifier.check_source(sh_src, false)
+        testing.assert_true(!rs.ok && rs.has_code(DiagCode.E0701), "D-88: unqualified shorthand MUST fail E0701")
+        testing.assert_true(
+            rs.diagnostics.len() > 0 && rs.diagnostics[0].message.contains(want),
+            "D-88: unqualified shorthand diagnostic must guide to `" ++ want ++ "`"
+        )
+        si = v_inc(si)
+    }
+
+    // 5. `@file(deny(warnings))` promotes legacy `wrapping { x.as(Int) }` (`W0460`) to fail-closed `E0701`!
+    let neg_deny_warn = """
+@file(deny(warnings))
+pub pure fn old_wrap(x Int) Int {
+    wrapping { x.as(Int) }
+}
+"""
+    let r_dw = PureVerifier.check_source(neg_deny_warn, false)
+    testing.assert_true(!r_dw.ok && r_dw.has_code(DiagCode.E0701), "D-88: @file(deny(warnings)) MUST fail closed E0701 on W0460 warning")
+
+    let pos_deny_warn = """
+@file(deny(warnings))
+pub pure fn clean_cast(x Int) Int {
+    x.wrapping_as(Int)
+}
+"""
+    let r_dw_ok = PureVerifier.check_source(pos_deny_warn, false)
+    testing.assert_true(r_dw_ok.ok, "D-88: clean code under @file(deny(warnings)) MUST pass")
+
+    // 6. Multi-file bundle lowering rejects forbidden `impl` attrs & lowers `@file(...)` strictly per file!
+    let bundle_bad = "@file(mem.no_heap)\npub record R { pub x Int }\n@verify.trusted\nimpl R {\n    pub pure fn f(self) Int { self.x }\n}\n"
+    match syntax.Parser.parse_source(bundle_bad) {
+        Ok(pb) => {
+            testing.assert_true(
+                FileAttrNormalizer.lower_file_attrs_for_bundle("a.taut", bundle_bad, pb.arena, pb.program).is_err(),
+                "D-88: lower_file_attrs_for_bundle MUST reject forbidden impl attr"
+            )
+        }
+        Err(_) => { testing.assert_true(false, "parse bundle_bad") }
+    }
+}
+
+@test
+fn test_scheme_a_l0_bce_parity_all_five_container_types() {
+    // 1. `List[Int]` BCE parity: `xs.len()` vs `len(xs)`
+    let list_dot = "@verify.checkfree\npub pure fn get_list(xs List[Int], i Int) Int\n    requires i >= 0 && i < xs.len()\n{\n    xs[i]\n}\n"
+    let list_proc = "@verify.checkfree\npub pure fn get_list(xs List[Int], i Int) Int\n    requires i >= 0 && i < len(xs)\n{\n    xs[i]\n}\n"
+    let r_ld = PureVerifier.check_source(list_dot, false)
+    let r_lp = PureVerifier.check_source(list_proc, false)
+    testing.assert_true(r_ld.ok && r_lp.ok, "List[Int] BCE: both xs.len() and len(xs) must verify checkfree")
+    testing.assert_true(r_ld.farkas_certified == r_lp.farkas_certified && r_ld.farkas_certified >= 1, "List[Int] BCE: identical Farkas count")
+    testing.assert_true(r_ld.hir.proved_sites.len() == r_lp.hir.proved_sites.len(), "List[Int] BCE: identical proved_sites")
+
+    // 2. `Slice[Int]` BCE parity: `s.len()` vs `len(s)`
+    let slice_dot = "@verify.checkfree\npub pure fn get_slice(s Slice[Int], i Int) Int\n    requires i >= 0 && i < s.len()\n{\n    s[i]\n}\n"
+    let slice_proc = "@verify.checkfree\npub pure fn get_slice(s Slice[Int], i Int) Int\n    requires i >= 0 && i < len(s)\n{\n    s[i]\n}\n"
+    let r_sd = PureVerifier.check_source(slice_dot, false)
+    let r_sp = PureVerifier.check_source(slice_proc, false)
+    testing.assert_true(r_sd.ok && r_sp.ok, "Slice[Int] BCE: both s.len() and len(s) must verify checkfree")
+    testing.assert_true(r_sd.farkas_certified == r_sp.farkas_certified && r_sd.farkas_certified >= 1, "Slice[Int] BCE: identical Farkas count")
+    testing.assert_true(r_sd.hir.proved_sites.len() == r_sp.hir.proved_sites.len(), "Slice[Int] BCE: identical proved_sites")
+
+    // 3. `Text` BCE parity: `t.len()` vs `len(t)`
+    let text_dot = "@verify.checkfree\npub pure fn get_text_byte(t Text, i Int) Int\n    requires i >= 0 && i < t.len()\n{\n    t[i]\n}\n"
+    let text_proc = "@verify.checkfree\npub pure fn get_text_byte(t Text, i Int) Int\n    requires i >= 0 && i < len(t)\n{\n    t[i]\n}\n"
+    let r_td = PureVerifier.check_source(text_dot, false)
+    let r_tp = PureVerifier.check_source(text_proc, false)
+    testing.assert_true(r_td.ok && r_tp.ok, "Text BCE: both t.len() and len(t) must verify checkfree")
+    testing.assert_true(r_td.farkas_certified == r_tp.farkas_certified && r_td.farkas_certified >= 1, "Text BCE: identical Farkas count")
+    testing.assert_true(r_td.hir.proved_sites.len() == r_tp.hir.proved_sites.len(), "Text BCE: identical proved_sites")
+
+    // 4. `Bytes` BCE parity: `bs.len()` vs `len(bs)`
+    let bytes_dot = "@verify.checkfree\npub pure fn get_byte(bs Bytes, i Int) UInt8\n    requires i >= 0 && i < bs.len()\n{\n    bs[i]\n}\n"
+    let bytes_proc = "@verify.checkfree\npub pure fn get_byte(bs Bytes, i Int) UInt8\n    requires i >= 0 && i < len(bs)\n{\n    bs[i]\n}\n"
+    let r_bd = PureVerifier.check_source(bytes_dot, false)
+    let r_bp = PureVerifier.check_source(bytes_proc, false)
+    testing.assert_true(r_bd.ok && r_bp.ok, "Bytes BCE: both bs.len() and len(bs) must verify checkfree")
+    testing.assert_true(r_bd.farkas_certified == r_bp.farkas_certified && r_bd.farkas_certified >= 1, "Bytes BCE: identical Farkas count")
+    testing.assert_true(r_bd.hir.proved_sites.len() == r_bp.hir.proved_sites.len(), "Bytes BCE: identical proved_sites")
+
+    // 5. Fixed-size array `[Int; 8]` parameter & local `[0; 16]` BCE + exact length parity!
+    let arr_dot = "@verify.checkfree\npub pure fn get_arr(a [Int; 8], i Int) Int\n    requires i >= 0 && i < a.len()\n    ensures a.len() == 8\n{\n    a[i]\n}\n"
+    let arr_proc = "@verify.checkfree\npub pure fn get_arr(a [Int; 8], i Int) Int\n    requires i >= 0 && i < len(a)\n    ensures len(a) == 8\n{\n    a[i]\n}\n"
+    let r_ad = PureVerifier.check_source(arr_dot, false)
+    let r_ap = PureVerifier.check_source(arr_proc, false)
+    testing.assert_true(r_ad.ok && r_ap.ok, "[Int; 8] BCE: both a.len() and len(a) must verify checkfree & == 8")
+    testing.assert_true(r_ad.farkas_certified == r_ap.farkas_certified && r_ad.farkas_certified >= 1, "[Int; 8] BCE: identical Farkas count")
+    testing.assert_true(r_ad.hir.proved_sites.len() == r_ap.hir.proved_sites.len(), "[Int; 8] BCE: identical proved_sites")
+
+    // Local `[0; 16]` repeat literal: proves `buf.len() == 16`, `len(buf) == 16`, elides `buf[15]`, rejects `buf[16]`!
+    let rep_ok = "@verify.checkfree\npub pure fn use_rep() Int\n    ensures result == 16\n{\n    let buf [Int; 16] = [0; 16]\n    let x = buf[15]\n    discard x\n    buf.len()\n}\n"
+    let r_ro = PureVerifier.check_source(rep_ok, false)
+    testing.assert_true(r_ro.ok && r_ro.all_clauses_proved(), "[0; 16] local repeat must prove len==16 & elide buf[15]")
+
+    let rep_oob = "pub pure fn bad_rep(a [Int; 8]) Int { a[8] }\n"
+    let r_roob = PureVerifier.check_source(rep_oob, false)
+    testing.assert_true(!r_roob.ok && r_roob.has_code(DiagCode.E0410), "[Int; 8] OOB a[8] MUST fail closed E0410")
+
+    // Off-by-one OOB negative control on Slice[Int] (`i <= s.len()`)
+    let slice_oob = "pub pure fn bad_slice_oob(s Slice[Int], i Int) Int\n    requires i >= 0 && i <= s.len()\n{\n    s[i]\n}\n"
+    let r_soob = PureVerifier.check_source(slice_oob, false)
+    testing.assert_true(!r_soob.ok && r_soob.has_code(DiagCode.E0410), "Slice[Int] off-by-one i <= s.len() MUST fail closed E0410")
+}
+
+@test
+fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
+    let type_specs = [
+        ("List[Int]", false),
+        ("Slice[Int]", false),
+        ("Text", false),
+        ("Bytes", false),
+        ("[Int; 8]", true),
+    ]
+    var i = 0
+    while i < type_specs.len() {
+        let (ty_str, is_fixed) = type_specs[i]
+        let dot_src = "pub pure fn len_plus_one(xs " ++ ty_str ++ ") Int\n"
+            ++ "    requires xs.len() <= 1000\n"
+            ++ "    ensures result == xs.len() + 1 && result >= 1\n"
+            ++ "{\n"
+            ++ "    xs.len() + 1\n"
+            ++ "}\n"
+        let proc_src = "pub pure fn len_plus_one(xs " ++ ty_str ++ ") Int\n"
+            ++ "    requires len(xs) <= 1000\n"
+            ++ "    ensures result == len(xs) + 1 && result >= 1\n"
+            ++ "{\n"
+            ++ "    len(xs) + 1\n"
+            ++ "}\n"
+
+        // A. L0 Verification Parity
+        let r_d = PureVerifier.check_source(dot_src, false)
+        let r_p = PureVerifier.check_source(proc_src, false)
+        testing.assert_true(r_d.ok && r_p.ok && r_d.all_clauses_proved() && r_p.all_clauses_proved(), "L0 verify parity for " ++ ty_str)
+
+        // B. SMT-LIB2 Formula Parity (`xs.len()` == `len(xs)` byte-for-byte!)
+        match SchemeALenCanon.emit_smtlib2_source(dot_src) {
+            Ok(smt_d) => match SchemeALenCanon.emit_smtlib2_source(proc_src) {
+                Ok(smt_p) => {
+                    testing.assert_true(smt_d == smt_p, "SMT-LIB2 parity mismatch for " ++ ty_str)
+                    testing.assert_true(smt_d.contains("(assert (>= __taut_len_xs 0))"), "SMT-LIB2 nonneg axiom for " ++ ty_str)
+                    if is_fixed {
+                        testing.assert_true(smt_d.contains("(assert (= __taut_len_xs 8))"), "SMT-LIB2 fixed len axiom for [Int; 8]")
+                    }
+                }
+                Err(e) => { testing.assert_true(false, "SMT proc failed for " ++ ty_str ++ ": " ++ e) }
+            }
+            Err(e) => { testing.assert_true(false, "SMT dot failed for " ++ ty_str ++ ": " ++ e) }
+        }
+
+        // C. Lean 4 `TautSpecDefs` + `taut-kernel` Farkas Parity (`xs.len()` == `len(xs)` byte-for-byte!)
+        match LeanExporter.export_lean4_bundle(dot_src, r_d) {
+            Ok(bd) => match LeanExporter.export_lean4_bundle(proc_src, r_p) {
+                Ok(bp) => {
+                    testing.assert_true(bd.spec_lean == bp.spec_lean, "Lean4 spec_lean parity mismatch for " ++ ty_str)
+                    testing.assert_true(bd.spec_lean.contains("((xs).length : Int)"), "Lean4 term ((xs).length : Int) for " ++ ty_str)
+                    testing.assert_true(
+                        bd.obligations.len() == 1 && bp.obligations.len() == 1
+                        && bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json
+                        && bd.obligations[0].kernel_steps_json.contains("\"farkas_unsat\""),
+                        "Lean4 Farkas kernel cert parity for " ++ ty_str
+                    )
+                    if is_fixed {
+                        testing.assert_true(
+                            bd.spec_lean.contains("(((xs).length : Int) = (8 : Int))"),
+                            "Lean4 fixed array hypothesis for [Int; 8]"
+                        )
+                    }
+                }
+                Err(e) => { testing.assert_true(false, "Lean4 proc export failed for " ++ ty_str ++ ": " ++ e) }
+            }
+            Err(e) => { testing.assert_true(false, "Lean4 dot export failed for " ++ ty_str ++ ": " ++ e) }
+        }
+        i = v_inc(i)
+    }
+
+    // D. Fixed-size array `[Int; 8]` exact constant length theorem (`ensures result == 8`) in BOTH SMT & Lean 4!
+    let fa_dot = "pub pure fn arr_len_exact(arr [Int; 8]) Int\n    ensures result == 8\n{\n    arr.len()\n}\n"
+    let fa_proc = "pub pure fn arr_len_exact(arr [Int; 8]) Int\n    ensures result == 8\n{\n    len(arr)\n}\n"
+    let r_fd = PureVerifier.check_source(fa_dot, false)
+    let r_fp = PureVerifier.check_source(fa_proc, false)
+    testing.assert_true(r_fd.ok && r_fp.ok, "[Int; 8] exact len==8 verifies for both arr.len() and len(arr)")
+    match LeanExporter.export_lean4_bundle(fa_dot, r_fd) {
+        Ok(bd) => match LeanExporter.export_lean4_bundle(fa_proc, r_fp) {
+            Ok(bp) => {
+                testing.assert_true(bd.spec_lean == bp.spec_lean, "[Int; 8] exact Lean4 parity")
+                testing.assert_true(
+                    bd.obligations.len() == 1
+                    && bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json,
+                    "[Int; 8] exact Farkas cert parity"
+                )
+            }
+            Err(e) => { testing.assert_true(false, "[Int; 8] proc Lean4 exact failed: " ++ e) }
+        }
+        Err(e) => { testing.assert_true(false, "[Int; 8] dot Lean4 exact failed: " ++ e) }
+    }
+
+    // E. Fail-closed negative control: user record with custom `len(self)` MUST fail closed in SMT & Lean 4!
+    let custom_bad = "pub record BadLen { pub x Int }\nimpl BadLen { pub pure fn len(self) Int { -1 } }\npub pure fn bad_use(b BadLen) Int\n    ensures result >= 0\n{\n    b.len()\n}\n"
+    testing.assert_true(!PureVerifier.check_source(custom_bad, false).ok, "Custom BadLen.len() MUST fail L0")
+    testing.assert_true(SchemeALenCanon.emit_smtlib2_source(custom_bad).is_err(), "Custom BadLen.len() MUST fail SMT-LIB2 export")
+}

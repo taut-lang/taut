@@ -1134,6 +1134,7 @@ pure fn export_single_pure_fn_obligations(
     def_acc = def_acc ++ fn_def
     let cur_defs = def_acc
     let call_app = if cstr.is_empty() { fn_id } else { "(" ++ fn_id ++ cstr ++ ")" }
+    SchemeALenCanon.append_fixed_array_lean_hyps(arena, d.params, req_hyps)
     let req_b = text.TextBuilder.new()
     var ri = 0
     while ri < req_hyps.len() {

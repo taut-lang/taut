@@ -1050,6 +1050,7 @@ pure fn build_contract_kernel_steps_json(
     arena syntax.AstArena,
     fn_name Text,
     ret_lean_ty Text,
+    params List[syntax.ParamNode],
     container_params List[Text],
     body_eid syntax.ExprId,
     body_lean Text,
@@ -1081,6 +1082,7 @@ pure fn build_contract_kernel_steps_json(
             }))
             cpi = v_inc(cpi)
         }
+        SchemeALenCanon.push_fixed_array_farkas_rows(arena, params, base_rows)
         var ri = 0
         while ri < req_cids.len() {
             discard lean_collect_cmp_rows(arena, req_cids[ri], true, base_rows, 0)
