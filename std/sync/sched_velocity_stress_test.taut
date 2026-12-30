@@ -147,8 +147,8 @@ fn test_tier3_async_zero_suspend_and_cooperative_yield_live_zero() {
 
 @test
 fn test_tier3_task_scope_mn_routing_nested_cancel_and_os_thread_parity() {
-    // 1. High-count TaskScope M:N fan-out (2,000 tasks)
-    var scope = TaskScope.new()
+    // 1. High-count SchedTaskScope M:N fan-out (2,000 tasks)
+    var scope = SchedTaskScope.new()
     var i = 0
     while i < 2000 {
         let v = i
@@ -166,19 +166,19 @@ fn test_tier3_task_scope_mn_routing_nested_cancel_and_os_thread_parity() {
         j += 1
     }
     // sum_{v=0}^{1999} (3v - 5) = 3 * 1999000 - 10000 = 5987000
-    testing.assert_eq_int(sum, 5987000, "2,000-task TaskScope exact sum")
+    testing.assert_eq_int(sum, 5987000, "2,000-task SchedTaskScope exact sum")
 
-    // 2. Nested TaskScopes + cooperative cancellation + negative error return codes
-    var outer = TaskScope.new()
+    // 2. Nested SchedTaskScopes + cooperative cancellation + negative error return codes
+    var outer = SchedTaskScope.new()
     outer.spawn(|| {
-            var inner = TaskScope.new()
+            var inner = SchedTaskScope.new()
             inner.spawn(|| -42)
             inner.spawn(|| 100)
             let ir = inner.join_all()
             ir[0] + ir[1]
     })
     outer.spawn(|| {
-            var csc = TaskScope.new()
+            var csc = SchedTaskScope.new()
             csc.spawn(|| {
                     if csc.is_cancelled() { -1 } else { 7 }
             })
@@ -186,16 +186,22 @@ fn test_tier3_task_scope_mn_routing_nested_cancel_and_os_thread_parity() {
             if cr[0] == -1 || cr[0] == 7 { 1 } else { 0 }
     })
     let or = outer.join_all()
-    testing.assert_eq_int(or[0], 58, "nested TaskScope result")
+    testing.assert_eq_int(or[0], 58, "nested SchedTaskScope result")
     testing.assert_eq_int(or[1], 1, "cancel_and_join observed valid cooperative state")
 
-    // 3. LinearTaskScope M:N routing (must-consume linear handle)
+    // 3. TaskScope & LinearTaskScope OS-thread parity (blocking-safe & live=0 on all backends)
+    var os_scope = TaskScope.new()
+    os_scope.spawn(|| 10)
+    os_scope.spawn(|| 20)
+    let osr = os_scope.join_all()
+    testing.assert_eq_int(osr[0] + osr[1], 30, "TaskScope OS-thread sum")
+
     var lscope = LinearTaskScope.new()
     lscope.spawn(|| 11)
     lscope.spawn(|| 22)
     lscope.spawn(|| 33)
     let lr = lscope.join_all()
-    testing.assert_eq_int(lr[0] + lr[1] + lr[2], 66, "LinearTaskScope M:N sum")
+    testing.assert_eq_int(lr[0] + lr[1] + lr[2], 66, "LinearTaskScope OS-thread sum")
 
     // 4. Negative controls: null handle join & explicit 1:1 OS `Thread` parity
     testing.assert_eq_int(join(0), 0, "join(0) fails closed cleanly")
