@@ -107,7 +107,7 @@
               <tr>
                 <td data-label="Category">Floats</td>
                 <td data-label="Types"><code>Float</code> (<code>Float64</code>), <code>Float32</code>, <code>Float16</code>, <code>BFloat16</code></td>
-                <td data-label="Semantics">IEEE-754 scalars + native half-precision GPU/AI storage (<code>Float16</code>/<code>BFloat16</code>) with bidirectional narrow-float literal inference across Cranelift JIT, LLVM AOT, GPU shaders, and Shared-MIR (no redundant <code>0.0 as Float32</code> casts).</td>
+                <td data-label="Semantics">IEEE-754 scalars + native half-precision GPU/AI storage (<code>Float16</code>/<code>BFloat16</code>) with bidirectional narrow-float literal inference across Cranelift JIT, LLVM AOT, GPU shaders, and Shared-MIR (no redundant <code>0.0.as(Float32)</code> casts).</td>
               </tr>
               <tr>
                 <td data-label="Category">Text &amp; Bytes</td>

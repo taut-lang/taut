@@ -535,29 +535,33 @@ pub pure fn run_step() Result[nn.TrainStepReceipt, Text] {
                 </div>
                 <pre><code data-lang="taut" data-taut="ignore">import taut_python as py
 
-fn main() {
-    let _rt = match py.Python.init() { Ok(r) =&gt; r, Err(_) =&gt; { return } }
+pub fn run() Result[Unit, Text] {
+    let _rt  = py.Python.init()?
     let _gil = py.Python.gil()
 
     // 1. Dynamically import math / json / numpy / torch at runtime
-    let math_mod = match py.Python.import_module("math") { Ok(m) =&gt; m, Err(_) =&gt; { return } }
-    let sqrt_fn  = match math_mod.attr("sqrt") { Ok(f) =&gt; f, Err(_) =&gt; { return } }
-    let res      = match sqrt_fn.call1(py.PyObject.from_float(144.0)) { Ok(r) =&gt; r, Err(_) =&gt; { return } }
-    assert res.to_float() == Ok(12.0)
+    let math_mod = py.Python.import_module("math")?
+    let sqrt_fn  = math_mod.attr("sqrt")?
+    let res      = sqrt_fn.call1(py.PyObject.from_float(144.0))?
+    assert res.to_float()? == 12.0
 
     // 2. Zero-copy PEP 3118 buffer mutation over Python bytearray (RAII Drop)
-    let ba = match py.Python.eval("bytearray(b'taut')") { Ok(v) =&gt; v, Err(_) =&gt; { return } }
-    let view = match ba.buffer(true) { Ok(v) =&gt; v, Err(_) =&gt; { return } }
-    let n = view.len_u8()
+    let ba   = py.Python.eval("bytearray(b'taut')")?
+    let view = ba.buffer(true)?
+    let n    = view.len_u8()
     if !view.is_readonly() {
-        var i = 0
-        while i &lt; n
-            invariant 0 &lt;= i &amp;&amp; i &lt;= n
-        {
-            let b = view.get_u8(i) as Int
-            view.set_u8(i, ((b - 32) &amp; 255) as UInt8)
-            i += 1
+        for i in 0..n {
+            let b = view.get_u8(i).as(Int)
+            view.set_u8(i, ((b - 32) &amp; 255).as(UInt8))
         }
+    }
+    Ok(())
+}
+
+fn main() {
+    match run() {
+        Ok(_)  =&gt; {}
+        Err(e) =&gt; print("ERROR: " ++ e)
     }
 }</code></pre>
               </div>
@@ -578,12 +582,8 @@ fn py_sum_i64_buf(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
     let n = view.len_i64()
     let ptr = view.as_i64_ptr()
     var acc = 0
-    var i = 0
-    while i &lt; n
-        invariant 0 &lt;= i &amp;&amp; i &lt;= n
-    {
-        acc = acc.wrapping_add(unsafe { ptr.add(i).read() } as Int)
-        i += 1
+    for i in 0..n {
+        acc = acc.wrapping_add(unsafe { ptr.add(i).read() }.as(Int))
     }
     view.release()
     py.PyObject.from_int(acc).into_raw_ptr()
