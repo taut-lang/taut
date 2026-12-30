@@ -1,0 +1,344 @@
+// packages/taut-kernel/spec_mutate_funnel_test.taut
+// Comprehensive Unit, Adversarial & Negative-Control Tests for `taut#465`:
+//   - Operators 6 & 7 (`StmtDelete` + `ElementOverwrite`) catching permutation-free sort specs
+//   - Stage 1: Single-function scoped in-memory mutation (0 sibling re-scan)
+//   - Stage 2: Microsecond concrete / boundary falsification (`[3, 1, 2] -> [0, 0, 0]`)
+//   - Stage 3: Single-invocation batched equivalence + fail-closed timeout/truncation
+//   - Stage 4: Content-addressed memo cache `SHA-256(body || contract || callee || mutator_ver)`
+//              hit (`0` re-evals), 1-char invalidation on every dimension, and tamper rejection
+//   - Structured `SpecMutateStrength` (`Strong` / `Partial` / `WeakSpec`) & `--require-strong-specs`.
+
+import std.testing
+import std.text
+
+@test
+fn test_funnel_1_stmt_delete_and_elem_overwrite_generated_and_protect_specs() {
+    let sort_src = """
+pub fn sort_list_weak(inout a List[Int])
+    requires a.len() >= 2
+    ensures a.len() == old(a.len())
+{
+    assert a.len() >= 2
+    if a[0] > a[1] {
+        let tmp = a[0]
+        a[0] = a[1]
+        a.set(1, tmp)
+    }
+}
+"""
+    let muts = SpecMutator.new().generate("sort_demo.taut", sort_src)
+    testing.assert_true(muts.len() >= 6, "should emit element overwrite, stmt delete, and scalar mutants")
+
+    var saw_elem_ow_idx = false
+    var saw_elem_ow_set = false
+    var saw_stmt_del = false
+    var i = 0
+    while i < muts.len() {
+        let m = muts[i]
+        testing.assert_true(m.fn_name == "sort_list_weak", "mutated target fn name")
+        // Contracts and body `assert` lines MUST NEVER be mutated!
+        testing.assert_true(
+            m.mutated_source.contains("requires a.len() >= 2"),
+            "requires clause preserved"
+        )
+        testing.assert_true(
+            m.mutated_source.contains("ensures a.len() == old(a.len())"),
+            "ensures clause preserved"
+        )
+        testing.assert_true(
+            m.mutated_source.contains("assert a.len() >= 2"),
+            "assert waypoint preserved"
+        )
+        if m.op == MutationOpKind.ElementOverwrite && m.mutated == "a[0] = 0" {
+            saw_elem_ow_idx = true
+        }
+        if m.op == MutationOpKind.ElementOverwrite && m.mutated == "a.set(1, 0)" {
+            saw_elem_ow_set = true
+        }
+        if m.op == MutationOpKind.StmtDelete && m.original == "a[0] = a[1]" {
+            saw_stmt_del = true
+        }
+        i = step_inc(i)
+    }
+    testing.assert_true(saw_elem_ow_idx, "expected ElementOverwrite `a[0] = 0`")
+    testing.assert_true(saw_elem_ow_set, "expected ElementOverwrite `a.set(1, 0)`")
+    testing.assert_true(saw_stmt_del, "expected StmtDelete on `a[0] = a[1]`")
+}
+
+@test
+fn test_funnel_2_weak_sort_caught_as_weak_spec_vs_strong_sort_as_strong() {
+    let bank = ConcreteBoundaryBank.vector_bank()
+    testing.assert_eq_int(bank.len(), 5, "deterministic 5-vector boundary bank")
+
+    var orig_outs List[List[Int]] = []
+    var zero_ow_outs List[List[Int]] = []
+    var stmt_del_outs List[List[Int]] = []
+    var equiv_outs List[List[Int]] = []
+    var i = 0
+    while i < bank.len() {
+        let inp = bank[i]
+        let sorted = ConcreteBoundaryBank.ref_sort_ints(inp)
+        orig_outs.push(sorted)
+        zero_ow_outs.push(ConcreteBoundaryBank.zero_overwrite_ints(inp))
+        stmt_del_outs.push(inp)
+        equiv_outs.push(sorted)
+        i = step_inc(i)
+    }
+
+    // 1. Weak sort (`is_sorted && len_preserved`, NO `multiset_eq`):
+    //    `ElementOverwrite` (`[3, 1, 2] -> [0, 0, 0]`) SURVIVES weak spec yet is distinguished
+    //    from `ref_sort([3, 1, 2]) = [1, 2, 3]` in microseconds -> `ConcreteNonEquivWitness`!
+    let weak_ow = ConcreteBoundaryBank.probe_sort_vector_outputs(bank, false, orig_outs, zero_ow_outs)
+    testing.assert_true(
+        weak_ow.kind == ConcreteProbeKind.ConcreteNonEquivWitness,
+        "ElementOverwrite survives weak sort spec & is distinguished on [3, 1, 2]"
+    )
+    testing.assert_true(weak_ow.bypasses_stage3(), "Stage-2 witness bypasses Stage-3 solver")
+    match weak_ow.witness {
+        Some(w) => {
+            testing.assert_true(w.input_repr == "[3, 1, 2]", "witness input is [3, 1, 2]")
+            testing.assert_true(w.orig_out == "[1, 2, 3]", "orig output is [1, 2, 3]")
+            testing.assert_true(w.mut_out == "[0, 0, 0]", "ElementOverwrite mutant output is [0, 0, 0]")
+        }
+        None => testing.assert_true(false, "expected concrete witness")
+    }
+
+    // `StmtDelete` (`[3, 1, 2] -> [3, 1, 2]`) IS killed by `is_sorted`!
+    let weak_del = ConcreteBoundaryBank.probe_sort_vector_outputs(bank, false, orig_outs, stmt_del_outs)
+    testing.assert_true(
+        weak_del.kind == ConcreteProbeKind.ConcreteContractKilled,
+        "StmtDelete violates is_sorted and is killed in Stage 2"
+    )
+
+    // Assemble weak sort verdict -> MUST be `SpecMutateStrength.WeakSpec` and fail `require_strong_specs()`!
+    let funnel = SpecMutateFunnel.new()
+    var cache = FunnelMemoCache.new()
+    let weak_key = FunnelCacheKey.compute(
+        "sort_weak", "sort_body", "ensures is_sorted(result) && result.len() == xs.len()", "callees_v1", SPEC_MUTATE_FUNNEL_VERSION
+    )
+    let weak_verdict = funnel.assemble_and_cache(
+        weak_key,
+        [weak_del, weak_ow],
+        Stage3BatchPlan.empty(),
+        true,
+        [],
+        cache
+    )
+    testing.assert_true(weak_verdict.strength == SpecMutateStrength.WeakSpec, "weak sort MUST be WeakSpec")
+    testing.assert_eq_int(weak_verdict.stage2_witnesses, 1, "1 Stage-2 concrete witness")
+    testing.assert_eq_int(weak_verdict.stage3_batch_calls, 0, "0 Stage-3 calls needed for concrete witness")
+    testing.assert_true(weak_verdict.require_strong_specs().is_err(), "require_strong_specs rejects WeakSpec")
+
+    // 2. Strong sort (`is_sorted && len_preserved && multiset_eq`):
+    //    `ElementOverwrite` (`[3, 1, 2] -> [0, 0, 0]`) FAILS `multiset_eq` -> KILLED in Stage 2!
+    let strong_ow = ConcreteBoundaryBank.probe_sort_vector_outputs(bank, true, orig_outs, zero_ow_outs)
+    testing.assert_true(
+        strong_ow.kind == ConcreteProbeKind.ConcreteContractKilled,
+        "ElementOverwrite killed by strong sort spec with multiset_eq"
+    )
+    let strong_del = ConcreteBoundaryBank.probe_sort_vector_outputs(bank, true, orig_outs, stmt_del_outs)
+    testing.assert_true(
+        strong_del.kind == ConcreteProbeKind.ConcreteContractKilled,
+        "StmtDelete killed by strong sort spec"
+    )
+    // Equivalent mutant (`>` -> `>=` on identical sort outputs) is concrete-indistinguishable -> Stage 3 proves Equivalent!
+    let strong_eq = ConcreteBoundaryBank.probe_sort_vector_outputs(bank, true, orig_outs, equiv_outs)
+    testing.assert_true(
+        strong_eq.kind == ConcreteProbeKind.ConcreteIndistinguishable,
+        "equivalent mutant has 0 false concrete non-equiv alarms"
+    )
+    let s3_plan = Stage3BatchPlan.from_items([
+            Stage3BatchItem { mutant_idx = 2, op = MutationOpKind.BoundaryFlip, desc = "> -> >=" },
+    ])
+    testing.assert_eq_int(s3_plan.invocations, 1, "single batched invocation for Stage-3 survivor")
+
+    let strong_key = FunnelCacheKey.compute(
+        "sort_strong",
+        "sort_body",
+        "ensures is_sorted(result) && result.len() == xs.len() && multiset_eq(xs, result)",
+        "callees_v1",
+        SPEC_MUTATE_FUNNEL_VERSION
+    )
+    let strong_verdict = funnel.assemble_and_cache(
+        strong_key,
+        [strong_del, strong_ow, strong_eq],
+        s3_plan,
+        true,
+        [true],
+        cache
+    )
+    testing.assert_true(strong_verdict.strength == SpecMutateStrength.Strong, "strong sort MUST be Strong")
+    testing.assert_eq_int(strong_verdict.killed, 2, "2 mutants killed in Stage 2")
+    testing.assert_eq_int(strong_verdict.equivalent, 1, "1 equivalent mutant filtered in Stage 3")
+    testing.assert_eq_int(strong_verdict.survived_weak, 0, "0 weak survivors")
+    testing.assert_true(strong_verdict.require_strong_specs().is_ok(), "require_strong_specs accepts Strong")
+}
+
+@test
+fn test_funnel_3_stage1_scoping_and_stage4_cache_invalidation_and_tamper_controls() {
+    let multi_src = """
+pub pure fn sibling_a(x Int) Int
+    ensures result >= x
+{
+    if x < 0 { 0 } else { x }
+}
+
+pub pure fn target_fn(x Int) Int
+    requires x >= 0
+    ensures result == x + 1
+{
+    x + 1
+}
+
+pub pure fn sibling_b(y Int) Int
+    ensures result == y - 1
+{
+    y - 1
+}
+"""
+    // Stage 1: single-function scoping extracts ONLY `target_fn` (zero sibling mutation!)
+    let scoper = FunnelScoper.new()
+    let tgt = match scoper.extract_target(multi_src, "target_fn") {
+        Some(t) => t
+        None => {
+            testing.assert_true(false, "expected ScopedFnTarget for target_fn")
+            return
+        }
+    }
+    testing.assert_true(tgt.contract_src.contains("ensures result == x + 1"), "exact contract extracted")
+    testing.assert_true(tgt.body_src.contains("x + 1"), "exact body extracted")
+    testing.assert_true(!tgt.scoped_src.contains("sibling_a"), "sibling_a excluded from scoped slice")
+    testing.assert_true(!tgt.scoped_src.contains("sibling_b"), "sibling_b excluded from scoped slice")
+    let scoped_muts = tgt.generate_mutants("demo.taut", 16)
+    testing.assert_true(scoped_muts.len() >= 3, "scoped target emits mutants")
+    var mi = 0
+    while mi < scoped_muts.len() {
+        testing.assert_true(scoped_muts[mi].fn_name == "target_fn", "all mutants strictly scoped to target_fn")
+        mi = step_inc(mi)
+    }
+
+    // Stage 4: cache hit (`0` re-evals) + 1-char invalidation on ALL 4 key components + tamper rejection!
+    let funnel = SpecMutateFunnel.new()
+    var cache = FunnelMemoCache.new()
+    let k_base = FunnelCacheKey.compute(
+        "target_fn", tgt.body_src, tgt.contract_src, "callee_sum_v1", SPEC_MUTATE_FUNNEL_VERSION
+    )
+    let k_body_diff = FunnelCacheKey.compute(
+        "target_fn", tgt.body_src ++ " ", tgt.contract_src, "callee_sum_v1", SPEC_MUTATE_FUNNEL_VERSION
+    )
+    let k_contract_diff = FunnelCacheKey.compute(
+        "target_fn", tgt.body_src, tgt.contract_src ++ " ", "callee_sum_v1", SPEC_MUTATE_FUNNEL_VERSION
+    )
+    let k_callee_diff = FunnelCacheKey.compute(
+        "target_fn", tgt.body_src, tgt.contract_src, "callee_sum_v2", SPEC_MUTATE_FUNNEL_VERSION
+    )
+    let k_ver_diff = FunnelCacheKey.compute(
+        "target_fn", tgt.body_src, tgt.contract_src, "callee_sum_v1", "spec-mutate-funnel-v3"
+    )
+    testing.assert_true(k_base.digest != k_body_diff.digest, "1-char body change invalidates key")
+    testing.assert_true(k_base.digest != k_contract_diff.digest, "1-char contract change invalidates key")
+    testing.assert_true(k_base.digest != k_callee_diff.digest, "1-char callee summary change invalidates key")
+    testing.assert_true(k_base.digest != k_ver_diff.digest, "mutator version bump invalidates key")
+
+    // Cold miss -> store -> warm hit (`0` Stage-2/Stage-3 calls)
+    testing.assert_true(cache.lookup(k_base).is_none(), "initial cold miss")
+    let killed_p = ConcreteProbeResult.killed(
+        ConcreteWitness { input_repr = "0", orig_out = "1", mut_out = "-1" }, 1
+    )
+    let cold_v = funnel.assemble_and_cache(k_base, [killed_p], Stage3BatchPlan.empty(), true, [], cache)
+    testing.assert_true(!cold_v.cache_hit && cold_v.strength == SpecMutateStrength.Strong, "cold verdict is Strong")
+
+    match cache.lookup(k_base) {
+        Some(hit) => {
+            testing.assert_true(hit.cache_hit, "warm lookup is cache hit")
+            testing.assert_eq_int(hit.stage2_concrete_kills, 0, "0 Stage-2 re-evals on cache hit")
+            testing.assert_eq_int(hit.stage3_batch_calls, 0, "0 Stage-3 calls on cache hit")
+            testing.assert_true(hit.strength == SpecMutateStrength.Strong, "cached Strong verdict preserved")
+        }
+        None => testing.assert_true(false, "expected cache hit for unchanged key")
+    }
+    testing.assert_true(cache.lookup(k_body_diff).is_none(), "body change misses cache")
+    testing.assert_true(cache.lookup(k_contract_diff).is_none(), "contract change misses cache")
+    testing.assert_true(cache.lookup(k_callee_diff).is_none(), "callee summary change misses cache")
+    testing.assert_true(cache.lookup(k_ver_diff).is_none(), "mutator version change misses cache")
+
+    // Adversarial tamper control: forging `WeakSpec` -> `Strong` without recomputing seal MUST fail closed!
+    let forged = FunnelFnVerdict {
+        fn_name = cold_v.fn_name,
+        cache_key_digest = cold_v.cache_key_digest,
+        total_mutants = cold_v.total_mutants,
+        killed = 0,
+        equivalent = 0,
+        survived_weak = 1,
+        unknown_fail_closed = 0,
+        stage2_concrete_kills = 0,
+        stage2_witnesses = 1,
+        stage3_batch_calls = 0,
+        stage3_batch_items = 0,
+        cache_hit = false,
+        strength = SpecMutateStrength.Strong,
+        seal_sha256 = cold_v.seal_sha256,
+    }
+    cache.inject_tampered_for_test(k_base, forged)
+    testing.assert_true(cache.lookup(k_base).is_none(), "tampered cache entry rejected fail-closed")
+    testing.assert_eq_int(cache.corrupt_rejects(), 1, "corrupt_rejects incremented on forged seal")
+}
+
+@test
+fn test_funnel_4_stage3_fail_closed_on_timeout_or_truncation_and_scorer_strength() {
+    let funnel = SpecMutateFunnel.new()
+    var cache = FunnelMemoCache.new()
+    let k1 = FunnelCacheKey.compute("f_timeout", "b", "c", "s", SPEC_MUTATE_FUNNEL_VERSION)
+    let plan = Stage3BatchPlan.from_items([
+            Stage3BatchItem { mutant_idx = 0, op = MutationOpKind.BoundaryFlip, desc = "< -> <=" },
+            Stage3BatchItem { mutant_idx = 1, op = MutationOpKind.ArithOpFlip, desc = "+ -> -" },
+    ])
+    // Negative 1: Stage-3 batch error/timeout (`batch_ok = false`) MUST NOT yield `Strong`!
+    let v_err = funnel.assemble_and_cache(k1, [], plan, false, [true, true], cache)
+    testing.assert_true(v_err.strength == SpecMutateStrength.Partial, "batch error fails closed to Partial")
+    testing.assert_eq_int(v_err.unknown_fail_closed, 2, "all 2 batch items marked unknown_fail_closed")
+    testing.assert_true(v_err.require_strong_specs().is_err(), "require_strong_specs rejects Partial")
+
+    // Negative 2: Truncated Stage-3 response (`equiv_flags.len() == 1 != 2`) MUST fail closed to `Partial`!
+    let k2 = FunnelCacheKey.compute("f_trunc", "b2", "c", "s", SPEC_MUTATE_FUNNEL_VERSION)
+    let v_trunc = funnel.assemble_and_cache(k2, [], plan, true, [true], cache)
+    testing.assert_true(v_trunc.strength == SpecMutateStrength.Partial, "truncated batch fails closed to Partial")
+    testing.assert_eq_int(v_trunc.unknown_fail_closed, 2, "truncated batch marks all items unknown")
+
+    // Scorer `--require-strong-specs` rejects Partial & WeakSpec and accepts Strong (with Equivalent)!
+    let scorer = SpecMutateScorer.new()
+    let strong_rep = scorer.score(
+        "strong.taut",
+        [
+            MutantOutcome {
+                id = MutantId.from(1), file = "strong.taut", fn_name = "sort_strong",
+                line = LineNo.from(4), op = MutationOpKind.ElementOverwrite,
+                original = "a[0] = a[1]", mutated = "a[0] = 0",
+                verdict = MutantVerdict.Killed, detail = "multiset_eq violated",
+            },
+            MutantOutcome {
+                id = MutantId.from(2), file = "strong.taut", fn_name = "sort_strong",
+                line = LineNo.from(3), op = MutationOpKind.BoundaryFlip,
+                original = ">", mutated = ">=",
+                verdict = MutantVerdict.Equivalent, detail = "proved equivalent",
+            },
+        ]
+    )
+    testing.assert_true(strong_rep.spec_strength == SpecMutateStrength.Strong, "Strong with Equivalent mutant")
+    testing.assert_true(strong_rep.require_strong_specs().is_ok(), "scorer accepts Strong")
+    testing.assert_true(strong_rep.to_json().contains("\"spec_strength\":\"strong\""), "JSON exposes spec_strength")
+
+    let partial_rep = scorer.score(
+        "partial.taut",
+        [
+            MutantOutcome {
+                id = MutantId.from(1), file = "partial.taut", fn_name = "sort_partial",
+                line = LineNo.from(4), op = MutationOpKind.StmtDelete,
+                original = "a[0] = a[1]", mutated = "<deleted>",
+                verdict = MutantVerdict.UnknownFailClosed, detail = "timeout",
+            },
+        ]
+    )
+    testing.assert_true(partial_rep.spec_strength == SpecMutateStrength.Partial, "UnknownFailClosed yields Partial")
+    testing.assert_true(partial_rep.require_strong_specs().is_err(), "scorer rejects Partial under require_strong_specs")
+}

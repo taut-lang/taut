@@ -1,0 +1,1249 @@
+// packages/taut-kernel/spec_mutate_funnel.taut
+// Pure-Taut Anti-Goodhart 4-Stage 20x-100x Fast Specification Mutation Funnel (`taut#465`):
+//   - Operators 6 & 7 (`StmtDelete` & `ElementOverwrite`) catching permutation-free sort specs
+//   - Stage 1: Single-function scoped in-memory mutation (reusing callee summaries; 0 sibling re-parse)
+//   - Stage 2: Microsecond concrete / boundary falsification pre-filter (scalar + vector banks;
+//              1 witness `orig(x) != mut(x)` formally refutes equivalence in < 0.1 ms!)
+//   - Stage 3: Batched single-invocation equivalence filter for concrete-indistinguishable survivors
+//              (fail-closed to `UnknownFailClosed` on timeout/error/truncation)
+//   - Stage 4: Content-addressed memo cache keyed by
+//              `SHA-256(fn_body_hash || contract_hash || callee_summary_hash || mutator_version)`
+//              with SHA-256 tamper seal (`0 ms` / `0` re-evals on hit).
+// Zero external dependencies, zero closed-enum `_ =>`, 100.0% default-on proof coverage.
+
+import std.crypto
+import std.encoding.json
+import std.ffi
+import std.text
+
+pub const SPEC_MUTATE_FUNNEL_VERSION Text = "spec-mutate-funnel-v2"
+
+// =========================================================================
+// 1. Tail-Expr Span + `StmtDelete` & `ElementOverwrite` Body Operators
+// =========================================================================
+
+pure fn is_structured_stmt_word(w Text) Bool {
+    w.match(
+        "let" | "var" | "if" | "else" | "while" | "for" | "match" | "return"
+        | "assert" | "assume" | "break" | "continue" | "ghost" | "proof"
+        | "invariant" | "decreases" | "reveal" | "by"
+    )
+}
+
+pure fn is_len_like_field(name Text) Bool {
+    name.match("len" | "length" | "size" | "count" | "cap")
+}
+
+/// Finds the final tail expression span `(start, end, line)` inside a function body if the
+/// last non-empty, non-comment statement is a plain expression.
+pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
+    let body_lo = step_inc(span.body_start)
+    let body_hi = span.body_end
+    if body_lo >= body_hi {
+        return None
+    }
+    var end = body_hi
+    while end > body_lo
+        invariant end >= body_lo && end <= body_hi
+    {
+        let prev = step_dec(end)
+        if is_ws(src.byte_at(prev)) {
+            end = prev
+        } else {
+            break
+        }
+    }
+    if end <= body_lo {
+        return None
+    }
+    var line_start = end
+    while line_start > body_lo
+        invariant line_start >= body_lo && line_start <= end
+    {
+        let prev = step_dec(line_start)
+        if src.byte_at(prev) == 10 {
+            break
+        }
+        line_start = prev
+    }
+    let end_no_comment = find_line_end(src, line_start, end)
+    let (ts, te) = trim_ascii_slice(src, line_start, end_no_comment)
+    if ts >= te {
+        return None
+    }
+    let b0 = src.byte_at(ts)
+    if b0.match(47 | 125 | 123) {
+        return None
+    }
+    if is_ident_start(b0) {
+        let we = read_word_end(src, ts)
+        if is_structured_stmt_word(safe_slice(src, ts, we)) {
+            return None
+        }
+    }
+    var k = if ts >= 0 { ts } else { 0 }
+    var pdepth = 0
+    var bdepth = 0
+    while k < te
+        invariant k >= 0 && pdepth >= 0 && bdepth >= 0
+    {
+        let (nk, _) = skip_comment_or_string(src, k)
+        if nk > k {
+            k = nk
+            continue
+        }
+        let c = src.byte_at(k)
+        if c == 40 {
+            pdepth = step_inc(pdepth)
+        } else if c == 41 {
+            if pdepth <= 0 {
+                return None
+            }
+            pdepth = step_dec(pdepth)
+        } else if c == 91 {
+            bdepth = step_inc(bdepth)
+        } else if c == 93 {
+            if bdepth <= 0 {
+                return None
+            }
+            bdepth = step_dec(bdepth)
+        } else if c == 123 || c == 125 {
+            return None
+        } else if c == 61 && pdepth == 0 && bdepth == 0 {
+            let prev_c = safe_byte(src, if k > 0 { step_dec(k) } else { -1 })
+            let next_c = safe_byte(src, step_inc(k))
+            if next_c != 61 && !prev_c.match(61 | 33 | 60 | 62) {
+                return None
+            }
+        }
+        k = step_inc(k)
+    }
+    if pdepth != 0 || bdepth != 0 {
+        return None
+    }
+    let tail_line = sum2_capped(span.body_start_line, count_newlines_range(src, span.body_start, ts))
+    let safe_line = if tail_line >= 1 { tail_line } else { 1 }
+    Some((ts, te, safe_line))
+}
+
+/// Finds a top-level single `=` assignment offset inside `[lo, hi)` (ignoring `==`, `!=`, `<=`, `>=`, `=>`).
+pure fn find_assign_eq_range(src Text, lo Int, hi Int) Option[Int] {
+    let n = src.len()
+    let lim = if hi < n { hi } else { n }
+    var p = if lo >= 0 { lo } else { 0 }
+    var pdepth = 0
+    var bdepth = 0
+    while p < lim
+        invariant p >= 0 && pdepth >= 0 && bdepth >= 0
+    {
+        let (np, _) = skip_comment_or_string(src, p)
+        if np > p {
+            p = np
+            continue
+        }
+        let c = src.byte_at(p)
+        if c == 40 {
+            pdepth = step_inc(pdepth)
+        } else if c == 41 {
+            if pdepth > 0 {
+                pdepth = step_dec(pdepth)
+            }
+        } else if c == 91 {
+            bdepth = step_inc(bdepth)
+        } else if c == 93 {
+            if bdepth > 0 {
+                bdepth = step_dec(bdepth)
+            }
+        } else if c == 61 && pdepth == 0 && bdepth == 0 {
+            let prev_c = safe_byte(src, if p > 0 { step_dec(p) } else { -1 })
+            let next_c = safe_byte(src, step_inc(p))
+            if !prev_c.match(61 | 33 | 60 | 62) && next_c != 61 && next_c != 62 {
+                return Some(p)
+            }
+        }
+        p = step_inc(p)
+    }
+    None
+}
+
+pure fn range_has_braces(src Text, lo Int, hi Int) Bool {
+    let n = src.len()
+    let lim = if hi < n { hi } else { n }
+    var p = if lo >= 0 { lo } else { 0 }
+    while p < lim
+        invariant p >= 0
+    {
+        let (np, _) = skip_comment_or_string(src, p)
+        if np > p {
+            p = np
+            continue
+        }
+        let c = src.byte_at(p)
+        if c == 123 || c == 125 {
+            return true
+        }
+        p = step_inc(p)
+    }
+    false
+}
+
+/// Searches `[lo, hi)` for `.set(idx, rhs)` and returns `(rhs_start, rhs_end)` for `ElementOverwrite`.
+pure fn find_dot_set_rhs_span(src Text, lo Int, hi Int) Option[(Int, Int)] {
+    let n = src.len()
+    let lim = if hi < n { hi } else { n }
+    var p = if lo >= 0 { lo } else { 0 }
+    while p + 5 <= lim
+        invariant p >= 0
+    {
+        let (np, _) = skip_comment_or_string(src, p)
+        if np > p {
+            p = np
+            continue
+        }
+        if src.byte_at(p) == 46 && safe_slice(src, p, p + 5) == ".set(" {
+            let arg_lo = p + 5
+            let (after_call, _) = skip_balanced(src, p + 4, 40, 41)
+            if after_call > arg_lo && after_call <= lim {
+                let close_p = step_dec(after_call)
+                var q = arg_lo
+                var depth = 0
+                while q < close_p
+                    invariant q >= 0 && depth >= 0
+                {
+                    let (nq, _) = skip_comment_or_string(src, q)
+                    if nq > q {
+                        q = nq
+                        continue
+                    }
+                    let cc = src.byte_at(q)
+                    if cc == 40 || cc == 91 {
+                        depth = step_inc(depth)
+                    } else if cc == 41 || cc == 93 {
+                        if depth > 0 {
+                            depth = step_dec(depth)
+                        }
+                    } else if cc == 44 && depth == 0 {
+                        let (rs, re) = trim_ascii_slice(src, step_inc(q), close_p)
+                        if rs < re && safe_slice(src, rs, re) != "0" {
+                            return Some((rs, re))
+                        }
+                        return None
+                    }
+                    q = step_inc(q)
+                }
+            }
+            return None
+        }
+        p = step_inc(p)
+    }
+    None
+}
+
+pure fn line_has_mut_call(line_txt Text) Bool {
+    line_txt.contains(".set(") || line_txt.contains(".swap(")
+        || line_txt.starts_with("swap(") || line_txt.starts_with("mem.swap(")
+        || line_txt.contains(".push(")
+}
+
+pure fn is_elem_write_lhs(lhs Text) Bool {
+    let n = lhs.len()
+    if n == 0 {
+        return false
+    }
+    if lhs.contains("[") && lhs.ends_with("]") {
+        return true
+    }
+    match lhs.rfind(".") {
+        Some(dp) => {
+            let fld = safe_slice(lhs, step_inc(dp), n)
+            fld.len() > 0 && !is_len_like_field(fld)
+        }
+        None => false
+    }
+}
+
+/// Emits `ElementOverwrite` (`a[i] = 0`, `a.set(i, 0)`, `a.field = 0`) and `StmtDelete`
+/// mutants strictly inside `[span.body_start + 1 .. span.body_end)`, never touching
+/// `requires`/`ensures`/`invariant`/`decreases`/`assert`/`ghost`/`proof`/`by` lines.
+pure fn emit_stmt_delete_and_elem_overwrite(
+    file Text,
+    src Text,
+    span FnBodySpan,
+    start_id Int,
+    start_emitted Int,
+    cap Int,
+    inout out List[SpecMutant]
+) (Int, Int)
+    requires start_id >= 1 && start_emitted >= 0 && cap >= 1
+    ensures result.0 >= 1 && result.1 >= 0
+{
+    var next_id = start_id
+    var emitted = start_emitted
+    var ow_cnt = 0
+    var del_cnt = 0
+    let body_hi = span.body_end
+    var p = step_inc(span.body_start)
+    var line = span.body_start_line
+    var ghost_depth = 0
+
+    while p < body_hi && emitted < cap && (ow_cnt < 4 || del_cnt < 4)
+        invariant next_id >= 1 && emitted >= 0 && p >= 0 && line >= 1 && ghost_depth >= 0
+    {
+        var line_end = p
+        while line_end < body_hi && src.byte_at(line_end) != 10
+            invariant line_end >= 0
+        {
+            line_end = step_inc(line_end)
+        }
+        let code_end = find_line_end(src, p, line_end)
+        let (ts, te) = trim_ascii_slice(src, p, code_end)
+        if ts < te {
+            let line_txt = safe_slice(src, ts, te)
+            let b0 = src.byte_at(ts)
+            var skip_line = false
+            if b0.match(47 | 64) {
+                skip_line = true
+            } else if is_ident_start(b0) {
+                let fw = safe_slice(src, ts, read_word_end(src, ts))
+                if fw.match("ghost" | "proof" | "by") {
+                    if line_txt.contains("{") {
+                        ghost_depth = step_inc(ghost_depth)
+                    }
+                    skip_line = true
+                } else if is_structured_stmt_word(fw) {
+                    skip_line = true
+                }
+            }
+            if ghost_depth > 0 {
+                if !skip_line && line_txt.contains("{") {
+                    ghost_depth = step_inc(ghost_depth)
+                }
+                if line_txt.contains("}") {
+                    ghost_depth = step_dec(ghost_depth)
+                }
+                skip_line = true
+            }
+            if !skip_line && !range_has_braces(src, ts, te) {
+                let safe_ln = if line >= 1 { line } else { 1 }
+                // Operator 7: ElementOverwrite (`a.set(i, rhs) -> a.set(i, 0)` or `a[i] = rhs -> a[i] = 0`)
+                if ow_cnt < 4 && emitted < cap {
+                    match find_dot_set_rhs_span(src, ts, te) {
+                        Some((rs, re)) => {
+                            let msrc = splice_source(src, rs, re, "0")
+                            let mut_line = safe_slice(src, ts, rs) ++ "0" ++ safe_slice(src, re, te)
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ElementOverwrite,
+                                    original = line_txt,
+                                    mutated = mut_line,
+                                    mutated_source = msrc,
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                            ow_cnt = step_inc(ow_cnt)
+                        }
+                        None => match find_assign_eq_range(src, ts, te) {
+                            Some(eq_pos) => {
+                                let (ls, le) = trim_ascii_slice(src, ts, eq_pos)
+                                let (rs, re) = trim_ascii_slice(src, step_inc(eq_pos), te)
+                                let lhs_s = safe_slice(src, ls, le)
+                                let rhs_s = safe_slice(src, rs, re)
+                                if is_elem_write_lhs(lhs_s) && rhs_s.len() > 0 && rhs_s != "0" {
+                                    let msrc = splice_source(src, rs, re, "0")
+                                    let mut_line = lhs_s ++ " = 0"
+                                    out.push(SpecMutant {
+                                            id = MutantId.from(next_id),
+                                            file,
+                                            fn_name = span.fn_name,
+                                            line = LineNo.from(safe_ln),
+                                            op = MutationOpKind.ElementOverwrite,
+                                            original = line_txt,
+                                            mutated = mut_line,
+                                            mutated_source = msrc,
+                                    })
+                                    next_id = next_pos_id(next_id)
+                                    emitted = step_inc(emitted)
+                                    ow_cnt = step_inc(ow_cnt)
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                // Operator 6: StmtDelete (delete non-return assignment or mutating call line)
+                if del_cnt < 4 && emitted < cap {
+                    let is_assign = find_assign_eq_range(src, ts, te).is_some()
+                    if is_assign || line_has_mut_call(line_txt) {
+                        let msrc = splice_source(src, ts, te, "// [mutated: stmt_delete]")
+                        out.push(SpecMutant {
+                                id = MutantId.from(next_id),
+                                file,
+                                fn_name = span.fn_name,
+                                line = LineNo.from(safe_ln),
+                                op = MutationOpKind.StmtDelete,
+                                original = line_txt,
+                                mutated = "<deleted>",
+                                mutated_source = msrc,
+                        })
+                        next_id = next_pos_id(next_id)
+                        emitted = step_inc(emitted)
+                        del_cnt = step_inc(del_cnt)
+                    }
+                }
+            }
+        }
+        if line_end < body_hi && src.byte_at(line_end) == 10 {
+            line = step_inc(line)
+            p = step_inc(line_end)
+        } else {
+            p = line_end
+        }
+    }
+    (next_id, emitted)
+}
+
+// =========================================================================
+// 2. Stage 1 — Single-Function Scoped In-Memory Slicer (`FunnelScoper`)
+// =========================================================================
+
+pub record ScopedFnTarget {
+    pub fn_name      Text
+    pub contract_src Text
+    pub body_src     Text
+    pub scoped_src   Text
+    pub ret_is_int   Bool
+    pub ret_is_bool  Bool
+}
+
+impl ScopedFnTarget {
+    /// Generates mutants strictly for this single function in memory without re-parsing
+    /// or re-scanning unrelated sibling functions in the file.
+    pub pure fn generate_mutants(self, file Text, cap Int) List[SpecMutant]
+        requires cap >= 1
+    {
+        SpecMutator.with_cap(cap).generate(file, self.scoped_src)
+    }
+}
+
+pub record FunnelScoper {
+    pub version Int
+    where version >= 1
+}
+
+impl FunnelScoper {
+    pub pure fn new() FunnelScoper {
+        FunnelScoper { version = 2 }
+    }
+
+    /// Stage 1: Extracts ONLY `fn_name`'s signature, contract clauses, and body into a
+    /// minimal single-function source slice (`0` unrelated siblings mutated or re-verified).
+    pub pure fn extract_target(self, src Text, fn_name Text) Option[ScopedFnTarget]
+        ensures match result {
+        Some(_) => src.len() > 0 && fn_name.len() > 0
+        None => true
+    }
+    {
+        if src.len() == 0 || fn_name.len() == 0 {
+            return None
+        }
+        let spans = find_ensures_fn_bodies(src)
+        var i = 0
+        while i < spans.len()
+            invariant i >= 0 && src.len() > 0 && fn_name.len() > 0
+        {
+            let sp = spans[i]
+            if sp.fn_name == fn_name {
+                let end_incl = step_inc(sp.body_end)
+                let contract_src = safe_slice(src, sp.contract_start, sp.body_start)
+                let body_src = safe_slice(src, sp.body_start, end_incl)
+                let scoped_src = safe_slice(src, sp.decl_start, end_incl)
+                return Some(ScopedFnTarget {
+                        fn_name,
+                        contract_src,
+                        body_src,
+                        scoped_src,
+                        ret_is_int = sp.ret_is_int,
+                        ret_is_bool = sp.ret_is_bool,
+                })
+            }
+            i = step_inc(i)
+        }
+        None
+    }
+}
+
+// =========================================================================
+// 3. Stage 2 — Microsecond Concrete / Boundary Falsification Pre-Filter
+// =========================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ConcreteProbeKind {
+    ConcreteContractKilled    = 0
+    ConcreteNonEquivWitness   = 1
+    ConcreteIndistinguishable = 2
+    ConcreteUnsupported       = 3
+}
+
+impl ConcreteProbeKind {
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            ConcreteContractKilled => "concrete_contract_killed"
+            ConcreteNonEquivWitness => "concrete_non_equiv_witness"
+            ConcreteIndistinguishable => "concrete_indistinguishable"
+            ConcreteUnsupported => "concrete_unsupported"
+        }
+    }
+}
+
+pub record ConcreteWitness {
+    pub input_repr Text
+    pub orig_out   Text
+    pub mut_out    Text
+}
+
+impl ConcreteWitness {
+    pub pure fn format_compact(self) Text {
+        "in=" ++ self.input_repr ++ " orig=" ++ self.orig_out ++ " mut=" ++ self.mut_out
+    }
+}
+
+pub record ConcreteProbeResult {
+    pub kind    ConcreteProbeKind
+    pub witness Option[ConcreteWitness]
+    pub probes  Int
+    where probes >= 0
+}
+
+impl ConcreteProbeResult {
+    pub pure fn killed(w ConcreteWitness, probes Int) ConcreteProbeResult
+        requires probes >= 0
+    {
+        ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteContractKilled, witness = Some(w), probes }
+    }
+
+    pub pure fn distinguished(w ConcreteWitness, probes Int) ConcreteProbeResult
+        requires probes >= 0
+    {
+        ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteNonEquivWitness, witness = Some(w), probes }
+    }
+
+    pub pure fn indistinguishable(probes Int) ConcreteProbeResult
+        requires probes >= 0
+    {
+        ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteIndistinguishable, witness = None, probes }
+    }
+
+    pub pure fn unsupported() ConcreteProbeResult {
+        ConcreteProbeResult { kind = ConcreteProbeKind.ConcreteUnsupported, witness = None, probes = 0 }
+    }
+
+    pub pure fn bypasses_stage3(self) Bool {
+        self.kind.match(ConcreteProbeKind.ConcreteContractKilled | ConcreteProbeKind.ConcreteNonEquivWitness)
+    }
+}
+
+/// Pure sorting / vector specification helpers for Stage-2 concrete bank checks.
+pub record ConcreteBoundaryBank {
+    pub schema_version Int
+    where schema_version >= 1
+}
+
+impl ConcreteBoundaryBank {
+    pub pure fn new() ConcreteBoundaryBank {
+        ConcreteBoundaryBank { schema_version = 2 }
+    }
+
+    /// Overflow-safe deterministic scalar boundary bank (`0, 1, -1, 2, -2, ...`).
+    pub pure fn scalar_bank() List[Int]
+        ensures result.len() == 9
+    {
+        [0, 1, -1, 2, -2, 7, -7, 1000000, -1000000]
+    }
+
+    /// Deterministic small-vector boundary bank covering unsorted, pair, duplicate, empty, singleton.
+    pub pure fn vector_bank() List[List[Int]]
+        ensures result.len() == 5
+    {
+        [[3, 1, 2], [2, 1], [1, 1, 2], [], [5]]
+    }
+
+    pub pure fn format_vec(xs List[Int]) Text {
+        var tb = text.TextBuilder.new()
+        tb.push("[")
+        var i = 0
+        while i < xs.len()
+            invariant i >= 0
+        {
+            if i > 0 {
+                tb.push(", ")
+            }
+            tb.push(text.from_int(xs[i]))
+            i = step_inc(i)
+        }
+        tb.push("]")
+        tb.finish()
+    }
+
+    pub pure fn vecs_equal(a List[Int], b List[Int]) Bool {
+        if a.len() != b.len() {
+            return false
+        }
+        var i = 0
+        while i < a.len()
+            invariant i >= 0
+        {
+            if a[i] != b[i] {
+                return false
+            }
+            i = step_inc(i)
+        }
+        true
+    }
+
+    pub pure fn is_sorted(xs List[Int]) Bool
+        ensures xs.len() <= 1 => result
+    {
+        let n = xs.len()
+        if n <= 1 {
+            true
+        } else {
+            var ok = true
+            var i = 0
+            while i + 1 < n
+                invariant i >= 0 && n == xs.len() && xs.len() > 1
+            {
+                if xs[i] > xs[i + 1] {
+                    ok = false
+                    break
+                }
+                i = i + 1
+            }
+            ok
+        }
+    }
+
+    pub pure fn count_elem(xs List[Int], v Int) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < xs.len()
+            invariant i >= 0 && cnt >= 0
+        {
+            if xs[i] == v {
+                cnt = step_inc(cnt)
+            }
+            i = step_inc(i)
+        }
+        cnt
+    }
+
+    pub pure fn multiset_eq(a List[Int], b List[Int]) Bool {
+        if a.len() != b.len() {
+            return false
+        }
+        var i = 0
+        while i < a.len()
+            invariant i >= 0
+        {
+            let v = a[i]
+            if ConcreteBoundaryBank.count_elem(a, v) != ConcreteBoundaryBank.count_elem(b, v) {
+                return false
+            }
+            i = step_inc(i)
+        }
+        true
+    }
+
+    pub pure fn weak_sort_spec_holds(xs List[Int], ys List[Int]) Bool
+        ensures ys.len() != xs.len() => !result
+    {
+        if ys.len() != xs.len() {
+            false
+        } else {
+            ConcreteBoundaryBank.is_sorted(ys)
+        }
+    }
+
+    pub pure fn strong_sort_spec_holds(xs List[Int], ys List[Int]) Bool
+        ensures ys.len() != xs.len() => !result
+    {
+        if ys.len() != xs.len() {
+            false
+        } else {
+            ConcreteBoundaryBank.is_sorted(ys) && ConcreteBoundaryBank.multiset_eq(xs, ys)
+        }
+    }
+
+    pub pure fn ref_sort_ints(xs List[Int]) List[Int]
+        ensures result.len() == xs.len()
+    {
+        var out List[Int] = []
+        var i = 0
+        while i < xs.len()
+            invariant i >= 0 && i <= xs.len() && out.len() == i
+        {
+            out.push(xs[i])
+            i = step_inc(i)
+        }
+        let n = out.len()
+        var a = 0
+        while a < n
+            invariant a >= 0 && out.len() == n && n == xs.len()
+        {
+            var b = step_inc(a)
+            while b < n
+                invariant b >= 0 && out.len() == n && n == xs.len()
+            {
+                if out[a] > out[b] {
+                    let tmp = out[a]
+                    out[a] = out[b]
+                    out[b] = tmp
+                }
+                b = step_inc(b)
+            }
+            a = step_inc(a)
+        }
+        out
+    }
+
+    pub pure fn zero_overwrite_ints(xs List[Int]) List[Int]
+        ensures result.len() == xs.len()
+    {
+        make_int_list(xs.len(), 0)
+    }
+
+    /// Stage-2 concrete boundary probe over deterministic scalar bank `orig_outs` vs `mut_outs`.
+    /// Soundness: a single differing valid input `(pre_ok[i] && orig_outs[i] != mut_outs[i])`
+    /// formally refutes `forall x, Pre(x) => orig(x) == mut(x)` in microseconds (`0` false non-equivs).
+    pub pure fn probe_scalar_outputs(
+        bank List[Int],
+        pre_ok List[Bool],
+        post_ok List[Bool],
+        orig_outs List[Int],
+        mut_outs List[Int]
+    ) ConcreteProbeResult
+        ensures result.probes >= 0
+    {
+        var probes = 0
+        var i = 0
+        while i < bank.len() && i < pre_ok.len() && i < post_ok.len()
+            && i < orig_outs.len() && i < mut_outs.len()
+            invariant i >= 0 && probes >= 0
+        {
+            if pre_ok[i] {
+                probes = step_inc(probes)
+                if !post_ok[i] {
+                    return ConcreteProbeResult.killed(
+                        ConcreteWitness {
+                            input_repr = text.from_int(bank[i]),
+                            orig_out = text.from_int(orig_outs[i]),
+                            mut_out = text.from_int(mut_outs[i]),
+                        },
+                        probes
+                    )
+                }
+                if orig_outs[i] != mut_outs[i] {
+                    return ConcreteProbeResult.distinguished(
+                        ConcreteWitness {
+                            input_repr = text.from_int(bank[i]),
+                            orig_out = text.from_int(orig_outs[i]),
+                            mut_out = text.from_int(mut_outs[i]),
+                        },
+                        probes
+                    )
+                }
+            }
+            i = step_inc(i)
+        }
+        ConcreteProbeResult.indistinguishable(probes)
+    }
+
+    /// Stage-2 concrete vector boundary probe for sorting / list functions over `vector_bank()`.
+    /// Catches `ElementOverwrite` (`[3, 1, 2] -> [0, 0, 0]`) as `ConcreteNonEquivWitness` on a
+    /// weak sort spec (`sorted + len` only) and `ConcreteContractKilled` on a strong sort spec
+    /// (`sorted + len + multiset_eq`) in microseconds!
+    pub pure fn probe_sort_vector_outputs(
+        bank List[List[Int]],
+        require_multiset Bool,
+        orig_outs List[List[Int]],
+        mut_outs List[List[Int]]
+    ) ConcreteProbeResult
+        ensures result.probes >= 0
+    {
+        var probes = 0
+        var i = 0
+        while i < bank.len() && i < orig_outs.len() && i < mut_outs.len()
+            invariant i >= 0 && probes >= 0
+        {
+            let inp = bank[i]
+            let oo = orig_outs[i]
+            let mo = mut_outs[i]
+            probes = step_inc(probes)
+            let post_holds = if require_multiset {
+                ConcreteBoundaryBank.strong_sort_spec_holds(inp, mo)
+            } else {
+                ConcreteBoundaryBank.weak_sort_spec_holds(inp, mo)
+            }
+            if !post_holds {
+                return ConcreteProbeResult.killed(
+                    ConcreteWitness {
+                        input_repr = ConcreteBoundaryBank.format_vec(inp),
+                        orig_out = ConcreteBoundaryBank.format_vec(oo),
+                        mut_out = ConcreteBoundaryBank.format_vec(mo),
+                    },
+                    probes
+                )
+            }
+            if !ConcreteBoundaryBank.vecs_equal(oo, mo) {
+                return ConcreteProbeResult.distinguished(
+                    ConcreteWitness {
+                        input_repr = ConcreteBoundaryBank.format_vec(inp),
+                        orig_out = ConcreteBoundaryBank.format_vec(oo),
+                        mut_out = ConcreteBoundaryBank.format_vec(mo),
+                    },
+                    probes
+                )
+            }
+            i = step_inc(i)
+        }
+        ConcreteProbeResult.indistinguishable(probes)
+    }
+}
+
+// =========================================================================
+// 4. Stage 3 — Single-Invocation Batched Equivalence Filter (Fail-Closed)
+// =========================================================================
+
+pub record Stage3BatchItem {
+    pub mutant_idx Int
+    pub op         MutationOpKind
+    pub desc       Text
+    where mutant_idx >= 0
+}
+
+pub record Stage3BatchPlan {
+    pub items       List[Stage3BatchItem]
+    pub invocations Int
+    where invocations >= 0
+}
+
+impl Stage3BatchPlan {
+    pub pure fn empty() Stage3BatchPlan {
+        Stage3BatchPlan { items = [], invocations = 0 }
+    }
+
+    pub pure fn from_items(items List[Stage3BatchItem]) Stage3BatchPlan
+        ensures items.len() == 0 => result.invocations == 0
+        ensures items.len() > 0 => result.invocations == 1
+    {
+        let inv = if items.len() == 0 { 0 } else { 1 }
+        Stage3BatchPlan { items, invocations = inv }
+    }
+
+    /// Resolves a single batched equivalence query fail-closed:
+    ///   - If `batch_ok == false` (timeout/error) OR `equiv_flags.len() != self.items.len()`
+    ///     (truncated response), EVERY pending survivor maps to `MutantVerdict.UnknownFailClosed`.
+    ///   - Otherwise, `true => MutantVerdict.Equivalent`, `false => MutantVerdict.Survived`.
+    pub pure fn resolve_batch(
+        self,
+        batch_ok Bool,
+        equiv_flags List[Bool]
+    ) List[MutantVerdict]
+        ensures result.len() == self.items.len()
+    {
+        let n = self.items.len()
+        var out List[MutantVerdict] = []
+        let valid_resp = batch_ok && equiv_flags.len() == n
+        var i = 0
+        while i < n
+            invariant i >= 0 && i <= n && out.len() == i
+        {
+            if !valid_resp {
+                out.push(MutantVerdict.UnknownFailClosed)
+            } else if i < equiv_flags.len() && equiv_flags[i] {
+                out.push(MutantVerdict.Equivalent)
+            } else {
+                out.push(MutantVerdict.Survived)
+            }
+            i = step_inc(i)
+        }
+        out
+    }
+}
+
+// =========================================================================
+// 5. Stage 4 — Sealed Content-Addressed Memo Cache
+// =========================================================================
+
+/// Exact 4-component Stage-4 content-addressed cache key:
+///   `SHA-256(fn_body_hash || contract_hash || callee_summary_hash || mutator_version)`
+pub record FunnelCacheKey {
+    pub fn_name             Text
+    pub fn_body_hash        Text
+    pub contract_hash       Text
+    pub callee_summary_hash Text
+    pub mutator_version     Text
+    pub digest              Text
+}
+
+impl FunnelCacheKey {
+    pub pure fn compute(
+        fn_name Text,
+        body_src Text,
+        contract_src Text,
+        callee_summary Text,
+        mutator_version Text
+    ) FunnelCacheKey
+        ensures result.fn_name == fn_name
+    {
+        let body_h = crypto.crypto_sha256_hex("fn-body-v2|" ++ body_src)
+        let cont_h = crypto.crypto_sha256_hex("contract-v2|" ++ contract_src)
+        let callee_h = crypto.crypto_sha256_hex("callee-summary-v2|" ++ callee_summary)
+        let mut_v = if mutator_version.len() > 0 { mutator_version } else { SPEC_MUTATE_FUNNEL_VERSION }
+        var tb = text.TextBuilder.new()
+        tb.push("spec-mutate-funnel-key-v2|fn=")
+        tb.push(fn_name)
+        tb.push("|body=")
+        tb.push(body_h)
+        tb.push("|contract=")
+        tb.push(cont_h)
+        tb.push("|callee=")
+        tb.push(callee_h)
+        tb.push("|mutver=")
+        tb.push(mut_v)
+        let dig = crypto.crypto_sha256_hex(tb.finish())
+        FunnelCacheKey {
+            fn_name,
+            fn_body_hash = body_h,
+            contract_hash = cont_h,
+            callee_summary_hash = callee_h,
+            mutator_version = mut_v,
+            digest = dig,
+        }
+    }
+}
+
+pub record FunnelFnVerdict {
+    pub fn_name               Text
+    pub cache_key_digest      Text
+    pub total_mutants         Int
+    pub killed                Int
+    pub equivalent            Int
+    pub survived_weak         Int
+    pub unknown_fail_closed   Int
+    pub stage2_concrete_kills Int
+    pub stage2_witnesses      Int
+    pub stage3_batch_calls    Int
+    pub stage3_batch_items    Int
+    pub cache_hit             Bool
+    pub strength              SpecMutateStrength
+    pub seal_sha256           Text
+    where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived_weak >= 0
+        && unknown_fail_closed >= 0 && stage2_concrete_kills >= 0 && stage2_witnesses >= 0
+        && stage3_batch_calls >= 0 && stage3_batch_items >= 0
+}
+
+impl FunnelFnVerdict {
+    pub pure fn compute_seal(
+        key_digest Text,
+        fn_name Text,
+        total Int,
+        killed Int,
+        equiv Int,
+        survived Int,
+        unknown Int,
+        strength SpecMutateStrength
+    ) Text {
+        var tb = text.TextBuilder.new()
+        tb.push("funnel-verdict-seal-v2|key=")
+        tb.push(key_digest)
+        tb.push("|fn=")
+        tb.push(fn_name)
+        tb.push("|tot=")
+        tb.push(text.from_int(total))
+        tb.push("|k=")
+        tb.push(text.from_int(killed))
+        tb.push("|e=")
+        tb.push(text.from_int(equiv))
+        tb.push("|w=")
+        tb.push(text.from_int(survived))
+        tb.push("|u=")
+        tb.push(text.from_int(unknown))
+        tb.push("|str=")
+        tb.push(strength.slug())
+        crypto.crypto_sha256_hex(tb.finish())
+    }
+
+    pub pure fn verify_seal(self, expected_key_digest Text) Bool {
+        if self.cache_key_digest != expected_key_digest {
+            return false
+        }
+        let expected_str = SpecMutateStrength.classify(
+            self.total_mutants,
+            self.killed,
+            self.equivalent,
+            self.survived_weak,
+            self.unknown_fail_closed
+        )
+        if self.strength != expected_str {
+            return false
+        }
+        let expected_seal = FunnelFnVerdict.compute_seal(
+            expected_key_digest,
+            self.fn_name,
+            self.total_mutants,
+            self.killed,
+            self.equivalent,
+            self.survived_weak,
+            self.unknown_fail_closed,
+            self.strength
+        )
+        self.seal_sha256 == expected_seal
+    }
+
+    pub pure fn require_strong_specs(self) Result[Bool, KernelErr]
+        ensures match result {
+        Ok(_) => self.total_mutants > 0 && self.survived_weak == 0 && self.unknown_fail_closed == 0
+        Err(_) => true
+    }
+    {
+        if self.strength.tag() == SpecMutateStrength.Strong.tag()
+            && self.total_mutants > 0 && self.survived_weak == 0 && self.unknown_fail_closed == 0
+        {
+            Ok(true)
+        } else {
+            Err(
+                KernelErr.new(
+                    InvalidInput,
+                    "require-strong-specs failed for `" ++ self.fn_name ++ "`: strength="
+                    ++ self.strength.label()
+                )
+            )
+        }
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("fn_name", json.JStr(self.fn_name))
+        .set("cache_key_digest", json.JStr(self.cache_key_digest))
+        .set("total_mutants", json.JInt(self.total_mutants))
+        .set("killed", json.JInt(self.killed))
+        .set("equivalent", json.JInt(self.equivalent))
+        .set("survived_weak", json.JInt(self.survived_weak))
+        .set("unknown_fail_closed", json.JInt(self.unknown_fail_closed))
+        .set("stage2_concrete_kills", json.JInt(self.stage2_concrete_kills))
+        .set("stage2_witnesses", json.JInt(self.stage2_witnesses))
+        .set("stage3_batch_calls", json.JInt(self.stage3_batch_calls))
+        .set("stage3_batch_items", json.JInt(self.stage3_batch_items))
+        .set("cache_hit", json.JBool(self.cache_hit))
+        .set("spec_strength", json.JStr(self.strength.slug()))
+        .set("seal_sha256", json.JStr(self.seal_sha256))
+    }
+}
+
+pub record FunnelMemoCache {
+    keys            List[Text]
+    verdicts        List[FunnelFnVerdict]
+    hit_cnt         Int
+    miss_cnt        Int
+    corrupt_cnt     Int
+    where hit_cnt >= 0 && miss_cnt >= 0 && corrupt_cnt >= 0
+}
+
+impl FunnelMemoCache {
+    pub pure fn new() FunnelMemoCache {
+        FunnelMemoCache { keys = [], verdicts = [], hit_cnt = 0, miss_cnt = 0, corrupt_cnt = 0 }
+    }
+
+    pub pure fn hits(self) Int {
+        self.hit_cnt
+    }
+
+    pub pure fn misses(self) Int {
+        self.miss_cnt
+    }
+
+    pub pure fn corrupt_rejects(self) Int {
+        self.corrupt_cnt
+    }
+
+    pub pure fn lookup(inout self, key FunnelCacheKey) Option[FunnelFnVerdict]
+        ensures self.keys.len() == old(self.keys.len()) && self.verdicts.len() == old(self.verdicts.len())
+    {
+        var found Option[FunnelFnVerdict] = None
+        var saw_corrupt = false
+        var i = 0
+        while i < self.keys.len() && i < self.verdicts.len()
+            invariant i >= 0 && self.keys.len() == old(self.keys.len())
+            && self.verdicts.len() == old(self.verdicts.len())
+        {
+            if self.keys[i] == key.digest {
+                let v = self.verdicts[i]
+                if v.verify_seal(key.digest) {
+                    found = Some(FunnelFnVerdict {
+                            fn_name = v.fn_name,
+                            cache_key_digest = v.cache_key_digest,
+                            total_mutants = v.total_mutants,
+                            killed = v.killed,
+                            equivalent = v.equivalent,
+                            survived_weak = v.survived_weak,
+                            unknown_fail_closed = v.unknown_fail_closed,
+                            stage2_concrete_kills = 0,
+                            stage2_witnesses = 0,
+                            stage3_batch_calls = 0,
+                            stage3_batch_items = 0,
+                            cache_hit = true,
+                            strength = v.strength,
+                            seal_sha256 = v.seal_sha256,
+                    })
+                } else {
+                    saw_corrupt = true
+                }
+                break
+            }
+            i = step_inc(i)
+        }
+        match found {
+            Some(_) => {
+                self.hit_cnt = step_inc(self.hit_cnt)
+            }
+            None => {
+                if saw_corrupt {
+                    self.corrupt_cnt = step_inc(self.corrupt_cnt)
+                }
+                self.miss_cnt = step_inc(self.miss_cnt)
+            }
+        }
+        found
+    }
+
+    pub pure fn store(inout self, key FunnelCacheKey, verdict FunnelFnVerdict) {
+        var i = 0
+        while i < self.keys.len() && i < self.verdicts.len()
+            invariant i >= 0
+        {
+            if self.keys[i] == key.digest {
+                self.verdicts[i] = verdict
+                return
+            }
+            i = step_inc(i)
+        }
+        self.keys.push(key.digest)
+        self.verdicts.push(verdict)
+    }
+
+    /// Test-only / adversarial tamper helper replacing a stored verdict without updating its seal.
+    pub pure fn inject_tampered_for_test(inout self, key FunnelCacheKey, forged FunnelFnVerdict) {
+        self.store(key, forged)
+    }
+}
+
+// =========================================================================
+// 6. Unified 4-Stage Funnel Assembler (`SpecMutateFunnel`)
+// =========================================================================
+
+pub record SpecMutateFunnel {
+    pub max_mutants_per_fn Int
+    pub mutator_version    Text
+    where max_mutants_per_fn >= 1
+}
+
+impl SpecMutateFunnel {
+    pub pure fn new() SpecMutateFunnel {
+        SpecMutateFunnel {
+            max_mutants_per_fn = 24,
+            mutator_version = SPEC_MUTATE_FUNNEL_VERSION,
+        }
+    }
+
+    pub pure fn with_version(version Text) SpecMutateFunnel {
+        SpecMutateFunnel {
+            max_mutants_per_fn = 24,
+            mutator_version = version,
+        }
+    }
+
+    /// Assembles a sealed `FunnelFnVerdict` from Stage-2 concrete probe outcomes +
+    /// Stage-3 single-batch equivalence results, storing into `cache` for `0 ms` reuse.
+    @deny(wildcard_match)
+    pub pure fn assemble_and_cache(
+        self,
+        key FunnelCacheKey,
+        stage2_probes List[ConcreteProbeResult],
+        stage3_plan Stage3BatchPlan,
+        stage3_batch_ok Bool,
+        stage3_equiv_flags List[Bool],
+        inout cache FunnelMemoCache
+    ) FunnelFnVerdict
+        ensures result.total_mutants >= 0 && result.killed >= 0 && result.survived_weak >= 0 && !result.cache_hit
+    {
+        var killed = 0
+        var equiv = 0
+        var weak = 0
+        var unknown = 0
+        var s2_kills = 0
+        var s2_wits = 0
+
+        var i = 0
+        while i < stage2_probes.len()
+            invariant i >= 0 && killed >= 0 && weak >= 0 && s2_kills >= 0 && s2_wits >= 0
+        {
+            match stage2_probes[i].kind {
+                ConcreteContractKilled => {
+                    killed = step_inc(killed)
+                    s2_kills = step_inc(s2_kills)
+                }
+                ConcreteNonEquivWitness => {
+                    weak = step_inc(weak)
+                    s2_wits = step_inc(s2_wits)
+                }
+                ConcreteIndistinguishable | ConcreteUnsupported => {}
+            }
+            i = step_inc(i)
+        }
+
+        let s3_verdicts = stage3_plan.resolve_batch(stage3_batch_ok, stage3_equiv_flags)
+        var j = 0
+        while j < s3_verdicts.len()
+            invariant j >= 0 && killed >= 0 && equiv >= 0 && weak >= 0 && unknown >= 0
+        {
+            match s3_verdicts[j] {
+                Killed => { killed = step_inc(killed) }
+                Equivalent => { equiv = step_inc(equiv) }
+                Survived => { weak = step_inc(weak) }
+                SkippedParseErr | UnknownFailClosed => { unknown = step_inc(unknown) }
+            }
+            j = step_inc(j)
+        }
+
+        let total = sum2_capped(sum2_capped(killed, equiv), sum2_capped(weak, unknown))
+        let strength = SpecMutateStrength.classify(total, killed, equiv, weak, unknown)
+        let seal = FunnelFnVerdict.compute_seal(
+            key.digest, key.fn_name, total, killed, equiv, weak, unknown, strength
+        )
+        let verdict = FunnelFnVerdict {
+            fn_name = key.fn_name,
+            cache_key_digest = key.digest,
+            total_mutants = total,
+            killed,
+            equivalent = equiv,
+            survived_weak = weak,
+            unknown_fail_closed = unknown,
+            stage2_concrete_kills = s2_kills,
+            stage2_witnesses = s2_wits,
+            stage3_batch_calls = stage3_plan.invocations,
+            stage3_batch_items = stage3_plan.items.len(),
+            cache_hit = false,
+            strength,
+            seal_sha256 = seal,
+        }
+        cache.store(key, verdict)
+        verdict
+    }
+}

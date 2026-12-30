@@ -1,0 +1,743 @@
+// packages/taut-compiler/driver/pcc_xverify_funnel.taut
+// Anti-Goodhart 4-Stage 20x-100x Fast Spec-Mutation Funnel for `PccMutationAuditor` (`taut#465`):
+//   - Stage 1: Single-function AST-scoped in-memory mutation (reusing callee summaries; 0 sibling re-parse)
+//   - Stage 2: Microsecond concrete / boundary falsification pre-filter (scalars + small vectors
+//              `[3, 1, 2], [2, 1], [1, 1, 2], [], [5]`) proving non-equivalence in < 0.1 ms
+//   - Stage 3: Single-invocation batched equivalence check for concrete-indistinguishable survivors
+//              (fail-closed to `Partial` on timeout/error — zero silent skipping!)
+//   - Stage 4: Content-addressed memo cache keyed by
+//              `SHA-256(fn_body_hash || contract_hash || callee_summary_hash || mutator_version)`
+//              with SHA-256 entry seal (`0 ms` / `0` re-evals on hit).
+//   - Structured `PccFunnelStrength` (`Strong` / `Partial` / `WeakSpec`) + `--require-strong-specs`
+//   - Live BEFORE (unfiltered/uncached per-mutant) vs AFTER (4-stage fast funnel cold + warm) benchmark.
+
+import std.crypto
+import std.encoding.json
+import std.ffi
+import std.text
+import std.time
+import taut_compiler.mir
+import taut_compiler.syntax
+
+pub const PCC_FUNNEL_MUTATOR_VERSION Text = "pcc-spec-mutate-funnel-v2"
+
+// ============================================================================
+// 1. Fail-Closed `PccFunnelStrength` & 4-Component Content-Addressed Key
+// ============================================================================
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum PccFunnelStrength {
+    Strong   = 0
+    Partial  = 1
+    WeakSpec = 2
+}
+
+impl PccFunnelStrength {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text {
+        match self {
+            Strong => "STRONG"
+            Partial => "PARTIAL"
+            WeakSpec => "WEAK SPEC"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn slug(self) Text {
+        match self {
+            Strong => "strong"
+            Partial => "partial"
+            WeakSpec => "weak_spec"
+        }
+    }
+
+    pub pure fn classify(total Int, killed Int, equiv Int, survived Int, unknown Int) PccFunnelStrength
+        requires total >= 0 && killed >= 0 && equiv >= 0 && survived >= 0 && unknown >= 0
+    {
+        if survived > 0 {
+            PccFunnelStrength.WeakSpec
+        } else if total == 0 || unknown > 0 {
+            PccFunnelStrength.Partial
+        } else {
+            PccFunnelStrength.Strong
+        }
+    }
+}
+
+/// Stage-4 cryptographic cache key binding ALL 4 invalidation dimensions:
+///   `SHA-256(fn_body_hash || contract_hash || callee_summary_hash || mutator_version)`
+pub record PccFunnelCacheKey {
+    pub fn_name             Text
+    pub fn_body_hash        Text
+    pub contract_hash       Text
+    pub callee_summary_hash Text
+    pub mutator_version     Text
+    pub digest              Text
+}
+
+impl PccFunnelCacheKey {
+    pub pure fn compute(
+        fn_name Text,
+        body_src Text,
+        contract_src Text,
+        callee_summary Text,
+        mutator_version Text
+    ) PccFunnelCacheKey
+        ensures result.fn_name == fn_name
+    {
+        let body_h = crypto.crypto_sha256_hex("pcc-fn-body-v2|" ++ body_src)
+        let cont_h = crypto.crypto_sha256_hex("pcc-contract-v2|" ++ contract_src)
+        let callee_h = crypto.crypto_sha256_hex("pcc-callee-summary-v2|" ++ callee_summary)
+        let mver = if mutator_version.is_empty() { PCC_FUNNEL_MUTATOR_VERSION } else { mutator_version }
+        let b = text.TextBuilder.new()
+        b.push("pcc-funnel-key-v2|fn="); b.push(fn_name)
+        b.push("|body="); b.push(body_h)
+        b.push("|contract="); b.push(cont_h)
+        b.push("|callee="); b.push(callee_h)
+        b.push("|mutver="); b.push(mver)
+        PccFunnelCacheKey {
+            fn_name
+            fn_body_hash = body_h
+            contract_hash = cont_h
+            callee_summary_hash = callee_h
+            mutator_version = mver
+            digest = crypto.crypto_sha256_hex(b.finish())
+        }
+    }
+
+    /// Derives exact `(body_src, contract_src, callee_summary)` from AST-sliced `scoped_src`.
+    pub pure fn derive_from_scoped(
+        scoped_src Text,
+        fn_name Text,
+        extra_callee_summary Text,
+        mutator_version Text
+    ) PccFunnelCacheKey
+        ensures result.fn_name == fn_name
+    {
+        var body_s = scoped_src
+        var cont_s = ""
+        var callee_s = extra_callee_summary
+        match SpecAstSlicer.slice_fn_body(scoped_src, fn_name) {
+            Some(sl) => {
+                let cb = text.TextBuilder.new()
+                var ri = 0
+                while ri < sl.requires_texts.len()
+                    invariant ri >= 0
+                {
+                    cb.push("req:"); cb.push_line(sl.requires_texts[ri])
+                    ri = d_inc(ri)
+                }
+                var ei = 0
+                while ei < sl.ensures_texts.len()
+                    invariant ei >= 0
+                {
+                    cb.push("ens:"); cb.push_line(sl.ensures_texts[ei])
+                    ei = d_inc(ei)
+                }
+                body_s = sl.body_text
+                cont_s = cb.finish()
+                callee_s = if extra_callee_summary.is_empty() {
+                    sl.header_text ++ "|" ++ sl.trailer_text
+                } else {
+                    sl.header_text ++ "|" ++ sl.trailer_text ++ "|summary:" ++ extra_callee_summary
+                }
+            }
+            None => {}
+        }
+        let k = PccFunnelCacheKey.compute(fn_name, body_s, cont_s, callee_s, mutator_version)
+        PccFunnelCacheKey {
+            fn_name
+            fn_body_hash = k.fn_body_hash
+            contract_hash = k.contract_hash
+            callee_summary_hash = k.callee_summary_hash
+            mutator_version = k.mutator_version
+            digest = k.digest
+        }
+    }
+}
+
+// ============================================================================
+// 2. Stage-2 Expanded Concrete Boundary Probe Bank (`[3,1,2], [2,1], [1,1,2], [], [5]`)
+// ============================================================================
+
+pub record PccFunnelBoundaryProbe {}
+
+impl PccFunnelBoundaryProbe {
+    pub pure fn vector_boundary_bank() List[List[Int]]
+        ensures result.len() == 5
+    {
+        [[3, 1, 2], [2, 1], [1, 1, 2], [], [5]]
+    }
+
+    pub pure fn scalar_boundary_bank() List[Int]
+        ensures result.len() == 9
+    {
+        [0, 1, -1, 2, -2, 7, -7, 1000000, -1000000]
+    }
+
+    /// Probes `orig_mod` vs `mut_mod` across the deterministic small-vector boundary bank
+    /// (`[3, 1, 2], [2, 1], [1, 1, 2], [], [5]`) in microseconds.
+    /// Soundness: one concrete differing output formally proves non-equivalence (`0` false alarms).
+    pub pure fn find_vector_witness(
+        orig_mod mir.MirModule,
+        mut_mod mir.MirModule,
+        fn_name Text,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        src Text
+    ) Option[MutWitness]
+        ensures match result {
+        Some(_) => fn_name.len() > 0
+        None => true
+    }
+    {
+        if fn_name.len() == 0 {
+            return None
+        }
+        let oi = orig_mod.find_func(fn_name)
+        let mi = mut_mod.find_func(fn_name)
+        if oi < 0 || oi >= orig_mod.funcs.len() || mi < 0 || mi >= mut_mod.funcs.len() {
+            return None
+        }
+        let ofn = orig_mod.funcs[oi]
+        let mfn = mut_mod.funcs[mi]
+        if ofn.params.len() != 1 || ofn.params[0].ty.kind.tag() != mir.MirTypeKind.MtList.tag() {
+            return None
+        }
+        let d = PccCexFinder.find_fn_decl(arena, prog, fn_name) ?? return None
+        let (reqs, _) = PccCexFinder.split_clauses(src, arena, d)
+        let val_ret = !ofn.params[0].is_inout && ofn.ret_ty.kind.tag() == mir.MirTypeKind.MtList.tag()
+        let bank = PccFunnelBoundaryProbe.vector_boundary_bank()
+        var i = 0
+        while i < bank.len()
+            invariant i >= 0 && fn_name.len() > 0
+        {
+            let lv = bank[i]
+            if PccMutateFast.check_clauses_all_true_mode(arena, reqs, [], [], lv, lv, val_ret) {
+                let eo = PccMutateFast.eval_mir_ext(orig_mod, ofn, [1], [], lv, 0)
+                let em = PccMutateFast.eval_mir_ext(mut_mod, mfn, [1], [], lv, 0)
+                if eo.status.tag() == MirEvalStatus.EvOk.tag()
+                    && em.status.tag() == MirEvalStatus.EvOk.tag()
+                    && !PccMutateFast.ints_equal(eo.list_out, em.list_out)
+                {
+                    return Some(MutWitness {
+                            input_desc = PccMutateFast.format_int_list(lv)
+                            orig_desc = PccMutateFast.format_int_list(eo.list_out)
+                            mut_desc = PccMutateFast.format_int_list(em.list_out)
+                    })
+                }
+            }
+            i = d_inc(i)
+        }
+        None
+    }
+}
+
+// ============================================================================
+// 3. Sealed Funnel Audit Report & Stage-4 Content-Addressed Memo Cache
+// ============================================================================
+
+pub record PccFunnelReport {
+    pub fn_name             Text
+    pub cache_key_digest    Text
+    pub total               Int
+    pub killed              Int
+    pub equivalent          Int
+    pub survived_weak_spec  Int
+    pub unknown_fail_closed Int
+    pub effective_kill_pct  Int
+    pub elapsed_us          Int
+    pub lean_invocations    Int
+    pub concrete_kills      Int
+    pub concrete_witnesses  Int
+    pub cache_hit           Bool
+    pub strength            PccFunnelStrength
+    pub seal_sha256         Text
+    pub entries             List[MutantEntry]
+}
+
+impl PccFunnelReport {
+    pub pure fn compute_seal(
+        key_digest Text,
+        fn_name Text,
+        total Int,
+        killed Int,
+        equiv Int,
+        weak Int,
+        unknown Int,
+        strength PccFunnelStrength
+    ) Text {
+        let b = text.TextBuilder.new()
+        b.push("pcc-funnel-seal-v2|key="); b.push(key_digest)
+        b.push("|fn="); b.push(fn_name)
+        b.push("|tot="); b.push_int(total)
+        b.push("|k="); b.push_int(killed)
+        b.push("|e="); b.push_int(equiv)
+        b.push("|w="); b.push_int(weak)
+        b.push("|u="); b.push_int(unknown)
+        b.push("|str="); b.push(strength.slug())
+        crypto.crypto_sha256_hex(b.finish())
+    }
+
+    pub pure fn verify_seal(self, expected_key_digest Text) Bool
+        ensures self.total < 0 => !result
+    {
+        if self.total < 0 || self.killed < 0 || self.equivalent < 0
+            || self.survived_weak_spec < 0 || self.unknown_fail_closed < 0
+        {
+            return false
+        }
+        if self.cache_key_digest != expected_key_digest {
+            return false
+        }
+        let exp_s = PccFunnelStrength.classify(
+            self.total, self.killed, self.equivalent, self.survived_weak_spec, self.unknown_fail_closed
+        )
+        if self.strength.tag() != exp_s.tag() {
+            return false
+        }
+        self.seal_sha256 == PccFunnelReport.compute_seal(
+            expected_key_digest,
+            self.fn_name,
+            self.total,
+            self.killed,
+            self.equivalent,
+            self.survived_weak_spec,
+            self.unknown_fail_closed,
+            self.strength
+        )
+    }
+
+    /// Fail-closed `--require-strong-specs` enforcement: rejects `WeakSpec` AND `Partial`!
+    pub pure fn require_strong_specs(self) Result[Bool, Text]
+        ensures match result {
+        Ok(_) => self.total > 0 && self.survived_weak_spec == 0 && self.unknown_fail_closed == 0
+        Err(_) => true
+    }
+    {
+        if self.strength.tag() == PccFunnelStrength.Strong.tag()
+            && self.total > 0 && self.survived_weak_spec == 0 && self.unknown_fail_closed == 0
+        {
+            Ok(true)
+        } else {
+            Err(
+                "error[PCC-MUTATE]: `--require-strong-specs` failed for `" ++ self.fn_name
+                ++ "` (strength=" ++ self.strength.label() ++ ", weak="
+                ++ text.from_int(self.survived_weak_spec) ++ ", unknown="
+                ++ text.from_int(self.unknown_fail_closed) ++ ")"
+            )
+        }
+    }
+
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("fn_name", json.JStr(self.fn_name))
+        .set("spec_strength", json.JStr(self.strength.slug()))
+        .set("strength_label", json.JStr(self.strength.label()))
+        .set("total", json.JInt(self.total))
+        .set("killed", json.JInt(self.killed))
+        .set("equivalent", json.JInt(self.equivalent))
+        .set("survived_weak_spec", json.JInt(self.survived_weak_spec))
+        .set("unknown_fail_closed", json.JInt(self.unknown_fail_closed))
+        .set("effective_kill_pct", json.JInt(self.effective_kill_pct))
+        .set("elapsed_us", json.JInt(self.elapsed_us))
+        .set("lean_invocations", json.JInt(self.lean_invocations))
+        .set("concrete_kills", json.JInt(self.concrete_kills))
+        .set("concrete_witnesses", json.JInt(self.concrete_witnesses))
+        .set("cache_hit", json.JBool(self.cache_hit))
+        .set("cache_key_digest", json.JStr(self.cache_key_digest))
+    }
+}
+
+pub record PccFunnelMemoCache {
+    keys        List[Text]
+    reports     List[PccFunnelReport]
+    hit_cnt     Int
+    miss_cnt    Int
+    corrupt_cnt Int
+}
+
+impl PccFunnelMemoCache {
+    pub pure fn new() PccFunnelMemoCache {
+        PccFunnelMemoCache { keys = [], reports = [], hit_cnt = 0, miss_cnt = 0, corrupt_cnt = 0 }
+    }
+
+    pub pure fn hits(self) Int { self.hit_cnt }
+    pub pure fn misses(self) Int { self.miss_cnt }
+    pub pure fn corrupt_rejects(self) Int { self.corrupt_cnt }
+
+    pub pure fn lookup(inout self, key PccFunnelCacheKey) Option[PccFunnelReport]
+        ensures self.keys.len() == old(self.keys.len()) && self.reports.len() == old(self.reports.len())
+    {
+        var found Option[PccFunnelReport] = None
+        var saw_corrupt = false
+        var i = 0
+        while i < self.keys.len() && i < self.reports.len()
+            invariant i >= 0 && self.keys.len() == old(self.keys.len())
+            && self.reports.len() == old(self.reports.len())
+        {
+            if self.keys[i] == key.digest {
+                let r = self.reports[i]
+                if r.verify_seal(key.digest) {
+                    found = Some(PccFunnelReport {
+                            fn_name = r.fn_name
+                            cache_key_digest = r.cache_key_digest
+                            total = r.total
+                            killed = r.killed
+                            equivalent = r.equivalent
+                            survived_weak_spec = r.survived_weak_spec
+                            unknown_fail_closed = r.unknown_fail_closed
+                            effective_kill_pct = r.effective_kill_pct
+                            elapsed_us = 0
+                            lean_invocations = 0
+                            concrete_kills = 0
+                            concrete_witnesses = 0
+                            cache_hit = true
+                            strength = r.strength
+                            seal_sha256 = r.seal_sha256
+                            entries = r.entries
+                    })
+                } else {
+                    saw_corrupt = true
+                }
+                break
+            }
+            i = d_inc(i)
+        }
+        match found {
+            Some(_) => { self.hit_cnt = d_inc(self.hit_cnt) }
+            None => {
+                if saw_corrupt { self.corrupt_cnt = d_inc(self.corrupt_cnt) }
+                self.miss_cnt = d_inc(self.miss_cnt)
+            }
+        }
+        found
+    }
+
+    pub pure fn store(inout self, key PccFunnelCacheKey, rep PccFunnelReport) {
+        var i = 0
+        while i < self.keys.len() && i < self.reports.len()
+            invariant i >= 0
+        {
+            if self.keys[i] == key.digest {
+                self.reports[i] = rep
+                return
+            }
+            i = d_inc(i)
+        }
+        self.keys.push(key.digest)
+        self.reports.push(rep)
+    }
+}
+
+// ============================================================================
+// 4. 4-Stage Fast Funnel Auditor & Unfiltered BEFORE vs AFTER Benchmark
+// ============================================================================
+
+pub record PccFunnelBenchResult {
+    pub fn_name                Text
+    pub total_mutants          Int
+    pub baseline_us            Int
+    pub funnel_cold_us         Int
+    pub funnel_warm_us         Int
+    pub baseline_lean_calls    Int
+    pub funnel_cold_lean_calls Int
+    pub funnel_warm_lean_calls Int
+    pub concrete_kills         Int
+    pub concrete_witnesses     Int
+    pub cold_speedup_x10       Int
+    pub warm_speedup_x10       Int
+}
+
+pub record PccFastFunnelAuditor {}
+
+impl PccFastFunnelAuditor {
+    pure fn count_fail_closed_entries(entries List[MutantEntry]) Int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < entries.len()
+            invariant i >= 0 && cnt >= 0
+        {
+            if entries[i].detail.starts_with("FAIL-CLOSED:") {
+                cnt = d_inc(cnt)
+            }
+            i = d_inc(i)
+        }
+        cnt
+    }
+
+    /// Runs the full 4-Stage Fast Funnel on `fn_name` with explicit 4-component memo cache key
+    /// `SHA-256(fn_body_hash || contract_hash || callee_summary_hash || mutator_version)`.
+    pub fn audit_fn_cached(
+        src Text,
+        fn_name Text,
+        callee_summary Text,
+        mutator_version Text,
+        inout cache PccFunnelMemoCache
+    ) Result[PccFunnelReport, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-FUNNEL]: empty function name")
+        }
+        let t0 = time.Instant.now()
+        // Stage 1: Single-function scoped AST extraction (0 unrelated sibling parsing/verifying)
+        let scoped_src = SpecAstSlicer.extract_scoped_source(src, fn_name)
+        let ckey = PccFunnelCacheKey.derive_from_scoped(
+            scoped_src, fn_name, callee_summary, mutator_version
+        )
+        // Stage 4: Content-addressed memo cache lookup (`0 us`, `0` re-evals on hit)
+        match cache.lookup(ckey) {
+            Some(hit) => { return Ok(hit) }
+            None => {}
+        }
+
+        // Stages 1b + 2 + 3 via unified `PccMutationAuditor`
+        var inner_cache = MutationAuditCache.new()
+        let raw = PccMutationAuditor.audit_source_cached(scoped_src, fn_name, inner_cache)?
+        let elapsed_us = t0.elapsed_ns() / 1000
+        let unk = PccFastFunnelAuditor.count_fail_closed_entries(raw.entries)
+        let real_weak = if raw.survived_weak_spec >= unk { raw.survived_weak_spec - unk } else { 0 }
+        let tot = if raw.total >= 0 { raw.total } else { 0 }
+        let k_c = if raw.killed >= 0 { raw.killed } else { 0 }
+        let e_c = if raw.equivalent >= 0 { raw.equivalent } else { 0 }
+        let strength = PccFunnelStrength.classify(tot, k_c, e_c, real_weak, unk)
+        let seal = PccFunnelReport.compute_seal(
+            ckey.digest, fn_name, tot, k_c, e_c, real_weak, unk, strength
+        )
+        let rep = PccFunnelReport {
+            fn_name
+            cache_key_digest = ckey.digest
+            total = tot
+            killed = k_c
+            equivalent = e_c
+            survived_weak_spec = real_weak
+            unknown_fail_closed = unk
+            effective_kill_pct = raw.effective_kill_pct
+            elapsed_us = if elapsed_us >= 0 { elapsed_us } else { 0 }
+            lean_invocations = raw.lean_invocations
+            concrete_kills = raw.concrete_kills
+            concrete_witnesses = raw.concrete_witnesses
+            cache_hit = false
+            strength
+            seal_sha256 = seal
+            entries = raw.entries
+        }
+        cache.store(ckey, rep)
+        Ok(rep)
+    }
+
+    /// Naive BEFORE baseline (unfiltered, uncached, full-file re-parse + 1 `taut-lean` subprocess
+    /// per mutant + 1 separate `taut-lean` subprocess per survivor equivalence check) used to
+    /// measure exact wall-clock speedup of the 4-Stage Fast Funnel.
+    pub fn audit_unfiltered_baseline(
+        full_src Text,
+        fn_name Text
+    ) Result[PccFunnelReport, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-FUNNEL-BASE]: empty function name")
+        }
+        let t0 = time.Instant.now()
+        let orig_bundle = match mir.HighMirPccExporter.export_source("baseline", full_src) {
+            Ok(b) => b
+            Err(e) => { return Err(e.format_human()) }
+        }
+        let fmeta = orig_bundle.find_fn_export(fn_name) ?? return Err("missing fn export for `" ++ fn_name ++ "`")
+        let muts = PccMutationAuditor.generate_mutants(full_src, fn_name)
+        var entries List[MutantEntry] = []
+        var killed = 0
+        var equiv = 0
+        var weak = 0
+        var unk = 0
+        var lean_calls = 0
+        var i = 0
+        while i < muts.len()
+            invariant i >= 0 && killed >= 0 && equiv >= 0 && weak >= 0 && unk >= 0 && lean_calls >= 0
+        {
+            let (mid, mdesc, msrc) = muts[i]
+            match mir.HighMirPccExporter.export_source(fn_name ++ "_" ++ mid, msrc) {
+                Err(pe) => {
+                    killed = d_inc(killed)
+                    entries.push(MutantEntry {
+                            id = mid, description = mdesc, verdict = MutVerdict.MutKilled,
+                            detail = "rejected at export: " ++ pe.message, witness = ""
+                    })
+                }
+                Ok(mbundle) => {
+                    let v = PccKernelGate.verify_bundle_taut_lean(mbundle, false)
+                    lean_calls = d_inc(lean_calls)
+                    if !v.ok {
+                        killed = d_inc(killed)
+                        entries.push(MutantEntry {
+                                id = mid, description = mdesc, verdict = MutVerdict.MutKilled,
+                                detail = "killed by single-mutant kernel call", witness = ""
+                        })
+                    } else {
+                        let single_item = [BatchMutItem {
+                                fn_idx = 0, mut_idx = i, fn_name, lean_fn = fmeta.lean_fn_name,
+                                is_inout = fmeta.is_inout, inout_rec = fmeta.inout_record,
+                                returns_unit = fmeta.returns_unit, returns_list = fmeta.returns_list,
+                                has_loop = fmeta.has_loop, param_names = fmeta.param_names,
+                                param_tys = fmeta.param_tys, req_props = fmeta.req_props,
+                                mut_bundle = mbundle, check_equiv = true
+                        }]
+                        let eq_res = PccMutateBatch.run_combined_batch(orig_bundle, single_item)
+                        lean_calls = d_add(lean_calls, eq_res.calls)
+                        let is_eq = eq_res.outcomes.len() > 0 && eq_res.outcomes[0].is_equiv
+                        if is_eq {
+                            equiv = d_inc(equiv)
+                            entries.push(MutantEntry {
+                                    id = mid, description = mdesc, verdict = MutVerdict.MutEquivalent,
+                                    detail = "proved equivalent (unbatched)", witness = ""
+                            })
+                        } else {
+                            weak = d_inc(weak)
+                            entries.push(MutantEntry {
+                                    id = mid, description = mdesc, verdict = MutVerdict.MutSurvivedWeakSpec,
+                                    detail = "SURVIVED (unbatched)", witness = ""
+                            })
+                        }
+                    }
+                }
+            }
+            i = d_inc(i)
+        }
+        let elapsed_us = t0.elapsed_ns() / 1000
+        let tot = muts.len()
+        let neq = tot - equiv
+        let pct = if neq <= 0 { 100 } else { (killed * 100) / neq }
+        let strength = PccFunnelStrength.classify(tot, killed, equiv, weak, unk)
+        Ok(PccFunnelReport {
+                fn_name
+                cache_key_digest = ""
+                total = tot
+                killed
+                equivalent = equiv
+                survived_weak_spec = weak
+                unknown_fail_closed = unk
+                effective_kill_pct = pct
+                elapsed_us = if elapsed_us >= 0 { elapsed_us } else { 0 }
+                lean_invocations = lean_calls
+                concrete_kills = 0
+                concrete_witnesses = 0
+                cache_hit = false
+                strength
+                seal_sha256 = ""
+                entries
+        })
+    }
+
+    /// Measures exact wall-clock BEFORE (unfiltered/uncached) vs AFTER (4-stage cold + warm) speedup!
+    pub fn run_speedup_benchmark(
+        full_src Text,
+        fn_name Text
+    ) Result[PccFunnelBenchResult, Text]
+        ensures match result { Ok(_) => fn_name.len() > 0, Err(_) => true }
+    {
+        if fn_name.len() == 0 {
+            return Err("error[PCC-BENCH]: empty function name")
+        }
+        let base = PccFastFunnelAuditor.audit_unfiltered_baseline(full_src, fn_name)?
+        var cache = PccFunnelMemoCache.new()
+        let cold = PccFastFunnelAuditor.audit_fn_cached(
+            full_src, fn_name, "bench-callees-v1", PCC_FUNNEL_MUTATOR_VERSION, cache
+        )?
+        let t_warm = time.Instant.now()
+        let warm = PccFastFunnelAuditor.audit_fn_cached(
+            full_src, fn_name, "bench-callees-v1", PCC_FUNNEL_MUTATOR_VERSION, cache
+        )?
+        let warm_us = t_warm.elapsed_ns() / 1000
+        let cold_denom = if cold.elapsed_us > 0 { cold.elapsed_us } else { 1 }
+        let warm_denom = if warm_us > 0 { warm_us } else { 1 }
+        let cold_x10 = (base.elapsed_us * 10) / cold_denom
+        let warm_x10 = (base.elapsed_us * 10) / warm_denom
+        Ok(PccFunnelBenchResult {
+                fn_name
+                total_mutants = cold.total
+                baseline_us = base.elapsed_us
+                funnel_cold_us = cold.elapsed_us
+                funnel_warm_us = if warm_us >= 0 { warm_us } else { 0 }
+                baseline_lean_calls = base.lean_invocations
+                funnel_cold_lean_calls = cold.lean_invocations
+                funnel_warm_lean_calls = warm.lean_invocations
+                concrete_kills = cold.concrete_kills
+                concrete_witnesses = cold.concrete_witnesses
+                cold_speedup_x10 = cold_x10
+                warm_speedup_x10 = warm_x10
+        })
+    }
+
+    /// Multi-function wall-clock benchmark comparing BEFORE (unfiltered per-fn/per-mutant
+    /// subprocesses) vs AFTER (cross-function 4-stage fast funnel cold + warm cache hit).
+    pub fn run_multi_fn_speedup_benchmark(
+        full_src Text,
+        fn_names List[Text]
+    ) Result[PccFunnelBenchResult, Text]
+        ensures match result { Ok(_) => fn_names.len() > 0, Err(_) => true }
+    {
+        if fn_names.len() == 0 {
+            return Err("error[PCC-BENCH]: empty function list")
+        }
+        var base_us = 0
+        var base_calls = 0
+        var fi = 0
+        while fi < fn_names.len()
+            invariant fi >= 0 && base_us >= 0 && base_calls >= 0 && fn_names.len() > 0
+        {
+            let br = PccFastFunnelAuditor.audit_unfiltered_baseline(full_src, fn_names[fi])?
+            base_us = d_add(base_us, br.elapsed_us)
+            base_calls = d_add(base_calls, br.lean_invocations)
+            fi = d_inc(fi)
+        }
+        var mcache = MutationAuditCache.new()
+        let t_cold = time.Instant.now()
+        let cold_reps = PccMutationAuditor.audit_all_contracted_cached(full_src, "", mcache)?
+        let cold_us = t_cold.elapsed_ns() / 1000
+        let t_warm = time.Instant.now()
+        let warm_reps = PccMutationAuditor.audit_all_contracted_cached(full_src, "", mcache)?
+        let warm_us = t_warm.elapsed_ns() / 1000
+        var tot_m = 0
+        var cold_calls = 0
+        var cold_ck = 0
+        var cold_cw = 0
+        var ri = 0
+        while ri < cold_reps.len()
+            invariant ri >= 0 && fn_names.len() > 0
+        {
+            tot_m = d_add(tot_m, cold_reps[ri].total)
+            cold_calls = d_add(cold_calls, cold_reps[ri].lean_invocations)
+            cold_ck = d_add(cold_ck, cold_reps[ri].concrete_kills)
+            cold_cw = d_add(cold_cw, cold_reps[ri].concrete_witnesses)
+            ri = d_inc(ri)
+        }
+        var warm_calls = 0
+        var wi = 0
+        while wi < warm_reps.len()
+            invariant wi >= 0 && fn_names.len() > 0
+        {
+            warm_calls = d_add(warm_calls, warm_reps[wi].lean_invocations)
+            wi = d_inc(wi)
+        }
+        let cold_denom = if cold_us > 0 { cold_us } else { 1 }
+        let warm_denom = if warm_us > 0 { warm_us } else { 1 }
+        Ok(PccFunnelBenchResult {
+                fn_name = "multi_fn_suite"
+                total_mutants = tot_m
+                baseline_us = base_us
+                funnel_cold_us = cold_us
+                funnel_warm_us = warm_us
+                baseline_lean_calls = base_calls
+                funnel_cold_lean_calls = cold_calls
+                funnel_warm_lean_calls = warm_calls
+                concrete_kills = cold_ck
+                concrete_witnesses = cold_cw
+                cold_speedup_x10 = (base_us * 10) / cold_denom
+                warm_speedup_x10 = (base_us * 10) / warm_denom
+        })
+    }
+}

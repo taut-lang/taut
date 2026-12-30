@@ -1,0 +1,327 @@
+// packages/taut-compiler/driver/pcc_xverify_funnel_test.taut
+// End-to-End FTDD Regression, Adversarial & Speedup Benchmark Suite for `taut#465`:
+//   1. Weak sort (`is_sorted + len` only) caught as `WeakSpec` via `ElementOverwrite`
+//      vs strong sort (`+ permutation/conservation`) passing as `Strong` (`require_strong_specs`)
+//   2. Equivalent mutant (`>` vs `>=`) filtered cleanly (0 false `WeakSpec` alarms)
+//   3. Stage-4 `SHA-256(fn_body || contract || callee_summary || mutator_version)` cache hit
+//      (`0 us` / `0` re-evals) + 1-char invalidation on all 4 fields + tamper-seal rejection
+//   4. Live BEFORE (unfiltered/uncached per-mutant subprocesses) vs AFTER (4-stage fast funnel
+//      cold + warm) wall-clock speedup benchmark!
+
+import std.os.io
+import std.text
+
+@test
+fn test_pcc_funnel_1_weak_vs_strong_sort_and_require_strong_specs() {
+    let weak_sort = """
+pub record Arr2 {
+    pub a0     Int
+    pub a1     Int
+    pub length Int
+}
+
+pub fn sort2_weak_no_perm(inout a Arr2)
+    requires a.a0 >= 0 && a.a1 >= 0 && a.length == 2
+    ensures a.length == old(a.length)
+    ensures a.a0 <= a.a1
+{
+    if a.a0 > a.a1 {
+        let tmp = a.a0
+        a.a0 = a.a1
+        a.a1 = tmp
+    }
+}
+"""
+    var cache = PccFunnelMemoCache.new()
+    let r_weak = match PccFastFunnelAuditor.audit_fn_cached(
+        weak_sort, "sort2_weak_no_perm", "no-callees", PCC_FUNNEL_MUTATOR_VERSION, cache
+    ) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("weak sort funnel error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert r_weak.strength == PccFunnelStrength.WeakSpec
+    assert r_weak.survived_weak_spec >= 1
+    assert r_weak.concrete_witnesses >= 1
+    assert r_weak.require_strong_specs().is_err()
+
+    // Strong sort (`sorted + len + sum conservation + exact permutation`) -> `Strong`!
+    let strong_sort = """
+pub record Arr2 {
+    pub a0     Int
+    pub a1     Int
+    pub length Int
+}
+
+pub fn sort2_strong_perm(inout a Arr2)
+    requires a.a0 >= 0 && a.a1 >= 0 && a.length == 2
+    ensures a.length == old(a.length)
+    ensures a.a0 <= a.a1
+    ensures a.a0 + a.a1 == old(a.a0) + old(a.a1)
+    ensures (a.a0 == old(a.a0) && a.a1 == old(a.a1)) || (a.a0 == old(a.a1) && a.a1 == old(a.a0))
+{
+    if a.a0 > a.a1 {
+        let tmp = a.a0
+        a.a0 = a.a1
+        a.a1 = tmp
+    }
+}
+"""
+    let r_strong = match PccFastFunnelAuditor.audit_fn_cached(
+        strong_sort, "sort2_strong_perm", "no-callees", PCC_FUNNEL_MUTATOR_VERSION, cache
+    ) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("strong sort funnel error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert r_strong.strength == PccFunnelStrength.Strong
+    assert r_strong.survived_weak_spec == 0
+    assert r_strong.unknown_fail_closed == 0
+    assert r_strong.equivalent >= 1
+    assert r_strong.effective_kill_pct == 100
+    assert r_strong.require_strong_specs().is_ok()
+    assert r_strong.to_json_value().stringify().contains("\"spec_strength\":\"strong\"")
+}
+
+@test
+fn test_pcc_funnel_2_stage4_4component_cache_hit_invalidation_and_tamper() {
+    let base_src = """
+pub pure fn sibling_untouched(z Int) Int
+    ensures result == z + 10
+{
+    z + 10
+}
+
+pub pure fn clamp_nonneg(x Int) Int
+    requires x >= -1000 && x <= 1000
+    ensures result >= 0
+    ensures x < 0 => result == 0
+    ensures x >= 0 => result == x
+{
+    if x < 0 { 0 } else { x }
+}
+"""
+    var cache = PccFunnelMemoCache.new()
+    // 1. Cold run: miss -> runs 4-stage funnel -> stores sealed Strong report
+    let r_cold = match PccFastFunnelAuditor.audit_fn_cached(
+        base_src, "clamp_nonneg", "callee_sum_v1", PCC_FUNNEL_MUTATOR_VERSION, cache
+    ) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("clamp_nonneg cold error: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert !r_cold.cache_hit
+    assert r_cold.strength == PccFunnelStrength.Strong
+    assert r_cold.equivalent >= 1
+    assert cache.misses() == 1 && cache.hits() == 0
+
+    // 2. Warm run (unchanged function — even if unrelated sibling changed!): 0 us, 0 Lean calls!
+    let sibling_edited = base_src.replace_all("z + 10", "z + 20")
+    let r_warm = match PccFastFunnelAuditor.audit_fn_cached(
+        sibling_edited, "clamp_nonneg", "callee_sum_v1", PCC_FUNNEL_MUTATOR_VERSION, cache
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert r_warm.cache_hit && r_warm.elapsed_us == 0 && r_warm.lean_invocations == 0
+    assert r_warm.strength == PccFunnelStrength.Strong
+    assert cache.hits() == 1
+
+    // 3. 1-char contract weakening MUST invalidate cache and re-detect `WeakSpec`!
+    let contract_weakened = base_src.replace_all("    ensures x >= 0 => result == x\n", "")
+    let r_cweak = match PccFastFunnelAuditor.audit_fn_cached(
+        contract_weakened, "clamp_nonneg", "callee_sum_v1", PCC_FUNNEL_MUTATOR_VERSION, cache
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !r_cweak.cache_hit
+    assert r_cweak.strength == PccFunnelStrength.WeakSpec
+    assert r_cweak.require_strong_specs().is_err()
+
+    // 4. 1-char body change, callee summary change, and mutator version bump ALL invalidate cache!
+    let body_changed = base_src.replace_all("if x < 0 { 0 } else { x }", "if x <= -1 { 0 } else { x }")
+    let r_body = match PccFastFunnelAuditor.audit_fn_cached(
+        body_changed, "clamp_nonneg", "callee_sum_v1", PCC_FUNNEL_MUTATOR_VERSION, cache
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !r_body.cache_hit && r_body.strength == PccFunnelStrength.Strong
+
+    let r_callee = match PccFastFunnelAuditor.audit_fn_cached(
+        base_src, "clamp_nonneg", "callee_sum_v2", PCC_FUNNEL_MUTATOR_VERSION, cache
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !r_callee.cache_hit && r_callee.strength == PccFunnelStrength.Strong
+
+    let r_mver = match PccFastFunnelAuditor.audit_fn_cached(
+        base_src, "clamp_nonneg", "callee_sum_v1", "pcc-spec-mutate-funnel-v3", cache
+    ) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert !r_mver.cache_hit && r_mver.strength == PccFunnelStrength.Strong
+
+    // 5. Negative control: forged cache entry with wrong seal fails closed!
+    let scoped = SpecAstSlicer.extract_scoped_source(base_src, "clamp_nonneg")
+    let k_base = PccFunnelCacheKey.derive_from_scoped(
+        scoped, "clamp_nonneg", "callee_sum_v1", PCC_FUNNEL_MUTATOR_VERSION
+    )
+    let forged = PccFunnelReport {
+        fn_name = "clamp_nonneg"
+        cache_key_digest = k_base.digest
+        total = 5
+        killed = 0
+        equivalent = 0
+        survived_weak_spec = 1
+        unknown_fail_closed = 0
+        effective_kill_pct = 0
+        elapsed_us = 0
+        lean_invocations = 0
+        concrete_kills = 0
+        concrete_witnesses = 0
+        cache_hit = false
+        strength = PccFunnelStrength.Strong
+        seal_sha256 = r_cold.seal_sha256
+        entries = []
+    }
+    cache.store(k_base, forged)
+    assert cache.lookup(k_base).is_none()
+    assert cache.corrupt_rejects() >= 1
+}
+
+@test
+fn test_pcc_funnel_3_live_before_vs_after_speedup_benchmark() {
+    // Realistic multi-function file where target `clamp_range` has 10+ mutants plus 4 untouched siblings!
+    let bench_src = """
+pub pure fn helper_sib1(a Int, b Int) Int
+    requires a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000
+    ensures result >= a && result >= b
+{
+    if a >= b { a } else { b }
+}
+
+pub pure fn helper_sib2(a Int, b Int) Int
+    requires a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000
+    ensures result <= a && result <= b
+{
+    if a <= b { a } else { b }
+}
+
+pub pure fn helper_sib3(x Int) Int
+    requires x >= -1000 && x <= 1000
+    ensures result >= 0
+{
+    if x < 0 { 0 - x } else { x }
+}
+
+pub pure fn helper_sib4(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result == x + x
+{
+    x + x
+}
+
+pub pure fn clamp_range(x Int, lo Int, hi Int) Int
+    requires lo <= hi && x >= -1000 && x <= 1000 && lo >= -1000 && hi <= 1000
+    ensures result >= lo && result <= hi
+    ensures x < lo => result == lo
+    ensures x > hi => result == hi
+    ensures x >= lo && x <= hi => result == x
+{
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+"""
+    let bench = match PccFastFunnelAuditor.run_speedup_benchmark(bench_src, "clamp_range") {
+        Ok(b) => b
+        Err(e) => {
+            io.println("speedup benchmark error: " ++ e)
+            assert false
+            return
+        }
+    }
+    io.println(
+        "BENCH_4STAGE_FUNNEL: fn=" ++ bench.fn_name
+        ++ " mutants=" ++ text.from_int(bench.total_mutants)
+        ++ " | BEFORE(unfiltered): " ++ text.from_int(bench.baseline_us) ++ "us (lean_calls="
+        ++ text.from_int(bench.baseline_lean_calls) ++ ")"
+        ++ " | AFTER(cold): " ++ text.from_int(bench.funnel_cold_us) ++ "us (lean_calls="
+        ++ text.from_int(bench.funnel_cold_lean_calls) ++ ", concrete_kills="
+        ++ text.from_int(bench.concrete_kills) ++ ", speedup="
+        ++ text.from_int(bench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(bench.cold_speedup_x10 % 10) ++ "x)"
+        ++ " | AFTER(warm): " ++ text.from_int(bench.funnel_warm_us) ++ "us (lean_calls="
+        ++ text.from_int(bench.funnel_warm_lean_calls) ++ ", speedup="
+        ++ text.from_int(bench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(bench.warm_speedup_x10 % 10) ++ "x)"
+    )
+    assert bench.total_mutants >= 6
+    assert bench.baseline_lean_calls >= 6
+    assert bench.funnel_cold_lean_calls <= 2
+    assert bench.funnel_warm_lean_calls == 0
+    assert bench.concrete_kills >= 4
+    assert bench.funnel_cold_us < bench.baseline_us
+    assert bench.funnel_warm_us < bench.funnel_cold_us
+
+    // Multi-function 5-fn benchmark (measuring cross-function Stage 1+2+3+4 speedup!)
+    let mbench = match PccFastFunnelAuditor.run_multi_fn_speedup_benchmark(
+        bench_src,
+        ["helper_sib1", "helper_sib2", "helper_sib3", "helper_sib4", "clamp_range"]
+    ) {
+        Ok(mb) => mb
+        Err(e) => {
+            io.println("multi-fn benchmark error: " ++ e)
+            assert false
+            return
+        }
+    }
+    io.println(
+        "BENCH_4STAGE_FUNNEL_MULTI: fns=5 mutants=" ++ text.from_int(mbench.total_mutants)
+        ++ " | BEFORE(unfiltered): " ++ text.from_int(mbench.baseline_us) ++ "us (lean_calls="
+        ++ text.from_int(mbench.baseline_lean_calls) ++ ")"
+        ++ " | AFTER(cold): " ++ text.from_int(mbench.funnel_cold_us) ++ "us (lean_calls="
+        ++ text.from_int(mbench.funnel_cold_lean_calls) ++ ", concrete_kills="
+        ++ text.from_int(mbench.concrete_kills) ++ ", speedup="
+        ++ text.from_int(mbench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.cold_speedup_x10 % 10) ++ "x)"
+        ++ " | AFTER(warm): " ++ text.from_int(mbench.funnel_warm_us) ++ "us (lean_calls="
+        ++ text.from_int(mbench.funnel_warm_lean_calls) ++ ", speedup="
+        ++ text.from_int(mbench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.warm_speedup_x10 % 10) ++ "x)"
+    )
+    assert mbench.total_mutants >= 20
+    assert mbench.baseline_lean_calls >= 20
+    assert mbench.funnel_cold_lean_calls <= 2
+    assert mbench.funnel_warm_lean_calls == 0
+    assert mbench.cold_speedup_x10 >= 100
+    assert mbench.funnel_warm_us < mbench.funnel_cold_us
+}

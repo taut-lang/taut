@@ -29,6 +29,8 @@ fn test_spec_mutator_generates_all_five_operators_and_skips_specs_and_tests() {
     var saw_const = false
     var saw_cond = false
     var saw_ret = false
+    var saw_stmt_del = false
+    var saw_elem_ow = false
     var i = 0
     while i < muts.len() {
         let m = muts[i]
@@ -39,6 +41,8 @@ fn test_spec_mutator_generates_all_five_operators_and_skips_specs_and_tests() {
             ConstPerturb => { saw_const = true }
             CondNegate => { saw_cond = true }
             ReturnPerturb => { saw_ret = true }
+            StmtDelete => { saw_stmt_del = true }
+            ElementOverwrite => { saw_elem_ow = true }
         }
         i = step_inc(i)
     }
@@ -47,6 +51,7 @@ fn test_spec_mutator_generates_all_five_operators_and_skips_specs_and_tests() {
     testing.assert_true(saw_const, "expected ConstPerturb mutant")
     testing.assert_true(saw_cond, "expected CondNegate mutant")
     testing.assert_true(saw_ret, "expected ReturnPerturb mutant")
+    testing.assert_true(!saw_stmt_del && !saw_elem_ow, "clamp_inc has no element writes or mutating stmts")
 }
 
 @test
@@ -251,10 +256,17 @@ fn test_p0_6_spec_mutate_enum_parse_and_score_json_fail_closed() {
     testing.assert_true(MutationOpKind.parse("const_perturb") == Some(MutationOpKind.ConstPerturb), "const_perturb")
     testing.assert_true(MutationOpKind.parse("cond_negate") == Some(MutationOpKind.CondNegate), "cond_negate")
     testing.assert_true(MutationOpKind.parse("return_perturb") == Some(MutationOpKind.ReturnPerturb), "return_perturb")
+    testing.assert_true(MutationOpKind.parse("stmt_delete") == Some(MutationOpKind.StmtDelete), "stmt_delete")
+    testing.assert_true(MutationOpKind.parse("elem_overwrite") == Some(MutationOpKind.ElementOverwrite), "elem_overwrite")
 
     testing.assert_true(MutantVerdict.parse("killed") == Some(MutantVerdict.Killed), "killed")
     testing.assert_true(MutantVerdict.parse("survived") == Some(MutantVerdict.Survived), "survived")
     testing.assert_true(MutantVerdict.parse("parse_error") == Some(MutantVerdict.SkippedParseErr), "parse_error")
+    testing.assert_true(MutantVerdict.parse("equivalent") == Some(MutantVerdict.Equivalent), "equivalent")
+    testing.assert_true(
+        MutantVerdict.parse("unknown_fail_closed") == Some(MutantVerdict.UnknownFailClosed),
+        "unknown_fail_closed"
+    )
 
     // Negative: unknown / empty / mismatched-case strings MUST fail closed to None
     testing.assert_true(MutationOpKind.parse("") == None, "empty op must return None")
