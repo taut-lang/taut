@@ -1,14 +1,17 @@
 /-
-  Taut Runtime Capacity-Growth Amortized O(1) Soundness (`proofs/lean4/RtListCapGrowthSoundness.lean`, `DEF-313`)
+  Taut Runtime Capacity-Growth Amortized O(1) & Zero-`+1`-Realloc Soundness
+  (`proofs/lean4/RtListCapGrowthSoundness.lean`, `DEF-313` + `DEF-314`)
   ==============================================================================================================
   Machine-checked in Lean 4.36.0 with ZERO `sorry`, ZERO custom `axiom`s, and ZERO Mathlib
   (standard axioms `[propext, Classical.choice, Quot.sound]` ONLY).
 
   Follows strict FTDD 4R (`Red Formal -> Green Formal -> Regression -> Ratchet`) for:
     - `packages/taut-rt/core/verified_math.taut`:
-        * `rt_next_list_cap`  (List / Flat-List capacity doubling up to `MAX_LIST_CAP = 268_435_456`)
-        * `rt_next_bytes_cap` (Bytes / TautBuf capacity doubling up to `MAX_BYTES_CAP = 1_073_741_824`)
+        * `rt_next_list_cap` / `rt_checked_next_list_cap` (List / Flat-List / Flat-POD-List growth up to `256M`)
+        * `rt_next_bytes_cap` / `rt_checked_next_bytes_cap` (Bytes / TautBuf growth up to `1 GiB`)
+        * `rt_checked_bytes_words` / `rt_checked_add_bounded` (zero silent down-clamp, OOB-free sizing)
         * `rt_checked_alloc_bytes` (overflow-free 64 GiB allocation sizing & fail-closed past `MAX_LIST_CAP`)
+    - Callers in `bytes_core.taut`, `buf_core.taut`, `list_core.taut`, `perceus_core.taut` (`DEF-314a/b/c`).
 
   Key verified properties:
     1. Red-Formal refutation of the unpatched `if c >= 134217728 { c = target }` cliff (`DEF-313`):
@@ -1518,7 +1521,767 @@ theorem thm_bytes_cap_extend_from_zero_past_half_jumps_to_max :
     rt_next_bytes_cap_buggy 0 536870913 = 536870913 := by
   decide
 
+-- =========================================================================
+-- Section 9: DEF-314 Red-Formal Counterexamples (Pre-Fix Upper-Cap Loopholes)
+-- =========================================================================
+
+/-- Exact model of clamping `verified_math.taut:rt_bytes_words` (silently clamps `n > 1 GiB` down to `1 GiB`). -/
+def rt_bytes_words_clamping (n extra : Int) : Int :=
+  let s := if n < 0 then 0 else if n > MAX_BYTES_CAP then MAX_BYTES_CAP else n
+  let w := (s + extra + 7) / 8
+  if w < 1 then 1 else w
+
+/-- Exact model of unpatched `buf_core.taut:rt_buf_grow` capacity computation (no `> 1 GiB` guard). -/
+def rt_buf_grow_buggy_next_cap (old_cap need : Int) : Int :=
+  let min_need := if need < 1 then 1 else need
+  rt_next_bytes_cap old_cap min_need
+
+/-- Exact model of unpatched `list_core.taut` CoW/slab fallback (`rt_rc_alloc(TAG_LIST, new_cap)` unguarded). -/
+def rt_list_cow_fallback_buggy_cap (old_cap min_needed : Int) : Int :=
+  rt_next_list_cap old_cap min_needed
+
+/-- Exact model of unpatched `perceus_core.taut:rt_freeze_wl_push` linear `+256` fallback above `536870912`. -/
+def rt_freeze_wl_buggy_next_cap (wl_cap : Int) : Int :=
+  if 0 ≤ wl_cap ∧ wl_cap ≤ HALF_MAX_BYTES_CAP then
+    if wl_cap < 128 then 256 else wl_cap * 2
+  else
+    wl_cap + 256
+
+/-- `DEF-314a` Red-Formal: `rt_bytes_words(1 GiB + 1, 0)` silently clamps down to `1 GiB` (`134217728 * 8 < 1073741825`),
+    causing heap buffer overflow on `taut_bytes_push` / `rt_bytes_append_raw` / `taut_bytes_filled`. -/
+theorem thm_red_def314a_bytes_words_silent_clamp_oob :
+    rt_bytes_words_clamping 1073741825 0 * 8 = 1073741824 ∧
+    rt_bytes_words_clamping 1073741825 0 * 8 < 1073741825 ∧
+    rt_next_bytes_cap 1073741824 1073741825 = 1073741825 ∧
+    rt_bytes_words_clamping (rt_next_bytes_cap 1073741824 1073741825) 0 * 8 < 1073741825 := by
+  decide
+
+/-- `DEF-314a` Red-Formal (universal): for EVERY `old_len ≥ 1 GiB`, unpatched `rt_bytes_push`
+    computes `new_cap = old_len + 1`, then silently clamps allocation to `1 GiB < old_len + 1` (OOB write!). -/
+theorem thm_red_def314a_bytes_push_past_1gib_heap_overflow (old_len : Int)
+    (h : MAX_BYTES_CAP ≤ old_len) :
+    let nc := rt_next_bytes_cap old_len (old_len + 1)
+    nc = old_len + 1 ∧ rt_bytes_words_clamping nc 0 * 8 < old_len + 1 := by
+  have hm : old_len + 1 > MAX_BYTES_CAP := by unfold MAX_BYTES_CAP at *; omega
+  have hnc : rt_next_bytes_cap old_len (old_len + 1) = old_len + 1 := by
+    unfold rt_next_bytes_cap; dsimp only; simp [hm]
+  dsimp only
+  rw [hnc]
+  refine ⟨rfl, ?_⟩
+  unfold rt_bytes_words_clamping MAX_BYTES_CAP at *
+  have hneg : ¬ (old_len + 1 < 0) := by omega
+  have hgt : old_len + 1 > 1073741824 := by omega
+  simp only [hneg, ite_false, hgt, ite_true]
+  omega
+
+/-- `DEF-314a` Red-Formal: `rt_str_concat` past `1 GiB` overflows payload + NUL terminator past `1 GiB + 8`. -/
+theorem thm_red_def314a_str_concat_past_1gib_heap_overflow :
+    let la : Int := 536870913
+    let lb : Int := 536870920
+    let total := la + lb
+    rt_bytes_words_clamping total 1 * 8 = 1073741832 ∧
+    rt_bytes_words_clamping total 1 * 8 < total + 1 := by
+  decide
+
+/-- `DEF-314b` Red-Formal: unpatched `buf_core.taut:rt_buf_grow` degrades to `+1` realloc at `1 GiB`
+    and silently masks negative/wrapped `need` to `1` instead of failing closed. -/
+theorem thm_red_def314b_buf_grow_plus1_and_neg_need_counterexample :
+    rt_buf_grow_buggy_next_cap 1073741824 1073741825 = 1073741825 ∧
+    rt_buf_grow_buggy_next_cap 1073741824 1073741825 = 1073741824 + 1 ∧
+    rt_buf_grow_buggy_next_cap 1024 (-1) = 1024 := by
+  decide
+
+/-- `DEF-314b` Red-Formal (universal): for EVERY `c ≥ 1 GiB`, unpatched `rt_buf_grow` degrades to
+    exact `+1` linear reallocs (`c -> c + 1`) forever above `1 GiB`. -/
+theorem thm_red_def314b_buf_grow_plus1_every_step_above_1gib (c : Int)
+    (h : MAX_BYTES_CAP ≤ c) :
+    rt_buf_grow_buggy_next_cap c (c + 1) = c + 1 := by
+  unfold rt_buf_grow_buggy_next_cap rt_next_bytes_cap MAX_BYTES_CAP at *
+  have h1 : ¬ (c + 1 < 1) := by omega
+  have h2 : c + 1 > 1073741824 := by omega
+  simp [h1, h2]
+
+/-- `DEF-314c` Red-Formal: unpatched `list_core.taut` CoW/slab fallback (`rt_rc_alloc(TAG_LIST, new_cap)`)
+    bypasses `rt_checked_alloc_bytes` and degrades to `+1` realloc for every `c ≥ MAX_LIST_CAP`. -/
+theorem thm_red_def314c_list_cow_fallback_bypasses_max_cap (c : Int)
+    (h : MAX_LIST_CAP ≤ c) :
+    rt_list_cow_fallback_buggy_cap c (c + 1) = c + 1 ∧
+    rt_list_cow_fallback_buggy_cap c (c + 1) > MAX_LIST_CAP ∧
+    rt_checked_alloc_bytes HDR_SIZE (rt_list_cow_fallback_buggy_cap c (c + 1)) 8 = -1 := by
+  have hpass : rt_list_cow_fallback_buggy_cap c (c + 1) = c + 1 := by
+    unfold rt_list_cow_fallback_buggy_cap
+    exact thm_list_cap_passthrough_above_max c (c + 1) (by unfold MAX_LIST_CAP at *; omega)
+  rw [hpass]
+  refine ⟨rfl, by unfold MAX_LIST_CAP at *; omega, ?_⟩
+  exact thm_checked_alloc_bytes_invalid_args_fail_closed HDR_SIZE (c + 1) 8
+    (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (by unfold MAX_LIST_CAP at *; omega))))))
+
+/-- Bonus `DEF-314` Red-Formal: unpatched `perceus_core.taut:rt_freeze_wl_push` degraded to linear `+256`
+    reallocs past `536870912` instead of failing closed like `rt_drop_wl_push_slow_abi`. -/
+theorem thm_red_def314_freeze_wl_linear_plus256_cliff (c : Int)
+    (h : HALF_MAX_BYTES_CAP < c) :
+    rt_freeze_wl_buggy_next_cap c = c + 256 ∧ rt_freeze_wl_buggy_next_cap c < 2 * c := by
+  unfold rt_freeze_wl_buggy_next_cap HALF_MAX_BYTES_CAP at *
+  have hnot : ¬ (0 ≤ c ∧ c ≤ 536870912) := by omega
+  simp only [hnot, ite_false]
+  exact ⟨trivial, by omega⟩
+
+-- =========================================================================
+-- Section 10: DEF-314a Green-Formal — `rt_checked_add_bounded` & `rt_checked_bytes_words`
+-- =========================================================================
+
+/-- Exact model of `packages/taut-rt/core/verified_math.taut:rt_checked_add_bounded`. -/
+def rt_checked_add_bounded (a b limit : Int) : Int :=
+  if a < 0 ∨ b < 0 ∨ a > limit ∨ b > limit - a then
+    -1
+  else
+    a + b
+
+/-- Exact model of `packages/taut-rt/core/verified_math.taut:rt_checked_bytes_words`. -/
+def rt_checked_bytes_words (n extra : Int) : Int :=
+  if n < 0 ∨ n > MAX_BYTES_CAP ∨ extra < 0 ∨ extra > 8 then
+    -1
+  else
+    let w := (n + extra + 7) / 8
+    if w < 1 then 1 else w
+
+/-- Universal Buffer-Capacity Sufficiency Invariant: any accepted word count MUST cover `n + extra` bytes
+    without silent downward clamping and stay within `MAX_BYTES_CAP + 8`. -/
+def bufferCapacitySufficient (w : Int → Int → Int) : Prop :=
+  ∀ n extra : Int,
+    w n extra ≠ -1 →
+    1 ≤ w n extra ∧
+    w n extra ≤ 134217729 ∧
+    n + extra ≤ w n extra * 8 ∧
+    w n extra * 8 ≤ MAX_BYTES_CAP + 8
+
+theorem thm_checked_add_bounded_fail_closed (a b limit : Int)
+    (hbad : a < 0 ∨ b < 0 ∨ a > limit ∨ b > limit - a) :
+    rt_checked_add_bounded a b limit = -1 := by
+  unfold rt_checked_add_bounded
+  simp [hbad]
+
+theorem thm_checked_add_bounded_exact_in_range (a b limit : Int)
+    (_hlim : 0 ≤ limit) (ha : 0 ≤ a) (hb : 0 ≤ b) (hal : a ≤ limit) (hbl : b ≤ limit - a) :
+    rt_checked_add_bounded a b limit = a + b ∧ 0 ≤ a + b ∧ a + b ≤ limit := by
+  unfold rt_checked_add_bounded
+  have hok : ¬ (a < 0 ∨ b < 0 ∨ a > limit ∨ b > limit - a) := by omega
+  simp only [hok, ite_false]
+  exact ⟨trivial, by omega, by omega⟩
+
+theorem thm_checked_add_bounded_no_i64_overflow (a b limit : Int)
+    (hlim0 : 0 ≤ limit) (hlim1 : limit ≤ MAX_BYTES_CAP)
+    (hok : rt_checked_add_bounded a b limit ≠ -1) :
+    rt_checked_add_bounded a b limit = a + b ∧
+    0 ≤ a + b ∧ a + b ≤ MAX_BYTES_CAP ∧ a + b < 2 ^ 63 := by
+  unfold rt_checked_add_bounded MAX_BYTES_CAP at *
+  have hnot : ¬ (a < 0 ∨ b < 0 ∨ a > limit ∨ b > limit - a) := by
+    intro hbad; simp [hbad] at hok
+  simp only [hnot, ite_false]
+  have hpow63 : (2 ^ 63 : Int) = 9223372036854775808 := by decide
+  exact ⟨trivial, by omega, by omega, by omega⟩
+
+theorem thm_checked_bytes_words_fail_closed (n extra : Int)
+    (hbad : n < 0 ∨ n > MAX_BYTES_CAP ∨ extra < 0 ∨ extra > 8) :
+    rt_checked_bytes_words n extra = -1 := by
+  unfold rt_checked_bytes_words
+  simp [hbad]
+
+theorem thm_checked_bytes_words_never_clamps_down (n extra : Int)
+    (hok : rt_checked_bytes_words n extra ≠ -1) :
+    n + extra ≤ rt_checked_bytes_words n extra * 8 := by
+  unfold rt_checked_bytes_words MAX_BYTES_CAP at *
+  have hnot : ¬ (n < 0 ∨ n > 1073741824 ∨ extra < 0 ∨ extra > 8) := by
+    intro hbad; simp [hbad] at hok
+  simp only [hnot, ite_false]
+  split <;> omega
+
+theorem thm_checked_bytes_words_exact_range (n extra : Int)
+    (hn0 : 0 ≤ n) (hn1 : n ≤ MAX_BYTES_CAP) (he0 : 0 ≤ extra) (he1 : extra ≤ 8) :
+    1 ≤ rt_checked_bytes_words n extra ∧
+    rt_checked_bytes_words n extra ≤ 134217729 ∧
+    n + extra ≤ rt_checked_bytes_words n extra * 8 ∧
+    rt_checked_bytes_words n extra * 8 ≤ n + extra + 8 := by
+  unfold rt_checked_bytes_words MAX_BYTES_CAP at *
+  have hnot : ¬ (n < 0 ∨ n > 1073741824 ∨ extra < 0 ∨ extra > 8) := by omega
+  simp only [hnot, ite_false]
+  split <;> omega
+
+theorem thm_checked_bytes_words_satisfies_sufficiency_invariant :
+    bufferCapacitySufficient rt_checked_bytes_words := by
+  intro n extra hok
+  by_cases hbad : n < 0 ∨ n > MAX_BYTES_CAP ∨ extra < 0 ∨ extra > 8
+  · exfalso
+    exact hok (thm_checked_bytes_words_fail_closed n extra hbad)
+  · have hr := thm_checked_bytes_words_exact_range n extra
+      (by omega) (by omega) (by omega) (by omega)
+    unfold MAX_BYTES_CAP at *
+    exact ⟨hr.1, hr.2.1, hr.2.2.1, by omega⟩
+
+theorem thm_checked_bytes_words_boundary_values :
+    rt_checked_bytes_words 0 0 = 1 ∧
+    rt_checked_bytes_words 0 1 = 1 ∧
+    rt_checked_bytes_words 1 0 = 1 ∧
+    rt_checked_bytes_words 8 0 = 1 ∧
+    rt_checked_bytes_words 9 0 = 2 ∧
+    rt_checked_bytes_words 1073741824 0 = 134217728 ∧
+    rt_checked_bytes_words 1073741824 1 = 134217729 ∧
+    rt_checked_bytes_words 1073741824 8 = 134217729 ∧
+    rt_checked_bytes_words (-1) 0 = -1 ∧
+    rt_checked_bytes_words 1073741825 0 = -1 ∧
+    rt_checked_bytes_words 1073741825 1 = -1 ∧
+    rt_checked_bytes_words 0 (-1) = -1 ∧
+    rt_checked_bytes_words 0 9 = -1 := by
+  decide
+
+theorem thm_str_concat_checked_never_overflows_buffer (la lb : Int)
+    (htot : rt_checked_add_bounded la lb MAX_BYTES_CAP ≠ -1) :
+    let total := rt_checked_add_bounded la lb MAX_BYTES_CAP
+    let w := rt_checked_bytes_words total 1
+    total = la + lb ∧
+    w ≠ -1 ∧
+    la + lb + 1 ≤ w * 8 ∧
+    w * 8 ≤ MAX_BYTES_CAP + 8 := by
+  have hadd := thm_checked_add_bounded_no_i64_overflow la lb MAX_BYTES_CAP
+    (by unfold MAX_BYTES_CAP; omega) (by omega) htot
+  dsimp only
+  rw [hadd.1]
+  have hr := thm_checked_bytes_words_exact_range (la + lb) 1 hadd.2.1 hadd.2.2.1 (by omega) (by omega)
+  unfold MAX_BYTES_CAP at *
+  exact ⟨rfl, by omega, by omega, by omega⟩
+
+-- =========================================================================
+-- Section 11: DEF-314a/b Green-Formal — `rt_checked_next_bytes_cap` (Zero `+1` Realloc)
+-- =========================================================================
+
+/-- Clean mathematical specification of `rt_checked_next_bytes_cap`. -/
+def rt_checked_next_bytes_cap (cap_bytes min_needed : Int) : Int :=
+  if min_needed < 0 ∨ min_needed > MAX_BYTES_CAP then
+    -1
+  else
+    rt_next_bytes_cap cap_bytes min_needed
+
+/-- Exact line-for-line mirror of `packages/taut-rt/core/verified_math.taut:rt_checked_next_bytes_cap`. -/
+def rt_checked_next_bytes_cap_taut (cap_bytes min_needed : Int) : Int :=
+  let clamped := if min_needed < 0 ∨ min_needed > MAX_BYTES_CAP then 0 else min_needed
+  let cf := rt_next_bytes_cap_taut cap_bytes clamped
+  if min_needed < 0 ∨ min_needed > MAX_BYTES_CAP then
+    -1
+  else if HALF_MAX_BYTES_CAP ≤ cap_bytes ∧ cap_bytes < MAX_BYTES_CAP ∧ cap_bytes < min_needed then
+    MAX_BYTES_CAP
+  else if 9 ≤ cap_bytes ∧ cap_bytes < HALF_MAX_BYTES_CAP ∧ cap_bytes < min_needed then
+    if cf < cap_bytes * 2 then cap_bytes * 2 else cf
+  else
+    cf
+
+/-- Universal Zero-`+1`-Realloc Invariant for `Bytes`/`TautBuf` across ALL `Int` inputs. -/
+def zeroPlusOneBytesInvariant (f : Int → Int → Int) : Prop :=
+  ∀ cap min_needed : Int,
+    0 ≤ cap → cap < min_needed →
+    f cap min_needed = -1 ∨
+    f cap min_needed = MAX_BYTES_CAP ∨
+    (f cap min_needed ≥ 2 * cap ∧ MIN_BYTES_CAP ≤ f cap min_needed ∧ f cap min_needed ≤ MAX_BYTES_CAP)
+
+theorem thm_checked_next_bytes_cap_fail_closed (cap_bytes min_needed : Int)
+    (hbad : min_needed < 0 ∨ min_needed > MAX_BYTES_CAP) :
+    rt_checked_next_bytes_cap cap_bytes min_needed = -1 := by
+  unfold rt_checked_next_bytes_cap
+  simp [hbad]
+
+theorem thm_checked_next_bytes_cap_in_range_bounds (cap_bytes min_needed : Int)
+    (hm0 : 0 ≤ min_needed) (hm1 : min_needed ≤ MAX_BYTES_CAP) :
+    MIN_BYTES_CAP ≤ rt_checked_next_bytes_cap cap_bytes min_needed ∧
+    min_needed ≤ rt_checked_next_bytes_cap cap_bytes min_needed ∧
+    rt_checked_next_bytes_cap cap_bytes min_needed ≤ MAX_BYTES_CAP := by
+  unfold rt_checked_next_bytes_cap
+  have hok : ¬ (min_needed < 0 ∨ min_needed > MAX_BYTES_CAP) := by omega
+  simp only [hok, ite_false]
+  have hsat := thm_bytes_cap_min_and_satisfies cap_bytes min_needed
+  exact ⟨hsat.1, hsat.2.1, hsat.2.2 hm1⟩
+
+theorem thm_checked_next_bytes_cap_geom_doubling_below_half (cap_bytes min_needed : Int)
+    (hm0 : 0 ≤ min_needed) (hm1 : min_needed ≤ MAX_BYTES_CAP)
+    (hcap : cap_bytes < HALF_MAX_BYTES_CAP) (hgrow : cap_bytes < min_needed) :
+    rt_checked_next_bytes_cap cap_bytes min_needed ≥ 2 * cap_bytes := by
+  unfold rt_checked_next_bytes_cap
+  have hok : ¬ (min_needed < 0 ∨ min_needed > MAX_BYTES_CAP) := by omega
+  simp only [hok, ite_false]
+  have hr := thm_bytes_cap_taut_ensures_ratchet cap_bytes min_needed
+    (by unfold HALF_MAX_BYTES_CAP MAX_BYTES_CAP at *; omega) hm1 hgrow
+  unfold HALF_MAX_BYTES_CAP MAX_BYTES_CAP at *
+  rcases hr with hmax | hge <;> omega
+
+theorem thm_checked_next_bytes_cap_upper_half_jumps_to_max (cap_bytes min_needed : Int)
+    (hlo : HALF_MAX_BYTES_CAP ≤ cap_bytes) (hhi : cap_bytes < MAX_BYTES_CAP)
+    (hgrow : cap_bytes < min_needed) (hm1 : min_needed ≤ MAX_BYTES_CAP) :
+    rt_checked_next_bytes_cap cap_bytes min_needed = MAX_BYTES_CAP := by
+  unfold rt_checked_next_bytes_cap
+  have hok : ¬ (min_needed < 0 ∨ min_needed > MAX_BYTES_CAP) := by
+    unfold HALF_MAX_BYTES_CAP MAX_BYTES_CAP at *; omega
+  simp only [hok, ite_false]
+  exact (thm_bytes_cap_512mib_single_jump_to_1gib cap_bytes min_needed hlo hgrow hm1).1
+
+theorem thm_checked_next_bytes_cap_zero_plus1_universal :
+    zeroPlusOneBytesInvariant rt_checked_next_bytes_cap := by
+  intro cap min_needed hcap0 hgrow
+  by_cases hbad : min_needed < 0 ∨ min_needed > MAX_BYTES_CAP
+  · exact Or.inl (thm_checked_next_bytes_cap_fail_closed cap min_needed hbad)
+  · have hm0 : 0 ≤ min_needed := by omega
+    have hm1 : min_needed ≤ MAX_BYTES_CAP := by omega
+    have hb := thm_checked_next_bytes_cap_in_range_bounds cap min_needed hm0 hm1
+    by_cases hhalf : cap < HALF_MAX_BYTES_CAP
+    · have hd := thm_checked_next_bytes_cap_geom_doubling_below_half cap min_needed hm0 hm1 hhalf hgrow
+      exact Or.inr (Or.inr ⟨hd, hb.1, hb.2.2⟩)
+    · have hltmax : cap < MAX_BYTES_CAP := by omega
+      have hj := thm_checked_next_bytes_cap_upper_half_jumps_to_max cap min_needed (by omega) hltmax hgrow hm1
+      exact Or.inr (Or.inl hj)
+
+/-- Direct proof answering "应该禁止退化成+1 realloc？":
+    for ALL `cap ≥ 0` (`cap ≠ MAX_BYTES_CAP - 1`) and ALL `min_needed > cap`,
+    `rt_checked_next_bytes_cap cap min_needed` NEVER returns `cap + 1`. -/
+theorem thm_checked_next_bytes_cap_forbids_plus1_step (cap min_needed : Int)
+    (hcap0 : 0 ≤ cap) (hnotlast : cap ≠ MAX_BYTES_CAP - 1) (hgrow : cap < min_needed) :
+    rt_checked_next_bytes_cap cap min_needed ≠ cap + 1 := by
+  have hinv := thm_checked_next_bytes_cap_zero_plus1_universal cap min_needed hcap0 hgrow
+  unfold MIN_BYTES_CAP MAX_BYTES_CAP at *
+  rcases hinv with hfail | hmax | ⟨h2, hmin, _⟩ <;> omega
+
+/-- Even starting from `cap = MAX_BYTES_CAP - 1`, a second `+1` step is impossible:
+    step 1 reaches `MAX_BYTES_CAP`, and step 2 MUST return `-1` (fail-closed abort). -/
+theorem thm_checked_next_bytes_cap_no_consecutive_plus1_ever (cap : Int)
+    (hcap0 : 0 ≤ cap) :
+    let c1 := rt_checked_next_bytes_cap cap (cap + 1)
+    c1 = cap + 1 → rt_checked_next_bytes_cap c1 (c1 + 1) = -1 := by
+  dsimp only
+  intro hc1
+  have hlast : cap = MAX_BYTES_CAP - 1 := by
+    by_cases heq : cap = MAX_BYTES_CAP - 1
+    · exact heq
+    · exfalso
+      exact thm_checked_next_bytes_cap_forbids_plus1_step cap (cap + 1) hcap0 heq (by omega) hc1
+  have hc1_max : rt_checked_next_bytes_cap cap (cap + 1) = MAX_BYTES_CAP := by omega
+  rw [hc1_max]
+  exact thm_checked_next_bytes_cap_fail_closed MAX_BYTES_CAP (MAX_BYTES_CAP + 1) (Or.inr (by omega))
+
+theorem thm_checked_next_bytes_cap_pairs_safely_with_checked_words (cap_bytes min_needed : Int)
+    (hok : rt_checked_next_bytes_cap cap_bytes min_needed ≠ -1) :
+    let nc := rt_checked_next_bytes_cap cap_bytes min_needed
+    let w := rt_checked_bytes_words nc 0
+    w ≠ -1 ∧ nc ≤ w * 8 ∧ min_needed ≤ w * 8 ∧ w * 8 ≤ MAX_BYTES_CAP := by
+  by_cases hbad : min_needed < 0 ∨ min_needed > MAX_BYTES_CAP
+  · exfalso
+    exact hok (thm_checked_next_bytes_cap_fail_closed cap_bytes min_needed hbad)
+  · have hb := thm_checked_next_bytes_cap_in_range_bounds cap_bytes min_needed (by omega) (by omega)
+    dsimp only
+    have hnc0 : 0 ≤ rt_checked_next_bytes_cap cap_bytes min_needed := by
+      have h1 := hb.1; unfold MIN_BYTES_CAP at h1; omega
+    have hr := thm_checked_bytes_words_exact_range (rt_checked_next_bytes_cap cap_bytes min_needed) 0
+      hnc0 hb.2.2 (by omega) (by omega)
+    have hceil : rt_checked_bytes_words (rt_checked_next_bytes_cap cap_bytes min_needed) 0 ≤ 134217728 := by
+      unfold rt_checked_bytes_words MAX_BYTES_CAP at *
+      have hnot : ¬ (rt_checked_next_bytes_cap cap_bytes min_needed < 0 ∨
+          rt_checked_next_bytes_cap cap_bytes min_needed > 1073741824 ∨ (0 : Int) < 0 ∨ (0 : Int) > 8) := by omega
+      simp only [hnot, ite_false]
+      split <;> omega
+    unfold MAX_BYTES_CAP at *
+    exact ⟨by omega, by omega, by omega, by omega⟩
+
+theorem thm_checked_next_bytes_cap_buf_grow_safe (old_cap need : Int)
+    (hok : rt_checked_next_bytes_cap old_cap need ≠ -1) :
+    16 ≤ rt_checked_next_bytes_cap old_cap need ∧
+    need ≤ rt_checked_next_bytes_cap old_cap need ∧
+    rt_checked_next_bytes_cap old_cap need ≤ MAX_BYTES_CAP := by
+  by_cases hbad : need < 0 ∨ need > MAX_BYTES_CAP
+  · exfalso
+    exact hok (thm_checked_next_bytes_cap_fail_closed old_cap need hbad)
+  · have hb := thm_checked_next_bytes_cap_in_range_bounds old_cap need (by omega) (by omega)
+    unfold MIN_BYTES_CAP at hb
+    exact hb
+
+theorem thm_checked_next_bytes_cap_cow_slack_no_false_abort (old_len : Int)
+    (hlo : 0 ≤ old_len) (hhi : old_len < MAX_BYTES_CAP) :
+    let new_len := old_len + 1
+    let cow_need := if old_len ≤ 1073741808 then old_len + 16 else new_len
+    let nc := rt_checked_next_bytes_cap 0 cow_need
+    nc ≠ -1 ∧ new_len ≤ nc ∧ nc ≤ MAX_BYTES_CAP := by
+  dsimp only
+  have hc0 : 0 ≤ (if old_len ≤ 1073741808 then old_len + 16 else old_len + 1) := by
+    split <;> omega
+  have hc1 : (if old_len ≤ 1073741808 then old_len + 16 else old_len + 1) ≤ MAX_BYTES_CAP := by
+    unfold MAX_BYTES_CAP at *; split <;> omega
+  have hge : old_len + 1 ≤ (if old_len ≤ 1073741808 then old_len + 16 else old_len + 1) := by
+    split <;> omega
+  have hb := thm_checked_next_bytes_cap_in_range_bounds 0
+    (if old_len ≤ 1073741808 then old_len + 16 else old_len + 1) hc0 hc1
+  unfold MIN_BYTES_CAP MAX_BYTES_CAP at *
+  exact ⟨by omega, by omega, hb.2.2⟩
+
+theorem thm_checked_next_bytes_cap_taut_body_exact_equiv (cap_bytes min_needed : Int) :
+    rt_checked_next_bytes_cap_taut cap_bytes min_needed =
+    rt_checked_next_bytes_cap cap_bytes min_needed := by
+  by_cases hbad : min_needed < 0 ∨ min_needed > MAX_BYTES_CAP
+  · unfold rt_checked_next_bytes_cap_taut rt_checked_next_bytes_cap
+    simp [hbad]
+  · have hm0 : 0 ≤ min_needed := by omega
+    have hm1 : min_needed ≤ MAX_BYTES_CAP := by omega
+    unfold rt_checked_next_bytes_cap_taut rt_checked_next_bytes_cap
+    simp only [hbad, ite_false]
+    rw [thm_bytes_cap_taut_body_exact_equiv cap_bytes min_needed]
+    by_cases hupper : HALF_MAX_BYTES_CAP ≤ cap_bytes ∧ cap_bytes < MAX_BYTES_CAP ∧ cap_bytes < min_needed
+    · simp only [hupper, and_self, ite_true]
+      exact (thm_bytes_cap_512mib_single_jump_to_1gib cap_bytes min_needed hupper.1 hupper.2.2 hm1).1.symm
+    · simp only [hupper, ite_false]
+      by_cases hmid : 9 ≤ cap_bytes ∧ cap_bytes < HALF_MAX_BYTES_CAP ∧ cap_bytes < min_needed
+      · simp only [hmid, and_self, ite_true]
+        have hr := thm_bytes_cap_taut_ensures_ratchet cap_bytes min_needed
+          (by unfold HALF_MAX_BYTES_CAP MAX_BYTES_CAP at *; omega) hm1 hmid.2.2
+        have hge2 : rt_next_bytes_cap cap_bytes min_needed ≥ cap_bytes * 2 := by
+          unfold HALF_MAX_BYTES_CAP MAX_BYTES_CAP at *
+          rcases hr with hmax | hge <;> omega
+        exact ite_eq_right (by omega)
+      · simp [hmid]
+
+private theorem pushReallocs_congr_bytes (c limit : Nat) (hlim : limit ≤ 1073741824) :
+    pushReallocs rt_checked_next_bytes_cap c limit = pushReallocs rt_next_bytes_cap c limit := by
+  rw [pushReallocs, pushReallocs]
+  by_cases hlt : c < limit
+  · simp only [hlt, dite_true]
+    have heq : rt_checked_next_bytes_cap (c : Int) ((c + 1 : Nat) : Int) =
+        rt_next_bytes_cap (c : Int) ((c + 1 : Nat) : Int) := by
+      unfold rt_checked_next_bytes_cap
+      have hok : ¬ (((c + 1 : Nat) : Int) < 0 ∨ ((c + 1 : Nat) : Int) > MAX_BYTES_CAP) := by
+        unfold MAX_BYTES_CAP; omega
+      simp only [hok, ite_false]
+    rw [heq]
+    by_cases hgt : c < (rt_next_bytes_cap (c : Int) ((c + 1 : Nat) : Int)).toNat
+    · simp only [hgt, dite_true]
+      rw [pushReallocs_congr_bytes _ limit hlim]
+    · simp only [hgt, dite_false]
+  · simp only [hlt, dite_false]
+termination_by limit - c
+decreasing_by omega
+
+private theorem pushCopied_congr_bytes (c limit : Nat) (hlim : limit ≤ 1073741824) :
+    pushCopied rt_checked_next_bytes_cap c limit = pushCopied rt_next_bytes_cap c limit := by
+  rw [pushCopied, pushCopied]
+  by_cases hlt : c < limit
+  · simp only [hlt, dite_true]
+    have heq : rt_checked_next_bytes_cap (c : Int) ((c + 1 : Nat) : Int) =
+        rt_next_bytes_cap (c : Int) ((c + 1 : Nat) : Int) := by
+      unfold rt_checked_next_bytes_cap
+      have hok : ¬ (((c + 1 : Nat) : Int) < 0 ∨ ((c + 1 : Nat) : Int) > MAX_BYTES_CAP) := by
+        unfold MAX_BYTES_CAP; omega
+      simp only [hok, ite_false]
+    rw [heq]
+    by_cases hgt : c < (rt_next_bytes_cap (c : Int) ((c + 1 : Nat) : Int)).toNat
+    · simp only [hgt, dite_true]
+      rw [pushCopied_congr_bytes _ limit hlim]
+    · simp only [hgt, dite_false]
+  · simp only [hlt, dite_false]
+termination_by limit - c
+decreasing_by omega
+
+theorem thm_checked_next_bytes_cap_realloc_count_27_and_amortized :
+    pushReallocs rt_checked_next_bytes_cap 0 1073741824 = 27 ∧
+    (∀ c0 : Nat, c0 ≤ 1073741824 → pushReallocs rt_checked_next_bytes_cap c0 1073741824 ≤ 27) ∧
+    (∀ c0 : Nat, c0 ≤ 1073741824 → pushCopied rt_checked_next_bytes_cap c0 1073741824 ≤ 2 * 1073741824) := by
+  have hbase := thm_bytes_realloc_count_exact_27_and_amortized_copy
+  refine ⟨?_, ?_, ?_⟩
+  · rw [pushReallocs_congr_bytes 0 1073741824 (by omega)]
+    exact hbase.1
+  · intro c0 hc0
+    rw [pushReallocs_congr_bytes c0 1073741824 (by omega)]
+    exact hbase.2.1 c0 hc0
+  · intro c0 hc0
+    rw [pushCopied_congr_bytes c0 1073741824 (by omega)]
+    exact hbase.2.2.1 c0 hc0
+
+-- =========================================================================
+-- Section 12: DEF-314c Green-Formal — `rt_checked_next_list_cap` (Zero `+1` Realloc & CoW Guard)
+-- =========================================================================
+
+/-- Clean mathematical specification of `rt_checked_next_list_cap`. -/
+def rt_checked_next_list_cap (cur_cap min_needed : Int) : Int :=
+  if min_needed < 0 ∨ min_needed > MAX_LIST_CAP then
+    -1
+  else
+    rt_next_list_cap cur_cap min_needed
+
+/-- Exact line-for-line mirror of `packages/taut-rt/core/verified_math.taut:rt_checked_next_list_cap`. -/
+def rt_checked_next_list_cap_taut (cur_cap min_needed : Int) : Int :=
+  let clamped := if min_needed < 0 ∨ min_needed > MAX_LIST_CAP then 0 else min_needed
+  let cf := rt_next_list_cap_taut cur_cap clamped
+  if min_needed < 0 ∨ min_needed > MAX_LIST_CAP then
+    -1
+  else if HALF_MAX_LIST_CAP ≤ cur_cap ∧ cur_cap < MAX_LIST_CAP ∧ cur_cap < min_needed then
+    MAX_LIST_CAP
+  else if 3 ≤ cur_cap ∧ cur_cap < HALF_MAX_LIST_CAP ∧ cur_cap < min_needed then
+    if cf < cur_cap * 2 then cur_cap * 2 else cf
+  else
+    cf
+
+/-- Universal Zero-`+1`-Realloc Invariant for `List`/Flat-List/Flat-POD-List across ALL `Int` inputs. -/
+def zeroPlusOneListInvariant (f : Int → Int → Int) : Prop :=
+  ∀ cap min_needed : Int,
+    0 ≤ cap → cap < min_needed →
+    f cap min_needed = -1 ∨
+    f cap min_needed = MAX_LIST_CAP ∨
+    (f cap min_needed ≥ 2 * cap ∧ MIN_LIST_CAP ≤ f cap min_needed ∧ f cap min_needed ≤ MAX_LIST_CAP)
+
+theorem thm_checked_next_list_cap_fail_closed (cur_cap min_needed : Int)
+    (hbad : min_needed < 0 ∨ min_needed > MAX_LIST_CAP) :
+    rt_checked_next_list_cap cur_cap min_needed = -1 := by
+  unfold rt_checked_next_list_cap
+  simp [hbad]
+
+theorem thm_checked_next_list_cap_in_range_bounds (cur_cap min_needed : Int)
+    (hm0 : 0 ≤ min_needed) (hm1 : min_needed ≤ MAX_LIST_CAP) :
+    MIN_LIST_CAP ≤ rt_checked_next_list_cap cur_cap min_needed ∧
+    min_needed ≤ rt_checked_next_list_cap cur_cap min_needed ∧
+    rt_checked_next_list_cap cur_cap min_needed ≤ MAX_LIST_CAP := by
+  unfold rt_checked_next_list_cap
+  have hok : ¬ (min_needed < 0 ∨ min_needed > MAX_LIST_CAP) := by omega
+  simp only [hok, ite_false]
+  exact ⟨thm_list_cap_min_bound cur_cap min_needed,
+    thm_list_cap_satisfies_min_needed cur_cap min_needed,
+    thm_list_cap_upper_bound_in_range cur_cap min_needed hm1⟩
+
+theorem thm_checked_next_list_cap_geom_doubling_below_half (cur_cap min_needed : Int)
+    (hm0 : 0 ≤ min_needed) (hm1 : min_needed ≤ MAX_LIST_CAP)
+    (hcur : cur_cap < HALF_MAX_LIST_CAP) (hgrow : cur_cap < min_needed) :
+    rt_checked_next_list_cap cur_cap min_needed ≥ 2 * cur_cap := by
+  unfold rt_checked_next_list_cap
+  have hok : ¬ (min_needed < 0 ∨ min_needed > MAX_LIST_CAP) := by omega
+  simp only [hok, ite_false]
+  have hr := thm_list_cap_taut_ensures_ratchet cur_cap min_needed
+    (by unfold HALF_MAX_LIST_CAP MAX_LIST_CAP at *; omega) hm1 hgrow
+  unfold HALF_MAX_LIST_CAP MAX_LIST_CAP at *
+  rcases hr with hmax | hge <;> omega
+
+theorem thm_checked_next_list_cap_upper_half_jumps_to_max (cur_cap min_needed : Int)
+    (hlo : HALF_MAX_LIST_CAP ≤ cur_cap) (hhi : cur_cap < MAX_LIST_CAP)
+    (hgrow : cur_cap < min_needed) (hm1 : min_needed ≤ MAX_LIST_CAP) :
+    rt_checked_next_list_cap cur_cap min_needed = MAX_LIST_CAP := by
+  unfold rt_checked_next_list_cap
+  have hok : ¬ (min_needed < 0 ∨ min_needed > MAX_LIST_CAP) := by
+    unfold HALF_MAX_LIST_CAP MAX_LIST_CAP at *; omega
+  simp only [hok, ite_false]
+  exact thm_list_cap_upper_half_single_jump cur_cap min_needed hlo hgrow hm1
+
+theorem thm_checked_next_list_cap_zero_plus1_universal :
+    zeroPlusOneListInvariant rt_checked_next_list_cap := by
+  intro cap min_needed hcap0 hgrow
+  by_cases hbad : min_needed < 0 ∨ min_needed > MAX_LIST_CAP
+  · exact Or.inl (thm_checked_next_list_cap_fail_closed cap min_needed hbad)
+  · have hm0 : 0 ≤ min_needed := by omega
+    have hm1 : min_needed ≤ MAX_LIST_CAP := by omega
+    have hb := thm_checked_next_list_cap_in_range_bounds cap min_needed hm0 hm1
+    by_cases hhalf : cap < HALF_MAX_LIST_CAP
+    · have hd := thm_checked_next_list_cap_geom_doubling_below_half cap min_needed hm0 hm1 hhalf hgrow
+      exact Or.inr (Or.inr ⟨hd, hb.1, hb.2.2⟩)
+    · have hltmax : cap < MAX_LIST_CAP := by omega
+      have hj := thm_checked_next_list_cap_upper_half_jumps_to_max cap min_needed (by omega) hltmax hgrow hm1
+      exact Or.inr (Or.inl hj)
+
+theorem thm_checked_next_list_cap_forbids_plus1_step (cap min_needed : Int)
+    (hcap0 : 0 ≤ cap) (hnotlast : cap ≠ MAX_LIST_CAP - 1) (hgrow : cap < min_needed) :
+    rt_checked_next_list_cap cap min_needed ≠ cap + 1 := by
+  have hinv := thm_checked_next_list_cap_zero_plus1_universal cap min_needed hcap0 hgrow
+  unfold MIN_LIST_CAP MAX_LIST_CAP at *
+  rcases hinv with hfail | hmax | ⟨h2, hmin, _⟩ <;> omega
+
+theorem thm_checked_next_list_cap_no_consecutive_plus1_ever (cap : Int)
+    (hcap0 : 0 ≤ cap) :
+    let c1 := rt_checked_next_list_cap cap (cap + 1)
+    c1 = cap + 1 → rt_checked_next_list_cap c1 (c1 + 1) = -1 := by
+  dsimp only
+  intro hc1
+  have hlast : cap = MAX_LIST_CAP - 1 := by
+    by_cases heq : cap = MAX_LIST_CAP - 1
+    · exact heq
+    · exfalso
+      exact thm_checked_next_list_cap_forbids_plus1_step cap (cap + 1) hcap0 heq (by omega) hc1
+  have hc1_max : rt_checked_next_list_cap cap (cap + 1) = MAX_LIST_CAP := by omega
+  rw [hc1_max]
+  exact thm_checked_next_list_cap_fail_closed MAX_LIST_CAP (MAX_LIST_CAP + 1) (Or.inr (by omega))
+
+theorem thm_checked_next_list_cap_pairs_safely_with_checked_alloc_bytes (cur_cap min_needed : Int)
+    (hok : rt_checked_next_list_cap cur_cap min_needed ≠ -1) :
+    let nc := rt_checked_next_list_cap cur_cap min_needed
+    rt_checked_alloc_bytes HDR_SIZE nc 8 = HDR_SIZE + nc * 8 ∧
+    HDR_SIZE + nc * 8 ≤ 2147483688 ∧
+    HDR_SIZE + nc * 8 ≤ MAX_ALLOC_BYTES := by
+  by_cases hbad : min_needed < 0 ∨ min_needed > MAX_LIST_CAP
+  · exfalso
+    exact hok (thm_checked_next_list_cap_fail_closed cur_cap min_needed hbad)
+  · unfold rt_checked_next_list_cap
+    simp only [hbad, ite_false]
+    exact thm_checked_alloc_bytes_list_cap_safe cur_cap min_needed (by omega)
+
+theorem thm_checked_next_list_cap_cow_slack_no_false_abort (old_len : Int)
+    (hlo : 0 ≤ old_len) (hhi : old_len < MAX_LIST_CAP) :
+    let new_len := old_len + 1
+    let cow_need := if old_len ≤ MAX_LIST_CAP - 4 then old_len + 4 else new_len
+    let nc := rt_checked_next_list_cap 0 cow_need
+    nc ≠ -1 ∧ new_len ≤ nc ∧ nc ≤ MAX_LIST_CAP := by
+  dsimp only
+  have hc0 : 0 ≤ (if old_len ≤ MAX_LIST_CAP - 4 then old_len + 4 else old_len + 1) := by
+    split <;> omega
+  have hc1 : (if old_len ≤ MAX_LIST_CAP - 4 then old_len + 4 else old_len + 1) ≤ MAX_LIST_CAP := by
+    unfold MAX_LIST_CAP at *; split <;> omega
+  have hge : old_len + 1 ≤ (if old_len ≤ MAX_LIST_CAP - 4 then old_len + 4 else old_len + 1) := by
+    split <;> omega
+  have hb := thm_checked_next_list_cap_in_range_bounds 0
+    (if old_len ≤ MAX_LIST_CAP - 4 then old_len + 4 else old_len + 1) hc0 hc1
+  unfold MIN_LIST_CAP MAX_LIST_CAP at *
+  exact ⟨by omega, by omega, hb.2.2⟩
+
+theorem thm_checked_next_list_cap_taut_body_exact_equiv (cur_cap min_needed : Int) :
+    rt_checked_next_list_cap_taut cur_cap min_needed =
+    rt_checked_next_list_cap cur_cap min_needed := by
+  by_cases hbad : min_needed < 0 ∨ min_needed > MAX_LIST_CAP
+  · unfold rt_checked_next_list_cap_taut rt_checked_next_list_cap
+    simp [hbad]
+  · have hm0 : 0 ≤ min_needed := by omega
+    have hm1 : min_needed ≤ MAX_LIST_CAP := by omega
+    unfold rt_checked_next_list_cap_taut rt_checked_next_list_cap
+    simp only [hbad, ite_false]
+    rw [thm_list_cap_taut_body_exact_equiv cur_cap min_needed]
+    by_cases hupper : HALF_MAX_LIST_CAP ≤ cur_cap ∧ cur_cap < MAX_LIST_CAP ∧ cur_cap < min_needed
+    · simp only [hupper, and_self, ite_true]
+      exact (thm_list_cap_upper_half_single_jump cur_cap min_needed hupper.1 hupper.2.2 hm1).symm
+    · simp only [hupper, ite_false]
+      by_cases hmid : 3 ≤ cur_cap ∧ cur_cap < HALF_MAX_LIST_CAP ∧ cur_cap < min_needed
+      · simp only [hmid, and_self, ite_true]
+        have hr := thm_list_cap_taut_ensures_ratchet cur_cap min_needed
+          (by unfold HALF_MAX_LIST_CAP MAX_LIST_CAP at *; omega) hm1 hmid.2.2
+        have hge2 : rt_next_list_cap cur_cap min_needed ≥ cur_cap * 2 := by
+          unfold HALF_MAX_LIST_CAP MAX_LIST_CAP at *
+          rcases hr with hmax | hge <;> omega
+        exact ite_eq_right (by omega)
+      · simp [hmid]
+
+private theorem pushReallocs_congr_list (c limit : Nat) (hlim : limit ≤ 268435456) :
+    pushReallocs rt_checked_next_list_cap c limit = pushReallocs rt_next_list_cap c limit := by
+  rw [pushReallocs, pushReallocs]
+  by_cases hlt : c < limit
+  · simp only [hlt, dite_true]
+    have heq : rt_checked_next_list_cap (c : Int) ((c + 1 : Nat) : Int) =
+        rt_next_list_cap (c : Int) ((c + 1 : Nat) : Int) := by
+      unfold rt_checked_next_list_cap
+      have hok : ¬ (((c + 1 : Nat) : Int) < 0 ∨ ((c + 1 : Nat) : Int) > MAX_LIST_CAP) := by
+        unfold MAX_LIST_CAP; omega
+      simp only [hok, ite_false]
+    rw [heq]
+    by_cases hgt : c < (rt_next_list_cap (c : Int) ((c + 1 : Nat) : Int)).toNat
+    · simp only [hgt, dite_true]
+      rw [pushReallocs_congr_list _ limit hlim]
+    · simp only [hgt, dite_false]
+  · simp only [hlt, dite_false]
+termination_by limit - c
+decreasing_by omega
+
+private theorem pushCopied_congr_list (c limit : Nat) (hlim : limit ≤ 268435456) :
+    pushCopied rt_checked_next_list_cap c limit = pushCopied rt_next_list_cap c limit := by
+  rw [pushCopied, pushCopied]
+  by_cases hlt : c < limit
+  · simp only [hlt, dite_true]
+    have heq : rt_checked_next_list_cap (c : Int) ((c + 1 : Nat) : Int) =
+        rt_next_list_cap (c : Int) ((c + 1 : Nat) : Int) := by
+      unfold rt_checked_next_list_cap
+      have hok : ¬ (((c + 1 : Nat) : Int) < 0 ∨ ((c + 1 : Nat) : Int) > MAX_LIST_CAP) := by
+        unfold MAX_LIST_CAP; omega
+      simp only [hok, ite_false]
+    rw [heq]
+    by_cases hgt : c < (rt_next_list_cap (c : Int) ((c + 1 : Nat) : Int)).toNat
+    · simp only [hgt, dite_true]
+      rw [pushCopied_congr_list _ limit hlim]
+    · simp only [hgt, dite_false]
+  · simp only [hlt, dite_false]
+termination_by limit - c
+decreasing_by omega
+
+theorem thm_checked_next_list_cap_realloc_count_27_and_amortized :
+    pushReallocs rt_checked_next_list_cap 0 268435456 = 27 ∧
+    (∀ c0 : Nat, c0 ≤ 268435456 → pushReallocs rt_checked_next_list_cap c0 268435456 ≤ 27) ∧
+    (∀ c0 : Nat, c0 ≤ 268435456 → pushCopied rt_checked_next_list_cap c0 268435456 ≤ 2 * 268435456) := by
+  refine ⟨?_, ?_, ?_⟩
+  · rw [pushReallocs_congr_list 0 268435456 (by omega)]
+    exact thm_list_realloc_count_from_zero_exact_27.1
+  · intro c0 hc0
+    rw [pushReallocs_congr_list c0 268435456 (by omega)]
+    exact thm_list_realloc_count_any_start_le_27 c0 hc0
+  · intro c0 hc0
+    rw [pushCopied_congr_list c0 268435456 (by omega)]
+    exact thm_list_amortized_copy_all_starts_le_2max c0 hc0
+
+-- =========================================================================
+-- Section 13: Worklist Fail-Closed Parity & Concrete Boundary Witnesses
+-- =========================================================================
+
+/-- Exact model of patched `perceus_core.taut:rt_freeze_wl_push` / `rt_drop_wl_push_slow_abi`. -/
+def rt_freeze_wl_checked_next_cap (wl_cap : Int) : Int :=
+  if wl_cap < 0 ∨ wl_cap > HALF_MAX_BYTES_CAP then
+    -1
+  else if wl_cap < 128 then
+    256
+  else
+    wl_cap * 2
+
+theorem thm_freeze_wl_checked_zero_linear_degradation (wl_cap : Int) :
+    rt_freeze_wl_checked_next_cap wl_cap = -1 ∨
+    (256 ≤ rt_freeze_wl_checked_next_cap wl_cap ∧
+     rt_freeze_wl_checked_next_cap wl_cap ≤ MAX_BYTES_CAP ∧
+     rt_freeze_wl_checked_next_cap wl_cap ≥ 2 * wl_cap ∧
+     rt_freeze_wl_checked_next_cap wl_cap * 8 ≤ 8589934592) := by
+  unfold rt_freeze_wl_checked_next_cap HALF_MAX_BYTES_CAP MAX_BYTES_CAP
+  by_cases hbad : wl_cap < 0 ∨ wl_cap > 536870912
+  · simp [hbad]
+  · simp only [hbad, ite_false]
+    split
+    · exact Or.inr ⟨by omega, by omega, by omega, by omega⟩
+    · exact Or.inr ⟨by omega, by omega, by omega, by omega⟩
+
+theorem thm_checked_boundary_values_def314 :
+    rt_checked_next_bytes_cap 0 1 = 16 ∧
+    rt_checked_next_bytes_cap 536870912 536870913 = 1073741824 ∧
+    rt_checked_next_bytes_cap 1073741823 1073741824 = 1073741824 ∧
+    rt_checked_next_bytes_cap 1073741824 1073741825 = -1 ∧
+    rt_checked_next_bytes_cap 16 (-1) = -1 ∧
+    rt_checked_next_list_cap 0 1 = 4 ∧
+    rt_checked_next_list_cap 134217728 134217729 = 268435456 ∧
+    rt_checked_next_list_cap 268435455 268435456 = 268435456 ∧
+    rt_checked_next_list_cap 268435456 268435457 = -1 ∧
+    rt_checked_next_list_cap 4 (-1) = -1 ∧
+    rt_checked_add_bounded 1073741824 0 1073741824 = 1073741824 ∧
+    rt_checked_add_bounded 1073741824 1 1073741824 = -1 ∧
+    rt_checked_add_bounded (-1) 1 1073741824 = -1 ∧
+    rt_freeze_wl_checked_next_cap 536870912 = 1073741824 ∧
+    rt_freeze_wl_checked_next_cap 536870913 = -1 := by
+  decide
+
 end RtListCapGrowthSoundness
+
+-- DEF-314 Axiom audit (MUST report ONLY standard Lean 4 kernel axioms: propext, Classical.choice, Quot.sound)
+#print axioms RtListCapGrowthSoundness.thm_red_def314a_bytes_words_silent_clamp_oob
+#print axioms RtListCapGrowthSoundness.thm_red_def314a_bytes_push_past_1gib_heap_overflow
+#print axioms RtListCapGrowthSoundness.thm_red_def314b_buf_grow_plus1_every_step_above_1gib
+#print axioms RtListCapGrowthSoundness.thm_red_def314c_list_cow_fallback_bypasses_max_cap
+#print axioms RtListCapGrowthSoundness.thm_checked_bytes_words_satisfies_sufficiency_invariant
+#print axioms RtListCapGrowthSoundness.thm_str_concat_checked_never_overflows_buffer
+#print axioms RtListCapGrowthSoundness.thm_checked_next_bytes_cap_zero_plus1_universal
+#print axioms RtListCapGrowthSoundness.thm_checked_next_bytes_cap_forbids_plus1_step
+#print axioms RtListCapGrowthSoundness.thm_checked_next_bytes_cap_no_consecutive_plus1_ever
+#print axioms RtListCapGrowthSoundness.thm_checked_next_bytes_cap_pairs_safely_with_checked_words
+#print axioms RtListCapGrowthSoundness.thm_checked_next_bytes_cap_taut_body_exact_equiv
+#print axioms RtListCapGrowthSoundness.thm_checked_next_bytes_cap_realloc_count_27_and_amortized
+#print axioms RtListCapGrowthSoundness.thm_checked_next_list_cap_zero_plus1_universal
+#print axioms RtListCapGrowthSoundness.thm_checked_next_list_cap_forbids_plus1_step
+#print axioms RtListCapGrowthSoundness.thm_checked_next_list_cap_no_consecutive_plus1_ever
+#print axioms RtListCapGrowthSoundness.thm_checked_next_list_cap_pairs_safely_with_checked_alloc_bytes
+#print axioms RtListCapGrowthSoundness.thm_checked_next_list_cap_taut_body_exact_equiv
+#print axioms RtListCapGrowthSoundness.thm_checked_next_list_cap_realloc_count_27_and_amortized
+#print axioms RtListCapGrowthSoundness.thm_freeze_wl_checked_zero_linear_degradation
 
 -- Axiom audit (MUST report ONLY standard Lean 4 kernel axioms: propext, Classical.choice, Quot.sound)
 #print axioms RtListCapGrowthSoundness.thm_red_list_cap_1gib_cliff_counterexample

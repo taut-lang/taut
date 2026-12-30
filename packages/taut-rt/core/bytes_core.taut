@@ -7,8 +7,9 @@ import std.verify
 
 @static_global var g_empty_cstr_nul Int = 0
 
-// Verified sizing, growth (`rt_bytes_words`, `rt_next_bytes_cap`), and slice clamping
-// (`rt_clamp_start`, `rt_clamp_end`) are supplied by `verified_math.taut` (60/60 Lean 4 proved).
+// Verified fail-closed sizing/growth (`rt_checked_add_bounded`, `rt_checked_bytes_words`,
+// `rt_checked_next_bytes_cap`) and slice clamping (`rt_clamp_start`, `rt_clamp_end`) are
+// supplied by `verified_math.taut` (103/103 AutoProved + Lean 4 machine-checked).
 
 // --- Text Core Operations (5 exports) ---
 
@@ -60,10 +61,21 @@ pub fn rt_str_concat(a Int, b Int) Int {
     let ob = ObjPtr.from(b)
     let la = if !oa.is_null() { oa.read_len() } else { 0 }
     let lb = if !ob.is_null() { ob.read_len() } else { 0 }
-    let total = la + lb
-    let words = rt_bytes_word_count(total, 1)
-    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, total.as(ISize), words.raw()) }
-    if obj.is_null() { return 0 }
+    let total = rt_checked_add_bounded(la, lb, 1073741824)
+    if total < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let words = rt_checked_bytes_words(total, 1)
+    if words < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_TEXT, total.as(ISize), words) }
+    if obj.is_null() {
+        rt_abort_abi()
+        return 0
+    }
     let dst = obj.payload()
     if la > 0 {
         unsafe { discard memcpy(dst.as_mut_cvoid(), oa.payload().as_cvoid(), la.as(USize)) }
@@ -91,17 +103,34 @@ pub fn rt_text_cstr_ptr(s Int) Int {
 @ffi.export("taut_bytes_new")
 pub fn rt_bytes_new(cap_bytes Int) Int {
     let cb = if cap_bytes < 0 { 0 } else { cap_bytes }
-    let words = rt_bytes_word_count(cb, 0)
-    unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, 0isize, words.raw()).raw() }
+    let words = rt_checked_bytes_words(cb, 0)
+    if words < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, 0isize, words) }
+    if obj.is_null() {
+        rt_abort_abi()
+        return 0
+    }
+    obj.raw()
 }
 
 @mem.no_heap
 @ffi.export("taut_bytes_filled")
 pub fn rt_bytes_filled(len_bytes Int, fill_byte Int) Int {
     let lb = if len_bytes < 0 { 0 } else { len_bytes }
-    let words = rt_bytes_word_count(lb, 0)
-    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, lb.as(ISize), words.raw()) }
-    if !obj.is_null() && lb > 0 {
+    let words = rt_checked_bytes_words(lb, 0)
+    if words < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let obj = unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, lb.as(ISize), words) }
+    if obj.is_null() {
+        rt_abort_abi()
+        return 0
+    }
+    if lb > 0 {
         unsafe { discard memset(obj.payload().as_mut_cvoid(), (fill_byte & 255).as(Int32), lb.as(USize)) }
     }
     obj.raw()
@@ -152,23 +181,41 @@ pub fn rt_bytes_push(b Int, byte_val Int) Int {
     let obj = ObjPtr.from(b)
     if obj.is_null() { return rt_bytes_filled(1, byte_val & 255) }
     let old_len = obj.read_len()
+    let new_len = rt_checked_add_bounded(old_len, 1, 1073741824)
+    if new_len < 0 {
+        rt_abort_abi()
+        return 0
+    }
     let cap_bytes = obj.read_cap() * 8
     let is_uniq = unsafe { taut_rc_is_unique_abi(obj) } != 0
     if is_uniq && old_len < cap_bytes {
         obj.payload().byte_addr(old_len).wr_u8(bv)
-        obj.write_len(old_len + 1)
+        obj.write_len(new_len)
         return obj.raw()
     }
     if !is_uniq {
         rt_cow_record_abi(TAG_BYTES, old_len, old_len)
     }
     let new_cap = if old_len >= cap_bytes {
-        rt_next_bytes_cap(cap_bytes, old_len + 1)
+        rt_checked_next_bytes_cap(cap_bytes, new_len)
     } else {
-        rt_next_bytes_cap(0, old_len + 16)
+        let cow_need = if old_len <= 1073741808 { old_len + 16 } else { new_len }
+        rt_checked_next_bytes_cap(0, cow_need)
     }
-    let new_words = rt_bytes_word_count(new_cap, 0)
-    let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, (old_len + 1).as(ISize), new_words.raw()) }
+    if new_cap < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let new_words = rt_checked_bytes_words(new_cap, 0)
+    if new_words < 0 {
+        rt_abort_abi()
+        return 0
+    }
+    let fresh = unsafe { taut_rc_alloc_raw_abi(TAG_BYTES, new_len.as(ISize), new_words) }
+    if fresh.is_null() {
+        rt_abort_abi()
+        return 0
+    }
     let dst = fresh.payload()
     if old_len > 0 {
         unsafe { discard memcpy(dst.as_mut_cvoid(), obj.payload().as_cvoid(), old_len.as(USize)) }
@@ -185,13 +232,25 @@ fn rt_bytes_append_raw(b ObjPtr, src Ptr[UInt8], add_len Int) Int {
     }
     unsafe {
         if b.is_null() {
-            let words = rt_bytes_words(add_len, 0)
+            let words = rt_checked_bytes_words(add_len, 0)
+            if words < 0 {
+                rt_abort_abi()
+                return 0
+            }
             let obj = taut_rc_alloc_raw_abi(TAG_BYTES, add_len.as(ISize), words)
+            if obj.is_null() {
+                rt_abort_abi()
+                return 0
+            }
             discard memcpy(obj.payload().as_mut_cvoid(), src.as(Ptr[CVoid]), add_len.as(USize))
             return obj.raw()
         }
         let old_len = b.read_len()
-        let new_len = old_len + add_len
+        let new_len = rt_checked_add_bounded(old_len, add_len, 1073741824)
+        if new_len < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let cap_bytes = b.read_cap() * 8
         let is_uniq = taut_rc_is_unique_abi(b) != 0
         if is_uniq && new_len <= cap_bytes {
@@ -213,9 +272,21 @@ fn rt_bytes_append_raw(b ObjPtr, src Ptr[UInt8], add_len Int) Int {
         if !is_uniq {
             rt_cow_record_abi(TAG_BYTES, old_len, old_len)
         }
-        let new_cap = rt_next_bytes_cap(cap_bytes, new_len)
-        let new_words = rt_bytes_words(new_cap, 0)
+        let new_cap = rt_checked_next_bytes_cap(cap_bytes, new_len)
+        if new_cap < 0 {
+            rt_abort_abi()
+            return 0
+        }
+        let new_words = rt_checked_bytes_words(new_cap, 0)
+        if new_words < 0 {
+            rt_abort_abi()
+            return 0
+        }
         let fresh = taut_rc_alloc_raw_abi(TAG_BYTES, new_len.as(ISize), new_words)
+        if fresh.is_null() {
+            rt_abort_abi()
+            return 0
+        }
         let dst = fresh.payload().as_mut_ptr()
         if old_len > 0 {
             discard memcpy(dst.as(MutPtr[CVoid]), b.payload().as_cvoid(), old_len.as(USize))
@@ -767,12 +838,20 @@ pub fn rt_text_to_bytes(s Int) Int {
     if s == 0 { return rt_bytes_new(0) }
     unsafe {
         let lb = ptr_read((s + OFF_LEN).as(Ptr[Int]))
-        let words = rt_bytes_words(lb, 0)
-        let obj = taut_rc_alloc_raw_abi(TAG_BYTES, lb.as(ISize), words).raw()
-        if obj != 0 && lb > 0 {
-            discard memcpy((obj + OFF_FIELDS).as(MutPtr[CVoid]), (s + OFF_FIELDS).as(Ptr[CVoid]), lb.as(USize))
+        let words = rt_checked_bytes_words(lb, 0)
+        if words < 0 {
+            rt_abort_abi()
+            return 0
         }
-        obj
+        let obj = taut_rc_alloc_raw_abi(TAG_BYTES, lb.as(ISize), words)
+        if obj.is_null() {
+            rt_abort_abi()
+            return 0
+        }
+        if lb > 0 {
+            discard memcpy(obj.payload().as_mut_cvoid(), (s + OFF_FIELDS).as(Ptr[CVoid]), lb.as(USize))
+        }
+        obj.raw()
     }
 }
 
